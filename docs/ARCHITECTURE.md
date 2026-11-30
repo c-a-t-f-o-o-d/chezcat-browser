@@ -44,7 +44,9 @@ flowchart TD
 This is a component map, not a complete event-order diagram. App commits navigation
 and history state; workers fetch or read bounded inputs; parsing builds document
 and style state. Windows APIs provide native window/input/presentation and
-low-level audio output.
+low-level audio output. Browser engines, JavaScript execution, networking and
+media decoding remain original implementations; embedded webviews, external
+runtime executables and OS codec fallbacks are outside the design.
 
 ## Browser services and page ownership
 
@@ -165,8 +167,8 @@ negative testing and review.
 | **Performance measurements** | Compare successful, repeatable workloads before selecting optimizations. |
 | **Restricted content processes** | Separate privileged services from untrusted content with validated bounded communication; multiple processes alone are insufficient. |
 | **GPU compositing/presentation** | Preserve original rendering behavior and a software fallback; handle device loss. |
-| **Video acceleration** | Presenting decoded frames is distinct from replacing the decoder; the latter needs a separate policy decision. |
+| **Video presentation** | Accelerate presentation and compositing of frames decoded by ChezCat; codec implementation remains in-house. |
 
-These are recorded in the [roadmap](ROADMAP.md#performance--architecture), not
-implemented by this documentation. Keep improving the existing modular Rust
-application rather than introducing a rewrite or speculative framework.
+These planned capabilities are recorded in the
+[roadmap](ROADMAP.md#performance--architecture). Isolation and graphics backends
+build on the existing service, document and rendering boundaries.

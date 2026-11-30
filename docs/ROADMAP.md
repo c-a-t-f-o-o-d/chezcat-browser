@@ -6,7 +6,7 @@
 [![Development focus](https://img.shields.io/static/v1?label=Focus&message=Web%20compatibility&color=6d28d9)](#active--upcoming-milestones)
 [![Main source privacy and configuration](https://github.com/c-a-t-f-o-o-d/chezcat-browser/actions/workflows/offline.yml/badge.svg?branch=main&event=push)](https://github.com/c-a-t-f-o-o-d/chezcat-browser/actions/workflows/offline.yml)
 
-*An original browser, developed through shared web standards and usable browser capabilities.*
+*An original browser, developed through shared standards and usable browser capabilities.*
 
 [Releases](#release-horizon) · [Milestones](#active--upcoming-milestones) · [Architecture](#performance--architecture) · [Documentation](#verification-and-documentation)
 
@@ -26,7 +26,7 @@ Release downloads, verification and earlier versions are documented in [Releasin
 
 ## Active & Upcoming Milestones
 
-**Current priority: the HTML/XHTML document foundation.** Work is progressing across document identity, DOM operations, encoding and HTML parsing. The initial requirements/test baseline is verified; the remaining foundation packages have open implementation or integration requirements.
+**Current priority: the HTML/XHTML document foundation.** Native document identity, DOM operations, decoding and parsing provide the base for broader language, styling and platform support. The initial requirements/test baseline is verified; foundation implementation and integration remain incomplete.
 
 ### Active foundation sequence
 
@@ -41,7 +41,24 @@ Release downloads, verification and earlier versions are documented in [Releasin
 
 This sequence builds the shared document behavior needed by later browser capabilities. Existing partial implementations remain useful while the full contracts are completed; [feature contracts](FEATURE_CONTRACTS.md) summarize the expected product behavior.
 
-The broader CSS foundation program follows F14 and covers syntax, selectors, cascade, values, layout, painting, CSSOM and animation. Independent CSS improvements may proceed earlier; CSS needed by an HTML capability remains a prerequisite of that capability. JavaScript language/runtime coverage and the wider web platform retain their own requirements, including dependencies needed by the document foundation.
+The broader CSS foundation program follows F14. Shared syntax, stylesheet loading, selectors, cascade and values support later text, layout, painting and scrolling work; CSSOM and geometry connect those capabilities to scripts and animation. Required CSS and JavaScript interfaces may advance earlier when a document capability depends on them.
+
+### Language, rendering and platform priorities
+
+The following areas extend the existing implementation. Each needs its own standards coverage and browser integration; completing the document foundation does not complete the wider web platform.
+
+| Area | Development direction |
+| :--- | :--- |
+| **JavaScript and internationalization** | Expand syntax, built-ins, modules, asynchronous execution and native browser bindings; add locale-sensitive formatting and text operations. |
+| **CSS and layout** | Extend selectors, cascade, values, layout, generated content, scrolling, CSSOM, responsive features, animation and advanced presentation. |
+| **Text and fonts** | Develop international shaping, bidirectional and vertical text, font variations, advanced typography and additional original font decoders. |
+| **Graphics and structured documents** | Extend Canvas, SVG and mathematical layout with consistent geometry, resources and painting. Additional graphics APIs and XML transformation tools retain separate scope and verification requirements. |
+| **Storage and background execution** | Develop origin-scoped persistence, storage quotas, worker and service-worker lifecycles, caches and messaging. |
+| **Accessibility and input** | Connect accessible names, roles, ARIA, keyboard focus and text interaction to document state and Windows accessibility APIs. |
+| **Networking and security** | Broaden requests, response bodies and communication APIs while preserving origins, permissions, cancellation and trust boundaries. |
+| **Delivery and performance** | Add verified development downloads, recoverable installation and updates, representative measurements and the architecture work described below. |
+
+These are development priorities, not additional supported-feature claims. [Capabilities](CAPABILITIES.md) records current subsets and exclusions. Dependencies apply to the interfaces an operation needs; independent work can progress without waiting for every feature in a related area.
 
 ### Current product sequence
 
@@ -67,13 +84,13 @@ ChezCat uses an original Rust/std-only implementation with no third-party browse
 | **Performance baselines** | Planned measurements of representative page loading, rendering, input and memory use |
 | **Sandboxed content processes** | Planned after representative browser paths are repeatable, before sensitive everyday use |
 | **GPU compositing and presentation** | Planned, with software fallback and recovery requirements |
-| **Hardware video decoding** | Separate future decision; original software playback remains the active media direction |
+| **Media presentation and performance** | Improve original software decoding and decoded-frame presentation while preserving the in-house codec implementation |
 
 Current security boundaries remain required throughout development. Process isolation and GPU acceleration are not yet implemented.
 
 ## Delivery — Frequent Source, Verified Builds
 
-Implementation reaches public `main` through reviewed changes. Accepted milestones proceed to release preparation and source, package and download verification. A source update does not by itself create a new verified binary.
+Accepted milestones proceed to source, package and download verification. Development source can advance between releases; a source update does not by itself create a new verified binary.
 
 Commit-identified development downloads and Windows installation/update support remain planned. Published release assets retain their original source identity and verification record.
 
@@ -93,6 +110,6 @@ Partial implementation and historical test results do not establish complete sta
 
 ## Reference & Backlog
 
-Later work includes broader storage, workers and messaging; additional graphics, font and media capabilities; accessibility coverage; and installation/update support. Each area depends on the required browser foundations and its own scope and verification.
+The [program priorities](#language-rendering-and-platform-priorities) define the wider development scope. Specialized and experimental features need explicit scope, security and compatibility requirements before they can be advertised as supported.
 
 *The roadmap describes development direction. Dates and compatibility records document observations, not delivery promises.*
