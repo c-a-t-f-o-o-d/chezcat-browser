@@ -14,7 +14,7 @@
 
 | Read | For |
 | :--- | :--- |
-| 🗺️ **[Roadmap](ROADMAP.md)** | Development priorities, milestones and future architecture |
+| 🗺️ **[Roadmap](ROADMAP.md)** | Document foundations, language, rendering, platform priorities and future architecture |
 | 📋 **[Capabilities](CAPABILITIES.md)** | Implemented behavior and current limitations |
 | 🧪 **[Compatibility](COMPATIBILITY.md)** | Actual pinned application outcomes, separated by stage |
 | 🏗️ **[Architecture](ARCHITECTURE.md)** | Ownership, processes, resources and rendering boundaries |
@@ -54,14 +54,15 @@ preserves earlier deliveries and candidates.
 
 **The document foundation is the active development priority.** The
 [roadmap](ROADMAP.md#active-foundation-sequence) describes the HTML/XHTML sequence
-and broader CSS direction. The [standards and fixture inventory](HTML_FOUNDATION_COVERAGE.json)
-records reference inputs; it is not a current acceptance or completion report.
+and [wider language, rendering and platform work](ROADMAP.md#language-rendering-and-platform-priorities).
+The [standards and fixture inventory](HTML_FOUNDATION_COVERAGE.json) records
+reference inputs; it is not a current acceptance or completion report.
 
 ### Current reading path
 
 | Question | Read next |
 | :--- | :--- |
-| **What should become usable next?** | The [roadmap](ROADMAP.md) describes the document foundation, CSS direction and [P1–P6 browser capabilities](ROADMAP.md#current-product-sequence). |
+| **What should become usable next?** | The [roadmap](ROADMAP.md) connects document foundations, JavaScript, CSS, text, accessibility and platform APIs to the [P1–P6 browser capabilities](ROADMAP.md#current-product-sequence). |
 | **What has changed in the engine?** | [Capabilities](CAPABILITIES.md) for current contracts and limits; the [changelog](../CHANGELOG.md#0820-alpha4) for the release-line summary. |
 | **What has actually worked on a page?** | [Compatibility](COMPATIBILITY.md) records measured website, framework and original-fixture outcomes with their tested source identities. |
 | **Which build should I run?** | [Build instructions](BUILDING.md) for local development; the [current release record](RELEASING.md#current-verified-release) for verified downloads and exact source identity. |

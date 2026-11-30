@@ -84,12 +84,10 @@ privacy and configuration checks on the latest trusted push to main.
 
 ## Development highlights
 
-**Current development on `main`.** The HTML/XHTML document foundation is the
-active focus. Integrated work includes native document and node records, shared
-text decoding for documents, scripts and stylesheets, expanded exact UTF-16
-handling in DOM APIs and class lists, and HTML parser and fragment improvements.
-The [roadmap](docs/ROADMAP.md#active-foundation-sequence) describes the work ahead;
-the [capability matrix](docs/CAPABILITIES.md) records supported behavior and
+**The HTML/XHTML document foundation is the current priority.** Integrated source
+includes native document and node records, shared text decoding, exact UTF-16
+handling in supported DOM operations, and parser and fragment improvements.
+The [capability matrix](docs/CAPABILITIES.md) records the supported subsets and
 remaining limitations.
 
 *Published baseline: `0.82.0-alpha.4` · tagged source `122d0b7`.
@@ -97,43 +95,33 @@ The highlights below describe integrated capabilities; source builds from `main`
 can include newer changes than the published release. See the [changelog](CHANGELOG.md)
 for individual updates.*
 
-| State | Improvement | Evidence and boundary |
-| :--- | :--- | :--- |
-| ✅ **Merged** | **Async, generators and language primitives** | Expanded supported `await`/`yield` paths, async iteration, BigInt width conversion and UTF-16/RegExp behavior retain explicit syntax and work boundaries. |
-| ✅ **Merged** | **Templates and genuine DOM mutations** | Inert HTML/template clone, import, stamping and observers preserve node identities, edited controls and resource authority. [Selected component path](https://github.com/c-a-t-f-o-o-d/chezcat-browser/pull/416) |
-| ✅ **Merged** | **Native interfaces and author properties** | Range, event families, canonical descriptors and supported author prototypes extend real DOM behavior. Full native Custom Elements and Shadow DOM remain incomplete. |
-| ✅ **Merged** | **Native base URLs and relative resources** | [PR #429](https://github.com/c-a-t-f-o-o-d/chezcat-browser/pull/429): `Node.baseURI` follows admitted owner/document bases; an App fixture checks relative images, edited input and links. |
-| ✅ **Merged** | **Asynchronous requests and response bodies** | Finite main-document text XHR and original Headers/Response primitives; global Fetch, preflight, streaming and wider response cases remain gaps. |
-| ✅ **Merged** | **Shared CSS and SVG presentation** | Sizing math, viewport units, inline-flex, focus/hover, visibility/stacking and supported SVG CSS geometry/cascade/paint use shared layout and input paths. |
-| ✅ **Merged** | **Capacity and storage corrections** | Iterative flattening and checked compiler/runtime/DOM/resource storage remove selected independent count ceilings. Image, font, HTTP and media paths retain real format/output/work guards. |
-| ✅ **Merged** | **Faster development builds and test pages** | `build_dev.cmd` reuses incremental development artifacts; the home page adds test websites and original scenarios. Normal release optimization is preserved. |
+| Area | Integrated capabilities and boundaries |
+| :--- | :--- |
+| **JavaScript** | Supported async/await, generators, async iteration, BigInt and UTF-16/RegExp operations, with remaining syntax, built-in and host-API gaps. |
+| **Documents and DOM** | Native identity, templates, clone/import, mutations, observers, Range and event interfaces. XML parsing, native Custom Elements and Shadow DOM remain incomplete. |
+| **Requests and resources** | Main-document asynchronous text XHR, Headers/Response primitives and native base-URL handling. General Fetch, preflight, streams and broader response types remain incomplete. |
+| **Styles and presentation** | Supported sizing math, viewport units, flex layout, interaction states and SVG styling share the renderer and input paths. Full CSS and graphics coverage remain incomplete. |
 
-Earlier recorded **jQuery 4.0.0** app checks pass startup, trusted input and a timer update.
-Separate **Vue 2.7.16** and **Vue 3.5.45** apps pass mount, input and asynchronous
-updates. The pinned Bootstrap 5.3.9 dropdown passes trusted open, choice and close
-at 640 and 1280 px. Legacy jQuery stops during attribute detection, and ReactDOM
-stops before the component mounts. The scorecard identifies the build and last
-successful interaction for each app. [Compatibility records](docs/COMPATIBILITY.md)
-
-The previously reviewed signed-out YouTube check on `cad5f7c` shows a skeleton
-and reaches a script deadline during DOM traversal. PR #430 improves one original
-traversal fixture; a usable YouTube homepage or playback has not been demonstrated.
+The [compatibility report](docs/COMPATIBILITY.md) records measured framework and
+website results with their tested builds. Component tests and source changes do
+not establish a new application result.
 
 ### Active document foundation
 
-| Now | Product work retained | Wider programs |
-| :--- | :--- | :--- |
-| Build the [HTML/XHTML foundation](docs/ROADMAP.md#active-foundation-sequence): standard parsing, XML, DOM, elements, forms, editing, lifecycle and native components, with real integration. | Qualify shared DOM/components, layout/input, requests, history, resources/scrolling and original media through the [P1–P6 capability milestones](docs/ROADMAP.md#current-product-sequence). | Broader [CSS work](docs/ROADMAP.md#active--upcoming-milestones) follows F14. Full JavaScript coverage and wider media, isolation and GPU work remain incomplete. |
+The [foundation sequence](docs/ROADMAP.md#active-foundation-sequence) covers
+parsing, DOM, XML/XHTML, elements, forms, editing, lifecycle and native components.
+The [P1–P6 milestones](docs/ROADMAP.md#current-product-sequence) connect that work to
+usable documents, layout, requests, navigation, resources and original media.
 
-Milestone completion requires the relevant browser behavior and integrations to
-work together. Representative pages, including YouTube, provide source-bound
-compatibility evidence. The [standards and fixture inventory](docs/HTML_FOUNDATION_COVERAGE.json)
-records reference inputs, not completion results. Completing the document foundation
-will not imply that all HTML platform APIs, all websites or YouTube playback work.
+The wider [language, rendering and platform priorities](docs/ROADMAP.md#language-rendering-and-platform-priorities)
+include JavaScript/Intl, CSS, text and fonts, accessibility, storage, workers and
+communication. The broader CSS program follows the document foundation; required
+shared interfaces can advance earlier. Process isolation and GPU acceleration
+remain planned.
 
-**[Explore the roadmap →](docs/ROADMAP.md)** for major milestones, dependencies,
-and future direction. Isolation and GPU acceleration are planned,
-not implemented; they do not block the current compatibility work.
+Milestones require their browser behavior to work together. The
+[standards and fixture inventory](docs/HTML_FOUNDATION_COVERAGE.json) records
+reference inputs, not complete standards support or website compatibility.
 
 ---
 

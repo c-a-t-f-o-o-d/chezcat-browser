@@ -2,10 +2,8 @@
 
 [Home](../README.md) · [Roadmap](ROADMAP.md) · [Capabilities](CAPABILITIES.md) · [Compatibility](COMPATIBILITY.md)
 
-This page summarizes ChezCat's lasting behavior and security commitments.
-Completion requires the agreed normal, error, lifecycle and security cases;
-missing criteria cannot be hidden by reducing a contract after implementation.
-A shorter summary does not change those requirements.
+This page summarizes ChezCat's behavior and security requirements, including
+normal operation, errors, lifecycle transitions and resource boundaries.
 
 A contract is not a claim of complete implementation.
 [Capabilities](CAPABILITIES.md) describes supported subsets and exclusions;
@@ -31,6 +29,20 @@ publication where the contract requires atomicity. Refusal must preserve the
 specified existing state and allow recovery. Visible behavior is measured through
 actual layout, pixels, input and hit ownership. A model check, successful response
 or lack of script errors alone does not establish a working page.
+
+## Platform requirements
+
+The broader development program follows these requirements as support is added.
+They describe intended behavior, not current API availability.
+
+| Area | Required behavior |
+| :--- | :--- |
+| **Language and native bindings** | Syntax, built-ins and browser interfaces preserve observable conversion order, exceptions, property descriptors, receiver checks, realms and asynchronous ordering. Locale-sensitive operations use identified Unicode and locale data. |
+| **Documents and components** | Parsing, mutation, serialization and component lifecycles preserve document ownership, namespaces, live state and resource authority across HTML, XHTML and supported fragment contexts. |
+| **Text, layout and graphics** | Shaping, bidirectional text, layout, paint, scrolling and exposed geometry agree on the same content and coordinate spaces. Format and graphics support uses original implementations with explicit resource and error handling. |
+| **Storage and communication** | Origin, permissions, quotas and lifetime govern persistence, caches, workers and messages. Transactions, cancellation and shutdown preserve the specified state and prevent stale work from crossing owner boundaries. |
+| **Accessibility and interaction** | Native semantics, accessible names, roles, states and relationships reflect the current document. Keyboard focus, selection and platform accessibility operations remain consistent with rendered content and user input. |
+| **Security and isolation** | Origin checks, request policy, permissions, cryptographic validation and process boundaries preserve their own failure behavior. Adding an API does not bypass an existing trust boundary. |
 
 ## Contract directory
 
