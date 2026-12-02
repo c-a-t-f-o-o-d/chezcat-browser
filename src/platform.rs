@@ -17,6 +17,8 @@ mod keyboard_input;
 mod session_window;
 #[path = "platform_license.rs"]
 mod license_window;
+#[path = "platform_passwords.rs"]
+mod password_clipboard;
 
 pub fn license_prompt(
     script: Option<&std::path::Path>,

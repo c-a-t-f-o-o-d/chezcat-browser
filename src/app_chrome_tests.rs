@@ -214,6 +214,37 @@ fn compact_menu_scrolls_without_scrolling_the_page_and_reaches_history() {
 }
 
 #[test]
+fn grouped_menu_keeps_every_action_reachable_in_narrow_windows() {
+    let fixture = Fixture::new();
+    let mut app = fixture.app();
+    app.resize(280, 260);
+    app.key(0x46, false, false, true); // Alt+F
+    let (left, _, width, _) = app.menu_geometry();
+    assert!(left >= 0 && left + width <= app.width);
+
+    let mut visited = std::collections::BTreeSet::new();
+    for _ in 0..16 {
+        let id = app.chrome.menu_selected.expect("keyboard selection");
+        assert!(visited.insert(id), "each action appears once before wrapping");
+        let action = ChromeAction::MenuItem(id);
+        let (x, y, w, h) = app.chrome_rect(action).expect("selection stays visible");
+        assert!(x >= 0 && x + w <= app.width);
+        assert!(y >= BAR_HEIGHT && y + h <= app.height - FOOT_HEIGHT);
+        assert_eq!(app.chrome_hit(x + w / 2, y + h / 2), Some(action));
+        app.key(0x28, false, false, false); // Down
+    }
+    assert_eq!(visited, (0..16).collect());
+    assert_eq!(app.chrome.menu_selected, Some(0));
+    app.key(0x26, false, false, false); // Up wraps to About, beyond Passwords.
+    assert_eq!(app.chrome.menu_selected, Some(14));
+    app.key(0x21, false, false, false); // Page Up keeps the selection in view.
+    assert!(app.chrome_rect(ChromeAction::MenuItem(app.chrome.menu_selected.unwrap())).is_some());
+    app.key(0x22, false, false, false); // Page Down reaches the last group again.
+    assert_eq!(app.chrome.menu_selected, Some(14));
+    shot(&app, "menu-narrow-keyboard.ppm");
+}
+
+#[test]
 fn toolbar_and_menu_keyboard_focus_own_their_keys() {
     let fixture = Fixture::new();
     let mut app = fixture.app();

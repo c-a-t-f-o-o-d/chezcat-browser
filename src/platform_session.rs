@@ -342,10 +342,30 @@ pub(super) unsafe fn perform_request(route: Binding, origin: InputOwner, request
         PlatformAction::Paste => {
             read_clipboard(hwnd).map(|text| text.map(PlatformCompletion::Paste))
         }
+        PlatformAction::AuthenticatePassword { .. } if origin.inspector => {
+            Err("Password authentication belongs to the browser password manager.".into())
+        }
+        PlatformAction::AuthenticatePassword { .. } => {
+            retire_capture_for(route, Some(origin));
+            if !attached(route) { return; }
+            crate::password_security::authenticate(hwnd as isize)
+                .map(|accepted| accepted.then_some(PlatformCompletion::PasswordAuthenticated))
+        }
+        PlatformAction::CopyPassword(_) => {
+            Err("Password copy requires a current system-authentication result.".into())
+        }
     };
     match completion {
         Ok(Some(result)) if attached(route) => {
-            let _ = with_tab(origin, |app| app.complete_platform_request(request, result));
+            let followup = with_tab(origin, |app| app.complete_platform_request_with_action(request, result)).ok().flatten();
+            if let Some(PlatformAction::CopyPassword(text)) = followup {
+                if attached(route) {
+                    match password_clipboard::copy_password(hwnd, text.as_str()) {
+                        Ok(()) => { let _ = with_tab(origin, |app| app.status = "Password copied.".into()); },
+                        Err(error) => report(route, &error),
+                    }
+                }
+            }
         }
         Err(error) => report(route, &error),
         _ => {}
@@ -1488,6 +1508,7 @@ unsafe extern "system" fn procedure(
         }
         0x0008 | 0x001f => {
             let _ = edit(|b| b.ui.pointer_cancel(&mut b.session, window));
+            let _ = edit(|b| b.session.with_active(window, |app| app.hide_passwords()));
             INPUT.with(|r| r.borrow_mut().forget(hwnd as usize));
             reconcile_pointer_capture();
             InvalidateRect(hwnd, null(), 0);

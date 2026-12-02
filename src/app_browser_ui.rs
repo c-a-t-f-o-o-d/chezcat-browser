@@ -13,6 +13,8 @@ mod blocking_ui;
 mod bookmark_tree_ui;
 #[path="app_about.rs"]
 mod about;
+#[path = "app_password_ui.rs"]
+pub(super) mod password_ui;
 
 const ROW: i32 = 52;
 const PANEL_HEADER: i32 = 60;
@@ -20,6 +22,7 @@ const PANEL_FOOTER: i32 = 54;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action {
+    Password(password_ui::Command),
     About(about::Section),
     AboutText,
     AboutCopy,
@@ -75,6 +78,7 @@ enum Action {
     BookmarksOptions,
     AppearanceOptions,
     DownloadOptions,
+    PasswordsOptions,
     FolderRow(u32),
     NewFolder,
     FolderUp,
@@ -90,6 +94,7 @@ enum Action {
 
 #[derive(Clone, Copy)]
 enum PanelKind {
+    Passwords,
     About,
     Bookmarks,
     EditBookmark { index: Option<usize> },
@@ -153,6 +158,7 @@ pub(super) struct BrowserPanel {
     clear_range: crate::history::ClearRange,
     return_panel: Option<Box<BrowserPanel>>,
     about: Option<about::Contents>,
+    passwords: Option<password_ui::PasswordPanel>,
 }
 
 impl BrowserPanel {
@@ -195,6 +201,7 @@ impl BrowserPanel {
             clear_range: crate::history::ClearRange::Hour,
             return_panel: None,
             about: None,
+            passwords: None,
         }
     }
     pub(super) fn platform_state(&self)->PlatformPanelState {
@@ -202,6 +209,7 @@ impl BrowserPanel {
     }
     pub(super) fn platform_editor(&self)->Option<&Editor> {
         match self.focus {
+            Action::Password(command) => self.passwords.as_ref().and_then(|panel| panel.editor_ref(command)),
             Action::Title=>Some(&self.title),
             Action::Address|Action::Home|Action::RuleEntry=>Some(&self.address),
             Action::Zoom=>Some(&self.zoom),Action::LinkColor=>Some(&self.link_color),
@@ -211,6 +219,7 @@ impl BrowserPanel {
     }
     fn editor(&mut self) -> Option<&mut Editor> {
         match self.focus {
+            Action::Password(command) => self.passwords.as_mut().and_then(|panel| panel.editor(command)),
             Action::Title => Some(&mut self.title),
             Action::Address | Action::Home | Action::RuleEntry => Some(&mut self.address),
             Action::Zoom => Some(&mut self.zoom),
@@ -284,6 +293,9 @@ impl App {
     }
 
     fn attach_profile_view(&mut self, view: crate::profile::View) {
+        self.password_store = None;
+        self.password_offer = None;
+        self.close_browser_panel();
         self.cancel_pending();
         self.scripting = None;
         self.scripts_enabled = view.data().settings.javascript;
@@ -371,6 +383,7 @@ impl App {
 
     fn begin_browser_panel(&mut self, mut panel: BrowserPanel) {
         self.invalidate_platform_requests();
+        if !matches!(panel.kind, PanelKind::Passwords) { self.release_password_store(); }
         if panel.profile_revision.is_none() && matches!(panel.kind,
             PanelKind::Settings | PanelKind::BlockingRules | PanelKind::Bookmarks
             | PanelKind::EditBookmark { .. } | PanelKind::EditFolder { .. }
@@ -396,6 +409,7 @@ impl App {
     pub(super) fn close_browser_panel(&mut self) {
         self.invalidate_platform_requests();
         self.browser_panel = None;
+        self.release_password_store();
         self.drag = Drag::None;
         self.pending_surrogate = None;
         self.focus = Focus::Page;
@@ -1054,6 +1068,7 @@ impl App {
             return Vec::new();
         };
         let body = self.browser_body();
+        if matches!(panel.kind, PanelKind::Passwords) { return self.password_controls(body, panel); }
         if matches!(panel.kind,PanelKind::About) {return self.about_controls(body);}
         if matches!(
             panel.kind,
@@ -1085,6 +1100,7 @@ impl App {
             })
         };
         match panel.kind {
+            PanelKind::Passwords => {},
             PanelKind::About => {},
             PanelKind::Bookmarks | PanelKind::History => {
                 let history = matches!(panel.kind, PanelKind::History);
@@ -1484,6 +1500,7 @@ impl App {
     }
 
     fn browser_body_action(&self, action: Action) -> bool {
+        if matches!(action, Action::Password(_)) { return true; }
         if action==Action::AboutText {return true;}
         if action == Action::HistoryOptions {
             return self
@@ -1519,6 +1536,7 @@ impl App {
                 | Action::Destination
                 | Action::DestinationRow(_)
                 | Action::BookmarksOptions
+                | Action::PasswordsOptions
                 | Action::CurrentHome
                 | Action::BundledHome
                 | Action::SearchField
@@ -1562,6 +1580,9 @@ impl App {
         let Some(panel) = &self.browser_panel else {
             return Vec::new();
         };
+        if matches!(panel.kind, PanelKind::Passwords) {
+            return self.browser_controls().into_iter().filter(|c| c.enabled).map(|c| c.action).collect();
+        }
         if matches!(
             panel.kind,
             PanelKind::Bookmarks
@@ -1600,6 +1621,7 @@ impl App {
                 .collect();
         }
         let order: &[Action] = match panel.kind {
+            PanelKind::Passwords => &[],
             PanelKind::About => &[Action::About(about::Section::Build),Action::About(about::Section::License),Action::About(about::Section::Scope),Action::About(about::Section::Notices),Action::AboutText,Action::AboutCopy,Action::Close],
             PanelKind::EditFolder { .. }
             | PanelKind::FolderDestination
@@ -1643,6 +1665,7 @@ impl App {
                 Action::SearchEngine(crate::profile::SearchEngine::Bing),
                 Action::SearchEngine(crate::profile::SearchEngine::DuckDuckGo),
                 Action::SearchEngine(crate::profile::SearchEngine::None),
+                Action::PasswordsOptions,
                 Action::Apply,
                 Action::Cancel,
                 Action::Close,
@@ -1708,8 +1731,9 @@ impl App {
 
     fn browser_content_height(&self) -> i32 {
         match self.browser_panel.as_ref().map(|panel| panel.kind) {
+            Some(PanelKind::Passwords) => self.password_content_height(),
             Some(PanelKind::About) => self.browser_panel.as_ref().and_then(|p|p.about.as_ref()).map_or(0,|a|a.layout.height),
-            Some(PanelKind::Settings) => 1412,
+            Some(PanelKind::Settings) => 1488,
             Some(PanelKind::BlockingRules) => self.browser_body().h.max(272),
             Some(PanelKind::HistoryOptions) => 390,
             Some(PanelKind::HistoryClear) => 300,
@@ -1797,6 +1821,7 @@ impl App {
                 .download_folder
                 .ensure_visible(((body.w - 16) / 12).max(1) as usize);
         }
+        self.sync_password_panel();
     }
 
     fn browser_activate(&mut self, action: Action) {
@@ -1907,6 +1932,7 @@ impl App {
             }
             Action::Apply => self.apply_browser_settings(),
             Action::HistoryOptions => self.show_history_options(),
+            Action::PasswordsOptions => self.show_passwords(),
             Action::HistorySearch => self.show_history_search(),
             Action::ApplySearch => self.apply_history_search(),
             Action::HistoryClear => self.show_history_clear(),
@@ -1956,6 +1982,7 @@ impl App {
         shift: bool,
         alt: bool,
     ) -> PlatformAction {
+        if self.password_panel_open() { return self.password_key(key, ctrl, shift, alt); }
         if let Some(action)=self.about_key(key,ctrl,shift,alt) {return action;}
         if ctrl && alt {
             return PlatformAction::None;
@@ -2147,6 +2174,7 @@ impl App {
     }
 
     pub(super) fn browser_paste(&mut self, text: &str) {
+        if self.password_panel_open() { self.password_paste(text); return; }
         let Some(panel) = &mut self.browser_panel else {
             return;
         };
@@ -2164,6 +2192,7 @@ impl App {
     }
 
     pub(super) fn browser_cut_copied(&mut self, text: &str) {
+        if self.password_secret_focused() { return; }
         if let Some(editor) = self.browser_panel.as_mut().and_then(BrowserPanel::editor) {
             if editor.selected() == text {
                 editor.delete_selection();
@@ -2173,6 +2202,7 @@ impl App {
     }
 
     pub(super) fn browser_wheel(&mut self, delta: i32) {
+        if self.password_panel_open() { self.password_wheel(delta); return; }
         let count = if self
             .browser_panel
             .as_ref()
@@ -2299,6 +2329,7 @@ impl App {
             pressed
         });
         if let Some(pressed) = pressed.filter(|pressed| Some(*pressed) == action) {
+            if let Action::Password(command) = pressed { return self.password_activate(command); }
             if let Some(result)=self.browser_about_activation(pressed) {return result;}
             self.browser_activate(pressed);
         }
@@ -2307,6 +2338,7 @@ impl App {
 
     pub(super) fn browser_wants_hand(&self, x: i32, y: i32) -> bool {
         self.browser_action_at(x, y).is_some_and(|action| {
+            if let Action::Password(command) = action { return !command.is_field(); }
             !matches!(
                 action,
                 Action::AboutText
@@ -2326,6 +2358,7 @@ impl App {
     }
 
     pub(super) fn draw_browser_panel(&self, canvas: &mut Canvas) {
+        if self.password_panel_open() { self.draw_password_panel(canvas); return; }
         let Some(panel) = &self.browser_panel else {
             return;
         };
@@ -2367,6 +2400,7 @@ impl App {
             palette.border,
         );
         let title = match panel.kind {
+            PanelKind::Passwords => "Passwords",
             PanelKind::About => "About ChezCat",
             PanelKind::Bookmarks => "Settings / Bookmarks",
             PanelKind::EditFolder { id: None } => "New bookmark folder",
@@ -2383,6 +2417,7 @@ impl App {
             PanelKind::EditBookmark { .. } => "Edit bookmark",
         };
         let title_icon = match panel.kind {
+            PanelKind::Passwords => Icon::Key,
             PanelKind::About => Icon::Code,
             PanelKind::Bookmarks => Icon::Bookmarks,
             PanelKind::EditFolder { .. }
@@ -2484,6 +2519,7 @@ impl App {
             body.x, body.y, body.w, body.h,
         )));
         match panel.kind {
+            PanelKind::Passwords => {},
             PanelKind::About => self.paint_about(canvas,body,panel),
             PanelKind::Bookmarks
             | PanelKind::EditFolder { .. }

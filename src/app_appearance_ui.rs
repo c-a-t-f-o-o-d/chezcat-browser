@@ -63,6 +63,7 @@ impl App {
                 1054,
                 "Use the default Downloads folder",
             ),
+            (Action::PasswordsOptions, 1406, "Manage saved passwords"),
         ] {
             controls.push(Control {
                 action,

@@ -80,6 +80,20 @@ pub enum PlatformAction {
     CopyBuildInformation(String),
     Cut(String),
     Paste,
+    /// A one-shot operation on a selected native vault entry. No secret is
+    /// carried into the system dialog or granted to an unrelated continuation.
+    AuthenticatePassword { id: u64, operation: PasswordOperation },
+    /// Ephemeral clipboard result of one successful, still-current system
+    /// authentication. Its owned buffer is wiped when the request is dropped.
+    CopyPassword(browser_ui::password_ui::SecretText),
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PasswordOperation { Reveal, Copy, Edit, Fill }
+
+struct PasswordOffer {
+    candidate: crate::password_forms::Candidate,
+    request: u64,
+    expires: std::time::Instant,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Focus {
@@ -261,6 +275,8 @@ pub struct App {
     history_maintenance: Option<std::time::Instant>,
     history_closed: bool,
     browser_panel: Option<BrowserPanel>,
+    password_store: Option<crate::password_store::Store>,
+    password_offer: Option<PasswordOffer>,
     scripting: Option<crate::scripting::Page>,
     scripting_blocked: Option<String>,
     document_policy: crate::csp::PolicySet,
@@ -399,6 +415,8 @@ impl App {
             history_maintenance: None,
             history_closed: false,
             browser_panel: None,
+            password_store: None,
+            password_offer: None,
             scripting: None,
             scripting_blocked: None,
             document_policy: crate::csp::PolicySet::default(),
@@ -647,6 +665,7 @@ impl App {
                 .is_some_and(|page| page.has_host_tasks())
     }
     fn cancel_pending(&mut self) {
+        self.password_offer = None;
         self.suspend_media();
         if let Some(worker) = &self.worker {
             worker.cancel();
@@ -718,6 +737,8 @@ impl App {
         // clears its worker slot and retires the old script/resource queues.
         self.finish_ready_load_before_replacement();
         self.invalidate_platform_requests();
+        self.hide_passwords();
+        self.password_offer = None;
         self.suspend_media();
         self.cancel_script_requests();
         self.select_popup = None;
@@ -789,7 +810,8 @@ impl App {
     }
     pub fn poll_load(&mut self) -> bool {
         let changed = self.poll_load_once();
-        self.apply_script_scroll() || changed
+        let passwords_changed = self.poll_passwords();
+        self.apply_script_scroll() || changed || passwords_changed
     }
     fn poll_load_once(&mut self) -> bool {
         let pause_changed=if self.scripting.as_ref().is_some_and(|p|p.has_media_tasks()) {self.flush_embedded_video()} else {false};
@@ -1263,7 +1285,7 @@ impl App {
         true
     }
     pub fn home(&mut self) {
-        self.browser_panel = None;
+        self.close_browser_panel();
         if let Some(home) = self.profile.data().settings.home.clone() {
             match navigation::address(&home, &Location::home()) {
                 Ok(location) => self.navigate(location),
@@ -1626,6 +1648,7 @@ impl App {
     }
     fn commit(&mut self,location:Location,loaded:Loaded,images_pending:bool){
         self.invalidate_platform_requests();
+        self.hide_passwords();
         self.cancel_embedded_video();
         self.embedded_video=None;
         self.cancel_script_requests();
@@ -2291,6 +2314,7 @@ impl App {
                     return;
                 }
                 self.drag = Drag::None;
+                let password_candidate = self.capture_password_submission(owner, submitter, &submission);
                 self.start_network_request_with_policy(
                     submission.location,
                     NavigationKind::New,
@@ -2298,6 +2322,7 @@ impl App {
                     submission.request,
                     Some(self.document_policy.clone()),
                 );
+                self.queue_password_offer(password_candidate);
             }
             Err(error) => self.error(error),
         }

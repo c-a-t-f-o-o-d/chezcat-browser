@@ -45,6 +45,7 @@ tools still have their own roles and licensing obligations. See
 | Area | Current foundation |
 | :--- | :--- |
 | 🖥️ **Native browser shell** | Tabs, multiple windows, link context actions, address search, bookmarks, settings, optional history, downloads, and About/build identity. |
+| 🔑 **Local passwords** | A [native password manager](docs/PASSWORDS.md) with encrypted local storage, explicit save/fill, and Windows account verification before revealing or copying saved passwords. |
 | 🧩 **Web platform** | Original HTML/DOM, a bounded JavaScript interpreter, events, CSS layout, and software painting. Compatibility is growing through shared fixes. |
 | 🔐 **Networking and trust** | Original HTTP(S), TLS/certificate handling, memory-only session cookies, redirects, and explicit resource/CSP boundaries. |
 | 🖼️ **Images and fonts** | Original raster decoders, supported GIF/APNG/WebP animation, static/inline SVG slices and TrueType/WOFF1 fonts. The [format matrix](docs/CAPABILITIES.md#image-and-font-formats) records supported families and exclusions. |

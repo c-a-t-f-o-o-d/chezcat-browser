@@ -12,6 +12,8 @@
 //! <https://doi.org/10.6028/NIST.FIPS.197-upd1>
 //! <https://doi.org/10.6028/NIST.SP.800-38D>
 
+use std::sync::atomic::{compiler_fence, Ordering};
+
 pub const MAX_INPUT_BYTES: usize = 1024 * 1024;
 pub const TAG_BYTES: usize = 16;
 
@@ -211,6 +213,17 @@ pub(crate) struct Aes {
     rounds: usize,
 }
 
+impl Drop for Aes {
+    fn drop(&mut self) {
+        // Best effort for this owned schedule, not a guarantee that the compiler
+        // or CPU never created other copies in registers or stack storage.
+        for round_key in &mut self.round_keys {
+            unsafe { std::ptr::write_volatile(round_key, 0) };
+        }
+        compiler_fence(Ordering::SeqCst);
+    }
+}
+
 impl Aes {
     pub(crate) fn new(key: &[u8]) -> Result<Self, String> {
         if !matches!(key.len(), 16 | 32) {
@@ -234,15 +247,22 @@ impl Aes {
             }
             words[index] = words[index - key_words] ^ previous;
         }
-        let mut round_keys = [0u128; 15];
-        for (key, chunk) in round_keys.iter_mut().zip(words.as_chunks::<4>().0) {
+        let mut aes = Self { round_keys: [0u128; 15], rounds };
+        for (key, chunk) in aes.round_keys.iter_mut().zip(words.as_chunks::<4>().0) {
             let mut block = [0u8; 16];
             for (destination, word) in block.as_chunks_mut::<4>().0.iter_mut().zip(chunk) {
                 *destination = word.to_be_bytes();
             }
             *key = u128::from_le_bytes(block);
+            for byte in &mut block {
+                unsafe { std::ptr::write_volatile(byte, 0) };
+            }
         }
-        Ok(Self { round_keys, rounds })
+        for word in &mut words {
+            unsafe { std::ptr::write_volatile(word, 0) };
+        }
+        compiler_fence(Ordering::SeqCst);
+        Ok(aes)
     }
 
     pub(crate) fn encrypt(&self, block: &[u8; 16]) -> [u8; 16] {

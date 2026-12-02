@@ -6,27 +6,43 @@
 <title>ChezCat</title>
 <link rel="stylesheet" href="styles.css">
 <style>
-body { margin:0; color:#233747; background:#f2f5f7; font-size:16px; line-height:1.5; }
-main { max-width:1100px; margin:0 auto; padding:24px; }
-.hero { background:#0b153c; color:#fff3dc; padding:22px; margin-bottom:20px; }
-.brand { display:flex; align-items:center; flex-wrap:wrap; gap:18px; }
+/* The start page owns these colors; the workshop stylesheet stays independent. */
+body { margin:0; color:#e4ebf5; background:#0e1520; font-size:16px; line-height:1.5; }
+main { max-width:1100px; margin:0 auto; padding:28px; box-sizing:border-box; }
+.hero { background:#0b1220; color:#fff3dc; padding:28px; margin-bottom:20px; border:1px solid #2b3b50; border-radius:16px; }
+.brand { display:flex; align-items:center; flex-wrap:wrap; gap:24px; }
 .brand-logo { width:96px; height:96px; flex-shrink:0; }
 .brand-copy { flex:1 1 240px; min-width:0; }
 h1 { font-size:40px; margin:6px 0 8px; }
 h2 { font-size:24px; margin:0 0 12px; }
-h3 { font-size:20px; margin:0 0 10px; }
+h3 { font-size:20px; margin:0 0 12px; color:#fff3dc; }
 p { margin:8px 0 14px; }
-.eyebrow { color:#42c7bc; font-weight:bold; font-size:14px; }
+.eyebrow { color:#67d8c6; font-weight:bold; font-size:13px; letter-spacing:1px; }
 .sites { display:flex; flex-wrap:wrap; gap:16px; }
-.site-group { flex:1 1 280px; min-width:0; box-sizing:border-box; padding:18px; background:white; border:1px solid #d4e0e6; }
-a { color:#176e89; }
-.site-link { display:block; padding:9px 10px; margin:0 0 8px; background:#e7f0f4; border:1px solid #b4cbd7; }
-.small { color:#516878; font-size:14px; }
-.card { background:white; border:1px solid #d4e0e6; padding:20px; margin:20px 0; }
-.section-title { margin:28px 0 12px; }
-.quick-links a, .workshops a { display:inline-block; margin:4px 14px 4px 0; }
+.site-group { flex:1 1 280px; min-width:0; box-sizing:border-box; padding:20px; background:#162130; border:1px solid #2b3b50; border-radius:12px; }
+a { color:#8ce2d4; }
+a:hover { color:#c4f4eb; }
+a:focus-visible { outline:2px solid #67d8c6; outline-offset:3px; }
+.site-link { display:block; padding:11px 12px; margin:0 0 8px; background:#202e40; border:1px solid #33465c; border-radius:7px; text-decoration:none; }
+.site-link:hover { background:#293d50; border-color:#67d8c6; }
+.small { color:#adbed2; font-size:14px; }
+.card { background:#162130; border:1px solid #2b3b50; border-radius:12px; padding:24px; margin:20px 0; }
+.section-title { margin:32px 0 12px; }
+.quick-links { padding:0 0 8px; }
+.quick-links a { display:inline-block; margin:4px 8px 4px 0; padding:8px 12px; background:#202e40; border:1px solid #33465c; border-radius:18px; text-decoration:none; font-size:14px; }
+.quick-links a:hover { background:#293d50; border-color:#67d8c6; }
+.workshops a { display:inline-block; margin:4px 14px 4px 0; }
 .scenarios { padding-left:24px; }
 .scenarios li { margin:0 0 14px; }
+kbd { background:#202e40; color:#fff3dc; padding:2px 5px; border:1px solid #33465c; border-radius:4px; }
+@media (max-width:600px) {
+main { padding:16px; }
+.hero, .card { padding:20px; }
+.brand { gap:16px; }
+.brand-logo { width:80px; height:80px; }
+.brand-copy { flex-basis:180px; }
+h1 { font-size:34px; }
+}
 </style>
 </head>
 <body><main id="top">
@@ -34,22 +50,23 @@ a { color:#176e89; }
 <div class="brand">
 <img class="brand-logo" src="images/chezcat-icon.png" width="96" height="96" alt="ChezCat">
 <div class="brand-copy">
-<p class="eyebrow">BROWSE AND TEST</p>
+<p class="eyebrow">WELCOME TO CHEZCAT</p>
 <h1>ChezCat</h1>
-<p>A browser you can change. Pick a site, try a journey, and see what works.</p>
+<p>Pick a favorite, search the web, or explore something new.</p>
+<p class="small">Use the address bar to search or enter a web address.</p>
 </div>
 </div>
 </div>
 
 <nav class="quick-links" aria-label="Start page sections">
-<a href="#websites">Test websites</a>
+<a href="#websites">Explore the web</a>
 <a href="#scenarios">Test scenarios</a>
 <a href="#workshops">Local workshops</a>
 <a href="#connections">Local connections</a>
-<a href="#keys">Useful keys</a>
+<a href="#keys">Keyboard shortcuts</a>
 </nav>
 
-<h2 class="section-title" id="websites">Test websites</h2>
+<h2 class="section-title" id="websites">Explore the web</h2>
 <p>Start with a simple page, then try search, richer interfaces, media and browser checks. These are test targets; support and results vary by site and build.</p>
 <div class="sites">
 <section class="site-group">
@@ -162,12 +179,12 @@ a { color:#176e89; }
 </section>
 
 <section class="card" id="keys">
-<h2>Useful keys</h2>
-<p>Ctrl+L: address &nbsp; F5: reload &nbsp; Ctrl+F5: full reload &nbsp; Esc: stop loading</p>
-<p>Ctrl+F: find &nbsp; Ctrl+U: page source &nbsp; Ctrl+I: activity &nbsp; F12: inspector &nbsp; Ctrl+J: toggle JavaScript</p>
-<p>Ctrl+D: add bookmark &nbsp; Ctrl+B: bookmarks &nbsp; Ctrl+H: history &nbsp; Ctrl+comma: settings</p>
-<p>Ctrl+S: download page file &nbsp; Alt+click a link: download its file &nbsp; Download icon: recent downloads</p>
-<p class="small">The Menu icon or Alt+F opens Bookmarks, History and Settings. History starts off; enable recording and choose automatic cleanup in History settings. Saved data stays on this computer.</p>
+<h2>Keyboard shortcuts</h2>
+<p><kbd>Ctrl+L</kbd> Address &nbsp; <kbd>F5</kbd> Reload &nbsp; <kbd>Ctrl+F5</kbd> Full reload &nbsp; <kbd>Esc</kbd> Stop loading</p>
+<p><kbd>Ctrl+F</kbd> Find &nbsp; <kbd>Ctrl+U</kbd> Page source &nbsp; <kbd>Ctrl+I</kbd> Activity &nbsp; <kbd>F12</kbd> Inspector &nbsp; <kbd>Ctrl+J</kbd> Toggle JavaScript</p>
+<p><kbd>Ctrl+D</kbd> Add bookmark &nbsp; <kbd>Ctrl+B</kbd> Bookmarks &nbsp; <kbd>Ctrl+H</kbd> History &nbsp; <kbd>Ctrl+,</kbd> Settings</p>
+<p><kbd>Ctrl+S</kbd> Download page file &nbsp; <kbd>Alt+click</kbd> Download link &nbsp; Download icon: recent downloads</p>
+<p class="small">The Menu icon or <kbd>Alt+F</kbd> opens Bookmarks, History, Passwords and Settings. History starts off; enable recording and choose automatic cleanup in History settings. Saved data stays on this computer.</p>
 <p class="small">Alt+Left/Right or mouse side buttons move through history. Ctrl+plus/minus changes zoom; Ctrl+0 restores your default. Edit pages/start.html to change these links.</p>
 <p><a href="#top">Back to top</a></p>
 </section>

@@ -16,6 +16,7 @@
 | :--- | :--- |
 | 🗺️ **[Roadmap](ROADMAP.md)** | Document foundations, language, rendering, platform priorities and future architecture |
 | 📋 **[Capabilities](CAPABILITIES.md)** | Implemented behavior and current limitations |
+| 🔑 **[Passwords](PASSWORDS.md)** | Local saved sign-ins, system verification, storage protection and current limits |
 | 🧪 **[Compatibility](COMPATIBILITY.md)** | Actual pinned application outcomes, separated by stage |
 | 🏗️ **[Architecture](ARCHITECTURE.md)** | Ownership, processes, resources and rendering boundaries |
 | 🔨 **[Build guide](BUILDING.md)** | Prerequisites, acceptance, local builds and verification |

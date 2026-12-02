@@ -4,12 +4,12 @@
 use crate::paint::Canvas;
 use std::f32::consts::PI;
 
-pub const NAVY: u32 = 0x0b153c;
-pub const NAVY_LIGHT: u32 = 0x18284a;
+pub const NAVY: u32 = 0x0b1220;
+pub const NAVY_LIGHT: u32 = 0x1d2a3b;
 pub const CREAM: u32 = 0xfff3dc;
 pub const TEAL: u32 = 0x42c7bc;
 pub const TEAL_DARK: u32 = 0x167d78;
-pub const SURFACE: u32 = 0xf3f5f4;
+pub const SURFACE: u32 = 0xeef2f3;
 pub const CARD: u32 = 0xffffff;
 pub const BORDER: u32 = 0xd7e1e3;
 pub const INK: u32 = 0x182647;
@@ -18,7 +18,8 @@ pub const ERROR: u32 = 0xa63f48;
 pub const SELECTED: u32 = 0xdcefe9;
 pub const DISABLED: u32 = 0x60718b;
 
-/// Browser-owned surfaces. Webpage colors are kept separate from this palette.
+/// Browser-owned color roles. Keep new chrome colors here so theme choices can
+/// share the same controls without changing their layout or webpage colors.
 #[derive(Clone, Copy, Debug)]
 pub struct Palette {
     pub background: u32,
@@ -32,15 +33,20 @@ pub struct Palette {
     pub error: u32,
     pub chrome: u32,
     pub chrome_text: u32,
+    pub chrome_muted: u32,
+    pub chrome_hover: u32,
+    pub chrome_pressed: u32,
+    pub chrome_border: u32,
+    pub chrome_accent: u32,
 }
 
 impl Palette {
     pub fn new(dark: bool) -> Self {
         if dark {
             Self {
-                background: 0x0d1424,
-                panel: 0x151f33,
-                panel_alt: 0x1d2b42,
+                background: 0x0e1520,
+                panel: 0x162130,
+                panel_alt: 0x202e40,
                 foreground: 0xe4ebf5,
                 muted: 0x9cacc4,
                 border: 0x354761,
@@ -49,6 +55,11 @@ impl Palette {
                 error: 0xffa0a4,
                 chrome: NAVY,
                 chrome_text: CREAM,
+                chrome_muted: 0xa2b2c7,
+                chrome_hover: NAVY_LIGHT,
+                chrome_pressed: 0x20504c,
+                chrome_border: 0x2b3b50,
+                chrome_accent: TEAL,
             }
         } else {
             Self {
@@ -63,6 +74,11 @@ impl Palette {
                 error: ERROR,
                 chrome: NAVY,
                 chrome_text: CREAM,
+                chrome_muted: 0xa2b2c7,
+                chrome_hover: NAVY_LIGHT,
+                chrome_pressed: 0x20504c,
+                chrome_border: 0x2b3b50,
+                chrome_accent: TEAL,
             }
         }
     }
@@ -82,6 +98,8 @@ pub enum Icon {
     Bookmarked,
     Bookmarks,
     History,
+    Key,
+    Info,
     Settings,
     Plus,
     Minus,
@@ -391,6 +409,18 @@ pub fn icon(
             g.arc(0, (12.5, 12.0), 7.6, -130.0, 153.0);
             g.path(1, &[(3.5, 4.5), (3.5, 9.2), (8.2, 9.2)]);
             g.path(0, &[(12.5, 7.5), (12.5, 12.0), (16.0, 14.0)]);
+        }
+        Icon::Key => {
+            g.circle(0, 8.0, 8.0, 4.5, 1.85);
+            g.path(0, &[(11.3, 11.3), (20.0, 20.0)]);
+            g.path(1, &[(15.1, 15.1), (17.5, 12.7)]);
+            g.path(1, &[(18.0, 18.0), (20.4, 15.6)]);
+        }
+        Icon::Info => {
+            g.circle(0, 12.0, 12.0, 8.5, 1.85);
+            g.line(1, (12.0, 6.7), (12.0, 7.0), 2.1);
+            g.path(0, &[(10.0, 10.7), (12.0, 10.7), (12.0, 17.0)]);
+            g.path(0, &[(9.5, 17.0), (14.5, 17.0)]);
         }
         Icon::Settings => {
             g.circle(0, 12.0, 12.0, 6.7, 1.85);
