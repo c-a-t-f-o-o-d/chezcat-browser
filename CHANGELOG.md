@@ -20,6 +20,11 @@
 - Deepened the native toolbar and bundled homepage colors, preserved the ChezCat
   logo, and grouped menu commands with responsive label/shortcut spacing and
   consistent hover, pressed and keyboard-focus states.
+- Enlarged the native new-tab button's plus icon with a rounded outline and
+  hover/pressed feedback, including compact window layouts.
+- Fixed native link clicks on pages with hover styling so completed clicks
+  retain their original target through dispatch. Fragment navigation, middle
+  clicks and small pointer movements retain the same guarded click behavior.
 - Added a native local password manager with manual management and explicit
   save/update/fill actions. Each new profile vault generates an independent AES-256-GCM
   key protected by Windows current-user DPAPI. Saved-password access requires a

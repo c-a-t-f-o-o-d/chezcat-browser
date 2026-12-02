@@ -30,7 +30,7 @@ RETIRED_DOC_PATHS={'docs/'+name.casefold() for name in (
  'CSS_FOUNDATION_PLAN.md','CSS_FOUNDATION_COVERAGE.json','CSS_STANDARDS_INVENTORY.json',
  'FEATURE_CONTRACTS_DETAIL.md','HTML_FOUNDATION_PLAN.md')}
 # Retired documents may remain only in this already-published ancestry.
-RETIRED_DOC_HISTORY_REVISION='8bbd41a76b501d323def28a28d06d59cde9d0bf8'
+RETIRED_DOC_HISTORY_REVISION='e9e790d1760ab3745a6db51f868615fa31ac48df'
 PUBLIC_LICENSE_FILES={'CHANGES-1.1.md','CONTRIBUTOR_AGREEMENT.md'}
 PUBLIC_TOOL_DATA_FILES={'compatibility_cases.json','date_review_cases_040.json',
  'object_spread_review_cases_040.json','operator_supplement_cases_041.json',

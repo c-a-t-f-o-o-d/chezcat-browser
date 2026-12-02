@@ -53,6 +53,59 @@ fn session_ui_composites_the_real_app_once_and_readonly_observation_enqueues_no_
 }
 
 #[test]
+fn session_ui_new_tab_icon_is_visible_at_normal_and_compact_widths() {
+    let (mut session, mut ui, window, _) = setup(App::new());
+    for (width, height, name) in [
+        (900, 700, "new-tab-wide.ppm"),
+        (210, 130, "new-tab-narrow.ppm"),
+    ] {
+        ui.resize(&mut session, window, width, height).unwrap();
+        let geometry = ui.geometry(&session, window).unwrap();
+        let (_, rect) = geometry.controls.iter().find(|(hit, _)| *hit == Hit::New).unwrap();
+        assert_eq!((rect.right - rect.left, rect.bottom - rect.top), (28, 24));
+        let frame = ui.frame(&session, window).unwrap();
+        let foreground = session.observe_active(window, |app| app.browser_palette().chrome_text).unwrap();
+        let mut ink = Vec::new();
+        for y in rect.top..rect.bottom {
+            for x in rect.left..rect.right {
+                let pixel = frame.pixels[y as usize * frame.width + x as usize];
+                let distance: u32 = [0, 8, 16].into_iter()
+                    .map(|shift| ((pixel >> shift) & 255).abs_diff((foreground >> shift) & 255)).sum();
+                if distance < 100 {
+                    ink.push((x, y));
+                }
+            }
+        }
+        // A full-sized cross is visibly larger than the old five-pixel text
+        // glyph, while remaining entirely inside the existing click target.
+        let left = ink.iter().map(|p| p.0).min().expect("visible new-tab icon");
+        let right = ink.iter().map(|p| p.0).max().unwrap();
+        let top = ink.iter().map(|p| p.1).min().unwrap();
+        let bottom = ink.iter().map(|p| p.1).max().unwrap();
+        assert!(right - left >= 12 && bottom - top >= 12);
+        if let Some(folder) = std::env::var_os("CHEZCAT_CHROME_SHOTS") {
+            use std::io::Write;
+            let folder = PathBuf::from(folder);
+            fs::create_dir_all(&folder).unwrap();
+            let mut file = std::io::BufWriter::new(fs::File::create(folder.join(name)).unwrap());
+            write!(file, "P6\n{} {}\n255\n", frame.width, frame.height).unwrap();
+            for pixel in &frame.pixels {
+                file.write_all(&[(pixel >> 16) as u8, (pixel >> 8) as u8, *pixel as u8]).unwrap();
+            }
+        }
+    }
+    let point = control(&ui, &session, window, Hit::New);
+    let before = session.tab_count();
+    ui.pointer_down(&mut session, window, point.0, point.1, false).unwrap();
+    assert_eq!(session.tab_count(), before, "press alone does not create a tab");
+    ui.pointer_up(&mut session, window, point.0, point.1).unwrap();
+    assert_eq!(session.tab_count(), before + 1);
+    session.observe_active(window, |app| assert!(matches!(app.focus, Focus::Address))).unwrap();
+    ui.key_event(&mut session, window, key(0x54, true, false, true)).unwrap();
+    assert_eq!(session.tab_count(), before + 2, "Ctrl+T retains the same new-tab action");
+}
+
+#[test]
 fn session_ui_controls_preserve_original_page_forms_vm_scroll_and_back_history(){
     let temp=Temp::new();let a=temp.page("one.html","One");let b=temp.page("two.html","Two");let later=temp.page("later.html","Later");let mut app=App::new();open(&mut app,&a,"One");let(mut session,mut ui,window,one)=setup(app);
     edit(&mut ui,&mut session,window,one,"edited one");let p=point(&session,one,"change");tap(&mut ui,&mut session,window,p);

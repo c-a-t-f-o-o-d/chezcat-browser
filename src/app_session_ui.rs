@@ -132,7 +132,21 @@ impl SessionUi {
                 canvas.text(rect.left+7,(STRIP_HEIGHT-GLYPH_HEIGHT)/2,&title,1,if active{palette.foreground}else{palette.chrome_text});canvas.set_clip(None);
             },
             Hit::Close(_)=>{if window.hover==Some(*hit){canvas.fill_rect(rect.left,rect.top,rect.right-rect.left,rect.bottom-rect.top,palette.error);}canvas.text(rect.left+5,rect.top+4,"x",1,palette.chrome_text);},
-            Hit::New=>{if window.hover==Some(*hit){canvas.fill_rect(rect.left,rect.top,rect.right-rect.left,rect.bottom-rect.top,palette.panel_alt);}canvas.text(rect.left+9,rect.top+7,"+",1,palette.chrome_text);},
+            Hit::New=>{
+                let width=rect.right-rect.left;let height=rect.bottom-rect.top;
+                let hover=window.hover==Some(*hit);
+                let pressed=window.press.as_ref().is_some_and(|press|
+                    matches!(press.target,Target::Strip(Hit::New,_))&&!press.moved);
+                let background=if pressed{palette.chrome_pressed}else if hover{palette.chrome_hover}else{palette.chrome};
+                ui::rounded_rect(&mut canvas,(rect.left,rect.top,width,height),6.0,background);
+                ui::rounded_border(&mut canvas,(rect.left,rect.top,width,height),6.0,1.0,
+                    if hover{palette.chrome_accent}else{palette.chrome_border});
+                let size=24.min(width).min(height);
+                canvas.set_clip(Some(*rect));
+                ui::icon(&mut canvas,ui::Icon::Plus,rect.left+(width-size)/2,
+                    rect.top+(height-size)/2,size,palette.chrome_text,palette.chrome_accent);
+                canvas.set_clip(None);
+            },
         }}Ok(canvas)
     }
     fn route(window:WindowId,tab:TabId,app:&mut crate::app::App,action:PlatformAction)->Option<RoutedRequest>{

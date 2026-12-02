@@ -71,7 +71,9 @@ impl App {
     }
     /// Middle input is anchor-only; it never enters primary controls/media/text.
     pub(crate) fn middle_anchor_down(&mut self,x:i32,y:i32)->Option<AnchorHit>{
-        self.pointer_cancel();self.invalidate_platform_requests();self.anchor_hit(x,y,1)
+        self.pointer_cancel();self.invalidate_platform_requests();
+        self.hover_point=Some((x,y));self.refresh_native_hover();
+        self.anchor_hit(x,y,1)
     }
     pub(crate) fn anchor_hit_valid(&self,hit:&AnchorHit,x:i32,y:i32,dragged:bool,button:u8)->bool{
         !dragged&&(i64::from(x)-i64::from(hit.x)).abs()<=4&&(i64::from(y)-i64::from(hit.y)).abs()<=4
@@ -144,7 +146,10 @@ impl App {
             if self.anchor_hit_valid(&hit,x,y,moved,input.button) {
                 let page_y=y-self.content_top()+self.scroll;
                 self.observe_link_hit(x,y,page_y,Some(hit.node),true);
-                self.pointer_cancel();
+                // A completed press ends its drag but retains the pointer's
+                // hover. Cancellation would remove :hover, rebuild layout and
+                // invalidate this already-checked geometry before dispatch.
+                self.cancel_bookmark_pointer();self.drag=Drag::None;
                 let default=match self.activate_anchor(hit,x,y,false,input) {
                     Ok(default)=>Some(default),
                     Err(error)=>{self.anchor_default_error(error);None},
