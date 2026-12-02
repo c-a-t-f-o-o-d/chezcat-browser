@@ -394,3 +394,165 @@ fn replacing_a_long_address_by_clicking_shows_the_first_character_after_repaint(
         "editing alone does not navigate"
     );
 }
+
+#[test]
+fn address_zoom_steps_reset_limits_and_cancellation_preserve_the_page() {
+    let fixture = Fixture::new();
+    let mut app = fixture.app();
+    app.resize(1100, 760);
+    let location = app.location.clone();
+    app.focus_address();
+    app.address.set("https://example.test/unsubmitted");
+    for _ in 0..3 { click(&mut app, ChromeAction::ZoomIn); }
+    assert!((app.zoom - 1.3).abs() < 0.0001);
+    assert_eq!(app.location, location);
+    assert_eq!(app.address.text(), "https://example.test/unsubmitted");
+    shot(&app, "address-zoom-130.ppm");
+    click(&mut app, ChromeAction::ZoomOut);
+    assert!((app.zoom - 1.2).abs() < 0.0001);
+    click(&mut app, ChromeAction::ZoomReset);
+    assert_eq!(app.zoom, 1.0);
+
+    let plus = center(&app, ChromeAction::ZoomIn);
+    let minus = center(&app, ChromeAction::ZoomOut);
+    app.pointer_down(plus.0, plus.1, false);
+    app.pointer_up(minus.0, minus.1);
+    assert_eq!(app.zoom, 1.0, "release on another button cancels");
+    app.pointer_down(plus.0, plus.1, false);
+    app.resize(1050, 760);
+    app.pointer_up(plus.0, plus.1);
+    assert_eq!(app.zoom, 1.0, "resize retires the captured control");
+    let plus = center(&app, ChromeAction::ZoomIn);
+    app.pointer_down(plus.0, plus.1, false);
+    app.pointer_cancel();
+    app.pointer_up(plus.0, plus.1);
+    assert_eq!(app.zoom, 1.0, "capture cancellation does not zoom");
+
+    app.set_zoom(f32::MAX);
+    assert_eq!(app.zoom, 3.0);
+    assert!(!app.chrome_enabled(ChromeAction::ZoomIn));
+    click(&mut app, ChromeAction::ZoomIn);
+    assert_eq!(app.zoom, 3.0);
+    app.set_zoom(-f32::MAX);
+    assert_eq!(app.zoom, 0.5);
+    assert!(!app.chrome_enabled(ChromeAction::ZoomOut));
+    click(&mut app, ChromeAction::ZoomOut);
+    assert_eq!(app.zoom, 0.5);
+    for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        app.set_zoom(invalid);
+        assert_eq!(app.zoom, 0.5, "nonfinite input is refused");
+    }
+    let mut data = app.profile.data().clone();
+    data.settings.default_zoom = 125;
+    app.profile.save(data).unwrap();
+    click(&mut app, ChromeAction::ZoomReset);
+    assert_eq!(app.zoom, 1.25);
+    app.key(0xbb, true, false, false);
+    assert!((app.zoom - 1.35).abs() < 0.0001);
+    app.key(0xbd, true, false, false);
+    assert_eq!(app.zoom, 1.25);
+    assert_eq!(app.location, location);
+}
+
+#[test]
+fn responsive_address_controls_do_not_overlap_text_or_each_other() {
+    use ChromeAction::*;
+    let fixture = Fixture::new();
+    let mut app = fixture.app();
+    let actions = [Back, Forward, Reload, Home, ZoomOut, ZoomReset, ZoomIn, Bookmark, Downloads, Menu];
+    for width in [1280, 1100, 800, 799, 680, 608, 607, 560, 559, 492, 491, 480, 420, 392, 391, 320, 210, 160, 100, 40, 32, 1] {
+        app.resize(width, 480);
+        let (text_x, text_width) = app.address_rect();
+        let shell = app.address_shell_rect();
+        if app.chrome_rect(ZoomIn).is_some() {
+            assert!(text_width >= 192, "inline zoom must leave readable address text");
+        }
+        let mut boxes = Vec::new();
+        for action in actions {
+            if let Some((x, y, w, h)) = app.chrome_rect(action) {
+                assert!(x >= 0 && x + w <= width && y >= 0 && y + h <= BAR_HEIGHT, "{width}: {action:?}");
+                assert_eq!(app.chrome_hit(x + w / 2, y + h / 2), Some(action));
+                assert!(text_width == 0 || x + w <= text_x || x >= text_x + text_width, "{width}: {action:?} covers editable address");
+                for (other, left, right) in &boxes {
+                    assert!(x + w <= *left || x >= *right, "{width}: {action:?} overlaps {other:?}");
+                }
+                boxes.push((action, x, x + w));
+                if matches!(action, ZoomOut | ZoomReset | ZoomIn | Bookmark) {
+                    assert!(x >= shell.0 && x + w <= shell.0 + shell.2);
+                }
+            }
+        }
+        assert!(app.chrome_rect(Menu).is_some(), "menu fallback remains visible");
+        let _ = app.draw();
+        app.open_menu(true);
+        let _ = app.draw();
+        app.key(0x1b, false, false, false);
+        assert!(!app.menu);
+    }
+    app.resize(1100, 760);
+    app.focus_address();
+    app.key(0x09, false, false, false);
+    assert_eq!(app.chrome.focus, Some(ZoomOut));
+    app.key(0x09, false, false, false);
+    assert_eq!(app.chrome.focus, Some(ZoomReset));
+    app.key(0x09, false, false, false);
+    assert_eq!(app.chrome.focus, Some(ZoomIn));
+    app.key(0x09, false, false, false);
+    assert_eq!(app.chrome.focus, Some(Bookmark));
+    app.focus_chrome(ZoomIn);
+    let zoom_before_resize = app.zoom;
+    app.resize(320, 480);
+    assert_eq!(app.chrome.focus, Some(Menu), "a hidden action transfers focus to the visible menu");
+    app.key(0x0d, false, false, false);
+    assert!(app.menu);
+    assert_eq!(app.zoom, zoom_before_resize, "Enter must not activate the hidden zoom button");
+    app.key(0x1b, false, false, false);
+    app.focus_address();
+    app.key(0x09, false, false, false);
+    assert_eq!(app.chrome.focus, Some(Bookmark), "hidden zoom controls are skipped");
+    shot(&app, "address-compact-320.ppm");
+    app.resize(420, 480);
+    shot(&app, "address-compact-420.ppm");
+}
+
+#[test]
+fn cat_bookmark_star_tracks_the_displayed_page_and_keeps_existing_edit_action() {
+    let fixture = Fixture::new();
+    let mut app = fixture.app();
+    app.resize(1100, 760);
+    let original = app.location.clone();
+    let mut data = app.profile.data().clone();
+    data.settings.dark_mode = true;
+    app.profile.save(data).unwrap();
+    assert!(!app.current_bookmarked());
+    shot(&app, "address-star-unsaved.ppm");
+    click(&mut app, ChromeAction::Bookmark);
+    assert!(app.browser_panel.is_some(), "empty star opens the bookmark editor");
+    assert!(app.profile.data().bookmarks.is_empty(), "opening the editor alone does not save");
+    app.key(0x1b, false, false, false);
+    let mut data = app.profile.data().clone();
+    data.bookmarks.push(crate::profile::Bookmark {
+        title: "Saved home".into(), url: original.display(), folder: 0, order: 1,
+    });
+    app.profile.save(data).unwrap();
+    assert!(app.current_bookmarked());
+    app.focus_address();
+    app.address.set("https://example.test/unsubmitted");
+    assert!(app.current_bookmarked(), "the indicator follows the shown document, not edited text");
+    app.focus = Focus::Page;
+    app.chrome.hover = None;
+    shot(&app, "address-star-saved.ppm");
+    click(&mut app, ChromeAction::Bookmark);
+    assert!(app.browser_panel.is_some(), "saved star opens the existing bookmark for editing");
+    assert_eq!(app.profile.data().bookmarks.len(), 1);
+    assert_eq!(app.location, original);
+    app.key(0x1b, false, false, false);
+    app.open(&fixture.file("unbookmarked.html", "<title>Another page</title><p>Another destination</p>"));
+    assert!(!app.current_bookmarked());
+    app.history_move(-1);
+    assert!(app.current_bookmarked(), "back navigation restores saved-page state");
+    let mut data = app.profile.data().clone();
+    data.bookmarks.clear();
+    app.profile.save(data).unwrap();
+    assert!(!app.current_bookmarked());
+}

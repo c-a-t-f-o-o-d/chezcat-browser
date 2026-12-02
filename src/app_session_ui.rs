@@ -4,7 +4,7 @@ use super::{Session,TabId,WindowId,LinkDisposition};
 use crate::app::anchor::{AnchorHit,AnchorContext,AnchorContextOrigin,AnchorDefault,OwnedLinkTarget};
 use std::rc::Rc;
 use crate::app::{PlatformAction,PlatformRequest};
-use crate::paint::{Canvas,ClipRect,GLYPH_HEIGHT};
+use crate::paint::{Canvas,ClipRect,GLYPH_ADVANCE,GLYPH_HEIGHT};
 use crate::scripting::{KeyboardInput,AnchorMouseInput};
 use crate::ui;
 
@@ -12,6 +12,11 @@ pub const STRIP_HEIGHT:i32=32;
 const MAX_WINDOWS:usize=8;
 const MIN_TAB:i32=72;
 const MAX_TAB:i32=192;
+const STRIP_PADDING:i32=4;
+const TAB_GAP:i32=4;
+const TAB_TEXT_SCALE:i32=2;
+const NEW_TAB_WIDTH:i32=28;
+const NEW_TAB_GAP:i32=4;
 #[derive(Default)]
 pub struct Outcome {
     pub request:Option<RoutedRequest>,pub opened:Option<(WindowId,TabId)>,pub closed:Option<WindowId>,
@@ -44,7 +49,8 @@ pub struct SessionUi {windows:Vec<Window>,logical_active:Option<WindowId>}
 impl SessionUi {
     pub fn new()->Self{Self::default()}
     fn index(&self,id:WindowId)->Result<usize,String>{self.windows.iter().position(|window|window.id==id).ok_or_else(||"This browser window has no UI binding.".into())}
-    fn visible(width:i32,total:usize)->usize{let room=(width-40).max(0);if room==0{0}else{((room/MIN_TAB).max(1)as usize).min(total)}}
+    fn tab_room(width:i32)->i32{(width-STRIP_PADDING*2-NEW_TAB_WIDTH-NEW_TAB_GAP).max(0)}
+    fn visible(width:i32,total:usize)->usize{let room=Self::tab_room(width);if room==0{0}else{(((room+TAB_GAP)/(MIN_TAB+TAB_GAP)).max(1)as usize).min(total)}}
     fn first_with_active(first:usize,total:usize,visible:usize,position:Option<usize>)->usize{
         let mut first=first.min(total.saturating_sub(visible));
         if let Some(position)=position {
@@ -60,12 +66,18 @@ impl SessionUi {
         }
         let token=Token{window:id,members,active,width:window.width,height:window.height,first,revision:window.revision};
         let mut controls=Vec::new();controls.try_reserve_exact(visible.saturating_mul(2).saturating_add(1)).map_err(|_|"Cannot reserve tab strip controls.")?;
-        let plus_width=28.min(window.width).max(1);let plus_x=(window.width-plus_width-4).max(0);
-        let room=(plus_x-4).max(0);let tab_width=if visible==0{0}else{(room/visible as i32).clamp(1,MAX_TAB)};
+        // Reserve the new-tab control before sizing tabs, but place it beside
+        // the visible group instead of leaving it at the far window edge.
+        let plus_width=NEW_TAB_WIDTH.min(window.width).max(1);
+        let plus_limit=(window.width-plus_width-STRIP_PADDING).max(0);
+        let gaps=visible.saturating_sub(1)as i32*TAB_GAP;
+        let tab_width=if visible==0{0}else{((Self::tab_room(window.width)-gaps)/visible as i32).clamp(1,MAX_TAB)};
+        let tabs_right=STRIP_PADDING+visible as i32*tab_width+gaps;
+        let plus_x=if visible==0{STRIP_PADDING.min(plus_limit)}else{(tabs_right+NEW_TAB_GAP).min(plus_limit)};
         for(index,tab)in token.members.iter().skip(first).take(visible).enumerate(){
-            let x=4+index as i32*tab_width;let rect=ClipRect::new(x,3,tab_width,STRIP_HEIGHT-4).intersect(ClipRect::new(0,0,plus_x,STRIP_HEIGHT.min(window.height)));
+            let x=STRIP_PADDING+index as i32*(tab_width+TAB_GAP);let rect=ClipRect::new(x,3,tab_width,STRIP_HEIGHT-6).intersect(ClipRect::new(0,0,(plus_x-NEW_TAB_GAP).max(0),STRIP_HEIGHT.min(window.height)));
             if rect.right<=rect.left||rect.bottom<=rect.top{continue;}controls.push((Hit::Select(*tab),rect));
-            if rect.right-rect.left>=28 {controls.push((Hit::Close(*tab),ClipRect::new(rect.right-21,7,18,18).intersect(rect)));}
+            if rect.right-rect.left>=28 {controls.push((Hit::Close(*tab),ClipRect::new(rect.right-24,7,18,18).intersect(rect)));}
         }
         let plus=ClipRect::new(plus_x,4,plus_width,24).intersect(ClipRect::new(0,0,window.width,window.height));
         if plus.right>plus.left&&plus.bottom>plus.top{controls.push((Hit::New,plus));}
@@ -123,15 +135,33 @@ impl SessionUi {
         canvas.fill_rect(0,0,window.width,STRIP_HEIGHT,palette.chrome);
         for(hit,rect)in &geometry.controls{match hit{
             Hit::Select(tab)=>{
-                let active=geometry.token.active==Some(*tab);let hover=window.hover==Some(*hit);
-                let color=if active{palette.panel}else if hover{palette.panel_alt}else{palette.chrome};
-                canvas.fill_rect(rect.left,rect.top,rect.right-rect.left,rect.bottom-rect.top,color);
-                if active{canvas.fill_rect(rect.left,STRIP_HEIGHT-2,rect.right-rect.left,2,palette.accent);}
+                let active=geometry.token.active==Some(*tab);let hover=window.hover==Some(*hit)||window.hover==Some(Hit::Close(*tab));
+                let pressed=window.press.as_ref().is_some_and(|press|
+                    matches!(press.target,Target::Strip(Hit::Select(pressed),_)if pressed==*tab)&&!press.moved);
+                let color=if pressed{palette.chrome_pressed}else if active||hover{palette.chrome_hover}else{palette.chrome};
+                let bounds=(rect.left,rect.top,rect.right-rect.left,rect.bottom-rect.top);
+                canvas.set_clip(Some(*rect));
+                ui::rounded_rect(&mut canvas,bounds,7.0,color);
+                ui::rounded_border(&mut canvas,bounds,7.0,1.0,if hover{palette.chrome_accent}else{palette.chrome_border});
+                if active{ui::rounded_rect(&mut canvas,(rect.left+8,rect.bottom-3,(rect.right-rect.left-16).max(0),2),1.0,palette.chrome_accent);}
                 let title=session.observe_tab(*tab,|app|{let title=&app.document.title;if title.is_empty(){"New tab".into()}else{title.chars().take(80).collect::<String>()}})?;
-                let clip=ClipRect::new(rect.left+7,rect.top,((rect.right-rect.left)-31).max(0),rect.bottom-rect.top).intersect(*rect);canvas.set_clip(Some(clip));
-                canvas.text(rect.left+7,(STRIP_HEIGHT-GLYPH_HEIGHT)/2,&title,1,if active{palette.foreground}else{palette.chrome_text});canvas.set_clip(None);
+                let clip=ClipRect::new(rect.left+10,rect.top,((rect.right-rect.left)-38).max(0),rect.bottom-rect.top).intersect(*rect);
+                let capacity=((clip.right-clip.left).max(0)/(GLYPH_ADVANCE*TAB_TEXT_SCALE))as usize;
+                let title=if title.chars().count()>capacity&&capacity>=4{format!("{}...",title.chars().take(capacity-3).collect::<String>())}else{title};
+                canvas.set_clip(Some(clip));canvas.text(rect.left+10,(STRIP_HEIGHT-GLYPH_HEIGHT*TAB_TEXT_SCALE)/2,&title,TAB_TEXT_SCALE,if active||hover{palette.chrome_text}else{palette.chrome_muted});canvas.set_clip(None);
             },
-            Hit::Close(_)=>{if window.hover==Some(*hit){canvas.fill_rect(rect.left,rect.top,rect.right-rect.left,rect.bottom-rect.top,palette.error);}canvas.text(rect.left+5,rect.top+4,"x",1,palette.chrome_text);},
+            Hit::Close(tab)=>{
+                let hover=window.hover==Some(*hit);
+                let pressed=window.press.as_ref().is_some_and(|press|
+                    matches!(press.target,Target::Strip(Hit::Close(pressed),_)if pressed==*tab)&&!press.moved);
+                let width=rect.right-rect.left;let height=rect.bottom-rect.top;
+                canvas.set_clip(Some(*rect));
+                if hover||pressed{ui::rounded_rect(&mut canvas,(rect.left,rect.top,width,height),5.0,if pressed{palette.chrome_pressed}else{palette.chrome_border});}
+                let size=18.min(width).min(height);
+                ui::icon(&mut canvas,ui::Icon::Close,rect.left+(width-size)/2,rect.top+(height-size)/2,size,
+                    if hover{palette.chrome_text}else{palette.chrome_muted},palette.chrome_accent);
+                canvas.set_clip(None);
+            },
             Hit::New=>{
                 let width=rect.right-rect.left;let height=rect.bottom-rect.top;
                 let hover=window.hover==Some(*hit);

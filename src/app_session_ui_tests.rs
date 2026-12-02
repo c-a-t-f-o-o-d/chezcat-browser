@@ -38,6 +38,15 @@ fn edit(ui:&mut SessionUi,session:&mut Session,window:WindowId,tab:TabId,text:&s
 }
 fn control(ui:&SessionUi,session:&Session,window:WindowId,hit:Hit)->(i32,i32){let geometry=ui.geometry(session,window).unwrap();let(_,r)=geometry.controls.iter().find(|(candidate,_)|*candidate==hit).expect("Control is not visible");((r.left+r.right)/2,(r.top+r.bottom)/2)}
 fn idle(session:&mut Session){for _ in 0..64{if !session.poll(4).unwrap().more{return;}}panic!("Owned wake queue did not converge");}
+fn capture_frame(frame:&Canvas,name:&str){
+    if let Some(folder)=std::env::var_os("CHEZCAT_CHROME_SHOTS"){
+        use std::io::Write;
+        let folder=PathBuf::from(folder);fs::create_dir_all(&folder).unwrap();
+        let mut file=std::io::BufWriter::new(fs::File::create(folder.join(name)).unwrap());
+        write!(file,"P6\n{} {}\n255\n",frame.width,frame.height).unwrap();
+        for pixel in &frame.pixels{file.write_all(&[(pixel>>16)as u8,(pixel>>8)as u8,*pixel as u8]).unwrap();}
+    }
+}
 
 #[test]
 fn session_ui_composites_the_real_app_once_and_readonly_observation_enqueues_no_wake(){
@@ -63,6 +72,9 @@ fn session_ui_new_tab_icon_is_visible_at_normal_and_compact_widths() {
         let geometry = ui.geometry(&session, window).unwrap();
         let (_, rect) = geometry.controls.iter().find(|(hit, _)| *hit == Hit::New).unwrap();
         assert_eq!((rect.right - rect.left, rect.bottom - rect.top), (28, 24));
+        let (_, last_tab) = geometry.controls.iter().rfind(|(hit, _)| matches!(hit, Hit::Select(_))).unwrap();
+        assert_eq!(rect.left - last_tab.right, 4, "new-tab follows the visible tab group");
+        if width == 900 { assert!(rect.right < 240, "one tab keeps its plus nearby"); }
         let frame = ui.frame(&session, window).unwrap();
         let foreground = session.observe_active(window, |app| app.browser_palette().chrome_text).unwrap();
         let mut ink = Vec::new();
@@ -83,16 +95,7 @@ fn session_ui_new_tab_icon_is_visible_at_normal_and_compact_widths() {
         let top = ink.iter().map(|p| p.1).min().unwrap();
         let bottom = ink.iter().map(|p| p.1).max().unwrap();
         assert!(right - left >= 12 && bottom - top >= 12);
-        if let Some(folder) = std::env::var_os("CHEZCAT_CHROME_SHOTS") {
-            use std::io::Write;
-            let folder = PathBuf::from(folder);
-            fs::create_dir_all(&folder).unwrap();
-            let mut file = std::io::BufWriter::new(fs::File::create(folder.join(name)).unwrap());
-            write!(file, "P6\n{} {}\n255\n", frame.width, frame.height).unwrap();
-            for pixel in &frame.pixels {
-                file.write_all(&[(pixel >> 16) as u8, (pixel >> 8) as u8, *pixel as u8]).unwrap();
-            }
-        }
+        capture_frame(&frame, name);
     }
     let point = control(&ui, &session, window, Hit::New);
     let before = session.tab_count();
@@ -103,6 +106,46 @@ fn session_ui_new_tab_icon_is_visible_at_normal_and_compact_widths() {
     session.observe_active(window, |app| assert!(matches!(app.focus, Focus::Address))).unwrap();
     ui.key_event(&mut session, window, key(0x54, true, false, true)).unwrap();
     assert_eq!(session.tab_count(), before + 2, "Ctrl+T retains the same new-tab action");
+}
+
+#[test]
+fn session_ui_new_tab_follows_tabs_and_refuses_relocated_releases(){
+    let(mut session,mut ui,window,one)=setup(App::new());
+    session.with_tab(one,|app|app.document.title="First tab".into()).unwrap();
+    let original=control(&ui,&session,window,Hit::New);
+    ui.pointer_down(&mut session,window,original.0,original.1,false).unwrap();
+    let two=session.new_tab(window).unwrap();
+    // Membership moved the plus. Releasing the old gesture must neither
+    // create a third tab nor activate whichever tab now occupies that point.
+    ui.pointer_up(&mut session,window,original.0,original.1).unwrap();
+    assert_eq!(session.tab_count(),2);assert_eq!(session.active(window).unwrap(),Some(two));
+    ui.refresh(&session,window).unwrap();
+    session.with_tab(two,|app|app.document.title="A longer title that needs a compact tab label".into()).unwrap();
+    let moved=control(&ui,&session,window,Hit::New);assert!(moved.0>original.0);
+    let geometry=ui.geometry(&session,window).unwrap();
+    let(_,last)=geometry.controls.iter().rfind(|(hit,_)|matches!(hit,Hit::Select(_))).unwrap();
+    let(_,plus)=geometry.controls.iter().find(|(hit,_)|*hit==Hit::New).unwrap();
+    assert_eq!(plus.left-last.right,4);
+    let gap=((last.right+plus.left)/2,16);
+    assert!(SessionUi::hit(&geometry,gap.0,gap.1).is_none());
+    tap(&mut ui,&mut session,window,gap);assert_eq!(session.tab_count(),2);
+    ui.pointer_down(&mut session,window,moved.0,moved.1,false).unwrap();
+    ui.resize(&mut session,window,980,700).unwrap();ui.resize(&mut session,window,900,700).unwrap();
+    ui.pointer_up(&mut session,window,moved.0,moved.1).unwrap();assert_eq!(session.tab_count(),2);
+    tap(&mut ui,&mut session,window,moved);assert_eq!(session.tab_count(),3);
+    session.observe_active(window,|app|assert!(matches!(app.focus,Focus::Address))).unwrap();
+    capture_frame(&ui.frame(&session,window).unwrap(),"tabs-three-wide.ppm");
+    for _ in 0..3{ui.new_tab(&mut session,window).unwrap();}
+    ui.resize(&mut session,window,210,130).unwrap();
+    let geometry=ui.geometry(&session,window).unwrap();let active=session.active(window).unwrap().unwrap();
+    let tabs:Vec<_>=geometry.controls.iter().filter(|(hit,_)|matches!(hit,Hit::Select(_))).collect();
+    let(_,plus)=geometry.controls.iter().find(|(hit,_)|*hit==Hit::New).unwrap();
+    assert!(tabs.len()<session.window_tabs(window).unwrap().len());
+    assert!(tabs.iter().any(|(hit,_)|*hit==Hit::Select(active)),"overflow retains the newly active tab");
+    assert!(tabs.windows(2).all(|pair|pair[1].1.left-pair[0].1.right>=4));
+    assert_eq!(plus.left-tabs.last().unwrap().1.right,4);
+    assert_eq!(plus.right-plus.left,28);assert!(plus.right<=210);
+    capture_frame(&ui.frame(&session,window).unwrap(),"tabs-overflow-narrow.ppm");
 }
 
 #[test]

@@ -96,6 +96,8 @@ pub enum Icon {
     Close,
     Bookmark,
     Bookmarked,
+    CatBookmark,
+    CatBookmarked,
     Bookmarks,
     History,
     Key,
@@ -135,6 +137,25 @@ fn rounded_distance(px: f32, py: f32, width: f32, height: f32, radius: f32) -> f
     let qx = (px - width * 0.5).abs() - (width * 0.5 - radius);
     let qy = (py - height * 0.5).abs() - (height * 0.5 - radius);
     qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - radius
+}
+
+fn polygon_distance(px: f32, py: f32, points: &[(f32, f32)]) -> f32 {
+    let mut inside = false;
+    let mut distance = f32::MAX;
+    for (&a, &b) in points.iter().zip(points.iter().cycle().skip(1)) {
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let length = dx * dx + dy * dy;
+        let t = if length > 0.0 {
+            ((px - a.0) * dx + (py - a.1) * dy) / length
+        } else {
+            0.0
+        }.clamp(0.0, 1.0);
+        distance = distance.min((px - a.0 - t * dx).hypot(py - a.1 - t * dy));
+        if (a.1 > py) != (b.1 > py) && px < a.0 + (py - a.1) * dx / dy {
+            inside = !inside;
+        }
+    }
+    if inside { -distance } else { distance }
 }
 
 /// Fill a rounded rectangle with a one-pixel antialiased edge. Only its corner
@@ -391,6 +412,37 @@ pub fn icon(
                 body.max(top).max(notch)
             });
         }
+        Icon::CatBookmark | Icon::CatBookmarked => {
+            let star = [
+                (12.0, 2.6), (14.8, 8.4), (21.2, 9.2), (16.5, 13.7),
+                (17.7, 20.5), (12.0, 17.3), (6.3, 20.5), (7.5, 13.7),
+                (2.8, 9.2), (9.2, 8.4), (12.0, 2.6),
+            ];
+            let saved = kind == Icon::CatBookmarked;
+            if saved {
+                g.mask(0, (2.8, 2.6, 21.2, 20.5), |x, y| polygon_distance(x, y, &star));
+            } else {
+                g.path(0, &star);
+            }
+            let cat = [
+                (8.7, 9.6), (10.8, 10.8), (13.2, 10.8), (15.3, 9.6),
+                (15.6, 13.8), (14.5, 15.2), (12.0, 15.9), (9.5, 15.2),
+                (8.4, 13.8),
+            ];
+            g.mask(1, (8.4, 9.6, 15.6, 15.9), |x, y| {
+                let eyes = ((x - 10.5).hypot(y - 12.9) - 0.6)
+                    .min((x - 13.5).hypot(y - 12.9) - 0.6);
+                polygon_distance(x, y, &cat).max(-eyes)
+            });
+            if saved {
+                // The cat is negative space so a filled star retains contrast
+                // on any address-field color without a painted background.
+                for pixel in 0..g.size * g.size {
+                    g.layers[0][pixel] = g.layers[0][pixel].saturating_sub(g.layers[1][pixel]);
+                    g.layers[1][pixel] = 0;
+                }
+            }
+        }
         Icon::Bookmarks => {
             g.path(1, &[(9.5, 3.0), (20.0, 3.0), (20.0, 17.0)]);
             g.path(
@@ -556,7 +608,8 @@ mod tests {
 
     #[test]
     fn glyphs_have_coverage_and_round_edges_without_touching_adjacent_pixels() {
-        for kind in [Icon::Home, Icon::Refresh, Icon::Settings, Icon::History] {
+        for kind in [Icon::Home, Icon::Refresh, Icon::Settings, Icon::History,
+            Icon::CatBookmark, Icon::CatBookmarked] {
             let mut canvas = Canvas::new(32, 32);
             icon(&mut canvas, kind, 4, 4, 24, 0xffffff, 0xffffff);
             assert!(canvas.pixels.contains(&0xffffff));
