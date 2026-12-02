@@ -16,6 +16,9 @@ pub(super) enum ChromeAction {
     Forward,
     Reload,
     Home,
+    ZoomOut,
+    ZoomReset,
+    ZoomIn,
     Bookmark,
     Downloads,
     Menu,
@@ -76,24 +79,37 @@ impl App {
         }
     }
 
+    pub(super) fn address_shell_rect(&self) -> Rect {
+        let (left, reserve) = if self.width >= 800 { (202, 110) }
+            else if self.width >= 560 { (160, 88) }
+            else if self.width >= 320 { (84, 48) }
+            else if self.width >= 160 { (48, 48) }
+            else { (8, 48) };
+        (left, 14, (self.width - left - reserve).max(0), 40)
+    }
+
     pub(super) fn chrome_rect(&self, action: ChromeAction) -> Option<Rect> {
         use ChromeAction::*;
-        let compact = self.width < 680;
-        Some(match action {
-            Back if compact => (8, 14, 32, 40),
-            Forward if compact => (44, 14, 32, 40),
-            Reload if compact => (80, 14, 32, 40),
-            Home if compact => (116, 14, 32, 40),
-            Bookmark if compact => (self.width - 116, 14, 30, 40),
-            Downloads if compact => (self.width - 80, 14, 34, 40),
-            Menu if compact => (self.width - 42, 14, 34, 40),
-            Back => (10, 14, 40, 40),
-            Forward => (56, 14, 40, 40),
-            Reload => (102, 14, 40, 40),
-            Home => (148, 14, 40, 40),
-            Bookmark => (self.width - 148, 14, 38, 40),
-            Downloads => (self.width - 100, 14, 40, 40),
-            Menu => (self.width - 52, 14, 40, 40),
+        let (address_x, _, address_width, _) = self.address_shell_rect();
+        let right = address_x + address_width;
+        let rect = match action {
+            Back if self.width >= 800 => (10, 14, 40, 40),
+            Back if self.width >= 160 => (8, 14, 32, 40),
+            Forward if self.width >= 800 => (56, 14, 40, 40),
+            Forward if self.width >= 560 => (44, 14, 32, 40),
+            Reload if self.width >= 800 => (102, 14, 40, 40),
+            Reload if self.width >= 560 => (80, 14, 32, 40),
+            Reload if self.width >= 320 => (44, 14, 32, 40),
+            Home if self.width >= 800 => (148, 14, 40, 40),
+            Home if self.width >= 560 => (116, 14, 32, 40),
+            ZoomOut if address_width >= MIN_ZOOM_ADDRESS_WIDTH => (right - 160, 18, 28, 32),
+            ZoomReset if address_width >= MIN_ZOOM_ADDRESS_WIDTH => (right - 132, 18, 54, 32),
+            ZoomIn if address_width >= MIN_ZOOM_ADDRESS_WIDTH => (right - 78, 18, 28, 32),
+            Bookmark if address_width >= 80 => (right - 40, 18, 32, 32),
+            Downloads if self.width >= 800 => (self.width - 100, 14, 40, 40),
+            Downloads if self.width >= 560 => (self.width - 80, 14, 34, 40),
+            Menu if self.width >= 800 => (self.width - 52, 14, 40, 40),
+            Menu => ((self.width - 42).max(0), 14, (self.width - 8).clamp(1, 34), 40),
             FindPrevious if self.find_open && self.browser_panel.is_none() => {
                 (self.width - 128, self.chrome_bottom() + 6, 36, 30)
             }
@@ -106,26 +122,23 @@ impl App {
             MenuItem(index) if self.menu => {
                 let position = menu_position(index)?;
                 if !(self.chrome.menu_first..self.chrome.menu_first + self.menu_visible_rows())
-                    .contains(&position)
-                {
-                    return None;
-                }
+                    .contains(&position) { return None; }
                 let (left, top, width, _) = self.menu_geometry();
-                (
-                    left + 8,
-                    top + MENU_HEADER + (position - self.chrome.menu_first) as i32 * MENU_ROW,
-                    (width - 16).max(0),
-                    MENU_ROW - 4,
-                )
+                (left + 8, top + MENU_HEADER + (position - self.chrome.menu_first) as i32 * MENU_ROW,
+                    (width - 16).max(0), MENU_ROW - 4)
             }
             _ => return None,
-        })
+        };
+        let (x, y, width, height) = rect;
+        (x >= 0 && x + width <= self.width && width > 0 && height > 0 && y >= 0).then_some(rect)
     }
 
     pub(super) fn chrome_enabled(&self, action: ChromeAction) -> bool {
         match action {
             ChromeAction::Back => self.navigation_history_index() > 0,
             ChromeAction::Forward => self.navigation_history_index() + 1 < self.history.len(),
+            ChromeAction::ZoomOut | ChromeAction::MenuItem(3) => self.zoom > MIN_ZOOM,
+            ChromeAction::ZoomIn | ChromeAction::MenuItem(2) => self.zoom < MAX_ZOOM,
             ChromeAction::FindPrevious | ChromeAction::FindNext => !self.matches.is_empty(),
             ChromeAction::MenuItem(index) => index < MENU_ITEMS,
             _ => true,
@@ -150,6 +163,9 @@ impl App {
             Forward,
             Reload,
             Home,
+            ZoomOut,
+            ZoomReset,
+            ZoomIn,
             Bookmark,
             Downloads,
             Menu,
@@ -195,6 +211,9 @@ impl App {
             Reload if self.is_loading() => self.stop_loading(),
             Reload => self.reload(),
             Home => self.home(),
+            ZoomOut => self.step_zoom(-ZOOM_STEP_PERCENT),
+            ZoomIn => self.step_zoom(ZOOM_STEP_PERCENT),
+            ZoomReset => self.set_zoom(self.profile.data().settings.default_zoom as f32 / 100.0),
             Bookmark => self.add_current_bookmark(),
             Downloads => self.toggle_downloads(),
             Menu => {
@@ -222,8 +241,8 @@ impl App {
                 match index {
                     0 => return PlatformAction::OpenFile,
                     1 => self.open_find(),
-                    2 => self.set_zoom(self.zoom + 0.25),
-                    3 => self.set_zoom(self.zoom - 0.25),
+                    2 => self.step_zoom(ZOOM_STEP_PERCENT),
+                    3 => self.step_zoom(-ZOOM_STEP_PERCENT),
                     4 => self.set_zoom(self.profile.data().settings.default_zoom as f32 / 100.0),
                     5 => self.show_source(),
                     6 => self.show_resources(),
@@ -373,6 +392,9 @@ impl App {
             Some(Reload),
             Some(Home),
             None,
+            Some(ZoomOut),
+            Some(ZoomReset),
+            Some(ZoomIn),
             Some(Bookmark),
             Some(Downloads),
             Some(Menu),
@@ -383,7 +405,7 @@ impl App {
             targets
                 .iter()
                 .position(|item| *item == current)
-                .unwrap_or(7)
+                .unwrap_or(targets.len() - 1)
         };
         let mut next = if previous {
             index as i32 - 1
@@ -392,11 +414,11 @@ impl App {
         };
         while (0..targets.len() as i32).contains(&next) {
             match targets[next as usize] {
-                Some(action) if self.chrome_enabled(action) => {
+                Some(action) if self.chrome_enabled(action) && self.chrome_rect(action).is_some() => {
                     self.focus_chrome(action);
                     return;
                 }
-                None => {
+                None if self.address_rect().1 >= 16 => {
                     self.focus_address();
                     return;
                 }
@@ -562,70 +584,67 @@ impl App {
         );
     }
 
+    fn draw_address_action(&self, canvas: &mut Canvas, action: ChromeAction) {
+        use ChromeAction::*;
+        let Some(rect @ (x, y, width, height)) = self.chrome_rect(action) else { return; };
+        let palette = self.browser_palette();
+        let enabled = self.chrome_enabled(action);
+        let hovered = self.chrome.hover == Some(action) && enabled;
+        let focused = self.chrome.focus == Some(action);
+        let pressed = hovered && self.chrome.pressed == Some(action);
+        if hovered || focused {
+            ui::rounded_rect(canvas, rect, 7.0, if pressed { palette.selected } else { palette.panel });
+        }
+        if focused { ui::rounded_border(canvas, rect, 7.0, 2.0, palette.accent); }
+        let foreground = if enabled { palette.foreground } else { palette.muted };
+        if action == ZoomReset {
+            let label = format!("{}%", (self.zoom * 100.0).round() as i32);
+            canvas.text(x + (width - label.len() as i32 * 12) / 2,
+                y + (height - 14) / 2, &label, 2, foreground);
+            return;
+        }
+        let saved = action == Bookmark && self.current_bookmarked();
+        let icon = match action {
+            ZoomOut => Icon::Minus,
+            ZoomIn => Icon::Plus,
+            Bookmark if saved => Icon::CatBookmarked,
+            Bookmark => Icon::CatBookmark,
+            _ => return,
+        };
+        let size = if action == Bookmark { 24 } else { 18 };
+        ui::icon(canvas, icon, x + (width - size) / 2, y + (height - size) / 2,
+            size, if saved { palette.accent } else { foreground },
+            if enabled { palette.accent } else { palette.muted });
+    }
+
     pub(super) fn draw_toolbar(&self, canvas: &mut Canvas) {
         use ChromeAction::*;
         let palette = self.browser_palette();
         canvas.fill_rect(0, 0, self.width, BAR_HEIGHT, palette.chrome);
         canvas.fill_rect(0, BAR_HEIGHT - 1, self.width, 1, palette.chrome_border);
         for (action, icon) in [
-            (Back, Icon::Back),
-            (Forward, Icon::Forward),
-            (
-                Reload,
-                if self.is_loading() {
-                    Icon::Stop
-                } else {
-                    Icon::Refresh
-                },
-            ),
-            (Home, Icon::Home),
-            (
-                Bookmark,
-                if self.current_bookmarked() {
-                    Icon::Bookmarked
-                } else {
-                    Icon::Bookmark
-                },
-            ),
-            (Downloads, Icon::Download),
-            (Menu, Icon::Menu),
-        ] {
-            self.draw_icon_button(canvas, action, icon, false);
-        }
+            (Back, Icon::Back), (Forward, Icon::Forward),
+            (Reload, if self.is_loading() { Icon::Stop } else { Icon::Refresh }),
+            (Home, Icon::Home), (Downloads, Icon::Download), (Menu, Icon::Menu),
+        ] { self.draw_icon_button(canvas, action, icon, false); }
+
+        let shell = self.address_shell_rect();
+        let focused = self.focus == Focus::Address;
+        ui::rounded_rect(canvas, shell, 10.0, if focused { palette.panel } else { palette.panel_alt });
+        ui::rounded_border(canvas, shell, 10.0, if focused { 2.0 } else { 1.0 },
+            if focused { palette.accent } else { palette.border });
         let (x, width) = self.address_rect();
-        field_at_offset_themed(
-            canvas,
-            &self.address,
-            (x, 14, width, 40),
-            self.focus == Focus::Address,
-            if self.focus == Focus::Address {
-                self.address.offset
-            } else {
-                0
-            },
-            palette,
-        );
-        if self.address.text().is_empty() {
-            canvas.set_clip(Some(crate::paint::ClipRect::new(
-                x + 8, 16, (width - 16).max(0), 36,
-            )));
-            canvas.text(
-                x + 12, 27, self.profile.data().settings.search_engine.hint(), 1, palette.muted,
-            );
-            canvas.set_clip(None);
+        field_text_at_offset_themed(canvas, &self.address, (x, 14, width, 40), focused,
+            if focused { self.address.offset } else { 0 }, palette);
+        if self.address.text().is_empty() && width >= 24 {
+            let hint = fit_text(self.profile.data().settings.search_engine.hint(), ((width - 24) / 12) as usize);
+            canvas.text(x + 12, 27, &hint, 2, palette.muted);
         }
-        if self.current_bookmarked() {
-            if let Some((x, y, w, h)) = self.chrome_rect(Bookmark) {
-                ui::icon(
-                    canvas,
-                    Icon::Bookmarked,
-                    x + (w - 22) / 2,
-                    y + (h - 22) / 2,
-                    22,
-                    palette.chrome_accent,
-                    palette.chrome_accent,
-                );
-            }
+        if self.chrome_rect(ZoomIn).is_some() {
+            canvas.fill_rect(shell.0 + shell.2 - 45, 25, 1, 18, palette.border);
+        }
+        for action in [ZoomOut, ZoomReset, ZoomIn, Bookmark] {
+            self.draw_address_action(canvas, action);
         }
         if self.downloads_active() {
             if let Some((x, y, _, _)) = self.chrome_rect(Downloads) {
@@ -756,7 +775,8 @@ impl App {
                 },
                 "Ctrl+J",
             ),
-            (Icon::Bookmark, "Bookmark this page", "Ctrl+D"),
+            (if self.current_bookmarked() { Icon::CatBookmarked } else { Icon::CatBookmark },
+                if self.current_bookmarked() { "Edit this bookmark" } else { "Bookmark this page" }, "Ctrl+D"),
             (Icon::Bookmarks, "Bookmarks", "Ctrl+B"),
             (Icon::Settings, "Settings", "Ctrl+,"),
             (Icon::History, "History", "Ctrl+H"),
@@ -772,7 +792,11 @@ impl App {
         {
             let index = *index;
             let (icon, label, shortcut) = rows[index];
-            let rect @ (x, y, w, h) = self.chrome_rect(ChromeAction::MenuItem(index)).unwrap();
+            let Some(rect @ (x, y, w, h)) = self.chrome_rect(ChromeAction::MenuItem(index)) else {
+                continue;
+            };
+            let enabled = self.chrome_enabled(ChromeAction::MenuItem(index));
+            let foreground = if enabled { palette.chrome_text } else { palette.chrome_muted };
             if position > self.chrome.menu_first && matches!(position, 3 | 7 | 11 | 15) {
                 canvas.fill_rect(x + 8, y - 3, (w - 16).max(0), 1, palette.chrome_border);
             }
@@ -799,15 +823,15 @@ impl App {
                 x + 8,
                 y + (h - 17) / 2,
                 17,
-                palette.chrome_text,
-                palette.chrome_accent,
+                foreground,
+                if enabled { palette.chrome_accent } else { palette.chrome_muted },
             );
             // Keep labels and shortcuts in separate columns on narrow windows.
             let shortcut_width = if w >= 300 { shortcut.len() as i32 * 6 + 24 } else { 8 };
             let label_width = (w - 34 - shortcut_width).max(0);
             let label = fit_text(label, (label_width / 12) as usize);
             canvas.set_clip(Some(crate::paint::ClipRect::new(x + 34, y, label_width, h)));
-            canvas.text(x + 34, y + (h - 14) / 2, &label, 2, palette.chrome_text);
+            canvas.text(x + 34, y + (h - 14) / 2, &label, 2, foreground);
             canvas.set_clip(None);
             if w >= 300 {
                 canvas.text(
@@ -845,12 +869,16 @@ impl App {
             return;
         }
         use ChromeAction::*;
+        let reset_zoom = format!("Reset zoom to {}%  Ctrl+0", self.profile.data().settings.default_zoom);
         let text = match action {
             Back => "Back  Alt+Left",
             Forward => "Forward  Alt+Right",
             Reload if self.is_loading() => "Stop loading  Esc",
             Reload => "Reload  F5 | Full reload  Ctrl+F5",
             Home => "Home  Alt+Home",
+            ZoomOut => "Zoom out by 10% (minimum 50%)",
+            ZoomIn => "Zoom in by 10% (maximum 300%)",
+            ZoomReset => &reset_zoom,
             Bookmark if self.current_bookmarked() => {
                 "Edit bookmark  Ctrl+D | Drag to bookmarks bar"
             }

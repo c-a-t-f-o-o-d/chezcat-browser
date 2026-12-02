@@ -68,6 +68,11 @@ mod textarea;
 
 pub const BAR_HEIGHT: i32 = 68;
 pub const FOOT_HEIGHT: i32 = 32;
+const MIN_ZOOM: f32 = 0.5;
+const MAX_ZOOM: f32 = 3.0;
+const ZOOM_STEP_PERCENT: i32 = 10;
+// Keep at least 192 pixels for the address when inline zoom is visible.
+const MIN_ZOOM_ADDRESS_WIDTH: i32 = 360;
 const FIND_HEIGHT: i32 = 42;
 const START: &str = include_str!("../pages/start.html");
 
@@ -1871,6 +1876,9 @@ impl App {
         if changed {
             self.chrome.hover = None;
             self.chrome.pressed = None;
+            if self.chrome.focus.is_some_and(|action| self.chrome_rect(action).is_none()) {
+                self.focus_chrome(chrome::ChromeAction::Menu);
+            }
             self.reflow();
             self.process_responsive_images();
         }
@@ -1882,12 +1890,18 @@ impl App {
         if !zoom.is_finite() {
             return;
         }
+        let zoom = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+        if zoom == self.zoom { return; }
         let fraction = self.scroll as f32 / self.page.height.max(1) as f32;
-        self.zoom = zoom.clamp(0.5, 3.0);
+        self.zoom = zoom;
         self.reflow();
         self.process_responsive_images();
         self.set_scroll(((fraction * self.page.height as f32) as i32).clamp(0, self.max_scroll()));
         self.sync_editors();
+    }
+    fn step_zoom(&mut self, percentage_points: i32) {
+        let percent = (self.zoom * 100.0).round() as i32;
+        self.set_zoom(percent.saturating_add(percentage_points) as f32 / 100.0);
     }
     pub fn content_top(&self) -> i32 {
         self.chrome_bottom() + if self.find_open { FIND_HEIGHT } else { 0 }
@@ -2078,11 +2092,9 @@ impl App {
 
 impl App {
     fn address_rect(&self) -> (i32, i32) {
-        if self.width < 680 {
-            (160, (self.width - 282).max(20))
-        } else {
-            (202, (self.width - 356).max(20))
-        }
+        let (left, _, width, _) = self.address_shell_rect();
+        let tools = if width >= MIN_ZOOM_ADDRESS_WIDTH { 168 } else if width >= 80 { 48 } else { 0 };
+        (left, (width - tools).max(0))
     }
     fn sync_native_focus_css(&mut self)->bool{
         if self.scripting.as_mut().is_some_and(|p|p.take_native_focus_loss()) && matches!(self.focus,Focus::Control(_)){self.focus=Focus::Page;}
@@ -3017,8 +3029,8 @@ impl App {
                 0x55 => self.show_source(),
                 0x49 => self.show_resources(),
                 0x4a => self.toggle_javascript(),
-                0xbb | 0x6b => self.set_zoom(self.zoom + 0.25),
-                0xbd | 0x6d => self.set_zoom(self.zoom - 0.25),
+                0xbb | 0x6b => self.step_zoom(ZOOM_STEP_PERCENT),
+                0xbd | 0x6d => self.step_zoom(-ZOOM_STEP_PERCENT),
                 0x30 | 0x60 => {
                     self.set_zoom(self.profile.data().settings.default_zoom as f32 / 100.0)
                 }
@@ -4619,7 +4631,6 @@ fn field_at_offset_themed(
     offset: usize,
     palette: ui::Palette,
 ) {
-    let (x, y, w, h) = rect;
     ui::rounded_rect(
         canvas,
         rect,
@@ -4641,6 +4652,19 @@ fn field_at_offset_themed(
             palette.border
         },
     );
+    field_text_at_offset_themed(canvas, editor, rect, focused, offset, palette);
+}
+
+fn field_text_at_offset_themed(
+    canvas: &mut Canvas,
+    editor: &Editor,
+    rect: (i32, i32, i32, i32),
+    focused: bool,
+    offset: usize,
+    palette: ui::Palette,
+) {
+    let (x, y, w, h) = rect;
+    if w < 16 || h <= 12 { return; }
     let cells = ((w - 16) / 12).max(0) as usize;
     let range = editor.range();
     for (i, ch) in editor.chars.iter().enumerate().skip(offset).take(cells) {

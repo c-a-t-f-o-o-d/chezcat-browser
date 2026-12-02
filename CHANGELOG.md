@@ -20,8 +20,15 @@
 - Deepened the native toolbar and bundled homepage colors, preserved the ChezCat
   logo, and grouped menu commands with responsive label/shortcut spacing and
   consistent hover, pressed and keyboard-focus states.
-- Enlarged the native new-tab button's plus icon with a rounded outline and
-  hover/pressed feedback, including compact window layouts.
+- Positioned the native new-tab button immediately after the visible tabs, with
+  clearer tab titles, a larger plus icon and compact-window overflow handling.
+- Added address-bar zoom controls with a live percentage, 10-point steps and
+  50–300% bounds. Clicking the percentage restores the configured default zoom;
+  keyboard and menu zoom commands use the same steps.
+- Moved the current-page bookmark control into the address bar and introduced an
+  outlined or filled ChezCat cat-star icon for unsaved or saved pages.
+- Refined the homepage spacing, heading hierarchy and navigation pills while
+  preserving the logo, destinations and in-page section links.
 - Fixed native link clicks on pages with hover styling so completed clicks
   retain their original target through dispatch. Fragment navigation, middle
   clicks and small pointer movements retain the same guarded click behavior.
