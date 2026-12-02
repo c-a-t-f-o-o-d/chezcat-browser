@@ -26,6 +26,19 @@ The password editor stays masked, including when text is selected. Ctrl+C and
 Ctrl+X do not copy its contents. Paste works through the ordinary guarded native
 clipboard path. Saved-password copying uses the separate Copy password action.
 
+### Use a separate development profile
+
+After following the [build guide](BUILDING.md), launch the executable beside its
+matching resources with a dedicated profile directory:
+
+```powershell
+.\ChezCat.exe --profile-dir "$env:LOCALAPPDATA\ChezCat\PasswordReview"
+```
+
+Reopen the same directory to check that a saved test sign-in persists. A different
+profile directory creates an independent vault on its first successful save.
+The `--no-profile` option does not provide persistent password storage.
+
 ## Save and fill on websites
 
 After an eligible native sign-in submission, ChezCat can offer **Save sign-in**
