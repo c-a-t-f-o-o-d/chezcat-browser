@@ -45,20 +45,26 @@ The broader CSS foundation program follows F14. Shared syntax, stylesheet loadin
 
 ### Language, rendering and platform priorities
 
-The following areas extend the existing implementation. Each needs its own standards coverage and browser integration; completing the document foundation does not complete the wider web platform.
+The following capability families are required development targets. Each needs defined standards versions, behavior, security boundaries and interoperability criteria. Completing the document foundation does not complete the wider web platform.
 
 | Area | Development direction |
 | :--- | :--- |
-| **JavaScript and internationalization** | Expand syntax, built-ins, modules, asynchronous execution and native browser bindings; add locale-sensitive formatting and text operations. |
+| **Language and compute** | Expand JavaScript syntax, built-ins, modules, asynchronous execution and native browser bindings; develop Intl and WebAssembly with their execution and memory contracts. |
 | **CSS and layout** | Extend selectors, cascade, values, layout, generated content, scrolling, CSSOM, responsive features, animation and advanced presentation. |
-| **Text and fonts** | Develop international shaping, bidirectional and vertical text, font variations, advanced typography and additional original font decoders. |
-| **Graphics and structured documents** | Extend Canvas, SVG and mathematical layout with consistent geometry, resources and painting. Additional graphics APIs and XML transformation tools retain separate scope and verification requirements. |
-| **Storage and background execution** | Develop origin-scoped persistence, storage quotas, worker and service-worker lifecycles, caches and messaging. |
-| **Accessibility and input** | Connect accessible names, roles, ARIA, keyboard focus and text interaction to document state and Windows accessibility APIs. |
-| **Networking and security** | Broaden requests, response bodies and communication APIs while preserving origins, permissions, cancellation and trust boundaries. |
+| **Text, fonts and editing** | Develop international shaping, bidirectional and vertical text, font variations, advanced typography and original font decoders; integrate IME composition, selection, caret movement and rich text editing. |
+| **Graphics and structured documents** | Extend Canvas, SVG, MathML and XML transformation; develop WebGL and WebGPU/WGSL with consistent resources, geometry, device-loss handling and presentation. |
+| **Media and audio** | Develop original codecs and synchronized playback, Media Source Extensions, WebCodecs, Web Audio, Encrypted Media Extensions and Picture-in-Picture, including streaming, seeking and lifecycle behavior. |
+| **Capture and real-time communication** | Integrate camera, microphone and screen capture, MediaRecorder and WebRTC, including permission, device selection, recording, media transport and data channels. |
+| **Storage and files** | Develop IndexedDB, Cache Storage, Web Storage, cookies, the Origin Private File System and File System Access, with origin ownership, quotas, transactions and recovery. |
+| **Workers and web applications** | Develop dedicated, shared and service workers, messaging, SharedArrayBuffer/Atomics and required isolation; integrate offline operation, installation, notifications, push and background synchronization. |
+| **Networking and security** | Develop Fetch, Streams, WebSockets and WebTransport alongside TLS, HSTS and certificate revocation; preserve cross-origin isolation, content and permissions policies, referrer rules, cancellation and trust boundaries. |
+| **Devices, identity and immersive interfaces** | Develop Bluetooth, USB, serial, HID, gamepad, sensor and geolocation interfaces, WebAuthn and WebXR with their permission, access and device-lifecycle contracts. |
+| **Accessibility and speech** | Connect accessible names, roles, ARIA, focus and document state to Windows accessibility APIs; develop speech synthesis and recognition with their distinct privacy and lifecycle requirements. |
+| **Browser and OS integration** | Integrate history and back-forward caching, clipboard and drag-and-drop, fullscreen, screen wake lock, payments, native file selection, printing, resumable downloads and session/crash recovery. |
+| **Developer tools and automation** | Develop DOM/style inspection, script debugging and console, network inspection and browser automation against the same document, execution and security state. |
 | **Delivery and performance** | Add verified development downloads, recoverable installation and updates, representative measurements and the architecture work described below. |
 
-These are development priorities, not additional supported-feature claims. [Capabilities](CAPABILITIES.md) records current subsets and exclusions. Dependencies apply to the interfaces an operation needs; independent work can progress without waiting for every feature in a related area.
+These targets extend beyond current support. [Capabilities](CAPABILITIES.md) records implemented subsets and present exclusions. Protected-media interoperability requires separate verification against each protection system and service within the original-implementation requirements. Dependencies apply to the interfaces an operation needs; independent work can progress without waiting for every feature in a related area.
 
 ### Current product sequence
 
@@ -73,7 +79,7 @@ These integration milestones build on the document foundation and their required
 | **P5 · Resources and scrolling** | Planned integration; image/font decoders and selected geometry already exist | Resource updates, scrolling and hit targets that stay consistent with layout |
 | **P6 · Streaming media and playback** | Planned integration; finite VP8/PCM/Matroska playback already exists | Streaming APIs and a verified original audio/video path with synchronized playback and seeking |
 
-Required dependencies determine readiness. Specialized CSS features and separately gated platform programs retain their own acceptance boundaries.
+Required dependencies determine readiness. Each platform program retains its own behavior, security and interoperability acceptance criteria.
 
 ## Performance & Architecture
 
@@ -110,6 +116,6 @@ Partial implementation and historical test results do not establish complete sta
 
 ## Reference & Backlog
 
-The [program priorities](#language-rendering-and-platform-priorities) define the wider development scope. Specialized and experimental features need explicit scope, security and compatibility requirements before they can be advertised as supported.
+The [program priorities](#language-rendering-and-platform-priorities) summarize the required development target. Detailed standards coverage and compatibility evidence determine when each capability can be advertised as supported.
 
 *The roadmap describes development direction. Dates and compatibility records document observations, not delivery promises.*

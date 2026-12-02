@@ -114,10 +114,15 @@ The [P1–P6 milestones](docs/ROADMAP.md#current-product-sequence) connect that 
 usable documents, layout, requests, navigation, resources and original media.
 
 The wider [language, rendering and platform priorities](docs/ROADMAP.md#language-rendering-and-platform-priorities)
-include JavaScript/Intl, CSS, text and fonts, accessibility, storage, workers and
-communication. The broader CSS program follows the document foundation; required
-shared interfaces can advance earlier. Process isolation and GPU acceleration
-remain planned.
+cover JavaScript/Intl and WebAssembly, CSS and graphics, audio/video and real-time
+communication, storage and background execution, device access, accessibility and
+native browser integration. This includes WebGL/WebGPU, streaming media,
+camera/microphone/screen capture and WebRTC. These capability families are required
+development targets; [Capabilities](docs/CAPABILITIES.md) records current support.
+
+The broader CSS program follows the document foundation; required shared
+interfaces can advance earlier. Process isolation and GPU acceleration remain
+planned.
 
 Milestones require their browser behavior to work together. The
 [standards and fixture inventory](docs/HTML_FOUNDATION_COVERAGE.json) records
@@ -143,6 +148,10 @@ boundaries. The implementation currently uses **one Windows process with worker
 threads**. See [architecture and boundaries](docs/ARCHITECTURE.md).
 
 ## Scope
+
+The sections below describe current implementation coverage. The
+[roadmap](docs/ROADMAP.md#language-rendering-and-platform-priorities) defines the
+broader required target.
 
 <details>
 <summary><strong>🖼️ Image formats and fonts</strong></summary>
