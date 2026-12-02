@@ -104,7 +104,7 @@ impl SessionUi {
     pub fn activate_window(&mut self,session:&mut Session,id:WindowId)->Result<(),String>{
         session.window_tabs(id)?;
         if self.logical_active!=Some(id){
-            if let Some(old)=self.logical_active {if let Ok(Some(tab))=session.active(old){let _=session.with_tab(tab,|app|app.invalidate_platform_requests());}}
+            if let Some(old)=self.logical_active {if let Ok(Some(tab))=session.active(old){let _=session.with_tab(tab,|app|{app.invalidate_platform_requests();app.hide_passwords();});}}
             if let Some(old)=self.logical_active{self.invalidate_link_context(old);}self.invalidate_link_context(id);
             self.logical_active=Some(id);
         }Ok(())

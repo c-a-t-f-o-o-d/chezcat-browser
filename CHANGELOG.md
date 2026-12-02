@@ -15,6 +15,20 @@
 > original gaps and release-time procedures do not override the current roadmap
 > or imply that later source changes are present in an old download.
 
+## Unreleased
+
+- Deepened the native toolbar and bundled homepage colors, preserved the ChezCat
+  logo, and grouped menu commands with responsive label/shortcut spacing and
+  consistent hover, pressed and keyboard-focus states.
+- Added a native local password manager with manual management and explicit
+  save/update/fill actions. Each new profile vault generates an independent AES-256-GCM
+  key protected by Windows current-user DPAPI. Saved-password access requires a
+  current Windows account-password check for the selected action. Reveals expire,
+  and password clipboard writes opt out of Windows clipboard history and cloud
+  synchronization. [Behavior and limitations](docs/PASSWORDS.md).
+
+These source changes are not part of the published download below.
+
 ## 0.82.0-alpha.4
 
 **Verified delivery.** [v0.82.0-alpha.4](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.82.0-alpha.4) was published for source `122d0b7de5988493481dc4bed168d01969eef488`. The [tagged Windows workflow](https://github.com/c-a-t-f-o-o-d/chezcat-browser/actions/runs/45105047981) qualified the build and packages. All four downloaded assets matched their SHA-256 digests, and the extracted runtime passed startup and the original App/input journey. [Checksums](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/download/v0.82.0-alpha.4/SHA256SUMS) · [Asset sizes and SHA-256 values](docs/RELEASING.md#verified-0820-alpha4-assets).

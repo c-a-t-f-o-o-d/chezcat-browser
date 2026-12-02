@@ -2,8 +2,12 @@
 use super::*;
 use crate::ui::{self, Icon};
 
-const MENU_ITEMS: usize = 15;
-const MENU_ROW: i32 = 34;
+const MENU_ITEMS: usize = 16;
+const MENU_ROW: i32 = 38;
+const MENU_HEADER: i32 = 36;
+const MENU_PADDING: i32 = 8;
+// Visual groups may change without reassigning an action's stable identifier.
+const MENU_ORDER: [usize; MENU_ITEMS] = [0, 7, 1, 9, 10, 12, 15, 11, 2, 3, 4, 5, 6, 8, 13, 14];
 type Rect = (i32, i32, i32, i32);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,28 +40,34 @@ fn contains((x, y, width, height): Rect, px: i32, py: i32) -> bool {
     (x..x + width).contains(&px) && (y..y + height).contains(&py)
 }
 
+fn menu_position(action: usize) -> Option<usize> {
+    MENU_ORDER.iter().position(|id| *id == action)
+}
+
 impl App {
     pub(super) fn reset_chrome(&mut self) {
         self.chrome = Chrome::default();
     }
 
     pub(super) fn menu_visible_rows(&self) -> usize {
-        ((self.height - FOOT_HEIGHT - 70) / MENU_ROW).clamp(1, MENU_ITEMS as i32) as usize
+        ((self.height - FOOT_HEIGHT - 58 - MENU_HEADER - MENU_PADDING) / MENU_ROW)
+            .clamp(1, MENU_ITEMS as i32) as usize
     }
 
     pub(super) fn menu_geometry(&self) -> Rect {
+        let width = (self.width - 16).clamp(1, 360);
         (
-            (self.width - 372).max(4),
+            (self.width - width - 8).max(0),
             58,
-            360,
-            self.menu_visible_rows() as i32 * MENU_ROW + 12,
+            width,
+            MENU_HEADER + self.menu_visible_rows() as i32 * MENU_ROW + MENU_PADDING,
         )
     }
 
     pub(super) fn keep_menu_selection_visible(&mut self) {
         let rows = self.menu_visible_rows();
         self.chrome.menu_first = self.chrome.menu_first.min(MENU_ITEMS - rows);
-        if let Some(selected) = self.chrome.menu_selected {
+        if let Some(selected) = self.chrome.menu_selected.and_then(menu_position) {
             if selected < self.chrome.menu_first {
                 self.chrome.menu_first = selected;
             } else if selected >= self.chrome.menu_first + rows {
@@ -93,18 +103,19 @@ impl App {
             FindClose if self.find_open && self.browser_panel.is_none() => {
                 (self.width - 40, self.chrome_bottom() + 6, 28, 30)
             }
-            MenuItem(index)
-                if self.menu
-                    && (self.chrome.menu_first
-                        ..self.chrome.menu_first + self.menu_visible_rows())
-                        .contains(&index) =>
-            {
+            MenuItem(index) if self.menu => {
+                let position = menu_position(index)?;
+                if !(self.chrome.menu_first..self.chrome.menu_first + self.menu_visible_rows())
+                    .contains(&position)
+                {
+                    return None;
+                }
                 let (left, top, width, _) = self.menu_geometry();
                 (
-                    left + 6,
-                    top + 6 + (index - self.chrome.menu_first) as i32 * MENU_ROW,
-                    width - 12,
-                    MENU_ROW,
+                    left + 8,
+                    top + MENU_HEADER + (position - self.chrome.menu_first) as i32 * MENU_ROW,
+                    (width - 16).max(0),
+                    MENU_ROW - 4,
                 )
             }
             _ => return None,
@@ -124,8 +135,11 @@ impl App {
     pub(super) fn chrome_hit(&self, x: i32, y: i32) -> Option<ChromeAction> {
         use ChromeAction::*;
         if self.menu && contains(self.menu_geometry(), x, y) {
-            return (self.chrome.menu_first..self.chrome.menu_first + self.menu_visible_rows())
-                .map(MenuItem)
+            return MENU_ORDER
+                .iter()
+                .skip(self.chrome.menu_first)
+                .take(self.menu_visible_rows())
+                .map(|id| MenuItem(*id))
                 .find(|action| {
                     self.chrome_rect(*action)
                         .is_some_and(|rect| contains(rect, x, y))
@@ -221,6 +235,7 @@ impl App {
                     12 => self.show_history(),
                     13 => self.toggle_inspector(),
                     14 => self.show_about(),
+                    15 => self.show_passwords(),
                     _ => {}
                 }
             }
@@ -416,6 +431,7 @@ impl App {
             }
             let rows = self.menu_visible_rows();
             let selected = self.chrome.menu_selected;
+            let position = selected.and_then(menu_position);
             match key {
                 0x1b | 0x09 => {
                     self.menu = false;
@@ -423,25 +439,27 @@ impl App {
                     self.focus_chrome(ChromeAction::Menu);
                 }
                 0x26 => {
-                    self.chrome.menu_selected =
-                        Some(selected.map_or(MENU_ITEMS - 1, |i| (i + MENU_ITEMS - 1) % MENU_ITEMS))
+                    let previous = position.map_or(MENU_ITEMS - 1, |i| {
+                        (i + MENU_ITEMS - 1) % MENU_ITEMS
+                    });
+                    self.chrome.menu_selected = Some(MENU_ORDER[previous]);
                 }
                 0x28 => {
-                    self.chrome.menu_selected = Some(selected.map_or(0, |i| (i + 1) % MENU_ITEMS))
+                    let next = position.map_or(0, |i| (i + 1) % MENU_ITEMS);
+                    self.chrome.menu_selected = Some(MENU_ORDER[next]);
                 }
-                0x24 => self.chrome.menu_selected = Some(0),
-                0x23 => self.chrome.menu_selected = Some(MENU_ITEMS - 1),
+                0x24 => self.chrome.menu_selected = Some(MENU_ORDER[0]),
+                0x23 => self.chrome.menu_selected = Some(MENU_ORDER[MENU_ITEMS - 1]),
                 0x21 => {
-                    self.chrome.menu_selected = Some(
-                        selected
-                            .unwrap_or(self.chrome.menu_first)
-                            .saturating_sub(rows),
-                    )
+                    let previous = position
+                        .unwrap_or(self.chrome.menu_first)
+                        .saturating_sub(rows);
+                    self.chrome.menu_selected = Some(MENU_ORDER[previous]);
                 }
                 0x22 => {
-                    self.chrome.menu_selected = Some(
-                        (selected.unwrap_or(self.chrome.menu_first) + rows).min(MENU_ITEMS - 1),
-                    )
+                    let next = (position.unwrap_or(self.chrome.menu_first) + rows)
+                        .min(MENU_ITEMS - 1);
+                    self.chrome.menu_selected = Some(MENU_ORDER[next]);
                 }
                 0x0d | 0x20 => {
                     if let Some(index) = selected {
@@ -497,36 +515,36 @@ impl App {
         let active = action == ChromeAction::Menu && self.menu
             || action == ChromeAction::Downloads && self.downloads_open();
         let background = if pressed || active {
-            ui::TEAL_DARK
+            palette.chrome_pressed
         } else if hovered {
             if light {
                 palette.selected
             } else {
-                ui::NAVY_LIGHT
+                palette.chrome_hover
             }
         } else if light {
             palette.background
         } else {
-            ui::NAVY
+            palette.chrome
         };
         ui::rounded_rect(canvas, rect, 8.0, background);
         if focused {
-            ui::rounded_border(canvas, rect, 8.0, 2.0, ui::TEAL);
+            ui::rounded_border(canvas, rect, 8.0, 2.0, palette.chrome_accent);
         } else if hovered || active {
             ui::rounded_border(
                 canvas,
                 rect,
                 8.0,
                 1.0,
-                if light { palette.border } else { ui::TEAL_DARK },
+                if light { palette.border } else { palette.chrome_border },
             );
         }
         let foreground = if !enabled {
             ui::DISABLED
-        } else if light && !pressed {
+        } else if light && !pressed && !active {
             palette.foreground
         } else {
-            ui::CREAM
+            palette.chrome_text
         };
         let size = if height >= 40 { 22 } else { 18 };
         ui::icon(
@@ -536,14 +554,19 @@ impl App {
             y + (height - size) / 2,
             size,
             foreground,
-            if enabled { ui::TEAL } else { ui::DISABLED },
+            if enabled {
+                palette.chrome_accent
+            } else {
+                ui::DISABLED
+            },
         );
     }
 
     pub(super) fn draw_toolbar(&self, canvas: &mut Canvas) {
         use ChromeAction::*;
-        canvas.fill_rect(0, 0, self.width, BAR_HEIGHT, ui::NAVY);
-        canvas.fill_rect(0, BAR_HEIGHT - 1, self.width, 1, ui::TEAL_DARK);
+        let palette = self.browser_palette();
+        canvas.fill_rect(0, 0, self.width, BAR_HEIGHT, palette.chrome);
+        canvas.fill_rect(0, BAR_HEIGHT - 1, self.width, 1, palette.chrome_border);
         for (action, icon) in [
             (Back, Icon::Back),
             (Forward, Icon::Forward),
@@ -580,11 +603,15 @@ impl App {
             } else {
                 0
             },
-            self.browser_palette(),
+            palette,
         );
         if self.address.text().is_empty() {
-            canvas.set_clip(Some(crate::paint::ClipRect::new(x+8,16,(width-16).max(0),36)));
-            canvas.text(x+12,27,self.profile.data().settings.search_engine.hint(),1,self.browser_palette().muted);
+            canvas.set_clip(Some(crate::paint::ClipRect::new(
+                x + 8, 16, (width - 16).max(0), 36,
+            )));
+            canvas.text(
+                x + 12, 27, self.profile.data().settings.search_engine.hint(), 1, palette.muted,
+            );
             canvas.set_clip(None);
         }
         if self.current_bookmarked() {
@@ -595,14 +622,14 @@ impl App {
                     x + (w - 22) / 2,
                     y + (h - 22) / 2,
                     22,
-                    ui::TEAL,
-                    ui::TEAL,
+                    palette.chrome_accent,
+                    palette.chrome_accent,
                 );
             }
         }
         if self.downloads_active() {
             if let Some((x, y, _, _)) = self.chrome_rect(Downloads) {
-                ui::rounded_rect(canvas, (x + 28, y + 4, 7, 7), 3.5, ui::TEAL);
+                ui::rounded_rect(canvas, (x + 28, y + 4, 7, 7), 3.5, palette.chrome_accent);
             }
         }
     }
@@ -660,7 +687,7 @@ impl App {
             &count,
             1,
             if self.matches.is_empty() {
-                ui::ERROR
+                palette.error
             } else {
                 palette.muted
             },
@@ -680,20 +707,36 @@ impl App {
         }
         let palette = self.browser_palette();
         let (left, top, width, height) = self.menu_geometry();
-        // A small two-step shadow, drawn by us rather than an OS menu theme.
+        // Browser-owned surfaces use the same roles in either panel theme.
         ui::rounded_rect(
             canvas,
-            (left - 2, top + 3, width + 4, height + 4),
-            11.0,
-            0x9aa4ac,
+            (left - 2, top + 4, width + 4, height + 2),
+            13.0,
+            palette.chrome_hover,
         );
-        ui::rounded_rect(canvas, (left, top, width, height), 10.0, palette.chrome);
+        ui::rounded_rect(canvas, (left, top, width, height), 12.0, palette.chrome);
         ui::rounded_border(
             canvas,
             (left, top, width, height),
-            10.0,
+            12.0,
             1.0,
-            ui::NAVY_LIGHT,
+            palette.chrome_border,
+        );
+        canvas.set_clip(Some(crate::paint::ClipRect::new(
+            left + 14, top + 10, (width - 28).max(0), 16,
+        )));
+        canvas.text(left + 16, top + 14, "CHEZCAT", 1, palette.chrome_muted);
+        let zoom = format!("{}%", (self.zoom * 100.0).round() as i32);
+        canvas.text(
+            left + width - 18 - zoom.len() as i32 * 6,
+            top + 14,
+            &zoom,
+            1,
+            palette.chrome_accent,
+        );
+        canvas.set_clip(None);
+        canvas.fill_rect(
+            left + 16, top + MENU_HEADER - 5, (width - 32).max(0), 1, palette.chrome_border,
         );
         let rows = [
             (Icon::File, "Open file", "Ctrl+O"),
@@ -718,61 +761,75 @@ impl App {
             (Icon::Settings, "Settings", "Ctrl+,"),
             (Icon::History, "History", "Ctrl+H"),
             (Icon::Code, "Developer tools", "F12"),
-            (Icon::Code, "About ChezCat", ""),
+            (Icon::Info, "About ChezCat", ""),
+            (Icon::Key, "Passwords", ""),
         ];
-        for (index, (icon, label, shortcut)) in rows
+        for (position, index) in MENU_ORDER
             .iter()
             .enumerate()
             .skip(self.chrome.menu_first)
             .take(self.menu_visible_rows())
         {
+            let index = *index;
+            let (icon, label, shortcut) = rows[index];
             let rect @ (x, y, w, h) = self.chrome_rect(ChromeAction::MenuItem(index)).unwrap();
+            if position > self.chrome.menu_first && matches!(position, 3 | 7 | 11 | 15) {
+                canvas.fill_rect(x + 8, y - 3, (w - 16).max(0), 1, palette.chrome_border);
+            }
             let selected = self.chrome.menu_selected == Some(index);
             let hovered = self.chrome.hover == Some(ChromeAction::MenuItem(index));
             if selected || hovered {
                 ui::rounded_rect(
                     canvas,
                     rect,
-                    5.0,
+                    7.0,
                     if hovered && self.chrome.pressed == self.chrome.hover {
-                        ui::TEAL_DARK
+                        palette.chrome_pressed
                     } else {
-                        ui::NAVY_LIGHT
+                        palette.chrome_hover
                     },
                 );
                 if selected && self.chrome.focus.is_some() {
-                    ui::rounded_border(canvas, rect, 5.0, 1.0, ui::TEAL);
+                    ui::rounded_border(canvas, rect, 7.0, 1.0, palette.chrome_accent);
                 }
             }
             ui::icon(
                 canvas,
-                *icon,
+                icon,
                 x + 8,
                 y + (h - 17) / 2,
                 17,
                 palette.chrome_text,
-                ui::TEAL,
+                palette.chrome_accent,
             );
-            canvas.text(x + 34, y + (h - 14) / 2, label, 2, palette.chrome_text);
-            canvas.text(
-                x + w - 12 - shortcut.len() as i32 * 6,
-                y + (h - 7) / 2,
-                shortcut,
-                1,
-                0xa9b8c9,
-            );
+            // Keep labels and shortcuts in separate columns on narrow windows.
+            let shortcut_width = if w >= 300 { shortcut.len() as i32 * 6 + 24 } else { 8 };
+            let label_width = (w - 34 - shortcut_width).max(0);
+            let label = fit_text(label, (label_width / 12) as usize);
+            canvas.set_clip(Some(crate::paint::ClipRect::new(x + 34, y, label_width, h)));
+            canvas.text(x + 34, y + (h - 14) / 2, &label, 2, palette.chrome_text);
+            canvas.set_clip(None);
+            if w >= 300 {
+                canvas.text(
+                    x + w - 12 - shortcut.len() as i32 * 6,
+                    y + (h - 7) / 2,
+                    shortcut,
+                    1,
+                    palette.chrome_muted,
+                );
+            }
         }
         let visible = self.menu_visible_rows();
         if visible < MENU_ITEMS {
-            let track = height - 16;
+            let track = height - MENU_HEADER - 12;
             let thumb = (track * visible as i32 / MENU_ITEMS as i32).max(8);
             let offset =
                 (track - thumb) * self.chrome.menu_first as i32 / (MENU_ITEMS - visible) as i32;
             ui::rounded_rect(
                 canvas,
-                (left + width - 5, top + 8 + offset, 2, thumb),
+                (left + width - 5, top + MENU_HEADER + offset, 2, thumb),
                 1.0,
-                ui::TEAL,
+                palette.chrome_accent,
             );
         }
     }
@@ -808,17 +865,23 @@ impl App {
         let Some((x, y, width, height)) = self.chrome_rect(action) else {
             return;
         };
-        let w = text.len() as i32 * 6 + 20;
+        let palette = self.browser_palette();
+        let w = (text.len() as i32 * 6 + 20).min((self.width - 16).max(1));
         let left = (x + width / 2 - w / 2).clamp(8, (self.width - w - 8).max(8));
-        ui::rounded_rect(canvas, (left, y + height + 7, w, 27), 6.0, ui::NAVY);
+        ui::rounded_rect(canvas, (left, y + height + 7, w, 27), 6.0, palette.chrome);
         ui::rounded_border(
             canvas,
             (left, y + height + 7, w, 27),
             6.0,
             1.0,
-            ui::TEAL_DARK,
+            palette.chrome_border,
         );
-        canvas.text(left + 10, y + height + 17, text, 1, ui::CREAM);
+        let text = fit_text(text, ((w - 20).max(0) / 6) as usize);
+        canvas.set_clip(Some(crate::paint::ClipRect::new(
+            left + 10, y + height + 10, (w - 20).max(0), 17,
+        )));
+        canvas.text(left + 10, y + height + 17, &text, 1, palette.chrome_text);
+        canvas.set_clip(None);
     }
 
     /// Pointer leave must not terminate a captured text selection or scrollbar drag.

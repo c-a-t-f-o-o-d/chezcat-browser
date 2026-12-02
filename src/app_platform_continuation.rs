@@ -16,10 +16,18 @@ impl PlatformRequest {
 
 /// Only successful native results can mutate the original logical target.
 /// Cancellation or a native error drops the request without completing it.
-pub enum PlatformCompletion { CutWritten, Paste(String), OpenFile(PathBuf) }
+pub enum PlatformCompletion { CutWritten, Paste(String), OpenFile(PathBuf), PasswordAuthenticated }
 
 #[derive(Clone, PartialEq, Eq)]
 struct EditorState { chars: Vec<char>, cursor: usize, anchor: usize }
+impl Drop for EditorState {
+    fn drop(&mut self) {
+        // Continuations may snapshot a masked password field for paste. Clear
+        // that owned copy as well as the editor's explicit secret storage.
+        for ch in &mut self.chars { unsafe { std::ptr::write_volatile(ch, '\0') }; }
+        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+    }
+}
 impl EditorState {
     fn capture(editor: &Editor) -> Self {
         Self {chars:editor.chars.clone(),cursor:editor.cursor,anchor:editor.anchor}
@@ -101,13 +109,16 @@ impl App {
     }
     fn capture_platform_request(&mut self,action:PlatformAction,origin:Origin)->PlatformRequest {
         let needs_editor=matches!(&action,PlatformAction::Cut(_)|PlatformAction::Paste);
-        let guarded=needs_editor||matches!(&action,PlatformAction::OpenFile);
+        let password=matches!(&action,PlatformAction::AuthenticatePassword {..});
+        let guarded=needs_editor||password||matches!(&action,PlatformAction::OpenFile);
         let continuation=if guarded {
             // A newer request supersedes an older suspended operation even if
             // their original fields and text happened to be identical.
             self.invalidate_platform_requests();
-            let target=self.platform_editor_target(origin,needs_editor);
-            let valid=if let PlatformAction::Cut(text)=&action {
+            let target=if password {None}else{self.platform_editor_target(origin,needs_editor)};
+            let valid=if let PlatformAction::AuthenticatePassword {id,operation}=&action {
+                matches!(origin,Origin::Main)&&self.password_authentication_current(*id,*operation)
+            }else if let PlatformAction::Cut(text)=&action {
                 let selected=match &target {
                     Some(Target::Main {editor,..})|Some(Target::Panel {editor,..})|Some(Target::Inspector {editor,..})=>{
                         let a=editor.cursor.min(editor.anchor);let b=editor.cursor.max(editor.anchor);
@@ -126,15 +137,25 @@ impl App {
     /// A stale or foreign request refuses before editing, navigation or script
     /// input. The consumed token cannot be replayed by safe callers.
     pub fn complete_platform_request(&mut self,request:PlatformRequest,result:PlatformCompletion)->bool {
-        let Some(continuation)=request.continuation else{return false;};
+        self.complete_platform_request_with_action(request,result).is_some()
+    }
+
+    /// A secret clipboard payload is produced only after re-resolving the tab
+    /// and validating the complete one-shot continuation. Ordinary completions
+    /// return None as their platform action; a refused continuation returns no
+    /// result at all.
+    pub fn complete_platform_request_with_action(&mut self,request:PlatformRequest,result:PlatformCompletion)->Option<PlatformAction> {
+        let Some(continuation)=request.continuation else{return None;};
+        let password=matches!(&request.action,PlatformAction::AuthenticatePassword {..});
         let matching=matches!((&request.action,&result),
             (PlatformAction::Cut(_),PlatformCompletion::CutWritten)
             |(PlatformAction::Paste,PlatformCompletion::Paste(_))
-            |(PlatformAction::OpenFile,PlatformCompletion::OpenFile(_)));
+            |(PlatformAction::OpenFile,PlatformCompletion::OpenFile(_))
+            |(PlatformAction::AuthenticatePassword {..},PlatformCompletion::PasswordAuthenticated));
         if !matching || !Rc::ptr_eq(&continuation.scope,&self.platform_request_scope)
             || continuation.context!=self.platform_context()
-            || continuation.target!=self.platform_editor_target(continuation.origin,matches!(&request.action,PlatformAction::Cut(_)|PlatformAction::Paste)) {
-            return false;
+            || !password&&continuation.target!=self.platform_editor_target(continuation.origin,matches!(&request.action,PlatformAction::Cut(_)|PlatformAction::Paste)) {
+            return None;
         }
         self.invalidate_platform_requests();
         match (request.action,result,continuation.origin) {
@@ -143,9 +164,10 @@ impl App {
             (PlatformAction::Paste,PlatformCompletion::Paste(text),Origin::Main)=>self.paste(&text),
             (PlatformAction::Paste,PlatformCompletion::Paste(text),Origin::Inspector)=>self.inspector_paste(&text),
             (PlatformAction::OpenFile,PlatformCompletion::OpenFile(path),_)=>self.open(&path),
-            _=>return false,
+            (PlatformAction::AuthenticatePassword {id,operation},PlatformCompletion::PasswordAuthenticated,Origin::Main)=>return self.password_authenticated(id,operation),
+            _=>return None,
         }
-        true
+        Some(PlatformAction::None)
     }
 }
 

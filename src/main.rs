@@ -56,6 +56,9 @@ mod navigation;
 mod network_trace;
 mod network_media;
 mod paint;
+mod password_forms;
+mod password_security;
+mod password_store;
 #[cfg(target_os = "windows")]
 mod platform;
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
@@ -200,12 +203,12 @@ fn run() -> Result<(), String> {
                 let name = args
                     .next()
                     .and_then(|value| value.into_string().ok())
-                    .ok_or("--browser-ui requires settings, appearance, bookmarks, downloads or download-settings")?;
+                    .ok_or("--browser-ui requires settings, appearance, bookmarks, passwords, downloads or download-settings")?;
                 if !matches!(
                     name.as_str(),
-                    "settings" | "appearance" | "bookmarks" | "downloads" | "download-settings"
+                    "settings" | "appearance" | "bookmarks" | "passwords" | "downloads" | "download-settings"
                 ) {
-                    return Err("--browser-ui requires settings, appearance, bookmarks, downloads or download-settings".into());
+                    return Err("--browser-ui requires settings, appearance, bookmarks, passwords, downloads or download-settings".into());
                 }
                 browser_view = Some(name);
             }
@@ -325,7 +328,7 @@ Headless rendering:
 ChezCat.exe [file.html or https://host/path] --render output.ppm --width 1080 --height 760
 Optional: --scroll 200 --zoom 125 --source --resources --find text --no-javascript --no-images --wait-ms 500
 Inspector snapshots: --inspector elements|sources|console|network; add --inspector-window for its detached surface.
-Browser panels: --browser-ui settings|appearance|bookmarks|downloads|download-settings.
+Browser panels: --browser-ui settings|appearance|bookmarks|passwords|downloads|download-settings.
 Headless rendering ignores the personal profile unless --profile-dir is explicit. It never reads or changes saved browsing history.
 Page activity: URL --activity-report activity.txt (runs the page and exits; add --render page.ppm for an image).
 Activity reports use the same isolated-profile/history rules as headless rendering and include resource events and script errors.
@@ -562,6 +565,7 @@ HTTP, the TLS 1.3/1.2 HTTPS subset, gzip/deflate decoding, images, layout, contr
         match view.as_str() {
             "settings" => browser.show_settings(),
             "appearance" => browser.show_appearance_settings(),
+            "passwords" => browser.show_passwords(),
             "bookmarks" => browser.show_bookmarks(),
             "downloads" => browser.show_downloads(),
             "download-settings" => browser.show_download_settings(),

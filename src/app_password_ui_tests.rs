@@ -1,0 +1,656 @@
+//! Real App panel input and one-shot continuation checks, without an OS dialog
+//! or clipboard. Stores are explicit memory fixtures, never real profiles.
+//! Form fixtures load local markup and assign an HTTPS location in this test
+//! only; these checks cover host matching/event behavior, not TLS transport.
+use super::*;
+use crate::app::{PlatformCompletion, PlatformRequest};
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+const SITE: &str = "https://login.example.test";
+const USER: &str = "alice@example.test";
+const SECRET: &str = "Fixture-only-Secret-42";
+const LOGIN: &str = "<!doctype html><title>Password fixture</title><style>input,button{display:block;margin:8px}</style><form id=f method=post action=/login><input id=u name=username autocomplete=username><input id=p name=password type=password autocomplete=current-password><button id=submit>Sign in</button></form>";
+
+struct Fixture(PathBuf);
+
+impl Fixture {
+    fn new() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!("chezcat-password-ui-{}-{}",
+            std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        std::fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+
+    fn file(&self, name: &str, content: &str) -> PathBuf {
+        let path = self.0.join(name);
+        std::fs::write(&path, content).unwrap();
+        path
+    }
+
+    fn page(&self, content: &str) -> App {
+        let mut app = App::new();
+        app.resize(1100, 760);
+        app.set_javascript_enabled(true);
+        app.open(&self.file("page.html", content));
+        assert!(!app.failed && !app.is_loading(), "{}", app.status);
+        app.location = crate::navigation::address(&format!("{SITE}/start"), &Location::home()).unwrap();
+        app.base_location = app.location.clone();
+        if let Some(page) = &mut app.scripting {
+            page.set_location(&app.location);
+            page.set_resource_base(&app.base_location);
+        }
+        app.password_store = Some(crate::password_store::Store::memory());
+        app
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn manager() -> App {
+    let mut app = App::new();
+    app.resize(1100, 760);
+    app.password_store = Some(crate::password_store::Store::memory());
+    app.show_passwords();
+    assert!(app.browser_panel.as_ref().unwrap().error.is_empty());
+    app
+}
+
+fn add_record(app: &mut App, origin: &str, username: &str, password: &str) -> u64 {
+    app.password_store.as_mut().unwrap().upsert(None, origin, username, password).unwrap()
+}
+
+fn seeded() -> (App, u64, u64) {
+    let mut app = manager();
+    let first = add_record(&mut app, SITE, USER, SECRET);
+    let second = add_record(&mut app, "https://notes.example.test", "bob@example.test", "Another-fixture-secret");
+    app.show_passwords();
+    (app, first, second)
+}
+
+fn click(app: &mut App, command: Command) -> PlatformAction {
+    let action = Action::Password(command);
+    // Scroll the real target into view, then exercise normal hit/press/release.
+    app.browser_panel.as_mut().unwrap().focus = action;
+    app.ensure_browser_focus_visible();
+    let control = app.browser_controls().into_iter()
+        .find(|control| control.action == action && control.enabled)
+        .expect("enabled password panel control");
+    let (x, y) = (control.rect.x + control.rect.w / 2, control.rect.y + control.rect.h / 2);
+    assert!(x >= 0 && x < app.width && y >= app.chrome_bottom() && y < app.content_bottom());
+    assert!(app.browser_action_at(x, y) == Some(action), "password action must be a visible native hit");
+    assert!(matches!(app.pointer_down(x, y, false), PlatformAction::None));
+    app.pointer_up(x, y)
+}
+
+fn replace_field(app: &mut App, field: Command, text: &str) {
+    assert!(matches!(click(app, field), PlatformAction::None));
+    assert!(matches!(app.key(0x41, true, false, false), PlatformAction::None));
+    let action = app.key(0x56, true, false, false);
+    assert!(matches!(action, PlatformAction::Paste));
+    let request = app.platform_request(action);
+    assert!(app.complete_platform_request(request, PlatformCompletion::Paste(text.into())));
+}
+
+fn authentication(app: &mut App, command: Command, operation: PasswordOperation) -> PlatformRequest {
+    let action = click(app, command);
+    assert!(matches!(&action, PlatformAction::AuthenticatePassword { operation: actual, .. } if *actual == operation));
+    assert!(app.password_revealed_text().is_none());
+    app.platform_request(action)
+}
+
+fn approve(app: &mut App, request: PlatformRequest) -> Option<PlatformAction> {
+    app.complete_platform_request_with_action(request, PlatformCompletion::PasswordAuthenticated)
+}
+
+fn node(app: &App, id: &str) -> usize {
+    (0..app.document.nodes.len()).find(|&node| app.document.attr(node, "id") == Some(id)).unwrap()
+}
+
+fn value(app: &App, id: &str) -> String {
+    app.forms.controls[&node(app, id)].value.text()
+}
+
+fn evaluate(app: &mut App, script: &str) {
+    let page = app.scripting.as_mut().unwrap();
+    let outcome = page.console_eval(&mut app.document, &mut app.forms, script);
+    assert_eq!(outcome.errors, 0, "{}", page.report());
+    if outcome.layout_changed { app.reflow(); }
+}
+
+fn candidate(app: &App) -> crate::password_forms::Candidate {
+    let owner = node(app, "f");
+    let submission = app.forms.submit_request(&app.document, owner, None, &app.location, &app.base_location).unwrap();
+    crate::password_forms::capture(&app.document, &app.forms, &app.password_visible_nodes(),
+        &app.location, &app.base_location, owner, None, &submission, true).unwrap()
+}
+
+fn shot(app: &App, name: &str) {
+    let Some(folder) = std::env::var_os("CHEZCAT_PASSWORD_SHOTS") else { return; };
+    let folder = PathBuf::from(folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut output = std::io::BufWriter::new(std::fs::File::create(folder.join(name)).unwrap());
+    let canvas = app.draw();
+    write!(output, "P6\n{} {}\n255\n", canvas.width, canvas.height).unwrap();
+    for pixel in canvas.pixels {
+        output.write_all(&[(pixel >> 16) as u8, (pixel >> 8) as u8, pixel as u8]).unwrap();
+    }
+}
+
+#[test]
+fn password_manual_save_edit_delete_require_explicit_commits() {
+    let mut app = manager();
+    assert!(matches!(click(&mut app, Command::Add), PlatformAction::None));
+    replace_field(&mut app, Command::Site, SITE);
+    replace_field(&mut app, Command::Username, USER);
+    replace_field(&mut app, Command::Secret, SECRET);
+    assert!(app.password_store.as_ref().unwrap().records().is_empty());
+    shot(&app, "password-add.ppm");
+    click(&mut app, Command::Back);
+    assert!(app.password_store.as_ref().unwrap().records().is_empty());
+
+    click(&mut app, Command::Add);
+    replace_field(&mut app, Command::Site, &format!("{SITE}/an/example/path"));
+    replace_field(&mut app, Command::Username, USER);
+    replace_field(&mut app, Command::Secret, SECRET);
+    click(&mut app, Command::Save);
+    let id = app.passwords().unwrap().selected.unwrap();
+    assert_eq!(app.password_store.as_ref().unwrap().records().len(), 1);
+    assert_eq!(app.password_store.as_ref().unwrap().record(id).unwrap().origin, SITE);
+    assert_eq!(app.password_store.as_ref().unwrap().password(id).unwrap(), SECRET);
+    app.close_browser_panel();
+    app.show_passwords();
+    assert_eq!(app.password_store.as_ref().unwrap().password(id).unwrap(), SECRET);
+
+    let request = authentication(&mut app, Command::Edit, PasswordOperation::Edit);
+    assert!(matches!(app.passwords().unwrap().mode, Mode::List));
+    assert!(matches!(approve(&mut app, request), Some(PlatformAction::None)));
+    assert!(matches!(app.passwords().unwrap().mode, Mode::Edit { id: Some(current), offered: false } if current == id));
+    assert!(app.passwords().unwrap().secret.chars.is_empty());
+    replace_field(&mut app, Command::Username, "updated@example.test");
+    assert_eq!(app.password_store.as_ref().unwrap().record(id).unwrap().username, USER);
+    click(&mut app, Command::Save);
+    assert_eq!(app.password_store.as_ref().unwrap().record(id).unwrap().username, "updated@example.test");
+    assert_eq!(app.password_store.as_ref().unwrap().password(id).unwrap(), SECRET);
+
+    let request = authentication(&mut app, Command::Edit, PasswordOperation::Edit);
+    assert!(approve(&mut app, request).is_some());
+    replace_field(&mut app, Command::Secret, "Replacement-fixture-secret");
+    assert_eq!(app.password_store.as_ref().unwrap().password(id).unwrap(), SECRET);
+    click(&mut app, Command::Save);
+    assert_eq!(app.password_store.as_ref().unwrap().password(id).unwrap(), "Replacement-fixture-secret");
+    click(&mut app, Command::Delete);
+    assert!(matches!(app.passwords().unwrap().mode, Mode::ConfirmDelete { id: current } if current == id));
+    assert!(app.password_store.as_ref().unwrap().record(id).is_some());
+    shot(&app, "password-delete-confirmation.ppm");
+    click(&mut app, Command::Back);
+    assert!(app.password_store.as_ref().unwrap().record(id).is_some());
+    click(&mut app, Command::Delete);
+    click(&mut app, Command::ConfirmDelete);
+    assert!(app.password_store.as_ref().unwrap().records().is_empty());
+}
+
+#[test]
+fn password_masked_editor_refuses_copy_and_cut_and_masks_paint() {
+    let mut app = manager();
+    click(&mut app, Command::Add);
+    replace_field(&mut app, Command::Secret, "first-secret");
+    app.key(0x41, true, false, false);
+    let before = app.passwords().unwrap().secret.text();
+    for key in [0x43, 0x58] {
+        assert!(matches!(app.key(key, true, false, false), PlatformAction::None));
+        assert_eq!(app.passwords().unwrap().secret.text(), before);
+    }
+    let first = app.draw();
+    // Same-length secrets produce identical masked editor pixels.
+    replace_field(&mut app, Command::Secret, "other-secret");
+    app.key(0x41, true, false, false);
+    let second = app.draw();
+    assert_eq!((first.width, first.height), (second.width, second.height));
+    assert!(first.pixels == second.pixels, "masked editor paint must not depend on the secret's characters");
+    assert!(app.password_store.as_ref().unwrap().records().is_empty());
+}
+
+#[test]
+fn password_manual_paste_preserves_tabs_in_both_credential_fields() {
+    let mut app = manager();
+    let username = "ali\tce@example.test";
+    let password = "Fixture\t密碼🔑";
+    click(&mut app, Command::Add);
+    replace_field(&mut app, Command::Site, SITE);
+    replace_field(&mut app, Command::Username, username);
+    replace_field(&mut app, Command::Secret, password);
+    assert_eq!(app.passwords().unwrap().username.text(), username);
+    assert_eq!(app.passwords().unwrap().secret.text(), password);
+    assert!(app.password_store.as_ref().unwrap().records().is_empty());
+    click(&mut app, Command::Save);
+    let store = app.password_store.as_ref().unwrap();
+    assert_eq!(store.records().len(), 1);
+    let record = &store.records()[0];
+    assert_eq!(record.username, username);
+    assert_eq!(store.password(record.id).unwrap(), password);
+}
+
+#[test]
+fn password_reveal_and_copy_only_follow_matching_authentication_completion() {
+    let (mut app, _, _) = seeded();
+    shot(&app, "password-list.ppm");
+    let wrong = authentication(&mut app, Command::Reveal, PasswordOperation::Reveal);
+    assert!(app.complete_platform_request_with_action(wrong, PlatformCompletion::Paste("not-authentication".into())).is_none());
+    assert!(app.password_revealed_text().is_none());
+    let request = authentication(&mut app, Command::Reveal, PasswordOperation::Reveal);
+    assert!(matches!(approve(&mut app, request), Some(PlatformAction::None)));
+    assert_eq!(app.password_revealed_text(), Some(SECRET));
+    let request = authentication(&mut app, Command::Copy, PasswordOperation::Copy);
+    assert!(app.password_revealed_text().is_none());
+    let Some(PlatformAction::CopyPassword(text)) = approve(&mut app, request) else {
+        panic!("only successful authentication may produce a secret clipboard action");
+    };
+    assert_eq!(text.as_str(), SECRET);
+    assert!(!app.status.contains(SECRET));
+    assert!(app.password_revealed_text().is_none());
+}
+
+#[test]
+fn password_selection_and_keyboard_focus_changes_reject_pending_authentication() {
+    let (mut app, first, second) = seeded();
+    let request = authentication(&mut app, Command::Reveal, PasswordOperation::Reveal);
+    click(&mut app, Command::Row(second));
+    assert!(approve(&mut app, request).is_none());
+    assert!(app.password_revealed_text().is_none());
+    click(&mut app, Command::Row(first));
+    let request = authentication(&mut app, Command::Copy, PasswordOperation::Copy);
+    app.key(0x09, false, false, false);
+    assert!(approve(&mut app, request).is_none());
+    assert!(app.password_revealed_text().is_none());
+}
+
+#[test]
+fn password_foreign_tab_reopened_panel_and_superseded_dialog_are_rejected() {
+    let (mut first, _, _) = seeded();
+    let (mut second, _, _) = seeded();
+    let request = authentication(&mut first, Command::Reveal, PasswordOperation::Reveal);
+    assert!(approve(&mut second, request).is_none());
+    assert!(first.password_revealed_text().is_none() && second.password_revealed_text().is_none());
+
+    let request = authentication(&mut first, Command::Reveal, PasswordOperation::Reveal);
+    first.close_browser_panel();
+    first.show_passwords();
+    assert!(approve(&mut first, request).is_none());
+    let stale = authentication(&mut first, Command::Reveal, PasswordOperation::Reveal);
+    let fresh = authentication(&mut first, Command::Copy, PasswordOperation::Copy);
+    assert!(approve(&mut first, stale).is_none());
+    assert!(matches!(approve(&mut first, fresh), Some(PlatformAction::CopyPassword(_))));
+    assert!(first.password_revealed_text().is_none());
+}
+
+#[test]
+fn password_navigation_and_cancel_deny_access_but_owned_dialog_focus_cleanup_does_not() {
+    let fixture = Fixture::new();
+    let (mut app, _, _) = seeded();
+    let canceled = authentication(&mut app, Command::Reveal, PasswordOperation::Reveal);
+    drop(canceled);
+    assert!(app.password_revealed_text().is_none());
+    let request = authentication(&mut app, Command::Reveal, PasswordOperation::Reveal);
+    app.open(&fixture.file("other.html", "<title>Other document</title><p>Other page</p>"));
+    app.show_passwords();
+    assert!(approve(&mut app, request).is_none());
+    assert!(app.password_revealed_text().is_none());
+
+    let request = authentication(&mut app, Command::Reveal, PasswordOperation::Reveal);
+    app.pointer_cancel();
+    app.main_window_focus();
+    app.hide_passwords();
+    assert!(matches!(approve(&mut app, request), Some(PlatformAction::None)));
+    assert_eq!(app.password_revealed_text(), Some(SECRET));
+}
+
+#[test]
+fn password_reveal_expires_and_hides_without_a_timer_sleep() {
+    let (mut app, id, _) = seeded();
+    let request = authentication(&mut app, Command::Reveal, PasswordOperation::Reveal);
+    assert!(approve(&mut app, request).is_some());
+    assert!(app.password_deadline().is_some());
+    app.passwords_mut().unwrap().revealed = Some((id, Instant::now() - Duration::from_secs(1)));
+    assert!(app.password_revealed_text().is_none());
+    assert!(app.poll_passwords());
+    assert!(app.passwords().unwrap().revealed.is_none());
+    assert!(app.password_deadline().is_none());
+    let request = authentication(&mut app, Command::Reveal, PasswordOperation::Reveal);
+    assert!(approve(&mut app, request).is_some());
+    assert!(matches!(click(&mut app, Command::Reveal), PlatformAction::None));
+    assert!(app.password_revealed_text().is_none());
+    let request = authentication(&mut app, Command::Reveal, PasswordOperation::Reveal);
+    assert!(approve(&mut app, request).is_some());
+    app.hide_passwords();
+    assert!(app.password_revealed_text().is_none());
+}
+
+#[test]
+fn password_fill_requires_authentication_and_never_submits_the_form() {
+    let fixture = Fixture::new();
+    let source = format!("{LOGIN}<script>document.getElementById('p').onchange=function(){{document.title='Password field changed';}};</script>");
+    let mut app = fixture.page(&source);
+    add_record(&mut app, SITE, USER, SECRET);
+    app.show_passwords();
+    let request_id = app.next_request;
+    let request = authentication(&mut app, Command::Fill, PasswordOperation::Fill);
+    assert_eq!((value(&app, "u"), value(&app, "p")), (String::new(), String::new()));
+    assert!(matches!(approve(&mut app, request), Some(PlatformAction::None)));
+    assert_eq!(value(&app, "u"), USER);
+    assert_eq!(value(&app, "p"), SECRET);
+    assert_eq!(app.document.title, "Password field changed");
+    assert!(app.browser_panel.is_none() && !app.is_loading());
+    assert_eq!(app.next_request, request_id);
+    assert_eq!(app.scripting.as_ref().unwrap().error_count(), 0);
+}
+
+#[test]
+fn password_forms_require_visible_paint_inside_viewport_and_overflow_clip() {
+    let fixture = Fixture::new();
+    for (name, source) in [
+        ("transparent ancestor", LOGIN.replace("<form id=f", "<form style='opacity:0' id=f")),
+        ("transparent field", LOGIN.replace("<input id=p", "<input style='opacity:0' id=p")),
+        ("unsupported opacity", LOGIN.replace("<form id=f", "<form style='opacity:calc(.5)' id=f")),
+        ("horizontal offscreen", LOGIN.replace("<form id=f", "<form style='position:absolute;left:1500px;top:20px;width:300px' id=f")),
+        ("vertical offscreen", LOGIN.replace("<form id=f", "<form style='position:absolute;left:20px;top:1500px;width:300px' id=f")),
+        ("translated offscreen", LOGIN.replace("<form id=f", "<form style='transform:translate(1500px,0)' id=f")),
+        ("overflow clipped", LOGIN.replace("<form id=f", "<form style='height:20px;overflow:hidden' id=f")),
+        ("native scrollbar gutter", format!("{}<div style='height:2000px'></div>", LOGIN.replace("<input id=p",
+            "<input style='position:absolute;left:1090px;top:100px;width:8px;margin:0' id=p"))),
+    ] {
+        let mut app = fixture.page(&source);
+        let password = node(&app, "p");
+        let geometry = app.page.controls.iter().find(|control| control.node == password)
+            .expect("invisible fixtures retain native control geometry");
+        assert!(geometry.width > 0 && geometry.height > 0, "{name}");
+        assert!(!app.password_visible_nodes().contains(&password), "{name}");
+        add_record(&mut app, SITE, USER, SECRET);
+        app.show_passwords();
+        assert!(matches!(click(&mut app, Command::Fill), PlatformAction::None), "{name}");
+        assert!(!app.browser_panel.as_ref().unwrap().error.is_empty(), "{name}");
+        assert_eq!(value(&app, "p"), "", "{name}");
+        app.close_browser_panel();
+        let username = node(&app, "u");
+        app.forms.script_set_value(username, USER).unwrap();
+        app.forms.script_set_value(password, SECRET).unwrap();
+        let owner = node(&app, "f");
+        let submission = app.forms.submit_request(&app.document, owner, None,
+            &app.location, &app.base_location).unwrap();
+        assert!(crate::password_forms::capture(&app.document, &app.forms, &app.password_visible_nodes(),
+            &app.location, &app.base_location, owner, None, &submission, true).is_none(), "{name}");
+    }
+}
+
+#[test]
+fn password_form_can_fill_after_scrolling_translated_fields_into_view() {
+    let fixture = Fixture::new();
+    let source = format!("{}<div style='height:2000px'></div>", LOGIN.replace("<form id=f",
+        "<form style='position:absolute;left:20px;top:1000px;width:300px;transform:translate(20px,10px)' id=f"));
+    let mut app = fixture.page(&source);
+    let username = node(&app, "u");
+    let password = node(&app, "p");
+    assert!(!app.password_visible_nodes().contains(&password));
+    let top = app.page.controls.iter().find(|control| control.node == username).unwrap().y;
+    app.set_scroll(top - 40);
+    assert!(app.scroll > 0);
+    let visible = app.password_visible_nodes();
+    assert!(visible.contains(&username) && visible.contains(&password));
+    add_record(&mut app, SITE, USER, SECRET);
+    app.show_passwords();
+    let request = authentication(&mut app, Command::Fill, PasswordOperation::Fill);
+    assert!(matches!(approve(&mut app, request), Some(PlatformAction::None)));
+    assert_eq!((value(&app, "u"), value(&app, "p")), (USER.into(), SECRET.into()));
+}
+
+#[test]
+fn password_fixed_fields_remain_visible_after_document_scroll() {
+    let fixture = Fixture::new();
+    let source = format!("{}<div style='height:2000px'></div>", LOGIN
+        .replace("<input id=u", "<input style='position:fixed;left:400px;top:20px;width:240px' id=u")
+        .replace("<input id=p", "<input style='position:fixed;left:400px;top:80px;width:240px' id=p"));
+    let mut app = fixture.page(&source);
+    let username = node(&app, "u");
+    let password = node(&app, "p");
+    assert!(app.page.control_is_fixed(username) && app.page.control_is_fixed(password));
+    assert!(app.password_visible_nodes().contains(&password));
+    app.set_scroll(800);
+    assert_eq!(app.scroll, 800);
+    let visible = app.password_visible_nodes();
+    assert!(visible.contains(&username) && visible.contains(&password));
+    add_record(&mut app, SITE, USER, SECRET);
+    app.show_passwords();
+    let request = authentication(&mut app, Command::Fill, PasswordOperation::Fill);
+    assert!(matches!(approve(&mut app, request), Some(PlatformAction::None)));
+    assert_eq!(value(&app, "p"), SECRET);
+}
+
+#[test]
+fn password_fill_refuses_saved_newlines_without_normalizing_or_partial_fill() {
+    let fixture = Fixture::new();
+    for password in ["Fixture\nSecret", "Fixture\rSecret", "Fixture\r\nSecret"] {
+        let mut app = fixture.page(LOGIN);
+        add_record(&mut app, SITE, USER, password);
+        app.show_passwords();
+        let request = authentication(&mut app, Command::Fill, PasswordOperation::Fill);
+        assert!(approve(&mut app, request).is_none());
+        assert_eq!((value(&app, "u"), value(&app, "p")), (String::new(), String::new()));
+        assert!(app.browser_panel.as_ref().unwrap().error.contains("exactly"));
+        let store = app.password_store.as_ref().unwrap();
+        assert_eq!(store.password(store.records()[0].id).unwrap(), password);
+    }
+}
+
+#[test]
+fn password_fill_refuses_foreign_origin_typed_password_and_auth_time_mutation() {
+    let fixture = Fixture::new();
+    let mut app = fixture.page(LOGIN);
+    add_record(&mut app, "https://other.example.test", USER, SECRET);
+    app.show_passwords();
+    assert!(matches!(click(&mut app, Command::Fill), PlatformAction::None));
+    assert_eq!(value(&app, "p"), "");
+    assert!(!app.browser_panel.as_ref().unwrap().error.is_empty());
+
+    let mut app = fixture.page(LOGIN);
+    add_record(&mut app, SITE, USER, SECRET);
+    let password = node(&app, "p");
+    app.forms.script_set_value(password, "already typed").unwrap();
+    app.show_passwords();
+    assert!(matches!(click(&mut app, Command::Fill), PlatformAction::None));
+    assert_eq!(value(&app, "p"), "already typed");
+
+    let mut app = fixture.page(LOGIN);
+    add_record(&mut app, SITE, USER, SECRET);
+    app.show_passwords();
+    let request = authentication(&mut app, Command::Fill, PasswordOperation::Fill);
+    evaluate(&mut app, "document.getElementById('p').value='changed while authenticating';");
+    assert!(approve(&mut app, request).is_none());
+    assert_eq!(value(&app, "p"), "changed while authenticating");
+    assert_eq!(value(&app, "u"), "");
+
+    let mut app = fixture.page(LOGIN);
+    add_record(&mut app, SITE, USER, SECRET);
+    app.show_passwords();
+    let request = authentication(&mut app, Command::Fill, PasswordOperation::Fill);
+    evaluate(&mut app, "document.getElementById('f').action='https://other.example.test/receive';");
+    assert!(approve(&mut app, request).is_none());
+    assert_eq!((value(&app, "u"), value(&app, "p")), (String::new(), String::new()));
+}
+
+#[test]
+fn password_fill_rechecks_username_handlers_before_disclosing_secret() {
+    let fixture = Fixture::new();
+    for (handler, expected_password) in [
+        ("document.getElementById('p').value='handler value';", "handler value"),
+        ("document.getElementById('f').action='https://other.example.test/receive';", ""),
+        ("document.getElementById('p').readOnly=true;", ""),
+    ] {
+        let source = format!("{LOGIN}<script>document.getElementById('u').oninput=function(){{{handler}}};</script>");
+        let mut app = fixture.page(&source);
+        add_record(&mut app, SITE, USER, SECRET);
+        app.show_passwords();
+        let request = authentication(&mut app, Command::Fill, PasswordOperation::Fill);
+        assert!(approve(&mut app, request).is_none());
+        assert_eq!(value(&app, "p"), expected_password);
+        assert_eq!(app.scripting.as_ref().unwrap().error_count(), 0, "{}", app.scripting.as_ref().unwrap().report());
+        assert!(app.browser_panel.is_some());
+        assert!(!app.browser_panel.as_ref().unwrap().error.is_empty());
+    }
+}
+
+#[test]
+fn password_fill_stops_on_navigation_queued_by_each_username_event() {
+    let fixture = Fixture::new();
+    for (handlers, expected_title) in [
+        ("u.oninput=function(){document.title='input requested navigation';location.href='/after-input';};u.onchange=function(){document.title='change must not run';};", "input requested navigation"),
+        ("u.oninput=function(){document.title='input completed';};u.onchange=function(){document.title='change requested navigation';location.href='/after-change';};", "change requested navigation"),
+    ] {
+        let source = format!("{LOGIN}<script>var u=document.getElementById('u');{handlers}</script>");
+        let mut app = fixture.page(&source);
+        add_record(&mut app, SITE, USER, SECRET);
+        app.show_passwords();
+        let request_id = app.next_request;
+        let request = authentication(&mut app, Command::Fill, PasswordOperation::Fill);
+        assert!(approve(&mut app, request).is_none());
+        assert_eq!(value(&app, "u"), USER);
+        assert_eq!(value(&app, "p"), "");
+        assert_eq!(app.document.title, expected_title);
+        assert!(app.scripting.as_ref().unwrap().has_navigation_request());
+        assert_eq!(app.scripting.as_ref().unwrap().error_count(), 0, "{}", app.scripting.as_ref().unwrap().report());
+        // The guard observes the queued navigation without starting a request.
+        assert!(app.pending.is_none());
+        assert_eq!(app.next_request, request_id);
+        assert!(!app.browser_panel.as_ref().unwrap().error.is_empty());
+    }
+}
+
+#[test]
+fn password_fill_rejects_navigation_already_queued_during_authentication() {
+    let fixture = Fixture::new();
+    let mut app = fixture.page(LOGIN);
+    add_record(&mut app, SITE, USER, SECRET);
+    app.show_passwords();
+    let request = authentication(&mut app, Command::Fill, PasswordOperation::Fill);
+    evaluate(&mut app, "location.href='/after-authentication';");
+    assert!(app.scripting.as_ref().unwrap().has_navigation_request());
+    assert!(app.pending.is_none());
+    assert!(approve(&mut app, request).is_none());
+    assert_eq!((value(&app, "u"), value(&app, "p")), (String::new(), String::new()));
+    assert!(app.scripting.as_ref().unwrap().has_navigation_request());
+}
+
+#[test]
+fn password_queued_offer_is_canceled_by_stop_or_opening_a_local_document() {
+    let fixture = Fixture::new();
+    for open_local in [false, true] {
+        let mut app = fixture.page(LOGIN);
+        let username = node(&app, "u");
+        let password = node(&app, "p");
+        app.forms.script_set_value(username, USER).unwrap();
+        app.forms.script_set_value(password, SECRET).unwrap();
+        let offered = candidate(&app);
+        let submission = app.forms.submit_request(&app.document, node(&app, "f"), None,
+            &app.location, &app.base_location).unwrap();
+        // Represent an owned pending POST without creating a worker or socket.
+        app.pending = Some(crate::app::Pending {
+            id: app.next_request,
+            location: submission.location,
+            kind: NavigationKind::New,
+            mode: crate::http::FetchMode::Normal,
+            request: submission.request,
+            committed: false,
+            scroll_target: None,
+        });
+        app.queue_password_offer(Some(offered));
+        assert!(app.password_offer.is_some());
+        if open_local {
+            // A completed POST can also have an offer waiting for an idle UI.
+            // Opening a local document does not advance the HTTP request ID.
+            app.pending = None;
+            let before_request = app.next_request;
+            app.open(&fixture.file("replacement.html", "<title>Replacement document</title><p>Local page</p>"));
+            assert_eq!(app.next_request, before_request);
+            assert_eq!(app.document.title, "Replacement document");
+        } else {
+            assert!(app.is_loading());
+            app.stop_loading();
+        }
+        assert!(app.pending.is_none());
+        assert!(app.password_offer.is_none());
+        assert!(!app.poll_passwords());
+        assert!(app.browser_panel.is_none());
+        assert!(app.password_store.as_ref().unwrap().records().is_empty());
+    }
+}
+
+#[test]
+fn password_save_offer_is_local_and_does_not_persist_without_save() {
+    let fixture = Fixture::new();
+    let mut app = fixture.page(LOGIN);
+    let username = node(&app, "u");
+    let password = node(&app, "p");
+    app.forms.script_set_value(username, USER).unwrap();
+    app.forms.script_set_value(password, SECRET).unwrap();
+    app.offer_password(candidate(&app));
+    assert!(matches!(app.passwords().unwrap().mode, Mode::Edit { id: None, offered: true }));
+    assert!(app.passwords().unwrap().editor_ref(Command::Site).is_none());
+    assert!(app.password_store.as_ref().unwrap().records().is_empty());
+    shot(&app, "password-save-offer.ppm");
+    click(&mut app, Command::Back);
+    assert!(app.browser_panel.is_none());
+    assert!(app.password_store.as_ref().unwrap().records().is_empty());
+    app.offer_password(candidate(&app));
+    click(&mut app, Command::Save);
+    let store = app.password_store.as_ref().unwrap();
+    assert_eq!(store.records().len(), 1);
+    let saved = &store.records()[0];
+    assert_eq!((saved.origin.as_str(), saved.username.as_str()), (SITE, USER));
+    assert_eq!(store.password(saved.id).unwrap(), SECRET);
+}
+
+#[test]
+fn password_captured_offer_preserves_tabs_through_review_and_save() {
+    let fixture = Fixture::new();
+    let mut app = fixture.page(LOGIN);
+    let username = "ali\tce@example.test";
+    let password = "Fixture\t密碼🔑";
+    let username_node = node(&app, "u");
+    let password_node = node(&app, "p");
+    app.forms.script_set_value(username_node, username).unwrap();
+    app.forms.script_set_value(password_node, password).unwrap();
+    let offered = candidate(&app);
+    assert_eq!(offered.username, username);
+    assert_eq!(offered.password(), password);
+    app.offer_password(offered);
+    assert_eq!(app.passwords().unwrap().username.text(), username);
+    assert_eq!(app.passwords().unwrap().secret.text(), password);
+    assert!(app.password_store.as_ref().unwrap().records().is_empty());
+    click(&mut app, Command::Save);
+    let store = app.password_store.as_ref().unwrap();
+    assert_eq!(store.records().len(), 1);
+    let saved = &store.records()[0];
+    assert_eq!(saved.username, username);
+    assert_eq!(store.password(saved.id).unwrap(), password);
+}
+
+#[test]
+fn password_panel_small_viewport_keeps_controls_accessible() {
+    let (mut app, _, _) = seeded();
+    app.resize(480, 620);
+    shot(&app, "password-list-small.ppm");
+    let request = authentication(&mut app, Command::Copy, PasswordOperation::Copy);
+    assert!(matches!(approve(&mut app, request), Some(PlatformAction::CopyPassword(_))));
+    click(&mut app, Command::Add);
+    replace_field(&mut app, Command::Site, "https://small.example.test");
+    replace_field(&mut app, Command::Username, "small@example.test");
+    replace_field(&mut app, Command::Secret, "Small-fixture-secret");
+    shot(&app, "password-add-small.ppm");
+    click(&mut app, Command::Save);
+    assert_eq!(app.password_store.as_ref().unwrap().records().len(), 3);
+}

@@ -159,7 +159,7 @@ impl Session {
         // The global owner Vec and this window's list were bounded/reserved.
         self.windows[index].tabs.try_reserve(1).map_err(|_|"Cannot reserve window tab membership.")?;
         let app=self.fresh_app(window,tab,self.windows[index].width,self.windows[index].height)?;
-        if let Some(old)=self.windows[index].active {let old_index=self.tab_index(old)?;self.tabs[old_index].app.invalidate_platform_requests();self.tabs[old_index].app.pointer_cancel();self.tabs[old_index].app.pending_surrogate=None;}
+        if let Some(old)=self.windows[index].active {let old_index=self.tab_index(old)?;self.tabs[old_index].app.invalidate_platform_requests();self.tabs[old_index].app.hide_passwords();self.tabs[old_index].app.pointer_cancel();self.tabs[old_index].app.pending_surrogate=None;}
         self.next_tab=next;self.tabs.push(Tab{id:tab,window,app});self.windows[index].tabs.push(tab);self.windows[index].active=Some(tab);
         self.mailbox.send(Event::Tab(window,tab));Ok(tab)
     }
@@ -183,7 +183,7 @@ impl Session {
     }
     pub fn switch_tab(&mut self,window:WindowId,tab:TabId)->Result<(),String>{
         self.running()?;let wi=self.window_index(window)?;self.prepare_activation(wi,tab)?;
-        if self.windows[wi].active!=Some(tab) {if let Some(old)=self.windows[wi].active {let old_index=self.tab_index(old)?;self.tabs[old_index].app.invalidate_platform_requests();self.tabs[old_index].app.pointer_cancel();self.tabs[old_index].app.pending_surrogate=None;}}
+        if self.windows[wi].active!=Some(tab) {if let Some(old)=self.windows[wi].active {let old_index=self.tab_index(old)?;self.tabs[old_index].app.invalidate_platform_requests();self.tabs[old_index].app.hide_passwords();self.tabs[old_index].app.pointer_cancel();self.tabs[old_index].app.pending_surrogate=None;}}
         self.windows[wi].active=Some(tab);Ok(())
     }
     pub fn resize_window(&mut self,id:WindowId,width:i32,height:i32)->Result<(),String>{
@@ -244,7 +244,7 @@ impl Session {
     }
     pub fn next_deadline(&self)->Option<Instant>{
         if self.phase!=Phase::Running{return None;}
-        let page=self.tabs.iter().flat_map(|tab|[tab.app.next_page_timer(),tab.app.next_history_maintenance()]).flatten().min();
+        let page=self.tabs.iter().flat_map(|tab|[tab.app.next_page_timer(),tab.app.next_history_maintenance(),tab.app.password_deadline()]).flatten().min();
         let pending=self.mailbox.pending()||self.sweep!=0;
         let loading=self.tabs.iter().any(|tab|tab.app.is_loading())
             ||self.downloads.as_ref().is_some_and(|downloads|downloads.active_count().map_or(true,|count|count!=0));

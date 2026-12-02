@@ -201,7 +201,7 @@ fn bookmark_mouse_scrolling_keyboard_delete_and_small_window_menu() {
     app.pointer_up(380, 30);
     assert!(app.menu);
     // Readable rows scroll instead of shrinking into tiny pointer targets.
-    app.wheel(-360, false);
+    app.wheel(-120, false);
     let (x, y, w, h) = app
         .chrome_rect(super::super::chrome::ChromeAction::MenuItem(10))
         .unwrap();
