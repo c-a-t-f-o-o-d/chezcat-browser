@@ -87,7 +87,8 @@ performance comparisons or release qualification.
 | **Physical devices / public sites** | Separate explicitly scoped checks | Not inferred from routine offline verification |
 | **Named release** | [Release procedure](RELEASING.md) | Fully accepted milestone or a specific release request |
 
-The full verifier needs the location of the existing receipt explicitly,
+The full verifier requires a clean Git checkout for its publication-history
+check and needs the location of the existing receipt explicitly,
 including when it is in the default Windows directory. If you keep it elsewhere,
 select that external directory instead.
 
@@ -98,7 +99,11 @@ if ($LASTEXITCODE -eq 0) { python tools/verify_offline.py }
 ```
 
 The complete gate uses bounded child-process cleanup and records source-input maps
-and executable hashes. A serial diagnostic retry does not erase a normal failure.
+and executable hashes. The hosted workflow exposes its seven verification phases
+as separate steps; this local command runs the same sequence. Release qualification
+stops after a normal-suite failure. The standalone capture command can retain a
+serial diagnostic retry; use `--no-serial` to omit it. A diagnostic pass does not
+erase a normal failure.
 Results/build outputs are ignored files. Loopback HTTP fixtures are local tests,
 not probes of public services. Failed required checks retain their evidence and
 block the corresponding qualification until the failure is resolved.

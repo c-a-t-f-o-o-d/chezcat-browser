@@ -25,9 +25,12 @@ MANDATORY={'README.md','LICENSE','LICENSE_SCOPE.md','THIRD_PARTY_NOTICES.md',
  'trust/mozilla/PROVENANCE.json','trust/mozilla/policy.json','trust/mozilla/selection.json'}
 PREFIXES=('pages/','trust/','notices/','data/public_suffix/','docs/','licensing/')
 def sha(data):return hashlib.sha256(data).hexdigest()
-def git(*args):
+def require_repository():
     top=Path(subprocess.check_output(['git','rev-parse','--show-toplevel'],cwd=ROOT,text=True).strip()).resolve()
     if top!=ROOT.resolve():raise ValueError('Packaging requires this exact Git root, not a parent repository.')
+
+def git(*args):
+    require_repository()
     return subprocess.check_output(['git',*args],cwd=ROOT)
 def require_clean():
     if git('status','--porcelain'):raise ValueError('Packaging requires a clean product checkout.')
@@ -38,9 +41,40 @@ def tree(commit):
         if row:
             meta,name=row.split(b'\t',1);mode,kind,oid=meta.split();rows[name.decode('utf-8')]=(mode,kind,oid.decode())
     return rows
-def blob(oid):
-    if int(git('cat-file','-s',oid))>MAX_BYTES:raise ValueError('Artifact input exceeds the finite byte allowance.')
-    return git('cat-file','blob',oid)
+def _read_blob(stream,oid,available):
+    header=stream.readline(128)
+    fields=header.rstrip(b'\n').split(b' ')
+    if not header.endswith(b'\n') or len(fields)!=3 or fields[:2]!=[oid.encode('ascii'),b'blob'] or not re.fullmatch(rb'0|[1-9][0-9]*',fields[2]):
+        raise ValueError('Cannot verify committed artifact blob framing or type.')
+    size=int(fields[2])
+    if size>MAX_BYTES or size>available:raise ValueError('Artifact input exceeds the finite byte allowance.')
+    data=stream.read(size)
+    if len(data)!=size or stream.read(1)!=b'\n':raise ValueError('Truncated committed artifact blob.')
+    return data
+
+def blobs(oids):
+    """Read one bounded immutable selection, without a process per file."""
+    require_repository();selected=dict.fromkeys(oids)
+    if any(not isinstance(oid,str) or not re.fullmatch('[0-9a-f]{40}',oid) for oid in selected):
+        raise ValueError('Exact committed artifact blob identities are required.')
+    result={};total=0
+    if not selected:return result
+    with subprocess.Popen(['git','cat-file','--batch'],cwd=ROOT,
+            stdin=subprocess.PIPE,stdout=subprocess.PIPE) as process:
+        try:
+            for oid in selected:
+                process.stdin.write(oid.encode('ascii')+b'\n');process.stdin.flush()
+                data=_read_blob(process.stdout,oid,MAX_BYTES-total)
+                total+=len(data);result[oid]=data
+            process.stdin.close()
+            if process.stdout.read(1)!=b'':raise ValueError('Unexpected committed artifact batch output.')
+            if process.wait()!=0:raise ValueError('Cannot read committed artifact blobs.')
+        except BaseException:
+            process.kill()
+            raise
+    return result
+
+def blob(oid):return blobs([oid])[oid]
 
 def runtime_names(entries):
     selected={name for name in entries if name in MANDATORY or name.startswith(PREFIXES)}
@@ -107,17 +141,20 @@ def verified(commit):
     if info['dirty'] is not False or info['source_commit']!=commit or info['source_identity']!=source or info['executable_sha256']!=report['executable_sha256']:raise ValueError('A clean exact build identity is required.')
     return report,info,source
 
-def runtime_files(approved,tag,commit=None):
+def _runtime_inputs(approved,tag,commit=None):
     entries=approve_license(approved,tag,commit)
     commit=commit or git('rev-parse','HEAD').decode().strip()
-    verified(commit)
+    report,info,source=verified(commit)
     selected=[]
     for name in runtime_names(entries):
         path=ROOT/name
         if path.is_symlink() or not path.resolve().is_relative_to(ROOT.resolve()):raise ValueError('Runtime input escaped the source root.')
         selected.append(path)
     if not (ROOT/'ChezCat.exe').is_file():raise ValueError('Build the exact executable first.')
-    return sorted([ROOT/'ChezCat.exe',*selected])
+    return sorted([ROOT/'ChezCat.exe',*selected]),entries,report,info,source
+
+def runtime_files(approved,tag,commit=None):
+    return _runtime_inputs(approved,tag,commit)[0]
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);modes=parser.add_mutually_exclusive_group();modes.add_argument('--source',action='store_true');modes.add_argument('--review-source',action='store_true');parser.add_argument('--output',type=Path,required=True);parser.add_argument('--approved-license-sha256');parser.add_argument('--tag');args=parser.parse_args()
@@ -134,7 +171,8 @@ def main():
         subprocess.run(['git','archive','--format=zip','--prefix=ChezCat-source/','--output',str(out),commit],cwd=ROOT,check=True)
         manifest=None
     else:
-        files=runtime_files(args.approved_license_sha256,args.tag,commit);entries=tree(commit);report,info,source=verified(commit)
+        files,entries,report,info,source=_runtime_inputs(args.approved_license_sha256,args.tag,commit)
+        committed=blobs(entries[path.relative_to(ROOT).as_posix()][2] for path in files if path!=ROOT/'ChezCat.exe')
         payloads={};total=0
         for path in files:
             name=path.relative_to(ROOT).as_posix()
@@ -142,11 +180,12 @@ def main():
                 if path.stat().st_size>MAX_BYTES:raise ValueError('Executable exceeds artifact allowance.')
                 data=path.read_bytes()
                 if sha(data)!=report['executable_sha256']:raise ValueError('Executable differs from verified bytes.')
-            else:data=blob(entries[name][2])
+            else:data=committed[entries[name][2]]
             total+=len(data)
             if total>MAX_BYTES:raise ValueError('Runtime artifact exceeds the finite byte allowance.')
             payloads[name]=data
         if require_clean()!=commit or capture_tests.source_identity(ROOT)!=source:raise ValueError('Source changed during packaging.')
+        if capture_tests.sha256(ROOT/'ChezCat.exe')!=report['executable_sha256']:raise ValueError('Executable changed during packaging.')
         manifest={name:sha(data) for name,data in payloads.items()}
         identity={'source_commit':commit,'clean':True,'compiler':info['compiler'],'license_sha256':args.approved_license_sha256,'license_scope':'containing-source-revision','tag':args.tag,'files':manifest,'self_hash_excluded':True}
         out.parent.mkdir(parents=True,exist_ok=True)

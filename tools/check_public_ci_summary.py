@@ -60,7 +60,7 @@ class Controls(unittest.TestCase):
                     self.assertEqual(running['source_commit'], '1' * 40)
                     failed = 'tools/capture_tests.py' in command
                     return {'state': 'failed' if failed else 'completed', 'exit_code': 1 if failed else 0}
-                with patch.object(verification, 'ROOT', root), patch.object(verification, 'git_state', return_value=('1' * 40, dirty)), patch.object(verification, 'committed_source_identity', return_value=source), patch.object(verification.capture_tests, 'source_identity', return_value=source), patch.object(verification.capture_tests, 'execute', side_effect=execute), redirect_stdout(io.StringIO()):
+                with patch.object(verification, 'ROOT', root), patch.object(verification, 'git_state', return_value=('1' * 40, dirty)), patch.object(verification, 'committed_source_identity', return_value=source), patch.object(verification, 'tool_identity', return_value={}), patch.object(verification, 'committed_tool_identity', return_value={}), patch.object(verification.capture_tests, 'source_identity', return_value=source), patch.object(verification.capture_tests, 'execute', side_effect=execute), redirect_stdout(io.StringIO()):
                     self.assertEqual(verification.main(), 1)
                 pointer = json.loads((root / 'results/verification/latest-offline.json').read_bytes())
                 final = json.loads((root / pointer['report']).read_bytes())

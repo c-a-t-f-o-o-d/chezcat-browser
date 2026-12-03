@@ -80,16 +80,26 @@ def check_receipt_payload(data):
         raise ValueError('Private license acceptance receipt state is forbidden in publication payloads.')
     return True
 
-def check_receipts(commit):
-    objects={}
+def _receipt_snapshot(commit):
+    entries=[];objects={}
     for row in git('ls-tree','-rlz',commit).split(b'\0'):
         if not row:continue
-        meta,_=row.split(b'\t',1);mode,kind,oid,size=meta.split()
+        meta,name=row.split(b'\t',1);mode,kind,oid,size=meta.split()
+        entries.append(name.decode('utf-8'))
         if mode not in (b'100644',b'100755') or kind!=b'blob':continue
         size=int(size)
+        if size<0:raise ValueError('Invalid committed acceptance-state scan size.')
         if size<=MAX_RECEIPT_JSON:objects[oid]=size
+    return entries,objects
+
+def _check_receipt_objects(objects,checked):
+    # Admission belongs to every complete snapshot, including already-seen
+    # objects. Only immutable payload inspection is shared within one run.
     if len(objects)>MAX_RECEIPT_SCAN_FILES or sum(objects.values())>MAX_RECEIPT_SCAN_BYTES:
         raise ValueError('Private acceptance-state scan exceeds its finite allowance.')
+    if any(oid in checked and checked[oid]!=size for oid,size in objects.items()):
+        raise ValueError('Committed acceptance-state object size changed.')
+    objects={oid:size for oid,size in objects.items() if oid not in checked}
     if not objects:return True
     # One Git batch avoids spawning a process for every ordinary source file.
     payload=subprocess.check_output(['git','cat-file','--batch'],cwd=ROOT,
@@ -104,7 +114,16 @@ def check_receipts(commit):
             raise ValueError('Truncated committed acceptance-state scan input.')
         check_receipt_payload(payload[at:at+size]);at+=size+1
     if at!=len(payload):raise ValueError('Unexpected committed acceptance-state scan output.')
+    # Keep the reuse table bounded independently of history length. Saturation
+    # only causes later objects to be inspected again; it never admits them.
+    for oid,size in objects.items():
+        if len(checked)>=MAX_RECEIPT_SCAN_FILES:break
+        checked[oid]=size
     return True
+
+def check_receipts(commit):
+    _,objects=_receipt_snapshot(commit)
+    return _check_receipt_objects(objects,{})
 
 def check_assets(commit):
     """Inspect selected branding inputs, not immutable history or codec fixtures."""
@@ -156,9 +175,9 @@ def check(ref='HEAD'):
     check_assets(candidate)
     roots=git('rev-list','--max-parents=0',candidate).decode().splitlines()
     if len(roots)!=1:raise ValueError('Publication must retain a single snapshot lineage.')
-    retired_history=None
+    retired_history=None;checked_receipts={}
     for commit in git('rev-list',candidate).decode().splitlines():
-        entries=[p.decode('utf-8') for p in git('ls-tree','-rz','--name-only',commit).split(b'\0') if p]
+        entries,objects=_receipt_snapshot(commit)
         historical=False
         if commit!=candidate and any(path.casefold() in RETIRED_DOC_PATHS for path in entries):
             if retired_history is None:
@@ -167,7 +186,7 @@ def check(ref='HEAD'):
                     raise ValueError('Cannot verify retired-document ancestry; complete the recorded source history before publication.') from error
             historical=commit in retired_history
         check_tree(entries,historical=historical)
-        check_receipts(commit)
+        _check_receipt_objects(objects,checked_receipts)
         if git('show',commit+':SOURCE_REVISION')!=b'$Format:%H$\n':
             raise ValueError('Committed SOURCE_REVISION must remain the literal export template.')
     scope=git('show',roots[0]+':LICENSE_SCOPE.md')

@@ -91,15 +91,15 @@ def archive_payload(path, prefix):
     return payload
 
 
-def source_export(entries, commit):
-    attributes = package.blob(entries['.gitattributes'][2]).decode('utf-8') if '.gitattributes' in entries else ''
+def _export_blobs(entries, commit, contents):
+    attributes = contents[entries['.gitattributes'][2]].decode('utf-8') if '.gitattributes' in entries else ''
     cmd_crlf = bool(re.search(r'^\*\.cmd\s+text\s+eol=crlf\s*$', attributes, re.M))
     subst = bool(re.search(r'^SOURCE_REVISION\s+export-subst\s*$', attributes, re.M))
     result = {}
     for name, (mode, kind, oid) in entries.items():
         require(mode in (b'100644', b'100755') and kind == b'blob', 'Source export must contain tracked regular files only.')
         require(PurePosixPath(name).suffix.lower() not in ('.exe', '.dll', '.pdb'), 'Application binary in source archive.')
-        data = package.blob(oid)
+        data = contents[oid]
         if name == 'SOURCE_REVISION' and subst:
             data = data.replace(b'$Format:%H$', commit.encode('ascii'))
         if name.endswith('.cmd') and cmd_crlf:
@@ -107,6 +107,10 @@ def source_export(entries, commit):
         result[name] = data
     require(result.get('SOURCE_REVISION', b'').strip() == commit.encode('ascii'), 'SOURCE_REVISION must export the exact selected commit.')
     return result
+
+
+def source_export(entries, commit):
+    return _export_blobs(entries, commit, package.blobs(oid for _, _, oid in entries.values()))
 
 
 def document_links(payload):
@@ -129,7 +133,8 @@ def validate_archives(runtime, source, tag, commit, approved):
     entries = package.approve_license(approved, tag, commit)
     report, info, _ = package.verified(commit)
     source_data = archive_payload(source, 'ChezCat-source')
-    expected_source = source_export(entries, commit)
+    committed = package.blobs(oid for _, _, oid in entries.values())
+    expected_source = _export_blobs(entries, commit, committed)
     require(source_data == expected_source, 'Source archive paths or payload bytes differ from the selected Git export.')
     runtime_data = archive_payload(runtime, 'ChezCat')
     expected_names = package.runtime_names(entries) | {'ChezCat.exe'}
@@ -147,7 +152,7 @@ def validate_archives(runtime, source, tag, commit, approved):
             and identity.get('compiler') == info['compiler'], 'Runtime build identity disagrees with the selected verified release.')
     require(files['ChezCat.exe'] == report['executable_sha256'] == info['executable_sha256'], 'Runtime executable differs from the verified build.')
     for name in expected_names - {'ChezCat.exe'}:
-        require(runtime_data[name] == package.blob(entries[name][2]), 'Runtime payload differs from committed bytes: ' + name)
+        require(runtime_data[name] == committed[entries[name][2]], 'Runtime payload differs from committed bytes: ' + name)
     require(package.sha(runtime_data['LICENSE']) == approved, 'Runtime license bytes differ from approval.')
     document_links(runtime_data)
     return runtime_data, {

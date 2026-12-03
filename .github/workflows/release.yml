@@ -21,8 +21,10 @@ jobs:
   build:
     if: github.repository == 'c-a-t-f-o-o-d/chezcat-browser' && github.actor == 'c-a-t-f-o-o-d'
     runs-on: windows-2025
-    # The complete gate combines independently bounded stages and diagnostics.
+    # The complete gate combines independently bounded child stages.
     timeout-minutes: 360
+    env:
+      CHEZCAT_DECLARED_BUILD_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
     permissions:
       contents: read
     outputs:
@@ -77,13 +79,33 @@ jobs:
         run: rustup toolchain install 1.99.1 --profile minimal --component clippy --no-self-update
       - name: Public summary safety controls
         run: python tools/check_public_ci_summary.py
-      - name: Normal suite, optimized build, PE and all local journeys
+      - name: Verification preflight and current license
+        id: verify_preflight
+        run: python tools/verify_offline.py --phase preflight --github-output "$env:GITHUB_OUTPUT"
+      - name: Publication history and privacy boundary
+        id: verify_history
+        run: python tools/verify_offline.py --phase history --run-id "${{ steps.verify_preflight.outputs.run_id }}"
+      - name: Release guard and tooling controls
+        id: verify_controls
+        run: python tools/verify_offline.py --phase controls --run-id "${{ steps.verify_preflight.outputs.run_id }}"
+      - name: Normal native test suite
         id: normal
-        env:
-          CHEZCAT_DECLARED_BUILD_TAG: ${{ steps.identity.outputs.declared_build_tag }}
-        run: python tools/verify_offline.py
+        run: python tools/verify_offline.py --phase normal --run-id "${{ steps.verify_preflight.outputs.run_id }}"
+      - name: Optimized Windows build
+        id: verify_build
+        run: python tools/verify_offline.py --phase build --run-id "${{ steps.verify_preflight.outputs.run_id }}"
+      - name: Windows executable structure
+        id: verify_pe
+        run: python tools/verify_offline.py --phase pe --run-id "${{ steps.verify_preflight.outputs.run_id }}"
+      - name: Local application journeys and final qualification
+        id: verify_journeys
+        run: python tools/verify_offline.py --phase journeys --run-id "${{ steps.verify_preflight.outputs.run_id }}"
       - name: Public-safe native failure summary
-        if: failure() && steps.normal.outcome == 'failure'
+        if: >-
+          failure() && (steps.verify_preflight.outcome == 'failure' ||
+          steps.verify_history.outcome == 'failure' || steps.verify_controls.outcome == 'failure' ||
+          steps.normal.outcome == 'failure' || steps.verify_build.outcome == 'failure' ||
+          steps.verify_pe.outcome == 'failure' || steps.verify_journeys.outcome == 'failure')
         run: python tools/public_ci_summary.py --print
       - name: Package this exact tagged source and executable
         shell: pwsh

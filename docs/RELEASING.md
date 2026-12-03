@@ -121,9 +121,22 @@ delivery does not authorize another release or retroactively include newer sourc
 For a development PR, compile where relevant and run the affected reproduction or
 focused tests, including a negative check for a changed security or resource
 boundary. Reuse applicable results for unchanged code. Each release candidate
-runs `tools/verify_offline.py` for the normal Windows suite, optimized build,
-PE/resources/version/import checks, identity/packaging controls and local App/input
-journeys. Preserve normal failures and serial diagnostics separately.
+runs `tools/verify_offline.py` from clean Git source for the normal Windows suite,
+optimized build, PE/resources/version/import checks, identity/packaging controls
+and local App/input journeys.
+
+The hosted workflow shows seven separate steps: preflight and license,
+publication history, tooling controls, normal native tests, optimized build,
+Windows executable structure, and local journeys with final qualification.
+They share one fresh verification run and bind its source, tools and executable;
+skipped, repeated, changed or failed phases cannot qualify a release. The local
+no-argument command uses the same sequence. History inspection batches Git reads
+and reuses immutable receipt checks only within that invocation.
+
+Release qualification stops on a normal-suite failure without automatically
+rerunning the full suite serially. The standalone capture command retains its
+diagnostic retry; `--no-serial` disables it. Preserve normal failures and any
+separately requested diagnostic results as distinct evidence.
 Routine browser verification is offline. Public sites, physical desktop and audio
 devices require separate scoped evidence.
 
