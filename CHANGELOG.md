@@ -15,47 +15,90 @@
 > original gaps and release-time procedures do not override the current roadmap
 > or imply that later source changes are present in an old download.
 
-## Unreleased
+## 0.83.0-alpha.1
 
+Consolidated browser changes since `v0.82.0-alpha.4`, including native shell
+improvements, local password management, richer forms and layout, and expanded
+HTML, DOM and JavaScript behavior.
+
+### Browser and interaction
+
+- Refined the native toolbar, tabs, grouped menus and bundled homepage.
+  The new-tab button follows the visible tabs, and address-bar zoom controls
+  show the current percentage with 10-point steps and 50–300% bounds. Clicking
+  the percentage restores the configured default; keyboard and menu commands
+  share the same zoom behavior. The current-page bookmark control uses an
+  outlined or filled ChezCat cat-star. Link clicks retain their original target
+  through hover-driven style changes.
+- Added a native local password manager with explicit save, update and fill
+  actions. Each profile vault has an independent AES-256-GCM key protected by
+  Windows current-user DPAPI. Saved-password actions require a current Windows
+  account-password check; reveals expire and password clipboard writes opt out
+  of Windows clipboard history and cloud synchronization.
+  [Passwords](docs/PASSWORDS.md) describes the supported forms and limitations.
+
+### Pages, forms and layout
+
+- Expanded HTML tree construction and recovery for implied document structure,
+  tables, formatting elements, lists, headings, paragraphs and selected
+  fragment contexts. Named character references use the complete pinned HTML
+  table. Script/raw-text and `noscript` handling retain the document's captured
+  scripting mode. Parsing and serialization preserve supported template
+  contents, passive SVG and exact UTF-16 text without granting inert content
+  execution or network authority.
+- Extended native HTML element and form-control interfaces, live collections,
+  token lists, labels, ownership and exact attribute reflection. Supported
+  controls now share required, custom, length, pattern and email/URL type
+  validation, ordered invalid events, reset and `requestSubmit` behavior.
+  Email/URL/password and other supported text inputs retain actual editing,
+  dirty/default values and form data. URL validation still has the documented
+  international-domain dependency.
 - Added authored grid columns with fixed, percentage, intrinsic and fractional
-  sizing, integer `repeat()` and `minmax()`, shared row heights and native
-  geometry that follows live style changes.
-- Added native email and URL fields with value sanitization, type validation,
-  multiple-email reflection and per-address patterns, shared reset/clone state,
-  and real form submission. A repaired form clears its stale validation message
-  when a page handles the successful submission locally.
-- Added `:scope` and relational `:has()` across stylesheet matching and supported
-  native DOM queries, including relative child/sibling paths, specificity,
-  dynamic state and featureless fragment scoping.
-- Added lazy XMLHttpRequest `arraybuffer` and `json` responses from actual HTTP
-  bytes, with stable object identity, intrinsic UTF-8 JSON parsing and the
-  existing request-policy and cancellation boundaries.
-- Added a bundled [responsive grids and contact forms workshop](pages/compatibility-workshop.html).
-  [Capabilities](docs/CAPABILITIES.md) documents the implemented subsets and
-  remaining limitations.
-- Deepened the native toolbar and bundled homepage colors, preserved the ChezCat
-  logo, and grouped menu commands with responsive label/shortcut spacing and
-  consistent hover, pressed and keyboard-focus states.
-- Positioned the native new-tab button immediately after the visible tabs, with
-  clearer tab titles, a larger plus icon and compact-window overflow handling.
-- Added address-bar zoom controls with a live percentage, 10-point steps and
-  50–300% bounds. Clicking the percentage restores the configured default zoom;
-  keyboard and menu zoom commands use the same steps.
-- Moved the current-page bookmark control into the address bar and introduced an
-  outlined or filled ChezCat cat-star icon for unsaved or saved pages.
-- Refined the homepage spacing, heading hierarchy and navigation pills while
-  preserving the logo, destinations and in-page section links.
-- Fixed native link clicks on pages with hover styling so completed clicks
-  retain their original target through dispatch. Fragment navigation, middle
-  clicks and small pointer movements retain the same guarded click behavior.
-- Added a native local password manager with manual management and explicit
-  save/update/fill actions. Each new profile vault generates an independent AES-256-GCM
-  key protected by Windows current-user DPAPI. Saved-password access requires a
-  current Windows account-password check for the selected action. Reveals expire,
-  and password clipboard writes opt out of Windows clipboard history and cloud
-  synchronization. [Behavior and limitations](docs/PASSWORDS.md).
+  sizing, integer `repeat()` and `minmax()`, shared row sizing and live geometry.
+  Expanded selector matching with `:is()`, `:where()`, `:scope` and relational
+  `:has()` across supported styles and DOM queries. Improved CSS defaulting,
+  inherited custom values, item order, text/image placement, table-cell layout
+  and button background images.
+- Added a bundled
+  [responsive grids and contact forms workshop](pages/compatibility-workshop.html).
 
-These source changes are not part of the published download below.
+### Native DOM and JavaScript
+
+- Added native TreeWalker and NodeIterator filtering/navigation across supported
+  main, inert and initial blank child documents. Expanded live Range and
+  StaticRange behavior, including comparisons, cloning, deletion, extraction,
+  insertion, surrounding and contextual HTML fragments. Supported mutations
+  update native boundaries, iterators and observers while retaining ownership
+  and existing node identities.
+- Added variadic parent/child mutation methods and supported state-preserving
+  `moveBefore` operations. Expanded native `dataset` operations, exact names,
+  enumeration, descriptors and Reflect behavior; added ProcessingInstruction
+  pseudo-attributes. Unsupported owner transitions and resource-sensitive
+  mutations retain their existing checks.
+- Improved exact UTF-16 handling in strings, property keys, JSON, array and
+  typed-array joining, token lists, event names and supported DOM text.
+  Expanded original RegExp behavior with Unicode character/string properties,
+  set operations, case folding, capture names, assertions/backreferences and
+  scoped modifiers. These additions remain subject to the documented syntax,
+  interface and resource limits.
+- Expanded native event propagation and listener cleanup across supported
+  document owners, including AbortSignal timeouts and dependent signals.
+  Synthetic events retain their distinction from trusted input.
+- Extended shared text decoding for linked scripts, stylesheets and XHR.
+  XMLHttpRequest now exposes lazy ArrayBuffer and JSON responses from actual
+  received bytes with stable object identity and existing request, credential,
+  cancellation and navigation boundaries.
+
+Web-platform coverage remains partial. XML/XHTML byte parsing, native Custom
+Elements and Shadow DOM, full CSS layout, general Fetch/streams and broad
+live-service compatibility remain incomplete. Historical application results
+retain their measured source revisions; these changes do not establish new
+framework or live-site results. See [Capabilities](docs/CAPABILITIES.md) and
+[Compatibility](docs/COMPATIBILITY.md).
+
+The release process identifies the exact tagged source and delivered bytes in
+`publication.json` and `SHA256SUMS`. The [release record](docs/RELEASING.md#current-verified-release)
+identifies the latest verified download.
 
 ## 0.82.0-alpha.4
 

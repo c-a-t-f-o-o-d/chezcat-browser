@@ -85,9 +85,11 @@ Node/Element ancestry does not fabricate every specialized immediate prototype.
 
 The scripting Page owns one document realm. File/network work is handed to App
 through bounded requests rather than performed by page callbacks on arbitrary
-background threads. Main-document asynchronous text XMLHttpRequest uses that
-native request/completion path with cancellation, origin/CSP and credential checks.
-It buffers responses; general Fetch, streams, preflight and wider response types
+background threads. Main-document asynchronous XMLHttpRequest uses that native
+request/completion path with cancellation, origin/CSP and credential checks. Its
+bounded response buffer supplies text, ArrayBuffer and JSON values; typed values
+are created lazily from the actual response bytes and retain their object identity.
+General Fetch, streams, preflight, child requests and Blob/Document responses
 remain incomplete. Headers and buffered Response values are separate implemented
 primitives and do not by themselves provide network Fetch.
 

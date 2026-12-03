@@ -44,7 +44,7 @@ tools still have their own roles and licensing obligations. See
 
 | Area | Current foundation |
 | :--- | :--- |
-| 🖥️ **Native browser shell** | Tabs, multiple windows, link context actions, address search, bookmarks, settings, optional history, downloads, and About/build identity. |
+| 🖥️ **Native browser shell** | Tabs, multiple windows, link context actions, address search, address-bar zoom controls, current-page bookmarks, settings, optional history, downloads, and About/build identity. |
 | 🔑 **Local passwords** | A [native password manager](docs/PASSWORDS.md) with encrypted local storage, explicit save/fill, and Windows account verification before revealing or copying saved passwords. |
 | 🧩 **Web platform** | Original HTML/DOM, a bounded JavaScript interpreter, events, CSS layout, and software painting. Compatibility is growing through shared fixes. |
 | 🔐 **Networking and trust** | Original HTTP(S), TLS/certificate handling, memory-only session cookies, redirects, and explicit resource/CSP boundaries. |
@@ -100,8 +100,8 @@ for individual updates.*
 | :--- | :--- |
 | **JavaScript** | Supported async/await, generators, async iteration, BigInt and UTF-16/RegExp operations, with remaining syntax, built-in and host-API gaps. |
 | **Documents and DOM** | Native identity, templates, clone/import, mutations, observers, Range and event interfaces. XML parsing, native Custom Elements and Shadow DOM remain incomplete. |
-| **Requests and resources** | Main-document asynchronous text XHR, Headers/Response primitives and native base-URL handling. General Fetch, preflight, streams and broader response types remain incomplete. |
-| **Styles and presentation** | Supported sizing math, viewport units, flex layout, interaction states and SVG styling share the renderer and input paths. Full CSS and graphics coverage remain incomplete. |
+| **Requests and resources** | Main-document asynchronous XHR with text, ArrayBuffer and JSON responses, Headers/Response primitives and native base-URL handling. General Fetch, preflight, streams and other response types remain incomplete. |
+| **Styles and presentation** | Supported sizing math, viewport units, flex and authored grid columns, relational selectors, interaction states and SVG styling share the renderer and input paths. Full CSS and graphics coverage remain incomplete. |
 
 The [compatibility report](docs/COMPATIBILITY.md) records measured framework and
 website results with their tested builds. Component tests and source changes do
