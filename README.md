@@ -9,13 +9,13 @@
 *From network bytes to page pixels—networking, JavaScript, DOM, layout,
 rendering, and selected media decoding.*
 
-[![Published prerelease](https://img.shields.io/static/v1?label=Published&message=0.82.0-alpha.4&color=0e7490&style=flat-square)](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.82.0-alpha.4)
+[![Published prerelease](https://img.shields.io/static/v1?label=Published&message=0.83.0-alpha.3&color=0e7490&style=flat-square)](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.83.0-alpha.3)
 [![Windows x64](https://img.shields.io/static/v1?label=Platform&message=Windows%20x64&color=2563eb&style=flat-square)](docs/BUILDING.md)
 [![Production Cargo dependencies](https://img.shields.io/static/v1?label=Production%20Cargo%20dependencies&message=0&color=6d28d9&style=flat-square)](docs/ARCHITECTURE.md)
 [![Main source privacy and configuration](https://github.com/c-a-t-f-o-o-d/chezcat-browser/actions/workflows/offline.yml/badge.svg?branch=main&event=push)](https://github.com/c-a-t-f-o-o-d/chezcat-browser/actions/workflows/offline.yml)
 [![License](https://img.shields.io/static/v1?label=License&message=CSAPUL%201.1&color=64748b&style=flat-square)](LICENSE)
 
-**[📦 Download](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.82.0-alpha.4)** · **[🗺️ Roadmap](docs/ROADMAP.md)** · **[🔨 Build](#build)** · **[🧪 Compatibility](docs/COMPATIBILITY.md)** · **[📖 Documentation](#documentation)**
+**[📦 Download](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.83.0-alpha.3)** · **[🗺️ Roadmap](docs/ROADMAP.md)** · **[🔨 Build](#build)** · **[🧪 Compatibility](docs/COMPATIBILITY.md)** · **[📖 Documentation](#documentation)**
 
 </div>
 
@@ -62,21 +62,22 @@ These are **implemented slices, not complete standards support**. The
 
 | You want… | Start here | What you are getting |
 | :--- | :--- | :--- |
-| **The latest published prerelease** | [📦 0.82.0-alpha.4](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.82.0-alpha.4) | Verified Windows x64 runtime and matching source ZIPs, with notices, checksums, and build identity. |
+| **The latest published prerelease** | [📦 0.83.0-alpha.3](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.83.0-alpha.3) | Verified Windows x64 runtime and matching source ZIPs, with notices, checksums, and build identity. |
 | **Newer integrated development** | Public `main` + [build instructions](#build) | Source changes that may not exist in the published executable. Check the current CI result. |
 | **Work under review** | [🔎 Open pull requests](https://github.com/c-a-t-f-o-o-d/chezcat-browser/pulls) | Feature-branch work with its own results and remaining checks; not necessarily in `main`. |
 
 > [!IMPORTANT]
-> **Named releases follow fully accepted milestones.** Each release must pass the
+> **Named releases follow accepted milestones or a specific release request.**
+> Each release must pass the
 > exact-source delivery checks and public download verification. The table above
 > distinguishes the verified download from subsequent development on main.
 
-**Current release: [0.82.0-alpha.4](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.82.0-alpha.4).**
-The Windows build and release checks passed for tagged source `122d0b7`.
+**Current release: [0.83.0-alpha.3](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.83.0-alpha.3).**
+The Windows build and release checks passed for tagged source `526d6ec9c57601f03ab1df2df3374e31e657e4fa`.
 The release includes the Windows x64 runtime, matching source archive,
-publication manifest, and [checksums](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/download/v0.82.0-alpha.4/SHA256SUMS).
+publication manifest, and [checksums](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/download/v0.83.0-alpha.3/SHA256SUMS).
 Download verification and the extracted runtime's startup and input checks passed.
-See the [release notes](CHANGELOG.md#0820-alpha4) and
+See the [release notes](CHANGELOG.md#0830-alpha3) and
 [release record](docs/RELEASING.md#current-verified-release) for details.
 
 Commit-identified development downloads and a possible `dev` channel remain
@@ -91,9 +92,9 @@ handling in supported DOM operations, and parser and fragment improvements.
 The [capability matrix](docs/CAPABILITIES.md) records the supported subsets and
 remaining limitations.
 
-*Published baseline: `0.82.0-alpha.4` · tagged source `122d0b7`.
-The highlights below describe integrated capabilities; source builds from `main`
-can include newer changes than the published release. See the [changelog](CHANGELOG.md)
+*Published baseline: `0.83.0-alpha.3` · tagged source `526d6ec9c57601f03ab1df2df3374e31e657e4fa`.
+The highlights below are included in this release. Source builds from `main`
+may advance between releases. See the [changelog](CHANGELOG.md)
 for individual updates.*
 
 | Area | Integrated capabilities and boundaries |
