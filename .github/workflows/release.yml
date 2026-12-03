@@ -21,7 +21,8 @@ jobs:
   build:
     if: github.repository == 'c-a-t-f-o-o-d/chezcat-browser' && github.actor == 'c-a-t-f-o-o-d'
     runs-on: windows-2025
-    timeout-minutes: 40
+    # The complete gate combines independently bounded stages and diagnostics.
+    timeout-minutes: 360
     permissions:
       contents: read
     outputs:

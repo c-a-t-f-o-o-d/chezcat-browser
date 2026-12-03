@@ -187,6 +187,8 @@ def execute(command, log, root, timeout_seconds):
     The output limit is polled: output can exceed it between polls. Do not call
     this a hard disk quota. The complete partial log remains available on abort,
     timeout, cancellation, or a launch error.
+    None omits an aggregate deadline for a caller with independently bounded
+    child stages; output checks and process cancellation still apply.
     """
     row = {"command": command, "log": log.name, "started_utc": now()}
     started = time.monotonic()
@@ -206,7 +208,7 @@ def execute(command, log, root, timeout_seconds):
                     row["state"] = "output_limit"
                     stop_tree(process)
                     break
-                if time.monotonic() - started >= timeout_seconds:
+                if timeout_seconds is not None and time.monotonic() - started >= timeout_seconds:
                     row["state"] = "timeout"
                     stop_tree(process)
                     break

@@ -15,7 +15,106 @@
 > original gaps and release-time procedures do not override the current roadmap
 > or imply that later source changes are present in an old download.
 
+## 0.83.0-alpha.2
+
+Consolidated browser changes since `v0.82.0-alpha.4`, including native shell
+improvements, local password management, richer forms and layout, and expanded
+HTML, DOM and JavaScript behavior.
+
+### Browser and interaction
+
+- Refined the native toolbar, tabs, grouped menus and bundled homepage.
+  The new-tab button follows the visible tabs, and address-bar zoom controls
+  show the current percentage with 10-point steps and 50–300% bounds. Clicking
+  the percentage restores the configured default; keyboard and menu commands
+  share the same zoom behavior. The current-page bookmark control uses an
+  outlined or filled ChezCat cat-star. Link clicks retain their original target
+  through hover-driven style changes.
+- Added a native local password manager with explicit save, update and fill
+  actions. Each profile vault has an independent AES-256-GCM key protected by
+  Windows current-user DPAPI. Saved-password actions require a current Windows
+  account-password check; reveals expire and password clipboard writes opt out
+  of Windows clipboard history and cloud synchronization.
+  [Passwords](docs/PASSWORDS.md) describes the supported forms and limitations.
+
+### Pages, forms and layout
+
+- Expanded HTML tree construction and recovery for implied document structure,
+  tables, formatting elements, lists, headings, paragraphs and selected
+  fragment contexts. Named character references use the complete pinned HTML
+  table. Script/raw-text and `noscript` handling retain the document's captured
+  scripting mode. Parsing and serialization preserve supported template
+  contents, passive SVG and exact UTF-16 text without granting inert content
+  execution or network authority.
+- Extended native HTML element and form-control interfaces, live collections,
+  token lists, labels, ownership and exact attribute reflection. Supported
+  controls now share required, custom, length, pattern and email/URL type
+  validation, ordered invalid events, reset and `requestSubmit` behavior.
+  Email/URL/password and other supported text inputs retain actual editing,
+  dirty/default values and form data. URL validation still has the documented
+  international-domain dependency.
+- Added authored grid columns with fixed, percentage, intrinsic and fractional
+  sizing, integer `repeat()` and `minmax()`, shared row sizing and live geometry.
+  Expanded selector matching with `:is()`, `:where()`, `:scope` and relational
+  `:has()` across supported styles and DOM queries. Improved CSS defaulting,
+  inherited custom values, item order, text/image placement, table-cell layout
+  and button background images.
+- Added a bundled
+  [responsive grids and contact forms workshop](pages/compatibility-workshop.html).
+
+### Native DOM and JavaScript
+
+- Added native TreeWalker and NodeIterator filtering/navigation across supported
+  main, inert and initial blank child documents. Expanded live Range and
+  StaticRange behavior, including comparisons, cloning, deletion, extraction,
+  insertion, surrounding and contextual HTML fragments. Supported mutations
+  update native boundaries, iterators and observers while retaining ownership
+  and existing node identities.
+- Added variadic parent/child mutation methods and supported state-preserving
+  `moveBefore` operations. Expanded native `dataset` operations, exact names,
+  enumeration, descriptors and Reflect behavior; added ProcessingInstruction
+  pseudo-attributes. Unsupported owner transitions and resource-sensitive
+  mutations retain their existing checks.
+- Improved exact UTF-16 handling in strings, property keys, JSON, array and
+  typed-array joining, token lists, event names and supported DOM text.
+  Expanded original RegExp behavior with Unicode character/string properties,
+  set operations, case folding, capture names, assertions/backreferences and
+  scoped modifiers. These additions remain subject to the documented syntax,
+  interface and resource limits.
+- Expanded native event propagation and listener cleanup across supported
+  document owners, including AbortSignal timeouts and dependent signals.
+  Synthetic events retain their distinction from trusted input.
+- Extended shared text decoding for linked scripts, stylesheets and XHR.
+  XMLHttpRequest now exposes lazy ArrayBuffer and JSON responses from actual
+  received bytes with stable object identity and existing request, credential,
+  cancellation and navigation boundaries.
+
+Web-platform coverage remains partial. XML/XHTML byte parsing, native Custom
+Elements and Shadow DOM, full CSS layout, general Fetch/streams and broad
+live-service compatibility remain incomplete. Historical application results
+retain their measured source revisions; these changes do not establish new
+framework or live-site results. See [Capabilities](docs/CAPABILITIES.md) and
+[Compatibility](docs/COMPATIBILITY.md).
+
+### Release qualification
+
+- Corrected the outer test-capture timeout in release qualification so it no
+  longer interrupts the capture runner before its own bounded stages finish.
+  Normal tests, the optimized build, Windows-resource verification, distribution
+  checks and the extracted-runtime journey remain required.
+
+The release process identifies the exact tagged source and delivered bytes in
+`publication.json` and `SHA256SUMS`. The [release record](docs/RELEASING.md#current-verified-release)
+identifies the latest verified download.
+
 ## 0.83.0-alpha.1
+
+**Delivery outcome.** The immutable tag identifies source
+`00d2b7d473f38220952ea1b53a38e410d0004796`. The
+[Windows qualification workflow](https://github.com/c-a-t-f-o-o-d/chezcat-browser/actions/runs/47177359038)
+failed when the outer test-capture process reached its 900-second timeout.
+Qualification and publication did not complete; no alpha.1 download was
+published. This is not a passing normal-suite or packaged-runtime result.
 
 Consolidated browser changes since `v0.82.0-alpha.4`, including native shell
 improvements, local password management, richer forms and layout, and expanded
