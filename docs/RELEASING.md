@@ -50,9 +50,59 @@ different states. Report only the state actually reached.
 
 ## Current verified release
 
-**[v0.82.0-alpha.4](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.82.0-alpha.4) is the verified F00 release.** The immutable tag resolves to `122d0b7de5988493481dc4bed168d01969eef488`. The [tagged Windows workflow](https://github.com/c-a-t-f-o-o-d/chezcat-browser/actions/runs/45105047981) passed build and publication. All four downloaded assets matched their recorded SHA-256 hashes. Source export, runtime manifest, Windows PE/resources and the extracted offline App/input journey were verified independently. F01, F02 and F04 retain open integration requirements.
+**[v0.83.0-alpha.3](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.83.0-alpha.3) is the current verified Windows prerelease.**
+The immutable tag resolves to `526d6ec9c57601f03ab1df2df3374e31e657e4fa`. The
+[tagged Windows workflow](https://github.com/c-a-t-f-o-o-d/chezcat-browser/actions/runs/47204058346) passed build and publication.
+All four downloaded assets matched their recorded SHA-256 hashes. Source export,
+runtime manifest, Windows PE/resources and the extracted offline App/input
+journey were independently verified.
+
+This cumulative release includes the updated native shell and zoom controls,
+local password manager, and integrated HTML, DOM, forms, layout and JavaScript
+improvements since v0.82.0-alpha.4. It does not close the remaining HTML/XHTML
+foundation requirements or establish new live-site compatibility results.
+See the [release notes](../CHANGELOG.md#0830-alpha3).
 
 ## Published baseline
+
+### Verified 0.83.0-alpha.3 assets
+
+Published 2026-12-03T21:31:57Z for source `526d6ec9c57601f03ab1df2df3374e31e657e4fa`.
+
+| Download | Bytes | SHA-256 |
+| --- | ---: | --- |
+| [ChezCat-windows-x64.zip](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/download/v0.83.0-alpha.3/ChezCat-windows-x64.zip) | 6,677,107 | `22368a4ba26969599f44c2616839fca39d545fcfdbb3124671b87fae9262037e` |
+| [ChezCat-source.zip](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/download/v0.83.0-alpha.3/ChezCat-source.zip) | 10,690,779 | `c152406c1eb1554241352ebc7859ef42d60b80450e0c5ff0a6276e2c0e4f57b2` |
+| [publication.json](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/download/v0.83.0-alpha.3/publication.json) | 7,509 | `967e82397792f2c336613003ebb78ae1f3b9d6312ce32d997b20c03949311ff0` |
+| [SHA256SUMS](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/download/v0.83.0-alpha.3/SHA256SUMS) | 261 | `ee46e14f197b236ce9f1b06634ef6cfaf328013a72453cd82de22bd842c41289` |
+
+## Release history
+
+Earlier deliveries and validation candidates retain their original source,
+workflow results and immutable assets or tags. Their outcomes do not describe
+the current verified release.
+
+<details>
+<summary><strong>Earlier releases and validation candidates</strong></summary>
+
+### Historical 0.83.0-alpha.2 candidate
+
+The immutable `v0.83.0-alpha.2` tag identifies
+`d47289c2ad686008742b0d4e1e3b2265ea287bfb`. Its
+[Windows qualification workflow](https://github.com/c-a-t-f-o-o-d/chezcat-browser/actions/runs/47188070391)
+reported 8,704 native test passes and 11 failures. The subsequent serial
+diagnostic reached its 600-second timeout. Qualification and publication did
+not complete, and no alpha.2 release assets were published.
+
+### Historical 0.83.0-alpha.1 candidate
+
+The immutable `v0.83.0-alpha.1` tag identifies
+`00d2b7d473f38220952ea1b53a38e410d0004796`. Its
+[Windows qualification workflow](https://github.com/c-a-t-f-o-o-d/chezcat-browser/actions/runs/47177359038)
+failed when the outer test-capture process reached its 900-second timeout.
+Qualification and publication did not complete, and no alpha.1 release assets
+were published. The tag and failed workflow remain the historical record; they
+do not establish a passing normal-suite or packaged-runtime result.
 
 ### Verified 0.82.0-alpha.4 assets
 
@@ -64,15 +114,6 @@ Published 2026-11-23T03:38:28Z for source `122d0b7de5988493481dc4bed168d01969eef
 | [ChezCat-source.zip](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/download/v0.82.0-alpha.4/ChezCat-source.zip) | 8,149,751 | `a70d23c6303d325d8194a553a4d921fcc8046c6953fe2a552cb949c3a265bbbf` |
 | [publication.json](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/download/v0.82.0-alpha.4/publication.json) | 2,967 | `1847f813d456781903056761aa9053a448f0a2f5d36199395d994e962c2f5a7d` |
 | [SHA256SUMS](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/download/v0.82.0-alpha.4/SHA256SUMS) | 261 | `96b86115862b91f132db39de9afc3ddff4b929cfe1fe71f7a9e3df9603fd989e` |
-
-## Release history
-
-Earlier deliveries and validation candidates retain their original source,
-workflow results and immutable assets or tags. Their outcomes do not describe
-the current verified release.
-
-<details>
-<summary><strong>Earlier releases and validation candidates</strong></summary>
 
 ### Historical alpha.3 candidate
 
@@ -97,6 +138,9 @@ published**. The tag remains an unqualified historical candidate.
 
 | Snapshot | Recorded outcome |
 | :--- | :--- |
+| **[v0.83.0-alpha.3](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.83.0-alpha.3)** | Cumulative Windows prerelease from `526d6ec9c57601f03ab1df2df3374e31e657e4fa`. Four public assets and the extracted runtime verified. [Tagged workflow](https://github.com/c-a-t-f-o-o-d/chezcat-browser/actions/runs/47204058346) |
+| **v0.83.0-alpha.2** | Immutable candidate at `d47289c2ad686008742b0d4e1e3b2265ea287bfb`. The normal suite reported 8,704 passes and 11 failures; its serial diagnostic timed out. Qualification and publication did not complete. No release assets. [Validation attempt](https://github.com/c-a-t-f-o-o-d/chezcat-browser/actions/runs/47188070391) |
+| **v0.83.0-alpha.1** | Immutable candidate at `00d2b7d473f38220952ea1b53a38e410d0004796`. The outer test-capture process reached its 900-second timeout; qualification and publication did not complete. No release assets. [Validation attempt](https://github.com/c-a-t-f-o-o-d/chezcat-browser/actions/runs/47177359038) |
 | **[v0.82.0-alpha.4](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.82.0-alpha.4)** | F00 baseline from `122d0b7`. Four public assets and the extracted runtime verified. [Tagged workflow](https://github.com/c-a-t-f-o-o-d/chezcat-browser/actions/runs/45105047981) |
 | **v0.82.0-alpha.3** | Immutable F00 candidate `ff5740d`. Hosted normal qualification failed; publication was skipped. [Validation attempt](https://github.com/c-a-t-f-o-o-d/chezcat-browser/actions/runs/45091960420) |
 | **v0.82.0-alpha.2** | Immutable candidate at `14134aba8ac2ab001c8ec13db77f68fa220b1400`. Normal Windows test stage failed; failure-summary reporting also failed. Packaging was not reached and publication was skipped. No release assets. [Validation attempt](https://github.com/c-a-t-f-o-o-d/chezcat-browser/actions/runs/44971512445) |
@@ -106,7 +150,7 @@ published**. The tag remains an unqualified historical candidate.
 | **v0.81.0-alpha.1** | Immutable validation candidate; runtime documentation-link failure stopped publication. Tag retained, no release assets published |
 | **Earlier published releases** | Keep their original source, assets, licensing and valid grants unchanged |
 
-Independent checks of the downloaded alpha.1 runtime also verified PE identity,
+Independent checks of the downloaded v0.82.0-alpha.1 runtime also verified PE identity,
 the actual on-wire HTTP User-Agent, CLI help, and displayed About information
 with its captured Copy payload. Earlier release rows retain their original identities.
 
@@ -208,6 +252,22 @@ serializes manual/tag runs without canceling an in-progress release. Trusted bra
 push CI is verification—not automatic release promotion. The publication job has
 `contents: write` and executes no project code; ordinary jobs/defaults remain
 read-only. Pinned actions and exact inputs retain their existing requirements.
+
+### GitHub signature verification
+
+Before creating a release tag, check the exact merged commit's signature
+verification on GitHub. A lightweight tag can refer directly to that verified
+commit, as `v0.82.0-alpha.2` does. This records the commit signature; it does not
+add a separate signature covering the tag name.
+
+For a separately signed release designation, use an annotated tag signed by an
+already configured key that GitHub recognizes, and check that tag's verification
+status. An unsigned annotated tag has no tag signature even when its target
+commit is signed. Keep existing release tags immutable.
+
+The **Verified** badge concerns cryptographic identity. Passing the Windows
+build, runtime, packaging and download checks is separate release evidence.
+See [GitHub signature verification](https://docs.github.com/en/authentication/managing-commit-signature-verification/about-commit-signature-verification).
 
 ## Payloads and identity
 

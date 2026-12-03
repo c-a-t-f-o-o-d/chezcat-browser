@@ -2,7 +2,7 @@
 
 # 🐱 ChezCat Browser — Development Roadmap
 
-[![Published prerelease](https://img.shields.io/static/v1?label=Published&message=0.82.0-alpha.4&color=0e7490)](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.82.0-alpha.4)
+[![Published prerelease](https://img.shields.io/static/v1?label=Published&message=0.83.0-alpha.3&color=0e7490)](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.83.0-alpha.3)
 [![Development focus](https://img.shields.io/static/v1?label=Focus&message=Web%20compatibility&color=6d28d9)](#active--upcoming-milestones)
 [![Main source privacy and configuration](https://github.com/c-a-t-f-o-o-d/chezcat-browser/actions/workflows/offline.yml/badge.svg?branch=main&event=push)](https://github.com/c-a-t-f-o-o-d/chezcat-browser/actions/workflows/offline.yml)
 
@@ -18,8 +18,8 @@
 
 | Channel | Current position |
 | :--- | :--- |
-| **Published prerelease** | [0.82.0-alpha.4](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.82.0-alpha.4) is the verified Windows release. It delivers the F00 requirements and test baseline; the HTML/XHTML foundation remains in progress. |
-| **Development source** | Public `main` includes later implementation work. See [capabilities and limitations](CAPABILITIES.md) for supported behavior. |
+| **Published prerelease** | [0.83.0-alpha.3](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.83.0-alpha.3) is the verified Windows release. It includes the refreshed browser interface, local passwords and broader DOM, language, layout and request support; the HTML/XHTML foundation remains in progress. |
+| **Development source** | Public `main` may advance between releases. See [capabilities and limitations](CAPABILITIES.md) for supported behavior and its release identity. |
 | **Development binaries** | Commit-identified CI downloads are planned. They are not currently advertised as available. |
 
 Release downloads, verification and earlier versions are documented in [Releasing](RELEASING.md#current-verified-release). Milestone IDs describe scope and dependencies, with no fixed delivery dates or reserved version numbers.

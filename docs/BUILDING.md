@@ -170,9 +170,9 @@ they are not production dependencies and are not required by `verify_offline.py`
 
 ## Source and runtime identity
 
-The verified F00 release is
-[v0.82.0-alpha.4](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.82.0-alpha.4),
-source `122d0b7de5988493481dc4bed168d01969eef488`. Extract the Windows runtime ZIP
+The verified Windows prerelease is
+[v0.83.0-alpha.3](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.83.0-alpha.3),
+source `526d6ec9c57601f03ab1df2df3374e31e657e4fa`. Extract the Windows runtime ZIP
 with its resources together. See the
 [release record](RELEASING.md#current-verified-release) for verified assets and
 runtime evidence, and [release history](RELEASING.md#release-history) for earlier candidates.

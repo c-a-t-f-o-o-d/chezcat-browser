@@ -17,6 +17,13 @@
 
 ## 0.83.0-alpha.3
 
+**Verified delivery.** [v0.83.0-alpha.3](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.83.0-alpha.3) was published for source `526d6ec9c57601f03ab1df2df3374e31e657e4fa`.
+The [tagged Windows workflow](https://github.com/c-a-t-f-o-o-d/chezcat-browser/actions/runs/47204058346) qualified the build and
+packages. All four downloaded assets matched their SHA-256 digests, and the
+extracted runtime passed startup and the original App/input journey.
+[Checksums](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/download/v0.83.0-alpha.3/SHA256SUMS) ·
+[Asset sizes and SHA-256 values](docs/RELEASING.md#verified-0830-alpha3-assets).
+
 Consolidated browser changes since `v0.82.0-alpha.4`, including native shell
 improvements, local password management, richer forms and layout, and expanded
 HTML, DOM and JavaScript behavior.

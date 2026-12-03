@@ -2,15 +2,15 @@
   "schema": 2,
   "scope": "Selected source-bound application and website measurements. Each result retains its actual source, inputs and available provenance; this catalogue is not a new run on the published release or current development source.",
   "published_release": {
-    "version": "0.82.0-alpha.4",
-    "tag": "v0.82.0-alpha.4",
-    "tag_source": "122d0b7de5988493481dc4bed168d01969eef488",
-    "workflow_url": "https://github.com/c-a-t-f-o-o-d/chezcat-browser/actions/runs/45105047981",
-    "status": "Published F00 release; all four public assets and the extracted runtime independently verified.",
+    "version": "0.83.0-alpha.3",
+    "tag": "v0.83.0-alpha.3",
+    "tag_source": "526d6ec9c57601f03ab1df2df3374e31e657e4fa",
+    "workflow_url": "https://github.com/c-a-t-f-o-o-d/chezcat-browser/actions/runs/47204058346",
+    "status": "Published Windows prerelease; all four public assets and the extracted runtime independently verified.",
     "qualification_status": "passed",
     "publication_status": "published_verified",
-    "verified_downloadable_baseline": "v0.82.0-alpha.4",
-    "release_url": "https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.82.0-alpha.4"
+    "verified_downloadable_baseline": "v0.83.0-alpha.3",
+    "release_url": "https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.83.0-alpha.3"
   },
   "reference": {
     "language": "ECMAScript 2025, edition 16",
