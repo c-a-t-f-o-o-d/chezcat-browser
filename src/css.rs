@@ -75,6 +75,12 @@ mod line_height;
 #[path = "css_grid_alignment.rs"]
 mod grid_alignment;
 pub use grid_alignment::Justify;
+#[path = "css_grid_tracks.rs"]
+pub(crate) mod grid_tracks;
+pub use grid_tracks::GridColumns;
+#[cfg(test)]
+#[path = "css_grid_track_tests.rs"]
+mod grid_track_tests;
 #[cfg(test)]
 #[path="css_height_variable_tests.rs"]
 mod height_variable_tests;
@@ -492,6 +498,8 @@ pub struct Style {
     pub flex_basis: Length,
     /// Row gap, column gap; percentages use the respective content-box axis.
     pub gap: [Length; 2],
+    pub grid_columns: GridColumns,
+    pub grid_auto_stretch: bool,
     pub border_spacing: [Length; 2],
 }
 
@@ -557,6 +565,8 @@ impl Default for Style {
             flex_shrink: 1.0,
             flex_basis: Length::Auto,
             gap: [Length::Px(0.0); 2],
+            grid_columns: GridColumns::default(),
+            grid_auto_stretch: true,
             border_spacing: [Length::Px(2.0); 2],
         }
     }
@@ -606,11 +616,13 @@ struct Declaration {
 
 #[derive(Debug)]
 struct Compound {
+    universal: bool,
     tag: Option<String>,
     ids: Vec<String>,
     classes: Vec<String>,
     attributes: Vec<AttributeSelector>,
     root: bool,
+    scope: bool,
     checked: bool,
     focus:bool,
     focus_within:bool,
@@ -618,6 +630,7 @@ struct Compound {
     disabled: bool,
     negations: Vec<Vec<Selector>>,
     groups: Vec<Vec<Selector>>,
+    relational: Vec<Vec<Selector>>,
     structural:Vec<structural::Predicate>,
 }
 
@@ -652,9 +665,10 @@ struct Selector {
     parts: Vec<Compound>,
     relations: Vec<Relation>,
     specificity: (u16, u16, u16),
+    relative: Option<Relation>,
 }
 
-impl Selector{fn depends_on_hover(&self)->bool{self.target==SelectorTarget::Element&&self.parts.iter().any(|p|p.hover||p.negations.iter().chain(&p.groups).flatten().any(Selector::depends_on_hover))}}
+impl Selector{fn depends_on_hover(&self)->bool{self.target==SelectorTarget::Element&&self.parts.iter().any(|p|p.hover||p.negations.iter().chain(&p.groups).chain(&p.relational).flatten().any(Selector::depends_on_hover))}}
 
 struct Rule {
     selectors: Vec<Selector>,
@@ -708,9 +722,20 @@ pub fn query_all_with_storage(
 
 /// No author callbacks run here. The caller owns a byte-admitted candidate
 /// vector and checked topology; compaction reuses that backing for the result.
+#[cfg(test)]
 pub fn query_with_topology(
+    doc:&Document,source:&str,candidates:Vec<usize>,checked:Option<&dyn Fn(usize)->Option<bool>>,
+    budget:&mut usize,parents:&[Option<usize>],sibling_slots:&[usize],first_only:bool,copy_budget:&mut usize,
+)->Result<Vec<usize>,String> {
+    query_scoped_with_topology(doc,source,candidates,checked,budget,parents,sibling_slots,first_only,copy_budget,None)
+}
+
+/// The query receiver is fixed before matching, including matches/closest.
+/// Descendant candidate filtering never replaces the receiver's scope identity.
+pub fn query_scoped_with_topology(
     doc:&Document,source:&str,mut candidates:Vec<usize>,checked:Option<&dyn Fn(usize)->Option<bool>>,
     budget:&mut usize,parents:&[Option<usize>],sibling_slots:&[usize],first_only:bool,copy_budget:&mut usize,
+    scope:Option<usize>,
 )->Result<Vec<usize>,String> {
     if source.len()>MAX_SELECTOR_BYTES*16{return Err("Selector query exceeds 8 KiB.".into());}
     let (group_work, group_storage)=selector_groups::query_cost(source);
@@ -724,7 +749,7 @@ pub fn query_with_topology(
     // Detached leaves and parked inert slots can extend the document arena
     // without participating in the checked connected topology. Per-node
     // lookups treat their missing parent/sibling metadata as absent ancestry.
-    let context=MatchContext{doc,parents,previous_elements:&[],sibling_slots:Some(sibling_slots),checked,charge_text:true};
+    let context=MatchContext{doc,parents,previous_elements:&[],sibling_slots:Some(sibling_slots),checked,charge_text:true,scope:relational::scope_root(doc,scope),relative_anchor:None};
     let mut kept=0;
     for position in 0..candidates.len() {
         let node=candidates[position];
@@ -792,6 +817,8 @@ fn query_matches(
         sibling_slots:None,
         checked,
         charge_text: true,
+        scope: relational::scope_root(doc,None),
+        relative_anchor: None,
     };
     let mut matched = Vec::new();
     for &node in candidates {
@@ -949,6 +976,8 @@ fn compute_cascade(
         sibling_slots:None,
         checked,
         charge_text: meter.is_some(),
+        scope: relational::scope_root(doc,None),
+        relative_anchor: None,
     };
     // Script moves preserve arena identity, so a parent can have a later arena
     // index than its child. Visit the connected physical tree in preorder for
@@ -1271,6 +1300,7 @@ fn compute_cascade(
         let mut sheet_order=order::Value::default();
         let mut sheet_interaction=[parent.visible,parent.pointer_events];
         let mut sheet_grid_alignment = (style.justify_items, style.justify_self);
+        let mut sheet_grid_columns = GridColumns::default();
         let parent_font_known=parents[index].and_then(|parent|font_sizes.get(&parent)).is_none_or(Option::is_some);
         let mut font_known=parent_font_known;
         if node.namespace==crate::html::Namespace::Svg {
@@ -1341,6 +1371,21 @@ fn compute_cascade(
                 } else if resolve(&mut variable_budget).is_err() {
                     complete = false;
                 }
+                continue;
+            }
+            if declaration.name == "grid-template-columns" {
+                let mut resolve = |budget: &mut custom_properties::Budget| {
+                    grid_tracks::apply(&mut style, &parent, declaration, priority.1,
+                        &mut sheet_grid_columns, &variables[index], budget)
+                };
+                if let Some(meter) = meter.as_deref_mut() {
+                    meter.variables(&mut variable_budget, resolve)?
+                        .map_err(|()| "Grid track computation allowance reached.")?;
+                } else if let Some(meter) = transform_meter.as_deref_mut() {
+                    meter.source(declaration.name.len().saturating_add(declaration.value.len()))?;
+                    meter.variables(&mut variable_budget, resolve)?
+                        .map_err(|()| "Grid track computation allowance reached.")?;
+                } else if resolve(&mut variable_budget).is_err() { complete = false; }
                 continue;
             }
             let font_property = font_values::property(&declaration.name);
@@ -1440,6 +1485,15 @@ fn compute_cascade(
         let viewport_length=|value|sizing_math::resolve_viewport(value,environment);
         style.width=viewport_length(style.width);style.height=viewport_length(style.height);style.min_width=viewport_length(style.min_width);style.min_height=viewport_length(style.min_height);style.max_width=style.max_width.map(viewport_length);style.max_height=style.max_height.map(viewport_length);style.flex_basis=viewport_length(style.flex_basis);style.margin=style.margin.map(viewport_length);style.padding=style.padding.map(viewport_length);style.gap=style.gap.map(viewport_length);
         style.inset=style.inset.map(viewport_length);
+        let mut compute_tracks = |budget: &mut custom_properties::Budget| grid_tracks::computed(&mut style, environment, budget);
+        if let Some(meter) = meter.as_deref_mut() {
+            meter.variables(&mut variable_budget, compute_tracks)?
+                .map_err(|()| "Computed grid track storage allowance reached.")?;
+        } else if let Some(meter) = transform_meter.as_deref_mut() {
+            meter.variables(&mut variable_budget, compute_tracks)?
+                .map_err(|()| "Computed grid track storage allowance reached.")?;
+        } else if compute_tracks(&mut variable_budget).is_err() { complete = false; }
+
         image_placement::computed(&mut style, environment);
         // Height inherits its computed length, not a parent's em/rem token.
         // Percentages and auto retain their containing-block/used-value role.
@@ -2422,11 +2476,13 @@ fn parse_selector_at_depth(source: &str, depth: usize, state: &mut selector_grou
     while position < bytes.len() && parts.len() < 12 {
         let compound_start = position;
         let mut part = Compound {
+            universal: false,
             tag: None,
             ids: Vec::new(),
             classes: Vec::new(),
             attributes: Vec::new(),
             root: false,
+            scope: false,
             checked: false,
             focus:false,
             focus_within:false,
@@ -2434,9 +2490,11 @@ fn parse_selector_at_depth(source: &str, depth: usize, state: &mut selector_grou
             disabled: false,
             negations: Vec::new(),
             groups: Vec::new(),
+            relational: Vec::new(),
             structural:Vec::new(),
         };
         if bytes[position] == b'*' {
+            part.universal=true;
             position += 1;
         } else if starts_selector_ident(bytes, position) {
             let start = position;
@@ -2480,6 +2538,7 @@ fn parse_selector_at_depth(source: &str, depth: usize, state: &mut selector_grou
                     position += 1;
                     selector_comments::skip(bytes, &mut position);
                     if bytes.get(position)==Some(&b':') {
+                        if state.in_has { return None; }
                         position+=1;
                         selector_comments::skip(bytes, &mut position);
                         let start=position;
@@ -2511,6 +2570,17 @@ fn parse_selector_at_depth(source: &str, depth: usize, state: &mut selector_grou
                         let groups = if negation { &mut part.negations } else { &mut part.groups };
                         state.reserve(groups, 1)?;
                         groups.push(arguments);
+                    } else if name.eq_ignore_ascii_case("has") {
+                        if state.in_has { return None; }
+                        let arguments = selector_groups::relative_arguments(source, &mut position, depth, state)?;
+                        let maximum = arguments.iter().map(|selector| selector.specificity).max()?;
+                        specificity.0 = specificity.0.checked_add(maximum.0).or_else(|| { state.refused = true; None })?;
+                        specificity.1 = specificity.1.checked_add(maximum.1).or_else(|| { state.refused = true; None })?;
+                        specificity.2 = specificity.2.checked_add(maximum.2).or_else(|| { state.refused = true; None })?;
+                        state.reserve(&mut part.relational, 1)?;
+                        part.relational.push(arguments);
+                    } else if name.eq_ignore_ascii_case("scope") {
+                        part.scope=true;specificity.1+=1;
                     } else if structural::name(name) {
                         part.structural.push(structural::parse(name,source,&mut position,&mut state.refused)?);specificity.1+=1;
                     } else if name.eq_ignore_ascii_case("root") {
@@ -2567,6 +2637,7 @@ fn parse_selector_at_depth(source: &str, depth: usize, state: &mut selector_grou
         parts,
         relations,
         specificity,
+        relative: None,
     })
 }
 
@@ -2752,6 +2823,10 @@ fn ident(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte>=0x80 || matches!(byte, b'_' | b'-')
 }
 
+#[path="css_relational.rs"]
+mod relational;
+
+#[derive(Clone, Copy)]
 struct MatchContext<'a> {
     doc: &'a Document,
     parents: &'a [Option<usize>],
@@ -2763,6 +2838,8 @@ struct MatchContext<'a> {
     // Query jobs share their finite host-work allowance with string matching.
     // Style computation retains its existing node/compound accounting.
     charge_text: bool,
+    scope: Option<usize>,
+    relative_anchor: Option<usize>,
 }
 
 impl<'a> MatchContext<'a> {
@@ -2869,6 +2946,13 @@ fn matches_selector(
             return false;
         }
         *budget -= 1;
+        let compound = &selector.parts[part];
+        if matches!(context.doc.nodes.get(node).map(|node| &node.kind), Some(NodeKind::DocumentFragment)) {
+            // A fragment is a featureless scope anchor, never a query result.
+            // It can participate only as the left end of a relationship.
+            return part == 0 && selector.parts.len() > 1 && selector.relative.is_none()
+                && relational::virtual_scope_matches(compound,node,context,budget);
+        }
         let Some(crate::html::Node {
             kind: NodeKind::Element { tag, expanded_name, .. },
             namespace,
@@ -2877,7 +2961,7 @@ fn matches_selector(
         else {
             return false;
         };
-        let compound = &selector.parts[part];
+        if compound.scope && context.scope != Some(node) { return false; }
         if compound.root {
             // :root is the document element, not every parentless element or
             // every HTML-tagged node. The parser's node0 is a synthetic Element;
@@ -2989,6 +3073,9 @@ fn matches_selector(
             let included = arguments.iter().any(|argument| matches_selector(argument, node, context, budget));
             if !included || *budget == 0 { return false; }
         }
+        for arguments in &compound.relational {
+            if !arguments.iter().any(|argument|relational::matches(argument,node,context,budget)) || *budget==0 { return false; }
+        }
         for arguments in &compound.negations {
             let excluded=arguments.iter().any(|argument|matches_selector(argument,node,context,budget));
             // Exhaustion is not evidence that a negated selector failed.
@@ -3000,7 +3087,7 @@ fn matches_selector(
             return false;
         }
         if part == 0 {
-            return true;
+            return selector.relative.is_none_or(|relation|relational::anchored(relation,node,context,budget));
         }
         let mut parent = context.parents.get(node).copied().flatten();
         match selector.relations[part - 1] {
@@ -3076,6 +3163,16 @@ pub(crate) fn inline_declaration_names(source: &str, supported: &[&str], mut met
         let wide = matches!(value.as_str(), "inherit" | "initial" | "unset" | "revert" | "revert-layer");
         if name == "animation-timing-function" {
             if let Some(meter) = meter.as_deref_mut() { meter.work(easing_source_cost(value.len()).0)?; }
+        }
+        if name == "grid-template-columns" {
+            let specified = if let Some(meter) = meter.as_deref_mut() {
+                grid_tracks::specified(&decl.value, meter)?
+            } else {
+                let (mut work, mut copies) = custom_properties::Budget::default().remaining();
+                let mut fallback = CssBudget::new(&mut work, &mut copies);
+                grid_tracks::specified(&decl.value, &mut fallback)?
+            };
+            if specified.is_none() { continue; }
         }
         let expanded: &[&str] = match name {
             "margin" | "padding" => {
@@ -3791,8 +3888,9 @@ fn apply(style: &mut Style, parent: &Style, declaration: &Declaration, has_eleme
         }
         "flex-flow"=>{if let Some((direction,wrap))=flex_flow_value(&value){style.flex_direction=direction;style.flex_wrap=wrap;}}
         "justify-content" => {
-            if let Some(value) = flex_pack(&value) {
-                style.justify_content = value;
+            if let Some(pack) = flex_pack(&value) {
+                style.justify_content = pack;
+                style.grid_auto_stretch = matches!(value.as_str(), "normal" | "stretch");
             }
         }
         "align-content" => {
@@ -5398,3 +5496,7 @@ mod image_placement_tests;
 #[cfg(test)]
 #[path = "css_font_value_tests.rs"]
 mod font_value_tests;
+
+#[cfg(test)]
+#[path="css_relational_tests.rs"]
+mod relational_tests;

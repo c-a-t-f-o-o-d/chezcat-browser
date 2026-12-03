@@ -27,7 +27,7 @@ impl Bridge<'_>{
         let count=self.forms.controls.len();let work=count.checked_mul(2).and_then(|n|n.checked_add(1)).ok_or_else(||("Error","Control validation group work overflow.".into()))?;
         let work=work.checked_add(self.forms.length_validation_work(self.doc,node)).ok_or_else(||("Error","Length validation work overflow.".into()))?;
         self.state.work(work).map_err(|e|("Error",e))?;
-        let(long,short)=self.forms.length_validation_flags(self.doc,node);let missing=self.forms.control_value_missing(&self.forms.controls[&node])||long||short||self.native_pattern_mismatch(object).map_err(|e|("Error",e))?;script_text_content::deadline(self.state).map_err(|e|("Error",e))?;Ok(missing)
+        let(long,short)=self.forms.length_validation_flags(self.doc,node);let missing=self.forms.control_value_missing(&self.forms.controls[&node])||long||short||self.native_type_mismatch(object).map_err(|e|("Error",e))?||self.native_pattern_mismatch(object).map_err(|e|("Error",e))?;script_text_content::deadline(self.state).map_err(|e|("Error",e))?;Ok(missing)
     }
     fn native_control_missing(&mut self,object:u32)->Result<bool,String>{self.native_control_missing_typed(object).map_err(|(_,e)|e)}
     pub(super) fn prepare_native_control_validation(&mut self,object:u32,report:Option<bool>)->Result<crate::javascript::NativeControlValidation,(&'static str,String)>{

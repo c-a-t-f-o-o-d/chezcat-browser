@@ -117,7 +117,7 @@ fn xhr_header_body_and_setter_conversion_failures_leave_native_request_state_rea
 var r=new XMLHttpRequest(),converted=0;r.open('POST','/text');r.setRequestHeader('X-Original',' first ');r.setRequestHeader('x-original',{toString:function(){converted++;return 'second';}});r.setRequestHeader('Cookie','forbidden=not-sent');
 try{r.setRequestHeader('bad name','value');throw 'invalid header';}catch(e){if(!(e instanceof DOMException)||e.name!=='SyntaxError')throw e;}
 r.timeout={valueOf:function(){converted++;return 4294967297;}};r.withCredentials=true;if(r.timeout!==1||!r.withCredentials)throw 'typed setters';
-try{r.responseType='arraybuffer';throw 'unsupported response';}catch(e){if(!(e instanceof DOMException)||e.name!=='NotSupportedError')throw e;}if(r.responseType!=='')throw 'refused response type changed';
+try{r.responseType='blob';throw 'unsupported response';}catch(e){if(!(e instanceof DOMException)||e.name!=='NotSupportedError')throw e;}if(r.responseType!=='')throw 'refused response type changed';
 r.timeout=0;r.send({toString:function(){converted++;return 'a\uD800b';}});if(converted!==3||r.readyState!==1)throw 'body conversion';
 "#,
     );
@@ -323,6 +323,17 @@ fn complete_charset_response(
     bytes: &[u8],
 ) -> Outcome {
     let request = page.take_native_request().expect("real queued charset request");
+    complete_owned_response(doc, forms, page, request, content_type, bytes)
+}
+
+fn complete_owned_response(
+    doc: &mut Document,
+    forms: &mut Forms,
+    page: &mut Page,
+    request: std::sync::Arc<crate::script_request_core::Request>,
+    content_type: &str,
+    bytes: &[u8],
+) -> Outcome {
     let response = crate::http::Response {
         document_timing: None,
         url: request.target.clone(),
@@ -591,4 +602,157 @@ fn xhr_headers_decoding_microtasks_select_or_retire_before_output_admission() {
             run(&mut doc,&mut forms,&mut page,"if(charsetLoads!==1||charsetLoaded!==1000)throw 'microtask decoder result';");
         }
     }
+}
+
+
+#[test]
+fn xhr_binary_response_is_lazy_exact_cached_and_uses_its_receiver_realm() {
+    let (mut doc, mut forms, mut page) = fixture(r#"
+var r=new XMLHttpRequest(),A=ArrayBuffer,states='',loads=0;
+r.responseType={toString:function(){return 'arraybuffer';}};
+if(r.response!==null)throw 'nontext UNSENT value';
+for(var name of ['responseText','responseXML']){try{r[name];throw 'wrong response getter '+name;}catch(e){if(!(e instanceof DOMException)||e.name!=='InvalidStateError')throw e;}}
+r.onreadystatechange=function(){states+=r.readyState+';';if(r.readyState<4&&r.response!==null)throw 'early binary data';};
+r.onload=function(e){loads++;if(e.loaded!==6||r.status!==200||r.readyState!==4)throw 'binary completion';};
+r.open('GET','/binary');r.send();
+"#);
+    assert_eq!(complete_charset_response(&mut doc,&mut forms,&mut page,"text/plain;charset=utf-16le",&[0,255,128,65,13,10]).errors,0,"{}",page.report());
+    assert!(page.state.xhr.records[0].cached_response.is_none(),"No body object is allocated until its getter is used.");
+    assert!(page.state.xhr.records[0].response.as_ref().unwrap().text.is_empty());
+    run(&mut doc,&mut forms,&mut page,r#"
+var frame=document.createElement('iframe');frame.hidden=true;document.body.appendChild(frame);var w=frame.contentWindow;
+var borrowed=Object.getOwnPropertyDescriptor(w.XMLHttpRequest.prototype,'response').get;
+var response=borrowed.call(r);if(!(response instanceof A)||Object.getPrototypeOf(response)!==A.prototype||response.byteLength!==6||response===null)throw 'genuine response buffer/realm';
+var bytes=new Uint8Array(response);if(Array.from(bytes).join(',')!=='0,255,128,65,13,10')throw 'raw binary byte preservation';
+bytes[1]=17;if(r.response!==response||new Uint8Array(r.response)[1]!==17)throw 'cached binary identity';
+if(loads!==1||states!=='1;2;3;4;')throw 'binary native events';
+var conversions=0;try{r.responseType={toString:function(){conversions++;return 'json';}};throw 'DONE setter';}catch(e){if(!(e instanceof DOMException)||e.name!=='InvalidStateError')throw e;}
+try{r.responseType={toString:function(){conversions++;return 'invalid';}};throw 'invalid enum';}catch(e){if(e.name!=='TypeError')throw e;}
+if(conversions!==2||r.responseType!=='arraybuffer')throw 'conversion order/state retention';
+try{borrowed.call({});throw 'unbranded response';}catch(e){if(e.name!=='TypeError')throw e;}
+"#);
+    assert!(page.state.xhr.records[0].cached_response.is_some());
+}
+
+#[test]
+fn xhr_json_response_uses_intrinsic_utf8_parsing_and_retains_native_value_identity() {
+    let (mut doc, mut forms, mut page)=fixture(r#"
+var r=new XMLHttpRequest(),states='',loads=0,errors=0;
+r.responseType='json';r.overrideMimeType('text/plain;charset=utf-16le');
+r.onreadystatechange=function(){states+=r.readyState+';';if(r.readyState<4&&r.response!==null)throw 'premature JSON';};
+r.onload=function(){loads++;};r.onerror=function(){errors++;};r.open('GET','/data');r.send();
+JSON.parse=function(){throw 'mutable global parse invoked';};
+"#);
+    let bytes=b"\xef\xbb\xbf{\"name\":\"caf\xc3\xa9\",\"units\":\"\\ud800\",\"items\":[1,true,null],\"__proto__\":{\"kept\":7}}";
+    assert_eq!(complete_charset_response(&mut doc,&mut forms,&mut page,"application/json;charset=windows-1252",bytes).errors,0,"{}",page.report());
+    assert!(page.state.xhr.records[0].cached_response.is_none());
+    run(&mut doc,&mut forms,&mut page,r#"
+var value=r.response;if(value.name!=='café'||value.units.charCodeAt(0)!==55296||!Array.isArray(value.items)||value.items.length!==3||value.items[1]!==true||value.items[2]!==null)throw 'native JSON values';
+if(Object.getPrototypeOf(value)!==Object.prototype||!Object.hasOwn(value,'__proto__')||value.__proto__.kept!==7)throw 'JSON own data/prototype';
+value.items.push('retained');value.name='edited';if(r.response!==value||r.response.name!=='edited'||r.response.items[3]!=='retained')throw 'JSON identity retention';
+if(states!=='1;2;3;4;'||loads!==1||errors!==0)throw 'JSON real request success';
+try{r.responseText;throw 'JSON text access';}catch(e){if(!(e instanceof DOMException)||e.name!=='InvalidStateError')throw e;}
+"#);
+}
+
+#[test]
+fn xhr_json_invalid_empty_and_primitive_bodies_keep_successful_http_completion() {
+    let cases: &[(&[u8], &str)] = &[
+        (b"", "null"),
+        (b"{not-json}", "null"),
+        (b"null", "null"),
+        (b"true", "true"),
+        (b"false", "false"),
+        (b"123.5", "123.5"),
+        (b"\"scalar\"", "'scalar'"),
+        (b"\"\xff\"", "'\u{fffd}'"),
+        (b"\xff\xfe{\x00}\x00", "null"),
+        (b"[1,]", "null"),
+    ];
+    for &(bytes,expected) in cases {
+        let(mut doc,mut forms,mut page)=fixture(r#"
+var r=new XMLHttpRequest(),loads=0,errors=0,ends=0;r.open('GET','/json');r.responseType='json';
+r.onload=function(){loads++;};r.onerror=function(){errors++;};r.onloadend=function(){ends++;};r.send();
+"#);
+        assert_eq!(complete_charset_response(&mut doc,&mut forms,&mut page,"application/octet-stream;charset=windows-1252",bytes).errors,0,"{}",page.report());
+        run(&mut doc,&mut forms,&mut page,&format!("if(r.response!=={expected}||r.response!=={expected}||r.status!==200||r.readyState!==4||loads!==1||errors!==0||ends!==1)throw 'JSON body result';"));
+    }
+}
+
+#[test]
+fn xhr_response_type_selected_by_headers_callback_controls_actual_byte_consumer() {
+    for &(initial, selected) in &[("text","json"),("json","arraybuffer"),("arraybuffer","text")] {
+        let (mut doc,mut forms,mut page)=fixture(&format!(r#"
+var r=new XMLHttpRequest();r.open('GET','/switch');r.responseType={initial:?};
+r.onreadystatechange=function(){{if(r.readyState===2)r.responseType={selected:?};}};r.send();
+"#));
+        assert_eq!(complete_charset_response(&mut doc,&mut forms,&mut page,"application/json",b"[7]").errors,0,"{}",page.report());
+        let check=match selected {"json"=>"Array.isArray(r.response)&&r.response[0]===7", "arraybuffer"=>"r.response instanceof ArrayBuffer&&new Uint8Array(r.response)[0]===91",_=>"r.response==='[7]'&&r.responseText==='[7]'"};
+        run(&mut doc,&mut forms,&mut page,&format!("if(!({check}))throw 'selected actual response consumer';"));
+    }
+}
+
+#[test]
+fn xhr_zero_length_arraybuffer_is_real_and_distinct_from_pending_or_json_null() {
+    let(mut doc,mut forms,mut page)=fixture("var r=new XMLHttpRequest();r.open('GET','/empty');r.responseType='arraybuffer';r.send();");
+    assert_eq!(complete_charset_response(&mut doc,&mut forms,&mut page,"application/octet-stream",b"").errors,0,"{}",page.report());
+    run(&mut doc,&mut forms,&mut page,"var empty=r.response;if(!(empty instanceof ArrayBuffer)||empty.byteLength!==0||empty!==r.response)throw 'empty actual binary response';");
+}
+
+#[test]
+fn xhr_arraybuffer_network_failure_keeps_error_status_and_cached_empty_body_until_reset() {
+    for abort in [false,true] {
+        let(mut doc,mut forms,mut page)=fixture(r#"
+var r=new XMLHttpRequest(),failedBuffer,trace='',errors=0,loads=0,ends=0,aborts=0;
+r.responseType='arraybuffer';r.onreadystatechange=function(){trace+=r.readyState+';';if(r.readyState<4&&r.response!==null)throw 'premature failed response';};
+r.onerror=function(e){errors++;trace+='error;';if(!e.isTrusted||!(e instanceof ProgressEvent)||e.loaded!==0||e.total!==0||e.lengthComputable||r.readyState!==4||r.status!==0||r.statusText!==''||r.responseURL!==''||r.getAllResponseHeaders()!=='')throw 'network failure metadata';failedBuffer=r.response;if(!(failedBuffer instanceof ArrayBuffer)||failedBuffer.byteLength!==0||new Uint8Array(failedBuffer).length!==0||r.response!==failedBuffer)throw 'failed empty buffer identity';};
+r.onload=function(){loads++;};r.onloadend=function(){ends++;trace+='end;';};r.onabort=function(){aborts++;};r.open('GET','/unavailable');r.send();
+"#);
+        let request=page.take_native_request().expect("Actual queued binary request");
+        let outcome=page.complete_native_request(&mut doc,&mut forms,crate::script_request_core::Completion {
+            epoch:0,request,result:Err(crate::script_request_core::Failure::Network("Owned transport failure witness".into())),_storage:None,
+        });
+        assert_eq!(outcome.errors,0,"{}",page.report());
+        assert!(page.state.xhr.records[0].response.is_none());
+        assert!(page.state.xhr.records[0].cached_response.is_some());
+        run(&mut doc,&mut forms,&mut page,"if(errors!==1||loads!==0||ends!==1||aborts!==0||trace!=='1;4;error;end;'||r.response!==failedBuffer)throw 'failure is not HTTP success';");
+        if abort {
+            run(&mut doc,&mut forms,&mut page,"r.abort();if(r.readyState!==0||r.response!==null||aborts!==0||ends!==1)throw 'DONE abort clears failed response';");
+            assert!(page.state.xhr.records[0].cached_response.is_none());
+        }
+        run(&mut doc,&mut forms,&mut page,"r.open('GET','/recovered');if(r.readyState!==1||r.response!==null||failedBuffer.byteLength!==0||errors!==1||ends!==1)throw 'reopen clears failed response';r.send();");
+        assert!(page.state.xhr.records[0].cached_response.is_none());
+        assert_eq!(complete_charset_response(&mut doc,&mut forms,&mut page,"application/octet-stream",&[5,128]).errors,0,"{}",page.report());
+        run(&mut doc,&mut forms,&mut page,"if(r.status!==200||r.response===failedBuffer||Array.from(new Uint8Array(r.response)).join(',')!=='5,128'||errors!==1||loads!==1||ends!==2||aborts!==0)throw 'real recovery replaces empty failure body';");
+    }
+}
+
+#[test]
+fn xhr_reopen_abort_and_stale_completion_cannot_restore_old_typed_response() {
+    let(mut doc,mut forms,mut page)=fixture("var r=new XMLHttpRequest();r.open('GET','/first');r.responseType='json';r.send();");
+    let stale=page.take_native_request().unwrap();
+    run(&mut doc,&mut forms,&mut page,"r.open('GET','/second');if(r.response!==null)throw 'reopen data';r.send();");
+    assert_eq!(complete_charset_response(&mut doc,&mut forms,&mut page,"application/json",b"{\"current\":2}").errors,0,"{}",page.report());
+    run(&mut doc,&mut forms,&mut page,"var current=r.response;if(current.current!==2)throw 'current JSON';");
+    assert_eq!(complete_owned_response(&mut doc,&mut forms,&mut page,stale,"application/json",b"{\"stale\":1}").errors,0);
+    run(&mut doc,&mut forms,&mut page,r#"
+if(r.response!==current||r.response.current!==2||r.response.stale!==undefined)throw 'stale response replaced current';
+r.open('GET','/third');if(r.response!==null||current.current!==2)throw 'reopen cache/retained old identity';r.responseType='arraybuffer';r.send();
+"#);
+    assert_eq!(complete_charset_response(&mut doc,&mut forms,&mut page,"application/octet-stream",b"new").errors,0,"{}",page.report());
+    run(&mut doc,&mut forms,&mut page,"var binary=r.response;r.abort();if(r.readyState!==0||r.response!==null||new Uint8Array(binary)[0]!==110||current.current!==2)throw 'abort cache isolation';");
+    assert!(page.state.xhr.records[0].cached_response.is_none());
+}
+
+#[test]
+fn xhr_json_abort_during_headers_discards_body_and_refuses_late_object_publication() {
+    let(mut doc,mut forms,mut page)=fixture(r#"
+var r=new XMLHttpRequest(),loads=0,aborts=0;r.open('GET','/cancel');r.responseType='json';
+r.onreadystatechange=function(){if(r.readyState===2){if(r.response!==null)throw 'early private data';r.abort();}};
+r.onload=function(){loads++;};r.onabort=function(){aborts++;if(r.response!==null)throw 'aborted JSON data';};r.send();
+"#);
+    assert_eq!(complete_charset_response(&mut doc,&mut forms,&mut page,"application/json",b"{\"private\":true}").errors,0,"{}",page.report());
+    run(&mut doc,&mut forms,&mut page,"if(r.readyState!==0||r.response!==null||loads!==0||aborts!==1)throw 'aborted JSON state';");
+    assert!(page.state.xhr.records[0].response.is_none());
+    assert!(page.state.xhr.records[0].cached_response.is_none());
 }

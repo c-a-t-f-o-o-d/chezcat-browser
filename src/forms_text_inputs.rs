@@ -3,7 +3,7 @@
 use super::*;
 
 pub(crate) enum InputPlan {
-    TextType { node: usize, password: bool },
+    TextType { node: usize, password: bool, state: TextInputState, value: Option<Editor> },
     Admit { controls: BTreeMap<usize, Control>, retained_bytes: usize },
     Name { node: usize, name: String },
     RadioName { node: usize, name: String, uncheck: Vec<usize> },
@@ -18,7 +18,11 @@ impl InputPlan {
     }
     pub(crate) fn commit(self, forms: &mut Forms) {
         match self {
-            Self::TextType { node, password } => forms.controls.get_mut(&node).expect("Prepared text INPUT").password = password,
+            Self::TextType { node, password, state, value } => {
+                let control = forms.controls.get_mut(&node).expect("Prepared text INPUT");
+                control.password = password; control.text_state = state;
+                if let Some(value) = value { control.value = value; }
+            },
             Self::Admit { mut controls, .. } => forms.controls.append(&mut controls),
             Self::Name { node, name } => forms.controls.get_mut(&node).expect("Prepared INPUT").name = name,
             Self::RadioName { node, name, uncheck } => {
@@ -67,16 +71,6 @@ fn copy_text(text: &str) -> Result<String, String> {
     copy.push_str(text);
     Ok(copy)
 }
-fn text_editor(text: &str) -> Result<Editor, String> {
-    let count = text.chars().filter(|ch| !matches!(ch, '\r' | '\n')).count();
-    let mut value = Editor::default();
-    value.chars.try_reserve(count).map_err(|_| "Text INPUT editor reservation failed.")?;
-    value.chars.extend(text.chars().filter(|ch| !matches!(ch, '\r' | '\n')));
-    value.cursor = value.chars.len();
-    value.anchor = value.cursor;
-    Ok(value)
-}
-
 /// Shared constructor for parsed fragments and fresh created inputs. The
 /// bridge separately validates prospective ancestry and created-node ownership.
 pub(super) fn text_control(doc: &Document, node: usize, name: &str, initial: &str,
@@ -85,16 +79,19 @@ pub(super) fn text_control(doc: &Document, node: usize, name: &str, initial: &st
         return Err("Text INPUT admission requires an empty HTML default/text input without explicit form association.".into());
     }
     let text = live.unwrap_or(initial);
-    if name.len() > MAX_QUERY || initial.encode_utf16().count() > MAX_VALUE_UNITS
-        || text.chars().filter(|ch| !matches!(ch, '\r' | '\n')).map(char::len_utf16).sum::<usize>() > MAX_VALUE_UNITS {
+    if name.len() > MAX_QUERY || initial.encode_utf16().count() > MAX_VALUE_UNITS {
         return Err("Text INPUT name/default/value limit reached; no control was admitted.".into());
     }
-    let value = text_editor(text)?;
+    let text_state = TextInputState::from_document(doc, node);
+    if text_state.sanitized_lengths(text).0 > MAX_VALUE_UNITS {
+        return Err("Text INPUT name/default/value limit reached; no control was admitted.".into());
+    }
+    let value = text_state.editor(text)?;
     let caption: String = initial.chars().take(256).collect();
     let retained = name.len().checked_add(initial.len()).and_then(|bytes| bytes.checked_add(caption.len()))
         .and_then(|bytes| bytes.checked_add(value.chars.len().checked_mul(std::mem::size_of::<char>())?))
         .ok_or("Text INPUT retained payload overflow.")?;
-    Ok((Control { owner: None, group_root: node, kind: Kind::Text, value, password: doc.attr(node,"type").is_some_and(|value|value.eq_ignore_ascii_case("password")), dirty_value: live.is_some(), last_value_change_user: false,
+    Ok((Control { owner: None, group_root: node, kind: Kind::Text, value, password: doc.attr(node,"type").is_some_and(|value|value.eq_ignore_ascii_case("password")), text_state, dirty_value: live.is_some(), last_value_change_user: false,
         name: copy_text(name)?, caption, disabled: doc.attr(node, "disabled").is_some(),
         readonly: doc.attr(node, "readonly").is_some(), required: doc.attr(node, "required").is_some(),
         checked: doc.attr(node, "checked").is_some(), dirty_checked: false,
@@ -162,15 +159,24 @@ impl Forms {
     pub(crate) fn prepare_text_live(&self, node: usize, text: &str) -> Result<InputPlan, String> {
         let control = self.controls.get(&node).filter(|control| control.kind == Kind::Text)
             .ok_or("Value update requires a native text INPUT.")?;
-        let mut units = 0usize;
-        let mut bytes = 0usize;
-        for ch in text.chars().filter(|ch| !matches!(ch, '\r' | '\n')) {
-            units = units.saturating_add(ch.len_utf16()); bytes = bytes.saturating_add(ch.len_utf8());
-        }
+        let (units, bytes) = control.text_state.sanitized_lengths(text);
         if units > MAX_VALUE_UNITS { return Err("A form value is limited to 4096 UTF-16 units.".into()); }
         self.text_payload(Some((node, &control.name, control.initial.len(), bytes)))?;
-        let same = control.value.chars.iter().copied().eq(text.chars().filter(|ch| !matches!(ch, '\r' | '\n')));
-        Ok(InputPlan::Live { node, value: if same { None } else { Some(text_editor(text)?) } })
+        let same = control.text_state.sanitized_equals(text, &control.value.chars);
+        Ok(InputPlan::Live { node, value: if same { None } else { Some(control.text_state.editor(text)?) } })
+    }
+
+    pub(crate) fn prepare_text_state(&self, node: usize, state: TextInputState, password: bool) -> Result<InputPlan, String> {
+        let c = self.controls.get(&node).filter(|c| c.kind == Kind::Text).ok_or("Text state requires a native input.")?;
+        let value = if c.text_state == state { None } else {
+            let mut value = Editor::default();
+            value.chars.try_reserve_exact(c.value.chars.len()).map_err(|_| "Could not reserve changed input state.")?;
+            value.chars.extend_from_slice(&c.value.chars);
+            value.cursor=c.value.cursor; value.anchor=c.value.anchor; value.offset=c.value.offset;
+            state.sanitize(&mut value);
+            (value.chars != c.value.chars).then_some(value)
+        };
+        Ok(InputPlan::TextType { node, password, state, value })
     }
 
     /// Radio and checkbox values use default/on mode: both IDL reflections

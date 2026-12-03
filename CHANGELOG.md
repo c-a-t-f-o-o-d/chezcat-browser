@@ -17,6 +17,22 @@
 
 ## Unreleased
 
+- Added authored grid columns with fixed, percentage, intrinsic and fractional
+  sizing, integer `repeat()` and `minmax()`, shared row heights and native
+  geometry that follows live style changes.
+- Added native email and URL fields with value sanitization, type validation,
+  multiple-email reflection and per-address patterns, shared reset/clone state,
+  and real form submission. A repaired form clears its stale validation message
+  when a page handles the successful submission locally.
+- Added `:scope` and relational `:has()` across stylesheet matching and supported
+  native DOM queries, including relative child/sibling paths, specificity,
+  dynamic state and featureless fragment scoping.
+- Added lazy XMLHttpRequest `arraybuffer` and `json` responses from actual HTTP
+  bytes, with stable object identity, intrinsic UTF-8 JSON parsing and the
+  existing request-policy and cancellation boundaries.
+- Added a bundled [responsive grids and contact forms workshop](pages/compatibility-workshop.html).
+  [Capabilities](docs/CAPABILITIES.md) documents the implemented subsets and
+  remaining limitations.
 - Deepened the native toolbar and bundled homepage colors, preserved the ChezCat
   logo, and grouped menu commands with responsive label/shortcut spacing and
   consistent hover, pressed and keyboard-focus states.

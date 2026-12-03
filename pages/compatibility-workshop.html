@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Layouts and forms - ChezCat</title>
+<style>
+html,body{margin:0;background:#0b111b;color:#e6edf6;font-family:Arial,sans-serif;font-size:16px;line-height:1.5}
+main{max-width:1080px;margin:0 auto;padding:28px}
+a{color:#68e0d1}a:hover{color:#a4f3e9}
+header{display:flex;align-items:center;gap:20px;padding:12px 0 22px}
+header img{width:64px;height:64px}h1{font-size:32px;margin:0 0 6px;color:#fff1d8}h2{font-size:23px;margin:0 0 12px}h3{font-size:19px;margin:0 0 8px}
+p{margin:8px 0 16px}.muted{color:#a8b9cd}.eyebrow{color:#68e0d1;font-size:13px;font-weight:bold;margin:0 0 6px}
+section{margin:24px 0}.cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+.card{min-width:0;padding:20px;border:1px solid #2d4057;border-radius:14px;background:#152131}
+.card:has(a:hover){border-color:#68e0d1}.number{color:#68e0d1;font-size:30px;font-weight:bold;margin:0 0 8px}
+.controls{display:flex;gap:12px;flex-wrap:wrap;margin:12px 0 18px}
+button{padding:10px 18px;border:1px solid #426478;border-radius:8px;background:#223b4a;color:#e6edf6;font-size:15px;cursor:pointer}
+button:hover{background:#2d4e5d}.primary{background:#195b54;border-color:#3b9f91}
+.form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px}
+label{display:block;margin:4px 0 8px;font-weight:bold}input[type=email],input[type=url]{display:block;box-sizing:border-box;width:100%;padding:10px;border:1px solid #52677c;border-radius:7px;background:#0e1724;color:#eef5ff;font-size:16px}
+.field:has(input:focus){color:#68e0d1}.choice{display:block;font-weight:normal;margin:16px 0}.choice input{margin-right:8px}
+#selection{padding:12px 16px;background:#101b29;border-left:3px solid #426478;border-radius:4px}
+#selection:has(input:checked){background:#183e3a;border-left-color:#68e0d1}
+#result{color:#b9c9dc;margin:18px 0 0}#result.success{color:#68e0d1}
+footer{border-top:1px solid #2d4057;margin-top:32px;padding-top:20px;color:#a8b9cd}
+@media(max-width:720px){main{padding:20px}.cards,.form-grid{grid-template-columns:1fr}h1{font-size:27px}header img{width:48px;height:48px}}
+</style>
+</head>
+<body>
+<main>
+<header><img src="images/chezcat-icon.png" width="64" height="64" alt="ChezCat"><div><p class="eyebrow">LAYOUTS AND FORMS</p><h1>A little more of the web, working together.</h1><p class="muted">Resize the window, change the columns, and try the native form controls.</p></div></header>
+<p><a href="start.html#workshops">Back to local workshops</a></p>
+<section>
+<h2>Responsive cards</h2>
+<p class="muted">These cards share real grid tracks. Their links and contents move with the layout.</p>
+<div class="controls"><button id="three" name="three" type="button">Three columns</button><button id="two" name="two" type="button">Two columns</button><button id="auto" name="auto" type="button">Responsive layout</button></div>
+<div class="cards" id="cards">
+<article class="card"><p class="number">01</p><h3>Space that fits</h3><p>Fractional columns divide the available width, with consistent gaps between cards.</p><a href="#details">Try the contact form</a></article>
+<article class="card"><p class="number">02</p><h3>Styles that respond</h3><p>Move over a card link to change its border. The parent reacts to its child's hover state.</p><a href="#selection">Try a selection</a></article>
+<article class="card"><p class="number">03</p><h3>Controls that work</h3><p>Email and web-address fields use the same native editing, focus and submission paths as other text fields.</p><a href="#details">Enter some details</a></article>
+</div>
+</section>
+<section id="selection"><label class="choice"><input id="selected" name="selected" type="checkbox">Select this option to highlight its surrounding panel.</label></section>
+<section class="card" id="details">
+<h2>Contact details</h2><p class="muted">This example checks the fields locally. It does not send or save your details.</p>
+<div id="contact">
+<div class="form-grid"><div class="field"><label for="email">Email address</label><input id="email" name="email" type="email" required placeholder="name@example.com"></div><div class="field"><label for="website">Website or other absolute URL</label><input id="website" name="website" type="url" required placeholder="https://example.com/"></div></div>
+<label class="choice"><input id="many" name="many" type="checkbox">Allow multiple email addresses, separated by commas</label>
+<div class="controls"><button class="primary" id="check-details" name="check-details" type="button">Check details</button><button id="reset-details" name="reset-details" type="button">Reset fields</button></div>
+</div>
+<p id="result" role="status">Enter an email address and an absolute URL, then choose Check details.</p>
+</section>
+<footer>These examples demonstrate supported behavior. <a href="forms.html">More form controls</a> · <a href="flex-demo.html">Flex layout</a> · <a href="binary-demo.html">JavaScript binary data</a></footer>
+</main>
+<script>
+var cards=document.getElementById('cards'),email=document.getElementById('email'),result=document.getElementById('result');
+document.getElementById('three').onclick=function(){cards.style.gridTemplateColumns='repeat(3,minmax(0,1fr))';};
+document.getElementById('two').onclick=function(){cards.style.gridTemplateColumns='repeat(2,minmax(0,1fr))';};
+document.getElementById('auto').onclick=function(){cards.style.removeProperty('grid-template-columns');};
+document.getElementById('many').onchange=function(){email.multiple=this.checked;};
+document.getElementById('check-details').onclick=function(){result.className='';result.textContent='Check the highlighted field and try again.';if(email.reportValidity()&&document.getElementById('website').reportValidity()){result.textContent='Your details passed the native form checks. Nothing was sent or saved.';result.className='success';}};
+document.getElementById('reset-details').onclick=function(){email.value='';email.multiple=false;document.getElementById('website').value='';document.getElementById('many').checked=false;result.textContent='Fields reset. Enter your details to try again.';result.className='';};
+</script>
+</body>
+</html>

@@ -5,6 +5,7 @@ use super::{selector_comments, AttributeSelector, Compound, Relation, Selector, 
 #[derive(Default)]
 pub(super) struct ParseState {
     pub(super) refused: bool,
+    pub(super) in_has: bool,
 }
 
 impl ParseState {
@@ -115,14 +116,27 @@ fn boundaries(source: &str, start: usize, function: bool, depth: usize,
 }
 
 fn members(source: &str, mut start: usize, bounds: &Boundaries, pseudo_targets: bool,
-    depth: usize, forgiving: bool, state: &mut ParseState) -> Option<Vec<Selector>> {
+    depth: usize, forgiving: bool, relative: bool, state: &mut ParseState) -> Option<Vec<Selector>> {
     let mut selectors = Vec::new();
     if selectors.try_reserve_exact(bounds.count).is_err() {
         state.refused = true;
         return None;
     }
     for &end in &bounds.ends[..bounds.count] {
-        let selector = super::parse_selector_at_depth(&source[start..end], depth, state);
+        let mut member_start = start;
+        super::skip_selector_space(source.as_bytes(), &mut member_start);
+        let relation = if relative {
+            let relation = match source.as_bytes().get(member_start) {
+                Some(b'>') => Relation::Child,
+                Some(b'+') => Relation::AdjacentSibling,
+                Some(b'~') => Relation::GeneralSibling,
+                _ => Relation::Descendant,
+            };
+            if matches!(source.as_bytes().get(member_start),Some(b'>'|b'+'|b'~')) { member_start += 1; }
+            Some(relation)
+        } else { None };
+        let selector = super::parse_selector_at_depth(&source[member_start.min(end)..end], depth, state)
+            .map(|mut selector| { selector.relative = relation; selector });
         if state.refused { return None; }
         match selector {
             Some(selector) if pseudo_targets || selector.target == SelectorTarget::Element => selectors.push(selector),
@@ -137,7 +151,7 @@ fn members(source: &str, mut start: usize, bounds: &Boundaries, pseudo_targets: 
 pub(super) fn list(source: &str, pseudo_targets: bool, state: &mut ParseState) -> Option<Vec<Selector>> {
     if !state.admit(selector_comments::within_limit(source, MAX_SELECTOR_BYTES * 16, false)) { return None; }
     let bounds = boundaries(source, 0, false, 0, state)?;
-    members(source, 0, &bounds, pseudo_targets, 0, false, state)
+    members(source, 0, &bounds, pseudo_targets, 0, false, false, state)
 }
 
 pub(super) fn arguments(source: &str, position: &mut usize, depth: usize,
@@ -146,9 +160,25 @@ pub(super) fn arguments(source: &str, position: &mut usize, depth: usize,
     if !state.admit(depth < MAX_SELECTOR_NESTING) { return None; }
     let start = *position + 1;
     let bounds = boundaries(source, start, true, depth + 1, state)?;
-    let arguments = members(source, start, &bounds, false, depth + 1, forgiving, state)?;
+    let arguments = members(source, start, &bounds, false, depth + 1, forgiving, false, state)?;
     *position = bounds.ends[bounds.count - 1] + 1;
     Some(arguments)
+}
+
+/// A strict relative list. Contextual invalidity can still be discarded by a
+/// nested :is/:where; an invalid direct member invalidates the complete :has.
+pub(super) fn relative_arguments(source: &str, position: &mut usize, depth: usize,
+    state: &mut ParseState) -> Option<Vec<Selector>> {
+    if source.as_bytes().get(*position) != Some(&b'(') { return None; }
+    if !state.admit(depth < MAX_SELECTOR_NESTING) { return None; }
+    let start = *position + 1;
+    let bounds = boundaries(source, start, true, depth + 1, state)?;
+    let was_in_has = state.in_has;
+    state.in_has = true;
+    let arguments = members(source, start, &bounds, false, depth + 1, false, true, state);
+    state.in_has = was_in_has;
+    *position = bounds.ends[bounds.count - 1] + 1;
+    arguments
 }
 
 /// Potential group syntax prepays the full AST and repeated boundary scans.
@@ -164,7 +194,7 @@ pub(super) fn query_cost(source: &str) -> (usize, usize) {
         if byte == b':' {
             let mut name = position + 1;
             selector_comments::skip(bytes, &mut name);
-            if [b"is(".as_slice(), b"where(".as_slice()].iter().any(|wanted|
+            if [b"is(".as_slice(), b"where(".as_slice(), b"has(".as_slice(), b"not(".as_slice()].iter().any(|wanted|
                 bytes.get(name..name + wanted.len()).is_some_and(|part| part.eq_ignore_ascii_case(wanted))) {
                 let slots = std::mem::size_of::<Selector>() + std::mem::size_of::<Compound>()
                     + std::mem::size_of::<Relation>() + std::mem::size_of::<Vec<Selector>>()

@@ -33,6 +33,7 @@ pub(super) const PROPERTIES: &[&str] = &[
     "font-style",
     "font-weight",
     "gap",
+    "grid-template-columns",
     "height",
     "inset",
     "justify-content",
@@ -149,6 +150,7 @@ pub(super) fn winner<'a>(style: &'a str, name: &str, state: &mut State) -> Resul
         }
         if name=="z-index"{state.work(specified.len())?;if !crate::css::z_index::valid(specified){continue;}}
         if name=="order"&&!crate::css::order::valid(specified){continue;}
+        if name == "grid-template-columns" && normalize_grid_columns(specified, state)?.is_none() { continue; }
         if matches!(name,"visibility"|"pointer-events"){
             state.work(specified.len())?;state.copies(specified.len())?;
             if !crate::css::inline_interaction_value(name,specified){continue;}
@@ -234,6 +236,11 @@ pub(super) fn replace(
         append(&serialized)?;
     }
     Ok(Some(result))
+}
+
+pub(super) fn normalize_grid_columns(source: &str, state: &mut State) -> Result<Option<String>, String> {
+    let mut meter = crate::css::CssBudget::new(&mut state.host_work, &mut state.copy_work);
+    crate::css::grid_tracks::specified(source, &mut meter)
 }
 
 #[derive(Clone, Copy)]

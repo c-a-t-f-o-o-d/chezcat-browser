@@ -1,5 +1,5 @@
-//! One implicit auto column with auto-placed rows, independent item formatting,
-//! and default auto-track stretching. Authored tracks and placement are deferred.
+//! Row-flow grids with explicit columns or one implicit auto column.
+//! Each item keeps independent formatting; all items in a row share its track.
 //! https://www.w3.org/TR/css-grid-1/#grid-items
 use super::*;
 
@@ -8,10 +8,18 @@ pub(super) struct GridRow {
     span: Span,
     natural_height: i32,
     offset: i32,
+    row: usize,
+}
+
+pub(super) struct GridEntry {
+    pub(super) nodes: std::ops::Range<usize>,
+    pub(super) element: bool,
+    pub(super) positioned: bool,
 }
 
 pub(super) struct GridGroup {
     rows: Vec<GridRow>,
+    row_heights: Vec<i32>,
     natural_height: i32,
     pub(super) track_end: i32,
     pub(super) complete: bool,
@@ -41,7 +49,7 @@ impl GridBudget {
         }
     }
 
-    fn charge(&mut self, work: usize, copies: usize) -> bool {
+    pub(super) fn charge(&mut self, work: usize, copies: usize) -> bool {
         if self.refused {
             return false;
         }
@@ -128,7 +136,7 @@ impl Engine<'_> {
         Ok(())
     }
 
-    fn grid_work(&mut self, work: usize) -> bool {
+    pub(super) fn grid_work(&mut self, work: usize) -> bool {
         if !self.grid_budget.charge(work.min(self.flex_work), 0) {
             return false;
         }
@@ -153,15 +161,19 @@ impl Engine<'_> {
                 .charge(0, children.saturating_mul(std::mem::size_of::<usize>()))
     }
 
-    fn grid_intrinsic_size(&mut self, child: usize, depth: usize) -> Option<Intrinsic> {
+    pub(super) fn grid_intrinsic_size(&mut self, child: usize, depth: usize) -> Option<Intrinsic> {
+        let outer = self.grid_budget.measuring;
+        let prior_complete = self.grid_budget.measurement_complete;
         self.grid_budget.measuring = true;
         self.grid_budget.measurement_complete = true;
         let intrinsic = self.intrinsic(child, depth);
-        self.grid_budget.measuring = false;
-        self.grid_budget.measurement_complete.then_some(intrinsic)
+        let complete = self.grid_budget.measurement_complete;
+        self.grid_budget.measuring = outer;
+        self.grid_budget.measurement_complete = complete && (!outer || prior_complete);
+        complete.then_some(intrinsic)
     }
 
-    fn grid_skips(&self, node: usize) -> bool {
+    pub(super) fn grid_skips(&self, node: usize) -> bool {
         self.styles[node].display == Display::None
             || forms::kind(self.doc, node) == Some(Kind::Hidden)
             || matches!(&self.doc.nodes[node].kind, NodeKind::Element { tag, .. }
@@ -308,7 +320,8 @@ impl Engine<'_> {
         if replaced && (align != Justify::Stretch || auto_margin) {
             return Ok(None);
         }
-        if stretch && !auto_margin && !replaced && align != Justify::Stretch {
+        if stretch && !auto_margin && !replaced && align != Justify::Stretch
+            && parent.grid_columns.tracks().is_none() {
             return Ok(None);
         }
         if !self.grid_work(1) {
@@ -466,228 +479,94 @@ impl Engine<'_> {
     }
 
     pub(super) fn grid(
-        &mut self,
-        node: usize,
-        style: &Style,
-        link: Option<usize>,
-        depth: usize,
-        width: i32,
-        height: Option<i32>,
+        &mut self, node: usize, style: &Style, link: Option<usize>, depth: usize,
+        width: i32, height: Option<i32>,
     ) -> GridGroup {
-        let mut group = GridGroup {
-            rows: Vec::new(),
-            natural_height: 0,
-            track_end: 0,
-            complete: true,
-        };
-        let children = &self.doc.nodes[node].children;
-        if depth >= MAX_DEPTH && !children.is_empty() {
-            group.complete = false;
-            return group;
+        let mut group = GridGroup { rows: Vec::new(), row_heights: Vec::new(), natural_height: 0, track_end: 0, complete: true };
+        if depth >= MAX_DEPTH && !self.doc.nodes[node].children.is_empty() {
+            group.complete = false; return group;
         }
-        let Some(width) = self.grid_column_width(node, width, depth) else {
-            group.complete = false;
-            return group;
+        let Some(entries) = self.grid_entries(node) else { group.complete = false; return group; };
+        let columns = if style.grid_columns.tracks().is_some() {
+            let Some(columns) = self.explicit_grid_columns(node, style, &entries, width, depth) else {
+                group.complete = false; return group;
+            }; columns
+        } else {
+            let Some(width) = self.grid_column_width(node, width, depth) else { group.complete = false; return group; };
+            if !self.grid_budget.charge(0, std::mem::size_of::<super::grid_tracks::Column>()) { group.complete = false; return group; }
+            let mut columns = Vec::new();
+            if columns.try_reserve_exact(1).is_err() { group.complete = false; return group; }
+            columns.push(super::grid_tracks::Column { left: 0, width }); columns
         };
-        let capacity = children.len().min(MAX_FLEX_ITEMS);
-        if !self
-            .grid_budget
-            .charge(0, capacity.saturating_mul(std::mem::size_of::<GridRow>()))
+        let capacity = entries.len().min(MAX_FLEX_ITEMS);
+        if !self.grid_budget.charge(0, capacity.saturating_mul(std::mem::size_of::<GridRow>() + std::mem::size_of::<i32>()))
             || group.rows.try_reserve_exact(capacity).is_err()
-        {
-            group.complete = false;
-            return group;
-        }
-        let mut ordered = Vec::new();
-        if self.item_order.reorders(node) {
-            if !self.grid_budget.charge(children.len().saturating_mul(children.len().max(1).ilog2() as usize + 2),
-                children.len().saturating_mul(std::mem::size_of::<std::ops::Range<usize>>()))
-                || ordered.try_reserve_exact(children.len()).is_err() {
-                group.complete = false;
-                return group;
-            }
-            let mut cursor = 0;
-            while cursor < children.len() {
-                let start = cursor;
-                cursor += 1;
-                if matches!(self.doc.nodes[children[start]].kind, NodeKind::Text(_) | NodeKind::Cdata(_)) {
-                    while cursor < children.len() && matches!(self.doc.nodes[children[cursor]].kind,
-                        NodeKind::Text(_) | NodeKind::Cdata(_) | NodeKind::Comment(_) | NodeKind::ProcessingInstruction { .. }) {
-                        cursor += 1;
-                    }
-                }
-                ordered.push(start..cursor);
-            }
-            ordered.sort_unstable_by_key(|range| self.item_order.visual_rank(children[range.start]));
+            || group.row_heights.try_reserve_exact(capacity).is_err() {
+            group.complete = false; return group;
         }
         let (left, top) = (self.flow.left, self.flow.y);
-        let gap = self
-            .length(style.gap[0], height.unwrap_or(0), style)
-            .unwrap_or(0)
-            .max(0);
-        let mut cursor = 0;
-        let mut entry = 0;
-        loop {
-            let end = if ordered.is_empty() {
-                if cursor >= children.len() { break; }
-                children.len()
-            } else {
-                let Some(range) = ordered.get(entry) else { break; };
-                cursor = range.start;
-                entry += 1;
-                range.end
-            };
-            if self.finished() || !self.grid_work(1) {
-                group.complete = false;
-                break;
+        let gap = self.length(style.gap[0], height.unwrap_or(0), style).unwrap_or(0).max(0);
+        for entry in entries {
+            if self.finished() || !self.grid_work(1) { group.complete = false; break; }
+            let children = &self.doc.nodes[node].children;
+            let child = children[entry.nodes.start];
+            if entry.positioned {
+                // The containing grid content box is the static-position area.
+                self.walk(child, link, depth + 1); continue;
             }
-            let child = children[cursor];
-            if self.grid_skips(child)
-                || matches!(self.doc.nodes[child].kind, NodeKind::DocumentFragment)
-            {
-                cursor += 1;
-                continue;
-            }
-            if matches!(self.doc.nodes[child].kind, NodeKind::Element { .. })
-                && matches!(
-                    self.styles[child].position,
-                    Position::Absolute | Position::Fixed
-                )
-            {
-                // The static-position rectangle is the grid's content box,
-                // rather than a nonexistent row at this source position.
-                self.walk(child, link, depth + 1);
-                cursor += 1;
-                continue;
-            }
-            let start_child = cursor;
-            let element = matches!(self.doc.nodes[child].kind, NodeKind::Element { .. });
-            if element {
-                cursor += 1;
-            } else {
-                let mut has_text = false;
-                while cursor < end {
-                    let child = children[cursor];
-                    match &self.doc.nodes[child].kind {
-                        NodeKind::Text(text) | NodeKind::Cdata(text) => {
-                            if !self.grid_work(text.len().saturating_add(1)) {
-                                group.complete = false;
-                                break;
-                            }
-                            has_text |= !text
-                                .chars()
-                                .all(|c| matches!(c, ' ' | '\t' | '\r' | '\n' | '\u{000c}'));
-                        }
-                        NodeKind::Comment(_) | NodeKind::ProcessingInstruction { .. } => {
-                            if !self.grid_work(1) {
-                                group.complete = false;
-                                break;
-                            }
-                        }
-                        _ => break,
-                    }
-                    cursor += 1;
+            if group.rows.len() == MAX_FLEX_ITEMS { group.complete = false; break; }
+            let column = &columns[group.rows.len() % columns.len()];
+            let row = group.rows.len() / columns.len();
+            if row == group.row_heights.len() {
+                if row > 0 {
+                    group.natural_height = group.natural_height.saturating_add(group.row_heights[row - 1]).saturating_add(gap).min(MAX_HEIGHT);
                 }
-                if !group.complete {
-                    break;
-                }
-                if !has_text {
-                    continue;
-                }
-            }
-            if group.rows.len() == MAX_FLEX_ITEMS {
-                group.complete = false;
-                break;
-            }
-            if !group.rows.is_empty() {
-                group.natural_height = group.natural_height.saturating_add(gap).min(MAX_HEIGHT);
+                group.row_heights.push(0);
             }
             let offset = group.natural_height;
             let item_top = top.saturating_add(offset).clamp(-MAX_HEIGHT, MAX_HEIGHT);
-            let item_width = if element {
-                width
-            } else {
-                match self.grid_anonymous_width(&children[start_child..cursor], style, width) {
+            let item_left = left.saturating_add(column.left).clamp(-MAX_HEIGHT, MAX_HEIGHT);
+            let width = column.width;
+            let item_width = if entry.element { width } else {
+                match self.grid_anonymous_width(&children[entry.nodes.clone()], style, width) {
                     Ok(value) => value,
-                    Err(()) => {
-                        group.complete = false;
-                        width
-                    }
+                    Err(()) => { group.complete = false; width }
                 }
             };
-            let prior = std::mem::replace(
-                &mut self.flow,
-                Flow::new(
-                    left,
-                    left.saturating_add(item_width.max(1)),
-                    item_top,
-                    style.align,
-                    style.white_space,
-                ),
-            );
+            let prior = std::mem::replace(&mut self.flow,
+                Flow::new(item_left, item_left.saturating_add(item_width.max(1)), item_top, style.align, style.white_space));
             self.separate("\n");
             let start = self.mark();
             let original_width = self.styles[child].width;
-            if element {
+            if entry.element {
                 match self.grid_item_width(child, style, width, depth) {
                     Ok(Some(value)) => std::rc::Rc::make_mut(&mut self.styles[child]).width = value,
                     Ok(None) => {}
                     Err(()) => group.complete = false,
                 }
             }
-            for &child in &children[start_child..cursor] {
-                self.walk(child, link, depth + 1);
-            }
+            for &child in &children[entry.nodes.clone()] { self.walk(child, link, depth + 1); }
             std::rc::Rc::make_mut(&mut self.styles[child]).width = original_width;
             self.finish_line(false, 0);
             let natural_height = self.flow.y.saturating_sub(item_top).max(0);
-            let span = Span {
-                start,
-                end: self.mark(),
-            };
-            if element && !self.grid_item_inline_position(child, style, left, width, span) {
-                group.complete = false;
-            } else if !element && item_width != width {
+            let span = Span { start, end: self.mark() };
+            if entry.element && !self.grid_item_inline_position(child, style, item_left, width, span) { group.complete = false; }
+            else if !entry.element && item_width != width {
                 let spare = width.saturating_sub(item_width);
-                let dx = match style.justify_items {
-                    css::Justify::Center => (f64::from(spare) / 2.0).round() as i32,
-                    css::Justify::End => spare,
-                    _ => 0,
-                };
+                let dx = match style.justify_items { css::Justify::Center => (f64::from(spare) / 2.0).round() as i32, css::Justify::End => spare, _ => 0 };
                 if dx != 0 {
-                    if self.grid_work(Self::grid_span_work(span)) {
-                        self.move_span(span, dx, 0);
-                    } else {
-                        group.complete = false;
-                    }
+                    if self.grid_work(Self::grid_span_work(span)) { self.move_span(span, dx, 0); }
+                    else { group.complete = false; }
                 }
             }
-            if element
-                && self.boxes[child]
-                    .as_ref()
-                    .is_some_and(|record| !record.grid_complete())
-            {
-                group.complete = false;
-            }
+            if entry.element && self.boxes[child].as_ref().is_some_and(|record| !record.grid_complete()) { group.complete = false; }
             self.flow = prior;
-            group.rows.push(GridRow {
-                node: element.then_some(child),
-                span,
-                natural_height,
-                offset,
-            });
-            group.natural_height = group
-                .natural_height
-                .saturating_add(natural_height)
-                .min(MAX_HEIGHT);
-            if self.finished() || item_top.saturating_add(natural_height) >= MAX_HEIGHT {
-                group.complete = false;
-                break;
-            }
+            group.rows.push(GridRow { node: entry.element.then_some(child), span, natural_height, offset, row });
+            group.row_heights[row] = group.row_heights[row].max(natural_height);
+            if self.finished() || item_top.saturating_add(natural_height) >= MAX_HEIGHT { group.complete = false; break; }
         }
+        group.natural_height = group.natural_height.saturating_add(group.row_heights.last().copied().unwrap_or(0)).min(MAX_HEIGHT);
         self.position_grid(&mut group, node, height, depth);
-        // Cyclic percentage gaps contribute zero to auto-height sizing, then
-        // resolve against that height during placement and may overflow it.
         self.flow.y = top.saturating_add(group.natural_height).min(MAX_HEIGHT);
         self.flow.x = left;
         self.flow.space_pending = false;
@@ -728,28 +607,33 @@ impl Engine<'_> {
             .length(style.gap[0], height.unwrap_or(group.natural_height), &style)
             .unwrap_or(0)
             .max(0);
-        let used = group
-            .rows
-            .iter()
-            .fold(0i64, |used, row| used + i64::from(row.natural_height))
-            + i64::from(gap) * group.rows.len().saturating_sub(1) as i64;
+        let used = group.row_heights.iter().map(|&height| i64::from(height)).sum::<i64>()
+            + i64::from(gap) * group.row_heights.len().saturating_sub(1) as i64;
         let free = height.map_or(0, |height| (i64::from(height) - used).max(0)) as i32;
         let stretch = style.align_content == FlexPack::Stretch;
         let (start, extra_gap) = if stretch {
             (0.0, 0.0)
         } else {
-            Self::pack(style.align_content, f64::from(free), group.rows.len())
+            Self::pack(style.align_content, f64::from(free), group.row_heights.len())
         };
         let mut offset = start;
-        let count = group.rows.len() as i64;
-        for (index, row) in group.rows.iter_mut().enumerate() {
+        let count = group.row_heights.len() as i64;
+        let mut prior_row = 0;
+        let mut prior_height = 0;
+        for row in &mut group.rows {
+            let index = row.row;
+            if index != prior_row {
+                offset += f64::from(prior_height + gap) + extra_gap;
+                prior_row = index;
+            }
             let extra = if stretch {
                 (i64::from(free) * (index as i64 + 1) / count
                     - i64::from(free) * index as i64 / count) as i32
             } else {
                 0
             };
-            let track_height = row.natural_height.saturating_add(extra).min(MAX_HEIGHT);
+            let track_height = group.row_heights[index].saturating_add(extra).min(MAX_HEIGHT);
+            prior_height = track_height;
             let mut alignment_offset = 0;
             if let Some(child) = row.node {
                 if let Some(record) = &self.boxes[child] {
@@ -813,7 +697,6 @@ impl Engine<'_> {
             }
             row.offset = next;
             group.track_end = (offset.round() as i32).saturating_add(track_height);
-            offset += f64::from(track_height.saturating_add(gap)) + extra_gap;
         }
     }
 }

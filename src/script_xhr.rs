@@ -1,6 +1,6 @@
 //! Genuine XMLHttpRequest state and original document-owned request snapshots.
 use super::*;
-use crate::javascript::xhr_interface::{Call, Error, Notification, Progress};
+use crate::javascript::xhr_interface::{Call, Error, Notification, Progress, ResponseData, ResponseKind};
 use crate::script_request_core as core;
 use crate::script_storage::Lease;
 use std::collections::VecDeque;
@@ -18,6 +18,10 @@ pub(super) struct Received {
     pub received_bytes: u64,
     pub _storage: Lease,
 }
+pub(super) struct CachedResponse {
+    value: Value,
+    _storage: Lease,
+}
 pub(super) struct Record {
     pub owner: u32,
     pub generation: u64,
@@ -31,7 +35,16 @@ pub(super) struct Record {
     pub mime: String,
     pub request: Option<Arc<core::Request>>,
     pub response: Option<Received>,
+    pub cached_response: Option<CachedResponse>,
+    pub response_failed: bool,
     pub upload_active: bool,
+}
+impl Record {
+    fn clear_response(&mut self) {
+        self.response = None;
+        self.cached_response = None;
+        self.response_failed = false;
+    }
 }
 pub(super) struct State {
     pub records: Vec<Record>,
@@ -144,6 +157,58 @@ impl Bridge<'_> {
                         | "overrideMimeType"
                 )
     }
+    pub(super) fn xhr_response_data(&self, object: u32) -> Option<ResponseData<'_>> {
+        let (id, upload) = self.xhr_index(object)?;
+        if upload { return None; }
+        let record = &self.state.xhr.records[id];
+        let kind = match record.response_type.as_str() {
+            "arraybuffer" => ResponseKind::ArrayBuffer,
+            "json" => ResponseKind::Json,
+            _ => return None,
+        };
+        if record.ready != 4 || record.response_failed {
+            return Some(ResponseData::Empty);
+        }
+        if let Some(cached) = &record.cached_response {
+            return Some(ResponseData::Cached(&cached.value));
+        }
+        if kind == ResponseKind::Json && record.response.is_none() {
+            return Some(ResponseData::Empty);
+        }
+        Some(ResponseData::Bytes {
+            owner: record.owner,
+            kind,
+            bytes: record.response.as_ref().map_or(&[], |received| received.response.body.as_slice()),
+        })
+    }
+
+    pub(super) fn xhr_cache_response(&mut self, object: u32, value: Option<Value>) -> Result<(), String> {
+        let (id, upload) = self.xhr_index(object).ok_or("Request response receiver is invalid.")?;
+        let record = &self.state.xhr.records[id];
+        if upload || record.ready != 4 || !matches!(record.response_type.as_str(), "arraybuffer" | "json")
+            || record.cached_response.is_some() || record.response_failed
+        {
+            return Err("Native request response is not awaiting materialization.".into());
+        }
+        let Some(value) = value else {
+            if record.response_type != "arraybuffer" {
+                return Err("Only ArrayBuffer responses retain allocation failure.".into());
+            }
+            self.state.xhr.records[id].response_failed = true;
+            return Ok(());
+        };
+        self.state.copies(value.bytes())?;
+        let bytes = match &value {
+            Value::String(text) => text.capacity(),
+            Value::StringUnits(units) => units.capacity().checked_mul(2)
+                .ok_or("Native JSON response storage overflow.")?,
+            _ => 0,
+        };
+        let storage = Lease::new(self.state.xhr.used.clone(), bytes, self.state.limits.capacity.script_storage_bytes)?;
+        self.state.xhr.records[id].cached_response = Some(CachedResponse { value, _storage: storage });
+        Ok(())
+    }
+
     pub(super) fn xhr_get(&mut self, object: u32, name: &str) -> Option<Result<Value, String>> {
         let (id, upload) = self.xhr_index(object)?;
         Some((|| {
@@ -185,6 +250,16 @@ impl Bridge<'_> {
             }
             if name == "responseXML" {
                 return Ok(Value::Null);
+            }
+            if name == "response" && matches!(record.response_type.as_str(), "arraybuffer" | "json") {
+                let value = if record.ready == 4 && !record.response_failed {
+                    record.cached_response.as_ref().map(|cached| &cached.value)
+                } else { None };
+                let bytes = value.map_or(0, Value::bytes);
+                self.state.copies(bytes)?;
+                return Ok(self.state.xhr.records[id].cached_response.as_ref()
+                    .filter(|_| self.state.xhr.records[id].ready == 4 && !self.state.xhr.records[id].response_failed)
+                    .map_or(Value::Null, |cached| cached.value.clone()));
             }
             if name == "responseURL" {
                 let text = record
@@ -282,6 +357,8 @@ impl Bridge<'_> {
             mime: String::new(),
             request: None,
             response: None,
+            cached_response: None,
+            response_failed: false,
             upload_active: false,
         });
         Ok(Value::Host(BASE + id))
@@ -304,10 +381,16 @@ impl Bridge<'_> {
             ));
         }
         let record = &self.state.xhr.records[id];
-        if name == "responseXML" && record.response_type == "text" {
+        if name == "responseText" && !matches!(record.response_type.as_str(), "" | "text") {
             return Err((
                 "InvalidStateError",
-                "responseXML is unavailable for responseType text.".into(),
+                "responseText requires the empty or text responseType.".into(),
+            ));
+        }
+        if name == "responseXML" && !matches!(record.response_type.as_str(), "" | "document") {
+            return Err((
+                "InvalidStateError",
+                "responseXML requires the empty or document responseType.".into(),
             ));
         }
         if name == "responseXML"
@@ -365,12 +448,6 @@ impl Bridge<'_> {
             ));
         }
         if name == "responseType" {
-            if record.ready >= 3 {
-                return Err((
-                    "InvalidStateError",
-                    "responseType cannot change during loading or after completion.".into(),
-                ));
-            }
             let Value::String(kind) = value else {
                 return Err((
                     "TypeError",
@@ -386,7 +463,13 @@ impl Bridge<'_> {
                     "Invalid XMLHttpRequestResponseType value.".into(),
                 ));
             }
-            if !matches!(kind.as_str(), "" | "text") {
+            if record.ready >= 3 {
+                return Err((
+                    "InvalidStateError",
+                    "responseType cannot change during loading or after completion.".into(),
+                ));
+            }
+            if !matches!(kind.as_str(), "" | "text" | "arraybuffer" | "json") {
                 return Err((
                     "NotSupportedError",
                     "This response type has no implemented request adapter yet.".into(),
@@ -594,7 +677,7 @@ impl Bridge<'_> {
                 if let Some(request) = record.request.take() {
                     request.abort();
                 }
-                record.response = None;
+                record.clear_response();
                 record.url = Some(url);
                 record.outgoing = crate::http::ScriptRequest {
                     method,
@@ -843,7 +926,7 @@ impl Bridge<'_> {
                     let record = &mut self.state.xhr.records[id];
                     if record.ready == 4 {
                         record.ready = 0;
-                        record.response = None;
+                        record.clear_response();
                     }
                     return Ok(Call::value(Value::Undefined));
                 }
@@ -859,7 +942,7 @@ impl Bridge<'_> {
                 if let Some(request) = record.request.take() {
                     request.abort();
                 }
-                record.response = None;
+                record.clear_response();
                 record.sent = false;
                 record.ready = 4;
                 record.generation = generation;
@@ -1088,7 +1171,7 @@ impl State {
             }
             record.sent = false;
             record.ready = 0;
-            record.response = None;
+            record.clear_response();
             record.upload_active = false;
             record.generation = record.generation.saturating_add(1);
         }
@@ -1195,6 +1278,9 @@ impl Page {
     }
     fn decode_xhr_response(&mut self, id: usize) -> Result<(), core::Failure> {
         let record = &self.state.xhr.records[id];
+        if matches!(record.response_type.as_str(), "arraybuffer" | "json") {
+            return Ok(());
+        }
         let received = record.response.as_ref().ok_or(core::Failure::Storage)?;
         let label = response_encoding(&mut self.runtime, record, &received.response)
             .map_err(core::Failure::Network)?;
@@ -1218,7 +1304,7 @@ impl Page {
             core::Failure::Storage => self.state.error("XHR completion", "Native request response storage was refused."),
             core::Failure::Timeout => {}
         }
-        self.state.xhr.records[id].response = None;
+        self.state.xhr.records[id].clear_response();
         event
     }
 
