@@ -1,6 +1,23 @@
 //! Canonical request interface objects and synchronous native notification seam.
 use super::{Declaration, Fault, Function, Host, Ordinary, Runtime, Value};
 pub(crate) const CALL_PREFIX: &str = "\0XHR.call.";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ResponseKind {
+    ArrayBuffer,
+    Json,
+}
+/// A borrowed native response never crosses into a worker or copies its bytes
+/// merely to inspect state. The runtime alone creates JavaScript identities.
+pub(crate) enum ResponseData<'a> {
+    Empty,
+    Cached(&'a Value),
+    Bytes {
+        owner: u32,
+        kind: ResponseKind,
+        bytes: &'a [u8],
+    },
+}
 #[derive(Clone, Copy)]
 pub struct Progress {
     pub length_computable: bool,
@@ -275,6 +292,60 @@ impl Runtime {
         }
         self.checked_value(Value::String(text))
     }
+    pub(super) fn get_request_response(
+        &mut self,
+        object: u32,
+        host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
+        let (owner, kind) = match host.request_response_data(object) {
+            None => return host.call(object, "\0XHR.get.response", &[]).map_err(Fault::new),
+            Some(ResponseData::Empty) => return Ok(Value::Null),
+            Some(ResponseData::Cached(value)) => return self.copy_value(value),
+            Some(ResponseData::Bytes { owner, kind, .. }) => (owner, kind),
+        };
+        let realm = self.window_realms.get(&owner).copied()
+            .ok_or_else(|| Fault::new("Request response owner realm is unavailable."))?;
+        let value = self.with_intrinsic_realm(realm, |runtime| {
+            let Some(ResponseData::Bytes { bytes, .. }) = host.request_response_data(object) else {
+                return Err(Fault::new("Native request response changed during materialization."));
+            };
+            match kind {
+                ResponseKind::ArrayBuffer => {
+                    // Real allocation failure is an XHR response failure. Work,
+                    // storage and other interpreter refusals remain fatal.
+                    let Some(buffer) = runtime.try_new_buffer(bytes.len())? else {
+                        return Ok(None);
+                    };
+                    runtime.buffer_bytes_mut(buffer)?.copy_from_slice(bytes);
+                    Ok(Some(Value::Object(buffer)))
+                }
+                ResponseKind::Json => {
+                    let text = runtime.decode_body_utf8(bytes)?;
+                    // This intrinsic path ignores replaced global JSON.parse
+                    // and performs no author conversion or reviver callback.
+                    match runtime.json_parse_builtin(&[Value::String(text)], host) {
+                        Ok(value) => Ok(Some(value)),
+                        Err(error) if error.exception.is_some() => Ok(Some(Value::Null)),
+                        Err(error) => Err(error),
+                    }
+                }
+            }
+        })?;
+        match value {
+            None => {
+                host.cache_request_response(object, None).map_err(Fault::new)?;
+                Ok(Value::Null)
+            }
+            Some(Value::Null) => Ok(Value::Null),
+            Some(value) => {
+                let returned = self.copy_value(&value)?;
+                host.cache_request_response(object, Some(value)).map_err(Fault::new)?;
+                self.pin_exported_value(&returned);
+                Ok(returned)
+            }
+        }
+    }
+
     pub(super) fn call_request_operation(
         &mut self,
         object: u32,
@@ -390,5 +461,55 @@ impl Runtime {
             host.cancel_request_work();
         }
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    struct ResponseHost {
+        kind: ResponseKind,
+        bytes: Vec<u8>,
+        cache: Option<Value>,
+        failed: bool,
+    }
+    impl Host for ResponseHost {
+        fn get(&mut self,_:u32,_:&str)->Result<Value,String>{Err("Unexpected host getter".into())}
+        fn set(&mut self,_:u32,_:&str,_:Value)->Result<(),String>{Err("Unexpected host setter".into())}
+        fn call(&mut self,_:u32,_:&str,_:&[Value])->Result<Value,String>{Err("Unexpected host call".into())}
+        fn request_response_data(&self,_:u32)->Option<ResponseData<'_>> {
+            Some(if self.failed {ResponseData::Empty} else if let Some(value)=&self.cache {ResponseData::Cached(value)} else {ResponseData::Bytes{owner:1,kind:self.kind,bytes:&self.bytes}})
+        }
+        fn cache_request_response(&mut self,_:u32,value:Option<Value>)->Result<(),String> {
+            self.failed=value.is_none();self.cache=value;Ok(())
+        }
+    }
+    #[test]
+    fn xhr_binary_safety_refusal_stays_fatal_and_does_not_cache_or_fabricate_success() {
+        let mut runtime=Runtime::for_test();runtime.window_realms.insert(1,None);
+        let mut host=ResponseHost{kind:ResponseKind::ArrayBuffer,bytes:vec![0,255,128,65],cache:None,failed:false};
+        runtime.ensure_global_intrinsics("ArrayBuffer").unwrap();
+        let limit=runtime.limits.heap.retained_values;
+        runtime.limits.heap.retained_values=runtime.value_bytes+3;
+        let objects=runtime.objects.len();
+        let error=runtime.get_request_response(7,&mut host).unwrap_err();
+        assert!(error.exception.is_none());assert!(error.message.contains("Retained value limit"));
+        assert!(host.cache.is_none()&&!host.failed);assert_eq!(runtime.objects.len(),objects);
+        runtime.limits.heap.retained_values=limit;
+        let Value::Object(id)=runtime.get_request_response(7,&mut host).unwrap() else {panic!("Real ArrayBuffer expected")};
+        assert_eq!(runtime.buffer_bytes(id).unwrap(),&[0,255,128,65]);
+        assert!(matches!(runtime.get_request_response(7,&mut host).unwrap(),Value::Object(cached) if cached==id));
+    }
+    #[test]
+    fn xhr_json_syntax_returns_null_but_work_and_storage_failures_remain_fatal() {
+        let mut runtime=Runtime::for_test();runtime.window_realms.insert(1,None);
+        let mut host=ResponseHost{kind:ResponseKind::Json,bytes:b"{invalid}".to_vec(),cache:None,failed:false};
+        assert!(matches!(runtime.get_request_response(7,&mut host).unwrap(),Value::Null));assert!(host.cache.is_none());
+        host.bytes=b"{\"body\":[1,2,3]}".to_vec();
+        let limit=runtime.limits.heap.retained_values;runtime.limits.heap.retained_values=runtime.value_bytes;
+        let error=runtime.get_request_response(7,&mut host).unwrap_err();
+        assert!(error.exception.is_none());assert!(host.cache.is_none()&&!host.failed);
+        runtime.limits.heap.retained_values=limit;
+        assert!(matches!(runtime.get_request_response(7,&mut host).unwrap(),Value::Object(_)));
     }
 }

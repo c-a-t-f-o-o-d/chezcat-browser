@@ -662,3 +662,68 @@ r.onreadystatechange=function(){if(r.readyState===2){if(r.responseText!==''||r.g
     assert_eq!(app.page.link_at(70,192),Some("#destination"));
     assert_eq!(site.count("/xml-text"),1);
 }
+
+#[test]
+fn xhr_actual_app_json_and_binary_data_drive_visible_page_from_pointer_activation() {
+    let site=Site::new();
+    let html=r#"<!doctype html><style>
+html,body{margin:0;background:white}#go{position:absolute;left:20px;top:20px;width:140px;height:32px}#out{position:absolute;left:20px;top:100px;width:400px;height:40px;color:#123456;font-size:24px;margin:0}
+</style><body><button id=go>Load data</button><p id=out>Waiting</p><script>
+var info,binary,loaded=0;document.getElementById('go').onclick=function(e){
+if(!e.isTrusted)throw 'real data activation';info=new XMLHttpRequest();info.open('GET','/information');info.responseType='json';info.overrideMimeType('text/plain;charset=utf-16le');
+info.onload=function(){if(info.status!==404||info.response.title!=='Loaded'||info.getResponseHeader('Set-Cookie')!==null)throw 'HTTP data/error status';var data=info.response;if(info.response!==data)throw 'JSON identity';loaded++;binary=new XMLHttpRequest();binary.open('GET','/redirect-bytes');binary.responseType='arraybuffer';binary.onload=function(e){var bytes=new Uint8Array(binary.response);if(binary.response.byteLength!==4||Array.from(bytes).join(',')!=='0,255,128,65'||e.loaded!==4||binary.responseURL.indexOf('/bytes')<0)throw 'real downloaded bytes';loaded++;document.getElementById('out').textContent=data.title+' '+bytes.length+' bytes';document.title='Typed data painted';};binary.send();};info.send();};
+</script>"#;
+    site.put("/home",200,"Content-Type: text/html;charset=utf-8\r\nContent-Security-Policy: connect-src 'self'\r\n",html.as_bytes());
+    site.put("/information",404,"Content-Type: application/json;charset=windows-1252\r\nSet-Cookie: retained=private; HttpOnly; Path=/\r\n",b"{\"title\":\"Loaded\"}");
+    site.put("/redirect-bytes",302,"Location: /bytes\r\n",b"");
+    site.put("/bytes",200,"Content-Type: application/octet-stream\r\n",&[0,255,128,65]);
+    let mut app=App::new();app.resize(640,480);app.set_javascript_enabled(true);
+    site.open(&mut app,"/home");clean(&app);
+    let before=app.draw().pixels;
+    let go=node(&app,"go");
+    let rect=app.page.controls.iter().find(|rect|rect.node==go).unwrap();
+    let (x,y)=(rect.x+rect.width/2,app.content_top()+rect.y+rect.height/2-app.scroll);
+    app.pointer_down(x,y,false);app.pointer_up(x,y);
+    until(&mut app,|app|app.document.title=="Typed data painted"||app.scripting.as_ref().is_some_and(|page|page.error_count()!=0));
+    clean(&app);assert_eq!(app.document.title,"Typed data painted");
+    let page=app.scripting.as_mut().unwrap();
+    assert_eq!(page.console_eval(&mut app.document,&mut app.forms,"if(loaded!==2||document.getElementById('out').textContent!=='Loaded 4 bytes')throw 'real data consumer';").errors,0,"{}",page.report());
+    let text:String=app.page.runs.iter().filter(|run|run.x>=20&&run.x<420&&run.y>=100&&run.y<140).map(|run|run.text.as_str()).collect();
+    assert_eq!(text,"Loaded4bytes");
+    let after=app.draw();assert_ne!(before,after.pixels);
+    let top=(app.content_top()+100-app.scroll) as usize;
+    assert!((top..top+40).any(|y|after.pixels[y*after.width+20..y*after.width+420].contains(&0x123456)));
+    for path in ["/information","/redirect-bytes","/bytes"]{assert_eq!(site.count(path),1);}
+}
+
+#[test]
+fn xhr_actual_app_typed_responses_keep_csp_cors_and_filtered_header_authority() {
+    let site=Site::new();let foreign=Site::new();
+    site.page("/blocked",r#"var r=new XMLHttpRequest();r.open('GET','/never');r.responseType='json';r.onerror=function(){if(r.response!==null||r.status!==0)throw 'blocked response escaped';document.title='Typed CSP denied';};r.onload=function(){throw 'CSP bypass';};r.send();"#,"Content-Security-Policy: connect-src 'none'\r\n");
+    foreign.put("/private",200,"Content-Type: application/json\r\n",b"{\"secret\":true}");
+    foreign.put("/allowed",200,"Access-Control-Allow-Origin: *\r\nContent-Type: application/octet-stream\r\nSet-Cookie: hidden=secret; Path=/\r\nX-Private: secret\r\n",&[9,128,255]);
+    site.page("/denied-cors",&format!(r#"var r=new XMLHttpRequest();r.open('GET','{}/private');r.responseType='json';r.onerror=function(){{if(r.response!==null||r.status!==0||r.getAllResponseHeaders()!=='')throw 'CORS data leak';document.title='Typed CORS denied';}};r.onload=function(){{throw 'CORS bypass';}};r.send();"#,foreign.base),"");
+    site.page("/allowed-cors",&format!(r#"var r=new XMLHttpRequest();r.open('GET','{}/allowed');r.responseType='arraybuffer';r.onload=function(){{if(r.status!==200||Array.from(new Uint8Array(r.response)).join(',')!=='9,128,255'||r.getResponseHeader('Set-Cookie')!==null||r.getResponseHeader('X-Private')!==null)throw 'CORS response filtering';document.title='Typed CORS permitted';}};r.send();"#,foreign.base),"");
+    let mut app=App::new();app.set_javascript_enabled(true);
+    for (path,title) in [("/blocked","Typed CSP denied"),("/denied-cors","Typed CORS denied"),("/allowed-cors","Typed CORS permitted")] {
+        site.open(&mut app,path);
+        until(&mut app,|app|app.document.title==title||app.scripting.as_ref().is_some_and(|page|page.error_count()!=0));
+        clean(&app);assert_eq!(app.document.title,title);
+    }
+    assert_eq!(site.count("/never"),0);assert_eq!(foreign.count("/private"),1);assert_eq!(foreign.count("/allowed"),1);
+}
+
+#[test]
+fn xhr_actual_app_navigation_retires_binary_request_before_new_json_completion() {
+    let site=Site::new();
+    site.page("/old",r#"var r=new XMLHttpRequest();r.open('GET','/old-bytes');r.responseType='arraybuffer';r.onload=function(){document.title='OLD binary escaped';};r.send();"#,"");
+    site.delayed("/old-bytes",&[0,255,128,65]);
+    site.page("/new",r#"var r=new XMLHttpRequest();r.open('GET','/new-json');r.responseType='json';r.onload=function(){if(r.response.document!=='new')throw 'wrong typed document';document.title='New JSON retained';};r.send();"#,"");
+    site.put("/new-json",200,"Content-Type: application/json\r\n",b"{\"document\":\"new\"}");
+    let mut app=App::new();app.set_javascript_enabled(true);
+    site.open(&mut app,"/old");until(&mut app,|_|site.count("/old-bytes")==1);
+    site.open(&mut app,"/new");
+    until(&mut app,|app|app.document.title=="New JSON retained"||app.scripting.as_ref().is_some_and(|page|page.error_count()!=0));
+    clean(&app);app.wait_for_script_timers(Duration::from_millis(100));
+    assert_eq!(app.document.title,"New JSON retained");assert_eq!(site.count("/new-json"),1);
+}

@@ -21,6 +21,9 @@ impl Forms{
     pub(crate) fn validation_message_parts_with_budget<'a>(&'a self,doc:&Document,node:usize,work:&mut usize,copies:&mut usize,available:usize)->Result<(&'static str,&'a str),String>{
         let name=self.controls.get(&node).map(|c|c.name.as_str()).filter(|s|!s.is_empty()).unwrap_or("unnamed field");
         if self.controls.get(&node).is_none_or(|c|!matches!(c.kind,Kind::Text|Kind::TextArea)||self.control_value_missing(c)){return Ok(("Complete the required field: ",name));}
+        if self.type_mismatch(node,work)?{
+            return Ok((if self.controls[&node].text_state==TextInputState::Url{"Enter an absolute URL: "}else{"Enter a valid email address: "},name));
+        }
         if self.pattern_mismatch(doc,node,work,copies,available)?{return Ok(("Match the required pattern: ",name));}
         let(long,short)=self.length_validation_flags(doc,node);
         Ok((if long{"Shorten this field: "}else if short{"Lengthen this field: "}else{"Complete the required field: "},name))

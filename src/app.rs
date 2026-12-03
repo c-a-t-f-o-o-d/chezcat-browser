@@ -2307,6 +2307,9 @@ impl App {
             }
             return;
         }
+        // A repaired form clears only its still-owned validation report, even
+        // when a valid submit handler keeps the user on the current page.
+        self.apply_validation_report(None);
         if self.script_event_with_submitter(owner, "submit", true, submitter) {
             return;
         }
@@ -7674,3 +7677,11 @@ mod app_template_html_serialization_tests;
 #[cfg(test)]
 #[path="app_template_parser_owner_tests.rs"]
 mod app_template_parser_owner_tests;
+
+#[cfg(test)]
+#[path="app_relational_selector_tests.rs"]
+mod relational_selector_tests;
+
+#[cfg(test)]
+#[path="app_email_url_input_tests.rs"]
+mod email_url_input_tests;

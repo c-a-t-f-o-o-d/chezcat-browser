@@ -596,14 +596,21 @@ impl Runtime {
     }
 
     pub(super) fn new_buffer(&mut self, length: usize) -> Result<usize, Fault> {
+        self.try_new_buffer(length)?
+            .ok_or_else(|| Fault::new("Unable to allocate bounded ArrayBuffer."))
+    }
+
+    /// Keep an allocator refusal distinct from interpreter safety budgets for
+    /// native APIs whose standard explicitly handles an allocation failure.
+    pub(super) fn try_new_buffer(&mut self, length: usize) -> Result<Option<usize>, Fault> {
         self.check_binary_storage(length)?;
         self.ensure_global_intrinsics("ArrayBuffer")?;
         self.check_binary_storage(length)?;
         self.work(length)?;
         let mut bytes = Vec::new();
-        bytes
-            .try_reserve_exact(length)
-            .map_err(|_| Fault::new("Unable to allocate bounded ArrayBuffer."))?;
+        if bytes.try_reserve_exact(length).is_err() {
+            return Ok(None);
+        }
         let allocated = bytes.capacity();
         self.check_binary_storage(allocated)?;
         bytes.resize(length, 0);
@@ -612,7 +619,7 @@ impl Runtime {
         self.objects[id].prototype = self.binary_roots.buffer.map(Ordinary::Object);
         self.retained_binary += allocated;
         self.value_bytes += allocated;
-        Ok(id)
+        Ok(Some(id))
     }
     fn new_typed_view(
         &mut self,

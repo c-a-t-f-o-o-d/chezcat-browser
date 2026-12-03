@@ -128,7 +128,7 @@ impl Forms{
             if node>=doc.nodes.len()||seen[node]{return Err("Invalid validation tree topology; nothing was submitted.".into());}seen[node]=true;
             if let Some(c)=self.controls.get(&node){
                 if validation_candidate(doc,node,c.disabled,in_datalist,parent_select)&&c.owner==Some(owner)
-                    &&(self.required_value_missing(owner,c)||{let(long,short)=self.length_validation_flags(doc,node);long||short}||custom(node)||self.pattern_mismatch(doc,node,work,copies,available)?){nodes.push(node);}
+                    &&(self.required_value_missing(owner,c)||{let(long,short)=self.length_validation_flags(doc,node);long||short}||custom(node)||self.type_mismatch(node,work)?||self.pattern_mismatch(doc,node,work,copies,available)?){nodes.push(node);}
             }
             if stack.len().checked_add(doc.nodes[node].children.len()).is_none_or(|n|n>doc.nodes.len()){return Err("Invalid validation traversal size; nothing was submitted.".into());}
             let html=doc.nodes[node].namespace==crate::html::Namespace::Html;

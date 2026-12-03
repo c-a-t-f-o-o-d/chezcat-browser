@@ -65,7 +65,7 @@ fn inert_selector_conversion_mutations_brand_and_syntax_errors_are_ordered() {
 var t=document.createElement('template');t.innerHTML='<div><span id="old"></span></div>';var f=t.content,e=f.firstChild,old=e.firstChild,calls=0;
 var q=f.querySelectorAll,source={toString:function(){calls++;e.removeChild(old);return 'span';}};var list=q.call(f,source);if(calls!==1||list.length!==0||old.parentNode!==null)throw 'conversion before actual snapshot';
 var rejected=0,arg={toString:function(){calls++;return '*';}};for(var call of [function(){q.call({},arg);},function(){Element.prototype.matches.call(f,arg);},function(){q.call(f);},function(){q.call(f,Symbol('bad'));}]){try{call();}catch(x){if(!(x instanceof TypeError))throw x;rejected++;}}if(rejected!==4||calls!==1)throw 'brand required args and scalar conversion';
-var syntax=0;for(var selector of ['', '[', 'div >', ':scope', ':unknown']){try{q.call(f,selector);}catch(x){if(x.name!=='SyntaxError')throw x;syntax++;}}if(syntax!==5||f.querySelector('div')!==e)throw 'finite selector grammar and recovery';
+var syntax=0;for(var selector of ['', '[', 'div >', ':has()', ':unknown']){try{q.call(f,selector);}catch(x){if(x.name!=='SyntaxError')throw x;syntax++;}}if(syntax!==5||f.querySelector('div')!==e)throw 'finite selector grammar and recovery';
 var exact={},same=false;try{q.call(f,{toString:function(){throw exact;}});}catch(x){same=x===exact;}if(!same)throw 'conversion exception identity';
 "##,
     );

@@ -33,6 +33,11 @@ pub(crate) use translate::VisualBorderRect;
 mod opacity;
 #[path = "layout_grid.rs"]
 mod grid;
+#[path = "layout_grid_tracks.rs"]
+mod grid_tracks;
+#[cfg(test)]
+#[path = "layout_grid_track_tests.rs"]
+mod grid_track_tests;
 #[path = "layout_order.rs"]
 mod item_order;
 use grid::GridGroup;
@@ -3021,6 +3026,11 @@ impl<'a> Engine<'a> {
                         preferred: width,
                         minimum: width,
                     }
+                } else if style.display == Display::Grid && style.grid_columns.tracks().is_some() {
+                    match self.explicit_grid_intrinsic(node, &style, depth) {
+                        Some(value) => value,
+                        None => { self.grid_budget.measurement_complete = false; Intrinsic::default() }
+                    }
                 } else {
                     let row = style.display.flex_container()
                         && matches!(
@@ -3067,7 +3077,15 @@ impl<'a> Engine<'a> {
                             let (base,min,max)=self.flex_main_limits(child_style,edges,(dimensions.preferred-edges).max(0),(dimensions.minimum-edges).max(0),true,None);
                             let contribution=|value:i32|{let mut value=f64::from((value-edges).max(0));if child_style.flex_grow==0.0{value=value.min(base);}if child_style.flex_shrink==0.0{value=value.max(base);} (value.clamp(min,max).ceil()as i32).saturating_add(edges)};
                             Intrinsic{preferred:contribution(dimensions.preferred),minimum:contribution(dimensions.minimum)}
-                        }else{dimensions};
+                        } else if !style.display.flex_container() && child_style.display.block_level()
+                            && self.dimension(child_style.width, None, child_style, 0).is_some() {
+                            // A normal block's definite width contributes its
+                            // constrained outer size even when its contents are
+                            // empty. Flex automatic minima keep the separate
+                            // content-based calculation above; percentages stay
+                            // indefinite during intrinsic sizing.
+                            Intrinsic { preferred: dimensions.preferred, minimum: dimensions.preferred }
+                        } else { dimensions };
                         let outer = dimensions.preferred.saturating_add(margin[1] + margin[3]);
                         let child_min = dimensions.minimum.saturating_add(margin[1] + margin[3]);
                         if row {

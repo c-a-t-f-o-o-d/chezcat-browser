@@ -320,7 +320,7 @@ impl Bridge<'_> {
             native_focus: crate::html::NativeNode::default(),
             native_hover: crate::html::NativeNode::default(),
         };
-        let found = crate::css::query_with_topology(
+        let found = crate::css::query_scoped_with_topology(
             &document,
             source,
             candidates,
@@ -330,6 +330,7 @@ impl Bridge<'_> {
             &slots,
             method != "querySelectorAll",
             &mut self.state.copy_work,
+            Some(root),
         )?;
         if method == "matches" {
             return Ok(Value::Bool(!found.is_empty()));

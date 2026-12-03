@@ -73,6 +73,10 @@ impl Bridge<'_> {
             control.group_root = root;
             let type_value = match attribute { Some(("type",value)) => value, _ => self.doc.attr(node,"type") };
             control.password = kind == Kind::Text && type_value.is_some_and(|value|value.eq_ignore_ascii_case("password"));
+            if kind == Kind::Text {
+                control.text_state = forms::TextInputState::from_type(type_value, self.doc.attr(node,"multiple").is_some());
+                control.text_state.sanitize(&mut control.value);
+            }
         }
         Ok(plan)
     }
@@ -168,12 +172,18 @@ impl Bridge<'_> {
             // A read may materialize native state, but a failed result-copy or
             // admission check must never publish that state.
             self.state.copies(size)?;
+            let plan = if fresh { Some(self.prepare_created_input_plan(node,None,None)?) } else { None };
             let text = if live_editor {
                 self.forms.controls[&node].value.text()
             } else if fresh && property == "value" {
-                raw.chars().filter(|ch| !matches!(ch,'\r'|'\n')).collect()
-            } else { raw.to_owned() };
-            let plan = if fresh { Some(self.prepare_created_input_plan(node,None,None)?) } else { None };
+                let Some(forms::InputPlan::Admit { controls, .. }) = &plan else { unreachable!() };
+                controls[&node].value.text()
+            } else {
+                // Admission only stages form state; reborrow the unchanged DOM
+                // default after preparing it. The result copy was charged above.
+                self.doc.attr(node, if property == "name" { "name" } else { "value" })
+                    .unwrap_or(if checkable && property == "value" { "on" } else { "" }).to_owned()
+            };
             if let Some(plan) = plan { self.state.replace_bytes(0,plan.retained_bytes())?; plan.commit(self.forms); }
             return Ok(Some(Value::String(text)));
         }
@@ -196,10 +206,17 @@ impl Bridge<'_> {
 
     pub(super) fn prepare_input_attribute(&mut self, node: usize, name: &crate::html::AttributeName,
         value: Option<&str>) -> Result<Option<forms::InputPlan>, String> {
-        if name.html_is("type") && self.native_text_input(node) && forms::input_kind(value.unwrap_or("")) == Kind::Text {
-            self.state.work(value.map_or(1, |value|value.len().saturating_add(1)))?;
+        if self.native_text_input(node) && (name.html_is("type") && forms::input_kind(value.unwrap_or("")) == Kind::Text
+            || name.html_is("multiple") && self.doc.attr(node,"type").is_some_and(|kind|kind.eq_ignore_ascii_case("email"))) {
+            let c = &self.forms.controls[&node];
+            let copy = c.value.chars.len().checked_mul(std::mem::size_of::<char>()).ok_or("Input state storage overflow.")?;
+            self.state.work(value.map_or(1, |value|value.len().saturating_add(1)).saturating_add(c.value.chars.len()))?;
+            self.state.copies(copy)?;
             script_text_content::deadline(self.state)?;
-            return Ok(Some(forms::InputPlan::TextType { node, password: value.is_some_and(|value|value.eq_ignore_ascii_case("password")) }));
+            let kind = if name.html_is("type") { value } else { self.doc.attr(node,"type") };
+            let multiple = if name.html_is("multiple") { value.is_some() } else { self.doc.attr(node,"multiple").is_some() };
+            let state = forms::TextInputState::from_type(kind,multiple);
+            return self.forms.prepare_text_state(node,state,kind.is_some_and(|value|value.eq_ignore_ascii_case("password"))).map(Some);
         }
         if name.html_is("checked") && self.input_receiver(node_handle(node)) {
             if let Some(control) = self.forms.controls.get(&node) {
@@ -248,3 +265,7 @@ mod tests;
 #[cfg(test)]
 #[path="script_created_text_input_tests.rs"]
 mod created_tests;
+
+#[cfg(test)]
+#[path="script_email_url_input_tests.rs"]
+mod email_url_tests;

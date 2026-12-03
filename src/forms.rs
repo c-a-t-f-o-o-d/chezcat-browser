@@ -45,7 +45,7 @@ pub(crate) fn input_kind(value: &str) -> Kind {
      ("file",Kind::Unsupported),("number",Kind::Unsupported),("range",Kind::Unsupported),
      ("color",Kind::Unsupported),("date",Kind::Unsupported),("datetime-local",Kind::Unsupported),
      ("month",Kind::Unsupported),("week",Kind::Unsupported),("time",Kind::Unsupported),
-     ("email",Kind::Unsupported),("url",Kind::Unsupported)]
+     ("email",Kind::Text),("url",Kind::Text)]
         .into_iter().find_map(|(name,kind)| value.eq_ignore_ascii_case(name).then_some(kind)).unwrap_or(Kind::Text)
 }
 
@@ -466,6 +466,7 @@ pub struct Control {
     pub value: Editor,
     // Display state is independent of the shared single-line value semantics.
     pub password: bool,
+    pub(crate) text_state: TextInputState,
     // The HTML dirty value flag belongs to the control, not its current text.
     // Setting .value to the existing/default value still makes a text control dirty.
     pub dirty_value: bool,
@@ -504,6 +505,7 @@ impl Control {
     pub fn mark_user_value_change(&mut self) {
         self.mark_value_dirty();
         if matches!(self.kind,Kind::Text|Kind::TextArea){self.last_value_change_user=true;}
+        if self.kind == Kind::Text { self.text_state.sanitize(&mut self.value); }
     }
     pub fn editable(&self) -> bool {
         matches!(self.kind, Kind::Text | Kind::TextArea) && !self.disabled && !self.readonly
@@ -668,6 +670,9 @@ mod forms_validation;
 mod forms_length_validation;
 #[path="forms_pattern_validation.rs"]
 mod forms_pattern_validation;
+#[path="forms_email_url.rs"]
+mod forms_email_url;
+pub(crate) use forms_email_url::TextInputState;
 pub(crate) use forms_validation::{ValidationSnapshot,validation_candidate,validation_candidate_attributes,validation_attribute_work};
 
 pub struct Forms {
@@ -739,8 +744,8 @@ impl Forms {
         if text.encode_utf16().count() > MAX_VALUE_UNITS {
             return Err("A text INPUT default is limited to 4096 UTF-16 units.".into());
         }
-        let sanitized_bytes = text.chars().filter(|ch| !matches!(ch, '\r' | '\n'))
-            .map(char::len_utf8).sum::<usize>();
+        let proposed = control.text_state.editor(text)?;
+        let sanitized_bytes = proposed.chars.iter().map(|ch| ch.len_utf8()).sum::<usize>();
         let mut total = 0usize;
         for (&other, item) in &self.controls {
             if item.name.len() > MAX_QUERY {
@@ -773,17 +778,8 @@ impl Forms {
         let mut initial = String::new();
         initial.try_reserve(text.len()).map_err(|_| "Text default reservation failed.")?;
         initial.push_str(text);
-        let same_value = control.value.chars.iter().copied()
-            .eq(text.chars().filter(|ch| !matches!(ch, '\r' | '\n')));
-        let value = if control.dirty_value || same_value { None } else {
-            let mut editor = Editor::default();
-            let count = text.chars().filter(|ch| !matches!(ch, '\r' | '\n')).count();
-            editor.chars.try_reserve(count).map_err(|_| "Text default editor reservation failed.")?;
-            editor.chars.extend(text.chars().filter(|ch| !matches!(ch, '\r' | '\n')));
-            editor.cursor = editor.chars.len();
-            editor.anchor = editor.cursor;
-            Some(editor)
-        };
+        let same_value = control.value.chars == proposed.chars;
+        let value = if control.dirty_value || same_value { None } else { Some(proposed) };
         let old_editor_bytes = control.value.chars.len().checked_mul(std::mem::size_of::<char>())
             .ok_or("Text default native payload overflow.")?;
         let copied_editor_bytes = value.as_ref().map_or(0, |editor| editor.chars.len() * std::mem::size_of::<char>());
@@ -880,8 +876,13 @@ impl Forms {
                     units <= MAX_VALUE_UNITS
                 })
                 .collect();
+            let text_state = TextInputState::from_document(doc, node);
             let mut value = Editor::default();
-            if tag(doc,node) == "button" && doc.nodes[node].namespace == crate::html::Namespace::Html {
+            if kind == Kind::Text {
+                value.chars.extend(initial.chars());
+                value.cursor=value.chars.len(); value.anchor=value.cursor;
+                text_state.sanitize(&mut value);
+            } else if tag(doc,node) == "button" && doc.nodes[node].namespace == crate::html::Namespace::Html {
                 // BUTTON uses raw content-attribute value mode; its caption is
                 // separate DOM text, and form submission retains CR/LF.
                 value.chars = initial.chars().collect();
@@ -914,6 +915,7 @@ impl Forms {
                 },
                 value,
                 password: kind == Kind::Text && doc.attr(node,"type").is_some_and(|value|value.eq_ignore_ascii_case("password")),
+                text_state,
                 dirty_value: false, last_value_change_user: false,
                 name: name.chars().take(MAX_QUERY).collect(),
                 caption: if kind == Kind::Select {
@@ -1026,7 +1028,13 @@ impl Forms {
         if kind == Kind::Unsupported {
             return Err("This form control does not support scripted values yet.".into());
         }
-        let text: String = if kind == Kind::TextArea {
+        let text: String = if kind == Kind::Text {
+            let state = self.controls[&node].text_state;
+            if state.sanitized_lengths(text).0 > MAX_VALUE_UNITS {
+                return Err("A form value is limited to 4096 UTF-16 units.".into());
+            }
+            state.editor(text)?.text()
+        } else if kind == Kind::TextArea {
             normalized_chars(text).take(MAX_VALUE_UNITS + 1).collect()
         } else {
             text.chars()
@@ -1162,7 +1170,11 @@ impl Forms {
                 // An actual BUTTON value remains in current-attribute mode;
                 // the shared INPUT activation kinds retain their old path.
                 if !control.button_element {
-                    set_form_value(&mut control.value, &control.initial, control.kind);
+                    if control.kind == Kind::Text {
+                        control.value.chars.clear(); control.value.chars.extend(control.initial.chars());
+                        control.value.cursor=control.value.chars.len(); control.value.anchor=control.value.cursor;
+                        control.value.offset=0; control.text_state.sanitize(&mut control.value);
+                    } else {set_form_value(&mut control.value, &control.initial, control.kind);}
                 }
                 if matches!(control.kind, Kind::Text | Kind::TextArea) {
                     control.dirty_value = false;

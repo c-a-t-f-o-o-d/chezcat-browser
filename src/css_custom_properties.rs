@@ -361,7 +361,7 @@ pub(super) fn reset_box(style:&mut Style,parent:&Style,name:&str,inherit:bool) {
         "display"=>{style.display=source.display;style.display_alias=source.display_alias;return;},"box-sizing"=>{style.border_box=source.border_box;return;},
         "flex-grow"=>{style.flex_grow=source.flex_grow;return;},"flex-shrink"=>{style.flex_shrink=source.flex_shrink;return;},"flex-basis"=>{style.flex_basis=length(source.flex_basis);return;},"flex"=>{style.flex_grow=source.flex_grow;style.flex_shrink=source.flex_shrink;style.flex_basis=length(source.flex_basis);return;},
         "flex-direction"=>{style.flex_direction=source.flex_direction;return;},"flex-wrap"=>{style.flex_wrap=source.flex_wrap;return;},"flex-flow"=>{style.flex_direction=source.flex_direction;style.flex_wrap=source.flex_wrap;return;},
-        "justify-content"=>{style.justify_content=source.justify_content;return;},"align-content"=>{style.align_content=source.align_content;return;},
+        "justify-content"=>{style.justify_content=source.justify_content;style.grid_auto_stretch=source.grid_auto_stretch;return;},"align-content"=>{style.align_content=source.align_content;return;},
         "align-items"=>{style.align_items=source.align_items;return;},"align-self"=>{style.align_self=source.align_self;return;},
         "gap"=>{style.gap=source.gap.map(length);return;},"row-gap"=>{style.gap[0]=length(source.gap[0]);return;},"column-gap"=>{style.gap[1]=length(source.gap[1]);return;},_=>{},
     }

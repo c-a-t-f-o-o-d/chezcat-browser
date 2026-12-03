@@ -199,7 +199,7 @@ fn selector_groups_ignore_empty_comma_members() {
 #[test]
 fn selector_groups_discard_unsupported_pseudo_classes() {
     for function in FUNCTIONS {
-        for invalid in [":has(.safe)", ":lang(en)", ":nth-child(2 of .safe)", ":active", "missing|p"] {
+        for invalid in [":has(:unknown)", ":lang(en)", ":nth-child(2 of .safe)", ":active", "missing|p"] {
             assert_matches(&format!(":{function}({invalid},.safe)"),
                 "<p id=a class=safe>A</p><p id=b>B</p>", &["a", "b"], &["a"]);
         }
@@ -581,7 +581,7 @@ fn selector_groups_never_invert_work_exhaustion_into_a_match() {
     let parents = vec![None; doc.nodes.len()];
     let previous = vec![None; doc.nodes.len()];
     let context = MatchContext { doc: &doc, parents: &parents, previous_elements: &previous,
-        sibling_slots: None, checked: None, charge_text: false };
+        sibling_slots: None, checked: None, charge_text: false, scope: None, relative_anchor: None };
     for source in [":not(:is(.target,.missing))", ":not(:where(.target))", ":is(:not(.target),.missing)"] {
         let selector = parse_selector(source).unwrap();
         let mut work = 1;

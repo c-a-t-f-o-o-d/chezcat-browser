@@ -2,6 +2,12 @@
 //! https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#the-constraint-validation-api
 use super::*;
 impl Bridge<'_>{
+    pub(super) fn native_type_mismatch(&mut self,object:u32)->Result<bool,String>{
+        script_text_content::deadline(self.state)?;
+        let node=self.node(object)?;
+        let mismatch=self.forms.type_mismatch(node,&mut self.state.host_work)?;
+        script_text_content::deadline(self.state)?;Ok(mismatch)
+    }
     pub(super) fn native_pattern_mismatch(&mut self,object:u32)->Result<bool,String>{
         script_text_content::deadline(self.state)?;
         let node=self.node(object)?;let available=self.state.retained_limit.saturating_sub(self.state.retained);
@@ -40,7 +46,8 @@ impl Bridge<'_>{
         script_text_content::deadline(self.state)?;
         let(long,short)=self.forms.length_validation_flags(self.doc,node);
         script_text_content::deadline(self.state)?;
+        let type_mismatch=if matches!(key,"valid"|"typeMismatch"){self.native_type_mismatch(object)?}else{false};
         let pattern=if matches!(key,"valid"|"patternMismatch"){self.native_pattern_mismatch(object)?}else{false};
-        Ok(Value::Bool(match key{"valueMissing"=>missing,"tooLong"=>long,"tooShort"=>short,"patternMismatch"=>pattern,"valid"=>!missing&&!long&&!short&&!pattern,_=>false}))
+        Ok(Value::Bool(match key{"valueMissing"=>missing,"tooLong"=>long,"tooShort"=>short,"patternMismatch"=>pattern,"typeMismatch"=>type_mismatch,"valid"=>!missing&&!long&&!short&&!pattern&&!type_mismatch,_=>false}))
     }
 }

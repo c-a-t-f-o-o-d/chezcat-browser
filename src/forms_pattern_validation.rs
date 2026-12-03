@@ -21,6 +21,11 @@ impl Forms{
   let mut source=Vec::new();let mut input=Vec::new();reserve(&mut source,pattern.utf16_len(),work,copies,&mut available)?;reserve(&mut input,count,work,copies,&mut available)?;
   source.extend(pattern.code_units());
   for ch in &control.value.chars{let mut units=[0u16;2];input.extend_from_slice(ch.encode_utf16(&mut units));}
-  Ok(crate::javascript::html_pattern_matches(&source,&input,work,copies,available)?==Some(false))
+  if control.text_state == (TextInputState::Email { multiple: true }) {
+   for part in input.split(|&unit|unit==u16::from(b',')) {
+    if crate::javascript::html_pattern_matches(&source,part,work,copies,available)?==Some(false){return Ok(true);}
+   }
+   Ok(false)
+  }else{Ok(crate::javascript::html_pattern_matches(&source,&input,work,copies,available)?==Some(false))}
  }
 }

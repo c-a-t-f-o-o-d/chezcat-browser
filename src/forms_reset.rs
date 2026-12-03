@@ -44,7 +44,7 @@ impl ResetPlan {
                 }else{c.initial.as_str()};
                 // Existing defaults have already been admitted. Do not silently
                 // truncate a reset or use the authored editing maxlength here.
-                let raw=selected.is_some()||matches!(c.kind,Kind::Checkbox|Kind::Radio);
+                let raw=selected.is_some()||matches!(c.kind,Kind::Checkbox|Kind::Radio|Kind::Text);
                 let chars=||text.chars().count();
                 let length=if raw{chars()}else{normalized_chars(text).filter(|ch|c.kind==Kind::TextArea||*ch!='\n').count()};
                 let mut replacement=Editor::default();
@@ -52,6 +52,7 @@ impl ResetPlan {
                 if raw{replacement.chars.extend(text.chars());}
                 else{replacement.chars.extend(normalized_chars(text).filter(|ch|c.kind==Kind::TextArea||*ch!='\n'));}
                 replacement.cursor=replacement.chars.len();replacement.anchor=replacement.cursor;
+                if c.kind == Kind::Text { c.text_state.sanitize(&mut replacement); }
                 editor=Some(replacement);
             }
             if let Some(selected)=selected{

@@ -370,7 +370,7 @@ impl Bridge<'_> {
                 .filter(|control| matches!(control.kind, Kind::Checkbox | Kind::Radio))
                 .map(|control| control.checked)
         };
-        let nodes=crate::css::query_with_topology(self.doc,source,candidates,Some(&checked),&mut self.state.host_work,&self.state.tree.parents,&self.state.tree.sibling_slots,method!="querySelectorAll",&mut self.state.copy_work)?;
+        let nodes=crate::css::query_scoped_with_topology(self.doc,source,candidates,Some(&checked),&mut self.state.host_work,&self.state.tree.parents,&self.state.tree.sibling_slots,method!="querySelectorAll",&mut self.state.copy_work,Some(root))?;
         if method=="querySelectorAll" {
             let nodes=self.compact_query_snapshot(nodes,available)?;
             #[cfg(test)]
