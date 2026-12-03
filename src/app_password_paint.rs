@@ -22,29 +22,68 @@ fn intersection(a: Rect, b: Rect) -> Rect {
 }
 
 fn text_line(canvas: &mut Canvas, text: &str, x: i32, y: i32, width: i32, scale: i32, color: u32) {
-    canvas.text(x, y, &fit_text(text, (width.max(0) / (6 * scale)) as usize), scale, color);
+    canvas.text(x, y, &canvas.fit_text(text, width.max(0), scale), scale, color);
 }
 
 // Metadata and UI messages only. Revealed passwords are drawn directly under a
 // bounded clip so this helper never allocates a display copy of a secret.
 fn message_lines(canvas: &mut Canvas, text: &str, rect: Rect, lines: usize, color: u32) {
-    let cells = (rect.w / 6).max(1) as usize;
+    if rect.w <= 0 { return; }
+    let font = canvas.ui_font_spec(1);
+    let text = if text.contains(['\r', '\t']) {
+        std::borrow::Cow::Owned(text.replace('\r', "").replace('\t', "    "))
+    } else { std::borrow::Cow::Borrowed(text) };
     let mut remaining = text.trim();
     for row in 0..lines {
         if remaining.is_empty() { break; }
-        let end = remaining.char_indices().nth(cells).map_or(remaining.len(), |(index, _)| index);
-        let split = if end == remaining.len() { end } else {
-            remaining[..end].rfind(char::is_whitespace).filter(|index| *index > 0).unwrap_or(end)
-        };
-        let line = &remaining[..split];
-        remaining = remaining[split..].trim_start();
-        if row + 1 == lines && !remaining.is_empty() && cells >= 3 {
-            let mut shortened: String = line.chars().take(cells - 3).collect();
-            shortened.push_str("...");
-            canvas.text(rect.x, rect.y + row as i32 * 16, &shortened, 1, color);
-        } else {
-            canvas.text(rect.x, rect.y + row as i32 * 16, line, 1, color);
+        if row + 1 == lines {
+            text_line(canvas, remaining, rect.x, rect.y + row as i32 * 16, rect.w, 1, color);
+            break;
         }
+        let line = remaining.split('\n').next().unwrap_or(remaining);
+        let count = font.as_ref().map_or_else(
+            || (rect.w / 6) as usize,
+            |font| font.shape(line).fitting_count(0, rect.w));
+        let end = line.char_indices().nth(count).map_or(line.len(), |(index, _)| index);
+        if end == 0 { break; }
+        let split = if end == line.len() { end } else {
+            line[..end].rfind(char::is_whitespace).filter(|index| *index > 0).unwrap_or(end)
+        };
+        canvas.text(rect.x, rect.y + row as i32 * 16, &remaining[..split], 1, color);
+        remaining = remaining[split..].trim_start();
+    }
+}
+
+// The authenticated accessor retains ownership of the secret. Process only one
+// scalar at a time: temporary glyph records never contain the complete password,
+// and the existing font cache receives glyph bitmaps, not a text sequence.
+fn revealed_password_text(canvas: &mut Canvas, text: &str, x: i32, y: i32, color: u32) {
+    let Some(font) = canvas.ui_font_spec(2) else {
+        // The original bitmap renderer already streams characters directly.
+        canvas.styled_text(x, y, text, 2, color, false);
+        return;
+    };
+    let mut pen = crate::text::Pen::default();
+    let mut top = y;
+    for character in text.chars() {
+        match character {
+            '\r' => continue,
+            '\n' => {
+                pen = crate::text::Pen::default();
+                top = top.saturating_add(font.line_height().max(18));
+                continue;
+            }
+            '\t' => {
+                for _ in 0..4 { font.advance_pen(&mut pen, ' '); }
+                continue;
+            }
+            _ => {}
+        }
+        let mut buffer = [0u8; 4];
+        let glyph = character.encode_utf8(&mut buffer);
+        let end = font.advance_pen(&mut pen, character);
+        let origin = end.saturating_sub(font.measure(glyph));
+        canvas.text(x.saturating_add(origin), top, glyph, 2, color);
     }
 }
 
@@ -273,7 +312,7 @@ impl App {
                     if editor.chars.is_empty() && (!focused || command == Command::Search) {
                         let hint = if command == Command::Search { "Search saved passwords" }
                             else if command == Command::Site { "https://example.com" } else { "Username or email" };
-                        let scale = if hint.len() as i32 * 12 + 24 <= control.rect.w { 2 } else { 1 };
+                        let scale = if canvas.text_width(hint, 2) + 24 <= control.rect.w { 2 } else { 1 };
                         text_line(canvas, hint, control.rect.x + 12,
                             control.rect.y + (control.rect.h - 7 * scale) / 2,
                             control.rect.w - 24, scale, palette.muted);
@@ -311,9 +350,10 @@ impl App {
         let end = (panel.first + visible).min(ids.len());
         let range = if ids.is_empty() { "0".to_owned() }
             else { format!("{}-{} / {}", panel.first + 1, end, ids.len()) };
+        let range_width = canvas.text_width(&range, 1);
         text_line(canvas, "Saved passwords", list.x + 14, list.y + 13,
-            list.w - range.len() as i32 * 6 - 44, 1, palette.muted);
-        canvas.text(list.x + list.w - 14 - range.len() as i32 * 6, list.y + 13, &range, 1, palette.muted);
+            list.w - range_width - 44, 1, palette.muted);
+        canvas.text(list.x + list.w - 14 - range_width, list.y + 13, &range, 1, palette.muted);
         if ids.is_empty() {
             let available = self.password_store.is_some();
             ui::icon(canvas, Icon::Key, list.x + 18, list.y + 54, 28, palette.muted, palette.accent);
@@ -370,7 +410,11 @@ impl App {
         let revealed = self.password_revealed_text();
         clip(canvas, intersection(body, Rect { x: secret.x + 10, y: secret.y + 8,
             w: (secret.w - 20).max(0), h: 26 }));
-        canvas.text(secret.x + 10, secret.y + 14, revealed.unwrap_or("************"), 2, palette.foreground);
+        if let Some(text) = revealed {
+            revealed_password_text(canvas, text, secret.x + 10, secret.y + 14, palette.foreground);
+        } else {
+            canvas.text(secret.x + 10, secret.y + 14, "************", 2, palette.foreground);
+        }
         clip(canvas, body);
         text_line(canvas, if revealed.is_some() { "Visible for up to 30 seconds." }
             else { "Hidden until you verify your identity." }, x, detail.y + 213, width, 1, palette.muted);
@@ -390,16 +434,16 @@ fn password_button(canvas: &mut Canvas, control: &Control, focused: bool, hovere
     ui::rounded_rect(canvas, control.rect.tuple(), 7.0, background);
     ui::rounded_border(canvas, control.rect.tuple(), 7.0, if focused { 2.0 } else { 1.0 },
         if focused { palette.accent } else if destructive && hovered { palette.error } else { palette.border });
-    let scale = if control.label.len() as i32 * 12 + 16 <= control.rect.w { 2 } else { 1 };
+    let scale = if canvas.text_width(control.label, 2) + 16 <= control.rect.w { 2 } else { 1 };
     let icon = match command {
         Command::Add => Some(Icon::Plus), Command::Save => Some(Icon::Check),
         Command::Reload => Some(Icon::Refresh), Command::Reveal => Some(Icon::Key),
         Command::Fill => Some(Icon::Forward), Command::Delete | Command::ConfirmDelete => Some(Icon::Trash),
         _ => None,
-    }.filter(|_| control.label.len() as i32 * 6 * scale + 44 <= control.rect.w);
+    }.filter(|_| canvas.text_width(control.label, scale) + 44 <= control.rect.w);
     let icon_width = if icon.is_some() { 24 } else { 0 };
-    let label = fit_text(control.label, ((control.rect.w - icon_width - 16).max(0) / (6 * scale)) as usize);
-    let text_width = label.len() as i32 * 6 * scale + icon_width;
+    let label = canvas.fit_text(control.label, (control.rect.w - icon_width - 16).max(0), scale);
+    let text_width = canvas.text_width(&label, scale) + icon_width;
     let left = control.rect.x + (control.rect.w - text_width) / 2;
     if let Some(icon) = icon {
         ui::icon(canvas, icon, left, control.rect.y + (control.rect.h - 18) / 2, 18, foreground,

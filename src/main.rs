@@ -77,6 +77,7 @@ mod tls;
 mod tls_crypto;
 mod trust;
 mod ui;
+mod ui_text;
 mod url;
 mod x509;
 

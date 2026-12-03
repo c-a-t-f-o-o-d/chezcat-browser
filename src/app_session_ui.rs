@@ -4,7 +4,7 @@ use super::{Session,TabId,WindowId,LinkDisposition};
 use crate::app::anchor::{AnchorHit,AnchorContext,AnchorContextOrigin,AnchorDefault,OwnedLinkTarget};
 use std::rc::Rc;
 use crate::app::{PlatformAction,PlatformRequest};
-use crate::paint::{Canvas,ClipRect,GLYPH_ADVANCE,GLYPH_HEIGHT};
+use crate::paint::{Canvas,ClipRect,GLYPH_HEIGHT};
 use crate::scripting::{KeyboardInput,AnchorMouseInput};
 use crate::ui;
 
@@ -132,6 +132,7 @@ impl SessionUi {
             let rows=page.height.min(window.height.saturating_sub(STRIP_HEIGHT).max(0)as usize);let columns=page.width.min(canvas.width);
             for y in 0..rows{let from=y*page.width;let to=(y+STRIP_HEIGHT as usize)*canvas.width;canvas.pixels[to..to+columns].copy_from_slice(&page.pixels[from..from+columns]);}
         }
+        canvas.set_ui_font(session.observe_active(id,|app|app.ui_font_spec(2)).ok().flatten());
         canvas.fill_rect(0,0,window.width,STRIP_HEIGHT,palette.chrome);
         for(hit,rect)in &geometry.controls{match hit{
             Hit::Select(tab)=>{
@@ -146,8 +147,7 @@ impl SessionUi {
                 if active{ui::rounded_rect(&mut canvas,(rect.left+8,rect.bottom-3,(rect.right-rect.left-16).max(0),2),1.0,palette.chrome_accent);}
                 let title=session.observe_tab(*tab,|app|{let title=&app.document.title;if title.is_empty(){"New tab".into()}else{title.chars().take(80).collect::<String>()}})?;
                 let clip=ClipRect::new(rect.left+10,rect.top,((rect.right-rect.left)-38).max(0),rect.bottom-rect.top).intersect(*rect);
-                let capacity=((clip.right-clip.left).max(0)/(GLYPH_ADVANCE*TAB_TEXT_SCALE))as usize;
-                let title=if title.chars().count()>capacity&&capacity>=4{format!("{}...",title.chars().take(capacity-3).collect::<String>())}else{title};
+                let title=canvas.fit_text(&title,(clip.right-clip.left).max(0),TAB_TEXT_SCALE);
                 canvas.set_clip(Some(clip));canvas.text(rect.left+10,(STRIP_HEIGHT-GLYPH_HEIGHT*TAB_TEXT_SCALE)/2,&title,TAB_TEXT_SCALE,if active||hover{palette.chrome_text}else{palette.chrome_muted});canvas.set_clip(None);
             },
             Hit::Close(tab)=>{

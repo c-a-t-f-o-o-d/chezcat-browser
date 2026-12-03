@@ -1,4 +1,4 @@
-//! Page font selection and a bounded glyph cache. System font files are input
+//! Local and page font selection and a bounded glyph cache. System font files are input
 //! data; all parsing, measuring and rasterization belongs to our font module.
 use crate::font::{Font, GlyphBitmap};
 use std::collections::HashMap;

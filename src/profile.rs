@@ -44,6 +44,47 @@ pub fn format_color(value: Option<u32>) -> String {
 
 pub use crate::search::SearchEngine;
 
+/// Browser-owned text choices. Installed font files remain local input data;
+/// the original bitmap face is always available without a system font.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum UiFont {
+    #[default]
+    System,
+    Sans,
+    Serif,
+    Mono,
+    Original,
+}
+
+impl UiFont {
+    pub const ALL: [Self; 5] = [Self::System, Self::Sans, Self::Serif, Self::Mono, Self::Original];
+
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Sans => "sans",
+            Self::Serif => "serif",
+            Self::Mono => "mono",
+            Self::Original => "original",
+        }
+    }
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::System => "System (recommended)",
+            Self::Sans => "Sans serif",
+            Self::Serif => "Serif",
+            Self::Mono => "Monospace",
+            Self::Original => "Original pixel",
+        }
+    }
+
+    pub fn parse(value: &str) -> Result<Self, String> {
+        Self::ALL.into_iter().find(|font| font.key() == value)
+            .ok_or_else(|| "The browser font preference is not supported.".into())
+    }
+}
+
 pub const MAX_BOOKMARKS: usize = 512;
 pub const MAX_TITLE_BYTES: usize = 1024;
 pub const MAX_ADDRESS_BYTES: usize = 16 * 1024;
@@ -62,6 +103,7 @@ pub struct Settings {
     pub default_zoom: u16,
     pub home: Option<String>,
     pub dark_mode: bool,
+    pub ui_font: UiFont,
     pub dark_pages: bool,
     pub bookmark_bar: bool,
     pub link_color: Option<u32>,
@@ -79,6 +121,7 @@ impl Default for Settings {
             default_zoom: 100,
             home: None,
             dark_mode: false,
+            ui_font: UiFont::System,
             dark_pages: false,
             bookmark_bar: true,
             link_color: None,
@@ -469,6 +512,10 @@ fn decode(bytes: &[u8]) -> Result<Data, String> {
                 if !extension_settings.insert("search_engine") { return Err(bad()); }
                 data.settings.search_engine=SearchEngine::parse(value)?;
             }
+            ["ui_font", value] => {
+                if !extension_settings.insert("ui_font") { return Err(bad()); }
+                data.settings.ui_font = UiFont::parse(value)?;
+            }
             ["download_folder", value] => {
                 if !extension_settings.insert("download_folder") {
                     return Err(bad());
@@ -580,6 +627,7 @@ fn encode(data: &Data) -> Result<Vec<u8>, String> {
     )?;
     text.push('\n');
     text.push_str(&format!("search_engine\t{}\n",data.settings.search_engine.name()));
+    text.push_str(&format!("ui_font\t{}\n", data.settings.ui_font.key()));
     for folder in &data.folders {
         text.push_str(&format!(
             "folder\t{}\t{}\t{}\t",
@@ -716,6 +764,41 @@ impl Drop for Temporary {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn browser_font_profiles_migrate_without_writes_and_roundtrip_every_choice() {
+        let fixture = Fixture::new();
+        let legacy = b"OwnBrowser profile 1\njavascript\ttrue\nimages\ttrue\ndefault_zoom\t100\nhome\t\n";
+        for header in [LEGACY_HEADER, HEADER] {
+            let bytes = String::from_utf8(legacy.to_vec()).unwrap().replacen(LEGACY_HEADER, header, 1);
+            fs::write(fixture.file(), bytes.as_bytes()).unwrap();
+            let mut store = Store::open(fixture.file()).unwrap();
+            assert_eq!(store.data().settings.ui_font, UiFont::System);
+            assert_eq!(fs::read(fixture.file()).unwrap(), bytes.as_bytes());
+            for font in UiFont::ALL {
+                let mut data = store.data().clone();
+                data.settings.ui_font = font;
+                store.save(data.clone()).unwrap();
+                let reopened = Store::open(fixture.file()).unwrap();
+                assert_eq!(reopened.data(), &data);
+                assert!(fs::read_to_string(fixture.file()).unwrap()
+                    .contains(&format!("ui_font\t{}\n", font.key())));
+            }
+        }
+        for tail in [
+            "ui_font\tunknown\n",
+            "ui_font\t\n",
+            "ui_font\tSystem\n",
+            "ui_font\tsystem\nui_font\toriginal\n",
+        ] {
+            let bytes = [legacy.as_slice(), tail.as_bytes()].concat();
+            fs::write(fixture.file(), &bytes).unwrap();
+            let error = Store::open(fixture.file()).unwrap_err();
+            let mut unavailable = Store::unavailable(fixture.file(), error);
+            assert!(unavailable.save(Data::default()).is_err());
+            assert_eq!(fs::read(fixture.file()).unwrap(), bytes);
+        }
+    }
 
     #[test]
     fn address_search_profiles_migrate_without_writes_and_keep_explicit_none() {

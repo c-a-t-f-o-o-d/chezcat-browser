@@ -80,6 +80,9 @@ pub struct Canvas {
     pub height: usize,
     pub pixels: Vec<u32>,
     clip: ClipRect,
+    // Set only while painting browser-owned surfaces; page styled_text and
+    // document FontSpecs keep their independent font selection.
+    ui_font: Option<crate::text::FontSpec>,
 }
 
 /// Preserve the existing top/right/bottom/left side precedence. Translucent
@@ -116,6 +119,7 @@ impl Canvas {
             height: 0,
             pixels: Vec::new(),
             clip: ClipRect::new(0, 0, 0, 0),
+            ui_font: None,
         };
         let Some(count) = width.checked_mul(height) else {
             return empty();
@@ -134,6 +138,7 @@ impl Canvas {
             height,
             pixels,
             clip: ClipRect::new(0, 0, width as i32, height as i32),
+            ui_font: None,
         }
     }
 
@@ -257,10 +262,49 @@ impl Canvas {
         }
     }
 
-    /// Draw the built-in pixel font. Newlines advance nine scaled pixels;
-    /// tabs advance four character cells. Unsupported characters use a box.
+    /// Select browser text independently from page text. Returning the old
+    /// selection lets a Settings preview restore the committed font afterward.
+    pub fn set_ui_font(
+        &mut self,
+        font: Option<crate::text::FontSpec>,
+    ) -> Option<crate::text::FontSpec> {
+        std::mem::replace(&mut self.ui_font, font)
+    }
+
+    /// The exact browser font used for a control's text, caret and selection.
+    pub fn ui_font_spec(&self, scale: i32) -> Option<crate::text::FontSpec> {
+        self.ui_font.as_ref().map(|font| font.resized(crate::ui_text::size(scale)))
+    }
+
+    /// Measure with the same family and size that `text` paints.
+    pub fn text_width(&self, text: &str, scale: i32) -> i32 {
+        if scale <= 0 {
+            return 0;
+        }
+        let font = self.ui_font_spec(scale);
+        crate::ui_text::measure(text, scale, font.as_ref())
+    }
+
+    /// Fit a single-line browser label, including its ellipsis, to real pixels.
+    pub fn fit_text(&self, text: &str, pixels: i32, scale: i32) -> String {
+        if scale <= 0 || pixels <= 0 {
+            return String::new();
+        }
+        let font = self.ui_font_spec(scale);
+        crate::ui_text::fit(text, pixels, scale, font.as_ref())
+    }
+
+    /// Draw browser text with the selected local font, or the original pixel
+    /// font when no browser font is active. Page fallback uses `styled_text`.
     pub fn text(&mut self, x: i32, y: i32, text: &str, scale: i32, color: u32) {
-        self.styled_text(x, y, text, scale, color, false);
+        if scale <= 0 || self.pixels.is_empty() {
+            return;
+        }
+        if let Some(font) = self.ui_font_spec(scale) {
+            crate::ui_text::draw(self, &font, x, y, text, scale, color);
+        } else {
+            self.styled_text(x, y, text, scale, color, false);
+        }
     }
 
     pub fn styled_text(

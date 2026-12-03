@@ -1,5 +1,5 @@
-//! Font selection, proportional advances and coverage painting for page text.
-//! Browser-owned UI remains on the original deterministic bitmap font.
+//! Font selection, proportional advances and coverage painting. Browser UI
+//! selects its own local font separately from each document's font book.
 use crate::fonts::{Book, Face};
 use crate::paint::{Canvas, GLYPH_ADVANCE, GLYPH_HEIGHT};
 use std::sync::Arc;
@@ -68,6 +68,18 @@ impl FontSpec {
             size,
             scale: (size / 8.0).round().clamp(1.0, 16.0) as i32,
         })
+    }
+
+    /// Reuse the selected faces and glyph caches at another text size.
+    pub fn resized(&self, size: f32) -> Self {
+        let mut font = self.clone();
+        font.size = if size.is_finite() {
+            size.clamp(1.0, 512.0)
+        } else {
+            16.0
+        };
+        font.scale = (font.size / 8.0).round().clamp(1.0, 16.0) as i32;
+        font
     }
 
     fn face(&self, character: char) -> Option<Arc<Face>> {

@@ -484,6 +484,10 @@ impl App {
         self.fonts = self.base_fonts.clone();
         self.reflow();
     }
+    fn ui_font_spec(&self, scale: i32) -> Option<crate::text::FontSpec> {
+        // Page-provided font faces never participate in trusted browser chrome.
+        crate::ui_text::font(&self.base_fonts, self.profile.data().settings.ui_font, scale)
+    }
     pub fn use_home_file(&mut self, path: PathBuf) {
         if !path.is_file() {
             return;
@@ -2119,13 +2123,17 @@ impl App {
         let keep=match &drag{Drag::Control{node}|Drag::SelectOption{node,..}=>self.page.controls.iter().any(|c|c.node==*node),Drag::Field=>self.focus!=Focus::Page,_=>true};
         if keep{self.drag=drag;}
     }
+    fn sync_ui_editors(&mut self) {
+        self.sync_browser_panel();
+        let font = self.ui_font_spec(2);
+        let address_width = self.address_rect().1 - 16;
+        crate::ui_text::ensure_visible(&mut self.address, address_width, font.as_ref());
+        crate::ui_text::ensure_visible(&mut self.find, self.width - 320, font.as_ref());
+        self.inspector_sync_editor();
+    }
     fn sync_editors(&mut self) {
         self.apply_native_focus_css();
-        self.sync_browser_panel();
-        self.address
-            .ensure_visible(((self.address_rect().1 - 16) / 12).max(1) as usize);
-        self.find
-            .ensure_visible(((self.width - 320) / 12).max(1) as usize);
+        self.sync_ui_editors();
         if let Focus::Control(node) = self.focus {
             if let Some(rect) = self.page.controls.iter().find(|c| c.node == node) {
                 if let Some(control) = self.forms.controls.get_mut(&node) {
@@ -3726,6 +3734,7 @@ impl App {
                         return true;
                     }
                 }
+                let font = self.ui_font_spec(2);
                 let (left, padding, advance) = match self.focus {
                     Focus::Find => (72, 8, 12),
                     Focus::Control(node) => self
@@ -3737,7 +3746,13 @@ impl App {
                         .unwrap_or((0, 6, 12)),
                     _ => (self.address_rect().0, 8, 12),
                 };
-                let pos = self.editor().offset + ((x - left - padding).max(0) / advance) as usize;
+                let browser_field = matches!(self.focus, Focus::Address | Focus::Find);
+                let editor = self.editor();
+                let pos = if browser_field {
+                    crate::ui_text::hit(editor, editor.offset, x - left - padding, font.as_ref())
+                } else {
+                    editor.offset + ((x - left - padding).max(0) / advance) as usize
+                };
                 self.editor().move_to(pos, true);
                 self.sync_editors();
             }
@@ -4140,6 +4155,7 @@ impl App {
             canvas.text(16, top + 34, "Rendering work or memory limit. Ctrl+I shows details.", 1, ui::INK);
             canvas.set_clip(None);
         }
+        canvas.set_ui_font(self.ui_font_spec(2));
         if self.inspector.mode == inspector::Mode::Docked {
             self.draw_inspector(&mut canvas);
         }
@@ -4189,7 +4205,7 @@ impl App {
         canvas.text(
             12,
             bottom + 12,
-            &fit_text(status, ((self.width - 108) / 6).max(0) as usize),
+            &canvas.fit_text(status, self.width - 108, 1),
             1,
             if profile_warning || history_warning {
                 ui::INK
@@ -4668,6 +4684,30 @@ fn field_text_at_offset_themed(
 ) {
     let (x, y, w, h) = rect;
     if w < 16 || h <= 12 { return; }
+    if let Some(font) = canvas.ui_font_spec(2) {
+        let offset = offset.min(editor.chars.len());
+        let text: String = editor.chars.iter().skip(offset).collect();
+        let shape = font.shape(&text);
+        let clip = canvas.clip();
+        let available = w - 16;
+        canvas.set_clip(Some(crate::paint::ClipRect::new(x + 8, y + 2, available, h - 4).intersect(clip)));
+        let range = editor.range();
+        let start = range.start.saturating_sub(offset).min(shape.len());
+        let end = range.end.saturating_sub(offset).min(shape.len());
+        if focused && start < end {
+            canvas.fill_rect(x + 8 + shape.x(start), y + 5,
+                shape.x(end) - shape.x(start), h - 10, palette.selected);
+        }
+        shape.draw(canvas, x + 8, y + (h - shape.height()) / 2, palette.foreground);
+        if focused && editor.cursor >= offset {
+            let caret = shape.x(editor.cursor - offset);
+            if caret <= available {
+                canvas.fill_rect(x + 8 + caret.min(available - 1), y + 6, 1, h - 12, palette.foreground);
+            }
+        }
+        canvas.set_clip(Some(clip));
+        return;
+    }
     let cells = ((w - 16) / 12).max(0) as usize;
     let range = editor.range();
     for (i, ch) in editor.chars.iter().enumerate().skip(offset).take(cells) {
@@ -4718,6 +4758,10 @@ mod chrome_tests;
 #[cfg(test)]
 #[path = "app_font_tests.rs"]
 mod font_tests;
+
+#[cfg(test)]
+#[path = "app_ui_font_tests.rs"]
+mod ui_font_tests;
 
 #[cfg(test)]
 #[path = "app_geometry_tests.rs"]

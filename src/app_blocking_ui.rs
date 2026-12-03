@@ -246,7 +246,7 @@ impl App {
             (182, "Prefix @@ to allow a matching request. Allow rules win over block rules."),
             (198, "Done returns to Settings. Apply there saves your changes."),
         ] {
-            canvas.text(body.x, y + offset, &fit_text(text, (body.w / 6).max(0) as usize), 1, palette.muted);
+            canvas.text(body.x, y + offset, &canvas.fit_text(text, body.w.max(0), 1), 1, palette.muted);
         }
         let list = self.blocking_list_rect();
         ui::rounded_rect(canvas, list.tuple(), 8.0, palette.panel);
@@ -292,7 +292,7 @@ impl App {
             canvas.text(
                 list.x + 12,
                 top + 25,
-                &fit_text(rule, ((list.w - 24) / 12).max(0) as usize),
+                &canvas.fit_text(rule, (list.w - 24).max(0), 2),
                 2,
                 palette.foreground,
             );

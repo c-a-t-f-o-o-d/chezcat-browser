@@ -40,6 +40,7 @@ enum Action {
     JavaScript,
     Images,
     SearchEngine(crate::profile::SearchEngine),
+    UiFont(crate::profile::UiFont),
     BlockingEnabled,
     BlockingOptions,
     BuiltinBlocking,
@@ -133,6 +134,7 @@ pub(super) struct BrowserPanel {
     zoom: Editor,
     javascript: bool,
     dark_mode: bool,
+    ui_font: crate::profile::UiFont,
     dark_pages: bool,
     bookmark_bar: bool,
     link_color: Editor,
@@ -176,6 +178,7 @@ impl BrowserPanel {
             zoom: Editor::default(),
             javascript: true,
             dark_mode: false,
+            ui_font: crate::profile::UiFont::System,
             dark_pages: false,
             bookmark_bar: true,
             link_color: Editor::default(),
@@ -260,12 +263,26 @@ struct Control {
     enabled: bool,
 }
 
+fn browser_field_hit(editor: &Editor, pixels: i32, font: Option<&crate::text::FontSpec>, masked: bool) -> usize {
+    // Secret carets use exactly the visible mask's geometry, never the widths
+    // of the underlying characters. Only the mask is copied for measurement.
+    let mask = masked.then(|| Editor {
+        chars: vec!['*'; editor.chars.len()],
+        cursor: editor.cursor,
+        anchor: editor.anchor,
+        offset: editor.offset,
+    });
+    let visible = mask.as_ref().unwrap_or(editor);
+    crate::ui_text::hit(visible, visible.offset, pixels, font)
+}
+
 impl App {
     /// Development TSV only. Selection and Apply/Cancel use native panel hits;
     /// making a control visible changes scroll/focus, never its stored value.
     pub(super) fn input_settings_action(&mut self, name: &str) -> Result<(),String> {
         if name=="Open" {self.show_settings();return Ok(());}
         let action=match name {"Apply"=>Action::Apply,"Cancel"=>Action::Cancel,
+            value if value.starts_with("Font:") => Action::UiFont(crate::profile::UiFont::parse(&value[5..])?),
             value=>Action::SearchEngine(crate::profile::SearchEngine::parse(value)?)};
         let panel=self.browser_panel.as_mut().ok_or("Settings panel is not open.")?;
         if !matches!(panel.kind,PanelKind::Settings) {return Err("Expected the settings panel.".into());}
@@ -314,6 +331,7 @@ impl App {
     /// Session JS/images/zoom remain; shared defaults apply to newly attached
     /// Apps. The caller can redraw; this performs no navigation or reflow.
     pub fn refresh_profile(&mut self) -> Result<bool, String> {
+        let previous_font = self.profile.data().settings.ui_font;
         let changed = self.profile.refresh()?;
         if changed {
             // Theme/link colors are paint-only. Viewport chrome is an effective
@@ -332,6 +350,9 @@ impl App {
                     panel.error = "Settings or bookmarks changed. Reopen this panel before using it.".into();
                 }
                 next = panel.return_panel.as_deref_mut();
+            }
+            if self.profile.data().settings.ui_font != previous_font {
+                self.sync_ui_editors();
             }
         }
         Ok(changed)
@@ -723,6 +744,7 @@ impl App {
         panel.search_engine = settings.search_engine;
         panel.blocking = settings.blocking.clone();
         panel.dark_mode = settings.dark_mode;
+        panel.ui_font = settings.ui_font;
         panel.dark_pages = settings.dark_pages;
         panel.bookmark_bar = self.bookmark_bar_visible;
         panel
@@ -956,6 +978,7 @@ impl App {
         };
         let javascript = panel.javascript;
         let images = panel.images;
+        let font_changed = panel.ui_font != self.profile.data().settings.ui_font;
         let bookmark_bar = panel.bookmark_bar;
         let blocking = panel.blocking.clone();
         let reload = self.scripts_enabled != javascript
@@ -984,6 +1007,7 @@ impl App {
         }
         let mut data = self.profile.data().clone();
         data.settings.dark_mode = panel.dark_mode;
+        data.settings.ui_font = panel.ui_font;
         data.settings.dark_pages = panel.dark_pages;
         data.settings.bookmark_bar = panel.bookmark_bar;
         data.settings.link_color = link_color;
@@ -1011,6 +1035,9 @@ impl App {
             self.images.clear();
         }
         self.set_zoom(zoom as f32 / 100.0);
+        if font_changed {
+            self.sync_ui_editors();
+        }
         self.status = "Settings saved.".into();
         self.failed = false;
         if reload {
@@ -1489,7 +1516,7 @@ impl App {
         }
         if matches!(panel.kind, PanelKind::Settings) {
             for (index,engine) in crate::profile::SearchEngine::ALL.into_iter().enumerate() {
-                controls.push(Control {action:Action::SearchEngine(engine),rect:Rect{x:body.x,y:body.y+1192+index as i32*44-panel.scroll,w:body.w,h:36},label:engine.name(),enabled:true});
+                controls.push(Control {action:Action::SearchEngine(engine),rect:Rect{x:body.x,y:body.y+1192+appearance_ui::FONT_SECTION_HEIGHT+index as i32*44-panel.scroll,w:body.w,h:36},label:engine.name(),enabled:true});
             }
             controls.extend(self.appearance_controls(body, panel));
         }
@@ -1516,6 +1543,7 @@ impl App {
                 | Action::JavaScript
                 | Action::Images
                 | Action::SearchEngine(_)
+                | Action::UiFont(_)
                 | Action::BlockingEnabled
                 | Action::BlockingOptions
                 | Action::BuiltinBlocking
@@ -1655,6 +1683,11 @@ impl App {
                 Action::DarkMode,
                 Action::DarkPages,
                 Action::BookmarkBar,
+                Action::UiFont(crate::profile::UiFont::System),
+                Action::UiFont(crate::profile::UiFont::Sans),
+                Action::UiFont(crate::profile::UiFont::Serif),
+                Action::UiFont(crate::profile::UiFont::Mono),
+                Action::UiFont(crate::profile::UiFont::Original),
                 Action::LinkColor,
                 Action::VisitedColor,
                 Action::ResetColors,
@@ -1733,7 +1766,7 @@ impl App {
         match self.browser_panel.as_ref().map(|panel| panel.kind) {
             Some(PanelKind::Passwords) => self.password_content_height(),
             Some(PanelKind::About) => self.browser_panel.as_ref().and_then(|p|p.about.as_ref()).map_or(0,|a|a.layout.height),
-            Some(PanelKind::Settings) => 1488,
+            Some(PanelKind::Settings) => 1488 + appearance_ui::FONT_SECTION_HEIGHT,
             Some(PanelKind::BlockingRules) => self.browser_body().h.max(272),
             Some(PanelKind::HistoryOptions) => 390,
             Some(PanelKind::HistoryClear) => 300,
@@ -1797,29 +1830,15 @@ impl App {
         self.sync_history_panel();
         let body = self.browser_body();
         let max = (self.browser_content_height() - body.h).max(0);
+        let font = self.ui_font_spec(2);
         if let Some(panel) = &mut self.browser_panel {
             panel.scroll = panel.scroll.clamp(0, max);
-            panel
-                .title
-                .ensure_visible(((body.w - 16) / 12).max(1) as usize);
-            panel
-                .address
-                .ensure_visible(((body.w - 16) / 12).max(1) as usize);
-            panel
-                .zoom
-                .ensure_visible(((100.min(body.w) - 16) / 12).max(1) as usize);
-            panel
-                .search
-                .ensure_visible(((body.w - 16) / 12).max(1) as usize);
-            panel
-                .link_color
-                .ensure_visible(((body.w - 16) / 12).max(1) as usize);
-            panel
-                .visited_color
-                .ensure_visible(((body.w - 16) / 12).max(1) as usize);
-            panel
-                .download_folder
-                .ensure_visible(((body.w - 16) / 12).max(1) as usize);
+            for editor in [&mut panel.title, &mut panel.address, &mut panel.search,
+                &mut panel.link_color, &mut panel.visited_color, &mut panel.download_folder]
+            {
+                crate::ui_text::ensure_visible(editor, (body.w - 16).max(1), font.as_ref());
+            }
+            crate::ui_text::ensure_visible(&mut panel.zoom, (100.min(body.w) - 16).max(1), font.as_ref());
         }
         self.sync_password_panel();
     }
@@ -2272,6 +2291,7 @@ impl App {
                 .find(|control| control.action == action)
                 .map(|control| control.rect)
         });
+        let font = self.ui_font_spec(2);
         if let Some(panel) = &mut self.browser_panel {
             panel.cancel_pointer();
             panel.hover = action;
@@ -2279,7 +2299,8 @@ impl App {
                 panel.focus = action;
                 if let Some(editor) = panel.editor() {
                     let left = rect.unwrap().x;
-                    let position = editor.offset + ((x - left - 8).max(0) / 12) as usize;
+                    let position = browser_field_hit(editor, x - left - 8, font.as_ref(),
+                        action == Action::Password(password_ui::Command::Secret));
                     editor.move_to(position, shift);
                     panel.dragging_field = true;
                 } else {
@@ -2310,9 +2331,11 @@ impl App {
         else {
             return changed;
         };
+        let font = self.ui_font_spec(2);
         if let Some(editor) = self.browser_panel.as_mut().and_then(BrowserPanel::editor) {
             editor.move_to(
-                editor.offset + ((x - rect.x - 8).max(0) / 12) as usize,
+                browser_field_hit(editor, x - rect.x - 8, font.as_ref(),
+                    focus == Action::Password(password_ui::Command::Secret)),
                 true,
             );
         }
@@ -2455,7 +2478,7 @@ impl App {
         canvas.text(
             body.x + 40,
             self.chrome_bottom() + 20,
-            &fit_text(title, ((title_right - body.x - 40) / 12).max(0) as usize),
+            &canvas.fit_text(title, (title_right - body.x - 40).max(0), 2),
             2,
             palette.foreground,
         );
@@ -2506,7 +2529,7 @@ impl App {
             canvas.text(
                 body.x,
                 self.chrome_bottom() + 46,
-                &fit_text(&message, (body.w / 6).max(0) as usize),
+                &canvas.fit_text(&message, body.w, 1),
                 1,
                 if panel.error.is_empty() {
                     palette.muted
@@ -2559,7 +2582,7 @@ impl App {
                     canvas.text(
                         body.x + 10,
                         body.y + 33,
-                        &fit_text(help, ((body.w - 22) / 6).max(0) as usize),
+                        &canvas.fit_text(help, (body.w - 22).max(0), 1),
                         1,
                         palette.muted,
                     );
@@ -2599,7 +2622,7 @@ impl App {
                     canvas.text(
                         body.x + 46,
                         y + 8,
-                        &fit_text(&entry.title, ((body.w - 60) / 12).max(0) as usize),
+                        &canvas.fit_text(&entry.title, (body.w - 60).max(0), 2),
                         2,
                         palette.foreground,
                     );
@@ -2607,7 +2630,7 @@ impl App {
                     canvas.text(
                         body.x + 46,
                         y + 31,
-                        &fit_text(&detail, ((body.w - 60) / 6).max(0) as usize),
+                        &canvas.fit_text(&detail, (body.w - 60).max(0), 1),
                         1,
                         palette.muted,
                     );
@@ -2753,9 +2776,10 @@ impl App {
                 canvas.text(
                     body.x,
                     body.y + 184 - panel.scroll,
-                    &fit_text(
+                    &canvas.fit_text(
                         &self.profile.data().folder_path(panel.folder),
-                        (body.w / 6).max(0) as usize,
+                        body.w,
+                        1,
                     ),
                     1,
                     palette.muted,
@@ -2770,7 +2794,7 @@ impl App {
             }
             PanelKind::Settings => {
                 self.paint_appearance_settings(canvas, body, panel);
-                canvas.text(body.x,body.y+1158-panel.scroll,"Address-bar search engine",2,palette.foreground);
+                canvas.text(body.x,body.y+1158+appearance_ui::FONT_SECTION_HEIGHT-panel.scroll,"Address-bar search engine",2,palette.foreground);
                 canvas.text(
                     body.x,
                     body.y + 153 - panel.scroll,
@@ -2848,12 +2872,14 @@ impl App {
                     | Action::ClearOnExit
                     | Action::Retention(_)
                     | Action::SearchEngine(_)
+                    | Action::UiFont(_)
                     | Action::ClearRange(_)
             ) {
                 let checked = match control.action {
                     Action::JavaScript => panel.javascript,
                     Action::Images => panel.images,
                     Action::SearchEngine(engine) => panel.search_engine==engine,
+                    Action::UiFont(font) => panel.ui_font == font,
                     Action::DarkMode => panel.dark_mode,
                     Action::DarkPages => panel.dark_pages,
                     Action::BookmarkBar => panel.bookmark_bar,
@@ -2886,7 +2912,7 @@ impl App {
                         palette.border
                     },
                 );
-                let radio = matches!(control.action, Action::Retention(_) | Action::ClearRange(_) | Action::SearchEngine(_));
+                let radio = matches!(control.action, Action::Retention(_) | Action::ClearRange(_) | Action::SearchEngine(_) | Action::UiFont(_));
                 let marker = (control.rect.x + 9, control.rect.y + 8, 20, 20);
                 let radius = if radio { 10.0 } else { 5.0 };
                 ui::rounded_rect(
@@ -2928,7 +2954,7 @@ impl App {
                         palette.accent,
                     );
                 }
-                let scale = if control.label.chars().count() as i32 * 12 <= control.rect.w - 50 {
+                let scale = if canvas.text_width(control.label, 2) <= control.rect.w - 50 {
                     2
                 } else {
                     1
@@ -2936,9 +2962,10 @@ impl App {
                 canvas.text(
                     control.rect.x + 40,
                     control.rect.y + (control.rect.h - 7 * scale) / 2,
-                    &fit_text(
+                    &canvas.fit_text(
                         control.label,
-                        ((control.rect.w - 50) / (6 * scale)).max(0) as usize,
+                        (control.rect.w - 50).max(0),
+                        scale,
                     ),
                     scale,
                     palette.foreground,
@@ -2949,9 +2976,10 @@ impl App {
                     canvas.text(
                         control.rect.x + 12,
                         control.rect.y + 10,
-                        &fit_text(
+                        &canvas.fit_text(
                             &self.profile.data().folder_path(id),
-                            ((control.rect.w - 24) / 6).max(0) as usize,
+                            (control.rect.w - 24).max(0),
+                            1,
                         ),
                         1,
                         palette.foreground,
@@ -3127,18 +3155,19 @@ fn panel_button(
             palette.accent,
         );
     } else {
-        let scale = if rect.w >= 160 && control.label.chars().count() as i32 * 12 + 40 <= rect.w {
+        let scale = if rect.w >= 160 && canvas.text_width(control.label, 2) + 40 <= rect.w {
             2
         } else {
             1
         };
-        let icon = icon.filter(|_| control.label.chars().count() as i32 * 6 * scale + 40 <= rect.w);
+        let icon = icon.filter(|_| canvas.text_width(control.label, scale) + 40 <= rect.w);
         let icon_space = if icon.is_some() { 24 } else { 0 };
-        let text = fit_text(
+        let text = canvas.fit_text(
             control.label,
-            ((rect.w - 16 - icon_space) / (6 * scale)).max(0) as usize,
+            (rect.w - 16 - icon_space).max(0),
+            scale,
         );
-        let width = text.chars().count() as i32 * 6 * scale + icon_space;
+        let width = canvas.text_width(&text, scale) + icon_space;
         let x = rect.x + (rect.w - width) / 2;
         if let Some(icon) = icon {
             ui::icon(

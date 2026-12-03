@@ -44,7 +44,7 @@ tools still have their own roles and licensing obligations. See
 
 | Area | Current foundation |
 | :--- | :--- |
-| 🖥️ **Native browser shell** | Tabs, multiple windows, link context actions, address search, address-bar zoom controls, current-page bookmarks, settings, optional history, downloads, and About/build identity. |
+| 🖥️ **Native browser shell** | Tabs, multiple windows, link context actions, address search, address-bar zoom controls, cat-head bookmarks, selectable browser fonts, settings, optional history, downloads, and About/build identity. |
 | 🔑 **Local passwords** | A [native password manager](docs/PASSWORDS.md) with encrypted local storage, explicit save/fill, and Windows account verification before revealing or copying saved passwords. |
 | 🧩 **Web platform** | Original HTML/DOM, a bounded JavaScript interpreter, events, CSS layout, and software painting. Compatibility is growing through shared fixes. |
 | 🔐 **Networking and trust** | Original HTTP(S), TLS/certificate handling, memory-only session cookies, redirects, and explicit resource/CSP boundaries. |
@@ -96,6 +96,13 @@ remaining limitations.
 The highlights below are included in this release. Source builds from `main`
 may advance between releases. See the [changelog](CHANGELOG.md)
 for individual updates.*
+
+Current source builds also include a smoother system-font default and a clearer
+cat-head bookmark icon. **Settings → Appearance → Browser font** offers System,
+Sans serif, Serif, Monospace and Original pixel, with a preview before Apply.
+The choices use installed font data; no font files are bundled or downloaded,
+and webpages retain their own typography. These changes follow the published
+`0.83.0-alpha.3` baseline and are not included in that download.
 
 | Area | Integrated capabilities and boundaries |
 | :--- | :--- |
