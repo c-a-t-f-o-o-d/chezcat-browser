@@ -130,6 +130,24 @@ class CaptureTests(unittest.TestCase):
             path = self.root / 'run' / row['log']
             self.assertEqual(row['sha256'], hashlib.sha256(path.read_bytes()).hexdigest())
 
+    def test_cli_can_retain_normal_failure_without_a_serial_diagnostic(self):
+        plan = [('compiler', self.command('version')),
+                ('normal', self.command('failure')), ('serial', self.command('pass'))]
+        with patch.object(runner, 'ROOT', self.root), patch.object(runner, 'commands', return_value=plan), redirect_stdout(io.StringIO()):
+            status = runner.main(['--no-serial'])
+        self.assertEqual(status, 1)
+        manifests = list((self.root / 'results/verification/windows-tests').glob('*/manifest.json'))
+        self.assertEqual(len(manifests), 1)
+        result = json.loads(manifests[0].read_text(encoding='utf-8'))
+        self.assertEqual(result['state'], 'not_passed')
+        self.assertFalse(result['normal_test_gate_passed'])
+        self.assertEqual([row['name'] for row in result['steps']], ['compiler', 'normal'])
+        normal = result['steps'][1]
+        self.assertEqual(normal['exit_code'], 101)
+        self.assertEqual(normal['analysis']['failed_test_names'], ['controlled::second'])
+        self.assertEqual(normal['sha256'], runner.sha256(manifests[0].parent / 'normal.log'))
+        self.assertFalse((manifests[0].parent / 'serial.log').exists())
+
     def test_abort_log_survives_and_serial_pass_does_not_erase_it(self):
         result = self.run_case('abort')
         self.assertFalse(result['normal_test_gate_passed'])

@@ -33,8 +33,17 @@ fn native_text_type_transition_refusal_is_atomic_and_fresh_job_recovers(){
  }
 }
 #[test]
+fn native_text_type_transition_email_url_sanitizes_and_preserves_native_identity(){
+ for(kind,value,state)in[("email","a@example.test",forms::TextInputState::Email{multiple:false}),("url","https://example.test/path",forms::TextInputState::Url)]{
+  let(mut d,mut f,mut p)=fixture();let x=node(&d,"x");let controls=f.controls.len();
+  run(&mut d,&mut f,&mut p,&format!(r#"var x=document.getElementById('x'),a=x.getAttributeNode('type'),v=x.validity;x.value=' \t{value}\r\n ';"#));
+  run(&mut d,&mut f,&mut p,&format!("x.type='{kind}';if(x.type!=='{kind}'||x.value!=='{value}'||x.defaultValue!=='Seed'||x.getAttributeNode('type')!==a||x.validity!==v)throw 'direct native type transition {kind}';"));
+  let c=&f.controls[&x];assert_eq!((c.kind,c.text_state,c.password,c.dirty_value),(Kind::Text,state,false,true),"{kind}");assert_eq!(c.value.text(),value,"{kind}");assert_eq!(f.controls.len(),controls,"{kind}");
+ }
+}
+#[test]
 fn native_text_type_transition_other_value_modes_remain_refused_without_change(){
- for kind in ["hidden","checkbox","radio","file","email","url","number","submit","button","reset","image","date","color"]{
-  let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var x=document.getElementById('x');");let before=(format!("{:?}",d.nodes),p.state.retained,p.state.dom_commits);p.begin_job();assert!(p.runtime.execute(&format!("x.type='{kind}';"),&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err());assert_eq!((format!("{:?}",d.nodes),p.state.retained,p.state.dom_commits),before);run(&mut d,&mut f,&mut p,"if(x.type!=='text'||x.value!=='Seed')throw 'unchanged refused mode';x.type='password';if(x.type!=='password')throw 'fresh admitted transition';");
+ for kind in ["hidden","checkbox","radio","file","number","submit","button","reset","image","date","color"]{
+  let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var x=document.getElementById('x');");let before=(format!("{:?}",d.nodes),p.state.retained,p.state.dom_commits);p.begin_job();assert!(p.runtime.execute(&format!("x.type='{kind}';"),&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err(),"{kind}");assert_eq!((format!("{:?}",d.nodes),p.state.retained,p.state.dom_commits),before,"{kind}");run(&mut d,&mut f,&mut p,&format!("if(x.type!=='text'||x.value!=='Seed')throw 'unchanged refused mode {kind}';x.type='password';if(x.type!=='password')throw 'fresh admitted transition after {kind}';"));
  }
 }

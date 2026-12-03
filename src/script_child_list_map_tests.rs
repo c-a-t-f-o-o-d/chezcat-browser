@@ -10,10 +10,30 @@ fn execute(page:&mut Page,doc:&mut Document,forms:&mut Forms,source:&str)->Value
 }
 #[test]
 fn browser_child_list_index_retains_seventy_thousand_real_sameobject_lists_with_actual_backing() {
+    fn add_usage(page:&Page,totals:&mut [usize;5]) {
+        let limits=crate::javascript::limits::BROWSER;
+        let (steps,copies,regexp)=page.runtime.job_usage();
+        let charges=[steps,copies,regexp,limits.host_work.checked_sub(page.state.host_work).unwrap(),limits.copy_bytes.checked_sub(page.state.copy_work).unwrap()];
+        let allowances=[limits.steps,limits.copy_bytes,limits.regexp_work,limits.host_work,limits.copy_bytes];
+        let names=["runtime steps","runtime copy bytes","regexp work","host operations","host copy bytes"];
+        for index in 0..totals.len() {
+            totals[index]=totals[index].checked_add(charges[index]).expect("Aggregate child-list work overflow");
+            assert!(totals[index]<=allowances[index],"Aggregate {} exceeded the browser job allowance: {}",names[index],totals[index]);
+        }
+    }
     let(mut doc,mut forms,mut page)=page(&format!("<html><body>{}</body></html>","<div></div>".repeat(70000)));
-    execute(&mut page,&mut doc,&mut forms,"var all=document.querySelectorAll('div'),last;if(all.length!==70000)throw 'loaded tree';");
+    execute(&mut page,&mut doc,&mut forms,"var all=document.querySelectorAll('div'),first,last;if(all.length!==70000)throw 'loaded tree';");
     let baseline=page.state.retained;let records=page.state.node_lists.capacity()*size_of::<queries::NodeList>();
-    execute(&mut page,&mut doc,&mut forms,"for(var i=0;i<all.length;i++){last=all[i].childNodes;if(last.length!==0||last!==all[i].childNodes)throw 'real SameObject';}");
+    // Measure retained identity/backing across jobs, not host throughput in one
+    // wall-clock interval. Production budgets and aggregate work stay unchanged.
+    let mut totals=[0usize;5];
+    for start in (0..70000).step_by(1000) {
+        let end=start+1000;
+        execute(&mut page,&mut doc,&mut forms,&format!("for(var i={start};i<{end};i++){{last=all[i].childNodes;if(i===0)first=last;if(last.length!==0||last!==all[i].childNodes)throw 'real SameObject';}}"));
+        add_usage(&page,&mut totals);
+    }
+    execute(&mut page,&mut doc,&mut forms,"if(first!==all[0].childNodes||first.length!==0||last!==all[69999].childNodes)throw 'retained SameObject';");
+    add_usage(&page,&mut totals);
     assert_eq!(page.state.dom.child_lists.len(),70000);
     assert_eq!(page.state.node_lists.len(),70001);
     assert_eq!(page.state.retained,baseline+page.state.dom.child_lists.storage_bytes()+page.state.node_lists.capacity()*size_of::<queries::NodeList>()-records);

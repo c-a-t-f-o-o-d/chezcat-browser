@@ -187,11 +187,12 @@ class Guards(unittest.TestCase):
         self.assertEqual(package.git('rev-list','--parents','-n','1','HEAD').decode().split(),[commit])
         folder=self.root/'results/actual-parentless';folder.mkdir(parents=True)
         runtime=folder/'runtime.zip';source=folder/'source.zip'
-        with contextlib.redirect_stdout(io.StringIO()):
+        with contextlib.redirect_stdout(io.StringIO()),patch.object(package,'verified',wraps=package.verified) as verification:
             for path,extra in [(runtime,[]),(source,['--source'])]:
                 with patch('sys.argv',['build_release_bundle.py',*extra,'--output',str(path),'--tag','v0.78.0','--approved-license-sha256',approved]):
                     self.assertEqual(package.main(),0)
                 self.assertEqual(path.with_suffix('.zip.sha256').read_text().split()[0],hashlib.sha256(path.read_bytes()).hexdigest())
+            self.assertEqual(verification.call_count,1)
         payload,checks=distribution.validate_archives(runtime,source,'v0.78.0',commit,approved)
         self.assertTrue(all(checks.values()))
         self.assertEqual(payload['LICENSE_SCOPE.md'],files['LICENSE_SCOPE.md'])
@@ -199,9 +200,71 @@ class Guards(unittest.TestCase):
         source_payload=distribution.archive_payload(source,'ChezCat-source')
         self.assertEqual(source_payload['SOURCE_REVISION'].strip(),commit.encode())
         self.assertEqual(source_payload['LICENSE'],files['LICENSE'])
+        self.assertEqual(source_payload['Run.cmd'],files['Run.cmd'].replace(b'\n',b'\r\n'))
+        self.assertEqual(payload['Run.cmd'],files['Run.cmd'])
         self.assertNotIn('ChezCat.exe',source_payload)
         self.assertNotIn('notices/__pycache__/private.pyc',source_payload)
         self.assertEqual(package.git('status','--porcelain'),b'')
+
+    def test_committed_blob_batch_reads_exact_distinct_objects_and_refuses_other_types(self):
+        shared=b'Owned repeated committed payload.\n';binary=b'\0\n\xffOwned binary fixture\r\n'
+        _,commit=self.fixture(extra_files={'pages/a.dat':shared,'pages/b.dat':shared,'pages/bytes.dat':binary})
+        entries=package.tree(commit);a=entries['pages/a.dat'][2];b=entries['pages/b.dat'][2];raw=entries['pages/bytes.dat'][2]
+        self.assertEqual(a,b)
+        with patch.object(package.subprocess,'Popen',wraps=package.subprocess.Popen) as processes:
+            contents=package.blobs([a,b,raw])
+        self.assertEqual(contents,{a:shared,raw:binary})
+        self.assertEqual(sum(call.args[0]==['git','cat-file','--batch'] for call in processes.call_args_list),1)
+        for oid in [commit,'0'*40]:
+            with self.subTest(oid=oid),self.assertRaisesRegex(ValueError,'framing or type'):
+                package.blobs([oid])
+        with patch.object(package,'MAX_BYTES',len(shared)+len(binary)-1),self.assertRaisesRegex(ValueError,'finite byte allowance'):
+            package.blobs([a,raw])
+        # A fresh operation still verifies the same immutable bytes.
+        self.assertEqual(package.blob(raw),binary)
+
+    def test_committed_blob_framing_and_size_refuse_before_publication(self):
+        oid='1'*40;header=oid.encode()+b' blob '
+        self.assertEqual(package._read_blob(io.BytesIO(header+b'0\n\n'),oid,0),b'')
+        self.assertEqual(package._read_blob(io.BytesIO(header+b'3\n\0\n\xff\n'),oid,3),b'\0\n\xff')
+        invalid=[b'2'*40+b' blob 1\nx\n',oid.encode()+b' tree 1\nx\n',
+                 header+b'-1\n',header+b'01\nx\n',header+b'1',header+b'1'*128+b'\n',
+                 header+b'3\nx\n',header+b'1\nx!',header+b'0\n']
+        for payload in invalid:
+            with self.subTest(payload=payload[:60]),self.assertRaises(ValueError):
+                package._read_blob(io.BytesIO(payload),oid,1024)
+        with self.assertRaisesRegex(ValueError,'finite byte allowance'):
+            package._read_blob(io.BytesIO(header+b'3\nabc\n'),oid,2)
+        with patch.object(package,'MAX_BYTES',2),self.assertRaisesRegex(ValueError,'finite byte allowance'):
+            package._read_blob(io.BytesIO(header+b'3\nabc\n'),oid,3)
+
+    def test_runtime_packaging_refuses_hidden_source_change_after_verification(self):
+        files,_=self.fixture();approved=hashlib.sha256(files['LICENSE']).hexdigest()
+        subprocess.run(['git','update-index','--assume-unchanged','Cargo.toml'],cwd=self.root,check=True)
+        read=package.blobs
+        def change_after_batch(oids):
+            selected=list(oids);contents=read(selected)
+            if len(selected)>1:self.write('Cargo.toml',files['Cargo.toml']+b'# controlled concurrent change\n')
+            return contents
+        output=self.root/'results/concurrent-source.zip'
+        argv=['build_release_bundle.py','--output',str(output),'--tag','v0.78.0','--approved-license-sha256',approved]
+        with patch('sys.argv',argv),patch.object(package,'blobs',side_effect=change_after_batch),self.assertRaisesRegex(ValueError,'Source changed during packaging'):
+            package.main()
+        self.assertFalse(output.exists())
+
+    def test_runtime_packaging_refuses_executable_change_after_payload_read(self):
+        files,_=self.fixture();approved=hashlib.sha256(files['LICENSE']).hexdigest()
+        identify=package.capture_tests.source_identity;calls=0
+        def change_after_payload(root):
+            nonlocal calls
+            source=identify(root);calls+=1
+            if calls==2:self.write('ChezCat.exe',b'Controlled concurrent executable change; never executed.')
+            return source
+        output=self.root/'results/concurrent-executable.zip'
+        argv=['build_release_bundle.py','--output',str(output),'--tag','v0.78.0','--approved-license-sha256',approved]
+        with patch('sys.argv',argv),patch.object(package.capture_tests,'source_identity',side_effect=change_after_payload),self.assertRaisesRegex(ValueError,'Executable changed during packaging'):
+            package.main()
+        self.assertFalse(output.exists())
     def test_private_tracked_report_is_refused_before_packaging(self):
         files,_=self.fixture(private_path='docs/LOCAL_NOTES.md')
         with self.assertRaisesRegex(ValueError,'Unapproved publication path'):
@@ -343,6 +406,15 @@ class Guards(unittest.TestCase):
         self.archive(changed,'ChezCat-source',{**source_payload,'unintended.txt':b'Controlled extra source payload.'})
         with self.assertRaisesRegex(ValueError,'Source archive paths or payload bytes'):
             distribution.validate_archives(runtime,changed,'v0.78.0',commit,approved)
+        changed_bytes=source.with_name('changed-source.zip')
+        self.archive(changed_bytes,'ChezCat-source',{**source_payload,'README.md':b'Controlled changed source bytes.'})
+        with self.assertRaisesRegex(ValueError,'Source archive paths or payload bytes'):
+            distribution.validate_archives(runtime,changed_bytes,'v0.78.0',commit,approved)
+        changed_runtime=runtime.with_name('changed-runtime.zip');changed_payload={**payload,'README.md':b'Controlled changed runtime bytes.'}
+        identity=json.loads(payload['build-info.json']);identity['files']['README.md']=hashlib.sha256(changed_payload['README.md']).hexdigest()
+        changed_payload['build-info.json']=json.dumps(identity).encode();self.archive(changed_runtime,'ChezCat',changed_payload)
+        with self.assertRaisesRegex(ValueError,'Runtime payload differs from committed bytes'):
+            distribution.validate_archives(changed_runtime,source,'v0.78.0',commit,approved)
         for key,value in [('source_commit','0'*40),('license_scope','source-ancestry')]:
             with self.subTest(field=key):
                 identity=json.loads(payload['build-info.json']);identity[key]=value
@@ -377,6 +449,7 @@ class Guards(unittest.TestCase):
         (child/'SOURCE_REVISION').write_text('a'*40+'\n')
         with patch.object(verification,'ROOT',child):self.assertEqual(verification.git_state(),('a'*40,None))
         with patch.object(package,'ROOT',child),self.assertRaisesRegex(ValueError,'exact Git root'):package.git('rev-parse','HEAD')
+        with patch.object(package,'ROOT',child),self.assertRaisesRegex(ValueError,'exact Git root'):package.blobs(['0'*40])
     def test_hidden_index_edit_cannot_claim_committed_source(self):
         _,commit=self.fixture()
         subprocess.run(['git','update-index','--assume-unchanged','Cargo.toml'],cwd=self.root,check=True)

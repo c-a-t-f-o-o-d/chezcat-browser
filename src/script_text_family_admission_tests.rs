@@ -46,9 +46,19 @@ fn native_text_family_admission_refusal_publishes_no_control_and_recovers(){
  }
 }
 #[test]
+fn native_text_family_admission_email_url_type_first_admits_native_editor(){
+ for(kind,value,state)in[("email","a@example.test",forms::TextInputState::Email{multiple:false}),("url","https://example.test/path",forms::TextInputState::Url)]{
+  let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var x=document.createElement('input');x.id='fresh';var initialType=x.type;");let x=node(&d,"fresh");assert!(!f.controls.contains_key(&x),"{kind}");
+  run(&mut d,&mut f,&mut p,&format!("x.type='{kind}';if(x.type!=='{kind}')throw 'direct type admission {kind}';"));
+  let c=&f.controls[&x];assert_eq!((c.kind,c.text_state,c.password,c.dirty_value),(Kind::Text,state,false,false),"{kind}");
+  run(&mut d,&mut f,&mut p,&format!(r#"x.value=' \t{value}\r\n ';if(x.value!=='{value}')throw 'admitted editor sanitation {kind}';"#));
+  assert_eq!(f.controls[&x].value.text(),value,"{kind}");assert!(f.controls[&x].dirty_value,"{kind}");
+ }
+}
+#[test]
 fn native_text_family_admission_other_input_states_remain_refused(){
- for kind in ["file","email","url","number","range","color","date","submit","button"]{
-  let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var x=document.createElement('input');x.id='fresh';var initialType=x.type;");let x=node(&d,"fresh");let before=(format!("{:?}",d.nodes),p.state.retained,p.state.dom_commits,f.controls.len());p.begin_job();assert!(p.runtime.execute(&format!("x.type='{kind}';"),&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err());assert_eq!((format!("{:?}",d.nodes),p.state.retained,p.state.dom_commits,f.controls.len()),before);assert!(!f.controls.contains_key(&x));
-  run(&mut d,&mut f,&mut p,"x.type='password';if(x.type!=='password')throw 'fresh valid admission';");assert!(f.controls[&x].password);
+ for kind in ["file","number","range","color","date","submit","button"]{
+  let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var x=document.createElement('input');x.id='fresh';var initialType=x.type;");let x=node(&d,"fresh");let before=(format!("{:?}",d.nodes),p.state.retained,p.state.dom_commits,f.controls.len());p.begin_job();assert!(p.runtime.execute(&format!("x.type='{kind}';"),&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err(),"{kind}");assert_eq!((format!("{:?}",d.nodes),p.state.retained,p.state.dom_commits,f.controls.len()),before,"{kind}");assert!(!f.controls.contains_key(&x),"{kind}");
+  run(&mut d,&mut f,&mut p,&format!("x.type='password';if(x.type!=='password')throw 'fresh valid admission after {kind}';"));assert!(f.controls[&x].password,"{kind}");
  }
 }

@@ -380,6 +380,8 @@ def main(argv=None):
     parser.add_argument("--toolchain", default="stable")
     parser.add_argument("--print-target-dir", action="store_true", help="Print the validated Cargo output location without building/testing.")
     parser.add_argument("--timeout-seconds", type=int, default=600)
+    parser.add_argument("--no-serial", action="store_true",
+                        help="Retain a normal failure without automatically rerunning the suite with one worker.")
     args = parser.parse_args(argv)
     if args.print_target_dir:
         print(cargo_target_dir(ROOT))
@@ -390,7 +392,10 @@ def main(argv=None):
         parser.error("--timeout-seconds must be 15..1800")
     run = verification_root(ROOT) / "windows-tests" / (
         datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ") + "-" + uuid.uuid4().hex[:8])
-    result = capture(ROOT, run, commands(args.toolchain, cargo_target_dir(ROOT)), args.timeout_seconds)
+    plan = commands(args.toolchain, cargo_target_dir(ROOT))
+    if args.no_serial:
+        plan = [(name, command) for name, command in plan if name != "serial"]
+    result = capture(ROOT, run, plan, args.timeout_seconds)
     print("\n" + (run / "summary.txt").read_text(encoding="utf-8"))
     print("Results: " + str(run))
     return 0 if result["normal_test_gate_passed"] else 1

@@ -1,5 +1,6 @@
 """Focused publication boundary controls; no personal deny list or network."""
 import os
+import json
 from pathlib import Path
 import struct
 import subprocess
@@ -126,6 +127,47 @@ class PublicationControls(unittest.TestCase):
                 subprocess.run(['git',*args],cwd=root,env=env,check=True,capture_output=True)
             with patch.object(publication,'ROOT',root),self.assertRaisesRegex(ValueError,'noreply'):
                 publication.check_metadata('HEAD')
+
+    def test_history_receipt_reuse_is_local_and_removed_private_payload_still_refuses(self):
+        with tempfile.TemporaryDirectory(prefix='chezcat-receipt-history-') as folder:
+            root=Path(folder);(root/'pages').mkdir()
+            (root/'LICENSE_SCOPE.md').write_bytes(b'# Fixture scope\n\nScope: containing-source-revision\n')
+            (root/'SOURCE_REVISION').write_bytes(b'$Format:%H$\n')
+            shared=b'{"kind":"owned public reference"}\n'
+            (root/'pages/a.json').write_bytes(shared);(root/'pages/b.json').write_bytes(shared)
+            env=dict(os.environ,GIT_AUTHOR_NAME='Controlled fixture',GIT_COMMITTER_NAME='Controlled fixture',
+                     GIT_AUTHOR_EMAIL='fixture@example.test',GIT_COMMITTER_EMAIL='fixture@example.test')
+            subprocess.run(['git','init','-q'],cwd=root,env=env,check=True,capture_output=True)
+            def commit():
+                for args in [('add','.'),('-c','commit.gpgsign=false','commit','--allow-empty','-qm','Owned receipt-history fixture')]:
+                    subprocess.run(['git',*args],cwd=root,env=env,check=True,capture_output=True)
+                return subprocess.check_output(['git','rev-parse','HEAD'],cwd=root,text=True).strip()
+            commit();(root/'README.md').write_bytes(b'Owned current documentation.\n');commit();accepted=commit()
+            inspect=publication.check_receipt_payload;seen=[]
+            def observe(data):seen.append(data);return inspect(data)
+            with patch.object(publication,'ROOT',root),patch.object(publication,'check_receipt_payload',side_effect=observe):
+                self.assertTrue(publication.check(accepted));self.assertEqual(seen.count(shared),1)
+                self.assertTrue(publication.check(accepted));self.assertEqual(seen.count(shared),2)
+                receipt={key:'controlled private fixture' for key in publication.RECEIPT_FIELDS}
+                private=root/'pages/private.json';private.write_bytes(json.dumps(receipt).encode());commit()
+                private.unlink();removed=commit()
+                with self.assertRaisesRegex(ValueError,'Private license acceptance receipt'):
+                    publication.check(removed)
+
+    def test_receipt_reuse_preserves_snapshot_limits_and_bounded_cache(self):
+        first=b'1'*40;second=b'2'*40;checked={first:2}
+        with patch.object(publication,'MAX_RECEIPT_SCAN_FILES',0),self.assertRaisesRegex(ValueError,'finite allowance'):
+            publication._check_receipt_objects({first:2},checked)
+        with patch.object(publication,'MAX_RECEIPT_SCAN_BYTES',1),self.assertRaisesRegex(ValueError,'finite allowance'):
+            publication._check_receipt_objects({first:2},checked)
+        with self.assertRaisesRegex(ValueError,'size changed'):
+            publication._check_receipt_objects({first:3},checked)
+        payload=second+b' blob 2\n{}\n'
+        with patch.object(publication,'MAX_RECEIPT_SCAN_FILES',1),patch.object(publication.subprocess,'check_output',return_value=payload) as batch:
+            self.assertTrue(publication._check_receipt_objects({second:2},checked))
+            self.assertTrue(publication._check_receipt_objects({second:2},checked))
+            self.assertEqual(batch.call_count,2)
+        self.assertEqual(checked,{first:2})
 
 
 class BrandingAssetControls(unittest.TestCase):
