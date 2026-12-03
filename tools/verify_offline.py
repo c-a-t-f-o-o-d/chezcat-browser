@@ -108,7 +108,9 @@ def main():
        ('normal',[sys.executable,'tools/capture_tests.py','--toolchain','1.99.1']),
        ('release',['rustup','run','1.99.1','cmd.exe','/d','/c','Build.cmd']),
        ('pe',[sys.executable,'tools/check_windows_pe.py','--output',str(folder/'pe.json')])]:
-        row=run(label,argv,900);runs.append(row)
+        # Native capture bounds each child stage and must retain its final
+        # evidence even when normal failure requires serial diagnostics.
+        row=run(label,argv,None if label=='normal' else 900);runs.append(row)
         if row['state']!='completed' or row['exit_code']!=0:
             capture_tests.write_json(folder/'verification.json',{'passed':False,'source_commit':initial_commit,'runs':runs,'source_before':before});return 1
     expected_exe=capture_tests.sha256(ROOT/'ChezCat.exe')

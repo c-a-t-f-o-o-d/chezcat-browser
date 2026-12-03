@@ -185,15 +185,27 @@ class CaptureTests(unittest.TestCase):
         self.assertTrue(log.exists())
         self.assertEqual(row['sha256'], runner.sha256(log))
 
+    def test_child_result_is_retained_without_an_aggregate_deadline(self):
+        for case, state, exit_code in [('pass', 'completed', 0), ('failure', 'failed', 101)]:
+            with self.subTest(case=case):
+                log = self.root / (case + '.log')
+                row = runner.execute(self.command(case), log, self.root, None)
+                self.assertEqual(row['state'], state)
+                self.assertEqual(row['exit_code'], exit_code)
+                self.assertEqual(row['sha256'], runner.sha256(log))
+                self.assertEqual(row['bytes'], log.stat().st_size)
+                self.assertEqual(runner.analyze(log)['complete_success_summary'], case == 'pass')
+
     def test_output_limit_cannot_hide_a_success(self):
         log = self.root / 'large.log'
         code = "import os; os.write(1,b'x'*16384)"
-        with patch.object(runner, 'MAX_LOG_BYTES', 1024):
-            row = runner.execute([sys.executable, '-c', code], log, self.root, 20)
-            analysis = runner.analyze(log)
-        self.assertEqual(row['state'], 'output_limit')
-        self.assertTrue(analysis['analysis_truncated'])
-        self.assertFalse(analysis['complete_success_summary'])
+        for timeout in (20, None):
+            with self.subTest(timeout=timeout), patch.object(runner, 'MAX_LOG_BYTES', 1024):
+                row = runner.execute([sys.executable, '-c', code], log, self.root, timeout)
+                analysis = runner.analyze(log)
+                self.assertEqual(row['state'], 'output_limit')
+                self.assertTrue(analysis['analysis_truncated'])
+                self.assertFalse(analysis['complete_success_summary'])
 
     def test_empty_filtered_ignored_or_inconsistent_summaries_are_not_a_gate(self):
         log = self.root / 'summary.log'
