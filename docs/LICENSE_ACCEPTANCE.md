@@ -34,8 +34,9 @@ The build/headless tool must not silently select acceptance. An authorized
 organization representative can accept for a covered deployment and its automated
 builds/tests without collecting every employee's identity. An independent IT
 contractor still accepts for its own permitted engagement under section 3.3.
-Document the actual command in BUILDING.md once implemented; this policy alone
-does not establish that a particular build contains the controls.
+The [build guide](BUILDING.md#license-receipts-and-command-line-use) documents the
+implemented commands and receipt selection. This policy alone does not establish
+that a particular build contains the controls.
 
 ## Local receipt and changes
 
