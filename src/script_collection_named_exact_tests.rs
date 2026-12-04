@@ -2,6 +2,39 @@
 use super::*;
 
 #[test]
+fn collection_indexed_set_supported_readonly_data_ignores_receiver_and_prototype(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var owner=document.implementation.createHTMLDocument('owner'),a=owner.createElement('p');owner.body.appendChild(a);var list=owner.body.children,calls=0,r={},value={toString:function(){throw 'value coerced';}};Object.defineProperty(r,'0',{set:function(){calls++;throw 'receiver setter';}});Object.defineProperty(HTMLCollection.prototype,'0',{set:function(){calls++;throw 'prototype setter';},configurable:true});var proxy=new Proxy({}, {getOwnPropertyDescriptor:function(){calls++;throw 'receiver trap';},defineProperty:function(){calls++;throw 'receiver define';}});for(var receiver of [list,r,proxy,null,undefined,7])if(Reflect.set(list,'0',value,receiver)!==false)throw 'readonly index';delete HTMLCollection.prototype[0];if(calls||list[0]!==a)throw 'readonly callback or mutation';
+"#);}
+#[test]
+fn collection_indexed_set_unsupported_prototype_setter_keeps_actual_receiver_and_abrupt(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var owner=document.implementation.createHTMLDocument('owner'),list=owner.body.children,P=HTMLCollection.prototype,calls=0,seen,value={},r={};Object.defineProperty(P,'9',{set:function(v){'use strict';calls++;seen=this;if(v!==value)throw 'setter value';return false;},configurable:true});for(var receiver of [list,r,null,undefined,7]){if(Reflect.set(list,'9',value,receiver)!==true||seen!==receiver)throw 'indexed setter receiver';}if(calls!==5||Object.hasOwn(r,'9'))throw 'setter calls';delete P[9];var marker={},caught;Object.defineProperty(P,'9',{set:function(){throw marker;},configurable:true});try{Reflect.set(list,'9',value,r);}catch(e){caught=e;}delete P[9];if(caught!==marker)throw 'indexed setter abrupt';
+"#);}
+#[test]
+fn collection_indexed_set_ordinary_data_receiver_and_native_receiver_definition_refusal(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var owner=document.implementation.createHTMLDocument('owner'),a=owner.createElement('p');owner.body.appendChild(a);a.id='9';var list=owner.body.children,r={},value={};if(Reflect.set(list,'9',value,r)!==true||r[9]!==value||list[9]!==undefined)throw 'unsupported index ordinary receiver';var descriptor=Object.getOwnPropertyDescriptor(r,'9');if(!descriptor.writable||!descriptor.enumerable||!descriptor.configurable)throw 'receiver flags';for(var key of ['0','9','4294967294']){if(Reflect.set({},key,value,list)!==false)throw 'native index receiver';}if(Reflect.set(list,'9',value)!==false||Reflect.set(list,'9',value,null)!==false||Reflect.set(list,'9',value,undefined)!==false||list[0]!==a||list[9]!==undefined)throw 'invalid indexed data receiver';
+"#);}
+#[test]
+fn collection_indexed_set_conversion_once_live_support_and_canonical_boundaries(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var owner=document.implementation.createHTMLDocument('owner'),a=owner.createElement('p');owner.body.appendChild(a);var list=owner.body.children,r={},calls=0,key={toString:function(){calls++;owner.body.removeChild(a);return '0';}};if(Reflect.set(list,key,7,r)!==true||calls!==1||r[0]!==7)throw 'converted live removal';var add={toString:function(){owner.body.appendChild(a);return '0';}};if(Reflect.set(list,add,9,r)!==false||r[0]!==7||list[0]!==a)throw 'converted live insertion';var marker={},caught;try{Reflect.set(list,{toString:function(){a.id='committed';throw marker;}},11,r);}catch(e){caught=e;}if(caught!==marker||a.id!=='committed'||r[0]!==7)throw 'setter key abrupt effects';for(var name of ['01','4294967295','-1']){var ordinary={};if(Reflect.set({},name,13,ordinary)!==true||ordinary[name]!==13)throw 'ordinary nonindex control';}
+"#);}
+#[test]
+fn collection_indexed_set_native_work_copy_deadline_refusal_and_fresh_recovery(){
+ for mode in 0..3{let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var owner=document.implementation.createHTMLDocument('owner'),a=owner.createElement('p');owner.body.appendChild(a);var list=owner.body.children,r={};");p.begin_job();let before=(format!("{:?}",d.nodes),p.state.dom_commits);if mode==0{p.state.host_work=0;}else if mode==1{p.state.copy_work=0;}else{p.state.execution_deadline=Some(Instant::now());}let error=p.runtime.execute("Reflect.set(list,'0',7,r);",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap_err();assert!(error.contains(if mode==2{"computation time"}else{"work"}),"{error}");assert_eq!((format!("{:?}",d.nodes),p.state.dom_commits),before);p.state.execution_deadline=None;p.begin_job();run(&mut d,&mut f,&mut p,"if(Reflect.set(list,'0',7,r)!==false||Object.hasOwn(r,'0')||list[0]!==a)throw 'fresh indexed Set recovery';");}
+}
+#[test]
+fn collection_indexed_set_saved_child_and_foreign_receiver_guards(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var frame=document.createElement('iframe');frame.hidden=true;document.body.appendChild(frame);var w=frame.contentWindow,write=w.Function('list','key','value','r','return Reflect.set(list,key,value,r);'),owner=document.implementation.createHTMLDocument('owner'),a=owner.createElement('p');owner.body.appendChild(a);var list=owner.body.children,r={},calls=0;if(write(list,'0',7,r)!==false)throw 'same origin indexed Set';Object.defineProperty(HTMLCollection.prototype,'9',{configurable:true,set:function(){calls++;}});");
+ p.set_location(&crate::navigation::address("https://foreign-collection.test/source",&crate::navigation::Location::home()).unwrap());for source in ["write(list,'0',7,r);","Reflect.set(list,'0',7,w);","Reflect.set(list,'9',7,w);","Reflect.set({},'9',7,w);"]{p.begin_job();let before=(format!("{:?}",d.nodes),p.state.dom_commits);let error=p.runtime.execute(source,&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap_err();assert!(error.contains("origin")||error.contains("Security"),"{error}");assert_eq!((format!("{:?}",d.nodes),p.state.dom_commits),before);}
+ p.set_location(&crate::navigation::address("https://named-collection.test/source",&crate::navigation::Location::home()).unwrap());p.begin_job();run(&mut d,&mut f,&mut p,"if(calls||write(list,'0',7,r)!==false||list[0]!==a)throw 'indexed Set origin recovery';delete HTMLCollection.prototype[9];");
+}
+
+
+
+#[test]
 fn collection_indexed_definition_single_data_and_accessors_reject_with_typeerror(){
  let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
 var owner=document.implementation.createHTMLDocument('owner'),a=owner.createElement('p');owner.body.appendChild(a);var list=owner.body.children,calls=0;
