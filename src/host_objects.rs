@@ -1468,12 +1468,18 @@ impl Runtime {
         name: &str,
         host: &mut dyn Host,
     ) -> Result<Option<Ordinary>,Fault> {
-        // A collection's ordinary own descriptor remains authoritative when a
-        // later live native name uses the same scalar key (read/write/delete).
+        // Ordinary own and inherited properties hide live native names.
+        // Validate even when an existing backing object can satisfy the read.
         if host.named_units_prototype_first(handle) && super::property_index(name).is_none(){
+            self.validate_native_access(handle,host)?;
             if let Some(backing)=self.symbol_backing(&Value::Host(handle),host)?{
-                if self.owns_property(self.ordinary_id(backing)?,name)?{return Ok(Some(backing));}
+                let id=self.ordinary_id(backing)?;
+                if self.owns_property(id,name)?{return Ok(Some(backing));}
+                if let Some(prototype)=self.objects[id].prototype {
+                    if self.property_dispatch_owner(prototype,name)?.is_some(){return Ok(Some(backing));}
+                }
             }
+            return Ok(None);
         }
         if name=="location" {
             if let Some(slot)=self.document_location_slot(handle,host)? {return Ok(Some(slot));}
@@ -1505,6 +1511,10 @@ impl Runtime {
                 &Value::Host(handle),
                 host,
             );
+        }
+        if host.named_units_prototype_first(handle) && super::property_index(name).is_none(){
+            let value=self.collection_scalar_native(handle,name,host)?;
+            return self.checked_value(value);
         }
         if let Some(method) = host.method(handle, name) {
             // An opted-in method's owner/origin remains authoritative even
@@ -1587,6 +1597,12 @@ impl Runtime {
         host: &mut dyn Host,
     ) -> Result<(), Fault> {
         self.reject_foreign_window(&Value::Host(handle), host)?;
+        if host.named_units_prototype_first(handle) && super::property_index(&name).is_none(){
+            self.validate_native_access(handle,host)?;
+            let backing=self.symbol_backing(&Value::Host(handle),host)?
+                .ok_or_else(||Fault::new("Native collection backing is unavailable."))?;
+            return self.assign_ordinary_property_with_receiver(backing,name,value,Value::Host(handle),host);
+        }
         if let Some(object) = self.host_ordinary(handle, &name, host)? {
             return self.assign_ordinary_property_with_receiver(
                 object,
