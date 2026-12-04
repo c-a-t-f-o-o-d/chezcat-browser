@@ -6,7 +6,7 @@ impl Bridge<'_> {
     }
     pub(super) fn attribute_method_member(&self,object:u32,property:&str)->bool{
         if matches!(property,"hasAttributes"|"getAttributeNames"|"hasAttributeNS"|"getAttributeNS"|"getAttribute"|"hasAttribute"){return self.has_attributes_receiver(object);}
-        matches!(property,"getAttributeNS"|"hasAttributeNS"|"getAttributeNodeNS"|"setAttributeNS"|"removeAttributeNS"|"getAttribute"|"getAttributeNode"|"getAttributeNames"|"hasAttributes"|"hasAttribute"|"removeAttribute"|"setAttribute")&&self.attribute_names_receiver(object)
+        matches!(property,"getAttributeNS"|"hasAttributeNS"|"getAttributeNodeNS"|"setAttributeNS"|"removeAttributeNS"|"getAttribute"|"getAttributeNode"|"getAttributeNames"|"hasAttributes"|"hasAttribute"|"removeAttribute"|"setAttribute"|"toggleAttribute")&&self.attribute_names_receiver(object)
     }
     pub(super) fn has_attributes_receiver(&self,object:u32)->bool {
         self.attribute_names_receiver(object)||self.frame_traversal_node_type(object)==Some(1)
