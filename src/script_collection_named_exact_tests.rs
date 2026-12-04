@@ -1,6 +1,39 @@
 //! Exact HTMLCollection named lookup through real native collections.
 use super::*;
 #[test]
+fn collection_bulk_definition_mixed_keys_accessors_and_return_identity(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var owner=document.implementation.createHTMLDocument('owner'),a=owner.createElement('p');owner.body.appendChild(a);var list=owner.body.children,raw='B\ud800z',symbol=Symbol('bulk'),calls=0,defs={first:{value:7,writable:true,enumerable:true,configurable:true},access:{get:function(){if(this!==list)throw 'bulk receiver';calls++;return 9;},configurable:true}};defs[raw]={value:8,configurable:true};defs[symbol]={value:10,configurable:true};
+if(Object.defineProperties(list,defs)!==list||list.first!==7||list[raw]!==8||list[symbol]!==10||calls!==0)throw 'bulk mixed keys';var desc=Object.getOwnPropertyDescriptor(list,'access');if(typeof desc.get!=='function'||desc.enumerable||!desc.configurable||calls!==0||list.access!==9||calls!==1)throw 'bulk accessor';if(!Object.getOwnPropertyDescriptor(list,'first').enumerable||!Object.hasOwn(list,raw))throw 'bulk ordinary flags';
+"#);}
+#[test]
+fn collection_bulk_definition_converts_all_before_apply_and_keeps_prior_commits(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var owner=document.implementation.createHTMLDocument('owner'),a=owner.createElement('p');owner.body.appendChild(a);a.id='named';var list=owner.body.children,order='',defs={get first(){order+='a';return {get value(){order+='b';return 7;},enumerable:true,configurable:true};},get named(){if(Object.hasOwn(list,'first'))throw 'applied before collected';order+='c';return {get value(){order+='d';return 8;}};}},caught;
+try{Object.defineProperties(list,defs);}catch(e){caught=e;}if(!(caught instanceof TypeError)||order!=='abcd'||list.first!==7||Object.getOwnPropertyDescriptor(list,'named').value!==a)throw 'ordered partial application';
+"#);}
+#[test]
+fn collection_bulk_definition_abrupt_collection_keeps_author_effects_without_application(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var owner=document.implementation.createHTMLDocument('owner'),a=owner.createElement('p');owner.body.appendChild(a);var list=owner.body.children,marker={},caught,defs={first:{value:7},second:{get enumerable(){a.id='committed';throw marker;}}};try{Object.defineProperties(list,defs);}catch(e){caught=e;}if(caught!==marker||a.id!=='committed'||Object.hasOwn(list,'first')||Object.hasOwn(list,'second'))throw 'abrupt collect transaction';
+"#);}
+#[test]
+fn collection_bulk_definition_live_native_recheck_and_existing_ordinary_update(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var owner=document.implementation.createHTMLDocument('owner'),a=owner.createElement('p');owner.body.appendChild(a);var list=owner.body.children,calls=0,caught;try{Object.defineProperties(list,{introduced:{get value(){calls++;a.id='introduced';return 7;}}});}catch(e){caught=e;}if(!(caught instanceof TypeError)||calls!==1||Object.getOwnPropertyDescriptor(list,'introduced').value!==a)throw 'live definition refusal';
+Object.defineProperty(list,'author',{value:3,writable:true,configurable:true});a.id='author';Object.defineProperties(list,{author:{value:4}});if(list.author!==4||Object.getOwnPropertyDescriptor(list,'author').value!==4)throw 'existing own bulk update';
+"#);}
+#[test]
+fn collection_bulk_definition_work_copy_deadline_refusal_and_recovery(){
+ for mode in 0..3{let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var owner=document.implementation.createHTMLDocument('owner'),a=owner.createElement('p');owner.body.appendChild(a);var list=owner.body.children,defs={author:{value:7,configurable:true}};");p.begin_job();let before=(format!("{:?}",d.nodes),p.state.dom_commits);if mode==0{p.state.host_work=0;}else if mode==1{p.state.copy_work=0;}else{p.state.execution_deadline=Some(Instant::now());}let error=p.runtime.execute("Object.defineProperties(list,defs)",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap_err();assert!(error.contains(if mode==2{"computation time"}else{"work"}),"{error}");assert_eq!((format!("{:?}",d.nodes),p.state.dom_commits),before);p.state.execution_deadline=None;p.begin_job();run(&mut d,&mut f,&mut p,"if(Object.hasOwn(list,'author'))throw 'failed bulk leaked';Object.defineProperties(list,defs);if(list.author!==7)throw 'bulk recovery';");}
+}
+#[test]
+fn collection_bulk_definition_saved_child_owner_refusal_and_recovery(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var frame=document.createElement('iframe');frame.hidden=true;document.body.appendChild(frame);var saved=frame.contentWindow.Object.defineProperties,owner=document.implementation.createHTMLDocument('owner'),a=owner.createElement('p');owner.body.appendChild(a);var list=owner.body.children,calls=0,defs={get author(){calls++;return {value:7,writable:true,configurable:true};}};saved(list,defs);if(list.author!==7||calls!==1)throw 'same origin bulk';");
+ p.set_location(&crate::navigation::address("https://foreign-collection.test/source",&crate::navigation::Location::home()).unwrap());p.begin_job();let before=(format!("{:?}",d.nodes),p.state.dom_commits);let error=p.runtime.execute("saved(list,defs)",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap_err();assert!(error.contains("origin")||error.contains("Security"),"{error}");assert_eq!((format!("{:?}",d.nodes),p.state.dom_commits),before);
+ p.set_location(&crate::navigation::address("https://named-collection.test/source",&crate::navigation::Location::home()).unwrap());p.begin_job();run(&mut d,&mut f,&mut p,"if(calls!==1)throw 'foreign collected descriptors';saved(list,defs);if(calls!==2||list.author!==7)throw 'bulk origin recovery';");
+}
+#[test]
 fn collection_scalar_reflection_native_flags_live_unicode_and_index_boundaries(){
  let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
 var owner=document.implementation.createHTMLDocument('owner'),a=owner.createElement('p'),b=owner.createElement('p');owner.body.appendChild(a);owner.body.appendChild(b);a.id='named';b.setAttribute('name','named');var list=owner.body.children,tags=owner.getElementsByTagName('p');

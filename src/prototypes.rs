@@ -1086,6 +1086,16 @@ impl Runtime {
         }
     }
 
+    fn define_collection_scalar_property(&mut self,handle:u32,name:String,descriptor:PropertyDescriptor,host:&mut dyn Host)->Result<(),Fault>{
+        self.property_name(&name)?;
+        let backing=self.symbol_backing(&Value::Host(handle),host)?.ok_or_else(||Fault::new("Native collection backing is unavailable."))?;
+        let id=self.ordinary_id(backing)?;
+        if !self.owns_property(id,&name)? && !matches!(self.collection_scalar_native(handle,&name,host)?,Value::Undefined){
+            return Err(Fault::exception("TypeError","A supported collection name cannot be defined without a named setter."));
+        }
+        self.define_stored_property(id,PropertyKey::String(name),descriptor)
+    }
+
     fn collection_units_own(
         &mut self, handle: u32, units: &[u16], host: &mut dyn Host,
     ) -> Result<CollectionUnitsOwn, Fault> {
@@ -2034,12 +2044,7 @@ impl Runtime {
                             self.validate_native_access(*handle,host)?;
                             let descriptor=self.ordinary_required(args.get(2).unwrap_or(&Value::Undefined))?;
                             let descriptor=self.property_descriptor(descriptor,host)?;
-                            let backing=self.symbol_backing(first,host)?.ok_or_else(||Fault::new("Native collection backing is unavailable."))?;
-                            let id=self.ordinary_id(backing)?;
-                            if !self.owns_property(id,&key)? && !matches!(self.collection_scalar_native(*handle,&key,host)?,Value::Undefined){
-                                return Err(Fault::exception("TypeError","A supported collection name cannot be defined without a named setter."));
-                            }
-                            self.define_stored_property(id,PropertyKey::String(key),descriptor)?;
+                            self.define_collection_scalar_property(*handle,key,descriptor,host)?;
                             return self.copy_value(first);
                         }
                         if host.ordinary_prototype(*handle) {
@@ -2316,6 +2321,12 @@ impl Runtime {
             }
             match key {
                 PropertyKey::String(key) => {
+                    if let Value::Host(handle)=target {
+                        if host.named_units_prototype_first(*handle) && super::property_index(&key).is_none(){
+                            self.define_collection_scalar_property(*handle,key,descriptor,host)?;
+                            continue;
+                        }
+                    }
                     let target = self.descriptor_target(target, &key, host)?;
                     self.define_target_property(target, key, descriptor, host)?;
                 }
