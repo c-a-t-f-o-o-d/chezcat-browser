@@ -6977,6 +6977,8 @@ impl Runtime {
             Value::Host(handle) => {
                 if let Some(object) = self.host_ordinary(handle, &name, host)? {
                     self.host_ordinary_has(handle, object, &name, host)?
+                } else if host.named_units_prototype_first(handle) && property_index(&name).is_none(){
+                    !matches!(self.collection_scalar_native(handle,&name,host)?,Value::Undefined)
                 } else if let Some(tail) = self.host_lookup_tail(handle,&name,host)? {
                     self.property_owner(tail,&name)?.is_some()
                 } else if self.is_browser_global(handle) && !self.host_owns_global(&name, host) {
@@ -9157,12 +9159,18 @@ impl Runtime {
                 if let Some(object) = self.host_ordinary(handle, &name, host)? {
                     return self.delete_reference(Reference::Property(object.value(), name), host);
                 }
-                self.validate_native_access(handle,host)?;
-                host.native_operation_caller(self.native_access_caller.unwrap_or_else(||self.browser_global.map(|(window,_)|window)));
-                if let Some((owner,attribute))=host.named_attribute_deletion(handle,&name).map_err(Fault::new)? {
-                    self.call_host(owner,"removeAttribute",&[Value::String(attribute)],host)?;
-                    true
-                }else{host.delete(handle, &name).map_err(Fault::new)?}
+                if host.named_units_prototype_first(handle) && property_index(&name).is_none(){
+                    // Ordinary shadows were handled above. A visible native
+                    // name has no deleter, regardless of its spelling.
+                    matches!(self.collection_scalar_native(handle,&name,host)?,Value::Undefined)
+                }else{
+                    self.validate_native_access(handle,host)?;
+                    host.native_operation_caller(self.native_access_caller.unwrap_or_else(||self.browser_global.map(|(window,_)|window)));
+                    if let Some((owner,attribute))=host.named_attribute_deletion(handle,&name).map_err(Fault::new)? {
+                        self.call_host(owner,"removeAttribute",&[Value::String(attribute)],host)?;
+                        true
+                    }else{host.delete(handle, &name).map_err(Fault::new)?}
+                }
             }
             Reference::Property(Value::Object(id), name) => {
                 self.property_name(&name)?;

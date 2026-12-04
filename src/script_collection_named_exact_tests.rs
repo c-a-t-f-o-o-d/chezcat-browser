@@ -1,5 +1,44 @@
 //! Exact HTMLCollection named lookup through real native collections.
 use super::*;
+
+#[test]
+fn collection_scalar_presence_removed_canonical_members_track_native_names(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var owner=document.implementation.createHTMLDocument('owner'),a=owner.createElement('p');owner.body.appendChild(a);var list=owner.body.children,P=HTMLCollection.prototype;
+for(var key of ['namedItem','item','length']){var descriptor=Object.getOwnPropertyDescriptor(P,key);delete P[key];a.id=key;if(list[key]!==a||!(key in list)||!Object.hasOwn(list,key)||(delete list[key])!==false)throw 'removed canonical native present';var caught=false;try{(function(){'use strict';delete list[key];})();}catch(e){caught=e instanceof TypeError;}if(!caught)throw 'strict canonical native deletion';a.id='parked';if(key in list||list[key]!==undefined||(delete list[key])!==true)throw 'removed canonical absent';Object.defineProperty(P,key,descriptor);}
+"#);}
+#[test]
+fn collection_scalar_presence_prototype_undefined_and_accessors_hide_native_without_calls(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var owner=document.implementation.createHTMLDocument('owner'),a=owner.createElement('p');owner.body.appendChild(a);a.id='named';var list=owner.body.children,P=HTMLCollection.prototype,calls=0;
+Object.defineProperty(P,'named',{configurable:true,get:function(){calls++;throw 'getter during presence/delete';}});if(!('named' in list)||(delete list.named)!==true||Object.hasOwn(list,'named')||calls)throw 'prototype hides native';delete P.named;if(!('named' in list)||(delete list.named)!==false)throw 'native restored';
+a.id='parked';list.named=undefined;a.id='named';if(!('named' in list)||!Object.hasOwn(list,'named')||(delete list.named)!==true||!('named' in list)||(delete list.named)!==false)throw 'ordinary undefined collision';
+"#);}
+#[test]
+fn collection_scalar_presence_live_key_conversion_and_abrupt_author_effects(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var owner=document.implementation.createHTMLDocument('owner'),a=owner.createElement('p');owner.body.appendChild(a);a.id='first';var list=owner.body.children,calls=0,key={toString:function(){calls++;a.id='after';return 'after';}};if(!(key in list)||calls!==1||('first' in list))throw 'presence key conversion';
+var deletion={toString:function(){calls++;a.id='deletedName';return 'deletedName';}};if((delete list[deletion])!==false||calls!==2||!('deletedName' in list))throw 'delete key conversion';var marker={},caught;try{delete list[{toString:function(){a.id='committed';throw marker;}}];}catch(e){caught=e;}if(caught!==marker||!('committed' in list)||list.committed!==a)throw 'abrupt author effects';
+"#);}
+#[test]
+fn collection_scalar_presence_absence_indices_symbols_and_live_membership(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var owner=document.implementation.createHTMLDocument('owner'),a=owner.createElement('p');owner.body.appendChild(a);a.id='9';var list=owner.body.children;
+if('missing' in list||(delete list.missing)!==true||'9' in list||list['9']!==undefined||!('0' in list))throw 'absence and index boundary';
+a.id='named';if(!('named' in list)||(delete list.named)!==false)throw 'native membership';owner.body.removeChild(a);if('named' in list||(delete list.named)!==true)throw 'live removal';owner.body.appendChild(a);if(!('named' in list))throw 'live restore';
+var s=Symbol('ordinary');list[s]=7;if(!(s in list)||(delete list[s])!==true||s in list)throw 'ordinary symbol';
+"#);}
+#[test]
+fn collection_scalar_presence_work_copy_deadline_refusal_and_recovery(){
+ for expression in ["'named' in list","delete list.named"]{for mode in 0..3{let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var owner=document.implementation.createHTMLDocument('owner'),a=owner.createElement('p');owner.body.appendChild(a);a.id='named';var list=owner.body.children;");p.begin_job();let before=(format!("{:?}",d.nodes),p.state.dom_commits);if mode==0{p.state.host_work=0;}else if mode==1{p.state.copy_work=0;}else{p.state.execution_deadline=Some(Instant::now());}let error=p.runtime.execute(expression,&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap_err();assert!(error.contains(if mode==2{"computation time"}else{"work"}),"{error}");assert_eq!((format!("{:?}",d.nodes),p.state.dom_commits),before);p.state.execution_deadline=None;p.begin_job();run(&mut d,&mut f,&mut p,"if(!('named' in list)||(delete list.named)!==false||list.named!==a)throw 'presence fresh recovery';");}}
+}
+#[test]
+fn collection_scalar_presence_saved_child_owner_refusal_and_recovery(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var frame=document.createElement('iframe');frame.hidden=true;document.body.appendChild(frame);var w=frame.contentWindow,has=w.Function('list','return \\'named\\' in list;'),remove=w.Function('list','return delete list.named;'),owner=document.implementation.createHTMLDocument('owner'),a=owner.createElement('p');owner.body.appendChild(a);a.id='named';var list=owner.body.children;if(!has(list)||remove(list)!==false)throw 'same origin presence/delete';");
+ p.set_location(&crate::navigation::address("https://foreign-collection.test/source",&crate::navigation::Location::home()).unwrap());for expression in ["has(list)","remove(list)"]{p.begin_job();let before=(format!("{:?}",d.nodes),p.state.dom_commits);let error=p.runtime.execute(expression,&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap_err();assert!(error.contains("origin")||error.contains("Security"),"{error}");assert_eq!((format!("{:?}",d.nodes),p.state.dom_commits),before);}
+ p.set_location(&crate::navigation::address("https://named-collection.test/source",&crate::navigation::Location::home()).unwrap());p.begin_job();run(&mut d,&mut f,&mut p,"if(!has(list)||remove(list)!==false||list.named!==a)throw 'presence owner recovery';");
+}
+
 #[test]
 fn collection_scalar_dispatch_prototype_read_presence_delete_and_restoration(){
  let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
