@@ -6943,9 +6943,9 @@ impl Runtime {
                     if let Some(base)=self.units_lookup_base(&object,host)? {
                         if self.has_ordinary_key(base,&name,host)? {return Ok(Value::Bool(true));}
                     }
-                    let present=host.named_units_presence(*handle,units).map_err(Fault::new)?
-                        .ok_or_else(||Fault::new("Native raw named presence is unavailable."))?;
-                    return Ok(Value::Bool(present));
+                    let value=host.named_units_property(*handle,units).map_err(Fault::new)?
+                        .ok_or_else(||Fault::new("Native raw named lookup is unavailable."))?;
+                    return Ok(Value::Bool(!matches!(value,Value::Undefined)));
                 }
                 if let Some(present)=host.named_units_presence(*handle,units).map_err(Fault::new)? {
                     if present{return Ok(Value::Bool(true));}
@@ -9095,6 +9095,12 @@ impl Runtime {
                 if let Value::Host(handle)=&object {
                     self.validate_native_access(*handle,host)?;
                     host.native_operation_caller(self.native_access_caller.unwrap_or_else(||self.browser_global.map(|(window,_)|window)));
+                    if host.named_units_prototype_first(*handle)
+                        && !self.native_named_units_deletion_allowed(*handle,&units,host)? {
+                        return if self.strict {
+                            Err(Fault::exception("TypeError","The property cannot be deleted."))
+                        } else {Ok(Value::Bool(false))};
+                    }
                     if let Some(deletion)=host.named_units_deletion(*handle,&units).map_err(Fault::new)? {
                         if let NativeNamedDeletion::Attribute{element,name}=deletion {
                             self.call_host(element,"removeAttribute",&[name],host)?;
