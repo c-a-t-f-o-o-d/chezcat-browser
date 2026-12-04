@@ -1035,6 +1035,57 @@ impl Runtime {
         Ok(Value::Object(descriptor))
     }
 
+    fn collection_scalar_native(&mut self,handle:u32,name:&str,host:&mut dyn Host)->Result<Value,Fault>{
+        self.validate_native_access(handle,host)?;
+        self.property_name(name)?;
+        let count=name.encode_utf16().count();
+        self.work_as(count.saturating_mul(2),super::WorkKind::ValueCopy)?;
+        let mut units=Vec::new();
+        units.try_reserve_exact(count).map_err(|_|Fault::new("Cannot reserve native collection name."))?;
+        units.extend(name.encode_utf16());
+        host.named_units_property(handle,&units).map_err(Fault::new)?
+            .ok_or_else(||Fault::new("Native collection named lookup is unavailable."))
+    }
+
+    fn collection_scalar_own(&mut self,handle:u32,name:&str,host:&mut dyn Host)->Result<CollectionUnitsOwn,Fault>{
+        self.validate_native_access(handle,host)?;
+        let backing=self.symbol_backing(&Value::Host(handle),host)?
+            .ok_or_else(||Fault::new("Native collection backing is unavailable."))?;
+        let id=self.ordinary_id(backing)?;
+        if self.owns_property(id,name)?{return Ok(CollectionUnitsOwn::Ordinary(backing));}
+        if let Some(prototype)=self.objects[id].prototype {
+            if self.property_dispatch_owner(prototype,name)?.is_some(){return Ok(CollectionUnitsOwn::Absent);}
+        }
+        let value=self.collection_scalar_native(handle,name,host)?;
+        Ok(if matches!(value,Value::Undefined){CollectionUnitsOwn::Absent}else{CollectionUnitsOwn::Native(value)})
+    }
+
+    fn collection_native_descriptor(&mut self,value:Value)->Result<Value,Fault>{
+        let descriptor=self.new_object(None)?;
+        for(name,value)in [("value",value),("writable",Value::Bool(false)),("enumerable",Value::Bool(false)),("configurable",Value::Bool(true))]{
+            self.set_property(descriptor,name.into(),value)?;
+        }
+        Ok(Value::Object(descriptor))
+    }
+
+    pub(super) fn collection_scalar_descriptor(&mut self,handle:u32,name:&str,host:&mut dyn Host)->Result<Value,Fault>{
+        self.property_name(name)?;
+        match self.collection_scalar_own(handle,name,host)?{
+            CollectionUnitsOwn::Ordinary(backing)=>self.own_descriptor(backing,name),
+            CollectionUnitsOwn::Absent=>Ok(Value::Undefined),
+            CollectionUnitsOwn::Native(value)=>self.collection_native_descriptor(value),
+        }
+    }
+
+    pub(super) fn collection_scalar_own_query(&mut self,handle:u32,name:&str,enumerable:bool,host:&mut dyn Host)->Result<bool,Fault>{
+        self.property_name(name)?;
+        match self.collection_scalar_own(handle,name,host)?{
+            CollectionUnitsOwn::Ordinary(backing)=>{let id=self.ordinary_id(backing)?;if enumerable{self.own_enumerable(id,name)}else{self.owns_property(id,name)}},
+            CollectionUnitsOwn::Absent=>Ok(false),
+            CollectionUnitsOwn::Native(_)=>Ok(!enumerable),
+        }
+    }
+
     fn collection_units_own(
         &mut self, handle: u32, units: &[u16], host: &mut dyn Host,
     ) -> Result<CollectionUnitsOwn, Fault> {
@@ -1058,13 +1109,7 @@ impl Runtime {
         match self.collection_units_own(handle,units,host)? {
             CollectionUnitsOwn::Ordinary(backing)=>self.own_units_descriptor(backing,units),
             CollectionUnitsOwn::Absent=>Ok(Value::Undefined),
-            CollectionUnitsOwn::Native(value)=>{
-                let descriptor=self.new_object(None)?;
-                for(name,value)in [("value",value),("writable",Value::Bool(false)),("enumerable",Value::Bool(false)),("configurable",Value::Bool(true))] {
-                    self.set_property(descriptor,name.into(),value)?;
-                }
-                Ok(Value::Object(descriptor))
-            }
+            CollectionUnitsOwn::Native(value)=>self.collection_native_descriptor(value),
         }
     }
 
@@ -1985,6 +2030,18 @@ impl Runtime {
                 }
                 if method == "defineProperty" {
                     if let Value::Host(handle) = first {
+                        if host.named_units_prototype_first(*handle) && super::property_index(&key).is_none(){
+                            self.validate_native_access(*handle,host)?;
+                            let descriptor=self.ordinary_required(args.get(2).unwrap_or(&Value::Undefined))?;
+                            let descriptor=self.property_descriptor(descriptor,host)?;
+                            let backing=self.symbol_backing(first,host)?.ok_or_else(||Fault::new("Native collection backing is unavailable."))?;
+                            let id=self.ordinary_id(backing)?;
+                            if !self.owns_property(id,&key)? && !matches!(self.collection_scalar_native(*handle,&key,host)?,Value::Undefined){
+                                return Err(Fault::exception("TypeError","A supported collection name cannot be defined without a named setter."));
+                            }
+                            self.define_stored_property(id,PropertyKey::String(key),descriptor)?;
+                            return self.copy_value(first);
+                        }
                         if host.ordinary_prototype(*handle) {
                             let descriptor =
                                 self.ordinary_required(args.get(2).unwrap_or(&Value::Undefined))?;
