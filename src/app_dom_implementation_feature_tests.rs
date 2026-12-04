@@ -17,6 +17,11 @@ document.getElementById('go').onclick=function(e){
  var caught;try{f.call(document,poison);}catch(error){caught=error;}if(!(caught instanceof TypeError)||calls)throw 'native brand';
  for(var name of ['createHTMLDocument','createDocumentType','createDocument']){if(Object.hasOwn(impl,name)||Object.getOwnPropertyDescriptor(impl,name)!==undefined)throw 'inherited factory method';}
  var made=impl.createHTMLDocument('Legacy query delivered');if(Object.hasOwn(made.implementation,'createHTMLDocument'))throw 'inert inherited factory';
+ for(var owner of [impl,made.implementation]){
+  if(Object.keys(owner).length||Object.getOwnPropertyNames(owner).length||Reflect.ownKeys(owner).length)throw 'native own key snapshot';
+  var keys=[];for(var key in owner)keys.push(key);
+  for(var name of ['hasFeature','createHTMLDocument','createDocumentType','createDocument']){if(keys.indexOf(name)<0)throw 'inherited factory enumeration';}
+ }
  document.getElementById('out').textContent=made.title;document.title=made.title;
 };
 </script></body></html>"#).unwrap();
