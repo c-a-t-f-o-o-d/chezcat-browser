@@ -138,6 +138,15 @@ impl Runtime {
         self.get_units_property_with_receiver(prototype,units,receiver,host)
     }
 
+    pub(super) fn native_named_units_supported(
+        &mut self, handle: u32, units: &[u16], host: &mut dyn Host,
+    ) -> Result<bool, Fault> {
+        self.validate_native_access(handle,host)?;
+        let value=host.named_units_property(handle,units).map_err(Fault::new)?
+            .ok_or_else(||Fault::new("Native raw named lookup is unavailable."))?;
+        Ok(!matches!(value,Value::Undefined))
+    }
+
     pub(super) fn native_named_units_deletion_allowed(
         &mut self, handle: u32, units: &[u16], host: &mut dyn Host,
     ) -> Result<bool, Fault> {
@@ -147,9 +156,7 @@ impl Runtime {
             // Inspect presence only; deleting must not invoke an accessor.
             if self.units_dispatch_owner(base,units)?.is_some() {return Ok(true);}
         }
-        let value=host.named_units_property(handle,units).map_err(Fault::new)?
-            .ok_or_else(||Fault::new("Native raw named lookup is unavailable."))?;
-        Ok(matches!(value,Value::Undefined))
+        Ok(!self.native_named_units_supported(handle,units,host)?)
     }
 
     pub(super) fn assign_units_property(
@@ -195,6 +202,12 @@ impl Runtime {
         }
         if let Some(backing) = backing {
             let id = self.ordinary_id(backing)?;
+            if let Value::Host(handle)=&receiver {
+                if host.named_units_prototype_first(*handle) && !self.owns_units_property(id,&units)?
+                    && self.native_named_units_supported(*handle,&units,host)? {
+                    return if self.strict {Err(Fault::exception("TypeError","The native named property is read-only."))}else{Ok(())};
+                }
+            }
             self.store_units_property(id, units, value, None)
         } else if matches!(receiver, Value::Host(_)) {
             Err(Fault::new("Creating an own UTF-16 property on this native receiver is not implemented."))

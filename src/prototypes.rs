@@ -18,6 +18,12 @@ enum DescriptorTarget {
     GlobalBinding,
 }
 
+enum CollectionUnitsOwn {
+    Ordinary(Ordinary),
+    Native(Value),
+    Absent,
+}
+
 enum OwnPropertyQuery {
     Descriptor,
     Present,
@@ -1029,6 +1035,53 @@ impl Runtime {
         Ok(Value::Object(descriptor))
     }
 
+    fn collection_units_own(
+        &mut self, handle: u32, units: &[u16], host: &mut dyn Host,
+    ) -> Result<CollectionUnitsOwn, Fault> {
+        self.validate_native_access(handle,host)?;
+        let backing=self.symbol_backing(&Value::Host(handle),host)?
+            .ok_or_else(||Fault::new("Native collection backing is unavailable."))?;
+        let id=self.ordinary_id(backing)?;
+        if self.owns_units_property(id,units)? {return Ok(CollectionUnitsOwn::Ordinary(backing));}
+        if let Some(prototype)=self.objects[id].prototype {
+            if self.units_dispatch_owner(prototype,units)?.is_some() {return Ok(CollectionUnitsOwn::Absent);}
+        }
+        let value=host.named_units_property(handle,units).map_err(Fault::new)?
+            .ok_or_else(||Fault::new("Native raw named lookup is unavailable."))?;
+        Ok(if matches!(value,Value::Undefined){CollectionUnitsOwn::Absent}else{CollectionUnitsOwn::Native(value)})
+    }
+
+    fn collection_units_descriptor(
+        &mut self, handle: u32, units: &[u16], host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
+        self.property_name_units(units)?;
+        match self.collection_units_own(handle,units,host)? {
+            CollectionUnitsOwn::Ordinary(backing)=>self.own_units_descriptor(backing,units),
+            CollectionUnitsOwn::Absent=>Ok(Value::Undefined),
+            CollectionUnitsOwn::Native(value)=>{
+                let descriptor=self.new_object(None)?;
+                for(name,value)in [("value",value),("writable",Value::Bool(false)),("enumerable",Value::Bool(false)),("configurable",Value::Bool(true))] {
+                    self.set_property(descriptor,name.into(),value)?;
+                }
+                Ok(Value::Object(descriptor))
+            }
+        }
+    }
+
+    fn collection_units_own_query(
+        &mut self, handle: u32, units: &[u16], enumerable_only: bool, host: &mut dyn Host,
+    ) -> Result<bool, Fault> {
+        self.property_name_units(units)?;
+        match self.collection_units_own(handle,units,host)? {
+            CollectionUnitsOwn::Ordinary(backing)=>{
+                let id=self.ordinary_id(backing)?;
+                if enumerable_only{self.own_units_enumerable(id,units)}else{self.owns_units_property(id,units)}
+            }
+            CollectionUnitsOwn::Native(_)=>Ok(!enumerable_only),
+            CollectionUnitsOwn::Absent=>Ok(false),
+        }
+    }
+
     pub(super) fn own_units_descriptor(&mut self, object: Ordinary, units: &[u16]) -> Result<Value, Fault> {
         self.property_name_units(units)?;
         let id = self.ordinary_id(object)?;
@@ -1057,6 +1110,7 @@ impl Runtime {
     pub(super) fn own_units_enumerable_value(&mut self,value:&Value,units:&[u16],host:&mut dyn Host)->Result<bool,Fault>{
         if let Value::Host(handle)=value {
             self.validate_native_access(*handle,host)?;
+            if host.named_units_prototype_first(*handle){return self.collection_units_own_query(*handle,units,true,host);}
             if let Some(present)=host.named_units_presence(*handle,units).map_err(Fault::new)?{return Ok(present);}
         }
         if let Some(object)=self.symbol_backing(value,host)?{let id=self.ordinary_id(object)?;self.own_units_enumerable(id,units)}else{Ok(false)}
@@ -1150,6 +1204,12 @@ impl Runtime {
         })?;
         let id = self.ordinary_id(object)?;
         self.reject_unsupported_proxy_operation(id, "defineProperty")?;
+        if let Value::Host(handle)=target {
+            if host.named_units_prototype_first(*handle) && !self.owns_units_property(id,&units)?
+                && self.native_named_units_supported(*handle,&units,host)? {
+                return Err(Fault::exception("TypeError","A supported collection name cannot be defined without a named setter."));
+            }
+        }
         self.define_stored_property(id, PropertyKey::StringUnits(units), descriptor)
     }
 
@@ -1866,6 +1926,7 @@ impl Runtime {
                         if method=="getOwnPropertyDescriptor" {
                             if let Value::Host(handle)=first {
                                 self.validate_native_access(*handle,host)?;
+                                if host.named_units_prototype_first(*handle){return self.collection_units_descriptor(*handle,&units,host);}
                                 if let Some(present)=host.named_units_presence(*handle,&units).map_err(Fault::new)? {
                                     if !present{return Ok(Value::Undefined);}
                                     let value=match host.named_units_property(*handle,&units).map_err(Fault::new)? {
@@ -2376,6 +2437,7 @@ impl Runtime {
             PropertyKey::StringUnits(units) => {
                 if let Value::Host(handle)=&this {
                     self.validate_native_access(*handle,host)?;
+                    if host.named_units_prototype_first(*handle){return self.collection_units_own_query(*handle,&units,method=="propertyIsEnumerable",host).map(Value::Bool);}
                     if let Some(present)=host.named_units_presence(*handle,&units).map_err(Fault::new)? {
                         return Ok(Value::Bool(present));
                     }
