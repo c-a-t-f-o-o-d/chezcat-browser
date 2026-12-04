@@ -6943,9 +6943,9 @@ impl Runtime {
                     if let Some(base)=self.units_lookup_base(&object,host)? {
                         if self.has_ordinary_key(base,&name,host)? {return Ok(Value::Bool(true));}
                     }
-                    let present=host.named_units_presence(*handle,units).map_err(Fault::new)?
-                        .ok_or_else(||Fault::new("Native raw named presence is unavailable."))?;
-                    return Ok(Value::Bool(present));
+                    let value=host.named_units_property(*handle,units).map_err(Fault::new)?
+                        .ok_or_else(||Fault::new("Native raw named lookup is unavailable."))?;
+                    return Ok(Value::Bool(!matches!(value,Value::Undefined)));
                 }
                 if let Some(present)=host.named_units_presence(*handle,units).map_err(Fault::new)? {
                     if present{return Ok(Value::Bool(true));}

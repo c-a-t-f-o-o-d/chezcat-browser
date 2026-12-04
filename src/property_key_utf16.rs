@@ -1,6 +1,6 @@
-//! Exact UTF-16 property names use the same ordinary descriptors, creation
-//! order, reachability and quotas as scalar names. They never enter native
-//! string-named operations or become array indices.
+//! Exact UTF-16 ordinary property names share scalar descriptor, creation-order,
+//! reachability and quota machinery. Native DOMString hooks receive exact code
+//! units separately; unpaired-surrogate names never become array indices.
 use super::*;
 
 impl Runtime {
@@ -147,9 +147,9 @@ impl Runtime {
             // Inspect presence only; deleting must not invoke an accessor.
             if self.units_dispatch_owner(base,units)?.is_some() {return Ok(true);}
         }
-        let present=host.named_units_presence(handle,units).map_err(Fault::new)?
-            .ok_or_else(||Fault::new("Native raw named presence is unavailable."))?;
-        Ok(!present)
+        let value=host.named_units_property(handle,units).map_err(Fault::new)?
+            .ok_or_else(||Fault::new("Native raw named lookup is unavailable."))?;
+        Ok(matches!(value,Value::Undefined))
     }
 
     pub(super) fn assign_units_property(
