@@ -55,3 +55,8 @@ var node=document.createElement('span'),frame=document.createElement('iframe');f
 if(call(saved,node,key)!==true||calls!==1)throw 'same origin toggle';calls=0;
 "#);p.set_location(&crate::navigation::address("https://other-toggle.test/",&crate::navigation::Location::home()).unwrap());let before=(format!("{:?}",d.nodes),p.state.attributes.len(),p.state.dom_commits);assert_eq!(p.console_eval(&mut d,&mut f,"call(saved,node,key);").errors,1);assert!(p.report().contains("origin"),"{}",p.report());assert_eq!((format!("{:?}",d.nodes),p.state.attributes.len(),p.state.dom_commits),before);run(&mut d,&mut f,&mut p,"if(calls||!node.hasAttribute('data-note')||saved.call(node,'data-note')!==false)throw 'native origin recovery';");
 }
+
+#[test]
+fn element_toggle_attribute_form_named_control_precedence_and_saved_native_method(){
+ let mut d=crate::html::parse("<!doctype html><html><body><form id=f><input id=shadow name=toggleAttribute></form></body></html>");d.scripting_enabled=true;let mut f=Forms::new(&d);let mut p=Page::new();assert_eq!(p.start(&mut d,&mut f,&[]).errors,0);run(&mut d,&mut f,&mut p,r#"var form=document.getElementById('f'),shadow=document.getElementById('shadow'),saved=Element.prototype.toggleAttribute;if(form.toggleAttribute!==shadow)throw 'form named control shadows inherited method';if(saved.call(form,'data-flag')!==true||!form.hasAttribute('data-flag')||form.toggleAttribute!==shadow||saved.call(form,'data-flag')!==false)throw 'saved native form toggle';"#);
+}
