@@ -1,5 +1,46 @@
 //! Exact HTMLCollection named lookup through real native collections.
 use super::*;
+#[test]
+fn collection_scalar_reflection_native_flags_live_unicode_and_index_boundaries(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var owner=document.implementation.createHTMLDocument('owner'),a=owner.createElement('p'),b=owner.createElement('p');owner.body.appendChild(a);owner.body.appendChild(b);a.id='named';b.setAttribute('name','named');var list=owner.body.children,tags=owner.getElementsByTagName('p');
+for(var c of [list,tags]){var desc=Object.getOwnPropertyDescriptor(c,'named');if(!desc||desc.value!==a||desc.writable!==false||desc.enumerable!==false||desc.configurable!==true||!Object.hasOwn(c,'named')||!Object.prototype.hasOwnProperty.call(c,'named')||Object.prototype.propertyIsEnumerable.call(c,'named'))throw 'native scalar flags';var index=Object.getOwnPropertyDescriptor(c,'0');if(!index||index.value!==a||!index.enumerable||index.writable)throw 'indexed path';}
+a.id='changed';if(Object.getOwnPropertyDescriptor(list,'named').value!==b)throw 'live name';b.setAttribute('name','');if(Object.getOwnPropertyDescriptor(list,'named')!==undefined||Object.hasOwn(list,'named'))throw 'live removal';
+for(var key of ['supp\ud83d\ude00','01','4294967295','-1']){a.id=key;var desc=Object.getOwnPropertyDescriptor(list,key);if(!desc||desc.value!==a||desc.enumerable||!Object.hasOwn(list,key))throw 'scalar exact or nonindex';}a.id='9';if(Object.getOwnPropertyDescriptor(list,'9')!==undefined||Object.hasOwn(list,'9'))throw 'unsupported index suppresses name';
+"#);}
+#[test]
+fn collection_scalar_reflection_ordinary_precedence_without_getters(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var owner=document.implementation.createHTMLDocument('owner'),a=owner.createElement('p');owner.body.appendChild(a);var list=owner.body.children,P=HTMLCollection.prototype,calls=0,get=function(){calls++;throw 'must not get';};
+Object.defineProperty(list,'named',{configurable:true,enumerable:true,get:get});a.id='named';var own=Object.getOwnPropertyDescriptor(list,'named');if(own.get!==get||!own.enumerable||!Object.hasOwn(list,'named')||!Object.prototype.propertyIsEnumerable.call(list,'named')||calls!==0)throw 'own accessor';delete list.named;
+Object.defineProperty(P,'named',{configurable:true,get:get});if(Object.getOwnPropertyDescriptor(list,'named')!==undefined||Object.hasOwn(list,'named')||Object.prototype.propertyIsEnumerable.call(list,'named')||calls!==0)throw 'prototype hides';delete P.named;if(Object.getOwnPropertyDescriptor(list,'named').value!==a||calls!==0)throw 'native restored';
+a.id='parked';Object.defineProperty(list,'named',{configurable:true,value:undefined,writable:false,enumerable:false});a.id='named';own=Object.getOwnPropertyDescriptor(list,'named');if(own.value!==undefined||own.writable||!Object.hasOwn(list,'named')||Object.prototype.propertyIsEnumerable.call(list,'named'))throw 'own undefined';
+for(var key of ['length','item','namedItem','constructor','toString']){a.id=key;if(Object.getOwnPropertyDescriptor(list,key)!==undefined||Object.hasOwn(list,key))throw 'inherited names';}
+"#);}
+#[test]
+fn collection_scalar_reflection_key_conversion_reentry_and_abrupt_effects(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var owner=document.implementation.createHTMLDocument('owner'),a=owner.createElement('p'),b=owner.createElement('p');owner.body.appendChild(a);owner.body.appendChild(b);a.id='named';b.setAttribute('name','named');var list=owner.body.children,calls=0,key={toString:function(){calls++;a.id='changed';return 'named';}};if(Object.getOwnPropertyDescriptor(list,key).value!==b||calls!==1)throw 'convert then live descriptor';var marker={},caught;try{Object.hasOwn(list,{toString:function(){b.setAttribute('name','committed');throw marker;}});}catch(e){caught=e;}if(caught!==marker||b.getAttribute('name')!=='committed')throw 'abrupt author effects';
+"#);}
+#[test]
+fn collection_scalar_reflection_work_copy_deadline_refusal_and_recovery(){
+ for expression in ["Object.getOwnPropertyDescriptor(list,'named')","Object.hasOwn(list,'named')"]{for mode in 0..3{let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var owner=document.implementation.createHTMLDocument('owner'),a=owner.createElement('p');owner.body.appendChild(a);a.id='named';var list=owner.body.children;");p.begin_job();let before=(format!("{:?}",d.nodes),p.state.dom_commits);if mode==0{p.state.host_work=0;}else if mode==1{p.state.copy_work=0;}else{p.state.execution_deadline=Some(Instant::now());}let error=p.runtime.execute(expression,&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap_err();assert!(error.contains(if mode==0{"work"}else if mode==1{"work"}else{"computation time"}),"{error}");assert_eq!((format!("{:?}",d.nodes),p.state.dom_commits),before);p.state.execution_deadline=None;p.begin_job();run(&mut d,&mut f,&mut p,"if(Object.getOwnPropertyDescriptor(list,'named').value!==a||!Object.hasOwn(list,'named'))throw 'scalar recovery';");}}
+}
+#[test]
+fn collection_scalar_reflection_saved_child_owner_refusal_and_recovery(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var frame=document.createElement('iframe');frame.hidden=true;document.body.appendChild(frame);var saved=frame.contentWindow.Object.getOwnPropertyDescriptor,has=frame.contentWindow.Object.hasOwn,owner=document.implementation.createHTMLDocument('owner'),a=owner.createElement('p');owner.body.appendChild(a);a.id='named';var list=owner.body.children;if(saved(list,'named').value!==a||!has(list,'named'))throw 'borrowed scalar reflection';");
+ p.set_location(&crate::navigation::address("https://foreign-collection.test/source",&crate::navigation::Location::home()).unwrap());for expression in ["saved(list,'named')","has(list,'named')"]{p.begin_job();let before=(format!("{:?}",d.nodes),p.state.dom_commits);let error=p.runtime.execute(expression,&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap_err();assert!(error.contains("origin")||error.contains("Security"),"{error}");assert_eq!((format!("{:?}",d.nodes),p.state.dom_commits),before);}
+ p.set_location(&crate::navigation::address("https://named-collection.test/source",&crate::navigation::Location::home()).unwrap());p.begin_job();run(&mut d,&mut f,&mut p,"if(saved(list,'named').value!==a||!has(list,'named'))throw 'scalar owner recovery';");
+}
+#[test]
+fn collection_scalar_reflection_definition_refusal_conversion_and_existing_own(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var owner=document.implementation.createHTMLDocument('owner'),a=owner.createElement('p');owner.body.appendChild(a);a.id='named';var list=owner.body.children,P=HTMLCollection.prototype,caught=0,calls=0,desc={get value(){calls++;a.id='introduced';return 7;}};
+try{Object.defineProperty(list,'introduced',desc);}catch(e){if(e instanceof TypeError)caught++;}if(caught!==1||calls!==1||a.id!=='introduced'||Object.getOwnPropertyDescriptor(list,'introduced').value!==a)throw 'convert descriptor then recheck native';
+P.introduced=undefined;try{Object.defineProperty(list,'introduced',{value:2});}catch(e){if(e instanceof TypeError)caught++;}delete P.introduced;if(caught!==2||Object.getOwnPropertyDescriptor(list,'introduced').value!==a)throw 'hidden native still refuses definition';
+if(Object.defineProperty(list,'author',{value:3,writable:true,configurable:true})!==list)throw 'target identity';a.id='author';Object.defineProperty(list,'author',{value:4});if(Object.getOwnPropertyDescriptor(list,'author').value!==4)throw 'existing own update';if(list.author!==4)throw 'ordinary own read';list.author=5;if(list.author!==5||Object.getOwnPropertyDescriptor(list,'author').value!==5)throw 'ordinary own assignment';var copy=Object.assign({},list);if(copy.author!==undefined)throw 'nonenumerable expando copied';Object.defineProperty(list,'author',{enumerable:true});copy=Object.assign({},list);if(copy.author!==5)throw 'enumerable expando omitted';if(!(delete list.author)||Object.getOwnPropertyDescriptor(list,'author').value!==a)throw 'ordinary deletion restores native';Object.defineProperty(list,'fixed',{value:8});a.id='fixed';var refused=false;try{(function(){'use strict';delete list.fixed;})();}catch(e){refused=e instanceof TypeError;}if(!refused||list.fixed!==8)throw 'fixed ordinary deletion';
+var marker={},abrupt;try{Object.defineProperty(list,'another',{get enumerable(){a.id='committed';throw marker;}});}catch(e){abrupt=e;}if(abrupt!==marker||a.id!=='committed'||Object.hasOwn(list,'another'))throw 'descriptor abrupt author effect';
+"#);}
 fn fixture()->(Document,Forms,Page){
     let mut doc=crate::html::parse("<!doctype html><html><body><div id=host><img id='A�z'><img id=literal name='A�z'></div></body></html>");doc.scripting_enabled=true;
     let mut forms=Forms::new(&doc);let mut page=Page::new();let location=crate::navigation::address("https://named-collection.test/source",&crate::navigation::Location::home()).unwrap();page.set_location(&location);page.set_resource_base(&location);assert_eq!(page.start(&mut doc,&mut forms,&[]).errors,0);(doc,forms,page)

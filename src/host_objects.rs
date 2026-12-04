@@ -1468,6 +1468,13 @@ impl Runtime {
         name: &str,
         host: &mut dyn Host,
     ) -> Result<Option<Ordinary>,Fault> {
+        // A collection's ordinary own descriptor remains authoritative when a
+        // later live native name uses the same scalar key (read/write/delete).
+        if host.named_units_prototype_first(handle) && super::property_index(name).is_none(){
+            if let Some(backing)=self.symbol_backing(&Value::Host(handle),host)?{
+                if self.owns_property(self.ordinary_id(backing)?,name)?{return Ok(Some(backing));}
+            }
+        }
         if name=="location" {
             if let Some(slot)=self.document_location_slot(handle,host)? {return Ok(Some(slot));}
         }
@@ -1808,6 +1815,9 @@ impl Runtime {
         host: &mut dyn Host,
     ) -> Result<bool, Fault> {
         self.reject_foreign_window(&Value::Host(handle), host)?;
+        if host.named_units_prototype_first(handle) && super::property_index(name).is_none(){
+            return self.collection_scalar_own_query(handle,name,enumerable,host);
+        }
         if self.is_browser_global(handle) {
             let own = self.window_own_enumerable(name, host)?;
             return Ok(own.is_some_and(|is_enumerable| !enumerable || is_enumerable));
@@ -1830,6 +1840,9 @@ impl Runtime {
         host: &mut dyn Host,
     ) -> Result<Value, Fault> {
         self.reject_foreign_window(&Value::Host(handle), host)?;
+        if host.named_units_prototype_first(handle) && super::property_index(name).is_none(){
+            return self.collection_scalar_descriptor(handle,name,host);
+        }
         if let Some(object) = self.host_ordinary(handle, name, host)? {
             return self.own_descriptor(object, name);
         }
