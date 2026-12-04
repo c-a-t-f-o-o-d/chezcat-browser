@@ -1,3 +1,15 @@
+//! Exact HTMLCollection named lookup through real native collections.
+use super::*;
+
+#[test]
+fn collection_own_names_native_work_copy_deadline_refusal_and_recovery(){
+ for mode in 0..3{let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var owner=document.implementation.createHTMLDocument('owner'),a=owner.createElement('p');owner.body.appendChild(a);a.id='visible';var list=owner.body.children;");p.begin_job();let before=(format!("{:?}",d.nodes),p.state.dom_commits);if mode==0{p.state.host_work=0;}else if mode==1{p.state.copy_work=0;}else{p.state.execution_deadline=Some(Instant::now());}let error=p.runtime.execute("Object.getOwnPropertyNames(list);",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap_err();assert!(error.contains(if mode==2{"computation time"}else{"work"}),"{error}");assert_eq!((format!("{:?}",d.nodes),p.state.dom_commits),before);p.state.execution_deadline=None;p.begin_job();run(&mut d,&mut f,&mut p,"if(Object.getOwnPropertyNames(list).join('|')!=='0|visible')throw 'fresh key recovery';");}
+}
+#[test]
+fn collection_own_names_main_saved_child_origin_refusal_and_recovery(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var a=document.createElement('aside');a.id='mainKey';document.body.appendChild(a);var list=document.getElementsByTagName('aside'),frame=document.createElement('iframe');frame.hidden=true;document.body.appendChild(frame);var w=frame.contentWindow,names=w.Function('list','return Object.getOwnPropertyNames(list);');if(names(list).join('|')!=='0|mainKey')throw 'main child key snapshot';");
+ p.set_location(&crate::navigation::address("https://foreign-collection.test/source",&crate::navigation::Location::home()).unwrap());p.begin_job();let before=(format!("{:?}",d.nodes),p.state.dom_commits);let error=p.runtime.execute("names(list);",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap_err();assert!(error.contains("origin")||error.contains("Security"),"{error}");assert_eq!((format!("{:?}",d.nodes),p.state.dom_commits),before);p.set_location(&crate::navigation::address("https://named-collection.test/source",&crate::navigation::Location::home()).unwrap());p.begin_job();run(&mut d,&mut f,&mut p,"if(names(list).join('|')!=='0|mainKey')throw 'key origin recovery';");
+}
 
 #[test]
 fn collection_own_names_tree_order_raw_units_duplicates_and_non_enumerable(){
@@ -14,9 +26,6 @@ fn collection_own_names_live_namespaces_and_numeric_suppression(){
  let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
 var owner=document.implementation.createHTMLDocument('owner'),a=owner.createElement('p'),b=owner.createElementNS('urn:foreign','p');owner.body.appendChild(a);owner.body.appendChild(b);a.id='9';a.setAttribute('name','01');b.id='foreign';b.setAttribute('name','excluded');var list=owner.body.children;if(Object.getOwnPropertyNames(list).join('|')!=='0|1|01|foreign')throw 'namespace or index';a.id='4294967295';owner.body.insertBefore(b,a);if(Object.getOwnPropertyNames(list).join('|')!=='0|1|foreign|4294967295|01')throw 'live reorder';owner.body.removeChild(b);a.removeAttribute('name');if(Object.getOwnPropertyNames(list).join('|')!=='0|4294967295')throw 'live removal';
 "#);}
-
-//! Exact HTMLCollection named lookup through real native collections.
-use super::*;
 
 #[test]
 fn collection_indexed_set_supported_readonly_data_ignores_receiver_and_prototype(){

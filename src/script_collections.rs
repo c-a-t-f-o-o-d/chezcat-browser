@@ -518,6 +518,50 @@ impl Bridge<'_> {
         self.state.index_keys(length)
     }
 
+    pub(super) fn collection_named_key_snapshot(&mut self,handle:u32)->Result<Vec<crate::javascript::NativeNamedKey>,String>{
+        use crate::javascript::NativeNamedKey;
+        script_text_content::deadline(self.state)?;
+        let nodes=if let Some(owner)=self.children_collection_owner(handle){self.parent_element_nodes(owner)?}else{self.tag_collection_handles(handle)?};
+        let available=self.state.retained_limit.saturating_sub(self.state.retained)
+            .checked_sub(nodes.capacity().checked_mul(size_of::<u32>()).ok_or("Collection key scratch overflow.")?)
+            .ok_or("DOM retained collection key scratch allowance exhausted.")?;
+        let mut keys:Vec<NativeNamedKey>=Vec::new();
+        let mut payload=0usize;
+        for node in nodes {
+            script_text_content::deadline(self.state)?;
+            self.native_node_access(node).map_err(|(_,message)|message)?;
+            // DOM order is per element, id before the HTML-only name attribute,
+            // independent of the attribute insertion order.
+            for attribute in ["id","name"] {
+                let Some((attrs,html))=self.collection_named_attributes(node)? else{continue};
+                if attribute=="name"&&!html{continue;}
+                let work=attrs.iter().try_fold(1usize,|n,a|n.checked_add(a.name.bytes()).and_then(|n|n.checked_add(1))).ok_or("Collection key scan work overflow.")?;
+                self.state.work(work)?;
+                let Some(at)=self.collection_named_attributes(node)?.unwrap().0.iter().position(|a|a.name.html_is(attribute))else{continue};
+                let bytes=self.collection_named_attributes(node)?.unwrap().0[at].value.logical_bytes();
+                if bytes==0{continue;}
+                if bytes>self.state.limits.host.string_bytes{return Err("Collection name exceeds the host string allowance.".into());}
+                self.state.work(payload.checked_add(keys.len()).ok_or("Collection key comparison work overflow.")?)?;
+                let value=self.collection_named_attributes(node)?.unwrap().0[at].value.view();
+                if keys.iter().any(|key|match key{NativeNamedKey::String(s)=>value.same_units(DomStringRef::Scalar(s)),NativeNamedKey::Units(u)=>value.same_units(DomStringRef::Raw(u))}){continue;}
+                let records=keys.len().checked_add(1).and_then(|n|n.checked_mul(size_of::<NativeNamedKey>())).ok_or("Collection key count overflow.")?;
+                records.checked_add(payload).and_then(|n|n.checked_add(bytes)).filter(|n|*n<=available).ok_or("DOM retained collection key allowance exhausted.")?;
+                self.state.copies(bytes.checked_add(size_of::<NativeNamedKey>()).ok_or("Collection key copy work overflow.")?)?;
+                keys.try_reserve(1).map_err(|_|"Cannot reserve collection key records.")?;
+                let records=keys.capacity().checked_mul(size_of::<NativeNamedKey>()).ok_or("Collection key record allocation overflow.")?;
+                let spare=available.checked_sub(records).and_then(|n|n.checked_sub(payload)).filter(|n|*n>=bytes).ok_or("DOM retained collection key allocation exceeds allowance.")?;
+                let value=self.collection_named_attributes(node)?.unwrap().0[at].value.view();
+                let key=match value {
+                    DomStringRef::Scalar(s)=>{let mut text=String::new();text.try_reserve_exact(s.len()).map_err(|_|"Cannot reserve collection name.")?;if text.capacity()>spare{return Err("Collection name allocation exceeds allowance.".into());}text.push_str(s);payload=payload.checked_add(text.capacity()).ok_or("Collection name allocation overflow.")?;NativeNamedKey::String(text)},
+                    DomStringRef::Raw(u)=>{let mut units=Vec::new();units.try_reserve_exact(u.len()).map_err(|_|"Cannot reserve raw collection name.")?;let capacity=units.capacity().checked_mul(size_of::<u16>()).filter(|n|*n<=spare).ok_or("Raw collection name allocation exceeds allowance.")?;units.extend_from_slice(u);payload=payload.checked_add(capacity).ok_or("Raw collection name allocation overflow.")?;NativeNamedKey::Units(units)},
+                };
+                keys.push(key);
+            }
+        }
+        script_text_content::deadline(self.state)?;
+        Ok(keys)
+    }
+
     pub(super) fn tag_collection_own_data(
         &mut self,
         handle: u32,
