@@ -4,6 +4,19 @@ fn run(d:&mut Document,f:&mut Forms,p:&mut Page,s:&str){assert_eq!(p.console_eva
 fn fixture()->(Document,Forms,Page){let mut d=crate::html::parse("<!doctype html><html><body></body></html>");d.scripting_enabled=true;let mut f=Forms::new(&d);let mut p=Page::new();p.set_location(&crate::navigation::address("https://parser-own.test/",&crate::navigation::Location::home()).unwrap());assert_eq!(p.start(&mut d,&mut f,&[]).errors,0);run(&mut d,&mut f,&mut p,"var parser=new DOMParser(),other=new DOMParser(),P=DOMParser.prototype,parse=P.parseFromString;");(d,f,p)}
 
 #[test]
+fn native_ordinary_integrity_queries_keep_real_parser_and_implementation_state(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+for(var owner of [parser,other,document.implementation]){
+ if(!Object.isExtensible(owner)||Object.isSealed(owner)||Object.isFrozen(owner))throw 'fresh native state';
+ Object.defineProperty(owner,'held',{value:7,writable:true,configurable:true});
+ Object.seal(owner);if(Object.isExtensible(owner)||!Object.isSealed(owner)||Object.isFrozen(owner))throw 'sealed native data';
+ owner.held=8;Object.freeze(owner);if(!Object.isFrozen(owner)||owner.held!==8||Object.getOwnPropertyDescriptor(owner,'held').writable)throw 'frozen native data';
+}
+if(parse.call(parser,'<title>retained parser</title>','text/html').title!=='retained parser'||document.implementation.createHTMLDocument('retained implementation').title!=='retained implementation')throw 'native methods after integrity';
+"#);
+}
+
+#[test]
 fn domparser_own_properties_shadow_restore_and_independent_native_parsing(){
  let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
 parser.parseFromString=function(){return 'author';};parser.label='one';other.label='two';

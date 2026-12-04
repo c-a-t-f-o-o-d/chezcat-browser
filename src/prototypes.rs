@@ -1731,6 +1731,13 @@ impl Runtime {
                         };
                     }
                     if host.ordinary_integrity(*handle) {
+                        if !self.host_objects.contains_key(handle)
+                            && matches!(method,"isExtensible"|"isSealed"|"isFrozen") {
+                            // This family has no own slots or integrity changes
+                            // before its ordinary backing is created.
+                            self.work(1)?;
+                            return Ok(Value::Bool(method=="isExtensible"));
+                        }
                         self.ensure_native_expando(*handle,host,true)?;
                         let id=*self.host_objects.get(handle).ok_or_else(||Fault::new("Native ordinary integrity backing is unavailable."))?;
                         let result=self.object_integrity(method,&Value::Object(id))?;
@@ -2587,6 +2594,48 @@ pub(super) fn same_value(left: &Value, right: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_ordinary_integrity_queries_need_no_backing_at_full_identity_quota() {
+        struct Ordinary;
+        impl Host for Ordinary {
+            fn expando_owner(&self,h:u32)->Option<u32>{(h==42).then_some(77)}
+            fn native_access_owner(&self,h:u32)->Option<u32>{self.expando_owner(h)}
+            fn instance_ancestry(&self,h:u32)->Option<super::super::NativeAncestry>{self.expando_owner(h).map(|window|super::super::NativeAncestry{window,constructor:None})}
+            fn ordinary_integrity(&self,h:u32)->bool{h==42}
+            fn owns_property(&self,_:u32,_:&str)->bool{false}
+            fn get(&mut self,_:u32,_:&str)->Result<Value,String>{panic!("unexpected getter")}
+            fn set(&mut self,_:u32,_:&str,_:Value)->Result<(),String>{panic!("unexpected setter")}
+            fn call(&mut self,_:u32,_:&str,_:&[Value])->Result<Value,String>{panic!("unexpected native call")}
+        }
+        let mut vm=Runtime::for_test();vm.bind_browser_global(77).unwrap();
+        let before=(vm.objects.len(),vm.properties,vm.value_bytes);
+        let limit=vm.limits.heap.objects;vm.limits.heap.objects=vm.objects.len();
+        vm.copy_bytes=0;
+        let error=vm.object_static("isExtensible",&[Value::Host(42)],&mut Ordinary).unwrap_err();
+        assert!(error.message.contains("limit"),"{}",error.message);
+        assert_eq!((vm.objects.len(),vm.properties,vm.value_bytes),before);
+        assert!(!vm.host_objects.contains_key(&42));vm.begin_job();
+        for (query,expected) in [("isExtensible",true),("isSealed",false),("isFrozen",false)] {
+            let actual=vm.object_static(query,&[Value::Host(42)],&mut Ordinary).unwrap_or_else(|e|panic!("{query}: {}",e.message));
+            assert!(matches!(actual,Value::Bool(value) if value==expected));
+            assert_eq!((vm.objects.len(),vm.properties,vm.value_bytes),before);
+            assert!(!vm.host_objects.contains_key(&42));assert!(!vm.native_expando_owners.contains_key(&42));
+        }
+        for method in ["preventExtensions","seal","freeze"] {
+            vm.begin_job();let error=vm.object_static(method,&[Value::Host(42)],&mut Ordinary).unwrap_err();
+            assert!(error.message.contains("Object identity limit"),"{}",error.message);
+            assert_eq!((vm.objects.len(),vm.properties,vm.value_bytes),before);
+            assert!(!vm.host_objects.contains_key(&42));assert!(!vm.native_expando_owners.contains_key(&42));
+        }
+        vm.limits.heap.objects=limit;vm.begin_job();
+        assert!(matches!(vm.object_static("preventExtensions",&[Value::Host(42)],&mut Ordinary).unwrap(),Value::Host(42)));
+        for(query,expected)in [("isExtensible",false),("isSealed",true),("isFrozen",true)] {
+            assert!(matches!(vm.object_static(query,&[Value::Host(42)],&mut Ordinary).unwrap(),Value::Bool(value) if value==expected));
+        }
+        let error=vm.object_static("isExtensible",&[Value::Host(43)],&mut Ordinary).unwrap_err();
+        assert!(error.message.contains("Native host object integrity"),"{}",error.message);
+    }
 
     #[test]
     fn deferred_descriptor_flag_commit_checks_the_remaining_step_budget() {
