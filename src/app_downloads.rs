@@ -787,13 +787,12 @@ impl App {
                 palette.foreground
             };
             ui::icon(canvas, icon, r.x + 20, y + 12, 20, color, palette.accent);
-            let max = ((r.w - 122) / 12).max(1) as usize;
-            canvas.text(r.x + 50, y + 12, &fit(&entry.name, max), 2, color);
+            canvas.text(r.x + 50, y + 12, &canvas.fit_text(&entry.name, (r.w - 122).max(0), 2), 2, color);
             let detail = status_text(entry);
             canvas.text(
                 r.x + 50,
                 y + 36,
-                &fit(&detail, ((r.w - 116) / 6).max(1) as usize),
+                &canvas.fit_text(&detail, (r.w - 116).max(0), 1),
                 1,
                 if matches!(entry.status, Status::Failed(_)) {
                     palette.error
@@ -804,7 +803,7 @@ impl App {
             canvas.text(
                 r.x + 50,
                 y + 53,
-                &fit(&entry.source, ((r.w - 116) / 6).max(1) as usize),
+                &canvas.fit_text(&entry.source, (r.w - 116).max(0), 1),
                 1,
                 palette.muted,
             );
@@ -831,7 +830,7 @@ impl App {
                 self.downloads.entries().len()
             );
             canvas.text(
-                r.x + r.w - 136,
+                r.x + r.w - canvas.text_width(&count, 1) - 18,
                 popup.footer_y + 18,
                 &count,
                 1,
@@ -862,7 +861,7 @@ impl App {
         canvas.text(
             r.x + 18,
             popup.footer_y + 46,
-            &fit(footer, ((r.w - 36) / 6).max(1) as usize),
+            &canvas.fit_text(footer, (r.w - 36).max(0), 1),
             1,
             if self.downloads_ui.error.is_empty() {
                 palette.muted
@@ -913,7 +912,7 @@ fn draw_control(canvas: &mut Canvas, control: &Control, state: &DownloadsUi, pal
         canvas.text(
             rect.x + 36,
             rect.y + (rect.h - 7) / 2,
-            control.label,
+            &canvas.fit_text(control.label, (rect.w - 44).max(0), 1),
             1,
             color,
         );
@@ -926,16 +925,6 @@ fn draw_control(canvas: &mut Canvas, control: &Control, state: &DownloadsUi, pal
             1.0,
             palette.accent,
         );
-    }
-}
-
-fn fit(text: &str, count: usize) -> String {
-    if text.chars().count() <= count {
-        text.to_owned()
-    } else if count <= 3 {
-        ".".repeat(count)
-    } else {
-        text.chars().take(count - 3).collect::<String>() + "..."
     }
 }
 

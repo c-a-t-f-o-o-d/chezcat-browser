@@ -301,7 +301,8 @@ impl App {
                 if self.focus != Focus::Address {
                     self.focus_address();
                 } else {
-                    let pos = self.address.offset + ((x - left - 8).max(0) / 12) as usize;
+                    let font = self.ui_font_spec(2);
+                    let pos = crate::ui_text::hit(&self.address, self.address.offset, x - left - 8, font.as_ref());
                     self.address.move_to(pos, shift);
                     self.drag = Drag::Field;
                 }
@@ -316,7 +317,8 @@ impl App {
                 y,
             ) {
                 self.focus = Focus::Find;
-                let pos = self.find.offset + ((x - 80).max(0) / 12) as usize;
+                let font = self.ui_font_spec(2);
+                let pos = crate::ui_text::hit(&self.find, self.find.offset, x - 80, font.as_ref());
                 self.find.move_to(pos, shift);
                 self.drag = Drag::Field;
             }
@@ -599,7 +601,7 @@ impl App {
         let foreground = if enabled { palette.foreground } else { palette.muted };
         if action == ZoomReset {
             let label = format!("{}%", (self.zoom * 100.0).round() as i32);
-            canvas.text(x + (width - label.len() as i32 * 12) / 2,
+            canvas.text(x + (width - canvas.text_width(&label, 2)) / 2,
                 y + (height - 14) / 2, &label, 2, foreground);
             return;
         }
@@ -637,7 +639,7 @@ impl App {
         field_text_at_offset_themed(canvas, &self.address, (x, 14, width, 40), focused,
             if focused { self.address.offset } else { 0 }, palette);
         if self.address.text().is_empty() && width >= 24 {
-            let hint = fit_text(self.profile.data().settings.search_engine.hint(), ((width - 24) / 12) as usize);
+            let hint = canvas.fit_text(self.profile.data().settings.search_engine.hint(), width - 24, 2);
             canvas.text(x + 12, 27, &hint, 2, palette.muted);
         }
         if self.chrome_rect(ZoomIn).is_some() {
@@ -747,7 +749,7 @@ impl App {
         canvas.text(left + 16, top + 14, "CHEZCAT", 1, palette.chrome_muted);
         let zoom = format!("{}%", (self.zoom * 100.0).round() as i32);
         canvas.text(
-            left + width - 18 - zoom.len() as i32 * 6,
+            left + width - 18 - canvas.text_width(&zoom, 1),
             top + 14,
             &zoom,
             1,
@@ -827,15 +829,15 @@ impl App {
                 if enabled { palette.chrome_accent } else { palette.chrome_muted },
             );
             // Keep labels and shortcuts in separate columns on narrow windows.
-            let shortcut_width = if w >= 300 { shortcut.len() as i32 * 6 + 24 } else { 8 };
+            let shortcut_width = if w >= 300 { canvas.text_width(shortcut, 1) + 24 } else { 8 };
             let label_width = (w - 34 - shortcut_width).max(0);
-            let label = fit_text(label, (label_width / 12) as usize);
+            let label = canvas.fit_text(label, label_width, 2);
             canvas.set_clip(Some(crate::paint::ClipRect::new(x + 34, y, label_width, h)));
             canvas.text(x + 34, y + (h - 14) / 2, &label, 2, foreground);
             canvas.set_clip(None);
             if w >= 300 {
                 canvas.text(
-                    x + w - 12 - shortcut.len() as i32 * 6,
+                    x + w - 12 - canvas.text_width(shortcut, 1),
                     y + (h - 7) / 2,
                     shortcut,
                     1,
@@ -894,7 +896,7 @@ impl App {
             return;
         };
         let palette = self.browser_palette();
-        let w = (text.len() as i32 * 6 + 20).min((self.width - 16).max(1));
+        let w = (canvas.text_width(text, 1) + 20).min((self.width - 16).max(1));
         let left = (x + width / 2 - w / 2).clamp(8, (self.width - w - 8).max(8));
         ui::rounded_rect(canvas, (left, y + height + 7, w, 27), 6.0, palette.chrome);
         ui::rounded_border(
@@ -904,7 +906,7 @@ impl App {
             1.0,
             palette.chrome_border,
         );
-        let text = fit_text(text, ((w - 20).max(0) / 6) as usize);
+        let text = canvas.fit_text(text, w - 20, 1);
         canvas.set_clip(Some(crate::paint::ClipRect::new(
             left + 10, y + height + 10, (w - 20).max(0), 17,
         )));

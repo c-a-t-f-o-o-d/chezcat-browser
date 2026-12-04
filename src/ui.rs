@@ -413,30 +413,37 @@ pub fn icon(
             });
         }
         Icon::CatBookmark | Icon::CatBookmarked => {
-            let star = [
-                (12.0, 2.6), (14.8, 8.4), (21.2, 9.2), (16.5, 13.7),
-                (17.7, 20.5), (12.0, 17.3), (6.3, 20.5), (7.5, 13.7),
-                (2.8, 9.2), (9.2, 8.4), (12.0, 2.6),
+            // Give the cat the full glyph: its ears and whiskers must remain
+            // recognizable in the 17-pixel menu as well as the address bar.
+            let head = [
+                (5.0, 3.0), (9.0, 6.5), (15.0, 6.5), (19.0, 3.0),
+                (19.8, 10.8), (19.0, 14.8), (16.5, 18.0), (12.0, 19.8),
+                (7.5, 18.0), (5.0, 14.8), (4.2, 10.8), (5.0, 3.0),
             ];
             let saved = kind == Icon::CatBookmarked;
             if saved {
-                g.mask(0, (2.8, 2.6, 21.2, 20.5), |x, y| polygon_distance(x, y, &star));
+                g.mask(0, (4.2, 3.0, 19.8, 19.8), |x, y| polygon_distance(x, y, &head));
             } else {
-                g.path(0, &star);
+                g.path(0, &head);
             }
-            let cat = [
-                (8.7, 9.6), (10.8, 10.8), (13.2, 10.8), (15.3, 9.6),
-                (15.6, 13.8), (14.5, 15.2), (12.0, 15.9), (9.5, 15.2),
-                (8.4, 13.8),
-            ];
-            g.mask(1, (8.4, 9.6, 15.6, 15.9), |x, y| {
-                let eyes = ((x - 10.5).hypot(y - 12.9) - 0.6)
-                    .min((x - 13.5).hypot(y - 12.9) - 0.6);
-                polygon_distance(x, y, &cat).max(-eyes)
+            for (from, to) in [
+                ((6.5, 12.9), (1.8, 11.9)),
+                ((6.4, 15.0), (2.2, 16.2)),
+                ((17.5, 12.9), (22.2, 11.9)),
+                ((17.6, 15.0), (21.8, 16.2)),
+            ] {
+                g.line(0, from, to, 1.55);
+            }
+            g.mask(1, (7.75, 9.75, 16.25, 12.25), |x, y| {
+                ((x - 9.0).hypot(y - 11.0) - 1.25)
+                    .min((x - 15.0).hypot(y - 11.0) - 1.25)
             });
+            g.line(1, (10.8, 14.0), (12.0, 15.0), 1.45);
+            g.line(1, (12.0, 15.0), (13.2, 14.0), 1.45);
+            g.line(1, (12.0, 15.0), (12.0, 16.3), 1.2);
             if saved {
-                // The cat is negative space so a filled star retains contrast
-                // on any address-field color without a painted background.
+                // Cut the face out of the filled head rather than painting a
+                // background color, preserving contrast on every surface.
                 for pixel in 0..g.size * g.size {
                     g.layers[0][pixel] = g.layers[0][pixel].saturating_sub(g.layers[1][pixel]);
                     g.layers[1][pixel] = 0;
@@ -619,6 +626,40 @@ mod tests {
                 .any(|&pixel| pixel != 0 && pixel != 0xffffff));
             assert!(canvas.pixels[0..32 * 4].iter().all(|&pixel| pixel == 0));
             assert!(canvas.pixels[32 * 28..].iter().all(|&pixel| pixel == 0));
+        }
+    }
+
+    #[test]
+    fn cat_bookmarks_keep_transparent_faces_and_distinct_states_at_ui_sizes() {
+        for size in [17usize, 24] {
+            for (background, foreground) in [(CARD, INK), (NAVY, CREAM)] {
+                let side = size + 8;
+                let draw = |kind| {
+                    let mut canvas = Canvas::new(side, side);
+                    canvas.fill_rect(0, 0, side as i32, side as i32, background);
+                    icon(&mut canvas, kind, 4, 4, size as i32, foreground, foreground);
+                    canvas
+                };
+                let outline = draw(Icon::CatBookmark);
+                let saved = draw(Icon::CatBookmarked);
+                let at = |x, y| (4 + y * size / 24) * side + 4 + x * size / 24;
+                // Filled-state features expose the actual surface, including
+                // in monochrome, rather than assuming a light background.
+                for eye in [at(9, 11), at(15, 11)] {
+                    assert_eq!(saved.pixels[eye], background);
+                    assert_eq!(outline.pixels[eye], foreground);
+                }
+                assert_eq!(saved.pixels[at(12, 9)], foreground);
+                assert_eq!(outline.pixels[at(12, 9)], background);
+                for y in 0..side {
+                    for x in 0..side {
+                        if !(4..4 + size).contains(&x) || !(4..4 + size).contains(&y) {
+                            assert_eq!(saved.pixels[y * side + x], background);
+                            assert_eq!(outline.pixels[y * side + x], background);
+                        }
+                    }
+                }
+            }
         }
     }
 }

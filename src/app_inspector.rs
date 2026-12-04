@@ -742,8 +742,14 @@ impl App {
         if self.inspector.tab == Tab::Console && self.inspector_command_rect().has(x, y) {
             self.inspector.pane = Pane::Command;
             let rect = self.inspector_command_rect();
-            let cursor = self.inspector.command.offset
-                + ((x - rect.x - 20).max(0) / (6 * self.inspector.font_scale)) as usize;
+            let font = self.ui_font_spec(self.inspector.font_scale);
+            let cursor = if font.is_some() {
+                crate::ui_text::hit(&self.inspector.command, self.inspector.command.offset,
+                    x - rect.x - 20, font.as_ref())
+            } else {
+                self.inspector.command.offset
+                    + ((x - rect.x - 20).max(0) / (6 * self.inspector.font_scale)) as usize
+            };
             self.inspector.command.move_to(cursor, false);
             return;
         }
@@ -1151,11 +1157,18 @@ impl App {
     }
 
     pub(super) fn inspector_sync_editor(&mut self) {
-        let filter = ((self.inspector_filter_rect().w - 16) / 6).max(1) as usize;
-        let command = ((self.inspector_command_rect().w - 30) / (6 * self.inspector.font_scale))
-            .max(1) as usize;
-        self.inspector.filter.ensure_visible(filter);
-        self.inspector.command.ensure_visible(command);
+        let filter_width = self.inspector_filter_rect().w - 16;
+        let command_width = self.inspector_command_rect().w - 30;
+        if let Some(font) = self.ui_font_spec(1) {
+            crate::ui_text::ensure_visible(&mut self.inspector.filter, filter_width, Some(&font));
+        } else {
+            self.inspector.filter.ensure_visible((filter_width / 6).max(1) as usize);
+        }
+        if let Some(font) = self.ui_font_spec(self.inspector.font_scale) {
+            crate::ui_text::ensure_visible(&mut self.inspector.command, command_width, Some(&font));
+        } else {
+            self.inspector.command.ensure_visible((command_width / (6 * self.inspector.font_scale)).max(1) as usize);
+        }
     }
 
     fn inspector_history(&mut self, previous: bool) {
@@ -1280,6 +1293,7 @@ impl App {
     pub fn draw_inspector_window(&self) -> Canvas {
         let (width, height) = self.inspector.auxiliary_size;
         let mut canvas = Canvas::new(width as usize, height as usize);
+        canvas.set_ui_font(self.ui_font_spec(2));
         self.draw_inspector(&mut canvas);
         canvas
     }
@@ -1436,7 +1450,7 @@ impl App {
             canvas.text(
                 area.table_header.x + x + 5,
                 area.table_header.y + 7,
-                &fit_text(label, ((width - 8) / 6).max(0) as usize),
+                &canvas.fit_text(label, width - 8, 1),
                 1,
                 palette.muted,
             );
@@ -1503,12 +1517,14 @@ impl App {
                 ));
                 let text = if *label == "Request" {
                     horizontal_slice(
+                        canvas,
                         &value,
                         self.inspector.horizontal,
-                        ((width - 8) / (6 * scale)).max(0) as usize,
+                        width - 8,
+                        scale,
                     )
                 } else {
-                    fit_text(&value, ((width - 8) / (6 * scale)).max(0) as usize)
+                    canvas.fit_text(&value, width - 8, scale)
                 };
                 canvas.text(field.x, y + 4, &text, scale, color);
             }
@@ -1518,13 +1534,14 @@ impl App {
             canvas.text(
                 area.table_rows.x + 8,
                 area.table_rows.y + 5,
-                &fit_text(
+                &canvas.fit_text(
                     if network.rows.is_empty() {
                         "No HTTP requests recorded. Open a website to measure its requests."
                     } else {
                         "No requests match the filter."
                     },
-                    ((area.table_rows.w - 20) / 6).max(0) as usize,
+                    area.table_rows.w - 20,
+                    1,
                 ),
                 1,
                 palette.muted,
@@ -1598,12 +1615,12 @@ impl App {
         ];
         let mut legend_x = plot_x;
         for (phase, label) in legend {
-            if legend_x + label.len() as i32 * 6 + 15 > outer.w - 8 {
+            if legend_x + canvas.text_width(label, 1) + 15 > outer.w - 8 {
                 break;
             }
             canvas.fill_rect(legend_x, area.axis.y + 3, 6, 7, network_phase_color(phase));
             canvas.text(legend_x + 9, area.axis.y + 3, label, 1, palette.muted);
-            legend_x += label.len() as i32 * 6 + 22;
+            legend_x += canvas.text_width(label, 1) + 22;
         }
         let ticks = if plot_w >= 550 { 5 } else { 3 };
         for tick in 0..=ticks {
@@ -1615,7 +1632,7 @@ impl App {
             canvas.set_clip(Some(area.axis.clip().intersect(clip)));
             canvas.text(
                 (x - if tick == ticks {
-                    label.len() as i32 * 6
+                    canvas.text_width(&label, 1)
                 } else {
                     0
                 })
@@ -1645,9 +1662,10 @@ impl App {
             canvas.text(
                 area.lanes.x + 7,
                 y + 3,
-                &fit_text(
+                &canvas.fit_text(
                     &format!("{} {}", request.id + 1, network_name(&request.url)),
-                    ((label_width - 12) / 6).max(0) as usize,
+                    label_width - 12,
+                    1,
                 ),
                 1,
                 if selected {
@@ -1736,9 +1754,11 @@ impl App {
                 area.details.x + 8,
                 area.details.y + 6 + index as i32 * 14,
                 &horizontal_slice(
+                    canvas,
                     line,
                     self.inspector.horizontal,
-                    ((area.details.w - 16) / 6).max(0) as usize,
+                    area.details.w - 16,
+                    1,
                 ),
                 1,
                 if index == 0 {
@@ -1758,7 +1778,7 @@ impl App {
         canvas.text(
             outer.x + 8,
             bottom + 8,
-            &fit_text(&footer, ((outer.w - 16) / 6).max(0) as usize),
+            &canvas.fit_text(&footer, outer.w - 16, 1),
             1,
             palette.chrome_text,
         );
@@ -1814,9 +1834,9 @@ impl App {
             } else {
                 palette.foreground
             };
-            let text = fit_text(label, ((rect.w - 4) / 6).max(0) as usize);
+            let text = canvas.fit_text(label, rect.w - 4, 1);
             canvas.text(
-                rect.x + (rect.w - text.chars().count() as i32 * 6) / 2,
+                rect.x + (rect.w - canvas.text_width(&text, 1)) / 2,
                 rect.y + (rect.h - 7) / 2,
                 &text,
                 1,
@@ -1892,9 +1912,11 @@ impl App {
                 x += 40 * scale;
             }
             let text = horizontal_slice(
+                canvas,
                 &row.text,
                 self.inspector.horizontal,
-                ((left.x + left.w - 15 - x) / (6 * scale)).max(0) as usize,
+                left.x + left.w - 15 - x,
+                scale,
             );
             canvas.text(
                 x,
@@ -1927,9 +1949,11 @@ impl App {
             {
                 let y = right.y + (index - first) as i32 * line_height;
                 let text = horizontal_slice(
+                    canvas,
                     line,
                     self.inspector.horizontal,
-                    ((right.w - 24) / (6 * scale)).max(0) as usize,
+                    right.w - 24,
+                    scale,
                 );
                 canvas.text(
                     right.x + 10,
@@ -1988,7 +2012,7 @@ impl App {
         canvas.text(
             outer.x + 8,
             bottom + 8,
-            &fit_text(&description, ((outer.w - 16) / 6).max(0) as usize),
+            &canvas.fit_text(&description, outer.w - 16, 1),
             1,
             ui::CREAM,
         );
@@ -2166,12 +2190,14 @@ fn network_details(
     ]
 }
 
-fn horizontal_slice(text: &str, offset: usize, count: usize) -> String {
-    text.chars()
-        .skip(offset)
-        .take(count)
-        .map(|ch| if ch.is_control() { ' ' } else { ch })
-        .collect()
+fn horizontal_slice(canvas: &Canvas, text: &str, offset: usize, pixels: i32, scale: i32) -> String {
+    let text: String = text.chars().skip(offset)
+        .map(|ch| if ch.is_control() { ' ' } else { ch }).collect();
+    let count = canvas.ui_font_spec(scale).map_or_else(
+        || (pixels.max(0) / (6 * scale).max(1)) as usize,
+        |font| font.shape(&text).fitting_count(0, pixels.max(0)),
+    );
+    text.chars().take(count).collect()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2204,6 +2230,37 @@ fn draw_editor(
     let text_top = rect.y + (rect.h - 7 * scale) / 2;
     if command {
         canvas.text(rect.x + 5, text_top, ">", scale, palette.accent);
+    }
+    if let Some(font) = canvas.ui_font_spec(scale) {
+        let available = (rect.w - prefix - 8).max(0);
+        canvas.set_clip(Some(crate::paint::ClipRect::new(
+            rect.x + prefix, rect.y + 2, available, rect.h - 4).intersect(clip)));
+        let offset = editor.offset.min(editor.chars.len());
+        if !focused && editor.chars.is_empty() {
+            let hint = canvas.fit_text(placeholder, available, scale);
+            canvas.text(rect.x + prefix, text_top, &hint, scale, palette.muted);
+        } else {
+            let text: String = editor.chars.iter().skip(offset)
+                .map(|ch| if ch.is_control() { ' ' } else { *ch }).collect();
+            let shape = font.shape(&text);
+            let selected = editor.range();
+            let start = selected.start.saturating_sub(offset).min(shape.len());
+            let end = selected.end.saturating_sub(offset).min(shape.len());
+            if start < end {
+                canvas.fill_rect(rect.x + prefix + shape.x(start), text_top - 2,
+                    shape.x(end) - shape.x(start), 7 * scale + 4, palette.selected);
+            }
+            shape.draw(canvas, rect.x + prefix, rect.y + (rect.h - shape.height()) / 2, palette.foreground);
+            if focused && editor.cursor >= offset && available > 0 {
+                let caret = shape.x(editor.cursor - offset);
+                if caret <= available {
+                    canvas.fill_rect(rect.x + prefix + caret.min(available - 1), text_top - 2,
+                        1, 7 * scale + 4, palette.accent);
+                }
+            }
+        }
+        canvas.set_clip(Some(clip));
+        return;
     }
     let cells = ((rect.w - prefix - 8) / advance).max(1) as usize;
     let offset = editor.offset.min(editor.chars.len().saturating_sub(cells));

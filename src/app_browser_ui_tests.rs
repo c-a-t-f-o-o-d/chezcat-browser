@@ -390,6 +390,116 @@ fn blocking_rules_are_staged_saved_cancelled_and_applied_to_load_options() {
 }
 
 #[test]
+fn browser_font_settings_are_staged_keyboard_accessible_and_persisted() {
+    use crate::profile::UiFont;
+    let fixture = Fixture::new();
+    let mut app = fixture.app("<title>Page typography</title><p>Document text stays unchanged.</p>");
+    let committed = app.profile.data().clone();
+    app.resize(420, 260);
+    app.show_appearance_settings();
+    for font in UiFont::ALL {
+        for _ in 0..app.browser_focus_order().len() {
+            if focus(&app) == Action::UiFont(font) { break; }
+            key(&mut app, 0x09);
+        }
+        assert_eq!(focus(&app), Action::UiFont(font));
+        let control = app.browser_controls().into_iter()
+            .find(|control| control.action == Action::UiFont(font)).unwrap();
+        let body = app.browser_body();
+        assert!(control.rect.y >= body.y && control.rect.y + control.rect.h <= body.y + body.h);
+        key(&mut app, 0x20);
+        assert_eq!(app.browser_panel.as_ref().unwrap().ui_font, font);
+        assert_eq!(app.profile.data(), &committed);
+        assert!(!fixture.profile().exists());
+        assert_eq!(app.document.title, "Page typography");
+    }
+    key(&mut app, 0x1b);
+    assert!(app.browser_panel.is_none());
+    assert_eq!(app.profile.data(), &committed);
+
+    app.input_settings_action("Open").unwrap();
+    app.input_settings_action("Font:serif").unwrap();
+    assert_eq!(app.browser_panel.as_ref().unwrap().ui_font, UiFont::Serif);
+    assert_eq!(app.profile.data().settings.ui_font, UiFont::System);
+    app.input_settings_action("Apply").unwrap();
+    assert_eq!(app.profile.data().settings.ui_font, UiFont::Serif);
+    let mut reopened = App::new();
+    reopened.attach_profile(Store::open(fixture.profile()).unwrap());
+    assert_eq!(reopened.profile.data().settings.ui_font, UiFont::Serif);
+    reopened.input_settings_action("Open").unwrap();
+    assert_eq!(reopened.browser_panel.as_ref().unwrap().ui_font, UiFont::Serif);
+    reopened.input_settings_action("Font:original").unwrap();
+    reopened.input_settings_action("Cancel").unwrap();
+    assert_eq!(reopened.profile.data().settings.ui_font, UiFont::Serif);
+    assert_eq!(Store::open(fixture.profile()).unwrap().data().settings.ui_font, UiFont::Serif);
+
+    // Capture the actual installed-font preview only when visual output is requested.
+    if std::env::var_os("CHEZCAT_NATIVE_SHOTS").is_some() {
+        reopened.use_system_fonts();
+        reopened.resize(1000, 820);
+        reopened.show_appearance_settings();
+        for font in UiFont::ALL {
+            reopened.input_settings_action(&format!("Font:{}", font.key())).unwrap();
+            reopened.browser_panel.as_mut().unwrap().scroll = 680;
+            reopened.sync_browser_panel();
+            shot(&reopened, &format!("settings-font-{}.ppm", font.key()));
+        }
+    }
+}
+
+#[test]
+fn browser_font_changes_resync_carets_without_reloading_page_or_replacing_stale_drafts() {
+    use crate::profile::UiFont;
+    let fixture = Fixture::new();
+    let mut app = fixture.app("<title>Retained font page</title><p>Original page</p><script>var retainedFontPage = 17;</script>");
+    app.base_fonts.add("system-ui".into(), 400, false,
+        Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();
+    app.resize(420, 260);
+    app.find.set(&"o".repeat(20));
+    app.find_open = true;
+    app.sync_ui_editors();
+    let narrow_offset = app.find.offset;
+    app.show_settings();
+    app.browser_activate(Action::UiFont(UiFont::Original));
+    let nodes = app.document.nodes.as_ptr();
+    let runs = app.page.runs.as_ptr();
+    let vm = app.scripting.as_ref().map(|vm| vm as *const _);
+    let before = (app.raw.clone(), app.script_epoch, app.history_index, app.history.len(), app.zoom, app.scroll);
+    app.apply_browser_settings();
+    assert!(app.browser_panel.is_none());
+    assert_eq!(app.profile.data().settings.ui_font, UiFont::Original);
+    assert!(app.find.offset > narrow_offset, "Wider UI text must immediately reveal the caret even when zoom is unchanged.");
+    assert!((app.find.cursor - app.find.offset) as i32 * 12 <= app.width - 320);
+    assert_eq!(app.document.nodes.as_ptr(), nodes);
+    assert_eq!(app.page.runs.as_ptr(), runs);
+    assert_eq!(app.scripting.as_ref().map(|vm| vm as *const _), vm);
+    assert_eq!((app.raw.clone(), app.script_epoch, app.history_index, app.history.len(), app.zoom, app.scroll), before);
+
+    app.show_settings();
+    app.browser_activate(Action::UiFont(UiFont::Serif));
+    let draft_revision = app.browser_panel.as_ref().unwrap().profile_revision;
+    let wide_offset = app.find.offset;
+    let mut peer = app.profile.shared().view().unwrap();
+    let mut data = peer.data().clone();
+    data.settings.ui_font = UiFont::System;
+    peer.save(data).unwrap();
+    assert!(app.refresh_profile().unwrap());
+    assert!(app.find.offset < wide_offset, "Adopting a narrower peer font must correct the retained offset.");
+    let draft = app.browser_panel.as_ref().unwrap();
+    assert_eq!(draft.ui_font, UiFont::Serif);
+    assert_eq!(draft.profile_revision, draft_revision);
+    assert!(draft.error.contains("changed"));
+    app.apply_browser_settings();
+    assert!(app.browser_panel.is_some());
+    assert_eq!(app.profile.data().settings.ui_font, UiFont::System);
+    assert_eq!(app.browser_panel.as_ref().unwrap().ui_font, UiFont::Serif);
+    assert_eq!(app.document.nodes.as_ptr(), nodes);
+    assert_eq!(app.page.runs.as_ptr(), runs);
+    assert_eq!(app.scripting.as_ref().map(|vm| vm as *const _), vm);
+    assert_eq!((app.raw.clone(), app.script_epoch, app.history_index, app.history.len(), app.zoom, app.scroll), before);
+}
+
+#[test]
 fn blocking_rule_list_keeps_its_own_selection_and_keyboard_scroll() {
     let mut app = App::new();
     app.show_settings();
@@ -533,9 +643,12 @@ fn failed_profile_save_preserves_bookmarks_draft_and_running_settings() {
     shot(&app, "bookmark-save-error.ppm");
     shortcut(&mut app, 0xbc);
     key(&mut app, 0x20);
+    click_visible(&mut app, Action::UiFont(crate::profile::UiFont::Serif));
     click(&mut app, Action::Apply);
     assert!(app.scripts_enabled);
     assert!(!app.browser_panel.as_ref().unwrap().javascript);
+    assert_eq!(app.browser_panel.as_ref().unwrap().ui_font, crate::profile::UiFont::Serif);
+    assert_eq!(app.profile.data().settings.ui_font, original.settings.ui_font);
     assert!(!app.browser_panel.as_ref().unwrap().error.is_empty());
     assert_eq!(app.profile.data(), &original);
 }

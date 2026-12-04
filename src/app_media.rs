@@ -1140,6 +1140,9 @@ impl App {
     }
     fn draw_media_bar(&self,canvas:&mut Canvas,rect:crate::paint::ClipRect) {
         let state = self.media_control_state().unwrap();
+        // Embedded media controls are browser-owned even while their video is
+        // painted inside a page. Restore the page text state after this bar.
+        let previous_font = canvas.set_ui_font(self.ui_font_spec(2));
         let y=rect.top;let left=rect.left;let bar_width=rect.right-rect.left;
         canvas.fill_rect(left, y, bar_width, 44, 0xff162d3d);
         canvas.fill_rect(left+8, y + 5, 76, 30, 0xff346277);
@@ -1186,6 +1189,7 @@ impl App {
             1,
             0xffffffff,
         );
+        canvas.set_ui_font(previous_font);
     }
     pub(super) fn media_report(&self) -> String {
         let element=self.embedded_video_snapshot().map_or_else(String::new,|s|format!("HTML video binding node={} ready_state={} network_state={} width={} height={} paused={} ended={} seeking={} current_ms={} duration_ms={:?} source_pending={} error={:?}\n",s.node,s.ready,s.network,s.width,s.height,s.paused,s.ended,s.seeking,s.position().as_millis(),s.duration.map(|d|d.as_millis()),self.embedded_video_loading(),self.embedded_video.as_ref().and_then(|v|v.error.as_deref())));

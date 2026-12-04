@@ -255,6 +255,7 @@ impl App {
         let fields = self.browser_controls().into_iter().filter_map(|control| {
             if let Action::Password(command) = control.action { command.is_field().then_some((command, control.rect.w)) } else { None }
         }).collect::<Vec<_>>();
+        let font = self.ui_font_spec(2);
         if let Some(panel) = &mut self.browser_panel {
             panel.first = panel.first.min(ids.len().saturating_sub(rows));
             if let Some(state) = &mut panel.passwords {
@@ -262,7 +263,18 @@ impl App {
                     state.selected = None; state.revealed = None; state.fill_target = None;
                 }
                 for (command, width) in fields {
-                    if let Some(editor) = state.editor(command) { editor.ensure_visible(((width - 16) / 12).max(1) as usize); }
+                    if let Some(editor) = state.editor(command) {
+                        if command == Command::Secret {
+                            // Scroll by the displayed mask, never by the width
+                            // of secret characters hidden behind those marks.
+                            let mut masked = Editor { chars: vec!['*'; editor.chars.len()],
+                                cursor: editor.cursor, anchor: editor.anchor, offset: editor.offset };
+                            crate::ui_text::ensure_visible(&mut masked, width - 16, font.as_ref());
+                            editor.offset = masked.offset;
+                        } else {
+                            crate::ui_text::ensure_visible(editor, width - 16, font.as_ref());
+                        }
+                    }
                 }
             }
         }

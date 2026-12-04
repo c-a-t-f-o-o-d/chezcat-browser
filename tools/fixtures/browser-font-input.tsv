@@ -1,0 +1,28 @@
+# Original offline font preference journey for the existing App input driver.
+# Open tools/fixtures/about-retained.html with a disposable --profile-dir.
+# Use --width 420 --height 260 to exercise scrolling to the font choices.
+# Selection is staged; the final saved choice is serif.
+settings	Open
+settings	Font:mono
+snapshot	mono-draft
+settings	Cancel
+snapshot	cancelled
+settings	Open
+settings	Font:serif
+key	Space
+snapshot	serif-draft
+settings	Apply
+snapshot	serif-applied
+settings	Open
+snapshot	serif-reopened
+settings	Font:original
+snapshot	original-draft
+settings	Cancel
+snapshot	serif-retained
+settings	Open
+settings	Font:system
+snapshot	system-draft
+settings	Font:sans
+snapshot	sans-draft
+settings	Cancel
+snapshot	serif-final

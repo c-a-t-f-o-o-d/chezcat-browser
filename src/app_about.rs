@@ -23,19 +23,29 @@ pub(super) struct Contents {
     pub(super) document:Document,
     pub(super) layout:Layout,
     width:i32,
+    font:crate::profile::UiFont,
 }
 impl Contents {
-    fn new(section:Section,width:i32,fonts:&crate::fonts::Book)->Self {
+    fn new(section:Section,width:i32,fonts:&crate::fonts::Book,font:crate::profile::UiFont)->Self {
         let text=section.text();
-        let document=html::parse(&format!("<style>html,body,pre{{margin:0;padding:0}}pre{{font-size:14px;white-space:pre-wrap}}</style><pre>{}</pre>",escape(&text)));
+        let family=crate::ui_text::families(font).iter()
+            .map(|family|format!("'{family}'")).collect::<Vec<_>>().join(",");
+        let family=if family.is_empty(){"monospace".into()}else{family};
+        let document=html::parse(&format!("<style>html,body,pre{{margin:0;padding:0}}pre{{font-size:14px;font-family:{family};white-space:pre-wrap}}</style><pre>{}</pre>",escape(&text)));
         let width=width.max(1);
-        let layout=layout::build_viewport_with_fonts(&document,width,760,1.0,&HashMap::new(),&HashMap::new(),None,fonts);
-        Self{section,text,document,layout,width}
+        // About owns this document and its local font book. The preference
+        // never changes an authored page or the selected license text.
+        let fonts=if font==crate::profile::UiFont::Original {crate::fonts::Book::empty()} else {fonts.clone()};
+        let layout=layout::build_viewport_with_fonts(&document,width,760,1.0,&HashMap::new(),&HashMap::new(),None,&fonts);
+        Self{section,text,document,layout,width,font}
     }
-    fn reflow(&mut self,width:i32,fonts:&crate::fonts::Book) {
+    fn reflow(&mut self,width:i32,fonts:&crate::fonts::Book,font:crate::profile::UiFont) {
         let width=width.max(1);
-        if self.width!=width {
-            self.layout=layout::build_viewport_with_fonts(&self.document,width,760,1.0,&HashMap::new(),&HashMap::new(),None,fonts);
+        if self.font!=font {
+            *self=Self::new(self.section,width,fonts,font);
+        } else if self.width!=width {
+            let fonts=if font==crate::profile::UiFont::Original {crate::fonts::Book::empty()} else {fonts.clone()};
+            self.layout=layout::build_viewport_with_fonts(&self.document,width,760,1.0,&HashMap::new(),&HashMap::new(),None,&fonts);
             self.width=width;
         }
     }
@@ -45,7 +55,7 @@ impl App {
     pub fn show_about(&mut self) {
         if self.browser_panel.as_ref().is_some_and(|p|matches!(p.kind,PanelKind::About)) {self.close_browser_panel();return;}
         let mut panel=BrowserPanel::new(PanelKind::About,Action::About(Section::Build));
-        panel.about=Some(Contents::new(Section::Build,(self.browser_body().w-16).max(1),&self.base_fonts));
+        panel.about=Some(Contents::new(Section::Build,(self.browser_body().w-16).max(1),&self.base_fonts,self.profile.data().settings.ui_font));
         self.begin_browser_panel(panel);
     }
 
@@ -71,7 +81,8 @@ impl App {
     }
     pub(super) fn sync_about_layout(&mut self) {
         let width=(self.browser_body().w-16).max(1);
-        if let Some(contents)=self.browser_panel.as_mut().and_then(|p|p.about.as_mut()) {contents.reflow(width,&self.base_fonts);}
+        let font=self.profile.data().settings.ui_font;
+        if let Some(contents)=self.browser_panel.as_mut().and_then(|p|p.about.as_mut()) {contents.reflow(width,&self.base_fonts,font);}
     }
     pub(super) fn paint_about(&self,canvas:&mut Canvas,body:Rect,panel:&BrowserPanel) {
         let Some(contents)=&panel.about else {return;};
@@ -81,7 +92,7 @@ impl App {
             let x=body.x+8+run.x;let y=body.y+run.y-panel.scroll;
             if y.saturating_add(run.height())<=body.y||y>=body.y+body.h {continue;}
             if let Some(shape)=&run.shaped {shape.draw(canvas,x,y,palette.foreground);}
-            else {canvas.text(x,y,&run.text,run.scale,palette.foreground);}
+            else {canvas.styled_text(x,y,&run.text,run.scale,palette.foreground,false);}
         }
         if panel.focus==Action::AboutText {ui::rounded_border(canvas,body.tuple(),5.0,1.5,palette.accent);}
     }
@@ -89,7 +100,7 @@ impl App {
         if !self.browser_panel.as_ref().is_some_and(|p|matches!(p.kind,PanelKind::About)) {return None;}
         match action {
             Action::About(section)=>{
-                let contents=Contents::new(section,(self.browser_body().w-16).max(1),&self.base_fonts);
+                let contents=Contents::new(section,(self.browser_body().w-16).max(1),&self.base_fonts,self.profile.data().settings.ui_font);
                 if let Some(panel)=&mut self.browser_panel {panel.about=Some(contents);panel.scroll=0;panel.focus=Action::AboutText;panel.error.clear();}
                 self.sync_browser_panel();Some(PlatformAction::None)
             }

@@ -2,6 +2,9 @@
 //! Settings editor. Apply commits the complete profile atomically.
 use super::*;
 
+pub(super) const FONT_SECTION_HEIGHT: i32 = 360;
+const FONT_OPTIONS_TOP: i32 = 729;
+
 impl App {
     pub fn show_download_settings(&mut self) {
         if !self
@@ -13,7 +16,7 @@ impl App {
         }
         if let Some(panel) = &mut self.browser_panel {
             panel.focus = Action::DownloadFolder;
-            panel.scroll = 942;
+            panel.scroll = 942 + FONT_SECTION_HEIGHT;
         }
         self.sync_browser_panel();
         self.ensure_browser_focus_visible();
@@ -65,6 +68,7 @@ impl App {
             ),
             (Action::PasswordsOptions, 1406, "Manage saved passwords"),
         ] {
+            let offset = offset + if offset >= 697 { FONT_SECTION_HEIGHT } else { 0 };
             controls.push(Control {
                 action,
                 rect: Rect {
@@ -74,6 +78,19 @@ impl App {
                     h: 34,
                 },
                 label,
+                enabled: true,
+            });
+        }
+        for (index, font) in crate::profile::UiFont::ALL.into_iter().enumerate() {
+            controls.push(Control {
+                action: Action::UiFont(font),
+                rect: Rect {
+                    x: body.x,
+                    y: body.y + FONT_OPTIONS_TOP + index as i32 * 44 - panel.scroll,
+                    w: body.w,
+                    h: 34,
+                },
+                label: font.name(),
                 enabled: true,
             });
         }
@@ -118,6 +135,11 @@ impl App {
                     panel.bookmark_bar = !panel.bookmark_bar;
                 }
             }
+            Action::UiFont(font) => {
+                if let Some(panel) = &mut self.browser_panel {
+                    panel.ui_font = font;
+                }
+            }
             Action::ResetColors => {
                 if let Some(panel) = &mut self.browser_panel {
                     panel.link_color.set("");
@@ -140,7 +162,7 @@ impl App {
             Action::DownloadOptions => {
                 if let Some(panel) = &mut self.browser_panel {
                     panel.focus = Action::DownloadFolder;
-                    panel.scroll = 942;
+                    panel.scroll = 942 + FONT_SECTION_HEIGHT;
                 }
                 self.sync_browser_panel();
                 self.ensure_browser_focus_visible();
@@ -160,17 +182,37 @@ impl App {
         let y = body.y - panel.scroll;
         canvas.fill_rect(body.x, y + 503, body.w, 1, palette.border);
         canvas.text(body.x, y + 514, "Appearance", 2, palette.foreground);
+        canvas.text(body.x, y + 697, "Browser font", 2, palette.foreground);
+        ui::rounded_rect(canvas, (body.x, y + 955, body.w, 56), 7.0, palette.panel_alt);
+        canvas.text(body.x + 12, y + 963, "Preview", 1, palette.muted);
+        let previous_font = canvas.set_ui_font(crate::ui_text::font(&self.base_fonts, panel.ui_font, 2));
+        let preview = canvas.fit_text("ChezCat   Aa Bb 0123456789", (body.w - 24).max(0), 2);
+        let previous_clip = canvas.clip();
+        canvas.set_clip(Some(previous_clip.intersect(crate::paint::ClipRect::new(
+            body.x + 10, y + 979, (body.w - 20).max(0), 28,
+        ))));
+        canvas.text(body.x + 12, y + 985, &preview, 2, palette.foreground);
+        canvas.set_clip(Some(previous_clip));
+        let _ = canvas.set_ui_font(previous_font);
+        canvas.text(
+            body.x,
+            y + 1025,
+            &canvas.fit_text("Uses installed fonts. Webpage fonts stay unchanged.", body.w, 1),
+            1,
+            palette.muted,
+        );
+        let y = y + FONT_SECTION_HEIGHT;
         canvas.text(
             body.x,
             y + 697,
-            "Unvisited link color (#RRGGBB, blank uses page color)",
+            &canvas.fit_text("Unvisited link color (#RRGGBB, blank uses page color)", body.w, 1),
             1,
             palette.muted,
         );
         canvas.text(
             body.x,
             y + 777,
-            "Visited link color (#RRGGBB, blank uses page color)",
+            &canvas.fit_text("Visited link color (#RRGGBB, blank uses page color)", body.w, 1),
             1,
             palette.muted,
         );
@@ -184,21 +226,21 @@ impl App {
         canvas.text(
             body.x,
             y + 986,
-            "Folder (absolute path; blank uses your Downloads folder)",
+            &canvas.fit_text("Folder (absolute path; blank uses your Downloads folder)", body.w, 1),
             1,
             palette.muted,
         );
         canvas.text(
             body.x,
             y + 1102,
-            "Dark page colors are optional; image pixels keep their colors.",
+            &canvas.fit_text("Dark page colors are optional; image pixels keep their colors.", body.w, 1),
             1,
             palette.muted,
         );
         canvas.text(
             body.x,
             y + 1118,
-            "Link color changes are visual only. Apply saves all settings.",
+            &canvas.fit_text("Link color changes are visual only. Apply saves all settings.", body.w, 1),
             1,
             palette.muted,
         );

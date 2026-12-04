@@ -679,9 +679,9 @@ impl App {
                     canvas.text(
                         body.x + 48,
                         top + 8,
-                        &fit_text(
+                        &canvas.fit_text(
                             self.profile.data().item_title(*item),
-                            ((body.w - 72) / 12).max(0) as usize,
+                            (body.w - 72).max(0), 2,
                         ),
                         2,
                         colors.foreground,
@@ -697,7 +697,7 @@ impl App {
                     canvas.text(
                         body.x + 48,
                         top + 31,
-                        &fit_text(&detail, ((body.w - 72) / 6).max(0) as usize),
+                        &canvas.fit_text(&detail, (body.w - 72).max(0), 1),
                         1,
                         colors.muted,
                     );
@@ -722,9 +722,9 @@ impl App {
                 canvas.text(
                     body.x,
                     y + 86,
-                    &fit_text(
+                    &canvas.fit_text(
                         &self.profile.data().folder_path(panel.folder),
-                        (body.w / 6).max(0) as usize,
+                        body.w.max(0), 1,
                     ),
                     1,
                     colors.muted,
@@ -748,11 +748,11 @@ impl App {
                 canvas.text(
                     body.x,
                     y + 10,
-                    &fit_text(&format!("Delete {name}?"), (body.w / 12).max(0) as usize),
+                    &canvas.fit_text(&format!("Delete {name}?"), body.w.max(0), 2),
                     2,
                     colors.foreground,
                 );
-                canvas.text(body.x,y+48,&fit_text(&format!("This removes {links} bookmark(s) and {folders} folder(s), including subfolders."),(body.w/6).max(0) as usize),1,colors.muted);
+                canvas.text(body.x,y+48,&canvas.fit_text(&format!("This removes {links} bookmark(s) and {folders} folder(s), including subfolders."),body.w.max(0),1),1,colors.muted);
                 canvas.text(
                     body.x,
                     y + 76,

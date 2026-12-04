@@ -92,9 +92,11 @@ impl App {
         let mut output = Vec::new();
         let mut x = 10;
         let rows = self.profile.data().items(0);
+        let font = self.ui_font_spec(1);
         for item in rows {
             let title = self.profile.data().item_title(item);
-            let width = (title.chars().count() as i32 * 6 + 38).clamp(54, 170);
+            let label = crate::ui_text::fit(title, 132, 1, font.as_ref());
+            let width = (crate::ui_text::measure(&label, 1, font.as_ref()) + 38).clamp(54, 170);
             if x + width > self.width - 86 {
                 output.push((
                     Target::Overflow,
@@ -540,9 +542,9 @@ impl App {
             canvas.text(
                 12,
                 BAR_HEIGHT + 12,
-                &fit_text(
+                &canvas.fit_text(
                     "Drag a page link or the address bookmark icon here. Ctrl+B manages bookmarks.",
-                    ((self.width - 60) / 6).max(0) as usize,
+                    (self.width - 60).max(0), 1,
                 ),
                 1,
                 p.muted,
@@ -588,10 +590,12 @@ impl App {
             p.accent,
         );
         if !title.is_empty() {
+            let trailing = if matches!(target, Target::Item(BookmarkItem::Folder(_)))
+                && y >= self.chrome_bottom() { 62 } else { 38 };
             canvas.text(
                 x + 30,
                 y + (h - 7) / 2,
-                &fit_text(title, ((w - 38) / 6).max(0) as usize),
+                &canvas.fit_text(title, (w - trailing).max(0), 1),
                 1,
                 p.foreground,
             );
@@ -634,7 +638,7 @@ impl App {
             canvas.text(
                 x + 34,
                 y + 15,
-                &fit_text(title, ((w - 50) / 6).max(0) as usize),
+                &canvas.fit_text(title, (w - 50).max(0), 1),
                 1,
                 p.foreground,
             );
@@ -651,7 +655,7 @@ impl App {
                     items.len()
                 );
                 canvas.text(
-                    x + w - (text.len() as i32 * 6) - 12,
+                    x + w - canvas.text_width(&text, 1) - 12,
                     y + h - 18,
                     &text,
                     1,
@@ -672,8 +676,8 @@ impl App {
                 Source::Item(item) => self.profile.data().item_title(*item),
                 Source::Link { title, .. } => title.as_str(),
             };
-            let text = fit_text(title, 28);
-            let width = text.chars().count() as i32 * 6 + 34;
+            let text = canvas.fit_text(title, 168.min((self.width - 42).max(0)), 1);
+            let width = canvas.text_width(&text, 1) + 34;
             let x = drag.point.0.min((self.width - width - 8).max(0));
             let y = (drag.point.1 + 18).min(self.height - FOOT_HEIGHT - 30);
             ui::rounded_rect(canvas, (x, y, width, 26), 6.0, p.chrome);

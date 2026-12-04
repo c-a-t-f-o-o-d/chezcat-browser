@@ -15,6 +15,17 @@
 > original gaps and release-time procedures do not override the current roadmap
 > or imply that later source changes are present in an old download.
 
+## Unreleased
+
+- Browser controls use a smoother installed system font by default. Appearance
+  settings offer System, Sans serif, Serif, Monospace and Original pixel, with
+  staged preview, Apply/Cancel and persisted selection. Text fields, tabs,
+  menus and dialogs use matching font measurements. Webpage fonts are unchanged;
+  no font assets or runtime dependencies are added.
+- The bookmark control now uses a prominent cat head with ears and whiskers.
+  Unsaved pages show an outline; saved pages show a filled head with clear facial
+  cutouts. Bookmark editing and keyboard shortcuts keep their existing behavior.
+
 ## 0.83.0-alpha.3
 
 **Verified delivery.** [v0.83.0-alpha.3](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.83.0-alpha.3) was published for source `526d6ec9c57601f03ab1df2df3374e31e657e4fa`.
