@@ -3768,6 +3768,7 @@ impl Host for Bridge<'_> {
         if self.message_instance(object).is_some() { return Some(WINDOW); }
         self.range_owner(object).or_else(||self.ordinary_event_owner(object)).or_else(||self.abort_instance(object).map(|(owner, _)| owner)).or_else(||self.standalone_target_owner(object)).or_else(||self.node_list_owner(object)).or_else(||(object==DOCUMENT||self.element_expando_receiver(object)||self.fragment_receiver(object)||self.collection_receiver(object)||self.canvas_context_receiver(object)).then_some(WINDOW))}
     fn ordinary_native_fallback(&self,object:u32,property:&str)->bool {
+        if property=="toggleAttribute"&&(self.attr_element_receiver(object)||self.inert_node_type(object)==Some(1)){return false;}
         if self.canonical_attribute_node_member(object,property){return false;}
         if self.canonical_attr_member(object,property){return false;}
         if self.canonical_attribute_factory_member(object,property){return false;}
@@ -3920,6 +3921,7 @@ impl Host for Bridge<'_> {
     }
 
     fn owns_property(&self, object: u32, property: &str) -> bool {
+        if property=="toggleAttribute"&&(self.attr_element_receiver(object)||self.inert_node_type(object)==Some(1)){return false;}
         if self.inert_implementation(object){return false;}
         if self.dataset_accessor_member(object,property){return false;}
         if self.class_list_receiver(object){return collection_index(property).is_some();}
@@ -4680,7 +4682,7 @@ impl Host for Bridge<'_> {
         if let Some((query, _)) = dom_collections::operation(method) { return index < query.arity(); }
         index==1&&matches!(method,"createElementNS"|xml_documents::CREATE)||index==0&&method=="createElement"
             ||(script_attr::factory_operation(method).is_some_and(|ns|index==usize::from(ns)))
-            ||index==0&&matches!(method,"getAttribute"|"getAttributeNode"|"setAttribute"|"removeAttribute"|"hasAttribute")
+            ||index==0&&matches!(method,"getAttribute"|"getAttributeNode"|"setAttribute"|"removeAttribute"|"hasAttribute"|"toggleAttribute")
             ||index==1&&matches!(method,"getAttributeNS"|"hasAttributeNS"|"getAttributeNodeNS"|"setAttributeNS"|"removeAttributeNS")
             ||script_named_map::operation(method).is_some_and(|name|matches!(name,"getNamedItem"|"removeNamedItem")&&index==0||matches!(name,"getNamedItemNS"|"removeNamedItemNS")&&index==1)
             ||index==0&&(script_attr::factory_operation(method)==Some(true)||matches!(method,"createAttributeNS"|"setAttributeNS"|"getAttributeNS"|"hasAttributeNS"|"getAttributeNodeNS"|"removeAttributeNS")||script_named_map::operation(method).is_some_and(|name|matches!(name,"getNamedItemNS"|"removeNamedItemNS")))
@@ -4864,6 +4866,7 @@ impl Host for Bridge<'_> {
         if self.inert_factory(object, method).is_some() {
             return if method == "createDocumentFragment" { &[] } else if method == "createElementNS" { &[(0, true), (1, true)] } else { &[(0, true)] };
         }
+        if method=="toggleAttribute"&&(self.attr_element_receiver(object)||self.inert_node_type(object)==Some(1)){return &[(0,true)];}
         if method=="setAttribute"&&self.inert_node_type(object)==Some(1){return &[(0,true),(1,true)];}
         if matches!(method,"getAttribute"|"getAttributeNode"|"hasAttribute"|"removeAttribute") && self.inert_node_type(object) == Some(1) {
             return &[(0, true)];
@@ -5049,7 +5052,7 @@ impl Host for Bridge<'_> {
             return Some(object);
         }
         if self.inert_factory(object, method).is_some() { return Some(WINDOW); }
-        if matches!(method,"getAttributeNS"|"hasAttributeNS"|"getAttributeNodeNS"|"setAttributeNS"|"removeAttributeNS"|"getAttribute"|"getAttributeNode"|"hasAttribute"|"removeAttribute"|"setAttribute"|"hasAttributes"|"\0Element.getAttributeNames") && self.event_target_interface(object) { return Some(object); }
+        if matches!(method,"getAttributeNS"|"hasAttributeNS"|"getAttributeNodeNS"|"setAttributeNS"|"removeAttributeNS"|"getAttribute"|"getAttributeNode"|"hasAttribute"|"removeAttribute"|"setAttribute"|"toggleAttribute"|"hasAttributes"|"\0Element.getAttributeNames") && self.event_target_interface(object) { return Some(object); }
         if script_content_editable::accessor(method) && self.event_target_interface(object) {return Some(object);}
         if matches!(method, ELEMENT_INNER_HTML_GET | ELEMENT_INNER_HTML_SET)
             && self.event_target_interface(object) { return Some(object); }
@@ -5357,6 +5360,7 @@ impl Host for Bridge<'_> {
         if self.inert_factory(object, method).is_some() {
             return if method == "createDocumentFragment" { 0 } else if method == "createElementNS" { 2 } else { 1 };
         }
+        if method=="toggleAttribute"{return 1;}
         if method=="setAttribute"&&self.inert_node_type(object)==Some(1){return 2;}
         if matches!(method,"getAttribute"|"getAttributeNode"|"hasAttribute"|"removeAttribute") && self.inert_node_type(object) == Some(1) { return 1; }
         if script_inline_style::handle(object) && method == "item" { return 1; }
@@ -5439,6 +5443,13 @@ impl Host for Bridge<'_> {
         if matches!(method,"hasAttributes"|"\0Element.getAttributeNames"|"getAttributeNS"|"hasAttributeNS"|"getAttribute"|"hasAttribute") {
             if !self.has_attributes_receiver(object){return Err(("TypeError","Attribute list reads require a genuine Element.".into()));}
             return self.native_node_access(object);
+        }
+        if method=="toggleAttribute"{
+            if !self.attr_element_receiver(object)&&self.inert_node_type(object)!=Some(1){return Err(("TypeError","toggleAttribute requires a genuine supported Element.".into()));}
+            self.native_node_access(object)?;
+            if self.is_frame_handle(object){return Err(("NotSupportedError","Initial child Element mutation requires its lifecycle hooks.".into()));}
+            let name=script_attribute_names::converted_name(args.first().ok_or(("TypeError","toggleAttribute requires a name.".into()))?)?;
+            return if script_attribute_names::valid_attribute_name_dom(name){Ok(())}else{Err(("InvalidCharacterError","Invalid attribute local name.".into()))};
         }
         if child_node_interface::operation(method){
             if !self.child_node_variadic_receiver(object){return Err(("TypeError","ChildNode method requires a genuine child-node interface.".into()));}
@@ -6171,6 +6182,7 @@ impl Host for Bridge<'_> {
                 "hasAttribute" => Some("hasAttribute"),
                 "setAttribute" => Some("setAttribute"),
                 "removeAttribute" => Some("removeAttribute"),
+                "toggleAttribute" => Some("toggleAttribute"),
                 "querySelector" => Some("querySelector"),
                 "querySelectorAll" => Some("querySelectorAll"),
                 "matches" => Some("matches"),
@@ -6238,7 +6250,7 @@ impl Host for Bridge<'_> {
         if matches!(method,"hasAttributes"|"\0Element.getAttributeNames"|"getAttributeNS"|"hasAttributeNS"|"getAttribute"|"hasAttribute") {
             return (self.event_target_interface(object)||self.has_attributes_receiver(object))&&self.has_attributes_receiver(receiver);
         }
-        if matches!(method,"getAttributeNS"|"hasAttributeNS"|"getAttributeNodeNS"|"setAttributeNS"|"removeAttributeNS"|"getAttribute"|"getAttributeNode"|"hasAttribute"|"removeAttribute"|"setAttribute"|"hasAttributes"|"\0Element.getAttributeNames") {
+        if matches!(method,"getAttributeNS"|"hasAttributeNS"|"getAttributeNodeNS"|"setAttributeNS"|"removeAttributeNS"|"getAttribute"|"getAttributeNode"|"hasAttribute"|"removeAttribute"|"setAttribute"|"toggleAttribute"|"hasAttributes"|"\0Element.getAttributeNames") {
             return (self.event_target_interface(object) || self.attr_element_receiver(object))
                 && (self.attr_element_receiver(receiver) || self.inert_node_type(receiver) == Some(1));
         }
@@ -9316,6 +9328,10 @@ mod named_map_setter_tests;
 #[cfg(test)]
 #[path="script_named_map_remover_tests.rs"]
 mod named_map_remover_tests;
+
+#[cfg(test)]
+#[path="script_element_toggle_attribute_tests.rs"]
+mod element_toggle_attribute_tests;
 
 #[cfg(test)]
 #[path = "script_child_nodes_tests.rs"]
