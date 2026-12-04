@@ -3503,6 +3503,10 @@ impl Host for Bridge<'_> {
         Ok(Some(crate::javascript::NativeNamedDeletion::Attribute{element:node_handle(node),name}))
     }
     fn named_units_presence(&mut self,object:u32,units:&[u16])->Result<Option<bool>,String>{
+        if self.named_units_prototype_first(object){
+            return self.named_units_property(object,units)
+                .map(|value|value.map(|value|!matches!(value,Value::Undefined)));
+        }
         if !(DATASET_BASE..EVENT_BASE).contains(&object){return Ok(None);}
         self.dataset_units_attribute(object,units).map(|attribute|Some(attribute.is_some()))
     }

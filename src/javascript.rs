@@ -6938,6 +6938,15 @@ impl Runtime {
         if let PropertyKey::StringUnits(units) = &name {
             if let Value::Host(handle)=&object {
                 self.validate_native_access(*handle,host)?;
+                if host.named_units_prototype_first(*handle) {
+                    self.property_name_units(units)?;
+                    if let Some(base)=self.units_lookup_base(&object,host)? {
+                        if self.has_ordinary_key(base,&name,host)? {return Ok(Value::Bool(true));}
+                    }
+                    let present=host.named_units_presence(*handle,units).map_err(Fault::new)?
+                        .ok_or_else(||Fault::new("Native raw named presence is unavailable."))?;
+                    return Ok(Value::Bool(present));
+                }
                 if let Some(present)=host.named_units_presence(*handle,units).map_err(Fault::new)? {
                     if present{return Ok(Value::Bool(true));}
                     let prototype=self.native_instance_prototype(*handle,host)?;

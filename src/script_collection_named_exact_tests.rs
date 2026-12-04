@@ -134,3 +134,33 @@ fn collection_raw_reflect_saved_child_owner_and_foreign_receiver_guards(){
  let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"var frame=document.createElement('iframe');frame.hidden=true;document.body.appendChild(frame);var w=frame.contentWindow,read=w.Function('list','key','r','return Reflect.get(list,key,r);'),owner=document.implementation.createHTMLDocument('owner'),node=owner.createElement('p'),raw='S\ud800z',probe='P\ud800z',calls=0;owner.body.appendChild(node);node.setAttribute('id',raw);var list=owner.body.children;if(read(list,raw,{})!==node)throw 'same origin native Reflect';Object.defineProperty(HTMLCollection.prototype,probe,{configurable:true,get:function(){calls++;return 'author';}});"#);
  p.set_location(&crate::navigation::address("https://foreign-reflect-collection.test/source",&crate::navigation::Location::home()).unwrap());let before=(format!("{:?}",d.nodes),p.state.dom_commits);for source in ["read(list,raw,{});","Reflect.get(list,raw,w);","Reflect.get(list,probe,w);"]{p.begin_job();let error=p.runtime.execute(source,&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap_err();assert!(error.contains("origin")||error.contains("Security"),"{error}");assert_eq!((format!("{:?}",d.nodes),p.state.dom_commits),before);}p.set_location(&crate::navigation::address("https://named-collection.test/source",&crate::navigation::Location::home()).unwrap());p.begin_job();run(&mut d,&mut f,&mut p,"if(calls||read(list,raw,{})!==node)throw 'foreign receiver no callback and recovery';delete HTMLCollection.prototype[probe];");
 }
+
+#[test]
+fn collection_raw_presence_live_native_names_and_ordinary_undefined_accessors(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var owner=document.implementation.createHTMLDocument('owner'),a=owner.createElement('p'),b=owner.createElement('p'),raw='I\ud800z',other='I\ud801z',literal='I�z';owner.body.appendChild(a);owner.body.appendChild(b);a.setAttribute('id',raw);b.setAttribute('name',other);var list=owner.body.children,tag=owner.getElementsByTagName('p');
+if(!(raw in list)||!(raw in tag)||!(other in list)||(literal in list))throw 'native exact raw presence';
+a.setAttribute('id','changed');if(raw in list)throw 'live id removal';b.setAttribute('name',raw);if(!(raw in list))throw 'live name addition';owner.body.removeChild(b);if(raw in list)throw 'live member removal';
+Object.defineProperty(list,raw,{configurable:true,value:undefined});if(!(raw in list))throw 'own undefined presence';delete list[raw];
+Object.defineProperty(HTMLCollection.prototype,raw,{configurable:true,get:function(){throw 'presence invoked getter';}});if(!(raw in list))throw 'prototype accessor presence';delete HTMLCollection.prototype[raw];if(raw in list)throw 'absent after author removal';
+"#);
+}
+#[test]
+fn collection_raw_presence_conversion_reentry_and_abrupt_prior_effects(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var owner=document.implementation.createHTMLDocument('owner'),node=owner.createElement('p'),raw='K\ud800z';owner.body.appendChild(node);var list=owner.body.children,calls=0,key={toString:function(){calls++;node.setAttribute('id',raw);return raw;}};if(!(key in list)||calls!==1)throw 'converted once current native name';var marker={},bad={toString:function(){node.setAttribute('id','committed');throw marker;}};try{bad in list;throw 'missing abrupt';}catch(e){if(e!==marker)throw e;}if(node.id!=='committed'||raw in list)throw 'prior author commit';
+"#);
+}
+#[test]
+fn collection_raw_presence_work_copy_deadline_refusal_and_recovery(){
+ for mode in 0..3{let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"var owner=document.implementation.createHTMLDocument('owner'),node=owner.createElement('p'),raw='W\ud800z';owner.body.appendChild(node);node.setAttribute('id',raw);var list=owner.body.children;"#);p.begin_job();let before=(format!("{:?}",d.nodes),p.state.dom_commits);if mode==0{p.state.host_work=0;}else if mode==1{p.state.copy_work=0;}else{p.state.execution_deadline=Some(Instant::now());}let error=p.runtime.execute("raw in list;",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap_err();assert!(error.contains(if mode==0{"DOM work"}else if mode==1{"DOM string work"}else{"computation time"}),"{error}");assert_eq!((format!("{:?}",d.nodes),p.state.dom_commits),before);p.state.execution_deadline=None;p.begin_job();run(&mut d,&mut f,&mut p,"if(!(raw in list))throw 'native presence recovery';");}
+}
+#[test]
+fn collection_raw_presence_saved_child_owner_guard_and_recovery(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"var frame=document.createElement('iframe');frame.hidden=true;document.body.appendChild(frame);var w=frame.contentWindow,read=w.Function('list','key','return key in list;'),owner=document.implementation.createHTMLDocument('owner'),node=owner.createElement('p'),raw='O\ud800z';owner.body.appendChild(node);node.setAttribute('id',raw);var list=owner.body.children;if(!read(list,raw))throw 'same origin presence';"#);p.set_location(&crate::navigation::address("https://foreign-presence-collection.test/source",&crate::navigation::Location::home()).unwrap());p.begin_job();let before=(format!("{:?}",d.nodes),p.state.dom_commits);let error=p.runtime.execute("read(list,raw);",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap_err();assert!(error.contains("origin")||error.contains("Security"),"{error}");assert_eq!((format!("{:?}",d.nodes),p.state.dom_commits),before);p.set_location(&crate::navigation::address("https://named-collection.test/source",&crate::navigation::Location::home()).unwrap());p.begin_job();run(&mut d,&mut f,&mut p,"if(!read(list,raw))throw 'presence owner recovery';");
+}
+
+#[test]
+fn collection_raw_presence_absent_native_name_visits_proxy_has_once(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"var owner=document.implementation.createHTMLDocument('owner'),raw='Q\ud800z',list=owner.body.children,base=Object.getPrototypeOf(HTMLCollection.prototype),calls=0,present=false,proxy=new Proxy(base,{has:function(target,key){if(key===raw){calls++;return present;}return key in target;}});Object.setPrototypeOf(HTMLCollection.prototype,proxy);if(raw in list||calls!==1)throw 'absent has once';present=true;calls=0;if(!(raw in list)||calls!==1)throw 'ordinary has once';Object.setPrototypeOf(HTMLCollection.prototype,base);if(raw in list)throw 'restored absence';"#);
+}
