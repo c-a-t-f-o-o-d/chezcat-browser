@@ -4912,6 +4912,7 @@ impl Host for Bridge<'_> {
         if self.attr_element_receiver(object) && method == "getAttributeNode" { return &[(0, true)]; }
         if self.attribute_names_receiver(object) && method == "setAttributeNS" { return &[(0, true), (1, true), (2, true)]; }
         if self.has_attributes_receiver(object) && matches!(method,"getAttributeNS"|"hasAttributeNS") {return &[(0,true),(1,true)];}
+        if self.has_attributes_receiver(object) && matches!(method,"getAttribute"|"hasAttribute") {return &[(0,true)];}
         if self.attribute_names_receiver(object) && matches!(method,"getAttributeNS" | "hasAttributeNS" | "getAttributeNodeNS" | "removeAttributeNS") { return &[(0, true), (1, true)]; }
         if self.collection_receiver(object)&&method=="\0HTMLCollection.item"{return &[(0,false)];}
         if self.collection_receiver(object)&&method=="\0HTMLCollection.namedItem"{return &[(0,true)];}
@@ -5004,6 +5005,7 @@ impl Host for Bridge<'_> {
         if self.class_list_receiver(object) {
             return match method {"contains"|"item"|"toggle"=>Some(1),"replace"=>Some(2),"add"|"remove"|"toString"=>Some(0),_=>None};
         }
+        if self.has_attributes_receiver(object)&&matches!(method,"getAttribute"|"hasAttribute"){return Some(1);}
         (self.has_attributes_receiver(object)&&matches!(method,"getAttributeNS"|"hasAttributeNS") || self.attribute_names_receiver(object) && matches!(method,"getAttributeNodeNS"|"removeAttributeNS")).then_some(2)
     }
 
@@ -5377,6 +5379,7 @@ impl Host for Bridge<'_> {
         if self.class_list_receiver(object)&&method=="replace"{return 2;}
         if self.class_list_receiver(object) && matches!(method,"item"|"contains"|"supports"|"toggle") { return 1; }
         if self.has_attributes_receiver(object) && matches!(method,"getAttributeNS"|"hasAttributeNS") {return 2;}
+        if self.has_attributes_receiver(object) && matches!(method,"getAttribute"|"hasAttribute") {return 1;}
         if self.attribute_names_receiver(object) && matches!(method,"getAttributeNS" | "hasAttributeNS" | "getAttributeNodeNS" | "removeAttributeNS") { return 2; }
         if object == DOCUMENT && method == "createEvent" && self.event_factory_enabled()
             || self.event_receiver(object) && method == "initEvent"
@@ -5431,7 +5434,7 @@ impl Host for Bridge<'_> {
         method: &str,
         args: &[Value],
     ) -> Result<(), (&'static str, String)> {
-        if matches!(method,"hasAttributes"|"\0Element.getAttributeNames"|"getAttributeNS"|"hasAttributeNS") {
+        if matches!(method,"hasAttributes"|"\0Element.getAttributeNames"|"getAttributeNS"|"hasAttributeNS"|"getAttribute"|"hasAttribute") {
             if !self.has_attributes_receiver(object){return Err(("TypeError","Attribute list reads require a genuine Element.".into()));}
             return self.native_node_access(object);
         }
@@ -6227,7 +6230,7 @@ impl Host for Bridge<'_> {
             }
         }
         if self.inert_factory(object, method).is_some() { return self.inert_document(receiver) || method=="createDocumentFragment" && receiver==DOCUMENT; }
-        if matches!(method,"hasAttributes"|"\0Element.getAttributeNames"|"getAttributeNS"|"hasAttributeNS") {
+        if matches!(method,"hasAttributes"|"\0Element.getAttributeNames"|"getAttributeNS"|"hasAttributeNS"|"getAttribute"|"hasAttribute") {
             return (self.event_target_interface(object)||self.has_attributes_receiver(object))&&self.has_attributes_receiver(receiver);
         }
         if matches!(method,"getAttributeNS"|"hasAttributeNS"|"getAttributeNodeNS"|"setAttributeNS"|"removeAttributeNS"|"getAttribute"|"getAttributeNode"|"hasAttribute"|"removeAttribute"|"setAttribute"|"hasAttributes"|"\0Element.getAttributeNames") {
@@ -8339,6 +8342,7 @@ impl Host for Bridge<'_> {
             return self.create_processing_instruction(DOCUMENT, args);
         }
         if method=="hasAttributes" {return self.native_has_attributes(object);}
+        if matches!(method,"getAttribute"|"hasAttribute")&&self.frame_traversal_node_type(object)==Some(1){return self.child_qualified_attribute_read(object,args,method=="hasAttribute");}
         if method=="hasAttributeNS" {return self.has_attribute_ns(object,args);}
         if method=="getAttributeNS" && self.frame_traversal_node_type(object)==Some(1) {return self.get_attribute_ns(object,args);}
         if method == script_inert_documents::GET { return self.get(object, "implementation"); }
