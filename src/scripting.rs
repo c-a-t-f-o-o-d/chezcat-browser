@@ -3506,7 +3506,15 @@ impl Host for Bridge<'_> {
         if !(DATASET_BASE..EVENT_BASE).contains(&object){return Ok(None);}
         self.dataset_units_attribute(object,units).map(|attribute|Some(attribute.is_some()))
     }
+    fn named_units_prototype_first(&self,object:u32)->bool{collection_handle_index(object).is_some_and(|index|index<self.state.dom.collections.len())}
     fn named_units_property(&mut self,object:u32,units:&[u16])->Result<Option<Value>,String>{
+        if self.named_units_prototype_first(object){
+            // Runtime validates the collection owner realm before this read;
+            // collection handles are not Node receivers.
+            script_text_content::deadline(self.state)?;
+            let value=self.tag_collection_named(object,crate::dom_string::DomStringRef::Raw(units))?;
+            script_text_content::deadline(self.state)?;return Ok(Some(value));
+        }
         if (DATASET_BASE..EVENT_BASE).contains(&object){return self.dataset_units_get(object,units).map(Some);}
         if self.concrete_html_interface(object)!=Some("HTMLFormElement"){return Ok(None);}
         self.native_node_access(object).map_err(|(_,message)|message)?;

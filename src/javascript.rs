@@ -793,6 +793,8 @@ pub trait Host {
     fn finish_pi_operation(&mut self,_object:u32,_committed:bool){}
     /// Opt-in exact native named-property reads; None preserves unsupported receivers.
     fn named_units_property(&mut self,_object:u32,_units:&[u16])->Result<Option<Value>,String>{Ok(None)}
+    /// Non-override native named reads follow ordinary own and prototype properties.
+    fn named_units_prototype_first(&self,_object:u32)->bool{false}
     /// Presence for writable, enumerable, configurable native named data.
     /// The companion named_units_property supplies the actual descriptor value.
     /// Presence never materializes values or invokes author getters.

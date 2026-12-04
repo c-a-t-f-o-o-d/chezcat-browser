@@ -435,7 +435,7 @@ impl Bridge<'_> {
         candidates.truncate(kept);Ok(candidates)
     }
 
-    fn tag_collection_named(&mut self, handle: u32, name: DomStringRef<'_>) -> Result<Value, String> {
+    pub(super) fn tag_collection_named(&mut self, handle: u32, name: DomStringRef<'_>) -> Result<Value, String> {
         if let Some(owner)=self.children_collection_owner(handle){
             if name.is_empty(){return Ok(Value::Undefined);}
             for node in self.parent_element_nodes(owner)? {

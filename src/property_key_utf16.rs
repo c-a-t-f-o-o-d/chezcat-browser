@@ -107,6 +107,13 @@ impl Runtime {
         self.property_name_units(units)?;
         if let Value::Host(handle)=receiver {
             self.validate_native_access(*handle,host)?;
+            if host.named_units_prototype_first(*handle) {
+                if let Some(base)=self.units_lookup_base(receiver,host)? {
+                    if self.units_dispatch_owner(base,units)?.is_some() {
+                        return self.get_units_property_with_receiver(base,units,receiver,host);
+                    }
+                }
+            }
             if let Some(value)=host.named_units_property(*handle,units).map_err(Fault::new)? {
                 if !matches!(value,Value::Undefined){return Ok(value);}
                 let prototype=self.native_instance_prototype(*handle,host)?;
