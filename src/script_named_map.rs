@@ -1,6 +1,6 @@
 //! Live NamedNodeMap view over the element's real attribute list.
 //! SameObject handles need no second attribute cache. Named property reflection,
-//! complete own-name enumeration and map removers remain explicit unsupported
+//! complete own-name enumeration remain explicit unsupported
 //! operations; indexed reads and named methods always return real stable Attrs.
 use super::*;
 
@@ -21,6 +21,8 @@ pub(super) fn method(name: &str) -> Option<&'static str> {
         "getNamedItemNS" => Some("getNamedItemNS"),
         "setNamedItem" => Some("setNamedItem"),
         "setNamedItemNS" => Some("setNamedItemNS"),
+        "removeNamedItem" => Some("removeNamedItem"),
+        "removeNamedItemNS" => Some("removeNamedItemNS"),
         _ => None,
     }
 }
@@ -34,6 +36,13 @@ impl Bridge<'_> {
         if self.inert_node_type(owner)==Some(1){return Ok(owner);}
         self.attr_element_node(owner).map(node_handle)
     }
+    pub(super) fn named_map_removal(&mut self,object:u32,expanded:bool,args:&[Value])->Result<(u32,Option<u32>),String>{
+        let owner=self.named_map_owner(object)?;
+        script_text_content::deadline(self.state)?;self.state.work(1)?;
+        let attr=if expanded{self.get_attribute_node_ns(owner,args)?}else{self.get_attribute_node(owner,args)?};
+        script_text_content::deadline(self.state)?;
+        Ok((owner,match attr{Value::Host(handle)=>Some(handle),Value::Null=>None,_=>return Err("Native attribute lookup returned an invalid value.".into())}))
+    }
     pub(super) fn named_map_get(&mut self, object: u32, property: &str) -> Result<Value, String> {
         let owner = self.named_map_owner(object)?;
         self.state.work(1)?;
@@ -43,9 +52,6 @@ impl Bridge<'_> {
             let slot = (index < attrs.len()).then_some(index);
             let value = self.lookup_owner_attribute_node_at(owner, slot)?;
             return Ok(if matches!(value, Value::Null) { Value::Undefined } else { value });
-        }
-        if matches!(property, "removeNamedItem" | "removeNamedItemNS") {
-            return Err(format!("NamedNodeMap mutation {property:?} is not implemented."));
         }
         if matches!(property, "constructor" | "__proto__" | "prototype") {
             return Err("NamedNodeMap interface constructor/prototype access is not implemented.".into());
@@ -106,5 +112,6 @@ impl Bridge<'_> {
 pub(super) fn operation(method:&str)->Option<&'static str>{match method{
     "\0NamedNodeMap.get.length"=>Some("length"),"\0NamedNodeMap.item"=>Some("item"),
     "\0NamedNodeMap.getNamedItem"=>Some("getNamedItem"),"\0NamedNodeMap.getNamedItemNS"=>Some("getNamedItemNS"),
-    "\0NamedNodeMap.setNamedItem"=>Some("setNamedItem"),"\0NamedNodeMap.setNamedItemNS"=>Some("setNamedItemNS"),_=>None}}
-pub(super) fn prototype_member(property:&str)->bool{matches!(property,"constructor"|"__proto__"|"length"|"item"|"getNamedItem"|"getNamedItemNS"|"setNamedItem"|"setNamedItemNS")}
+    "\0NamedNodeMap.setNamedItem"=>Some("setNamedItem"),"\0NamedNodeMap.setNamedItemNS"=>Some("setNamedItemNS"),
+    "\0NamedNodeMap.removeNamedItem"=>Some("removeNamedItem"),"\0NamedNodeMap.removeNamedItemNS"=>Some("removeNamedItemNS"),_=>None}}
+pub(super) fn prototype_member(property:&str)->bool{matches!(property,"constructor"|"__proto__"|"length"|"item"|"getNamedItem"|"getNamedItemNS"|"setNamedItem"|"setNamedItemNS"|"removeNamedItem"|"removeNamedItemNS")}

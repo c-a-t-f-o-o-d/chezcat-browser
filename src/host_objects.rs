@@ -1065,7 +1065,7 @@ impl Runtime {
         self.store_property(self.function_properties[allocation.id],"prototype".into(),Value::Object(prototype),Some((false,false,false)))?;
         self.store_symbol_property(prototype,self.symbol_to_string_tag.unwrap(),Value::String("NamedNodeMap".into()),Some((false,false,true)))?;
         let values=self.array_iterator_intrinsic(super::collections::Mode::Values);self.store_symbol_property(prototype,self.symbol_iterator.unwrap(),values,Some((false,true,true)))?;
-        for(name,operation,length)in[("length","\0NamedNodeMap.get.length",0),("item","\0NamedNodeMap.item",1),("getNamedItem","\0NamedNodeMap.getNamedItem",1),("getNamedItemNS","\0NamedNodeMap.getNamedItemNS",2),("setNamedItem","\0NamedNodeMap.setNamedItem",1),("setNamedItemNS","\0NamedNodeMap.setNamedItemNS",1)]{
+        for(name,operation,length)in[("length","\0NamedNodeMap.get.length",0),("item","\0NamedNodeMap.item",1),("getNamedItem","\0NamedNodeMap.getNamedItem",1),("getNamedItemNS","\0NamedNodeMap.getNamedItemNS",2),("setNamedItem","\0NamedNodeMap.setNamedItem",1),("setNamedItemNS","\0NamedNodeMap.setNamedItemNS",1),("removeNamedItem","\0NamedNodeMap.removeNamedItem",1),("removeNamedItemNS","\0NamedNodeMap.removeNamedItemNS",2)]{
             if name!="length"{self.deferred_host_method(prototype,window,name,operation,length)?;continue;}
             let method=self.allocate_host_function_with_length(window,operation,length).map_err(Fault::new)?;
             if let Some(Function::Host{receiver_required,..})=self.functions.get_mut(method.id){*receiver_required=true;}
