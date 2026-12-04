@@ -9095,6 +9095,12 @@ impl Runtime {
                 if let Value::Host(handle)=&object {
                     self.validate_native_access(*handle,host)?;
                     host.native_operation_caller(self.native_access_caller.unwrap_or_else(||self.browser_global.map(|(window,_)|window)));
+                    if host.named_units_prototype_first(*handle)
+                        && !self.native_named_units_deletion_allowed(*handle,&units,host)? {
+                        return if self.strict {
+                            Err(Fault::exception("TypeError","The property cannot be deleted."))
+                        } else {Ok(Value::Bool(false))};
+                    }
                     if let Some(deletion)=host.named_units_deletion(*handle,&units).map_err(Fault::new)? {
                         if let NativeNamedDeletion::Attribute{element,name}=deletion {
                             self.call_host(element,"removeAttribute",&[name],host)?;

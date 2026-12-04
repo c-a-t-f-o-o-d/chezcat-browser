@@ -138,6 +138,20 @@ impl Runtime {
         self.get_units_property_with_receiver(prototype,units,receiver,host)
     }
 
+    pub(super) fn native_named_units_deletion_allowed(
+        &mut self, handle: u32, units: &[u16], host: &mut dyn Host,
+    ) -> Result<bool, Fault> {
+        self.validate_native_access(handle,host)?;
+        if let Some(base)=self.units_lookup_base(&Value::Host(handle),host)? {
+            // Ordinary own and prototype properties hide a native named property.
+            // Inspect presence only; deleting must not invoke an accessor.
+            if self.units_dispatch_owner(base,units)?.is_some() {return Ok(true);}
+        }
+        let present=host.named_units_presence(handle,units).map_err(Fault::new)?
+            .ok_or_else(||Fault::new("Native raw named presence is unavailable."))?;
+        Ok(!present)
+    }
+
     pub(super) fn assign_units_property(
         &mut self, receiver: Value, units: Vec<u16>, value: Value, host: &mut dyn Host,
     ) -> Result<(), Fault> {
