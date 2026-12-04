@@ -108,11 +108,7 @@ impl Runtime {
         if let Value::Host(handle)=receiver {
             self.validate_native_access(*handle,host)?;
             if host.named_units_prototype_first(*handle) {
-                if let Some(base)=self.units_lookup_base(receiver,host)? {
-                    if self.units_dispatch_owner(base,units)?.is_some() {
-                        return self.get_units_property_with_receiver(base,units,receiver,host);
-                    }
-                }
+                return self.read_native_named_units_with_receiver(*handle,units,receiver,host);
             }
             if let Some(value)=host.named_units_property(*handle,units).map_err(Fault::new)? {
                 if !matches!(value,Value::Undefined){return Ok(value);}
@@ -124,6 +120,22 @@ impl Runtime {
             return Err(Fault::new("UTF-16 properties require an ordinary object, supported primitive or registered native expando store."));
         };
         self.get_units_property_with_receiver(base, units, receiver, host)
+    }
+
+    pub(super) fn read_native_named_units_with_receiver(
+        &mut self, handle: u32, units: &[u16], receiver: &Value, host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
+        self.validate_native_access(handle,host)?;
+        if let Some(base)=self.units_lookup_base(&Value::Host(handle),host)? {
+            if self.units_dispatch_owner(base,units)?.is_some() {
+                return self.get_units_property_with_receiver(base,units,receiver,host);
+            }
+        }
+        let value=host.named_units_property(handle,units).map_err(Fault::new)?
+            .ok_or_else(||Fault::new("Native raw named lookup is unavailable."))?;
+        if !matches!(value,Value::Undefined){return Ok(value);}
+        let prototype=self.native_instance_prototype(handle,host)?;
+        self.get_units_property_with_receiver(prototype,units,receiver,host)
     }
 
     pub(super) fn assign_units_property(

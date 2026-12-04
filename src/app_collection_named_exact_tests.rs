@@ -9,7 +9,7 @@ var round=0;
 document.getElementById('go').onclick=function(e){
 if(!e.isTrusted)throw 'native input';
 var d=document.implementation.createHTMLDocument('owner'),p=d.createElement('p'),q=d.createElement('p'),raw='A\ud800z';d.body.appendChild(p);d.body.appendChild(q);p.setAttribute('id',raw);q.setAttribute('name','A�z');var list=d.body.children,calls=0;
-var actual=HTMLCollection.prototype.namedItem.call(list,{toString:function(){calls++;return round===0?raw:'A�z';}});if(calls!==1||actual!==(round===0?p:q)||list[raw]!==p||d.getElementsByTagName('p')[raw]!==p)throw 'exact live named node';
+var actual=HTMLCollection.prototype.namedItem.call(list,{toString:function(){calls++;return round===0?raw:'A�z';}});if(calls!==1||actual!==(round===0?p:q)||list[raw]!==p||Reflect.get(list,raw,{})!==p||d.getElementsByTagName('p')[raw]!==p)throw 'exact live named node';
 var out=document.getElementById('out');out.className=actual===q?'ready':'';
 out.textContent='Key '+round;document.title='Code units key '+round;round++;
 };

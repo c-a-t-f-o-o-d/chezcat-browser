@@ -85,6 +85,13 @@ impl Runtime {
             // Author key conversion can change a document's access state.
             self.validate_native_access(*handle, host)?;
             if !strict_equal(target, receiver) {
+                if host.named_units_prototype_first(*handle) {
+                    if let PropertyKey::StringUnits(units)=&key {
+                        self.reject_foreign_window(receiver,host)?;
+                        self.property_name_units(units)?;
+                        return self.read_native_named_units_with_receiver(*handle,units,receiver,host);
+                    }
+                }
                 if host.named_units_setter(*handle) {
                     // Native named data retains its value regardless of the
                     // receiver. Inherited accessors use the actual receiver.
