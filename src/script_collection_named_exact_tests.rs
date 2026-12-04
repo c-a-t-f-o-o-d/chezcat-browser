@@ -2,6 +2,40 @@
 use super::*;
 
 #[test]
+fn collection_indexed_definition_single_data_and_accessors_reject_with_typeerror(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var owner=document.implementation.createHTMLDocument('owner'),a=owner.createElement('p');owner.body.appendChild(a);var list=owner.body.children,calls=0;
+for(var key of ['0','9','4294967294'])for(var descriptor of [{value:7},{get:function(){calls++;throw 'getter invoked';}},{value:a,writable:false,enumerable:true,configurable:true}]){var caught=false;try{Object.defineProperty(list,key,descriptor);}catch(e){caught=e instanceof TypeError;}if(!caught)throw 'indexed definition must reject';}if(calls||list[0]!==a||list[9]!==undefined||list.length!==1)throw 'indexed definition mutated';
+"#);}
+#[test]
+fn collection_indexed_definition_key_and_descriptor_conversion_precede_refusal(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var owner=document.implementation.createHTMLDocument('owner'),a=owner.createElement('p');owner.body.appendChild(a);var list=owner.body.children,log='',descriptor={};Object.defineProperty(descriptor,'value',{get:function(){log+='v';a.id='committed';return 7;}});var key={toString:function(){log+='k';return '9';}},caught=false;try{Object.defineProperty(list,key,descriptor);}catch(e){caught=e instanceof TypeError;}if(!caught||log!=='kv'||a.id!=='committed'||list[9]!==undefined)throw 'conversion before index refusal';var marker={},error;Object.defineProperty(descriptor,'enumerable',{get:function(){throw marker;}});try{Object.defineProperty(list,'0',descriptor);}catch(e){error=e;}if(error!==marker||list[0]!==a)throw 'descriptor abrupt identity';
+"#);}
+#[test]
+fn collection_indexed_definition_bulk_collects_before_index_rejection(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var owner=document.implementation.createHTMLDocument('owner'),a=owner.createElement('p');owner.body.appendChild(a);var list=owner.body.children,defs={},log='',descriptor={};Object.defineProperty(descriptor,'value',{get:function(){log+='v';return 7;}});Object.defineProperty(defs,'9',{get:function(){log+='i';return descriptor;},enumerable:true});Object.defineProperty(defs,'author',{get:function(){log+='a';return {value:17};},enumerable:true});var caught=false;try{Object.defineProperties(list,defs);}catch(e){caught=e instanceof TypeError;}if(!caught||log!=='iva'||Object.hasOwn(list,'author')||list[9]!==undefined||list[0]!==a)throw 'bulk collection/refusal';var marker={},error;Object.defineProperty(defs,'later',{get:function(){throw marker;},enumerable:true});try{Object.defineProperties(list,defs);}catch(e){error=e;}if(error!==marker||Object.hasOwn(list,'author'))throw 'bulk abrupt before apply';
+"#);}
+#[test]
+fn collection_indexed_definition_nonindex_and_symbol_definitions_stay_ordinary(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var owner=document.implementation.createHTMLDocument('owner'),a=owner.createElement('p');owner.body.appendChild(a);var list=owner.body.children,s=Symbol('author');for(var key of ['01','4294967295','-1']){Object.defineProperty(list,key,{value:7,configurable:true});if(list[key]!==7)throw 'ordinary nonindex definition';}Object.defineProperty(list,s,{value:9,configurable:true});if(list[s]!==9)throw 'ordinary Symbol definition';Object.defineProperties(list,{author:{value:11,configurable:true}});if(list.author!==11||list[0]!==a)throw 'ordinary bulk definition';
+"#);}
+#[test]
+fn collection_indexed_definition_runtime_refusal_and_fresh_recovery(){
+ for mode in 0..3{let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var owner=document.implementation.createHTMLDocument('owner'),list=owner.body.children,calls=0,descriptor={};Object.defineProperty(descriptor,'value',{get:function(){calls++;return 7;}});");p.begin_job();let before=(format!("{:?}",d.nodes),p.state.dom_commits);p.runtime.constrain_job(if mode==0{0}else{usize::MAX},if mode==1{0}else{usize::MAX},usize::MAX,if mode==2{Instant::now()}else{Instant::now()+std::time::Duration::from_secs(30)});let source=if mode==2{"for(var burn=0;burn<1024;burn++){};Object.defineProperty(list,'9',descriptor);"}else{"Object.defineProperty(list,'9',descriptor);"};let error=p.runtime.execute(source,&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap_err();assert!(error.to_lowercase().contains(if mode==0{"step limit"}else if mode==1{"work"}else{"time limit"}),"{error}");assert_eq!((format!("{:?}",d.nodes),p.state.dom_commits),before);p.begin_job();run(&mut d,&mut f,&mut p,"if(calls)throw 'refused descriptor callback';var caught=false;try{Object.defineProperty(list,'9',descriptor);}catch(e){caught=e instanceof TypeError;}if(!caught||calls!==1||list[9]!==undefined)throw 'fresh indexed definition recovery';");}
+}
+#[test]
+fn collection_indexed_definition_saved_child_owner_refusal_and_recovery(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var frame=document.createElement('iframe');frame.hidden=true;document.body.appendChild(frame);var w=frame.contentWindow,single=w.Object.defineProperty,bulk=w.Object.defineProperties,owner=document.implementation.createHTMLDocument('owner'),list=owner.body.children,calls=0,descriptor={};Object.defineProperty(descriptor,'value',{get:function(){calls++;return 7;}});var caught=false;try{single(list,'9',descriptor);}catch(e){caught=e instanceof w.TypeError;}if(!caught||calls!==1)throw 'same-origin borrowed refusal';");
+ p.set_location(&crate::navigation::address("https://foreign-collection.test/source",&crate::navigation::Location::home()).unwrap());for source in ["single(list,'9',descriptor);","bulk(list,{'9':descriptor});"]{p.begin_job();let before=(format!("{:?}",d.nodes),p.state.dom_commits);let error=p.runtime.execute(source,&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap_err();assert!(error.contains("origin")||error.contains("Security"),"{error}");assert_eq!((format!("{:?}",d.nodes),p.state.dom_commits),before);}
+ p.set_location(&crate::navigation::address("https://named-collection.test/source",&crate::navigation::Location::home()).unwrap());p.begin_job();run(&mut d,&mut f,&mut p,"if(calls!==1)throw 'foreign descriptor callback';var caught=false;try{single(list,'9',descriptor);}catch(e){caught=e instanceof w.TypeError;}if(!caught||calls!==2||list[9]!==undefined)throw 'borrowed index recovery';");
+}
+
+
+
+#[test]
 fn collection_indexed_reflect_supported_data_ignores_receiver_and_numeric_prototype(){
  let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
 var owner=document.implementation.createHTMLDocument('owner'),a=owner.createElement('p');owner.body.appendChild(a);var lists=[owner.body.children,owner.getElementsByTagName('p')],calls=0,r={};Object.defineProperty(r,'0',{get:function(){calls++;throw 'receiver observed';}});var proxy=new Proxy({}, {get:function(){calls++;throw 'receiver proxy';}});Object.defineProperty(HTMLCollection.prototype,'0',{get:function(){calls++;throw 'prototype hides index';},configurable:true});
