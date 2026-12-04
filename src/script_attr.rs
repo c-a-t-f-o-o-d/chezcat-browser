@@ -616,20 +616,36 @@ impl Bridge<'_> {
     }
 
     pub(super) fn has_attribute_ns(&mut self,object:u32,args:&[Value])->Result<Value,String>{
-        if !self.attribute_names_receiver(object){return Err("hasAttributeNS requires a genuine Element.".into());}
+        if !self.has_attributes_receiver(object){return Err("hasAttributeNS requires a genuine Element.".into());}
         self.native_node_access(object).map_err(|(_,message)|message)?;
         script_text_content::deadline(self.state)?;
         let uri=namespace(args)?;
         let local=script_attribute_names::converted_name(args.get(1).ok_or("hasAttributeNS requires two arguments.")?).map_err(|(_,message)|message)?;
-        let attrs=self.element_attribute_source(object).ok_or("Element attributes are unavailable.")?;
+        let attrs=self.attribute_list_read_source(object)?;
         let work=attrs.iter().try_fold(attrs.len(),|work,attr|work.checked_add(attr.name.bytes()).ok_or("Attribute presence work overflow."))?;
         self.state.work(work)?;
-        let present=self.element_attribute_source(object).ok_or("Element attributes are unavailable.")?.iter().any(|attr|attr.name.matches_names(uri,local));
+        let present=self.attribute_list_read_source(object)?.iter().any(|attr|attr.name.matches_names(uri,local));
         script_text_content::deadline(self.state)?;
         Ok(Value::Bool(present))
     }
 
     pub(super) fn get_attribute_ns(&mut self, object: u32, args: &[Value]) -> Result<Value, String> {
+        if self.frame_traversal_node_type(object)==Some(1){
+            self.native_node_access(object).map_err(|(_,message)|message)?;
+            script_text_content::deadline(self.state)?;
+            let uri=namespace(args)?;
+            let local=script_attribute_names::converted_name(args.get(1).ok_or("getAttributeNS requires two arguments.")?).map_err(|(_,message)|message)?;
+            let attrs=self.attribute_list_read_source(object)?;
+            let work=attrs.iter().try_fold(attrs.len(),|work,attr|work.checked_add(attr.name.bytes()).ok_or("Attribute lookup work overflow."))?;
+            self.state.work(work)?;
+            let slot=self.attribute_list_read_source(object)?.iter().position(|attr|attr.name.matches_names(uri,local));
+            let Some(slot)=slot else{return Ok(Value::Null);};
+            let length=self.attribute_list_read_source(object)?[slot].value.logical_bytes();
+            if length>self.state.limits.host.string_bytes{return Err("Attribute value exceeds the host string bound.".into());}
+            self.state.copies(length)?;
+            script_text_content::deadline(self.state)?;
+            return Self::dom_string_copy(&self.attribute_list_read_source(object)?[slot].value);
+        }
         if self.inert_node_type(object)==Some(1){
             let namespace=namespace(args)?;let local=self.dom_text(args.get(1).ok_or("getAttributeNS requires two arguments.")?)?;
             let attrs=self.inert_element_attributes(object).ok_or("Inert attributes are unavailable.")?;let work=attrs.iter().fold(attrs.len(),|n,a|n.saturating_add(a.name.bytes()));self.state.work(work)?;

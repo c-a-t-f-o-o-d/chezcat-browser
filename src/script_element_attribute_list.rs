@@ -5,7 +5,7 @@ impl Bridge<'_> {
         self.attribute_method_member(object,property)&&!self.form_named_control(object,property)
     }
     pub(super) fn attribute_method_member(&self,object:u32,property:&str)->bool{
-        if matches!(property,"hasAttributes"|"getAttributeNames"){return self.has_attributes_receiver(object);}
+        if matches!(property,"hasAttributes"|"getAttributeNames"|"hasAttributeNS"|"getAttributeNS"){return self.has_attributes_receiver(object);}
         matches!(property,"getAttributeNS"|"hasAttributeNS"|"getAttributeNodeNS"|"setAttributeNS"|"removeAttributeNS"|"getAttribute"|"getAttributeNode"|"getAttributeNames"|"hasAttributes"|"hasAttribute"|"removeAttribute"|"setAttribute")&&self.attribute_names_receiver(object)
     }
     pub(super) fn has_attributes_receiver(&self,object:u32)->bool {
@@ -29,7 +29,7 @@ impl Bridge<'_> {
         Ok(Value::Bool(present))
     }
 
-    fn attribute_list_read_source(&self,object:u32)->Result<&[crate::html::Attribute],String>{
+    pub(super) fn attribute_list_read_source(&self,object:u32)->Result<&[crate::html::Attribute],String>{
         if let Some((owner,node))=self.frame_contains_node(object){
             let NodeKind::Element{attrs,..}=&self.contains_child_document(owner)?.nodes[node].kind else{return Err("Attribute list reads require a genuine Element.".into());};
             return Ok(attrs.as_slice());
