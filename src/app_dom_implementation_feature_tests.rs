@@ -1,0 +1,41 @@
+//! Legacy feature query through actual local App input, paint and hit testing.
+use super::*;
+
+struct Fixture(std::path::PathBuf);
+impl Drop for Fixture {fn drop(&mut self){let _=std::fs::remove_file(&self.0);}}
+
+#[test]
+fn dom_implementation_feature_actual_app_trusted_input_paint_and_stable_neighbors() {
+    let fixture=Fixture(std::env::temp_dir().join(format!("chezcat-legacy-feature-{}.html",std::process::id())));
+    std::fs::write(&fixture.0,r#"<!doctype html><html><head><title>Legacy query ready</title><style>
+html,body{margin:0;background:white}#go{position:absolute;left:20px;top:20px;width:160px;height:32px}#neighbor{position:absolute;left:220px;top:20px;width:200px;height:32px}#out{position:absolute;left:20px;top:100px;width:300px;height:40px;margin:0;color:#123456;font-size:24px}#stable{position:absolute;left:20px;top:180px;width:100px;height:24px}
+</style></head><body><button id=go>Query</button><input id=neighbor value=seed><p id=out>Waiting</p><a id=stable href=#destination>Go</a><div id=destination></div><script>
+document.getElementById('go').onclick=function(e){
+ if(!e.isTrusted)throw 'native input';
+ var calls=0,poison={toString:function(){calls++;throw 'ignored';}},f=DOMImplementation.prototype.hasFeature,impl=document.implementation;
+ if(f.call(impl,poison,Symbol())!==true||calls||f.length!==0||impl!==document.implementation)throw 'legacy native query';
+ var caught;try{f.call(document,poison);}catch(error){caught=error;}if(!(caught instanceof TypeError)||calls)throw 'native brand';
+ document.getElementById('out').textContent='Legacy query delivered';document.title='Legacy query delivered';
+};
+</script></body></html>"#).unwrap();
+    let mut app=App::new();app.resize(640,480);app.set_javascript_enabled(true);app.open(&fixture.0);
+    assert!(!app.failed&&!app.is_loading(),"{}",app.status);
+    assert_eq!(app.scripting.as_ref().unwrap().error_count(),0);
+    let node=|app:&App,id:&str|(0..app.document.nodes.len()).find(|&n|app.document.attr(n,"id")==Some(id)).unwrap();
+    let neighbor=node(&app,"neighbor");app.forms.script_set_value(neighbor,"edited neighbor").unwrap();
+    {let e=&mut app.forms.controls.get_mut(&neighbor).unwrap().value;e.cursor=5;e.anchor=2;e.offset=1;}
+    let original=(app.raw.clone(),app.location.clone(),app.script_epoch);
+    let before=app.draw().pixels;
+    let rect=app.page.controls.iter().find(|r|r.node==node(&app,"go")).unwrap();
+    let(x,y)=(rect.x+rect.width/2,app.content_top()+rect.y+rect.height/2-app.scroll);
+    app.pointer_down(x,y,false);app.pointer_up(x,y);
+    assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",app.scripting.as_ref().unwrap().report());
+    assert_eq!(app.document.title,"Legacy query delivered");
+    let rect=app.page.border_rects[node(&app,"out")].unwrap();assert_eq!((rect.x,rect.y,rect.width,rect.height),(20,100,300,40));
+    let after=app.draw();assert_ne!(before,after.pixels);
+    let top=(app.content_top()+100-app.scroll)as usize;
+    assert!((top..top+40).any(|y|after.pixels[y*after.width+20..y*after.width+320].contains(&0x123456)));
+    let e=&app.forms.controls[&neighbor].value;assert_eq!((e.text(),e.cursor,e.anchor,e.offset),("edited neighbor".into(),5,2,1));
+    assert_eq!(app.page.link_node_at(70,192),Some(node(&app,"stable")));assert_eq!(app.page.link_at(70,192),Some("#destination"));
+    assert_eq!((app.raw.clone(),app.location.clone(),app.script_epoch),original);
+}

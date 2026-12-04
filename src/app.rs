@@ -7564,6 +7564,10 @@ mod attribute_namespace_presence_tests;
 mod attribute_list_presence_tests;
 
 #[cfg(test)]
+#[path="app_dom_implementation_feature_tests.rs"]
+mod dom_implementation_feature_tests;
+
+#[cfg(test)]
 #[path="app_dataset_raw_assignment_tests.rs"]
 mod dataset_raw_assignment_tests;
 

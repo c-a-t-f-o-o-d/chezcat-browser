@@ -6603,6 +6603,7 @@ impl Host for Bridge<'_> {
     }
 
     fn own_data(&mut self, object: u32, property: &str) -> Result<Option<Value>, String> {
+        if property=="hasFeature" && self.inert_implementation(object) {self.state.work(1)?;return Ok(None);}
         if self.dataset_accessor_member(object,property){self.state.work(1)?;return Ok(None);}
         if self.form_request_member(object,property){self.state.work(1)?;return Ok(None);}
         if self.control_custom_validity_member(object,property)||self.control_validation_member(object,property)||self.form_validation_member(object,property){self.state.work(1)?;return Ok(None);}
@@ -9271,6 +9272,10 @@ fn validate_style(style: &str, string_limit: usize) -> Result<(), String> {
 #[cfg(test)]
 #[path = "script_compat_tests.rs"]
 mod compatibility_tests;
+
+#[cfg(test)]
+#[path = "script_dom_implementation_feature_tests.rs"]
+mod dom_implementation_feature_tests;
 
 #[cfg(test)]
 #[path = "script_child_nodes_tests.rs"]
