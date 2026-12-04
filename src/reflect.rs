@@ -86,6 +86,12 @@ impl Runtime {
             self.validate_native_access(*handle, host)?;
             if !strict_equal(target, receiver) {
                 if host.named_units_prototype_first(*handle) {
+                    if let PropertyKey::Symbol(key)=&key {
+                        self.reject_foreign_window(receiver,host)?;
+                        let backing=self.symbol_backing(target,host)?
+                            .ok_or_else(||Fault::new("Native collection Symbol backing is unavailable."))?;
+                        return self.reflect_get_symbol(backing,*key,receiver,host);
+                    }
                     if let PropertyKey::String(name)=&key {
                         if super::property_index(name).is_none(){
                             self.reject_foreign_window(receiver,host)?;

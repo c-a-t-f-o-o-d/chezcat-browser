@@ -2,6 +2,42 @@
 use super::*;
 
 #[test]
+fn collection_symbol_reflect_own_data_ignores_receiver_properties_and_hooks(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var owner=document.implementation.createHTMLDocument('owner'),list=owner.body.children,s=Symbol('own'),value={},hits=0,r={toString:function(){throw 'receiver conversion';}};list[s]=value;Object.defineProperty(r,s,{get:function(){hits++;throw 'receiver getter';}});var proxy=new Proxy({}, {get:function(){hits++;throw 'receiver proxy';}});for(var receiver of [r,proxy,null,undefined,7,true,'primitive'])if(Reflect.get(list,s,receiver)!==value)throw 'symbol data receiver';if(hits||Reflect.get(list,Symbol('absent'),r)!==undefined)throw 'receiver observed';
+"#);}
+#[test]
+fn collection_symbol_reflect_own_and_prototype_accessors_keep_actual_receiver(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var owner=document.implementation.createHTMLDocument('owner'),list=owner.body.children,s=Symbol('get'),P=HTMLCollection.prototype,calls=0;
+Object.defineProperty(P,s,{configurable:true,get:function(){'use strict';calls++;return this;}});for(var r of [null,undefined,7,true,'primitive',{}])if(Reflect.get(list,s,r)!==r)throw 'symbol prototype receiver';if(Reflect.get(list,s)!==list||Reflect.get(list,s,undefined)!==undefined||calls!==8)throw 'symbol default receiver';Object.defineProperty(list,s,{get:function(){'use strict';return this;},configurable:true});var receiver={};if(Reflect.get(list,s,receiver)!==receiver||calls!==8)throw 'own symbol getter';delete list[s];var marker={},caught;delete P[s];Object.defineProperty(P,s,{get:function(){throw marker;},configurable:true});try{Reflect.get(list,s,{});}catch(e){caught=e;}if(caught!==marker)throw 'symbol abrupt getter';delete P[s];
+"#);}
+#[test]
+fn collection_symbol_reflect_well_known_identity_and_live_ordinary_shadow(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var owner=document.implementation.createHTMLDocument('owner'),a=owner.createElement('p'),list=owner.body.children,P=HTMLCollection.prototype,s=Symbol('shadow'),value={},r={};if(Reflect.get(list,Symbol.toStringTag,r)!=='HTMLCollection'||Reflect.get(list,Symbol.iterator,r)!==list[Symbol.iterator])throw 'well known symbol';
+P[s]=7;list[s]=value;owner.body.appendChild(a);a.id='named';if(Reflect.get(list,s,r)!==value||list.length!==1||list.named!==a)throw 'live own symbol';delete list[s];if(Reflect.get(list,s,r)!==7)throw 'prototype symbol restored';delete P[s];if(Reflect.get(list,s,r)!==undefined)throw 'absent symbol restored';
+var node=a;
+"#);for source in ["Reflect.get(list,'0',{});","Reflect.get(node,Symbol.toStringTag,{});","Reflect.get(node,'id',{});"]{p.begin_job();let error=p.runtime.execute(source,&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap_err();assert!(error.contains("different receiver on a native target is not implemented"),"{error}");}
+}
+#[test]
+fn collection_symbol_reflect_key_conversion_once_live_mutation_and_abrupt_effects(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var owner=document.implementation.createHTMLDocument('owner'),list=owner.body.children,s=Symbol('key'),calls=0,r={},key={toString:function(){calls++;list[s]=9;return s;}};if(Reflect.get(list,key,r)!==9||calls!==1)throw 'symbol key conversion';var marker={},caught;try{Reflect.get(list,{toString:function(){list[s]=11;throw marker;}},r);}catch(e){caught=e;}if(caught!==marker||Reflect.get(list,s,r)!==11)throw 'symbol abrupt effect';
+"#);}
+#[test]
+fn collection_symbol_reflect_runtime_step_copy_deadline_refusal_and_fresh_recovery(){
+ for mode in 0..3{let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var owner=document.implementation.createHTMLDocument('owner'),list=owner.body.children,s=Symbol('getter'),calls=0;Object.defineProperty(list,s,{get:function(){calls++;return 7;},configurable:true});");p.begin_job();let before=(format!("{:?}",d.nodes),p.state.dom_commits);let deadline=if mode==2{Instant::now()}else{Instant::now()+std::time::Duration::from_secs(30)};p.runtime.constrain_job(if mode==0{0}else{usize::MAX},if mode==1{0}else{usize::MAX},usize::MAX,deadline);let source=if mode==2{"for(var burn=0;burn<1024;burn++){};Reflect.get(list,s,{});"}else{"Reflect.get(list,s,{});"};let error=p.runtime.execute(source,&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap_err();assert!(error.to_lowercase().contains(if mode==0{"step limit"}else if mode==1{"work"}else{"time limit"}),"{error}");assert_eq!((format!("{:?}",d.nodes),p.state.dom_commits),before);p.begin_job();run(&mut d,&mut f,&mut p,"if(calls||Reflect.get(list,s,{})!==7||calls!==1)throw 'fresh Symbol getter recovery';");}
+}
+#[test]
+fn collection_symbol_reflect_saved_child_owner_and_foreign_receiver_refusal(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"var frame=document.createElement('iframe');frame.hidden=true;document.body.appendChild(frame);var w=frame.contentWindow,read=w.Function('list','key','r','return Reflect.get(list,key,r);'),owner=document.implementation.createHTMLDocument('owner'),list=owner.body.children,s=Symbol('data'),probe=Symbol('get'),calls=0;list[s]=9;if(read(list,s,{})!==9)throw 'same origin Symbol data';Object.defineProperty(HTMLCollection.prototype,probe,{configurable:true,get:function(){calls++;return 7;}});"#);
+ p.set_location(&crate::navigation::address("https://foreign-collection.test/source",&crate::navigation::Location::home()).unwrap());for source in ["read(list,s,{});","Reflect.get(list,s,w);","Reflect.get(list,probe,w);"]{p.begin_job();let before=(format!("{:?}",d.nodes),p.state.dom_commits);let error=p.runtime.execute(source,&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap_err();assert!(error.contains("origin")||error.contains("Security"),"{error}");assert_eq!((format!("{:?}",d.nodes),p.state.dom_commits),before);}
+ p.set_location(&crate::navigation::address("https://named-collection.test/source",&crate::navigation::Location::home()).unwrap());p.begin_job();run(&mut d,&mut f,&mut p,"if(calls||read(list,s,{})!==9)throw 'Symbol foreign no callback and recovery';delete HTMLCollection.prototype[probe];");
+}
+
+
+#[test]
 fn collection_scalar_reflect_native_data_ignores_actual_receiver_properties(){
  let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
 var owner=document.implementation.createHTMLDocument('owner'),a=owner.createElement('p');owner.body.appendChild(a);a.id='named';var lists=[owner.body.children,owner.getElementsByTagName('p')],calls=0,r={toString:function(){throw 'receiver conversion';}};Object.defineProperty(r,'named',{get:function(){calls++;throw 'receiver getter';}});var proxy=new Proxy({}, {get:function(){calls++;throw 'receiver proxy';}});
@@ -26,7 +62,7 @@ fn collection_scalar_reflect_idl_getter_actual_receiver_brand_and_remaining_guar
  let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
 var owner=document.implementation.createHTMLDocument('owner');owner.body.appendChild(owner.createElement('p'));var list=owner.body.children,other=document.implementation.createHTMLDocument('other');other.body.appendChild(other.createElement('p'));other.body.appendChild(other.createElement('p'));var second=other.body.children;
 if(Reflect.get(list,'length',second)!==2||typeof Reflect.get(list,'namedItem',{})!=='function')throw 'IDL actual receiver';var caught=false;try{Reflect.get(list,'length',{});}catch(e){caught=e instanceof TypeError;}if(!caught)throw 'IDL receiver brand';var node=owner.body.firstChild;
-"#);for source in ["Reflect.get(list,'0',{});","Reflect.get(list,Symbol.toStringTag,{});","Reflect.get(node,'id',{});"]{p.begin_job();let error=p.runtime.execute(source,&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap_err();assert!(error.contains("different receiver on a native target is not implemented"),"{error}");}run(&mut d,&mut f,&mut p,"if(list.length!==1||second.length!==2)throw 'receiver guard recovery';");
+"#);for source in ["Reflect.get(list,'0',{});","Reflect.get(node,Symbol.toStringTag,{});","Reflect.get(node,'id',{});"]{p.begin_job();let error=p.runtime.execute(source,&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap_err();assert!(error.contains("different receiver on a native target is not implemented"),"{error}");}run(&mut d,&mut f,&mut p,"if(list.length!==1||second.length!==2)throw 'receiver guard recovery';");
 }
 #[test]
 fn collection_scalar_reflect_native_work_copy_deadline_refusal_and_recovery(){
@@ -317,7 +353,7 @@ fn collection_raw_reflect_native_work_copy_deadline_refusal_and_recovery(){
 }
 #[test]
 fn collection_raw_reflect_other_native_and_nonraw_receiver_restrictions_remain(){
- let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var node=document.createElement('p'),list=document.body.children;");for source in ["Reflect.get(node,'id',{});","Reflect.get(list,'0',{});","Reflect.get(list,Symbol.toStringTag,{});"]{p.begin_job();let error=p.runtime.execute(source,&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap_err();assert!(error.contains("different receiver on a native target is not implemented"),"{error}");}p.begin_job();run(&mut d,&mut f,&mut p,"if(Reflect.get(list,'length')!==list.length||node.nodeType!==1)throw 'other native refusal recovery';");
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var node=document.createElement('p'),list=document.body.children;");for source in ["Reflect.get(node,'id',{});","Reflect.get(list,'0',{});","Reflect.get(node,Symbol.toStringTag,{});"]{p.begin_job();let error=p.runtime.execute(source,&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap_err();assert!(error.contains("different receiver on a native target is not implemented"),"{error}");}p.begin_job();run(&mut d,&mut f,&mut p,"if(Reflect.get(list,'length')!==list.length||node.nodeType!==1)throw 'other native refusal recovery';");
 }
 #[test]
 fn collection_raw_reflect_saved_child_owner_and_foreign_receiver_guards(){
