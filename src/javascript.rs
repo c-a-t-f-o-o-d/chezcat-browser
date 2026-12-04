@@ -1001,6 +1001,8 @@ pub trait Host {
     /// An explicitly validated legacy platform object must stay extensible.
     /// False preserves the original integrity policy for other native families.
     fn unpreventable_extensions(&mut self,_object:u32)->Result<bool,String>{Ok(false)}
+    /// Opt in only when every own slot lives in the metered ordinary backing.
+    fn ordinary_integrity(&self,_object:u32)->bool{false}
     fn named_scalar_presence(&mut self,_object:u32,_name:&str)->Result<Option<bool>,String>{Ok(None)}
     fn own_keys(&mut self, _object: u32) -> Result<Vec<String>, String> {
         Err("Enumerating this native host object is not implemented.".into())

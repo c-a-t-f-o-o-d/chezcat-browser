@@ -3475,7 +3475,6 @@ impl Bridge<'_> {
 
 impl Host for Bridge<'_> {
     fn named_own_keys(&mut self,object:u32)->Result<Option<Vec<crate::javascript::NativeNamedKey>>,String>{
-        if self.inert_implementation(object){self.state.work(1)?;return Ok(Some(Vec::new()));}
         if !(DATASET_BASE..EVENT_BASE).contains(&object){return Ok(None);}
         self.dataset_own_key_snapshot(object).map(Some)
     }
@@ -3488,9 +3487,9 @@ impl Host for Bridge<'_> {
         if !matches!(&self.doc.nodes[node].kind,NodeKind::Element{..}){return Err("Dataset integrity requires an Element.".into());}
         Ok(true)
     }
-    fn named_key_prototype_enumeration(&self,object:u32)->bool{self.inert_implementation(object)||(DATASET_BASE..EVENT_BASE).contains(&object)}
+    fn ordinary_integrity(&self,object:u32)->bool{self.inert_implementation(object)}
+    fn named_key_prototype_enumeration(&self,object:u32)->bool{(DATASET_BASE..EVENT_BASE).contains(&object)}
     fn named_scalar_presence(&mut self,object:u32,name:&str)->Result<Option<bool>,String>{
-        if self.inert_implementation(object){self.state.work(1)?;return Ok(Some(false));}
         if !(DATASET_BASE..EVENT_BASE).contains(&object){return Ok(None);}
         self.dataset_key_attribute(object,name.encode_utf16()).map(|attribute|Some(attribute.is_some()))
     }
@@ -3504,7 +3503,6 @@ impl Host for Bridge<'_> {
         Ok(Some(crate::javascript::NativeNamedDeletion::Attribute{element:node_handle(node),name}))
     }
     fn named_units_presence(&mut self,object:u32,units:&[u16])->Result<Option<bool>,String>{
-        if self.inert_implementation(object){self.state.work(1)?;return Ok(Some(false));}
         if !(DATASET_BASE..EVENT_BASE).contains(&object){return Ok(None);}
         self.dataset_units_attribute(object,units).map(|attribute|Some(attribute.is_some()))
     }
@@ -3751,6 +3749,7 @@ impl Host for Bridge<'_> {
         ((DATASET_BASE..EVENT_BASE).contains(&object) && self.attr_element_receiver(node_handle((object-DATASET_BASE) as usize))).then_some(WINDOW)
     }
     fn expando_owner(&self,object:u32)->Option<u32> {
+        if self.inert_implementation(object){return Some(WINDOW);}
         if self.validity_receiver(object){return Some(WINDOW);}
         if self.class_list_receiver(object){return Some(WINDOW);}
         if self.attr_receiver(object){return Some(WINDOW);}
@@ -3919,6 +3918,7 @@ impl Host for Bridge<'_> {
     }
 
     fn owns_property(&self, object: u32, property: &str) -> bool {
+        if self.inert_implementation(object){return false;}
         if self.dataset_accessor_member(object,property){return false;}
         if self.class_list_receiver(object){return collection_index(property).is_some();}
         if self.canonical_attribute_node_member(object,property){return false;}
@@ -6573,6 +6573,7 @@ impl Host for Bridge<'_> {
     }
 
     fn own_keys(&mut self, object: u32) -> Result<Vec<String>, String> {
+        if self.inert_implementation(object){self.state.work(1)?;return Ok(Vec::new());}
         if self.attr_receiver(object){self.state.work(1)?;return Ok(Vec::new());}
         if script_inline_style::handle(object) {return self.inline_keys(object, false);}
         if self.canvas_context_receiver(object) {self.state.work(1)?;return Ok(Vec::new());}
@@ -9294,6 +9295,10 @@ mod compatibility_tests;
 #[cfg(test)]
 #[path = "script_dom_implementation_feature_tests.rs"]
 mod dom_implementation_feature_tests;
+
+#[cfg(test)]
+#[path="script_dom_implementation_own_properties_tests.rs"]
+mod dom_implementation_own_properties_tests;
 
 #[cfg(test)]
 #[path = "script_child_nodes_tests.rs"]
