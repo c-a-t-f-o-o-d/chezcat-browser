@@ -3611,6 +3611,8 @@ impl Host for Bridge<'_> {
     fn mutation_attribute_setter_change(&mut self,target:u32,property:&str)->Result<Option<(u32,crate::javascript::NativeAttributeChange)>,String>{self.attribute_setter_change(target,property)}
     fn mutation_attribute_operation_change(&mut self,target:u32,method:&str,args:&[Value])->Result<Option<(u32,crate::javascript::NativeAttributeChange)>,String>{if script_named_map::operation(method).is_some_and(|name|matches!(name,"setNamedItem"|"setNamedItemNS")){let owner=script_named_map::element(target).ok_or("Invalid NamedNodeMap receiver.")?;return self.attribute_observation_plan(owner,"setAttributeNode",args).map(|change|change.map(|change|(owner,change)));}let method=script_class_list::operation(method).unwrap_or(method);if matches!(method,"add"|"remove"|"toggle"|"replace"){self.token_attribute_change(target)}else if matches!(method,"setProperty"|"removeProperty"){self.style_attribute_change(target)}else{Ok(None)}}
 
+    fn named_map_removal_target(&mut self,object:u32,expanded:bool,args:&[Value])->Result<(u32,Option<u32>),String>{self.named_map_removal(object,expanded,args)}
+
     fn mutation_attribute_change(&mut self, target: u32, method: &str, args: &[Value])
         -> Result<Option<crate::javascript::NativeAttributeChange>, String>
     {
@@ -4680,8 +4682,8 @@ impl Host for Bridge<'_> {
             ||(script_attr::factory_operation(method).is_some_and(|ns|index==usize::from(ns)))
             ||index==0&&matches!(method,"getAttribute"|"getAttributeNode"|"setAttribute"|"removeAttribute"|"hasAttribute")
             ||index==1&&matches!(method,"getAttributeNS"|"hasAttributeNS"|"getAttributeNodeNS"|"setAttributeNS"|"removeAttributeNS")
-            ||script_named_map::operation(method).is_some_and(|name|name=="getNamedItem"&&index==0||name=="getNamedItemNS"&&index==1)
-            ||index==0&&(script_attr::factory_operation(method)==Some(true)||matches!(method,"createAttributeNS"|"setAttributeNS"|"getAttributeNS"|"hasAttributeNS"|"getAttributeNodeNS"|"removeAttributeNS")||script_named_map::operation(method)==Some("getNamedItemNS"))
+            ||script_named_map::operation(method).is_some_and(|name|matches!(name,"getNamedItem"|"removeNamedItem")&&index==0||matches!(name,"getNamedItemNS"|"removeNamedItemNS")&&index==1)
+            ||index==0&&(script_attr::factory_operation(method)==Some(true)||matches!(method,"createAttributeNS"|"setAttributeNS"|"getAttributeNS"|"hasAttributeNS"|"getAttributeNodeNS"|"removeAttributeNS")||script_named_map::operation(method).is_some_and(|name|matches!(name,"getNamedItemNS"|"removeNamedItemNS")))
             ||index==0&&method==CREATE_CDATA_SECTION
             ||index==0&&method==xml_documents::CREATE
             ||index==0&&(element_names::namespace_method(method)||method=="isDefaultNamespace"&&self.namespace_receiver(object))
@@ -4894,7 +4896,7 @@ impl Host for Bridge<'_> {
         if object == HISTORY && matches!(method,"replaceState"|"pushState") { return &[(1, true), (2, true)]; }
         if self.named_map_receiver(object) {
             let method=script_named_map::operation(method).unwrap_or(method);
-            return match method { "item" => &[(0, false)], "getNamedItem" => &[(0, true)], "getNamedItemNS" => &[(0, true), (1, true)], _ => &[] };
+            return match method { "item" => &[(0, false)], "getNamedItem" | "removeNamedItem" => &[(0, true)], "getNamedItemNS" | "removeNamedItemNS" => &[(0, true), (1, true)], _ => &[] };
         }
         if self.class_list_receiver(object) {
             return match method { "item"=>&[(0,false)], "contains"|"supports"|"toggle"=>&[(0,true)], "replace"=>&[(0,true),(1,true)], _=>&[] };
@@ -4995,7 +4997,7 @@ impl Host for Bridge<'_> {
         if node_index(object).is_some() && method == "replaceChild" { return Some(2); }
         if object == HISTORY && matches!(method,"replaceState"|"pushState") { return Some(2); }
         if method == "getBoundingClientRect" && self.class_list_element_receiver(object) { return Some(0); }
-        if self.named_map_receiver(object) { return match method { "item" | "getNamedItem" | "setNamedItem" | "setNamedItemNS" => Some(1), "getNamedItemNS" => Some(2), _ => None }; }
+        if self.named_map_receiver(object) { return match method { "item" | "getNamedItem" | "setNamedItem" | "setNamedItemNS" | "removeNamedItem" => Some(1), "getNamedItemNS" | "removeNamedItemNS" => Some(2), _ => None }; }
         if self.attribute_names_receiver(object) && method == "setAttributeNS" { return Some(3); }
         if self.event_receiver(object) && method=="initEvent"
             || self.custom_receiver(object) && method=="initCustomEvent"
@@ -5266,7 +5268,7 @@ impl Host for Bridge<'_> {
         if (object==DOCUMENT && matches!(method,"createAttributeNS"|"createElementNS")
             || self.inert_document(object) && method=="createElementNS") && index==0 {return true;}
         if object == HISTORY && matches!(method,"replaceState"|"pushState") && index == 2 { return true; }
-        if self.named_map_receiver(object) { return script_named_map::operation(method).unwrap_or(method) == "getNamedItemNS" && index == 0; }
+        if self.named_map_receiver(object) { return matches!(script_named_map::operation(method).unwrap_or(method),"getNamedItemNS"|"removeNamedItemNS") && index == 0; }
         element_names::namespace_method(method)&&index==0
             ||method == "isDefaultNamespace" && index == 0 && self.namespace_receiver(object)
             || matches!(method,"getAttributeNS"|"hasAttributeNS") && index==0 && self.has_attributes_receiver(object)
@@ -5345,7 +5347,7 @@ impl Host for Bridge<'_> {
         if let Some(operation)=crate::javascript::xhr_interface::operation(method){return match operation {"open"|"setRequestHeader"=>2,"getResponseHeader"|"overrideMimeType"=>1,_=>0};}
 
         if crate::javascript::range_interface::operation(method) { return crate::javascript::range_interface::arity(method); }
-        if let Some(method)=script_named_map::operation(method){return match method{"item"|"getNamedItem"|"setNamedItem"|"setNamedItemNS"=>1,"getNamedItemNS"=>2,_=>0};}
+        if let Some(method)=script_named_map::operation(method){return match method{"item"|"getNamedItem"|"setNamedItem"|"setNamedItemNS"|"removeNamedItem"=>1,"getNamedItemNS"|"removeNamedItemNS"=>2,_=>0};}
         if method == script_inert_documents::parser::PARSE { return 2; }
         if method=="replaceChild"&&self.inert_replace_receiver(object){return 2;}
         if matches!(method,"appendChild"|"insertBefore"|"removeChild") && self.inert_mutation_receiver(object) { return if method=="insertBefore"{2}else{1}; }
@@ -5374,7 +5376,7 @@ impl Host for Bridge<'_> {
         if object==DOCUMENT && matches!(method,"createAttributeNS"|"createElementNS") {return 2;}
         if object==DOCUMENT && method=="createAttribute" || self.attr_element_receiver(object)&&matches!(method,"setAttributeNode"|"setAttributeNodeNS") {return 1;}
         if object == HISTORY && matches!(method,"replaceState"|"pushState") { return 2; }
-        if self.named_map_receiver(object) { return match method { "item" | "getNamedItem" | "setNamedItem" | "setNamedItemNS" => 1, "getNamedItemNS" => 2, _ => 0 }; }
+        if self.named_map_receiver(object) { return match method { "item" | "getNamedItem" | "setNamedItem" | "setNamedItemNS" | "removeNamedItem" => 1, "getNamedItemNS" | "removeNamedItemNS" => 2, _ => 0 }; }
         if self.attribute_names_receiver(object) && method == "setAttributeNS" { return 3; }
         if self.class_list_receiver(object)&&method=="replace"{return 2;}
         if self.class_list_receiver(object) && matches!(method,"item"|"contains"|"supports"|"toggle") { return 1; }
@@ -9310,6 +9312,10 @@ mod domparser_own_properties_tests;
 #[cfg(test)]
 #[path="script_named_map_setter_tests.rs"]
 mod named_map_setter_tests;
+
+#[cfg(test)]
+#[path="script_named_map_remover_tests.rs"]
+mod named_map_remover_tests;
 
 #[cfg(test)]
 #[path = "script_child_nodes_tests.rs"]

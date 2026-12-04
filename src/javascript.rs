@@ -1103,6 +1103,7 @@ pub trait Host {
     fn rollback_unpublished_base_event(&mut self,_event:u32)->Result<(),String>{
         Err("No unpublished Event transaction exists.".into())
     }
+    fn named_map_removal_target(&mut self,_object:u32,_expanded:bool,_args:&[Value])->Result<(u32,Option<u32>),String>{Err("Native NamedNodeMap removal is unavailable.".into())}
     fn attribute_name_snapshot(&mut self,_object:u32)->Result<Vec<crate::dom_string::DomString>,String>{Err("Attribute names are unavailable.".into())}
     fn event_path_snapshot(&mut self,_event:u32)->Result<Vec<u32>,String>{
         Err("Event path access is unavailable.".into())
@@ -9554,6 +9555,11 @@ impl Runtime {
         if matches!(method,range_interface::RANGE|range_interface::CREATE) {
             let owner=self.browser_global.map(|(window,_)|window).ok_or_else(||Fault::new("Range factory requires its native realm."))?;
             return host.create_range_in_realm(owner,object,method==range_interface::RANGE).map_err(Fault::new);
+        }
+        if matches!(method,"\0NamedNodeMap.removeNamedItem"|"\0NamedNodeMap.removeNamedItemNS"){
+            let(owner,attr)=host.named_map_removal_target(object,method=="\0NamedNodeMap.removeNamedItemNS",args).map_err(Fault::new)?;
+            let Some(attr)=attr else{return Err(Fault::thrown(self.native_dom_exception("NotFoundError","The requested attribute is absent from this NamedNodeMap.")?));};
+            return self.call_host(owner,"removeAttributeNode",&[Value::Host(attr)],host);
         }
         if method=="\0Attr.set.value"{let value=self.copy_value(args.first().ok_or_else(||Fault::exception("TypeError","Attr value setter requires one argument."))?)?;self.host_set_native(object,"value",value,host)?;return Ok(Value::Undefined);}
         if child_remove_operation(method) {
