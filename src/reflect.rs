@@ -86,6 +86,16 @@ impl Runtime {
             self.validate_native_access(*handle, host)?;
             if !strict_equal(target, receiver) {
                 if host.named_units_prototype_first(*handle) {
+                    if let PropertyKey::String(name)=&key {
+                        if super::property_index(name).is_none(){
+                            self.reject_foreign_window(receiver,host)?;
+                            if let Some(backing)=self.host_ordinary(*handle,name,host)?{
+                                return self.get_ordinary_property_with_receiver(backing,name,receiver,host);
+                            }
+                            let value=self.collection_scalar_native(*handle,name,host)?;
+                            return self.checked_value(value);
+                        }
+                    }
                     if let PropertyKey::StringUnits(units)=&key {
                         self.reject_foreign_window(receiver,host)?;
                         self.property_name_units(units)?;
