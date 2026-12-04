@@ -1,3 +1,20 @@
+
+#[test]
+fn collection_own_names_tree_order_raw_units_duplicates_and_non_enumerable(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var owner=document.implementation.createHTMLDocument('owner'),a=owner.createElement('p'),b=owner.createElement('p'),c=owner.createElement('p');owner.body.appendChild(a);owner.body.appendChild(b);owner.body.appendChild(c);var raw=String.fromCharCode(0xd800);a.id='alpha';a.setAttribute('name','beta');b.id='beta';b.setAttribute('name',raw);c.id='omega';var list=owner.body.children,names=Object.getOwnPropertyNames(list);if(names.join('|')!==['0','1','2','alpha','beta',raw,'omega'].join('|'))throw 'supported name order';if(Reflect.ownKeys(list).join('|')!==names.join('|'))throw 'reflect names';if(Object.keys(list).join('|')!=='0|1|2')throw 'named enumerable';if(!Object.hasOwn(list,raw)||list[raw]!==b)throw 'raw identity';
+"#);}
+#[test]
+fn collection_own_names_hidden_ordinary_and_prototype_without_getters(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var owner=document.implementation.createHTMLDocument('owner'),a=owner.createElement('p');owner.body.appendChild(a);var list=owner.body.children,calls=0,P=HTMLCollection.prototype,raw=String.fromCharCode(0xd801);Object.defineProperty(list,'ordinary',{get:function(){calls++;throw 'own getter';},enumerable:true,configurable:true});a.id='ordinary';a.setAttribute('name','hidden');Object.defineProperty(P,'hidden',{get:function(){calls++;throw 'prototype getter';},enumerable:true,configurable:true});var symbol=Symbol('last');list[symbol]=7;var keys=Reflect.ownKeys(list);if(keys.length!==3||keys[0]!=='0'||keys[1]!=='ordinary'||keys[2]!==symbol||calls)throw 'hidden key order';delete P.hidden;a.id=raw;var names=Object.getOwnPropertyNames(list);if(names.join('|')!==['0',raw,'hidden','ordinary'].join('|')||calls)throw 'visible raw order';if(Object.keys(list).join('|')!=='0|ordinary'||calls)throw 'enumerable own getter';
+"#);}
+#[test]
+fn collection_own_names_live_namespaces_and_numeric_suppression(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var owner=document.implementation.createHTMLDocument('owner'),a=owner.createElement('p'),b=owner.createElementNS('urn:foreign','p');owner.body.appendChild(a);owner.body.appendChild(b);a.id='9';a.setAttribute('name','01');b.id='foreign';b.setAttribute('name','excluded');var list=owner.body.children;if(Object.getOwnPropertyNames(list).join('|')!=='0|1|01|foreign')throw 'namespace or index';a.id='4294967295';owner.body.insertBefore(b,a);if(Object.getOwnPropertyNames(list).join('|')!=='0|1|foreign|4294967295|01')throw 'live reorder';owner.body.removeChild(b);a.removeAttribute('name');if(Object.getOwnPropertyNames(list).join('|')!=='0|4294967295')throw 'live removal';
+"#);}
+
 //! Exact HTMLCollection named lookup through real native collections.
 use super::*;
 
