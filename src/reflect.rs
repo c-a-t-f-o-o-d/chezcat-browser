@@ -101,6 +101,12 @@ impl Runtime {
                             let value=self.collection_scalar_native(*handle,name,host)?;
                             return self.checked_value(value);
                         }
+                        self.reject_foreign_window(receiver,host)?;
+                        let value=self.host_get_checked(*handle,name,host)?;
+                        if !matches!(value,Value::Undefined){return self.checked_value(value);}
+                        let backing=self.symbol_backing(target,host)?
+                            .ok_or_else(||Fault::new("Native collection backing is unavailable."))?;
+                        return self.get_ordinary_property_with_receiver(backing,name,receiver,host);
                     }
                     if let PropertyKey::StringUnits(units)=&key {
                         self.reject_foreign_window(receiver,host)?;
