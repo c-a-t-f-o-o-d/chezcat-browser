@@ -1730,6 +1730,12 @@ impl Runtime {
                             _=>Err(Fault::exception("TypeError","This native object must remain extensible.")),
                         };
                     }
+                    if host.ordinary_integrity(*handle) {
+                        self.ensure_native_expando(*handle,host,true)?;
+                        let id=*self.host_objects.get(handle).ok_or_else(||Fault::new("Native ordinary integrity backing is unavailable."))?;
+                        let result=self.object_integrity(method,&Value::Object(id))?;
+                        return if matches!(method,"preventExtensions"|"seal"|"freeze"){self.copy_value(first)}else{Ok(result)};
+                    }
                 }
                 self.object_integrity(method, first)
             }
