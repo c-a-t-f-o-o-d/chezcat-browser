@@ -727,6 +727,17 @@ impl Runtime {
             }
             return Ok(());
         }
+        // A setter above may handle a supported name, but ordinary data
+        // creation cannot manufacture a named setter on the native receiver.
+        if let Value::Host(handle)=receiver {
+            if host.named_units_prototype_first(handle) && super::property_index(&name).is_none()
+                && !self.owns_property(id,&name)?
+                && !matches!(self.collection_scalar_native(handle,&name,host)?,Value::Undefined){
+                return if self.strict {
+                    Err(Fault::exception("TypeError","A supported collection name has no named setter."))
+                }else{Ok(())};
+            }
+        }
         self.set_property(id, name, value)
     }
 
@@ -1035,7 +1046,7 @@ impl Runtime {
         Ok(Value::Object(descriptor))
     }
 
-    fn collection_scalar_native(&mut self,handle:u32,name:&str,host:&mut dyn Host)->Result<Value,Fault>{
+    pub(super) fn collection_scalar_native(&mut self,handle:u32,name:&str,host:&mut dyn Host)->Result<Value,Fault>{
         self.validate_native_access(handle,host)?;
         self.property_name(name)?;
         let count=name.encode_utf16().count();

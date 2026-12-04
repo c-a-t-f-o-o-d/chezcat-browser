@@ -1,6 +1,44 @@
 //! Exact HTMLCollection named lookup through real native collections.
 use super::*;
 #[test]
+fn collection_scalar_dispatch_prototype_read_presence_delete_and_restoration(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var owner=document.implementation.createHTMLDocument('owner'),a=owner.createElement('p');owner.body.appendChild(a);a.id='named';var children=owner.body.children,tags=owner.getElementsByTagName('p'),P=HTMLCollection.prototype,calls=0,expected,marker={};
+Object.defineProperty(P,'named',{configurable:true,get:function(){if(this!==expected)throw 'scalar receiver';calls++;return marker;}});for(var list of [children,tags]){expected=list;if(!('named' in list)||Object.hasOwn(list,'named')||Object.getOwnPropertyDescriptor(list,'named')!==undefined||calls!==0)throw 'prototype presence without getter';if((delete list.named)!==true||calls!==0)throw 'hidden native deletion';if(list.named!==marker||calls!==1)throw 'prototype getter read';calls=0;}delete P.named;if(children.named!==a||tags.named!==a||calls!==0)throw 'native restored';
+P.named=undefined;if(children.named!==undefined||!('named' in children)||Object.hasOwn(children,'named')||(delete children.named)!==true)throw 'undefined prototype shadow';delete P.named;
+"#);}
+#[test]
+fn collection_scalar_dispatch_assignment_setters_readonly_and_ordinary_expandos(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var owner=document.implementation.createHTMLDocument('owner'),a=owner.createElement('p');owner.body.appendChild(a);a.id='named';var list=owner.body.children,P=HTMLCollection.prototype,value={toString:function(){throw 'must not convert assignment value';}},calls=0;
+Object.defineProperty(P,'named',{configurable:true,set:function(v){if(this!==list||v!==value)throw 'scalar setter receiver';calls++;}});list.named=value;if(calls!==1||Object.hasOwn(list,'named'))throw 'inherited setter';delete P.named;
+P.named=3;list.named=value;if(Object.hasOwn(list,'named')||P.named!==3)throw 'native hidden write no-op';var caught=false;try{(function(){'use strict';list.named=value;})();}catch(e){caught=e instanceof TypeError;}if(!caught||Object.hasOwn(list,'named'))throw 'strict native hidden refusal';delete P.named;
+list.author=value;if(list.author!==value||!Object.hasOwn(list,'author')||!Object.getOwnPropertyDescriptor(list,'author').writable)throw 'ordinary absent name assignment';a.id='author';list.author=7;if(list.author!==7)throw 'existing own collision write';if(!(delete list.author)||list.author!==a)throw 'ordinary collision delete';
+"#);}
+#[test]
+fn collection_scalar_dispatch_live_key_conversion_abrupt_and_canonical_shadow(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var owner=document.implementation.createHTMLDocument('owner'),a=owner.createElement('p');owner.body.appendChild(a);a.id='named';var list=owner.body.children,P=HTMLCollection.prototype,calls=0,key={toString:function(){calls++;P.named='shadow';return 'named';}};if(list[key]!=='shadow'||calls!==1)throw 'key conversion before prototype read';delete P.named;var marker={},caught;try{list[{toString:function(){a.id='committed';throw marker;}}];}catch(e){caught=e;}if(caught!==marker||list.committed!==a)throw 'abrupt author effect';
+var descriptor=Object.getOwnPropertyDescriptor(P,'namedItem');delete P.namedItem;a.id='namedItem';if(list.namedItem!==a)throw 'removed canonical member exposes named node';Object.defineProperty(P,'namedItem',descriptor);if(typeof list.namedItem!=='function')throw 'canonical method restored';
+"#);}
+#[test]
+fn collection_scalar_dispatch_fixed_own_and_prototype_assignment_guards(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var owner=document.implementation.createHTMLDocument('owner'),a=owner.createElement('p');owner.body.appendChild(a);var list=owner.body.children,P=HTMLCollection.prototype,caught=0;
+Object.defineProperty(P,'fixed',{value:3,configurable:true});list.fixed=4;if(list.fixed!==3||Object.hasOwn(list,'fixed'))throw 'fixed prototype sloppy';try{(function(){'use strict';list.fixed=4;})();}catch(e){if(e instanceof TypeError)caught++;}delete P.fixed;
+Object.defineProperty(list,'own',{value:5});a.id='own';list.own=6;try{(function(){'use strict';list.own=6;})();}catch(e){if(e instanceof TypeError)caught++;}if(caught!==2||list.own!==5)throw 'fixed ordinary strict';
+"#);}
+#[test]
+fn collection_scalar_dispatch_work_copy_deadline_refusal_and_recovery(){
+ for expression in ["list.named","list.author=7"]{for mode in 0..3{let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var owner=document.implementation.createHTMLDocument('owner'),a=owner.createElement('p');owner.body.appendChild(a);a.id='named';var list=owner.body.children;");p.begin_job();let before=(format!("{:?}",d.nodes),p.state.dom_commits);if mode==0{p.state.host_work=0;}else if mode==1{p.state.copy_work=0;}else{p.state.execution_deadline=Some(Instant::now());}let error=p.runtime.execute(expression,&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap_err();assert!(error.contains(if mode==2{"computation time"}else{"work"}),"{error}");assert_eq!((format!("{:?}",d.nodes),p.state.dom_commits),before);p.state.execution_deadline=None;p.begin_job();run(&mut d,&mut f,&mut p,"if(Object.hasOwn(list,'author')||list.named!==a)throw 'failed scalar dispatch leaked';list.author=8;if(list.author!==8)throw 'fresh scalar dispatch recovery';");}}
+}
+#[test]
+fn collection_scalar_dispatch_saved_child_owner_refusal_and_recovery(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var frame=document.createElement('iframe');frame.hidden=true;document.body.appendChild(frame);var owner=document.implementation.createHTMLDocument('owner'),a=owner.createElement('p');owner.body.appendChild(a);a.id='named';var list=owner.body.children,P=HTMLCollection.prototype;P.named='shadow';var saved=frame.contentWindow.Function('list','return list.named;'),write=frame.contentWindow.Function('list','return list.author=7;');if(saved(list)!=='shadow')throw 'same origin scalar dispatch';");
+ p.set_location(&crate::navigation::address("https://foreign-collection.test/source",&crate::navigation::Location::home()).unwrap());for expression in ["saved(list)","write(list)"]{p.begin_job();let before=(format!("{:?}",d.nodes),p.state.dom_commits);let error=p.runtime.execute(expression,&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap_err();assert!(error.contains("origin")||error.contains("Security"),"{error}");assert_eq!((format!("{:?}",d.nodes),p.state.dom_commits),before);}
+ p.set_location(&crate::navigation::address("https://named-collection.test/source",&crate::navigation::Location::home()).unwrap());p.begin_job();run(&mut d,&mut f,&mut p,"if(saved(list)!=='shadow'||Object.hasOwn(list,'author'))throw 'scalar dispatch owner recovery';delete P.named;");
+}
+#[test]
 fn collection_bulk_definition_mixed_keys_accessors_and_return_identity(){
  let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
 var owner=document.implementation.createHTMLDocument('owner'),a=owner.createElement('p');owner.body.appendChild(a);var list=owner.body.children,raw='B\ud800z',symbol=Symbol('bulk'),calls=0,defs={first:{value:7,writable:true,enumerable:true,configurable:true},access:{get:function(){if(this!==list)throw 'bulk receiver';calls++;return 9;},configurable:true}};defs[raw]={value:8,configurable:true};defs[symbol]={value:10,configurable:true};
