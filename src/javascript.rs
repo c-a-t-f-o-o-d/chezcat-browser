@@ -9535,7 +9535,7 @@ impl Runtime {
             if method==DOCUMENT_ADOPT_NODE&&matches!(kind,"NotSupportedError"|"HierarchyRequestError"){return Err(Fault::thrown(self.native_dom_exception(kind,&message)?));}
             if (method==parent_node_interface::MOVE||method==parent_node_interface::REPLACE_ALL||matches!(method,"appendChild"|"insertBefore"|"removeChild"|"replaceChild"))&&matches!(kind,"HierarchyRequestError"|"NotFoundError"|"NotSupportedError"|"WrongDocumentError"){return Err(Fault::thrown(self.native_dom_exception(kind,&message)?));}
             if method.starts_with("\0XHR.")&&!matches!(kind,"TypeError"|"RangeError") {let exception=self.native_dom_exception(kind,&message)?;return Err(Fault::thrown(exception));}
-            if matches!(method,"setAttribute"|"setAttributeNS")&&matches!(kind,"NamespaceError"|"InvalidCharacterError"){return Err(Fault::thrown(self.native_dom_exception(kind,&message)?));}
+            if matches!(method,"setAttribute"|"setAttributeNS"|"toggleAttribute")&&matches!(kind,"NamespaceError"|"InvalidCharacterError"){return Err(Fault::thrown(self.native_dom_exception(kind,&message)?));}
             if method==HTML_FORM_REQUEST&&kind=="NotFoundError"{return Err(Fault::thrown(self.native_dom_exception(kind,&message)?));}
             if matches!(method,"\0HTMLElement.get.dataset"|"\0SVGElement.get.dataset")&&matches!(kind,"NotSupportedError"|"SecurityError") {
                 return Err(Fault::thrown(self.native_dom_exception(kind,&message)?));
@@ -9555,6 +9555,16 @@ impl Runtime {
         if matches!(method,range_interface::RANGE|range_interface::CREATE) {
             let owner=self.browser_global.map(|(window,_)|window).ok_or_else(||Fault::new("Range factory requires its native realm."))?;
             return host.create_range_in_realm(owner,object,method==range_interface::RANGE).map_err(Fault::new);
+        }
+        if method=="toggleAttribute"{
+            let present=self.call_host(object,"hasAttribute",&args[..1],host)?;
+            let Value::Bool(present)=present else{return Err(Fault::new("Native attribute presence did not return a boolean."));};
+            let desired=args.get(1).map_or(!present,Value::truthy);
+            if desired!=present{
+                if desired{let name=self.copy_value(&args[0])?;self.call_host(object,"setAttribute",&[name,Value::String(String::new())],host)?;}
+                else{self.call_host(object,"removeAttribute",&args[..1],host)?;}
+            }
+            return Ok(Value::Bool(desired));
         }
         if matches!(method,"\0NamedNodeMap.removeNamedItem"|"\0NamedNodeMap.removeNamedItemNS"){
             let(owner,attr)=host.named_map_removal_target(object,method=="\0NamedNodeMap.removeNamedItemNS",args).map_err(Fault::new)?;

@@ -407,6 +407,7 @@ impl Runtime {
                         ("getAttributeNode", "getAttributeNode"),
                         ("hasAttribute", "hasAttribute"),
                         ("removeAttribute", "removeAttribute"),
+                        ("toggleAttribute", "toggleAttribute"),
                         ("getAttributeNames", "\0Element.getAttributeNames"),
                     ] {
                         let method=self.allocate_host_function_with_length(window,operation,if key=="getAttributeNames"{0}else if key=="setAttributeNS"{3}else if matches!(key,"setAttribute"|"getAttributeNS"|"getAttributeNodeNS"|"removeAttributeNS"){2}else{1}).map_err(Fault::new)?;
