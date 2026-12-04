@@ -125,3 +125,36 @@ walker.currentNode=content;if(walker.firstChild()!==text)throw 'inert skip and r
 if(parsed.querySelector('#inside')!==null||content.querySelector('#n').content.textContent!=='Nested'||content.isConnected)throw 'inert tree preserved';
 "#);
 }
+
+
+#[test]
+fn nodefilter_legacy_constants_and_metadata(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var N=NodeFilter,values={FILTER_ACCEPT:1,FILTER_REJECT:2,FILTER_SKIP:3,SHOW_ALL:4294967295,SHOW_ELEMENT:1,SHOW_ATTRIBUTE:2,SHOW_TEXT:4,SHOW_CDATA_SECTION:8,SHOW_ENTITY_REFERENCE:16,SHOW_ENTITY:32,SHOW_PROCESSING_INSTRUCTION:64,SHOW_COMMENT:128,SHOW_DOCUMENT:256,SHOW_DOCUMENT_TYPE:512,SHOW_DOCUMENT_FRAGMENT:1024,SHOW_NOTATION:2048};
+if(typeof N!=='function'||N.name!=='NodeFilter'||N.length!==0||Object.getPrototypeOf(N)!==Function.prototype||Object.hasOwn(N,'prototype')||N.prototype!==undefined||Object.hasOwn(N,'acceptNode'))throw 'legacy callback interface metadata';
+var keys=Object.keys(N),expected=Object.keys(values);if(keys.length!==16)throw 'constant catalogue';
+for(var i=0;i<expected.length;i++){var name=expected[i],desc=Object.getOwnPropertyDescriptor(N,name);if(keys[i]!==name||N[name]!==values[name]||!desc||desc.value!==values[name]||desc.writable||!desc.enumerable||desc.configurable)throw 'IDL constant descriptor';}
+for(var name of ['name','length']){var desc=Object.getOwnPropertyDescriptor(N,name);if(desc.writable||desc.enumerable||!desc.configurable)throw 'builtin function metadata descriptors';}
+"#);
+}
+#[test]
+fn nodefilter_legacy_call_construct_and_constant_integrity(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var N=NodeFilter,calls=0,poison={toString:function(){calls++;throw 'converted';},valueOf:function(){calls++;throw 'converted';}};
+for(var invoke of [function(){N(poison);},function(){N.call({},poison);},function(){N.apply(null,[poison]);},function(){new N(poison); }]){var caught;try{invoke();}catch(e){caught=e;}if(!(caught instanceof TypeError))throw 'legacy call or construction';}
+if(calls)throw 'ignored arguments converted';
+for(var name of Object.keys(N)){var before=N[name];N[name]=99;if(N[name]!==before||delete N[name])throw 'constant mutation';var caught;try{Object.defineProperty(N,name,{value:99});}catch(e){caught=e;}if(!(caught instanceof TypeError)||N[name]!==before)throw 'constant redefine';}
+var marker=Symbol('author');N[marker]=7;N.note='author';if(N[marker]!==7||N.note!=='author')throw 'ordinary interface properties';delete N[marker];delete N.note;
+NodeFilter={author:true};if(!NodeFilter.author)throw 'global replacement';NodeFilter=N;if(NodeFilter!==N||N.FILTER_ACCEPT!==1)throw 'global restoration';
+"#);
+}
+#[test]
+fn nodefilter_legacy_constants_drive_native_traversal(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var root=document.getElementById('root'),reject=document.getElementById('reject'),skip=document.getElementById('skip'),hidden=document.getElementById('hidden'),a=document.getElementById('a'),b=document.getElementById('b'),c=document.getElementById('c');
+var filter={acceptNode:function(n){if(this!==filter)throw 'callback this';return n===root||n===skip?NodeFilter.FILTER_SKIP:n===reject?NodeFilter.FILTER_REJECT:NodeFilter.FILTER_ACCEPT;}};
+var walker=document.createTreeWalker(root,NodeFilter.SHOW_ELEMENT,filter);if(walker.nextNode()!==a||walker.nextNode()!==b||walker.nextNode()!==c||walker.nextNode()!==null)throw 'walker constant consumer';
+var iterator=document.createNodeIterator(root,NodeFilter.SHOW_ELEMENT,filter);if(iterator.nextNode()!==hidden||iterator.nextNode()!==a||iterator.nextNode()!==b||iterator.nextNode()!==c||iterator.nextNode()!==null)throw 'iterator reject differs from walker';
+if(Object.getPrototypeOf(filter)!==Object.prototype||filter instanceof Function)throw 'ordinary callback implementation';
+"#);
+}
