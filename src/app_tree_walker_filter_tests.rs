@@ -19,10 +19,11 @@ html,body{margin:0;background:#ffffff}#run{position:absolute;left:20px;top:20px;
 var out=document.getElementById('out');
 document.getElementById('run').onclick=function(e){
  if(!e.isTrusted)throw 'native trigger required';
+ if(typeof NodeFilter!=='function'||NodeFilter.length!==0||Object.hasOwn(NodeFilter,'prototype')||Object.getOwnPropertyDescriptor(NodeFilter,'FILTER_ACCEPT').writable)throw 'legacy NodeFilter interface';
  var root=document.createElement('div'),reject=document.createElement('section'),hidden=document.createTextNode('Hidden'),skip=document.createElement('section'),text=document.createTextNode('Actual filtered traversal');
  reject.appendChild(hidden);skip.appendChild(text);root.appendChild(reject);root.appendChild(skip);
- var filter={calls:0,acceptNode:function(n){if(this!==filter)throw 'callback receiver';this.calls++;return n===reject?2:n===skip?3:1;}};
- var walker=document.createTreeWalker(root,4294967295,filter);
+ var filter={calls:0,acceptNode:function(n){if(this!==filter)throw 'callback receiver';this.calls++;return n===reject?NodeFilter.FILTER_REJECT:n===skip?NodeFilter.FILTER_SKIP:NodeFilter.FILTER_ACCEPT;}};
+ var walker=document.createTreeWalker(root,NodeFilter.SHOW_ALL,filter);
  if(walker.nextNode()!==text||walker.nextNode()!==null||filter.calls!==3||walker.currentNode!==text)throw 'native filtered traversal';
  out.textContent=text.nodeValue;document.title='Tree traversal delivered';
 };
