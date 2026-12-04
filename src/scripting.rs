@@ -5428,8 +5428,8 @@ impl Host for Bridge<'_> {
         method: &str,
         args: &[Value],
     ) -> Result<(), (&'static str, String)> {
-        if method=="hasAttributes" {
-            if !self.has_attributes_receiver(object){return Err(("TypeError","hasAttributes requires a genuine Element.".into()));}
+        if matches!(method,"hasAttributes"|"\0Element.getAttributeNames") {
+            if !self.has_attributes_receiver(object){return Err(("TypeError","Attribute list reads require a genuine Element.".into()));}
             return self.native_node_access(object);
         }
         if child_node_interface::operation(method){
@@ -6224,7 +6224,7 @@ impl Host for Bridge<'_> {
             }
         }
         if self.inert_factory(object, method).is_some() { return self.inert_document(receiver) || method=="createDocumentFragment" && receiver==DOCUMENT; }
-        if method=="hasAttributes" {
+        if matches!(method,"hasAttributes"|"\0Element.getAttributeNames") {
             return (self.event_target_interface(object)||self.has_attributes_receiver(object))&&self.has_attributes_receiver(receiver);
         }
         if matches!(method,"getAttributeNS"|"hasAttributeNS"|"getAttributeNodeNS"|"setAttributeNS"|"removeAttributeNS"|"getAttribute"|"getAttributeNode"|"hasAttribute"|"removeAttribute"|"setAttribute"|"hasAttributes"|"\0Element.getAttributeNames") {
