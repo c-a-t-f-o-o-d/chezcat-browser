@@ -519,7 +519,7 @@ impl Runtime {
     pub(super) fn prepare_operation_observation(&mut self,target:u32,method:&str,args:&[Value],host:&mut dyn Host)->Result<Option<PreparedChange>,Fault>{
         if self.mutations.attribute_registrations!=0{
             if let Some(generation)=host.mutation_tree_generation(){
-                if let Some((owner,change))=host.mutation_attribute_operation_change(target,method).map_err(Fault::new)?{return self.prepare_attribute_change(owner,generation,change,host);}
+                if let Some((owner,change))=host.mutation_attribute_operation_change(target,method,args).map_err(Fault::new)?{return self.prepare_attribute_change(owner,generation,change,host);}
             }
         }
         if matches!(method,"setAttribute"|"removeAttribute"|"setAttributeNS"|"removeAttributeNS"|"setAttributeNode"|"setAttributeNodeNS"|"removeAttributeNode"){self.prepare_attribute_write(target,method,args,host)}else{self.prepare_child_list_write(target,method,args,host)}

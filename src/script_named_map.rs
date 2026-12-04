@@ -1,6 +1,6 @@
-//! Live read-only NamedNodeMap slice over the element's real attribute list.
+//! Live NamedNodeMap view over the element's real attribute list.
 //! SameObject handles need no second attribute cache. Named property reflection,
-//! complete own-name enumeration and map mutators remain explicit unsupported
+//! complete own-name enumeration and map removers remain explicit unsupported
 //! operations; indexed reads and named methods always return real stable Attrs.
 use super::*;
 
@@ -19,6 +19,8 @@ pub(super) fn method(name: &str) -> Option<&'static str> {
         "item" => Some("item"),
         "getNamedItem" => Some("getNamedItem"),
         "getNamedItemNS" => Some("getNamedItemNS"),
+        "setNamedItem" => Some("setNamedItem"),
+        "setNamedItemNS" => Some("setNamedItemNS"),
         _ => None,
     }
 }
@@ -42,7 +44,7 @@ impl Bridge<'_> {
             let value = self.lookup_owner_attribute_node_at(owner, slot)?;
             return Ok(if matches!(value, Value::Null) { Value::Undefined } else { value });
         }
-        if matches!(property, "setNamedItem" | "setNamedItemNS" | "removeNamedItem" | "removeNamedItemNS") {
+        if matches!(property, "removeNamedItem" | "removeNamedItemNS") {
             return Err(format!("NamedNodeMap mutation {property:?} is not implemented."));
         }
         if matches!(property, "constructor" | "__proto__" | "prototype") {
@@ -83,6 +85,11 @@ impl Bridge<'_> {
             }
             "getNamedItem" => self.get_attribute_node(owner, args),
             "getNamedItemNS" => self.get_attribute_node_ns(owner, args),
+            "setNamedItem" | "setNamedItemNS" => {
+                script_text_content::deadline(self.state)?;
+                self.state.work(1)?;
+                self.set_attribute_node(owner,args)
+            },
             _ => Err("NamedNodeMap operation is not implemented.".into()),
         }
     }
@@ -98,5 +105,6 @@ impl Bridge<'_> {
 
 pub(super) fn operation(method:&str)->Option<&'static str>{match method{
     "\0NamedNodeMap.get.length"=>Some("length"),"\0NamedNodeMap.item"=>Some("item"),
-    "\0NamedNodeMap.getNamedItem"=>Some("getNamedItem"),"\0NamedNodeMap.getNamedItemNS"=>Some("getNamedItemNS"),_=>None}}
-pub(super) fn prototype_member(property:&str)->bool{matches!(property,"constructor"|"__proto__"|"length"|"item"|"getNamedItem"|"getNamedItemNS")}
+    "\0NamedNodeMap.getNamedItem"=>Some("getNamedItem"),"\0NamedNodeMap.getNamedItemNS"=>Some("getNamedItemNS"),
+    "\0NamedNodeMap.setNamedItem"=>Some("setNamedItem"),"\0NamedNodeMap.setNamedItemNS"=>Some("setNamedItemNS"),_=>None}}
+pub(super) fn prototype_member(property:&str)->bool{matches!(property,"constructor"|"__proto__"|"length"|"item"|"getNamedItem"|"getNamedItemNS"|"setNamedItem"|"setNamedItemNS")}

@@ -837,7 +837,7 @@ pub trait Host {
     fn mutation_content_target(&mut self,_target:u32,_property:&str)->Result<Option<u32>,String>{Ok(None)}
     fn mutation_content_changes(&mut self,_receiver:u32,_property:&str,_value:&Value)->Result<Vec<NativeChildListChange>,String>{Ok(Vec::new())}
     fn mutation_attribute_setter_change(&mut self,_target:u32,_property:&str)->Result<Option<(u32,NativeAttributeChange)>,String>{Ok(None)}
-    fn mutation_attribute_operation_change(&mut self,_target:u32,_method:&str)->Result<Option<(u32,NativeAttributeChange)>,String>{Ok(None)}
+    fn mutation_attribute_operation_change(&mut self,_target:u32,_method:&str,_args:&[Value])->Result<Option<(u32,NativeAttributeChange)>,String>{Ok(None)}
     fn mutation_attribute_change(&mut self, _target: u32, _method: &str, _args: &[Value])
         -> Result<Option<NativeAttributeChange>, String> { Ok(None) }
     fn mutation_node_list(&mut self, _nodes: &[u32]) -> Result<u32, String> {
@@ -9530,7 +9530,7 @@ impl Runtime {
                 return Err(Fault::thrown(self.native_dom_exception(kind, &message)?));
             }
             if method==DOCUMENT_IMPORT_NODE&&kind=="NotSupportedError"{return Err(Fault::thrown(self.native_dom_exception(kind,&message)?));}
-            if matches!(method,"setAttributeNode"|"setAttributeNodeNS"|"removeAttributeNode")&&matches!(kind,"InUseAttributeError"|"NotFoundError"|"WrongDocumentError"|"NotSupportedError"){return Err(Fault::thrown(self.native_dom_exception(kind,&message)?));}
+            if matches!(method,"setAttributeNode"|"setAttributeNodeNS"|"removeAttributeNode"|"\0NamedNodeMap.setNamedItem"|"\0NamedNodeMap.setNamedItemNS")&&matches!(kind,"InUseAttributeError"|"NotFoundError"|"WrongDocumentError"|"NotSupportedError"){return Err(Fault::thrown(self.native_dom_exception(kind,&message)?));}
             if method==DOCUMENT_ADOPT_NODE&&matches!(kind,"NotSupportedError"|"HierarchyRequestError"){return Err(Fault::thrown(self.native_dom_exception(kind,&message)?));}
             if (method==parent_node_interface::MOVE||method==parent_node_interface::REPLACE_ALL||matches!(method,"appendChild"|"insertBefore"|"removeChild"|"replaceChild"))&&matches!(kind,"HierarchyRequestError"|"NotFoundError"|"NotSupportedError"|"WrongDocumentError"){return Err(Fault::thrown(self.native_dom_exception(kind,&message)?));}
             if method.starts_with("\0XHR.")&&!matches!(kind,"TypeError"|"RangeError") {let exception=self.native_dom_exception(kind,&message)?;return Err(Fault::thrown(exception));}
