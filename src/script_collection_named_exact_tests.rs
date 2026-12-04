@@ -64,3 +64,46 @@ fn collection_named_exact_borrowed_match_needs_no_copy_headroom_and_keeps_key_li
     for source in ["list.namedItem(raw)","document.images.namedItem(raw)"]{page.begin_job();page.state.limits.host.string_bytes=4;let error=page.runtime.execute(source,&mut Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state}).unwrap_err();assert!(error.contains("string allowance"),"{error}");page.state.limits.host.string_bytes=strings;}
     page.begin_job();run(&mut doc,&mut forms,&mut page,"if(list.namedItem(raw)!==p||document.images.namedItem(raw)!==document.images[0])throw 'fresh bounded lookup';");
 }
+
+
+#[test]
+fn collection_raw_named_live_main_inert_foreign_names_and_exact_units(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var raw='A\ud800z';
+for(var owner of [document,document.implementation.createHTMLDocument('owner'),document.implementation.createDocument(null,'root')]){
+ var root=owner.createElement('div'),foreign=owner.createElementNS('http://www.w3.org/2000/svg','svg'),a=owner.createElementNS('http://www.w3.org/1999/xhtml','p'),b=owner.createElementNS('http://www.w3.org/1999/xhtml','p');root.appendChild(foreign);root.appendChild(a);root.appendChild(b);a.setAttribute('id',raw);b.setAttribute('name',raw);
+ var children=root.children,tags=root.getElementsByTagName('*');for(var list of [children,tags]){if(list[raw]!==a||list[raw]!==list.namedItem(raw)||list[0]!==foreign)throw 'native exact first name';}
+ a.setAttribute('id','changed');if(children[raw]!==b||tags[raw]!==b)throw 'live ID update';root.removeChild(foreign);if(children[raw]!==b||tags[raw]!==b)throw 'live membership';b.setAttribute('name','A�z');if(children[raw]!==undefined||children['A�z']!==b||children[Symbol('absent')]!==undefined)throw 'no scalar alias';
+}
+"#);}
+#[test]
+fn collection_raw_named_own_prototype_precedence_accessors_and_restoration(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var owner=document.implementation.createHTMLDocument('owner'),node=owner.createElement('p'),raw='P\udfffz';owner.body.appendChild(node);node.setAttribute('id',raw);var list=owner.body.children,P=HTMLCollection.prototype,calls=0,marker={};
+list[raw]='own';if(list[raw]!=='own')throw 'ordinary own wins';delete list[raw];if(list[raw]!==node)throw 'own deletion restores native';
+Object.defineProperty(P,raw,{configurable:true,get:function(){if(this!==list)throw 'prototype accessor receiver';calls++;return marker;}});if(list[raw]!==marker||calls!==1)throw 'prototype accessor precedence';delete P[raw];if(list[raw]!==node||calls!==1)throw 'prototype deletion restores native';
+Object.defineProperty(list,raw,{configurable:true,get:function(){if(this!==list)throw 'own accessor receiver';throw marker;}});var caught;try{list[raw];}catch(e){caught=e;}if(caught!==marker)throw 'own abrupt identity';delete list[raw];
+var parent=Object.getPrototypeOf(P),custom=Object.create(parent);custom[raw]='custom';Object.setPrototypeOf(P,custom);if(list[raw]!=='custom')throw 'actual ordinary prototype chain';delete custom[raw];if(list[raw]!==node)throw 'custom deletion restores native';Object.setPrototypeOf(P,parent);var symbol=Symbol('own');list[symbol]=9;if(list[symbol]!==9||list[0]!==node)throw 'ordinary symbols and index';
+"#);p.begin_job();let error=p.runtime.execute("Object.setPrototypeOf(list,{});",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap_err();assert!(error.contains("Native host object prototypes cannot be changed"),"{error}");p.begin_job();run(&mut d,&mut f,&mut p,"if(list[raw]!==node||list[0]!==node)throw 'native prototype refusal recovery';");}
+#[test]
+fn collection_raw_named_key_conversion_reentry_and_abrupt_effects(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var owner=document.implementation.createHTMLDocument('owner'),root=owner.body,a=owner.createElement('p'),b=owner.createElement('p'),raw='R\ud800z';root.appendChild(a);root.appendChild(b);a.setAttribute('id',raw);b.setAttribute('name',raw);var list=root.children,calls=0,key={toString:function(){calls++;a.setAttribute('id','changed');return raw;}};
+if(list[key]!==b||calls!==1)throw 'convert once before live lookup';var marker={},bad={toString:function(){b.setAttribute('name','committed');throw marker;}},caught;try{list[bad];}catch(e){caught=e;}if(caught!==marker||b.getAttribute('name')!=='committed'||list[raw]!==undefined)throw 'prior author effect retained';
+"#);}
+#[test]
+fn collection_raw_named_work_copy_deadline_refusal_preserves_native_state_and_recovers(){
+ for mode in 0..3{let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var owner=document.implementation.createHTMLDocument('owner'),node=owner.createElement('p'),raw='R\\ud800z';owner.body.appendChild(node);node.setAttribute('id',raw);var list=owner.body.children;");p.begin_job();let before=(format!("{:?}",d.nodes),p.state.dom_commits);if mode==0{p.state.host_work=0;}else if mode==1{p.state.copy_work=0;}else{p.state.execution_deadline=Some(Instant::now());}let error=p.runtime.execute("list[raw];",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap_err();assert!(error.contains(if mode==0{"DOM work"}else if mode==1{"DOM string work"}else{"computation time"}),"{error}");assert_eq!((format!("{:?}",d.nodes),p.state.dom_commits),before);p.state.execution_deadline=None;p.begin_job();run(&mut d,&mut f,&mut p,"if(list[raw]!==node||list.namedItem(raw)!==node)throw 'lookup recovery';");}
+}
+
+#[test]
+fn collection_raw_named_foreign_native_fixture_keeps_id_and_html_name_distinct(){
+ let mut d=crate::html::parse("<!doctype html><body><svg name=placeholder></svg><svg id=placeholder></svg><p id=placeholder></p></body>");
+ for node in &mut d.nodes{if let NodeKind::Element{attrs,..}=&mut node.kind{for attr in attrs{if attr.value=="placeholder"{attr.value=DomString::from_units(&[65,0xd800,122],4096).unwrap();}}}}
+ d.scripting_enabled=true;let mut f=Forms::new(&d);let mut p=Page::new();assert_eq!(p.start(&mut d,&mut f,&[]).errors,0);run(&mut d,&mut f,&mut p,r#"var raw='A\ud800z',svg=document.getElementsByTagName('svg'),native=svg[1],html=document.getElementsByTagName('p')[0],children=document.body.children,tags=document.getElementsByTagName('*');if(children[raw]!==native||tags[raw]!==native)throw 'foreign ID and ignored foreign name';native.remove();if(children[raw]!==html||tags[raw]!==html||children.namedItem(raw)!==html)throw 'live native fixture membership';"#);
+}
+#[test]
+fn collection_raw_named_saved_child_reader_origin_guard_and_recovery(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"var frame=document.createElement('iframe');frame.hidden=true;document.body.appendChild(frame);var read=frame.contentWindow.Function('list','key','return list[key];'),owner=document.implementation.createHTMLDocument('owner'),node=owner.createElement('p'),raw='A\ud800z';owner.body.appendChild(node);node.setAttribute('id',raw);var list=owner.body.children;if(read(list,raw)!==node)throw 'same origin raw read';"#);
+ p.set_location(&crate::navigation::address("https://foreign-collection.test/source",&crate::navigation::Location::home()).unwrap());p.begin_job();let before=(format!("{:?}",d.nodes),p.state.dom_commits);let error=p.runtime.execute("read(list,raw);",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap_err();assert!(error.contains("origin")||error.contains("Security"),"{error}");assert_eq!((format!("{:?}",d.nodes),p.state.dom_commits),before);p.set_location(&crate::navigation::address("https://named-collection.test/source",&crate::navigation::Location::home()).unwrap());p.begin_job();run(&mut d,&mut f,&mut p,"if(read(list,raw)!==node)throw 'raw reader recovery';");
+}
