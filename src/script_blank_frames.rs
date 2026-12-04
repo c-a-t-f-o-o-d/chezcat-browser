@@ -1809,3 +1809,7 @@ mod child_attribute_names_tests;
 #[cfg(test)]
 #[path="script_child_namespace_read_tests.rs"]
 mod child_namespace_read_tests;
+
+#[cfg(test)]
+#[path="script_child_qualified_read_tests.rs"]
+mod child_qualified_read_tests;
