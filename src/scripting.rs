@@ -3609,7 +3609,7 @@ impl Host for Bridge<'_> {
     fn mutation_content_changes(&mut self,target:u32,property:&str,value:&Value)->Result<Vec<crate::javascript::NativeChildListChange>,String>{self.content_observation_changes(target,property,value)}
 
     fn mutation_attribute_setter_change(&mut self,target:u32,property:&str)->Result<Option<(u32,crate::javascript::NativeAttributeChange)>,String>{self.attribute_setter_change(target,property)}
-    fn mutation_attribute_operation_change(&mut self,target:u32,method:&str)->Result<Option<(u32,crate::javascript::NativeAttributeChange)>,String>{let method=script_class_list::operation(method).unwrap_or(method);if matches!(method,"add"|"remove"|"toggle"|"replace"){self.token_attribute_change(target)}else if matches!(method,"setProperty"|"removeProperty"){self.style_attribute_change(target)}else{Ok(None)}}
+    fn mutation_attribute_operation_change(&mut self,target:u32,method:&str,args:&[Value])->Result<Option<(u32,crate::javascript::NativeAttributeChange)>,String>{if script_named_map::operation(method).is_some_and(|name|matches!(name,"setNamedItem"|"setNamedItemNS")){let owner=script_named_map::element(target).ok_or("Invalid NamedNodeMap receiver.")?;return self.attribute_observation_plan(owner,"setAttributeNode",args).map(|change|change.map(|change|(owner,change)));}let method=script_class_list::operation(method).unwrap_or(method);if matches!(method,"add"|"remove"|"toggle"|"replace"){self.token_attribute_change(target)}else if matches!(method,"setProperty"|"removeProperty"){self.style_attribute_change(target)}else{Ok(None)}}
 
     fn mutation_attribute_change(&mut self, target: u32, method: &str, args: &[Value])
         -> Result<Option<crate::javascript::NativeAttributeChange>, String>
@@ -4995,7 +4995,7 @@ impl Host for Bridge<'_> {
         if node_index(object).is_some() && method == "replaceChild" { return Some(2); }
         if object == HISTORY && matches!(method,"replaceState"|"pushState") { return Some(2); }
         if method == "getBoundingClientRect" && self.class_list_element_receiver(object) { return Some(0); }
-        if self.named_map_receiver(object) { return match method { "item" | "getNamedItem" => Some(1), "getNamedItemNS" => Some(2), _ => None }; }
+        if self.named_map_receiver(object) { return match method { "item" | "getNamedItem" | "setNamedItem" | "setNamedItemNS" => Some(1), "getNamedItemNS" => Some(2), _ => None }; }
         if self.attribute_names_receiver(object) && method == "setAttributeNS" { return Some(3); }
         if self.event_receiver(object) && method=="initEvent"
             || self.custom_receiver(object) && method=="initCustomEvent"
@@ -5345,7 +5345,7 @@ impl Host for Bridge<'_> {
         if let Some(operation)=crate::javascript::xhr_interface::operation(method){return match operation {"open"|"setRequestHeader"=>2,"getResponseHeader"|"overrideMimeType"=>1,_=>0};}
 
         if crate::javascript::range_interface::operation(method) { return crate::javascript::range_interface::arity(method); }
-        if let Some(method)=script_named_map::operation(method){return match method{"item"|"getNamedItem"=>1,"getNamedItemNS"=>2,_=>0};}
+        if let Some(method)=script_named_map::operation(method){return match method{"item"|"getNamedItem"|"setNamedItem"|"setNamedItemNS"=>1,"getNamedItemNS"=>2,_=>0};}
         if method == script_inert_documents::parser::PARSE { return 2; }
         if method=="replaceChild"&&self.inert_replace_receiver(object){return 2;}
         if matches!(method,"appendChild"|"insertBefore"|"removeChild") && self.inert_mutation_receiver(object) { return if method=="insertBefore"{2}else{1}; }
@@ -5374,7 +5374,7 @@ impl Host for Bridge<'_> {
         if object==DOCUMENT && matches!(method,"createAttributeNS"|"createElementNS") {return 2;}
         if object==DOCUMENT && method=="createAttribute" || self.attr_element_receiver(object)&&matches!(method,"setAttributeNode"|"setAttributeNodeNS") {return 1;}
         if object == HISTORY && matches!(method,"replaceState"|"pushState") { return 2; }
-        if self.named_map_receiver(object) { return match method { "item" | "getNamedItem" => 1, "getNamedItemNS" => 2, _ => 0 }; }
+        if self.named_map_receiver(object) { return match method { "item" | "getNamedItem" | "setNamedItem" | "setNamedItemNS" => 1, "getNamedItemNS" => 2, _ => 0 }; }
         if self.attribute_names_receiver(object) && method == "setAttributeNS" { return 3; }
         if self.class_list_receiver(object)&&method=="replace"{return 2;}
         if self.class_list_receiver(object) && matches!(method,"item"|"contains"|"supports"|"toggle") { return 1; }
@@ -5700,6 +5700,9 @@ impl Host for Bridge<'_> {
         if matches!(method,"\0HTMLCollection.get.length"|"\0HTMLCollection.item"|"\0HTMLCollection.namedItem")&&!self.collection_receiver(object){return Err(("TypeError","HTMLCollection operation requires a genuine native collection.".into()));}
         if matches!(method,"\0HTMLCollection.item"|"\0HTMLCollection.namedItem")&&args.is_empty(){return Err(("TypeError","HTMLCollection method requires one argument.".into()));}
         if script_named_map::operation(method).is_some()&&!self.named_map_receiver(object){return Err(("TypeError","NamedNodeMap operation requires a genuine map.".into()));}
+        if script_named_map::operation(method).is_some_and(|op|matches!(op,"setNamedItem"|"setNamedItemNS")){
+            return self.validate_attr_attachment(script_named_map::element(object).unwrap(),args);
+        }
         if matches!(method,"\0NodeList.get.length"|"\0NodeList.item")&&!self.node_list_receiver(object) {return Err(("TypeError","NodeList operation requires a genuine accessible NodeList.".into()));}
         if method=="\0NodeList.item"&&args.is_empty(){return Err(("TypeError","NodeList item requires one argument.".into()));}
         if method=="setAttribute"&&self.inert_node_type(object)==Some(1){if let Some(name)=args.first(){if !script_attribute_names::valid_attribute_name_dom(script_attribute_names::converted_name(name)?){return Err(("InvalidCharacterError","Invalid attribute local name.".into()));}}}
@@ -9303,6 +9306,10 @@ mod dom_implementation_own_properties_tests;
 #[cfg(test)]
 #[path="script_domparser_own_properties_tests.rs"]
 mod domparser_own_properties_tests;
+
+#[cfg(test)]
+#[path="script_named_map_setter_tests.rs"]
+mod named_map_setter_tests;
 
 #[cfg(test)]
 #[path = "script_child_nodes_tests.rs"]
