@@ -15,7 +15,9 @@ document.getElementById('go').onclick=function(e){
  var calls=0,poison={toString:function(){calls++;throw 'ignored';}},f=DOMImplementation.prototype.hasFeature,impl=document.implementation;
  if(f.call(impl,poison,Symbol())!==true||calls||f.length!==0||impl!==document.implementation)throw 'legacy native query';
  var caught;try{f.call(document,poison);}catch(error){caught=error;}if(!(caught instanceof TypeError)||calls)throw 'native brand';
- document.getElementById('out').textContent='Legacy query delivered';document.title='Legacy query delivered';
+ for(var name of ['createHTMLDocument','createDocumentType','createDocument']){if(Object.hasOwn(impl,name)||Object.getOwnPropertyDescriptor(impl,name)!==undefined)throw 'inherited factory method';}
+ var made=impl.createHTMLDocument('Legacy query delivered');if(Object.hasOwn(made.implementation,'createHTMLDocument'))throw 'inert inherited factory';
+ document.getElementById('out').textContent=made.title;document.title=made.title;
 };
 </script></body></html>"#).unwrap();
     let mut app=App::new();app.resize(640,480);app.set_javascript_enabled(true);app.open(&fixture.0);

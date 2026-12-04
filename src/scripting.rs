@@ -6603,7 +6603,7 @@ impl Host for Bridge<'_> {
     }
 
     fn own_data(&mut self, object: u32, property: &str) -> Result<Option<Value>, String> {
-        if property=="hasFeature" && self.inert_implementation(object) {self.state.work(1)?;return Ok(None);}
+        if matches!(property,"hasFeature"|"createHTMLDocument"|"createDocumentType"|"createDocument") && self.inert_implementation(object) {self.state.work(1)?;return Ok(None);}
         if self.dataset_accessor_member(object,property){self.state.work(1)?;return Ok(None);}
         if self.form_request_member(object,property){self.state.work(1)?;return Ok(None);}
         if self.control_custom_validity_member(object,property)||self.control_validation_member(object,property)||self.form_validation_member(object,property){self.state.work(1)?;return Ok(None);}

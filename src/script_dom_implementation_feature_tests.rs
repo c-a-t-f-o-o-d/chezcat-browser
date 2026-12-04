@@ -40,3 +40,21 @@ P.hasFeature=f;
 if(impl.hasFeature()!==true)throw 'restored canonical method';
 "#);
 }
+
+#[test]
+fn dom_implementation_factories_have_inherited_methods_on_actual_document_owners() {
+    check(r#"
+var impl=document.implementation,other=impl.createHTMLDocument('inert'),P=DOMImplementation.prototype;
+for(var entry of [['createHTMLDocument',0],['createDocumentType',3],['createDocument',2]]){
+ var name=entry[0],f=P[name],d=Object.getOwnPropertyDescriptor(P,name);
+ if(f.name!==name||f.length!==entry[1]||!d.writable||!d.enumerable||!d.configurable||d.value!==f)throw 'factory prototype metadata';
+ for(var owner of [impl,other.implementation]){
+  if(owner[name]!==f||Object.hasOwn(owner,name)||Object.getOwnPropertyDescriptor(owner,name)!==undefined)throw 'inherited factory method';
+ }
+ var caught;try{f.call({},null,'root');}catch(e){caught=e;}
+ if(!(caught instanceof TypeError))throw 'factory native brand';
+}
+var made=P.createHTMLDocument.call(other.implementation,'saved HTML'),kind=P.createDocumentType.call(impl,'root','',''),xml=P.createDocument.call(other.implementation,null,'root',kind);
+if(made.title!=='saved HTML'||made===other||xml.documentElement.localName!=='root'||xml.doctype!==kind||kind.ownerDocument!==xml||other.title!=='inert')throw 'actual native factory ownership';
+"#);
+}
