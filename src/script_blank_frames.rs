@@ -1797,3 +1797,7 @@ document.title='deferred-ok';
 #[cfg(test)]
 #[path="script_owned_name_frame_tests.rs"]
 mod owned_name_frame_tests;
+
+#[cfg(test)]
+#[path="script_child_attribute_list_presence_tests.rs"]
+mod child_attribute_list_presence_tests;
