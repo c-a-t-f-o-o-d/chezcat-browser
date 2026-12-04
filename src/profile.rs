@@ -775,7 +775,10 @@ mod tests {
             let mut store = Store::open(fixture.file()).unwrap();
             assert_eq!(store.data().settings.ui_font, UiFont::System);
             assert_eq!(fs::read(fixture.file()).unwrap(), bytes.as_bytes());
-            for font in UiFont::ALL {
+            let unchanged = store.data().clone();
+            store.save(unchanged).unwrap();
+            assert_eq!(fs::read(fixture.file()).unwrap(), bytes.as_bytes());
+            for font in [UiFont::Sans, UiFont::Serif, UiFont::Mono, UiFont::Original, UiFont::System] {
                 let mut data = store.data().clone();
                 data.settings.ui_font = font;
                 store.save(data.clone()).unwrap();
