@@ -11,6 +11,31 @@ fn check(source:&str) {
 }
 
 #[test]
+fn dom_implementation_enumeration_uses_actual_own_and_live_prototype_keys() {
+    check(r#"
+var impl=document.implementation,other=impl.createHTMLDocument('inert').implementation,P=DOMImplementation.prototype;
+var calls=0,s=Symbol('prototype marker'),saved=Object.getOwnPropertyDescriptor(P,'hasFeature');
+Object.defineProperty(P,'enumerationProbe',{get:function(){calls++;throw 'getter invoked';},enumerable:true,configurable:true});
+Object.defineProperty(P,'hiddenProbe',{value:1,enumerable:false,configurable:true});P[s]=1;
+function names(owner){var result=[];for(var key in owner)result.push(key);return result;}
+for(var owner of [impl,other]){
+ if(Object.keys(owner).length||Object.getOwnPropertyNames(owner).length||Reflect.ownKeys(owner).length)throw 'native own keys';
+ var keys=names(owner);
+ for(var name of ['hasFeature','createHTMLDocument','createDocumentType','createDocument','enumerationProbe']){
+  if(keys.indexOf(name)<0||keys.indexOf(name)!==keys.lastIndexOf(name))throw 'inherited enumerable key';
+ }
+ if(keys.indexOf('hiddenProbe')>=0||keys.indexOf('constructor')>=0||calls)throw 'enumerability or getter';
+}
+delete P.hasFeature;
+if(names(impl).indexOf('hasFeature')>=0||names(other).indexOf('hasFeature')>=0||saved.value.call(impl)!==true)throw 'deleted prototype key';
+Object.defineProperty(P,'hasFeature',saved);
+if(names(impl).indexOf('hasFeature')<0||names(other).indexOf('hasFeature')<0)throw 'restored prototype key';
+delete P.enumerationProbe;delete P.hiddenProbe;delete P[s];
+if(calls||impl.createHTMLDocument('enumeration complete').title!=='enumeration complete')throw 'native operation after inspection';
+"#);
+}
+
+#[test]
 fn dom_implementation_feature_ignores_all_extras_without_conversion_or_capability_lookup() {
     check(r#"
 var impl=document.implementation,f=DOMImplementation.prototype.hasFeature,calls=0;

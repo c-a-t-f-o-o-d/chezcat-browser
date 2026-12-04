@@ -3475,6 +3475,7 @@ impl Bridge<'_> {
 
 impl Host for Bridge<'_> {
     fn named_own_keys(&mut self,object:u32)->Result<Option<Vec<crate::javascript::NativeNamedKey>>,String>{
+        if self.inert_implementation(object){self.state.work(1)?;return Ok(Some(Vec::new()));}
         if !(DATASET_BASE..EVENT_BASE).contains(&object){return Ok(None);}
         self.dataset_own_key_snapshot(object).map(Some)
     }
@@ -3487,8 +3488,9 @@ impl Host for Bridge<'_> {
         if !matches!(&self.doc.nodes[node].kind,NodeKind::Element{..}){return Err("Dataset integrity requires an Element.".into());}
         Ok(true)
     }
-    fn named_key_prototype_enumeration(&self,object:u32)->bool{(DATASET_BASE..EVENT_BASE).contains(&object)}
+    fn named_key_prototype_enumeration(&self,object:u32)->bool{self.inert_implementation(object)||(DATASET_BASE..EVENT_BASE).contains(&object)}
     fn named_scalar_presence(&mut self,object:u32,name:&str)->Result<Option<bool>,String>{
+        if self.inert_implementation(object){self.state.work(1)?;return Ok(Some(false));}
         if !(DATASET_BASE..EVENT_BASE).contains(&object){return Ok(None);}
         self.dataset_key_attribute(object,name.encode_utf16()).map(|attribute|Some(attribute.is_some()))
     }
@@ -3502,6 +3504,7 @@ impl Host for Bridge<'_> {
         Ok(Some(crate::javascript::NativeNamedDeletion::Attribute{element:node_handle(node),name}))
     }
     fn named_units_presence(&mut self,object:u32,units:&[u16])->Result<Option<bool>,String>{
+        if self.inert_implementation(object){self.state.work(1)?;return Ok(Some(false));}
         if !(DATASET_BASE..EVENT_BASE).contains(&object){return Ok(None);}
         self.dataset_units_attribute(object,units).map(|attribute|Some(attribute.is_some()))
     }
