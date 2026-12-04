@@ -1805,3 +1805,7 @@ mod child_attribute_list_presence_tests;
 #[cfg(test)]
 #[path="script_child_attribute_names_tests.rs"]
 mod child_attribute_names_tests;
+
+#[cfg(test)]
+#[path="script_child_namespace_read_tests.rs"]
+mod child_namespace_read_tests;

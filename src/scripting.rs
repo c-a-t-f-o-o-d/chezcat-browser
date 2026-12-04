@@ -4911,6 +4911,7 @@ impl Host for Bridge<'_> {
         if object==DOCUMENT && matches!(method,"createAttributeNS"|"createElementNS") {return &[(0,true),(1,true)];}
         if self.attr_element_receiver(object) && method == "getAttributeNode" { return &[(0, true)]; }
         if self.attribute_names_receiver(object) && method == "setAttributeNS" { return &[(0, true), (1, true), (2, true)]; }
+        if self.has_attributes_receiver(object) && matches!(method,"getAttributeNS"|"hasAttributeNS") {return &[(0,true),(1,true)];}
         if self.attribute_names_receiver(object) && matches!(method,"getAttributeNS" | "hasAttributeNS" | "getAttributeNodeNS" | "removeAttributeNS") { return &[(0, true), (1, true)]; }
         if self.collection_receiver(object)&&method=="\0HTMLCollection.item"{return &[(0,false)];}
         if self.collection_receiver(object)&&method=="\0HTMLCollection.namedItem"{return &[(0,true)];}
@@ -5003,7 +5004,7 @@ impl Host for Bridge<'_> {
         if self.class_list_receiver(object) {
             return match method {"contains"|"item"|"toggle"=>Some(1),"replace"=>Some(2),"add"|"remove"|"toString"=>Some(0),_=>None};
         }
-        (self.attribute_names_receiver(object) && matches!(method,"getAttributeNS"|"hasAttributeNS"|"getAttributeNodeNS"|"removeAttributeNS")).then_some(2)
+        (self.has_attributes_receiver(object)&&matches!(method,"getAttributeNS"|"hasAttributeNS") || self.attribute_names_receiver(object) && matches!(method,"getAttributeNodeNS"|"removeAttributeNS")).then_some(2)
     }
 
     fn native_method_owner(&self, object:u32, method:&str) -> Option<u32> {
@@ -5266,7 +5267,8 @@ impl Host for Bridge<'_> {
         if self.named_map_receiver(object) { return script_named_map::operation(method).unwrap_or(method) == "getNamedItemNS" && index == 0; }
         element_names::namespace_method(method)&&index==0
             ||method == "isDefaultNamespace" && index == 0 && self.namespace_receiver(object)
-            || matches!(method,"getAttributeNS" | "hasAttributeNS" | "getAttributeNodeNS" | "removeAttributeNS" | "setAttributeNS") && index == 0 && self.attribute_names_receiver(object)
+            || matches!(method,"getAttributeNS"|"hasAttributeNS") && index==0 && self.has_attributes_receiver(object)
+            || matches!(method,"getAttributeNodeNS" | "removeAttributeNS" | "setAttributeNS") && index == 0 && self.attribute_names_receiver(object)
     }
 
     fn validate_argument_prefix(&self, object: u32, method: &str, next_index: usize, args: &[Value])
@@ -5374,6 +5376,7 @@ impl Host for Bridge<'_> {
         if self.attribute_names_receiver(object) && method == "setAttributeNS" { return 3; }
         if self.class_list_receiver(object)&&method=="replace"{return 2;}
         if self.class_list_receiver(object) && matches!(method,"item"|"contains"|"supports"|"toggle") { return 1; }
+        if self.has_attributes_receiver(object) && matches!(method,"getAttributeNS"|"hasAttributeNS") {return 2;}
         if self.attribute_names_receiver(object) && matches!(method,"getAttributeNS" | "hasAttributeNS" | "getAttributeNodeNS" | "removeAttributeNS") { return 2; }
         if object == DOCUMENT && method == "createEvent" && self.event_factory_enabled()
             || self.event_receiver(object) && method == "initEvent"
@@ -5428,7 +5431,7 @@ impl Host for Bridge<'_> {
         method: &str,
         args: &[Value],
     ) -> Result<(), (&'static str, String)> {
-        if matches!(method,"hasAttributes"|"\0Element.getAttributeNames") {
+        if matches!(method,"hasAttributes"|"\0Element.getAttributeNames"|"getAttributeNS"|"hasAttributeNS") {
             if !self.has_attributes_receiver(object){return Err(("TypeError","Attribute list reads require a genuine Element.".into()));}
             return self.native_node_access(object);
         }
@@ -6224,7 +6227,7 @@ impl Host for Bridge<'_> {
             }
         }
         if self.inert_factory(object, method).is_some() { return self.inert_document(receiver) || method=="createDocumentFragment" && receiver==DOCUMENT; }
-        if matches!(method,"hasAttributes"|"\0Element.getAttributeNames") {
+        if matches!(method,"hasAttributes"|"\0Element.getAttributeNames"|"getAttributeNS"|"hasAttributeNS") {
             return (self.event_target_interface(object)||self.has_attributes_receiver(object))&&self.has_attributes_receiver(receiver);
         }
         if matches!(method,"getAttributeNS"|"hasAttributeNS"|"getAttributeNodeNS"|"setAttributeNS"|"removeAttributeNS"|"getAttribute"|"getAttributeNode"|"hasAttribute"|"removeAttribute"|"setAttribute"|"hasAttributes"|"\0Element.getAttributeNames") {
@@ -8337,6 +8340,7 @@ impl Host for Bridge<'_> {
         }
         if method=="hasAttributes" {return self.native_has_attributes(object);}
         if method=="hasAttributeNS" {return self.has_attribute_ns(object,args);}
+        if method=="getAttributeNS" && self.frame_traversal_node_type(object)==Some(1) {return self.get_attribute_ns(object,args);}
         if method == script_inert_documents::GET { return self.get(object, "implementation"); }
         if object == WINDOW && method == script_inert_documents::parser::CONSTRUCTOR { return self.create_dom_parser(); }
         if method == script_inert_documents::parser::PARSE && self.inert_parser(object) { return self.parse_inert_document(args); }
