@@ -2,6 +2,45 @@
 use super::*;
 
 #[test]
+fn collection_scalar_reflect_native_data_ignores_actual_receiver_properties(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var owner=document.implementation.createHTMLDocument('owner'),a=owner.createElement('p');owner.body.appendChild(a);a.id='named';var lists=[owner.body.children,owner.getElementsByTagName('p')],calls=0,r={toString:function(){throw 'receiver conversion';}};Object.defineProperty(r,'named',{get:function(){calls++;throw 'receiver getter';}});var proxy=new Proxy({}, {get:function(){calls++;throw 'receiver proxy';}});
+for(var list of lists){for(var receiver of [r,proxy,null,undefined,7,true,'primitive'])if(Reflect.get(list,'named',receiver)!==a)throw 'native data receiver';if(Reflect.get(list,'missing',r)!==undefined)throw 'absent native data';}if(calls)throw 'receiver observed';
+"#);}
+#[test]
+fn collection_scalar_reflect_ordinary_accessors_preserve_receiver_and_abrupt_identity(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var owner=document.implementation.createHTMLDocument('owner'),a=owner.createElement('p');owner.body.appendChild(a);a.id='named';var list=owner.body.children,P=HTMLCollection.prototype;
+Object.defineProperty(P,'named',{configurable:true,get:function(){'use strict';return this;}});for(var r of [null,undefined,7,true,'primitive',{}])if(Reflect.get(list,'named',r)!==r)throw 'prototype strict receiver';if(Reflect.get(list,'named')!==list||Reflect.get(list,'named',undefined)!==undefined)throw 'default versus explicit undefined';delete P.named;
+a.id='parked';Object.defineProperty(list,'named',{configurable:true,get:function(){'use strict';return this;}});a.id='named';var receiver={};if(Reflect.get(list,'named',receiver)!==receiver)throw 'own getter receiver';delete list.named;
+var marker={},caught;Object.defineProperty(P,'named',{configurable:true,get:function(){throw marker;}});try{Reflect.get(list,'named',{});}catch(e){caught=e;}if(caught!==marker)throw 'getter abrupt identity';delete P.named;if(Reflect.get(list,'named',{})!==a)throw 'native restored';
+"#);}
+#[test]
+fn collection_scalar_reflect_key_conversion_live_state_and_abrupt_effects(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var owner=document.implementation.createHTMLDocument('owner'),a=owner.createElement('p'),b=owner.createElement('p');owner.body.appendChild(a);owner.body.appendChild(b);a.id='named';b.setAttribute('name','named');var list=owner.body.children,r={},calls=0,key={toString:function(){calls++;a.id='changed';return 'named';}};if(Reflect.get(list,key,r)!==b||calls!==1)throw 'converted live native name';var P=HTMLCollection.prototype,shadow={toString:function(){P.named=17;return 'named';}};if(Reflect.get(list,shadow,r)!==17)throw 'converted prototype shadow';delete P.named;
+var marker={},caught;try{Reflect.get(list,{toString:function(){b.setAttribute('name','committed');throw marker;}},r);}catch(e){caught=e;}if(caught!==marker||b.getAttribute('name')!=='committed'||Reflect.get(list,'named',r)!==undefined)throw 'abrupt retained effects';
+"#);}
+#[test]
+fn collection_scalar_reflect_idl_getter_actual_receiver_brand_and_remaining_guards(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var owner=document.implementation.createHTMLDocument('owner');owner.body.appendChild(owner.createElement('p'));var list=owner.body.children,other=document.implementation.createHTMLDocument('other');other.body.appendChild(other.createElement('p'));other.body.appendChild(other.createElement('p'));var second=other.body.children;
+if(Reflect.get(list,'length',second)!==2||typeof Reflect.get(list,'namedItem',{})!=='function')throw 'IDL actual receiver';var caught=false;try{Reflect.get(list,'length',{});}catch(e){caught=e instanceof TypeError;}if(!caught)throw 'IDL receiver brand';var node=owner.body.firstChild;
+"#);for source in ["Reflect.get(list,'0',{});","Reflect.get(list,Symbol.toStringTag,{});","Reflect.get(node,'id',{});"]{p.begin_job();let error=p.runtime.execute(source,&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap_err();assert!(error.contains("different receiver on a native target is not implemented"),"{error}");}run(&mut d,&mut f,&mut p,"if(list.length!==1||second.length!==2)throw 'receiver guard recovery';");
+}
+#[test]
+fn collection_scalar_reflect_native_work_copy_deadline_refusal_and_recovery(){
+ for mode in 0..3{let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var owner=document.implementation.createHTMLDocument('owner'),a=owner.createElement('p');owner.body.appendChild(a);a.id='named';var list=owner.body.children;");p.begin_job();let before=(format!("{:?}",d.nodes),p.state.dom_commits);if mode==0{p.state.host_work=0;}else if mode==1{p.state.copy_work=0;}else{p.state.execution_deadline=Some(Instant::now());}let error=p.runtime.execute("Reflect.get(list,'named',{});",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap_err();assert!(error.contains(if mode==2{"computation time"}else{"work"}),"{error}");assert_eq!((format!("{:?}",d.nodes),p.state.dom_commits),before);p.state.execution_deadline=None;p.begin_job();run(&mut d,&mut f,&mut p,"if(Reflect.get(list,'named',{})!==a)throw 'fresh scalar Reflect recovery';");}
+}
+#[test]
+fn collection_scalar_reflect_saved_child_owner_and_foreign_receiver_refusal(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"var frame=document.createElement('iframe');frame.hidden=true;document.body.appendChild(frame);var w=frame.contentWindow,read=w.Function('list','key','r','return Reflect.get(list,key,r);'),owner=document.implementation.createHTMLDocument('owner'),a=owner.createElement('p');owner.body.appendChild(a);a.id='named';var list=owner.body.children,calls=0;if(read(list,'named',{})!==a)throw 'same origin native scalar';Object.defineProperty(HTMLCollection.prototype,'probe',{configurable:true,get:function(){calls++;return 'author';}});"#);
+ p.set_location(&crate::navigation::address("https://foreign-collection.test/source",&crate::navigation::Location::home()).unwrap());for source in ["read(list,'named',{});","Reflect.get(list,'named',w);","Reflect.get(list,'probe',w);"]{p.begin_job();let before=(format!("{:?}",d.nodes),p.state.dom_commits);let error=p.runtime.execute(source,&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap_err();assert!(error.contains("origin")||error.contains("Security"),"{error}");assert_eq!((format!("{:?}",d.nodes),p.state.dom_commits),before);}
+ p.set_location(&crate::navigation::address("https://named-collection.test/source",&crate::navigation::Location::home()).unwrap());p.begin_job();run(&mut d,&mut f,&mut p,"if(calls||read(list,'named',{})!==a)throw 'foreign scalar no callback and recovery';delete HTMLCollection.prototype.probe;");
+}
+
+
+#[test]
 fn collection_scalar_presence_removed_canonical_members_track_native_names(){
  let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
 var owner=document.implementation.createHTMLDocument('owner'),a=owner.createElement('p');owner.body.appendChild(a);var list=owner.body.children,P=HTMLCollection.prototype;
@@ -278,7 +317,7 @@ fn collection_raw_reflect_native_work_copy_deadline_refusal_and_recovery(){
 }
 #[test]
 fn collection_raw_reflect_other_native_and_nonraw_receiver_restrictions_remain(){
- let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var node=document.createElement('p'),list=document.body.children;");for source in ["Reflect.get(node,'id',{});","Reflect.get(list,'length',{});","Reflect.get(list,Symbol.toStringTag,{});"]{p.begin_job();let error=p.runtime.execute(source,&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap_err();assert!(error.contains("different receiver on a native target is not implemented"),"{error}");}p.begin_job();run(&mut d,&mut f,&mut p,"if(Reflect.get(list,'length')!==list.length||node.nodeType!==1)throw 'other native refusal recovery';");
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var node=document.createElement('p'),list=document.body.children;");for source in ["Reflect.get(node,'id',{});","Reflect.get(list,'0',{});","Reflect.get(list,Symbol.toStringTag,{});"]{p.begin_job();let error=p.runtime.execute(source,&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap_err();assert!(error.contains("different receiver on a native target is not implemented"),"{error}");}p.begin_job();run(&mut d,&mut f,&mut p,"if(Reflect.get(list,'length')!==list.length||node.nodeType!==1)throw 'other native refusal recovery';");
 }
 #[test]
 fn collection_raw_reflect_saved_child_owner_and_foreign_receiver_guards(){
