@@ -286,6 +286,17 @@ impl Runtime {
         let Some(base) = base else {
             self.reject_foreign_window(target, host)?;
             if let Value::Host(handle)=target {
+                if host.named_units_prototype_first(*handle) {
+                    if let PropertyKey::String(name)=&key {
+                        if super::property_index(name).is_some(){
+                            let native=self.host_get_checked(*handle,name,host)?;
+                            if !matches!(native,Value::Undefined){return Ok(Value::Bool(false));}
+                            let backing=self.symbol_backing(target,host)?
+                                .ok_or_else(||Fault::new("Native collection backing is unavailable."))?;
+                            return self.reflect_set_key(backing,key,value,receiver,host).map(Value::Bool);
+                        }
+                    }
+                }
                 if matches!(key,PropertyKey::Symbol(_)) && host.symbol_property_owner(*handle).is_some() {
                     let backing=self.symbol_backing(target,host)?.ok_or_else(||Fault::new("Native Symbol backing is unavailable."))?;
                     return self.reflect_set_key(backing,key,value,receiver,host).map(Value::Bool);
@@ -346,6 +357,11 @@ impl Runtime {
         }
         if let Value::Host(handle)=receiver {
             self.validate_native_access(*handle,host)?;
+            if host.named_units_prototype_first(*handle)
+                && matches!(&key,PropertyKey::String(name) if super::property_index(name).is_some()) {
+                self.ensure_native_expando(*handle,host,false)?;
+                return Ok(false);
+            }
             if host.named_units_setter(*handle)&&!matches!(key,PropertyKey::Symbol(_)) {
                 return self.reflect_native_named_set(*handle,key,value,host);
             }
