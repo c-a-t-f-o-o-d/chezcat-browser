@@ -46,10 +46,13 @@ fn reflect_prevention_native_guard_once_and_legacy_refusal_without_backing(){
         fn set(&mut self,_:u32,_:&str,_:Value)->Result<(),String>{panic!("unexpected native write")}
         fn call(&mut self,_:u32,_:&str,_:&[Value])->Result<Value,String>{panic!("unexpected native call")}
         fn unpreventable_extensions(&mut self,object:u32)->Result<bool,String>{assert_eq!(object,42);self.queries+=1;Ok(self.legacy)}
+        fn expando_owner(&self,object:u32)->Option<u32>{(object==42).then_some(77)}
+        fn native_access_owner(&self,object:u32)->Option<u32>{self.expando_owner(object)}
+        fn instance_ancestry(&self,object:u32)->Option<NativeAncestry>{self.expando_owner(object).map(|window|NativeAncestry{window,constructor:None})}
         fn ordinary_integrity(&self,object:u32)->bool{object==42}
     }
     for legacy in [false,true]{
-        let mut runtime=Runtime::for_test();let mut host=IntegrityHost{queries:0,legacy};
+        let mut runtime=Runtime::for_test();runtime.bind_browser_global(77).unwrap();let mut host=IntegrityHost{queries:0,legacy};
         let result=runtime.reflect_prevent_extensions(&[Value::Host(42)],&mut host).unwrap();
         assert!(matches!(result,Value::Bool(value) if value==!legacy));
         assert_eq!(host.queries,1);assert_eq!(runtime.host_objects.contains_key(&42),!legacy);
