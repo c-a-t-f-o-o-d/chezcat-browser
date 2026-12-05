@@ -2,6 +2,17 @@
 use super::*;
 
 #[test]
+fn reflect_array_construct_actual_native_list_and_child_intrinsic_fallback(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var list=document.body.childNodes,expected=document.getElementById('target'),frame=document.createElement('iframe');frame.hidden=true;document.body.appendChild(frame);var w=frame.contentWindow,Other=w.Function('');Other.prototype=17;
+var a=Reflect.construct(Array,list,Other);if(!Array.isArray(a)||a[0]!==expected||Object.getPrototypeOf(a)!==w.Array.prototype)throw 'child array fallback';a.length=0;if(a.length||Object.hasOwn(a,'0'))throw 'real array storage';
+var query=w.Function('list','Other','return Reflect.construct(Array,list,Other);');if(query(list,Other)[0]!==expected)throw 'child array native list';
+"#);
+ p.set_location(&crate::navigation::address("https://foreign-array.test/source",&crate::navigation::Location::home()).unwrap());p.begin_job();let before=(format!("{:?}",d.nodes),p.state.dom_commits);let error=p.runtime.execute("query(list,Other);",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap_err();assert!(error.contains("origin")||error.contains("Security"),"{error}");assert_eq!((format!("{:?}",d.nodes),p.state.dom_commits),before);
+ p.set_location(&crate::navigation::address("https://node-item.test/source",&crate::navigation::Location::home()).unwrap());p.begin_job();run(&mut d,&mut f,&mut p,"if(query(list,Other)[0]!==expected)throw 'array native recovery';");
+}
+
+#[test]
 fn reflect_construct_native_list_actual_nodes_child_origin_and_new_target_realm(){
  let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
 var list=document.body.childNodes,expected=document.getElementById('target'),calls=0;function Target(node){calls++;this.node=node;this.observed=new.target;}if(Reflect.construct(Target,list).node!==expected)throw 'native argument identity';
