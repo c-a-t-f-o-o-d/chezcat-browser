@@ -951,6 +951,47 @@ impl Runtime {
         self.ordinary_required(value).map(Some)
     }
 
+    pub(super) fn copy_proxy_data_properties(
+        &mut self,
+        object: usize,
+        proxy: usize,
+        excluded: &HashSet<PropertyKey>,
+        host: &mut dyn Host,
+    ) -> Result<(), Fault> {
+        self.with_proxy_operation(proxy, &Value::Object(object), None, |runtime, target, handler| {
+            // The live ownKeys getter can delete a key and collect. Exclusions
+            // must keep their original Symbol identities throughout that lookup.
+            for key in excluded {
+                if let PropertyKey::Symbol(symbol) = key {
+                    runtime.push_transient_value(&Value::Symbol(*symbol))?;
+                }
+            }
+            runtime.proxy_descriptor_forward(handler, "ownKeys", host)?;
+            let strings = runtime.own_string_keys(target, false)?;
+            let symbols = runtime.own_symbol_keys(target, false)?;
+            strings.len().checked_add(symbols.len())
+                .filter(|&count| count <= runtime.limits.heap.object_properties)
+                .ok_or_else(|| Fault::new("Proxy copy snapshot exceeds the property enumeration allowance."))?;
+            for &symbol in &symbols {
+                runtime.push_transient_value(&Value::Symbol(symbol))?;
+            }
+            for key in strings.into_iter().map(StringKey::into_property_key)
+                .chain(symbols.into_iter().map(PropertyKey::Symbol)) {
+                runtime.step()?;
+                if excluded.contains(&key) {
+                    continue;
+                }
+                let enumerable = runtime.proxy_own_property(proxy, &key, OwnPropertyQuery::Enumerable, host)?;
+                if !matches!(enumerable, Value::Bool(true)) {
+                    continue;
+                }
+                let value = runtime.read_reference(&key.clone().reference(Value::Object(proxy)), host)?;
+                runtime.create_data_property(&Value::Object(object), key, value, host)?;
+            }
+            Ok(())
+        })
+    }
+
     fn proxy_integrity_test(
         &mut self,
         proxy: usize,
