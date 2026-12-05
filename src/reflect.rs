@@ -48,9 +48,14 @@ mod delete_tests;
 #[path = "reflect_apply_tests.rs"]
 mod apply_tests;
 
+#[cfg(test)]
+#[path = "reflect_define_property_tests.rs"]
+mod define_property_tests;
+
 impl Runtime {
     pub(super) fn initialize_reflect(&mut self) -> Result<(), Fault> {
         let object = self.new_object(None)?;
+        self.prototype_method(object, "defineProperty", Builtin::ReflectDefineProperty)?;
         self.prototype_method(object, "get", Builtin::ReflectGet)?;
         self.prototype_method(object, "set", Builtin::ReflectSet)?;
         self.prototype_method(object, "ownKeys", Builtin::ReflectOwnKeys)?;
