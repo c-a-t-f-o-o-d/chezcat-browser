@@ -2,6 +2,16 @@
 use super::*;
 
 #[test]
+fn reflect_apply_native_list_actual_nodes_and_child_origin(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var list=document.body.childNodes,expected=document.getElementById('target'),first=function(node){return node;};if(Reflect.apply(first,null,list)!==expected)throw 'native argument identity';
+var frame=document.createElement('iframe');frame.hidden=true;document.body.appendChild(frame);var w=frame.contentWindow,query=w.Function('list','first','return Reflect.apply(first,null,list);');if(query(list,first)!==expected)throw 'child native argument identity';
+"#);
+ p.set_location(&crate::navigation::address("https://foreign-node-list.test/source",&crate::navigation::Location::home()).unwrap());p.begin_job();let before=(format!("{:?}",d.nodes),p.state.dom_commits);let error=p.runtime.execute("query(list,first);",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap_err();assert!(error.contains("origin")||error.contains("Security"),"{error}");assert_eq!((format!("{:?}",d.nodes),p.state.dom_commits),before);
+ p.set_location(&crate::navigation::address("https://node-item.test/source",&crate::navigation::Location::home()).unwrap());p.begin_job();run(&mut d,&mut f,&mut p,"if(query(list,first)!==expected)throw 'native apply recovery';");
+}
+
+#[test]
 fn reflect_deletion_native_legacy_false_dataset_record_and_actual_child_origin(){
  let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
 'use strict';var list=document.body.childNodes,collection=document.body.children,node=document.getElementById('target'),data=node.dataset,raw='raw\ud800Name';

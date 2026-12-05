@@ -24,6 +24,10 @@ mod has_tests;
 #[path = "reflect_delete_tests.rs"]
 mod delete_tests;
 
+#[cfg(test)]
+#[path = "reflect_apply_tests.rs"]
+mod apply_tests;
+
 impl Runtime {
     pub(super) fn initialize_reflect(&mut self) -> Result<(), Fault> {
         let object = self.new_object(None)?;
@@ -35,6 +39,7 @@ impl Runtime {
         self.prototype_method(object, "getPrototypeOf", Builtin::ReflectGetPrototypeOf)?;
         self.prototype_method(object, "has", Builtin::ReflectHas)?;
         self.prototype_method(object, "deleteProperty", Builtin::ReflectDeleteProperty)?;
+        self.prototype_method(object, "apply", Builtin::ReflectApply)?;
         let tag = self
             .symbol_to_string_tag
             .expect("initialized well-known symbols");
@@ -52,6 +57,21 @@ impl Runtime {
             false,
         )?;
         Ok(())
+    }
+
+    pub(super) fn reflect_apply(&mut self,args:&[Value],host:&mut dyn Host)->Result<Value,Fault> {
+        let target=args.first().unwrap_or(&Value::Undefined);
+        if !matches!(target,Value::Function(_)) {
+            return Err(Self::not_callable_fault(target));
+        }
+        let list=args.get(2).unwrap_or(&Value::Undefined);
+        if !matches!(list,Value::Object(_)|Value::Function(_)|Value::Host(_)) {
+            return Err(Fault::exception("TypeError","Reflect.apply requires an object argument list."));
+        }
+        let target=self.copy_value(target)?;
+        let receiver=self.copy_value(args.get(1).unwrap_or(&Value::Undefined))?;
+        let arguments=self.apply_arguments(list,host)?;
+        self.call_value(target,&arguments,receiver,host)
     }
 
     pub(super) fn reflect_delete_property(&mut self,args:&[Value],host:&mut dyn Host)->Result<Value,Fault> {
