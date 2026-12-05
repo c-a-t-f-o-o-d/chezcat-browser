@@ -3315,6 +3315,9 @@ impl Runtime {
                 }
             }
             Builtin::ArrayMethod(method) => {
+                if method == "sort" && matches!(&this, Value::Function(_)) {
+                    return self.array_sort_function_receiver(this, args, host);
+                }
                 if method == "toSorted" && !matches!(&this, Value::Object(_) | Value::Host(_)) {
                     return self.array_to_sorted_nonarray_receiver(this, args, host);
                 }
