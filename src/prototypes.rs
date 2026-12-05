@@ -3062,28 +3062,19 @@ impl Runtime {
                 Value::Null => "Null",
                 Value::Bool(_) => "Boolean",
                 Value::Number(_) => "Number",
-                Value::BigInt(_) => "BigInt",
+                Value::BigInt(_) => "Object",
                 Value::String(_) | Value::StringUnits(_) => "String",
-                Value::Symbol(_) => "Symbol",
+                Value::Symbol(_) => "Object",
                 Value::Function(_) => "Function",
                 Value::Object(id) => {
                     let object = self.object(*id)?;
                     if let Some(primitive) = &object.primitive {
-                        primitive.tag()
-                    } else if let Some(binary) = &object.binary {
-                        binary.tag()
-                    } else if let Some(collection) = &object.collection {
-                        collection.tag()
-                    } else if let Some(iterator) = &object.iterator {
-                        iterator.tag()
-                    } else if let Some(text) = &object.text {
-                        text.tag()
-                    } else if let Some(url) = &object.url {
-                        url.tag()
+                        match primitive.tag() {
+                            "BigInt" | "Symbol" => "Object",
+                            tag => tag,
+                        }
                     } else if object.date.is_some() {
                         "Date"
-                    } else if object.promise.is_some() {
-                        "Promise"
                     } else if object.arguments.is_some() {
                         "Arguments"
                     } else if object.length.is_some() {
@@ -3098,8 +3089,6 @@ impl Runtime {
                         "Number"
                     } else if Some(*id) == self.boolean_prototype {
                         "Boolean"
-                    } else if Some(*id) == self.symbol_prototype {
-                        "Symbol"
                     } else {
                         "Object"
                     }
