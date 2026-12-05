@@ -41,6 +41,21 @@ enum OwnPropertyQuery {
     Enumerable,
 }
 
+// A refused internal definition is distinct from an abrupt completion. The
+// throwing Object API and Boolean Reflect API share exactly the same work.
+enum PropertyDefinition {
+    Defined,
+    Refused(&'static str),
+}
+impl PropertyDefinition {
+    fn or_throw(self) -> Result<(), Fault> {
+        match self {
+            Self::Defined => Ok(()),
+            Self::Refused(message) => Err(Fault::exception("TypeError", message)),
+        }
+    }
+}
+
 struct PropertyDescriptor {
     value: Option<Value>,
     enumerable: Option<bool>,
@@ -170,7 +185,7 @@ impl Runtime {
             Builtin::NodeIterator(operation) => operation.arity(),
             Builtin::EmptyFunction | Builtin::ThrowTypeError => 0,
             Builtin::Proxy | Builtin::RegExp | Builtin::ParseInt | Builtin::JsonParse | Builtin::ReflectGet | Builtin::ReflectHas | Builtin::ReflectDeleteProperty | Builtin::ReflectConstruct | Builtin::ReflectSetPrototypeOf | Builtin::ReflectGetOwnPropertyDescriptor => 2,
-            Builtin::JsonStringify | Builtin::ReflectSet | Builtin::ReflectApply => 3,
+            Builtin::JsonStringify | Builtin::ReflectSet | Builtin::ReflectApply | Builtin::ReflectDefineProperty => 3,
             Builtin::BigIntWidth(_) => 2,
             Builtin::Math("random") => 0,
             Builtin::Math("atan2" | "hypot" | "imul" | "max" | "min" | "pow") => 2,
@@ -1630,16 +1645,49 @@ impl Runtime {
         })
     }
 
-    // Only ordinary endpoints are admitted by the Proxy constructor. A live
-    // nullish trap forwards the already converted descriptor; the target's
-    // existing definition machinery retains all compatibility checks.
-    fn define_proxy_property_forwarded(
+    // https://262.ecma-international.org/17.0/#sec-reflect.defineproperty
+    pub(super) fn reflect_define_property(&mut self, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
+        let target = args.first().unwrap_or(&Value::Undefined);
+        if !matches!(target, Value::Object(_) | Value::Function(_) | Value::Host(_)) {
+            return Err(Fault::exception("TypeError", "Reflect.defineProperty requires an object target."));
+        }
+        if let Value::Host(handle) = target { self.validate_native_access(*handle, host)?; }
+        let key = self.copy_value(args.get(1).unwrap_or(&Value::Undefined))?;
+        let key = self.property_key(key, host)?;
+        let descriptor = self.ordinary_required(args.get(2).unwrap_or(&Value::Undefined))?;
+        let descriptor = self.property_descriptor(descriptor, host)?;
+        // Native setters do not yet expose a nonthrowing internal definition
+        // outcome. Preserve their authority checks and explicit subset boundary.
+        if matches!(target, Value::Host(_)) {
+            return Err(Fault::new("Reflect.defineProperty native target definitions are not implemented."));
+        }
+        let object = self.ordinary_required(target)?;
+        let id = self.ordinary_id(object)?;
+        let result = match key {
+            PropertyKey::String(name) => self.try_define_data_property(object, name, descriptor, host)?,
+            key => {
+                if let PropertyKey::StringUnits(units) = &key { self.property_name_units(units)?; }
+                if self.object(id)?.proxy.is_some() {
+                    self.try_define_proxy_property_forwarded(id, key, descriptor, host)?
+                } else { self.try_define_stored_property(id, key, descriptor)? }
+            }
+        };
+        Ok(Value::Bool(matches!(result, PropertyDefinition::Defined)))
+    }
+
+    // A live nullish trap forwards the already converted descriptor; the
+    // target retains its compatibility checks and explicit refusal outcome.
+    fn define_proxy_property_forwarded(&mut self, proxy: usize, key: PropertyKey, descriptor: PropertyDescriptor, host: &mut dyn Host) -> Result<(), Fault> {
+        self.try_define_proxy_property_forwarded(proxy, key, descriptor, host)?.or_throw()
+    }
+
+    fn try_define_proxy_property_forwarded(
         &mut self,
         proxy: usize,
         key: PropertyKey,
         descriptor: PropertyDescriptor,
         host: &mut dyn Host,
-    ) -> Result<(), Fault> {
+    ) -> Result<PropertyDefinition, Fault> {
         self.with_proxy_operation(proxy, &Value::Undefined, None, |runtime, target, handler| {
             if let PropertyKey::Symbol(symbol) = &key {
                 runtime.push_transient_value(&Value::Symbol(*symbol))?;
@@ -1652,10 +1700,10 @@ impl Runtime {
             }
             runtime.proxy_descriptor_forward(handler, "defineProperty", host)?;
             match key {
-                PropertyKey::String(name) => runtime.define_data_property(
+                PropertyKey::String(name) => runtime.try_define_data_property(
                     Ordinary::Object(target), name, descriptor, host,
                 ),
-                key => runtime.define_stored_property(target, key, descriptor),
+                key => runtime.try_define_stored_property(target, key, descriptor),
             }
         })
     }
@@ -1769,25 +1817,29 @@ impl Runtime {
         }
     }
 
-    fn define_stored_property(
+    fn define_stored_property(&mut self, id: usize, key: PropertyKey, descriptor: PropertyDescriptor) -> Result<(), Fault> {
+        self.try_define_stored_property(id, key, descriptor)?.or_throw()
+    }
+
+    fn try_define_stored_property(
         &mut self,
         id: usize,
         key: PropertyKey,
         descriptor: PropertyDescriptor,
-    ) -> Result<(), Fault> {
+    ) -> Result<PropertyDefinition, Fault> {
         if let PropertyKey::String(name) = &key {
             if let Some(property) = self.objects[id].properties.get(name) {
                 if matches!(property.value, super::StoredValue::DeferredHostAttribute(_)) {
                     if !descriptor.is_accessor() && !descriptor.is_data() {
                         if !property.configurable && (descriptor.configurable == Some(true)
                             || descriptor.enumerable.is_some_and(|flag| flag != property.enumerable)) {
-                            return Err(Fault::exception("TypeError", "Cannot redefine a nonconfigurable property."));
+                            return Ok(PropertyDefinition::Refused("Cannot redefine a nonconfigurable property."));
                         }
                         self.step()?;
                         let property = self.objects[id].properties.get_mut(name).unwrap();
                         property.enumerable = descriptor.enumerable.unwrap_or(property.enumerable);
                         property.configurable = descriptor.configurable.unwrap_or(property.configurable);
-                        return Ok(());
+                        return Ok(PropertyDefinition::Defined);
                     }
                     if descriptor.is_accessor() {
                         let configurable = property.configurable;
@@ -1821,19 +1873,13 @@ impl Runtime {
         let configurable = descriptor.configurable.unwrap_or(old.2);
         if old_attrs.is_some() && !old.2 {
             if configurable || enumerable != old.0 || accessor != old_accessor.is_some() {
-                return Err(Fault::exception(
-                    "TypeError",
-                    "Cannot redefine a nonconfigurable property.",
-                ));
+                return Ok(PropertyDefinition::Refused("Cannot redefine a nonconfigurable property."));
             }
             if let Some(old_accessor) = old_accessor {
                 if descriptor.get.is_some_and(|get| get != old_accessor.get)
                     || descriptor.set.is_some_and(|set| set != old_accessor.set)
                 {
-                    return Err(Fault::exception(
-                        "TypeError",
-                        "Cannot change a nonconfigurable accessor.",
-                    ));
+                    return Ok(PropertyDefinition::Refused("Cannot change a nonconfigurable accessor."));
                 }
             } else if !old.1 {
                 let bytes = previous
@@ -1841,22 +1887,29 @@ impl Runtime {
                     .saturating_add(descriptor.value.as_ref().map_or(0, Value::bytes));
                 self.work(bytes)?;
                 if descriptor.writable == Some(true) {
-                    return Err(Fault::exception(
-                        "TypeError",
-                        "Cannot redefine a nonconfigurable property.",
-                    ));
+                    return Ok(PropertyDefinition::Refused("Cannot redefine a nonconfigurable property."));
                 }
                 if let Some(value) = descriptor.value.as_ref() {
                     if !matches!(value, Value::Function(_))
                         && matches!(self.stored_descriptor_property(id, &key).unwrap().value, super::StoredValue::DeferredNative(_)) {
-                        return Err(Fault::exception("TypeError", "Cannot redefine a nonconfigurable property."));
+                        return Ok(PropertyDefinition::Refused("Cannot redefine a nonconfigurable property."));
                     }
                     if let PropertyKey::String(name) = &key { self.materialize_native_property(id, name)?; }
                     let previous = self.stored_descriptor_property(id, &key).unwrap().value.as_value()?;
                     if !same_value(previous, value) {
-                        return Err(Fault::exception("TypeError", "Cannot redefine a nonconfigurable property."));
+                        return Ok(PropertyDefinition::Refused("Cannot redefine a nonconfigurable property."));
                     }
                 }
+            }
+        }
+        let object = self.object(id)?;
+        if self.stored_descriptor_property(id, &key).is_none() && !object.extensible {
+            return Ok(PropertyDefinition::Refused("The object is not extensible."));
+        }
+        if let PropertyKey::String(name) = &key {
+            if object.length.is_some_and(|length| super::property_index(name).is_some_and(|index| index >= length))
+                && !object.length_writable {
+                return Ok(PropertyDefinition::Refused("Array length is read-only."));
             }
         }
         if accessor {
@@ -1881,7 +1934,7 @@ impl Runtime {
                     accessor,
                     (enumerable, configurable),
                 ),
-            }
+            }.map(|()| PropertyDefinition::Defined)
         } else {
             let writable = descriptor
                 .writable
@@ -1896,7 +1949,7 @@ impl Runtime {
                 property.enumerable = enumerable;
                 property.writable = writable;
                 property.configurable = configurable;
-                return Ok(());
+                return Ok(PropertyDefinition::Defined);
             }
             let value = if let Some(value) = descriptor.value {
                 value
@@ -1928,7 +1981,7 @@ impl Runtime {
                     value,
                     Some((enumerable, writable, configurable)),
                 ),
-            }
+            }.map(|()| PropertyDefinition::Defined)
         }
     }
 
@@ -1965,17 +2018,21 @@ impl Runtime {
         }
     }
 
-    fn define_data_property(
+    fn define_data_property(&mut self, object: Ordinary, name: String, descriptor: PropertyDescriptor, host: &mut dyn Host) -> Result<(), Fault> {
+        self.try_define_data_property(object, name, descriptor, host)?.or_throw()
+    }
+
+    fn try_define_data_property(
         &mut self,
         object: Ordinary,
         name: String,
         descriptor: PropertyDescriptor,
         host: &mut dyn Host,
-    ) -> Result<(), Fault> {
+    ) -> Result<PropertyDefinition, Fault> {
         self.property_name(&name)?;
         let id = self.ordinary_id(object)?;
         if self.object(id)?.proxy.is_some() {
-            return self.define_proxy_property_forwarded(id, PropertyKey::String(name), descriptor, host);
+            return self.try_define_proxy_property_forwarded(id, PropertyKey::String(name), descriptor, host);
         }
         if let Some(index) = self.string_object_index(id, &name) {
             let mut compatible = !descriptor.is_accessor()
@@ -1986,12 +2043,9 @@ impl Runtime {
                 compatible &= self.string_object_index_matches(id, index, value)?;
             }
             return if compatible {
-                Ok(())
+                Ok(PropertyDefinition::Defined)
             } else {
-                Err(Fault::exception(
-                    "TypeError",
-                    "Cannot redefine a String index property.",
-                ))
+                Ok(PropertyDefinition::Refused("Cannot redefine a String index property."))
             };
         }
         if name == "length" && self.objects[id].length.is_some() {
@@ -2010,12 +2064,9 @@ impl Runtime {
                     && descriptor.enumerable != Some(true)
                     && descriptor.configurable != Some(true),
             )? {
-                return Err(Fault::exception(
-                    "TypeError",
-                    "Cannot redefine array length.",
-                ));
+                return Ok(PropertyDefinition::Refused("Cannot redefine array length."));
             }
-            return Ok(());
+            return Ok(PropertyDefinition::Defined);
         }
         if let Some(index) = self.typed_numeric_key(id, &name)? {
             if !self.typed_index_valid(id, index)
@@ -2024,16 +2075,13 @@ impl Runtime {
                 || descriptor.writable == Some(false)
                 || descriptor.configurable == Some(false)
             {
-                return Err(Fault::exception(
-                    "TypeError",
-                    "Invalid typed-array index descriptor.",
-                ));
+                return Ok(PropertyDefinition::Refused("Invalid typed-array index descriptor."));
             }
             if let Some(value) = descriptor.value {
                 let number = self.binary_number(&value, host)?;
                 self.typed_write(self.typed_view(id).unwrap(), index.unwrap(), number)?;
             }
-            return Ok(());
+            return Ok(PropertyDefinition::Defined);
         }
         if let Some(property) = self.objects[id].properties.get(&name) {
             if matches!(property.getter, Some(super::NativeGetter::ArgumentsCallee)) {
@@ -2047,12 +2095,9 @@ impl Runtime {
                     || descriptor.enumerable == Some(true)
                     || descriptor.configurable == Some(true)
                 {
-                    Err(Fault::exception(
-                        "TypeError",
-                        "Cannot redefine the strict arguments callee accessor.",
-                    ))
+                    Ok(PropertyDefinition::Refused("Cannot redefine the strict arguments callee accessor."))
                 } else {
-                    Ok(())
+                    Ok(PropertyDefinition::Defined)
                 };
             }
         }
@@ -2064,7 +2109,7 @@ impl Runtime {
                 "RegExp accessor descriptor changes are not implemented.",
             ));
         }
-        self.define_stored_property(id, PropertyKey::String(name), descriptor)
+        self.try_define_stored_property(id, PropertyKey::String(name), descriptor)
     }
 
     fn target_descriptor(&mut self, target: DescriptorTarget, name: &str) -> Result<Value, Fault> {
