@@ -184,6 +184,7 @@ impl Runtime {
                 | "assign",
             ) => 2,
             Builtin::ObjectStatic("defineProperty") => 3,
+            Builtin::ObjectMethod("__defineGetter__" | "__defineSetter__") => 2,
             Builtin::FunctionMethod("apply") => 2,
             Builtin::FunctionMethod("toString")
             | Builtin::ObjectMethod("toString" | "toLocaleString" | "valueOf" | "\0get __proto__")
@@ -361,6 +362,8 @@ impl Runtime {
             "toString",
             "toLocaleString",
             "valueOf",
+            "__defineGetter__",
+            "__defineSetter__",
         ] {
             self.prototype_method(object, name, Builtin::ObjectMethod(name))?;
         }
@@ -2883,6 +2886,29 @@ impl Runtime {
         args: &[Value],
         host: &mut dyn Host,
     ) -> Result<Value, Fault> {
+        if matches!(method, "__defineGetter__" | "__defineSetter__") {
+            Self::require_property_receiver(&this)?;
+            let object = match this {
+                Value::Object(_) | Value::Function(_) | Value::Host(_) => this,
+                primitive => self.box_primitive(primitive)?,
+            };
+            if let Value::Host(handle) = &object { self.validate_native_access(*handle, host)?; }
+            let callback = self.copy_value(args.get(1).unwrap_or(&Value::Undefined))?;
+            if !matches!(callback, Value::Function(_)) {
+                return Err(Fault::exception("TypeError", "Accessor callback must be callable."));
+            }
+            // This represents an internal descriptor record. Inherited author
+            // fields must not participate in its later checked conversion.
+            let descriptor = self.new_object(None)?;
+            self.objects[descriptor].prototype = None;
+            let field = if method == "__defineGetter__" { "get" } else { "set" };
+            self.set_property(descriptor, field.into(), callback)?;
+            self.set_property(descriptor, "enumerable".into(), Value::Bool(true))?;
+            self.set_property(descriptor, "configurable".into(), Value::Bool(true))?;
+            let key = self.copy_value(args.first().unwrap_or(&Value::Undefined))?;
+            self.object_static("defineProperty", &[object, key, Value::Object(descriptor)], host)?;
+            return Ok(Value::Undefined);
+        }
         if method == "toLocaleString" {
             // Invoke uses GetV's original receiver for both lookup and call;
             // the reserved locale/options parameters are not forwarded.
