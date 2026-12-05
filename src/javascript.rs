@@ -14991,3 +14991,9 @@ mod array_unshift_primitive;
 #[cfg(test)]
 #[path = "array_unshift_primitive_tests.rs"]
 mod array_unshift_primitive_tests;
+
+#[path = "array_to_reversed_nonarray.rs"]
+mod array_to_reversed_nonarray;
+#[cfg(test)]
+#[path = "array_to_reversed_nonarray_tests.rs"]
+mod array_to_reversed_nonarray_tests;
