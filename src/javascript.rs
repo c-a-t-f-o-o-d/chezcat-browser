@@ -14840,3 +14840,9 @@ mod array_slice_primitive_tests;
 #[cfg(test)]
 #[path = "array_slice_function_tests.rs"]
 mod array_slice_function_tests;
+
+#[path = "array_at_receiver.rs"]
+mod array_at_receiver;
+#[cfg(test)]
+#[path = "array_at_receiver_tests.rs"]
+mod array_at_receiver_tests;

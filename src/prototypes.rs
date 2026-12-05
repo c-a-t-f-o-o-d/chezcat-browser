@@ -3315,6 +3315,9 @@ impl Runtime {
                 }
             }
             Builtin::ArrayMethod(method) => {
+                if method == "at" && !matches!(&this, Value::Object(_) | Value::Host(_)) {
+                    return self.array_at_non_array_receiver(this, args, host);
+                }
                 if method == "toString" {
                     return self.array_to_string(this, host);
                 }
