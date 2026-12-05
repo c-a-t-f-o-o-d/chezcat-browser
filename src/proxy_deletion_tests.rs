@@ -16,8 +16,10 @@ var raw=String.fromCharCode(120,0xd800),symbol=Symbol('exact');target[raw]=2;tar
 for(var key of ['x',raw,symbol]){expected=key;if(Reflect.deleteProperty(p,key)!==true||Object.hasOwn(target,key))throw 'exact deletion';}
 target.once=4;expected='once';var key={};key[Symbol.toPrimitive]=function(hint){if(hint!=='string')throw 'hint';converted++;return 'once';};
 if(!Reflect.deleteProperty(p,key)||converted!==1||calls!==4||lookups!==4||Object.hasOwn(target,'once'))throw 'conversion count';
-delete parent.deleteProperty;Object.defineProperty(target,'accessor',{configurable:true,get:function(){throw 'deletion read value';}});if(!Reflect.deleteProperty(p,'accessor')||Object.hasOwn(target,'accessor'))throw 'getter free fallback';
+delete parent.deleteProperty;Object.defineProperty(target,'accessor',{configurable:true,get:function(){throw 'deletion read value';}});target[raw]=5;target[symbol]=6;if(!Reflect.deleteProperty(p,'accessor')||Object.hasOwn(target,'accessor')||!Reflect.deleteProperty(p,raw)||!Reflect.deleteProperty(p,symbol)||Object.hasOwn(target,raw)||Object.hasOwn(target,symbol))throw 'getter free exact fallback';
 "#,&mut NoHost).unwrap();assert!(runtime.transient_registration_is_empty());
+ let wrapper=runtime.objects.iter().find(|object|object.proxy.is_some()).unwrap();
+ assert!(wrapper.properties.is_empty()&&wrapper.symbol_properties.is_empty());
 }
 
 #[test]
