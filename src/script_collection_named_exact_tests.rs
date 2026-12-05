@@ -2,6 +2,27 @@
 use super::*;
 
 #[test]
+fn collection_indexed_delete_live_support_strict_refusal_and_numeric_boundaries(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var owner=document.implementation.createHTMLDocument('owner'),a=owner.createElement('p');owner.body.appendChild(a);a.id='9';var list=owner.body.children;
+if((delete list[0])!==false||list[0]!==a||(delete list[9])!==true||list.namedItem('9')!==a)throw 'supported versus unsupported index';
+function strictDelete(){'use strict';return delete list[0];}var caught;try{strictDelete();}catch(e){caught=e;}if(!(caught instanceof TypeError))throw 'strict index refusal';
+for(var key of ['1','9','4294967294'])if((delete list[key])!==true)throw 'absent canonical index';
+a.id='01';if((delete list['01'])!==false)throw 'noncanonical named key';a.id='4294967295';if((delete list['4294967295'])!==false)throw 'nonindex maximum';
+owner.body.removeChild(a);if((delete list[0])!==true||list[0]!==undefined)throw 'live empty support';owner.body.appendChild(a);if((delete list[0])!==false||list[0]!==a)throw 'live support recovery';
+"#);}
+
+#[test]
+fn collection_indexed_delete_ignores_prototype_getters_and_converts_key_once(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var owner=document.implementation.createHTMLDocument('owner'),a=owner.createElement('p');owner.body.appendChild(a);var list=owner.body.children,calls=0,P=HTMLCollection.prototype;
+Object.defineProperty(P,'0',{get:function(){throw 'supported prototype getter';},configurable:true});Object.defineProperty(P,'9',{get:function(){throw 'absent prototype getter';},configurable:true});
+if((delete list[0])!==false||(delete list[9])!==true)throw 'prototype deletion';delete P[0];delete P[9];
+var key={toString:function(){calls++;owner.body.removeChild(a);return '0';}};if((delete list[key])!==true||calls!==1)throw 'conversion observes live removal';
+var marker={},bad={toString:function(){owner.body.appendChild(a);throw marker;}};var caught;try{delete list[bad];}catch(e){caught=e;}if(caught!==marker||list[0]!==a||(delete list[0])!==false)throw 'abrupt conversion retains effects';
+"#);}
+
+#[test]
 fn collection_integrity_work_deadline_refusal_and_fresh_job_recovery(){
  for expired in [false,true]{
   let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var owner=document.implementation.createHTMLDocument('owner'),list=owner.body.children;");
