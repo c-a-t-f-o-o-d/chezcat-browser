@@ -3315,6 +3315,9 @@ impl Runtime {
                 }
             }
             Builtin::ArrayMethod(method) => {
+                if method == "shift" && !matches!(&this, Value::Object(_) | Value::Function(_) | Value::Host(_)) {
+                    return self.array_shift_primitive_receiver(this, host);
+                }
                 if method == "shift" && matches!(&this, Value::Function(_)) {
                     return self.array_shift_function_receiver(this, host);
                 }
