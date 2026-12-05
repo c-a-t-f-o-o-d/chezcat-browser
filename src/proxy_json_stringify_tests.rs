@@ -11,11 +11,11 @@ fn check(source: &str) {
 }
 #[test]
 fn proxy_json_stringify_nullish_keys_raw_utf16_symbols_and_original_receiver() { check(r#"
-var raw=String.fromCharCode(0xD800),s=Symbol(),reads=0,t={a:1};t[raw]=2;Object.defineProperty(t,'hidden',{get:function(){throw 'hidden';}});Object.defineProperty(t,s,{enumerable:true,get:function(){throw 'Symbol value';}});Object.defineProperty(t,'receiver',{enumerable:true,get:function(){reads++;return this===p;}});var p=new Proxy(t,{ownKeys:null,getOwnPropertyDescriptor:null}),text=JSON.stringify(p);if(text!=='{"a":1,"\ud800":2,"receiver":true}'||reads!==1||JSON.parse(text)[raw]!==2)throw 'nullish JSON snapshot';
+var raw=String.fromCharCode(0xD800),s=Symbol(),reads=0,t={a:1};t[raw]=2;Object.defineProperty(t,'hidden',{get:function(){throw 'hidden';}});Object.defineProperty(t,s,{enumerable:true,get:function(){throw 'Symbol value';}});Object.defineProperty(t,'receiver',{enumerable:true,get:function(){reads++;return this===p;}});var p=new Proxy(t,{ownKeys:null,getOwnPropertyDescriptor:null}),text=JSON.stringify(p);if(text!=='{"a":1,"\\ud800":2,"receiver":true}'||reads!==1||JSON.parse(text)[raw]!==2)throw 'nullish JSON snapshot';
 "#); }
 #[test]
 fn proxy_json_stringify_callable_trap_order_and_descriptor_snapshot_precedes_get() { check(r#"
-var raw=String.fromCharCode(0xDFFF),s=Symbol(),log='',t={b:1,2:2};t[raw]=3;Object.defineProperty(t,s,{enumerable:true,get:function(){throw 'Symbol Get';}});var h={ownKeys:function(target){log+='k';if(target!==t||this!==h)throw 'trap receiver';return ['b',s,raw,'2'];},get getOwnPropertyDescriptor(){log+='d';return null;},get:function(target,key,receiver){if(receiver!==p||this!==h)throw 'Get receiver';if(key==='toJSON'){log+='t';return undefined;}log+='g';return Reflect.get(target,key,receiver);}},p=new Proxy(t,h);if(JSON.stringify(p)!=='{"b":1,"\udfff":3,"2":2}'||log!=='tkdddggg')throw 'callable order';
+var raw=String.fromCharCode(0xDFFF),s=Symbol(),log='',t={b:1,2:2};t[raw]=3;Object.defineProperty(t,s,{enumerable:true,get:function(){throw 'Symbol Get';}});var h={ownKeys:function(target){log+='k';if(target!==t||this!==h)throw 'trap receiver';return ['b',s,raw,'2'];},get getOwnPropertyDescriptor(){log+='d';return null;},get:function(target,key,receiver){if(receiver!==p||this!==h)throw 'Get receiver';if(key==='toJSON'){log+='t';return undefined;}log+='g';return Reflect.get(target,key,receiver);}},p=new Proxy(t,h);if(JSON.stringify(p)!=='{"b":1,"\\udfff":3,"2":2}'||log!=='tkdddggg')throw 'callable order';
 "#); }
 #[test]
 fn proxy_json_stringify_live_filtering_then_fixed_value_snapshot() { check(r#"
