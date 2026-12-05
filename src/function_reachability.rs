@@ -548,6 +548,10 @@ impl Runtime {
                             }
                             if let Some(home) = home_object { Edge::value(&home.value(), &mut add); }
                         }
+                        Function::Native(Builtin::ProxyRevoke(Some(proxy))) => {
+                            meter.charge(1)?;
+                            add(Edge::Object(*proxy));
+                        }
                         Function::Bound(bound) => bound.reachability_edges(&mut add),
                         Function::Promise(closure) => closure.reachability_edges(&mut add),
                         _ => {}
@@ -568,9 +572,9 @@ impl Runtime {
                         meter.charge(1)?;
                         Edge::value(&filter, &mut add);
                     }
-                    if let Some(proxy) = object.proxy {
-                        add(Edge::Object(proxy.target));
-                        add(Edge::Object(proxy.handler));
+                    if let Some(proxy_objects::ProxyData::Live { target, handler }) = object.proxy {
+                        add(Edge::Object(target));
+                        add(Edge::Object(handler));
                     }
                     if let Some(prototype) = object.prototype {
                         add(match prototype { Ordinary::Object(id) => Edge::Object(id), Ordinary::Function(id) => Edge::Function(id) });
@@ -1094,5 +1098,36 @@ fn proxy_error_endpoint_record_edges_retain_error_targets_handlers_and_callbacks
         fn set(&mut self, _: u32, _: &str, _: Value) -> Result<(),String> { panic!("unexpected native write") }
         fn call(&mut self, _: u32, _: &str, _: &[Value]) -> Result<Value,String> { panic!("unexpected native call") }
     }
-    let mut r=Runtime::for_capacity_test();r.execute("var target=new Error(),handler=new TypeError(),proxy;target.callback=function(){return 71;};handler.get=function(){return 73;};",&mut NoHost).unwrap();let target=r.environment(r.global_environment).bindings["target"].value.clone().unwrap();let handler=r.environment(r.global_environment).bindings["handler"].value.clone().unwrap();let (Value::Object(t),Value::Object(h))=(&target,&handler)else{panic!("endpoints")};let t=*t;let h=*h;let Value::Function(callback)=r.get_property_with_host(t,"callback",&mut NoHost).unwrap()else{panic!("callback")};let Value::Function(trap)=r.get_property_with_host(h,"get",&mut NoHost).unwrap()else{panic!("trap")};let proxy=r.new_ordinary_proxy(&target,&handler).unwrap();let Value::Object(p)=proxy else{panic!("proxy")};assert_eq!(r.objects[p].proxy,Some(proxy_objects::ProxyData{target:t,handler:h}));assert!(!r.objects[p].error_data&&r.objects[t].error_data&&r.objects[h].error_data);r.store_binding(r.global_environment,"proxy",proxy,false).unwrap();r.execute("target=null;handler=null;",&mut NoHost).unwrap();for graph in [r.mark_root_graph(&[],true,true).unwrap(),r.mark_scope_candidate_comparison(true).unwrap(),r.mark_persistent_functions(&[],true).unwrap()]{assert!(graph.objects[p]&&graph.objects[t]&&graph.objects[h]);assert!(graph.functions[callback]&&graph.functions[trap]);}r.execute("if(proxy.anything!==73||Error.isError(proxy))throw 'retained proxy';",&mut NoHost).unwrap();assert!(r.transient_registration_is_empty());
+    let mut r=Runtime::for_capacity_test();r.execute("var target=new Error(),handler=new TypeError(),proxy;target.callback=function(){return 71;};handler.get=function(){return 73;};",&mut NoHost).unwrap();let target=r.environment(r.global_environment).bindings["target"].value.clone().unwrap();let handler=r.environment(r.global_environment).bindings["handler"].value.clone().unwrap();let (Value::Object(t),Value::Object(h))=(&target,&handler)else{panic!("endpoints")};let t=*t;let h=*h;let Value::Function(callback)=r.get_property_with_host(t,"callback",&mut NoHost).unwrap()else{panic!("callback")};let Value::Function(trap)=r.get_property_with_host(h,"get",&mut NoHost).unwrap()else{panic!("trap")};let proxy=r.new_ordinary_proxy(&target,&handler).unwrap();let Value::Object(p)=proxy else{panic!("proxy")};assert_eq!(r.objects[p].proxy,Some(proxy_objects::ProxyData::Live{target:t,handler:h}));assert!(!r.objects[p].error_data&&r.objects[t].error_data&&r.objects[h].error_data);r.store_binding(r.global_environment,"proxy",proxy,false).unwrap();r.execute("target=null;handler=null;",&mut NoHost).unwrap();for graph in [r.mark_root_graph(&[],true,true).unwrap(),r.mark_scope_candidate_comparison(true).unwrap(),r.mark_persistent_functions(&[],true).unwrap()]{assert!(graph.objects[p]&&graph.objects[t]&&graph.objects[h]);assert!(graph.functions[callback]&&graph.functions[trap]);}r.execute("if(proxy.anything!==73||Error.isError(proxy))throw 'retained proxy';",&mut NoHost).unwrap();assert!(r.transient_registration_is_empty());
+}
+
+#[test]
+fn proxy_revocable_graph_edges_and_active_operation_roots_survive_then_sever(){
+    struct NoHost;
+    impl Host for NoHost{
+        fn get(&mut self,_:u32,_:&str)->Result<Value,String>{panic!("unexpected native read")}
+        fn set(&mut self,_:u32,_:&str,_:Value)->Result<(),String>{panic!("unexpected native write")}
+        fn call(&mut self,_:u32,_:&str,_:&[Value])->Result<Value,String>{panic!("unexpected native call")}
+    }
+    let mut r=Runtime::for_capacity_test();
+    r.execute("var target={callback:function(){return 7;}},handler={get:function(){return 9;}},pair=Proxy.revocable(target,handler),hold=pair.revoke;0;",&mut NoHost).unwrap();
+    let Value::Object(t)=r.binding_value(r.global_environment,"target").unwrap()else{panic!("target")};
+    let Value::Object(h)=r.binding_value(r.global_environment,"handler").unwrap()else{panic!("handler")};
+    let Value::Object(pair)=r.binding_value(r.global_environment,"pair").unwrap()else{panic!("pair")};
+    let Value::Object(p)=r.get_property_with_host(pair,"proxy",&mut NoHost).unwrap()else{panic!("proxy")};
+    let Value::Function(revoke)=r.binding_value(r.global_environment,"hold").unwrap()else{panic!("revoke")};
+    r.execute("target=null;handler=null;pair=null;0;",&mut NoHost).unwrap();
+    let graph=r.mark_persistent_functions(&[],false).unwrap();assert!(graph.objects[p]&&graph.objects[t]&&graph.objects[h]);
+    r.with_proxy_operation(p,&Value::Undefined,None,|r,target,handler|{
+        assert_eq!((target,handler),(t,h));
+        r.revoke_ordinary_proxy(revoke,Some(p))?;
+        let graph=r.mark_persistent_functions(&[],false).map_err(Fault::new)?;
+        assert!(graph.objects[p]&&graph.objects[t]&&graph.objects[h],"suspended inputs stay rooted after revocation");
+        Ok(())
+    }).unwrap();
+    assert_eq!(r.objects[p].proxy,Some(proxy_objects::ProxyData::Revoked));
+    assert!(matches!(r.functions[revoke],Function::Native(Builtin::ProxyRevoke(None))));
+    let graph=r.mark_persistent_functions(&[],false).unwrap();
+    assert!(!graph.objects[p]&&!graph.objects[t]&&!graph.objects[h],"cleared private links do not keep old endpoints in the persistent graph");
+    assert!(r.transient_registration_is_empty());
 }

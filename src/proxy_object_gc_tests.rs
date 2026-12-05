@@ -79,7 +79,7 @@ fn proxy_gc_record_allocation_is_distinct_charged_and_accepts_real_class_handler
     assert_eq!((first, second), (before.0, before.0 + 1));
     assert_ne!(first, target);
     assert_ne!(first, handler);
-    let record = proxy_objects::ProxyData { target, handler };
+    let record = proxy_objects::ProxyData::Live { target, handler };
     for id in [first, second] {
         let object = &runtime.objects[id];
         assert_eq!(object.proxy, Some(record));

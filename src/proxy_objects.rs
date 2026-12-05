@@ -3,9 +3,9 @@
 use super::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct ProxyData {
-    pub(super) target: usize,
-    pub(super) handler: usize,
+pub(super) enum ProxyData {
+    Live { target: usize, handler: usize },
+    Revoked,
 }
 
 impl Runtime {
@@ -75,8 +75,47 @@ impl Runtime {
         let id = self.new_object(None)?;
         // No callbacks or fallible operation follow publication of this record.
         self.objects[id].prototype = None;
-        self.objects[id].proxy = Some(ProxyData { target, handler });
+        self.objects[id].proxy = Some(ProxyData::Live { target, handler });
         self.value_bytes = retained;
         Ok(Value::Object(id))
+    }
+}
+
+impl Runtime {
+    pub(super) fn proxy_checked_is_array(&self, value: &Value) -> Result<bool, Fault> {
+        let Value::Object(id) = value else { return Ok(false); };
+        let object = self.object(*id)?;
+        match object.proxy {
+            Some(ProxyData::Revoked) => Err(Fault::exception("TypeError", "Proxy has been revoked.")),
+            Some(ProxyData::Live { target, .. }) => Ok(self.object(target)?.length.is_some()),
+            None => Ok(object.length.is_some()),
+        }
+    }
+
+    pub(super) fn new_revocable_proxy(&mut self, args: &[Value]) -> Result<Value, Fault> {
+        let marker = self.inhibit_transient_collection();
+        let result = (|| {
+            let proxy = self.new_ordinary_proxy(args.first().unwrap_or(&Value::Undefined), args.get(1).unwrap_or(&Value::Undefined))?;
+            let Value::Object(id) = proxy else { unreachable!() };
+            let revoke = self.native_function(Builtin::ProxyRevoke(Some(id)), "")?;
+            let result = self.new_object(None)?;
+            self.store_property(result, "proxy".into(), proxy, Some((true, true, true)))?;
+            self.store_property(result, "revoke".into(), revoke, Some((true, true, true)))?;
+            Ok(Value::Object(result))
+        })();
+        self.restore_transient_marker(marker);
+        result
+    }
+
+    pub(super) fn revoke_ordinary_proxy(&mut self, function: usize, proxy: Option<usize>) -> Result<Value, Fault> {
+        self.step()?;
+        if let Some(proxy) = proxy {
+            self.object(proxy)?;
+            // Clear the active function's private link first. No callback,
+            // allocation or fallible operation follows either state change.
+            self.functions[function] = Function::Native(Builtin::ProxyRevoke(None));
+            self.objects[proxy].proxy = Some(ProxyData::Revoked);
+        }
+        Ok(Value::Undefined)
     }
 }

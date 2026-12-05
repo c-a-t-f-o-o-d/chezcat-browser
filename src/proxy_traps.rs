@@ -18,7 +18,9 @@ impl Runtime {
         let data = self.object(proxy)?.proxy.as_ref().ok_or_else(|| {
             Fault::exception("TypeError", "A genuine ordinary Proxy is required.")
         })?;
-        let (target, handler) = (data.target, data.handler);
+        let proxy_objects::ProxyData::Live { target, handler } = *data else {
+            return Err(Fault::exception("TypeError", "Proxy has been revoked."));
+        };
         self.object(target)?;
         self.object(handler)?;
         self.check_native_call_stack("Proxy operation call")?;
