@@ -12,7 +12,7 @@ fn succeeds(s:&str){Runtime::for_test().execute(s,&mut NoHost).unwrap();}
 fn string_well_formed_metadata_generic_primitives_and_rejected_receivers(){
  succeeds(r#"
 for(var name of ['isWellFormed','toWellFormed']){var f=String.prototype[name],d=Object.getOwnPropertyDescriptor(String.prototype,name);if(typeof f!=='function'||f.length!==0||f.name!==name||!d.writable||d.enumerable||!d.configurable||Object.hasOwn(f,'prototype'))throw 'metadata';for(var value of [null,undefined,Symbol('no string')]){var caught;try{f.call(value);}catch(e){caught=e;}if(!(caught instanceof TypeError))throw 'receiver TypeError';}var caught;try{new f();}catch(e){caught=e;}if(!(caught instanceof TypeError))throw 'nonconstructor';}
-for(var value of [true,false,0,-0,NaN,Infinity,17n])if(String.prototype.isWellFormed.call(value)!==true||String.prototype.toWellFormed.call(value)!==String(value))throw 'generic primitives';
+for(var value of [true,false,0,-0,NaN,Infinity,BigInt(17)])if(String.prototype.isWellFormed.call(value)!==true||String.prototype.toWellFormed.call(value)!==String(value))throw 'generic primitives';
 "#);
 }
 
@@ -53,6 +53,6 @@ var boxed=new String(input);boxed.toString=function(){calls++;return '\ud800\udc
 
 #[test]
 fn string_well_formed_work_steps_deadline_output_refusals_and_fresh_recovery(){
- for repair in [false,true]{for mode in 0..3{let mut r=Runtime::for_test();let before=r.value_bytes;r.begin_job();if mode==0{r.copy_bytes=0;}else if mode==1{r.steps=0;}else{r.job_deadline=Instant::now();}let error=r.string_well_formed_value(Value::StringUnits(vec![0xd800]),repair).unwrap_err();assert!(error.exception.is_none()&&(error.message.contains("work")||error.message.contains("step")||error.message.contains("time")),"{}",error.message);assert_eq!(r.value_bytes,before);assert!(r.transient_registration_is_empty());r.begin_job();let result=r.string_well_formed_value(Value::StringUnits(vec![0xd800]),repair).unwrap();assert!(if repair{matches!(result,Value::String(s) if s=="�")}else{matches!(result,Value::Bool(false))});}}
+ for repair in [false,true]{for mode in 0..3{let mut r=Runtime::for_test();let before=r.value_bytes;r.begin_job();if mode==0{r.copy_bytes=0;}else if mode==1{r.steps=0;}else{r.steps=256;r.job_deadline=Instant::now();}let error=r.string_well_formed_value(Value::StringUnits(vec![0xd800]),repair).unwrap_err();assert!(error.exception.is_none()&&(error.message.contains("work")||error.message.contains("step")||error.message.contains("time")),"{}",error.message);assert_eq!(r.value_bytes,before);assert!(r.transient_registration_is_empty());r.begin_job();let result=r.string_well_formed_value(Value::StringUnits(vec![0xd800]),repair).unwrap();assert!(if repair{matches!(result,Value::String(s) if s=="�")}else{matches!(result,Value::Bool(false))});}}
  let mut r=Runtime::for_test();let cap=r.limits.capacity.string_bytes;let before=r.value_bytes;r.limits.capacity.string_bytes=2;r.begin_job();let error=r.string_well_formed_value(Value::StringUnits(vec![0xd800]),true).unwrap_err();assert!(error.exception.is_none()&&error.message.contains("String limit"));assert_eq!(r.value_bytes,before);r.limits.capacity.string_bytes=cap;r.begin_job();assert!(matches!(r.string_well_formed_value(Value::StringUnits(vec![0xd800]),true).unwrap(),Value::String(s) if s=="�"));assert!(r.transient_registration_is_empty());
 }

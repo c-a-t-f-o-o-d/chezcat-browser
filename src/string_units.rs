@@ -134,6 +134,7 @@ impl Value {
 
 impl Runtime {
     pub(super) fn string_well_formed_value(&mut self,value:Value,repair:bool)->Result<Value,Fault>{
+        self.step()?;
         self.work_as(value.bytes(),WorkKind::CharacterScan)?;
         let Value::StringUnits(units)=value else {
             // The scalar representation is valid UTF-8, hence encodes only
@@ -141,11 +142,16 @@ impl Runtime {
             return if repair {self.checked_value(value)} else {Ok(Value::Bool(true))};
         };
         if !repair {
-            return Ok(Value::Bool(char::decode_utf16(units.iter().copied()).all(|c|c.is_ok())));
+            for code in char::decode_utf16(units.iter().copied()) {
+                self.step()?;
+                if code.is_err(){return Ok(Value::Bool(false));}
+            }
+            return Ok(Value::Bool(true));
         }
         let limit=self.limits.capacity.string_bytes;
         let mut bytes=0usize;
         for code in char::decode_utf16(units.iter().copied()) {
+            self.step()?;
             bytes=bytes.saturating_add(code.unwrap_or(char::REPLACEMENT_CHARACTER).len_utf8());
             if bytes>limit{return Err(size_error(limit));}
         }
