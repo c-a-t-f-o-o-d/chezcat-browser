@@ -2,7 +2,7 @@
 //! Unicode 17, section 3.13 and SpecialCasing.txt; existing normative property
 //! data retains its provenance in tools/reference/unicode-properties/source.json.
 use super::{Fault, Runtime, Value, WorkKind};
-use crate::regexp::CaseProperties;
+use super::regexp::CaseProperties;
 
 #[derive(Clone)]
 enum Points<'a> {

@@ -10,7 +10,7 @@ fn check(s:&str){let mut r=Runtime::for_test();r.execute(s,&mut NoHost).unwrap()
 #[test]
 fn string_lowercase_utf16_all_literal_surrogates_and_pinned_unicode_properties(){
  assert_eq!(std::char::UNICODE_VERSION,(17,0,0),"Reconcile Unicode mapping evidence before updating the toolchain.");
- let properties=crate::regexp::CaseProperties::get().unwrap();
+ let properties=super::regexp::CaseProperties::get().unwrap();
  assert!(properties.cased('\u{345}')&&properties.ignorable('\u{345}'));assert!(!properties.ignorable('\u{180e}'));assert!(properties.ignorable('\u{200c}'));assert!(properties.cased('\u{10400}'));
  let mut r=Runtime::for_test();let bytes=r.value_bytes;
  for unit in 0xd800..=0xdfff {r.begin_job();let result=r.string_lowercase_value(&Value::StringUnits(vec![unit])).unwrap();assert!(matches!(result,Value::StringUnits(ref s) if s==&[unit]),"{unit:#06x}");assert_eq!(r.value_bytes,bytes);assert!(r.transient_registration_is_empty());}
