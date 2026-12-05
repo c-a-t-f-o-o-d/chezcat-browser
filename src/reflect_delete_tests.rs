@@ -38,9 +38,7 @@ if(Reflect.deleteProperty(array,0)!==true||array.length!==2||Object.hasOwn(array
 }
 
 #[test]
-fn reflect_deletion_unsupported_proxy_refusal_preserves_target_and_roots(){
- let mut runtime=Runtime::for_test();runtime.execute("var target={x:1},p=new Proxy(target,{});",&mut NoHost).unwrap();
- let error=runtime.execute("Reflect.deleteProperty(p,'x');",&mut NoHost).unwrap_err();
- assert!(error.contains("Proxy deleteProperty is not implemented"),"{error}");assert!(runtime.transient_registration_is_empty());
- runtime.begin_job();runtime.execute("if(target.x!==1||!Object.hasOwn(target,'x'))throw 'refused mutation';",&mut NoHost).unwrap();
+fn reflect_deletion_proxy_fallback_and_false_trap_preserve_boolean_policy_and_roots(){
+ let mut runtime=Runtime::for_test();runtime.execute("'use strict';var target={x:1},handler={},p=new Proxy(target,handler);if(!Reflect.deleteProperty(p,'x')||Object.hasOwn(target,'x'))throw 'fallback mutation';target.x=2;handler.deleteProperty=function(){return false;};if(Reflect.deleteProperty(p,'x')!==false||target.x!==2)throw 'Boolean refusal';",&mut NoHost).unwrap();
+ assert!(runtime.transient_registration_is_empty());
 }

@@ -7144,7 +7144,7 @@ impl Runtime {
                             "Cannot remove a nonconfigurable array element.",
                         ));
                     }
-                    self.array_delete_index(id, length - 1)?;
+                    self.array_delete_index(id, length - 1, host)?;
                     value
                 };
                 let previous_strict = self.strict;
@@ -9127,8 +9127,9 @@ impl Runtime {
                 }
                 if let Some(backing) = self.symbol_backing(&object, host)? {
                     let id = self.ordinary_id(backing)?;
-                    self.reject_unsupported_proxy_operation(id, "deleteProperty")?;
-                    if self.objects[id].window_named_properties || self.objects[id].properties.get_units(&units)
+                    if self.objects[id].proxy.is_some() {
+                        self.proxy_delete_property(id, PropertyKey::StringUnits(units), &object, host)?
+                    } else if self.objects[id].window_named_properties || self.objects[id].properties.get_units(&units)
                         .is_some_and(|property| !property.configurable) {
                         false
                     } else {
@@ -9143,8 +9144,9 @@ impl Runtime {
                 Self::require_property_receiver(&object)?;
                 if let Some(backing) = self.symbol_backing(&object, host)? {
                     let id = self.ordinary_id(backing)?;
-                    self.reject_unsupported_proxy_operation(id, "deleteProperty")?;
-                    if self.objects[id].window_named_properties || self.objects[id]
+                    if self.objects[id].proxy.is_some() {
+                        self.proxy_delete_property(id, PropertyKey::Symbol(key), &object, host)?
+                    } else if self.objects[id].window_named_properties || self.objects[id]
                         .symbol_properties
                         .get(&key)
                         .is_some_and(|property| !property.configurable)
@@ -9189,9 +9191,10 @@ impl Runtime {
             }
             Reference::Property(Value::Object(id), name) => {
                 self.property_name(&name)?;
-                self.reject_unsupported_proxy_operation(id, "deleteProperty")?;
                 let object = self.object(id)?;
-                if object.window_named_properties || self
+                if object.proxy.is_some() {
+                    self.proxy_delete_property(id, PropertyKey::String(name), &Value::Object(id), host)?
+                } else if object.window_named_properties || self
                     .typed_numeric_key(id, &name)?
                     .is_some_and(|index| self.typed_index_valid(id, index))
                     || self.string_object_index(id, &name).is_some()
