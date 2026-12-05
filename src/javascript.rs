@@ -75,6 +75,9 @@ mod proxy_operations;
 mod proxy_dispatch;
 #[path = "proxy_traps.rs"]
 mod proxy_traps;
+#[cfg(test)]
+#[path = "proxy_define_forward_tests.rs"]
+mod proxy_define_forward_tests;
 #[path = "function_allocation.rs"]
 mod function_allocation;
 #[path = "function_arena.rs"]
