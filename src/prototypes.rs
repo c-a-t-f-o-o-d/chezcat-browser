@@ -3315,6 +3315,9 @@ impl Runtime {
                 }
             }
             Builtin::ArrayMethod(method) => {
+                if matches!(method, "find" | "findIndex" | "findLast" | "findLastIndex") && matches!(&this, Value::Function(_)) {
+                    return self.array_find_function_receiver(this, method, args, host);
+                }
                 if matches!(method, "find" | "findIndex" | "findLast" | "findLastIndex") && !matches!(&this, Value::Object(_) | Value::Function(_) | Value::Host(_)) {
                     return self.array_find_primitive_receiver(this, method, args, host);
                 }
