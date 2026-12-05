@@ -341,7 +341,7 @@ mod tests {
         let mut runtime = Runtime::for_test();
         runtime
             .execute(
-                "var k=Symbol(), t={x:1,0:7,length:1}, h={getOwnPropertyDescriptor:function(){throw 'unsupported trap was invoked';},defineProperty:function(){throw 'unsupported trap was invoked';}}, p=new Proxy(t,h);t[k]=3;",
+                "var k=Symbol(), t={x:1,0:7,length:1}, h={ownKeys:function(){throw 'unsupported trap was invoked';},getOwnPropertyDescriptor:function(){throw 'unsupported trap was invoked';},defineProperty:function(){throw 'unsupported trap was invoked';}}, p=new Proxy(t,h);t[k]=3;",
                 &mut NoHost,
             )
             .unwrap();

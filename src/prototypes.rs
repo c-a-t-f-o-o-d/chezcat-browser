@@ -1930,6 +1930,19 @@ impl Runtime {
         } else {
             first
         };
+        // These two queries filter keys without consulting values or own
+        // descriptors. A supported Proxy's live nullish trap delegates to its
+        // ordinary target, preserving the existing checked result builders.
+        if matches!(method, "getOwnPropertyNames" | "getOwnPropertySymbols") {
+            if let Value::Object(proxy) = first {
+                if self.object(*proxy)?.proxy.is_some() {
+                    return self.with_proxy_operation(*proxy, first, None, |runtime, target, handler| {
+                        runtime.proxy_descriptor_forward(handler, "ownKeys", host)?;
+                        runtime.object_static(method, &[Value::Object(target)], host)
+                    });
+                }
+            }
+        }
         match method {
             "is" => {
                 let second = args.get(1).unwrap_or(&Value::Undefined);

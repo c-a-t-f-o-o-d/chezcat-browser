@@ -79,6 +79,9 @@ mod proxy_traps;
 #[path = "proxy_enumerable_keys_tests.rs"]
 mod proxy_enumerable_keys_tests;
 #[cfg(test)]
+#[path = "proxy_object_keys_tests.rs"]
+mod proxy_object_keys_tests;
+#[cfg(test)]
 #[path = "proxy_define_forward_tests.rs"]
 mod proxy_define_forward_tests;
 #[path = "function_allocation.rs"]
