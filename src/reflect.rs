@@ -285,6 +285,16 @@ impl Runtime {
             // Author key conversion can change a document's access state.
             self.validate_native_access(*handle, host)?;
             if !strict_equal(target, receiver) {
+                if host.ordinary_integrity(*handle) {
+                    self.reject_foreign_window(receiver,host)?;
+                    let backing=self.symbol_backing(target,host)?
+                        .ok_or_else(||Fault::new("Ordinary native property backing is unavailable."))?;
+                    return match key {
+                        PropertyKey::String(name)=>self.get_ordinary_property_with_receiver(backing,&name,receiver,host),
+                        PropertyKey::StringUnits(units)=>self.get_units_property_with_receiver(backing,&units,receiver,host),
+                        PropertyKey::Symbol(symbol)=>self.reflect_get_symbol(backing,symbol,receiver,host),
+                    };
+                }
                 if host.named_units_prototype_first(*handle) {
                     if let PropertyKey::Symbol(key)=&key {
                         self.reject_foreign_window(receiver,host)?;

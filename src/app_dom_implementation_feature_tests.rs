@@ -23,7 +23,7 @@ document.getElementById('go').onclick=function(e){
   for(var name of ['hasFeature','createHTMLDocument','createDocumentType','createDocument']){if(keys.indexOf(name)<0)throw 'inherited factory enumeration';}
  }
  if(!Reflect.defineProperty(impl,'authorTitle',{value:made.title,writable:true,enumerable:true,configurable:true}))throw 'implementation reflected author state';impl.createHTMLDocument=function(){return 'author';};if(impl.createHTMLDocument()!=='author'||DOMImplementation.prototype.createHTMLDocument.call(impl,'native').title!=='native')throw 'actual own shadow';delete impl.createHTMLDocument;if(Object.keys(impl).join(',')!=='authorTitle'||impl.createHTMLDocument('restored').title!=='restored'||Object.hasOwn(made.implementation,'authorTitle'))throw 'actual own restoration';
- document.getElementById('out').textContent=impl.authorTitle;document.title=impl.authorTitle;
+ document.getElementById('out').textContent=Reflect.get(impl,'authorTitle',{});document.title=Reflect.get(impl,'authorTitle',null);
 };
 </script></body></html>"#).unwrap();
     let mut app=App::new();app.resize(640,480);app.set_javascript_enabled(true);app.open(&fixture.0);
