@@ -40,7 +40,7 @@ fn proxy_integrity_query_abrupt_identity_early_false_and_guard_recovery() {
     let mut r=Runtime::for_test();r.execute(r#"
 var marker={},desc=0,target={};Object.defineProperty(target,'a',{value:1,writable:true});Object.defineProperty(target,'b',{value:2});Object.preventExtensions(target);var handler={get getOwnPropertyDescriptor(){desc++;if(desc===2)throw marker;return null;}},proxy=new Proxy(target,handler),caught;if(Object.isFrozen(proxy)!==false||desc!==1)throw 'early false';desc=0;try{Object.isSealed(proxy);}catch(e){caught=e;}if(caught!==marker||desc!==2)throw 'later abrupt';delete handler.getOwnPropertyDescriptor;handler.ownKeys=7;try{Object.isSealed(proxy);}catch(e){caught=e;}if(!(caught instanceof TypeError))throw 'noncallable';handler.ownKeys=null;if(!Object.isSealed(proxy)||Object.isFrozen(proxy))throw 'fresh flags';
 "#,&mut NoHost).unwrap();assert!(r.transient_registration_is_empty());
-    r.begin_job();r.execute("var calls=0;handler.ownKeys=function(){calls++;return [];};",&mut NoHost).unwrap();let e=r.execute("Object.isSealed(proxy);",&mut NoHost).unwrap_err();assert!(e.contains("Proxy ownKeys trap is not implemented"),"{e}");assert!(r.transient_registration_is_empty());r.begin_job();r.execute("if(calls)throw 'guard callback';",&mut NoHost).unwrap();
+    r.begin_job();r.execute("var calls=0;handler.ownKeys=function(){calls++;return [];};try{Object.isSealed(proxy);throw 'missing invariant';}catch(e){if(!(e instanceof TypeError))throw e;}if(calls!==1)throw 'invariant callback';",&mut NoHost).unwrap();assert!(r.transient_registration_is_empty());
 }
 
 #[test]

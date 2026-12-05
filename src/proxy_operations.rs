@@ -50,6 +50,10 @@ mod proxy_callable_descriptors_tests;
 #[path = "proxy_callable_descriptor_map_tests.rs"]
 mod proxy_callable_descriptor_map_tests;
 
+#[cfg(test)]
+#[path = "proxy_callable_integrity_query_tests.rs"]
+mod proxy_callable_integrity_query_tests;
+
 impl Runtime {
     // https://262.ecma-international.org/17.0/#sec-proxy-object-internal-methods-and-internal-slots-ownpropertykeys
     pub(super) fn reflect_proxy_own_keys(&mut self, proxy: usize, host: &mut dyn Host) -> Result<Value, Fault> {
@@ -493,8 +497,6 @@ mod tests {
             ("Object.defineProperty(p,k,{value:5})", "defineProperty"),
             ("Object.freeze(new Proxy({},h))", "ownKeys"),
             ("Object.seal(new Proxy({},h))", "ownKeys"),
-            ("var fixedQuery=new Proxy(Object.preventExtensions({}),h);Object.isSealed(fixedQuery)", "ownKeys"),
-            ("Object.isFrozen(fixedQuery)", "ownKeys"),
         ] {
             runtime.begin_job();
             let error = runtime.execute(expression, &mut NoHost).unwrap_err();
@@ -514,6 +516,11 @@ mod tests {
             if(caught!=='unsupported trap was invoked')throw 'assign callable ownKeys abrupt completion';
             caught=undefined;try{var copy={...p};}catch(e){caught=e;}
             if(caught!=='unsupported trap was invoked')throw 'spread callable ownKeys abrupt completion';
+            var fixedQuery=new Proxy(Object.preventExtensions({}),h);
+            for(var query of [Object.isSealed,Object.isFrozen]){
+                caught=undefined;try{query(fixedQuery);}catch(e){caught=e;}
+                if(caught!=='unsupported trap was invoked')throw 'integrity query ownKeys abrupt completion';
+            }
             delete h.getOwnPropertyDescriptor;
             if(!Object.hasOwn(p,'x') || Object.getOwnPropertyDescriptor(p,k).value!==3)throw 'nullish forwarding';
             if(t.x!==1||t[k]!==3||t[0]!==7||t.length!==1||!Object.isExtensible(t)||
