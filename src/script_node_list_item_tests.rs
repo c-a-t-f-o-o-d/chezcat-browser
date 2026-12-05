@@ -2,6 +2,17 @@
 use super::*;
 
 #[test]
+fn reflect_extensibility_native_legacy_families_and_actual_child_origin(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var lists=[document.body.childNodes,document.body.children,document.getElementById('target').dataset];
+for(var list of lists){if(Reflect.isExtensible(list)!==true)throw 'native reflection';try{Object.preventExtensions(list);}catch(e){if(!(e instanceof TypeError))throw e;}if(!Reflect.isExtensible(list))throw 'legacy state';}
+var frame=document.createElement('iframe');frame.hidden=true;document.body.appendChild(frame);var w=frame.contentWindow,query=w.Function('list','return Reflect.isExtensible(list);');if(!query(lists[0]))throw 'child native query';
+"#);
+ p.set_location(&crate::navigation::address("https://foreign-node-list.test/source",&crate::navigation::Location::home()).unwrap());p.begin_job();let before=(format!("{:?}",d.nodes),p.state.dom_commits);let error=p.runtime.execute("query(lists[0]);",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap_err();assert!(error.contains("origin")||error.contains("Security"),"{error}");assert_eq!((format!("{:?}",d.nodes),p.state.dom_commits),before);
+ p.set_location(&crate::navigation::address("https://node-item.test/source",&crate::navigation::Location::home()).unwrap());p.begin_job();run(&mut d,&mut f,&mut p,"if(!query(lists[0]))throw 'native origin recovery';");
+}
+
+#[test]
 fn node_list_integrity_work_deadline_refusal_and_copy_free_recovery(){
  for expired in [false,true]{
   let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var list=document.body.childNodes;");p.begin_job();
