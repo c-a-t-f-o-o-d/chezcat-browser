@@ -2567,29 +2567,55 @@ impl Runtime {
         };
         let descriptors = self.ordinary_required(descriptors)?;
         let id = self.ordinary_id(descriptors)?;
+        if self.object(id)?.proxy.is_some() {
+            return self.with_proxy_operation(id, target, None, |runtime, _, handler| {
+                runtime.proxy_descriptor_forward(handler, "ownKeys", host)?;
+                runtime.define_data_properties_from(target, descriptors, id, named_target, host)
+            });
+        }
+        self.define_data_properties_from(target, descriptors, id, named_target, host)
+    }
+
+    fn define_data_properties_from(
+        &mut self,
+        target: &Value,
+        descriptors: Ordinary,
+        id: usize,
+        named_target: Option<u32>,
+        host: &mut dyn Host,
+    ) -> Result<(), Fault> {
+        let proxy_source = self.objects[id].proxy.is_some();
+        let snapshot_id = self.objects[id].proxy.as_ref().map_or(id, |proxy| proxy.target);
         let mut entries = Vec::new();
         let mut snapshot_bytes = 0usize;
         let mut keys: Vec<_> = self
-            .own_string_keys(id, false)?
+            .own_string_keys(snapshot_id, false)?
             .into_iter()
             .map(StringKey::into_property_key)
             .collect();
-        let symbols = self.own_symbol_keys(id, false)?;
+        let symbols = self.own_symbol_keys(snapshot_id, false)?;
         if keys.len().saturating_add(symbols.len()) > self.limits.heap.object_properties {
             return Err(Fault::new(
                 format!("Property enumeration limit reached ({} keys).", self.limits.heap.object_properties),
             ));
         }
+        if proxy_source {
+            for &symbol in &symbols {
+                self.push_transient_value(&Value::Symbol(symbol))?;
+            }
+        }
         keys.extend(symbols.into_iter().map(PropertyKey::Symbol));
         for key in keys {
-            let enumerable = match &key {
+            let enumerable = if proxy_source {
+                matches!(self.proxy_own_property(id, &key, OwnPropertyQuery::Enumerable, host)?, Value::Bool(true))
+            } else { match &key {
                 PropertyKey::String(key) => self.own_enumerable(id, key)?,
                 PropertyKey::StringUnits(units) => self.own_units_enumerable(id, units)?,
                 PropertyKey::Symbol(key) => self.objects[id]
                     .symbol_properties
                     .get(key)
                     .is_some_and(|property| property.enumerable),
-            };
+            }};
             if !enumerable {
                 continue;
             }
@@ -2613,6 +2639,14 @@ impl Runtime {
                 snapshot_bytes.saturating_add(descriptor.value.as_ref().map_or(0, Value::bytes));
             if snapshot_bytes > self.limits.heap.retained_values {
                 return Err(Fault::new(format!("Descriptor snapshot limit reached ({} bytes).", self.limits.heap.retained_values)));
+            }
+            if proxy_source {
+                if let Some(value) = &descriptor.value {
+                    self.push_transient_value(value)?;
+                }
+                for function in [descriptor.get.flatten(), descriptor.set.flatten()].into_iter().flatten() {
+                    self.push_transient_value(&Value::Function(function))?;
+                }
             }
             entries.push((key, descriptor));
         }

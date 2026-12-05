@@ -79,6 +79,9 @@ mod proxy_traps;
 #[path = "proxy_integrity_query_tests.rs"]
 mod proxy_integrity_query_tests;
 #[cfg(test)]
+#[path = "proxy_descriptor_map_tests.rs"]
+mod proxy_descriptor_map_tests;
+#[cfg(test)]
 #[path = "proxy_assign_source_tests.rs"]
 mod proxy_assign_source_tests;
 #[cfg(test)]
