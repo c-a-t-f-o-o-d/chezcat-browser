@@ -125,6 +125,7 @@ impl Runtime {
                 self.native_function(Builtin::TextEncoding(Op::Constructor(encoder)), name)?;
             self.put_binding(self.global_environment, name.into(), Some(constructor), Declaration::Var, false)?;
             self.constructor_prototype(name, Value::Object(prototype))?;
+            self.store_symbol_property(prototype, self.symbol_to_string_tag.unwrap(), Value::String(name.into()), Some((false, false, true)))?;
             let fields: &[(&str, Field)] = if encoder {
                 &[("encoding", Field::EncoderEncoding)]
             } else {
