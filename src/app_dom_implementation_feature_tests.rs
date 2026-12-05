@@ -16,7 +16,7 @@ document.getElementById('go').onclick=function(e){
  if(f.call(impl,poison,Symbol())!==true||calls||f.length!==0||impl!==document.implementation)throw 'legacy native query';
  var caught;try{f.call(document,poison);}catch(error){caught=error;}if(!(caught instanceof TypeError)||calls)throw 'native brand';
  for(var name of ['createHTMLDocument','createDocumentType','createDocument']){if(Object.hasOwn(impl,name)||Object.getOwnPropertyDescriptor(impl,name)!==undefined)throw 'inherited factory method';}
- var source='Legacy query delivered\ud800';if(source.isWellFormed())throw 'unpaired input';var repaired=source.toWellFormed();if(!repaired.isWellFormed()||repaired!=='Legacy query delivered\ufffd')throw 'repaired caption';var made=impl.createHTMLDocument(repaired);if(Object.hasOwn(made.implementation,'createHTMLDocument'))throw 'inert inherited factory';
+ var source=' \tLegacy query delivered\ud800 \n'.trimStart().trimEnd();if(source.isWellFormed())throw 'unpaired input';var repaired=source.toWellFormed();if(!repaired.isWellFormed()||repaired!=='Legacy query delivered\ufffd')throw 'repaired caption';var made=impl.createHTMLDocument(repaired);if(Object.hasOwn(made.implementation,'createHTMLDocument'))throw 'inert inherited factory';
  for(var owner of [impl,made.implementation]){
   if(Object.keys(owner).length||Object.getOwnPropertyNames(owner).length||Reflect.ownKeys(owner).length)throw 'native own key snapshot';
   var keys=[];for(var key in owner)keys.push(key);
