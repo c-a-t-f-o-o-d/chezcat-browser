@@ -1718,7 +1718,7 @@ impl Runtime {
             "get",
             "set",
         ] {
-            if self.property_owner(descriptor, key)?.is_none() {
+            if !self.has_ordinary_key(descriptor, &PropertyKey::String(key.into()), host)? {
                 continue;
             }
             let value = self.get_ordinary_property_with_host(descriptor, key, host)?;
