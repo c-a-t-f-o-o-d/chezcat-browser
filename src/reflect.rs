@@ -2,6 +2,10 @@
 use super::*;
 
 #[cfg(test)]
+#[path = "proxy_reflect_keys_tests.rs"]
+mod proxy_keys_tests;
+
+#[cfg(test)]
 #[path = "reflect_construct_tests.rs"]
 mod construct_tests;
 
@@ -226,6 +230,14 @@ impl Runtime {
         let target=args.first().unwrap_or(&Value::Undefined);
         if !matches!(target,Value::Object(_)|Value::Function(_)|Value::Host(_)) {
             return Err(Fault::exception("TypeError","Reflect.ownKeys requires an object target."));
+        }
+        if let Value::Object(proxy) = target {
+            if self.object(*proxy)?.proxy.is_some() {
+                return self.with_proxy_operation(*proxy, target, None, |runtime, target, handler| {
+                    runtime.proxy_descriptor_forward(handler, "ownKeys", host)?;
+                    runtime.reflect_own_keys(&[Value::Object(target)], host)
+                });
+            }
         }
         let names=self.inspection_own_string_keys(target,host)?;
         let symbols=if let Some(object)=self.symbol_backing(target,host)? {
