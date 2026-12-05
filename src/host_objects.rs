@@ -267,6 +267,15 @@ impl Runtime {
     pub(super) fn set_native_wrapper_prototype(
         &mut self, handle: u32, prototype: Option<Ordinary>, host: &mut dyn Host,
     ) -> Result<(), Fault> {
+        self.set_native_wrapper_prototype_with_refusal(handle,prototype,true,host).map(|_|())
+    }
+
+    // Preserve native access/capability faults. Only the existing internal
+    // prototype refusal changes representation for Reflect's Boolean result.
+    pub(super) fn set_native_wrapper_prototype_with_refusal(
+        &mut self, handle: u32, prototype: Option<Ordinary>, throw_on_refusal: bool,
+        host: &mut dyn Host,
+    ) -> Result<bool, Fault> {
         self.validate_native_access(handle, host)?;
         if !host.mutable_native_wrapper_prototype(handle) {
             return Err(Fault::new("Native host object prototypes cannot be changed."));
@@ -279,18 +288,20 @@ impl Runtime {
                 // The VM's object owns author properties and the script-visible
                 // chain. The host keeps its immutable native brand and owner.
                 if prototype == Some(native) && !self.host_objects.contains_key(&handle) {
-                    return Ok(());
+                    return Ok(true);
                 }
                 self.ensure_native_expando(handle, host, true)?;
                 let backing = self.host_objects[&handle];
-                return self.set_prototype(Ordinary::Object(backing), prototype);
+                return self.set_prototype_with_refusal(Ordinary::Object(backing), prototype, throw_on_refusal);
             }
             if self.objects[self.ordinary_id(parent)?].proxy.is_some() {
                 break;
             }
             current = self.ordinary_prototype(parent)?;
         }
-        Err(Fault::exception("TypeError", "A native wrapper prototype must retain its real interface in the ordinary chain."))
+        if throw_on_refusal {
+            Err(Fault::exception("TypeError", "A native wrapper prototype must retain its real interface in the ordinary chain."))
+        } else {Ok(false)}
     }
 
     pub(super) fn native_instance_anchor(&mut self,handle:u32,host:&mut dyn Host)->Result<Ordinary,Fault> {

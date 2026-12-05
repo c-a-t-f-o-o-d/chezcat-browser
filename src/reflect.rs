@@ -25,6 +25,10 @@ mod extensibility_tests;
 mod prototype_tests;
 
 #[cfg(test)]
+#[path = "reflect_set_prototype_tests.rs"]
+mod set_prototype_tests;
+
+#[cfg(test)]
 #[path = "reflect_has_tests.rs"]
 mod has_tests;
 
@@ -45,6 +49,7 @@ impl Runtime {
         self.prototype_method(object, "isExtensible", Builtin::ReflectIsExtensible)?;
         self.prototype_method(object, "preventExtensions", Builtin::ReflectPreventExtensions)?;
         self.prototype_method(object, "getPrototypeOf", Builtin::ReflectGetPrototypeOf)?;
+        self.prototype_method(object, "setPrototypeOf", Builtin::ReflectSetPrototypeOf)?;
         self.prototype_method(object, "has", Builtin::ReflectHas)?;
         self.prototype_method(object, "deleteProperty", Builtin::ReflectDeleteProperty)?;
         self.prototype_method(object, "apply", Builtin::ReflectApply)?;
@@ -174,6 +179,24 @@ impl Runtime {
         }
         self.object_integrity("preventExtensions",target)?;
         Ok(Value::Bool(true))
+    }
+
+    // https://262.ecma-international.org/17.0/#sec-reflect.setprototypeof
+    pub(super) fn reflect_set_prototype_of(&mut self,args:&[Value],host:&mut dyn Host)->Result<Value,Fault> {
+        let target=args.first().unwrap_or(&Value::Undefined);
+        if !matches!(target,Value::Object(_)|Value::Function(_)|Value::Host(_)) {
+            return Err(Fault::exception("TypeError","Reflect.setPrototypeOf requires an object target."));
+        }
+        let prototype=self.prototype_argument(args.get(1).unwrap_or(&Value::Undefined))?;
+        let result=if let Value::Host(handle)=target {
+            self.set_native_wrapper_prototype_with_refusal(*handle,prototype,false,host)?
+        } else {
+            let object=Ordinary::from_value(target).expect("validated object target");
+            let id=self.ordinary_id(object)?;
+            if self.object(id)?.proxy.is_some() {self.proxy_set_prototype(id,prototype,host)?}
+            else {self.set_prototype_with_refusal(object,prototype,false)?}
+        };
+        Ok(Value::Bool(result))
     }
 
     pub(super) fn reflect_is_extensible(&mut self,args:&[Value],host:&mut dyn Host)->Result<Value,Fault> {

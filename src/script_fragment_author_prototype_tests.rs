@@ -1,5 +1,18 @@
 //! Original fragment wrappers retain native Node identity and real topology.
 use super::*;
+
+#[test]
+fn reflect_set_prototype_actual_fragment_refusal_identity_child_origin_and_recovery(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var fragment=document.createDocumentFragment(),child=document.createElement('span');fragment.appendChild(child);var canonical=DocumentFragment.prototype,next=Object.create(canonical);
+if(Reflect.setPrototypeOf(fragment,next)!==true||Object.getPrototypeOf(fragment)!==next||fragment.firstChild!==child||child.parentNode!==fragment)throw 'real native fragment';
+if(Reflect.setPrototypeOf(fragment,{})!==false||Object.getPrototypeOf(fragment)!==next)throw 'real interface retained';var caught;try{Object.setPrototypeOf(fragment,{});}catch(e){caught=e;}if(!(caught instanceof TypeError))throw 'Object native refusal still throws';
+var frame=document.createElement('iframe');frame.hidden=true;document.body.appendChild(frame);var query=frame.contentWindow.Function('fragment','proto','return Reflect.setPrototypeOf(fragment,proto);');if(query(fragment,canonical)!==true||Object.getPrototypeOf(fragment)!==canonical)throw 'same origin child';var list=fragment.childNodes;
+"#);
+ p.begin_job();let error=p.runtime.execute("Reflect.setPrototypeOf(list,{});",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap_err();assert!(error.contains("Native host object prototypes cannot be changed"),"{error}");
+ p.set_location(&crate::navigation::address("https://foreign-fragment.test/source",&crate::navigation::Location::home()).unwrap());p.begin_job();let before=(format!("{:?}",d.nodes),p.state.dom_commits);let error=p.runtime.execute("query(fragment,next);",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap_err();assert!(error.contains("origin")||error.contains("Security"),"{error}");assert_eq!((format!("{:?}",d.nodes),p.state.dom_commits),before);
+ p.set_location(&crate::navigation::address("https://fragment-prototype.test/source",&crate::navigation::Location::home()).unwrap());p.begin_job();run(&mut d,&mut f,&mut p,"if(query(fragment,next)!==true||fragment.firstChild!==child||list[0]!==child)throw 'fresh native recovery';");
+}
 fn fixture() -> (Document, Forms, Page) {
     let mut doc = crate::html::parse("<html><body><div id=mount></div></body></html>");
     doc.scripting_enabled = true;
