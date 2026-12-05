@@ -12,6 +12,8 @@ use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use work_attribution::Kind as WorkKind;
+#[path = "object_group_by.rs"]
+mod object_group_by;
 #[path = "regexp_escape.rs"]
 mod regexp_escape;
 #[path = "math_sum.rs"]
