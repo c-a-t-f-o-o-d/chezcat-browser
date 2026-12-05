@@ -951,6 +951,39 @@ impl Runtime {
         self.ordinary_required(value).map(Some)
     }
 
+    fn proxy_own_descriptors(
+        &mut self,
+        proxy: usize,
+        host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
+        self.with_proxy_operation(proxy, &Value::Object(proxy), None, |runtime, target, handler| {
+            runtime.proxy_descriptor_forward(handler, "ownKeys", host)?;
+            let strings = runtime.own_string_keys(target, false)?;
+            let symbols = runtime.own_symbol_keys(target, false)?;
+            strings.len().checked_add(symbols.len())
+                .filter(|&count| count <= runtime.limits.heap.object_properties)
+                .ok_or_else(|| Fault::new("Proxy descriptor snapshot exceeds the property enumeration allowance."))?;
+            // Descriptor getters may delete target keys and run collection.
+            // Keep every captured Symbol and the unpublished result alive.
+            for &symbol in &symbols {
+                runtime.push_transient_value(&Value::Symbol(symbol))?;
+            }
+            let result = runtime.new_object(None)?;
+            runtime.push_transient_value(&Value::Object(result))?;
+            for key in strings.into_iter().map(StringKey::into_property_key)
+                .chain(symbols.into_iter().map(PropertyKey::Symbol)) {
+                runtime.step()?;
+                let descriptor = runtime.proxy_own_property(
+                    proxy, &key, OwnPropertyQuery::Descriptor, host,
+                )?;
+                if !matches!(descriptor, Value::Undefined) {
+                    runtime.create_data_property(&Value::Object(result), key, descriptor, host)?;
+                }
+            }
+            Ok(Value::Object(result))
+        })
+    }
+
     fn proxy_enumerable_own_keys(
         &mut self,
         proxy: usize,
@@ -1996,7 +2029,15 @@ impl Runtime {
                 }
                 self.object_keys(first, host)
             }
-            "getOwnPropertyNames" | "getOwnPropertyDescriptors" | "values" | "entries" => {
+            "getOwnPropertyDescriptors" => {
+                if let Value::Object(proxy) = first {
+                    if self.object(*proxy)?.proxy.is_some() {
+                        return self.proxy_own_descriptors(*proxy, host);
+                    }
+                }
+                self.object_inspection(method, first, host)
+            }
+            "getOwnPropertyNames" | "values" | "entries" => {
                 self.object_inspection(method, first, host)
             }
             "hasOwn" => {
