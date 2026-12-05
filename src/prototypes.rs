@@ -3315,6 +3315,9 @@ impl Runtime {
                 }
             }
             Builtin::ArrayMethod(method) => {
+                if method == "every" && !matches!(&this, Value::Object(_) | Value::Function(_) | Value::Host(_)) {
+                    return self.array_every_primitive_receiver(this, args, host);
+                }
                 if method == "forEach" && matches!(&this, Value::Function(_)) {
                     return self.array_for_each_function_receiver(this, args, host);
                 }
