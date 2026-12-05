@@ -18,7 +18,85 @@ mod proxy_own_descriptor_tests;
 #[path = "proxy_integrity_tests.rs"]
 mod proxy_integrity_tests;
 
+#[cfg(test)]
+#[path = "proxy_callable_keys_tests.rs"]
+mod proxy_callable_keys_tests;
+
 impl Runtime {
+    // https://262.ecma-international.org/17.0/#sec-proxy-object-internal-methods-and-internal-slots-ownpropertykeys
+    pub(super) fn reflect_proxy_own_keys(&mut self, proxy: usize, host: &mut dyn Host) -> Result<Value, Fault> {
+        self.with_proxy_operation(proxy, &Value::Object(proxy), None, |runtime, target, handler| {
+            let Some(trap) = runtime.proxy_method(handler, "ownKeys", host)? else {
+                return runtime.reflect_own_keys(&[Value::Object(target)], host);
+            };
+            runtime.push_transient_value(&trap)?;
+            let list = runtime.call_value(trap, &[Value::Object(target)], Value::Object(handler), host)?;
+            if !matches!(list, Value::Object(_) | Value::Function(_) | Value::Host(_)) {
+                return Err(Fault::exception("TypeError", "Proxy ownKeys must return an array-like object."));
+            }
+            runtime.push_transient_value(&list)?;
+            let length = runtime.read_reference(PropertyKey::String("length".into()).reference(list.clone()), host)?;
+            let number = runtime.binary_number(&length, host)?;
+            let count = if number.is_nan() || number <= 0.0 { 0.0 }
+                else { number.floor().min(9_007_199_254_740_991.0) };
+            if count > runtime.limits.heap.object_properties as f64 || count > usize::MAX as f64 {
+                return Err(Fault::new("Own-key reflection exceeds the property enumeration allowance."));
+            }
+            let count = count as usize;
+            let mut keys = Vec::new();
+            keys.try_reserve_exact(count).map_err(|_| Fault::new("Proxy ownKeys list reservation failed."))?;
+            for index in 0..count {
+                runtime.step()?;
+                let value = runtime.read_reference(PropertyKey::String(index.to_string()).reference(list.clone()), host)?;
+                if !value.is_string() && !matches!(value, Value::Symbol(_)) {
+                    return Err(Fault::exception("TypeError", "Proxy ownKeys entries must be strings or Symbols."));
+                }
+                runtime.push_transient_value(&value)?;
+                keys.push(runtime.property_key(value, host)?);
+            }
+            // Duplicate validation follows the complete list conversion: later
+            // indexed getters still run when earlier valid entries repeat.
+            let mut unique = std::collections::HashSet::new();
+            unique.try_reserve(keys.len()).map_err(|_| Fault::new("Proxy ownKeys key reservation failed."))?;
+            for key in &keys {
+                runtime.step()?;
+                if !unique.insert(key.clone()) {
+                    return Err(Fault::exception("TypeError", "Proxy ownKeys returned duplicate keys."));
+                }
+            }
+            // Result getters can change both descriptors and extensibility.
+            // Read current target invariants only after conversion completes.
+            let closed = !runtime.object(target)?.extensible;
+            let names = runtime.own_string_keys(target, false)?;
+            let symbols = runtime.own_symbol_keys(target, false)?;
+            let target_count = names.len().checked_add(symbols.len())
+                .filter(|n| *n <= runtime.limits.heap.object_properties)
+                .ok_or_else(|| Fault::new("Own-key reflection exceeds the property enumeration allowance."))?;
+            for key in names.into_iter().map(|key| match key {
+                super::StringKey::Scalar(name) => PropertyKey::String(name),
+                super::StringKey::Units(name) => PropertyKey::StringUnits(name),
+            }).chain(symbols.into_iter().map(PropertyKey::Symbol)) {
+                runtime.step()?;
+                let required = closed || runtime.stored_descriptor_property(target, &key)
+                    .is_some_and(|property| !property.configurable);
+                if required && !unique.contains(&key) {
+                    return Err(Fault::exception("TypeError", "Proxy ownKeys omitted a protected target key."));
+                }
+            }
+            if closed && target_count != keys.len() {
+                return Err(Fault::exception("TypeError", "Proxy ownKeys added keys to a closed target."));
+            }
+            let result = runtime.new_object(Some(keys.len()))?;
+            runtime.push_transient_value(&Value::Object(result))?;
+            for (index, key) in keys.iter().enumerate() {
+                runtime.step()?;
+                let value = runtime.proxy_key_value(key)?;
+                runtime.set_property(result, index.to_string(), value)?;
+            }
+            Ok(Value::Object(result))
+        })
+    }
+
     // https://262.ecma-international.org/17.0/#sec-proxy-object-internal-methods-and-internal-slots-setprototypeof-v
     pub(super) fn proxy_set_prototype(
         &mut self,
