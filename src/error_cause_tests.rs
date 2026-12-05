@@ -40,7 +40,7 @@ var cause={toString:function(){throw 'cause conversion';},valueOf:function(){thr
 
 #[test]
 fn error_cause_newtarget_prototype_then_message_then_cause_and_subclass(){succeeds(r#"
-var trace='',proto={},target=new Proxy(function(){},{get:function(t,k,r){if(k==='prototype'){trace+='p';return proto;}return Reflect.get(t,k,r);}}),message={toString:function(){trace+='m';return 'message';}},options={get cause(){trace+='c';return 7;}},e=Reflect.construct(Error,[message,options],target);if(trace!=='pmc'||Object.getPrototypeOf(e)!==proto||e.cause!==7||!Error.isError(e))throw 'newTarget order';class Child extends TypeError{}e=new Child('child',{cause:9});if(!(e instanceof Child)||e.cause!==9||!Error.isError(e))throw 'subclass';
+var trace='',proto={};function target(){}target.prototype=proto;var message={toString:function(){trace+='m';target.prototype={changed:true};return 'message';}},options={get cause(){trace+='c';return 7;}},e=Reflect.construct(Error,[message,options],target);if(trace!=='mc'||Object.getPrototypeOf(e)!==proto||e.cause!==7||!Error.isError(e))throw 'newTarget order';class Child extends TypeError{}e=new Child('child',{cause:9});if(!(e instanceof Child)||e.cause!==9||!Error.isError(e))throw 'subclass';
 "#);}
 
 #[test]
