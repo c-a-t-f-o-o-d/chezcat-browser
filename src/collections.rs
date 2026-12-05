@@ -207,6 +207,7 @@ pub(super) enum Mode {
 #[derive(Clone, Copy)]
 enum IteratorSource {
     Ordinary(usize),
+    Function(usize),
     IndexedHost { handle: u32, owner: u32 },
 }
 pub(super) struct IteratorData {
@@ -218,7 +219,11 @@ pub(super) struct IteratorData {
 }
 impl IteratorData {
     pub(super) fn reachability_edges(&self, add: &mut impl FnMut(super::function_reachability::Edge)) {
-        if let Some(IteratorSource::Ordinary(id)) = self.source { add(super::function_reachability::Edge::Object(id)); }
+        match self.source {
+            Some(IteratorSource::Ordinary(id)) => add(super::function_reachability::Edge::Object(id)),
+            Some(IteratorSource::Function(id)) => add(super::function_reachability::Edge::Function(id)),
+            _ => {}
+        }
         // Approved Host sources retain their existing append-only native list.
         // Native expando stores are already conservative reachability roots.
     }
@@ -605,6 +610,18 @@ impl Runtime {
         self.new_native_iterator_source(IteratorSource::Ordinary(source), family, mode)
     }
 
+    fn new_function_array_iterator(&mut self, source: usize, mode: Mode) -> Result<usize, Fault> {
+        let marker = self.root_marker();
+        let result = (|| {
+            self.push_transient_value(&Value::Function(source))?;
+            // Retain the actual Function, including its closure and prototype.
+            // Factory creation must not observe length or indexed properties.
+            self.new_native_iterator_source(IteratorSource::Function(source), Family::Array, mode)
+        })();
+        self.restore_root_marker(marker);
+        result
+    }
+
     fn new_native_iterator_source(&mut self, source: IteratorSource, family: Family, mode: Mode)
         -> Result<usize, Fault>
     {
@@ -696,6 +713,21 @@ impl Runtime {
             Family::Array => match source {
                 IteratorSource::IndexedHost { handle, owner } =>
                     self.next_indexed_host_pair(id, handle, owner, next, mode, host)?,
+                IteratorSource::Function(source) => {
+                    let source = Value::Function(source);
+                    let length = self.binary_source_length(&source, host)?;
+                    if length > self.limits.heap.array_length {
+                        return Err(Fault::new(format!("Array-like length limit reached ({}).", self.limits.heap.array_length)));
+                    }
+                    if next >= length { None } else {
+                        // Match ordinary-source advancement before observable Get.
+                        self.objects[id].iterator.as_mut().unwrap().next = next + 1;
+                        let key = Value::Number(next as f64);
+                        let value = if matches!(mode, Mode::Keys) { Value::Undefined }
+                            else { self.read_property(&source, &next.to_string(), host)? };
+                        Some((key, value))
+                    }
+                }
                 IteratorSource::Ordinary(source) => {
                 let view = self.typed_view(source);
                 let length = if let Some(view) = view {
@@ -895,7 +927,7 @@ impl Runtime {
                 match this {
                     Value::Object(source)=>self.new_native_iterator(source,Family::Array,mode).map(Value::Object),
                     Value::Host(handle)=>self.new_indexed_host_iterator(handle,mode,host).map(Value::Object),
-                    Value::Function(_)=>Err(Fault::new("Array iterator methods currently require an ordinary object or approved native indexed collection.")),
+                    Value::Function(source)=>self.new_function_array_iterator(source,mode).map(Value::Object),
                     primitive=>self.array_iterator_primitive_receiver(primitive,mode),
                 }
             }
@@ -1261,3 +1293,7 @@ mod tests {
 #[cfg(test)]
 #[path = "array_iterator_primitive_tests.rs"]
 mod array_iterator_primitive_tests;
+
+#[cfg(test)]
+#[path = "array_iterator_function_tests.rs"]
+mod array_iterator_function_tests;
