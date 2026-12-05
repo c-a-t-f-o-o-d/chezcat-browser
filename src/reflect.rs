@@ -233,10 +233,7 @@ impl Runtime {
         }
         if let Value::Object(proxy) = target {
             if self.object(*proxy)?.proxy.is_some() {
-                return self.with_proxy_operation(*proxy, target, None, |runtime, target, handler| {
-                    runtime.proxy_descriptor_forward(handler, "ownKeys", host)?;
-                    runtime.reflect_own_keys(&[Value::Object(target)], host)
-                });
+                return self.reflect_proxy_own_keys(*proxy, host);
             }
         }
         let names=self.inspection_own_string_keys(target,host)?;

@@ -104,9 +104,10 @@ try{keys=Reflect.ownKeys({key:1});if(keys[0]!=='key'||intercepted!==0)throw 'arr
 "#);
     let mut runtime=Runtime::for_test();let mut host=NoHost;
     let target=runtime.execute("var ownTrapCalls=0;var proxy=new Proxy({x:1},{ownKeys:function(){ownTrapCalls++;throw 'trap';}});proxy;",&mut host).unwrap();
-    let error=runtime.reflect_own_keys(&[target],&mut host).unwrap_err();
-    assert!(error.exception.is_none()&&error.message.contains("Proxy ownKeys trap is not implemented"));
-    runtime.begin_job();assert_eq!(runtime.execute("ownTrapCalls;",&mut host).unwrap().to_text(),"0");
+    runtime.execute("var ownCaught;try{Reflect.ownKeys(proxy);}catch(e){ownCaught=e;}if(ownCaught!=='trap'||ownTrapCalls!==1)throw 'trap completion';",&mut host).unwrap();
+    assert!(matches!(target,Value::Object(_)));
+    assert!(runtime.transient_registration_is_empty());
+    runtime.begin_job();assert_eq!(runtime.execute("ownTrapCalls;",&mut host).unwrap().to_text(),"1");
 }
 
 #[test]

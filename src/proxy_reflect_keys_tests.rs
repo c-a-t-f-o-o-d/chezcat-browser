@@ -30,17 +30,16 @@ Object.defineProperty(handler,'ownKeys',{configurable:true,get:function(){calls+
 }
 
 #[test]
-fn proxy_reflect_keys_abrupt_identity_noncallable_and_callable_refusal_recover() {
+fn proxy_reflect_keys_abrupt_identity_noncallable_and_callable_recover() {
     let mut r = Runtime::for_test();
     r.execute(r#"
 var marker={},calls=0,target={x:1},handler={get ownKeys(){target.effect=marker;throw marker;}},proxy=new Proxy(target,handler),caught;
 try{Reflect.ownKeys(proxy);}catch(e){caught=e;}if(caught!==marker||target.effect!==marker)throw 'getter abrupt';Object.defineProperty(handler,'ownKeys',{configurable:true,writable:true,value:7});caught=undefined;try{Reflect.ownKeys(proxy);}catch(e){caught=e;}if(!(caught instanceof TypeError))throw 'noncallable';handler.ownKeys=function(){calls++;return ['x'];};
 "#, &mut NoHost).unwrap();
-    let e = r.execute("Reflect.ownKeys(proxy);", &mut NoHost).unwrap_err();
-    assert!(e.contains("Proxy ownKeys trap is not implemented"), "{e}");
+    r.execute("if(Reflect.ownKeys(proxy)[0]!=='x'||calls!==1)throw 'callable';", &mut NoHost).unwrap();
     assert!(r.transient_registration_is_empty());
     r.begin_job();
-    r.execute("if(calls)throw 'unsupported callback';handler.ownKeys=null;if(Reflect.ownKeys(proxy)[0]!=='x')throw 'recovery';", &mut NoHost).unwrap();
+    r.execute("if(calls!==1)throw 'callback count';handler.ownKeys=null;if(Reflect.ownKeys(proxy)[0]!=='x')throw 'recovery';", &mut NoHost).unwrap();
     assert!(r.transient_registration_is_empty());
 }
 
