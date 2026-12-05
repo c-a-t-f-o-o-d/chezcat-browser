@@ -14913,3 +14913,9 @@ mod array_flat_function_tests;
 
 #[path = "array_iterator_primitive.rs"]
 mod array_iterator_primitive;
+
+#[path = "array_fill_function.rs"]
+mod array_fill_function;
+#[cfg(test)]
+#[path = "array_fill_function_tests.rs"]
+mod array_fill_function_tests;
