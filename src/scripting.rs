@@ -3480,6 +3480,13 @@ impl Host for Bridge<'_> {
         self.dataset_own_key_snapshot(object).map(Some)
     }
     fn unpreventable_extensions(&mut self,object:u32)->Result<bool,String>{
+        if self.collection_receiver(object){
+            // Legacy collections stay extensible independently of live contents.
+            // The runtime validates the captured native caller before this hook.
+            script_text_content::deadline(self.state)?;
+            self.state.work(1)?;
+            return Ok(true);
+        }
         if !(DATASET_BASE..EVENT_BASE).contains(&object){return Ok(false);}
         script_text_content::deadline(self.state)?;
         self.state.work(1)?;

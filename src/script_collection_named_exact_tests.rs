@@ -2,6 +2,54 @@
 use super::*;
 
 #[test]
+fn collection_integrity_work_deadline_refusal_and_fresh_job_recovery(){
+ for expired in [false,true]{
+  let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var owner=document.implementation.createHTMLDocument('owner'),list=owner.body.children;");
+  p.begin_job();let before=(format!("{:?}",d.nodes),p.state.dom_commits);
+  if expired{p.state.execution_deadline=Some(Instant::now());}else{p.state.host_work=0;}
+  let error=p.runtime.execute("Object.isExtensible(list);",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap_err();
+  assert!(error.contains(if expired{"computation time"}else{"work"}),"{error}");
+  assert_eq!((format!("{:?}",d.nodes),p.state.dom_commits),before);
+  p.state.execution_deadline=None;p.begin_job();run(&mut d,&mut f,&mut p,"if(!Object.isExtensible(list)||Object.isSealed(list)||Object.isFrozen(list))throw 'fresh integrity recovery';");
+ }
+}
+
+#[test]
+fn collection_integrity_saved_child_native_authority_refusal_and_recovery(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var list=document.body.children,frame=document.createElement('iframe');frame.hidden=true;document.body.appendChild(frame);var w=frame.contentWindow,query=w.Function('list','return Object.isExtensible(list);'),prevent=w.Function('list','return Object.preventExtensions(list);');if(!query(list))throw 'borrowed query';var caught;try{prevent(list);}catch(e){caught=e;}if(!(caught instanceof w.TypeError))throw 'borrowed native TypeError';");
+ p.set_location(&crate::navigation::address("https://foreign-collection.test/source",&crate::navigation::Location::home()).unwrap());
+ for source in ["query(list);","prevent(list);"]{p.begin_job();let before=(format!("{:?}",d.nodes),p.state.dom_commits);let error=p.runtime.execute(source,&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap_err();assert!(error.contains("origin")||error.contains("Security"),"{error}");assert_eq!((format!("{:?}",d.nodes),p.state.dom_commits),before);}
+ p.set_location(&crate::navigation::address("https://named-collection.test/source",&crate::navigation::Location::home()).unwrap());p.begin_job();run(&mut d,&mut f,&mut p,"if(!query(list))throw 'authority recovery';list.after=9;if(list.after!==9)throw 'expando recovery';");
+}
+
+#[test]
+fn collection_integrity_refusal_keeps_empty_and_live_collections_extensible(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var owner=document.implementation.createHTMLDocument('owner'),a=owner.createElement('p');
+for(var list of [owner.body.children,document.images,document.getElementsByTagName('aside')]){
+ if(!Object.isExtensible(list)||Object.isSealed(list)||Object.isFrozen(list))throw 'collection integrity queries';
+ for(var method of ['preventExtensions','seal','freeze']){
+  var caught;try{Object[method](list);}catch(e){caught=e;}
+  if(!(caught instanceof TypeError)||!Object.isExtensible(list)||Object.isSealed(list)||Object.isFrozen(list))throw 'collection must remain extensible';
+  if(list!==document.images){list.recovery=7;if(list.recovery!==7||!delete list.recovery)throw 'ordinary expando recovery';}
+ }
+}
+owner.body.appendChild(a);a.id='live';var list=owner.body.children;
+try{Object.freeze(list);}catch(e){}a.id='changed';if(list[0]!==a||list.changed!==a||list.live!==undefined)throw 'live membership after refusal';
+"#);}
+
+#[test]
+fn collection_integrity_refusal_does_not_invoke_expando_or_prototype_getters(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var owner=document.implementation.createHTMLDocument('owner'),list=owner.body.children,calls=0;
+Object.defineProperty(list,'ordinary',{get:function(){calls++;throw 'own getter';},configurable:true});
+Object.defineProperty(HTMLCollection.prototype,Symbol.toPrimitive,{get:function(){calls++;throw 'coercion getter';},configurable:true});
+for(var method of ['preventExtensions','seal','freeze']){var caught;try{Object[method](list);}catch(e){caught=e;}if(!(caught instanceof TypeError))throw 'native TypeError';}
+if(calls||!Object.getOwnPropertyDescriptor(list,'ordinary').configurable)throw 'integrity side effects';
+delete HTMLCollection.prototype[Symbol.toPrimitive];
+"#);}
+
+#[test]
 fn collection_own_names_native_work_copy_deadline_refusal_and_recovery(){
  for mode in 0..3{let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var owner=document.implementation.createHTMLDocument('owner'),a=owner.createElement('p');owner.body.appendChild(a);a.id='visible';var list=owner.body.children;");p.begin_job();let before=(format!("{:?}",d.nodes),p.state.dom_commits);if mode==0{p.state.host_work=0;}else if mode==1{p.state.copy_work=0;}else{p.state.execution_deadline=Some(Instant::now());}let error=p.runtime.execute("Object.getOwnPropertyNames(list);",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap_err();assert!(error.contains(if mode==2{"computation time"}else{"work"}),"{error}");assert_eq!((format!("{:?}",d.nodes),p.state.dom_commits),before);p.state.execution_deadline=None;p.begin_job();run(&mut d,&mut f,&mut p,"if(Object.getOwnPropertyNames(list).join('|')!=='0|visible')throw 'fresh key recovery';");}
 }
