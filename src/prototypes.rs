@@ -3156,11 +3156,12 @@ impl Runtime {
         }
         if method == "isPrototypeOf" {
             if let Some(Value::Host(handle))=args.first() {
-                let anchor=self.native_instance_visible_anchor(*handle,host)?;
                 if matches!(this,Value::Null|Value::Undefined) {return Err(Fault::exception("TypeError","Cannot convert null or undefined to an object."));}
-                let prototype = if let Some(prototype) = Ordinary::from_value(&this) { prototype }
-                    else if matches!(this, Value::Host(_)) { return Ok(Value::Bool(false)); }
-                    else { let boxed = self.box_primitive(this)?; self.ordinary_required(&boxed)? };
+                let prototype = if let Some(prototype) = Ordinary::from_value(&this) { Some(prototype) }
+                    else if matches!(this, Value::Host(_)) { None }
+                    else { let boxed = self.box_primitive(this)?; Some(self.ordinary_required(&boxed)?) };
+                let anchor=self.native_instance_visible_anchor(*handle,host)?;
+                let Some(prototype) = prototype else { return Ok(Value::Bool(false)); };
                 return Ok(Value::Bool(anchor==prototype || self.inherits_from(anchor,prototype,host)?));
             }
             let Some(value) = args.first().and_then(Ordinary::from_value) else {

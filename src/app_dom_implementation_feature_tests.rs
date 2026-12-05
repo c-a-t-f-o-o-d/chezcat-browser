@@ -12,6 +12,7 @@ html,body{margin:0;background:white}#go{position:absolute;left:20px;top:20px;wid
 </style></head><body><button id=go>Query</button><input id=neighbor value=seed><p id=out>Waiting</p><a id=stable href=#destination>Go</a><div id=destination></div><script>
 document.getElementById('go').onclick=function(e){
  if(!e.isTrusted)throw 'native input';
+ var ancestryCaught;try{Object.prototype.isPrototypeOf.call(null,document);}catch(e){ancestryCaught=e;}if(!(ancestryCaught instanceof TypeError)||!Object.prototype.isPrototypeOf.call(Object.prototype,document))throw 'native ancestry receiver';
  var calls=0,poison={toString:function(){calls++;throw 'ignored';}},f=DOMImplementation.prototype.hasFeature,impl=document.implementation;
  if(f.call(impl,poison,Symbol())!==true||calls||f.length!==0||impl!==document.implementation)throw 'legacy native query';
  var caught;try{f.call(document,poison);}catch(error){caught=error;}if(!(caught instanceof TypeError)||calls)throw 'native brand';
