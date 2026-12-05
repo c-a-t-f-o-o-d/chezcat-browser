@@ -1664,12 +1664,22 @@ impl Runtime {
             // Conversion can reenter script and change native access or live
             // collection support. Revalidate before selecting its checked store.
             self.validate_native_access(*handle, host)?;
-            if !host.named_units_prototype_first(*handle) {
+            let collection = host.named_units_prototype_first(*handle);
+            if !collection && !host.ordinary_integrity(*handle) {
                 return Err(Fault::new("Reflect.defineProperty native target definitions are not implemented."));
             }
             self.ensure_native_expando(*handle, host, false)?;
             let result = match key {
-                PropertyKey::String(name) => self.try_define_collection_scalar_property(*handle, name, descriptor, host)?,
+                PropertyKey::String(name) if collection => self.try_define_collection_scalar_property(*handle, name, descriptor, host)?,
+                PropertyKey::String(name) => {
+                    // Only proven ordinary native stores reach this path.
+                    // Retain the same protected-property and owner checks as
+                    // Object.defineProperty before using its typed outcome.
+                    let DescriptorTarget::Ordinary(object) = self.descriptor_target(target, &name, host)? else {
+                        return Err(Fault::new("Ordinary native descriptor backing is unavailable."));
+                    };
+                    self.try_define_data_property(object, name, descriptor, host)?
+                }
                 PropertyKey::StringUnits(units) => self.try_define_units_data_property(target, units, descriptor, host)?,
                 PropertyKey::Symbol(symbol) => {
                     let backing = self.symbol_backing(target, host)?.ok_or_else(|| Fault::new("Native collection backing is unavailable."))?;
