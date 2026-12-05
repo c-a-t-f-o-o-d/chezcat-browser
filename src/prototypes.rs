@@ -3315,6 +3315,9 @@ impl Runtime {
                 }
             }
             Builtin::ArrayMethod(method) => {
+                if method == "with" && !matches!(&this, Value::Object(_) | Value::Host(_)) {
+                    return self.array_with_nonarray_receiver(this, args, host);
+                }
                 if method == "toReversed" && !matches!(&this, Value::Object(_) | Value::Host(_)) {
                     return self.array_to_reversed_nonarray_receiver(this, host);
                 }

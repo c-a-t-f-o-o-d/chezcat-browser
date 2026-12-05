@@ -14997,3 +14997,9 @@ mod array_to_reversed_nonarray;
 #[cfg(test)]
 #[path = "array_to_reversed_nonarray_tests.rs"]
 mod array_to_reversed_nonarray_tests;
+
+#[path = "array_with_nonarray.rs"]
+mod array_with_nonarray;
+#[cfg(test)]
+#[path = "array_with_nonarray_tests.rs"]
+mod array_with_nonarray_tests;
