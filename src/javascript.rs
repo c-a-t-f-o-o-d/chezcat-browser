@@ -12,6 +12,8 @@ use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use work_attribution::Kind as WorkKind;
+#[path = "regexp_escape.rs"]
+mod regexp_escape;
 #[path = "math_sum.rs"]
 mod math_sum;
 #[path = "math_f16.rs"]
@@ -4203,6 +4205,7 @@ enum Builtin {
     JsonParse,
     JsonStringify,
     RegExp,
+    RegExpEscape,
     Error(&'static str),
     EncodeUri(bool),
     DecodeUri(bool),
@@ -10374,6 +10377,7 @@ impl Runtime {
                 | Builtin::FunctionMethod(_)
                 | Builtin::ArrayMethod(_)
                 | Builtin::RegExpMethod(_)
+                | Builtin::RegExpEscape
                 | Builtin::StringMethod(_)
                 | Builtin::StringFromCharCode
                 | Builtin::StringFromCodePoint
@@ -11062,6 +11066,7 @@ impl Runtime {
             | Builtin::FunctionMethod(_)
             | Builtin::ArrayMethod(_)
             | Builtin::RegExpMethod(_)
+            | Builtin::RegExpEscape
             | Builtin::StringMethod(_)
             | Builtin::StringFromCharCode
             | Builtin::StringFromCodePoint
