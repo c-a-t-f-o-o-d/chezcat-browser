@@ -137,6 +137,7 @@ pub(super) enum Field {
     TypedByteLength,
     TypedOffset,
     TypedBuffer,
+    TypedTag,
     ViewLength,
     ViewOffset,
     ViewBuffer,
@@ -296,6 +297,8 @@ impl Runtime {
     pub(super) fn initialize_binary(&mut self) -> Result<(), Fault> {
         let buffer = self.new_object(None)?;
         self.binary_roots.buffer = Some(buffer);
+        let tag = self.symbol_to_string_tag.expect("well-known symbols initialized");
+        self.store_symbol_property(buffer, tag, Value::String("ArrayBuffer".into()), Some((false, false, true)))?;
         let constructor = self.binary_constructor("ArrayBuffer", Constructor::Buffer, buffer)?;
         self.binary_roots.buffer_constructor = Some(constructor);
         let properties = self.ordinary_id(Ordinary::Function(constructor))?;
@@ -310,6 +313,10 @@ impl Runtime {
             self.binary_accessor(buffer, name, field)?;
         }
         let typed = self.new_object(None)?;
+        let Value::Function(tag_getter) = self.native_function(
+            Builtin::Binary(Op::Getter(Field::TypedTag)), "get [Symbol.toStringTag]",
+        )? else { unreachable!() };
+        self.store_symbol_accessor_property(typed, tag, super::Accessors { get: Some(tag_getter), set: None }, (false, true))?;
         let abstract_constructor = self.native_function(
             Builtin::Binary(Op::Constructor(Constructor::AbstractTyped)),
             "TypedArray",
@@ -408,6 +415,7 @@ impl Runtime {
         }
         let view = self.new_object(None)?;
         self.binary_roots.view = Some(view);
+        self.store_symbol_property(view, tag, Value::String("DataView".into()), Some((false, false, true)))?;
         self.binary_constructor("DataView", Constructor::View, view)?;
         for (name, field) in [
             ("byteLength", Field::ViewLength),
@@ -660,6 +668,17 @@ impl Runtime {
     }
     pub(super) fn binary_getter(&mut self, field: Field, receiver: Value) -> Result<Value, Fault> {
         self.step()?;
+        // Unlike the other binary getters, @@toStringTag returns undefined
+        // for every receiver without a genuine TypedArrayName internal slot.
+        if matches!(field, Field::TypedTag) {
+            let name = if let Value::Object(id) = receiver {
+                self.typed_view(id).map(|view| view.kind.name())
+            } else { None };
+            return match name {
+                Some(name) => self.checked_value(Value::String(name.into())),
+                None => Ok(Value::Undefined),
+            };
+        }
         let Value::Object(id) = receiver else {
             return Err(Fault::exception(
                 "TypeError",

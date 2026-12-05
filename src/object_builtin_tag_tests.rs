@@ -11,6 +11,27 @@ fn check(source: &str) {
 }
 
 #[test]
+fn object_builtin_tag_intrinsic_property_descriptors_and_typed_getter_identity() { check(r#"
+var s=Symbol.toStringTag;
+for(var pair of [[Symbol.prototype,'Symbol'],[ArrayBuffer.prototype,'ArrayBuffer'],[DataView.prototype,'DataView']]){var d=Object.getOwnPropertyDescriptor(pair[0],s);if(d.value!==pair[1]||d.writable||d.enumerable||!d.configurable||Object.hasOwn(d,'get'))throw 'constant tag descriptor';}
+var shared=Object.getPrototypeOf(Uint8Array.prototype),d=Object.getOwnPropertyDescriptor(shared,s),g=d.get;
+if(typeof g!=='function'||g.name!=='get [Symbol.toStringTag]'||g.length!==0||g.prototype!==undefined||d.set!==undefined||d.enumerable||!d.configurable||Object.hasOwn(d,'value')||g!==Object.getOwnPropertyDescriptor(shared,s).get)throw 'getter descriptor';
+var caught;try{new g();}catch(e){caught=e;}if(!(caught instanceof TypeError))throw 'getter constructor';
+var types=[Int8Array,Uint8Array,Uint8ClampedArray,Int16Array,Uint16Array,Int32Array,Uint32Array,Float16Array,Float32Array,Float64Array];
+for(var C of types){var a=new C(0);if(g.call(a)!==C.name||a[s]!==C.name||Object.hasOwn(C.prototype,s)||Object.prototype.toString.call(a)!=='[object '+C.name+']')throw 'typed name';}
+for(var value of [undefined,null,1,true,'s',BigInt(1),Symbol(),{},[],new ArrayBuffer(0),new DataView(new ArrayBuffer(0)),Uint8Array.prototype,Object.create(Uint8Array.prototype)])if(g.call(value)!==undefined)throw 'forged slot';
+var calls=0,p=new Proxy({},{get:function(){calls++;throw 'author lookup';}});if(g.call(p)!==undefined||calls)throw 'Proxy slot check';
+"#); }
+
+#[test]
+fn object_builtin_tag_typed_getter_deletion_and_override_are_observable() { check(r#"
+var s=Symbol.toStringTag,shared=Object.getPrototypeOf(Uint8Array.prototype),original=Object.getOwnPropertyDescriptor(shared,s),a=new Uint8Array(1),f=Object.prototype.toString;
+delete shared[s];if(a[s]!==undefined||f.call(a)!=='[object Object]')throw 'deleted getter';
+Object.defineProperty(shared,s,{get:function(){if(this!==a)throw 'receiver';return 'Replacement';},configurable:true});if(f.call(a)!=='[object Replacement]')throw 'inherited override';
+Object.defineProperty(shared,s,original);if(a[s]!=='Uint8Array'||f.call(a)!=='[object Uint8Array]')throw 'restored getter';
+"#); }
+
+#[test]
 fn object_builtin_tag_bigint_symbol_absent_nonstring_and_boxed_fallbacks() { check(r#"
 var f=Object.prototype.toString,s=Symbol.toStringTag,token=Symbol('x');
 if(f.call(token)!=='[object Symbol]'||f.call(BigInt(3))!=='[object BigInt]')throw 'default tags';
