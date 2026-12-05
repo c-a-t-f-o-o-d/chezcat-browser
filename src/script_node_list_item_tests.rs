@@ -1,5 +1,46 @@
 //! Canonical NodeList item bindings and real node reads.
 use super::*;
+
+#[test]
+fn node_list_integrity_work_deadline_refusal_and_copy_free_recovery(){
+ for expired in [false,true]{
+  let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var list=document.body.childNodes;");p.begin_job();
+  let before=(format!("{:?}",d.nodes),p.state.dom_commits);
+  if expired{p.state.execution_deadline=Some(Instant::now());}else{p.state.host_work=0;}
+  let error=p.runtime.execute("Object.isExtensible(list);",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap_err();
+  assert!(error.contains(if expired{"computation time"}else{"work"}),"{error}");assert_eq!((format!("{:?}",d.nodes),p.state.dom_commits),before);
+  p.state.execution_deadline=None;p.begin_job();p.state.copy_work=0;
+  let limit=p.state.retained_limit;p.state.retained_limit=p.state.retained;
+  run(&mut d,&mut f,&mut p,"if(!Object.isExtensible(list)||Object.isSealed(list)||Object.isFrozen(list))throw 'copy free recovery';");
+  p.state.retained_limit=limit;assert_eq!((format!("{:?}",d.nodes),p.state.dom_commits),before);
+ }
+}
+
+#[test]
+fn node_list_integrity_empty_live_and_static_refusal_preserves_membership(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var owner=document.implementation.createHTMLDocument('owner'),a=owner.createElement('p');
+var live=owner.body.childNodes,empty=owner.querySelectorAll('aside');owner.body.appendChild(a);var snapshot=owner.querySelectorAll('p');
+for(var list of [live,empty,snapshot,document.body.childNodes]){
+ if(!Object.isExtensible(list)||Object.isSealed(list)||Object.isFrozen(list))throw 'NodeList integrity queries';
+ for(var method of ['preventExtensions','seal','freeze']){var caught;try{Object[method](list);}catch(e){caught=e;}if(!(caught instanceof TypeError)||!Object.isExtensible(list)||Object.isSealed(list)||Object.isFrozen(list))throw 'NodeList integrity refusal';}
+}
+owner.body.removeChild(a);if(live.length!==0||snapshot.length!==1||snapshot.item(0)!==a||empty.length!==0)throw 'native live and static membership';
+owner.body.appendChild(a);if(live.item(0)!==a||snapshot.item(0)!==a)throw 'membership recovery';
+"#);}
+
+#[test]
+fn node_list_integrity_getter_free_refusal_and_actual_child_caller(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var list=document.body.childNodes,calls=0;
+Object.defineProperty(NodeList.prototype,Symbol.toPrimitive,{get:function(){calls++;throw 'coercion getter';},configurable:true});
+var frame=document.createElement('iframe');frame.hidden=true;document.body.appendChild(frame);var w=frame.contentWindow,query=w.Function('list','return Object.isExtensible(list);'),prevent=w.Function('list','return Object.preventExtensions(list);');
+if(!query(list))throw 'child query';var caught;try{prevent(list);}catch(e){caught=e;}if(!(caught instanceof w.TypeError)||calls)throw 'child native refusal';delete NodeList.prototype[Symbol.toPrimitive];
+"#);
+ p.set_location(&crate::navigation::address("https://foreign-node-list.test/source",&crate::navigation::Location::home()).unwrap());
+ for source in ["query(list);","prevent(list);"]{p.begin_job();let before=(format!("{:?}",d.nodes),p.state.dom_commits);let error=p.runtime.execute(source,&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap_err();assert!(error.contains("origin")||error.contains("Security"),"{error}");assert_eq!((format!("{:?}",d.nodes),p.state.dom_commits),before);}
+ p.set_location(&crate::navigation::address("https://node-item.test/source",&crate::navigation::Location::home()).unwrap());p.begin_job();run(&mut d,&mut f,&mut p,"if(!query(list)||calls)throw 'NodeList authority recovery';");
+}
 fn fixture()->(Document,Forms,Page){
     let mut doc=crate::html::parse("<!doctype html><html><body><p id=target>text</p></body></html>");doc.scripting_enabled=true;
     let mut forms=Forms::new(&doc);let mut page=Page::new();let location=crate::navigation::address("https://node-item.test/source",&crate::navigation::Location::home()).unwrap();page.set_location(&location);page.set_resource_base(&location);assert_eq!(page.start(&mut doc,&mut forms,&[]).errors,0);(doc,forms,page)

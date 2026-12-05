@@ -3480,7 +3480,7 @@ impl Host for Bridge<'_> {
         self.dataset_own_key_snapshot(object).map(Some)
     }
     fn unpreventable_extensions(&mut self,object:u32)->Result<bool,String>{
-        if self.collection_receiver(object){
+        if self.collection_receiver(object)||self.node_list_receiver(object){
             // Legacy collections stay extensible independently of live contents.
             // The runtime validates the captured native caller before this hook.
             script_text_content::deadline(self.state)?;
