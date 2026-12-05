@@ -82,6 +82,9 @@ mod proxy_copy_data_tests;
 #[path = "proxy_integrity_query_tests.rs"]
 mod proxy_integrity_query_tests;
 #[cfg(test)]
+#[path = "proxy_integrity_mutation_tests.rs"]
+mod proxy_integrity_mutation_tests;
+#[cfg(test)]
 #[path = "proxy_descriptor_map_tests.rs"]
 mod proxy_descriptor_map_tests;
 #[cfg(test)]
