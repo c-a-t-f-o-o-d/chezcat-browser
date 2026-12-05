@@ -893,10 +893,11 @@ impl Runtime {
             Op::Size(kind) => self.collection_size(this, kind),
             Op::ArrayIterator(mode) => {
                 match this {
-                    Value::Object(source)=>self.new_native_iterator(source,Family::Array,mode),
-                    Value::Host(handle)=>self.new_indexed_host_iterator(handle,mode,host),
-                    _=>Err(Fault::new("Array iterator methods currently require an ordinary object or approved native indexed collection.")),
-                }.map(Value::Object)
+                    Value::Object(source)=>self.new_native_iterator(source,Family::Array,mode).map(Value::Object),
+                    Value::Host(handle)=>self.new_indexed_host_iterator(handle,mode,host).map(Value::Object),
+                    Value::Function(_)=>Err(Fault::new("Array iterator methods currently require an ordinary object or approved native indexed collection.")),
+                    primitive=>self.array_iterator_primitive_receiver(primitive,mode),
+                }
             }
             Op::Next(family) => {
                 let Value::Object(id) = this else {
@@ -1256,3 +1257,7 @@ mod tests {
         assert_eq!(runtime.collection_entries, 0);
     }
 }
+
+#[cfg(test)]
+#[path = "array_iterator_primitive_tests.rs"]
+mod array_iterator_primitive_tests;
