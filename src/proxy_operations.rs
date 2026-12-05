@@ -32,10 +32,10 @@ impl Runtime {
         self.proxy_own_keys_result(proxy, None, host)
     }
 
-    pub(super) fn proxy_own_keys_result(&mut self, proxy: usize, symbols: Option<bool>, host: &mut dyn Host) -> Result<Value, Fault> {
+    pub(super) fn proxy_own_keys_result(&mut self, proxy: usize, filter_symbols: Option<bool>, host: &mut dyn Host) -> Result<Value, Fault> {
         self.with_proxy_operation(proxy, &Value::Object(proxy), None, |runtime, target, handler| {
             let Some(trap) = runtime.proxy_method(handler, "ownKeys", host)? else {
-                if let Some(symbols) = symbols {
+                if let Some(symbols) = filter_symbols {
                     let method = if symbols { "getOwnPropertySymbols" } else { "getOwnPropertyNames" };
                     return runtime.object_static(method, &[Value::Object(target)], host);
                 }
@@ -100,7 +100,7 @@ impl Runtime {
             }
             // Validate the complete list before the Object queries filter it.
             // Invalid entries or invariants cannot disappear with a key kind.
-            let selected = |key: &&PropertyKey| symbols.is_none_or(|symbols| symbols == matches!(key, PropertyKey::Symbol(_)));
+            let selected = |key: &&PropertyKey| filter_symbols.is_none_or(|symbols| symbols == matches!(key, PropertyKey::Symbol(_)));
             let result = runtime.new_object(Some(keys.iter().filter(selected).count()))?;
             runtime.push_transient_value(&Value::Object(result))?;
             for (index, key) in keys.iter().filter(selected).enumerate() {
