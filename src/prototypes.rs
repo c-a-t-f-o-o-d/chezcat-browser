@@ -3134,7 +3134,7 @@ impl Runtime {
                         "Array"
                     } else if object.regexp.is_some() {
                         "RegExp"
-                    } else if object.error_name.is_some() {
+                    } else if object.error_data {
                         "Error"
                     } else if Some(*id) == self.string_prototype {
                         "String"

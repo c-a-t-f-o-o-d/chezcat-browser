@@ -165,6 +165,9 @@ mod number_to_fixed_tests;
 #[cfg(test)]
 #[path = "error_is_error_tests.rs"]
 mod error_is_error_tests;
+#[cfg(test)]
+#[path = "error_data_tag_tests.rs"]
+mod error_data_tag_tests;
 #[path = "program_allocation.rs"]
 mod program_allocation;
 #[path="program_storage.rs"]
