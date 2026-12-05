@@ -30,6 +30,9 @@ mod string_trim_directional_tests;
 #[path = "string_relative_at_tests.rs"]
 mod string_relative_at_tests;
 #[cfg(test)]
+#[path = "string_from_code_point_tests.rs"]
+mod string_from_code_point_tests;
+#[cfg(test)]
 #[path = "property_key_proxy_tests.rs"]
 mod property_key_proxy_tests;
 #[cfg(test)]
@@ -4186,6 +4189,7 @@ enum Builtin {
     Array,
     String,
     StringFromCharCode,
+    StringFromCodePoint,
     Number,
     BigInt,
     BigIntMethod(bool),
@@ -10349,6 +10353,7 @@ impl Runtime {
                 | Builtin::RegExpMethod(_)
                 | Builtin::StringMethod(_)
                 | Builtin::StringFromCharCode
+                | Builtin::StringFromCodePoint
                 | Builtin::PrimitiveMethod(_, _)
                 | Builtin::BigIntMethod(_)
                 | Builtin::ErrorToString),
@@ -11029,6 +11034,7 @@ impl Runtime {
             | Builtin::RegExpMethod(_)
             | Builtin::StringMethod(_)
             | Builtin::StringFromCharCode
+            | Builtin::StringFromCodePoint
             | Builtin::PrimitiveMethod(_, _)
             | Builtin::BigIntMethod(_)
             | Builtin::ErrorToString => {

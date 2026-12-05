@@ -8,7 +8,7 @@ const MARKUP:&str=r#"<!doctype html><html><head><title>Code units ready</title>
 var round=0;
 document.getElementById('go').onclick=function(e){
 if(!e.isTrusted)throw 'native input';
-var key=round===0?String.fromCharCode(65,0xd800,66,0xd800):String.fromCharCode(65,0xdfff,66,0xd800),record={};record[key]=7;
+var unit=round===0?0xd800:0xdfff,key=String.fromCodePoint(65,unit,66,0xd800),record={};if(key!==String.fromCharCode(65,unit,66,0xd800)||String.fromCodePoint(0x1f600)!=='😀')throw 'exact code-point producer';record[key]=7;
 var parsed=JSON.parse(JSON.stringify(record)),symbol=Symbol('key');parsed[symbol]=9;Object.defineProperty(parsed,key,{enumerable:false});var keys=Reflect.ownKeys(parsed),actual=keys[0];if(keys.length!==2||keys[1]!==symbol)throw 'own key snapshot';
 if(actual!==key||parsed[actual]!==7)throw 'exact property key';
 var script=document.createElement('script');script.charset=actual;
