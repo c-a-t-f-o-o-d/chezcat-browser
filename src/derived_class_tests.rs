@@ -182,7 +182,7 @@ if(instance.value!==43||Object.getPrototypeOf(FromNullPrototype.prototype)!==nul
 
 #[test]
 fn derived_class_native_and_host_bases_remain_refused_without_native_operations() {
-    for base in ["Array","Object","AggregateError","Promise","NativeBase","HostObject"] {
+    for base in ["Array","Object","Promise","NativeBase","HostObject"] {
         let mut runtime=Runtime::for_test();let mut host=NoHost::default();
         runtime.define_host_constructor("NativeBase",71,"nativeBase").unwrap();
         runtime.define_global("HostObject",Value::Host(73)).unwrap();
@@ -193,6 +193,12 @@ fn derived_class_native_and_host_bases_remain_refused_without_native_operations(
         assert_eq!(runtime.binding_value(0,"body").unwrap().to_number(),0.0,"{base}");
         assert_eq!(runtime.binding_value(0,"after").unwrap().to_number(),0.0,"{base}");
     }
+    succeeds(r#"
+var body=0;class SupportedAggregate extends AggregateError {constructor(){body++;super([7],'many',{cause:9});}}
+if(body)throw 'eager constructor';var made=new SupportedAggregate();
+if(body!==1||!(made instanceof SupportedAggregate)||!(made instanceof AggregateError)||!Error.isError(made)||made.errors[0]!==7||made.cause!==9)throw 'supported aggregate construction';
+'ok';
+"#);
     let mut runtime=Runtime::for_test();let mut host=NoHost::default();
     runtime.define_host_constructor("NativeBase",71,"nativeBase").unwrap();
     assert!(runtime.execute("class Base{}class Child extends Base{}Object.setPrototypeOf(Child,NativeBase);new Child();",&mut host).is_err());
