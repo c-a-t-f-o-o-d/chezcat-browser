@@ -6,6 +6,13 @@ use super::{Fault, Host, Kind, Runtime, Value};
 #[path = "set_union_tests.rs"]
 mod tests;
 
+pub(super) struct SetRecord {
+    pub(super) object: Value,
+    pub(super) size: f64,
+    pub(super) has: Value,
+    pub(super) keys: Value,
+}
+
 impl Runtime {
     pub(super) fn set_union(&mut self, id: usize, other: &Value, host: &mut dyn Host) -> Result<Value, Fault> {
         let marker = self.inhibit_transient_collection();
@@ -14,23 +21,27 @@ impl Runtime {
         result
     }
 
-    fn set_union_unpublished(&mut self, id: usize, other: &Value, host: &mut dyn Host) -> Result<Value, Fault> {
+    pub(super) fn set_record(&mut self, other: &Value, host: &mut dyn Host) -> Result<SetRecord, Fault> {
         // Receiver brand was checked by the dispatcher before these reads.
         if !matches!(other, Value::Object(_) | Value::Function(_) | Value::Host(_)) {
-            return Err(Fault::exception("TypeError", "Set union input must be an object."));
+            return Err(Fault::exception("TypeError", "Set-like input must be an object."));
         }
         let raw = self.read_property(other, "size", host)?;
         let size = self.primitive_with_hint(raw, false, host)?.script_number()?;
-        if size.is_nan() { return Err(Fault::exception("TypeError", "Set union input size is NaN.")); }
-        if size.trunc() < 0.0 { return Err(Fault::exception("RangeError", "Set union input size is negative.")); }
-        // Union validates both methods in GetSetRecord order, but never calls
-        // has or branches on size. Other algebra operations remain separate.
+        if size.is_nan() { return Err(Fault::exception("TypeError", "Set-like input size is NaN.")); }
+        let size = size.trunc();
+        if size < 0.0 { return Err(Fault::exception("RangeError", "Set-like input size is negative.")); }
         let has = self.read_property(other, "has", host)?;
-        if !matches!(has, Value::Function(_)) { return Err(Fault::exception("TypeError", "Set union input has is not callable.")); }
+        if !matches!(has, Value::Function(_)) { return Err(Fault::exception("TypeError", "Set-like input has is not callable.")); }
         let keys = self.read_property(other, "keys", host)?;
-        if !matches!(keys, Value::Function(_)) { return Err(Fault::exception("TypeError", "Set union input keys is not callable.")); }
-        let source = self.copy_value(other)?;
-        let mut iterator = self.iterator_from_method(source, keys, host)?;
+        if !matches!(keys, Value::Function(_)) { return Err(Fault::exception("TypeError", "Set-like input keys is not callable.")); }
+        Ok(SetRecord { object: self.copy_value(other)?, size, has, keys })
+    }
+
+    fn set_union_unpublished(&mut self, id: usize, other: &Value, host: &mut dyn Host) -> Result<Value, Fault> {
+        let record = self.set_record(other, host)?;
+        // Union validates has and size, but uses only the keys iterator.
+        let mut iterator = self.iterator_from_method(record.object, record.keys, host)?;
         // keys() and its iterator's next getter can mutate the receiver. Copy
         // only after acquisition; later next() calls do not alter this copy.
         let Value::Object(result) = self.construct_collection(Kind::Set, &[], None, host)? else { unreachable!() };
