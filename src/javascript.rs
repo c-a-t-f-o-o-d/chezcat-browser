@@ -4230,6 +4230,7 @@ enum Builtin {
     RegExpEscape,
     Error(&'static str),
     ErrorIsError,
+    LegacyEscape(bool),
     EncodeUri(bool),
     DecodeUri(bool),
     Base64(bool),
@@ -4775,6 +4776,8 @@ impl Runtime {
             ("URIError", Builtin::Error("URIError")),
             ("encodeURIComponent", Builtin::EncodeUri(true)),
             ("decodeURIComponent", Builtin::DecodeUri(true)),
+            ("escape", Builtin::LegacyEscape(true)),
+            ("unescape", Builtin::LegacyEscape(false)),
             ("encodeURI", Builtin::EncodeUri(false)),
             ("decodeURI", Builtin::DecodeUri(false)),
             ("atob", Builtin::Base64(false)),
@@ -10995,6 +10998,12 @@ impl Runtime {
                 }
                 self.regexp_factory(args)
             }
+            Builtin::LegacyEscape(encode) => {
+                let value = self.copy_value(value)?;
+                let value = self.primitive_with_hint(value, true, host)?;
+                let value = if value.is_string() { value } else { Value::String(value.script_text()?) };
+                self.legacy_escape_value(&value, encode)
+            }
             Builtin::EncodeUri(component) => {
                 let value = self.copy_value(value)?;
                 let value = self.primitive_with_hint(value, true, host)?;
@@ -14792,3 +14801,9 @@ mod math_variadic;
 #[cfg(test)]
 #[path = "math_variadic_tests.rs"]
 mod math_variadic_tests;
+
+#[path = "legacy_escape.rs"]
+mod legacy_escape;
+#[cfg(test)]
+#[path = "legacy_escape_tests.rs"]
+mod legacy_escape_tests;
