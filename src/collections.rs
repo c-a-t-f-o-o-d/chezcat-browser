@@ -19,6 +19,8 @@ mod map_get_or_insert;
 mod set_union;
 #[path = "set_intersection.rs"]
 mod set_intersection;
+#[path = "set_difference.rs"]
+mod set_difference;
 pub(super) use weak_map::WeakKey;
 #[cfg(test)]
 #[path = "weak_map_api_tests.rs"]
@@ -322,7 +324,7 @@ impl Runtime {
                     )?;
                 }
             } else {
-                for name in ["add", "union", "intersection"] {
+                for name in ["add", "union", "intersection", "difference"] {
                     self.prototype_method(prototype, name, Builtin::Collection(Op::Method(kind, name)))?;
                 }
                 let values = self.get_property(prototype, "values")?;
@@ -923,6 +925,7 @@ impl Runtime {
                 match method {
                     "union" if kind == Kind::Set => self.set_union(id, key, host),
                     "intersection" if kind == Kind::Set => self.set_intersection(id, key, host),
+                    "difference" if kind == Kind::Set => self.set_difference(id, key, host),
                     "getOrInsert" | "getOrInsertComputed" if kind == Kind::Map => {
                         self.map_get_or_insert(id, key, args.get(1).unwrap_or(&Value::Undefined), method == "getOrInsertComputed", host)
                     }
