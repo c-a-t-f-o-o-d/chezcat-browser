@@ -966,17 +966,8 @@ impl Runtime {
                     runtime.push_transient_value(&Value::Symbol(*symbol))?;
                 }
             }
-            runtime.proxy_descriptor_forward(handler, "ownKeys", host)?;
-            let strings = runtime.own_string_keys(target, false)?;
-            let symbols = runtime.own_symbol_keys(target, false)?;
-            strings.len().checked_add(symbols.len())
-                .filter(|&count| count <= runtime.limits.heap.object_properties)
-                .ok_or_else(|| Fault::new("Proxy copy snapshot exceeds the property enumeration allowance."))?;
-            for &symbol in &symbols {
-                runtime.push_transient_value(&Value::Symbol(symbol))?;
-            }
-            for key in strings.into_iter().map(StringKey::into_property_key)
-                .chain(symbols.into_iter().map(PropertyKey::Symbol)) {
+            let keys = runtime.proxy_enumeration_own_keys(target, handler, host)?;
+            for key in keys {
                 runtime.step()?;
                 if excluded.contains(&key) {
                     continue;
