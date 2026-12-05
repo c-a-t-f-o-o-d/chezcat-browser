@@ -2,6 +2,17 @@
 use super::*;
 
 #[test]
+fn reflect_prototype_native_identity_and_actual_child_origin(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var list=document.body.childNodes,collection=document.body.children;
+if(Reflect.getPrototypeOf(list)!==NodeList.prototype||Reflect.getPrototypeOf(collection)!==HTMLCollection.prototype)throw 'native prototype';
+var frame=document.createElement('iframe');frame.hidden=true;document.body.appendChild(frame);var w=frame.contentWindow,query=w.Function('list','return Reflect.getPrototypeOf(list);'),expected=Object.getPrototypeOf(list);if(query(list)!==expected)throw 'child native prototype';
+"#);
+ p.set_location(&crate::navigation::address("https://foreign-node-list.test/source",&crate::navigation::Location::home()).unwrap());p.begin_job();let before=(format!("{:?}",d.nodes),p.state.dom_commits);let error=p.runtime.execute("query(list);",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap_err();assert!(error.contains("origin")||error.contains("Security"),"{error}");assert_eq!((format!("{:?}",d.nodes),p.state.dom_commits),before);
+ p.set_location(&crate::navigation::address("https://node-item.test/source",&crate::navigation::Location::home()).unwrap());p.begin_job();run(&mut d,&mut f,&mut p,"if(query(list)!==expected)throw 'native prototype recovery';");
+}
+
+#[test]
 fn reflect_prevention_native_legacy_false_and_actual_child_origin(){
  let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
 var lists=[document.body.childNodes,document.body.children,document.getElementById('target').dataset];
