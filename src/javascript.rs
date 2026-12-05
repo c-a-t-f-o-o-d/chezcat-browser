@@ -10837,40 +10837,6 @@ impl Runtime {
         }
     }
 
-    fn decode_uri(&mut self, text: &str, component: bool) -> Result<Value, Fault> {
-        self.work(text.len())?;
-        let mut output = Vec::with_capacity(text.len());
-        let bytes = text.as_bytes();
-        let mut at = 0;
-        while at < bytes.len() {
-            self.step()?;
-            if bytes[at] == b'%' {
-                let Some(pair) = bytes.get(at + 1..at + 3) else {
-                    return Err(Fault::exception("URIError", "Malformed URI escape."));
-                };
-                let Some(high) = char::from(pair[0]).to_digit(16) else {
-                    return Err(Fault::exception("URIError", "Malformed URI escape."));
-                };
-                let Some(low) = char::from(pair[1]).to_digit(16) else {
-                    return Err(Fault::exception("URIError", "Malformed URI escape."));
-                };
-                let byte = (high * 16 + low) as u8;
-                if !component && b";/?:@&=+$,#".contains(&byte) {
-                    output.extend_from_slice(&bytes[at..at + 3]);
-                } else {
-                    output.push(byte);
-                }
-                at += 3;
-            } else {
-                output.push(bytes[at]);
-                at += 1;
-            }
-        }
-        let decoded = String::from_utf8(output)
-            .map_err(|_| Fault::exception("URIError", "URI escapes are not valid UTF-8."))?;
-        self.checked_value(Value::String(decoded))
-    }
-
     fn math_builtin(
         &mut self,
         name: &str,
@@ -11068,7 +11034,8 @@ impl Runtime {
             Builtin::DecodeUri(component) => {
                 let value = self.copy_value(value)?;
                 let value = self.primitive_with_hint(value, true, host)?;
-                self.decode_uri(&value.script_text()?, component)
+                let value = if value.is_string() { value } else { Value::String(value.script_text()?) };
+                self.decode_uri_value(&value, component)
             }
             Builtin::Base64(encode) => self.base64_builtin(encode, args, host),
             Builtin::Error(kind) => self.construct_error(kind, args, None, host),
@@ -14817,3 +14784,9 @@ mod uri_encode;
 #[cfg(test)]
 #[path = "uri_encode_tests.rs"]
 mod uri_encode_tests;
+
+#[path = "uri_decode.rs"]
+mod uri_decode;
+#[cfg(test)]
+#[path = "uri_decode_tests.rs"]
+mod uri_decode_tests;
