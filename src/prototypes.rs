@@ -951,6 +951,43 @@ impl Runtime {
         self.ordinary_required(value).map(Some)
     }
 
+    fn assign_proxy_source(
+        &mut self,
+        to: &Value,
+        proxy: usize,
+        host: &mut dyn Host,
+    ) -> Result<(), Fault> {
+        self.with_proxy_operation(proxy, to, None, |runtime, target, handler| {
+            runtime.proxy_descriptor_forward(handler, "ownKeys", host)?;
+            let strings = runtime.own_string_keys(target, false)?;
+            let symbols = runtime.own_symbol_keys(target, false)?;
+            strings.len().checked_add(symbols.len())
+                .filter(|&count| count <= runtime.limits.heap.object_properties)
+                .ok_or_else(|| Fault::new("Proxy assignment snapshot exceeds the property enumeration allowance."))?;
+            for &symbol in &symbols {
+                runtime.push_transient_value(&Value::Symbol(symbol))?;
+            }
+            for key in strings.into_iter().map(StringKey::into_property_key)
+                .chain(symbols.into_iter().map(PropertyKey::Symbol)) {
+                runtime.step()?;
+                let enumerable = runtime.proxy_own_property(
+                    proxy, &key, OwnPropertyQuery::Enumerable, host,
+                )?;
+                if !matches!(enumerable, Value::Bool(true)) {
+                    continue;
+                }
+                let value = runtime.read_reference(&key.clone().reference(Value::Object(proxy)), host)?;
+                // Object.assign requires Set(..., true), even in a sloppy caller.
+                let previous_strict = runtime.strict;
+                runtime.strict = true;
+                let result = runtime.write_reference(key.reference(to.clone()), value, host);
+                runtime.strict = previous_strict;
+                result?;
+            }
+            Ok(())
+        })
+    }
+
     fn proxy_own_descriptors(
         &mut self,
         proxy: usize,
@@ -2329,6 +2366,12 @@ impl Runtime {
                     self.ordinary_required(first)?;
                 }
                 for source in args.get(1..).unwrap_or(&[]) {
+                    if let Value::Object(proxy) = source {
+                        if self.object(*proxy)?.proxy.is_some() {
+                            self.assign_proxy_source(first, *proxy, host)?;
+                            continue;
+                        }
+                    }
                     let boxed_source;
                     let source = if source.is_string() {
                         let value = self.copy_value(source)?;
