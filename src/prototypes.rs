@@ -1481,16 +1481,20 @@ impl Runtime {
     }
 
     fn define_collection_scalar_property(&mut self,handle:u32,name:String,descriptor:PropertyDescriptor,host:&mut dyn Host)->Result<(),Fault>{
+        self.try_define_collection_scalar_property(handle,name,descriptor,host)?.or_throw()
+    }
+
+    fn try_define_collection_scalar_property(&mut self,handle:u32,name:String,descriptor:PropertyDescriptor,host:&mut dyn Host)->Result<PropertyDefinition,Fault>{
         self.property_name(&name)?;
         let backing=self.symbol_backing(&Value::Host(handle),host)?.ok_or_else(||Fault::new("Native collection backing is unavailable."))?;
         if super::property_index(&name).is_some(){
-            return Err(Fault::exception("TypeError","A collection index cannot be defined without an indexed setter."));
+            return Ok(PropertyDefinition::Refused("A collection index cannot be defined without an indexed setter."));
         }
         let id=self.ordinary_id(backing)?;
         if !self.owns_property(id,&name)? && !matches!(self.collection_scalar_native(handle,&name,host)?,Value::Undefined){
-            return Err(Fault::exception("TypeError","A supported collection name cannot be defined without a named setter."));
+            return Ok(PropertyDefinition::Refused("A supported collection name cannot be defined without a named setter."));
         }
-        self.define_stored_property(id,PropertyKey::String(name),descriptor)
+        self.try_define_stored_property(id,PropertyKey::String(name),descriptor)
     }
 
     fn collection_units_own(
@@ -1656,10 +1660,24 @@ impl Runtime {
         let key = self.property_key(key, host)?;
         let descriptor = self.ordinary_required(args.get(2).unwrap_or(&Value::Undefined))?;
         let descriptor = self.property_descriptor(descriptor, host)?;
-        // Native setters do not yet expose a nonthrowing internal definition
-        // outcome. Preserve their authority checks and explicit subset boundary.
-        if matches!(target, Value::Host(_)) {
-            return Err(Fault::new("Reflect.defineProperty native target definitions are not implemented."));
+        if let Value::Host(handle) = target {
+            // Conversion can reenter script and change native access or live
+            // collection support. Revalidate before selecting its checked store.
+            self.validate_native_access(*handle, host)?;
+            if !host.named_units_prototype_first(*handle) {
+                return Err(Fault::new("Reflect.defineProperty native target definitions are not implemented."));
+            }
+            self.ensure_native_expando(*handle, host, false)?;
+            let result = match key {
+                PropertyKey::String(name) => self.try_define_collection_scalar_property(*handle, name, descriptor, host)?,
+                PropertyKey::StringUnits(units) => self.try_define_units_data_property(target, units, descriptor, host)?,
+                PropertyKey::Symbol(symbol) => {
+                    let backing = self.symbol_backing(target, host)?.ok_or_else(|| Fault::new("Native collection backing is unavailable."))?;
+                    let id = self.ordinary_id(backing)?;
+                    self.try_define_stored_property(id, PropertyKey::Symbol(symbol), descriptor)?
+                }
+            };
+            return Ok(Value::Bool(matches!(result, PropertyDefinition::Defined)));
         }
         let object = self.ordinary_required(target)?;
         let id = self.ordinary_id(object)?;
@@ -1732,21 +1750,31 @@ impl Runtime {
         descriptor: PropertyDescriptor,
         host: &mut dyn Host,
     ) -> Result<(), Fault> {
+        self.try_define_units_data_property(target, units, descriptor, host)?.or_throw()
+    }
+
+    fn try_define_units_data_property(
+        &mut self,
+        target: &Value,
+        units: Vec<u16>,
+        descriptor: PropertyDescriptor,
+        host: &mut dyn Host,
+    ) -> Result<PropertyDefinition, Fault> {
         self.property_name_units(&units)?;
         let object = self.symbol_backing(target, host)?.ok_or_else(|| {
             Fault::new("UTF-16 properties of this native object are not implemented.")
         })?;
         let id = self.ordinary_id(object)?;
         if self.object(id)?.proxy.is_some() {
-            return self.define_proxy_property_forwarded(id, PropertyKey::StringUnits(units), descriptor, host);
+            return self.try_define_proxy_property_forwarded(id, PropertyKey::StringUnits(units), descriptor, host);
         }
         if let Value::Host(handle)=target {
             if host.named_units_prototype_first(*handle) && !self.owns_units_property(id,&units)?
                 && self.native_named_units_supported(*handle,&units,host)? {
-                return Err(Fault::exception("TypeError","A supported collection name cannot be defined without a named setter."));
+                return Ok(PropertyDefinition::Refused("A supported collection name cannot be defined without a named setter."));
             }
         }
-        self.define_stored_property(id, PropertyKey::StringUnits(units), descriptor)
+        self.try_define_stored_property(id, PropertyKey::StringUnits(units), descriptor)
     }
 
     fn property_descriptor(
