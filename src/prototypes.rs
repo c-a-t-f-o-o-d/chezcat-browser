@@ -3315,6 +3315,9 @@ impl Runtime {
                 }
             }
             Builtin::ArrayMethod(method) => {
+                if method == "some" && matches!(&this, Value::Function(_)) {
+                    return self.array_some_function_receiver(this, args, host);
+                }
                 if method == "some" && !matches!(&this, Value::Object(_) | Value::Function(_) | Value::Host(_)) {
                     return self.array_some_primitive_receiver(this, args, host);
                 }

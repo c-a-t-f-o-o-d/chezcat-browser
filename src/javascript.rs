@@ -14863,6 +14863,11 @@ mod array_every_primitive;
 mod array_every_function;
 #[path = "array_some_primitive.rs"]
 mod array_some_primitive;
+#[path = "array_some_function.rs"]
+mod array_some_function;
+#[cfg(test)]
+#[path = "array_some_function_tests.rs"]
+mod array_some_function_tests;
 #[cfg(test)]
 #[path = "array_some_primitive_tests.rs"]
 mod array_some_primitive_tests;
