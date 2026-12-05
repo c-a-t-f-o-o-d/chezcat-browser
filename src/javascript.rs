@@ -11136,21 +11136,7 @@ impl Runtime {
             Builtin::BigIntWidth(signed) => self.big_int_width(signed, args, host),
             Builtin::IsFinite => Ok(Value::Bool(self.binary_number(value, host)?.is_finite())),
             Builtin::IsNaN => Ok(Value::Bool(self.binary_number(value, host)?.is_nan())),
-            Builtin::ParseFloat => {
-                let value = self.copy_value(value)?;
-                let text = self.primitive_with_hint(value, true, host)?.script_text()?;
-                let text = text.trim_start_matches(js_space);
-                let number = if text.starts_with("Infinity") || text.starts_with("+Infinity") {
-                    f64::INFINITY
-                } else if text.starts_with("-Infinity") {
-                    f64::NEG_INFINITY
-                } else {
-                    decimal_end(text.as_bytes(), true)
-                        .and_then(|end| text[..end].parse::<f64>().ok())
-                        .unwrap_or(f64::NAN)
-                };
-                Ok(Value::Number(number))
-            }
+            Builtin::ParseFloat => self.parse_float_value(value,host),
             Builtin::ParseInt => {
                 let value = self.copy_value(value)?;
                 let text = self.primitive_with_hint(value, true, host)?.script_text()?;
@@ -14867,3 +14853,10 @@ mod object_tag_output_tests;
 #[cfg(test)]
 #[path = "string_predicate_utf16_tests.rs"]
 mod string_predicate_utf16_tests;
+
+#[path = "parse_float.rs"]
+mod parse_float;
+
+#[cfg(test)]
+#[path = "parse_float_tests.rs"]
+mod parse_float_tests;
