@@ -473,6 +473,8 @@ impl Runtime {
         let regexp = self.new_object(None)?;
         self.regexp_prototype = Some(regexp);
         self.constructor_prototype("RegExp", Value::Object(regexp))?;
+        let regexp_constructor = self.ordinary_id(Ordinary::Function(self.regexp_constructor.unwrap()))?;
+        self.prototype_method(regexp_constructor, "escape", Builtin::RegExpEscape)?;
         for name in ["test", "exec", "toString"] {
             self.prototype_method(regexp, name, Builtin::RegExpMethod(name))?;
         }
@@ -3341,6 +3343,7 @@ impl Runtime {
                     self.array_method(id, method, args, host)
                 }
             }
+            Builtin::RegExpEscape => self.regexp_escape_value(args.first().unwrap_or(&Value::Undefined)),
             Builtin::RegExpMethod(method) => {
                 let Value::Object(id) = this else {
                     return Err(Fault::exception(
