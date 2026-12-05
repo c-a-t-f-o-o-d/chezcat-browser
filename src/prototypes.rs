@@ -3315,6 +3315,9 @@ impl Runtime {
                 }
             }
             Builtin::ArrayMethod(method) => {
+                if method == "toSorted" && !matches!(&this, Value::Object(_) | Value::Host(_)) {
+                    return self.array_to_sorted_nonarray_receiver(this, args, host);
+                }
                 if method == "toSpliced" && !matches!(&this, Value::Object(_) | Value::Host(_)) {
                     return self.array_to_spliced_nonarray_receiver(this, args, host);
                 }
