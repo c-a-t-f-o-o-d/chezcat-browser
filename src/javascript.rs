@@ -14932,6 +14932,11 @@ mod array_reverse_function;
 #[path = "array_reverse_function_tests.rs"]
 mod array_reverse_function_tests;
 
+#[path = "array_pop_primitive.rs"]
+mod array_pop_primitive;
+#[cfg(test)]
+#[path = "array_pop_primitive_tests.rs"]
+mod array_pop_primitive_tests;
 #[path = "array_pop_function.rs"]
 mod array_pop_function;
 #[cfg(test)]
