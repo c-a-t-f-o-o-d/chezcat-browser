@@ -14846,3 +14846,9 @@ mod array_at_receiver;
 #[cfg(test)]
 #[path = "array_at_receiver_tests.rs"]
 mod array_at_receiver_tests;
+
+#[path = "array_search_receiver.rs"]
+mod array_search_receiver;
+#[cfg(test)]
+#[path = "array_search_receiver_tests.rs"]
+mod array_search_receiver_tests;

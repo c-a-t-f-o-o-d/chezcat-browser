@@ -3315,6 +3315,9 @@ impl Runtime {
                 }
             }
             Builtin::ArrayMethod(method) => {
+                if matches!(method, "includes" | "indexOf" | "lastIndexOf") && !matches!(&this, Value::Object(_) | Value::Host(_)) {
+                    return self.array_search_non_array_receiver(this, method, args, host);
+                }
                 if method == "at" && !matches!(&this, Value::Object(_) | Value::Host(_)) {
                     return self.array_at_non_array_receiver(this, args, host);
                 }
