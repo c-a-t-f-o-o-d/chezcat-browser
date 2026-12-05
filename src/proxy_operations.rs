@@ -327,7 +327,7 @@ impl Runtime {
         operation: &str,
     ) -> Result<(), Fault> {
         if let Some(data) = self.object(id)?.proxy {
-            if matches!(data, proxy_objects::ProxyData::Revoked) {
+            if matches!(data, super::proxy_objects::ProxyData::Revoked) {
                 return Err(Fault::exception("TypeError", "Proxy has been revoked."));
             }
             return Err(Fault::new(format!("Proxy {operation} is not implemented.")));
