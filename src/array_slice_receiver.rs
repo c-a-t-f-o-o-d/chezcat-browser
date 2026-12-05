@@ -1,13 +1,13 @@
-//! Original primitive receivers for borrowed Array.prototype.slice.
+//! Original primitive and Function receivers for borrowed Array.prototype.slice.
 //! https://262.ecma-international.org/17.0/index.html#sec-array.prototype.slice
 use super::{Fault, Host, PropertyKey, Runtime, Value};
 
 impl Runtime {
-    pub(super) fn array_slice_primitive_receiver(&mut self, this: Value, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
+    pub(super) fn array_slice_non_array_receiver(&mut self, this: Value, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
         if matches!(this, Value::Null | Value::Undefined) {
             return Err(Fault::exception("TypeError", "Array.prototype.slice requires a non-null receiver."));
         }
-        let receiver = self.box_primitive(this)?;
+        let receiver = if matches!(&this, Value::Function(_)) { this } else { self.box_primitive(this)? };
         let marker = self.root_marker();
         let result = (|| {
             self.push_transient_value(&receiver)?;
@@ -17,7 +17,7 @@ impl Runtime {
             }
             let start = self.binary_relative(args.first(), length, 0, host)?;
             let end = self.binary_relative(args.get(1), length, length, host)?;
-            // A primitive wrapper is not an Array: no constructor/species read.
+            // A primitive wrapper or Function is not an Array: no constructor/species read.
             let output = Value::Object(self.new_object(Some(end.saturating_sub(start)))?);
             self.push_transient_value(&output)?;
             for index in start..end {

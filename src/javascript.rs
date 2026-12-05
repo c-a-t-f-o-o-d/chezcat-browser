@@ -14831,8 +14831,12 @@ mod array_join_function;
 #[path = "array_join_function_tests.rs"]
 mod array_join_function_tests;
 
-#[path = "array_slice_primitive.rs"]
-mod array_slice_primitive;
+#[path = "array_slice_receiver.rs"]
+mod array_slice_receiver;
 #[cfg(test)]
 #[path = "array_slice_primitive_tests.rs"]
 mod array_slice_primitive_tests;
+
+#[cfg(test)]
+#[path = "array_slice_function_tests.rs"]
+mod array_slice_function_tests;

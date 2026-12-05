@@ -3331,8 +3331,8 @@ impl Runtime {
                     }
                 }
                 if method=="slice" {
-                    if !matches!(&this, Value::Object(_) | Value::Function(_) | Value::Host(_)) {
-                        return self.array_slice_primitive_receiver(this, args, host);
+                    if !matches!(&this, Value::Object(_) | Value::Host(_)) {
+                        return self.array_slice_non_array_receiver(this, args, host);
                     }
                     if matches!(this, Value::Null | Value::Undefined) {
                         return Err(Fault::exception("TypeError", "Array.prototype.slice requires a non-null receiver."));
