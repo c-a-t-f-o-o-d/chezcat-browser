@@ -19,8 +19,8 @@ pub(super) struct ProxyForIn {
     visited: HashSet<StringKey>,
 }
 impl ProxyForIn {
-    pub(super) fn new(proxy: usize) -> Self {
-        Self { object: Some(Ordinary::Object(proxy)), keys: None, visited: HashSet::new() }
+    pub(super) fn new(object: Ordinary) -> Self {
+        Self { object: Some(object), keys: None, visited: HashSet::new() }
     }
 }
 
@@ -61,6 +61,19 @@ impl PropertyDescriptor {
 }
 
 impl Runtime {
+    // Inspect only stored ordinary links. A Proxy's live methods are deferred
+    // until iteration reaches it; an early break must not invoke its traps.
+    pub(super) fn for_in_has_proxy(&mut self, object: Ordinary) -> Result<bool, Fault> {
+        let mut current = Some(object);
+        while let Some(object) = current {
+            self.step()?;
+            let id = self.ordinary_id(object)?;
+            if self.object(id)?.proxy.is_some() { return Ok(true); }
+            current = self.objects[id].prototype;
+        }
+        Ok(false)
+    }
+
     // https://262.ecma-international.org/17.0/#sec-%foriniteratorprototype%.next
     // The enclosing loop retains its existing transient-collection inhibition.
     // Query each descriptor only when reached, and the prototype after its keys.
