@@ -1105,6 +1105,7 @@ impl Runtime {
         value: Value,
         writer: &mut Writer,
         listed: bool,
+        host: &mut dyn Host,
     ) -> Result<(), Fault> {
         self.step()?;
         let Writer { output, frames, ancestors } = writer;
@@ -1144,7 +1145,7 @@ impl Runtime {
                 } else {
                     // JSON visits enumerable string keys only. Symbol-keyed
                     // properties are not read, even when their values cycle.
-                    let keys = self.enumerable_keys(id)?;
+                    let keys = self.enumerable_keys_with_host(id, host)?;
                     scratch_bytes = scratch_bytes.saturating_add(key_storage(&keys));
                     Entries::Object(keys.into_iter())
                 };
@@ -1346,7 +1347,7 @@ impl Runtime {
             return Ok(Value::Undefined);
         }
         let mut writer = Writer::default();
-        self.json_write_value(value, &mut writer, property_list.is_some())?;
+        self.json_write_value(value, &mut writer, property_list.is_some(), host)?;
         while let Some(mut frame) = writer.frames.pop() {
             let output = &mut writer.output;
             self.step()?;
@@ -1395,7 +1396,7 @@ impl Runtime {
                     output.append_scalar(self, if gap.is_empty() { ":" } else { ": " })?;
                 }
                 writer.frames.push(frame);
-                self.json_write_value(value, &mut writer, property_list.is_some())?;
+                self.json_write_value(value, &mut writer, property_list.is_some(), host)?;
             } else {
                 if frame.wrote {
                     self.json_indent(output, &gap, writer.frames.len())?;
