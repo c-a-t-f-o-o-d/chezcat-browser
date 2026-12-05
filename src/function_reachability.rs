@@ -1085,3 +1085,14 @@ fn candidate_tagging_observes_successful_writes_without_reconverting_keys_or_rep
     runtime.execute("var symbol=Symbol('slot'),holder={};holder[symbol]=function(){return 31;};if(holder[symbol]()!==31)throw 'symbol';0;", &mut NoHost).unwrap();
     assert_eq!(runtime.object_assigned_closures.len(), 2);
 }
+
+#[test]
+fn proxy_error_endpoint_record_edges_retain_error_targets_handlers_and_callbacks(){
+    struct NoHost;
+    impl Host for NoHost {
+        fn get(&mut self, _: u32, _: &str) -> Result<Value,String> { panic!("unexpected native read") }
+        fn set(&mut self, _: u32, _: &str, _: Value) -> Result<(),String> { panic!("unexpected native write") }
+        fn call(&mut self, _: u32, _: &str, _: &[Value]) -> Result<Value,String> { panic!("unexpected native call") }
+    }
+    let mut r=Runtime::for_capacity_test();r.execute("var target=new Error(),handler=new TypeError(),proxy;target.callback=function(){return 71;};handler.get=function(){return 73;};",&mut NoHost).unwrap();let target=r.environment(r.global_environment).bindings["target"].value.clone().unwrap();let handler=r.environment(r.global_environment).bindings["handler"].value.clone().unwrap();let (Value::Object(t),Value::Object(h))=(&target,&handler)else{panic!("endpoints")};let t=*t;let h=*h;let Value::Function(callback)=r.get_property_with_host(t,"callback",&mut NoHost).unwrap()else{panic!("callback")};let Value::Function(trap)=r.get_property_with_host(h,"get",&mut NoHost).unwrap()else{panic!("trap")};let proxy=r.new_ordinary_proxy(&target,&handler).unwrap();let Value::Object(p)=proxy else{panic!("proxy")};assert_eq!(r.objects[p].proxy,Some(proxy_objects::ProxyData{target:t,handler:h}));assert!(!r.objects[p].error_data&&r.objects[t].error_data&&r.objects[h].error_data);r.store_binding(r.global_environment,"proxy",proxy,false).unwrap();r.execute("target=null;handler=null;",&mut NoHost).unwrap();for graph in [r.mark_root_graph(&[],true,true).unwrap(),r.mark_scope_candidate_comparison(true).unwrap(),r.mark_persistent_functions(&[],true).unwrap()]{assert!(graph.objects[p]&&graph.objects[t]&&graph.objects[h]);assert!(graph.functions[callback]&&graph.functions[trap]);}r.execute("if(proxy.anything!==73||Error.isError(proxy))throw 'retained proxy';",&mut NoHost).unwrap();assert!(r.transient_registration_is_empty());
+}
