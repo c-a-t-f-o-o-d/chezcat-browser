@@ -19,6 +19,7 @@ impl Runtime {
         self.prototype_method(object, "set", Builtin::ReflectSet)?;
         self.prototype_method(object, "ownKeys", Builtin::ReflectOwnKeys)?;
         self.prototype_method(object, "isExtensible", Builtin::ReflectIsExtensible)?;
+        self.prototype_method(object, "preventExtensions", Builtin::ReflectPreventExtensions)?;
         let tag = self
             .symbol_to_string_tag
             .expect("initialized well-known symbols");
@@ -36,6 +37,29 @@ impl Runtime {
             false,
         )?;
         Ok(())
+    }
+
+    pub(super) fn reflect_prevent_extensions(&mut self,args:&[Value],host:&mut dyn Host)->Result<Value,Fault> {
+        let target=args.first().unwrap_or(&Value::Undefined);
+        match target {
+            Value::Object(id)=>{
+                if self.object(*id)?.proxy.is_some(){return self.proxy_prevent_extensions(*id,target,host).map(Value::Bool);}
+                if self.object(*id)?.window_named_properties{return Ok(Value::Bool(false));}
+            }
+            Value::Function(_)=>{}
+            Value::Host(handle)=>{
+                self.validate_native_access(*handle,host)?;
+                if host.unpreventable_extensions(*handle).map_err(Fault::new)?{return Ok(Value::Bool(false));}
+                if !host.ordinary_integrity(*handle){return Err(Fault::new("Native host object integrity cannot be inspected or changed."));}
+                self.ensure_native_expando(*handle,host,true)?;
+                let id=*self.host_objects.get(handle).ok_or_else(||Fault::new("Native ordinary integrity backing is unavailable."))?;
+                self.object_integrity("preventExtensions",&Value::Object(id))?;
+                return Ok(Value::Bool(true));
+            }
+            _=>return Err(Fault::exception("TypeError","Reflect.preventExtensions requires an object target.")),
+        }
+        self.object_integrity("preventExtensions",target)?;
+        Ok(Value::Bool(true))
     }
 
     pub(super) fn reflect_is_extensible(&mut self,args:&[Value],host:&mut dyn Host)->Result<Value,Fault> {

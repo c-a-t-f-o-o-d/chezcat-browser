@@ -19,6 +19,7 @@ impl Runtime {
     ) -> Result<bool, Fault> {
         self.with_proxy_operation(id, keep_alive, None, |runtime, target, handler| {
             let Some(trap) = runtime.proxy_method(handler, "preventExtensions", host)? else {
+                if runtime.object(target)?.window_named_properties{return Ok(false);}
                 runtime.object_integrity("preventExtensions", &Value::Object(target))?;
                 return Ok(true);
             };
