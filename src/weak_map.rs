@@ -142,7 +142,7 @@ impl Runtime {
         )?;
         self.constructor_prototype(kind.name(), Value::Object(prototype))?;
         let methods: &[&'static str] = if kind == Kind::WeakMap {
-            &["delete", "get", "has", "set"]
+            &["delete", "get", "has", "set", "getOrInsert", "getOrInsertComputed"]
         } else {
             &["add", "delete", "has"]
         };
@@ -205,12 +205,15 @@ impl Runtime {
             return match method {
                 "get" => Ok(Value::Undefined),
                 "has" | "delete" => Ok(Value::Bool(false)),
-                "set" => Err(Fault::exception("TypeError", "Invalid WeakMap key.")),
+                "set" | "getOrInsert" | "getOrInsertComputed" => Err(Fault::exception("TypeError", "Invalid WeakMap key.")),
                 "add" => Err(Fault::exception("TypeError", "Invalid WeakSet value.")),
                 _ => Err(Fault::new("Unsupported weak collection method.")),
             };
         }
         match method {
+            "getOrInsert" | "getOrInsertComputed" if kind == Kind::WeakMap => {
+                self.weak_map_get_or_insert(id, key, args.get(1).unwrap_or(&Value::Undefined), method == "getOrInsertComputed", host)
+            }
             "set" | "add" => {
                 self.collection_put(id, kind, key, args.get(1).unwrap_or(&Value::Undefined))?;
                 Ok(this)
@@ -231,5 +234,36 @@ impl Runtime {
             }
             _ => Err(Fault::new("Unsupported weak collection method.")),
         }
+    }
+
+    /// The dispatcher has checked the WeakMap brand and CanBeHeldWeakly,
+    /// including native owner access, before callback validation or lookup.
+    fn weak_map_get_or_insert(&mut self, id: usize, key: &Value, input: &Value, computed: bool, host: &mut dyn Host) -> Result<Value, Fault> {
+        if computed && !matches!(input, Value::Function(_)) {
+            return Err(Fault::exception("TypeError", "WeakMap getOrInsertComputed callback is not callable."));
+        }
+        let lookup = self.collection_key(key)?;
+        if let Some(order) = self.collection(id, Kind::WeakMap)?.lookup.get(&lookup).copied() {
+            let bytes = self.collection(id, Kind::WeakMap)?.ordered[&order].value.bytes();
+            self.work(bytes)?;
+            return Ok(self.collection(id, Kind::WeakMap)?.ordered[&order].value.clone());
+        }
+        let value = if computed {
+            let callback = self.copy_value(input)?;
+            let argument = self.copy_value(key)?;
+            let value = self.call_value(callback, &[argument], Value::Undefined, host)?;
+            // Author code may change native owner access. Revalidate before
+            // publishing, without reading author properties or retaining keys.
+            if !self.valid_weak_key(key, host)? {
+                return Err(Fault::exception("TypeError", "Invalid WeakMap key."));
+            }
+            value
+        } else {
+            self.copy_value(input)?
+        };
+        // Recheck after the callback, updating its entry if it inserted this
+        // key. The ordinary weak store retains its ephemeron-only edges.
+        self.collection_put(id, Kind::WeakMap, key, &value)?;
+        Ok(value)
     }
 }

@@ -20,6 +20,9 @@ pub(super) use weak_map::WeakKey;
 #[path = "weak_map_api_tests.rs"]
 mod weak_map_api_tests;
 #[cfg(test)]
+#[path = "weak_map_get_or_insert_tests.rs"]
+mod weak_map_get_or_insert_tests;
+#[cfg(test)]
 #[path = "weak_set_api_tests.rs"]
 mod weak_set_api_tests;
 
