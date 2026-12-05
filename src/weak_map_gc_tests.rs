@@ -255,6 +255,9 @@ fn weak_map_get_or_insert_dead_key_sweep_precedes_actual_function_slot_reuse(){
 
 #[test]
 fn weak_map_get_or_insert_computed_value_key_cycle_cannot_seed_itself(){
-    let mut r=Runtime::new();r.execute("var wm=new WeakMap();function cycle(){var key={},cell={};cell.fn=function(){return key;};wm.getOrInsertComputed(key,function(){return cell.fn;});}cycle();0;",&mut NoHost).unwrap();
-    let Value::Object(map)=r.binding_value(r.global_environment,"wm").unwrap() else{panic!("map")};let candidate=*r.object_assigned_closures.iter().next().unwrap();let graph=r.mark_scope_candidate_comparison(true).unwrap();assert!(!graph.functions[candidate],"weak value-to-key cycle cannot become a root");r.retire_proven_inactive_candidate(candidate).unwrap();assert_eq!(r.objects[map].collection.as_ref().unwrap().weak_slot_count(),0);assert!(!r.function_is_occupied(candidate));assert!(r.transient_registration_is_empty());
+    // Both closures must be existing object-assigned retirement candidates.
+    // An unclassified anonymous callback conservatively roots its environment
+    // under the current collector policy, independently of the weak entry.
+    let mut r=Runtime::new();r.execute("var wm=new WeakMap();function cycle(){var key={},cell={};cell.fn=function(){return key;};cell.make=function(){return cell.fn;};wm.getOrInsertComputed(key,cell.make);}cycle();0;",&mut NoHost).unwrap();
+    let Value::Object(map)=r.binding_value(r.global_environment,"wm").unwrap() else{panic!("map")};let graph=r.mark_scope_candidate_comparison(true).unwrap();for candidate in &r.object_assigned_closures{assert!(!graph.functions[*candidate],"weak value-to-key cycle cannot become a root");}let candidate=*r.object_assigned_closures.iter().next().unwrap();r.retire_proven_inactive_candidate(candidate).unwrap();assert_eq!(r.objects[map].collection.as_ref().unwrap().weak_slot_count(),0);assert!(!r.function_is_occupied(candidate));assert!(r.transient_registration_is_empty());
 }
