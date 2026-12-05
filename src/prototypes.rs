@@ -3315,6 +3315,9 @@ impl Runtime {
                 }
             }
             Builtin::ArrayMethod(method) => {
+                if method == "fill" && matches!(&this, Value::Function(_)) {
+                    return self.array_fill_function_receiver(this, args, host);
+                }
                 if matches!(method, "flat" | "flatMap") && !matches!(&this, Value::Object(_) | Value::Function(_) | Value::Host(_)) {
                     return self.array_flat_primitive_receiver(this, method == "flatMap", args, host);
                 }
