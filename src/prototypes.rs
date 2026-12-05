@@ -210,7 +210,7 @@ impl Runtime {
             Builtin::ArrayMethod("slice" | "splice" | "copyWithin" | "with" | "toSpliced") => 2,
             Builtin::RegExpMethod("toString") => 0,
             Builtin::StringMethod(
-                "toString" | "valueOf" | "trim" | "toLowerCase" | "toUpperCase",
+                "toString" | "valueOf" | "trim" | "toLowerCase" | "toUpperCase" | "isWellFormed" | "toWellFormed",
             ) => 0,
             Builtin::StringMethod("split" | "slice" | "substring" | "substr" | "replace" | "replaceAll") => 2,
             Builtin::PrimitiveMethod("toString" | "toFixed", true) => 1,
@@ -533,6 +533,8 @@ impl Runtime {
             "charCodeAt",
             "codePointAt",
             "trim",
+            "isWellFormed",
+            "toWellFormed",
             "toLowerCase",
             "toUpperCase",
             "includes",

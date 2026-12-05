@@ -133,6 +133,29 @@ impl Value {
 }
 
 impl Runtime {
+    pub(super) fn string_well_formed_value(&mut self,value:Value,repair:bool)->Result<Value,Fault>{
+        self.work_as(value.bytes(),WorkKind::CharacterScan)?;
+        let Value::StringUnits(units)=value else {
+            // The scalar representation is valid UTF-8, hence encodes only
+            // Unicode scalar values and well-paired supplementary characters.
+            return if repair {self.checked_value(value)} else {Ok(Value::Bool(true))};
+        };
+        if !repair {
+            return Ok(Value::Bool(char::decode_utf16(units.iter().copied()).all(|c|c.is_ok())));
+        }
+        let limit=self.limits.capacity.string_bytes;
+        let mut bytes=0usize;
+        for code in char::decode_utf16(units.iter().copied()) {
+            bytes=bytes.saturating_add(code.unwrap_or(char::REPLACEMENT_CHARACTER).len_utf8());
+            if bytes>limit{return Err(size_error(limit));}
+        }
+        self.work_as(bytes,WorkKind::ConversionOutput)?;
+        let mut text=String::new();
+        text.try_reserve_exact(bytes).map_err(|_|Fault::new("String storage allocation failed."))?;
+        text.extend(char::decode_utf16(units.iter().copied()).map(|c|c.unwrap_or(char::REPLACEMENT_CHARACTER)));
+        self.checked_value(Value::String(text))
+    }
+
     pub(super) fn string_from_units(&mut self, units: &[u16]) -> Result<Value, Fault> {
         let bytes = units.len().saturating_mul(2);
         if units.len() > self.limits.capacity.string_bytes {

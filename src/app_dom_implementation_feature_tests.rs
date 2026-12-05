@@ -16,7 +16,7 @@ document.getElementById('go').onclick=function(e){
  if(f.call(impl,poison,Symbol())!==true||calls||f.length!==0||impl!==document.implementation)throw 'legacy native query';
  var caught;try{f.call(document,poison);}catch(error){caught=error;}if(!(caught instanceof TypeError)||calls)throw 'native brand';
  for(var name of ['createHTMLDocument','createDocumentType','createDocument']){if(Object.hasOwn(impl,name)||Object.getOwnPropertyDescriptor(impl,name)!==undefined)throw 'inherited factory method';}
- var made=impl.createHTMLDocument('Legacy query delivered');if(Object.hasOwn(made.implementation,'createHTMLDocument'))throw 'inert inherited factory';
+ var source='Legacy query delivered\ud800';if(source.isWellFormed())throw 'unpaired input';var repaired=source.toWellFormed();if(!repaired.isWellFormed()||repaired!=='Legacy query delivered\ufffd')throw 'repaired caption';var made=impl.createHTMLDocument(repaired);if(Object.hasOwn(made.implementation,'createHTMLDocument'))throw 'inert inherited factory';
  for(var owner of [impl,made.implementation]){
   if(Object.keys(owner).length||Object.getOwnPropertyNames(owner).length||Reflect.ownKeys(owner).length)throw 'native own key snapshot';
   var keys=[];for(var key in owner)keys.push(key);
@@ -38,7 +38,7 @@ document.getElementById('go').onclick=function(e){
     let(x,y)=(rect.x+rect.width/2,app.content_top()+rect.y+rect.height/2-app.scroll);
     app.pointer_down(x,y,false);app.pointer_up(x,y);
     assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",app.scripting.as_ref().unwrap().report());
-    assert_eq!(app.document.title,"Legacy query delivered");
+    assert_eq!(app.document.title,"Legacy query delivered�");
     let rect=app.page.border_rects[node(&app,"out")].unwrap();assert_eq!((rect.x,rect.y,rect.width,rect.height),(20,100,300,40));
     let after=app.draw();assert_ne!(before,after.pixels);
     let top=(app.content_top()+100-app.scroll)as usize;

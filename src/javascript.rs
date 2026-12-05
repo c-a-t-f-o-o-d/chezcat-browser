@@ -21,6 +21,9 @@ mod property_key_utf16;
 #[path = "property_key_utf16_tests.rs"]
 mod property_key_utf16_tests;
 #[cfg(test)]
+#[path = "string_well_formed_tests.rs"]
+mod string_well_formed_tests;
+#[cfg(test)]
 #[path = "property_key_proxy_tests.rs"]
 mod property_key_proxy_tests;
 #[cfg(test)]
@@ -10709,6 +10712,9 @@ impl Runtime {
         }
         if matches!(method, "charAt" | "charCodeAt" | "codePointAt") && object.is_string() {
             return self.string_character_value(&object,method,args,host);
+        }
+        if matches!(method,"isWellFormed"|"toWellFormed") && object.is_string() {
+            return self.string_well_formed_value(object,method=="toWellFormed");
         }
         if method == "trim" && object.is_string() {
             return self.string_trim_value(&object);
