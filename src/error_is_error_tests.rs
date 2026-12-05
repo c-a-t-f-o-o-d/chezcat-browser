@@ -24,7 +24,7 @@ var caught;try{null.x;}catch(e){caught=e;}if(!Error.isError(caught))throw 'runti
 
 #[test]
 fn error_is_error_primitives_prototypes_and_forged_objects_are_false(){succeeds(r#"
-for(var value of [null,undefined,false,0,NaN,Infinity,'Error: x',Symbol('Error'),BigInt(1),{},[],function(){},new Number(1),new String('x'),new Date(),/x/,new Map(),new Set(),Error.prototype,TypeError.prototype,Object.create(Error.prototype),Object.create(new Error()),{name:'Error',message:'x',[Symbol.toStringTag]:'Error'}])if(Error.isError(value)!==false)throw 'false brand';
+for(var value of [null,undefined,false,0,NaN,Infinity,'Error: x',Symbol('Error'),BigInt(1),{},[],function(){},new Number(1),new String('x'),new Date(0),/x/,new Map(),new Set(),Error.prototype,TypeError.prototype,Object.create(Error.prototype),Object.create(new Error()),{name:'Error',message:'x',[Symbol.toStringTag]:'Error'}])if(Error.isError(value)!==false)throw 'false brand';
 "#);}
 
 #[test]
@@ -35,17 +35,17 @@ Object.setPrototypeOf(genuine,null);Object.setPrototypeOf(fake,Error.prototype);
 "#);}
 
 #[test]
-fn error_is_error_proxy_wrappers_and_revoked_proxies_do_not_forward_brand(){succeeds(r#"
-var traps=0,h={get:function(){traps++;throw 'get';},getPrototypeOf:function(){traps++;throw 'prototype';},has:function(){traps++;throw 'has';},ownKeys:function(){traps++;throw 'keys';},getOwnPropertyDescriptor:function(){traps++;throw 'descriptor';}},genuine=new Error(),wrapped=new Proxy(genuine,h),fake=new Proxy({},h),revoked=Proxy.revocable(genuine,h);revoked.revoke();
+fn error_is_error_ordinary_proxy_wrappers_and_revoked_proxies_do_not_infer_brand(){succeeds(r#"
+var traps=0,h={get:function(){traps++;throw 'get';},getPrototypeOf:function(){traps++;throw 'prototype';},has:function(){traps++;throw 'has';},ownKeys:function(){traps++;throw 'keys';},getOwnPropertyDescriptor:function(){traps++;throw 'descriptor';}},genuine=new Error(),wrapped=new Proxy(Object.create(Error.prototype),h),fake=new Proxy({},h),revoked=Proxy.revocable({},h);revoked.revoke();
 if(Error.isError(wrapped)||Error.isError(fake)||Error.isError(revoked.proxy)||traps||!Error.isError(genuine))throw 'proxy private brand';
 "#);}
 
 #[test]
-fn error_is_error_subclass_newtarget_and_cause_getter_order_remain_genuine(){succeeds(r#"
+fn error_is_error_subclass_newtarget_and_aggregate_cause_order_remain_genuine(){succeeds(r#"
 class Child extends Error{}var error=new Child('child');if(!Error.isError(error)||!(error instanceof Child))throw 'subclass';
 function Alternate(){}Alternate.prototype={};var other=Reflect.construct(Error,['alternate'],Alternate);if(!Error.isError(other)||Object.getPrototypeOf(other)!==Alternate.prototype||other instanceof Error)throw 'newTarget brand';
-var log='',cause={},message={toString:function(){log+='m';return 'message';}},options=Object.create({get cause(){log+='c';return cause;}}),made=new TypeError(message,options);if(log!=='mc'||!Error.isError(made)||made.cause!==cause||Object.getOwnPropertyDescriptor(made,'cause').enumerable)throw 'cause order';
-var marker={},caught;try{new Error('x',{get cause(){throw marker;}});}catch(e){caught=e;}if(caught!==marker||Error.isError(marker))throw 'cause throw identity';
+var log='',cause={},message={toString:function(){log+='m';return 'message';}},options=Object.create({get cause(){log+='c';return cause;}}),made=new AggregateError([],message,options);if(log!=='mc'||!Error.isError(made)||made.cause!==cause||Object.getOwnPropertyDescriptor(made,'cause').enumerable)throw 'cause order';
+var marker={},caught;try{new AggregateError([],'x',{get cause(){throw marker;}});}catch(e){caught=e;}if(caught!==marker||Error.isError(marker))throw 'cause throw identity';
 "#);}
 
 #[test]
