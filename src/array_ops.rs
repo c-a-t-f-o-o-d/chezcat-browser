@@ -399,7 +399,14 @@ impl Runtime {
             }
             let ordinary = self.ordinary_required(&source)?;
             let id = self.ordinary_id(ordinary)?;
-            let length = self.array_like_length(id, host)?;
+            let function_source = matches!(&source, Value::Function(_));
+            let length = if function_source {
+                let length = self.binary_source_length(&source, host)?;
+                if length > self.limits.heap.array_length {
+                    return Err(Fault::new(format!("Array-like length limit reached ({}).", self.limits.heap.array_length)));
+                }
+                length
+            } else { self.array_like_length(id, host)? };
             let callback = args.first().unwrap_or(&Value::Undefined);
             if map && !matches!(callback, Value::Function(_)) {
                 return Err(Fault::exception(
@@ -412,7 +419,8 @@ impl Runtime {
             } else {
                 self.binary_integer(args.first(), 0., host)?.max(0.)
             };
-            let target = self.flatten_target(id, host)?;
+            // A Function is not an Array: do not observe constructor/species.
+            let target = if function_source { Value::Object(self.new_object(Some(0))?) } else { self.flatten_target(id, host)? };
             if length == 0 {
                 return Ok(target);
             }
@@ -420,7 +428,9 @@ impl Runtime {
             let receiver = args.get(1).unwrap_or(&Value::Undefined);
             self.push_flat_frame(&mut frames, &mut owned, id, length, depth, map)?;
             let mut output = 0usize;
-            while let Some(frame) = frames.last_mut() {
+            loop {
+                let function_frame = function_source && frames.len() == 1;
+                let Some(frame) = frames.last_mut() else { break; };
                 self.step()?;
                 if frame.next == frame.length {
                     let root = frame.root;
@@ -430,10 +440,13 @@ impl Runtime {
                 }
                 let (id, index, depth, map) = (frame.id, frame.next, frame.depth, frame.map);
                 frame.next += 1;
-                if !self.array_has_index(id, index)? {
-                    continue;
-                }
-                let mut value = self.array_get_index(id, index, host)?;
+                // Only the outer Function frame needs Function [[Get]]/Has;
+                // nested Array frames retain their existing traversal.
+                let present = if function_frame {
+                    matches!(self.has_property_value(Value::String(index.to_string()), source.clone(), host)?, Value::Bool(true))
+                } else { self.array_has_index(id, index)? };
+                if !present { continue; }
+                let mut value = if function_frame { self.read_property(&source, &index.to_string(), host)? } else { self.array_get_index(id, index, host)? };
                 if map {
                     let receiver = self.copy_value(receiver)?;
                     value = self.call_value(

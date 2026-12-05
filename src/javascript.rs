@@ -14906,3 +14906,7 @@ mod array_flat_primitive;
 #[cfg(test)]
 #[path = "array_flat_primitive_tests.rs"]
 mod array_flat_primitive_tests;
+
+#[cfg(test)]
+#[path = "array_flat_function_tests.rs"]
+mod array_flat_function_tests;
