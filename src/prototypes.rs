@@ -186,7 +186,7 @@ impl Runtime {
             Builtin::ObjectStatic("defineProperty") => 3,
             Builtin::FunctionMethod("apply") => 2,
             Builtin::FunctionMethod("toString")
-            | Builtin::ObjectMethod("toString" | "valueOf" | "\0get __proto__")
+            | Builtin::ObjectMethod("toString" | "toLocaleString" | "valueOf" | "\0get __proto__")
             | Builtin::ErrorToString => 0,
             Builtin::ArrayMethod(
                 "pop" | "toString" | "shift" | "reverse" | "toReversed" | "flat",
@@ -359,6 +359,7 @@ impl Runtime {
             "propertyIsEnumerable",
             "isPrototypeOf",
             "toString",
+            "toLocaleString",
             "valueOf",
         ] {
             self.prototype_method(object, name, Builtin::ObjectMethod(name))?;
@@ -2882,6 +2883,13 @@ impl Runtime {
         args: &[Value],
         host: &mut dyn Host,
     ) -> Result<Value, Fault> {
+        if method == "toLocaleString" {
+            // Invoke uses GetV's original receiver for both lookup and call;
+            // the reserved locale/options parameters are not forwarded.
+            Self::require_property_receiver(&this)?;
+            let method = self.read_property(&this, "toString", host)?;
+            return self.call_value(method, &[], this, host);
+        }
         // ECMA-262 Object.prototype.__proto__: real per-realm accessors, not a
         // special assignment/key rule. Native inspection/mutation continues to
         // use its existing provenance and origin gates before any author hook.
