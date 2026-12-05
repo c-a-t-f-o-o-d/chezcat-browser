@@ -42,7 +42,7 @@ try{Reflect.ownKeys(p);}catch(e){caught=e;}if(caught!==marker||lengths!==1||indi
 #[test]
 fn proxy_callable_keys_quota_and_root_recovery() {
     let mut r=Runtime::for_test();
-    let p=r.execute("var p=new Proxy({},{ownKeys:function(){return {length:3,0:'a',1:'b',2:'c'};}});p;",&mut NoHost).unwrap();
+    let p=r.execute("var list={length:3,0:'a',1:'b',2:'c'},p=new Proxy({},{ownKeys:function(){return list;}});p;",&mut NoHost).unwrap();
     let limit=r.limits.heap.object_properties;r.begin_job();r.limits.heap.object_properties=2;
     let e=r.reflect_own_keys(&[p.clone()],&mut NoHost).unwrap_err();assert!(e.message.contains("enumeration allowance"),"{}",e.message);
     assert!(r.transient_registration_is_empty());r.limits.heap.object_properties=limit;r.begin_job();
