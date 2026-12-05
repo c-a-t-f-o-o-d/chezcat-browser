@@ -1848,9 +1848,15 @@ impl Runtime {
                 Ok(Value::Bool(same_value(first, second)))
             }
             "preventExtensions" | "seal" | "freeze" | "isExtensible" | "isSealed" | "isFrozen" => {
-                if method=="isExtensible" {
+                if matches!(method,"isExtensible"|"preventExtensions") {
                     if let Value::Object(id)=first {
-                        if self.object(*id)?.proxy.is_some(){return self.proxy_is_extensible(*id,first,host);}
+                        if self.object(*id)?.proxy.is_some(){
+                            if method=="isExtensible"{return self.proxy_is_extensible(*id,first,host);}
+                            if !self.proxy_prevent_extensions(*id,first,host)?{
+                                return Err(Fault::exception("TypeError","Proxy refused to prevent extensions."));
+                            }
+                            return self.copy_value(first);
+                        }
                     }
                 }
                 if let Value::Host(handle)=first {

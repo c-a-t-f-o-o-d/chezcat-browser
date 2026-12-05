@@ -11,6 +11,33 @@ mod proxy_own_descriptor_tests;
 mod proxy_integrity_tests;
 
 impl Runtime {
+    pub(super) fn proxy_prevent_extensions(
+        &mut self,
+        id: usize,
+        keep_alive: &Value,
+        host: &mut dyn Host,
+    ) -> Result<bool, Fault> {
+        self.with_proxy_operation(id, keep_alive, None, |runtime, target, handler| {
+            let Some(trap) = runtime.proxy_method(handler, "preventExtensions", host)? else {
+                runtime.object_integrity("preventExtensions", &Value::Object(target))?;
+                return Ok(true);
+            };
+            runtime.push_transient_value(&trap)?;
+            let result = runtime.call_value(
+                trap, &[Value::Object(target)], Value::Object(handler), host,
+            )?;
+            runtime.push_transient_value(&result)?;
+            let result = result.truthy();
+            runtime.step()?;
+            if result && runtime.object(target)?.extensible {
+                return Err(Fault::exception(
+                    "TypeError", "Proxy preventExtensions left its target extensible.",
+                ));
+            }
+            Ok(result)
+        })
+    }
+
     pub(super) fn proxy_is_extensible(
         &mut self,
         id: usize,
@@ -273,7 +300,6 @@ mod tests {
                 "defineProperty",
             ),
             ("Object.defineProperty(p,k,{value:5})", "defineProperty"),
-            ("Object.preventExtensions(p)", "preventExtensions"),
             ("Object.freeze(p)", "freeze"),
             ("Object.seal(p)", "seal"),
             ("Object.isSealed(p)", "isSealed"),
