@@ -1,0 +1,57 @@
+//! Original ordinary Proxy.revocable state, ordering and capability witnesses.
+use super::*;
+struct NoHost;
+impl Host for NoHost{
+ fn get(&mut self,_:u32,_:&str)->Result<Value,String>{panic!("unexpected native read")}
+ fn set(&mut self,_:u32,_:&str,_:Value)->Result<(),String>{panic!("unexpected native write")}
+ fn call(&mut self,_:u32,_:&str,_:&[Value])->Result<Value,String>{panic!("unexpected native call")}
+}
+fn succeeds(s:&str){let mut r=Runtime::for_test();r.execute(s,&mut NoHost).unwrap();assert!(r.transient_registration_is_empty());}
+#[test]
+fn proxy_revocable_metadata_result_descriptors_unique_detached_idempotent_revokers(){succeeds(r#"
+var f=Proxy.revocable,d=Object.getOwnPropertyDescriptor(Proxy,'revocable');if(f.name!=='revocable'||f.length!==2||d.value!==f||d.enumerable||!d.writable||!d.configurable||Object.hasOwn(f,'prototype'))throw 'method metadata';var target={x:7},a=f.call(null,target,{}),b=f(target,{});if(Object.getPrototypeOf(a)!==Object.prototype||Object.keys(a).join(',')!=='proxy,revoke'||a.proxy===b.proxy||a.revoke===b.revoke||a.revoke.name!==''||a.revoke.length!==0||Object.hasOwn(a.revoke,'prototype'))throw 'result metadata';for(var key of ['proxy','revoke']){var desc=Object.getOwnPropertyDescriptor(a,key);if(!desc.enumerable||!desc.writable||!desc.configurable)throw 'result flags';}var p=a.proxy,revoke=a.revoke,unused={toString:function(){throw 'unused';},valueOf:function(){throw 'unused';}};if(revoke.call(unused,unused)!==undefined||revoke()!==undefined||b.proxy.x!==7)throw 'idempotence';var caught;try{p.x;}catch(e){caught=e;}if(!(caught instanceof TypeError)||target.x!==7)throw 'revoked identity';for(var constructor of [f,revoke]){caught=undefined;try{new constructor({},{});}catch(e){caught=e;}if(!(caught instanceof TypeError))throw 'constructible helper';}
+"#);}
+#[test]
+fn proxy_revocable_creation_rejects_primitives_without_hooks(){succeeds(r#"
+var calls=0,handler={};Object.defineProperty(handler,'get',{get:function(){calls++;throw 'creation hook';}});for(var value of [undefined,null,1,false,'x',BigInt(1),Symbol('x')])for(var second of [false,true]){var caught;try{if(second)Proxy.revocable({},value);else Proxy.revocable(value,handler);}catch(e){caught=e;}if(!(caught instanceof TypeError))throw 'primitive input';}var p=Proxy.revocable({},handler);if(calls||p.revoke()!==undefined||calls)throw 'creation/revoke hooks';
+"#);}
+#[test]
+fn proxy_revocable_all_supported_operations_reject_without_traps_or_target_changes(){succeeds(r#"
+var calls=0,target={x:1},handler={},names=['get','set','has','deleteProperty','getPrototypeOf','setPrototypeOf','isExtensible','preventExtensions','getOwnPropertyDescriptor','defineProperty','ownKeys'];for(var name of names)Object.defineProperty(handler,name,{get:function(){calls++;throw 'stale trap';}});var pair=Proxy.revocable(target,handler),p=pair.proxy;pair.revoke();var operations=[function(){return p.x;},function(){p.x=2;},function(){return 'x' in p;},function(){delete p.x;},function(){return Reflect.get(p,'x');},function(){return Reflect.set(p,'x',2);},function(){return Reflect.has(p,'x');},function(){return Reflect.deleteProperty(p,'x');},function(){return Reflect.getPrototypeOf(p);},function(){return Object.getPrototypeOf(p);},function(){return Reflect.setPrototypeOf(p,{});},function(){return Object.setPrototypeOf(p,{});},function(){return Reflect.isExtensible(p);},function(){return Object.isExtensible(p);},function(){return Reflect.preventExtensions(p);},function(){return Object.preventExtensions(p);},function(){return Reflect.ownKeys(p);},function(){return Object.keys(p);},function(){return Object.values(p);},function(){return Object.entries(p);},function(){return Object.getOwnPropertyNames(p);},function(){return Object.getOwnPropertySymbols(p);},function(){return Object.getOwnPropertyDescriptors(p);},function(){return Object.getOwnPropertyDescriptor(p,'x');},function(){return Reflect.getOwnPropertyDescriptor(p,'x');},function(){return Reflect.defineProperty(p,'x',{value:2});},function(){return Object.defineProperty(p,'x',{value:2});},function(){return Object.hasOwn(p,'x');},function(){return Object.isFrozen(p);},function(){return Object.isSealed(p);},function(){return Object.freeze(p);},function(){return Object.seal(p);},function(){for(var k in p){}},function(){return {...p};},function(){return JSON.stringify(p);},function(){return Object.prototype.toString.call(p);},function(){return Array.isArray(p);},function(){return Error.prototype.toString.call(p);},function(){return Object.prototype.isPrototypeOf.call({},p);}];for(var op of operations){var caught;try{op();}catch(e){caught=e;}if(!(caught instanceof TypeError))throw 'missing revoked TypeError';}if(calls||target.x!==1||!Object.isExtensible(target)||Object.keys(target).join(',')!=='x')throw 'target/trap mutation';if(typeof p!=='object'||!Object.is(p,p)||Error.isError(p))throw 'nonobserving classification';
+"#);}
+#[test]
+fn proxy_revocable_reentrant_getter_keeps_current_endpoints_and_blocks_later_operations(){succeeds(r#"
+var trace='',target={x:41},handler={},pair;Object.defineProperty(handler,'get',{get:function(){trace+='g';pair.revoke();var caught;try{pair.proxy.x;}catch(e){caught=e;}if(!(caught instanceof TypeError))throw 'nested revoked';return function(t,k,r){trace+='c';if(t!==target||r!==pair.proxy||this!==handler)throw 'captured identity';return t[k];};}});pair=Proxy.revocable(target,handler);if(pair.proxy.x!==41||trace!=='gc')throw 'active operation';var caught;try{pair.proxy.x;}catch(e){caught=e;}if(!(caught instanceof TypeError)||trace!=='gc')throw 'stale active trap';
+"#);}
+#[test]
+fn proxy_revocable_descriptor_map_captures_target_across_ownkeys_revocation(){succeeds(r#"
+var pair,target={x:{value:7}},reads=0,handler={ownKeys:function(){pair.revoke();return [];},getOwnPropertyDescriptor:function(){reads++;throw 'late descriptor';}};pair=Proxy.revocable(target,handler);var result=Object.defineProperties({},pair.proxy);if(Object.keys(result).length||reads)throw 'empty captured keys';handler.ownKeys=function(){pair.revoke();return ['x'];};pair=Proxy.revocable(target,handler);var caught;try{Object.defineProperties({},pair.proxy);}catch(e){caught=e;}if(!(caught instanceof TypeError)||reads)throw 'revoked descriptor';
+"#);}
+#[test]
+fn proxy_revocable_private_slots_ignore_visible_property_forgery_and_frozen_revoker(){succeeds(r#"
+var pair=Proxy.revocable({x:9},{}),p=pair.proxy,revoke=pair.revoke;revoke.proxy={};revoke.target={};revoke.handler={};Object.freeze(revoke);pair.proxy={x:17};pair.revoke=function(){throw 'replacement';};if(revoke()!==undefined||revoke()!==undefined||pair.proxy.x!==17)throw 'private revoke';var caught;try{p.x;}catch(e){caught=e;}if(!(caught instanceof TypeError))throw 'slot forgery';
+"#);}
+#[test]
+fn proxy_revocable_error_brand_and_array_queries_do_not_probe_handlers(){succeeds(r#"
+var probes=0,target=new TypeError('x'),handler=new Error();Object.defineProperty(handler,'get',{get:function(){probes++;throw 'brand probe';}});var pair=Proxy.revocable(target,handler),p=pair.proxy;if(Error.isError(p)||!Error.isError(target)||Array.isArray(p)||probes)throw 'live classification';pair.revoke();if(Error.isError(p)||!Error.isError(target)||probes)throw 'revoked brand';var caught;try{Array.isArray(p);}catch(e){caught=e;}if(!(caught instanceof TypeError)||probes)throw 'revoked array';
+"#);}
+#[test]
+fn proxy_revocable_actual_intrinsic_realms_restore_caller_and_private_revoker(){
+ let mut r=Runtime::for_capacity_test();let realm=r.allocate_intrinsic_realm().unwrap();let values=r.with_intrinsic_realm(Some(realm),|r|["Proxy","Object","Function"].iter().map(|name|r.binding_value(r.global_environment,name).map(|v|(*name,v))).collect::<Result<Vec<_>,_>>()).unwrap();for(name,value)in values{r.define_global(&format!("Child{name}"),value).unwrap();}r.execute("var pair=ChildProxy.revocable({x:7},{});if(Object.getPrototypeOf(pair)!==ChildObject.prototype||Object.getPrototypeOf(pair.revoke)!==ChildFunction.prototype||pair.proxy.x!==7)throw 'foreign result';pair.revoke();var caught;try{pair.proxy.x;}catch(e){caught=e;}if(!(caught instanceof TypeError)||Object.getPrototypeOf([])!==Array.prototype)throw 'caller restore';",&mut NoHost).unwrap();assert_eq!(r.active_realm,None);assert_eq!(r.global_environment,0);assert!(r.transient_registration_is_empty());
+}
+#[test]
+fn proxy_revocable_preserves_existing_callable_native_indexed_and_nested_guards(){
+ let mut r=Runtime::for_test();r.execute("var target={},handler={},array=[];",&mut NoHost).unwrap();let t=r.binding_value(r.global_environment,"target").unwrap();let h=r.binding_value(r.global_environment,"handler").unwrap();let a=r.binding_value(r.global_environment,"array").unwrap();let f=r.binding_value(r.global_environment,"Error").unwrap();let nested=r.new_ordinary_proxy(&t,&h).unwrap();for unsupported in [a,f,nested,Value::Host(77)]{assert!(r.new_revocable_proxy(&[unsupported.clone(),h.clone()]).is_err());assert!(r.new_revocable_proxy(&[t.clone(),unsupported]).is_err());}assert!(r.transient_registration_is_empty());
+}
+#[test]
+fn proxy_revocable_allocation_guards_restore_roots_and_fresh_jobs(){
+ for mode in ["objects","functions","properties","retained","copy","steps"]{let mut r=Runtime::for_capacity_test();r.execute("var target={},handler={};Proxy.revocable({},{}).revoke();",&mut NoHost).unwrap();let t=r.binding_value(r.global_environment,"target").unwrap();let h=r.binding_value(r.global_environment,"handler").unwrap();let heap=r.limits.heap;let capacity=r.limits.capacity;r.begin_job();match mode{"objects"=>r.limits.heap.objects=r.objects.len(),"functions"=>r.limits.capacity.functions=r.function_arena.occupied,"properties"=>r.limits.heap.properties=r.properties,"retained"=>r.limits.heap.retained_values=r.value_bytes,"copy"=>r.copy_bytes=0,_=>r.steps=0};assert!(r.new_revocable_proxy(&[t.clone(),h.clone()]).is_err(),"{mode}");assert!(r.transient_registration_is_empty());r.limits.heap=heap;r.limits.capacity=capacity;r.begin_job();let pair=r.new_revocable_proxy(&[t,h]).unwrap();let Value::Object(id)=pair else{panic!("pair")};let revoke=r.get_property_with_host(id,"revoke",&mut NoHost).unwrap();assert!(matches!(r.invoke(revoke,&[],Value::Undefined,&mut NoHost).unwrap(),Value::Undefined));assert!(r.transient_registration_is_empty());}
+}
+#[test]
+fn proxy_revocable_abrupt_trap_after_revocation_preserves_identity_and_recovers(){succeeds(r#"
+var marker={},pair=Proxy.revocable({},{get:function(){pair.revoke();throw marker;}}),caught;try{pair.proxy.x;}catch(e){caught=e;}if(caught!==marker)throw 'trap throw';caught=undefined;try{pair.proxy.x;}catch(e){caught=e;}if(!(caught instanceof TypeError)||pair.revoke()!==undefined||Proxy.revocable({x:7},{}).proxy.x!==7)throw 'fresh recovery';
+"#);}
+#[test]
+fn proxy_revocable_fatal_callback_after_revoke_restores_roots_and_prior_effects(){
+ let mut r=Runtime::for_test();r.execute("var published,pair=Proxy.revocable({},{get:function(){pair.revoke();published={kept:7};while(true){}}});",&mut NoHost).unwrap();let steps=r.limits.steps;r.limits.steps=2048;r.begin_job();let fault=r.execute("pair.proxy.x;",&mut NoHost).unwrap_err();assert!(fault.contains("2048"),"{fault}");assert!(r.transient_registration_is_empty());r.limits.steps=steps;r.begin_job();r.execute("var caught;try{pair.proxy.x;}catch(e){caught=e;}if(!(caught instanceof TypeError)||published.kept!==7||pair.revoke()!==undefined||Proxy.revocable({x:9},{}).proxy.x!==9)throw 'fatal recovery';",&mut NoHost).unwrap();assert!(r.transient_registration_is_empty());
+}

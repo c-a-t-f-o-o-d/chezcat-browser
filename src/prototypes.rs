@@ -183,8 +183,8 @@ impl Runtime {
             Builtin::MutationObserver(operation) => operation.arity(),
             Builtin::TreeWalker(operation) => operation.arity(),
             Builtin::NodeIterator(operation) => operation.arity(),
-            Builtin::EmptyFunction | Builtin::ThrowTypeError => 0,
-            Builtin::Proxy | Builtin::RegExp | Builtin::ParseInt | Builtin::JsonParse | Builtin::ReflectGet | Builtin::ReflectHas | Builtin::ReflectDeleteProperty | Builtin::ReflectConstruct | Builtin::ReflectSetPrototypeOf | Builtin::ReflectGetOwnPropertyDescriptor => 2,
+            Builtin::EmptyFunction | Builtin::ThrowTypeError | Builtin::ProxyRevoke(_) => 0,
+            Builtin::Proxy | Builtin::ProxyRevocable | Builtin::RegExp | Builtin::ParseInt | Builtin::JsonParse | Builtin::ReflectGet | Builtin::ReflectHas | Builtin::ReflectDeleteProperty | Builtin::ReflectConstruct | Builtin::ReflectSetPrototypeOf | Builtin::ReflectGetOwnPropertyDescriptor => 2,
             Builtin::JsonStringify | Builtin::ReflectSet | Builtin::ReflectApply | Builtin::ReflectDefineProperty => 3,
             Builtin::BigIntWidth(_) => 2,
             Builtin::Math("random") => 0,
@@ -470,6 +470,9 @@ impl Runtime {
             "isArray",
             Builtin::ObjectStatic("isArray"),
         )?;
+        let Value::Function(proxy_constructor) = self.binding_value(self.global_environment, "Proxy")? else { unreachable!() };
+        let proxy_constructor = self.ordinary_id(Ordinary::Function(proxy_constructor))?;
+        self.prototype_method(proxy_constructor, "revocable", Builtin::ProxyRevocable)?;
         let regexp = self.new_object(None)?;
         self.regexp_prototype = Some(regexp);
         self.constructor_prototype("RegExp", Value::Object(regexp))?;
@@ -2481,9 +2484,7 @@ impl Runtime {
                 }
                 Ok(Value::Object(array))
             }
-            "isArray" => Ok(Value::Bool(
-                matches!(first, Value::Object(id) if self.object(*id)?.length.is_some()),
-            )),
+            "isArray" => Ok(Value::Bool(self.proxy_checked_is_array(first)?)),
             "getPrototypeOf" => {
                 let prototype = match first {
                     Value::Host(handle)=>Some(self.native_instance_prototype(*handle,host)?),
@@ -2854,10 +2855,10 @@ impl Runtime {
         if self.object(id)?.proxy.is_some() {
             return self.with_proxy_operation(id, target, None, |runtime, source, handler| {
                 let keys = runtime.proxy_checked_own_keys(source, handler, host)?;
-                runtime.define_data_properties_from(target, descriptors, id, named_target, keys, host)
+                runtime.define_data_properties_from(target, descriptors, id, source, named_target, keys, host)
             });
         }
-        self.define_data_properties_from(target, descriptors, id, named_target, None, host)
+        self.define_data_properties_from(target, descriptors, id, id, named_target, None, host)
     }
 
     fn define_data_properties_from(
@@ -2865,12 +2866,12 @@ impl Runtime {
         target: &Value,
         descriptors: Ordinary,
         id: usize,
+        snapshot_id: usize,
         named_target: Option<u32>,
         snapshot: Option<Vec<PropertyKey>>,
         host: &mut dyn Host,
     ) -> Result<(), Fault> {
         let proxy_source = self.objects[id].proxy.is_some();
-        let snapshot_id = self.objects[id].proxy.as_ref().map_or(id, |proxy| proxy.target);
         let mut entries = Vec::new();
         let mut snapshot_bytes = 0usize;
         let keys = if let Some(keys) = snapshot {

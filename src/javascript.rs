@@ -4191,6 +4191,8 @@ struct Environment {
 enum Builtin {
     ThrowTypeError,
     Proxy,
+    ProxyRevocable,
+    ProxyRevoke(Option<usize>),
     ReflectGet,
     ReflectSet,
     ReflectDefineProperty,
@@ -10282,6 +10284,13 @@ impl Runtime {
             Some(Function::Native(Builtin::Proxy)) => {
                 return Err(Fault::exception("TypeError", "Proxy requires new."));
             }
+            Some(Function::Native(Builtin::ProxyRevocable)) => {
+                return self.new_revocable_proxy(args);
+            }
+            Some(Function::Native(Builtin::ProxyRevoke(proxy))) => {
+                let proxy = *proxy;
+                return self.revoke_ordinary_proxy(index, proxy);
+            }
             Some(Function::Native(Builtin::ReflectGet)) => {
                 return self.reflect_get(args, host);
             }
@@ -10707,10 +10716,7 @@ impl Runtime {
                         Some(Function::Native(Builtin::Array))
                     ) =>
                 {
-                    let array = match args.first() {
-                        Some(Value::Object(id)) => self.object(*id)?.length.is_some(),
-                        _ => false,
-                    };
+                    let array = self.proxy_checked_is_array(args.first().unwrap_or(&Value::Undefined))?;
                     Ok(Value::Bool(array))
                 }
                 _ => Err(Fault::new(format!(
@@ -11084,7 +11090,7 @@ impl Runtime {
             Builtin::Function => self.function_constructor(args, host),
             Builtin::AsyncFunction => self.async_function_constructor(args, None, host),
             Builtin::GeneratorFunction => self.dynamic_function_constructor(args, FunctionKind::Generator, None, host),
-            Builtin::Proxy | Builtin::ReflectDefineProperty | Builtin::ReflectGet | Builtin::ReflectSet | Builtin::ReflectOwnKeys | Builtin::ReflectIsExtensible | Builtin::ReflectPreventExtensions | Builtin::ReflectGetPrototypeOf | Builtin::ReflectGetOwnPropertyDescriptor | Builtin::ReflectSetPrototypeOf | Builtin::ReflectHas | Builtin::ReflectDeleteProperty | Builtin::ReflectApply | Builtin::ReflectConstruct
+            Builtin::Proxy | Builtin::ProxyRevocable | Builtin::ProxyRevoke(_) | Builtin::ReflectDefineProperty | Builtin::ReflectGet | Builtin::ReflectSet | Builtin::ReflectOwnKeys | Builtin::ReflectIsExtensible | Builtin::ReflectPreventExtensions | Builtin::ReflectGetPrototypeOf | Builtin::ReflectGetOwnPropertyDescriptor | Builtin::ReflectSetPrototypeOf | Builtin::ReflectHas | Builtin::ReflectDeleteProperty | Builtin::ReflectApply | Builtin::ReflectConstruct
             | Builtin::ObjectStatic(_)
             | Builtin::ObjectMethod(_)
             | Builtin::FunctionMethod(_)
@@ -14885,3 +14891,7 @@ mod error_format_utf16_tests;
 #[cfg(test)]
 #[path = "error_message_utf16_tests.rs"]
 mod error_message_utf16_tests;
+
+#[cfg(test)]
+#[path = "proxy_revocable_tests.rs"]
+mod proxy_revocable_tests;
