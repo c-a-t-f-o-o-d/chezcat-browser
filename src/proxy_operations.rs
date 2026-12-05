@@ -3,6 +3,10 @@
 use super::{Fault, Host, Ordinary, PropertyKey, Runtime, Value};
 
 #[cfg(test)]
+#[path = "proxy_deletion_tests.rs"]
+mod proxy_deletion_tests;
+
+#[cfg(test)]
 #[path = "proxy_own_descriptor_tests.rs"]
 mod proxy_own_descriptor_tests;
 
@@ -11,6 +15,42 @@ mod proxy_own_descriptor_tests;
 mod proxy_integrity_tests;
 
 impl Runtime {
+    // https://262.ecma-international.org/17.0/#sec-proxy-object-internal-methods-and-internal-slots-delete-p
+    pub(super) fn proxy_delete_property(
+        &mut self,
+        id: usize,
+        key: PropertyKey,
+        keep_alive: &Value,
+        host: &mut dyn Host,
+    ) -> Result<bool, Fault> {
+        self.with_proxy_operation(id, keep_alive, None, |runtime, target, handler| {
+            let Some(trap) = runtime.proxy_method(handler, "deleteProperty", host)? else {
+                return runtime.delete_reference_with_strict(
+                    key.reference(Value::Object(target)), host, false,
+                ).map(|value| value.truthy());
+            };
+            runtime.push_transient_value(&trap)?;
+            let key_value = runtime.proxy_key_value(&key)?;
+            let result = runtime.call_value(
+                trap, &[Value::Object(target), key_value], Value::Object(handler), host,
+            )?;
+            runtime.push_transient_value(&result)?;
+            if !result.truthy() { return Ok(false); }
+            runtime.step()?;
+            // Inspect the current own descriptor after the callback, without
+            // reading its value or invoking an accessor. An absent own key is
+            // allowed even if the callback has closed the target.
+            if let Some(property) = runtime.stored_descriptor_property(target, &key) {
+                if !property.configurable || !runtime.object(target)?.extensible {
+                    return Err(Fault::exception(
+                        "TypeError", "Proxy deleteProperty cannot hide this own property.",
+                    ));
+                }
+            }
+            Ok(true)
+        })
+    }
+
     pub(super) fn proxy_prevent_extensions(
         &mut self,
         id: usize,
@@ -306,9 +346,6 @@ mod tests {
             ("Object.isSealed(p)", "isSealed"),
             ("Object.isFrozen(p)", "isFrozen"),
             ("Object.setPrototypeOf(p,null)", "setPrototypeOf"),
-            ("delete p.x", "deleteProperty"),
-            ("delete p[k]", "deleteProperty"),
-            ("Array.prototype.pop.call(p)", "deleteProperty"),
         ] {
             runtime.begin_job();
             let error = runtime.execute(expression, &mut NoHost).unwrap_err();
