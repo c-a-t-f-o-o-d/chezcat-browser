@@ -3315,6 +3315,9 @@ impl Runtime {
                 }
             }
             Builtin::ArrayMethod(method) => {
+                if method == "reverse" && !matches!(&this, Value::Object(_) | Value::Function(_) | Value::Host(_)) {
+                    return self.array_reverse_primitive_receiver(this, host);
+                }
                 if method == "reverse" && matches!(&this, Value::Function(_)) {
                     return self.array_reverse_function_receiver(this, host);
                 }
