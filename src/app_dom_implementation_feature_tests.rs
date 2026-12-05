@@ -41,7 +41,7 @@ document.getElementById('go').onclick=function(e){
     let(x,y)=(rect.x+rect.width/2,app.content_top()+rect.y+rect.height/2-app.scroll);
     app.pointer_down(x,y,false);app.pointer_up(x,y);
     assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",app.scripting.as_ref().unwrap().report());
-    assert_eq!(app.document.title,"legacy query deliveredï¿½ï¿½");
+    assert_eq!(app.document.title,"legacy query delivered��");
     let rect=app.page.border_rects[node(&app,"out")].unwrap();assert_eq!((rect.x,rect.y,rect.width,rect.height),(20,100,300,40));
     let after=app.draw();assert_ne!(before,after.pixels);
     let top=(app.content_top()+100-app.scroll)as usize;
