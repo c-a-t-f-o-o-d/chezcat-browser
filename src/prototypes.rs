@@ -817,32 +817,54 @@ impl Runtime {
         object: Ordinary,
         prototype: Option<Ordinary>,
     ) -> Result<(), Fault> {
+        self.set_prototype_with_refusal(object, prototype, true).map(|_| ())
+    }
+
+    pub(super) fn set_prototype_with_host(
+        &mut self,
+        object: Ordinary,
+        prototype: Option<Ordinary>,
+        host: &mut dyn Host,
+    ) -> Result<(), Fault> {
+        let id = self.ordinary_id(object)?;
+        if self.object(id)?.proxy.is_none() {
+            return self.set_prototype(object, prototype);
+        }
+        if self.proxy_set_prototype(id, prototype, host)? {
+            Ok(())
+        } else {
+            Err(Fault::exception("TypeError", "Proxy setPrototypeOf refused the prototype."))
+        }
+    }
+
+    // Ordinary internal refusal can be returned as false without weakening
+    // resource faults. Existing Object callers retain their specific errors.
+    pub(super) fn set_prototype_with_refusal(
+        &mut self,
+        object: Ordinary,
+        prototype: Option<Ordinary>,
+        throw_on_refusal: bool,
+    ) -> Result<bool, Fault> {
         self.step()?;
         let id = self.ordinary_id(object)?;
         self.reject_unsupported_proxy_operation(id, "setPrototypeOf")?;
         if self.objects[id].prototype == prototype {
-            return Ok(());
+            return Ok(true);
         }
+        let refuse = |message: &'static str| if throw_on_refusal {
+            Err(Fault::exception("TypeError", message))
+        } else { Ok(false) };
         if !self.objects[id].extensible {
-            return Err(Fault::exception(
-                "TypeError",
-                "The object is not extensible.",
-            ));
+            return refuse("The object is not extensible.");
         }
         if self.objects[id].immutable_prototype || self.immutable_object_prototype(id) {
-            return Err(Fault::exception(
-                "TypeError",
-                "This object has an immutable prototype.",
-            ));
+            return refuse("This object has an immutable prototype.");
         }
         let mut current = prototype;
         while let Some(parent) = current {
             self.step()?;
             if parent == object {
-                return Err(Fault::exception(
-                    "TypeError",
-                    "A prototype chain cannot contain a cycle.",
-                ));
+                return refuse("A prototype chain cannot contain a cycle.");
             }
             // OrdinarySetPrototypeOf stops its cycle check at an exotic
             // [[GetPrototypeOf]]. Installing a proxy never calls its trap.
@@ -853,7 +875,7 @@ impl Runtime {
             current = self.objects[parent_id].prototype;
         }
         self.objects[id].prototype = prototype;
-        Ok(())
+        Ok(true)
     }
 
     pub(super) fn inherits_from(
@@ -1943,7 +1965,7 @@ impl Runtime {
                 let prototype =
                     self.prototype_argument(args.get(1).unwrap_or(&Value::Undefined))?;
                 if let Some(object) = Ordinary::from_value(first) {
-                    self.set_prototype(object, prototype)?;
+                    self.set_prototype_with_host(object, prototype, host)?;
                 } else if let Value::Host(handle) = first {
                     self.set_native_wrapper_prototype(*handle, prototype, host)?;
                 }
@@ -2403,7 +2425,7 @@ impl Runtime {
             } else if let Some(object) = Ordinary::from_value(&this) {
                 self.reject_foreign_window(prototype, host)?;
                 let prototype = self.prototype_argument(prototype)?;
-                self.set_prototype(object, prototype)?;
+                self.set_prototype_with_host(object, prototype, host)?;
             }
             return Ok(Value::Undefined);
         }
