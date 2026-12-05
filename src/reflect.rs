@@ -2,6 +2,10 @@
 use super::*;
 
 #[cfg(test)]
+#[path = "reflect_construct_tests.rs"]
+mod construct_tests;
+
+#[cfg(test)]
 #[path = "reflect_set_tests.rs"]
 mod set_tests;
 #[cfg(test)]
@@ -40,6 +44,7 @@ impl Runtime {
         self.prototype_method(object, "has", Builtin::ReflectHas)?;
         self.prototype_method(object, "deleteProperty", Builtin::ReflectDeleteProperty)?;
         self.prototype_method(object, "apply", Builtin::ReflectApply)?;
+        self.prototype_method(object, "construct", Builtin::ReflectConstruct)?;
         let tag = self
             .symbol_to_string_tag
             .expect("initialized well-known symbols");
@@ -57,6 +62,49 @@ impl Runtime {
             false,
         )?;
         Ok(())
+    }
+
+    // https://262.ecma-international.org/17.0/#sec-reflect.construct
+    pub(super) fn reflect_construct(&mut self,args:&[Value],host:&mut dyn Host)->Result<Value,Fault> {
+        let target=args.first().unwrap_or(&Value::Undefined);
+        if !self.from_constructor(target)? {
+            return Err(Fault::exception("TypeError","Reflect.construct requires a constructor target."));
+        }
+        let new_target=args.get(2).unwrap_or(target);
+        if args.len()>2 && !self.from_constructor(new_target)? {
+            return Err(Fault::exception("TypeError","Reflect.construct requires a constructor newTarget."));
+        }
+        let Value::Function(new_target_id)=new_target else {unreachable!()};
+        self.reflect_construct_target_supported(target,*new_target_id)?;
+        let list=args.get(1).unwrap_or(&Value::Undefined);
+        if !matches!(list,Value::Object(_)|Value::Function(_)|Value::Host(_)) {
+            return Err(Fault::exception("TypeError","Reflect.construct requires an object argument list."));
+        }
+        let target=self.copy_value(target)?;
+        let new_target=self.copy_value(new_target)?;
+        let Value::Function(new_target)=new_target else {unreachable!()};
+        let arguments=self.apply_arguments(list,host)?;
+        self.construct_value_with_target(target,&arguments,Some(new_target),host)
+    }
+
+    // Some existing native constructors do not consume a distinct newTarget.
+    // Keep those paths explicitly refused instead of returning a wrong brand
+    // or prototype. Resolve bound substitution without invoking author code.
+    fn reflect_construct_target_supported(&mut self,target:&Value,mut new_target:usize)->Result<(),Fault> {
+        let Value::Function(mut target)=*target else {unreachable!()};
+        loop {
+            self.step()?;
+            match self.functions.get(target) {
+                Some(Function::Bound(bound))=>{
+                    if new_target==target {new_target=bound.target;}
+                    target=bound.target;
+                }
+                Some(Function::Script{..})=>return Ok(()),
+                Some(Function::Native(Builtin::Error(_)|Builtin::Collection(collections::Op::Constructor(_))|Builtin::AsyncFunction|Builtin::GeneratorFunction))=>return Ok(()),
+                Some(_) if new_target==target=>return Ok(()),
+                _=>return Err(Fault::new("This native constructor's alternate newTarget is not implemented.")),
+            }
+        }
     }
 
     pub(super) fn reflect_apply(&mut self,args:&[Value],host:&mut dyn Host)->Result<Value,Fault> {

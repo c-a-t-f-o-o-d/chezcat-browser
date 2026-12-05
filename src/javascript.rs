@@ -4114,6 +4114,7 @@ enum Builtin {
     ReflectHas,
     ReflectDeleteProperty,
     ReflectApply,
+    ReflectConstruct,
     Symbol(symbols::Op),
     Binary(binary_data::Op),
     Collection(collections::Op),
@@ -10167,6 +10168,9 @@ impl Runtime {
             Some(Function::Native(Builtin::ReflectApply)) => {
                 return self.reflect_apply(args, host);
             }
+            Some(Function::Native(Builtin::ReflectConstruct)) => {
+                return self.reflect_construct(args, host);
+            }
             Some(Function::Bound(_)) => {
                 let (target, arguments, receiver) = self.bound_arguments(index, args, true)?;
                 return self.call_value(Value::Function(target), &arguments, receiver, host);
@@ -10914,7 +10918,7 @@ impl Runtime {
             Builtin::Function => self.function_constructor(args, host),
             Builtin::AsyncFunction => self.async_function_constructor(args, None, host),
             Builtin::GeneratorFunction => self.dynamic_function_constructor(args, FunctionKind::Generator, None, host),
-            Builtin::Proxy | Builtin::ReflectGet | Builtin::ReflectSet | Builtin::ReflectOwnKeys | Builtin::ReflectIsExtensible | Builtin::ReflectPreventExtensions | Builtin::ReflectGetPrototypeOf | Builtin::ReflectHas | Builtin::ReflectDeleteProperty | Builtin::ReflectApply
+            Builtin::Proxy | Builtin::ReflectGet | Builtin::ReflectSet | Builtin::ReflectOwnKeys | Builtin::ReflectIsExtensible | Builtin::ReflectPreventExtensions | Builtin::ReflectGetPrototypeOf | Builtin::ReflectHas | Builtin::ReflectDeleteProperty | Builtin::ReflectApply | Builtin::ReflectConstruct
             | Builtin::ObjectStatic(_)
             | Builtin::ObjectMethod(_)
             | Builtin::FunctionMethod(_)
