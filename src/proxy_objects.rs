@@ -20,7 +20,9 @@ impl Runtime {
             ));
         };
         let object = self.object(*id)?;
-        // Class instances and prototypes retain ordinary storage. Native data,
+        // Class instances, Error instances and prototypes retain ordinary
+        // property storage. ErrorData is a brand, not an exotic property method.
+        // Native data,
         // indexed/exotic objects and nested proxies need separate algorithms.
         if object.proxy.is_some()
             || object.length.is_some()
@@ -39,7 +41,6 @@ impl Runtime {
             || object.generator.is_some()
             || object.text.is_some()
             || object.regexp.is_some()
-            || object.error_name.is_some()
         {
             return Err(Fault::new("Proxy targets and handlers with non-ordinary internal storage are not implemented."));
         }

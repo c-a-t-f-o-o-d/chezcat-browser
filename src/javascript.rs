@@ -177,6 +177,9 @@ mod aggregate_error_cause_tests;
 #[cfg(test)]
 #[path = "aggregate_error_construct_tests.rs"]
 mod aggregate_error_construct_tests;
+#[cfg(test)]
+#[path = "proxy_error_endpoint_tests.rs"]
+mod proxy_error_endpoint_tests;
 #[path = "program_allocation.rs"]
 mod program_allocation;
 #[path="program_storage.rs"]
