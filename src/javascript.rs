@@ -14899,3 +14899,9 @@ mod proxy_revocable_tests;
 #[cfg(test)]
 #[path = "object_prototype_order_tests.rs"]
 mod object_prototype_order_tests;
+
+#[path = "object_tag_output.rs"]
+mod object_tag_output;
+#[cfg(test)]
+#[path = "object_tag_output_tests.rs"]
+mod object_tag_output_tests;

@@ -3100,12 +3100,8 @@ impl Runtime {
                     let receiver = self.copy_value(&this)?;
                     let receiver = if primitive { self.box_primitive(receiver)? } else { receiver };
                     match self.get_symbol_property(receiver, key, host)? {
-                        Value::String(tag) => {
-                            self.work(tag.len())?;
-                            return self.checked_value(Value::String(format!("[object {tag}]")));
-                        }
-                        tag @ Value::StringUnits(_) => {
-                            return self.string_concat("[object ", &[tag, Value::String("]".into())], host);
+                        tag @ (Value::String(_) | Value::StringUnits(_)) => {
+                            return self.object_tag_output(&tag);
                         }
                         _ => {},
                     }
@@ -3152,7 +3148,7 @@ impl Runtime {
                     return Err(Fault::new("Native host object tags are not implemented."))
                 }
             };
-            return self.checked_value(Value::String(format!("[object {name}]")));
+            return self.object_tag_output(&Value::String(name.into()));
         }
         if method == "isPrototypeOf" {
             if let Some(Value::Host(handle))=args.first() {
