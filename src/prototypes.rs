@@ -364,6 +364,8 @@ impl Runtime {
             "valueOf",
             "__defineGetter__",
             "__defineSetter__",
+            "__lookupGetter__",
+            "__lookupSetter__",
         ] {
             self.prototype_method(object, name, Builtin::ObjectMethod(name))?;
         }
@@ -2886,6 +2888,40 @@ impl Runtime {
         args: &[Value],
         host: &mut dyn Host,
     ) -> Result<Value, Fault> {
+        if matches!(method, "__lookupGetter__" | "__lookupSetter__") {
+            Self::require_property_receiver(&this)?;
+            let mut object = match this {
+                Value::Object(_) | Value::Function(_) | Value::Host(_) => this,
+                primitive => self.box_primitive(primitive)?,
+            };
+            if let Value::Host(handle) = &object { self.validate_native_access(*handle, host)?; }
+            let key = self.copy_value(args.first().unwrap_or(&Value::Undefined))?;
+            // Reuse a canonical primitive key throughout the walk: author key
+            // conversion occurs once, before any own-descriptor operation.
+            let key = match self.property_key(key, host)? {
+                PropertyKey::String(name) => Value::String(name),
+                PropertyKey::StringUnits(units) => Value::StringUnits(units),
+                PropertyKey::Symbol(symbol) => Value::Symbol(symbol),
+            };
+            let field = if method == "__lookupGetter__" { "get" } else { "set" };
+            loop {
+                self.step()?;
+                let arguments = [self.copy_value(&object)?, self.copy_value(&key)?];
+                match self.object_static("getOwnPropertyDescriptor", &arguments, host)? {
+                    Value::Object(descriptor) => {
+                        // A fresh descriptor's own data fields represent the
+                        // internal record. Never read inherited author fields.
+                        return if self.owns_property(descriptor, field)? {
+                            self.get_property(descriptor, field)
+                        } else { Ok(Value::Undefined) };
+                    }
+                    Value::Undefined => {}
+                    _ => return Err(Fault::new("Invalid internal own-property descriptor.")),
+                }
+                object = self.object_static("getPrototypeOf", &[object], host)?;
+                if matches!(object, Value::Null) { return Ok(Value::Undefined); }
+            }
+        }
         if matches!(method, "__defineGetter__" | "__defineSetter__") {
             Self::require_property_receiver(&this)?;
             let object = match this {

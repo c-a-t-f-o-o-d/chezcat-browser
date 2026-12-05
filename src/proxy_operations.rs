@@ -94,6 +94,10 @@ mod object_locale_string_tests;
 #[path = "object_define_accessor_tests.rs"]
 mod object_define_accessor_tests;
 
+#[cfg(test)]
+#[path = "object_accessor_lookup_tests.rs"]
+mod object_accessor_lookup_tests;
+
 impl Runtime {
     // https://262.ecma-international.org/17.0/#sec-proxy-object-internal-methods-and-internal-slots-ownpropertykeys
     pub(super) fn reflect_proxy_own_keys(&mut self, proxy: usize, host: &mut dyn Host) -> Result<Value, Fault> {
