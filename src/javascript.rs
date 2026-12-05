@@ -10837,28 +10837,6 @@ impl Runtime {
         }
     }
 
-    fn encode_uri(&mut self, text: &str, component: bool) -> Result<Value, Fault> {
-        const HEX: &[u8; 16] = b"0123456789ABCDEF";
-        let mut output = String::new();
-        for byte in text.bytes() {
-            self.step()?;
-            if byte.is_ascii_alphanumeric()
-                || b"-_.!~*'()".contains(&byte)
-                || (!component && b";/?:@&=+$,#".contains(&byte))
-            {
-                self.append_string(&mut output, std::str::from_utf8(&[byte]).unwrap())?;
-            } else {
-                let encoded = [
-                    b'%',
-                    HEX[usize::from(byte >> 4)],
-                    HEX[usize::from(byte & 15)],
-                ];
-                self.append_string(&mut output, std::str::from_utf8(&encoded).unwrap())?;
-            }
-        }
-        self.checked_value(Value::String(output))
-    }
-
     fn decode_uri(&mut self, text: &str, component: bool) -> Result<Value, Fault> {
         self.work(text.len())?;
         let mut output = Vec::with_capacity(text.len());
@@ -11084,7 +11062,8 @@ impl Runtime {
             Builtin::EncodeUri(component) => {
                 let value = self.copy_value(value)?;
                 let value = self.primitive_with_hint(value, true, host)?;
-                self.encode_uri(&value.script_text()?, component)
+                let value=if value.is_string(){value}else{Value::String(value.script_text()?)};
+                self.encode_uri_value(&value,component)
             }
             Builtin::DecodeUri(component) => {
                 let value = self.copy_value(value)?;
@@ -12690,7 +12669,7 @@ caught;
     }
 
     #[test]
-    fn string_index_exact_surrogate_keys_preserve_callbacks_and_scalar_only_refusal_cancels_them() {
+    fn string_index_exact_surrogate_keys_and_uri_errors_preserve_callbacks_but_native_refusal_cancels_them() {
         let mut runtime = Runtime::for_test();
         let mut host = TestHost::default();
         runtime.begin_job();
@@ -12712,8 +12691,13 @@ caught;
             "caught=0;tail=0;Promise.resolve().then(function(){try{encodeURIComponent('😀'[0]);}catch(e){caught++;}finally{caught+=10;}});Promise.resolve().then(function(){tail++;});",
             &mut host,
         ).unwrap();
+        assert!(runtime.microtask_checkpoint(&mut host).unwrap().is_empty());
+        assert_eq!(runtime.execute("caught===11&&tail===1;",&mut host).unwrap().to_text(),"true");
+        runtime.begin_job();
+        runtime.define_global("opaqueNative",Value::Host(987654)).unwrap();
+        runtime.execute("caught=0;tail=0;Promise.resolve().then(function(){try{isFinite(opaqueNative);}catch(e){caught++;}finally{caught+=10;}});Promise.resolve().then(function(){tail++;});",&mut host).unwrap();
         let error = runtime.microtask_checkpoint(&mut host).unwrap_err();
-        assert!(error.contains("unpaired UTF-16"), "{error}");
+        assert!(error.contains("No conversion permission or hook read was granted"), "{error}");
         assert!(!runtime.has_microtasks());
         assert_eq!((runtime.eval_depth, runtime.call_depth), (0, 0));
         runtime.begin_job();
@@ -14826,3 +14810,10 @@ mod parse_float_tests;
 #[cfg(test)]
 #[path = "parse_int_tests.rs"]
 mod parse_int_tests;
+
+#[path = "uri_encode.rs"]
+mod uri_encode;
+
+#[cfg(test)]
+#[path = "uri_encode_tests.rs"]
+mod uri_encode_tests;
