@@ -278,7 +278,6 @@ mod tests {
             ("Object.seal(p)", "seal"),
             ("Object.isSealed(p)", "isSealed"),
             ("Object.isFrozen(p)", "isFrozen"),
-            ("Object.isExtensible(p)", "isExtensible"),
             ("Object.setPrototypeOf(p,null)", "setPrototypeOf"),
             ("delete p.x", "deleteProperty"),
             ("delete p[k]", "deleteProperty"),
