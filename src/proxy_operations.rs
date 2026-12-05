@@ -490,7 +490,6 @@ mod tests {
             )
             .unwrap();
         for (expression, operation) in [
-            ("for(var key in p){}", "ownKeys"),
             ("Object.hasOwn(p,'x')", "getOwnPropertyDescriptor"),
             (
                 "Object.prototype.propertyIsEnumerable.call(p,k)",
@@ -521,6 +520,8 @@ mod tests {
         }
         runtime.begin_job();
         runtime.execute(r#"
+            var caught;try{for(var key in p)throw 'unexpected enumeration body';}catch(e){caught=e;}
+            if(caught!=='unsupported trap was invoked')throw 'for-in ownKeys abrupt completion';
             for(var query of [Object.getOwnPropertyNames,Object.getOwnPropertySymbols,Object.keys,Object.values,Object.entries,Object.getOwnPropertyDescriptors]){
                 var caught;try{query(p);}catch(e){caught=e;}
                 if(caught!=='unsupported trap was invoked')throw 'callable key filtering abrupt completion';

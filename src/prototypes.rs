@@ -73,7 +73,7 @@ impl Runtime {
                     self.with_proxy_operation(id, &Value::Object(id), None, |runtime, target, handler| {
                         runtime.proxy_enumeration_string_keys(target, handler, host)
                     })?
-                } else { self.own_string_keys(id, false)? };
+                } else { self.inspection_own_string_keys(&Value::Object(id), host)? };
                 state.keys = Some(keys.into_iter());
             }
             for key in state.keys.as_mut().expect("object key snapshot") {
