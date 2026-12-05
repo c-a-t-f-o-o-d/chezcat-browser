@@ -10797,6 +10797,9 @@ impl Runtime {
         if method == "split" && object.is_string() {
             return self.string_split_value(&object, args);
         }
+        if matches!(method,"includes"|"startsWith"|"endsWith") && object.is_string() {
+            return self.string_predicate_value(&object,method,args,host);
+        }
         if let Value::StringUnits(ref units) = object {
             return match method {
                 "toString" | "valueOf" => Ok(object),
@@ -10815,51 +10818,6 @@ impl Runtime {
                 "toString" | "valueOf" => self.checked_value(Value::String(text)),
                 "toLowerCase" => self.checked_value(Value::String(text.to_lowercase())),
                 "toUpperCase" => self.checked_value(Value::String(text.to_uppercase())),
-                "includes" | "startsWith" | "endsWith" => {
-                    let search = args.first().unwrap_or(&Value::Undefined);
-                    search.primitive()?;
-                    self.work(search.bytes())?;
-                    let search = search.script_text()?;
-                    let units: Vec<_> = text.encode_utf16().collect();
-                    let needle: Vec<_> = search.encode_utf16().collect();
-                    let length = units.len();
-                    if let Some(position) = args.get(1) {
-                        position.primitive()?;
-                        self.work(position.bytes())?;
-                    }
-                    let supplied = args
-                        .get(1)
-                        .filter(|value| !matches!(value, Value::Undefined))
-                        .map(Value::to_number);
-                    let position = if method == "endsWith" && supplied.is_none() {
-                        length
-                    } else {
-                        bounded_index(supplied.unwrap_or(0.0), length)
-                    };
-                    let index = if method == "startsWith" {
-                        units[position..].starts_with(&needle).then_some(position)
-                    } else if method == "endsWith" {
-                        units[..position]
-                            .ends_with(&needle)
-                            .then_some(position.saturating_sub(needle.len()))
-                    } else if needle.is_empty() {
-                        Some(position)
-                    } else {
-                        let mut found = None;
-                        for (offset, part) in units[position..].windows(needle.len()).enumerate() {
-                            // Charge the worst-case comparison before it
-                            // runs. Repeated prefixes cannot hide quadratic
-                            // native work behind one interpreter step.
-                            self.work(needle.len().saturating_mul(2))?;
-                            if part == needle {
-                                found = Some(position + offset);
-                                break;
-                            }
-                        }
-                        found
-                    };
-                    Ok(Value::Bool(index.is_some()))
-                }
                 _ => Err(Fault::new(format!(
                     "String method {method:?} is not implemented."
                 ))),
@@ -14905,3 +14863,7 @@ mod object_tag_output;
 #[cfg(test)]
 #[path = "object_tag_output_tests.rs"]
 mod object_tag_output_tests;
+
+#[cfg(test)]
+#[path = "string_predicate_utf16_tests.rs"]
+mod string_predicate_utf16_tests;

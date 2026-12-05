@@ -97,3 +97,53 @@ impl Runtime {
         result
     }
 }
+
+impl Runtime {
+    /// Existing primitive-needle subset, with exact UTF-16 and checked numeric
+    /// positions. Object/RegExp needles await their separate IsRegExp protocol.
+    pub(super) fn string_predicate_value(&mut self,receiver:&Value,method:&str,args:&[Value],host:&mut dyn Host)->Result<Value,Fault> {
+        let input=match receiver {
+            Value::String(s)=>Input::Scalar(s),Value::StringUnits(s)=>Input::Units(s),
+            _=>return Err(Fault::new("String predicate requires an already converted string.")),
+        };
+        self.work_as(input.bytes().saturating_mul(3),WorkKind::StringMethodInput)?;
+        let mut owned=0usize;
+        let result=(|| {
+            let value=self.copy_value(args.first().unwrap_or(&Value::Undefined))?;
+            // Preserve the existing unsupported object-needle boundary. For a
+            // primitive IsRegExp is false, before the checked ToString below.
+            value.primitive()?;
+            let search=if value.is_string(){value}else{Value::String(value.script_text()?)};
+            let search=self.checked_value(search)?;
+            let backing=match &search {
+                Value::String(s)=>s.capacity(),Value::StringUnits(s)=>s.capacity().checked_mul(2).ok_or_else(||Fault::new("String predicate capture size overflow."))?,_=>unreachable!(),
+            };
+            self.search_workspace(backing,&mut owned)?;
+            let length=input.len();
+            let number=if method=="endsWith"&&matches!(args.get(1),None|Some(Value::Undefined)){length as f64}
+                else{self.binary_number(args.get(1).unwrap_or(&Value::Undefined),host)?};
+            let position=bounded_index(number,length);
+            self.work_as(search.bytes().saturating_mul(3),WorkKind::StringMethodInput)?;
+            let pattern=match &search{Value::String(s)=>Input::Scalar(s),Value::StringUnits(s)=>Input::Units(s),_=>unreachable!()};
+            let count=pattern.len();
+            if count==0{return Ok(Value::Bool(true));}
+            let start=match method {
+                "endsWith"=>{let Some(start)=position.checked_sub(count)else{return Ok(Value::Bool(false));};start},
+                "startsWith"|"includes"=>{if count>length-position{return Ok(Value::Bool(false));}position},
+                _=>return Err(Fault::new("Unknown string predicate.")),
+            };
+            let units=self.search_units(input,&mut owned)?;
+            let needle=self.search_units(pattern,&mut owned)?;
+            let candidates=if method=="includes"{length-count-start+1}else{1};
+            for offset in 0..candidates {
+                self.step()?;
+                self.work(count.saturating_mul(2))?;
+                let at=start+offset;
+                if units[at..at+count]==needle{return Ok(Value::Bool(true));}
+            }
+            Ok(Value::Bool(false))
+        })();
+        self.value_bytes=self.value_bytes.checked_sub(owned).ok_or_else(||Fault::new("String predicate workspace refund failed."))?;
+        result
+    }
+}
