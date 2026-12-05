@@ -43,6 +43,13 @@ fn proxy_integrity_mutation_later_define_guard_keeps_prior_definitions() {
 }
 
 #[test]
+fn proxy_integrity_mutation_later_trap_getter_abrupt_preserves_identity_and_effects() {
+    let mut r=Runtime::for_test();r.execute(r#"
+function run(query,frozen){var marker={},defs=0,t={a:1,b:2},h={get defineProperty(){defs++;if(defs===2)throw marker;return null;}},p=new Proxy(t,h),caught;try{query(p);}catch(e){caught=e;}var a=Object.getOwnPropertyDescriptor(t,'a'),b=Object.getOwnPropertyDescriptor(t,'b');if(caught!==marker||defs!==2||Object.isExtensible(t)||a.configurable||a.writable===frozen||!b.configurable)throw 'later trap abrupt';delete h.defineProperty;if(query(p)!==p||!Object.isSealed(t)||(frozen&&!Object.isFrozen(t)))throw 'fresh mutation';}run(Object.seal,false);run(Object.freeze,true);
+"#,&mut NoHost).unwrap();assert!(r.transient_registration_is_empty());
+}
+
+#[test]
 fn proxy_integrity_mutation_depth_combined_quota_effects_and_root_recovery() {
     let mut r=Runtime::for_test();let proxy=r.execute("var s=Symbol(),defs=0,t={x:1};t[s]=2;var p=new Proxy(t,{get defineProperty(){defs++;return null;}});p;",&mut NoHost).unwrap();
     for method in ["seal","freeze"] {r.begin_job();r.call_depth=MAX_CALL_DEPTH-1;let e=r.object_static(method,&[proxy.clone()],&mut NoHost).unwrap_err();assert!(e.message.contains("Proxy operation call limit"),"{}",e.message);assert_eq!(r.call_depth,MAX_CALL_DEPTH-1);assert!(r.transient_registration_is_empty());r.call_depth=0;r.begin_job();let limit=r.limits.heap.object_properties;r.limits.heap.object_properties=1;let e=r.object_static(method,&[proxy.clone()],&mut NoHost).unwrap_err();assert!(e.exception.is_none(),"{}",e.message);assert_eq!(r.call_depth,0);assert_eq!(r.transient_roots.owned_call_depth,0);assert!(r.transient_registration_is_empty());r.limits.heap.object_properties=limit;}
