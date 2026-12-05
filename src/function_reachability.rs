@@ -1121,7 +1121,7 @@ fn proxy_revocable_graph_edges_and_active_operation_roots_survive_then_sever(){
     r.with_proxy_operation(p,&Value::Undefined,None,|r,target,handler|{
         assert_eq!((target,handler),(t,h));
         r.revoke_ordinary_proxy(revoke,Some(p))?;
-        let graph=r.mark_persistent_functions(&[],false).map_err(Fault::new)?;
+        let graph=r.mark_audited_active_roots(false).map_err(Fault::new)?;
         assert!(graph.objects[p]&&graph.objects[t]&&graph.objects[h],"suspended inputs stay rooted after revocation");
         Ok(())
     }).unwrap();
