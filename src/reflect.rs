@@ -8,12 +8,17 @@ mod set_tests;
 #[path = "reflect_get_tests.rs"]
 mod tests;
 
+#[cfg(test)]
+#[path = "reflect_extensibility_tests.rs"]
+mod extensibility_tests;
+
 impl Runtime {
     pub(super) fn initialize_reflect(&mut self) -> Result<(), Fault> {
         let object = self.new_object(None)?;
         self.prototype_method(object, "get", Builtin::ReflectGet)?;
         self.prototype_method(object, "set", Builtin::ReflectSet)?;
         self.prototype_method(object, "ownKeys", Builtin::ReflectOwnKeys)?;
+        self.prototype_method(object, "isExtensible", Builtin::ReflectIsExtensible)?;
         let tag = self
             .symbol_to_string_tag
             .expect("initialized well-known symbols");
@@ -31,6 +36,13 @@ impl Runtime {
             false,
         )?;
         Ok(())
+    }
+
+    pub(super) fn reflect_is_extensible(&mut self,args:&[Value],host:&mut dyn Host)->Result<Value,Fault> {
+        if !matches!(args.first(),Some(Value::Object(_)|Value::Function(_)|Value::Host(_))) {
+            return Err(Fault::exception("TypeError","Reflect.isExtensible requires an object target."));
+        }
+        self.object_static("isExtensible",args,host)
     }
 
     /// Original bounded own-key reflection; native targets keep the same
