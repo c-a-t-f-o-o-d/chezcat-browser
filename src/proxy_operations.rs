@@ -30,6 +30,10 @@ mod proxy_callable_filter_tests;
 #[path = "proxy_callable_enumerable_tests.rs"]
 mod proxy_callable_enumerable_tests;
 
+#[cfg(test)]
+#[path = "proxy_callable_values_tests.rs"]
+mod proxy_callable_values_tests;
+
 impl Runtime {
     // https://262.ecma-international.org/17.0/#sec-proxy-object-internal-methods-and-internal-slots-ownpropertykeys
     pub(super) fn reflect_proxy_own_keys(&mut self, proxy: usize, host: &mut dyn Host) -> Result<Value, Fault> {
@@ -451,8 +455,6 @@ mod tests {
             .unwrap();
         for (expression, operation) in [
             ("Object.getOwnPropertyDescriptors(p)", "ownKeys"),
-            ("Object.values(p)", "ownKeys"),
-            ("Object.entries(p)", "ownKeys"),
             ("Object.assign({},p)", "ownKeys"),
             ("var copy={...p}", "ownKeys"),
             ("for(var key in p){}", "ownKeys"),
@@ -491,7 +493,7 @@ mod tests {
         }
         runtime.begin_job();
         runtime.execute(r#"
-            for(var query of [Object.getOwnPropertyNames,Object.getOwnPropertySymbols,Object.keys]){
+            for(var query of [Object.getOwnPropertyNames,Object.getOwnPropertySymbols,Object.keys,Object.values,Object.entries]){
                 var caught;try{query(p);}catch(e){caught=e;}
                 if(caught!=='unsupported trap was invoked')throw 'callable key filtering abrupt completion';
             }

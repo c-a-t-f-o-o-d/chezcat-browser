@@ -1151,8 +1151,7 @@ impl Runtime {
         host: &mut dyn Host,
     ) -> Result<Value, Fault> {
         self.with_proxy_operation(proxy, &Value::Object(proxy), None, |runtime, target, handler| {
-            runtime.proxy_descriptor_forward(handler, "ownKeys", host)?;
-            let keys = runtime.own_string_keys(target, false)?;
+            let keys = runtime.proxy_enumeration_string_keys(target, handler, host)?;
             let result = runtime.new_object(Some(0))?;
             runtime.push_transient_value(&Value::Object(result))?;
             let mut index = 0;
@@ -1182,25 +1181,32 @@ impl Runtime {
         })
     }
 
+    // The enclosing Proxy operation keeps the complete validated list rooted
+    // through the caller's live descriptor and value callbacks.
+    fn proxy_enumeration_string_keys(&mut self, target: usize, handler: usize, host: &mut dyn Host) -> Result<Vec<StringKey>, Fault> {
+        let Some(keys) = self.proxy_checked_own_keys(target, handler, host)? else {
+            return self.own_string_keys(target, false);
+        };
+        let mut names = Vec::new();
+        names.try_reserve(keys.len())
+            .map_err(|_| Fault::new("Proxy string key snapshot reservation failed."))?;
+        for key in keys {
+            match key {
+                PropertyKey::String(name) => names.push(StringKey::Scalar(name)),
+                PropertyKey::StringUnits(units) => names.push(StringKey::Units(units)),
+                PropertyKey::Symbol(_) => {},
+            }
+        }
+        Ok(names)
+    }
+
     fn proxy_enumerable_own_keys(
         &mut self,
         proxy: usize,
         host: &mut dyn Host,
     ) -> Result<Value, Fault> {
         self.with_proxy_operation(proxy, &Value::Object(proxy), None, |runtime, target, handler| {
-            let keys = if let Some(keys) = runtime.proxy_checked_own_keys(target, handler, host)? {
-                let mut names = Vec::new();
-                names.try_reserve(keys.len())
-                    .map_err(|_| Fault::new("Proxy string key snapshot reservation failed."))?;
-                for key in keys {
-                    match key {
-                        PropertyKey::String(name) => names.push(StringKey::Scalar(name)),
-                        PropertyKey::StringUnits(units) => names.push(StringKey::Units(units)),
-                        PropertyKey::Symbol(_) => {},
-                    }
-                }
-                names
-            } else { runtime.own_string_keys(target, false)? };
+            let keys = runtime.proxy_enumeration_string_keys(target, handler, host)?;
             let mut enumerable = Vec::new();
             enumerable.try_reserve(keys.len())
                 .map_err(|_| Fault::new("Proxy enumerable key snapshot reservation failed."))?;
