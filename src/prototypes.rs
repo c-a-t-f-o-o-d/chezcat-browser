@@ -3315,6 +3315,9 @@ impl Runtime {
                 }
             }
             Builtin::ArrayMethod(method) => {
+                if method == "copyWithin" && matches!(&this, Value::Function(_)) {
+                    return self.array_copywithin_function_receiver(this, args, host);
+                }
                 if method == "reverse" && !matches!(&this, Value::Object(_) | Value::Function(_) | Value::Host(_)) {
                     return self.array_reverse_primitive_receiver(this, host);
                 }
