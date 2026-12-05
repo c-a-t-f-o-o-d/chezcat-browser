@@ -10800,6 +10800,9 @@ impl Runtime {
         if matches!(method,"includes"|"startsWith"|"endsWith") && object.is_string() {
             return self.string_predicate_value(&object,method,args,host);
         }
+        if method == "toUpperCase" && object.is_string() {
+            return self.string_uppercase_value(&object);
+        }
         if let Value::StringUnits(ref units) = object {
             return match method {
                 "toString" | "valueOf" => Ok(object),
@@ -10817,7 +10820,6 @@ impl Runtime {
             return match method {
                 "toString" | "valueOf" => self.checked_value(Value::String(text)),
                 "toLowerCase" => self.checked_value(Value::String(text.to_lowercase())),
-                "toUpperCase" => self.checked_value(Value::String(text.to_uppercase())),
                 _ => Err(Fault::new(format!(
                     "String method {method:?} is not implemented."
                 ))),
@@ -14790,3 +14792,9 @@ mod uri_decode;
 #[cfg(test)]
 #[path = "uri_decode_tests.rs"]
 mod uri_decode_tests;
+
+#[path = "string_uppercase.rs"]
+mod string_uppercase;
+#[cfg(test)]
+#[path = "string_uppercase_tests.rs"]
+mod string_uppercase_tests;
