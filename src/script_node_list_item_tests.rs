@@ -5,7 +5,7 @@ use super::*;
 fn reflect_own_descriptor_actual_native_collection_flags_keys_and_child_origin(){
  let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
 var expected=document.getElementById('target'),list=document.body.childNodes,children=document.body.children,raw=String.fromCharCode(0xD800);expected.id=raw;var a=Reflect.getOwnPropertyDescriptor(list,'0'),b=Reflect.getOwnPropertyDescriptor(children,'0'),named=Reflect.getOwnPropertyDescriptor(children,raw);
-if(a.value!==expected||!a.writable||!a.enumerable||!a.configurable||b.value!==expected||!b.writable||!b.enumerable||!b.configurable||named.value!==expected||!named.writable||named.enumerable||!named.configurable)throw 'native descriptors';
+if(a.value!==expected||a.writable||!a.enumerable||!a.configurable||b.value!==expected||b.writable||!b.enumerable||!b.configurable||named.value!==expected||named.writable||named.enumerable||!named.configurable)throw 'native descriptors';
 var symbol=Symbol('native'),marker={};children[symbol]=marker;if(Reflect.getOwnPropertyDescriptor(children,symbol).value!==marker||Reflect.getOwnPropertyDescriptor(list,'999')!==undefined)throw 'native symbol and absence';
 var frame=document.createElement('iframe');frame.hidden=true;document.body.appendChild(frame);var query=frame.contentWindow.Function('list','return Reflect.getOwnPropertyDescriptor(list,"0");');if(query(list).value!==expected)throw 'same origin child';
 "#);
