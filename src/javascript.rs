@@ -168,6 +168,9 @@ mod error_is_error_tests;
 #[cfg(test)]
 #[path = "error_data_tag_tests.rs"]
 mod error_data_tag_tests;
+#[cfg(test)]
+#[path = "error_cause_tests.rs"]
+mod error_cause_tests;
 #[path = "program_allocation.rs"]
 mod program_allocation;
 #[path="program_storage.rs"]
@@ -6386,12 +6389,30 @@ impl Runtime {
     fn construct_error(
         &mut self, kind: &'static str, args: &[Value], new_target: Option<usize>, host: &mut dyn Host,
     ) -> Result<Value, Fault> {
+        // Prototype, message and cause hooks may allocate before this Error is
+        // published. Keep its private state alive, including on abrupt exit.
+        let marker = self.inhibit_transient_collection();
+        let result = self.construct_error_unpublished(kind, args, new_target, host);
+        self.restore_transient_marker(marker);
+        result
+    }
+
+    fn construct_error_unpublished(
+        &mut self, kind: &'static str, args: &[Value], new_target: Option<usize>, host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
         let prototype = self.builtin_instance_prototype(new_target, |runtime| runtime.error_prototype(kind), host)?;
         let id = self.new_error_object(kind, prototype)?;
         if let Some(value) = args.first().filter(|value| !matches!(value, Value::Undefined)) {
             let value = self.copy_value(value)?;
             let message = self.primitive_with_hint(value, true, host)?.script_text()?;
             self.store_property(id, "message".into(), Value::String(message), Some((false, true, true)))?;
+        }
+        if let Some(options @ (Value::Object(_) | Value::Function(_) | Value::Host(_))) = args.get(1) {
+            let object = self.copy_value(options)?;
+            if matches!(self.has_property_value(Value::String("cause".into()), object, host)?, Value::Bool(true)) {
+                let cause = self.read_property(options, "cause", host)?;
+                self.store_property(id, "cause".into(), cause, Some((false, true, true)))?;
+            }
         }
         Ok(Value::Object(id))
     }
