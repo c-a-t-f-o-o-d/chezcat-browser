@@ -39,3 +39,16 @@ fn proxy_callable_enumerable_descriptor_guard_and_fresh_job_roots() {
     let error=r.execute("Object.keys(p);",&mut NoHost).unwrap_err();assert!(error.contains("Proxy getOwnPropertyDescriptor trap is not implemented"),"{error}");assert!(r.transient_registration_is_empty());
     r.begin_job();r.execute("if(keys!==1||descs)throw 'guard';if(Reflect.ownKeys(p)[0]!=='x'||keys!==2)throw 'fresh job';",&mut NoHost).unwrap();assert!(r.transient_registration_is_empty());
 }
+#[test]
+fn proxy_callable_enumerable_quota_depth_and_root_recovery() {
+    let mut r=Runtime::for_test();
+    let p=r.execute("var calls=0,list=['b','a'],p=new Proxy({a:1,b:2},{ownKeys:function(){calls++;return list;}});p;",&mut NoHost).unwrap();
+    r.begin_job();let limit=r.limits.heap.object_properties;r.limits.heap.object_properties=1;
+    let error=r.object_static("keys",&[p.clone()],&mut NoHost).unwrap_err();
+    assert!(error.exception.is_none()&&error.message.contains("enumeration allowance"),"{}",error.message);
+    assert!(r.transient_registration_is_empty());r.limits.heap.object_properties=limit;
+    r.begin_job();r.call_depth=super::super::MAX_CALL_DEPTH;
+    let error=r.object_static("keys",&[p],&mut NoHost).unwrap_err();assert!(error.message.contains("Proxy operation call limit"),"{}",error.message);
+    assert_eq!(r.call_depth,super::super::MAX_CALL_DEPTH);assert_eq!(r.transient_roots.owned_call_depth,0);assert!(r.transient_registration_is_empty());
+    r.call_depth=0;r.begin_job();r.execute("if(calls!==1)throw 'refusal callbacks';var k=Object.keys(p);if(calls!==2||k.length!==2||k[0]!=='b'||k[1]!=='a')throw 'recovery';",&mut NoHost).unwrap();assert!(r.transient_registration_is_empty());
+}
