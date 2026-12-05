@@ -12,6 +12,8 @@ use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use work_attribution::Kind as WorkKind;
+#[path = "math_sum.rs"]
+mod math_sum;
 #[path = "math_f16.rs"]
 mod math_f16;
 #[cfg(test)]
@@ -4848,7 +4850,7 @@ impl Runtime {
             "abs", "acos", "acosh", "asin", "asinh", "atan", "atanh", "atan2", "cbrt", "ceil",
             "clz32", "cos", "cosh", "exp", "expm1", "floor", "fround", "f16round", "hypot", "imul", "log",
             "log1p", "log2", "log10", "max", "min", "pow", "random", "round", "sign", "sin",
-            "sinh", "sqrt", "tan", "tanh", "trunc",
+            "sinh", "sqrt", "sumPrecise", "tan", "tanh", "trunc",
         ] {
             let value = self.native_function(Builtin::Math(name), name)?;
             self.set_property(math, name.into(), value)?;
@@ -10905,6 +10907,9 @@ impl Runtime {
         args: &[Value],
         host: &mut dyn Host,
     ) -> Result<Value, Fault> {
+        if name == "sumPrecise" {
+            return self.math_sum_precise(args.first().unwrap_or(&Value::Undefined), host);
+        }
         let count = match name {
             "min" | "max" | "hypot" => args.len(),
             "atan2" | "pow" | "imul" => 2,
