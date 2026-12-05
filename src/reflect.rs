@@ -29,6 +29,10 @@ mod prototype_tests;
 mod set_prototype_tests;
 
 #[cfg(test)]
+#[path = "reflect_own_descriptor_tests.rs"]
+mod own_descriptor_tests;
+
+#[cfg(test)]
 #[path = "reflect_has_tests.rs"]
 mod has_tests;
 
@@ -49,6 +53,7 @@ impl Runtime {
         self.prototype_method(object, "isExtensible", Builtin::ReflectIsExtensible)?;
         self.prototype_method(object, "preventExtensions", Builtin::ReflectPreventExtensions)?;
         self.prototype_method(object, "getPrototypeOf", Builtin::ReflectGetPrototypeOf)?;
+        self.prototype_method(object, "getOwnPropertyDescriptor", Builtin::ReflectGetOwnPropertyDescriptor)?;
         self.prototype_method(object, "setPrototypeOf", Builtin::ReflectSetPrototypeOf)?;
         self.prototype_method(object, "has", Builtin::ReflectHas)?;
         self.prototype_method(object, "deleteProperty", Builtin::ReflectDeleteProperty)?;
@@ -197,6 +202,14 @@ impl Runtime {
             else {self.set_prototype_with_refusal(object,prototype,false)?}
         };
         Ok(Value::Bool(result))
+    }
+
+    // https://262.ecma-international.org/17.0/#sec-reflect.getownpropertydescriptor
+    pub(super) fn reflect_get_own_property_descriptor(&mut self,args:&[Value],host:&mut dyn Host)->Result<Value,Fault> {
+        if !matches!(args.first(),Some(Value::Object(_)|Value::Function(_)|Value::Host(_))) {
+            return Err(Fault::exception("TypeError","Reflect.getOwnPropertyDescriptor requires an object target."));
+        }
+        self.object_static("getOwnPropertyDescriptor",args,host)
     }
 
     pub(super) fn reflect_is_extensible(&mut self,args:&[Value],host:&mut dyn Host)->Result<Value,Fault> {
