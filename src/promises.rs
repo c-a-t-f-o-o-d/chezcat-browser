@@ -357,6 +357,7 @@ impl Runtime {
         )?;
         let prototype = self.new_object(None)?;
         self.promises.prototype = Some(prototype);
+        self.store_symbol_property(prototype, self.symbol_to_string_tag.unwrap(), Value::String("Promise".into()), Some((false, false, true)))?;
         self.constructor_prototype("Promise", Value::Object(prototype))?;
         for (name, op) in [
             ("then", Op::Then),

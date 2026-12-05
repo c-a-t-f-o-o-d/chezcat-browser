@@ -288,6 +288,7 @@ impl Runtime {
                 false,
             )?;
             self.constructor_prototype(kind.name(), Value::Object(prototype))?;
+            self.store_symbol_property(prototype, self.symbol_to_string_tag.unwrap(), Value::String(kind.name().into()), Some((false, false, true)))?;
             self.native_accessor(
                 prototype,
                 "size",
@@ -343,6 +344,13 @@ impl Runtime {
                 Family::String => self.collection_roots.string_iterator = Some(prototype),
             }
             self.objects[prototype].prototype = Some(Ordinary::Object(iterator_prototype));
+            let tag = match family {
+                Family::Array => "Array Iterator",
+                Family::Map => "Map Iterator",
+                Family::Set => "Set Iterator",
+                Family::String => "String Iterator",
+            };
+            self.store_symbol_property(prototype, self.symbol_to_string_tag.unwrap(), Value::String(tag.into()), Some((false, false, true)))?;
             self.prototype_method(prototype, "next", Builtin::Collection(Op::Next(family)))?;
         }
         let array = self.array_prototype.unwrap();

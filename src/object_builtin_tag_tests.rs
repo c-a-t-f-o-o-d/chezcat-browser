@@ -51,13 +51,22 @@ for(var value of [buffer,view,typed]){Object.defineProperty(value,s,{value:undef
 #[test]
 fn object_builtin_tag_collections_promise_and_iterator_slots_use_object_fallback() { check(r#"
 var f=Object.prototype.toString,s=Symbol.toStringTag,map=new Map(),set=new Set(),promise=Promise.resolve(1),arrayIterator=[1].values(),mapIterator=map.entries(),setIterator=set.values();
+var values=[map,set,promise,arrayIterator,mapIterator,setIterator,'ab'[Symbol.iterator]()],names=['Map','Set','Promise','Array Iterator','Map Iterator','Set Iterator','String Iterator'];for(var i=0;i<values.length;i++)if(f.call(values[i])!=='[object '+names[i]+']'||values[i][s]!==names[i])throw 'default collection or iterator tag';
 for(var value of [map,set,promise,arrayIterator,mapIterator,setIterator]){Object.defineProperty(value,s,{value:null,configurable:true});if(f.call(value)!=='[object Object]')throw 'slot fallback';Object.defineProperty(value,s,{value:'Chosen'});if(f.call(value)!=='[object Chosen]')throw 'string override';}
 "#); }
 
 #[test]
 fn object_builtin_tag_url_and_encoding_slots_use_object_fallback() { check(r#"
 var f=Object.prototype.toString,s=Symbol.toStringTag,values=[new URL('https://example.test/path'),new URLSearchParams('a=b'),new TextEncoder(),new TextDecoder()];
+var names=['URL','URLSearchParams','TextEncoder','TextDecoder'];for(var i=0;i<values.length;i++)if(f.call(values[i])!=='[object '+names[i]+']'||values[i][s]!==names[i])throw 'default URL or encoding tag';
 for(var value of values){Object.defineProperty(value,s,{value:undefined,configurable:true});if(f.call(value)!=='[object Object]')throw 'URL or encoding fallback';Object.defineProperty(value,s,{value:'Chosen'});if(f.call(value)!=='[object Chosen]')throw 'URL or encoding string override';}
+"#); }
+
+#[test]
+fn object_builtin_tag_remaining_intrinsic_descriptors_and_deleted_fallbacks() { check(r#"
+var s=Symbol.toStringTag,f=Object.prototype.toString,map=new Map(),set=new Set(),promise=Promise.resolve(1),arrayIterator=[1].values(),mapIterator=map.entries(),setIterator=set.values(),stringIterator='a'[Symbol.iterator](),url=new URL('https://example.test/'),params=new URLSearchParams(),encoder=new TextEncoder(),decoder=new TextDecoder();
+var values=[map,set,promise,arrayIterator,mapIterator,setIterator,stringIterator,url,params,encoder,decoder],names=['Map','Set','Promise','Array Iterator','Map Iterator','Set Iterator','String Iterator','URL','URLSearchParams','TextEncoder','TextDecoder'];
+for(var i=0;i<values.length;i++){var value=values[i],prototype=Object.getPrototypeOf(value),d=Object.getOwnPropertyDescriptor(prototype,s);if(!d||d.value!==names[i]||d.writable||d.enumerable||!d.configurable||Object.hasOwn(d,'get')||Object.hasOwn(value,s))throw 'intrinsic descriptor';delete prototype[s];if(f.call(value)!=='[object Object]')throw 'deleted default';Object.defineProperty(prototype,s,d);if(f.call(value)!=='[object '+names[i]+']')throw 'restored default';}
 "#); }
 
 #[test]
