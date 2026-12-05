@@ -1392,7 +1392,6 @@ fn decimal_end(bytes:&[u8],signed:bool)->Option<usize>{crate::decimal_number::pr
 enum Exception {
     Value(Value),
     Error(&'static str),
-    ErrorIsError,
 }
 
 #[derive(Debug)]
@@ -4213,6 +4212,7 @@ enum Builtin {
     RegExp,
     RegExpEscape,
     Error(&'static str),
+    ErrorIsError,
     EncodeUri(bool),
     DecodeUri(bool),
     Base64(bool),
