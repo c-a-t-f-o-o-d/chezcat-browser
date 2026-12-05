@@ -171,6 +171,9 @@ mod error_data_tag_tests;
 #[cfg(test)]
 #[path = "error_cause_tests.rs"]
 mod error_cause_tests;
+#[cfg(test)]
+#[path = "aggregate_error_cause_tests.rs"]
+mod aggregate_error_cause_tests;
 #[path = "program_allocation.rs"]
 mod program_allocation;
 #[path="program_storage.rs"]
@@ -6407,14 +6410,19 @@ impl Runtime {
             let message = self.primitive_with_hint(value, true, host)?.script_text()?;
             self.store_property(id, "message".into(), Value::String(message), Some((false, true, true)))?;
         }
-        if let Some(options @ (Value::Object(_) | Value::Function(_) | Value::Host(_))) = args.get(1) {
+        self.install_error_cause(id, args.get(1), host)?;
+        Ok(Value::Object(id))
+    }
+
+    fn install_error_cause(&mut self, id: usize, options: Option<&Value>, host: &mut dyn Host) -> Result<(), Fault> {
+        if let Some(options @ (Value::Object(_) | Value::Function(_) | Value::Host(_))) = options {
             let object = self.copy_value(options)?;
             if matches!(self.has_property_value(Value::String("cause".into()), object, host)?, Value::Bool(true)) {
                 let cause = self.read_property(options, "cause", host)?;
                 self.store_property(id, "cause".into(), cause, Some((false, true, true)))?;
             }
         }
-        Ok(Value::Object(id))
+        Ok(())
     }
 
     fn error_text(&mut self, id: usize, host: &mut dyn Host) -> Result<Value, Fault> {
