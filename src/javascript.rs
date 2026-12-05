@@ -76,6 +76,9 @@ mod proxy_dispatch;
 #[path = "proxy_traps.rs"]
 mod proxy_traps;
 #[cfg(test)]
+#[path = "proxy_assign_source_tests.rs"]
+mod proxy_assign_source_tests;
+#[cfg(test)]
 #[path = "proxy_descriptors_tests.rs"]
 mod proxy_descriptors_tests;
 #[cfg(test)]
