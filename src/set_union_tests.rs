@@ -47,7 +47,7 @@ if(actual.length!==expected.length)throw 'unique keys';for(var i=0;i<expected.le
 fn set_union_size_conversion_getter_order_and_unused_has_validation(){succeeds(r#"
 var log='',hasCalls=0,index=0,other={get size(){log+='s';return {valueOf:function(){log+='x';return -0.5;}};},get has(){log+='h';return function(){hasCalls++;throw 'unused has';};},get keys(){log+='k';return function(){if(this!==other||arguments.length)throw 'keys receiver';log+='i';return {get next(){log+='g';return function(){log+='t';return index++?{done:true}:{value:3,done:false};};}};};}};
 if(Array.from(new Set([1]).union(other)).join(',')!=='1,3'||log!=='sxhkigtt'||hasCalls)throw 'extraction order';
-for(var raw of [NaN,undefined,-1,-Infinity,1n,Symbol()]){
+for(var raw of [NaN,undefined,-1,-Infinity,BigInt(1),Symbol()]){
  var reads='',bad={get size(){reads+='s';return raw;},get has(){reads+='h';return function(){};},get keys(){reads+='k';return function(){throw 'never';};}},caught;
  try{new Set().union(bad);}catch(e){caught=e;}
  if(reads!=='s'||!(caught instanceof ((raw===-1||raw===-Infinity)?RangeError:TypeError)))throw 'size validation stop';
@@ -93,8 +93,11 @@ fn set_union_entry_guard_is_fatal_preserves_author_effects_and_recovers(){
 
 #[test]
 fn set_union_work_step_deadline_retained_refusals_recover(){
+    // Exercise union after normal first-use method initialization. A failure
+    // inside deferred identity initialization deliberately never retries; its
+    // separate safety witnesses remain unchanged and are qualified alongside.
     for mode in 0..4{
-        let mut r=Runtime::for_test();r.execute("var ur=new Set([1]),uo=new Set([2]);",&mut NoHost).unwrap();let Value::Object(id)=r.binding_value(r.global_environment,"ur").unwrap() else{panic!("receiver")};let other=r.binding_value(r.global_environment,"uo").unwrap();let retained=r.limits.heap.retained_values;r.begin_job();
+        let mut r=Runtime::for_test();r.execute("var ur=new Set([1]),uo=new Set([2]);ur.union(uo);0;",&mut NoHost).unwrap();let Value::Object(id)=r.binding_value(r.global_environment,"ur").unwrap() else{panic!("receiver")};let other=r.binding_value(r.global_environment,"uo").unwrap();let retained=r.limits.heap.retained_values;r.begin_job();
         if mode==0{r.copy_bytes=0;}else if mode==1{r.steps=0;}else if mode==2{r.steps=256;r.job_deadline=std::time::Instant::now();}else{r.limits.heap.retained_values=r.value_bytes;}
         let error=r.set_union(id,&other,&mut NoHost).unwrap_err();assert!(error.exception.is_none(),"{}",error.message);assert_eq!(r.collection(id,Kind::Set).unwrap().ordered.len(),1);assert!(r.transient_registration_is_empty());
         r.limits.heap.retained_values=retained;r.begin_job();let Value::Object(out)=r.set_union(id,&other,&mut NoHost).unwrap() else{panic!("result")};assert_eq!(r.collection(out,Kind::Set).unwrap().ordered.len(),2);
