@@ -36,10 +36,10 @@ var count=0,parent={set a(v){count++;throw 'setter';}},out=Object.create(parent)
 }
 
 #[test]
-fn proxy_descriptor_map_target_validation_and_callable_guards_precede_callbacks() {
-    let mut r=Runtime::for_test();r.execute("var calls=0,gets=0,source={x:{value:7}},handler={get ownKeys(){gets++;return function(){calls++;};}},proxy=new Proxy(source,handler),caught;try{Object.defineProperties(3,proxy);}catch(e){caught=e;}if(!(caught instanceof TypeError)||gets||calls)throw 'target first';",&mut NoHost).unwrap();
-    for expression in ["Object.defineProperties({},proxy);","Object.create(null,proxy);"] {r.begin_job();let e=r.execute(expression,&mut NoHost).unwrap_err();assert!(e.contains("Proxy ownKeys trap is not implemented"),"{e}");assert!(r.transient_registration_is_empty());}
-    r.begin_job();r.execute("if(calls||gets!==2)throw 'guard callback';delete handler.ownKeys;handler.getOwnPropertyDescriptor=7;try{Object.defineProperties({},proxy);}catch(e){caught=e;}if(!(caught instanceof TypeError))throw 'noncallable';handler.getOwnPropertyDescriptor=null;if(Object.create(null,proxy).x!==7)throw 'recovery';",&mut NoHost).unwrap();assert!(r.transient_registration_is_empty());
+fn proxy_descriptor_map_target_validation_and_empty_callable_snapshot() {
+    let mut r=Runtime::for_test();r.execute("var calls=0,gets=0,source={x:{value:7}},handler={get ownKeys(){gets++;return function(){calls++;return [];};}},proxy=new Proxy(source,handler),caught;try{Object.defineProperties(3,proxy);}catch(e){caught=e;}if(!(caught instanceof TypeError)||gets||calls)throw 'target first';",&mut NoHost).unwrap();
+    for expression in ["Object.defineProperties({},proxy);","Object.create(null,proxy);"] {r.begin_job();r.execute(expression,&mut NoHost).unwrap();assert!(r.transient_registration_is_empty());}
+    r.begin_job();r.execute("if(calls!==2||gets!==2)throw 'empty callable snapshot';delete handler.ownKeys;handler.getOwnPropertyDescriptor=7;caught=undefined;try{Object.defineProperties({},proxy);}catch(e){caught=e;}if(!(caught instanceof TypeError))throw 'noncallable';handler.getOwnPropertyDescriptor=null;if(Object.create(null,proxy).x!==7)throw 'recovery';",&mut NoHost).unwrap();assert!(r.transient_registration_is_empty());
 }
 
 #[test]

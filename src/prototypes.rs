@@ -2662,12 +2662,12 @@ impl Runtime {
         let descriptors = self.ordinary_required(descriptors)?;
         let id = self.ordinary_id(descriptors)?;
         if self.object(id)?.proxy.is_some() {
-            return self.with_proxy_operation(id, target, None, |runtime, _, handler| {
-                runtime.proxy_descriptor_forward(handler, "ownKeys", host)?;
-                runtime.define_data_properties_from(target, descriptors, id, named_target, host)
+            return self.with_proxy_operation(id, target, None, |runtime, source, handler| {
+                let keys = runtime.proxy_checked_own_keys(source, handler, host)?;
+                runtime.define_data_properties_from(target, descriptors, id, named_target, keys, host)
             });
         }
-        self.define_data_properties_from(target, descriptors, id, named_target, host)
+        self.define_data_properties_from(target, descriptors, id, named_target, None, host)
     }
 
     fn define_data_properties_from(
@@ -2676,29 +2676,35 @@ impl Runtime {
         descriptors: Ordinary,
         id: usize,
         named_target: Option<u32>,
+        snapshot: Option<Vec<PropertyKey>>,
         host: &mut dyn Host,
     ) -> Result<(), Fault> {
         let proxy_source = self.objects[id].proxy.is_some();
         let snapshot_id = self.objects[id].proxy.as_ref().map_or(id, |proxy| proxy.target);
         let mut entries = Vec::new();
         let mut snapshot_bytes = 0usize;
-        let mut keys: Vec<_> = self
-            .own_string_keys(snapshot_id, false)?
-            .into_iter()
-            .map(StringKey::into_property_key)
-            .collect();
-        let symbols = self.own_symbol_keys(snapshot_id, false)?;
-        if keys.len().saturating_add(symbols.len()) > self.limits.heap.object_properties {
-            return Err(Fault::new(
-                format!("Property enumeration limit reached ({} keys).", self.limits.heap.object_properties),
-            ));
-        }
-        if proxy_source {
-            for &symbol in &symbols {
-                self.push_transient_value(&Value::Symbol(symbol))?;
+        let keys = if let Some(keys) = snapshot {
+            keys
+        } else {
+            let mut keys: Vec<_> = self
+                .own_string_keys(snapshot_id, false)?
+                .into_iter()
+                .map(StringKey::into_property_key)
+                .collect();
+            let symbols = self.own_symbol_keys(snapshot_id, false)?;
+            if keys.len().saturating_add(symbols.len()) > self.limits.heap.object_properties {
+                return Err(Fault::new(
+                    format!("Property enumeration limit reached ({} keys).", self.limits.heap.object_properties),
+                ));
             }
-        }
-        keys.extend(symbols.into_iter().map(PropertyKey::Symbol));
+            if proxy_source {
+                for &symbol in &symbols {
+                    self.push_transient_value(&Value::Symbol(symbol))?;
+                }
+            }
+            keys.extend(symbols.into_iter().map(PropertyKey::Symbol));
+            keys
+        };
         for key in keys {
             let enumerable = if proxy_source {
                 matches!(self.proxy_own_property(id, &key, OwnPropertyQuery::Enumerable, host)?, Value::Bool(true))

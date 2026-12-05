@@ -46,6 +46,10 @@ mod proxy_callable_copy_tests;
 #[path = "proxy_callable_descriptors_tests.rs"]
 mod proxy_callable_descriptors_tests;
 
+#[cfg(test)]
+#[path = "proxy_callable_descriptor_map_tests.rs"]
+mod proxy_callable_descriptor_map_tests;
+
 impl Runtime {
     // https://262.ecma-international.org/17.0/#sec-proxy-object-internal-methods-and-internal-slots-ownpropertykeys
     pub(super) fn reflect_proxy_own_keys(&mut self, proxy: usize, host: &mut dyn Host) -> Result<Value, Fault> {
