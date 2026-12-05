@@ -34,6 +34,12 @@ for(var value of [map,set,promise,arrayIterator,mapIterator,setIterator]){Object
 "#); }
 
 #[test]
+fn object_builtin_tag_url_and_encoding_slots_use_object_fallback() { check(r#"
+var f=Object.prototype.toString,s=Symbol.toStringTag,values=[new URL('https://example.test/path'),new URLSearchParams('a=b'),new TextEncoder(),new TextDecoder()];
+for(var value of values){Object.defineProperty(value,s,{value:undefined,configurable:true});if(f.call(value)!=='[object Object]')throw 'URL or encoding fallback';Object.defineProperty(value,s,{value:'Chosen'});if(f.call(value)!=='[object Chosen]')throw 'URL or encoding string override';}
+"#); }
+
+#[test]
 fn object_builtin_tag_legacy_brands_remain_real_slots_and_reject_prototype_forgery() { check(r#"
 var f=Object.prototype.toString,s=Symbol.toStringTag,values=[[],Object(true),Object(3),Object('ab'),new Date(0),/x/,new TypeError('x'),function(){}],names=['Array','Boolean','Number','String','Date','RegExp','Error','Function'];
 for(var i=0;i<values.length;i++){Object.defineProperty(values[i],s,{value:false});if(f.call(values[i])!=='[object '+names[i]+']')throw 'legacy brand';}
