@@ -162,6 +162,9 @@ mod number_to_fixed;
 #[cfg(test)]
 #[path = "number_to_fixed_tests.rs"]
 mod number_to_fixed_tests;
+#[cfg(test)]
+#[path = "error_is_error_tests.rs"]
+mod error_is_error_tests;
 #[path = "program_allocation.rs"]
 mod program_allocation;
 #[path="program_storage.rs"]
@@ -4209,6 +4212,7 @@ enum Builtin {
     RegExp,
     RegExpEscape,
     Error(&'static str),
+    ErrorIsError,
     EncodeUri(bool),
     DecodeUri(bool),
     Base64(bool),
@@ -4341,6 +4345,8 @@ struct Object {
     window_named_properties: bool,
     next_order: usize,
     error_name: Option<&'static str>,
+    // Genuine [[ErrorData]] brand, independent of prototype formatting labels.
+    error_data: bool,
     regexp: Option<Rc<regexp::Regex>>,
     prototype: Option<Ordinary>,
 }
@@ -6361,6 +6367,7 @@ impl Runtime {
     fn new_error_object(&mut self, kind: &'static str, prototype: Option<Ordinary>) -> Result<usize, Fault> {
         let id = self.new_object(None)?;
         self.objects[id].error_name = Some(kind);
+        self.objects[id].error_data = true;
         self.objects[id].prototype = prototype;
         if !self.error_prototypes.contains_key(kind) {
             self.store_property(
@@ -6467,6 +6474,7 @@ impl Runtime {
             window_named_properties: false,
             next_order: 0,
             error_name: None,
+            error_data: false,
             regexp: None,
             prototype: if length.is_some() {
                 self.array_prototype.or(self.object_prototype)
@@ -11107,6 +11115,10 @@ impl Runtime {
             }
             Builtin::Base64(encode) => self.base64_builtin(encode, args, host),
             Builtin::Error(kind) => self.construct_error(kind, args, None, host),
+            Builtin::ErrorIsError => Ok(Value::Bool(match value {
+                Value::Object(id) => self.object(*id)?.error_data,
+                _ => false,
+            })),
             Builtin::Object => match value {
                 Value::Null | Value::Undefined => self.new_object(None).map(Value::Object),
                 Value::Object(_) | Value::Function(_) | Value::Host(_) => self.copy_value(value),

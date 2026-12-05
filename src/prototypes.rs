@@ -508,6 +508,9 @@ impl Runtime {
             )?;
             if name == "Error" {
                 self.prototype_method(prototype, "toString", Builtin::ErrorToString)?;
+                let Value::Function(constructor) = self.binding_value(self.global_environment, "Error")? else { unreachable!() };
+                let owner = self.ordinary_id(Ordinary::Function(constructor))?;
+                self.prototype_method(owner, "isError", Builtin::ErrorIsError)?;
             }
         }
         let string = self.new_object(None)?;
