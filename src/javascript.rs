@@ -14830,3 +14830,9 @@ mod array_join_function;
 #[cfg(test)]
 #[path = "array_join_function_tests.rs"]
 mod array_join_function_tests;
+
+#[path = "array_slice_primitive.rs"]
+mod array_slice_primitive;
+#[cfg(test)]
+#[path = "array_slice_primitive_tests.rs"]
+mod array_slice_primitive_tests;
