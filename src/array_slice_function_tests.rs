@@ -1,0 +1,33 @@
+//! Original Function slice receiver identity, holes and callback witnesses.
+use super::*;
+struct NoHost;
+impl Host for NoHost {
+ fn get(&mut self,_:u32,_:&str)->Result<Value,String>{panic!("unexpected native read")}
+ fn set(&mut self,_:u32,_:&str,_:Value)->Result<(),String>{panic!("unexpected native write")}
+ fn call(&mut self,_:u32,_:&str,_:&[Value])->Result<Value,String>{panic!("unexpected native call")}
+}
+fn check(s:&str){let mut r=Runtime::for_test();r.execute(s,&mut NoHost).unwrap();assert!(r.transient_registration_is_empty());}
+#[test]
+fn array_slice_function_arity_raw_units_inherited_indices_and_holes(){
+ check(r#"var s=Array.prototype.slice,f=function(a,b,c,d){};f[1]='raw\ud800';f[3]='last';var out=s.call(f,0,undefined,Symbol());if(out.length!==4||0 in out||out[1]!=='raw\ud800'||2 in out||out[3]!=='last')throw 'arity/holes';var gets=0;Object.defineProperty(Function.prototype,'0',{configurable:true,get:function(){'use strict';gets++;if(this!==f)throw 'receiver';return 'inherited';}});out=s.call(f,-4,2);if(out.length!==2||out[0]!=='inherited'||out[1]!=='raw\ud800'||gets!==1)throw 'inherited';delete Function.prototype[0];if(s.call(function(){}).length!==0||s.call(f,Infinity).length!==0||s.call(f,3,1).length!==0)throw 'bounds';"#);
+}
+#[test]
+fn array_slice_function_length_before_bounds_captured_live_and_no_species(){
+ check(r#"var s=Array.prototype.slice,f=function(){},log='';Object.defineProperty(f,'length',{configurable:true,get:function(){'use strict';if(this!==f)throw 'length receiver';log+='length;';return {valueOf:function(){log+='number;';return 3;}};}});Object.defineProperty(f,'0',{get:function(){'use strict';if(this!==f)throw 'index receiver';log+='zero;';f[2]='live\ud800';return 'first';}});Object.defineProperty(f,'constructor',{get:function(){throw 'constructor/species';}});f[2]='old';var out=s.call(f,{valueOf:function(){log+='start;';Object.defineProperty(f,'length',{value:99});f[2]='bounds';return 0;}},{valueOf:function(){log+='end;';return 3;}});if(out.length!==3||out[0]!=='first'||1 in out||out[2]!=='live\ud800'||log!=='length;number;start;end;zero;')throw 'order/captured/live';"#);
+}
+#[test]
+fn array_slice_function_abrupt_order_identity_and_receiver_author_effects(){
+ check(r#"var s=Array.prototype.slice,marker={};for(var phase of ['length','number','start','end','index']){var f=function(){},log='',caught=undefined;Object.defineProperty(f,'length',{get:function(){'use strict';if(this!==f)throw 'receiver';log+='length;';if(phase==='length')throw marker;return {valueOf:function(){log+='number;';if(phase==='number')throw marker;return 2;}};}});Object.defineProperty(f,'0',{get:function(){'use strict';if(this!==f)throw 'receiver';log+='index;';f.published=7;throw marker;}});try{s.call(f,{valueOf:function(){log+='start;';if(phase==='start')throw marker;return 0;}},{valueOf:function(){log+='end;';if(phase==='end')throw marker;return 2;}});}catch(e){caught=e;}var expected=phase==='length'?'length;':phase==='number'?'length;number;':phase==='start'?'length;number;start;':phase==='end'?'length;number;start;end;':'length;number;start;end;index;';if(caught!==marker||log!==expected||(phase==='index'&&f.published!==7))throw 'abrupt';}var caught=undefined;try{s.call(function(a){},Symbol());}catch(e){caught=e;}if(!(caught instanceof TypeError))throw 'Symbol bound';"#);
+}
+#[test]
+fn array_slice_function_result_own_descriptors_ignore_array_setter(){
+ check(r#"var f=function(a,b){};f[0]='A\ud800';f[1]=null;var calls=0;Object.defineProperty(Array.prototype,'0',{configurable:true,set:function(){calls++;throw 'setter';}});var out=Array.prototype.slice.call(f),d=Object.getOwnPropertyDescriptor(out,'0');delete Array.prototype[0];if(calls||out.length!==2||out[1]!==null||d.value!=='A\ud800'||!d.writable||!d.enumerable||!d.configurable)throw 'own data';"#);
+}
+#[test]
+fn array_slice_function_length_guard_fatal_publication_roots_reentry_and_queue(){
+ let mut r=Runtime::for_test();r.execute("var calls=0,large=function(){},source=function(a){};source[0]='raw\\ud800';Object.defineProperty(large,'length',{value:9007199254740991});var start={valueOf:function(){calls++;return 0;}},published,loop={valueOf:function(){published={kept:7};while(true){}}};",&mut NoHost).unwrap();let large=r.binding_value(r.global_environment,"large").unwrap();let start=r.binding_value(r.global_environment,"start").unwrap();r.begin_job();let fault=r.array_slice_non_array_receiver(large,&[start],&mut NoHost).unwrap_err();assert!(fault.message.contains("Array-like length limit"),"{}",fault.message);assert_eq!(r.binding_value(r.global_environment,"calls").unwrap().to_text(),"0");assert!(r.transient_registration_is_empty());let limit=r.limits.steps;r.limits.steps=2048;r.begin_job();let fault=r.execute("Array.prototype.slice.call(source,loop);",&mut NoHost).unwrap_err();assert!(fault.contains("2048"),"{fault}");assert!(r.transient_registration_is_empty());r.limits.steps=limit;r.begin_job();r.execute("if(published.kept!==7)throw 'publication';var result,tail=0;Promise.resolve().then(function(){result=Array.prototype.slice.call(source,{valueOf:function(){if(Array.prototype.slice.call(source).join('')!=='raw\\ud800')throw 'nested';return 0;}}).join('');});Promise.resolve().then(function(){tail++;});",&mut NoHost).unwrap();assert!(r.microtask_checkpoint(&mut NoHost).unwrap().is_empty());r.begin_job();r.execute("if(result!=='raw\\ud800'||tail!==1)throw 'queue';",&mut NoHost).unwrap();assert!(r.transient_registration_is_empty());
+}
+#[test]
+fn array_slice_function_callee_array_error_caller_receiver_and_realm_restore(){
+ let mut r=Runtime::for_capacity_test();let realm=r.allocate_intrinsic_realm().unwrap();let f=r.with_intrinsic_realm(Some(realm),|r|{let a=r.binding_value(r.global_environment,"Array")?;let p=r.read_property(&a,"prototype",&mut NoHost)?;r.read_property(&p,"slice",&mut NoHost)}).unwrap();r.define_global("ChildSlice",f).unwrap();for(name,binding)in[("ChildArray","Array"),("ChildTypeError","TypeError")]{let v=r.with_intrinsic_realm(Some(realm),|r|r.binding_value(r.global_environment,binding)).unwrap();r.define_global(name,v).unwrap();}r.execute(r#"var f=function(a){},gets=0;Object.defineProperty(f,'0',{get:function(){'use strict';gets++;if(this!==f||Object.getPrototypeOf(this)!==Function.prototype)throw 'function identity';return 'raw\ud800';}});var out=ChildSlice.call(f);if(out[0]!=='raw\ud800'||gets!==1||Object.getPrototypeOf(out)!==ChildArray.prototype)throw 'result';var caught=undefined;try{ChildSlice.call(f,Symbol());}catch(e){caught=e;}if(!(caught instanceof ChildTypeError)||Object.getPrototypeOf([])!==Array.prototype)throw 'realm restore';"#,&mut NoHost).unwrap();assert_eq!(r.active_realm,None);assert!(r.transient_registration_is_empty());
+}
