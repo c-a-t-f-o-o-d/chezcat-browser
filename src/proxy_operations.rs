@@ -6,7 +6,37 @@ use super::{Fault, Host, Ordinary, PropertyKey, Runtime, Value};
 #[path = "proxy_own_descriptor_tests.rs"]
 mod proxy_own_descriptor_tests;
 
+#[cfg(test)]
+#[path = "proxy_integrity_tests.rs"]
+mod proxy_integrity_tests;
+
 impl Runtime {
+    pub(super) fn proxy_is_extensible(
+        &mut self,
+        id: usize,
+        keep_alive: &Value,
+        host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
+        self.with_proxy_operation(id, keep_alive, None, |runtime, target, handler| {
+            let Some(trap) = runtime.proxy_method(handler, "isExtensible", host)? else {
+                return Ok(Value::Bool(runtime.object(target)?.extensible));
+            };
+            runtime.push_transient_value(&trap)?;
+            let result = runtime.call_value(
+                trap, &[Value::Object(target)], Value::Object(handler), host,
+            )?;
+            runtime.push_transient_value(&result)?;
+            let result = result.truthy();
+            runtime.step()?;
+            if result != runtime.object(target)?.extensible {
+                return Err(Fault::exception(
+                    "TypeError", "Proxy isExtensible disagrees with its target.",
+                ));
+            }
+            Ok(Value::Bool(result))
+        })
+    }
+
     // An unsupported internal method must stop before any ordinary algorithm
     // can enumerate, return a descriptor from, or change the wrapper's storage.
     pub(super) fn reject_unsupported_proxy_operation(
@@ -248,7 +278,6 @@ mod tests {
             ("Object.seal(p)", "seal"),
             ("Object.isSealed(p)", "isSealed"),
             ("Object.isFrozen(p)", "isFrozen"),
-            ("Object.isExtensible(p)", "isExtensible"),
             ("Object.setPrototypeOf(p,null)", "setPrototypeOf"),
             ("delete p.x", "deleteProperty"),
             ("delete p[k]", "deleteProperty"),
