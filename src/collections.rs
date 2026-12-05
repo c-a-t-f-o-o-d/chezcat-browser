@@ -15,6 +15,8 @@ use std::collections::HashMap;
 mod weak_map;
 #[path = "map_get_or_insert.rs"]
 mod map_get_or_insert;
+#[path = "set_union.rs"]
+mod set_union;
 pub(super) use weak_map::WeakKey;
 #[cfg(test)]
 #[path = "weak_map_api_tests.rs"]
@@ -318,11 +320,9 @@ impl Runtime {
                     )?;
                 }
             } else {
-                self.prototype_method(
-                    prototype,
-                    "add",
-                    Builtin::Collection(Op::Method(kind, "add")),
-                )?;
+                for name in ["add", "union"] {
+                    self.prototype_method(prototype, name, Builtin::Collection(Op::Method(kind, name)))?;
+                }
                 let values = self.get_property(prototype, "values")?;
                 self.store_property(prototype, "keys".into(), values, Some((false, true, true)))?;
             }
@@ -919,6 +919,7 @@ impl Runtime {
                 let id = self.collection_receiver(&this, kind)?;
                 let key = args.first().unwrap_or(&Value::Undefined);
                 match method {
+                    "union" if kind == Kind::Set => self.set_union(id, key, host),
                     "getOrInsert" | "getOrInsertComputed" if kind == Kind::Map => {
                         self.map_get_or_insert(id, key, args.get(1).unwrap_or(&Value::Undefined), method == "getOrInsertComputed", host)
                     }
