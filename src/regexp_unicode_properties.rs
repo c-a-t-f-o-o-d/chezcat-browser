@@ -12,6 +12,31 @@ pub(super) fn contains(ranges: &[(u32,u32)], character: u32) -> bool {
     after != 0 && character <= ranges[after - 1].1
 }
 
+/// The existing Unicode 17 Cased and Case_Ignorable properties, without a
+/// second data copy or a dependency on regular-expression parsing/matching.
+#[derive(Clone, Copy)]
+pub(crate) struct CaseProperties {
+    cased: &'static [(u32, u32)],
+    ignorable: &'static [(u32, u32)],
+}
+impl CaseProperties {
+    pub(crate) fn lookup_work() -> usize {
+        (usize::BITS - data::BINARY.len().leading_zeros()) as usize
+            * ("Cased".len() + "Case_Ignorable".len())
+    }
+    pub(crate) fn get() -> Option<Self> {
+        let table = |name| data::BINARY.binary_search_by_key(&name, |entry| entry.0)
+            .ok().map(|i| data::TABLES[data::BINARY[i].1]);
+        Some(Self { cased: table("Cased")?, ignorable: table("Case_Ignorable")? })
+    }
+    pub(crate) fn point_work(self) -> usize {
+        (usize::BITS - self.cased.len().leading_zeros()) as usize
+            + (usize::BITS - self.ignorable.len().leading_zeros()) as usize + 2
+    }
+    pub(crate) fn cased(self, ch: char) -> bool { contains(self.cased, ch as u32) }
+    pub(crate) fn ignorable(self, ch: char) -> bool { contains(self.ignorable, ch as u32) }
+}
+
 fn lookup(group: &[(&str,usize)], name: &str, budget: &mut usize) -> Result<Option<&'static [(u32,u32)]>, Error> {
     let factor = (usize::BITS - group.len().leading_zeros()).max(1) as usize;
     spend(budget, name.len().checked_mul(factor).ok_or(Error::Limit("Unicode regexp property work overflow."))?)?;

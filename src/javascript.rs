@@ -10800,6 +10800,9 @@ impl Runtime {
         if matches!(method,"includes"|"startsWith"|"endsWith") && object.is_string() {
             return self.string_predicate_value(&object,method,args,host);
         }
+        if method == "toLowerCase" && object.is_string() {
+            return self.string_lowercase_value(&object);
+        }
         if method == "toUpperCase" && object.is_string() {
             return self.string_uppercase_value(&object);
         }
@@ -10820,7 +10823,6 @@ impl Runtime {
             self.work_as(text.len().saturating_mul(3), WorkKind::StringMethodInput)?;
             return match method {
                 "toString" | "valueOf" => self.checked_value(Value::String(text)),
-                "toLowerCase" => self.checked_value(Value::String(text.to_lowercase())),
                 _ => Err(Fault::new(format!(
                     "String method {method:?} is not implemented."
                 ))),
@@ -14807,3 +14809,9 @@ mod string_concat_workspace_tests;
 #[cfg(test)]
 #[path = "string_split_limit_tests.rs"]
 mod string_split_limit_tests;
+
+#[path = "string_lowercase.rs"]
+mod string_lowercase;
+#[cfg(test)]
+#[path = "string_lowercase_tests.rs"]
+mod string_lowercase_tests;
