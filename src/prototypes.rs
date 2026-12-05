@@ -3315,6 +3315,9 @@ impl Runtime {
                 }
             }
             Builtin::ArrayMethod(method) => {
+                if method == "toString" {
+                    return self.array_to_string(this, host);
+                }
                 if method=="forEach" {
                     if matches!(this,Value::Null|Value::Undefined){return Err(Fault::exception("TypeError","Array.prototype.forEach requires a non-null receiver."));}
                     if let Value::Host(handle)=&this {
@@ -3335,16 +3338,7 @@ impl Runtime {
                         "Borrowed array methods require an ordinary object in this subset.",
                     ));
                 };
-                if method == "toString" {
-                    let join = self.get_property_with_host(id, "join", host)?;
-                    if matches!(join, Value::Function(_)) {
-                        self.call_value(join, &[], Value::Object(id), host)
-                    } else {
-                        self.object_method("toString", Value::Object(id), &[], host)
-                    }
-                } else {
-                    self.array_method(id, method, args, host)
-                }
+                self.array_method(id, method, args, host)
             }
             Builtin::RegExpEscape => self.regexp_escape_value(args.first().unwrap_or(&Value::Undefined)),
             Builtin::RegExpMethod(method) => {

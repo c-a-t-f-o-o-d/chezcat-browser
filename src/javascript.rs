@@ -14812,3 +14812,9 @@ mod legacy_escape_tests;
 #[cfg(test)]
 #[path = "math_fixed_tests.rs"]
 mod math_fixed_tests;
+
+#[path = "array_to_string.rs"]
+mod array_to_string;
+#[cfg(test)]
+#[path = "array_to_string_tests.rs"]
+mod array_to_string_tests;
