@@ -3318,6 +3318,9 @@ impl Runtime {
                 if method == "toString" {
                     return self.array_to_string(this, host);
                 }
+                if method == "join" && !matches!(&this, Value::Object(_) | Value::Function(_) | Value::Host(_)) {
+                    return self.array_join_primitive_receiver(this, args, host);
+                }
                 if method=="forEach" {
                     if matches!(this,Value::Null|Value::Undefined){return Err(Fault::exception("TypeError","Array.prototype.forEach requires a non-null receiver."));}
                     if let Value::Host(handle)=&this {

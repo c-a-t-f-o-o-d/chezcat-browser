@@ -14818,3 +14818,9 @@ mod array_to_string;
 #[cfg(test)]
 #[path = "array_to_string_tests.rs"]
 mod array_to_string_tests;
+
+#[path = "array_join_receiver.rs"]
+mod array_join_receiver;
+#[cfg(test)]
+#[path = "array_join_receiver_tests.rs"]
+mod array_join_receiver_tests;
