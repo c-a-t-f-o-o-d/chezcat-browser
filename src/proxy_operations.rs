@@ -375,8 +375,8 @@ mod tests {
                 "defineProperty",
             ),
             ("Object.defineProperty(p,k,{value:5})", "defineProperty"),
-            ("Object.freeze(p)", "freeze"),
-            ("Object.seal(p)", "seal"),
+            ("Object.freeze(new Proxy({},h))", "ownKeys"),
+            ("Object.seal(new Proxy({},h))", "ownKeys"),
             ("Object.isSealed(p)", "isSealed"),
             ("Object.isFrozen(p)", "isFrozen"),
         ] {
