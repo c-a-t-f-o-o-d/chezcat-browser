@@ -10851,11 +10851,13 @@ impl Runtime {
         args: &[Value],
         host: &mut dyn Host,
     ) -> Result<Value, Fault> {
+        if matches!(name, "min" | "max" | "hypot") {
+            return self.math_variadic_value(name, args, host);
+        }
         if name == "sumPrecise" {
             return self.math_sum_precise(args.first().unwrap_or(&Value::Undefined), host);
         }
         let count = match name {
-            "min" | "max" | "hypot" => args.len(),
             "atan2" | "pow" | "imul" => 2,
             _ => 1,
         };
@@ -10918,46 +10920,6 @@ impl Runtime {
             "tan" => a.tan(),
             "tanh" => a.tanh(),
             "trunc" => a.trunc(),
-            "min" | "max" => {
-                let minimum = name == "min";
-                let mut result = if minimum {
-                    f64::INFINITY
-                } else {
-                    f64::NEG_INFINITY
-                };
-                for value in values {
-                    if value.is_nan() {
-                        result = f64::NAN;
-                        break;
-                    }
-                    if if minimum {
-                        value < result
-                    } else {
-                        value > result
-                    } || value == 0.0 && result == 0.0 && value.is_sign_negative() == minimum
-                    {
-                        result = value;
-                    }
-                }
-                result
-            }
-            "hypot" => {
-                if values.iter().any(|value| value.is_infinite()) {
-                    f64::INFINITY
-                } else if values.iter().any(|value| value.is_nan()) {
-                    f64::NAN
-                } else {
-                    let scale = values
-                        .iter()
-                        .fold(0.0f64, |largest, value| largest.max(value.abs()));
-                    if scale == 0.0 {
-                        0.0
-                    } else {
-                        let sum: f64 = values.iter().map(|value| (value / scale).powi(2)).sum();
-                        scale * sum.sqrt()
-                    }
-                }
-            }
             _ => return Err(Fault::new("Unsupported Math method.")),
         };
         Ok(Value::Number(result))
@@ -14824,3 +14786,9 @@ mod string_html;
 #[cfg(test)]
 #[path = "string_html_tests.rs"]
 mod string_html_tests;
+
+#[path = "math_variadic.rs"]
+mod math_variadic;
+#[cfg(test)]
+#[path = "math_variadic_tests.rs"]
+mod math_variadic_tests;
