@@ -84,8 +84,8 @@ if(f.call(proto,proto)||!f.call(proto,Object.create(proto))||f.call({},Object.cr
 fn object_prototype_order_borrowed_intrinsic_realm_uses_actual_native_owner() {
     let mut r=Runtime::for_capacity_test();r.bind_browser_global(77).unwrap();let realm=r.allocate_intrinsic_realm().unwrap();
     let child=r.with_intrinsic_realm(Some(realm),|r|r.binding_value(r.global_environment,"Object")).unwrap();
-    r.define_global("ChildObject",child).unwrap();r.define_global("native",Value::Host(42)).unwrap();let mut host=Native::new();
-    r.execute("var f=ChildObject.prototype.isPrototypeOf;if(!f.call(Object.prototype,native)||f.call(ChildObject.prototype,native))throw 'owner ancestry';var caught;try{f.call(null,native);}catch(e){caught=e;}if(!(caught instanceof TypeError)||Object.getPrototypeOf([])!==Array.prototype)throw 'caller restore';",&mut host).unwrap();
+    r.define_global("ChildObject",child).unwrap();let child_error=r.with_intrinsic_realm(Some(realm),|r|r.binding_value(r.global_environment,"TypeError")).unwrap();r.define_global("ChildTypeError",child_error).unwrap();r.define_global("native",Value::Host(42)).unwrap();let mut host=Native::new();
+    r.execute("var f=ChildObject.prototype.isPrototypeOf;if(!f.call(Object.prototype,native)||f.call(ChildObject.prototype,native))throw 'owner ancestry';var caught;try{f.call(null,native);}catch(e){caught=e;}if(!(caught instanceof ChildTypeError)||Object.getPrototypeOf([])!==Array.prototype)throw 'builtin error realm/caller restore';",&mut host).unwrap();
     assert_eq!(r.active_realm,None);assert_eq!(r.global_environment,0);assert!(r.transient_registration_is_empty());
 }
 
