@@ -34,6 +34,10 @@ mod proxy_callable_enumerable_tests;
 #[path = "proxy_callable_values_tests.rs"]
 mod proxy_callable_values_tests;
 
+#[cfg(test)]
+#[path = "proxy_callable_assign_tests.rs"]
+mod proxy_callable_assign_tests;
+
 impl Runtime {
     // https://262.ecma-international.org/17.0/#sec-proxy-object-internal-methods-and-internal-slots-ownpropertykeys
     pub(super) fn reflect_proxy_own_keys(&mut self, proxy: usize, host: &mut dyn Host) -> Result<Value, Fault> {
@@ -455,7 +459,6 @@ mod tests {
             .unwrap();
         for (expression, operation) in [
             ("Object.getOwnPropertyDescriptors(p)", "ownKeys"),
-            ("Object.assign({},p)", "ownKeys"),
             ("var copy={...p}", "ownKeys"),
             ("for(var key in p){}", "ownKeys"),
             ("JSON.stringify(p)", "ownKeys"),
@@ -497,6 +500,8 @@ mod tests {
                 var caught;try{query(p);}catch(e){caught=e;}
                 if(caught!=='unsupported trap was invoked')throw 'callable key filtering abrupt completion';
             }
+            var caught;try{Object.assign({},p);}catch(e){caught=e;}
+            if(caught!=='unsupported trap was invoked')throw 'assign callable ownKeys abrupt completion';
             delete h.getOwnPropertyDescriptor;
             if(!Object.hasOwn(p,'x') || Object.getOwnPropertyDescriptor(p,k).value!==3)throw 'nullish forwarding';
             if(t.x!==1||t[k]!==3||t[0]!==7||t.length!==1||!Object.isExtensible(t)||

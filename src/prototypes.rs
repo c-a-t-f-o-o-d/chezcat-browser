@@ -1074,6 +1074,25 @@ impl Runtime {
         })
     }
 
+    // Called inside the caller's rooted Proxy operation. Captured Symbols
+    // remain live through all subsequent descriptor, Get and Set callbacks.
+    fn proxy_enumeration_own_keys(&mut self, target: usize, handler: usize, host: &mut dyn Host) -> Result<Vec<PropertyKey>, Fault> {
+        if let Some(keys) = self.proxy_checked_own_keys(target, handler, host)? {
+            return Ok(keys);
+        }
+        let strings = self.own_string_keys(target, false)?;
+        let symbols = self.own_symbol_keys(target, false)?;
+        let count = strings.len().checked_add(symbols.len())
+            .filter(|&count| count <= self.limits.heap.object_properties)
+            .ok_or_else(|| Fault::new("Proxy assignment snapshot exceeds the property enumeration allowance."))?;
+        for &symbol in &symbols { self.push_transient_value(&Value::Symbol(symbol))?; }
+        let mut keys = Vec::new();
+        keys.try_reserve_exact(count).map_err(|_| Fault::new("Proxy key snapshot reservation failed."))?;
+        keys.extend(strings.into_iter().map(StringKey::into_property_key));
+        keys.extend(symbols.into_iter().map(PropertyKey::Symbol));
+        Ok(keys)
+    }
+
     fn assign_proxy_source(
         &mut self,
         to: &Value,
@@ -1081,17 +1100,8 @@ impl Runtime {
         host: &mut dyn Host,
     ) -> Result<(), Fault> {
         self.with_proxy_operation(proxy, to, None, |runtime, target, handler| {
-            runtime.proxy_descriptor_forward(handler, "ownKeys", host)?;
-            let strings = runtime.own_string_keys(target, false)?;
-            let symbols = runtime.own_symbol_keys(target, false)?;
-            strings.len().checked_add(symbols.len())
-                .filter(|&count| count <= runtime.limits.heap.object_properties)
-                .ok_or_else(|| Fault::new("Proxy assignment snapshot exceeds the property enumeration allowance."))?;
-            for &symbol in &symbols {
-                runtime.push_transient_value(&Value::Symbol(symbol))?;
-            }
-            for key in strings.into_iter().map(StringKey::into_property_key)
-                .chain(symbols.into_iter().map(PropertyKey::Symbol)) {
+            let keys = runtime.proxy_enumeration_own_keys(target, handler, host)?;
+            for key in keys {
                 runtime.step()?;
                 let enumerable = runtime.proxy_own_property(
                     proxy, &key, OwnPropertyQuery::Enumerable, host,
