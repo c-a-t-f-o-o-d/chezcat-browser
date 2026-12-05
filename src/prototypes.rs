@@ -3315,6 +3315,9 @@ impl Runtime {
                 }
             }
             Builtin::ArrayMethod(method) => {
+                if method == "unshift" && !matches!(&this, Value::Object(_) | Value::Function(_) | Value::Host(_)) {
+                    return self.array_unshift_primitive_receiver(this, args, host);
+                }
                 if method == "unshift" && matches!(&this, Value::Function(_)) {
                     return self.array_unshift_function_receiver(this, args, host);
                 }
