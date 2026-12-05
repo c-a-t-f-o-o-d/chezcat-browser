@@ -38,8 +38,11 @@ impl Runtime {
                 if includes || matches!(self.has_property_value(Value::String(name.clone()), receiver.clone(), host)?, Value::Bool(true)) {
                     let value = self.read_property(&receiver, &name, host)?;
                     self.work(value.bytes().saturating_add(needle.bytes()))?;
-                    let equal = strict_equal(needle, &value)
-                        || (includes && matches!((needle, &value), (Value::Number(a), Value::Number(b)) if a.is_nan() && b.is_nan()));
+                    let equal = match (needle, &value) {
+                        (Value::String(a), Value::StringUnits(b)) | (Value::StringUnits(b), Value::String(a)) => a.encode_utf16().eq(b.iter().copied()),
+                        _ => strict_equal(needle, &value)
+                            || (includes && matches!((needle, &value), (Value::Number(a), Value::Number(b)) if a.is_nan() && b.is_nan())),
+                    };
                     if equal { return Ok(if includes { Value::Bool(true) } else { Value::Number(index as f64) }); }
                 }
                 if reverse {
