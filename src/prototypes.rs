@@ -3315,6 +3315,9 @@ impl Runtime {
                 }
             }
             Builtin::ArrayMethod(method) => {
+                if matches!(method, "flat" | "flatMap") && !matches!(&this, Value::Object(_) | Value::Function(_) | Value::Host(_)) {
+                    return self.array_flat_primitive_receiver(this, method == "flatMap", args, host);
+                }
                 if matches!(method, "reduce" | "reduceRight") && !matches!(&this, Value::Object(_) | Value::Host(_)) {
                     return self.array_reduce_nonarray_receiver(this, method, args, host);
                 }
