@@ -10864,14 +10864,15 @@ impl Runtime {
             "atan2" | "pow" | "imul" => 2,
             _ => 1,
         };
-        let mut values = Vec::with_capacity(count);
+        // Fixed-arity methods retain at most two converted numbers. Keep
+        // those scalars on the stack across ordered author conversions.
+        let mut values = [f64::NAN; 2];
         for index in 0..count {
             self.step()?;
             let value = args.get(index).unwrap_or(&Value::Undefined);
-            values.push(self.binary_number(value, host)?);
+            values[index] = self.binary_number(value, host)?;
         }
-        let a = values.first().copied().unwrap_or(f64::NAN);
-        let b = values.get(1).copied().unwrap_or(f64::NAN);
+        let [a, b] = values;
         let result = match name {
             "abs" => a.abs(),
             "acos" => a.acos(),
@@ -14807,3 +14808,7 @@ mod legacy_escape;
 #[cfg(test)]
 #[path = "legacy_escape_tests.rs"]
 mod legacy_escape_tests;
+
+#[cfg(test)]
+#[path = "math_fixed_tests.rs"]
+mod math_fixed_tests;
