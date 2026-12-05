@@ -8872,10 +8872,17 @@ impl Runtime {
             if matches!(prototype, Value::Host(_)) {
                 return Err(Fault::new("Native host object prototypes are not implemented."));
             }
+            let prototype = if let Some(prototype) = Ordinary::from_value(&prototype) {
+                Some(prototype)
+            } else {
+                // GetPrototypeFromConstructor falls back in newTarget's realm,
+                // which need not be the realm running the constructor body.
+                self.with_intrinsic_realm(self.function_realms[constructor], |runtime| {
+                    Ok(runtime.object_prototype.map(Ordinary::Object))
+                })?
+            };
             let object = self.new_object(None)?;
-            if let Some(prototype) = Ordinary::from_value(&prototype) {
-                self.objects[object].prototype = Some(prototype);
-            }
+            self.objects[object].prototype = prototype;
             Ok(object)
         })();
         self.restore_transient_marker(marker);
