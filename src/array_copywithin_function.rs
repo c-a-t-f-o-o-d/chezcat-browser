@@ -1,0 +1,47 @@
+//! Original actual-Function admission for borrowed Array.prototype.copyWithin.
+//! https://262.ecma-international.org/17.0/#sec-array.prototype.copywithin
+use super::{Fault, Host, Ordinary, PropertyKey, Reference, Runtime, Value};
+
+impl Runtime {
+    pub(super) fn array_copywithin_function_receiver(&mut self, this: Value, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
+        let Value::Function(id) = this else { return Err(Fault::new("Invalid Function copyWithin receiver.")); };
+        let source = Value::Function(id);
+        let marker = self.root_marker();
+        let result = (|| {
+            self.push_transient_value(&source)?;
+            for value in args.iter().take(3) { self.push_transient_value(value)?; }
+            let length = self.binary_source_length(&source, host)?;
+            if length > self.limits.heap.array_length {
+                return Err(Fault::new(format!("Array-like length limit reached ({}).", self.limits.heap.array_length)));
+            }
+            let target = self.binary_relative(args.first(), length, 0, host)?;
+            let start = self.binary_relative(args.get(1), length, 0, host)?;
+            let end = self.binary_relative(args.get(2), length, length, host)?;
+            let count = end.saturating_sub(start).min(length - target);
+            let backwards = start < target && target < start + count;
+            for next in 0..count {
+                let step = if backwards { count - next - 1 } else { next };
+                let from = (start + step).to_string();
+                let to = (target + step).to_string();
+                let item_marker = self.root_marker();
+                let item: Result<(), Fault> = (|| {
+                    if matches!(self.has_property_value(Value::String(from.clone()), source.clone(), host)?, Value::Bool(true)) {
+                        let value = self.read_property(&source, &from, host)?;
+                        self.push_transient_value(&value)?;
+                        if !self.reflect_set_key(Ordinary::Function(id), PropertyKey::String(to), &value, &source, host)? {
+                            return Err(Fault::exception("TypeError", "Array copyWithin cannot write the indexed property."));
+                        }
+                    } else {
+                        self.delete_reference_with_strict(Reference::Property(source.clone(), to), host, true)?;
+                    }
+                    Ok(())
+                })();
+                self.restore_root_marker(item_marker);
+                item?;
+            }
+            Ok(source)
+        })();
+        self.restore_root_marker(marker);
+        result
+    }
+}
