@@ -53,6 +53,8 @@ fn reflect_prevention_native_guard_once_and_legacy_refusal_without_backing(){
         let result=runtime.reflect_prevent_extensions(&[Value::Host(42)],&mut host).unwrap();
         assert!(matches!(result,Value::Bool(value) if value==!legacy));
         assert_eq!(host.queries,1);assert_eq!(runtime.host_objects.contains_key(&42),!legacy);
+        let state=runtime.reflect_is_extensible(&[Value::Host(42)],&mut host).unwrap();
+        assert!(matches!(state,Value::Bool(value) if value==legacy));assert_eq!(host.queries,2);
         assert!(runtime.transient_registration_is_empty());
     }
 }
