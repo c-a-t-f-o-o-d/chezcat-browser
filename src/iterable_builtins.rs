@@ -13,11 +13,12 @@ pub(super) enum Op {
     ArrayFrom,
     ObjectFromEntries,
     ObjectGroupBy,
+    MapGroupBy,
 }
 
 impl Op {
     pub(super) fn arity(self) -> usize {
-        if matches!(self, Self::ObjectGroupBy) { 2 } else { 1 }
+        if matches!(self, Self::ObjectGroupBy | Self::MapGroupBy) { 2 } else { 1 }
     }
 }
 
@@ -27,6 +28,7 @@ impl Runtime {
             ("Array", "from", Op::ArrayFrom),
             ("Object", "fromEntries", Op::ObjectFromEntries),
             ("Object", "groupBy", Op::ObjectGroupBy),
+            ("Map", "groupBy", Op::MapGroupBy),
         ] {
             let constructor = self.binding_value(self.global_environment, constructor)?;
             let owner = self.ordinary_id(self.ordinary_required(&constructor)?)?;
@@ -50,6 +52,7 @@ impl Runtime {
                 self.object_from_entries(args.first().unwrap_or(&Value::Undefined), host)
             }
             Op::ObjectGroupBy => self.object_group_by(args, host),
+            Op::MapGroupBy => self.map_group_by(args, host),
         };
         self.call_depth -= 1;
         result
