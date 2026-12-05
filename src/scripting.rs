@@ -11467,6 +11467,10 @@ mod native_ordinary_reflect_definition_tests;
 mod native_ordinary_reflect_get_tests;
 
 #[cfg(test)]
+#[path="script_native_ordinary_reflect_set_tests.rs"]
+mod native_ordinary_reflect_set_tests;
+
+#[cfg(test)]
 #[path="script_form_named_exact_tests.rs"]
 mod form_named_exact_tests;
 
