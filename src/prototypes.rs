@@ -3363,9 +3363,13 @@ impl Runtime {
                 self.regexp_method(id, method, args, host)
             }
             Builtin::ErrorToString => {
-                let object = self.ordinary_required(&this)?;
-                let id = self.ordinary_id(object)?;
-                self.error_text(id, host)
+                if !matches!(this, Value::Object(_) | Value::Function(_) | Value::Host(_)) {
+                    return Err(Fault::exception("TypeError", "Error.prototype.toString requires an object receiver."));
+                }
+                // Keep the original receiver for accessors; native reads still
+                // use the checked owner path for each observable property Get.
+                self.reject_foreign_window(&this, host)?;
+                self.error_text(&this, host)
             }
             Builtin::StringFromCharCode => self.string_from_char_code(args,host),
             Builtin::StringFromCodePoint => self.string_from_codes(args,host,true),
