@@ -975,7 +975,7 @@ impl Runtime {
             Some(if let Some(length) = self.object(id)?.length {
                 Entries::Array { next: 0, length }
             } else {
-                let keys = self.enumerable_keys(id)?;
+                let keys = self.enumerable_keys_with_host(id, host)?;
                 scratch_bytes = scratch_bytes.saturating_add(key_storage(&keys));
                 Entries::Object(keys.into_iter())
             })
@@ -1008,6 +1008,9 @@ impl Runtime {
             return result.map(|_| ());
         }
         let id = self.ordinary_id(self.ordinary_required(holder)?)?;
+        if self.object(id)?.proxy.is_some() {
+            return self.revive_proxy_data_property(id, key, value, host);
+        }
         // InternalizeJSONProperty ignores a false definition result. Check
         // descriptor rejection before the throwing general-purpose helper;
         // abrupt typed-value conversions must still propagate unchanged.
