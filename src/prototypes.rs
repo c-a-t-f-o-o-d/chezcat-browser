@@ -1536,9 +1536,6 @@ impl Runtime {
         Ok(Value::Object(descriptor))
     }
 
-    // Only ordinary endpoints are admitted by the Proxy constructor. A live
-    // nullish trap forwards the already converted descriptor; the target's
-    // existing definition machinery retains all compatibility checks.
     // InternalizeJSONProperty ignores a false CreateDataProperty result.
     // The supported Proxy targets have ordinary stored descriptors. Inspect
     // their live flags only after the defineProperty method lookup.
@@ -1556,6 +1553,9 @@ impl Runtime {
         })
     }
 
+    // Only ordinary endpoints are admitted by the Proxy constructor. A live
+    // nullish trap forwards the already converted descriptor; the target's
+    // existing definition machinery retains all compatibility checks.
     fn define_proxy_property_forwarded(
         &mut self,
         proxy: usize,
