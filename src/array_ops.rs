@@ -1167,13 +1167,21 @@ impl Runtime {
         self.work(a.bytes())?;
         // Complete ToString on the left before invoking conversion callbacks
         // on the right. A Symbol result is an abrupt completion here.
-        let a = a.script_text()?;
+        let a = if matches!(&a, Value::String(_) | Value::StringUnits(_)) { a } else { Value::String(a.script_text()?) };
         let b = self.copy_value(b)?;
         let b = self.primitive_with_hint(b, true, host)?;
         self.work(b.bytes())?;
-        let b = b.script_text()?;
-        self.work(a.len().saturating_add(b.len()).saturating_mul(2))?;
-        Ok(a.encode_utf16().cmp(b.encode_utf16()))
+        let b = if matches!(&b, Value::String(_) | Value::StringUnits(_)) { b } else { Value::String(b.script_text()?) };
+        self.work(a.bytes().saturating_add(b.bytes()).saturating_mul(2))?;
+        // ECMAScript compares UTF-16 code units, including lone surrogates.
+        // Iterate both representations directly without a second unit buffer.
+        Ok(match (&a, &b) {
+            (Value::String(a), Value::String(b)) => a.encode_utf16().cmp(b.encode_utf16()),
+            (Value::StringUnits(a), Value::StringUnits(b)) => a.cmp(b),
+            (Value::StringUnits(a), Value::String(b)) => a.iter().copied().cmp(b.encode_utf16()),
+            (Value::String(a), Value::StringUnits(b)) => a.encode_utf16().cmp(b.iter().copied()),
+            _ => return Err(Fault::new("Invalid default sort text values.")),
+        })
     }
 }
 
