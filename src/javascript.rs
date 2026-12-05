@@ -14985,3 +14985,9 @@ mod array_unshift_function;
 #[cfg(test)]
 #[path = "array_unshift_function_tests.rs"]
 mod array_unshift_function_tests;
+
+#[path = "array_unshift_primitive.rs"]
+mod array_unshift_primitive;
+#[cfg(test)]
+#[path = "array_unshift_primitive_tests.rs"]
+mod array_unshift_primitive_tests;
