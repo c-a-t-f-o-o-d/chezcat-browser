@@ -35,7 +35,7 @@ impl Runtime {
                 return Err(Fault::exception("TypeError", "Proxy ownKeys must return an array-like object."));
             }
             runtime.push_transient_value(&list)?;
-            let length = runtime.read_reference(PropertyKey::String("length".into()).reference(list.clone()), host)?;
+            let length = runtime.read_reference(&PropertyKey::String("length".into()).reference(list.clone()), host)?;
             let number = runtime.binary_number(&length, host)?;
             let count = if number.is_nan() || number <= 0.0 { 0.0 }
                 else { number.floor().min(9_007_199_254_740_991.0) };
@@ -47,7 +47,7 @@ impl Runtime {
             keys.try_reserve_exact(count).map_err(|_| Fault::new("Proxy ownKeys list reservation failed."))?;
             for index in 0..count {
                 runtime.step()?;
-                let value = runtime.read_reference(PropertyKey::String(index.to_string()).reference(list.clone()), host)?;
+                let value = runtime.read_reference(&PropertyKey::String(index.to_string()).reference(list.clone()), host)?;
                 if !value.is_string() && !matches!(value, Value::Symbol(_)) {
                     return Err(Fault::exception("TypeError", "Proxy ownKeys entries must be strings or Symbols."));
                 }
