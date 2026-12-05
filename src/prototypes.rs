@@ -3315,6 +3315,9 @@ impl Runtime {
                 }
             }
             Builtin::ArrayMethod(method) => {
+                if method == "forEach" && !matches!(&this, Value::Object(_) | Value::Function(_) | Value::Host(_)) {
+                    return self.array_for_each_primitive_receiver(this, args, host);
+                }
                 if matches!(method, "includes" | "indexOf" | "lastIndexOf") && !matches!(&this, Value::Object(_) | Value::Host(_)) {
                     return self.array_search_non_array_receiver(this, method, args, host);
                 }

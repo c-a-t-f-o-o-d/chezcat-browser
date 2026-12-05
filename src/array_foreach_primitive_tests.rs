@@ -1,0 +1,33 @@
+//! Original boxed source, callback ordering, live traversal and recovery.
+use super::*;
+struct NoHost;
+impl Host for NoHost {
+ fn get(&mut self,_:u32,_:&str)->Result<Value,String>{panic!("unexpected native read")}
+ fn set(&mut self,_:u32,_:&str,_:Value)->Result<(),String>{panic!("unexpected native write")}
+ fn call(&mut self,_:u32,_:&str,_:&[Value])->Result<Value,String>{panic!("unexpected native call")}
+}
+fn check(s:&str){let mut r=Runtime::for_test();r.execute(s,&mut NoHost).unwrap();assert!(r.transient_registration_is_empty());}
+#[test]
+fn array_foreach_primitive_utf16_same_box_callback_arguments_this_and_undefined(){
+ check(r#"var each=Array.prototype.forEach,text='A😀\ud800',box,seen='',indices='',receiver={};var result=each.call(text,function(value,index,source){'use strict';if(this!==receiver||arguments.length!==3||typeof source!=='object'||Object.getPrototypeOf(source)!==String.prototype||source.valueOf()!==text)throw 'arguments';if(index===0)box=source;else if(source!==box)throw 'source identity';seen+=value;indices+=index;return false;},receiver,Symbol());if(result!==undefined||seen!==text||indices!=='0123')throw 'units/return';each.call('Z',function(v,i,s){'use strict';if(this!==7||s===box||v!=='Z'||i!==0)throw 'fresh/strict receiver';},7);"#);
+}
+#[test]
+fn array_foreach_primitive_length_number_before_callback_validity_even_empty(){
+ check(r#"var each=Array.prototype.forEach,phase,log='',marker={};Object.defineProperty(Number.prototype,'length',{configurable:true,get:function(){log+='length;';if(phase==='length')throw marker;return {valueOf:function(){log+='number;';if(phase==='number')throw marker;return 0;}};}});for(var phase of ['length','number','validity']){log='';var caught=undefined;try{each.call(7,null);}catch(e){caught=e;}if(phase==='validity'?!(caught instanceof TypeError):caught!==marker)throw 'error';if(log!==(phase==='length'?'length;':'length;number;'))throw 'order';}phase='validity';var calls=0;if(each.call(7,function(){calls++;})!==undefined||calls)throw 'zero valid';delete Number.prototype.length;for(var source of [true,BigInt(9),Symbol(),'']){var caught=undefined;try{each.call(source,null);}catch(e){caught=e;}if(!(caught instanceof TypeError))throw 'zero callable check';if(each.call(source,function(){throw 'empty callback';})!==undefined)throw 'empty return';}for(var source of [null,undefined]){var caught=undefined;try{each.call(source,function(){throw 'callback';});}catch(e){caught=e;}if(!(caught instanceof TypeError))throw 'nullish';}"#);
+}
+#[test]
+fn array_foreach_primitive_live_inherited_indices_holes_and_captured_length(){
+ check(r#"var box,log='',gets='';Object.defineProperty(Number.prototype,'length',{configurable:true,get:function(){'use strict';box=this;return 4.9;}});Object.defineProperty(Number.prototype,'0',{configurable:true,get:function(){'use strict';if(this!==box)throw 'getter receiver';gets+='0';return 'zero';}});Object.defineProperty(Number.prototype,'3',{configurable:true,get:function(){'use strict';if(this!==box)throw 'getter receiver';gets+='3';return this.final;}});Array.prototype.forEach.call(7,function(v,i,s){'use strict';if(s!==box||this!==9)throw 'source/this';log+=i;if(i===0){if(v!=='zero')throw 'zero';Object.defineProperty(s,'length',{value:99});s[1]='live';s[4]='outside';s.final='old';}else if(i===1){if(v!=='live')throw 'live';s.final='final\ud800';}else if(i===3){if(v!=='final\ud800')throw 'last';}else throw 'hole/outside';},9);if(log!=='013'||gets!=='03')throw 'captured/holes';delete Number.prototype.length;delete Number.prototype[0];delete Number.prototype[3];"#);
+}
+#[test]
+fn array_foreach_primitive_callback_abrupt_identity_publication_and_reentry(){
+ check(r#"var each=Array.prototype.forEach,marker={},published,calls=0,nested='';var caught=undefined;try{each.call('AB',function(v,i,s){'use strict';calls++;published=s;s.kept=7;each.call('xy',function(v,j,inner){'use strict';if(inner===s||Object.getPrototypeOf(inner)!==String.prototype)throw 'nested source';nested+=v;});throw marker;});}catch(e){caught=e;}if(caught!==marker||calls!==1||published.kept!==7||nested!=='xy')throw 'abrupt/publication';each.call('Z',function(v,i,s){if(s===published||v!=='Z'||i!==0)throw 'fresh recovery';});"#);
+}
+#[test]
+fn array_foreach_primitive_refusal_fatal_roots_author_effects_and_microtasks(){
+ let mut r=Runtime::for_test();r.begin_job();r.copy_bytes=0;assert!(r.array_for_each_primitive_receiver(Value::StringUnits(vec![0xd800;128]),&[],&mut NoHost).is_err());assert!(r.transient_registration_is_empty());r.begin_job();r.execute("var published,callback=function(v,i,s){published=s;s.kept=7;while(true){}};",&mut NoHost).unwrap();let limit=r.limits.steps;r.limits.steps=2048;r.begin_job();let fault=r.execute("Array.prototype.forEach.call('A\\ud800',callback);",&mut NoHost).unwrap_err();assert!(fault.contains("2048"),"{fault}");assert!(r.transient_registration_is_empty());r.limits.steps=limit;r.begin_job();r.execute("if(published.kept!==7)throw 'publication';var result='',tail=0;Promise.resolve().then(function(){Array.prototype.forEach.call('A\\ud800',function(v){result+=v;});});Promise.resolve().then(function(){tail++;});",&mut NoHost).unwrap();assert!(r.microtask_checkpoint(&mut NoHost).unwrap().is_empty());r.begin_job();r.execute("if(result!=='A\\ud800'||tail!==1)throw 'queue';",&mut NoHost).unwrap();assert!(r.transient_registration_is_empty());
+}
+#[test]
+fn array_foreach_primitive_callee_box_errors_caller_callback_and_realm_restore(){
+ let mut r=Runtime::for_capacity_test();let realm=r.allocate_intrinsic_realm().unwrap();let f=r.with_intrinsic_realm(Some(realm),|r|{let a=r.binding_value(r.global_environment,"Array")?;let p=r.read_property(&a,"prototype",&mut NoHost)?;r.read_property(&p,"forEach",&mut NoHost)}).unwrap();r.define_global("ChildEach",f).unwrap();for(name,binding)in[("ChildString","String"),("ChildTypeError","TypeError")]{let v=r.with_intrinsic_realm(Some(realm),|r|r.binding_value(r.global_environment,binding)).unwrap();r.define_global(name,v).unwrap();}r.execute(r#"var seen='',box;ChildEach.call('A\ud800',function(v,i,s){'use strict';if(this!==7||Object.getPrototypeOf(s)!==ChildString.prototype||Object.getPrototypeOf([])!==Array.prototype)throw 'callback realm';if(i===0)box=s;else if(s!==box)throw 'identity';seen+=v;},7);if(seen!=='A\ud800')throw 'units';var caught=undefined;try{ChildEach.call('',null);}catch(e){caught=e;}if(!(caught instanceof ChildTypeError)||Object.getPrototypeOf([])!==Array.prototype)throw 'error realm/restore';"#,&mut NoHost).unwrap();assert_eq!(r.active_realm,None);assert!(r.transient_registration_is_empty());
+}
