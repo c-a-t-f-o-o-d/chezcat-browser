@@ -76,6 +76,9 @@ mod proxy_dispatch;
 #[path = "proxy_traps.rs"]
 mod proxy_traps;
 #[cfg(test)]
+#[path = "proxy_integrity_query_tests.rs"]
+mod proxy_integrity_query_tests;
+#[cfg(test)]
 #[path = "proxy_integrity_mutation_tests.rs"]
 mod proxy_integrity_mutation_tests;
 #[cfg(test)]

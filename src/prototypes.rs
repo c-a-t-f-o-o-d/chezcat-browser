@@ -951,6 +951,48 @@ impl Runtime {
         self.ordinary_required(value).map(Some)
     }
 
+    fn proxy_integrity_test(
+        &mut self,
+        proxy: usize,
+        frozen: bool,
+        host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
+        self.with_proxy_operation(proxy, &Value::Object(proxy), None, |runtime, target, handler| {
+            if matches!(runtime.proxy_is_extensible(proxy, &Value::Object(proxy), host)?, Value::Bool(true)) {
+                return Ok(Value::Bool(false));
+            }
+            runtime.proxy_descriptor_forward(handler, "ownKeys", host)?;
+            let strings = runtime.own_string_keys(target, false)?;
+            let symbols = runtime.own_symbol_keys(target, false)?;
+            strings.len().checked_add(symbols.len())
+                .filter(|&count| count <= runtime.limits.heap.object_properties)
+                .ok_or_else(|| Fault::new("Proxy integrity snapshot exceeds the property enumeration allowance."))?;
+            for &symbol in &symbols {
+                runtime.push_transient_value(&Value::Symbol(symbol))?;
+            }
+            for key in strings.into_iter().map(StringKey::into_property_key)
+                .chain(symbols.into_iter().map(PropertyKey::Symbol)) {
+                runtime.step()?;
+                let descriptor = runtime.proxy_own_property(proxy, &key, OwnPropertyQuery::Descriptor, host)?;
+                if matches!(descriptor, Value::Undefined) {
+                    continue;
+                }
+                // These are fresh own data fields of the internal descriptor result,
+                // not reads of the target's property values or accessors.
+                let descriptor = runtime.ordinary_required(&descriptor)?;
+                if matches!(runtime.get_ordinary_property_with_host(descriptor, "configurable", host)?, Value::Bool(true)) {
+                    return Ok(Value::Bool(false));
+                }
+                let descriptor_id = runtime.ordinary_id(descriptor)?;
+                if frozen && runtime.owns_property(descriptor_id, "writable")?
+                    && matches!(runtime.get_ordinary_property_with_host(descriptor, "writable", host)?, Value::Bool(true)) {
+                    return Ok(Value::Bool(false));
+                }
+            }
+            Ok(Value::Bool(true))
+        })
+    }
+
     fn proxy_set_integrity(
         &mut self,
         proxy: usize,
@@ -2098,6 +2140,13 @@ impl Runtime {
                 Ok(Value::Bool(same_value(first, second)))
             }
             "preventExtensions" | "seal" | "freeze" | "isExtensible" | "isSealed" | "isFrozen" => {
+                if matches!(method, "isSealed" | "isFrozen") {
+                    if let Value::Object(proxy) = first {
+                        if self.object(*proxy)?.proxy.is_some() {
+                            return self.proxy_integrity_test(*proxy, method == "isFrozen", host);
+                        }
+                    }
+                }
                 if matches!(method, "seal" | "freeze") {
                     if let Value::Object(proxy) = first {
                         if self.object(*proxy)?.proxy.is_some() {

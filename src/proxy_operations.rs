@@ -377,8 +377,8 @@ mod tests {
             ("Object.defineProperty(p,k,{value:5})", "defineProperty"),
             ("Object.freeze(new Proxy({},h))", "ownKeys"),
             ("Object.seal(new Proxy({},h))", "ownKeys"),
-            ("Object.isSealed(p)", "isSealed"),
-            ("Object.isFrozen(p)", "isFrozen"),
+            ("var fixedQuery=new Proxy(Object.preventExtensions({}),h);Object.isSealed(fixedQuery)", "ownKeys"),
+            ("Object.isFrozen(fixedQuery)", "ownKeys"),
         ] {
             runtime.begin_job();
             let error = runtime.execute(expression, &mut NoHost).unwrap_err();
