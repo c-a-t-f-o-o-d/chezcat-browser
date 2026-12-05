@@ -1135,3 +1135,7 @@ fn proxy_revocable_graph_edges_and_active_operation_roots_survive_then_sever(){
 #[cfg(test)]
 #[path = "array_map_filter_nonarray_tests.rs"]
 mod array_map_filter_nonarray_tests;
+
+#[cfg(test)]
+#[path = "array_reduce_nonarray_tests.rs"]
+mod array_reduce_nonarray_tests;

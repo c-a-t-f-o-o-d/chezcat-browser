@@ -14897,3 +14897,6 @@ mod array_find_function_tests;
 
 #[path = "array_map_filter_nonarray.rs"]
 mod array_map_filter_nonarray;
+
+#[path = "array_reduce_nonarray.rs"]
+mod array_reduce_nonarray;
