@@ -450,7 +450,6 @@ mod tests {
             )
             .unwrap();
         for (expression, operation) in [
-            ("Object.keys(p)", "ownKeys"),
             ("Object.getOwnPropertyDescriptors(p)", "ownKeys"),
             ("Object.values(p)", "ownKeys"),
             ("Object.entries(p)", "ownKeys"),
@@ -492,7 +491,7 @@ mod tests {
         }
         runtime.begin_job();
         runtime.execute(r#"
-            for(var query of [Object.getOwnPropertyNames,Object.getOwnPropertySymbols]){
+            for(var query of [Object.getOwnPropertyNames,Object.getOwnPropertySymbols,Object.keys]){
                 var caught;try{query(p);}catch(e){caught=e;}
                 if(caught!=='unsupported trap was invoked')throw 'callable key filtering abrupt completion';
             }
