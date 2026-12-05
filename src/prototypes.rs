@@ -1536,6 +1536,23 @@ impl Runtime {
         Ok(Value::Object(descriptor))
     }
 
+    // InternalizeJSONProperty ignores a false CreateDataProperty result.
+    // The supported Proxy targets have ordinary stored descriptors. Inspect
+    // their live flags only after the defineProperty method lookup.
+    pub(super) fn revive_proxy_data_property(&mut self, proxy: usize, key: StringKey, value: Value, host: &mut dyn Host) -> Result<(), Fault> {
+        self.with_proxy_operation(proxy, &Value::Object(proxy), None, |runtime, target, handler| {
+            runtime.push_transient_value(&value)?;
+            runtime.proxy_descriptor_forward(handler, "defineProperty", host)?;
+            let key = key.into_property_key();
+            let previous = runtime.stored_descriptor_property(target, &key);
+            if previous.is_some_and(|property| !property.configurable)
+                || previous.is_none() && !runtime.object(target)?.extensible {
+                return Ok(());
+            }
+            runtime.create_data_property(&Value::Object(target), key, value, host)
+        })
+    }
+
     // Only ordinary endpoints are admitted by the Proxy constructor. A live
     // nullish trap forwards the already converted descriptor; the target's
     // existing definition machinery retains all compatibility checks.

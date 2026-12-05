@@ -62,6 +62,10 @@ mod proxy_callable_integrity_mutation_tests;
 #[path = "proxy_json_stringify_tests.rs"]
 mod proxy_json_stringify_tests;
 
+#[cfg(test)]
+#[path = "proxy_json_reviver_tests.rs"]
+mod proxy_json_reviver_tests;
+
 impl Runtime {
     // https://262.ecma-international.org/17.0/#sec-proxy-object-internal-methods-and-internal-slots-ownpropertykeys
     pub(super) fn reflect_proxy_own_keys(&mut self, proxy: usize, host: &mut dyn Host) -> Result<Value, Fault> {
