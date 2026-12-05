@@ -569,9 +569,14 @@ impl Runtime {
         self.strict = previous;
         result
     }
-    pub(super) fn array_delete_index(&mut self, id: usize, index: usize) -> Result<(), Fault> {
-        self.reject_unsupported_proxy_operation(id, "deleteProperty")?;
+    pub(super) fn array_delete_index(&mut self, id: usize, index: usize, host: &mut dyn Host) -> Result<(), Fault> {
         let key = index.to_string();
+        if self.object(id)?.proxy.is_some() {
+            if self.proxy_delete_property(id, PropertyKey::String(key), &Value::Object(id), host)? {
+                return Ok(());
+            }
+            return Err(Fault::exception("TypeError", "Cannot delete an array element."));
+        }
         if self.typed_view(id).is_some_and(|view| index < view.length) {
             return Err(Fault::exception(
                 "TypeError",
@@ -618,7 +623,7 @@ impl Runtime {
             let value = self.array_get_index(id, source, host)?;
             self.array_put_index(id, target, value, host)
         } else {
-            self.array_delete_index(id, target)
+            self.array_delete_index(id, target, host)
         }
     }
     pub(super) fn extra_array_method(
@@ -640,7 +645,7 @@ impl Runtime {
                     self.array_move_index(id, index, index - 1, host)?;
                 }
                 if length > 0 {
-                    self.array_delete_index(id, length - 1)?;
+                    self.array_delete_index(id, length - 1, host)?;
                 }
                 self.array_length_throw(id, length.saturating_sub(1), host)?;
                 Ok(first)
@@ -751,10 +756,10 @@ impl Runtime {
                         }
                         (None, Some(b)) => {
                             self.array_put_index(id, left, b, host)?;
-                            self.array_delete_index(id, right)?;
+                            self.array_delete_index(id, right, host)?;
                         }
                         (Some(a), None) => {
-                            self.array_delete_index(id, left)?;
+                            self.array_delete_index(id, left, host)?;
                             self.array_put_index(id, right, a, host)?;
                         }
                         (None, None) => {}
@@ -857,7 +862,7 @@ impl Runtime {
                     self.array_put_index(target, index, value, host)?;
                 }
                 for index in count..length {
-                    self.array_delete_index(target, index)?;
+                    self.array_delete_index(target, index, host)?;
                 }
                 Ok(Value::Object(target))
             }
@@ -924,7 +929,7 @@ impl Runtime {
                 self.array_move_index(id, index + deleted, index + added, host)?;
             }
             for index in (new_length..length).rev() {
-                self.array_delete_index(id, index)?;
+                self.array_delete_index(id, index, host)?;
             }
         } else if added > deleted {
             for index in (start..length - deleted).rev() {

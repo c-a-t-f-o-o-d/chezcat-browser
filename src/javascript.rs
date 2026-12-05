@@ -7144,7 +7144,7 @@ impl Runtime {
                             "Cannot remove a nonconfigurable array element.",
                         ));
                     }
-                    self.array_delete_index(id, length - 1)?;
+                    self.array_delete_index(id, length - 1, host)?;
                     value
                 };
                 let previous_strict = self.strict;
