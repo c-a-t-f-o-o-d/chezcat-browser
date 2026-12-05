@@ -3,6 +3,10 @@
 use super::{Fault, Host, Ordinary, PropertyKey, Runtime, Value};
 
 #[cfg(test)]
+#[path = "object_builtin_tag_tests.rs"]
+mod object_builtin_tag_tests;
+
+#[cfg(test)]
 #[path = "proxy_prototype_set_tests.rs"]
 mod proxy_prototype_set_tests;
 

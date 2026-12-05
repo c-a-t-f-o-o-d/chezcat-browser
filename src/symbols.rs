@@ -159,6 +159,7 @@ impl Runtime {
             key
         };
         self.symbol_to_string_tag = Some(key);
+        self.store_symbol_property(prototype, key, Value::String("Symbol".into()), Some((false, false, true)))?;
         let unscopables=if let Some(key)=self.symbol_unscopables{key}else{let Value::Symbol(key)=self.new_symbol(Some("Symbol.unscopables".into()),false)? else{unreachable!()};key};
         self.symbol_unscopables=Some(unscopables);
         self.store_property(owner,"unscopables".into(),Value::Symbol(unscopables),Some((false,false,false)))?;
