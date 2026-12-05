@@ -27,6 +27,9 @@ mod string_well_formed_tests;
 #[path = "string_trim_directional_tests.rs"]
 mod string_trim_directional_tests;
 #[cfg(test)]
+#[path = "string_relative_at_tests.rs"]
+mod string_relative_at_tests;
+#[cfg(test)]
 #[path = "property_key_proxy_tests.rs"]
 mod property_key_proxy_tests;
 #[cfg(test)]
@@ -10716,6 +10719,7 @@ impl Runtime {
         if matches!(method, "charAt" | "charCodeAt" | "codePointAt") && object.is_string() {
             return self.string_character_value(&object,method,args,host);
         }
+        if method=="at" && object.is_string(){return self.string_relative_at(&object,args,host);}
         if matches!(method,"isWellFormed"|"toWellFormed") && object.is_string() {
             return self.string_well_formed_value(object,method=="toWellFormed");
         }

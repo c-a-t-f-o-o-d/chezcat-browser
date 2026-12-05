@@ -530,6 +530,7 @@ impl Runtime {
             "substr",
             "concat",
             "charAt",
+            "at",
             "charCodeAt",
             "codePointAt",
             "trim",

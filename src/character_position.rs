@@ -2,7 +2,7 @@
 //! https://tc39.es/ecma262/#sec-string.prototype.charat
 //! https://tc39.es/ecma262/#sec-string.prototype.charcodeat
 //! https://tc39.es/ecma262/#sec-string.prototype.codepointat
-use super::{Fault,Host,Runtime,Value};
+use super::{Fault,Host,Runtime,Value,WorkKind};
 
 impl Runtime {
     pub(super) fn string_character_value(
@@ -22,5 +22,40 @@ impl Runtime {
             Value::StringUnits(units)=>self.raw_string_character(units,method,&position),
             _=>Err(Fault::new("Character access requires an already converted string.")),
         }
+    }
+}
+
+// Original relative UTF-16 access over captured receiver text.
+impl Runtime {
+    pub(super) fn string_relative_at(&mut self,receiver:&Value,args:&[Value],host:&mut dyn Host)->Result<Value,Fault>{
+        self.step()?;
+        self.work_as(receiver.bytes(),WorkKind::CharacterScan)?;
+        // Receiver conversion has finished. Capture its length before the
+        // numeric callback; the callback cannot change the captured text.
+        let length=match receiver {
+            Value::String(text)=>{
+                let mut length=0usize;
+                for ch in text.chars(){self.step()?;length=length.checked_add(ch.len_utf16()).ok_or_else(||Fault::new("String length overflow."))?;}
+                length
+            }
+            Value::StringUnits(units)=>units.len(),
+            _=>return Err(Fault::new("String at requires an already converted string.")),
+        };
+        let number=self.binary_number(args.first().unwrap_or(&Value::Undefined),host)?;
+        let relative=if number.is_nan(){0.0}else{number.trunc()};
+        let index=if relative<0.0{length as f64+relative}else{relative};
+        if index<0.0||index>=length as f64{return Ok(Value::Undefined);}
+        let index=index as usize;
+        let unit=match receiver {
+            Value::String(text)=>{
+                self.work_as(text.len(),WorkKind::CharacterScan)?;
+                let mut selected=None;
+                for (position,unit) in text.encode_utf16().enumerate(){self.step()?;if position==index{selected=Some(unit);break;}}
+                selected.ok_or_else(||Fault::new("String at index invariant failed."))?
+            }
+            Value::StringUnits(units)=>units[index],
+            _=>unreachable!(),
+        };
+        self.string_units_output(std::iter::once(unit),1,2,"String at")
     }
 }
