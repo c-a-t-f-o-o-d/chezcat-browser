@@ -14857,6 +14857,11 @@ mod array_search_receiver_tests;
 mod array_foreach_primitive;
 #[path = "array_foreach_function.rs"]
 mod array_foreach_function;
+#[path = "array_every_primitive.rs"]
+mod array_every_primitive;
+#[cfg(test)]
+#[path = "array_every_primitive_tests.rs"]
+mod array_every_primitive_tests;
 #[cfg(test)]
 #[path = "array_foreach_function_tests.rs"]
 mod array_foreach_function_tests;
