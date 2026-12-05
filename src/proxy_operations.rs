@@ -54,6 +54,10 @@ mod proxy_callable_descriptor_map_tests;
 #[path = "proxy_callable_integrity_query_tests.rs"]
 mod proxy_callable_integrity_query_tests;
 
+#[cfg(test)]
+#[path = "proxy_callable_integrity_mutation_tests.rs"]
+mod proxy_callable_integrity_mutation_tests;
+
 impl Runtime {
     // https://262.ecma-international.org/17.0/#sec-proxy-object-internal-methods-and-internal-slots-ownpropertykeys
     pub(super) fn reflect_proxy_own_keys(&mut self, proxy: usize, host: &mut dyn Host) -> Result<Value, Fault> {
@@ -495,8 +499,6 @@ mod tests {
                 "defineProperty",
             ),
             ("Object.defineProperty(p,k,{value:5})", "defineProperty"),
-            ("Object.freeze(new Proxy({},h))", "ownKeys"),
-            ("Object.seal(new Proxy({},h))", "ownKeys"),
         ] {
             runtime.begin_job();
             let error = runtime.execute(expression, &mut NoHost).unwrap_err();
@@ -520,6 +522,10 @@ mod tests {
             for(var query of [Object.isSealed,Object.isFrozen]){
                 caught=undefined;try{query(fixedQuery);}catch(e){caught=e;}
                 if(caught!=='unsupported trap was invoked')throw 'integrity query ownKeys abrupt completion';
+            }
+            for(var mutation of [Object.seal,Object.freeze]){
+                caught=undefined;try{mutation(new Proxy({},h));}catch(e){caught=e;}
+                if(caught!=='unsupported trap was invoked')throw 'integrity mutation ownKeys abrupt completion';
             }
             delete h.getOwnPropertyDescriptor;
             if(!Object.hasOwn(p,'x') || Object.getOwnPropertyDescriptor(p,k).value!==3)throw 'nullish forwarding';
