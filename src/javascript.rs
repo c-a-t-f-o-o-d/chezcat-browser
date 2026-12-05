@@ -10800,6 +10800,9 @@ impl Runtime {
         if matches!(method,"includes"|"startsWith"|"endsWith") && object.is_string() {
             return self.string_predicate_value(&object,method,args,host);
         }
+        if string_html::parts(method).is_some() && object.is_string() {
+            return self.string_html_value(&object, method, args, host);
+        }
         if method == "toLowerCase" && object.is_string() {
             return self.string_lowercase_value(&object);
         }
@@ -14815,3 +14818,9 @@ mod string_lowercase;
 #[cfg(test)]
 #[path = "string_lowercase_tests.rs"]
 mod string_lowercase_tests;
+
+#[path = "string_html.rs"]
+mod string_html;
+#[cfg(test)]
+#[path = "string_html_tests.rs"]
+mod string_html_tests;
