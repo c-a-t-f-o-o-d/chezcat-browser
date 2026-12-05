@@ -6413,8 +6413,10 @@ impl Runtime {
         let id = self.new_error_object(kind, prototype)?;
         if let Some(value) = args.first().filter(|value| !matches!(value, Value::Undefined)) {
             let value = self.copy_value(value)?;
-            let message = self.primitive_with_hint(value, true, host)?.script_text()?;
-            self.store_property(id, "message".into(), Value::String(message), Some((false, true, true)))?;
+            let primitive = self.primitive_with_hint(value, true, host)?;
+            // ToString preserves exact ECMAScript strings, including lone units.
+            let message = if primitive.is_string() { primitive } else { Value::String(primitive.script_text()?) };
+            self.store_property(id, "message".into(), message, Some((false, true, true)))?;
         }
         self.install_error_cause(id, args.get(1), host)?;
         Ok(Value::Object(id))
@@ -14879,3 +14881,7 @@ mod error_format;
 #[cfg(test)]
 #[path = "error_format_utf16_tests.rs"]
 mod error_format_utf16_tests;
+
+#[cfg(test)]
+#[path = "error_message_utf16_tests.rs"]
+mod error_message_utf16_tests;
