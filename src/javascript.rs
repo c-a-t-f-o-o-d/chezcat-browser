@@ -6431,32 +6431,6 @@ impl Runtime {
         Ok(())
     }
 
-    fn error_text(&mut self, receiver: &Value, host: &mut dyn Host) -> Result<Value, Fault> {
-        let name = self.read_property(receiver, "name", host)?;
-        let name = if matches!(name, Value::Undefined) {
-            "Error".into()
-        } else {
-            self.primitive_with_hint(name, true, host)?.script_text()?
-        };
-        // Name conversion can mutate message or throw. Observe that before
-        // reading the message, as Error.prototype.toString requires.
-        let message = self.read_property(receiver, "message", host)?;
-        let message = if matches!(message, Value::Undefined) {
-            String::new()
-        } else {
-            self.primitive_with_hint(message, true, host)?
-                .script_text()?
-        };
-        self.work(name.len().saturating_add(message.len()))?;
-        let text = if name.is_empty() {
-            message
-        } else if message.is_empty() {
-            name
-        } else {
-            format!("{name}: {message}")
-        };
-        self.checked_value(Value::String(text))
-    }
 
     fn object(&self, id: usize) -> Result<&Object, Fault> {
         self.objects
@@ -14898,3 +14872,10 @@ pub(crate) mod param_metadata_interface;
 #[cfg(test)]
 #[path = "error_format_receiver_tests.rs"]
 mod error_format_receiver_tests;
+
+#[path = "error_format.rs"]
+mod error_format;
+
+#[cfg(test)]
+#[path = "error_format_utf16_tests.rs"]
+mod error_format_utf16_tests;
