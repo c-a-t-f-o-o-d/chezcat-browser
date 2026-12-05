@@ -15004,6 +15004,11 @@ mod array_with_nonarray;
 #[path = "array_with_nonarray_tests.rs"]
 mod array_with_nonarray_tests;
 
+#[path = "array_sort_primitive.rs"]
+mod array_sort_primitive;
+#[cfg(test)]
+#[path = "array_sort_primitive_tests.rs"]
+mod array_sort_primitive_tests;
 #[path = "array_sort_function.rs"]
 mod array_sort_function;
 #[cfg(test)]
