@@ -1024,6 +1024,19 @@ impl Runtime {
         args: &[Value],
         host: &mut dyn Host,
     ) -> Result<Value, Fault> {
+        // The Error and its errors array remain unpublished while cause and
+        // iterator callbacks run. Restore this protection on every exit.
+        let marker = self.inhibit_transient_collection();
+        let result = self.aggregate_error_constructor_unpublished(args, host);
+        self.restore_transient_marker(marker);
+        result
+    }
+
+    fn aggregate_error_constructor_unpublished(
+        &mut self,
+        args: &[Value],
+        host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
         let message = args.get(1).unwrap_or(&Value::Undefined);
         let message = if matches!(message, Value::Undefined) {
             None
@@ -1037,22 +1050,7 @@ impl Runtime {
         let Value::Object(error_id) = error else {
             unreachable!()
         };
-        if let Some(options) = args.get(2) {
-            if matches!(options, Value::Host(_)) {
-                return Err(Fault::new("Native host error options are not implemented."));
-            }
-            if let Some(options) = Ordinary::from_value(options) {
-                if self.property_owner(options, "cause")?.is_some() {
-                    let cause = self.get_ordinary_property_with_host(options, "cause", host)?;
-                    self.store_property(
-                        error_id,
-                        "cause".into(),
-                        cause,
-                        Some((false, true, true)),
-                    )?;
-                }
-            }
-        }
+        self.install_error_cause(error_id, args.get(2), host)?;
         let source = args.first().unwrap_or(&Value::Undefined);
         let method = self.iterator_method(source, host)?.ok_or_else(|| {
             Fault::exception("TypeError", "AggregateError errors must be iterable.")
