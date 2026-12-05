@@ -18,7 +18,7 @@ impl Runtime {
                 let lower = lower.to_string();
                 let upper = upper.to_string();
                 let pair_marker = self.root_marker();
-                let pair = (|| {
+                let pair: Result<(), Fault> = (|| {
                     let lower_value = if matches!(self.has_property_value(Value::String(lower.clone()), source.clone(), host)?, Value::Bool(true)) {
                         let value = self.read_property(&source, &lower, host)?;
                         self.push_transient_value(&value)?;
