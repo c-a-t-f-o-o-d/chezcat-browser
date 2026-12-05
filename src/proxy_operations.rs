@@ -42,6 +42,10 @@ mod proxy_callable_assign_tests;
 #[path = "proxy_callable_copy_tests.rs"]
 mod proxy_callable_copy_tests;
 
+#[cfg(test)]
+#[path = "proxy_callable_descriptors_tests.rs"]
+mod proxy_callable_descriptors_tests;
+
 impl Runtime {
     // https://262.ecma-international.org/17.0/#sec-proxy-object-internal-methods-and-internal-slots-ownpropertykeys
     pub(super) fn reflect_proxy_own_keys(&mut self, proxy: usize, host: &mut dyn Host) -> Result<Value, Fault> {
@@ -462,7 +466,6 @@ mod tests {
             )
             .unwrap();
         for (expression, operation) in [
-            ("Object.getOwnPropertyDescriptors(p)", "ownKeys"),
             ("for(var key in p){}", "ownKeys"),
             ("JSON.stringify(p)", "ownKeys"),
             ("Object.hasOwn(p,'x')", "getOwnPropertyDescriptor"),
@@ -499,7 +502,7 @@ mod tests {
         }
         runtime.begin_job();
         runtime.execute(r#"
-            for(var query of [Object.getOwnPropertyNames,Object.getOwnPropertySymbols,Object.keys,Object.values,Object.entries]){
+            for(var query of [Object.getOwnPropertyNames,Object.getOwnPropertySymbols,Object.keys,Object.values,Object.entries,Object.getOwnPropertyDescriptors]){
                 var caught;try{query(p);}catch(e){caught=e;}
                 if(caught!=='unsupported trap was invoked')throw 'callable key filtering abrupt completion';
             }
