@@ -58,6 +58,10 @@ mod proxy_callable_integrity_query_tests;
 #[path = "proxy_callable_integrity_mutation_tests.rs"]
 mod proxy_callable_integrity_mutation_tests;
 
+#[cfg(test)]
+#[path = "proxy_json_stringify_tests.rs"]
+mod proxy_json_stringify_tests;
+
 impl Runtime {
     // https://262.ecma-international.org/17.0/#sec-proxy-object-internal-methods-and-internal-slots-ownpropertykeys
     pub(super) fn reflect_proxy_own_keys(&mut self, proxy: usize, host: &mut dyn Host) -> Result<Value, Fault> {
@@ -479,7 +483,6 @@ mod tests {
             .unwrap();
         for (expression, operation) in [
             ("for(var key in p){}", "ownKeys"),
-            ("JSON.stringify(p)", "ownKeys"),
             ("Object.hasOwn(p,'x')", "getOwnPropertyDescriptor"),
             (
                 "Object.prototype.propertyIsEnumerable.call(p,k)",
@@ -518,6 +521,8 @@ mod tests {
             if(caught!=='unsupported trap was invoked')throw 'assign callable ownKeys abrupt completion';
             caught=undefined;try{var copy={...p};}catch(e){caught=e;}
             if(caught!=='unsupported trap was invoked')throw 'spread callable ownKeys abrupt completion';
+            caught=undefined;try{JSON.stringify(p);}catch(e){caught=e;}
+            if(caught!=='unsupported trap was invoked')throw 'JSON callable ownKeys abrupt completion';
             var fixedQuery=new Proxy(Object.preventExtensions({}),h);
             for(var query of [Object.isSealed,Object.isFrozen]){
                 caught=undefined;try{query(fixedQuery);}catch(e){caught=e;}
