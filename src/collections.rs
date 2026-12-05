@@ -13,6 +13,8 @@ use std::collections::HashMap;
 
 #[path = "weak_map.rs"]
 mod weak_map;
+#[path = "map_get_or_insert.rs"]
+mod map_get_or_insert;
 pub(super) use weak_map::WeakKey;
 #[cfg(test)]
 #[path = "weak_map_api_tests.rs"]
@@ -262,7 +264,7 @@ impl Op {
     pub(super) fn arity(self) -> usize {
         match self {
             Self::Constructor(_) | Self::Size(_) | Self::ArrayIterator(_) | Self::Next(_) => 0,
-            Self::Method(_, "set") => 2,
+            Self::Method(_, "set" | "getOrInsert" | "getOrInsertComputed") => 2,
             Self::Method(_, "clear" | "keys" | "values" | "entries") => 0,
             _ => 1,
         }
@@ -305,7 +307,7 @@ impl Runtime {
                 )?;
             }
             if kind == Kind::Map {
-                for name in ["get", "set"] {
+                for name in ["get", "set", "getOrInsert", "getOrInsertComputed"] {
                     self.prototype_method(
                         prototype,
                         name,
@@ -914,6 +916,9 @@ impl Runtime {
                 let id = self.collection_receiver(&this, kind)?;
                 let key = args.first().unwrap_or(&Value::Undefined);
                 match method {
+                    "getOrInsert" | "getOrInsertComputed" if kind == Kind::Map => {
+                        self.map_get_or_insert(id, key, args.get(1).unwrap_or(&Value::Undefined), method == "getOrInsertComputed", host)
+                    }
                     "set" | "add" => {
                         self.collection_put(
                             id,
