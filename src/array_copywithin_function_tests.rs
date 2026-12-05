@@ -13,7 +13,7 @@ fn array_copywithin_function_metadata_raw_identity_and_both_overlap_directions()
 }
 #[test]
 fn array_copywithin_function_holes_inherited_indices_and_actual_setter_receiver(){
- check(r#"function source(a,b,c,d){}source[0]='remove';source[1]='also remove';source[3]='tail';if(Array.prototype.copyWithin.call(source,0,1,3)!==source||Object.hasOwn(source,'0')||Object.hasOwn(source,'1')||source[3]!=='tail')throw 'holes delete destination';var seen;Object.defineProperty(Function.prototype,'1',{configurable:true,get:function(){'use strict';if(this!==source)throw 'inherited Get receiver';return 'inherited';}});Object.defineProperty(source,'0',{configurable:true,set:function(v){'use strict';if(this!==source)throw 'Set receiver';seen=v;}});if(Array.prototype.copyWithin.call(source,0,1,2)!==source||seen!=='inherited'||Object.hasOwn(source,'1'))throw 'inherited copy';delete Function.prototype[1];"#);
+ check(r#"function source(a,b,c,d){}source[0]='remove';source[1]='also remove';source[3]='tail';if(Array.prototype.copyWithin.call(source,0,1,3)!==source||source[0]!=='also remove'||!Object.hasOwn(source,'0')||Object.hasOwn(source,'1')||source[3]!=='tail')throw 'holes delete destination';var seen;Object.defineProperty(Function.prototype,'1',{configurable:true,get:function(){'use strict';if(this!==source)throw 'inherited Get receiver';return 'inherited';}});Object.defineProperty(source,'0',{configurable:true,set:function(v){'use strict';if(this!==source)throw 'Set receiver';seen=v;}});if(Array.prototype.copyWithin.call(source,0,1,2)!==source||seen!=='inherited'||Object.hasOwn(source,'1'))throw 'inherited copy';delete Function.prototype[1];"#);
 }
 #[test]
 fn array_copywithin_function_captured_length_order_relative_bounds_and_live_access(){
