@@ -196,7 +196,6 @@ fn raw_key_proxy_preserves_unsupported_operations_and_cleans_up_after_refusal() 
     "#);
     for (source, operation) in [
         ("Object.keys(proxy)", "ownKeys"),
-        ("Object.getOwnPropertyNames(proxy)", "ownKeys"),
         ("Object.hasOwn(proxy,raw)", "getOwnPropertyDescriptor"),
         ("Object.defineProperty(proxy,raw,{value:99})", "defineProperty"),
     ] {
@@ -215,8 +214,10 @@ fn raw_key_proxy_preserves_unsupported_operations_and_cleans_up_after_refusal() 
             throw 'supported descriptor fallback';
         var caught;try{Reflect.ownKeys(proxy);}catch(e){caught=e;}
         if(caught!=='unsupported trap invoked'||calls!==1)throw 'supported ownKeys trap abrupt identity';
+        caught=undefined;try{Object.getOwnPropertyNames(proxy);}catch(e){caught=e;}
+        if(caught!=='unsupported trap invoked'||calls!==2)throw 'supported Object ownKeys abrupt identity';
         caught=undefined;try{delete proxy[raw];}catch(e){caught=e;}
-        if(caught!=='unsupported trap invoked'||calls!==2||target[raw]!==7)
+        if(caught!=='unsupported trap invoked'||calls!==3||target[raw]!==7)
             throw 'supported deletion trap abrupt identity';
         delete handler.deleteProperty;
         if(!Reflect.deleteProperty(proxy,raw)||Object.hasOwn(target,raw))throw 'exact deletion fallback';
