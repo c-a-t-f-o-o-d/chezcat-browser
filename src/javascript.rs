@@ -14895,3 +14895,7 @@ mod error_message_utf16_tests;
 #[cfg(test)]
 #[path = "proxy_revocable_tests.rs"]
 mod proxy_revocable_tests;
+
+#[cfg(test)]
+#[path = "object_prototype_order_tests.rs"]
+mod object_prototype_order_tests;
