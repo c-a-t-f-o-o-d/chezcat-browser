@@ -2,6 +2,18 @@
 use super::*;
 
 #[test]
+fn reflect_deletion_native_legacy_false_dataset_record_and_actual_child_origin(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+'use strict';var list=document.body.childNodes,collection=document.body.children,node=document.getElementById('target'),data=node.dataset,raw='raw\ud800Name';
+if(Reflect.deleteProperty(list,0)!==false||Reflect.deleteProperty(collection,'target')!==false||Reflect.deleteProperty(list,99)!==true)throw 'legacy native boolean';list.author=17;if(!Reflect.deleteProperty(list,'author')||Object.hasOwn(list,'author'))throw 'native shadow';
+data[raw]='native\udfff';var watch=new MutationObserver(function(){});watch.observe(node,{attributes:true,attributeOldValue:true});if(!Reflect.deleteProperty(data,raw)||Object.hasOwn(data,raw))throw 'native attribute deletion';var records=watch.takeRecords();if(records.length!==1||records[0].target!==node||records[0].attributeName!=='data-raw\ud800-name'||records[0].oldValue!=='native\udfff')throw 'actual native record';watch.disconnect();
+var frame=document.createElement('iframe');frame.hidden=true;document.body.appendChild(frame);var w=frame.contentWindow,query=w.Function('list',"'use strict';return Reflect.deleteProperty(list,0);");if(query(list)!==false)throw 'child native boolean';
+"#);
+ p.set_location(&crate::navigation::address("https://foreign-node-list.test/source",&crate::navigation::Location::home()).unwrap());p.begin_job();let before=(format!("{:?}",d.nodes),p.state.dom_commits);let error=p.runtime.execute("query(list);",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap_err();assert!(error.contains("origin")||error.contains("Security"),"{error}");assert_eq!((format!("{:?}",d.nodes),p.state.dom_commits),before);
+ p.set_location(&crate::navigation::address("https://node-item.test/source",&crate::navigation::Location::home()).unwrap());p.begin_job();run(&mut d,&mut f,&mut p,"if(query(list)!==false)throw 'native deletion recovery';");
+}
+
+#[test]
 fn reflect_has_native_membership_getter_free_and_actual_child_origin(){
  let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
 var list=document.body.childNodes,collection=document.body.children,data=document.getElementById('target').dataset;data.ready='';

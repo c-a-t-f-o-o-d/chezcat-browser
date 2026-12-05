@@ -20,6 +20,10 @@ mod prototype_tests;
 #[path = "reflect_has_tests.rs"]
 mod has_tests;
 
+#[cfg(test)]
+#[path = "reflect_delete_tests.rs"]
+mod delete_tests;
+
 impl Runtime {
     pub(super) fn initialize_reflect(&mut self) -> Result<(), Fault> {
         let object = self.new_object(None)?;
@@ -30,6 +34,7 @@ impl Runtime {
         self.prototype_method(object, "preventExtensions", Builtin::ReflectPreventExtensions)?;
         self.prototype_method(object, "getPrototypeOf", Builtin::ReflectGetPrototypeOf)?;
         self.prototype_method(object, "has", Builtin::ReflectHas)?;
+        self.prototype_method(object, "deleteProperty", Builtin::ReflectDeleteProperty)?;
         let tag = self
             .symbol_to_string_tag
             .expect("initialized well-known symbols");
@@ -47,6 +52,16 @@ impl Runtime {
             false,
         )?;
         Ok(())
+    }
+
+    pub(super) fn reflect_delete_property(&mut self,args:&[Value],host:&mut dyn Host)->Result<Value,Fault> {
+        let target=args.first().unwrap_or(&Value::Undefined);
+        if !matches!(target,Value::Object(_)|Value::Function(_)|Value::Host(_)) {
+            return Err(Fault::exception("TypeError","Reflect.deleteProperty requires an object target."));
+        }
+        let target=self.copy_value(target)?;
+        let key=self.copy_value(args.get(1).unwrap_or(&Value::Undefined))?;
+        self.delete_reference_with_strict(Reference::ComputedProperty(target,key),host,false)
     }
 
     pub(super) fn reflect_has(&mut self,args:&[Value],host:&mut dyn Host)->Result<Value,Fault> {
