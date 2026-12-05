@@ -14900,3 +14900,9 @@ mod array_map_filter_nonarray;
 
 #[path = "array_reduce_nonarray.rs"]
 mod array_reduce_nonarray;
+
+#[path = "array_flat_primitive.rs"]
+mod array_flat_primitive;
+#[cfg(test)]
+#[path = "array_flat_primitive_tests.rs"]
+mod array_flat_primitive_tests;
