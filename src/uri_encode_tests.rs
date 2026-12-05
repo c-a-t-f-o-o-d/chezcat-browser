@@ -30,7 +30,7 @@ fn uri_encode_utf16_output_size_workspace_copy_steps_and_midoutput_refund(){
 }
 #[test]
 fn uri_encode_utf16_late_output_refusal_keeps_conversion_publication(){
- let mut r=Runtime::for_test();r.execute("var published='before',source=' '.repeat(4096),receiver={toString:function(){published='converted';return source;}};",&mut NoHost).unwrap();let bytes=r.value_bytes;let heap=r.limits.heap;r.limits.heap.retained_values=bytes+1024;r.begin_job();let fault=r.execute("encodeURIComponent(receiver);",&mut NoHost).unwrap_err();assert!(fault.contains("workspace limit"),"{fault}");assert!(r.value_bytes<=bytes+1024);assert!(r.transient_registration_is_empty());r.limits.heap=heap;r.begin_job();assert_eq!(r.binding_value(r.global_environment,"published").unwrap().to_text(),"converted");r.execute("if(encodeURIComponent('a b')!=='a%20b')throw 'recovery';",&mut NoHost).unwrap();
+ let mut r=Runtime::for_test();r.execute("var published='before',source=' '.repeat(4096),receiver={toString:function(){published='converted';return source;}};",&mut NoHost).unwrap();let receiver=r.binding_value(r.global_environment,"receiver").unwrap();let bytes=r.value_bytes;let heap=r.limits.heap;r.limits.heap.retained_values=bytes+1024;r.begin_job();let fault=r.builtin(Builtin::EncodeUri(true),&[receiver],&mut NoHost).unwrap_err();assert!(fault.message.contains("workspace limit"),"{}",fault.message);assert!(r.value_bytes<=bytes+1024);assert!(r.transient_registration_is_empty());r.limits.heap=heap;r.begin_job();assert_eq!(r.binding_value(r.global_environment,"published").unwrap().to_text(),"converted");r.execute("if(encodeURIComponent('a b')!=='a%20b')throw 'recovery';",&mut NoHost).unwrap();
 }
 #[test]
 fn uri_encode_utf16_caught_uri_error_keeps_microtask_queue_and_rejection_identity(){
