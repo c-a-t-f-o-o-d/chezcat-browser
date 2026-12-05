@@ -14919,3 +14919,9 @@ mod array_fill_function;
 #[cfg(test)]
 #[path = "array_fill_function_tests.rs"]
 mod array_fill_function_tests;
+
+#[path = "array_fill_primitive.rs"]
+mod array_fill_primitive;
+#[cfg(test)]
+#[path = "array_fill_primitive_tests.rs"]
+mod array_fill_primitive_tests;
