@@ -379,6 +379,10 @@ mod string_objects;
 mod string_replacement;
 #[path = "symbols.rs"]
 mod symbols;
+#[cfg(test)]
+#[path = "symbol_concat_spreadable_tests.rs"]
+mod symbol_concat_spreadable_tests;
+
 #[path = "template_literals.rs"]
 mod template_literals;
 #[path = "text_encoding.rs"]
@@ -4491,6 +4495,7 @@ pub struct Runtime {
     symbol_prototype: Option<usize>,
     symbol_dispose: Option<usize>,
     symbol_to_primitive: Option<usize>,
+    symbol_is_concat_spreadable: Option<usize>,
     symbol_iterator: Option<usize>,
     symbol_async_iterator: Option<usize>,
     symbol_to_string_tag: Option<usize>,
@@ -4658,6 +4663,7 @@ impl Runtime {
             symbol_prototype: None,
             symbol_dispose: None,
             symbol_to_primitive: None,
+            symbol_is_concat_spreadable: None,
             symbol_iterator: None,
             symbol_async_iterator: None,
             symbol_to_string_tag: None,

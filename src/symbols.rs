@@ -3,8 +3,9 @@
 //! and registry keys share the retained-value and copy-work budgets.
 //!
 //! Symbol.dispose is a stable key; it does not run cleanup automatically.
-//! Symbol.iterator supports the bounded native/custom iterator protocol. Other
-//! unsupported well-known protocols are not advertised. Number/Boolean/Symbol boxing uses explicit
+//! Symbol.iterator supports the bounded native/custom iterator protocol.
+//! Symbol.isConcatSpreadable is a shared key for spreadability metadata.
+//! Number/Boolean/Symbol boxing uses explicit
 //! primitive slots; Symbol.prototype itself has no boxed Symbol value.
 
 #[cfg(test)]
@@ -133,6 +134,12 @@ impl Runtime {
         let method =
             self.native_function(Builtin::Symbol(Op::ToPrimitive), "[Symbol.toPrimitive]")?;
         self.store_symbol_property(prototype, key, method, Some((false, false, true)))?;
+        let key = if let Some(key) = self.symbol_is_concat_spreadable { key } else {
+            let Value::Symbol(key) = self.new_symbol(Some("Symbol.isConcatSpreadable".into()), false)? else { unreachable!() };
+            key
+        };
+        self.symbol_is_concat_spreadable = Some(key);
+        self.store_property(owner, "isConcatSpreadable".into(), Value::Symbol(key), Some((false, false, false)))?;
         let key = if let Some(key) = self.symbol_iterator { key } else {
             let Value::Symbol(key) = self.new_symbol(Some("Symbol.iterator".into()), false)? else { unreachable!() };
             key
