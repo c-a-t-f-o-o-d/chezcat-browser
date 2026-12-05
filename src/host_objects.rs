@@ -1798,13 +1798,36 @@ impl Runtime {
     {
         self.validate_indexed_host_iteration(handle,None,host)?;
         let native=host.own_keys(handle).map_err(Fault::new)?;
+        let mut named=Vec::new();
+        if !inherited&&!enumerable_only&&host.named_units_prototype_first(handle){
+            let snapshot=host.named_own_keys(handle).map_err(Fault::new)?
+                .ok_or_else(||Fault::new("Native collection name snapshot is unavailable."))?;
+            let backing=self.symbol_backing(&Value::Host(handle),host)?
+                .ok_or_else(||Fault::new("Native collection backing is unavailable."))?;
+            for name in snapshot {
+                let key=match name{super::NativeNamedKey::String(s)=>StringKey::Scalar(s),super::NativeNamedKey::Units(u)=>StringKey::Units(u)};
+                match &key{StringKey::Scalar(s)=>self.property_name(s)?,StringKey::Units(u)=>self.property_name_units(u)?}
+                if key.index().is_some(){continue;}
+                // Descriptor/owner traversal never reads an author accessor.
+                // Ordinary own slots and the real prototype chain hide names.
+                let hidden=match &key{
+                    StringKey::Scalar(s)=>self.property_dispatch_owner(backing,s)?.is_some(),
+                    StringKey::Units(u)=>self.units_dispatch_owner(backing,u)?.is_some(),
+                };
+                if hidden{continue;}
+                if named.len()==self.limits.heap.object_properties{return Err(Fault::new("Collection named key enumeration limit reached."));}
+                self.work_as(key.byte_len().saturating_add(std::mem::size_of::<StringKey>()),super::WorkKind::PropertyEnumeration)?;
+                named.try_reserve(1).map_err(|_|Fault::new("Cannot reserve visible collection names."))?;
+                named.push(key);
+            }
+        }
         let ordinary=if let Some(&id)=self.host_objects.get(&handle) {
             if inherited {self.inherited_keys(Ordinary::Object(id))?}
             else {self.own_string_keys(id,enumerable_only)?}
         } else {Vec::new()};
         let mut seen=std::collections::BTreeSet::new();
         let mut keys=Vec::new();
-        for key in native.into_iter().map(StringKey::from).chain(ordinary) {
+        for key in native.into_iter().map(StringKey::from).chain(named).chain(ordinary) {
             match &key {
                 StringKey::Scalar(name) => self.property_name(name)?,
                 StringKey::Units(units) => self.property_name_units(units)?,

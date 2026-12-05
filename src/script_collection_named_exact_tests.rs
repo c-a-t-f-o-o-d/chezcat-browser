@@ -2,6 +2,32 @@
 use super::*;
 
 #[test]
+fn collection_own_names_native_work_copy_deadline_refusal_and_recovery(){
+ for mode in 0..3{let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var owner=document.implementation.createHTMLDocument('owner'),a=owner.createElement('p');owner.body.appendChild(a);a.id='visible';var list=owner.body.children;");p.begin_job();let before=(format!("{:?}",d.nodes),p.state.dom_commits);if mode==0{p.state.host_work=0;}else if mode==1{p.state.copy_work=0;}else{p.state.execution_deadline=Some(Instant::now());}let error=p.runtime.execute("Object.getOwnPropertyNames(list);",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap_err();assert!(error.contains(if mode==2{"computation time"}else{"work"}),"{error}");assert_eq!((format!("{:?}",d.nodes),p.state.dom_commits),before);p.state.execution_deadline=None;p.begin_job();run(&mut d,&mut f,&mut p,"if(Object.getOwnPropertyNames(list).join('|')!=='0|visible')throw 'fresh key recovery';");}
+}
+#[test]
+fn collection_own_names_main_saved_child_origin_refusal_and_recovery(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var a=document.createElement('aside');a.id='mainKey';document.body.appendChild(a);var list=document.getElementsByTagName('aside'),frame=document.createElement('iframe');frame.hidden=true;document.body.appendChild(frame);var w=frame.contentWindow,names=w.Function('list','return Object.getOwnPropertyNames(list);');if(names(list).join('|')!=='0|mainKey')throw 'main child key snapshot';");
+ p.set_location(&crate::navigation::address("https://foreign-collection.test/source",&crate::navigation::Location::home()).unwrap());p.begin_job();let before=(format!("{:?}",d.nodes),p.state.dom_commits);let error=p.runtime.execute("names(list);",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap_err();assert!(error.contains("origin")||error.contains("Security"),"{error}");assert_eq!((format!("{:?}",d.nodes),p.state.dom_commits),before);p.set_location(&crate::navigation::address("https://named-collection.test/source",&crate::navigation::Location::home()).unwrap());p.begin_job();run(&mut d,&mut f,&mut p,"if(names(list).join('|')!=='0|mainKey')throw 'key origin recovery';");
+}
+
+#[test]
+fn collection_own_names_tree_order_raw_units_duplicates_and_non_enumerable(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var owner=document.implementation.createHTMLDocument('owner'),a=owner.createElement('p'),b=owner.createElement('p'),c=owner.createElement('p');owner.body.appendChild(a);owner.body.appendChild(b);owner.body.appendChild(c);var raw=String.fromCharCode(0xd800);a.id='alpha';a.setAttribute('name','beta');b.id='beta';b.setAttribute('name',raw);c.id='omega';var list=owner.body.children,names=Object.getOwnPropertyNames(list);if(names.join('|')!==['0','1','2','alpha','beta',raw,'omega'].join('|'))throw 'supported name order';if(Reflect.ownKeys(list).join('|')!==names.join('|'))throw 'reflect names';if(Object.keys(list).join('|')!=='0|1|2')throw 'named enumerable';if(!Object.hasOwn(list,raw)||list[raw]!==b)throw 'raw identity';
+"#);}
+#[test]
+fn collection_own_names_hidden_ordinary_and_prototype_without_getters(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var owner=document.implementation.createHTMLDocument('owner'),a=owner.createElement('p');owner.body.appendChild(a);var list=owner.body.children,calls=0,P=HTMLCollection.prototype,raw=String.fromCharCode(0xd801);Object.defineProperty(list,'ordinary',{get:function(){calls++;throw 'own getter';},enumerable:true,configurable:true});a.id='ordinary';a.setAttribute('name','hidden');Object.defineProperty(P,'hidden',{get:function(){calls++;throw 'prototype getter';},enumerable:true,configurable:true});var symbol=Symbol('last');list[symbol]=7;var keys=Reflect.ownKeys(list);if(keys.length!==3||keys[0]!=='0'||keys[1]!=='ordinary'||keys[2]!==symbol||calls)throw 'hidden key order';delete P.hidden;a.id=raw;var names=Object.getOwnPropertyNames(list);if(names.join('|')!==['0',raw,'hidden','ordinary'].join('|')||calls)throw 'visible raw order';if(Object.keys(list).join('|')!=='0|ordinary'||calls)throw 'enumerable own getter';
+"#);}
+#[test]
+fn collection_own_names_live_namespaces_and_numeric_suppression(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var owner=document.implementation.createHTMLDocument('owner'),a=owner.createElement('p'),b=owner.createElementNS('urn:foreign','p');owner.body.appendChild(a);owner.body.appendChild(b);a.id='9';a.setAttribute('name','01');b.id='foreign';b.setAttribute('name','excluded');var list=owner.body.children;if(Object.getOwnPropertyNames(list).join('|')!=='0|1|01|foreign')throw 'namespace or index';a.id='4294967295';owner.body.insertBefore(b,a);if(Object.getOwnPropertyNames(list).join('|')!=='0|1|foreign|4294967295|01')throw 'live reorder';owner.body.removeChild(b);a.removeAttribute('name');if(Object.getOwnPropertyNames(list).join('|')!=='0|4294967295')throw 'live removal';
+"#);}
+
+#[test]
 fn collection_indexed_set_supported_readonly_data_ignores_receiver_and_prototype(){
  let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
 var owner=document.implementation.createHTMLDocument('owner'),a=owner.createElement('p');owner.body.appendChild(a);var list=owner.body.children,calls=0,r={},value={toString:function(){throw 'value coerced';}};Object.defineProperty(r,'0',{set:function(){calls++;throw 'receiver setter';}});Object.defineProperty(HTMLCollection.prototype,'0',{set:function(){calls++;throw 'prototype setter';},configurable:true});var proxy=new Proxy({}, {getOwnPropertyDescriptor:function(){calls++;throw 'receiver trap';},defineProperty:function(){calls++;throw 'receiver define';}});for(var receiver of [list,r,proxy,null,undefined,7])if(Reflect.set(list,'0',value,receiver)!==false)throw 'readonly index';delete HTMLCollection.prototype[0];if(calls||list[0]!==a)throw 'readonly callback or mutation';

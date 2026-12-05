@@ -3475,6 +3475,7 @@ impl Bridge<'_> {
 
 impl Host for Bridge<'_> {
     fn named_own_keys(&mut self,object:u32)->Result<Option<Vec<crate::javascript::NativeNamedKey>>,String>{
+        if self.named_units_prototype_first(object){return self.collection_named_key_snapshot(object).map(Some);}
         if !(DATASET_BASE..EVENT_BASE).contains(&object){return Ok(None);}
         self.dataset_own_key_snapshot(object).map(Some)
     }
