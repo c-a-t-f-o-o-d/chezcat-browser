@@ -14967,3 +14967,9 @@ mod array_reverse_primitive;
 #[cfg(test)]
 #[path = "array_reverse_primitive_tests.rs"]
 mod array_reverse_primitive_tests;
+
+#[path = "array_shift_function.rs"]
+mod array_shift_function;
+#[cfg(test)]
+#[path = "array_shift_function_tests.rs"]
+mod array_shift_function_tests;
