@@ -12,6 +12,11 @@ use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use work_attribution::Kind as WorkKind;
+#[path = "string_raw.rs"]
+mod string_raw;
+#[cfg(test)]
+#[path = "string_raw_tests.rs"]
+mod string_raw_tests;
 #[path = "string_padding.rs"]
 mod string_padding;
 #[cfg(test)]
@@ -4200,6 +4205,7 @@ enum Builtin {
     String,
     StringFromCharCode,
     StringFromCodePoint,
+    StringRaw,
     Number,
     BigInt,
     BigIntMethod(bool),
@@ -10364,6 +10370,7 @@ impl Runtime {
                 | Builtin::StringMethod(_)
                 | Builtin::StringFromCharCode
                 | Builtin::StringFromCodePoint
+            | Builtin::StringRaw
                 | Builtin::PrimitiveMethod(_, _)
                 | Builtin::BigIntMethod(_)
                 | Builtin::ErrorToString),
@@ -11047,6 +11054,7 @@ impl Runtime {
             | Builtin::StringMethod(_)
             | Builtin::StringFromCharCode
             | Builtin::StringFromCodePoint
+            | Builtin::StringRaw
             | Builtin::PrimitiveMethod(_, _)
             | Builtin::BigIntMethod(_)
             | Builtin::ErrorToString => {

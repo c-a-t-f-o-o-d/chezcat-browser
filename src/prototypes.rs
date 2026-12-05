@@ -522,6 +522,7 @@ impl Runtime {
             Builtin::StringFromCharCode,
         )?;
         self.prototype_method(string_constructor,"fromCodePoint",Builtin::StringFromCodePoint)?;
+        self.prototype_method(string_constructor,"raw",Builtin::StringRaw)?;
         for name in [
             "toString",
             "valueOf",
@@ -3362,6 +3363,7 @@ impl Runtime {
             }
             Builtin::StringFromCharCode => self.string_from_char_code(args,host),
             Builtin::StringFromCodePoint => self.string_from_codes(args,host,true),
+            Builtin::StringRaw => self.string_raw_value(args,host),
             Builtin::StringMethod(method) => {
                 if matches!(method,"replace"|"replaceAll") {
                     return self.string_replace_value(this,args,method=="replaceAll",host);
