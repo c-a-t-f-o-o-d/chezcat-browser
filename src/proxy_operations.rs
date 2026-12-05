@@ -22,11 +22,23 @@ mod proxy_integrity_tests;
 #[path = "proxy_callable_keys_tests.rs"]
 mod proxy_callable_keys_tests;
 
+#[cfg(test)]
+#[path = "proxy_callable_filter_tests.rs"]
+mod proxy_callable_filter_tests;
+
 impl Runtime {
     // https://262.ecma-international.org/17.0/#sec-proxy-object-internal-methods-and-internal-slots-ownpropertykeys
     pub(super) fn reflect_proxy_own_keys(&mut self, proxy: usize, host: &mut dyn Host) -> Result<Value, Fault> {
+        self.proxy_own_keys_result(proxy, None, host)
+    }
+
+    pub(super) fn proxy_own_keys_result(&mut self, proxy: usize, filter_symbols: Option<bool>, host: &mut dyn Host) -> Result<Value, Fault> {
         self.with_proxy_operation(proxy, &Value::Object(proxy), None, |runtime, target, handler| {
             let Some(trap) = runtime.proxy_method(handler, "ownKeys", host)? else {
+                if let Some(symbols) = filter_symbols {
+                    let method = if symbols { "getOwnPropertySymbols" } else { "getOwnPropertyNames" };
+                    return runtime.object_static(method, &[Value::Object(target)], host);
+                }
                 return runtime.reflect_own_keys(&[Value::Object(target)], host);
             };
             runtime.push_transient_value(&trap)?;
@@ -86,9 +98,12 @@ impl Runtime {
             if closed && target_count != keys.len() {
                 return Err(Fault::exception("TypeError", "Proxy ownKeys added keys to a closed target."));
             }
-            let result = runtime.new_object(Some(keys.len()))?;
+            // Validate the complete list before the Object queries filter it.
+            // Invalid entries or invariants cannot disappear with a key kind.
+            let selected = |key: &&PropertyKey| filter_symbols.is_none_or(|symbols| symbols == matches!(key, PropertyKey::Symbol(_)));
+            let result = runtime.new_object(Some(keys.iter().filter(selected).count()))?;
             runtime.push_transient_value(&Value::Object(result))?;
-            for (index, key) in keys.iter().enumerate() {
+            for (index, key) in keys.iter().filter(selected).enumerate() {
                 runtime.step()?;
                 let value = runtime.proxy_key_value(key)?;
                 runtime.set_property(result, index.to_string(), value)?;
@@ -425,8 +440,6 @@ mod tests {
             .unwrap();
         for (expression, operation) in [
             ("Object.keys(p)", "ownKeys"),
-            ("Object.getOwnPropertyNames(p)", "ownKeys"),
-            ("Object.getOwnPropertySymbols(p)", "ownKeys"),
             ("Object.getOwnPropertyDescriptors(p)", "ownKeys"),
             ("Object.values(p)", "ownKeys"),
             ("Object.entries(p)", "ownKeys"),
@@ -468,6 +481,10 @@ mod tests {
         }
         runtime.begin_job();
         runtime.execute(r#"
+            for(var query of [Object.getOwnPropertyNames,Object.getOwnPropertySymbols]){
+                var caught;try{query(p);}catch(e){caught=e;}
+                if(caught!=='unsupported trap was invoked')throw 'callable key filtering abrupt completion';
+            }
             delete h.getOwnPropertyDescriptor;
             if(!Object.hasOwn(p,'x') || Object.getOwnPropertyDescriptor(p,k).value!==3)throw 'nullish forwarding';
             if(t.x!==1||t[k]!==3||t[0]!==7||t.length!==1||!Object.isExtensible(t)||

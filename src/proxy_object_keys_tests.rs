@@ -26,7 +26,7 @@ Object.defineProperty(handler,'ownKeys',{configurable:true,get:function(){calls+
 }
 
 #[test]
-fn proxy_object_keys_abrupt_noncallable_and_callable_guards_keep_effects_and_recover() {
+fn proxy_object_keys_abrupt_noncallable_and_callable_keep_effects_and_recover() {
     let mut r=Runtime::for_test();
     r.execute(r#"
 var marker={},calls=0,target={x:1},handler={get ownKeys(){target.effect=marker;throw marker;}},proxy=new Proxy(target,handler),caught;
@@ -34,9 +34,9 @@ for(var query of [Object.getOwnPropertyNames,Object.getOwnPropertySymbols]){caug
 Object.defineProperty(handler,'ownKeys',{configurable:true,writable:true,value:7});for(var query of [Object.getOwnPropertyNames,Object.getOwnPropertySymbols]){caught=undefined;try{query(proxy);}catch(e){caught=e;}if(!(caught instanceof TypeError))throw 'noncallable';}handler.ownKeys=function(){calls++;return [];};
 "#,&mut NoHost).unwrap();
     for expression in ["Object.getOwnPropertyNames(proxy);","Object.getOwnPropertySymbols(proxy);"] {
-        r.begin_job();let e=r.execute(expression,&mut NoHost).unwrap_err();assert!(e.contains("Proxy ownKeys trap is not implemented"),"{e}");assert!(r.transient_registration_is_empty());
+        r.begin_job();r.execute(expression,&mut NoHost).unwrap();assert!(r.transient_registration_is_empty());
     }
-    r.begin_job();r.execute("if(calls)throw 'guard callback';handler.ownKeys=undefined;if(Object.getOwnPropertyNames(proxy)[0]!=='x'||Object.getOwnPropertySymbols(proxy).length)throw 'recovery';",&mut NoHost).unwrap();assert!(r.transient_registration_is_empty());
+    r.begin_job();r.execute("if(calls!==2)throw 'callback count';handler.ownKeys=undefined;if(Object.getOwnPropertyNames(proxy)[0]!=='x'||Object.getOwnPropertySymbols(proxy).length)throw 'recovery';",&mut NoHost).unwrap();assert!(r.transient_registration_is_empty());
 }
 
 #[test]
