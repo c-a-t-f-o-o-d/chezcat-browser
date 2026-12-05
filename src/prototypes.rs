@@ -1848,6 +1848,11 @@ impl Runtime {
                 Ok(Value::Bool(same_value(first, second)))
             }
             "preventExtensions" | "seal" | "freeze" | "isExtensible" | "isSealed" | "isFrozen" => {
+                if method=="isExtensible" {
+                    if let Value::Object(id)=first {
+                        if self.object(*id)?.proxy.is_some(){return self.proxy_is_extensible(*id,first,host);}
+                    }
+                }
                 if let Value::Host(handle)=first {
                     self.validate_native_access(*handle,host)?;
                     if host.unpreventable_extensions(*handle).map_err(Fault::new)? {
