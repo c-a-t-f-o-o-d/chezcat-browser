@@ -993,17 +993,8 @@ impl Runtime {
             if matches!(runtime.proxy_is_extensible(proxy, &Value::Object(proxy), host)?, Value::Bool(true)) {
                 return Ok(Value::Bool(false));
             }
-            runtime.proxy_descriptor_forward(handler, "ownKeys", host)?;
-            let strings = runtime.own_string_keys(target, false)?;
-            let symbols = runtime.own_symbol_keys(target, false)?;
-            strings.len().checked_add(symbols.len())
-                .filter(|&count| count <= runtime.limits.heap.object_properties)
-                .ok_or_else(|| Fault::new("Proxy integrity snapshot exceeds the property enumeration allowance."))?;
-            for &symbol in &symbols {
-                runtime.push_transient_value(&Value::Symbol(symbol))?;
-            }
-            for key in strings.into_iter().map(StringKey::into_property_key)
-                .chain(symbols.into_iter().map(PropertyKey::Symbol)) {
+            let keys = runtime.proxy_enumeration_own_keys(target, handler, "integrity", host)?;
+            for key in keys {
                 runtime.step()?;
                 let descriptor = runtime.proxy_own_property(proxy, &key, OwnPropertyQuery::Descriptor, host)?;
                 if matches!(descriptor, Value::Undefined) {
