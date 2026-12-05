@@ -14925,3 +14925,9 @@ mod array_fill_primitive;
 #[cfg(test)]
 #[path = "array_fill_primitive_tests.rs"]
 mod array_fill_primitive_tests;
+
+#[path = "array_reverse_function.rs"]
+mod array_reverse_function;
+#[cfg(test)]
+#[path = "array_reverse_function_tests.rs"]
+mod array_reverse_function_tests;

@@ -1,0 +1,58 @@
+//! Original actual-Function admission for borrowed Array.prototype.reverse.
+//! https://262.ecma-international.org/17.0/#sec-array.prototype.reverse
+use super::{Fault, Host, Ordinary, PropertyKey, Reference, Runtime, Value};
+
+impl Runtime {
+    pub(super) fn array_reverse_function_receiver(&mut self, this: Value, host: &mut dyn Host) -> Result<Value, Fault> {
+        let Value::Function(id) = this else { return Err(Fault::new("Invalid Function reverse receiver.")); };
+        let source = Value::Function(id);
+        let marker = self.root_marker();
+        let result = (|| {
+            self.push_transient_value(&source)?;
+            let length = self.binary_source_length(&source, host)?;
+            if length > self.limits.heap.array_length {
+                return Err(Fault::new(format!("Array-like length limit reached ({}).", self.limits.heap.array_length)));
+            }
+            for lower in 0..length / 2 {
+                let upper = length - lower - 1;
+                let lower = lower.to_string();
+                let upper = upper.to_string();
+                let pair_marker = self.root_marker();
+                let pair: Result<(), Fault> = (|| {
+                    let lower_value = if matches!(self.has_property_value(Value::String(lower.clone()), source.clone(), host)?, Value::Bool(true)) {
+                        let value = self.read_property(&source, &lower, host)?;
+                        self.push_transient_value(&value)?;
+                        Some(value)
+                    } else { None };
+                    let upper_value = if matches!(self.has_property_value(Value::String(upper.clone()), source.clone(), host)?, Value::Bool(true)) {
+                        let value = self.read_property(&source, &upper, host)?;
+                        self.push_transient_value(&value)?;
+                        Some(value)
+                    } else { None };
+                    let set = |runtime: &mut Runtime, key: &str, value: &Value, host: &mut dyn Host| -> Result<(), Fault> {
+                        if runtime.reflect_set_key(Ordinary::Function(id), PropertyKey::String(key.into()), value, &source, host)? { Ok(()) }
+                        else { Err(Fault::exception("TypeError", "Array reverse cannot write the indexed property.")) }
+                    };
+                    match (lower_value, upper_value) {
+                        (Some(a), Some(b)) => { set(self, &lower, &b, host)?; set(self, &upper, &a, host)?; }
+                        (None, Some(b)) => {
+                            set(self, &lower, &b, host)?;
+                            self.delete_reference_with_strict(Reference::Property(source.clone(), upper), host, true)?;
+                        }
+                        (Some(a), None) => {
+                            self.delete_reference_with_strict(Reference::Property(source.clone(), lower), host, true)?;
+                            set(self, &upper, &a, host)?;
+                        }
+                        (None, None) => {}
+                    }
+                    Ok(())
+                })();
+                self.restore_root_marker(pair_marker);
+                pair?;
+            }
+            Ok(source)
+        })();
+        self.restore_root_marker(marker);
+        result
+    }
+}
