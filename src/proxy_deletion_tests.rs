@@ -58,9 +58,16 @@ handler.deleteProperty=undefined;if(!Reflect.deleteProperty(p,'x')||Object.hasOw
 fn proxy_deletion_generic_pop_and_abrupt_later_write_keep_prior_deletion(){
  Runtime::for_test().execute(r#"
 var target={0:17,1:23,length:2},p=new Proxy(target,{});if(Array.prototype.pop.call(p)!==23||target.length!==1||Object.hasOwn(target,'1')||target[0]!==17)throw 'generic pop';
-var marker={},other={0:31,length:1},q=new Proxy(other,{getOwnPropertyDescriptor:function(){throw marker;}}),caught;try{Array.prototype.pop.call(q);}catch(e){caught=e;}if(caught!==marker||Object.hasOwn(other,'0')||other.length!==1)throw 'later write keeps deletion';
+var marker={},other={0:31,length:1},q=new Proxy(other,{set:function(t,key){if(t!==other||key!=='length')throw 'set inputs';throw marker;}}),caught;try{Array.prototype.pop.call(q);}catch(e){caught=e;}if(caught!==marker||Object.hasOwn(other,'0')||other.length!==1)throw 'later write keeps deletion';
 var refused={0:41,length:1},r=new Proxy(refused,{deleteProperty:function(){return false;}});caught=undefined;try{Array.prototype.pop.call(r);}catch(e){caught=e;}if(!(caught instanceof TypeError)||refused[0]!==41||refused.length!==1)throw 'generic deletion throws on false';
 "#,&mut NoHost).unwrap();
+}
+
+#[test]
+fn proxy_deletion_later_unsupported_descriptor_keeps_prior_effects(){
+ let mut runtime=Runtime::for_test();runtime.execute("var target={0:31,length:1},calls=0,p=new Proxy(target,{getOwnPropertyDescriptor:function(){calls++;throw 'must remain refused';}});",&mut NoHost).unwrap();
+ let error=runtime.execute("Array.prototype.pop.call(p);",&mut NoHost).unwrap_err();assert!(error.contains("Proxy getOwnPropertyDescriptor trap is not implemented"),"{error}");assert!(runtime.transient_registration_is_empty());
+ runtime.begin_job();runtime.execute("if(calls||Object.hasOwn(target,'0')||target.length!==1)throw 'prior deletion and unsupported trap boundary';",&mut NoHost).unwrap();
 }
 
 #[test]
