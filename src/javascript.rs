@@ -14910,3 +14910,6 @@ mod array_flat_primitive_tests;
 #[cfg(test)]
 #[path = "array_flat_function_tests.rs"]
 mod array_flat_function_tests;
+
+#[path = "array_iterator_primitive.rs"]
+mod array_iterator_primitive;
