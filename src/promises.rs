@@ -1019,15 +1019,26 @@ impl Runtime {
         )
     }
 
+    pub(super) fn construct_aggregate_error(
+        &mut self, args: &[Value], new_target: Option<usize>, host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
+        self.check_native_call_stack("Function call")?;
+        self.call_depth += 1;
+        let result = self.aggregate_error_constructor(args, new_target, host);
+        self.call_depth -= 1;
+        result
+    }
+
     fn aggregate_error_constructor(
         &mut self,
         args: &[Value],
+        new_target: Option<usize>,
         host: &mut dyn Host,
     ) -> Result<Value, Fault> {
         // The Error and its errors array remain unpublished while cause and
         // iterator callbacks run. Restore this protection on every exit.
         let marker = self.inhibit_transient_collection();
-        let result = self.aggregate_error_constructor_unpublished(args, host);
+        let result = self.aggregate_error_constructor_unpublished(args, new_target, host);
         self.restore_transient_marker(marker);
         result
     }
@@ -1035,22 +1046,13 @@ impl Runtime {
     fn aggregate_error_constructor_unpublished(
         &mut self,
         args: &[Value],
+        new_target: Option<usize>,
         host: &mut dyn Host,
     ) -> Result<Value, Fault> {
-        let message = args.get(1).unwrap_or(&Value::Undefined);
-        let message = if matches!(message, Value::Undefined) {
-            None
-        } else {
-            Some(
-                self.primitive_with_hint(message.clone(), true, host)?
-                    .script_text()?,
-            )
-        };
-        let error = self.error_object("AggregateError", message)?;
+        let error = self.construct_error("AggregateError", args.get(1..).unwrap_or(&[]), new_target, host)?;
         let Value::Object(error_id) = error else {
             unreachable!()
         };
-        self.install_error_cause(error_id, args.get(2), host)?;
         let source = args.first().unwrap_or(&Value::Undefined);
         let method = self.iterator_method(source, host)?.ok_or_else(|| {
             Fault::exception("TypeError", "AggregateError errors must be iterable.")
@@ -1358,7 +1360,7 @@ impl Runtime {
                     }
                     Ok(Value::Object(result))
                 }
-                Op::AggregateError => self.aggregate_error_constructor(args, host),
+                Op::AggregateError => self.aggregate_error_constructor(args, None, host),
                 Op::QueueMicrotask => {
                     let Value::Function(callback) = value else {
                         return Err(Fault::exception(

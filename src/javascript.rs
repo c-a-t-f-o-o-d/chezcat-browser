@@ -174,6 +174,9 @@ mod error_cause_tests;
 #[cfg(test)]
 #[path = "aggregate_error_cause_tests.rs"]
 mod aggregate_error_cause_tests;
+#[cfg(test)]
+#[path = "aggregate_error_construct_tests.rs"]
+mod aggregate_error_construct_tests;
 #[path = "program_allocation.rs"]
 mod program_allocation;
 #[path="program_storage.rs"]
@@ -8917,7 +8920,7 @@ impl Runtime {
                 self.construct_promise(args, host)
             }
             Some(Function::Native(Builtin::Promise(promises::Op::AggregateError))) => {
-                self.promise_builtin(promises::Op::AggregateError, args, Value::Undefined, host)
+                self.construct_aggregate_error(args, new_target, host)
             }
             Some(Function::Native(Builtin::TextEncoding(text_encoding::Op::Constructor(
                 encoder,
