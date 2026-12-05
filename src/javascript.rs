@@ -15003,3 +15003,9 @@ mod array_with_nonarray;
 #[cfg(test)]
 #[path = "array_with_nonarray_tests.rs"]
 mod array_with_nonarray_tests;
+
+#[path = "array_to_spliced_nonarray.rs"]
+mod array_to_spliced_nonarray;
+#[cfg(test)]
+#[path = "array_to_spliced_nonarray_tests.rs"]
+mod array_to_spliced_nonarray_tests;
