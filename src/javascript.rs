@@ -6837,6 +6837,36 @@ impl Runtime {
         Ok(Value::Object(id))
     }
 
+    // Array(...values), including Reflect construction with a distinct
+    // newTarget, creates real array storage after selecting its prototype.
+    // Native call/constructor scopes keep the unpublished array and prototype
+    // alive until the complete result is returned.
+    fn construct_array(
+        &mut self, args: &[Value], new_target: Option<usize>, host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
+        let prototype = self.builtin_instance_prototype(
+            new_target, |runtime| runtime.array_prototype.map(Ordinary::Object), host,
+        )?;
+        let length = if let [Value::Number(length)] = args {
+            if !length.is_finite() || *length < 0.0 || length.fract() != 0.0
+                || *length > u32::MAX as f64 {
+                return Err(Fault::exception("RangeError", "Invalid array length."));
+            }
+            *length as usize
+        } else {
+            args.len()
+        };
+        let id = self.new_object(Some(length))?;
+        self.objects[id].prototype = prototype;
+        if !matches!(args, [Value::Number(_)]) {
+            for (index, value) in args.iter().enumerate() {
+                let value = self.copy_value(value)?;
+                self.store_property(id, index.to_string(), value, Some((true, true, true)))?;
+            }
+        }
+        Ok(Value::Object(id))
+    }
+
     fn enumerable_keys(&mut self, id: usize) -> Result<Vec<StringKey>, Fault> {
         self.own_string_keys(id, true)
     }
@@ -8793,7 +8823,8 @@ impl Runtime {
                 self.work_as(bytes.saturating_mul(2), WorkKind::NativeInput)?;
                 self.construct_error(kind, args, new_target, host)
             }
-            Some(Function::Native(builtin @ (Builtin::Object | Builtin::Array))) => self.builtin(*builtin, args, host),
+            Some(Function::Native(Builtin::Array)) => self.construct_array(args, new_target, host),
+            Some(Function::Native(Builtin::Object)) => self.builtin(Builtin::Object, args, host),
             Some(Function::Native(builtin @ (Builtin::Number | Builtin::Boolean))) => {
                 let value = self.builtin(*builtin, args, host)?;
                 self.box_primitive(value)
@@ -10975,19 +11006,7 @@ impl Runtime {
                     self.box_primitive(primitive)
                 }
             },
-            Builtin::Array => {
-                if let [Value::Number(length)] = args {
-                    if !length.is_finite() || *length < 0.0 || length.fract() != 0.0 {
-                        return Err(Fault::exception("RangeError", "Invalid array length."));
-                    }
-                    if *length > self.limits.heap.array_length as f64 {
-                        return Err(Fault::new(format!("Array length limit reached ({}).", self.limits.heap.array_length)));
-                    }
-                    self.new_object(Some(*length as usize)).map(Value::Object)
-                } else {
-                    self.array_from_values(args)
-                }
-            }
+            Builtin::Array => self.construct_array(args, None, host),
             Builtin::Boolean => Ok(Value::Bool(value.truthy())),
             Builtin::String => {
                 if args.is_empty() {
