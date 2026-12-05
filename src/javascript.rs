@@ -24,6 +24,9 @@ mod property_key_utf16_tests;
 #[path = "string_well_formed_tests.rs"]
 mod string_well_formed_tests;
 #[cfg(test)]
+#[path = "string_trim_directional_tests.rs"]
+mod string_trim_directional_tests;
+#[cfg(test)]
 #[path = "property_key_proxy_tests.rs"]
 mod property_key_proxy_tests;
 #[cfg(test)]
@@ -10718,6 +10721,9 @@ impl Runtime {
         }
         if method == "trim" && object.is_string() {
             return self.string_trim_value(&object);
+        }
+        if matches!(method,"trimStart"|"trimEnd") && object.is_string() {
+            return self.string_trim_edges(&object,method=="trimStart",method=="trimEnd");
         }
         if method == "split" && object.is_string() {
             return self.string_split_value(&object, args);
