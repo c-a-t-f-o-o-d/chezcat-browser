@@ -15009,6 +15009,11 @@ mod array_sort_primitive;
 #[cfg(test)]
 #[path = "array_sort_primitive_tests.rs"]
 mod array_sort_primitive_tests;
+#[path = "array_splice_function.rs"]
+mod array_splice_function;
+#[cfg(test)]
+#[path = "array_splice_function_tests.rs"]
+mod array_splice_function_tests;
 #[path = "array_sort_function.rs"]
 mod array_sort_function;
 #[cfg(test)]
