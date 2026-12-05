@@ -12,6 +12,11 @@ use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use work_attribution::Kind as WorkKind;
+#[path = "string_repeat.rs"]
+mod string_repeat;
+#[cfg(test)]
+#[path = "string_repeat_tests.rs"]
+mod string_repeat_tests;
 #[path = "string_property_map.rs"]
 mod string_property_map;
 use string_property_map::{StringKey, StringProperties};
@@ -10724,6 +10729,7 @@ impl Runtime {
         if matches!(method, "charAt" | "charCodeAt" | "codePointAt") && object.is_string() {
             return self.string_character_value(&object,method,args,host);
         }
+        if method=="repeat" && object.is_string(){return self.string_repeat_value(&object,args,host);}
         if method=="at" && object.is_string(){return self.string_relative_at(&object,args,host);}
         if matches!(method,"isWellFormed"|"toWellFormed") && object.is_string() {
             return self.string_well_formed_value(object,method=="toWellFormed");
