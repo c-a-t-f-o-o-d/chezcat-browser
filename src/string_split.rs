@@ -1,5 +1,5 @@
 //! Exact UTF-16 string splitting for primitive separators and native RegExp.
-use super::{int32, regexp, Fault, Runtime, Value, WorkKind};
+use super::{int32, regexp, Fault, Host, Runtime, Value, WorkKind};
 
 impl Runtime {
     fn split_charge(&mut self, bytes: usize, owned: &mut usize) -> Result<(), Fault> {
@@ -82,18 +82,26 @@ impl Runtime {
         }
         pieces.push(value); Ok(pieces.len() >= limit)
     }
-    pub(super) fn string_split_value(&mut self, receiver: &Value, args: &[Value]) -> Result<Value, Fault> {
+    pub(super) fn string_split_value(&mut self, receiver: &Value, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
         let mut owned = 0;
         let result = (|| {
             self.work_as(receiver.bytes().saturating_mul(3), WorkKind::StringMethodInput)?;
             let separator = args.first().unwrap_or(&Value::Undefined);
             let expression = match separator { Value::Object(id) => self.object(*id)?.regexp.clone(), _ => None };
-            if expression.is_none() { separator.primitive()?; }
+            if expression.is_none() && !matches!(separator, Value::Symbol(_)) { separator.primitive()?; }
             let limit_value = args.get(1).unwrap_or(&Value::Undefined);
-            limit_value.primitive()?;
-            self.work(limit_value.bytes().saturating_mul(2))?;
             let limit = if matches!(limit_value, Value::Undefined) { u32::MAX as usize }
-                else { int32(limit_value.script_number()?) as u32 as usize };
+                else { int32(self.binary_number(limit_value, host)?) as u32 as usize };
+            // The admitted primitive-separator fallback performs ToString after
+            // ToUint32 even when the limit is zero. In particular a Symbol
+            // separator still throws, while a limit conversion abrupt wins.
+            let converted_separator;
+            let separator_text = if expression.is_none() && !separator.is_string() {
+                converted_separator = self.checked_value(Value::String(separator.script_text()?))?;
+                let Value::String(text) = &converted_separator else { unreachable!() };
+                self.split_charge(text.capacity(), &mut owned)?;
+                &converted_separator
+            } else { separator };
             let mut pieces = Vec::new();
             if limit == 0 { return self.array_from_values(&pieces); }
             let input = self.split_units(receiver, &mut owned)?;
@@ -138,7 +146,7 @@ impl Runtime {
                 let value = self.split_piece(&input[previous..], &mut owned)?;
                 self.split_push(&mut pieces, value, limit, &mut owned)?;
             } else {
-                let needle = self.split_units(separator, &mut owned)?;
+                let needle = self.split_units(separator_text, &mut owned)?;
                 if needle.is_empty() {
                     for &unit in &input {
                         let value = self.split_piece(&[unit], &mut owned)?;
@@ -210,12 +218,12 @@ if('a\ud800b'.split(/(\ud800)/u,2).length!==2)throw 'capture limit';
         let baseline=runtime.value_bytes;let limit=runtime.limits.heap.retained_values;
         for headroom in [0,9+std::mem::size_of::<Value>()-1] {
             runtime.begin_job();runtime.limits.heap.retained_values=baseline+headroom;
-            let error=runtime.string_split_value(&input,&args).unwrap_err();
+            let error=runtime.string_split_value(&input,&args,&mut NoHost).unwrap_err();
             assert!(error.message.contains("String split workspace limit"),"{}",error.message);
             assert_eq!(runtime.value_bytes,baseline);
         }
         runtime.limits.heap.retained_values=limit;runtime.begin_job();runtime.steps=0;
-        let error=runtime.string_split_value(&input,&args).unwrap_err();
+        let error=runtime.string_split_value(&input,&args,&mut NoHost).unwrap_err();
         assert!(error.message.contains("Execution step limit"),"{}",error.message);assert_eq!(runtime.value_bytes,baseline);
         runtime.begin_job();
         assert_eq!(runtime.execute(r"preservedSplitValue===7&&'a\ud800b'.split('\ud800').join('|')==='a|b'?'ok':'bad'",&mut host).unwrap().to_text(),"ok");
@@ -226,13 +234,13 @@ if('a\ud800b'.split(/(\ud800)/u,2).length!==2)throw 'capture limit';
         let mut runtime=Runtime::for_test();let input=Value::StringUnits(vec![97,0xd800,98]);let args=[Value::String(String::new())];
         let baseline=runtime.value_bytes;
         runtime.constrain_job(usize::MAX,0,usize::MAX,Instant::now()+Duration::from_secs(10));
-        let error=runtime.string_split_value(&input,&args).unwrap_err();assert!(error.message.contains("String/copy work limit"));assert_eq!(runtime.value_bytes,baseline);
+        let error=runtime.string_split_value(&input,&args,&mut NoHost).unwrap_err();assert!(error.message.contains("String/copy work limit"));assert_eq!(runtime.value_bytes,baseline);
         runtime.begin_job();runtime.constrain_job(usize::MAX,usize::MAX,usize::MAX,Instant::now()-Duration::from_secs(1));runtime.steps=256;
-        let error=runtime.string_split_value(&input,&args).unwrap_err();assert!(error.message.contains("time")||error.message.contains("deadline"),"{}",error.message);assert_eq!(runtime.value_bytes,baseline);
+        let error=runtime.string_split_value(&input,&args,&mut NoHost).unwrap_err();assert!(error.message.contains("time")||error.message.contains("deadline"),"{}",error.message);assert_eq!(runtime.value_bytes,baseline);
         runtime.begin_job();let old_string=runtime.limits.capacity.string_bytes;runtime.limits.capacity.string_bytes=1;
-        let error=runtime.string_split_value(&input,&args).unwrap_err();assert!(error.message.contains("String limit reached"),"{}",error.message);assert_eq!(runtime.value_bytes,baseline);
+        let error=runtime.string_split_value(&input,&args,&mut NoHost).unwrap_err();assert!(error.message.contains("String limit reached"),"{}",error.message);assert_eq!(runtime.value_bytes,baseline);
         runtime.limits.capacity.string_bytes=old_string;runtime.begin_job();let old_array=runtime.limits.heap.array_length;runtime.limits.heap.array_length=2;
-        let error=runtime.string_split_value(&input,&args).unwrap_err();assert!(error.message.contains("Array length limit"),"{}",error.message);assert_eq!(runtime.value_bytes,baseline);
+        let error=runtime.string_split_value(&input,&args,&mut NoHost).unwrap_err();assert!(error.message.contains("Array length limit"),"{}",error.message);assert_eq!(runtime.value_bytes,baseline);
         runtime.limits.heap.array_length=old_array;runtime.begin_job();
         assert_eq!(runtime.execute(r"'a\ud800b'.split('').length===3?'ok':'bad'",&mut NoHost).unwrap().to_text(),"ok");
     }
@@ -254,14 +262,14 @@ var caught=null;try{'abc'.split(Symbol('x'));}catch(e){caught=e;}if(!(caught ins
         let mut runtime=Runtime::for_test();
         let expression=runtime.execute(r"var splitRe=/(\ud800)/u;splitRe.lastIndex=7;splitRe;",&mut NoHost).unwrap();
         let baseline=runtime.value_bytes;runtime.regexp_work=0;
-        let error=runtime.string_split_value(&Value::StringUnits(vec![97,0xd800,98]),&[expression]).unwrap_err();
+        let error=runtime.string_split_value(&Value::StringUnits(vec![97,0xd800,98]),&[expression],&mut NoHost).unwrap_err();
         assert!(error.message.contains("Regular-expression work limit"),"{}",error.message);assert_eq!(runtime.value_bytes,baseline);
         runtime.begin_job();
         assert_eq!(runtime.execute(r"splitRe.lastIndex===7&&'a\ud800b'.split(splitRe)[1].charCodeAt(0)===0xd800?'ok':'bad'",&mut NoHost).unwrap().to_text(),"ok");
         let empty=runtime.execute("/(?:)/u",&mut NoHost).unwrap();
         let baseline=runtime.value_bytes;let limit=runtime.limits.heap.retained_values;
         runtime.limits.heap.retained_values=baseline;
-        let error=runtime.string_split_value(&Value::String(String::new()),&[empty]).unwrap_err();
+        let error=runtime.string_split_value(&Value::String(String::new()),&[empty],&mut NoHost).unwrap_err();
         assert!(error.message.contains("String split workspace limit"),"{}",error.message);assert_eq!(runtime.value_bytes,baseline);
         runtime.limits.heap.retained_values=limit;runtime.begin_job();
         assert_eq!(runtime.execute("''.split(/(?:)/u).length;",&mut NoHost).unwrap().to_text(),"0");
