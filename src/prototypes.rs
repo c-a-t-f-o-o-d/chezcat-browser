@@ -1188,8 +1188,19 @@ impl Runtime {
         host: &mut dyn Host,
     ) -> Result<Value, Fault> {
         self.with_proxy_operation(proxy, &Value::Object(proxy), None, |runtime, target, handler| {
-            runtime.proxy_descriptor_forward(handler, "ownKeys", host)?;
-            let keys = runtime.own_string_keys(target, false)?;
+            let keys = if let Some(keys) = runtime.proxy_checked_own_keys(target, handler, host)? {
+                let mut names = Vec::new();
+                names.try_reserve(keys.len())
+                    .map_err(|_| Fault::new("Proxy string key snapshot reservation failed."))?;
+                for key in keys {
+                    match key {
+                        PropertyKey::String(name) => names.push(StringKey::Scalar(name)),
+                        PropertyKey::StringUnits(units) => names.push(StringKey::Units(units)),
+                        PropertyKey::Symbol(_) => {},
+                    }
+                }
+                names
+            } else { runtime.own_string_keys(target, false)? };
             let mut enumerable = Vec::new();
             enumerable.try_reserve(keys.len())
                 .map_err(|_| Fault::new("Proxy enumerable key snapshot reservation failed."))?;
