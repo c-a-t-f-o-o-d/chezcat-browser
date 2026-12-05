@@ -12,6 +12,11 @@ use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use work_attribution::Kind as WorkKind;
+#[path = "math_f16.rs"]
+mod math_f16;
+#[cfg(test)]
+#[path = "math_f16_tests.rs"]
+mod math_f16_tests;
 #[path = "string_raw.rs"]
 mod string_raw;
 #[cfg(test)]
@@ -4841,7 +4846,7 @@ impl Runtime {
         }
         for name in [
             "abs", "acos", "acosh", "asin", "asinh", "atan", "atanh", "atan2", "cbrt", "ceil",
-            "clz32", "cos", "cosh", "exp", "expm1", "floor", "fround", "hypot", "imul", "log",
+            "clz32", "cos", "cosh", "exp", "expm1", "floor", "fround", "f16round", "hypot", "imul", "log",
             "log1p", "log2", "log10", "max", "min", "pow", "random", "round", "sign", "sin",
             "sinh", "sqrt", "tan", "tanh", "trunc",
         ] {
@@ -10931,6 +10936,7 @@ impl Runtime {
             "expm1" => a.exp_m1(),
             "floor" => a.floor(),
             "fround" => f64::from(a as f32),
+            "f16round" => math_f16::round_to_f16(a),
             "imul" => f64::from(int32(a).wrapping_mul(int32(b))),
             "log" => a.ln(),
             "log1p" => a.ln_1p(),
