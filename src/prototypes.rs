@@ -451,7 +451,6 @@ impl Runtime {
             "fill",
             "copyWithin",
             "concat",
-            "repeat",
             "sort",
             "toSorted",
             "toReversed",
