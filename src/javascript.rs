@@ -10803,16 +10803,17 @@ impl Runtime {
         if method == "toUpperCase" && object.is_string() {
             return self.string_uppercase_value(&object);
         }
+        if method == "concat" && object.is_string() {
+            return self.string_primitive_concat(object, args, host);
+        }
         if let Value::StringUnits(ref units) = object {
             return match method {
                 "toString" | "valueOf" => Ok(object),
-                "concat" => self.string_primitive_concat(object, args, host),
                 "search" | "match" => self.regexp_string_method_units(units, method, args, host),
                 _ => Err(Fault::new("This string method does not support unpaired UTF-16 surrogates.")),
             };
         }
         if let Value::String(text) = object {
-            if method == "concat" { return self.string_concat(&text,args,host); }
             if matches!(method, "search" | "match" | "replace") {
                 return self.regexp_string_method(&text, method, args, host);
             }
@@ -14798,3 +14799,7 @@ mod string_uppercase;
 #[cfg(test)]
 #[path = "string_uppercase_tests.rs"]
 mod string_uppercase_tests;
+
+#[cfg(test)]
+#[path = "string_concat_workspace_tests.rs"]
+mod string_concat_workspace_tests;

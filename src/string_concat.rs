@@ -1,51 +1,94 @@
-//! Original bounded String.prototype.concat. Receiver coercion is performed
-//! once by the existing StringMethod builtin route before entering this helper.
-//! https://262.ecma-international.org/16.0/#sec-string.prototype.concat
+//! Original exact UTF-16 concatenation with owned temporary workspace.
+//! https://tc39.es/ecma262/#sec-string.prototype.concat
 use super::{Fault, Host, Runtime, Value, WorkKind};
 
-impl Runtime {
-    pub(super) fn string_concat(
-        &mut self,
-        receiver: &str,
-        args: &[Value],
-        host: &mut dyn Host,
-    ) -> Result<Value, Fault> {
-        let mut output = String::new();
-        self.append_string(&mut output, receiver)?;
-        self.string_primitive_concat(Value::String(output), args, host)
+#[derive(Clone)]
+enum Units<'a> {
+    Scalar(std::str::EncodeUtf16<'a>),
+    Raw(std::iter::Copied<std::slice::Iter<'a, u16>>),
+}
+impl Iterator for Units<'_> {
+    type Item = u16;
+    fn next(&mut self) -> Option<u16> {
+        match self { Self::Scalar(s) => s.next(), Self::Raw(s) => s.next() }
     }
-
-    pub(super) fn string_primitive_concat(
-        &mut self, mut output: Value, args: &[Value], host: &mut dyn Host,
-    ) -> Result<Value, Fault> {
-        for argument in args {
-            // Keep each conversion live and ordered: callbacks can replace a
-            // later hook, reenter concat, or throw. Existing conversion paths
-            // retain native capability checks, call roots, realms and limits.
-            let argument = self.copy_value(argument)?;
-            let primitive = self.primitive_with_hint(argument, true, host)?;
-            self.work_as(primitive.bytes(), WorkKind::ConversionOutput)?;
-            if let Value::String(ref mut text) = output {
-                if !matches!(primitive, Value::StringUnits(_)) {
-                    self.append_string(text, &primitive.script_text()?)?;
-                    continue;
-                }
-                output = Value::StringUnits(self.string_units_for_value(&output)?);
-            }
-            let Value::StringUnits(ref mut units) = output else { unreachable!() };
-            let more = self.string_units_for_value(&primitive)?;
-            if units.len().saturating_add(more.len()) > self.limits.capacity.string_bytes {
-                return Err(Fault::new(format!("String limit reached ({} KiB).", self.limits.capacity.string_bytes / 1024)));
-            }
-            self.work_as(more.len().saturating_mul(2), WorkKind::ConcatenationScratch)?;
-            units.try_reserve(more.len()).map_err(|_| Fault::new("String storage allocation failed."))?;
-            units.extend(more);
+}
+fn units(value: &Value) -> Result<Units<'_>, Fault> {
+    match value {
+        Value::String(s) => Ok(Units::Scalar(s.encode_utf16())),
+        Value::StringUnits(s) => Ok(Units::Raw(s.iter().copied())),
+        _ => Err(Fault::new("Concat requires an already converted string.")),
+    }
+}
+fn backing(value: &Value) -> Result<usize, Fault> {
+    match value {
+        Value::String(s) => Ok(s.capacity()),
+        Value::StringUnits(s) => s.capacity().checked_mul(2).ok_or_else(|| Fault::new("Concat backing size overflow.")),
+        _ => Err(Fault::new("Concat requires an already converted string.")),
+    }
+}
+impl Runtime {
+    fn concat_workspace(&mut self, bytes: usize, owned: &mut usize) -> Result<(), Fault> {
+        let total = self.value_bytes.checked_add(bytes).ok_or_else(|| Fault::new("Concat workspace size overflow."))?;
+        let captured = owned.checked_add(bytes).ok_or_else(|| Fault::new("Concat workspace size overflow."))?;
+        if total > self.limits.heap.retained_values {
+            return Err(Fault::new("String concat workspace limit reached."));
         }
-        if let Value::StringUnits(units) = output {
-            self.work_as(units.len().saturating_mul(2), WorkKind::ConversionOutput)?;
-            output = super::string_units::canonical(units, self.limits.capacity.string_bytes)?;
+        self.value_bytes = total;
+        *owned = captured;
+        Ok(())
+    }
+    fn concat_pair(&mut self, left: &Value, right: &Value) -> Result<Value, Fault> {
+        let scan = left.bytes().checked_add(right.bytes()).and_then(|n| n.checked_mul(3))
+            .ok_or_else(|| Fault::new("Concat input size overflow."))?;
+        self.work_as(scan, WorkKind::ConcatenationScratch)?;
+        let joined = units(left)?.chain(units(right)?);
+        let mut count = 0usize;
+        for _ in joined.clone() {
+            self.step()?;
+            count = count.checked_add(1).ok_or_else(|| Fault::new("Concat output size overflow."))?;
         }
-        self.checked_value(output)
+        self.string_units_output(joined, count, 0, "String concat")
+    }
+    #[cfg(test)]
+    pub(super) fn string_concat(&mut self, receiver: &str, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
+        self.work_as(receiver.len(), WorkKind::StringMethodInput)?;
+        let output = self.string_units_output(receiver.encode_utf16(), receiver.encode_utf16().count(), receiver.len(), "String concat")?;
+        self.string_primitive_concat(output, args, host)
+    }
+    pub(super) fn string_primitive_concat(&mut self, mut output: Value, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
+        self.work_as(output.bytes(), WorkKind::StringMethodInput)?;
+        let mut owned = 0usize;
+        self.concat_workspace(backing(&output)?, &mut owned)?;
+        let result = (|| {
+            for argument in args {
+                self.step()?;
+                // Keep the prefix backing charged while an author callback
+                // converts the next argument. Convert only when reached.
+                let argument = self.copy_value(argument)?;
+                let primitive = self.primitive_with_hint(argument, true, host)?;
+                self.work_as(primitive.bytes(), WorkKind::ConversionOutput)?;
+                let primitive = if primitive.is_string() { primitive } else { Value::String(primitive.script_text()?) };
+                let primitive = self.checked_value(primitive)?;
+                self.concat_workspace(backing(&primitive)?, &mut owned)?;
+                let next = self.concat_pair(&output, &primitive)?;
+                // The checked builder charged its output during construction.
+                // Replace/drop both old captures before transferring the new
+                // backing charge. No author call occurs during this transfer.
+                output = next;
+                drop(primitive);
+                self.value_bytes = self.value_bytes.checked_sub(owned)
+                    .ok_or_else(|| Fault::new("Concat workspace refund accounting failed."))?;
+                owned = 0;
+                self.concat_workspace(backing(&output)?, &mut owned)?;
+            }
+            self.checked_value(output)
+        })();
+        // Do not restore an earlier global counter: callback publications keep
+        // their own charges even on a conversion, work or output failure.
+        self.value_bytes = self.value_bytes.checked_sub(owned)
+            .ok_or_else(|| Fault::new("Concat workspace refund accounting failed."))?;
+        result
     }
 }
 
