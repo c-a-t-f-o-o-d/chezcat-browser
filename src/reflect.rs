@@ -496,6 +496,11 @@ impl Runtime {
         let Some(base) = base else {
             self.reject_foreign_window(target, host)?;
             if let Value::Host(handle)=target {
+                if host.ordinary_integrity(*handle) {
+                    let backing=self.symbol_backing(target,host)?
+                        .ok_or_else(||Fault::new("Ordinary native property backing is unavailable."))?;
+                    return self.reflect_set_key(backing,key,value,receiver,host).map(Value::Bool);
+                }
                 if host.named_units_prototype_first(*handle) {
                     if let PropertyKey::String(name)=&key {
                         if super::property_index(name).is_some(){
@@ -567,6 +572,17 @@ impl Runtime {
         }
         if let Value::Host(handle)=receiver {
             self.validate_native_access(*handle,host)?;
+            if host.ordinary_integrity(*handle) {
+                if let PropertyKey::String(name)=&key {
+                    if !host.native_descriptor_change_allowed(*handle,name) {
+                        return Err(Fault::new("Native lifecycle property descriptors cannot be changed by this subset."));
+                    }
+                }
+                let backing=self.symbol_backing(receiver,host)?
+                    .ok_or_else(||Fault::new("Ordinary native property backing is unavailable."))?;
+                let id=self.ordinary_id(backing)?;
+                return self.set_stored_receiver_data(id,key,|runtime|runtime.copy_value(value));
+            }
             if host.named_units_prototype_first(*handle)
                 && matches!(&key,PropertyKey::String(name) if super::property_index(name).is_some()) {
                 self.ensure_native_expando(*handle,host,false)?;
