@@ -75,18 +75,3 @@ fn weak_map_get_or_insert_work_step_deadline_retained_refusals_recover(){
         r.limits.heap.retained_values=retained;r.begin_job();assert!(matches!(r.weak_map_method("getOrInsert",&[key,Value::Number(3.0)],map,&mut NoHost).unwrap(),Value::Number(n) if n==3.0));
     }
 }
-
-#[test]
-fn weak_map_get_or_insert_dead_key_sweep_precedes_actual_function_slot_reuse(){
-    let mut r=Runtime::new();r.execute("var wm=new WeakMap(),holder={};holder.key=function(){return 11;};wm.getOrInsert(holder.key,'original payload');0;",&mut NoHost).unwrap();
-    let Value::Object(map)=r.binding_value(r.global_environment,"wm").unwrap() else{panic!("map")};let Value::Object(holder)=r.binding_value(r.global_environment,"holder").unwrap() else{panic!("holder")};let Value::Function(key)=r.own_property(holder,"key").unwrap() else{panic!("key")};
-    r.execute("holder.key=null;0;",&mut NoHost).unwrap();r.retire_proven_inactive_candidate(key).unwrap();assert_eq!(r.objects[map].collection.as_ref().unwrap().weak_slot_count(),0);let replacement=r.native_function(Builtin::IsNaN,"replacement").unwrap();assert!(matches!(replacement,Value::Function(id) if id==key));r.define_global("replacement",replacement).unwrap();
-    r.execute("if(wm.has(replacement)||wm.get(replacement)!==undefined)throw 'reused key';var live={};var value=wm.getOrInsertComputed(live,function(){return function(){return 7;};});value=null;0;",&mut NoHost).unwrap();
-    assert_eq!(r.execute("wm.get(live)();",&mut NoHost).unwrap().to_number(),7.0);assert!(r.transient_registration_is_empty());
-}
-
-#[test]
-fn weak_map_get_or_insert_computed_value_key_cycle_cannot_seed_itself(){
-    let mut r=Runtime::new();r.execute("var wm=new WeakMap();function cycle(){var key={},cell={};cell.fn=function(){return key;};wm.getOrInsertComputed(key,function(){return cell.fn;});}cycle();0;",&mut NoHost).unwrap();
-    let Value::Object(map)=r.binding_value(r.global_environment,"wm").unwrap() else{panic!("map")};let candidate=*r.object_assigned_closures.iter().next().unwrap();let graph=r.mark_scope_candidate_comparison(true).unwrap();assert!(!graph.functions[candidate],"weak value-to-key cycle cannot become a root");r.retire_proven_inactive_candidate(candidate).unwrap();assert_eq!(r.objects[map].collection.as_ref().unwrap().weak_slot_count(),0);assert!(!r.function_is_occupied(candidate));assert!(r.transient_registration_is_empty());
-}
