@@ -11455,6 +11455,10 @@ mod css_id_exact_tests;
 mod collection_named_exact_tests;
 
 #[cfg(test)]
+#[path="script_collection_reflect_definition_tests.rs"]
+mod collection_reflect_definition_tests;
+
+#[cfg(test)]
 #[path="script_form_named_exact_tests.rs"]
 mod form_named_exact_tests;
 
