@@ -17,6 +17,9 @@ const MAX_STACK: usize = 1024;
 #[path = "regexp_unicode_properties.rs"]
 mod unicode_properties;
 
+// Reuse the approved Unicode property data for default string casing.
+pub(crate) use unicode_properties::CaseProperties;
+
 #[path = "regexp_unicode_sets.rs"]
 mod unicode_sets;
 
