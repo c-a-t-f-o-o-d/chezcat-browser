@@ -1131,3 +1131,7 @@ fn proxy_revocable_graph_edges_and_active_operation_roots_survive_then_sever(){
     assert!(!graph.objects[p]&&!graph.objects[t]&&!graph.objects[h],"cleared private links do not keep old endpoints in the persistent graph");
     assert!(r.transient_registration_is_empty());
 }
+
+#[cfg(test)]
+#[path = "array_map_filter_nonarray_tests.rs"]
+mod array_map_filter_nonarray_tests;
