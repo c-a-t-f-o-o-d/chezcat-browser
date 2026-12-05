@@ -2927,9 +2927,15 @@ impl Runtime {
                 if let Value::Host(handle)=this {self.validate_native_access(handle,host)?;}
                 if let Some(key) = self.symbol_to_string_tag {
                     let receiver = self.copy_value(&this)?;
-                    if let Value::String(tag) = self.get_symbol_property(receiver, key, host)? {
-                        self.work(tag.len())?;
-                        return self.checked_value(Value::String(format!("[object {tag}]")));
+                    match self.get_symbol_property(receiver, key, host)? {
+                        Value::String(tag) => {
+                            self.work(tag.len())?;
+                            return self.checked_value(Value::String(format!("[object {tag}]")));
+                        }
+                        tag @ Value::StringUnits(_) => {
+                            return self.string_concat("[object ", &[tag, Value::String("]".into())], host);
+                        }
+                        _ => {},
                     }
                 }
             }
