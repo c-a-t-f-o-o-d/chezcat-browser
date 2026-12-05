@@ -68,6 +68,8 @@ fn collection_reflect_definition_work_deadline_refusal_and_fresh_job_recovery() 
         let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var owner=document.implementation.createHTMLDocument('owner'),list=owner.body.children,calls=0,attrs={get value(){calls++;return 47;}};");p.begin_job();let before=(format!("{:?}",d.nodes),p.state.dom_commits);
         if expired {p.state.execution_deadline=Some(Instant::now());} else {p.state.host_work=0;}
         let error=p.runtime.execute("Reflect.defineProperty(list,'guarded',attrs);",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap_err();assert!(error.contains(if expired{"computation time"}else{"work"}),"{error}");assert_eq!((format!("{:?}",d.nodes),p.state.dom_commits),before);
-        p.state.execution_deadline=None;p.begin_job();run(&mut d,&mut f,&mut p,if expired{"if(calls||Object.hasOwn(list,'guarded'))throw 'deadline effects';"}else{"if(calls!==1||Object.hasOwn(list,'guarded'))throw 'prior descriptor effects';"});run(&mut d,&mut f,&mut p,"var prior=calls;if(!Reflect.defineProperty(list,'guarded',attrs)||calls!==prior+1||list.guarded!==47)throw 'fresh definition recovery';");
+        // Both host guards are checked by the native application, after the
+        // prescribed descriptor conversion. Preserve that completed effect.
+        p.state.execution_deadline=None;p.begin_job();run(&mut d,&mut f,&mut p,"if(calls!==1||Object.hasOwn(list,'guarded'))throw 'prior descriptor effects';var prior=calls;if(!Reflect.defineProperty(list,'guarded',attrs)||calls!==prior+1||list.guarded!==47)throw 'fresh definition recovery';");
     }
 }
