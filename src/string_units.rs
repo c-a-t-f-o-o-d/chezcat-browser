@@ -133,6 +133,31 @@ impl Value {
 }
 
 impl Runtime {
+    pub(super) fn string_well_formed_value(&mut self,value:Value,repair:bool)->Result<Value,Fault>{
+        self.step()?;
+        self.work_as(value.bytes(),WorkKind::CharacterScan)?;
+        let Value::StringUnits(units)=value else {
+            // The scalar representation is valid UTF-8, hence encodes only
+            // Unicode scalar values and well-paired supplementary characters.
+            return if repair {self.checked_value(value)} else {Ok(Value::Bool(true))};
+        };
+        if !repair {
+            for code in char::decode_utf16(units.iter().copied()) {
+                self.step()?;
+                if code.is_err(){return Ok(Value::Bool(false));}
+            }
+            return Ok(Value::Bool(true));
+        }
+        let repaired=char::decode_utf16(units.iter().copied()).flat_map(|code|{
+            let mut buffer=[0;2];
+            let count=code.unwrap_or(char::REPLACEMENT_CHARACTER).encode_utf16(&mut buffer).len();
+            buffer.into_iter().take(count)
+        });
+        // Repair preserves the UTF-16 length. Reuse checked output admission,
+        // allocation, execution checkpoints and temporary-workspace refunds.
+        self.string_units_output(repaired,units.len(),units.len().saturating_mul(2),"String well-formed repair")
+    }
+
     pub(super) fn string_from_units(&mut self, units: &[u16]) -> Result<Value, Fault> {
         let bytes = units.len().saturating_mul(2);
         if units.len() > self.limits.capacity.string_bytes {
