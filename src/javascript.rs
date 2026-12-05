@@ -14861,6 +14861,11 @@ mod array_foreach_function;
 mod array_every_primitive;
 #[path = "array_every_function.rs"]
 mod array_every_function;
+#[path = "array_some_primitive.rs"]
+mod array_some_primitive;
+#[cfg(test)]
+#[path = "array_some_primitive_tests.rs"]
+mod array_some_primitive_tests;
 #[cfg(test)]
 #[path = "array_every_function_tests.rs"]
 mod array_every_function_tests;
