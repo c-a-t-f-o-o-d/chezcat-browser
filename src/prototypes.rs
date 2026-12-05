@@ -3315,6 +3315,9 @@ impl Runtime {
                 }
             }
             Builtin::ArrayMethod(method) => {
+                if matches!(method, "reduce" | "reduceRight") && !matches!(&this, Value::Object(_) | Value::Host(_)) {
+                    return self.array_reduce_nonarray_receiver(this, method, args, host);
+                }
                 if matches!(method, "map" | "filter") && !matches!(&this, Value::Object(_) | Value::Host(_)) {
                     return self.array_map_filter_nonarray_receiver(this, method, args, host);
                 }
