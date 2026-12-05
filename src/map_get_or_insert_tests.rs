@@ -10,7 +10,7 @@ fn succeeds(s:&str){Runtime::for_test().execute(s,&mut NoHost).unwrap();}
 
 #[test]
 fn map_get_or_insert_metadata_brands_and_existing_undefined(){succeeds(r#"
-for(var name of ['getOrInsert','getOrInsertComputed']){var f=Map.prototype[name],d=Object.getOwnPropertyDescriptor(Map.prototype,name);if(f.name!==name||f.length!==2||!d.writable||d.enumerable||!d.configurable||Object.hasOwn(f,'prototype'))throw 'metadata';var caught;try{new f();}catch(e){caught=e;}if(!(caught instanceof TypeError))throw 'constructible';for(var receiver of [null,undefined,{},new Set(),new WeakMap(),new Proxy(new Map(),{})]){caught=undefined;try{f.call(receiver,'x',function(){throw 'callback';});}catch(e){caught=e;}if(!(caught instanceof TypeError))throw 'brand';}}
+for(var name of ['getOrInsert','getOrInsertComputed']){var f=Map.prototype[name],d=Object.getOwnPropertyDescriptor(Map.prototype,name);if(f.name!==name||f.length!==2||!d.writable||d.enumerable||!d.configurable||Object.hasOwn(f,'prototype'))throw 'metadata';var caught;try{new f();}catch(e){caught=e;}if(!(caught instanceof TypeError))throw 'constructible';for(var receiver of [null,undefined,{},new Set(),new WeakMap(),new Proxy({},{})]){caught=undefined;try{f.call(receiver,'x',function(){throw 'callback';});}catch(e){caught=e;}if(!(caught instanceof TypeError))throw 'brand';}}
 var m=new Map([['x',undefined]]),calls=0;if(m.getOrInsert('x',4)!==undefined||m.getOrInsertComputed('x',function(){calls++;return 5;})!==undefined||calls||m.size!==1)throw 'existing undefined';if(m.getOrInsert('y',undefined)!==undefined||!m.has('y')||m.size!==2)throw 'absent undefined';if(m.getOrInsert()!==undefined||!m.has(undefined))throw 'default arguments';
 "#);}
 
