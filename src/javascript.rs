@@ -10795,7 +10795,7 @@ impl Runtime {
             return self.string_trim_edges(&object,method=="trimStart",method=="trimEnd");
         }
         if method == "split" && object.is_string() {
-            return self.string_split_value(&object, args);
+            return self.string_split_value(&object, args, host);
         }
         if matches!(method,"includes"|"startsWith"|"endsWith") && object.is_string() {
             return self.string_predicate_value(&object,method,args,host);
@@ -14803,3 +14803,7 @@ mod string_uppercase_tests;
 #[cfg(test)]
 #[path = "string_concat_workspace_tests.rs"]
 mod string_concat_workspace_tests;
+
+#[cfg(test)]
+#[path = "string_split_limit_tests.rs"]
+mod string_split_limit_tests;
