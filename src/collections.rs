@@ -23,6 +23,8 @@ mod set_intersection;
 mod set_difference;
 #[path = "set_symmetric_difference.rs"]
 mod set_symmetric_difference;
+#[path = "set_predicates.rs"]
+mod set_predicates;
 pub(super) use weak_map::WeakKey;
 #[cfg(test)]
 #[path = "weak_map_api_tests.rs"]
@@ -327,6 +329,9 @@ impl Runtime {
                 }
             } else {
                 for name in ["add", "union", "intersection", "difference", "symmetricDifference"] {
+                    self.prototype_method(prototype, name, Builtin::Collection(Op::Method(kind, name)))?;
+                }
+                for name in ["isDisjointFrom", "isSubsetOf", "isSupersetOf"] {
                     self.prototype_method(prototype, name, Builtin::Collection(Op::Method(kind, name)))?;
                 }
                 let values = self.get_property(prototype, "values")?;
@@ -929,6 +934,9 @@ impl Runtime {
                     "intersection" if kind == Kind::Set => self.set_intersection(id, key, host),
                     "difference" if kind == Kind::Set => self.set_difference(id, key, host),
                     "symmetricDifference" if kind == Kind::Set => self.set_symmetric_difference(id, key, host),
+                    "isDisjointFrom" | "isSubsetOf" | "isSupersetOf" if kind == Kind::Set => {
+                        self.set_predicate(id, key, method, host)
+                    }
                     "getOrInsert" | "getOrInsertComputed" if kind == Kind::Map => {
                         self.map_get_or_insert(id, key, args.get(1).unwrap_or(&Value::Undefined), method == "getOrInsertComputed", host)
                     }
