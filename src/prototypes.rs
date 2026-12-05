@@ -951,6 +951,37 @@ impl Runtime {
         self.ordinary_required(value).map(Some)
     }
 
+    fn proxy_enumerable_own_keys(
+        &mut self,
+        proxy: usize,
+        host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
+        self.with_proxy_operation(proxy, &Value::Object(proxy), None, |runtime, target, handler| {
+            runtime.proxy_descriptor_forward(handler, "ownKeys", host)?;
+            let keys = runtime.own_string_keys(target, false)?;
+            let mut enumerable = Vec::new();
+            enumerable.try_reserve(keys.len())
+                .map_err(|_| Fault::new("Proxy enumerable key snapshot reservation failed."))?;
+            // Keep the key snapshot fixed, but query the Proxy again for each
+            // current descriptor. Its getter can delete or hide a later key.
+            for key in keys {
+                runtime.step()?;
+                runtime.work(key.byte_len())?;
+                let present = runtime.proxy_own_property(
+                    proxy, &key.clone().into_property_key(), OwnPropertyQuery::Enumerable, host,
+                )?;
+                if matches!(present, Value::Bool(true)) {
+                    enumerable.push(key);
+                }
+            }
+            let result = runtime.new_object(Some(enumerable.len()))?;
+            for (index, key) in enumerable.into_iter().enumerate() {
+                runtime.set_property(result, index.to_string(), key.into_value())?;
+            }
+            Ok(Value::Object(result))
+        })
+    }
+
     // The supported Proxy endpoints have ordinary stored own descriptors.
     // Read the requested fields only after the live trap lookup, which can
     // change or delete the property even if it returns null or undefined.
@@ -1957,7 +1988,14 @@ impl Runtime {
                 }
                 self.object_integrity(method, first)
             }
-            "keys" => self.object_keys(first, host),
+            "keys" => {
+                if let Value::Object(proxy) = first {
+                    if self.object(*proxy)?.proxy.is_some() {
+                        return self.proxy_enumerable_own_keys(*proxy, host);
+                    }
+                }
+                self.object_keys(first, host)
+            }
             "getOwnPropertyNames" | "getOwnPropertyDescriptors" | "values" | "entries" => {
                 self.object_inspection(method, first, host)
             }
