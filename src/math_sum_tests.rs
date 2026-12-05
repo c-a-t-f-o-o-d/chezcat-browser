@@ -88,6 +88,11 @@ fn math_sum_precise_workspace_work_step_deadline_refusal_and_recovery() {
         let mut r=Runtime::for_test();
         r.execute("var sumIt={next:function(){return {done:true};}};var sumSource={[Symbol.iterator]:function(){return sumIt;}};",&mut NoHost).unwrap();
         let source=r.binding_value(r.global_environment,"sumSource").unwrap();
+        // Acquisition can legitimately retain callback environments. Measure
+        // scratch ownership after those mandatory observable operations.
+        let method=r.iterator_method(&source,&mut NoHost).unwrap().unwrap();
+        let item=r.copy_value(&source).unwrap();
+        let iterator=r.iterator_from_method(item,method,&mut NoHost).unwrap();
         let before=r.value_bytes;
         let retained=r.limits.heap.retained_values;
         r.begin_job();
@@ -95,7 +100,7 @@ fn math_sum_precise_workspace_work_step_deadline_refusal_and_recovery() {
         else if mode==1 { r.copy_bytes=0; }
         else if mode==2 { r.steps=0; }
         else { r.steps=256; r.job_deadline=Instant::now(); }
-        let error=r.math_sum_precise(&source,&mut NoHost).unwrap_err();
+        let error=r.math_sum_iterator(iterator,&mut NoHost).unwrap_err();
         assert!(error.exception.is_none(),"{}",error.message);
         assert_eq!(r.value_bytes,before,"mode{mode}: {}",error.message);
         assert!(r.transient_registration_is_empty());

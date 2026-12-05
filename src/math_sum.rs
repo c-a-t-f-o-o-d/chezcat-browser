@@ -100,7 +100,11 @@ impl Runtime {
         Self::require_property_receiver(items)?;
         let method = self.iterator_method(items, host)?.ok_or_else(|| Fault::exception("TypeError", "Math.sumPrecise input is not iterable."))?;
         let items = self.copy_value(items)?;
-        let mut iterator = self.iterator_from_method(items, method, host)?;
+        let iterator = self.iterator_from_method(items, method, host)?;
+        self.math_sum_iterator(iterator, host)
+    }
+
+    fn math_sum_iterator(&mut self, mut iterator: super::iterator_protocol::Record, host: &mut dyn Host) -> Result<Value, Fault> {
         let bytes = std::mem::size_of::<ExactSum>();
         self.value_bytes = self.value_bytes.checked_add(bytes)
             .filter(|n| *n <= self.limits.heap.retained_values)
