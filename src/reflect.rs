@@ -123,7 +123,7 @@ impl Runtime {
                     target=bound.target;
                 }
                 Some(Function::Script{..})=>return Ok(()),
-                Some(Function::Native(Builtin::Array|Builtin::Error(_)|Builtin::Collection(collections::Op::Constructor(_))|Builtin::AsyncFunction|Builtin::GeneratorFunction))=>return Ok(()),
+                Some(Function::Native(Builtin::Array|Builtin::Error(_)|Builtin::Promise(promises::Op::AggregateError)|Builtin::Collection(collections::Op::Constructor(_))|Builtin::AsyncFunction|Builtin::GeneratorFunction))=>return Ok(()),
                 Some(_) if new_target==target=>return Ok(()),
                 _=>return Err(Fault::new("This native constructor's alternate newTarget is not implemented.")),
             }
