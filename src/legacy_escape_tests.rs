@@ -9,7 +9,7 @@ impl Host for NoHost {
 fn check(s:&str){let mut r=Runtime::for_test();r.execute(s,&mut NoHost).unwrap();assert!(r.transient_registration_is_empty());}
 #[test]
 fn legacy_escape_utf16_allowlist_uppercase_hex_pairs_and_distinct_uri_encoding(){
- check(r#"if(escape('AZaz09_@*+-./')!=='AZaz09_@*+-./'||escape(' !"#$%&\'():;<=>?[\\]^`{|}~')!=='%20%21%22%23%24%25%26%27%28%29%3A%3B%3C%3D%3E%3F%5B%5C%5D%5E%60%7B%7C%7D%7E')throw 'allowlist';if(escape('\u0000\u000f\u007f\u00ff\u0100\uffff')!=='%00%0F%7F%FF%u0100%uFFFF'||escape('é😀\ud800')!=='%E9%uD83D%uDE00%uD800')throw 'units';if(encodeURIComponent('é😀')!=='%C3%A9%F0%9F%98%80'||unescape('%C3%A9')!=='\u00c3\u00a9'||unescape('%F0%9F%98%80')!=='\u00f0\u009f\u0098\u0080')throw 'not utf8';if(escape()!=='undefined'||unescape()!=='undefined'||escape(null)!=='null'||escape(BigInt(12))!=='12'||unescape(true)!=='true')throw 'global coercion';"#);
+ check(r##"if(escape('AZaz09_@*+-./')!=='AZaz09_@*+-./'||escape(' !"#$%&\'():;<=>?[\\]^`{|}~')!=='%20%21%22%23%24%25%26%27%28%29%3A%3B%3C%3D%3E%3F%5B%5C%5D%5E%60%7B%7C%7D%7E')throw 'allowlist';if(escape('\u0000\u000f\u007f\u00ff\u0100\uffff')!=='%00%0F%7F%FF%u0100%uFFFF'||escape('é😀\ud800')!=='%E9%uD83D%uDE00%uD800')throw 'units';if(encodeURIComponent('é😀')!=='%C3%A9%F0%9F%98%80'||unescape('%C3%A9')!=='\u00c3\u00a9'||unescape('%F0%9F%98%80')!=='\u00f0\u009f\u0098\u0080')throw 'not utf8';if(escape()!=='undefined'||unescape()!=='undefined'||escape(null)!=='null'||escape(BigInt(12))!=='12'||unescape(true)!=='true')throw 'global coercion';"##);
 }
 #[test]
 fn legacy_escape_utf16_tolerant_malformed_nonrecursive_and_literal_identity(){
