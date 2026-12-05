@@ -2,6 +2,17 @@
 use super::*;
 
 #[test]
+fn reflect_prevention_native_legacy_false_and_actual_child_origin(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var lists=[document.body.childNodes,document.body.children,document.getElementById('target').dataset];
+for(var list of lists)if(Reflect.preventExtensions(list)!==false||!Reflect.isExtensible(list))throw 'legacy native refusal';
+var frame=document.createElement('iframe');frame.hidden=true;document.body.appendChild(frame);var w=frame.contentWindow,prevent=w.Function('list','return Reflect.preventExtensions(list);');if(prevent(lists[0])!==false)throw 'child native refusal';
+"#);
+ p.set_location(&crate::navigation::address("https://foreign-node-list.test/source",&crate::navigation::Location::home()).unwrap());p.begin_job();let before=(format!("{:?}",d.nodes),p.state.dom_commits);let error=p.runtime.execute("prevent(lists[0]);",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap_err();assert!(error.contains("origin")||error.contains("Security"),"{error}");assert_eq!((format!("{:?}",d.nodes),p.state.dom_commits),before);
+ p.set_location(&crate::navigation::address("https://node-item.test/source",&crate::navigation::Location::home()).unwrap());p.begin_job();run(&mut d,&mut f,&mut p,"if(prevent(lists[0])!==false)throw 'native prevention recovery';");
+}
+
+#[test]
 fn reflect_extensibility_native_legacy_families_and_actual_child_origin(){
  let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
 var lists=[document.body.childNodes,document.body.children,document.getElementById('target').dataset];
