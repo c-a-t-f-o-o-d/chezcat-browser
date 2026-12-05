@@ -11137,45 +11137,7 @@ impl Runtime {
             Builtin::IsFinite => Ok(Value::Bool(self.binary_number(value, host)?.is_finite())),
             Builtin::IsNaN => Ok(Value::Bool(self.binary_number(value, host)?.is_nan())),
             Builtin::ParseFloat => self.parse_float_value(value,host),
-            Builtin::ParseInt => {
-                let value = self.copy_value(value)?;
-                let text = self.primitive_with_hint(value, true, host)?.script_text()?;
-                let mut text = text.trim_start_matches(js_space);
-                let negative = text.starts_with('-');
-                if text.starts_with(['+', '-']) {
-                    text = &text[1..];
-                }
-                let radix = if let Some(radix) = args.get(1) {
-                    int32(self.binary_number(radix, host)?)
-                } else {
-                    0
-                };
-                let infer = radix == 0;
-                let mut radix = if infer { 10 } else { radix };
-                if !(2..=36).contains(&radix) {
-                    return Ok(Value::Number(f64::NAN));
-                }
-                if (infer || radix == 16) && (text.starts_with("0x") || text.starts_with("0X")) {
-                    radix = 16;
-                    text = &text[2..];
-                }
-                let mut number = 0.0;
-                let mut count = 0;
-                for ch in text.chars() {
-                    let Some(digit) = ch.to_digit(radix as u32) else {
-                        break;
-                    };
-                    number = number * f64::from(radix) + f64::from(digit);
-                    count += 1;
-                }
-                Ok(Value::Number(if count == 0 {
-                    f64::NAN
-                } else if negative {
-                    -number
-                } else {
-                    number
-                }))
-            }
+            Builtin::ParseInt => self.parse_int_value(value,args.get(1),host),
         }
     }
 }
@@ -14860,3 +14822,7 @@ mod parse_float;
 #[cfg(test)]
 #[path = "parse_float_tests.rs"]
 mod parse_float_tests;
+
+#[cfg(test)]
+#[path = "parse_int_tests.rs"]
+mod parse_int_tests;

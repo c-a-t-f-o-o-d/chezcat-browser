@@ -1,5 +1,6 @@
-//! Original checked decimal-prefix parsing over exact UTF-16 input.
+//! Original checked numeric-prefix parsing over exact UTF-16 input.
 //! https://tc39.es/ecma262/#sec-parsefloat-string
+//! https://tc39.es/ecma262/#sec-parseint-string-radix
 use super::{js_space,Fault,Host,Runtime,Value,WorkKind};
 
 #[derive(Clone)]
@@ -55,6 +56,47 @@ impl Runtime{
    // trailing units remain exact input and terminate parsing without repair.
    for unit in start.take(count){self.step()?;prefix.push(char::from(unit as u8));}
    Ok(Value::Number(prefix.parse::<f64>().unwrap_or(f64::NAN)))
+  })();
+  self.value_bytes=self.value_bytes.checked_sub(owned).ok_or_else(||Fault::new("Numeric prefix workspace refund failed."))?;
+  result
+ }
+}
+
+impl Runtime{
+ pub(super) fn parse_int_value(&mut self,value:&Value,radix:Option<&Value>,host:&mut dyn Host)->Result<Value,Fault>{
+  let value=self.copy_value(value)?;
+  let value=self.primitive_with_hint(value,true,host)?;
+  let value=if value.is_string(){value}else{Value::String(value.script_text()?)};
+  let value=self.checked_value(value)?;
+  let backing=match &value{Value::String(s)=>s.capacity(),Value::StringUnits(s)=>s.capacity().checked_mul(2).ok_or_else(||Fault::new("Numeric input size overflow."))?,_=>unreachable!()};
+  let mut owned=0;
+  let result=(||{
+   // The captured primitive and cursor stay immutable across the radix hook.
+   self.float_workspace(backing,&mut owned)?;
+   self.work_as(value.bytes().saturating_mul(3),WorkKind::NumberScratch)?;
+   let units=match &value{Value::String(s)=>Units::Scalar(s.encode_utf16()),Value::StringUnits(s)=>Units::Raw(s.iter().copied()),_=>unreachable!()};
+   let mut cursor=Cursor{units:units.peekable(),count:0};
+   while cursor.peek().is_some_and(|u|char::from_u32(u32::from(u)).is_some_and(js_space)){cursor.take(self)?;}
+   let negative=cursor.peek()==Some(0x2d);
+   if matches!(cursor.peek(),Some(0x2b|0x2d)){cursor.take(self)?;}
+   // Even empty and nonnumeric input must perform the ordered conversion.
+   let radix=super::int32(self.binary_number(radix.unwrap_or(&Value::Undefined),host)?);
+   let infer=radix==0;let mut radix=if infer{10}else{radix};
+   if !(2..=36).contains(&radix){return Ok(Value::Number(f64::NAN));}
+   if infer||radix==16{
+    let mut prefix=cursor.units.clone();
+    if prefix.next()==Some(0x30)&&matches!(prefix.next(),Some(0x78|0x58)){cursor.take(self)?;cursor.take(self)?;radix=16;}
+   }
+   let mut number=0.0;let begin=cursor.count;
+   while let Some(unit)=cursor.peek(){
+    let digit=match unit{0x30..=0x39=>unit-0x30,0x41..=0x5a=>unit-0x41+10,0x61..=0x7a=>unit-0x61+10,_=>break};
+    if u32::from(digit)>=radix as u32{break;}
+    self.work_as(8,WorkKind::NumberScratch)?;cursor.take(self)?;
+    // Retain the existing accumulation policy; broader large-integer
+    // rounding qualification is separate from exact prefix admission.
+    number=number*f64::from(radix)+f64::from(digit);
+   }
+   Ok(Value::Number(if cursor.count==begin{f64::NAN}else if negative{-number}else{number}))
   })();
   self.value_bytes=self.value_bytes.checked_sub(owned).ok_or_else(||Fault::new("Numeric prefix workspace refund failed."))?;
   result
