@@ -3,6 +3,10 @@
 use super::{Fault, Host, Ordinary, PropertyKey, Runtime, Value};
 
 #[cfg(test)]
+#[path = "proxy_prototype_set_tests.rs"]
+mod proxy_prototype_set_tests;
+
+#[cfg(test)]
 #[path = "proxy_deletion_tests.rs"]
 mod proxy_deletion_tests;
 
@@ -15,6 +19,36 @@ mod proxy_own_descriptor_tests;
 mod proxy_integrity_tests;
 
 impl Runtime {
+    // https://262.ecma-international.org/17.0/#sec-proxy-object-internal-methods-and-internal-slots-setprototypeof-v
+    pub(super) fn proxy_set_prototype(
+        &mut self,
+        id: usize,
+        prototype: Option<Ordinary>,
+        host: &mut dyn Host,
+    ) -> Result<bool, Fault> {
+        let value = prototype.map_or(Value::Null, Ordinary::value);
+        self.with_proxy_operation(id, &value, None, |runtime, target, handler| {
+            let Some(trap) = runtime.proxy_method(handler, "setPrototypeOf", host)? else {
+                return runtime.set_prototype_with_refusal(Ordinary::Object(target), prototype, false);
+            };
+            runtime.push_transient_value(&trap)?;
+            let argument = runtime.copy_value(&value)?;
+            let result = runtime.call_value(
+                trap, &[Value::Object(target), argument], Value::Object(handler), host,
+            )?;
+            runtime.push_transient_value(&result)?;
+            if !result.truthy() { return Ok(false); }
+            runtime.step()?;
+            let target = runtime.object(target)?;
+            if !target.extensible && target.prototype != prototype {
+                return Err(Fault::exception(
+                    "TypeError", "Proxy setPrototypeOf disagrees with its closed target.",
+                ));
+            }
+            Ok(true)
+        })
+    }
+
     // https://262.ecma-international.org/17.0/#sec-proxy-object-internal-methods-and-internal-slots-delete-p
     pub(super) fn proxy_delete_property(
         &mut self,
@@ -345,7 +379,6 @@ mod tests {
             ("Object.seal(p)", "seal"),
             ("Object.isSealed(p)", "isSealed"),
             ("Object.isFrozen(p)", "isFrozen"),
-            ("Object.setPrototypeOf(p,null)", "setPrototypeOf"),
         ] {
             runtime.begin_job();
             let error = runtime.execute(expression, &mut NoHost).unwrap_err();
