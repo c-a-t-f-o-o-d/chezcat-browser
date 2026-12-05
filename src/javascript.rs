@@ -4112,6 +4112,7 @@ enum Builtin {
     ReflectPreventExtensions,
     ReflectGetPrototypeOf,
     ReflectHas,
+    ReflectDeleteProperty,
     Symbol(symbols::Op),
     Binary(binary_data::Op),
     Collection(collections::Op),
@@ -9086,11 +9087,20 @@ impl Runtime {
         reference: Reference,
         host: &mut dyn Host,
     ) -> Result<Value, Fault> {
+        self.delete_reference_with_strict(reference,host,self.strict)
+    }
+
+    fn delete_reference_with_strict(
+        &mut self,
+        reference: Reference,
+        host: &mut dyn Host,
+        strict: bool,
+    ) -> Result<Value, Fault> {
         self.step()?;
         if let Reference::ComputedProperty(object, key) = reference {
             Self::require_property_receiver(&object)?;
             let key = self.property_key(key, host)?;
-            return self.delete_reference(key.reference(object), host);
+            return self.delete_reference_with_strict(key.reference(object), host, strict);
         }
         let deleted = match reference {
             Reference::SuperProperty { .. } => return Err(Fault::exception("ReferenceError", "A super property cannot be deleted.")),
@@ -9103,7 +9113,7 @@ impl Runtime {
                     host.native_operation_caller(self.native_access_caller.unwrap_or_else(||self.browser_global.map(|(window,_)|window)));
                     if host.named_units_prototype_first(*handle)
                         && !self.native_named_units_deletion_allowed(*handle,&units,host)? {
-                        return if self.strict {
+                        return if strict {
                             Err(Fault::exception("TypeError","The property cannot be deleted."))
                         } else {Ok(Value::Bool(false))};
                     }
@@ -9161,7 +9171,7 @@ impl Runtime {
             Reference::Property(Value::Host(handle), name) => {
                 self.reject_foreign_window(&Value::Host(handle), host)?;
                 if let Some(object) = self.host_ordinary(handle, &name, host)? {
-                    return self.delete_reference(Reference::Property(object.value(), name), host);
+                    return self.delete_reference_with_strict(Reference::Property(object.value(), name), host, strict);
                 }
                 if host.named_units_prototype_first(handle) && property_index(&name).is_none(){
                     // Ordinary shadows were handled above. A visible native
@@ -9225,7 +9235,7 @@ impl Runtime {
                 ))
             }
         };
-        if !deleted && self.strict {
+        if !deleted && strict {
             Err(Fault::exception(
                 "TypeError",
                 "The property cannot be deleted.",
@@ -10147,6 +10157,9 @@ impl Runtime {
             Some(Function::Native(Builtin::ReflectHas)) => {
                 return self.reflect_has(args, host);
             }
+            Some(Function::Native(Builtin::ReflectDeleteProperty)) => {
+                return self.reflect_delete_property(args, host);
+            }
             Some(Function::Bound(_)) => {
                 let (target, arguments, receiver) = self.bound_arguments(index, args, true)?;
                 return self.call_value(Value::Function(target), &arguments, receiver, host);
@@ -10894,7 +10907,7 @@ impl Runtime {
             Builtin::Function => self.function_constructor(args, host),
             Builtin::AsyncFunction => self.async_function_constructor(args, None, host),
             Builtin::GeneratorFunction => self.dynamic_function_constructor(args, FunctionKind::Generator, None, host),
-            Builtin::Proxy | Builtin::ReflectGet | Builtin::ReflectSet | Builtin::ReflectOwnKeys | Builtin::ReflectIsExtensible | Builtin::ReflectPreventExtensions | Builtin::ReflectGetPrototypeOf | Builtin::ReflectHas
+            Builtin::Proxy | Builtin::ReflectGet | Builtin::ReflectSet | Builtin::ReflectOwnKeys | Builtin::ReflectIsExtensible | Builtin::ReflectPreventExtensions | Builtin::ReflectGetPrototypeOf | Builtin::ReflectHas | Builtin::ReflectDeleteProperty
             | Builtin::ObjectStatic(_)
             | Builtin::ObjectMethod(_)
             | Builtin::FunctionMethod(_)
