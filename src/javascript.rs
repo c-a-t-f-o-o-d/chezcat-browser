@@ -4114,6 +4114,7 @@ enum Builtin {
     ReflectHas,
     ReflectDeleteProperty,
     ReflectApply,
+    ReflectConstruct,
     Symbol(symbols::Op),
     Binary(binary_data::Op),
     Collection(collections::Op),
@@ -8871,10 +8872,17 @@ impl Runtime {
             if matches!(prototype, Value::Host(_)) {
                 return Err(Fault::new("Native host object prototypes are not implemented."));
             }
+            let prototype = if let Some(prototype) = Ordinary::from_value(&prototype) {
+                Some(prototype)
+            } else {
+                // GetPrototypeFromConstructor falls back in newTarget's realm,
+                // which need not be the realm running the constructor body.
+                self.with_intrinsic_realm(self.function_realms[constructor], |runtime| {
+                    Ok(runtime.object_prototype.map(Ordinary::Object))
+                })?
+            };
             let object = self.new_object(None)?;
-            if let Some(prototype) = Ordinary::from_value(&prototype) {
-                self.objects[object].prototype = Some(prototype);
-            }
+            self.objects[object].prototype = prototype;
             Ok(object)
         })();
         self.restore_transient_marker(marker);
@@ -10167,6 +10175,9 @@ impl Runtime {
             Some(Function::Native(Builtin::ReflectApply)) => {
                 return self.reflect_apply(args, host);
             }
+            Some(Function::Native(Builtin::ReflectConstruct)) => {
+                return self.reflect_construct(args, host);
+            }
             Some(Function::Bound(_)) => {
                 let (target, arguments, receiver) = self.bound_arguments(index, args, true)?;
                 return self.call_value(Value::Function(target), &arguments, receiver, host);
@@ -10914,7 +10925,7 @@ impl Runtime {
             Builtin::Function => self.function_constructor(args, host),
             Builtin::AsyncFunction => self.async_function_constructor(args, None, host),
             Builtin::GeneratorFunction => self.dynamic_function_constructor(args, FunctionKind::Generator, None, host),
-            Builtin::Proxy | Builtin::ReflectGet | Builtin::ReflectSet | Builtin::ReflectOwnKeys | Builtin::ReflectIsExtensible | Builtin::ReflectPreventExtensions | Builtin::ReflectGetPrototypeOf | Builtin::ReflectHas | Builtin::ReflectDeleteProperty | Builtin::ReflectApply
+            Builtin::Proxy | Builtin::ReflectGet | Builtin::ReflectSet | Builtin::ReflectOwnKeys | Builtin::ReflectIsExtensible | Builtin::ReflectPreventExtensions | Builtin::ReflectGetPrototypeOf | Builtin::ReflectHas | Builtin::ReflectDeleteProperty | Builtin::ReflectApply | Builtin::ReflectConstruct
             | Builtin::ObjectStatic(_)
             | Builtin::ObjectMethod(_)
             | Builtin::FunctionMethod(_)

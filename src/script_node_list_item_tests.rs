@@ -2,6 +2,16 @@
 use super::*;
 
 #[test]
+fn reflect_construct_native_list_actual_nodes_child_origin_and_new_target_realm(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var list=document.body.childNodes,expected=document.getElementById('target'),calls=0;function Target(node){calls++;this.node=node;this.observed=new.target;}if(Reflect.construct(Target,list).node!==expected)throw 'native argument identity';
+var frame=document.createElement('iframe');frame.hidden=true;document.body.appendChild(frame);var w=frame.contentWindow,query=w.Function('list','Target','return Reflect.construct(Target,list);');if(query(list,Target).node!==expected)throw 'child native argument identity';var Other=w.Function('');Other.prototype=17;var made=Reflect.construct(Target,[],Other);if(made.observed!==Other||Object.getPrototypeOf(made)!==w.Object.prototype)throw 'newTarget realm fallback';
+"#);
+ p.set_location(&crate::navigation::address("https://foreign-node-list.test/source",&crate::navigation::Location::home()).unwrap());p.begin_job();let before=(format!("{:?}",d.nodes),p.state.dom_commits);let error=p.runtime.execute("query(list,Target);",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap_err();assert!(error.contains("origin")||error.contains("Security"),"{error}");assert_eq!((format!("{:?}",d.nodes),p.state.dom_commits),before);
+ p.set_location(&crate::navigation::address("https://node-item.test/source",&crate::navigation::Location::home()).unwrap());p.begin_job();run(&mut d,&mut f,&mut p,"if(query(list,Target).node!==expected)throw 'native construction recovery';");
+}
+
+#[test]
 fn reflect_apply_native_list_actual_nodes_and_child_origin(){
  let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
 var list=document.body.childNodes,expected=document.getElementById('target'),first=function(node){return node;};if(Reflect.apply(first,null,list)!==expected)throw 'native argument identity';
