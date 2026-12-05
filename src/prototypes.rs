@@ -3315,6 +3315,9 @@ impl Runtime {
                 }
             }
             Builtin::ArrayMethod(method) => {
+                if method == "push" && matches!(&this, Value::Function(_)) {
+                    return self.array_push_function_receiver(this, args, host);
+                }
                 if method == "pop" && !matches!(&this, Value::Object(_) | Value::Function(_) | Value::Host(_)) {
                     return self.array_pop_primitive_receiver(this, host);
                 }
