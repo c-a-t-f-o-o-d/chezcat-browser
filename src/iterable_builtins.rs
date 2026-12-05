@@ -12,11 +12,12 @@ use super::{
 pub(super) enum Op {
     ArrayFrom,
     ObjectFromEntries,
+    ObjectGroupBy,
 }
 
 impl Op {
     pub(super) fn arity(self) -> usize {
-        1
+        if matches!(self, Self::ObjectGroupBy) { 2 } else { 1 }
     }
 }
 
@@ -25,6 +26,7 @@ impl Runtime {
         for (constructor, name, operation) in [
             ("Array", "from", Op::ArrayFrom),
             ("Object", "fromEntries", Op::ObjectFromEntries),
+            ("Object", "groupBy", Op::ObjectGroupBy),
         ] {
             let constructor = self.binding_value(self.global_environment, constructor)?;
             let owner = self.ordinary_id(self.ordinary_required(&constructor)?)?;
@@ -47,6 +49,7 @@ impl Runtime {
             Op::ObjectFromEntries => {
                 self.object_from_entries(args.first().unwrap_or(&Value::Undefined), host)
             }
+            Op::ObjectGroupBy => self.object_group_by(args, host),
         };
         self.call_depth -= 1;
         result
