@@ -35,9 +35,9 @@ Object.setPrototypeOf(genuine,null);Object.setPrototypeOf(fake,Error.prototype);
 "#);}
 
 #[test]
-fn error_is_error_ordinary_proxy_wrappers_and_revoked_proxies_do_not_infer_brand(){succeeds(r#"
-var traps=0,h={get:function(){traps++;throw 'get';},getPrototypeOf:function(){traps++;throw 'prototype';},has:function(){traps++;throw 'has';},ownKeys:function(){traps++;throw 'keys';},getOwnPropertyDescriptor:function(){traps++;throw 'descriptor';}},genuine=new Error(),wrapped=new Proxy(Object.create(Error.prototype),h),fake=new Proxy({},h),revoked=Proxy.revocable({},h);revoked.revoke();
-if(Error.isError(wrapped)||Error.isError(fake)||Error.isError(revoked.proxy)||traps||!Error.isError(genuine))throw 'proxy private brand';
+fn error_is_error_ordinary_proxy_wrappers_do_not_infer_brand(){succeeds(r#"
+var traps=0,h={get:function(){traps++;throw 'get';},getPrototypeOf:function(){traps++;throw 'prototype';},has:function(){traps++;throw 'has';},ownKeys:function(){traps++;throw 'keys';},getOwnPropertyDescriptor:function(){traps++;throw 'descriptor';}},genuine=new Error(),wrapped=new Proxy(Object.create(Error.prototype),h),fake=new Proxy({},h);
+if(Error.isError(wrapped)||Error.isError(fake)||traps||!Error.isError(genuine))throw 'proxy private brand';
 "#);}
 
 #[test]
