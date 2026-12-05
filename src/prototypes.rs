@@ -951,6 +951,44 @@ impl Runtime {
         self.ordinary_required(value).map(Some)
     }
 
+    fn proxy_enumerable_values(
+        &mut self,
+        proxy: usize,
+        entries: bool,
+        host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
+        self.with_proxy_operation(proxy, &Value::Object(proxy), None, |runtime, target, handler| {
+            runtime.proxy_descriptor_forward(handler, "ownKeys", host)?;
+            let keys = runtime.own_string_keys(target, false)?;
+            let result = runtime.new_object(Some(0))?;
+            runtime.push_transient_value(&Value::Object(result))?;
+            let mut index = 0;
+            for key in keys {
+                runtime.step()?;
+                runtime.work(key.byte_len())?;
+                let enumerable = runtime.proxy_own_property(
+                    proxy, &key.clone().into_property_key(), OwnPropertyQuery::Enumerable, host,
+                )?;
+                if !matches!(enumerable, Value::Bool(true)) {
+                    continue;
+                }
+                let receiver = Value::Object(proxy);
+                let value = match &key {
+                    StringKey::Scalar(name) => runtime.get_ordinary_property_with_receiver(
+                        Ordinary::Object(proxy), name, &receiver, host,
+                    )?,
+                    StringKey::Units(units) => runtime.read_units_property(&receiver, units, host)?,
+                };
+                let value = if entries {
+                    runtime.array_from_values(&[key.into_value(), value])?
+                } else { value };
+                runtime.set_property(result, index.to_string(), value)?;
+                index += 1;
+            }
+            Ok(Value::Object(result))
+        })
+    }
+
     fn proxy_enumerable_own_keys(
         &mut self,
         proxy: usize,
@@ -1996,7 +2034,15 @@ impl Runtime {
                 }
                 self.object_keys(first, host)
             }
-            "getOwnPropertyNames" | "getOwnPropertyDescriptors" | "values" | "entries" => {
+            "values" | "entries" => {
+                if let Value::Object(proxy) = first {
+                    if self.object(*proxy)?.proxy.is_some() {
+                        return self.proxy_enumerable_values(*proxy, method == "entries", host);
+                    }
+                }
+                self.object_inspection(method, first, host)
+            }
+            "getOwnPropertyNames" | "getOwnPropertyDescriptors" => {
                 self.object_inspection(method, first, host)
             }
             "hasOwn" => {
