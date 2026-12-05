@@ -35,9 +35,11 @@ fn set_difference_independent_all_four_element_pair_oracle(){
 fn set_difference_record_order_branches_cached_has_and_validation(){succeeds(r#"
 var log='',calls=0,keyCalls=0,other={get size(){log+='s';return {valueOf:function(){log+='x';return 2.9;}};},get has(){log+='h';return function(k){'use strict';if(this!==other||arguments.length!==1)throw 'has arguments';calls++;Object.defineProperty(other,'has',{value:function(){throw 'replacement';},configurable:true});return k===2?{}:0;};},get keys(){log+='k';return function(){keyCalls++;throw 'unused';};}};
 if(Array.from(new Set([1,2]).difference(other)).join(',')!=='1'||log!=='sxhk'||calls!==2||keyCalls)throw 'equal branch';
-for(var bad of [NaN,undefined,'no',-1,-Infinity,BigInt(1),Symbol()]){var reads=0,o={size:bad,get has(){reads++;throw 'late';}};var caught;try{new Set().difference(o);}catch(e){caught=e;}if(!(caught instanceof Error)||reads)throw 'size validation';}
+for(var bad of [NaN,undefined,'no',-1,-Infinity,BigInt(1),Symbol()]){var reads=0,o={size:bad,get has(){reads++;throw 'late';}};var caught=undefined;try{new Set().difference(o);}catch(e){caught=e;}if(!(caught instanceof Error)||reads)throw 'size validation';}
 for(var size of [0,Infinity,-0.5]){var empty={size:size,has:function(){throw 'empty has';},keys:function(){throw 'empty keys';}};if(new Set().difference(empty).size)throw 'empty branch';}
 var effects='',badHas={get size(){effects+='s';return 0;},get has(){effects+='h';return 1;},get keys(){effects+='k';throw 'late';}};caught=undefined;try{new Set().difference(badHas);}catch(e){caught=e;}if(!(caught instanceof TypeError)||effects!=='sh')throw 'has validation';
+for(var primitive of [null,undefined,1,'x',true]){caught=undefined;try{new Set().difference(primitive);}catch(e){caught=e;}if(!(caught instanceof TypeError))throw 'primitive other';}
+for(var keys of [null,undefined,1,{}]){caught=undefined;try{new Set().difference({size:0,has:function(){},keys:keys});}catch(e){caught=e;}if(!(caught instanceof TypeError))throw 'keys validation';}
 "#);}
 
 #[test]
