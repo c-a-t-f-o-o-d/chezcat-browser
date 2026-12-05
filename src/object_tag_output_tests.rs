@@ -18,7 +18,7 @@ for(var tag of ['', 'Ascii','é😀','\ud800','a\udfff\0😀z']){var calls=0,pro
 fn object_tag_output_only_string_override_and_unchanged_fallback_brands(){check(r#"
 var f=Object.prototype.toString,s=Symbol.toStringTag,probes=0,poison={toString:function(){probes++;throw 'conversion';},valueOf:function(){probes++;throw 'conversion';}};
 for(var tag of [undefined,null,1,false,BigInt(1),Symbol(),poison,new String('Wrong')]){var o={};o[s]=tag;if(f.call(o)!=='[object Object]')throw 'non-string override';}
-for(var pair of [[undefined,'Undefined'],[null,'Null'],[1,'Number'],[true,'Boolean'],['x','String'],[[], 'Array'],[function(){},'Function'],[new Error(),'Error'],[Error.prototype,'Object'],[Date(0),'String']])if(f.call(pair[0])!=='[object '+pair[1]+']')throw 'fallback';if(probes)throw 'coercion probe';
+for(var pair of [[undefined,'Undefined'],[null,'Null'],[1,'Number'],[true,'Boolean'],['x','String'],[[], 'Array'],[function(){},'Function'],[new Error(),'Error'],[Error.prototype,'Object'],[new Date(0),'Date']])if(f.call(pair[0])!=='[object '+pair[1]+']')throw 'fallback';if(probes)throw 'coercion probe';
 "#);}
 
 #[test]
