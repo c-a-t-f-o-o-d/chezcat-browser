@@ -7988,9 +7988,9 @@ impl Runtime {
         host: &mut dyn Host,
     ) -> Result<LoopIterator, Fault> {
         if !of {
-            if let Value::Object(id) = &source {
-                if self.object(*id)?.proxy.is_some() {
-                    return Ok(LoopIterator::ProxyKeys(prototypes::ProxyForIn::new(*id)));
+            if let Some(object) = Ordinary::from_value(&source) {
+                if self.for_in_has_proxy(object)? {
+                    return Ok(LoopIterator::ProxyKeys(prototypes::ProxyForIn::new(object)));
                 }
             }
             let keys = self.for_in_keys(&source, host)?;
