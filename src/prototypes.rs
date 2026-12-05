@@ -531,6 +531,8 @@ impl Runtime {
             "substr",
             "concat",
             "repeat",
+            "padStart",
+            "padEnd",
             "charAt",
             "at",
             "charCodeAt",
