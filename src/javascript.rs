@@ -4401,6 +4401,7 @@ impl Reference {
 
 enum LoopIterator {
     Keys(Value, std::vec::IntoIter<StringKey>),
+    ProxyKeys(prototypes::ProxyForIn),
     Values(iterator_protocol::Record),
 }
 
@@ -7987,6 +7988,11 @@ impl Runtime {
         host: &mut dyn Host,
     ) -> Result<LoopIterator, Fault> {
         if !of {
+            if let Value::Object(id) = &source {
+                if self.object(*id)?.proxy.is_some() {
+                    return Ok(LoopIterator::ProxyKeys(prototypes::ProxyForIn::new(*id)));
+                }
+            }
             let keys = self.for_in_keys(&source, host)?;
             return Ok(LoopIterator::Keys(source, keys.into_iter()));
         }
@@ -8004,7 +8010,7 @@ impl Runtime {
         host: &mut dyn Host,
     ) -> Result<T, Fault> {
         match iterator {
-            LoopIterator::Keys(_, _) => completion,
+            LoopIterator::Keys(_, _) | LoopIterator::ProxyKeys(_) => completion,
             LoopIterator::Values(iterator) => self.iterator_close(iterator, completion, host),
         }
     }
@@ -8016,6 +8022,7 @@ impl Runtime {
     ) -> Result<Option<Value>, Fault> {
         self.step()?;
         match iterator {
+            LoopIterator::ProxyKeys(state) => self.proxy_for_in_next(state, host),
             LoopIterator::Keys(source, keys) => {
                 for name in keys {
                     self.step()?;

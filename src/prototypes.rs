@@ -13,6 +13,17 @@ use super::{
 };
 use std::collections::HashSet;
 
+pub(super) struct ProxyForIn {
+    object: Option<Ordinary>,
+    keys: Option<std::vec::IntoIter<StringKey>>,
+    visited: HashSet<StringKey>,
+}
+impl ProxyForIn {
+    pub(super) fn new(proxy: usize) -> Self {
+        Self { object: Some(Ordinary::Object(proxy)), keys: None, visited: HashSet::new() }
+    }
+}
+
 enum DescriptorTarget {
     Ordinary(Ordinary),
     GlobalBinding,
@@ -50,6 +61,53 @@ impl PropertyDescriptor {
 }
 
 impl Runtime {
+    // https://262.ecma-international.org/17.0/#sec-%foriniteratorprototype%.next
+    // The enclosing loop retains its existing transient-collection inhibition.
+    // Query each descriptor only when reached, and the prototype after its keys.
+    pub(super) fn proxy_for_in_next(&mut self, state: &mut ProxyForIn, host: &mut dyn Host) -> Result<Option<Value>, Fault> {
+        while let Some(object) = state.object {
+            self.step()?;
+            let id = self.ordinary_id(object)?;
+            if state.keys.is_none() {
+                let keys = if self.object(id)?.proxy.is_some() {
+                    self.with_proxy_operation(id, &Value::Object(id), None, |runtime, target, handler| {
+                        runtime.proxy_enumeration_string_keys(target, handler, host)
+                    })?
+                } else { self.inspection_own_string_keys(&Value::Object(id), host)? };
+                state.keys = Some(keys.into_iter());
+            }
+            for key in state.keys.as_mut().expect("object key snapshot") {
+                self.step()?;
+                self.work(key.byte_len())?;
+                if state.visited.contains(&key) { continue; }
+                let enumerable = if self.object(id)?.proxy.is_some() {
+                    self.with_proxy_operation(id, &Value::Object(id), None, |runtime, target, handler| {
+                        runtime.proxy_descriptor_forward(handler, "getOwnPropertyDescriptor", host)?;
+                        Ok(runtime.stored_descriptor_property(target, &key.clone().into_property_key()).map(|property| property.enumerable))
+                    })?
+                } else {
+                    match &key {
+                        StringKey::Scalar(name) => if self.owns_property(id, name)? {
+                            Some(self.own_enumerable(id, name)?)
+                        } else { None },
+                        StringKey::Units(units) => self.objects[id].properties.get_units(units).map(|property| property.enumerable),
+                    }
+                };
+                let Some(enumerable) = enumerable else { continue; };
+                if state.visited.len() >= self.limits.heap.object_properties {
+                    return Err(Fault::new(format!("for-in enumeration limit reached ({} keys).", self.limits.heap.object_properties)));
+                }
+                self.work_as(self.limits.capacity.property_bytes, super::WorkKind::PropertyEnumeration)?;
+                state.visited.try_reserve(1).map_err(|_| Fault::new("for-in visited-key reservation failed."))?;
+                state.visited.insert(key.clone());
+                if enumerable { return Ok(Some(key.into_value())); }
+            }
+            state.object = self.prototype_with_host(object, &Value::Object(id), host)?;
+            state.keys = None;
+        }
+        Ok(None)
+    }
+
     pub(super) fn initialize_prototype_roots(&mut self) -> Result<(), Fault> {
         self.object_prototype = Some(self.new_object(None)?);
         let Value::Function(function) = self.native_function(Builtin::EmptyFunction, "")? else {

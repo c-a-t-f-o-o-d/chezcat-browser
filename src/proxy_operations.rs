@@ -66,6 +66,10 @@ mod proxy_json_stringify_tests;
 #[path = "proxy_json_reviver_tests.rs"]
 mod proxy_json_reviver_tests;
 
+#[cfg(test)]
+#[path = "proxy_for_in_tests.rs"]
+mod proxy_for_in_tests;
+
 impl Runtime {
     // https://262.ecma-international.org/17.0/#sec-proxy-object-internal-methods-and-internal-slots-ownpropertykeys
     pub(super) fn reflect_proxy_own_keys(&mut self, proxy: usize, host: &mut dyn Host) -> Result<Value, Fault> {
@@ -486,7 +490,6 @@ mod tests {
             )
             .unwrap();
         for (expression, operation) in [
-            ("for(var key in p){}", "ownKeys"),
             ("Object.hasOwn(p,'x')", "getOwnPropertyDescriptor"),
             (
                 "Object.prototype.propertyIsEnumerable.call(p,k)",
@@ -517,6 +520,8 @@ mod tests {
         }
         runtime.begin_job();
         runtime.execute(r#"
+            var caught;try{for(var key in p)throw 'unexpected enumeration body';}catch(e){caught=e;}
+            if(caught!=='unsupported trap was invoked')throw 'for-in ownKeys abrupt completion';
             for(var query of [Object.getOwnPropertyNames,Object.getOwnPropertySymbols,Object.keys,Object.values,Object.entries,Object.getOwnPropertyDescriptors]){
                 var caught;try{query(p);}catch(e){caught=e;}
                 if(caught!=='unsupported trap was invoked')throw 'callable key filtering abrupt completion';
