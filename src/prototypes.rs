@@ -2923,10 +2923,13 @@ impl Runtime {
                 }
                 _ => false,
             };
-            if Ordinary::from_value(&this).is_some() || tagged_host {
+            let primitive = matches!(&this, Value::Bool(_) | Value::Number(_) | Value::BigInt(_)
+                | Value::String(_) | Value::StringUnits(_) | Value::Symbol(_));
+            if Ordinary::from_value(&this).is_some() || tagged_host || primitive {
                 if let Value::Host(handle)=this {self.validate_native_access(handle,host)?;}
                 if let Some(key) = self.symbol_to_string_tag {
                     let receiver = self.copy_value(&this)?;
+                    let receiver = if primitive { self.box_primitive(receiver)? } else { receiver };
                     match self.get_symbol_property(receiver, key, host)? {
                         Value::String(tag) => {
                             self.work(tag.len())?;
