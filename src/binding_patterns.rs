@@ -644,6 +644,9 @@ impl Runtime {
             }
         } else if let Some(ordinary) = Ordinary::from_value(value) {
             let source = self.ordinary_id(ordinary)?;
+            if self.object(source)?.proxy.is_some() {
+                return self.copy_proxy_data_properties(object, source, excluded, host);
+            }
             let keys = self.own_string_keys(source, false)?;
             let symbols = self.own_symbol_keys(source, false)?;
             if keys.len().saturating_add(symbols.len()) > self.limits.heap.object_properties {
