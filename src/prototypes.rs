@@ -98,7 +98,7 @@ impl Runtime {
             Builtin::TreeWalker(operation) => operation.arity(),
             Builtin::NodeIterator(operation) => operation.arity(),
             Builtin::EmptyFunction | Builtin::ThrowTypeError => 0,
-            Builtin::Proxy | Builtin::RegExp | Builtin::ParseInt | Builtin::JsonParse | Builtin::ReflectGet => 2,
+            Builtin::Proxy | Builtin::RegExp | Builtin::ParseInt | Builtin::JsonParse | Builtin::ReflectGet | Builtin::ReflectHas => 2,
             Builtin::JsonStringify | Builtin::ReflectSet => 3,
             Builtin::BigIntWidth(_) => 2,
             Builtin::Math("random") => 0,
