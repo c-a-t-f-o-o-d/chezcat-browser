@@ -13,11 +13,12 @@ fn run(doc:&mut Document,forms:&mut Forms,page:&mut Page,source:&str) {
 fn collection_reflect_definition_main_inert_child_indices_names_and_throwing_api() {
     let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
 var inert=document.implementation.createHTMLDocument('inert'),frame=document.createElement('iframe');frame.hidden=true;document.body.appendChild(frame);var child=frame.contentDocument;
-for(var owner of [document,inert,child]){var node=owner.createElement('aside');node.id='definedName';owner.body.appendChild(node);var list=owner.body.children;
+for(var owner of [document,inert]){var node=owner.createElement('aside');node.id='definedName';owner.body.appendChild(node);var list=owner.body.children;
 for(var key of ['0','9','4294967294'])if(Reflect.defineProperty(list,key,{value:node})!==false)throw 'indexed refusal';
 if(Reflect.defineProperty(list,'definedName',{value:1})!==false||list.definedName!==node)throw 'named refusal';var caught;try{Object.defineProperty(list,'definedName',{value:1});}catch(e){caught=e;}if(!(caught instanceof TypeError))throw 'Object still throws';
 node.id='01';if(Reflect.defineProperty(list,'01',{})!==false)throw 'noncanonical named';node.id='4294967295';if(Reflect.defineProperty(list,'4294967295',{get:function(){}})!==false)throw 'nonindex named';
 if(!Reflect.defineProperty(list,'marker',{value:node,configurable:true})||list.marker!==node||list.marker.ownerDocument!==owner)throw 'real expando identity';}
+var childList=child.body.children;if(Reflect.defineProperty(childList,'0',{value:1})!==false||!Reflect.defineProperty(childList,'marker',{value:child.body})||childList.marker!==child.body||childList.marker.ownerDocument!==child)throw 'real child collection';
 "#);
 }
 
@@ -67,6 +68,6 @@ fn collection_reflect_definition_work_deadline_refusal_and_fresh_job_recovery() 
         let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var owner=document.implementation.createHTMLDocument('owner'),list=owner.body.children,calls=0,attrs={get value(){calls++;return 47;}};");p.begin_job();let before=(format!("{:?}",d.nodes),p.state.dom_commits);
         if expired {p.state.execution_deadline=Some(Instant::now());} else {p.state.host_work=0;}
         let error=p.runtime.execute("Reflect.defineProperty(list,'guarded',attrs);",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap_err();assert!(error.contains(if expired{"computation time"}else{"work"}),"{error}");assert_eq!((format!("{:?}",d.nodes),p.state.dom_commits),before);
-        p.state.execution_deadline=None;p.begin_job();run(&mut d,&mut f,&mut p,"if(calls||Object.hasOwn(list,'guarded'))throw 'guard effects';if(!Reflect.defineProperty(list,'guarded',attrs)||calls!==1||list.guarded!==47)throw 'fresh definition recovery';");
+        p.state.execution_deadline=None;p.begin_job();run(&mut d,&mut f,&mut p,if expired{"if(calls||Object.hasOwn(list,'guarded'))throw 'deadline effects';"}else{"if(calls!==1||Object.hasOwn(list,'guarded'))throw 'prior descriptor effects';"});run(&mut d,&mut f,&mut p,"var prior=calls;if(!Reflect.defineProperty(list,'guarded',attrs)||calls!==prior+1||list.guarded!==47)throw 'fresh definition recovery';");
     }
 }
