@@ -2,6 +2,18 @@
 use super::*;
 
 #[test]
+fn reflect_has_native_membership_getter_free_and_actual_child_origin(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var list=document.body.childNodes,collection=document.body.children,data=document.getElementById('target').dataset;data.ready='';
+var reads=0;Object.defineProperty(NodeList.prototype,'presenceProbe',{configurable:true,get:function(){reads++;throw 'getter';}});
+if(!Reflect.has(list,0)||Reflect.has(list,99)||!Reflect.has(list,'item')||!Reflect.has(list,'presenceProbe')||!Reflect.has(collection,'target')||!Reflect.has(data,'ready')||Reflect.has(data,'missing')||reads)throw 'native presence';delete NodeList.prototype.presenceProbe;
+var frame=document.createElement('iframe');frame.hidden=true;document.body.appendChild(frame);var w=frame.contentWindow,query=w.Function('list','return Reflect.has(list,0);');if(!query(list))throw 'child presence';
+"#);
+ p.set_location(&crate::navigation::address("https://foreign-node-list.test/source",&crate::navigation::Location::home()).unwrap());p.begin_job();let before=(format!("{:?}",d.nodes),p.state.dom_commits);let error=p.runtime.execute("query(list);",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap_err();assert!(error.contains("origin")||error.contains("Security"),"{error}");assert_eq!((format!("{:?}",d.nodes),p.state.dom_commits),before);
+ p.set_location(&crate::navigation::address("https://node-item.test/source",&crate::navigation::Location::home()).unwrap());p.begin_job();run(&mut d,&mut f,&mut p,"if(!query(list)||reads)throw 'native presence recovery';");
+}
+
+#[test]
 fn reflect_prototype_native_identity_and_actual_child_origin(){
  let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
 var list=document.body.childNodes,collection=document.body.children;

@@ -16,6 +16,10 @@ mod extensibility_tests;
 #[path = "reflect_prototype_tests.rs"]
 mod prototype_tests;
 
+#[cfg(test)]
+#[path = "reflect_has_tests.rs"]
+mod has_tests;
+
 impl Runtime {
     pub(super) fn initialize_reflect(&mut self) -> Result<(), Fault> {
         let object = self.new_object(None)?;
@@ -25,6 +29,7 @@ impl Runtime {
         self.prototype_method(object, "isExtensible", Builtin::ReflectIsExtensible)?;
         self.prototype_method(object, "preventExtensions", Builtin::ReflectPreventExtensions)?;
         self.prototype_method(object, "getPrototypeOf", Builtin::ReflectGetPrototypeOf)?;
+        self.prototype_method(object, "has", Builtin::ReflectHas)?;
         let tag = self
             .symbol_to_string_tag
             .expect("initialized well-known symbols");
@@ -42,6 +47,16 @@ impl Runtime {
             false,
         )?;
         Ok(())
+    }
+
+    pub(super) fn reflect_has(&mut self,args:&[Value],host:&mut dyn Host)->Result<Value,Fault> {
+        let target=args.first().unwrap_or(&Value::Undefined);
+        if !matches!(target,Value::Object(_)|Value::Function(_)|Value::Host(_)) {
+            return Err(Fault::exception("TypeError","Reflect.has requires an object target."));
+        }
+        let target=self.copy_value(target)?;
+        let key=self.copy_value(args.get(1).unwrap_or(&Value::Undefined))?;
+        self.has_property_value(key,target,host)
     }
 
     pub(super) fn reflect_get_prototype_of(&mut self,args:&[Value],host:&mut dyn Host)->Result<Value,Fault> {
