@@ -99,7 +99,7 @@ impl Runtime {
             Builtin::NodeIterator(operation) => operation.arity(),
             Builtin::EmptyFunction | Builtin::ThrowTypeError => 0,
             Builtin::Proxy | Builtin::RegExp | Builtin::ParseInt | Builtin::JsonParse | Builtin::ReflectGet | Builtin::ReflectHas | Builtin::ReflectDeleteProperty => 2,
-            Builtin::JsonStringify | Builtin::ReflectSet => 3,
+            Builtin::JsonStringify | Builtin::ReflectSet | Builtin::ReflectApply => 3,
             Builtin::BigIntWidth(_) => 2,
             Builtin::Math("random") => 0,
             Builtin::Math("atan2" | "hypot" | "imul" | "max" | "min" | "pow") => 2,
