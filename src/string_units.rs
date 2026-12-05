@@ -148,18 +148,14 @@ impl Runtime {
             }
             return Ok(Value::Bool(true));
         }
-        let limit=self.limits.capacity.string_bytes;
-        let mut bytes=0usize;
-        for code in char::decode_utf16(units.iter().copied()) {
-            self.step()?;
-            bytes=bytes.saturating_add(code.unwrap_or(char::REPLACEMENT_CHARACTER).len_utf8());
-            if bytes>limit{return Err(size_error(limit));}
-        }
-        self.work_as(bytes,WorkKind::ConversionOutput)?;
-        let mut text=String::new();
-        text.try_reserve_exact(bytes).map_err(|_|Fault::new("String storage allocation failed."))?;
-        text.extend(char::decode_utf16(units.iter().copied()).map(|c|c.unwrap_or(char::REPLACEMENT_CHARACTER)));
-        self.checked_value(Value::String(text))
+        let repaired=char::decode_utf16(units.iter().copied()).flat_map(|code|{
+            let mut buffer=[0;2];
+            let count=code.unwrap_or(char::REPLACEMENT_CHARACTER).encode_utf16(&mut buffer).len();
+            buffer.into_iter().take(count)
+        });
+        // Repair preserves the UTF-16 length. Reuse checked output admission,
+        // allocation, execution checkpoints and temporary-workspace refunds.
+        self.string_units_output(repaired,units.len(),units.len().saturating_mul(2),"String well-formed repair")
     }
 
     pub(super) fn string_from_units(&mut self, units: &[u16]) -> Result<Value, Fault> {
