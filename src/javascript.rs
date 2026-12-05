@@ -6431,8 +6431,8 @@ impl Runtime {
         Ok(())
     }
 
-    fn error_text(&mut self, id: usize, host: &mut dyn Host) -> Result<Value, Fault> {
-        let name = self.get_property_with_host(id, "name", host)?;
+    fn error_text(&mut self, receiver: &Value, host: &mut dyn Host) -> Result<Value, Fault> {
+        let name = self.read_property(receiver, "name", host)?;
         let name = if matches!(name, Value::Undefined) {
             "Error".into()
         } else {
@@ -6440,7 +6440,7 @@ impl Runtime {
         };
         // Name conversion can mutate message or throw. Observe that before
         // reading the message, as Error.prototype.toString requires.
-        let message = self.get_property_with_host(id, "message", host)?;
+        let message = self.read_property(receiver, "message", host)?;
         let message = if matches!(message, Value::Undefined) {
             String::new()
         } else {
@@ -10772,7 +10772,7 @@ impl Runtime {
                 return self.array_method(id, method, args, host);
             }
             return if method == "toString" && self.object(id)?.error_name.is_some() {
-                self.error_text(id, host)
+                self.error_text(&Value::Object(id), host)
             } else if method == "toString" {
                 Ok(Value::String("[object Object]".into()))
             } else {
@@ -14894,3 +14894,7 @@ mod output_reset_interface;
 
 #[path="param_metadata_interface.rs"]
 pub(crate) mod param_metadata_interface;
+
+#[cfg(test)]
+#[path = "error_format_receiver_tests.rs"]
+mod error_format_receiver_tests;
