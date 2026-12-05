@@ -1267,6 +1267,36 @@ impl Runtime {
         Ok(Value::Object(descriptor))
     }
 
+    // Only ordinary endpoints are admitted by the Proxy constructor. A live
+    // nullish trap forwards the already converted descriptor; the target's
+    // existing definition machinery retains all compatibility checks.
+    fn define_proxy_property_forwarded(
+        &mut self,
+        proxy: usize,
+        key: PropertyKey,
+        descriptor: PropertyDescriptor,
+        host: &mut dyn Host,
+    ) -> Result<(), Fault> {
+        self.with_proxy_operation(proxy, &Value::Undefined, None, |runtime, target, handler| {
+            if let PropertyKey::Symbol(symbol) = &key {
+                runtime.push_transient_value(&Value::Symbol(*symbol))?;
+            }
+            if let Some(value) = &descriptor.value {
+                runtime.push_transient_value(value)?;
+            }
+            for function in [descriptor.get.flatten(), descriptor.set.flatten()].into_iter().flatten() {
+                runtime.push_transient_value(&Value::Function(function))?;
+            }
+            runtime.proxy_descriptor_forward(handler, "defineProperty", host)?;
+            match key {
+                PropertyKey::String(name) => runtime.define_data_property(
+                    Ordinary::Object(target), name, descriptor, host,
+                ),
+                key => runtime.define_stored_property(target, key, descriptor),
+            }
+        })
+    }
+
     fn define_symbol_data_property(
         &mut self,
         target: &Value,
@@ -1278,7 +1308,9 @@ impl Runtime {
             Fault::new("Symbol properties of this native object are not implemented.")
         })?;
         let id = self.ordinary_id(object)?;
-        self.reject_unsupported_proxy_operation(id, "defineProperty")?;
+        if self.object(id)?.proxy.is_some() {
+            return self.define_proxy_property_forwarded(id, PropertyKey::Symbol(key), descriptor, host);
+        }
         self.define_stored_property(id, PropertyKey::Symbol(key), descriptor)
     }
 
@@ -1294,7 +1326,9 @@ impl Runtime {
             Fault::new("UTF-16 properties of this native object are not implemented.")
         })?;
         let id = self.ordinary_id(object)?;
-        self.reject_unsupported_proxy_operation(id, "defineProperty")?;
+        if self.object(id)?.proxy.is_some() {
+            return self.define_proxy_property_forwarded(id, PropertyKey::StringUnits(units), descriptor, host);
+        }
         if let Value::Host(handle)=target {
             if host.named_units_prototype_first(*handle) && !self.owns_units_property(id,&units)?
                 && self.native_named_units_supported(*handle,&units,host)? {
@@ -1577,7 +1611,9 @@ impl Runtime {
     ) -> Result<(), Fault> {
         self.property_name(&name)?;
         let id = self.ordinary_id(object)?;
-        self.reject_unsupported_proxy_operation(id, "defineProperty")?;
+        if self.object(id)?.proxy.is_some() {
+            return self.define_proxy_property_forwarded(id, PropertyKey::String(name), descriptor, host);
+        }
         if let Some(index) = self.string_object_index(id, &name) {
             let mut compatible = !descriptor.is_accessor()
                 && descriptor.enumerable != Some(false)
