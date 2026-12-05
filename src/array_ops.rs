@@ -524,6 +524,24 @@ impl Runtime {
         separator: &Value,
         host: &mut dyn Host,
     ) -> Result<Value, Fault> {
+        self.array_like_join_ordinary(Ordinary::Object(id), length, separator, host)
+    }
+    pub(super) fn array_like_join_function(
+        &mut self,
+        function: usize,
+        length: usize,
+        separator: &Value,
+        host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
+        self.array_like_join_ordinary(Ordinary::Function(function), length, separator, host)
+    }
+    fn array_like_join_ordinary(
+        &mut self,
+        receiver: Ordinary,
+        length: usize,
+        separator: &Value,
+        host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
         let mut output = JoinOutput::new();
         let result = (|| {
             for index in 0..length {
@@ -531,7 +549,10 @@ impl Runtime {
                 if index != 0 {
                     output.append(self, separator)?;
                 }
-                let value = self.get_property_with_host(id, &index.to_string(), host)?;
+                let value = match receiver {
+                    Ordinary::Object(id) => self.get_property_with_host(id, &index.to_string(), host)?,
+                    Ordinary::Function(id) => self.get_ordinary_property_with_host(Ordinary::Function(id), &index.to_string(), host)?,
+                };
                 if !matches!(value, Value::Null | Value::Undefined) {
                     let text = Self::array_join_primitive(self.primitive_with_hint(value, true, host)?)?;
                     output.append(self, &text)?;
