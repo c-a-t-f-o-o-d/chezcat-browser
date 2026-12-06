@@ -380,6 +380,9 @@ mod string_replacement;
 #[cfg(test)]
 #[path = "array_concat_object_tests.rs"]
 mod array_concat_object_tests;
+#[cfg(test)]
+#[path = "array_flat_species_tests.rs"]
+mod array_flat_species_tests;
 #[path = "array_map_filter_species.rs"]
 mod array_map_filter_species;
 #[cfg(test)]
