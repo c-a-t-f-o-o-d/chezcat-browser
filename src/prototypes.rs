@@ -3333,7 +3333,7 @@ impl Runtime {
                 if method == "toSorted" && !matches!(&this, Value::Object(_) | Value::Host(_)) {
                     return self.array_to_sorted_nonarray_receiver(this, args, host);
                 }
-                if method == "toSpliced" && !matches!(&this, Value::Object(_) | Value::Host(_)) {
+                if method == "toSpliced" && (!matches!(&this, Value::Object(_) | Value::Host(_)) || matches!(&this, Value::Object(id) if self.object(*id)?.proxy.is_some())) {
                     return self.array_to_spliced_nonarray_receiver(this, args, host);
                 }
                 if method == "with" && (!matches!(&this, Value::Object(_) | Value::Host(_)) || matches!(&this, Value::Object(id) if self.object(*id)?.proxy.is_some())) {
@@ -3826,7 +3826,7 @@ mod tests {
                     if(Object.hasOwn(object,'inherited')||Object.hasOwn(object,inherited)||Object.hasOwn(object,'absent')||reads)throw 'inherited or getter';
                     let bare=Object.create(null);bare.key=1;
                     if(!Object.hasOwn(bare,'key')||Object.hasOwn(bare,'hasOwnProperty'))throw 'null prototype';
-                    if(!Object.hasOwn('😀',0)||!Object.hasOwn('😀',1)||!Object.hasOwn('😀','length')||Object.hasOwn('😀',2)||Object.hasOwn('😀','charAt'))throw 'string own keys';
+                    if(!Object.hasOwn('ðŸ˜€',0)||!Object.hasOwn('ðŸ˜€',1)||!Object.hasOwn('ðŸ˜€','length')||Object.hasOwn('ðŸ˜€',2)||Object.hasOwn('ðŸ˜€','charAt'))throw 'string own keys';
                     if(Object.hasOwn(7,'toString')||Object.hasOwn(false,'valueOf')||Object.hasOwn(key,'description'))throw 'primitive own keys';
                     let array=Array(2);array[1]=undefined;
                     if(Object.hasOwn(array,0)||!Object.hasOwn(array,1)||!Object.hasOwn(array,'length'))throw 'array holes';
@@ -3878,7 +3878,7 @@ mod tests {
             if(text.length!==expected.length)throw 'unit count';
             for(let i=0;i<expected.length;i++)if(text.charCodeAt(i)!==expected[i])throw 'ToUint16';
             text=String.fromCharCode(0x41,0x3A9,0xD7FF,0xE000,0xFFFF);
-            if(text.charAt(0)!=='A'||text.charAt(1)!=='Ω'||text.charCodeAt(2)!==0xD7FF||text.charCodeAt(3)!==0xE000||text.charCodeAt(4)!==0xFFFF)throw 'BMP';
+            if(text.charAt(0)!=='A'||text.charAt(1)!=='Î©'||text.charCodeAt(2)!==0xD7FF||text.charCodeAt(3)!==0xE000||text.charCodeAt(4)!==0xFFFF)throw 'BMP';
             text=String.fromCharCode(0xD83D,0xDE00,0xD834,0xDD1E,0xDBFF,0xDFFF);
             if(text.length!==6||text.codePointAt(0)!==0x1F600||text.codePointAt(2)!==0x1D11E||text.codePointAt(4)!==0x10FFFF)throw 'surrogate pairs';
             if(String.fromCharCode(0x1F600).charCodeAt(0)!==0xF600)throw 'not fromCodePoint';

@@ -2412,7 +2412,7 @@ fn push_token(
 fn compact_token_records_preserve_byte_offsets_newlines_and_capacity() {
     let capacity = limits::Capacities { tokens: 3, ..limits::REGRESSION_CAPACITIES };
     let mut regexp_work = limits::BROWSER.regexp_work;
-    let tokens = tokenize_with_capacity("'é'\n;1", &mut regexp_work, capacity).unwrap();
+    let tokens = tokenize_with_capacity("'Ã©'\n;1", &mut regexp_work, capacity).unwrap();
     let spans: Vec<_> = tokens.iter().map(|t| (t.at(), t.end(), t.newline())).collect();
     assert_eq!(spans, [(0, 4, false), (5, 6, true), (6, 7, false), (7, 7, false)]);
     assert!(tokens.capacity() <= capacity.tokens + 1);
@@ -11458,7 +11458,7 @@ try{native.submit(test.record('shadow argument'));}catch(e){test.record(e.name);
     fn diagnostics_mark_the_actual_token_with_a_bounded_utf8_source_excerpt() {
         let (mut runtime, mut host) = test_runtime();
         let error = runtime
-            .execute("var s='é';\nfunction f(x {return x;}", &mut host)
+            .execute("var s='Ã©';\nfunction f(x {return x;}", &mut host)
             .unwrap_err();
         assert!(error.contains("line 2, column 14: Expected"), "{error}");
         assert!(error.contains("[here]{return x;}"), "{error}");
@@ -12485,7 +12485,7 @@ caught;
         ] {
             runtime.begin_job();
             let value = runtime
-                .string_character("Aé😀Z", method, &[Value::Number(position)])
+                .string_character("AÃ©ðŸ˜€Z", method, &[Value::Number(position)])
                 .unwrap();
             assert_eq!(value.to_number(), expected, "{method}({position})");
             assert_eq!(runtime.job_usage().1, charged);
@@ -12494,7 +12494,7 @@ caught;
         runtime.begin_job();
         runtime.copy_bytes = 2;
         let error = runtime
-            .string_character("Aé😀Z", "charCodeAt", &[Value::Number(1.0)])
+            .string_character("AÃ©ðŸ˜€Z", "charCodeAt", &[Value::Number(1.0)])
             .unwrap_err();
         assert!(error.exception.is_none());
         assert!(error.display().contains("String/copy work limit"));
@@ -12516,7 +12516,7 @@ caught;
             for method in ["charAt", "charCodeAt", "codePointAt"] {
                 runtime.begin_job();
                 let result = runtime
-                    .string_character("😀", method, &[Value::Number(position)])
+                    .string_character("ðŸ˜€", method, &[Value::Number(position)])
                     .unwrap();
                 assert_eq!(runtime.job_usage().1, 0, "{method}({position})");
                 match method {
@@ -12531,7 +12531,7 @@ caught;
             runtime.begin_job();
             assert_eq!(
                 runtime
-                    .string_character("😀", "charAt", &[Value::Number(position)])
+                    .string_character("ðŸ˜€", "charAt", &[Value::Number(position)])
                     .unwrap()
                     .to_text(),
                 ""
@@ -12541,7 +12541,7 @@ caught;
         for (position, expected) in [(0.0, 0xd83d), (1.0, 0xde00)] {
             runtime.begin_job();
             let value = runtime
-                .string_character("😀", "charAt", &[Value::Number(position)])
+                .string_character("ðŸ˜€", "charAt", &[Value::Number(position)])
                 .unwrap();
             assert!(matches!(value, Value::StringUnits(units) if units == [expected]));
         }
@@ -12581,7 +12581,7 @@ caught;
         ] {
             runtime.begin_job();
             let unit = runtime
-                .string_scalar_at("Aé😀Z", index)
+                .string_scalar_at("AÃ©ðŸ˜€Z", index)
                 .unwrap()
                 .map(|(character, offset)| {
                     let mut buffer = [0; 2];
@@ -12624,7 +12624,7 @@ caught;
                 )
             }
         }
-        for text in ["", "A", "ABCD", "éΩ中", "😀", "Aé😀Z", "\0\u{0800}Z"] {
+        for text in ["", "A", "ABCD", "Ã©Î©ä¸­", "ðŸ˜€", "AÃ©ðŸ˜€Z", "\0\u{0800}Z"] {
             for index in [0, 1, 2, 3, 4, 7, text.len(), text.len() + 1] {
                 let property = index.to_string();
                 let receiver = Value::String(text.into());
@@ -12693,7 +12693,7 @@ caught;
     #[test]
     fn string_index_scan_and_result_charges_precede_success() {
         let mut runtime = Runtime::for_test();
-        let receiver = Value::String("Aé😀Z".into());
+        let receiver = Value::String("AÃ©ðŸ˜€Z".into());
         for (property, budget) in [("0", 0), ("0", 1), ("0", 2), ("1", 2), ("1", 4)] {
             runtime.begin_job();
             runtime.copy_bytes = budget;
@@ -12794,21 +12794,21 @@ caught;
         let mut host = TestHost::default();
         runtime.begin_job();
         runtime.execute(
-            "var seen=0,tail=0;Promise.resolve().then(function(){seen='😀'[0].charCodeAt(0);});Promise.resolve().then(function(){tail++;});",
+            "var seen=0,tail=0;Promise.resolve().then(function(){seen='ðŸ˜€'[0].charCodeAt(0);});Promise.resolve().then(function(){tail++;});",
             &mut host,
         ).unwrap();
         runtime.microtask_checkpoint(&mut host).unwrap();
         assert_eq!(runtime.execute("seen===55357&&tail===1;", &mut host).unwrap().to_text(), "true");
         runtime.begin_job();
         runtime.execute(
-            "var caught=0,target={};tail=0;Promise.resolve().then(function(){try{target['😀'[0]]=1;}catch(e){caught++;}finally{caught+=10;}});Promise.resolve().then(function(){tail++;});",
+            "var caught=0,target={};tail=0;Promise.resolve().then(function(){try{target['ðŸ˜€'[0]]=1;}catch(e){caught++;}finally{caught+=10;}});Promise.resolve().then(function(){tail++;});",
             &mut host,
         ).unwrap();
         assert!(runtime.microtask_checkpoint(&mut host).unwrap().is_empty());
-        assert_eq!(runtime.execute("caught===10&&tail===1&&target['😀'[0]]===1&&target['\\ufffd']===undefined;", &mut host).unwrap().to_text(), "true");
+        assert_eq!(runtime.execute("caught===10&&tail===1&&target['ðŸ˜€'[0]]===1&&target['\\ufffd']===undefined;", &mut host).unwrap().to_text(), "true");
         runtime.begin_job();
         runtime.execute(
-            "caught=0;tail=0;Promise.resolve().then(function(){try{encodeURIComponent('😀'[0]);}catch(e){caught++;}finally{caught+=10;}});Promise.resolve().then(function(){tail++;});",
+            "caught=0;tail=0;Promise.resolve().then(function(){try{encodeURIComponent('ðŸ˜€'[0]);}catch(e){caught++;}finally{caught+=10;}});Promise.resolve().then(function(){tail++;});",
             &mut host,
         ).unwrap();
         assert!(runtime.microtask_checkpoint(&mut host).unwrap().is_empty());
@@ -12822,7 +12822,7 @@ caught;
         assert_eq!((runtime.eval_depth, runtime.call_depth), (0, 0));
         runtime.begin_job();
         assert_eq!(runtime.execute("caught+tail;", &mut host).unwrap().to_number(), 0.0);
-        assert_eq!(runtime.execute("'😀'.codePointAt(0);", &mut host).unwrap().to_number(), 128512.0);
+        assert_eq!(runtime.execute("'ðŸ˜€'.codePointAt(0);", &mut host).unwrap().to_number(), 128512.0);
     }
 
     #[test]
@@ -12842,9 +12842,9 @@ var checks=[
 'abc'.slice(-2)==='bc', 'abc'.slice(2,1)==='', 'abc'.substring(2,1)==='b',
 'abc'.substring(-2,2)==='ab', 'abc'.slice(0,undefined)==='abc',
 'abc'.charAt(1)==='b', 'abc'.charAt(9)==='', 'abc'.charCodeAt(1)===98,
-isNaN('abc'.charCodeAt(9)), '😀'.charCodeAt(0)===55357,
-'😀'.codePointAt(0)===128512, '😀'.codePointAt(1)===56832,
-'😀'.codePointAt(2)===undefined, '😀x'.slice(2)==='x'
+isNaN('abc'.charCodeAt(9)), 'ðŸ˜€'.charCodeAt(0)===55357,
+'ðŸ˜€'.codePointAt(0)===128512, 'ðŸ˜€'.codePointAt(1)===56832,
+'ðŸ˜€'.codePointAt(2)===undefined, 'ðŸ˜€x'.slice(2)==='x'
 ];
 for(var i=0;i<checks.length;i++)if(!checks[i])throw ('String check '+i);
 var separator=/,/g;separator.lastIndex=2;
@@ -12855,7 +12855,7 @@ var separator=/,/g;separator.lastIndex=2;
         );
         let (mut runtime, mut host) = test_runtime();
         assert_eq!(runtime
-            .execute("var halves='😀'.split('');halves.length===2&&halves[0].charCodeAt(0)===55357&&halves[1].charCodeAt(0)===56832;", &mut host)
+            .execute("var halves='ðŸ˜€'.split('');halves.length===2&&halves[0].charCodeAt(0)===55357&&halves[1].charCodeAt(0)===56832;", &mut host)
             .unwrap().to_text(), "true");
         runtime.begin_job();
         let input = format!("'{}'.split('');", "x".repeat(MAX_ARRAY_LENGTH + 1));
@@ -14076,8 +14076,8 @@ if(errors!==6)throw 'quantifier syntax';'brace-ok';
     #[test]
     fn uri_decoding_is_strict_and_sequence_expressions_preserve_order() {
         assert_eq!(
-            result("decodeURIComponent(encodeURIComponent('a b/é😀'))"),
-            "a b/é😀"
+            result("decodeURIComponent(encodeURIComponent('a b/Ã©ðŸ˜€'))"),
+            "a b/Ã©ðŸ˜€"
         );
         assert_eq!(result("decodeURI('%2f%3F%20%25')"), "%2f%3F %");
         assert_eq!(result("let invalid=['%','%GG','%C0%AF','%ED%A0%80','%F4%90%80%80'];let n=0;for(let i=0;i<invalid.length;i++){try{decodeURIComponent(invalid[i]);}catch(e){if(e.name==='URIError')n++;}}n;"), "5");
@@ -14199,14 +14199,14 @@ if(errors!==6)throw 'quantifier syntax';'brace-ok';
             "true"
         );
         assert_eq!(result("let n=1; // line\n n\n ++n; /* block\n */ n;"), "2");
-        assert_eq!(result("'a\\\nb' + '\\uD83D\\uDE00';"), "ab😀");
+        assert_eq!(result("'a\\\nb' + '\\uD83D\\uDE00';"), "abðŸ˜€");
     }
 
     #[test]
     fn primitive_builtins_and_utf16_string_positions() {
         assert_eq!(result("String(Number(' 0x20 ')) + ':' + Boolean('') + ':' + parseInt(' -ffrest',16) + ':' + parseFloat('1.5e+rest');"), "32:false:-255:1.5");
         assert_eq!(
-            result("'😀a😀'.length+':'+ '😀a😀'.indexOf('a') + ':' + '😀a😀'.indexOf('😀',1);"),
+            result("'ðŸ˜€aðŸ˜€'.length+':'+ 'ðŸ˜€aðŸ˜€'.indexOf('a') + ':' + 'ðŸ˜€aðŸ˜€'.indexOf('ðŸ˜€',1);"),
             "5:2:3"
         );
         assert_eq!(result("'abc'.endsWith('c',undefined) && 'abc'.endsWith('b',2) && 'abc'.startsWith('b',1) && 'abc'.includes('',99);"), "true");
@@ -15074,6 +15074,9 @@ mod array_shift_unshift_proxy_tests;
 #[cfg(test)]
 #[path = "array_copy_proxy_tests.rs"]
 mod array_copy_proxy_tests;
+#[cfg(test)]
+#[path = "array_to_spliced_proxy_tests.rs"]
+mod array_to_spliced_proxy_tests;
 #[path = "array_find_function.rs"]
 mod array_find_function;
 #[cfg(test)]

@@ -12,6 +12,7 @@ html,body{margin:0;background:white}#go{position:absolute;left:20px;top:20px;wid
 </style></head><body><button id=go>Query</button><input id=neighbor value=seed><p id=out>Waiting</p><a id=stable href=#destination>Go</a><div id=destination></div><script>
 document.getElementById('go').onclick=function(e){
  if(!e.isTrusted)throw 'native input';
+ var spliceCopyTarget={0:'native',1:'input',length:2},spliceCopyProxy=new Proxy(spliceCopyTarget,{});if(Array.prototype.toSpliced.call(spliceCopyProxy,1,1,'paint').join(' ')!=='native paint'||spliceCopyTarget[1]!=='input'||spliceCopyTarget.length!==2)throw 'Proxy toSpliced native input';
  var copyTarget={0:'native',1:'input',length:2},copyProxy=new Proxy(copyTarget,{});if(Array.prototype.toReversed.call(copyProxy).join(' ')!=='input native'||Array.prototype.with.call(copyProxy,1,'paint').join(' ')!=='native paint'||copyTarget[1]!=='input')throw 'Proxy copying native input';
  var queueTarget={0:'old',length:1},queueProxy=new Proxy(queueTarget,{});if(Array.prototype.unshift.call(queueProxy,'new')!==2||Array.prototype.shift.call(queueProxy)!=='new'||Array.prototype.shift.call(queueProxy)!=='old'||queueTarget.length!==0)throw 'Proxy shift/unshift native input';
  var stackTarget={length:0},stackProxy=new Proxy(stackTarget,{});if(Array.prototype.push.call(stackProxy,'native','input')!==2||Array.prototype.pop.call(stackProxy)!=='input'||Array.prototype.pop.call(stackProxy)!=='native'||stackTarget.length!==0)throw 'Proxy pop/push native input';
@@ -44,7 +45,7 @@ document.getElementById('go').onclick=function(e){
     let(x,y)=(rect.x+rect.width/2,app.content_top()+rect.y+rect.height/2-app.scroll);
     app.pointer_down(x,y,false);app.pointer_up(x,y);
     assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",app.scripting.as_ref().unwrap().report());
-    assert_eq!(app.document.title,"legacy query delivered��");
+    assert_eq!(app.document.title,"legacy query deliveredï¿½ï¿½");
     let rect=app.page.border_rects[node(&app,"out")].unwrap();assert_eq!((rect.x,rect.y,rect.width,rect.height),(20,100,300,40));
     let after=app.draw();assert_ne!(before,after.pixels);
     let top=(app.content_top()+100-app.scroll)as usize;
