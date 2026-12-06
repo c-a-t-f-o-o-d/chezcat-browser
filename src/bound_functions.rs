@@ -136,7 +136,8 @@ impl Runtime {
         mut index: usize,
         args: &[Value],
         bind_receiver: bool,
-    ) -> Result<(usize, Vec<Value>, Value), Fault> {
+        mut new_target: Option<usize>,
+    ) -> Result<(usize, Vec<Value>, Value, Option<usize>), Fault> {
         if args.len() > self.limits.capacity.arguments {
             return Err(Fault::new(format!("Call argument limit reached ({}).", self.limits.capacity.arguments)));
         }
@@ -174,9 +175,12 @@ impl Runtime {
             if bind_receiver {
                 receiver = bound.receiver.clone();
             }
+            // Bound [[Construct]] substitutes at every layer, including an
+            // explicitly selected intermediate bound newTarget. Calls pass None.
+            if new_target == Some(index) { new_target = Some(bound.target); }
             index = bound.target;
         }
-        Ok((index, arguments, receiver))
+        Ok((index, arguments, receiver, new_target))
     }
 }
 

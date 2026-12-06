@@ -16,6 +16,8 @@ fn number_construct_derived_custom_and_bound_targets_keep_real_number_data() {
     succeeds(r#"
 class Derived extends Number{}var d=new Derived('17');
 if(Object.getPrototypeOf(d)!==Derived.prototype||!(d instanceof Derived)||!(d instanceof Number)||d.valueOf()!==17)throw 'derived brand';
+class Explicit extends Number{constructor(v){super(v);this.extra=19;}}var explicit=new Explicit(18);
+if(Object.getPrototypeOf(explicit)!==Explicit.prototype||explicit.valueOf()!==18||explicit.extra!==19)throw 'explicit super';
 function Other(){}Other.prototype={label:'custom'};var n=Reflect.construct(Number,['23'],Other);
 if(Object.getPrototypeOf(n)!==Other.prototype||Number.prototype.valueOf.call(n)!==23||Object.prototype.toString.call(n)!=='[object Number]'||Object.getOwnPropertyNames(n).length)throw 'custom brand';
 n.extra=31;Object.setPrototypeOf(n,null);if(n.extra!==31||Number.prototype.valueOf.call(n)!==23)throw 'stable slot';
@@ -84,8 +86,29 @@ fn number_construct_resource_refusal_restores_roots_and_fresh_job_recovers() {
     let limit=runtime.limits.heap.objects;runtime.limits.heap.objects=runtime.objects.len();
     let error=runtime.construct_value_with_target(number.clone(),&[Value::Number(73.0)],Some(target),&mut NoHost).unwrap_err();
     assert!(error.message.contains("Object identity limit"),"{}",error.message);assert!(runtime.transient_registration_is_empty());
-    runtime.limits.heap.objects=limit;runtime.begin_job();
+    runtime.limits.heap.objects=limit;
+    let retained=runtime.limits.heap.retained_values;assert!(runtime.value_bytes>0);
+    runtime.limits.heap.retained_values=runtime.value_bytes-1;
+    let error=runtime.construct_value_with_target(number.clone(),&[Value::Number(73.0)],Some(target),&mut NoHost).unwrap_err();
+    assert!(error.message.contains("Retained value limit"),"{}",error.message);assert!(runtime.transient_registration_is_empty());
+    runtime.limits.heap.retained_values=retained;runtime.begin_job();
     let value=runtime.construct_value_with_target(number,&[Value::Number(73.0)],Some(target),&mut NoHost).unwrap();
     assert!(matches!(runtime.wrapped_data(&value),Some(primitive_wrappers::Data::Number(v)) if *v==73.0));
     assert!(runtime.transient_registration_is_empty());
+}
+
+#[test]
+fn number_construct_intermediate_bound_substitution_and_distinct_target_observation() {
+    succeeds(r#"
+var inner=Number.bind(null,7),outer=inner.bind(null);
+Object.defineProperty(inner,'prototype',{get:function(){throw 'intermediate prototype must not run';}});
+var n=Reflect.construct(outer,[],inner);if(Object.getPrototypeOf(n)!==Number.prototype||n.valueOf()!==7)throw 'intermediate Number substitution';
+var hits=0,p={},Other=(function(){}).bind(null);
+Object.defineProperty(Other,'prototype',{get:function(){hits++;return p;}});
+var distinct=Reflect.construct(outer,[],Other);if(hits!==1||Object.getPrototypeOf(distinct)!==p||Number.prototype.valueOf.call(distinct)!==7)throw 'distinct target observed';
+function Base(a,b,c){this.args=[a,b,c];this.target=new.target;}
+var first=Base.bind(null,11),second=first.bind(null,13);
+Object.defineProperty(first,'prototype',{get:function(){throw 'intermediate script prototype must not run';}});
+var s=Reflect.construct(second,[17],first);if(Object.getPrototypeOf(s)!==Base.prototype||s.target!==Base||s.args.join(',')!=='11,13,17')throw 'script substitution and argument order';
+"#);
 }

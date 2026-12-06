@@ -9025,8 +9025,7 @@ impl Runtime {
         };
         match self.functions.get(index) {
             Some(Function::Bound(_)) => {
-                let (target, arguments, _) = self.bound_arguments(index, args, false)?;
-                let new_target = if new_target == Some(index) { Some(target) } else { new_target };
+                let (target, arguments, _, new_target) = self.bound_arguments(index, args, false, new_target)?;
                 return self.construct_value_with_target(Value::Function(target), &arguments, new_target, host);
             }
             Some(Function::Native(Builtin::Proxy)) => self.new_ordinary_proxy(
@@ -9096,9 +9095,7 @@ impl Runtime {
                 let prototype = self.builtin_instance_prototype(
                     new_target, |runtime| runtime.number_prototype.map(Ordinary::Object), host,
                 )?;
-                let id = self.new_object(None)?;
-                let Value::Number(value) = value else { unreachable!() };
-                self.objects[id].primitive = Some(primitive_wrappers::Data::Number(value));
+                let Value::Object(id) = self.box_primitive(value)? else { unreachable!() };
                 self.objects[id].prototype = prototype;
                 Ok(Value::Object(id))
             }
@@ -10503,7 +10500,7 @@ impl Runtime {
                 return self.reflect_construct(args, host);
             }
             Some(Function::Bound(_)) => {
-                let (target, arguments, receiver) = self.bound_arguments(index, args, true)?;
+                let (target, arguments, receiver, _) = self.bound_arguments(index, args, true, None)?;
                 return self.call_value(Value::Function(target), &arguments, receiver, host);
             }
             Some(Function::Promise(closure)) => {
