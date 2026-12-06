@@ -1319,7 +1319,16 @@ impl Regex {
         let mut escaped = false;
         for &unit in &parser.units {
             if escaped {
-                source.push(unit);
+                // The preceding backslash is already emitted. A legacy
+                // identity escape of a line terminator must still produce
+                // source that can appear inside a RegExp literal.
+                match unit {
+                    10 => source.push(b'n' as u16),
+                    13 => source.push(b'r' as u16),
+                    0x2028 => source.extend("u2028".encode_utf16()),
+                    0x2029 => source.extend("u2029".encode_utf16()),
+                    _ => source.push(unit),
+                }
                 escaped = false;
                 continue;
             }
@@ -1714,6 +1723,49 @@ impl Regex {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn regexp_source_line_terminators_preserve_backslash_parity_and_matching() {
+        for (line, escaped) in [("\n", "\\n"), ("\r", "\\r"), ("\u{2028}", "\\u2028"), ("\u{2029}", "\\u2029")] {
+            for count in 0..=4 {
+                let pattern = format!("^{}{}$", "\\".repeat(count), line);
+                let expected = format!("^{}{}$", "\\".repeat(count - count % 2), escaped);
+                let input: Vec<_> = format!("{}{}", "\\".repeat(count / 2), line).encode_utf16().collect();
+                let mut budget = 100_000;
+                let regex = Regex::compile(&pattern, "", &mut budget).unwrap();
+                assert_eq!(regex.source, expected, "{pattern:?}");
+                assert!(regex.source.encode_utf16().all(|unit| !super::line(u32::from(unit))));
+                assert!(regex.find(&input, 0, false, &mut budget).unwrap().is_some());
+                let copy = Regex::compile(&regex.source, "", &mut budget).unwrap();
+                assert_eq!(copy.source, regex.source);
+                assert!(copy.find(&input, 0, false, &mut budget).unwrap().is_some());
+            }
+            let pattern = format!("[\\{}]", line);
+            let mut budget = 100_000;
+            let regex = Regex::compile(&pattern, "", &mut budget).unwrap();
+            assert_eq!(regex.source, format!("[{escaped}]"));
+            assert!(regex.find(&line.encode_utf16().collect::<Vec<_>>(), 0, false, &mut budget).unwrap().is_some());
+            for flags in ["u", "v"] {
+                assert!(matches!(Regex::compile(&pattern, flags, &mut budget), Err(Error::Syntax(_))));
+            }
+        }
+    }
+
+    #[test]
+    fn regexp_source_line_terminators_keep_raw_units_and_existing_escapes() {
+        let mut budget = 100_000;
+        let regex = Regex::compile_units(&[92, 10, 0xd800], "", &mut budget).unwrap();
+        assert_eq!(regex.source_units.as_deref(), Some(&[92, 110, 0xd800][..]));
+        let copy = Regex::compile_units(regex.source_units.as_ref().unwrap(), "", &mut budget).unwrap();
+        assert!(copy.find(&[10, 0xd800], 0, false, &mut budget).unwrap().is_some());
+        for pattern in [r"\/", r"\\", r"\n", r"\r", r"\u2028", r"\u2029", "\\\r\n"] {
+            let regex = Regex::compile(pattern, "", &mut budget).unwrap();
+            assert!(regex.source.encode_utf16().all(|unit| !super::line(u32::from(unit))));
+            let copy = Regex::compile(&regex.source, "", &mut budget).unwrap();
+            assert_eq!(regex.source, copy.source);
+        }
+        assert!(matches!(Regex::compile("\\\n", "", &mut 0), Err(Error::Limit(_))));
+    }
 
     #[test]
     fn named_capture_alternatives_resolve_to_the_participating_group() {

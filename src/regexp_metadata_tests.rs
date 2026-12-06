@@ -80,3 +80,33 @@ fn regexp_metadata_native_impostor_and_source_copy_refusal_recover() {
     let error=r.regexp_metadata("source",receiver.clone()).unwrap_err();assert!(error.exception.is_none());assert!(error.message.contains("String/copy work limit"),"{}",error.message);
     assert!(r.transient_registration_is_empty());r.begin_job();assert_eq!(r.regexp_metadata("source",receiver).unwrap().to_text(),"long_source");assert!(r.transient_registration_is_empty());
 }
+
+#[test]
+fn regexp_source_line_terminators_round_trip_through_native_getter_and_literal() {
+    // Only this literal round-trip fixture authorizes dynamic compilation.
+    // All native access remains forbidden, as in the other metadata tests.
+    struct LiteralHost(usize);
+    impl Host for LiteralHost {
+        fn allow_eval(&mut self) -> Result<bool, String> { self.0 += 1; Ok(true) }
+        fn get(&mut self, _: u32, _: &str) -> Result<Value, String> { panic!("unexpected native read") }
+        fn set(&mut self, _: u32, _: &str, _: Value) -> Result<(), String> { panic!("unexpected native write") }
+        fn call(&mut self, _: u32, _: &str, _: &[Value]) -> Result<Value, String> { panic!("unexpected native call") }
+    }
+    let mut runtime = Runtime::for_test();
+    let mut host = LiteralHost(0);
+    let value = runtime.execute(r#"
+var lines=['\n','\r','\u2028','\u2029'],escapes=['\\n','\\r','\\u2028','\\u2029'];
+for(var i=0;i<lines.length;i++){
+ var r=new RegExp('\\'+lines[i],'g'),source=r.source;
+ if(source!==escapes[i]||r.toString()!=='/'+escapes[i]+'/g')throw 'literal-safe source';
+ var literal=Function('return /'+source+'/g;')(),copy=new RegExp(source,'g');
+ if(!r.test(lines[i])||!literal.test(lines[i])||!copy.test(lines[i]))throw 'roundtrip match';
+ var cls=new RegExp('[\\'+lines[i]+']');if(cls.source!=='['+escapes[i]+']'||!cls.test(lines[i]))throw 'class';
+ for(var flag of ['u','v']){var refused=false;try{new RegExp('\\'+lines[i],flag);}catch(e){refused=e.name==='SyntaxError';}if(!refused)throw 'unicode identity escape';}
+}
+var mixed=new RegExp('\\\r\n');if(mixed.source!=='\\r\\n'||!mixed.test('\r\n'))throw 'CRLF';
+'ok';"#, &mut host).unwrap();
+    assert_eq!(value.to_text(), "ok");
+    assert_eq!(host.0, 4);
+    assert!(runtime.transient_registration_is_empty());
+}
