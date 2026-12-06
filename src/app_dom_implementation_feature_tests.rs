@@ -12,6 +12,7 @@ html,body{margin:0;background:white}#go{position:absolute;left:20px;top:20px;wid
 </style></head><body><button id=go>Query</button><input id=neighbor value=seed><p id=out>Waiting</p><a id=stable href=#destination>Go</a><div id=destination></div><script>
 document.getElementById('go').onclick=function(e){
  if(!e.isTrusted)throw 'native input';
+ var joinProxy=new Proxy({0:'native',1:'input',length:2},{});if(Array.prototype.join.call(joinProxy,' ')!=='native input')throw 'Proxy join native input';
  var sortTarget={0:3,1:1,length:2},sortProxy=new Proxy(sortTarget,{});if(Array.prototype.sort.call(sortProxy,function(a,b){return a-b;})!==sortProxy||sortTarget[0]!==1||sortTarget[1]!==3||sortTarget.length!==2)throw 'Proxy sort native input';
  var sortCopyTarget={0:3,1:1,length:2},sortCopyProxy=new Proxy(sortCopyTarget,{}),sortCopy=Array.prototype.toSorted.call(sortCopyProxy,function(a,b){return a-b;});if(sortCopy.join(',')!=='1,3'||sortCopyTarget[0]!==3||sortCopyTarget.length!==2)throw 'Proxy toSorted native input';
  var spliceCopyTarget={0:'native',1:'input',length:2},spliceCopyProxy=new Proxy(spliceCopyTarget,{});if(Array.prototype.toSpliced.call(spliceCopyProxy,1,1,'paint').join(' ')!=='native paint'||spliceCopyTarget[1]!=='input'||spliceCopyTarget.length!==2)throw 'Proxy toSpliced native input';

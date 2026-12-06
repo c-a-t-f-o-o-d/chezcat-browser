@@ -15095,6 +15095,9 @@ mod array_to_sorted_proxy_tests;
 #[cfg(test)]
 #[path = "array_sort_proxy_tests.rs"]
 mod array_sort_proxy_tests;
+#[cfg(test)]
+#[path = "array_join_proxy_tests.rs"]
+mod array_join_proxy_tests;
 #[path = "array_find_function.rs"]
 mod array_find_function;
 #[cfg(test)]
