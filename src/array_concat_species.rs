@@ -1,9 +1,9 @@
-//! Original Array concat species selection and realm-normalized default creation.
+//! Original checked ArraySpeciesCreate and realm-normalized default creation.
 //! https://262.ecma-international.org/17.0/#sec-arrayspeciescreate
 use super::{Builtin, Fault, Function, Host, Runtime, Value};
 impl Runtime {
-    pub(super) fn array_concat_species_target(&mut self, source: &Value, host: &mut dyn Host) -> Result<Value, Fault> {
-        if !self.proxy_checked_is_array(source)? { return Ok(Value::Object(self.new_object(Some(0))?)); }
+    pub(super) fn array_species_create(&mut self, source: &Value, length: usize, host: &mut dyn Host) -> Result<Value, Fault> {
+        if !self.proxy_checked_is_array(source)? { return Ok(Value::Object(self.new_object(Some(length))?)); }
         let marker = self.root_marker();
         let result = (|| {
             let mut constructor = self.read_property(source, "constructor", host)?;
@@ -25,11 +25,11 @@ impl Runtime {
                 self.push_transient_value(&constructor)?;
                 if matches!(constructor, Value::Null) { constructor = Value::Undefined; }
             }
-            if matches!(constructor, Value::Undefined) { return Ok(Value::Object(self.new_object(Some(0))?)); }
+            if matches!(constructor, Value::Undefined) { return Ok(Value::Object(self.new_object(Some(length))?)); }
             if !self.from_constructor(&constructor)? {
-                return Err(Fault::exception("TypeError", "Array concat species must be a constructor."));
+                return Err(Fault::exception("TypeError", "Array species must be a constructor."));
             }
-            let target = self.construct_value(constructor, &[Value::Number(0.0)], host)?;
+            let target = self.construct_value(constructor, &[Value::Number(length as f64)], host)?;
             self.ordinary_required(&target)?;
             Ok(target)
         })();
