@@ -1,4 +1,4 @@
-//! Original primitive and Function receivers for borrowed Array searches.
+//! Original native, primitive and Function receivers for borrowed Array searches.
 //! https://262.ecma-international.org/17.0/index.html#sec-array.prototype.includes
 //! https://262.ecma-international.org/17.0/index.html#sec-array.prototype.indexof
 //! https://262.ecma-international.org/17.0/index.html#sec-array.prototype.lastindexof
@@ -12,14 +12,14 @@ impl Runtime {
         if matches!(this, Value::Null | Value::Undefined) {
             return Err(Fault::exception("TypeError", "Array search requires a non-null receiver."));
         }
-        let receiver = if matches!(&this, Value::Function(_) | Value::Object(_)) { this } else { self.box_primitive(this)? };
+        let receiver = if matches!(&this, Value::Function(_) | Value::Object(_) | Value::Host(_)) { this } else { self.box_primitive(this)? };
         let marker = self.root_marker();
         let result = (|| {
             self.push_transient_value(&receiver)?;
             let includes = method == "includes";
             let reverse = method == "lastIndexOf";
             let missing = if includes { Value::Bool(false) } else { Value::Number(-1.0) };
-            let length = self.binary_source_length(&receiver, host)?;
+            let length = self.array_copy_source_length(&receiver, host)?;
             if length > self.limits.heap.array_length {
                 return Err(Fault::new(format!("Array-like length limit reached ({}).", self.limits.heap.array_length)));
             }
@@ -36,7 +36,7 @@ impl Runtime {
                 self.step()?;
                 let name = index.to_string();
                 if includes || matches!(self.has_property_value(Value::String(name.clone()), receiver.clone(), host)?, Value::Bool(true)) {
-                    let value = self.read_property(&receiver, &name, host)?;
+                    let value = self.array_copy_source_get(&receiver, &name, host)?;
                     self.work(value.bytes().saturating_add(needle.bytes()))?;
                     let equal = match (needle, &value) {
                         (Value::String(a), Value::StringUnits(b)) | (Value::StringUnits(b), Value::String(a)) => a.encode_utf16().eq(b.iter().copied()),
