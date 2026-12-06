@@ -3369,7 +3369,7 @@ impl Runtime {
                 if method == "copyWithin" && !matches!(&this, Value::Object(_) | Value::Function(_) | Value::Host(_)) {
                     return self.array_copywithin_primitive_receiver(this, args, host);
                 }
-                if method == "copyWithin" && matches!(&this, Value::Function(_)) {
+                if method == "copyWithin" && (matches!(&this, Value::Function(_)) || matches!(&this, Value::Object(id) if self.object(*id)?.proxy.is_some())) {
                     return self.array_copywithin_function_receiver(this, args, host);
                 }
                 if method == "reverse" && !matches!(&this, Value::Object(_) | Value::Function(_) | Value::Host(_)) {
