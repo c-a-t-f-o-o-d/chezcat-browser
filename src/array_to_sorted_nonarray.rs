@@ -1,4 +1,4 @@
-//! Original Function, primitive and ordinary-Proxy admission for borrowed Array.prototype.toSorted.
+//! Original ordinary, native, Function, primitive and Proxy admission for borrowed Array.prototype.toSorted.
 //! https://262.ecma-international.org/17.0/#sec-array.prototype.tosorted
 use super::{Fault, Host, Runtime, Value};
 
@@ -23,8 +23,8 @@ impl Runtime {
             if length > self.limits.heap.array_length {
                 return Err(Fault::new(format!("Array-like length limit reached ({}).", self.limits.heap.array_length)));
             }
-            // Allocate the callee Array before indexed reads. Its dense own
-            // values also retain every collected object during comparisons.
+            // Allocate the callee Array before indexed reads. Root collected
+            // references separately, then store each sorted output property once.
             let output = self.new_object(Some(length))?;
             let array = Value::Object(output);
             self.push_transient_value(&array)?;
@@ -34,8 +34,7 @@ impl Runtime {
             for index in 0..length {
                 let value = self.array_copy_source_get(&source, &index.to_string(), host)?;
                 self.work(8usize.saturating_add(value.bytes()))?;
-                let stored = self.copy_value(&value)?;
-                self.set_property(output, index.to_string(), stored)?;
+                self.push_transient_value(&value)?;
                 values.push(value);
             }
             self.sort_native_values(&mut values, comparator, false, host)?;

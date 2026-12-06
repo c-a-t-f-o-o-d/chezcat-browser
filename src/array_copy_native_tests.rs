@@ -183,3 +183,20 @@ fn array_copy_native_sorted_callee_realm_and_comparator_validation_before_access
     host.allowed=true;host.length=Value::Number(4294967296.0);r.begin_job();
     r.execute("var caught=undefined;try{ChildSorted.call(native);}catch(e){caught=e;}if(!(caught instanceof ChildRangeError)||caught instanceof RangeError)throw 'callee ArrayCreate';",&mut host).unwrap();assert_eq!(host.reads,["length"]);assert_eq!(r.active_realm,None);assert_eq!(r.native_access_caller,None);assert!(r.transient_registration_is_empty());
 }
+
+#[test]
+fn array_copy_native_sorted_retained_payload_exact_fit_and_short_recovery() {
+    for short in [false,true] {
+        let mut r=runtime();let mut host=Native {values:[Value::String("z".into()),Value::String("a".repeat(1024)),Value::Undefined],..Native::default()};
+        let expected=host.values.iter().map(Value::bytes).sum::<usize>()+3;
+        let before=r.value_bytes;let limit=r.limits.heap.retained_values;
+        r.limits.heap.retained_values=before+expected-usize::from(short);r.begin_job();
+        let result=r.array_to_sorted_nonarray_receiver(Value::Host(1234),&[],&mut host);
+        assert_eq!(host.reads,["length","0","1","2"]);assert!(r.transient_registration_is_empty());
+        if short {let error=result.unwrap_err();assert!(error.exception.is_none());assert!(error.message.contains("Retained value limit"),"{error:?}");}
+        else {let Value::Object(id)=result.unwrap() else {panic!("expected Array")};assert_eq!(r.get_property(id,"0").unwrap().to_text(),"a".repeat(1024));assert_eq!(r.get_property(id,"1").unwrap().to_text(),"z");assert_eq!(r.value_bytes,before+expected);}
+        r.limits.heap.retained_values=limit;r.begin_job();host.reads.clear();
+        let Value::Object(id)=r.array_to_sorted_nonarray_receiver(Value::Host(1234),&[],&mut host).unwrap() else {panic!("expected recovery Array")};
+        assert_eq!(r.get_property(id,"0").unwrap().to_text(),"a".repeat(1024));assert_eq!(host.reads,["length","0","1","2"]);assert!(r.transient_registration_is_empty());
+    }
+}
