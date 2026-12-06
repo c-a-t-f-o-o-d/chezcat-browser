@@ -12,7 +12,7 @@ impl Runtime {
         let result = (|| {
             self.push_transient_value(&source)?;
             for value in args { self.push_transient_value(value)?; }
-            let array = self.array_concat_species_target(&source, host)?;
+            let array = self.array_species_create(&source, 0, host)?;
             self.push_transient_value(&array)?;
             let key = self.symbol_is_concat_spreadable.ok_or_else(|| Fault::new("Concat spreadability key is unavailable."))?;
             let mut at = 0usize;
