@@ -21,8 +21,11 @@ impl Runtime {
                 return Err(Fault::exception("TypeError", "Array callback must be callable."));
             }
             self.push_transient_value(callback)?;
-            let receiver = self.copy_value(args.get(1).unwrap_or(&Value::Undefined))?;
-            self.push_transient_value(&receiver)?;
+            let this_arg = args.get(1).unwrap_or(&Value::Undefined);
+            self.push_transient_value(this_arg)?;
+            // Keep the existing Function copy contract. Native receivers copy
+            // thisArg only for an actual callback, charging every such copy.
+            let receiver = if matches!(&source, Value::Host(_)) { None } else { Some(self.copy_value(this_arg)?) };
             for index in 0..length {
                 self.step()?;
                 let name = index.to_string();
@@ -32,7 +35,8 @@ impl Runtime {
                     // callback's own parameter copies retain their real charges.
                     let value = if matches!(&source, Value::Host(_)) { value } else { self.copy_value(&value)? };
                     let values = [value, Value::Number(index as f64), source.clone()];
-                    if !self.call_value(callback.clone(), &values, receiver.clone(), host)?.truthy() {
+                    let receiver = if let Some(receiver) = &receiver { receiver.clone() } else { self.copy_value(this_arg)? };
+                    if !self.call_value(callback.clone(), &values, receiver, host)?.truthy() {
                         return Ok(Value::Bool(false));
                     }
                 }
