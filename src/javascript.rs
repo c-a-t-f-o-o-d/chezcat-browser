@@ -410,6 +410,9 @@ mod array_visitors_proxy_tests;
 #[cfg(test)]
 #[path = "array_reduce_proxy_tests.rs"]
 mod array_reduce_proxy_tests;
+#[cfg(test)]
+#[path = "array_search_proxy_tests.rs"]
+mod array_search_proxy_tests;
 #[path = "array_slice_species.rs"]
 mod array_slice_species;
 #[cfg(test)]
@@ -7302,6 +7305,9 @@ impl Runtime {
         }
         if matches!(method, "reduce" | "reduceRight") && self.object(id)?.proxy.is_some() {
             return self.array_reduce_nonarray_receiver(Value::Object(id), method, args, host);
+        }
+        if matches!(method, "includes" | "indexOf" | "lastIndexOf") && self.object(id)?.proxy.is_some() {
+            return self.array_search_non_array_receiver(Value::Object(id), method, args, host);
         }
         let length = self.array_like_length(id, host)?;
         match method {
