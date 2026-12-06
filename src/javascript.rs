@@ -15100,6 +15100,9 @@ mod array_to_spliced_proxy_tests;
 #[path = "array_copy_length_order_tests.rs"]
 mod array_copy_length_order_tests;
 #[cfg(test)]
+#[path = "array_copy_native_tests.rs"]
+mod array_copy_native_tests;
+#[cfg(test)]
 #[path = "array_to_sorted_proxy_tests.rs"]
 mod array_to_sorted_proxy_tests;
 #[cfg(test)]

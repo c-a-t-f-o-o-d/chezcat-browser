@@ -7,12 +7,12 @@ impl Runtime {
         if matches!(this, Value::Null | Value::Undefined) {
             return Err(Fault::exception("TypeError", "Array with requires a non-null receiver."));
         }
-        let source = if matches!(&this, Value::Function(_) | Value::Object(_)) { this } else { self.box_primitive(this)? };
+        let source = if matches!(&this, Value::Function(_) | Value::Object(_) | Value::Host(_)) { this } else { self.box_primitive(this)? };
         let marker = self.root_marker();
         let result = (|| {
             self.push_transient_value(&source)?;
             for value in args.iter().take(2) { self.push_transient_value(value)?; }
-            let length = self.binary_source_length(&source, host)?;
+            let length = self.array_copy_source_length(&source, host)?;
             let relative = self.binary_integer(args.first(), 0.0, host)?;
             let replacement = if relative < 0.0 { length as f64 + relative } else { relative };
             if replacement < 0.0 || replacement >= length as f64 {
@@ -36,7 +36,7 @@ impl Runtime {
                     let value = if index == replacement {
                         self.copy_value(args.get(1).unwrap_or(&Value::Undefined))?
                     } else {
-                        self.read_property(&source, &index.to_string(), host)?
+                        self.array_copy_source_get(&source, &index.to_string(), host)?
                     };
                     self.push_transient_value(&value)?;
                     self.set_property(output, index.to_string(), value)
