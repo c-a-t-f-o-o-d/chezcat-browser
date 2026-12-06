@@ -12,7 +12,7 @@ impl Runtime {
         if matches!(this, Value::Null | Value::Undefined) {
             return Err(Fault::exception("TypeError", "Array search requires a non-null receiver."));
         }
-        let receiver = if matches!(&this, Value::Function(_)) { this } else { self.box_primitive(this)? };
+        let receiver = if matches!(&this, Value::Function(_) | Value::Object(_)) { this } else { self.box_primitive(this)? };
         let marker = self.root_marker();
         let result = (|| {
             self.push_transient_value(&receiver)?;
