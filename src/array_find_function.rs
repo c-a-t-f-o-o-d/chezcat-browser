@@ -1,11 +1,14 @@
-//! Original Function receivers for borrowed Array predicate searches.
+//! Original Function and ordinary-Proxy receivers for borrowed Array predicate searches.
 //! https://262.ecma-international.org/17.0/index.html#sec-findviapredicate
 use super::{Fault, Host, Runtime, Value};
 
 impl Runtime {
     pub(super) fn array_find_function_receiver(&mut self, this: Value, method: &str, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
-        let Value::Function(function) = this else { return Err(Fault::new("Function predicate search requires a function receiver.")); };
-        let source = Value::Function(function);
+        let source = match this {
+            Value::Function(id) => Value::Function(id),
+            Value::Object(id) if self.object(id)?.proxy.is_some() => Value::Object(id),
+            _ => return Err(Fault::new("Invalid checked predicate search receiver.")),
+        };
         let marker = self.root_marker();
         let result = (|| {
             self.push_transient_value(&source)?;
