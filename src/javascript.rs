@@ -15289,3 +15289,7 @@ mod array_reverse_native_tests;
 #[cfg(test)]
 #[path = "array_fill_native_tests.rs"]
 mod array_fill_native_tests;
+
+#[cfg(test)]
+#[path = "array_copywithin_native_tests.rs"]
+mod array_copywithin_native_tests;
