@@ -12,6 +12,9 @@ html,body{margin:0;background:white}#go{position:absolute;left:20px;top:20px;wid
 </style></head><body><button id=go>Query</button><input id=neighbor value=seed><p id=out>Waiting</p><a id=stable href=#destination>Go</a><div id=destination></div><script>
 document.getElementById('go').onclick=function(e){
  if(!e.isTrusted)throw 'native input';
+ var nativeButtons=document.getElementsByTagName('button'),nativeButton=document.getElementById('go'),nativeOut=document.getElementById('out');
+ var nativeReverse=Array.prototype.toReversed.call(nativeButtons),nativeWith=Array.prototype.with.call(nativeButtons,0,nativeOut),nativeSpliced=Array.prototype.toSpliced.call(nativeButtons,0,1,nativeOut);
+ if(!Array.isArray(nativeReverse)||nativeReverse.length!==1||nativeReverse[0]!==nativeButton||nativeWith.length!==1||nativeWith[0]!==nativeOut||nativeSpliced.length!==1||nativeSpliced[0]!==nativeOut||nativeButtons.length!==1||nativeButtons[0]!==nativeButton)throw 'native collection copying';
  var descriptorProxy=new Proxy({},{getOwnPropertyDescriptor:function(){return {value:'native input',configurable:true};}});var nativeDescriptor=Object.getOwnPropertyDescriptor(descriptorProxy,'input');if(nativeDescriptor.value!=='native input'||nativeDescriptor.writable||!Object.hasOwn(descriptorProxy,'input'))throw 'Proxy own descriptor native input';
  var definitionTarget={},definitionProxy=new Proxy(definitionTarget,{defineProperty:function(t,k,d){return Reflect.defineProperty(t,k,d);}});if(!Reflect.defineProperty(definitionProxy,'caption',{value:'ready',configurable:true})||definitionTarget.caption!=='ready')throw 'Proxy definition native input';
  var joinProxy=new Proxy({0:'native',1:'input',length:2},{});if(Array.prototype.join.call(joinProxy,' ')!=='native input')throw 'Proxy join native input';

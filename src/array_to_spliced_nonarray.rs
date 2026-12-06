@@ -7,12 +7,12 @@ impl Runtime {
         if matches!(this, Value::Null | Value::Undefined) {
             return Err(Fault::exception("TypeError", "Array toSpliced requires a non-null receiver."));
         }
-        let source = if matches!(&this, Value::Function(_) | Value::Object(_)) { this } else { self.box_primitive(this)? };
+        let source = if matches!(&this, Value::Function(_) | Value::Object(_) | Value::Host(_)) { this } else { self.box_primitive(this)? };
         let marker = self.root_marker();
         let result = (|| {
             self.push_transient_value(&source)?;
             for value in args { self.push_transient_value(value)?; }
-            let length = self.binary_source_length(&source, host)?;
+            let length = self.array_copy_source_length(&source, host)?;
             let start = self.binary_relative(args.first(), length, 0, host)?;
             let skip = if args.is_empty() { 0 } else if args.len() == 1 { length - start } else {
                 self.binary_integer(args.get(1), 0.0, host)?.max(0.0).min((length - start) as f64) as usize
