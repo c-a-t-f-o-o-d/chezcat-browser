@@ -3584,13 +3584,13 @@ impl Runtime {
                 if matches!(method, "find" | "findIndex" | "findLast" | "findLastIndex") && !matches!(&this, Value::Object(_) | Value::Function(_) | Value::Host(_)) {
                     return self.array_find_primitive_receiver(this, method, args, host);
                 }
-                if method == "some" && matches!(&this, Value::Function(_)) {
+                if method == "some" && matches!(&this, Value::Function(_) | Value::Host(_)) {
                     return self.array_some_function_receiver(this, args, host);
                 }
                 if method == "some" && !matches!(&this, Value::Object(_) | Value::Function(_) | Value::Host(_)) {
                     return self.array_some_primitive_receiver(this, args, host);
                 }
-                if method == "every" && matches!(&this, Value::Function(_)) {
+                if method == "every" && matches!(&this, Value::Function(_) | Value::Host(_)) {
                     return self.array_every_function_receiver(this, args, host);
                 }
                 if method == "every" && !matches!(&this, Value::Object(_) | Value::Function(_) | Value::Host(_)) {
