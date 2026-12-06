@@ -1734,7 +1734,7 @@ mod tests {
                 let mut budget = 100_000;
                 let regex = Regex::compile(&pattern, "", &mut budget).unwrap();
                 assert_eq!(regex.source, expected, "{pattern:?}");
-                assert!(regex.source.encode_utf16().all(|unit| !line(u32::from(unit))));
+                assert!(regex.source.encode_utf16().all(|unit| !super::line(u32::from(unit))));
                 assert!(regex.find(&input, 0, false, &mut budget).unwrap().is_some());
                 let copy = Regex::compile(&regex.source, "", &mut budget).unwrap();
                 assert_eq!(copy.source, regex.source);
@@ -1760,7 +1760,7 @@ mod tests {
         assert!(copy.find(&[10, 0xd800], 0, false, &mut budget).unwrap().is_some());
         for pattern in [r"\/", r"\\", r"\n", r"\r", r"\u2028", r"\u2029", "\\\r\n"] {
             let regex = Regex::compile(pattern, "", &mut budget).unwrap();
-            assert!(regex.source.encode_utf16().all(|unit| !line(u32::from(unit))));
+            assert!(regex.source.encode_utf16().all(|unit| !super::line(u32::from(unit))));
             let copy = Regex::compile(&regex.source, "", &mut budget).unwrap();
             assert_eq!(regex.source, copy.source);
         }
