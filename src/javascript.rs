@@ -7380,6 +7380,14 @@ impl Runtime {
         if method == "concat" {
             return self.array_concat_receiver(Value::Object(id), args, host);
         }
+        // Copying methods validate their result capacity after argument
+        // conversion. A large source length can still produce a small copy.
+        if method == "toSpliced" {
+            return self.array_to_spliced_nonarray_receiver(Value::Object(id), args, host);
+        }
+        if method == "with" {
+            return self.array_with_nonarray_receiver(Value::Object(id), args, host);
+        }
         if method == "splice" && (self.object(id)?.length.is_some() || self.object(id)?.proxy.is_some()) {
             return self.array_splice_species_receiver(id, args, host);
         }
@@ -15088,6 +15096,9 @@ mod array_copy_proxy_tests;
 #[cfg(test)]
 #[path = "array_to_spliced_proxy_tests.rs"]
 mod array_to_spliced_proxy_tests;
+#[cfg(test)]
+#[path = "array_copy_length_order_tests.rs"]
+mod array_copy_length_order_tests;
 #[cfg(test)]
 #[path = "array_to_sorted_proxy_tests.rs"]
 mod array_to_sorted_proxy_tests;
