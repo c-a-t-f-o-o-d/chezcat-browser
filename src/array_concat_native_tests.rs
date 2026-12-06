@@ -9,10 +9,11 @@ struct Native {
     revoke_has: bool,
     revoke_get: bool,
     mutate: bool,
+    live_tail: bool,
     fail: Option<&'static str>,
 }
 impl Default for Native {
-    fn default() -> Self { Self { events:Vec::new(),callers:Vec::new(),allowed:true,length:3.0,revoke_has:false,revoke_get:false,mutate:false,fail:None } }
+    fn default() -> Self { Self { events:Vec::new(),callers:Vec::new(),allowed:true,length:3.0,revoke_has:false,revoke_get:false,mutate:false,live_tail:false,fail:None } }
 }
 impl Host for Native {
     fn native_access_owner(&self,_:u32)->Option<u32>{Some(77)}
@@ -23,8 +24,8 @@ impl Host for Native {
         if self.fail==Some(name){return Err("Native concat Get failed".into());}
         match name {
             "length"=>Ok(Value::Number(self.length)),
-            "0"=>{if self.revoke_get{self.allowed=false;}if self.mutate{self.length=0.0;}Ok(Value::String("first".into()))},
-            "2"=>Ok(if self.mutate{Value::String("live".into())}else{Value::StringUnits(vec![0xd800])}),
+            "0"=>{if self.revoke_get{self.allowed=false;}if self.mutate{self.length=0.0;self.live_tail=true;}Ok(Value::String("first".into()))},
+            "2"=>Ok(if self.live_tail{Value::String("live".into())}else{Value::StringUnits(vec![0xd800])}),
             _=>panic!("unexpected Get {name}"),
         }
     }
@@ -76,6 +77,11 @@ fn array_concat_native_owner_revocation_at_has_get_and_symbol_callback(){
 }
 #[test]
 fn array_concat_native_foreign_window_and_initial_argument_owner_refused(){
+    let(mut r,mut h)=fixture();
+    r.execute("var seen=0,source=[],constructor={};Object.defineProperty(constructor,Symbol.species,{get:function(){seen++;return Array;}});source.constructor=constructor;var earlier={length:0};Object.defineProperty(earlier,Symbol.isConcatSpreadable,{get:function(){seen++;return true;}});",&mut h).unwrap();
+    h.allowed=false;let e=r.execute("Array.prototype.concat.call(source,earlier,native);",&mut h).unwrap_err();assert!(e.contains("access denied"),"{e}");assert!(h.events.is_empty());assert!(r.transient_registration_is_empty());
+    h.allowed=true;r.begin_job();r.execute("if(seen!==2||source.length!==0)throw 'argument checked out of order';",&mut h).unwrap();
+
     for argument in [false,true]{
         let(mut r,mut h)=fixture();let realm=r.allocate_intrinsic_realm().unwrap();r.window_realms.insert(1234,Some(realm));
         let e=r.execute(if argument{"Array.prototype.concat.call([],native);"}else{"Array.prototype.concat.call(native);"},&mut h).unwrap_err();assert!(e.contains("foreign Window"),"{e}");assert!(h.events.is_empty());assert!(r.transient_registration_is_empty());
