@@ -15285,3 +15285,7 @@ mod array_flat_native_tests;
 #[cfg(test)]
 #[path = "array_reverse_native_tests.rs"]
 mod array_reverse_native_tests;
+
+#[cfg(test)]
+#[path = "array_fill_native_tests.rs"]
+mod array_fill_native_tests;
