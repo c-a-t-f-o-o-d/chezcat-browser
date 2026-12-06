@@ -111,7 +111,6 @@ if(a.getAttribute('href')!=='initial.html'||a.getAttribute('download')!=='origin
         "resource.setAttribute('src','replacement.js');",
         "foreign.setAttribute('href','foreign-replacement.html');",
         "foreign.setAttribute('download','foreign-replacement.bin');",
-        "a.attributes.setNamedItem(unsupportedIncoming);",
     ] {
         let outcome = page.console_eval(&mut doc, &mut forms, source);
         assert_eq!(outcome.errors, 1, "Rejected job: {source}\n{}", page.report());
@@ -131,7 +130,16 @@ if(a.getAttribute('href')!=='initial.html'||a.getAttribute('download')!=='origin
             "if(a.getAttributeNode('href')!==originalHref||originalHref.value!=='initial.html'||originalHref.ownerElement!==a||unsupportedIncoming.ownerElement!==null)throw 'rejected job changed Attr identity';");
         assert_eq!(outcome.errors, 0, "{}", page.report());
     }
-    assert_eq!(refused, 6);
+    assert_eq!(refused, 5);
+    // NamedNodeMap mutation is supported. Preserve the original refusal jobs
+    // above and independently verify successful attachment and replacement.
+    let outcome = page.console_eval(&mut doc, &mut forms, r#"
+unsupportedIncoming.value='named-map.html';
+if(a.attributes.setNamedItem(unsupportedIncoming)!==originalHref||unsupportedIncoming.ownerElement!==a||originalHref.ownerElement!==null||a.getAttribute('href')!=='named-map.html')throw 'named map attachment';
+if(a.attributes.setNamedItem(originalHref)!==unsupportedIncoming||originalHref.ownerElement!==a||unsupportedIncoming.ownerElement!==null||a.getAttribute('href')!=='initial.html')throw 'named map replacement restores original identity';
+if(a.getAttributeNS('urn:anchor-metadata','href')!=='metadata-href'||a.getAttributeNS(null,'HREF')!=='uppercase-metadata')throw 'named map namespace isolation';
+"#);
+    assert_eq!(outcome.errors, 0, "{}", page.report());
     assert_eq!(doc.attr(node(&doc, "a"), "href"), Some("initial.html"));
     assert_eq!(doc.attr(node(&doc, "foreign"), "href"), Some("foreign.html"));
     assert_eq!(doc.attr(node(&doc, "foreign"), "download"), Some("foreign.bin"));

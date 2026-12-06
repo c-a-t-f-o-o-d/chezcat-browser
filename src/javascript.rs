@@ -14779,10 +14779,22 @@ if(errors!==6)throw 'quantifier syntax';'brace-ok';
             "let text='{}';for(var n=0;n<1000;n++)text.toUpperCase();",
             "b".repeat(16_000)
         );
-        assert!(runtime
-            .execute(&source, &mut host)
-            .unwrap_err()
-            .contains("work limit"));
+        let error = runtime.execute(&source, &mut host).unwrap_err();
+        // Checked uppercase now charges per-unit steps as well as copy work.
+        // Preserve the original workload and its actual first exhausted guard.
+        assert!(error.contains("Execution step limit reached (250000 per job)"), "{error}");
+        runtime.begin_job();
+        assert_eq!(runtime.execute("'ok'.toUpperCase();", &mut host).unwrap().to_text(), "OK");
+
+        // Isolate the copy-work guard using a deliberately smaller fixture
+        // budget; neither the production budget nor the step guard is raised.
+        let (mut runtime, mut host) = test_runtime();
+        runtime.limits.copy_bytes = 128 * 1024;
+        runtime.begin_job();
+        let error = runtime.execute(&source, &mut host).unwrap_err();
+        assert!(error.contains("String/copy work limit reached"), "{error}");
+        runtime.begin_job();
+        assert_eq!(runtime.execute("'ok'.toUpperCase();", &mut host).unwrap().to_text(), "OK");
     }
 
     #[test]

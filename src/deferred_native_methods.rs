@@ -116,10 +116,8 @@ impl Runtime {
     }
 
     fn defer_method(&mut self, owner:usize, name:&str, definition:Definition, enumerable:bool)->Result<(),Fault>{
-        #[cfg(test)]
-        if self.limits.test_entry_arenas && self.deferred_native_methods.len() >= self.limits.capacity.functions {
-            return Err(Fault::new("Deferred native method metadata limit reached (1024)."));
-        }
+        // Pending descriptors consume retained storage/work, not callable slots.
+        // The function arena is charged when an identity is materialized.
         let available = self.limits.heap.retained_values.checked_sub(self.value_bytes)
             .and_then(|bytes| bytes.checked_sub(name.len()))
             .ok_or_else(|| Fault::new("Retained native method storage exhausted."))?;
@@ -546,6 +544,35 @@ mod tests {
         }
         assert_eq!(runtime.functions.len(), after);
         println!("Native surface allocation: bootstrap={before}; pending-data-methods={}; after-observing-all={after}; repeated-read-additions=0.", pending.len());
+    }
+
+    #[test]
+    fn pending_metadata_does_not_consume_callable_slots_or_escape_storage_guards() {
+        let mut runtime = Runtime::for_capacity_test();
+        let owner = runtime.new_object(None).unwrap();
+        let functions = runtime.functions.len();
+        let retained = runtime.value_bytes;
+        for index in 0..=MAX_FUNCTIONS {
+            runtime.prototype_method(owner, &format!("pending{index}"), Builtin::IsNaN).unwrap();
+        }
+        assert!(runtime.deferred_native_methods.len() > MAX_FUNCTIONS);
+        assert_eq!(runtime.functions.len(), functions);
+        assert!(runtime.value_bytes > retained);
+        let metadata = runtime.deferred_native_methods.len();
+        let heap_limit = runtime.limits.heap.retained_values;
+        runtime.limits.heap.retained_values = runtime.value_bytes;
+        let error = runtime.prototype_method(owner, "storageRefused", Builtin::IsNaN).unwrap_err();
+        assert!(error.display().contains("Retained native method storage exhausted"));
+        assert_eq!(runtime.deferred_native_methods.len(), metadata);
+        runtime.limits.heap.retained_values = heap_limit;
+        while runtime.functions.len() < MAX_FUNCTIONS {
+            runtime.native_function(Builtin::IsNaN, "fixture").unwrap();
+        }
+        let error = runtime.own_property(owner, "pending0").unwrap_err();
+        assert!(error.display().contains("Function limit reached"));
+        assert_eq!(runtime.functions.len(), MAX_FUNCTIONS);
+        runtime.begin_job();
+        assert_eq!(runtime.execute("6*7;", &mut NoHost).unwrap().to_number(), 42.0);
     }
 
     #[test]
