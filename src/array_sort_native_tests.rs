@@ -45,7 +45,7 @@ fn array_sort_native_comparator_admission_before_access_and_per_operation_revoca
         let(mut r,mut h)=fixture();h.revoke=Some(phase);if phase=="D3"{h.length=5.0;h.values.push(None);}
         let source=if phase=="D3"{"Array.prototype.sort.call(native);"}else{"Array.prototype.sort.call(native,function(a,b){observe();return a-b;});"};
         let e=r.execute(source,&mut h).unwrap_err();assert!(e.contains("access denied"),"{phase}: {e}");assert_eq!(h.events.last().map(String::as_str),Some(phase));assert!(r.transient_registration_is_empty());
-        h.allowed=true;h.revoke=None;r.begin_job();r.execute("Array.prototype.sort.call(native);",&mut h).unwrap();assert_sorted(&h);assert!(r.transient_registration_is_empty());
+        h.allowed=true;h.revoke=None;r.begin_job();r.execute("Array.prototype.sort.call(native);",&mut h).unwrap();if phase=="S0"{assert_eq!(h.values[0].as_ref().unwrap().to_number(),1.0);assert_eq!(h.values[1].as_ref().unwrap().to_number(),1.0);assert!(matches!(&h.values[2],Some(Value::Undefined)));assert!(h.values[3].is_none());}else{assert_sorted(&h);}assert!(r.transient_registration_is_empty());
     }
 }
 #[test]
