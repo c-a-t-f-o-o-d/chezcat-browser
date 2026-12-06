@@ -12,8 +12,10 @@ or media decoders. Reviewed data and assets retain their provenance and notices.
 
 The current published prerelease is
 [0.83.0-alpha.3](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.83.0-alpha.3),
-from tagged source `526d6ec9c57601f03ab1df2df3374e31e657e4fa`. The tables describe the capabilities included in
-that release and their remaining limitations.
+from tagged source `526d6ec9c57601f03ab1df2df3374e31e657e4fa`. The tables describe
+current integrated source and its remaining limitations. Source changes after
+that tag are not included in the published download; the
+[changelog](../CHANGELOG.md) identifies the versioned changes.
 The [release record](RELEASING.md#current-verified-release) identifies the verified
 download, and [Compatibility](COMPATIBILITY.md) keeps each application result tied
 to the source that was actually measured.
@@ -22,7 +24,7 @@ to the source that was actually measured.
 
 | Area | Supported behavior | Limits |
 | :--- | :--- | :--- |
-| Native shell | Tabs and windows, a new-tab button after the visible tabs, tab-pinned inspectors, guarded primary/middle links, and foreground, background and new-window link actions. | Named contexts, script-opened windows, broader accessibility and locked-desktop presentation remain incomplete. |
+| Native shell | Tabs and windows, a new-tab button after the visible tabs, tab-pinned inspectors, guarded primary/middle links, and foreground, background and new-window link actions. Document scripts, layout and painting run on document workers so native controls and inspectors can receive input during page work; Stop and navigation retain independent cancellation and checked recovery. | One process with worker threads, not a renderer sandbox. Named contexts, script-opened windows, broader accessibility and locked-desktop presentation remain incomplete. |
 | Navigation | HTTP(S) and local files, explicit URL/file intent, encoded address searches, Google/Bing/DuckDuckGo/None providers, and native session navigation. | Live results depend on the response and session. A failed navigation remains distinct from the retained page. |
 | Profile and downloads | Settings, bookmarks, optional history, staged downloads, guarded local roots and memory-only cookies. The address-bar cat-head bookmark control has prominent ears and whiskers, with an outline for an unsaved page and a filled head for a saved page. | No general site storage, service workers or persistent cookies. Ordinary profile/history/download files are not encrypted vaults. |
 | Browser appearance | Settings → Appearance offers System, Sans serif, Serif, Monospace and Original pixel fonts, with a staged preview and Apply/Cancel. Browser controls use matching text, caret and selection metrics; webpages keep their own fonts. | Installed font availability varies. Missing fonts fall back through the existing local font book and original pixel font. No font files are downloaded or bundled. |
@@ -59,6 +61,8 @@ to the source that was actually measured.
 | Area | Supported behavior | Limits |
 | :--- | :--- | :--- |
 | Core JavaScript | Implemented object/prototype operations, functions, classes, symbols, arrays, strings, RegExp, JSON, maps/sets and weak collections, typed storage, Reflect and ordinary Proxy behavior. | Syntax and built-in coverage remain finite; modules remain incomplete. Each family has unimplemented operations and resource bounds; this is not an ECMAScript conformance claim. |
+| Array receivers and results | Supported borrowed operations preserve functions, boxed primitives and ordinary Proxy receivers, live property checks, ordered callbacks and checked writes. Supported concatenation, slicing, mapping, filtering, flattening and splicing honor their implemented spreadability and species paths. | Receiver and operation coverage remains partial. Support for one borrowed method does not establish all Array methods, exotic targets or Proxy behavior. |
+| Built-in collections and utilities | Object and Map grouping, Map/WeakMap insertion helpers, Set composition and relationship methods, exact iterable summation, half-precision rounding, literal RegExp escaping and genuine Error branding are implemented with their checked conversion and failure paths. | These additions do not complete their surrounding built-in families or the full language specification. |
 | Exact strings and JSON | Supported DOMString and language paths distinguish raw UTF-16 from literal replacement characters. JSON parse/stringify preserves exact keys and string data, with supported reviver/replacer behavior and explicit storage/work admission. | Scalar-only native consumers retain their own limits. A successful string or JSON operation does not extend an unrelated interface's grammar. |
 | Promises and async functions | Genuine Promises and jobs support selected async functions/arrows/methods, await expressions and control flow, retaining lexical state, receivers and rejection reasons. Supported generators use a separate suspension path. | Async generators and unimplemented syntax/control-flow forms remain outside the subset. Suspension storage, compilation and execution remain bounded. |
 | Async iteration | Selected for-await-of loops in async functions use a lexical binding and an authored Symbol.asyncIterator, awaiting results and early closure through Promise jobs. | Synchronous iterable fallback, async generators and other binding forms remain incomplete. |

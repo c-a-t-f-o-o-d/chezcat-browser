@@ -15,12 +15,21 @@
 > original gaps and release-time procedures do not override the current roadmap
 > or imply that later source changes are present in an old download.
 
-## Unreleased
+## 0.84.0-alpha.1
 
-- Native tabs run page scripts, layout and document painting on their document
-  worker. Browser controls and inspectors can receive input while page work is
-  running. Stop and navigation use independent cancellation and checked recovery
-  of the committed document; this does not add a separate renderer process.
+Cumulative browser changes since `v0.83.0-alpha.3`, including responsive native
+controls during document processing, browser appearance improvements, and
+expanded native DOM and JavaScript behavior.
+
+### Browser responsiveness and appearance
+
+- Native tabs run document scripts, layout and document painting on a document
+  worker. Browser controls and inspectors can receive input while page work
+  runs. Stop and navigation use independent cancellation, checked document
+  identities and recovery of the committed page.
+- Inspector, resource, media, history, clipboard and password-fill operations
+  follow the document's current owner and reject retired work. Native
+  authentication and vault access remain with browser-owned services.
 - Browser controls use a smoother installed system font by default. Appearance
   settings offer System, Sans serif, Serif, Monospace and Original pixel, with
   staged preview, Apply/Cancel and persisted selection. Text fields, tabs,
@@ -29,6 +38,64 @@
 - The bookmark control now uses a prominent cat head with ears and whiskers.
   Unsaved pages show an outline; saved pages show a filled head with clear facial
   cutouts. Bookmark editing and keyboard shortcuts keep their existing behavior.
+
+### DOM and object reflection
+
+- Expanded native attribute operations, including `Element.toggleAttribute`,
+  checked `NamedNodeMap` setters and removers, and attribute queries in supported
+  initial child documents.
+- Improved ordinary properties and inherited-method enumeration on
+  `DOMImplementation` and `DOMParser`.
+- Expanded live `HTMLCollection` and `NodeList` reflection, exact UTF-16 named
+  property lookup, descriptor and Symbol handling, receiver preservation, and
+  extensibility and integrity behavior.
+- Extended supported Proxy and Reflect operations across descriptors, own keys,
+  prototypes, extensibility, deletion and construction. Added revocable ordinary
+  object proxies and improved supported Proxy behavior in object copying,
+  spread/rest, JSON and `for-in`.
+
+### Array behavior
+
+- Expanded borrowed Array operations on functions, boxed primitive values and
+  other supported non-Array receivers, including searches, callbacks,
+  reductions, iterators, joining, mutation, sorting and copying.
+- Improved ordinary Proxy receivers in supported Array operations, preserving
+  live property checks, read/write/delete traps, sparse elements, callback order
+  and observable partial mutations.
+- Added or corrected `Symbol.isConcatSpreadable` and Array species handling for
+  supported concatenation, slicing, mapping, filtering, flattening and splicing.
+- Added borrowed `toReversed`, `toSorted`, `toSpliced` and `with` behavior for
+  supported Function and primitive receivers. The checked `toReversed` and
+  `with` paths also support ordinary Proxy receivers.
+
+### Language built-ins and exact strings
+
+- Added `Object.groupBy`, `Map.groupBy`, Map and WeakMap `getOrInsert` and
+  `getOrInsertComputed`, and Set union, intersection, difference, symmetric
+  difference and relationship predicates.
+- Added `Math.f16round`, `Math.sumPrecise`, `RegExp.escape` and `Error.isError`.
+  Improved Error and AggregateError message, cause, branding and construction
+  behavior.
+- Expanded exact UTF-16 string handling for relative access, well-formedness
+  checks and repair, raw strings, repetition, padding, trimming, case conversion,
+  predicates, concatenation and splitting.
+- Improved numeric-prefix parsing, URI encoding and decoding, and supported
+  legacy string conversions while preserving ordered conversion, abrupt
+  completion and checked storage behavior.
+
+### Remaining limits
+
+Web-platform coverage remains partial. These changes do not establish complete
+ECMAScript or HTML/CSS conformance, full live-service compatibility or general
+video playback. XML/XHTML byte parsing, native Custom Elements and Shadow DOM,
+broader browser APIs, process isolation and other documented capabilities remain
+incomplete. ChezCat still uses one Windows process with worker threads.
+Historical application measurements retain their original source revisions.
+See [Capabilities](docs/CAPABILITIES.md) and [Compatibility](docs/COMPATIBILITY.md).
+
+The release process identifies the exact tagged source and delivered bytes in
+`publication.json` and `SHA256SUMS`. The [release record](docs/RELEASING.md#current-verified-release)
+identifies the latest verified download.
 
 ## 0.83.0-alpha.3
 

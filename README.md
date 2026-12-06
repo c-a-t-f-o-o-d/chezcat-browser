@@ -93,9 +93,15 @@ The [capability matrix](docs/CAPABILITIES.md) records the supported subsets and
 remaining limitations.
 
 *Published baseline: `0.83.0-alpha.3` · tagged source `526d6ec9c57601f03ab1df2df3374e31e657e4fa`.
-The highlights below are included in this release. Source builds from `main`
-may advance between releases. See the [changelog](CHANGELOG.md)
-for individual updates.*
+The highlights below describe current integrated source, which may advance
+between releases. The [changelog](CHANGELOG.md) identifies changes since the
+verified download.*
+
+Current source keeps native browser controls responsive while document scripts,
+layout and painting run on a document worker. Inspectors can receive input during
+page work, and Stop and navigation retain cancellation and document recovery.
+This uses worker threads in one process; it does not add a renderer sandbox or
+establish complete compatibility with a particular website.
 
 Current source builds also include a smoother system-font default and a clearer
 cat-head bookmark icon. **Settings → Appearance → Browser font** offers System,
