@@ -30,8 +30,8 @@ fn proxy_json_reviver_later_abrupt_keeps_prior_commits_and_marker_identity() { c
 var marker={},t={a:1,b:2},p=new Proxy(t,{ownKeys:function(){return ['a','b'];}}),caught,out='unpublished';try{out=JSON.parse('{"first":0,"branch":null}',function(key,value){if(key==='first')this.branch=p;if(this===p){if(key==='a')return 7;t.effect=11;throw marker;}return value;});}catch(e){caught=e;}if(caught!==marker||out!=='unpublished'||t.a!==7||t.b!==2||t.effect!==11)throw 'partial reviver effects';
 "#); }
 #[test]
-fn proxy_json_reviver_define_guard_and_fresh_root_recovery() {
+fn proxy_json_reviver_define_abrupt_and_fresh_root_recovery() {
     let mut r=Runtime::for_test();r.execute("var own=0,defs=0,t={a:1},h={ownKeys:function(){own++;return ['a'];},defineProperty:function(){defs++;throw 'unexpected';}},p=new Proxy(t,h);function revive(key,value){if(key==='first')this.branch=p;return value;}",&mut NoHost).unwrap();
-    let e=r.execute("JSON.parse('{\"first\":0,\"branch\":null}',revive);",&mut NoHost).unwrap_err();assert!(e.contains("Proxy defineProperty trap is not implemented"),"{e}");assert!(r.transient_registration_is_empty());
-    r.begin_job();r.execute("if(own!==1||defs||t.a!==1)throw 'guard effects';delete h.defineProperty;var out=JSON.parse('{\"first\":0,\"branch\":null}',revive);if(out.branch!==p||own!==2||t.a!==1)throw 'fresh recovery';",&mut NoHost).unwrap();assert!(r.transient_registration_is_empty());
+    let e=r.execute("JSON.parse('{\"first\":0,\"branch\":null}',revive);",&mut NoHost).unwrap_err();assert!(e.contains("unexpected"),"{e}");assert!(r.transient_registration_is_empty());
+    r.begin_job();r.execute("if(own!==1||defs!==1||t.a!==1)throw 'guard effects';delete h.defineProperty;var out=JSON.parse('{\"first\":0,\"branch\":null}',revive);if(out.branch!==p||own!==2||t.a!==1)throw 'fresh recovery';",&mut NoHost).unwrap();assert!(r.transient_registration_is_empty());
 }

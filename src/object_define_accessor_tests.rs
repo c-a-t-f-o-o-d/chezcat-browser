@@ -26,12 +26,12 @@ fn object_define_accessor_closed_frozen_and_key_abrupt_keep_effects() { check(r#
 var g=Object.prototype.__defineGetter__,s=Object.prototype.__defineSetter__,fn=function(){throw 'not invoked';},closed=Object.preventExtensions({}),frozen={};Object.defineProperty(frozen,'x',{value:3,configurable:false});var effects=0,key={toString:function(){effects++;return 'x';}};function rejects(f,o){var caught=false;try{f.call(o,key,fn);}catch(e){if(!(e instanceof TypeError))throw e;caught=true;}if(!caught)throw 'definition refusal';}rejects(g,closed);rejects(s,frozen);if(effects!==2||Object.hasOwn(closed,'x')||frozen.x!==3)throw 'refusal effects';var marker={},o={},bad={toString:function(){effects++;throw marker;}},caught;try{g.call(o,bad,fn);}catch(e){caught=e;}if(caught!==marker||effects!==3||Object.getOwnPropertyNames(o).length)throw 'key abrupt';
 "#); }
 #[test]
-fn object_define_accessor_proxy_forwarding_and_callable_trap_guard() {
+fn object_define_accessor_proxy_forwarding_and_callable_trap() {
     let mut r=Runtime::for_test();r.execute(r#"
 var g=Object.prototype.__defineGetter__,s=Object.prototype.__defineSetter__,log='',target={},a=function(){return 7;},b=function(){throw 'setter not invoked';},h={get defineProperty(){log+='d';return null;}},p=new Proxy(target,h);g.call(p,'x',a);s.call(p,'x',b);var d=Object.getOwnPropertyDescriptor(target,'x');if(log!=='dd'||d.get!==a||d.set!==b)throw 'forwarded pair';var calls=0,blocked={},guarded=new Proxy(blocked, {defineProperty:function(){calls++;return true;}});
 "#,&mut NoHost).unwrap();assert!(r.transient_registration_is_empty());
-    let error=r.execute("g.call(guarded,'y',a);",&mut NoHost).unwrap_err();assert!(error.contains("Proxy defineProperty trap is not implemented"),"{error}");assert!(r.transient_registration_is_empty());
-    r.begin_job();r.execute("if(calls||Object.hasOwn(blocked,'y'))throw 'retained guard effects';g.call(p,'z',a);if(target.z!==7)throw 'forwarding recovery';",&mut NoHost).unwrap();assert!(r.transient_registration_is_empty());
+    r.execute("g.call(guarded,'y',a);",&mut NoHost).unwrap();assert!(r.transient_registration_is_empty());
+    r.begin_job();r.execute("if(calls!==1||Object.hasOwn(blocked,'y'))throw 'callable trap effects';g.call(p,'z',a);if(target.z!==7)throw 'forwarding recovery';",&mut NoHost).unwrap();assert!(r.transient_registration_is_empty());
 }
 #[test]
 fn object_define_accessor_primitive_boxing_pollution_and_fresh_recovery() {
