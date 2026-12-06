@@ -9,14 +9,15 @@ struct Native {
     deny_after_zero: bool,
     mutate_after_zero: bool,
     fail: Option<&'static str>,
+    window_properties: bool,
 }
 impl Default for Native {
     fn default() -> Self {
-        Self { length: Value::Number(3.0), values: [Value::String("first".into()),Value::Undefined,Value::StringUnits(vec![0xd800])], reads: Vec::new(), callers: Vec::new(), allowed: true, deny_after_zero: false, mutate_after_zero: false, fail: None }
+        Self { length: Value::Number(3.0), values: [Value::String("first".into()),Value::Undefined,Value::StringUnits(vec![0xd800])], reads: Vec::new(), callers: Vec::new(), allowed: true, deny_after_zero: false, mutate_after_zero: false, fail: None, window_properties: false }
     }
 }
 impl Host for Native {
-    fn owns_property(&self, handle: u32, _: &str) -> bool { handle==1234 }
+    fn owns_property(&self, handle: u32, _: &str) -> bool { handle==1234 && !self.window_properties }
     fn get_with_caller(&mut self, caller: Option<u32>, handle: u32, name: &str) -> Result<Value, String> {
         self.callers.push(caller);self.get(handle,name)
     }
@@ -43,7 +44,12 @@ impl Host for Native {
     }
     fn has(&mut self, _: u32, _: &str) -> Result<bool, String> { panic!("copying must use Get, not Has") }
     fn set(&mut self, _: u32, _: &str, _: Value) -> Result<(), String> { panic!("native source must not be written") }
-    fn call(&mut self, _: u32, _: &str, _: &[Value]) -> Result<Value, String> { panic!("native source must not be called") }
+    fn call(&mut self, handle: u32, method: &str, _: &[Value]) -> Result<Value, String> {
+        if self.window_properties && handle==1234 && method=="revoke" {
+            self.allowed=false;return Ok(Value::Undefined);
+        }
+        panic!("native source must not be called")
+    }
 }
 fn runtime() -> Runtime {
     let mut r=Runtime::for_capacity_test();r.define_global("native",Value::Host(1234)).unwrap();r
@@ -94,7 +100,7 @@ fn array_copy_native_foreign_window_remains_refused_before_get() {
 fn array_copy_native_capacity_denied_get_fatal_and_fresh_job_recover() {
     for source in ["var a=Array.prototype.toReversed.call(native);","var a=Array.prototype.with.call(native,{valueOf:function(){return native.start;}},'new');","var a=Array.prototype.toSpliced.call(native,{valueOf:function(){return native.start;}},1,'new');"] {
         let mut r=runtime();let mut host=Native::default();let cap=r.limits.heap.array_length;r.limits.heap.array_length=2;r.begin_job();
-        let error=r.execute(source,&mut host).unwrap_err();assert!(error.contains("Array-like length limit"),"{error}");assert!(host.reads.iter().all(|s|s=="length"||s=="start"));assert!(r.transient_registration_is_empty());
+        let error=r.execute(source,&mut host).unwrap_err();assert!(error.contains("Array-like length limit"),"{error}");let expected=if source.contains("toReversed"){vec!["length"]}else{vec!["length","start"]};assert_eq!(host.reads,expected);assert!(r.transient_registration_is_empty());
         r.limits.heap.array_length=cap;host.reads.clear();r.begin_job();host.fail=Some("2");
         r.execute("var caught=false,after=false;",&mut host).unwrap();let error=r.execute(&format!("try{{{source}}}catch(e){{caught=true;}}after=true;"),&mut host).unwrap_err();assert!(error.contains("Native copy Get denied"),"{error}");assert!(r.transient_registration_is_empty());
         host.fail=None;r.begin_job();r.execute("if(caught||after)throw 'fatal must not be caught';",&mut host).unwrap();r.execute(source,&mut host).unwrap();r.execute("if(a.length!==3)throw 'fresh job';",&mut host).unwrap();assert!(r.transient_registration_is_empty());
@@ -119,10 +125,25 @@ fn array_copy_native_callee_arrays_errors_and_preserved_native_caller() {
     for name in ["Array","RangeError"] {
         let value=r.with_intrinsic_realm(Some(realm),|r|r.binding_value(r.global_environment,name)).unwrap();r.define_global(&format!("Child{name}"),value).unwrap();
     }
-    r.native_access_caller=Some(Some(999));
+    r.native_access_caller=None;
     r.execute("for(var method of [ChildReverse,ChildWith,ChildSpliced]){var a=method.call(native,1,'new');if(Object.getPrototypeOf(a)!==ChildArray.prototype||Object.getPrototypeOf([])!==Array.prototype)throw 'callee/caller Array';}",&mut host).unwrap();
-    assert!(host.callers.iter().all(|caller|*caller==Some(55)));assert!(!host.callers.is_empty());assert_eq!(r.native_access_caller,Some(Some(999)));
+    assert!(host.callers.iter().all(|caller|*caller==Some(55)));assert!(!host.callers.is_empty());assert_eq!(r.native_access_caller,None);
+    host.callers.clear();r.native_access_caller=Some(Some(999));
+    r.execute("ChildSpliced.call(native,0,1,'new');",&mut host).unwrap();assert!(!host.callers.is_empty());assert!(host.callers.iter().all(|caller|*caller==Some(999)));assert_eq!(r.native_access_caller,Some(Some(999)));
+    host.callers.clear();r.execute("function copyFromScript(){return ChildSpliced.call(native,0,1,'new');}copyFromScript();",&mut host).unwrap();assert!(!host.callers.is_empty());assert!(host.callers.iter().all(|caller|*caller==Some(55)));assert_eq!(r.native_access_caller,Some(Some(999)));
     host.length=Value::Number(4294967296.0);r.begin_job();
     r.execute("for(var method of [ChildReverse,ChildWith,ChildSpliced]){var caught=undefined;try{method.call(native,0,0);}catch(e){caught=e;}if(!(caught instanceof ChildRangeError)||caught instanceof RangeError)throw 'callee range';}if(Object.getPrototypeOf([])!==Array.prototype)throw 'restore';",&mut host).unwrap();
     assert_eq!(r.active_realm,None);assert_eq!(r.native_access_caller,Some(Some(999)));assert!(r.transient_registration_is_empty());
+}
+
+#[test]
+fn array_copy_native_window_ordinary_getters_revalidate_after_callback() {
+    for (source,first) in [("Array.prototype.toReversed.call(native);","2"),("Array.prototype.with.call(native,2,'new');","0"),("Array.prototype.toSpliced.call(native);","0")] {
+        let mut r=runtime();r.define_host_function("revoke",1234,"revoke").unwrap();r.bind_browser_global(1234).unwrap();
+        let mut host=Native {window_properties:true,..Native::default()};
+        r.execute(&format!("var entered=0,firstReturned=0,later=0;Object.defineProperty(native,'length',{{value:3,configurable:true}});Object.defineProperty(native,'{first}',{{configurable:true,get:function(){{entered++;revoke();firstReturned++;return 'first';}}}});Object.defineProperty(native,'1',{{configurable:true,get:function(){{later++;return 'later';}}}});"),&mut host).unwrap();
+        let error=r.execute(source,&mut host).unwrap_err();assert!(error.contains("owner access denied"),"{error}");assert!(host.reads.is_empty());assert!(r.transient_registration_is_empty());
+        host.allowed=true;r.begin_job();r.execute("if(entered!==1||firstReturned!==1||later!==0)throw 'denied ordinary getter ran';",&mut host).unwrap();
+        r.execute("if(Array.prototype.toSpliced.call(native,0,3,'fresh')[0]!=='fresh')throw 'fresh Window copy';",&mut host).unwrap();assert!(r.transient_registration_is_empty());
+    }
 }

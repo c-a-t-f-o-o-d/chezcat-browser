@@ -3,14 +3,20 @@
 use super::{Fault, Host, Runtime, Value};
 
 impl Runtime {
+    pub(super) fn array_copy_source_get(&mut self, source: &Value, key: &str, host: &mut dyn Host) -> Result<Value, Fault> {
+        if matches!(source, Value::Host(_)) {
+            self.reject_foreign_window(source, host)?;
+        }
+        self.read_property(source, key, host)
+    }
+
     /// Native array-like inputs retain the ordinary lookup and native-owner
     /// checks on each Get. This does not admit hosts to binary-data inputs.
     pub(super) fn array_copy_source_length(&mut self, source: &Value, host: &mut dyn Host) -> Result<usize, Fault> {
         if !matches!(source, Value::Host(_)) {
             return self.binary_source_length(source, host);
         }
-        self.reject_foreign_window(source, host)?;
-        let value = self.read_property(source, "length", host)?;
+        let value = self.array_copy_source_get(source, "length", host)?;
         let number = self.binary_number(&value, host)?;
         Ok(if number.is_nan() || number <= 0.0 { 0 } else {
             number.trunc().min(9_007_199_254_740_991.0) as usize
@@ -40,7 +46,7 @@ impl Runtime {
                 let item: Result<(), Fault> = (|| {
                     // Copying reads through holes and creates own data properties;
                     // neither species nor prototype setters participate.
-                    let value = self.read_property(&source, &(length - index - 1).to_string(), host)?;
+                    let value = self.array_copy_source_get(&source, &(length - index - 1).to_string(), host)?;
                     self.push_transient_value(&value)?;
                     self.set_property(output, index.to_string(), value)
                 })();

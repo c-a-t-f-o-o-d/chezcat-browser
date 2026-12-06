@@ -38,11 +38,11 @@ impl Runtime {
                     // The removed range is never read. All copied holes become
                     // own undefined data properties without species or setters.
                     let value = if index < start {
-                        self.read_property(&source, &index.to_string(), host)?
+                        self.array_copy_source_get(&source, &index.to_string(), host)?
                     } else if index < start + items.len() {
                         self.copy_value(&items[index - start])?
                     } else {
-                        self.read_property(&source, &(index - items.len() + skip).to_string(), host)?
+                        self.array_copy_source_get(&source, &(index - items.len() + skip).to_string(), host)?
                     };
                     self.push_transient_value(&value)?;
                     self.set_property(output, index.to_string(), value)

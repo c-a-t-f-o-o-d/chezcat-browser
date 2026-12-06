@@ -36,7 +36,7 @@ impl Runtime {
                     let value = if index == replacement {
                         self.copy_value(args.get(1).unwrap_or(&Value::Undefined))?
                     } else {
-                        self.read_property(&source, &index.to_string(), host)?
+                        self.array_copy_source_get(&source, &index.to_string(), host)?
                     };
                     self.push_transient_value(&value)?;
                     self.set_property(output, index.to_string(), value)
