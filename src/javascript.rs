@@ -15305,3 +15305,7 @@ mod array_indexed_native_tests;
 #[cfg(test)]
 #[path = "array_predicate_native_tests.rs"]
 mod array_predicate_native_tests;
+
+#[cfg(test)]
+#[path = "array_find_native_tests.rs"]
+mod array_find_native_tests;
