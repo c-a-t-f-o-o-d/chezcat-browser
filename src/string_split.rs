@@ -174,7 +174,7 @@ impl Runtime {
         // Limit conversion can recompile the separator while this operation
         // retains its original matcher. Release that displaced storage only
         // after every success, early return and abrupt path has finished.
-        if let Some(expression) = snapshot.as_ref().filter(|expression| Rc::strong_count(expression) == 1) {
+        if let Some(expression) = snapshot.as_ref().filter(|expression| std::rc::Rc::strong_count(expression) == 1) {
             self.release_regexp(expression.retained_bytes)?;
         }
         result
