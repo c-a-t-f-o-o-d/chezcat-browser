@@ -14,7 +14,7 @@ impl Runtime {
             self.push_transient_value(&source)?;
             let native = matches!(&source, Value::Host(_));
             let length = self.array_copy_source_length(&source, host)?;
-            if length > self.limits.heap.array_length {
+            if !native && length > self.limits.heap.array_length {
                 return Err(Fault::new(format!("Array-like length limit reached ({}).", self.limits.heap.array_length)));
             }
             let callback = args.first().unwrap_or(&Value::Undefined);
@@ -22,6 +22,12 @@ impl Runtime {
                 return Err(Fault::exception("TypeError", "Array callback must be callable."));
             }
             self.push_transient_value(callback)?;
+            // Callable validation requires no seed copy or indexed search.
+            // Keep the previous nonnative refusal order, and the same native
+            // traversal cap before any accumulator allocation or iteration.
+            if native && length > self.limits.heap.array_length {
+                return Err(Fault::new(format!("Array-like length limit reached ({}).", self.limits.heap.array_length)));
+            }
             let accumulator_marker = self.root_marker();
             // Presence is distinct from a supplied undefined accumulator.
             let mut accumulator = match args.get(1) {
