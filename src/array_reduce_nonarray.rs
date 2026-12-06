@@ -8,7 +8,7 @@ impl Runtime {
         if matches!(this, Value::Null | Value::Undefined) {
             return Err(Fault::exception("TypeError", "Array reduction requires a non-null receiver."));
         }
-        let source = if matches!(&this, Value::Function(_)) { this } else { self.box_primitive(this)? };
+        let source = if matches!(&this, Value::Function(_) | Value::Object(_)) { this } else { self.box_primitive(this)? };
         let marker = self.root_marker();
         let result = (|| {
             self.push_transient_value(&source)?;
