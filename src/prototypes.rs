@@ -3336,10 +3336,10 @@ impl Runtime {
                 if method == "toSpliced" && !matches!(&this, Value::Object(_) | Value::Host(_)) {
                     return self.array_to_spliced_nonarray_receiver(this, args, host);
                 }
-                if method == "with" && !matches!(&this, Value::Object(_) | Value::Host(_)) {
+                if method == "with" && (!matches!(&this, Value::Object(_) | Value::Host(_)) || matches!(&this, Value::Object(id) if self.object(*id)?.proxy.is_some())) {
                     return self.array_with_nonarray_receiver(this, args, host);
                 }
-                if method == "toReversed" && !matches!(&this, Value::Object(_) | Value::Host(_)) {
+                if method == "toReversed" && (!matches!(&this, Value::Object(_) | Value::Host(_)) || matches!(&this, Value::Object(id) if self.object(*id)?.proxy.is_some())) {
                     return self.array_to_reversed_nonarray_receiver(this, host);
                 }
                 if method == "unshift" && !matches!(&this, Value::Object(_) | Value::Function(_) | Value::Host(_)) {
