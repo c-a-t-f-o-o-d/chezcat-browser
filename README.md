@@ -150,33 +150,9 @@ reference inputs, not complete standards support or website compatibility.
 
 ## Inside the engine
 
-```mermaid
-flowchart TD
-    LOAD["Network and local resource loading"]
+[![ChezCat engine component diagram showing resource loading, document and script processing, software rendering, native audio output, and input feedback.](assets/engine-overview.png)](assets/engine-overview.png)
 
-    LOAD --> HTML["HTML parsing"]
-    LOAD --> CSS["CSS parsing and rules"]
-    LOAD --> JS["JavaScript and DOM APIs"]
-    LOAD --> ASSETS["Image, font, and supported media processing"]
-
-    HTML --> DOM["DOM and document state"]
-    JS <--> DOM
-    DOM -->|"Resource references"| LOAD
-    JS -->|"Resource requests"| LOAD
-
-    DOM --> LAYOUT["Style resolution and layout"]
-    CSS --> LAYOUT
-    ASSETS -->|"Metrics and dimensions"| LAYOUT
-
-    LAYOUT --> PAINT["Software rendering"]
-    ASSETS -->|"Images, glyphs, and video frames"| PAINT
-    JS -->|"Canvas bitmaps"| PAINT
-    ASSETS -->|"Audio samples"| AUDIO["Native audio output"]
-
-    PAINT --> SHELL["Native Windows shell"]
-    SHELL -->|"Input"| DOM
-    SHELL -->|"Events and timers"| JS
-```
+[View full-size diagram](assets/engine-overview.png) · [Diagram source](tools/demos/engine-overview.dot)
 
 *A component overview of the current engine.* Initial loading and parsing prepare
 the document for its tab’s worker, which manages document state, script execution,
