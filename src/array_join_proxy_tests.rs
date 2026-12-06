@@ -33,5 +33,5 @@ fn array_join_proxy_callee_errors_caller_traps_and_conversions(){
 }
 #[test]
 fn array_join_proxy_to_string_delegates_exact_receiver_or_brand_fallback(){
- check(r#"var calls=0,reads=[],target={join:function(){if(this!==p||arguments.length!==0)throw 'join call';calls++;return 17;}},p=new Proxy(target,{get:function(t,k){reads.push(k);return t[k];}});if(Array.prototype.toString.call(p)!==17||calls!==1||reads.join(',')!=='join')throw 'delegate raw return';target.join=7;if(Array.prototype.toString.call(p)!=='[object Object]')throw 'fallback';var a=new Proxy([1,2],{});if(Array.prototype.toString.call(a)!=='1,2')throw 'Proxy Array join';"#);
+ check(r#"var calls=0,reads=[],target={join:function(){if(this!==p||arguments.length!==0)throw 'join call';calls++;return 17;}},p=new Proxy(target,{get:function(t,k){reads.push(k);return t[k];}});if(Array.prototype.toString.call(p)!==17||calls!==1||reads.join(',')!=='join')throw 'delegate raw return';target.join=7;if(Array.prototype.toString.call(p)!=='[object Object]')throw 'fallback';reads=[];var a=new Proxy({0:1,1:2,length:2,join:Array.prototype.join},{get:function(t,k){reads.push(k);return t[k];}});if(Array.prototype.toString.call(a)!=='1,2'||reads.join(',')!=='join,length,0,1')throw 'ordinary Proxy builtin join';"#);
 }
