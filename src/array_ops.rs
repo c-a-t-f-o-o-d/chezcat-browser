@@ -262,33 +262,7 @@ impl Runtime {
     }
 
     fn flatten_target(&mut self, source: usize, host: &mut dyn Host) -> Result<Value, Fault> {
-        if self.object(source)?.length.is_some() {
-            let mut constructor = self.get_property_with_host(source, "constructor", host)?;
-            if matches!(constructor, Value::Host(_)) {
-                return Err(Fault::new(
-                    "Native array species constructors are not supported.",
-                ));
-            }
-            if matches!(constructor, Value::Object(_) | Value::Function(_)) {
-                constructor =
-                    self.get_symbol_property(constructor, self.symbol_species.unwrap(), host)?;
-                if matches!(constructor, Value::Null) {
-                    constructor = Value::Undefined;
-                }
-            }
-            if !matches!(constructor, Value::Undefined) {
-                if !self.from_constructor(&constructor)? {
-                    return Err(Fault::exception(
-                        "TypeError",
-                        "Array species must be a constructor.",
-                    ));
-                }
-                let target = self.construct_value(constructor, &[Value::Number(0.0)], host)?;
-                self.ordinary_required(&target)?;
-                return Ok(target);
-            }
-        }
-        Ok(Value::Object(self.new_object(Some(0))?))
+        self.array_species_create(&Value::Object(source), 0, host)
     }
 
     // Root registrations use the existing shared root storage. Pay its actual
