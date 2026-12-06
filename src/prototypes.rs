@@ -3643,6 +3643,9 @@ impl Runtime {
             }
             Builtin::RegExpEscape => self.regexp_escape_value(args.first().unwrap_or(&Value::Undefined)),
             Builtin::RegExpMethod(method) => {
+                if method == "toString" {
+                    return self.regexp_to_string(this, host);
+                }
                 let Value::Object(id) = this else {
                     return Err(Fault::exception(
                         "TypeError",
