@@ -1,4 +1,4 @@
-//! Original checked non-native Array.prototype.concat receiver traversal.
+//! Original checked ordinary and native Array.prototype.concat receiver traversal.
 //! https://262.ecma-international.org/17.0/#sec-array.prototype.concat
 use super::{Fault, Host, Runtime, Value};
 
@@ -7,7 +7,7 @@ impl Runtime {
         if matches!(this, Value::Null | Value::Undefined) {
             return Err(Fault::exception("TypeError", "Array concat requires a non-null receiver."));
         }
-        let source = if matches!(&this, Value::Object(_) | Value::Function(_)) { this } else { self.box_primitive(this)? };
+        let source = if matches!(&this, Value::Object(_) | Value::Function(_) | Value::Host(_)) { this } else { self.box_primitive(this)? };
         let marker = self.root_marker();
         let result = (|| {
             self.push_transient_value(&source)?;
@@ -22,7 +22,7 @@ impl Runtime {
                     if matches!(flag, Value::Undefined) { self.proxy_checked_is_array(item)? } else { flag.truthy() }
                 } else { false };
                 if spread {
-                    let length = self.binary_source_length(item, host)?;
+                    let length = self.array_copy_source_length(item, host)?;
                     if length as u64 > 9_007_199_254_740_991u64 - at as u64 {
                         return Err(Fault::exception("TypeError", "Array concat exceeds the maximum safe length."));
                     }
@@ -35,7 +35,7 @@ impl Runtime {
                         let copied: Result<(), Fault> = (|| {
                             let property = index.to_string();
                             if matches!(self.has_property_value(Value::String(property.clone()), item.clone(), host)?, Value::Bool(true)) {
-                                let value = self.read_property(item, &property, host)?;
+                                let value = self.array_copy_source_get(item, &property, host)?;
                                 self.push_transient_value(&value)?;
                                 self.create_data_property(&array, super::PropertyKey::String((at + index).to_string()), value, host)?;
                             }
