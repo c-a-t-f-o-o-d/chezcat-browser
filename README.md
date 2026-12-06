@@ -4,10 +4,11 @@
 
 # ChezCat Browser
 
-### An original browser engine. Written in Rust. Built one shared capability at a time.
+### A web browser built from scratch in Rust.
 
-*From network bytes to page pixels—networking, JavaScript, DOM, layout,
-rendering, and selected media decoding.*
+*ChezCat is an independent browser with its own engine for networking, HTML and
+CSS processing, DOM operations, JavaScript execution, layout, rendering, and
+selected media decoding. Production builds use no third-party Cargo dependencies.*
 
 [![Published prerelease](https://img.shields.io/static/v1?label=Published&message=0.84.0-alpha.2&color=0e7490&style=flat-square)](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.84.0-alpha.2)
 [![Windows x64](https://img.shields.io/static/v1?label=Platform&message=Windows%20x64&color=2563eb&style=flat-square)](docs/BUILDING.md)
