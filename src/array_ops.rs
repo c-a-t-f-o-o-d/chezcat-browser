@@ -374,6 +374,7 @@ impl Runtime {
             let ordinary = self.ordinary_required(&source)?;
             let id = self.ordinary_id(ordinary)?;
             let function_source = matches!(&source, Value::Function(_));
+            let checked_source = function_source || self.object(id)?.proxy.is_some();
             let length = if function_source {
                 let length = self.binary_source_length(&source, host)?;
                 if length > self.limits.heap.array_length {
@@ -403,7 +404,7 @@ impl Runtime {
             self.push_flat_frame(&mut frames, &mut owned, id, length, depth, map)?;
             let mut output = 0usize;
             loop {
-                let function_frame = function_source && frames.len() == 1;
+                let checked_frame = checked_source && frames.len() == 1;
                 let Some(frame) = frames.last_mut() else { break; };
                 self.step()?;
                 if frame.next == frame.length {
@@ -414,13 +415,13 @@ impl Runtime {
                 }
                 let (id, index, depth, map) = (frame.id, frame.next, frame.depth, frame.map);
                 frame.next += 1;
-                // Only the outer Function frame needs Function [[Get]]/Has;
+                // Outer Function and Proxy frames use checked live Has/Get;
                 // nested Array frames retain their existing traversal.
-                let present = if function_frame {
+                let present = if checked_frame {
                     matches!(self.has_property_value(Value::String(index.to_string()), source.clone(), host)?, Value::Bool(true))
                 } else { self.array_has_index(id, index)? };
                 if !present { continue; }
-                let mut value = if function_frame { self.read_property(&source, &index.to_string(), host)? } else { self.array_get_index(id, index, host)? };
+                let mut value = if checked_frame { self.read_property(&source, &index.to_string(), host)? } else { self.array_get_index(id, index, host)? };
                 if map {
                     let receiver = self.copy_value(receiver)?;
                     value = self.call_value(
