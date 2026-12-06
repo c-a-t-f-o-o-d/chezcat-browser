@@ -3393,7 +3393,7 @@ impl Runtime {
                 if matches!(method, "map" | "filter") && !matches!(&this, Value::Object(_) | Value::Host(_)) {
                     return self.array_map_filter_nonarray_receiver(this, method, args, host);
                 }
-                if matches!(method, "find" | "findIndex" | "findLast" | "findLastIndex") && matches!(&this, Value::Function(_)) {
+                if matches!(method, "find" | "findIndex" | "findLast" | "findLastIndex") && (matches!(&this, Value::Function(_)) || matches!(&this, Value::Object(id) if self.object(*id)?.proxy.is_some())) {
                     return self.array_find_function_receiver(this, method, args, host);
                 }
                 if matches!(method, "find" | "findIndex" | "findLast" | "findLastIndex") && !matches!(&this, Value::Object(_) | Value::Function(_) | Value::Host(_)) {

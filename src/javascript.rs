@@ -15062,6 +15062,9 @@ mod array_foreach_function_tests;
 #[path = "array_foreach_primitive_tests.rs"]
 mod array_foreach_primitive_tests;
 
+#[cfg(test)]
+#[path = "array_find_proxy_tests.rs"]
+mod array_find_proxy_tests;
 #[path = "array_find_function.rs"]
 mod array_find_function;
 #[cfg(test)]
