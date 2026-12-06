@@ -2,6 +2,7 @@
 //! matcher, captures and lastIndex share the existing code-unit engine.
 use super::*;
 
+#[derive(Clone)]
 enum FormatUnits<'a> {
     Scalar(std::str::EncodeUtf16<'a>),
     Raw(std::iter::Copied<std::slice::Iter<'a, u16>>),

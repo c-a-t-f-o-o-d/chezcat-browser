@@ -64,3 +64,30 @@ if(f.call(p)!=='/p/q'||log!=='source;flags;')throw 'live Proxy';
 var rev=Proxy.revocable({},{});rev.revoke();var caught=false;try{f.call(rev.proxy);}catch(e){caught=e.name==='TypeError';}if(!caught)throw 'revoked';
 'ok';"#);
 }
+
+#[test]
+fn regexp_to_string_native_denial_unwinds_without_host_reads_and_recovers() {
+    let mut runtime = Runtime::for_test();
+    let error = runtime.regexp_to_string(Value::Host(42), &mut NoHost).unwrap_err();
+    assert!(error.exception.is_none(), "native capability refusal remains fatal");
+    assert!(runtime.transient_registration_is_empty());
+    runtime.begin_job();
+    assert_eq!(runtime.execute("RegExp.prototype.toString.call({source:'ok',flags:''});", &mut NoHost).unwrap().to_text(), "/ok/");
+}
+
+#[test]
+fn regexp_to_string_fatal_work_guard_preserves_effects_and_fresh_job_recovery() {
+    let mut runtime = Runtime::for_test();
+    runtime.execute("var hits=0,caught=0,finalized=0,after=0,obj={get source(){hits++;while(true){}},get flags(){after++;return '';}};", &mut NoHost).unwrap();
+    let steps = runtime.limits.steps;
+    runtime.limits.steps = 2048;
+    runtime.begin_job();
+    let error = runtime.execute("try{RegExp.prototype.toString.call(obj);}catch(e){caught++;}finally{finalized++;}after++;", &mut NoHost).unwrap_err();
+    assert!(error.contains("Execution step limit reached"), "{error}");
+    assert!(runtime.transient_registration_is_empty());
+    assert_eq!(runtime.call_depth, 0);
+    runtime.limits.steps = steps;
+    runtime.begin_job();
+    runtime.execute("if(hits!==1||caught||finalized||after)throw 'fatal partial effects';if(RegExp.prototype.toString.call({source:'fresh',flags:''})!=='/fresh/')throw 'recovery';", &mut NoHost).unwrap();
+    assert!(runtime.transient_registration_is_empty());
+}
