@@ -30,8 +30,8 @@ fn proxy_callable_integrity_mutation_later_abrupt_preserves_ordered_commits() { 
 function run(mutation,frozen){var s=Symbol(),marker={},defs=0,t={a:1,b:2};t[s]=3;var h={ownKeys:function(){return [s,'a','b'];},get defineProperty(){defs++;if(defs===2)throw marker;return null;}},p=new Proxy(t,h),caught;try{mutation(p);}catch(e){caught=e;}var first=Object.getOwnPropertyDescriptor(t,s),later=Object.getOwnPropertyDescriptor(t,'a');if(caught!==marker||defs!==2||Object.isExtensible(t)||first.configurable||first.writable===frozen||!later.configurable||!later.writable)throw 'partial effects';delete h.defineProperty;if(mutation(p)!==p||!Object.isSealed(t)||(frozen&&!Object.isFrozen(t)))throw 'recovery';}run(Object.seal,false);run(Object.freeze,true);
 "#); }
 #[test]
-fn proxy_callable_integrity_mutation_guard_and_fresh_root_recovery() {
+fn proxy_callable_integrity_mutation_abrupt_and_fresh_root_recovery() {
     let mut r=Runtime::for_test();r.execute("var calls=0,defs=0,t={a:1},h={ownKeys:function(){calls++;return ['a'];},defineProperty:function(){defs++;throw 'unexpected';}},p=new Proxy(t,h);",&mut NoHost).unwrap();
-    let e=r.execute("Object.freeze(p);",&mut NoHost).unwrap_err();assert!(e.contains("Proxy defineProperty trap is not implemented"),"{e}");assert!(r.transient_registration_is_empty());
-    r.begin_job();r.execute("if(calls!==1||defs||Object.isExtensible(t)||!Object.getOwnPropertyDescriptor(t,'a').writable)throw 'guard effects';delete h.defineProperty;if(Object.freeze(p)!==p||!Object.isFrozen(t)||calls!==2)throw 'fresh recovery';",&mut NoHost).unwrap();assert!(r.transient_registration_is_empty());
+    let e=r.execute("Object.freeze(p);",&mut NoHost).unwrap_err();assert!(e.contains("unexpected"),"{e}");assert!(r.transient_registration_is_empty());
+    r.begin_job();r.execute("if(calls!==1||defs!==1||Object.isExtensible(t)||!Object.getOwnPropertyDescriptor(t,'a').writable)throw 'guard effects';delete h.defineProperty;if(Object.freeze(p)!==p||!Object.isFrozen(t)||calls!==2)throw 'fresh recovery';",&mut NoHost).unwrap();assert!(r.transient_registration_is_empty());
 }

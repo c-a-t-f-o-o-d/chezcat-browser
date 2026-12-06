@@ -266,8 +266,7 @@ impl Runtime {
                     return Ok(false);
                 }
                 let create = previous.is_none();
-                runtime.proxy_descriptor_forward(handler, "defineProperty", host)?;
-                runtime.proxy_define_forwarded_data(target, key, value, create)
+                runtime.proxy_define_value_property(proxy, key, value, create, host)
             },
         )
     }
@@ -286,72 +285,7 @@ impl Runtime {
         Ok(())
     }
 
-    // DefineOwnProperty for the finite forwarded data descriptor. The trap
-    // lookup above can change the target descriptor, so validate it again here.
-    fn proxy_define_forwarded_data(
-        &mut self,
-        target: usize,
-        key: PropertyKey,
-        value: &Value,
-        create: bool,
-    ) -> Result<bool, Fault> {
-        self.step()?;
-        let previous = self.stored_descriptor_property(target, &key);
-        if previous.is_none() && !self.objects[target].extensible {
-            return Ok(false);
-        }
-        let attrs = previous.map(|property| {
-            (
-                property.enumerable,
-                property.writable,
-                property.configurable,
-            )
-        });
-        let accessor = previous
-            .is_some_and(|property| property.accessor.is_some() || property.getter.is_some());
-        if let Some((_, writable, false)) = attrs {
-            if create || accessor {
-                return Ok(false);
-            }
-            if !writable {
-                self.proxy_materialize_descriptor(target, &key)?;
-                let bytes = self
-                    .stored_descriptor_property(target, &key)
-                    .unwrap()
-                    .value
-                    .bytes();
-                self.work(bytes.saturating_add(value.bytes()))?;
-                let previous = self
-                    .stored_descriptor_property(target, &key)
-                    .unwrap()
-                    .value
-                    .as_value()?;
-                if !prototypes::same_value(previous, value) {
-                    return Ok(false);
-                }
-            }
-        }
-        let attrs = if create {
-            (true, true, true)
-        } else {
-            attrs
-                .map(|(enumerable, writable, configurable)| {
-                    (enumerable, !accessor && writable, configurable)
-                })
-                .unwrap_or((false, false, false))
-        };
-        let value = self.copy_value(value)?;
-        match key {
-            PropertyKey::String(name) => self.store_property(target, name, value, Some(attrs))?,
-            PropertyKey::StringUnits(name) => {
-                self.store_units_property(target, name, value, Some(attrs))?
-            }
-            PropertyKey::Symbol(key) => {
-                self.store_symbol_property(target, key, value, Some(attrs))?
-            }
-        }
-        Ok(true)
-    }
+
 }
 
 #[cfg(test)]

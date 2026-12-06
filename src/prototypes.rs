@@ -1656,17 +1656,8 @@ impl Runtime {
     // The supported Proxy targets have ordinary stored descriptors. Inspect
     // their live flags only after the defineProperty method lookup.
     pub(super) fn revive_proxy_data_property(&mut self, proxy: usize, key: StringKey, value: Value, host: &mut dyn Host) -> Result<(), Fault> {
-        self.with_proxy_operation(proxy, &Value::Object(proxy), None, |runtime, target, handler| {
-            runtime.push_transient_value(&value)?;
-            runtime.proxy_descriptor_forward(handler, "defineProperty", host)?;
-            let key = key.into_property_key();
-            let previous = runtime.stored_descriptor_property(target, &key);
-            if previous.is_some_and(|property| !property.configurable)
-                || previous.is_none() && !runtime.object(target)?.extensible {
-                return Ok(());
-            }
-            runtime.create_data_property(&Value::Object(target), key, value, host)
-        })
+        self.proxy_define_value_property(proxy, key.into_property_key(), &value, true, host)?;
+        Ok(())
     }
 
     // https://262.ecma-international.org/17.0/#sec-reflect.defineproperty
@@ -1723,8 +1714,8 @@ impl Runtime {
         Ok(Value::Bool(matches!(result, PropertyDefinition::Defined)))
     }
 
-    // A live nullish trap forwards the already converted descriptor; the
-    // target retains its compatibility checks and explicit refusal outcome.
+    // Nullish methods forward; callable methods observe a sparse descriptor
+    // object and must satisfy the target's state after the callback returns.
     fn define_proxy_property_forwarded(&mut self, proxy: usize, key: PropertyKey, descriptor: PropertyDescriptor, host: &mut dyn Host) -> Result<(), Fault> {
         self.try_define_proxy_property_forwarded(proxy, key, descriptor, host)?.or_throw()
     }
@@ -1746,7 +1737,17 @@ impl Runtime {
             for function in [descriptor.get.flatten(), descriptor.set.flatten()].into_iter().flatten() {
                 runtime.push_transient_value(&Value::Function(function))?;
             }
-            runtime.proxy_descriptor_forward(handler, "defineProperty", host)?;
+            if let Some(trap) = runtime.proxy_method(handler, "defineProperty", host)? {
+                runtime.push_transient_value(&trap)?;
+                let key_value = runtime.proxy_key_value(&key)?;
+                let object = runtime.proxy_definition_descriptor(&descriptor)?;
+                let result = runtime.call_value(trap, &[Value::Object(target), key_value, object], Value::Object(handler), host)?;
+                if !result.truthy() {
+                    return Ok(PropertyDefinition::Refused("Proxy defineProperty trap returned false."));
+                }
+                runtime.check_proxy_definition(target, &key, &descriptor)?;
+                return Ok(PropertyDefinition::Defined);
+            }
             match key {
                 PropertyKey::String(name) => runtime.try_define_data_property(
                     Ordinary::Object(target), name, descriptor, host,
@@ -1754,6 +1755,93 @@ impl Runtime {
                 key => runtime.try_define_stored_property(target, key, descriptor),
             }
         })
+    }
+
+    pub(super) fn proxy_define_value_property(&mut self, proxy: usize, key: PropertyKey, value: &Value, create: bool, host: &mut dyn Host) -> Result<bool, Fault> {
+        let descriptor = PropertyDescriptor {
+            value: Some(self.copy_value(value)?),
+            enumerable: create.then_some(true),
+            writable: create.then_some(true),
+            configurable: create.then_some(true),
+            get: None,
+            set: None,
+        };
+        Ok(matches!(self.try_define_proxy_property_forwarded(proxy, key, descriptor, host)?, PropertyDefinition::Defined))
+    }
+
+    // FromPropertyDescriptor does not complete absent fields. Own data fields
+    // also prevent inherited setters from intercepting descriptor construction.
+    fn proxy_definition_descriptor(&mut self, descriptor: &PropertyDescriptor) -> Result<Value, Fault> {
+        let object = self.new_object(None)?;
+        self.push_transient_value(&Value::Object(object))?;
+        if let Some(value) = &descriptor.value {
+            let value = self.copy_value(value)?;
+            self.set_property(object, "value".into(), value)?;
+        }
+        if let Some(value) = descriptor.writable { self.set_property(object, "writable".into(), Value::Bool(value))?; }
+        for (name, value) in [("get", descriptor.get), ("set", descriptor.set)] {
+            if let Some(value) = value { self.set_property(object, name.into(), value.map_or(Value::Undefined, Value::Function))?; }
+        }
+        if let Some(value) = descriptor.enumerable { self.set_property(object, "enumerable".into(), Value::Bool(value))?; }
+        if let Some(value) = descriptor.configurable { self.set_property(object, "configurable".into(), Value::Bool(value))?; }
+        Ok(Value::Object(object))
+    }
+
+    // Compatibility is inspection only: a successful trap need not perform
+    // the requested write, and its partial effects must never be rolled back.
+    fn check_proxy_definition(&mut self, target: usize, key: &PropertyKey, descriptor: &PropertyDescriptor) -> Result<(), Fault> {
+        self.step()?;
+        let invalid = || Fault::exception("TypeError", "Proxy defineProperty trap violates the target descriptor.");
+        let Some(previous) = self.stored_descriptor_property(target, key) else {
+            return if !self.object(target)?.extensible || descriptor.configurable == Some(false) { Err(invalid()) } else { Ok(()) };
+        };
+        if previous.configurable {
+            return if descriptor.configurable == Some(false) { Err(invalid()) } else { Ok(()) };
+        }
+        let accessor = previous.accessor.is_some() || previous.getter.is_some();
+        if descriptor.configurable == Some(true)
+            || descriptor.enumerable.is_some_and(|value| value != previous.enumerable)
+            || descriptor.is_accessor() && !accessor || descriptor.is_data() && accessor {
+            return Err(invalid());
+        }
+        if accessor {
+            for (setter, requested) in [(false, descriptor.get), (true, descriptor.set)] {
+                let Some(requested) = requested else { continue; };
+                let previous = self.stored_descriptor_property(target, key).unwrap();
+                let actual = if let Some(accessors) = previous.accessor {
+                    let current = if setter { accessors.set } else { accessors.get };
+                    if current.is_none() && matches!(previous.value, super::StoredValue::DeferredHostAttribute(_)) {
+                        let exists = !setter || self.accessor_has_setter(previous);
+                        // An uncreated accessor has a fresh identity distinct
+                        // from every live function, and is not undefined.
+                        if exists { return Err(invalid()); }
+                    }
+                    let accessors = self.stored_descriptor_property(target, key).unwrap().accessor.unwrap();
+                    if setter { accessors.set } else { accessors.get }
+                } else {
+                    let has_identity = !setter || matches!(previous.getter, Some(super::NativeGetter::ArgumentsCallee));
+                    if has_identity {
+                        let Value::Function(getter) = previous.value.as_value()? else { return Err(Fault::new("Built-in accessor identity is unavailable.")); };
+                        Some(*getter)
+                    } else { None }
+                };
+                if requested != actual { return Err(invalid()); }
+            }
+        } else if previous.writable {
+            if descriptor.writable == Some(false) { return Err(invalid()); }
+        } else {
+            if descriptor.writable == Some(true) { return Err(invalid()); }
+            if let Some(value) = &descriptor.value {
+                if let super::StoredValue::DeferredNative(index) = previous.value {
+                    let Value::Function(function) = value else { return Err(invalid()); };
+                    return if self.deferred_native_identity_matches(index, *function)? { Ok(()) } else { Err(invalid()) };
+                }
+                let previous = self.stored_descriptor_property(target, key).unwrap();
+                self.work(previous.value.bytes().saturating_add(value.bytes()))?;
+                if !same_value(self.stored_descriptor_property(target, key).unwrap().value.as_value()?, value) { return Err(invalid()); }
+            }
+        }
+        Ok(())
     }
 
     fn define_symbol_data_property(

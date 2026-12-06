@@ -115,6 +115,16 @@ impl Runtime {
         match self.deferred_native_methods[index].state{State::Ready(function)=>Some(function),_=>None}
     }
 
+    // A never-created callable cannot equal any existing function identity.
+    // Descriptor validation must not allocate it or poison Pending on refusal.
+    pub(super) fn deferred_native_identity_matches(&self, index: usize, function: usize) -> Result<bool, Fault> {
+        match self.deferred_native_methods[index].state {
+            State::Pending => Ok(false),
+            State::Ready(actual) => Ok(actual == function),
+            State::Failed => Err(Fault::new("Native method initialization is unavailable after an earlier bounded failure.")),
+        }
+    }
+
     fn defer_method(&mut self, owner:usize, name:&str, definition:Definition, enumerable:bool)->Result<(),Fault>{
         // Pending descriptors consume retained storage/work, not callable slots.
         // The function arena is charged when an identity is materialized.

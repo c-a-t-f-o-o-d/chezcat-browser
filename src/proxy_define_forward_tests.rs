@@ -33,7 +33,7 @@ Object.defineProperty(handler,'defineProperty',{configurable:true,get:function()
 }
 
 #[test]
-fn proxy_define_forward_abrupt_identity_noncallable_and_callable_guard_recovery() {
+fn proxy_define_forward_abrupt_identity_noncallable_and_callable_recovery() {
     let mut r = Runtime::for_test();
     r.execute(r#"
 var marker={},target={},calls=0,handler={get defineProperty(){calls++;target.effect=marker;throw marker;}},proxy=new Proxy(target,handler),caught;
@@ -42,11 +42,10 @@ caught=undefined;try{Object.defineProperty(proxy,'x',{value:1});}catch(e){caught
 Object.defineProperty(handler,'defineProperty',{configurable:true,writable:true,value:7});caught=undefined;try{Object.defineProperty(proxy,'x',{value:1});}catch(e){caught=e;}if(!(caught instanceof TypeError)||Object.hasOwn(target,'x'))throw 'noncallable';
 handler.defineProperty=function(){calls++;return true;};
 "#, &mut NoHost).unwrap();
-    let error = r.execute("Object.defineProperty(proxy,'x',{value:1});", &mut NoHost).unwrap_err();
-    assert!(error.contains("Proxy defineProperty trap is not implemented"), "{error}");
+    r.execute("Object.defineProperty(proxy,'x',{value:1});", &mut NoHost).unwrap();
     assert!(r.transient_registration_is_empty());
     r.begin_job();
-    r.execute("if(calls!==1||Object.hasOwn(target,'x'))throw 'guard effects';handler.defineProperty=null;Object.defineProperty(proxy,'x',{value:17});if(target.x!==17)throw 'recovery';", &mut NoHost).unwrap();
+    r.execute("if(calls!==2||Object.hasOwn(target,'x'))throw 'trap effects';handler.defineProperty=null;Object.defineProperty(proxy,'x',{value:17});if(target.x!==17)throw 'recovery';", &mut NoHost).unwrap();
     assert!(r.transient_registration_is_empty());
 }
 

@@ -207,12 +207,12 @@ if(Reflect.set(proxy,'x',3,undefined)!==false||Reflect.set(proxy,'x',3,4)!==fals
     );
     assert!(runtime.transient_registration_is_empty());
     runtime.begin_job();
-    execute(&mut runtime,"delete otherHandler.getOwnPropertyDescriptor;otherHandler.defineProperty=function(){throw 'must not invoke unsupported trap';};");
+    execute(&mut runtime,"delete otherHandler.getOwnPropertyDescriptor;otherHandler.defineProperty=function(){throw 'define callback marker';};");
     let error = runtime
         .execute("Reflect.set(proxy,'x',99,otherProxy);", &mut NoHost)
         .unwrap_err();
     assert!(
-        error.contains("defineProperty trap is not implemented"),
+        error.contains("define callback marker"),
         "{error}"
     );
     assert!(runtime.transient_registration_is_empty());

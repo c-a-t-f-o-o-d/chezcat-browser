@@ -110,10 +110,10 @@ var target={},raw=String.fromCharCode(0xD800),s=Symbol('s'),q=new Proxy(target,{
 }
 
 #[test]
-fn reflect_define_property_proxy_unsupported_trap_and_depth_guard_recover() {
+fn reflect_define_property_proxy_callable_trap_and_depth_guard_recover() {
     let mut r=Runtime::for_test();r.execute("var calls=0,target={},handler={defineProperty:function(){calls++;return true;}},p=new Proxy(target,handler);",&mut NoHost).unwrap();
-    let error=r.execute("Reflect.defineProperty(p,'x',{value:1});",&mut NoHost).unwrap_err();assert!(error.contains("Proxy defineProperty trap is not implemented"),"{error}");assert!(r.transient_registration_is_empty());
-    r.begin_job();let p=r.execute("handler.defineProperty=undefined;if(calls||Object.hasOwn(target,'x'))throw 'guard effects';p;",&mut NoHost).unwrap();
+    r.execute("if(!Reflect.defineProperty(p,'x',{value:1}))throw 'callable trap';",&mut NoHost).unwrap();assert!(r.transient_registration_is_empty());
+    r.begin_job();let p=r.execute("handler.defineProperty=undefined;if(calls!==1||Object.hasOwn(target,'x'))throw 'trap effects';p;",&mut NoHost).unwrap();
     let descriptor=r.new_object(None).unwrap();
     r.call_depth=crate::javascript::MAX_CALL_DEPTH;let error=r.reflect_define_property(&[p,Value::String("x".into()),Value::Object(descriptor)],&mut NoHost).unwrap_err();
     assert!(error.message.contains("Proxy operation call limit"),"{}",error.message);assert_eq!(r.call_depth,crate::javascript::MAX_CALL_DEPTH);assert!(r.transient_registration_is_empty());
