@@ -221,7 +221,9 @@ impl Runtime {
                 "pop" | "toString" | "shift" | "reverse" | "toReversed" | "flat",
             ) => 0,
             Builtin::ArrayMethod("slice" | "splice" | "copyWithin" | "with" | "toSpliced") => 2,
-            Builtin::RegExpMethod("toString") => 0,
+            Builtin::RegExpMethod("toString" | "\0get source" | "\0get global" | "\0get ignoreCase"
+                | "\0get multiline" | "\0get dotAll" | "\0get sticky" | "\0get unicode"
+                | "\0get unicodeSets" | "\0get hasIndices") => 0,
             Builtin::StringMethod(
                 "toString" | "valueOf" | "trim" | "trimStart" | "trimEnd" | "toLowerCase" | "toUpperCase" | "isWellFormed" | "toWellFormed" | "big" | "blink" | "bold" | "fixed" | "italics" | "small" | "strike" | "sub" | "sup",
             ) => 0,
@@ -489,6 +491,13 @@ impl Runtime {
         let regexp = self.new_object(None)?;
         self.regexp_prototype = Some(regexp);
         self.constructor_prototype("RegExp", Value::Object(regexp))?;
+        for (name, method) in [("source", "\0get source"), ("global", "\0get global"),
+            ("ignoreCase", "\0get ignoreCase"), ("multiline", "\0get multiline"),
+            ("dotAll", "\0get dotAll"), ("sticky", "\0get sticky"), ("unicode", "\0get unicode"),
+            ("unicodeSets", "\0get unicodeSets"), ("hasIndices", "\0get hasIndices")] {
+            let Value::Function(get) = self.native_function(Builtin::RegExpMethod(method), &format!("get {name}"))? else { unreachable!() };
+            self.store_accessor_property(regexp, name.into(), Accessors { get: Some(get), set: None }, (false, true))?;
+        }
         let regexp_constructor = self.ordinary_id(Ordinary::Function(self.regexp_constructor.unwrap()))?;
         self.prototype_method(regexp_constructor, "escape", Builtin::RegExpEscape)?;
         for name in ["test", "exec", "toString"] {
@@ -634,16 +643,7 @@ impl Runtime {
             || object.regexp.is_some()
                 && matches!(
                     name,
-                    "source"
-                        | "flags"
-                        | "global"
-                        | "ignoreCase"
-                        | "multiline"
-                        | "dotAll"
-                        | "sticky"
-                        | "unicode"
-                        | "unicodeSets"
-                        | "hasIndices"
+                    "flags"
                 ))
     }
 
@@ -3643,6 +3643,9 @@ impl Runtime {
             }
             Builtin::RegExpEscape => self.regexp_escape_value(args.first().unwrap_or(&Value::Undefined)),
             Builtin::RegExpMethod(method) => {
+                if let Some(name) = method.strip_prefix("\0get ") {
+                    return self.regexp_metadata(name, this);
+                }
                 if method == "toString" {
                     return self.regexp_to_string(this, host);
                 }

@@ -266,6 +266,9 @@ mod regexp_input_conversion_tests;
 #[path = "regexp_to_string_tests.rs"]
 mod regexp_to_string_tests;
 #[cfg(test)]
+#[path = "regexp_metadata_tests.rs"]
+mod regexp_metadata_tests;
+#[cfg(test)]
 #[path = "statement_expression_tests.rs"]
 mod statement_expression_tests;
 #[path = "binding_patterns.rs"]
@@ -6732,16 +6735,7 @@ impl Runtime {
         }
         if let Some(expression) = self.object(id)?.regexp.clone() {
             let value = match name {
-                "source" => return self.regexp_source_value(&expression),
                 "flags" => Some(Value::String(expression.flags.text())),
-                "global" => Some(Value::Bool(expression.flags.global)),
-                "ignoreCase" => Some(Value::Bool(expression.flags.insensitive)),
-                "multiline" => Some(Value::Bool(expression.flags.multiline)),
-                "dotAll" => Some(Value::Bool(expression.flags.dot_all)),
-                "sticky" => Some(Value::Bool(expression.flags.sticky)),
-                "unicode" => Some(Value::Bool(expression.flags.unicode && !expression.flags.unicode_sets)),
-                "unicodeSets" => Some(Value::Bool(expression.flags.unicode_sets)),
-                "hasIndices" => Some(Value::Bool(false)),
                 _ => None,
             };
             if let Some(value) = value {
@@ -6937,16 +6931,7 @@ impl Runtime {
         if self.object(id)?.regexp.is_some()
             && matches!(
                 name.as_str(),
-                "source"
-                    | "flags"
-                    | "global"
-                    | "ignoreCase"
-                    | "multiline"
-                    | "dotAll"
-                    | "sticky"
-                    | "unicode"
-                    | "unicodeSets"
-                    | "hasIndices"
+                "flags"
             )
         {
             return Err(Fault::exception(
