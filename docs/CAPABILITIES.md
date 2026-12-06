@@ -11,14 +11,14 @@ provide platform integration and output; they do not replace the browser engine
 or media decoders. Reviewed data and assets retain their provenance and notices.
 
 The current published prerelease is
-[0.83.0-alpha.3](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.83.0-alpha.3),
-from tagged source `526d6ec9c57601f03ab1df2df3374e31e657e4fa`. The tables describe
+[0.84.0-alpha.2](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.84.0-alpha.2),
+from tagged source `6d545ccff02eef521744c9d2a94640d4be6fb502`. The tables describe
 current integrated source and its remaining limitations. Source changes after
 that tag are not included in the published download; the
 [changelog](../CHANGELOG.md) identifies the versioned changes.
-The [release record](RELEASING.md#current-verified-release) identifies the verified
-download, and [Compatibility](COMPATIBILITY.md) keeps each application result tied
-to the source that was actually measured.
+The [release record](RELEASING.md#current-verified-release) identifies the download
+and its verification scope, and [Compatibility](COMPATIBILITY.md) keeps each
+application result tied to the source that was actually measured.
 
 ## Browser and platform
 

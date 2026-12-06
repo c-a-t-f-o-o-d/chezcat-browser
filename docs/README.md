@@ -45,10 +45,11 @@ milestone is not implemented support, a source merge is not a new downloadable
 release, and a component test is not a live-site outcome. Follow the exact source or
 build identity attached to each result.
 
-The verified downloadable baseline is
-[v0.83.0-alpha.3](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.83.0-alpha.3),
-from tagged source `526d6ec9c57601f03ab1df2df3374e31e657e4fa`. Its Windows build,
-release checks, four published assets and extracted runtime passed verification.
+The latest published Windows prerelease is
+[v0.84.0-alpha.2](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.84.0-alpha.2),
+from tagged source `6d545ccff02eef521744c9d2a94640d4be6fb502`. Its hosted Windows
+qualification, extracted runtime startup/App/input checks and publication passed.
+All four public assets passed independent download and static payload checks.
 The [current release record](RELEASING.md#current-verified-release) links the
 workflow and exact asset hashes; [release history](RELEASING.md#release-history)
 preserves earlier deliveries and candidates.
@@ -64,7 +65,7 @@ reference inputs; it is not a current acceptance or completion report.
 | Question | Read next |
 | :--- | :--- |
 | **What should become usable next?** | The [roadmap](ROADMAP.md) connects document foundations, JavaScript, CSS, text, accessibility and platform APIs to the [P1–P6 browser capabilities](ROADMAP.md#current-product-sequence). |
-| **What has changed in the engine?** | [Capabilities](CAPABILITIES.md) for current contracts and limits; the [changelog](../CHANGELOG.md#0830-alpha3) for the release-line summary. |
+| **What has changed in the engine?** | [Capabilities](CAPABILITIES.md) for current contracts and limits; the [changelog](../CHANGELOG.md#0840-alpha2) for the release-line summary. |
 | **What has actually worked on a page?** | [Compatibility](COMPATIBILITY.md) records measured website, framework and original-fixture outcomes with their tested source identities. |
 | **Which build should I run?** | [Build instructions](BUILDING.md) for local development; the [current release record](RELEASING.md#current-verified-release) for verified downloads and exact source identity. |
 

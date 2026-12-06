@@ -2,7 +2,7 @@
 
 # 🐱 ChezCat Browser — Development Roadmap
 
-[![Published prerelease](https://img.shields.io/static/v1?label=Published&message=0.83.0-alpha.3&color=0e7490)](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.83.0-alpha.3)
+[![Published prerelease](https://img.shields.io/static/v1?label=Published&message=0.84.0-alpha.2&color=0e7490)](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.84.0-alpha.2)
 [![Development focus](https://img.shields.io/static/v1?label=Focus&message=Web%20compatibility&color=6d28d9)](#active--upcoming-milestones)
 [![Main source privacy and configuration](https://github.com/c-a-t-f-o-o-d/chezcat-browser/actions/workflows/offline.yml/badge.svg?branch=main&event=push)](https://github.com/c-a-t-f-o-o-d/chezcat-browser/actions/workflows/offline.yml)
 
@@ -18,7 +18,7 @@
 
 | Channel | Current position |
 | :--- | :--- |
-| **Published prerelease** | [0.83.0-alpha.3](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.83.0-alpha.3) is the verified Windows release. It includes the refreshed browser interface, local passwords and broader DOM, language, layout and request support; the HTML/XHTML foundation remains in progress. |
+| **Published prerelease** | [0.84.0-alpha.2](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.84.0-alpha.2) is the published Windows release. It includes responsive native controls during document processing, smoother browser fonts, the cat-head bookmark icon, and expanded DOM and JavaScript behavior; the HTML/XHTML foundation remains in progress. |
 | **Development source** | Public `main` may advance between releases. See [capabilities and limitations](CAPABILITIES.md) for supported behavior and its release identity. |
 | **Development binaries** | Commit-identified CI downloads are planned. They are not currently advertised as available. |
 

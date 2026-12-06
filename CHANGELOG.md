@@ -17,6 +17,15 @@
 
 ## 0.84.0-alpha.2
 
+Published [v0.84.0-alpha.2](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.84.0-alpha.2)
+from source `6d545ccff02eef521744c9d2a94640d4be6fb502` on 2026-12-06T15:37:10Z.
+The [tagged Windows workflow](https://github.com/c-a-t-f-o-o-d/chezcat-browser/actions/runs/47666365708)
+passed normal offline qualification, packaging and its extracted App/input journey.
+All four public downloads passed independent checksum and static payload checks.
+See the
+[verified asset table](docs/RELEASING.md#verified-0840-alpha2-assets) and
+[checksums](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/download/v0.84.0-alpha.2/SHA256SUMS).
+
 Cumulative browser changes since `v0.83.0-alpha.3`, including responsive native
 controls during document processing, browser appearance improvements, and
 expanded native DOM and JavaScript behavior.
