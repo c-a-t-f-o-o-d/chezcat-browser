@@ -1,11 +1,14 @@
-//! Original actual-Function admission for borrowed Array.prototype.copyWithin.
+//! Original Function and ordinary-Proxy admission for borrowed Array.prototype.copyWithin.
 //! https://262.ecma-international.org/17.0/#sec-array.prototype.copywithin
 use super::{Fault, Host, Ordinary, PropertyKey, Reference, Runtime, Value};
 
 impl Runtime {
     pub(super) fn array_copywithin_function_receiver(&mut self, this: Value, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
-        let Value::Function(id) = this else { return Err(Fault::new("Invalid Function copyWithin receiver.")); };
-        let source = Value::Function(id);
+        let (source, receiver) = match this {
+            Value::Function(id) => (Value::Function(id), Ordinary::Function(id)),
+            Value::Object(id) if self.object(id)?.proxy.is_some() => (Value::Object(id), Ordinary::Object(id)),
+            _ => return Err(Fault::new("Invalid checked copyWithin receiver.")),
+        };
         let marker = self.root_marker();
         let result = (|| {
             self.push_transient_value(&source)?;
@@ -28,7 +31,7 @@ impl Runtime {
                     if matches!(self.has_property_value(Value::String(from.clone()), source.clone(), host)?, Value::Bool(true)) {
                         let value = self.read_property(&source, &from, host)?;
                         self.push_transient_value(&value)?;
-                        if !self.reflect_set_key(Ordinary::Function(id), PropertyKey::String(to), &value, &source, host)? {
+                        if !self.reflect_set_key(receiver, PropertyKey::String(to), &value, &source, host)? {
                             return Err(Fault::exception("TypeError", "Array copyWithin cannot write the indexed property."));
                         }
                     } else {
