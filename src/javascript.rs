@@ -16,6 +16,10 @@ use std::time::{Duration, Instant};
 use work_attribution::Kind as WorkKind;
 
 #[cfg(test)]
+#[path = "number_construct_tests.rs"]
+mod number_construct_tests;
+
+#[cfg(test)]
 #[path = "javascript_interrupt_tests.rs"]
 mod interrupt_tests;
 
@@ -9021,8 +9025,7 @@ impl Runtime {
         };
         match self.functions.get(index) {
             Some(Function::Bound(_)) => {
-                let (target, arguments, _) = self.bound_arguments(index, args, false)?;
-                let new_target = if new_target == Some(index) { Some(target) } else { new_target };
+                let (target, arguments, _, new_target) = self.bound_arguments(index, args, false, new_target)?;
                 return self.construct_value_with_target(Value::Function(target), &arguments, new_target, host);
             }
             Some(Function::Native(Builtin::Proxy)) => self.new_ordinary_proxy(
@@ -9086,8 +9089,18 @@ impl Runtime {
             }
             Some(Function::Native(Builtin::Array)) => self.construct_array(args, new_target, host),
             Some(Function::Native(Builtin::Object)) => self.builtin(Builtin::Object, args, host),
-            Some(Function::Native(builtin @ (Builtin::Number | Builtin::Boolean))) => {
-                let value = self.builtin(*builtin, args, host)?;
+            Some(Function::Native(Builtin::Number)) => {
+                // ToNumeric completes before observing newTarget.prototype.
+                let value = self.builtin(Builtin::Number, args, host)?;
+                let prototype = self.builtin_instance_prototype(
+                    new_target, |runtime| runtime.number_prototype.map(Ordinary::Object), host,
+                )?;
+                let Value::Object(id) = self.box_primitive(value)? else { unreachable!() };
+                self.objects[id].prototype = prototype;
+                Ok(Value::Object(id))
+            }
+            Some(Function::Native(Builtin::Boolean)) => {
+                let value = self.builtin(Builtin::Boolean, args, host)?;
                 self.box_primitive(value)
             }
             Some(Function::Native(Builtin::String)) => self.construct_string(args, host),
@@ -10487,7 +10500,7 @@ impl Runtime {
                 return self.reflect_construct(args, host);
             }
             Some(Function::Bound(_)) => {
-                let (target, arguments, receiver) = self.bound_arguments(index, args, true)?;
+                let (target, arguments, receiver, _) = self.bound_arguments(index, args, true, None)?;
                 return self.call_value(Value::Function(target), &arguments, receiver, host);
             }
             Some(Function::Promise(closure)) => {
