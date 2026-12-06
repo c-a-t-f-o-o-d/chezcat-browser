@@ -190,8 +190,18 @@ for the supported variants and current limits.
 <details>
 <summary><strong>🖥️ Browser, navigation, and resources</strong></summary>
 
-Native tabs/windows and guarded current, foreground/background-tab, and new-window
-link actions are implemented. Address search supports Google by default, Bing,
+Native tabs/windows and guarded current, new-tab, and new-window link actions are
+implemented. Right-click a link for **Open in new tab**, **Open in new window**, or
+**Copy link address**. **Settings → Open new tabs in** selects Background (the
+default) or Foreground; choose **Apply** to save it. Ctrl-click and middle-click
+follow that preference, with Shift reversing it. The new-tab button and Ctrl+T
+select the new blank tab.
+
+Right-click page background for **Back**, **Forward**, **Reload**, and **View
+source**. History commands are disabled when unavailable; **Stop** appears while
+loading. Link cursor and status hints follow the displayed page frame.
+
+Address search supports Google by default, Bing,
 DuckDuckGo, or None; explicit URL/file intent remains distinct. Settings,
 bookmarks, optional history, downloads, and diagnostics are available within their
 contracts. Named contexts, script-opened windows, and wider accessibility remain gaps.

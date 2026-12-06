@@ -75,15 +75,18 @@ HTTPS path is validated, never silently discarded by default-data filtering.
 An unreadable or malformed explicit PEM file stops startup. An unavailable
 default leaves local pages and HTTP usable while HTTPS reports the trust error.
 
-The validated ordered prefix must reach an exact stored authority or a last
-certificate signed by an eligible stored root. Extra supported cross-signs do
-not force a valid prefix toward another root. All supplied peer certificates
-are parsed and duplicate peer certificates rejected. Selected roots retain
-their CA, time, usage and self-signature checks; SAN identity, signature and
-constraint checks are unchanged. TLS 1.2/1.3 support remains a bounded subset.
+The server's leaf certificate must be first. The remaining supported peer
+certificates are issuer candidates and may arrive in any order. Path selection
+tries alternate issuers until a validated path reaches an eligible stored root;
+extra cross-signs, unrelated certificates and unused duplicates need not become
+part of that path. Selected paths cannot repeat a certificate. All supplied peer
+certificates must still parse within the supported subset. Selected roots retain
+their CA, time, usage and self-signature checks; each selected path retains SAN
+identity, validity, signature and CA/path-length constraints. Missing intermediates
+are not downloaded through AIA. TLS 1.2/1.3 support remains a bounded subset.
 
 Ctrl+I reports the selected file and PEM SHA-256, successful leaf/root DER
-fingerprints, selected prefix and unused suffix lengths. Failed navigation is
+fingerprints, selected path length and unused peer-certificate count. Failed navigation is
 reported separately from the retained page. Store changes take effect after
 restart.
 

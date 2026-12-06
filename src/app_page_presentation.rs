@@ -538,6 +538,7 @@ pub(crate) struct NativePageFrame {
     pub(crate) dom_generation: Option<u64>,
     pub(super) input_focus: super::page_input::FocusOrder,
     pub(super) input_control:Option<usize>,
+    pub(super) hand_controls: HashSet<usize>,
     pub(super) picker: Option<super::page_input::Picker>,
     pub(super) visible_password_controls: std::sync::Arc<[usize]>,
     pub(in crate::app) password_fill_target: Option<std::sync::Arc<crate::password_forms::FillTarget>>,
@@ -855,6 +856,8 @@ impl ViewportRequest {
             revision: self.revision,
             input_focus: super::page_input::FocusOrder::capture(&page.forms,&viewport),
             input_control:page.document.native_focus.get().filter(|n|viewport.controls.iter().any(|r|r.node==*n)),
+            hand_controls: viewport.controls.iter().filter_map(|rect| page.forms.controls.get(&rect.node)
+                .filter(|control| super::native_hover::control_wants_hand(control)).map(|_| rect.node)).collect(),
             visible_password_controls,
             password_fill_target,
             viewport,

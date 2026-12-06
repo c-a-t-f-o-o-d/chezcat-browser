@@ -29,6 +29,8 @@ mod bookmarks_bar;
 mod browsing_history;
 #[path = "app_chrome.rs"]
 mod chrome;
+#[path = "app_context_menu.rs"]
+pub(crate) mod context_menu;
 #[path = "app_downloads.rs"]
 mod download_ui;
 #[path = "app_inspector.rs"]
@@ -3492,13 +3494,7 @@ impl App {
             }
             return chrome_changed;
         }
-        let hover = if y >= self.content_top() && y < self.content_bottom() {
-            self.page
-                .link_at(x, y - self.content_top() + self.scroll)
-                .map(str::to_owned)
-        } else {
-            None
-        };
+        let hover = self.content_hover_link(x, y).map(str::to_owned);
         let changed = self.hover != hover || chrome_changed;
         self.hover = hover;
         if !dragging {
@@ -3726,22 +3722,7 @@ impl App {
                 .is_some();
         }
         if self.media_hit(x,y).is_some(){return true;}
-        if self.view == View::Page && y >= self.content_top() && y < self.content_bottom() {
-            if let Some(node) = self
-                .page
-                .control_at(x, y - self.content_top() + self.scroll)
-            {
-                return self.forms.controls.get(&node).is_some_and(|c| {
-                    c.focusable() && !matches!(c.kind, Kind::Text | Kind::TextArea)
-                });
-            }
-        }
-        y >= self.content_top()
-            && y < self.content_bottom()
-            && self
-                .page
-                .link_at(x, y - self.content_top() + self.scroll)
-                .is_some()
+        self.content_wants_hand(x, y)
     }
 }
 

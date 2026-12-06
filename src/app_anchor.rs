@@ -16,6 +16,7 @@ pub(crate) struct AnchorHit {
 pub(crate) struct AnchorContext(AnchorHit);
 /// Source/geometry identity before native menu preparation can reenter. No hit
 /// is acquired after a changed source merely because its full owner IDs survive.
+#[derive(Clone)]
 pub(crate) struct AnchorContextOrigin {scope:Rc<()>,geometry:Rc<()>}
 /// Only an accepted source anchor can construct this capability. The destination
 /// keeps its exact content root and source top URL; no POST/policy authority.
@@ -121,9 +122,20 @@ impl App {
     pub(crate) fn anchor_context_origin(&self)->AnchorContextOrigin{
         AnchorContextOrigin{scope:self.platform_request_scope.clone(),geometry:self.anchor_geometry_scope.clone()}
     }
+    pub(super) fn anchor_context_origin_valid(&self,origin:&AnchorContextOrigin)->bool{
+        Rc::ptr_eq(&origin.scope,&self.platform_request_scope)&&Rc::ptr_eq(&origin.geometry,&self.anchor_geometry_scope)
+    }
     pub(crate) fn anchor_context_from_origin(&self,origin:AnchorContextOrigin,x:i32,y:i32)->Option<AnchorContext>{
-        if !Rc::ptr_eq(&origin.scope,&self.platform_request_scope)||!Rc::ptr_eq(&origin.geometry,&self.anchor_geometry_scope){return None;}
+        if !self.anchor_context_origin_valid(&origin){return None;}
         self.anchor_context(x,y)
+    }
+    /// Copy is URL reflection only: it neither opens local files nor runs an
+    /// anchor's download or script default. Unsupported URL schemes retain the
+    /// authored address, as they do in href reflection.
+    pub(crate) fn anchor_context_address(&self,context:&AnchorContext)->Option<String>{
+        if !self.anchor_context_valid(context){return None;}
+        let hit=&context.0;
+        Some(navigation::selection_url(&hit.href,&hit.base).unwrap_or_else(|_|hit.href.clone()))
     }
     /// Use the same page status failure surface as the existing follow resolver.
     pub(crate) fn anchor_default_error(&mut self,error:String){self.error(error);}

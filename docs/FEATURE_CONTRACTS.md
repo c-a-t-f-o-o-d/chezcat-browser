@@ -67,6 +67,9 @@ requirements rather than every later native-interface increment.
 
 Original TLS/X.509 identity and path validation remain authoritative: hostname/SAN,
 validity, signatures, CA/usage/path and critical constraints retain their checks.
+Peer-certificate ordering after the leaf does not establish trust: the verifier
+constructs and validates a path to an explicitly configured root. Unused
+certificates and alternate issuers do not weaken the selected path's checks.
 The original hostname remains authoritative for TLS, HTTP Host, URLs, origins and
 cookies even when address-family fallback selects a different socket address.
 
@@ -101,7 +104,7 @@ Document diagnostics do not establish challenge clearance or site usability.
 
 | Contract | Required behavior |
 | :--- | :--- |
-| <a id="b2--finite-tabs-link-context-and-new-windows"></a><a id="b2"></a>**B2 — Tabs and windows** | Shared authorities, tab/window identity, input routing and retirement remain correct across the supported link contexts. |
+| <a id="b2--finite-tabs-link-context-and-new-windows"></a><a id="b2"></a>**B2 — Tabs and windows** | Shared authorities, tab/window identity, input routing and retirement remain correct across supported link and page menus. Modal completion retains its original tab/document; unavailable history commands and stale contexts cannot rebind to a new page. Copying a link reflects its resolved address without executing its navigation or download. Saved new-tab focus applies to supported link-opening gestures. |
 | **Browser appearance** | Font choices preview within the Settings draft and become the saved browser preference only after successful Apply. Cancel, stale drafts and failed saves preserve committed preferences. Browser text and input geometry share the selected font; authored page fonts and password disclosure authority remain separate. Installed font data is parsed and painted by the original engine, without distributing font files. |
 | **Local passwords** | Vault keys are generated independently for each new profile vault and protected for the current Windows account. Saved records and metadata are authenticated and encrypted on disk. Revealing, copying, editing and filling require a successful system-password check bound to the original tab, panel, entry and action. Cancellation, stale ownership, changed files and failed protection do not authorize disclosure or replace an unreadable vault. Save requires explicit consent; fill requires exact origin and revalidated native form identity. |
 | <a id="a1--about-and-running-build-identity"></a><a id="a1"></a>**A1 — About and build identity** | Native About, exact legal views and safe descriptive metadata identify the running build without presenting metadata as authentication. |

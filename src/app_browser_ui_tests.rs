@@ -1225,3 +1225,32 @@ fn address_search_none_errors_and_non_chrome_navigation_never_contact_provider()
     app.submit_address_bar("private ordinary text");assert!(app.failed&&app.pending.is_none());assert!(app.network.snapshot().rows.is_empty());
     app.open_address("cupcake recipes");assert!(app.failed&&app.pending.is_none());assert!(app.network.snapshot().rows.is_empty(),"Programmatic opens do not search");
 }
+
+#[test]
+fn settings_new_tab_radio_choice_is_staged_keyboard_accessible_and_persistent() {
+    let fixture = Fixture::new();
+    let mut app = fixture.app("<title>New-tab settings</title><p>Settings test</p>");
+    app.resize(1080, 760);
+    for apply in [false, true] {
+        app.show_settings();
+        for _ in 0..64 {
+            if focus(&app) == Action::NewTabFocus(crate::profile::NewTabFocus::Foreground) { break; }
+            key(&mut app, 0x09);
+        }
+        assert_eq!(focus(&app), Action::NewTabFocus(crate::profile::NewTabFocus::Foreground));
+        let body = app.browser_body();
+        let control = app.browser_controls().into_iter()
+            .find(|control| control.action == focus(&app)).unwrap();
+        assert!(body.contains(control.rect.x + 4, control.rect.y + 4));
+        key(&mut app, 0x20);
+        assert_eq!(app.browser_panel.as_ref().unwrap().new_tab_focus, crate::profile::NewTabFocus::Foreground);
+        assert_eq!(app.profile.data().settings.new_tab_focus, crate::profile::NewTabFocus::Background);
+        click(&mut app, if apply { Action::Apply } else { Action::Cancel });
+        assert!(app.browser_panel.is_none());
+        if !apply { assert!(!fixture.profile().exists()); }
+    }
+    assert_eq!(Store::open(fixture.profile()).unwrap().data().settings.new_tab_focus,
+        crate::profile::NewTabFocus::Foreground);
+    app.show_settings();
+    assert_eq!(app.browser_panel.as_ref().unwrap().new_tab_focus, crate::profile::NewTabFocus::Foreground);
+}

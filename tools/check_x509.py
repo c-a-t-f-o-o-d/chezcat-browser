@@ -12,6 +12,7 @@ This checks the documented bounded subset, not full RFC 5280 conformance.
 import argparse
 from datetime import datetime, timezone
 import ipaddress
+import itertools
 import json
 import os
 from pathlib import Path
@@ -54,7 +55,7 @@ fn main() {
                 x509::PublicKey::Ec{curve:crypto_ec::Curve::P256,..}=>"P256",
                 x509::PublicKey::Ec{curve:crypto_ec::Curve::P384,..}=>"P384",
             }),
-            Err(error)=>println!("ERR {error}"),
+            Err(error)=>println!("ERR {}",error.replace('\n'," | ")),
         }
     }
 }
@@ -199,7 +200,8 @@ def run(rustc):
     add("wrong trust anchor", False, roots=[issuer])
     add("server chain empty", False, chain=[])
     add("server chain reversed", False, chain=[issuer, leaf])
-    add("duplicate issuer", False, chain=[leaf, issuer, issuer])
+    add("duplicate unused issuer", True, chain=[leaf, issuer, issuer])
+    add("duplicate unused leaf", True, chain=[leaf, leaf, issuer])
     add("root is not leaf", False, chain=[anchor])
     add("before validity", False, now=0)
     add("after validity", False, now=2_524_608_000)
@@ -270,6 +272,103 @@ def run(rustc):
     add("root candidate limit also bounds prefix search", False,
         roots=[root_cert(after=old) for _ in range(8)] + [anchor], chain=[leaf, issuer, cross],
         error_contains="Too many matching root candidates")
+
+    # TLS keeps the end-entity certificate first; the remaining certificates
+    # are issuer candidates rather than an authenticated path. Check every
+    # ordering of a required two-intermediate path plus an optional peer root.
+    for index, candidates in enumerate(itertools.permutations([issuer, cross, legacy_root])):
+        add(f"unordered issuer candidates {index}", True,
+            roots=[legacy_root], chain=[leaf, *candidates])
+    add("unrelated root before issuer", True, chain=[leaf, legacy_root, issuer])
+    add("expired unused candidate before issuer", True,
+        chain=[leaf, issuer_cert(after=old), issuer])
+    add("future unused candidate before issuer", True,
+        chain=[leaf, issuer_cert(before=future), issuer])
+    add("forged unused candidate before issuer", True,
+        chain=[leaf, bytes(forged_prefix), issuer])
+    add("unordered path preserves hostname verification", False,
+        roots=[legacy_root], chain=[leaf, cross, legacy_root, issuer], host="wrong.test")
+    add("unordered path requires actual trust", False,
+        roots=[issuer], chain=[leaf, cross, legacy_root, issuer])
+    add("unordered path preserves intermediate expiry", False,
+        roots=[legacy_root], chain=[leaf, cross, legacy_root, issuer_cert(after=old)])
+    add("unordered path preserves issuer signature", False,
+        roots=[legacy_root], chain=[leaf, cross, legacy_root, bytes(forged_prefix)])
+    add("unordered path preserves root path length", False,
+        roots=[root_cert(replace(root_extensions, ExtensionOID.BASIC_CONSTRAINTS,
+                                x509.BasicConstraints(ca=True, path_length=0), True))],
+        chain=[leaf, cross, issuer])
+    add("unordered path preserves required CA path length", False,
+        roots=[legacy_root], chain=[leaf, cross_cert(replace(
+            cross_extensions, ExtensionOID.BASIC_CONSTRAINTS,
+            x509.BasicConstraints(ca=True, path_length=0), True)), issuer])
+    add("alternate cross-sign may satisfy actual path length", True,
+        roots=[legacy_root], chain=[leaf, cross_cert(replace(
+            cross_extensions, ExtensionOID.BASIC_CONSTRAINTS,
+            x509.BasicConstraints(ca=True, path_length=0), True)), cross, issuer])
+    dead_extensions = replace(issuer_extensions, ExtensionOID.AUTHORITY_KEY_IDENTIFIER,
+                              x509.AuthorityKeyIdentifier.from_issuer_public_key(legacy_key.public_key()))
+    dead_issuer = issue(issuer_name, issuer_key.public_key(), legacy_name, legacy_key,
+                        dead_extensions)
+    add("dead-end issuer does not hide a trusted alternative", True,
+        chain=[leaf, dead_issuer, issuer])
+    wrong_key_issuer = issue(issuer_name, legacy_key.public_key(), root_name, root_key,
+                             issuer_extensions)
+    add("same-name wrong-key candidate does not hide real issuer", True,
+        chain=[leaf, wrong_key_issuer, issuer])
+    add("matching name and identifier cannot substitute issuer key", False,
+        chain=[leaf, legacy_root, wrong_key_issuer])
+
+    # Cross-certificates can form an entirely validly signed cycle with no
+    # anchor. It must terminate without trusting a peer root or revisiting a
+    # certificate, and must still allow a separate path to the configured root.
+    cycle_extensions = replace(root_extensions, ExtensionOID.AUTHORITY_KEY_IDENTIFIER,
+                               x509.AuthorityKeyIdentifier.from_issuer_public_key(issuer_key.public_key()))
+    cycle_root = issue(root_name, root_key.public_key(), issuer_name, issuer_key,
+                       cycle_extensions)
+    cycle_issuer = issuer_cert(replace(issuer_extensions, ExtensionOID.BASIC_CONSTRAINTS,
+                                      x509.BasicConstraints(ca=True, path_length=None), True))
+    add("untrusted signed cycle terminates", False, roots=[legacy_root],
+        chain=[leaf, cycle_issuer, cycle_root, cycle_issuer])
+    add("signed cycle does not hide anchored path", True, roots=[legacy_root],
+        chain=[leaf, cycle_root, cycle_issuer, cross])
+
+    rollover_extensions = replace(issuer_extensions, ExtensionOID.SUBJECT_KEY_IDENTIFIER,
+                                  x509.SubjectKeyIdentifier.from_public_key(legacy_key.public_key()))
+    rollover_extensions = replace(rollover_extensions, ExtensionOID.AUTHORITY_KEY_IDENTIFIER,
+                                  x509.AuthorityKeyIdentifier.from_issuer_public_key(issuer_key.public_key()))
+    rollover = issue(issuer_name, legacy_key.public_key(), issuer_name, issuer_key,
+                     rollover_extensions)
+    rollover_leaf = issue(leaf_name, leaf_key.public_key(), issuer_name, legacy_key,
+                          replace(leaf_extensions, ExtensionOID.AUTHORITY_KEY_IDENTIFIER,
+                                  x509.AuthorityKeyIdentifier.from_issuer_public_key(legacy_key.public_key())))
+    add("self-issued rollover does not consume path length", True,
+        chain=[rollover_leaf, issuer, rollover])
+
+    # Reach the same upper CA first through three intermediates, then through
+    # two. Reusing signature checks must not cache the first path's root
+    # path-length failure as a failure of the shorter valid path.
+    bridge_key, upper_key = key(), key()
+    bridge_name, upper_name = name("Bridge issuer"), name("Upper issuer")
+
+    def linked_ca(subject, public_key, issuer_dn, signing_key):
+        return issue(subject, public_key.public_key(), issuer_dn, signing_key, [
+            (x509.BasicConstraints(ca=True, path_length=None), True),
+            (usage(signing=True), True),
+            (x509.SubjectKeyIdentifier.from_public_key(public_key.public_key()), False),
+            (x509.AuthorityKeyIdentifier.from_issuer_public_key(signing_key.public_key()), False),
+        ])
+
+    upper = linked_ca(upper_name, upper_key, root_name, root_key)
+    bridge = linked_ca(bridge_name, bridge_key, upper_name, upper_key)
+    long_issuer = linked_ca(issuer_name, issuer_key, bridge_name, bridge_key)
+    short_issuer = linked_ca(issuer_name, issuer_key, upper_name, upper_key)
+    two_deep_root = root_cert(replace(root_extensions, ExtensionOID.BASIC_CONSTRAINTS,
+                                     x509.BasicConstraints(ca=True, path_length=2), True))
+    add("root path length is rechecked for a shorter alternative", True,
+        roots=[two_deep_root], chain=[leaf, long_issuer, bridge, upper, short_issuer])
+    add("cached root signature cannot erase excessive path length", False,
+        roots=[two_deep_root], chain=[leaf, long_issuer, bridge, upper])
 
     no_ca = replace(issuer_extensions, ExtensionOID.BASIC_CONSTRAINTS,
                     x509.BasicConstraints(ca=False, path_length=None), True)
