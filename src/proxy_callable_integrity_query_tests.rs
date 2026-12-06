@@ -32,6 +32,6 @@ var marker={},queries=0,target={};Object.defineProperty(target,'a',{value:1,writ
 #[test]
 fn proxy_callable_integrity_query_descriptor_guard_and_fresh_root_recovery() {
     let mut r=Runtime::for_test();r.execute("var calls=0,descs=0,target={};Object.defineProperty(target,'a',{value:1});Object.preventExtensions(target);var handler={ownKeys:function(){calls++;return ['a'];},getOwnPropertyDescriptor:function(){descs++;throw 'unexpected';}},p=new Proxy(target,handler);",&mut NoHost).unwrap();
-    for expression in ["Object.isSealed(p);","Object.isFrozen(p);"] {r.begin_job();let e=r.execute(expression,&mut NoHost).unwrap_err();assert!(e.contains("Proxy getOwnPropertyDescriptor trap is not implemented"),"{e}");assert!(r.transient_registration_is_empty());}
-    r.begin_job();r.execute("if(calls!==2||descs)throw 'guard callbacks';delete handler.getOwnPropertyDescriptor;if(!Object.isSealed(p)||!Object.isFrozen(p)||calls!==4)throw 'fresh recovery';",&mut NoHost).unwrap();assert!(r.transient_registration_is_empty());
+    for expression in ["Object.isSealed(p);","Object.isFrozen(p);"] {r.begin_job();let e=r.execute(expression,&mut NoHost).unwrap_err();assert!(e.contains("Uncaught exception: unexpected"),"{e}");assert!(r.transient_registration_is_empty());}
+    r.begin_job();r.execute("if(calls!==2||descs!==2)throw 'guard callbacks';delete handler.getOwnPropertyDescriptor;if(!Object.isSealed(p)||!Object.isFrozen(p)||calls!==4)throw 'fresh recovery';",&mut NoHost).unwrap();assert!(r.transient_registration_is_empty());
 }

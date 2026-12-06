@@ -32,6 +32,6 @@ var g=Object.prototype.__lookupGetter__,s=Object.prototype.__lookupSetter__,a=fu
 #[test]
 fn object_accessor_lookup_refusal_abrupt_and_fresh_pollution_recovery() {
     let mut r=Runtime::for_test();r.execute("var g=Object.prototype.__lookupGetter__,s=Object.prototype.__lookupSetter__,marker={},calls=0,key={toString:function(){calls++;throw marker;}},o={},caught;try{g.call(o,key);}catch(e){caught=e;}if(caught!==marker||calls!==1)throw 'key abrupt';var trapCalls=0,p=new Proxy({}, {getOwnPropertyDescriptor:function(){trapCalls++;return undefined;}});",&mut NoHost).unwrap();assert!(r.transient_registration_is_empty());
-    let error=r.execute("g.call(p,'x');",&mut NoHost).unwrap_err();assert!(error.contains("Proxy getOwnPropertyDescriptor trap is not implemented"),"{error}");assert!(r.transient_registration_is_empty());
-    r.begin_job();r.execute("if(trapCalls)throw 'retained descriptor guard';Object.defineProperty(Object.prototype,'get',{get:function(){throw 'inherited descriptor get';},configurable:true});o.x=3;if(g.call(o,'x')!==undefined||s.call(o,'x')!==undefined)throw 'fresh data descriptor pollution';",&mut NoHost).unwrap();assert!(r.transient_registration_is_empty());
+    r.execute("if(g.call(p,'x')!==undefined)throw 'absent descriptor lookup';",&mut NoHost).unwrap();assert!(r.transient_registration_is_empty());
+    r.begin_job();r.execute("if(trapCalls!==1)throw 'descriptor callback count';Object.defineProperty(Object.prototype,'get',{get:function(){throw 'inherited descriptor get';},configurable:true});o.x=3;if(g.call(o,'x')!==undefined||s.call(o,'x')!==undefined)throw 'fresh data descriptor pollution';",&mut NoHost).unwrap();assert!(r.transient_registration_is_empty());
 }

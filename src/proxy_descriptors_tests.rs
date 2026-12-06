@@ -24,12 +24,12 @@ if(log!=='odddd'||all.a.value!==1||all.c.value!==17||Object.hasOwn(all,'b')||Obj
 }
 
 #[test]
-fn proxy_descriptors_abrupt_noncallable_and_callable_guard_before_callback_recover() {
+fn proxy_descriptors_abrupt_noncallable_and_callable_absence_callbacks_recover() {
     let mut r=Runtime::for_test();r.execute(r#"
 var marker={},count=0,target={a:1,b:2},handler={ownKeys:null,get getOwnPropertyDescriptor(){count++;target.effect=marker;if(count===2)throw marker;return null;}},proxy=new Proxy(target,handler),caught;
 try{Object.getOwnPropertyDescriptors(proxy);}catch(e){caught=e;}if(caught!==marker||count!==2||target.effect!==marker)throw 'later abrupt';Object.defineProperty(handler,'getOwnPropertyDescriptor',{configurable:true,writable:true,value:7});caught=undefined;try{Object.getOwnPropertyDescriptors(proxy);}catch(e){caught=e;}if(!(caught instanceof TypeError))throw 'noncallable';handler.getOwnPropertyDescriptor=function(){count++;return undefined;};
-"#,&mut NoHost).unwrap();let e=r.execute("Object.getOwnPropertyDescriptors(proxy);",&mut NoHost).unwrap_err();assert!(e.contains("Proxy getOwnPropertyDescriptor trap is not implemented"),"{e}");assert!(r.transient_registration_is_empty());r.begin_job();
-    r.execute("if(count!==2)throw 'unsupported callback';handler.getOwnPropertyDescriptor=null;handler.ownKeys=7;var caught;try{Object.getOwnPropertyDescriptors(proxy);}catch(e){caught=e;}if(!(caught instanceof TypeError))throw 'noncallable keys';handler.ownKeys=null;if(Object.getOwnPropertyDescriptors(proxy).a.value!==1)throw 'recovery';",&mut NoHost).unwrap();assert!(r.transient_registration_is_empty());
+"#,&mut NoHost).unwrap();r.execute("var hidden=Object.getOwnPropertyDescriptors(proxy);if(Object.keys(hidden).length||count!==5)throw 'supported absence';",&mut NoHost).unwrap();assert!(r.transient_registration_is_empty());r.begin_job();
+    r.execute("if(count!==5)throw 'descriptor callbacks';handler.getOwnPropertyDescriptor=null;handler.ownKeys=7;var caught;try{Object.getOwnPropertyDescriptors(proxy);}catch(e){caught=e;}if(!(caught instanceof TypeError))throw 'noncallable keys';handler.ownKeys=null;if(Object.getOwnPropertyDescriptors(proxy).a.value!==1)throw 'recovery';",&mut NoHost).unwrap();assert!(r.transient_registration_is_empty());
 }
 
 #[test]

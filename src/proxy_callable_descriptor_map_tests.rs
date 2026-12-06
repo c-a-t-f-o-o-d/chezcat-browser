@@ -32,6 +32,6 @@ var raw=String.fromCharCode(0xDFFF),s=Symbol(),setters=0,parent={},source={},pro
 #[test]
 fn proxy_callable_descriptor_map_descriptor_guard_and_fresh_root_recovery() {
     let mut r=Runtime::for_test();r.execute("var own=0,desc=0,gets=0,source={a:{value:1}},handler={ownKeys:function(){own++;return ['a'];},getOwnPropertyDescriptor:function(){desc++;throw 'unexpected';},get:function(){gets++;throw 'unexpected';}},proxy=new Proxy(source,handler);",&mut NoHost).unwrap();
-    for expression in ["Object.defineProperties({},proxy);","Object.create(null,proxy);"] {r.begin_job();let e=r.execute(expression,&mut NoHost).unwrap_err();assert!(e.contains("Proxy getOwnPropertyDescriptor trap is not implemented"),"{e}");assert!(r.transient_registration_is_empty());}
-    r.begin_job();r.execute("if(own!==2||desc||gets)throw 'guard order';delete handler.getOwnPropertyDescriptor;delete handler.get;var out=Object.create(null,proxy);if(out.a!==1||own!==3)throw 'fresh recovery';",&mut NoHost).unwrap();assert!(r.transient_registration_is_empty());
+    for expression in ["Object.defineProperties({},proxy);","Object.create(null,proxy);"] {r.begin_job();let e=r.execute(expression,&mut NoHost).unwrap_err();assert!(e.contains("Uncaught exception: unexpected"),"{e}");assert!(r.transient_registration_is_empty());}
+    r.begin_job();r.execute("if(own!==2||desc!==2||gets)throw 'guard order';delete handler.getOwnPropertyDescriptor;delete handler.get;var out=Object.create(null,proxy);if(out.a!==1||own!==3)throw 'fresh recovery';",&mut NoHost).unwrap();assert!(r.transient_registration_is_empty());
 }

@@ -133,11 +133,15 @@ fn proxy_own_descriptor_trap_small_stack_guards_unwind_and_recovery() {
         let proxy=runtime.binding_value(runtime.global_environment,"p").unwrap();
         let heap=runtime.limits.heap;
         runtime.limits.heap.objects=runtime.objects.len();runtime.begin_job();
+        let present=runtime.object_static("hasOwn",&[proxy.clone(),Value::String("x".into())],&mut NoHost).unwrap();
+        assert!(matches!(present,Value::Bool(true)));assert!(runtime.transient_registration_is_empty());
+        let enumerable=runtime.object_method("propertyIsEnumerable",proxy.clone(),&[Value::String("x".into())],&mut NoHost).unwrap();
+        assert!(matches!(enumerable,Value::Bool(false)));assert!(runtime.transient_registration_is_empty());
         let error=runtime.object_static("getOwnPropertyDescriptor",&[proxy,Value::String("x".into())],&mut NoHost).unwrap_err();
         assert!(error.exception.is_none()&&error.message.contains("Object identity limit"),"{}",error.message);
         assert_eq!(runtime.transient_roots.owned_call_depth,0);assert!(runtime.transient_registration_is_empty());
         runtime.limits.heap=heap;runtime.begin_job();
-        runtime.execute("if(calls!==1)throw 'preserved trap effect';if(Object.getOwnPropertyDescriptor(p,'x').value!==7||calls!==2)throw 'descriptor allocation recovery';",&mut NoHost).unwrap();
+        runtime.execute("if(calls!==3)throw 'preserved trap effect';if(Object.getOwnPropertyDescriptor(p,'x').value!==7||calls!==4)throw 'descriptor allocation recovery';",&mut NoHost).unwrap();
         assert!(runtime.transient_registration_is_empty());
     }).unwrap().join().unwrap();
 }

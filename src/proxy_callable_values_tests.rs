@@ -40,6 +40,6 @@ try{v=Object.values(p);e=Object.entries(p);if(v[0]!==marker||e[0][0]!=='x'||e[0]
 #[test]
 fn proxy_callable_values_descriptor_guard_precedes_get_and_recovers() {
     let mut r=Runtime::for_test();r.execute("var keys=0,descs=0,gets=0,h={ownKeys:function(){keys++;return ['x'];},getOwnPropertyDescriptor:function(){descs++;return {};},get:function(){gets++;return 7;}},p=new Proxy({x:1},h);",&mut NoHost).unwrap();
-    for source in ["Object.values(p);","Object.entries(p);"] {r.begin_job();let e=r.execute(source,&mut NoHost).unwrap_err();assert!(e.contains("Proxy getOwnPropertyDescriptor trap is not implemented"),"{e}");assert!(r.transient_registration_is_empty());}
-    r.begin_job();r.execute("if(keys!==2||descs||gets)throw 'guard';h.getOwnPropertyDescriptor=null;if(Object.values(p)[0]!==7||Object.entries(p)[0][1]!==7||keys!==4||gets!==2)throw 'recovery';",&mut NoHost).unwrap();assert!(r.transient_registration_is_empty());
+    for source in ["Object.values(p);","Object.entries(p);"] {r.begin_job();let e=r.execute(source,&mut NoHost).unwrap_err();assert!(e.contains("Proxy getOwnPropertyDescriptor trap violates the target descriptor"),"{e}");assert!(r.transient_registration_is_empty());}
+    r.begin_job();r.execute("if(keys!==2||descs!==2||gets)throw 'guard';h.getOwnPropertyDescriptor=null;if(Object.values(p)[0]!==7||Object.entries(p)[0][1]!==7||keys!==4||gets!==2)throw 'recovery';",&mut NoHost).unwrap();assert!(r.transient_registration_is_empty());
 }

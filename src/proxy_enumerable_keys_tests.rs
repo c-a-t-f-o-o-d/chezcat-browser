@@ -24,13 +24,13 @@ if(log!=='oddd'||keys.length!==1||keys[0]!=='a'||Object.prototype.propertyIsEnum
 }
 
 #[test]
-fn proxy_enumerable_keys_later_descriptor_abrupt_keeps_effects_and_guarded_callbacks() {
+fn proxy_enumerable_keys_later_descriptor_abrupt_keeps_effects_and_callable_callbacks() {
     let mut r=Runtime::for_test();r.execute(r#"
 var marker={},calls=0,target={a:1,b:2},handler={ownKeys:null,get getOwnPropertyDescriptor(){calls++;target.effect=marker;if(calls===2)throw marker;return null;}},proxy=new Proxy(target,handler),caught;
 try{Object.keys(proxy);}catch(e){caught=e;}if(caught!==marker||calls!==2||target.effect!==marker)throw 'later abrupt';Object.defineProperty(handler,'getOwnPropertyDescriptor',{configurable:true,writable:true,value:7});caught=undefined;try{Object.keys(proxy);}catch(e){caught=e;}if(!(caught instanceof TypeError))throw 'noncallable descriptor';handler.getOwnPropertyDescriptor=function(){calls++;return {enumerable:true,configurable:true};};
 "#,&mut NoHost).unwrap();
-    let e=r.execute("Object.keys(proxy);",&mut NoHost).unwrap_err();assert!(e.contains("Proxy getOwnPropertyDescriptor trap is not implemented"),"{e}");assert!(r.transient_registration_is_empty());r.begin_job();
-    r.execute("if(calls!==2)throw 'unsupported callback';handler.getOwnPropertyDescriptor=null;handler.ownKeys=7;var caught;try{Object.keys(proxy);}catch(e){caught=e;}if(!(caught instanceof TypeError))throw 'noncallable keys';handler.ownKeys=null;if(Object.keys(proxy).length!==3)throw 'recovery';",&mut NoHost).unwrap();assert!(r.transient_registration_is_empty());
+    r.execute("if(Object.keys(proxy).length!==3||calls!==5)throw 'callable enumeration';",&mut NoHost).unwrap();assert!(r.transient_registration_is_empty());r.begin_job();
+    r.execute("if(calls!==5)throw 'descriptor callbacks';handler.getOwnPropertyDescriptor=null;handler.ownKeys=7;var caught;try{Object.keys(proxy);}catch(e){caught=e;}if(!(caught instanceof TypeError))throw 'noncallable keys';handler.ownKeys=null;if(Object.keys(proxy).length!==3)throw 'recovery';",&mut NoHost).unwrap();assert!(r.transient_registration_is_empty());
 }
 
 #[test]

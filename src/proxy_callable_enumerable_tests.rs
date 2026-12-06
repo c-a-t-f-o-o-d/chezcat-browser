@@ -36,8 +36,8 @@ Object.defineProperty(Array.prototype,'0',{configurable:true,set:function(){sets
 #[test]
 fn proxy_callable_enumerable_descriptor_guard_and_fresh_job_roots() {
     let mut r=Runtime::for_test();r.execute("var keys=0,descs=0,p=new Proxy({x:1},{ownKeys:function(){keys++;return ['x'];},getOwnPropertyDescriptor:function(){descs++;return {};}});",&mut NoHost).unwrap();
-    let error=r.execute("Object.keys(p);",&mut NoHost).unwrap_err();assert!(error.contains("Proxy getOwnPropertyDescriptor trap is not implemented"),"{error}");assert!(r.transient_registration_is_empty());
-    r.begin_job();r.execute("if(keys!==1||descs)throw 'guard';if(Reflect.ownKeys(p)[0]!=='x'||keys!==2)throw 'fresh job';",&mut NoHost).unwrap();assert!(r.transient_registration_is_empty());
+    let error=r.execute("Object.keys(p);",&mut NoHost).unwrap_err();assert!(error.contains("Proxy getOwnPropertyDescriptor trap violates the target descriptor"),"{error}");assert!(r.transient_registration_is_empty());
+    r.begin_job();r.execute("if(keys!==1||descs!==1)throw 'guard';if(Reflect.ownKeys(p)[0]!=='x'||keys!==2)throw 'fresh job';",&mut NoHost).unwrap();assert!(r.transient_registration_is_empty());
 }
 #[test]
 fn proxy_callable_enumerable_quota_depth_and_root_recovery() {

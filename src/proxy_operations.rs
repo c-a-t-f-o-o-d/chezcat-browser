@@ -552,8 +552,8 @@ mod tests {
             runtime.begin_job();
             let error = runtime.execute(expression, &mut NoHost).unwrap_err();
             assert!(
-                error.contains(if operation == "defineProperty" { "unsupported trap was invoked" } else { "Proxy getOwnPropertyDescriptor" }),
-                "{expression}: {error}"
+                error.contains("unsupported trap was invoked"),
+                "{operation} {expression}: {error}"
             );
             assert!(runtime.transient_registration_is_empty(), "{expression}");
         }
