@@ -544,19 +544,15 @@ if(!caught||order!=='')throw 'nonglobal order';
 'ok';
 "#,
         );
-        // Native RegExp configuration still uses the pre-existing virtual
-        // properties. Keep the unsupported descriptor boundary explicit;
-        // replaceAll does not claim custom RegExp accessors or protocols.
-        let error = Runtime::for_test().execute(r#"
+        // An own flags getter is consulted before receiver or replacement
+        // conversion, and its thrown value is preserved unchanged.
+        succeeds(r#"
 var order='',receiver={toString(){order+='receiver';return 'aaa';}},replacement={toString(){order+='replacement';return 'x';}};
-var marker={},reg=/a/g;Object.defineProperty(reg,'flags',{get:function(){throw marker;}});
-try{String.prototype.replaceAll.call(receiver,reg,replacement);}catch(e){if(e!==marker)throw e;}
-if(order!=='')throw 'flags read before receiver';
-"#, &mut NoHost).unwrap_err();
-        assert!(
-            error.contains("RegExp accessor descriptor changes are not implemented"),
-            "{error}"
-        );
+var marker={},reg=/a/g,reads=0,caught=false;Object.defineProperty(reg,'flags',{get:function(){if(this!==reg)throw 'flags receiver';reads++;throw marker;}});
+try{String.prototype.replaceAll.call(receiver,reg,replacement);}catch(e){if(e!==marker)throw e;caught=true;}
+if(!caught||reads!==1||order!=='')throw 'flags read before receiver';
+'ok';
+"#);
     }
 
     #[test]

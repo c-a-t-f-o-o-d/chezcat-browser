@@ -221,7 +221,7 @@ impl Runtime {
                 "pop" | "toString" | "shift" | "reverse" | "toReversed" | "flat",
             ) => 0,
             Builtin::ArrayMethod("slice" | "splice" | "copyWithin" | "with" | "toSpliced") => 2,
-            Builtin::RegExpMethod("toString") => 0,
+            Builtin::RegExpMethod("toString" | "\0get flags") => 0,
             Builtin::StringMethod(
                 "toString" | "valueOf" | "trim" | "trimStart" | "trimEnd" | "toLowerCase" | "toUpperCase" | "isWellFormed" | "toWellFormed" | "big" | "blink" | "bold" | "fixed" | "italics" | "small" | "strike" | "sub" | "sup",
             ) => 0,
@@ -489,6 +489,8 @@ impl Runtime {
         let regexp = self.new_object(None)?;
         self.regexp_prototype = Some(regexp);
         self.constructor_prototype("RegExp", Value::Object(regexp))?;
+        let Value::Function(flags) = self.native_function(Builtin::RegExpMethod("\0get flags"), "get flags")? else { unreachable!() };
+        self.store_accessor_property(regexp, "flags".into(), Accessors { get: Some(flags), set: None }, (false, true))?;
         let regexp_constructor = self.ordinary_id(Ordinary::Function(self.regexp_constructor.unwrap()))?;
         self.prototype_method(regexp_constructor, "escape", Builtin::RegExpEscape)?;
         for name in ["test", "exec", "toString"] {
@@ -635,7 +637,6 @@ impl Runtime {
                 && matches!(
                     name,
                     "source"
-                        | "flags"
                         | "global"
                         | "ignoreCase"
                         | "multiline"
@@ -3643,6 +3644,9 @@ impl Runtime {
             }
             Builtin::RegExpEscape => self.regexp_escape_value(args.first().unwrap_or(&Value::Undefined)),
             Builtin::RegExpMethod(method) => {
+                if method == "\0get flags" {
+                    return self.regexp_flags(this, host);
+                }
                 if method == "toString" {
                     return self.regexp_to_string(this, host);
                 }
