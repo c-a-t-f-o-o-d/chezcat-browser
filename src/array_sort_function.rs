@@ -1,4 +1,4 @@
-//! Original actual-Function admission for borrowed Array.prototype.sort.
+//! Original actual-Function and ordinary-Proxy admission for borrowed Array.prototype.sort.
 //! https://262.ecma-international.org/17.0/#sec-array.prototype.sort
 use super::{Fault, Host, Ordinary, PropertyKey, Reference, Runtime, Value};
 
@@ -8,8 +8,11 @@ impl Runtime {
         if comparator.is_some_and(|value| !matches!(value, Value::Function(_))) {
             return Err(Fault::exception("TypeError", "Array sort comparator must be callable."));
         }
-        let Value::Function(id) = this else { return Err(Fault::new("Invalid Function sort receiver.")); };
-        let source = Value::Function(id);
+        let (source, target) = match this {
+            Value::Function(id) => (Value::Function(id), Ordinary::Function(id)),
+            Value::Object(id) => (Value::Object(id), Ordinary::Object(id)),
+            _ => return Err(Fault::new("Invalid checked sort receiver.")),
+        };
         let marker = self.root_marker();
         let result = (|| {
             self.push_transient_value(&source)?;
@@ -33,7 +36,7 @@ impl Runtime {
             self.sort_native_values(&mut values, comparator, false, host)?;
             let count = values.len();
             for (index, value) in values.into_iter().enumerate() {
-                if !self.reflect_set_key(Ordinary::Function(id), PropertyKey::String(index.to_string()), &value, &source, host)? {
+                if !self.reflect_set_key(target, PropertyKey::String(index.to_string()), &value, &source, host)? {
                     return Err(Fault::exception("TypeError", "Array sort cannot write the indexed property."));
                 }
             }
