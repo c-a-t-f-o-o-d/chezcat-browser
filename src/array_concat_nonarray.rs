@@ -57,6 +57,12 @@ impl Runtime {
                     at += 1;
                 }
             }
+            if let Value::Object(id) = &array {
+                if self.object(*id)?.length.is_some() {
+                    self.array_length_throw(*id, at, host)?;
+                    return Ok(array);
+                }
+            }
             let target = self.ordinary_required(&array)?;
             if !self.reflect_set_key(target, super::PropertyKey::String("length".into()), &Value::Number(at as f64), &array, host)? {
                 return Err(Fault::exception("TypeError", "Array concat cannot write the result length."));
