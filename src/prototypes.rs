@@ -229,7 +229,7 @@ impl Runtime {
                 "toString" | "valueOf" | "trim" | "trimStart" | "trimEnd" | "toLowerCase" | "toUpperCase" | "isWellFormed" | "toWellFormed" | "big" | "blink" | "bold" | "fixed" | "italics" | "small" | "strike" | "sub" | "sup",
             ) => 0,
             Builtin::StringMethod("split" | "slice" | "substring" | "substr" | "replace" | "replaceAll") => 2,
-            Builtin::PrimitiveMethod("toString" | "toFixed", true) => 1,
+            Builtin::PrimitiveMethod("toString" | "toFixed" | "toExponential" | "toPrecision", true) => 1,
             Builtin::PrimitiveMethod(_, _) | Builtin::BigIntMethod(false) => 0,
             _ => 1,
         };
@@ -609,6 +609,8 @@ impl Runtime {
             }
             if number {
                 self.prototype_method(prototype, "toFixed", Builtin::PrimitiveMethod("toFixed", true))?;
+                self.prototype_method(prototype, "toExponential", Builtin::PrimitiveMethod("toExponential", true))?;
+                self.prototype_method(prototype, "toPrecision", Builtin::PrimitiveMethod("toPrecision", true))?;
             }
         }
         Ok(())

@@ -176,6 +176,27 @@ impl Runtime {
         if method == "valueOf" {
             return Ok(receiver);
         }
+        if number && matches!(method, "toExponential" | "toPrecision") {
+            let Value::Number(value) = receiver else { unreachable!() };
+            let omitted = matches!(args.first(), None | Some(Value::Undefined));
+            let exponential = method == "toExponential";
+            if !exponential && omitted {
+                return self.checked_value(Value::String(super::number_text(value)));
+            }
+            let digits = self.binary_integer(args.first(), 0.0, host)?;
+            // These two methods convert first, but return nonfinite values
+            // before range validation (unlike toFixed).
+            if !value.is_finite() {
+                return self.checked_value(Value::String(super::number_text(value)));
+            }
+            let minimum = if exponential { 0.0 } else { 1.0 };
+            if !(minimum..=100.0).contains(&digits) {
+                return Err(Fault::exception("RangeError", "Number formatting digits are out of range."));
+            }
+            let precision = if exponential && omitted { None }
+                else { Some(digits as usize + usize::from(exponential)) };
+            return self.number_significant_format(value, precision, exponential);
+        }
         if number && method == "toFixed" {
             let digits = self.binary_integer(args.first(), 0.0, host)?;
             if !(0.0..=100.0).contains(&digits) {
