@@ -8,6 +8,9 @@ impl Runtime {
             return Err(Fault::exception("TypeError", "Array concat requires a non-null receiver."));
         }
         let source = if matches!(&this, Value::Object(_) | Value::Function(_) | Value::Host(_)) { this } else { self.box_primitive(this)? };
+        // Refused native receivers must not consume a result identity.
+        // Native arguments remain checked only when traversal reaches them.
+        if matches!(&source, Value::Host(_)) { self.reject_foreign_window(&source, host)?; }
         let marker = self.root_marker();
         let result = (|| {
             self.push_transient_value(&source)?;

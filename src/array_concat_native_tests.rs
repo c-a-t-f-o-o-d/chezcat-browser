@@ -64,6 +64,7 @@ fn array_concat_native_owner_revocation_at_has_get_and_symbol_callback(){
     for phase in 0..3{
         let(mut r,mut h)=fixture();spread(&mut r,&mut h);
         if phase==0{h.allowed=false;}else if phase==1{h.revoke_has=true;}else{h.revoke_get=true;}
+        if phase==0 {let before=r.objects.len();let error=r.array_concat_receiver(Value::Host(1234),&[],&mut h).unwrap_err();assert!(error.message.contains("access denied"),"{error:?}");assert_eq!(r.objects.len(),before);assert!(r.transient_registration_is_empty());}
         let e=r.execute("Array.prototype.concat.call(native);",&mut h).unwrap_err();assert!(e.contains("access denied"),"{e}");
         let expected=match phase{0=>vec![],1=>vec!["Glength","H0"],_=>vec!["Glength","H0","G0"]};assert_eq!(h.events,expected);assert!(r.transient_registration_is_empty());
         h.allowed=true;h.revoke_has=false;h.revoke_get=false;h.events.clear();r.begin_job();r.execute("if(Array.prototype.concat.call(native).length!==3)throw 'authority recovery';",&mut h).unwrap();assert_eq!(h.events,["Glength","H0","G0","H1","H2","G2"]);
