@@ -1812,11 +1812,9 @@ impl Runtime {
                     let current = if setter { accessors.set } else { accessors.get };
                     if current.is_none() && matches!(previous.value, super::StoredValue::DeferredHostAttribute(_)) {
                         let exists = !setter || self.accessor_has_setter(previous);
-                        if exists != requested.is_some() { return Err(invalid()); }
-                        if exists {
-                            let PropertyKey::String(name) = key else { return Err(Fault::new("Deferred accessor requires a scalar key.")); };
-                            self.materialize_host_accessor(target, name, setter)?;
-                        }
+                        // An uncreated accessor has a fresh identity distinct
+                        // from every live function, and is not undefined.
+                        if exists { return Err(invalid()); }
                     }
                     let accessors = self.stored_descriptor_property(target, key).unwrap().accessor.unwrap();
                     if setter { accessors.set } else { accessors.get }
@@ -1834,8 +1832,10 @@ impl Runtime {
         } else {
             if descriptor.writable == Some(true) { return Err(invalid()); }
             if let Some(value) = &descriptor.value {
-                if !matches!(value, Value::Function(_)) && matches!(previous.value, super::StoredValue::DeferredNative(_)) { return Err(invalid()); }
-                if let PropertyKey::String(name) = key { self.materialize_native_property(target, name)?; }
+                if let super::StoredValue::DeferredNative(index) = previous.value {
+                    let Value::Function(function) = value else { return Err(invalid()); };
+                    return if self.deferred_native_identity_matches(index, *function)? { Ok(()) } else { Err(invalid()) };
+                }
                 let previous = self.stored_descriptor_property(target, key).unwrap();
                 self.work(previous.value.bytes().saturating_add(value.bytes()))?;
                 if !same_value(self.stored_descriptor_property(target, key).unwrap().value.as_value()?, value) { return Err(invalid()); }

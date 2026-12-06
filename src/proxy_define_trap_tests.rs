@@ -106,11 +106,19 @@ fn proxy_define_trap_fixed_deferred_descriptors_do_not_allocate_unused_identitie
     r.define_host_attribute(target,77,"field","read",Some("write")).unwrap();
     r.define_host_attribute(target,77,"readonly","read",None).unwrap();
     r.deferred_native_method(target,"method",Builtin::ReflectGet).unwrap();
-    for name in ["field","readonly","method"] {let property=r.objects[target].properties.get_mut(name).unwrap();property.configurable=false;property.writable=false;}
+    r.deferred_native_method(target,"ready",Builtin::ReflectGet).unwrap();
+    let StoredValue::DeferredNative(index)=r.objects[target].properties["ready"].value else {panic!("pending method")};
+    r.materialize_native_property(target,"ready").unwrap();
+    r.store_property(target,"alias".into(),Value::Undefined,Some((true,false,false))).unwrap();
+    r.objects[target].properties.get_mut("alias").unwrap().value=StoredValue::DeferredNative(index);
+    r.define_host_attribute(target,77,"realized","read",Some("write")).unwrap();r.materialize_host_accessor(target,"realized",false).unwrap();
+    let getter=r.objects[target].properties["realized"].accessor.unwrap().get.unwrap();r.define_global("realizedGetter",Value::Function(getter)).unwrap();
+
+    for name in ["field","readonly","method","ready","realized"] {let property=r.objects[target].properties.get_mut(name).unwrap();property.configurable=false;property.writable=false;}
     r.define_global("fixedTarget",Value::Object(target)).unwrap();
-    r.execute("var handler={defineProperty:function(){return true;}},p=new Proxy(fixedTarget,handler),empty={},data={value:7},unset={get:undefined},unsetSetter={set:undefined},flags={configurable:true},wrongEnum={enumerable:false},kind={get:handler.defineProperty};Reflect.defineProperty({},'warm',{});",&mut NoHost).unwrap();
+    r.execute("var handler={defineProperty:function(){return true;}},p=new Proxy(fixedTarget,handler),empty={},data={value:7},unset={get:undefined},unsetSetter={set:undefined},flags={configurable:true},wrongEnum={enumerable:false},kind={get:handler.defineProperty},setterKind={set:handler.defineProperty},functionValue={value:handler.defineProperty},aliasDescriptor={value:fixedTarget.ready},realizedDescriptor={get:realizedGetter};Reflect.defineProperty({},'warm',{});",&mut NoHost).unwrap();
     let proxy=r.binding_value(r.global_environment,"p").unwrap();
-    let cases=[("field","empty",true),("field","flags",false),("field","wrongEnum",false),("field","data",false),("field","unset",false),("field","unsetSetter",false),("readonly","unsetSetter",true),("method","empty",true),("method","data",false),("method","kind",false)];
+    let cases=[("field","empty",true),("field","flags",false),("field","wrongEnum",false),("field","data",false),("field","unset",false),("field","unsetSetter",false),("readonly","unsetSetter",true),("method","empty",true),("method","data",false),("method","kind",false),("field","kind",false),("field","setterKind",false),("method","functionValue",false),("alias","aliasDescriptor",true),("realized","realizedDescriptor",true)];
     let inputs=cases.iter().map(|(_,name,_)|r.binding_value(r.global_environment,name).unwrap()).collect::<Vec<_>>();
     let count=r.function_arena.occupied;let limit=r.limits.capacity.functions;r.limits.capacity.functions=count;
     for ((name,_,success),descriptor) in cases.into_iter().zip(inputs) {
@@ -119,6 +127,7 @@ fn proxy_define_trap_fixed_deferred_descriptors_do_not_allocate_unused_identitie
         assert_eq!(r.function_arena.occupied,count);assert!(r.transient_registration_is_empty());
     }
     assert!(matches!(r.objects[target].properties["method"].value,StoredValue::DeferredNative(_)));
+    assert!(matches!(r.objects[target].properties["alias"].value,StoredValue::DeferredNative(_)));assert_eq!(r.objects[target].properties["realized"].accessor.unwrap().set,None);
     assert_eq!(r.objects[target].properties["field"].accessor.unwrap().get,None);assert_eq!(r.objects[target].properties["field"].accessor.unwrap().set,None);
     r.limits.capacity.functions=limit;r.begin_job();r.materialize_native_property(target,"method").unwrap();r.materialize_host_accessor(target,"field",false).unwrap();assert!(matches!(r.objects[target].properties["method"].value.as_value().unwrap(),Value::Function(_)));assert!(r.objects[target].properties["field"].accessor.unwrap().get.is_some());assert!(r.transient_registration_is_empty());
 }
