@@ -15003,6 +15003,9 @@ mod array_fill_primitive;
 #[path = "array_fill_primitive_tests.rs"]
 mod array_fill_primitive_tests;
 
+#[cfg(test)]
+#[path = "array_reverse_proxy_tests.rs"]
+mod array_reverse_proxy_tests;
 #[path = "array_reverse_function.rs"]
 mod array_reverse_function;
 #[cfg(test)]

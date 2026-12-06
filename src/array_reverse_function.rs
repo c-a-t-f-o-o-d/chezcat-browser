@@ -1,11 +1,14 @@
-//! Original actual-Function admission for borrowed Array.prototype.reverse.
+//! Original Function and ordinary-Proxy admission for borrowed Array.prototype.reverse.
 //! https://262.ecma-international.org/17.0/#sec-array.prototype.reverse
 use super::{Fault, Host, Ordinary, PropertyKey, Reference, Runtime, Value};
 
 impl Runtime {
     pub(super) fn array_reverse_function_receiver(&mut self, this: Value, host: &mut dyn Host) -> Result<Value, Fault> {
-        let Value::Function(id) = this else { return Err(Fault::new("Invalid Function reverse receiver.")); };
-        let source = Value::Function(id);
+        let (source, receiver) = match this {
+            Value::Function(id) => (Value::Function(id), Ordinary::Function(id)),
+            Value::Object(id) if self.object(id)?.proxy.is_some() => (Value::Object(id), Ordinary::Object(id)),
+            _ => return Err(Fault::new("Invalid checked reverse receiver.")),
+        };
         let marker = self.root_marker();
         let result = (|| {
             self.push_transient_value(&source)?;
@@ -30,7 +33,7 @@ impl Runtime {
                         Some(value)
                     } else { None };
                     let set = |runtime: &mut Runtime, key: &str, value: &Value, host: &mut dyn Host| -> Result<(), Fault> {
-                        if runtime.reflect_set_key(Ordinary::Function(id), PropertyKey::String(key.into()), value, &source, host)? { Ok(()) }
+                        if runtime.reflect_set_key(receiver, PropertyKey::String(key.into()), value, &source, host)? { Ok(()) }
                         else { Err(Fault::exception("TypeError", "Array reverse cannot write the indexed property.")) }
                     };
                     match (lower_value, upper_value) {
