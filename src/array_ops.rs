@@ -563,7 +563,7 @@ impl Runtime {
     ) -> Result<Value, Fault> {
         self.get_property_with_host(id, &index.to_string(), host)
     }
-    fn array_put_index(
+    pub(super) fn array_put_index(
         &mut self,
         id: usize,
         index: usize,

@@ -380,6 +380,11 @@ mod string_replacement;
 #[cfg(test)]
 #[path = "array_concat_object_tests.rs"]
 mod array_concat_object_tests;
+#[path = "array_splice_species.rs"]
+mod array_splice_species;
+#[cfg(test)]
+#[path = "array_splice_species_tests.rs"]
+mod array_splice_species_tests;
 #[cfg(test)]
 #[path = "array_flat_species_tests.rs"]
 mod array_flat_species_tests;
@@ -7265,6 +7270,9 @@ impl Runtime {
         }
         if method == "concat" {
             return self.array_concat_receiver(Value::Object(id), args, host);
+        }
+        if method == "splice" && self.object(id)?.length.is_some() {
+            return self.array_splice_species_receiver(id, args, host);
         }
         if method == "slice" && self.object(id)?.length.is_some() {
             return self.array_slice_species_receiver(id, args, host);
