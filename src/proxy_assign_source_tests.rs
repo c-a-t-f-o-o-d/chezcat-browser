@@ -39,10 +39,10 @@ var s=Symbol(),marker={},source={x:1};source[s]=2;var out={},caught;Object.defin
 fn proxy_assign_source_callable_enumeration_guards_and_noncallable_recovery() {
     let mut r=Runtime::for_test();r.execute("var calls=0,gets=0,out={},target={x:7},handler={ownKeys:function(){calls++;return [];},get:function(t,k,r){gets++;return Reflect.get(t,k,r);}},proxy=new Proxy(target,handler);",&mut NoHost).unwrap();
     r.execute("if(Object.assign(out,proxy)!==out||calls!==1||gets||Object.hasOwn(out,'x'))throw 'empty callable snapshot';calls=0;",&mut NoHost).unwrap();
-    for (setup,guard) in [("handler.ownKeys=null;handler.getOwnPropertyDescriptor=function(){calls++;};","Proxy getOwnPropertyDescriptor trap is not implemented")] {
+    for (setup,guard) in [("handler.ownKeys=null;handler.getOwnPropertyDescriptor=function(){calls++;throw 'descriptor callback marker';};","Uncaught exception: descriptor callback marker")] {
         r.begin_job();r.execute(setup,&mut NoHost).unwrap();let e=r.execute("Object.assign(out,proxy);",&mut NoHost).unwrap_err();assert!(e.contains(guard),"{e}");assert!(r.transient_registration_is_empty());
     }
-    r.begin_job();r.execute("if(calls||gets||Object.hasOwn(out,'x'))throw 'guard callbacks';handler.getOwnPropertyDescriptor=7;var caught;try{Object.assign(out,proxy);}catch(e){caught=e;}if(!(caught instanceof TypeError)||gets)throw 'noncallable';handler.getOwnPropertyDescriptor=null;Object.assign(out,proxy);if(out.x!==7||gets!==1)throw 'recovery';",&mut NoHost).unwrap();assert!(r.transient_registration_is_empty());
+    r.begin_job();r.execute("if(calls!==1||gets||Object.hasOwn(out,'x'))throw 'guard callbacks';handler.getOwnPropertyDescriptor=7;var caught;try{Object.assign(out,proxy);}catch(e){caught=e;}if(!(caught instanceof TypeError)||gets)throw 'noncallable';handler.getOwnPropertyDescriptor=null;Object.assign(out,proxy);if(out.x!==7||gets!==1)throw 'recovery';",&mut NoHost).unwrap();assert!(r.transient_registration_is_empty());
 }
 
 #[test]

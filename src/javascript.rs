@@ -193,6 +193,9 @@ mod proxy_define_forward_tests;
 #[cfg(test)]
 #[path = "proxy_define_trap_tests.rs"]
 mod proxy_define_trap_tests;
+#[cfg(test)]
+#[path = "proxy_own_descriptor_trap_tests.rs"]
+mod proxy_own_descriptor_trap_tests;
 #[path = "function_allocation.rs"]
 mod function_allocation;
 #[path = "function_arena.rs"]

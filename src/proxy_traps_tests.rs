@@ -202,7 +202,7 @@ if(Reflect.set(proxy,'x',3,undefined)!==false||Reflect.set(proxy,'x',3,4)!==fals
         .execute("Reflect.set(proxy,'x',99,otherProxy);", &mut NoHost)
         .unwrap_err();
     assert!(
-        error.contains("getOwnPropertyDescriptor trap is not implemented"),
+        error.contains("must not invoke unsupported trap"),
         "{error}"
     );
     assert!(runtime.transient_registration_is_empty());

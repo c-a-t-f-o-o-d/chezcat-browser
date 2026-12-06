@@ -39,6 +39,18 @@ enum OwnPropertyQuery {
     Descriptor,
     Present,
     Enumerable,
+    EnumerableOrAbsent,
+}
+
+// [[GetOwnProperty]] captures these flags before converting the trap result.
+// A nonconfigurable frozen value/accessor cannot subsequently be replaced;
+// its canonical identity can therefore be compared without copying it here.
+#[derive(Clone, Copy)]
+struct ProxyDescriptorSnapshot {
+    configurable: bool,
+    enumerable: bool,
+    writable: bool,
+    accessor: bool,
 }
 
 // A refused internal definition is distinct from an abrupt completion. The
@@ -109,10 +121,11 @@ impl Runtime {
                 self.work(key.byte_len())?;
                 if state.visited.contains(&key) { continue; }
                 let enumerable = if self.object(id)?.proxy.is_some() {
-                    self.with_proxy_operation(id, &Value::Object(id), None, |runtime, target, handler| {
-                        runtime.proxy_descriptor_forward(handler, "getOwnPropertyDescriptor", host)?;
-                        Ok(runtime.stored_descriptor_property(target, &key.clone().into_property_key()).map(|property| property.enumerable))
-                    })?
+                    match self.proxy_own_property(id, &key.clone().into_property_key(), OwnPropertyQuery::EnumerableOrAbsent, host)? {
+                        Value::Undefined => None,
+                        Value::Bool(value) => Some(value),
+                        _ => unreachable!(),
+                    }
                 } else {
                     match &key {
                         StringKey::Scalar(name) => if self.owns_property(id, name)? {
@@ -1343,7 +1356,15 @@ impl Runtime {
         host: &mut dyn Host,
     ) -> Result<Value, Fault> {
         self.with_proxy_operation(proxy, &Value::Undefined, None, |runtime, target, handler| {
-            runtime.proxy_descriptor_forward(handler, "getOwnPropertyDescriptor", host)?;
+            if let Some(descriptor) = runtime.proxy_own_descriptor_call(target, handler, key, host)? {
+                return match (descriptor, query) {
+                    (None, OwnPropertyQuery::Descriptor | OwnPropertyQuery::EnumerableOrAbsent) => Ok(Value::Undefined),
+                    (None, _) => Ok(Value::Bool(false)),
+                    (Some(descriptor), OwnPropertyQuery::Descriptor) => runtime.proxy_definition_descriptor(&descriptor),
+                    (Some(_), OwnPropertyQuery::Present) => Ok(Value::Bool(true)),
+                    (Some(descriptor), _) => Ok(Value::Bool(descriptor.enumerable.unwrap_or(false))),
+                };
+            }
             match query {
                 OwnPropertyQuery::Descriptor => match key {
                     PropertyKey::String(name) => {
@@ -1362,7 +1383,68 @@ impl Runtime {
                 OwnPropertyQuery::Enumerable => Ok(Value::Bool(
                     runtime.stored_descriptor_property(target, key).is_some_and(|p| p.enumerable),
                 )),
+                OwnPropertyQuery::EnumerableOrAbsent => Ok(runtime.stored_descriptor_property(target, key)
+                    .map_or(Value::Undefined, |p| Value::Bool(p.enumerable))),
             }
+        })
+    }
+
+    // None means a nullish method; Some(None) is an actual absent descriptor.
+    // The caller holds the Proxy operation roots through conversion/projection.
+    fn proxy_own_descriptor_call(&mut self, target: usize, handler: usize, key: &PropertyKey, host: &mut dyn Host) -> Result<Option<Option<PropertyDescriptor>>, Fault> {
+        if let PropertyKey::Symbol(symbol) = key {
+            self.push_transient_value(&Value::Symbol(*symbol))?;
+        }
+        let Some(trap) = self.proxy_method(handler, "getOwnPropertyDescriptor", host)? else { return Ok(None); };
+        self.push_transient_value(&trap)?;
+        let key_value = self.proxy_key_value(key)?;
+        let result = self.call_value(trap, &[Value::Object(target), key_value], Value::Object(handler), host)?;
+        self.push_transient_value(&result)?;
+        if !matches!(result, Value::Undefined | Value::Object(_) | Value::Function(_) | Value::Host(_)) {
+            return Err(Fault::exception("TypeError", "Proxy getOwnPropertyDescriptor trap must return an object or undefined."));
+        }
+        // The specification obtains targetDesc and extensibleTarget before
+        // ToPropertyDescriptor. Its getters can mutate either afterwards.
+        let previous = self.proxy_descriptor_snapshot(target, key);
+        let extensible = self.object(target)?.extensible;
+        if matches!(result, Value::Undefined) {
+            if previous.is_some_and(|p| !p.configurable || !extensible) {
+                return Err(Fault::exception("TypeError", "Proxy getOwnPropertyDescriptor cannot hide this target property."));
+            }
+            return Ok(Some(None));
+        }
+        let object = self.ordinary_required(&result)?;
+        let mut descriptor = self.property_descriptor(object, host)?;
+        if descriptor.is_accessor() {
+            descriptor.get.get_or_insert(None);
+            descriptor.set.get_or_insert(None);
+        } else {
+            descriptor.value.get_or_insert(Value::Undefined);
+            descriptor.writable.get_or_insert(false);
+        }
+        descriptor.enumerable.get_or_insert(false);
+        descriptor.configurable.get_or_insert(false);
+        if let Some(value) = &descriptor.value { self.push_transient_value(value)?; }
+        for function in [descriptor.get.flatten(), descriptor.set.flatten()].into_iter().flatten() {
+            self.push_transient_value(&Value::Function(function))?;
+        }
+        self.check_proxy_descriptor(target, key, &descriptor, previous, extensible, "getOwnPropertyDescriptor")?;
+        Ok(Some(Some(descriptor)))
+    }
+
+    /// OrdinarySetWithOwnDescriptor asks the receiver for its live descriptor,
+    /// then defines on that same receiver, retaining each trap's partial effects.
+    pub(super) fn proxy_receiver_set_data(&mut self, proxy: usize, key: PropertyKey, value: &Value, host: &mut dyn Host) -> Result<bool, Fault> {
+        self.with_proxy_operation(proxy, &Value::Object(proxy), Some(value), |runtime, target, handler| {
+            let create = if let Some(descriptor) = runtime.proxy_own_descriptor_call(target, handler, &key, host)? {
+                if descriptor.as_ref().is_some_and(|d| d.is_accessor() || d.writable == Some(false)) { return Ok(false); }
+                descriptor.is_none()
+            } else {
+                let previous = runtime.stored_descriptor_property(target, &key);
+                if previous.is_some_and(|p| p.accessor.is_some() || p.getter.is_some() || !p.writable) { return Ok(false); }
+                previous.is_none()
+            };
+            runtime.proxy_define_value_property(proxy, key, value, create, host)
         })
     }
 
@@ -1790,15 +1872,28 @@ impl Runtime {
     // Compatibility is inspection only: a successful trap need not perform
     // the requested write, and its partial effects must never be rolled back.
     fn check_proxy_definition(&mut self, target: usize, key: &PropertyKey, descriptor: &PropertyDescriptor) -> Result<(), Fault> {
+        let previous = self.proxy_descriptor_snapshot(target, key);
+        let extensible = self.object(target)?.extensible;
+        self.check_proxy_descriptor(target, key, descriptor, previous, extensible, "defineProperty")
+    }
+
+    fn proxy_descriptor_snapshot(&self, target: usize, key: &PropertyKey) -> Option<ProxyDescriptorSnapshot> {
+        self.stored_descriptor_property(target, key).map(|p| ProxyDescriptorSnapshot {
+            configurable: p.configurable, enumerable: p.enumerable, writable: p.writable,
+            accessor: p.accessor.is_some() || p.getter.is_some(),
+        })
+    }
+
+    fn check_proxy_descriptor(&mut self, target: usize, key: &PropertyKey, descriptor: &PropertyDescriptor, previous: Option<ProxyDescriptorSnapshot>, extensible: bool, operation: &str) -> Result<(), Fault> {
         self.step()?;
-        let invalid = || Fault::exception("TypeError", "Proxy defineProperty trap violates the target descriptor.");
-        let Some(previous) = self.stored_descriptor_property(target, key) else {
-            return if !self.object(target)?.extensible || descriptor.configurable == Some(false) { Err(invalid()) } else { Ok(()) };
+        let invalid = || Fault::exception("TypeError", format!("Proxy {operation} trap violates the target descriptor."));
+        let Some(previous) = previous else {
+            return if !extensible || descriptor.configurable == Some(false) { Err(invalid()) } else { Ok(()) };
         };
         if previous.configurable {
             return if descriptor.configurable == Some(false) { Err(invalid()) } else { Ok(()) };
         }
-        let accessor = previous.accessor.is_some() || previous.getter.is_some();
+        let accessor = previous.accessor;
         if descriptor.configurable == Some(true)
             || descriptor.enumerable.is_some_and(|value| value != previous.enumerable)
             || descriptor.is_accessor() && !accessor || descriptor.is_data() && accessor {
@@ -1832,6 +1927,7 @@ impl Runtime {
         } else {
             if descriptor.writable == Some(true) { return Err(invalid()); }
             if let Some(value) = &descriptor.value {
+                let previous = self.stored_descriptor_property(target, key).unwrap();
                 if let super::StoredValue::DeferredNative(index) = previous.value {
                     let Value::Function(function) = value else { return Err(invalid()); };
                     return if self.deferred_native_identity_matches(index, *function)? { Ok(()) } else { Err(invalid()) };

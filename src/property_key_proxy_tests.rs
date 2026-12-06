@@ -200,25 +200,25 @@ fn raw_key_proxy_preserves_unsupported_operations_and_cleans_up_after_refusal() 
     ] {
         runtime.begin_job();
         let error = runtime.execute(source, &mut NoHost).unwrap_err();
-        assert!(error.contains(if operation == "defineProperty" { "unsupported trap invoked" } else { "Proxy getOwnPropertyDescriptor" }), "{source}: {error}");
+        assert!(error.contains("unsupported trap invoked"), "{operation} {source}: {error}");
         assert!(runtime.transient_registration_is_empty(), "{source}");
     }
     runtime.begin_job();
     execute(&mut runtime, r#"
-        if(calls!==1||target[raw]!==7||Object.getOwnPropertyNames(target).length!==1||
+        if(calls!==2||target[raw]!==7||Object.getOwnPropertyNames(target).length!==1||
            typeof Reflect.ownKeys!=='function'||Reflect.ownKeys(target)[0]!==raw)
             throw 'unsupported path changed state or surface';
         delete handler.getOwnPropertyDescriptor;
         if(!Object.hasOwn(proxy,raw)||Object.getOwnPropertyDescriptor(proxy,raw).value!==7)
             throw 'supported descriptor fallback';
         var caught;try{Reflect.ownKeys(proxy);}catch(e){caught=e;}
-        if(caught!=='unsupported trap invoked'||calls!==2)throw 'supported ownKeys trap abrupt identity';
+        if(caught!=='unsupported trap invoked'||calls!==3)throw 'supported ownKeys trap abrupt identity';
         caught=undefined;try{Object.getOwnPropertyNames(proxy);}catch(e){caught=e;}
-        if(caught!=='unsupported trap invoked'||calls!==3)throw 'supported Object ownKeys abrupt identity';
+        if(caught!=='unsupported trap invoked'||calls!==4)throw 'supported Object ownKeys abrupt identity';
         caught=undefined;try{Object.keys(proxy);}catch(e){caught=e;}
-        if(caught!=='unsupported trap invoked'||calls!==4)throw 'supported enumerable ownKeys abrupt identity';
+        if(caught!=='unsupported trap invoked'||calls!==5)throw 'supported enumerable ownKeys abrupt identity';
         caught=undefined;try{delete proxy[raw];}catch(e){caught=e;}
-        if(caught!=='unsupported trap invoked'||calls!==5||target[raw]!==7)
+        if(caught!=='unsupported trap invoked'||calls!==6||target[raw]!==7)
             throw 'supported deletion trap abrupt identity';
         delete handler.deleteProperty;
         if(!Reflect.deleteProperty(proxy,raw)||Object.hasOwn(target,raw))throw 'exact deletion fallback';

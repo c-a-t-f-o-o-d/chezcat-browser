@@ -38,6 +38,6 @@ var out2={};Object.defineProperty(out2,'x',{set:function(v){if(this!==out2||v!==
 #[test]
 fn proxy_callable_assign_descriptor_guard_precedes_get_and_recovers() {
     let mut r=Runtime::for_test();r.execute("var keys=0,descs=0,gets=0,h={ownKeys:function(){keys++;return ['x'];},getOwnPropertyDescriptor:function(){descs++;return {};},get:function(){gets++;return 7;}},p=new Proxy({x:1},h),out={};",&mut NoHost).unwrap();
-    let e=r.execute("Object.assign(out,p);",&mut NoHost).unwrap_err();assert!(e.contains("Proxy getOwnPropertyDescriptor trap is not implemented"),"{e}");assert!(!r.strict);assert!(r.transient_registration_is_empty());
-    r.begin_job();r.execute("if(keys!==1||descs||gets||Object.hasOwn(out,'x'))throw 'guard';h.getOwnPropertyDescriptor=null;if(Object.assign(out,p)!==out||out.x!==7||gets!==1||keys!==2)throw 'recovery';",&mut NoHost).unwrap();assert!(!r.strict);assert!(r.transient_registration_is_empty());
+    let e=r.execute("Object.assign(out,p);",&mut NoHost).unwrap_err();assert!(e.contains("Proxy getOwnPropertyDescriptor trap violates the target descriptor"),"{e}");assert!(!r.strict);assert!(r.transient_registration_is_empty());
+    r.begin_job();r.execute("if(keys!==1||descs!==1||gets||Object.hasOwn(out,'x'))throw 'guard';h.getOwnPropertyDescriptor=null;if(Object.assign(out,p)!==out||out.x!==7||gets!==1||keys!==2)throw 'recovery';",&mut NoHost).unwrap();assert!(!r.strict);assert!(r.transient_registration_is_empty());
 }

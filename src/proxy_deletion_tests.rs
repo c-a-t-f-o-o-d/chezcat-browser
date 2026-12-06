@@ -64,10 +64,10 @@ var refused={0:41,length:1},r=new Proxy(refused,{deleteProperty:function(){retur
 }
 
 #[test]
-fn proxy_deletion_later_unsupported_descriptor_keeps_prior_effects(){
+fn proxy_deletion_later_descriptor_abrupt_keeps_prior_effects(){
  let mut runtime=Runtime::for_test();runtime.execute("var target={0:31,length:1},calls=0,p=new Proxy(target,{getOwnPropertyDescriptor:function(){calls++;throw 'must remain refused';}});",&mut NoHost).unwrap();
- let error=runtime.execute("Array.prototype.pop.call(p);",&mut NoHost).unwrap_err();assert!(error.contains("Proxy getOwnPropertyDescriptor trap is not implemented"),"{error}");assert!(runtime.transient_registration_is_empty());
- runtime.begin_job();runtime.execute("if(calls||Object.hasOwn(target,'0')||target.length!==1)throw 'prior deletion and unsupported trap boundary';",&mut NoHost).unwrap();
+ let error=runtime.execute("Array.prototype.pop.call(p);",&mut NoHost).unwrap_err();assert!(error.contains("Uncaught exception: must remain refused"),"{error}");assert!(runtime.transient_registration_is_empty());
+ runtime.begin_job();runtime.execute("if(calls!==1||Object.hasOwn(target,'0')||target.length!==1)throw 'prior deletion and unsupported trap boundary';",&mut NoHost).unwrap();
 }
 
 #[test]

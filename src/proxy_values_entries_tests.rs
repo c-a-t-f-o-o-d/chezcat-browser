@@ -30,10 +30,10 @@ function run(query){var marker={},count=0,target={a:1,b:2},proxy=new Proxy(targe
 }
 
 #[test]
-fn proxy_values_entries_callable_descriptor_guard_precedes_value_get_and_recovers() {
+fn proxy_values_entries_callable_descriptor_absence_skips_value_get_and_recovers() {
     let mut r=Runtime::for_test();r.execute("var calls=0,gets=0,target={x:1},handler={getOwnPropertyDescriptor:function(){calls++;return undefined;},get:function(){gets++;return 7;}},proxy=new Proxy(target,handler);",&mut NoHost).unwrap();
-    for expression in ["Object.values(proxy);","Object.entries(proxy);"] {r.begin_job();let e=r.execute(expression,&mut NoHost).unwrap_err();assert!(e.contains("Proxy getOwnPropertyDescriptor trap is not implemented"),"{e}");assert!(r.transient_registration_is_empty());}
-    r.begin_job();r.execute("if(calls||gets)throw 'guard callbacks';handler.getOwnPropertyDescriptor=7;var caught;try{Object.values(proxy);}catch(e){caught=e;}if(!(caught instanceof TypeError)||gets)throw 'noncallable';handler.getOwnPropertyDescriptor=null;if(Object.values(proxy)[0]!==7||Object.entries(proxy)[0][1]!==7||gets!==2)throw 'recovery';",&mut NoHost).unwrap();assert!(r.transient_registration_is_empty());
+    for expression in ["if(Object.values(proxy).length)throw 'hidden values';","if(Object.entries(proxy).length)throw 'hidden entries';"] {r.begin_job();r.execute(expression,&mut NoHost).unwrap();assert!(r.transient_registration_is_empty());}
+    r.begin_job();r.execute("if(calls!==2||gets)throw 'guard callbacks';handler.getOwnPropertyDescriptor=7;var caught;try{Object.values(proxy);}catch(e){caught=e;}if(!(caught instanceof TypeError)||gets)throw 'noncallable';handler.getOwnPropertyDescriptor=null;if(Object.values(proxy)[0]!==7||Object.entries(proxy)[0][1]!==7||gets!==2)throw 'recovery';",&mut NoHost).unwrap();assert!(r.transient_registration_is_empty());
 }
 
 #[test]

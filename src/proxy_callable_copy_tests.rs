@@ -39,6 +39,6 @@ try{var out={...p};if(out.x!==1||out[raw]!==2||out[s]!==3||out.__proto__!==marke
 #[test]
 fn proxy_callable_copy_descriptor_guard_and_fresh_job_recovery() {
     let mut r=Runtime::for_test();r.execute("var keys=0,descs=0,gets=0,h={ownKeys:function(){keys++;return ['x'];},getOwnPropertyDescriptor:function(){descs++;return {};},get:function(){gets++;return 7;}},p=new Proxy({x:1},h);",&mut NoHost).unwrap();
-    for source in ["var spread={...p};","var {...rest}=p;"]{r.begin_job();let e=r.execute(source,&mut NoHost).unwrap_err();assert!(e.contains("Proxy getOwnPropertyDescriptor trap is not implemented"),"{e}");assert!(r.transient_registration_is_empty());}
-    r.begin_job();r.execute("if(keys!==2||descs||gets)throw 'guard';h.getOwnPropertyDescriptor=null;if(({...p}).x!==7||keys!==3||gets!==1)throw 'recovery';",&mut NoHost).unwrap();assert!(r.transient_registration_is_empty());
+    for source in ["var spread={...p};","var {...rest}=p;"]{r.begin_job();let e=r.execute(source,&mut NoHost).unwrap_err();assert!(e.contains("Proxy getOwnPropertyDescriptor trap violates the target descriptor"),"{e}");assert!(r.transient_registration_is_empty());}
+    r.begin_job();r.execute("if(keys!==2||descs!==2||gets)throw 'guard';h.getOwnPropertyDescriptor=null;if(({...p}).x!==7||keys!==3||gets!==1)throw 'recovery';",&mut NoHost).unwrap();assert!(r.transient_registration_is_empty());
 }

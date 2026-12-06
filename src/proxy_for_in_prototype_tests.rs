@@ -30,8 +30,8 @@ fn proxy_for_in_prototype_invalid_keys_retain_prior_body_effects() { check(r#"
 var marker={},t={x:1},calls=0,p=new Proxy(t,{ownKeys:function(){calls++;return ['x','x'];}}),o=Object.create(p);o.a=2;var seen='',caught;try{for(var key in o){seen+=key;o.effect=7;}}catch(e){caught=e;}if(!(caught instanceof TypeError)||seen!=='a'||o.effect!==7||calls!==1)throw 'invalid late list';Object.defineProperty(t,'locked',{value:4});var q=new Proxy(t,{ownKeys:function(){return ['x'];}}),v=Object.create(q);v.a=2;seen='';caught=undefined;try{for(var key in v)seen+=key;}catch(e){caught=e;}if(!(caught instanceof TypeError)||seen!=='a')throw 'protected omitted key';
 "#); }
 #[test]
-fn proxy_for_in_prototype_late_descriptor_guard_and_fresh_recovery() {
+fn proxy_for_in_prototype_late_descriptor_absence_and_fresh_recovery() {
     let mut r=Runtime::for_test();r.execute("var calls=0,h={getOwnPropertyDescriptor:function(){calls++;}},p=new Proxy({x:1},h),o=Object.create(p),seen='';o.a=2;",&mut NoHost).unwrap();
-    let e=r.execute("for(var key in o)seen+=key;",&mut NoHost).unwrap_err();assert!(e.contains("Proxy getOwnPropertyDescriptor trap is not implemented"),"{e}");assert!(r.transient_registration_is_empty());
-    r.begin_job();r.execute("if(calls||seen!=='a')throw 'guard prefix effects';delete h.getOwnPropertyDescriptor;seen='';for(var key in o)seen+=key;if(seen!=='ax')throw 'fresh prefix recovery';",&mut NoHost).unwrap();assert!(r.transient_registration_is_empty());
+    r.execute("for(var key in o)seen+=key;",&mut NoHost).unwrap();assert!(r.transient_registration_is_empty());
+    r.begin_job();r.execute("if(calls!==1||seen!=='a')throw 'guard prefix effects';delete h.getOwnPropertyDescriptor;seen='';for(var key in o)seen+=key;if(seen!=='ax')throw 'fresh prefix recovery';",&mut NoHost).unwrap();assert!(r.transient_registration_is_empty());
 }

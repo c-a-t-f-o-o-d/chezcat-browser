@@ -32,6 +32,6 @@ var own=0,desc=0,t={x:3},p=new Proxy(t,{get ownKeys(){own++;throw 'ownKeys';},ge
 #[test]
 fn proxy_json_stringify_descriptor_guard_and_fresh_root_recovery() {
     let mut r=Runtime::for_test();r.execute("var keys=0,descs=0,gets=0,t={a:1},h={ownKeys:function(){keys++;return ['a'];},getOwnPropertyDescriptor:function(){descs++;throw 'unexpected';},get:function(target,key,receiver){if(key!=='toJSON')gets++;return Reflect.get(target,key,receiver);}},p=new Proxy(t,h);",&mut NoHost).unwrap();
-    let e=r.execute("JSON.stringify(p);",&mut NoHost).unwrap_err();assert!(e.contains("Proxy getOwnPropertyDescriptor trap is not implemented"),"{e}");assert!(r.transient_registration_is_empty());
-    r.begin_job();r.execute("if(keys!==1||descs||gets)throw 'guard callbacks';delete h.getOwnPropertyDescriptor;if(JSON.stringify(p)!=='{\"a\":1}'||keys!==2||gets!==1)throw 'fresh recovery';",&mut NoHost).unwrap();assert!(r.transient_registration_is_empty());
+    let e=r.execute("JSON.stringify(p);",&mut NoHost).unwrap_err();assert!(e.contains("Uncaught exception: unexpected"),"{e}");assert!(r.transient_registration_is_empty());
+    r.begin_job();r.execute("if(keys!==1||descs!==1||gets)throw 'guard callbacks';delete h.getOwnPropertyDescriptor;if(JSON.stringify(p)!=='{\"a\":1}'||keys!==2||gets!==1)throw 'fresh recovery';",&mut NoHost).unwrap();assert!(r.transient_registration_is_empty());
 }
