@@ -3381,7 +3381,7 @@ impl Runtime {
                 if method == "fill" && !matches!(&this, Value::Object(_) | Value::Function(_) | Value::Host(_)) {
                     return self.array_fill_primitive_receiver(this, args, host);
                 }
-                if method == "fill" && matches!(&this, Value::Function(_)) {
+                if method == "fill" && (matches!(&this, Value::Function(_)) || matches!(&this, Value::Object(id) if self.object(*id)?.proxy.is_some())) {
                     return self.array_fill_function_receiver(this, args, host);
                 }
                 if matches!(method, "flat" | "flatMap") && !matches!(&this, Value::Object(_) | Value::Function(_) | Value::Host(_)) {
