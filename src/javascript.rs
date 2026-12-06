@@ -16,6 +16,10 @@ use std::time::{Duration, Instant};
 use work_attribution::Kind as WorkKind;
 
 #[cfg(test)]
+#[path = "number_construct_tests.rs"]
+mod number_construct_tests;
+
+#[cfg(test)]
 #[path = "javascript_interrupt_tests.rs"]
 mod interrupt_tests;
 
@@ -9086,8 +9090,20 @@ impl Runtime {
             }
             Some(Function::Native(Builtin::Array)) => self.construct_array(args, new_target, host),
             Some(Function::Native(Builtin::Object)) => self.builtin(Builtin::Object, args, host),
-            Some(Function::Native(builtin @ (Builtin::Number | Builtin::Boolean))) => {
-                let value = self.builtin(*builtin, args, host)?;
+            Some(Function::Native(Builtin::Number)) => {
+                // ToNumeric completes before observing newTarget.prototype.
+                let value = self.builtin(Builtin::Number, args, host)?;
+                let prototype = self.builtin_instance_prototype(
+                    new_target, |runtime| runtime.number_prototype.map(Ordinary::Object), host,
+                )?;
+                let id = self.new_object(None)?;
+                let Value::Number(value) = value else { unreachable!() };
+                self.objects[id].primitive = Some(primitive_wrappers::Data::Number(value));
+                self.objects[id].prototype = prototype;
+                Ok(Value::Object(id))
+            }
+            Some(Function::Native(Builtin::Boolean)) => {
+                let value = self.builtin(Builtin::Boolean, args, host)?;
                 self.box_primitive(value)
             }
             Some(Function::Native(Builtin::String)) => self.construct_string(args, host),
