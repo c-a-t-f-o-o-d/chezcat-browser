@@ -399,6 +399,9 @@ mod array_map_filter_species;
 #[cfg(test)]
 #[path = "array_map_filter_species_tests.rs"]
 mod array_map_filter_species_tests;
+#[cfg(test)]
+#[path = "array_slice_proxy_tests.rs"]
+mod array_slice_proxy_tests;
 #[path = "array_slice_species.rs"]
 mod array_slice_species;
 #[cfg(test)]
@@ -7280,7 +7283,7 @@ impl Runtime {
         if method == "splice" && (self.object(id)?.length.is_some() || self.object(id)?.proxy.is_some()) {
             return self.array_splice_species_receiver(id, args, host);
         }
-        if method == "slice" && self.object(id)?.length.is_some() {
+        if method == "slice" && (self.object(id)?.length.is_some() || self.object(id)?.proxy.is_some()) {
             return self.array_slice_species_receiver(id, args, host);
         }
         if matches!(method, "map" | "filter") && (self.object(id)?.length.is_some() || self.object(id)?.proxy.is_some()) {
