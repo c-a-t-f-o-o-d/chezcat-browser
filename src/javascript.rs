@@ -15297,3 +15297,7 @@ mod array_copywithin_native_tests;
 #[cfg(test)]
 #[path = "array_splice_native_tests.rs"]
 mod array_splice_native_tests;
+
+#[cfg(test)]
+#[path = "array_indexed_native_tests.rs"]
+mod array_indexed_native_tests;

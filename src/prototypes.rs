@@ -3602,10 +3602,10 @@ impl Runtime {
                 if method == "forEach" && !matches!(&this, Value::Object(_) | Value::Function(_) | Value::Host(_)) {
                     return self.array_for_each_primitive_receiver(this, args, host);
                 }
-                if matches!(method, "includes" | "indexOf" | "lastIndexOf") && !matches!(&this, Value::Object(_) | Value::Host(_)) {
+                if matches!(method, "includes" | "indexOf" | "lastIndexOf") && !matches!(&this, Value::Object(_)) {
                     return self.array_search_non_array_receiver(this, method, args, host);
                 }
-                if method == "at" && !matches!(&this, Value::Object(_) | Value::Host(_)) {
+                if method == "at" && !matches!(&this, Value::Object(_)) {
                     return self.array_at_non_array_receiver(this, args, host);
                 }
                 if method == "toString" {
