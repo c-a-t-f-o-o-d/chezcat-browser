@@ -1,19 +1,20 @@
-//! Original Function and ordinary-Proxy admission for borrowed Array.prototype.copyWithin.
+//! Original native, Function and ordinary-Proxy admission for borrowed Array.prototype.copyWithin.
 //! https://262.ecma-international.org/17.0/#sec-array.prototype.copywithin
 use super::{Fault, Host, Ordinary, PropertyKey, Reference, Runtime, Value};
 
 impl Runtime {
     pub(super) fn array_copywithin_function_receiver(&mut self, this: Value, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
         let (source, receiver) = match this {
-            Value::Function(id) => (Value::Function(id), Ordinary::Function(id)),
-            Value::Object(id) if self.object(id)?.proxy.is_some() => (Value::Object(id), Ordinary::Object(id)),
+            Value::Function(id) => (Value::Function(id), Some(Ordinary::Function(id))),
+            Value::Object(id) if self.object(id)?.proxy.is_some() => (Value::Object(id), Some(Ordinary::Object(id))),
+            Value::Host(id) => (Value::Host(id), None),
             _ => return Err(Fault::new("Invalid checked copyWithin receiver.")),
         };
         let marker = self.root_marker();
         let result = (|| {
             self.push_transient_value(&source)?;
             for value in args.iter().take(3) { self.push_transient_value(value)?; }
-            let length = self.binary_source_length(&source, host)?;
+            let length = self.array_copy_source_length(&source, host)?;
             if length > self.limits.heap.array_length {
                 return Err(Fault::new(format!("Array-like length limit reached ({}).", self.limits.heap.array_length)));
             }
@@ -29,12 +30,24 @@ impl Runtime {
                 let item_marker = self.root_marker();
                 let item: Result<(), Fault> = (|| {
                     if matches!(self.has_property_value(Value::String(from.clone()), source.clone(), host)?, Value::Bool(true)) {
-                        let value = self.read_property(&source, &from, host)?;
+                        let value = self.array_copy_source_get(&source, &from, host)?;
                         self.push_transient_value(&value)?;
-                        if !self.reflect_set_key(receiver, PropertyKey::String(to), &value, &source, host)? {
-                            return Err(Fault::exception("TypeError", "Array copyWithin cannot write the indexed property."));
+                        if let Some(receiver) = receiver {
+                            if !self.reflect_set_key(receiver, PropertyKey::String(to), &value, &source, host)? {
+                                return Err(Fault::exception("TypeError", "Array copyWithin cannot write the indexed property."));
+                            }
+                        } else {
+                            // Get returned an owned value; move it into the native
+                            // write without charging an unrelated payload copy.
+                            self.reject_foreign_window(&source, host)?;
+                            let previous = self.strict;
+                            self.strict = true;
+                            let written = self.write_reference(Reference::Property(source.clone(), to), value, host);
+                            self.strict = previous;
+                            written?;
                         }
                     } else {
+                        if matches!(&source, Value::Host(_)) { self.reject_foreign_window(&source, host)?; }
                         self.delete_reference_with_strict(Reference::Property(source.clone(), to), host, true)?;
                     }
                     Ok(())
