@@ -83,7 +83,8 @@ fn array_flat_native_revoked_leaf_depth_zero_positive_mapper_and_live_proxy(){
     for mapper in [false,true] {
         let(mut r,mut h)=fixture();let proxy=r.execute("var pair=Proxy.revocable({},{get:function(){throw 'IsArray must not trap';}}),revoked=pair.proxy;pair.revoke();revoked;",&mut h).unwrap();
         h.values[0]=Some(proxy);r.execute("var a=Array.prototype.flat.call(native,0);if(a.length!==2||a[0]!==revoked||a[1]!==3)throw 'zero depth revoked identity';",&mut h).unwrap();h.events.clear();
-        let source=if mapper{"var caught;try{Array.prototype.flatMap.call(native,function(v,i,s){if(i!==0||s!==native)throw 'mapper order';return revoked;});}catch(e){caught=e;}if(!(caught instanceof TypeError))throw 'mapper IsArray revoked';"}else{"var caught;try{Array.prototype.flat.call(native);}catch(e){caught=e;}if(!(caught instanceof TypeError))throw 'positive IsArray revoked';"};r.execute(source,&mut h).unwrap();assert_eq!(h.events,["Glength","H0","G0"]);clean(&r);
+        if mapper { h.values[0]=Some(Value::Number(7.0)); }
+        let source=if mapper{"var caught,calls=0;try{Array.prototype.flatMap.call(native,function(v,i,s){calls++;if(v!==7||i!==0||s!==native)throw 'mapper order';return revoked;});}catch(e){caught=e;}if(calls!==1||!(caught instanceof TypeError))throw 'mapper IsArray revoked';"}else{"var caught;try{Array.prototype.flat.call(native);}catch(e){caught=e;}if(!(caught instanceof TypeError))throw 'positive IsArray revoked';"};r.execute(source,&mut h).unwrap();assert_eq!(h.events,["Glength","H0","G0"]);clean(&r);
         let live=r.execute("var live=new Proxy({0:99,length:1},{get:function(){throw 'non-array Proxy must not be read';}});live;",&mut h).unwrap();h.values[0]=Some(live);r.begin_job();r.execute("var a=Array.prototype.flat.call(native,Infinity);if(a.length!==2||a[0]!==live||a[1]!==3)throw 'live Proxy leaf recovery';",&mut h).unwrap();clean(&r);
     }
 }
