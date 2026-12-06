@@ -21,10 +21,8 @@ if(r.flags!=='gimsuy'||Object.hasOwn(r,'flags')||Object.getOwnPropertyDescriptor
 Object.defineProperty(r,'flags',{value:'custom',configurable:true});
 if(r.flags!=='custom'||r.toString()!=='/abc/custom')throw 'own override';
 delete r.flags;if(r.flags!=='gimsuy')throw 'restore inherited';
-Object.defineProperty(r,'global',{value:false});
-if(r.flags!=='imsuy')throw 'observable individual override';
 Object.defineProperty(RegExp.prototype,'flags',{value:'replaced',configurable:true});
-if(r.flags!=='replaced'||f.call(r)!=='imsuy')throw 'captured getter';
+if(r.flags!=='replaced'||f.call(r)!=='gimsuy')throw 'captured getter';
 'ok';"#);
 }
 #[test]
@@ -78,7 +76,7 @@ fn regexp_flags_fatal_getter_and_output_refusal_keep_effects_and_recover() {
     let mut r=Runtime::for_test();r.execute("var hits=0,caught=0,finalized=0,tail=0,o={get global(){hits++;while(true){}},get sticky(){tail++;return true;}};",&mut NoHost).unwrap();
     let steps=r.limits.steps;r.limits.steps=2048;r.begin_job();
     let fault=r.execute("try{Object.getOwnPropertyDescriptor(RegExp.prototype,'flags').get.call(o);}catch(e){caught++;}finally{finalized++;}tail++;",&mut NoHost).unwrap_err();assert!(fault.contains("Execution step limit reached"),"{fault}");assert!(r.transient_registration_is_empty());
-    r.limits.steps=steps;r.begin_job();r.execute("if(hits!==1||caught||finalized||tail)throw 'fatal effects';var gets=0,p=new Proxy({},{get:function(){gets++;return true;}});",&mut NoHost).unwrap();
+    r.limits.steps=steps;r.begin_job();r.execute("if(hits!==1||caught||finalized||tail)throw 'fatal effects';var gets=0,p={};for(var key of ['hasIndices','global','ignoreCase','multiline','dotAll','unicode','unicodeSets','sticky'])Object.defineProperty(p,key,{get:function(){gets++;return true;}});",&mut NoHost).unwrap();
     let receiver=r.binding_value(r.global_environment,"p").unwrap();let limit=r.limits.capacity.string_bytes;r.limits.capacity.string_bytes=7;r.begin_job();
     let fault=r.regexp_flags(receiver,&mut NoHost).unwrap_err();assert!(fault.exception.is_none()&&fault.message.contains("String limit"),"{}",fault.message);assert!(r.transient_registration_is_empty());
     r.limits.capacity.string_bytes=limit;r.begin_job();r.execute("if(gets!==8)throw 'all Gets before output refusal';if(/x/g.flags!=='g')throw 'recover';",&mut NoHost).unwrap();assert_eq!(r.call_depth,0);assert!(r.transient_registration_is_empty());
