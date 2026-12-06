@@ -23,7 +23,8 @@ mod utf16_join_tests;
 mod utf16_join_boundary_tests;
 
 struct FlattenFrame {
-    id: usize,
+    // Native outer receivers have no ordinary backing identity.
+    id: Option<usize>,
     length: usize,
     next: usize,
     depth: f64,
@@ -300,13 +301,13 @@ impl Runtime {
         &mut self,
         frames: &mut Vec<FlattenFrame>,
         owned: &mut usize,
-        id: usize,
+        id: Option<usize>,
         length: usize,
         depth: f64,
         map: bool,
     ) -> Result<(), Fault> {
         let root = self.root_marker();
-        self.flat_root(&Value::Object(id))?;
+        if let Some(id) = id { self.flat_root(&Value::Object(id))?; }
         let available = self
             .limits
             .heap
@@ -371,17 +372,19 @@ impl Runtime {
             for value in args.iter().take(if map { 2 } else { 1 }) {
                 self.flat_root(value)?;
             }
-            let ordinary = self.ordinary_required(&source)?;
-            let id = self.ordinary_id(ordinary)?;
+            let native_source = matches!(&source, Value::Host(_));
+            let id = if native_source { None } else {
+                Some(self.ordinary_id(self.ordinary_required(&source)?)?)
+            };
             let function_source = matches!(&source, Value::Function(_));
-            let checked_source = function_source || self.object(id)?.proxy.is_some();
-            let length = if function_source {
-                let length = self.binary_source_length(&source, host)?;
+            let checked_source = native_source || function_source || self.object(id.ok_or_else(|| Fault::new("Missing flatten source identity."))?)?.proxy.is_some();
+            let length = if native_source || function_source {
+                let length = self.array_copy_source_length(&source, host)?;
                 if length > self.limits.heap.array_length {
                     return Err(Fault::new(format!("Array-like length limit reached ({}).", self.limits.heap.array_length)));
                 }
                 length
-            } else { self.array_like_length(id, host)? };
+            } else { self.array_like_length(id.ok_or_else(|| Fault::new("Missing flatten source identity."))?, host)? };
             let callback = args.first().unwrap_or(&Value::Undefined);
             if map && !matches!(callback, Value::Function(_)) {
                 return Err(Fault::exception(
@@ -394,8 +397,8 @@ impl Runtime {
             } else {
                 self.binary_integer(args.first(), 0., host)?.max(0.)
             };
-            // A Function is not an Array: do not observe constructor/species.
-            let target = if function_source { Value::Object(self.new_object(Some(0))?) } else { self.flatten_target(id, host)? };
+            // Native objects and Functions are not Arrays: ignore constructor/species.
+            let target = if native_source || function_source { Value::Object(self.new_object(Some(0))?) } else { self.flatten_target(id.ok_or_else(|| Fault::new("Missing flatten source identity."))?, host)? };
             if length == 0 {
                 return Ok(target);
             }
@@ -415,13 +418,13 @@ impl Runtime {
                 }
                 let (id, index, depth, map) = (frame.id, frame.next, frame.depth, frame.map);
                 frame.next += 1;
-                // Outer Function and Proxy frames use checked live Has/Get;
+                // Outer native, Function and Proxy frames use checked live Has/Get;
                 // nested Array frames retain their existing traversal.
                 let present = if checked_frame {
                     matches!(self.has_property_value(Value::String(index.to_string()), source.clone(), host)?, Value::Bool(true))
-                } else { self.array_has_index(id, index)? };
+                } else { self.array_has_index(id.ok_or_else(|| Fault::new("Missing flatten frame identity."))?, index)? };
                 if !present { continue; }
-                let mut value = if checked_frame { self.read_property(&source, &index.to_string(), host)? } else { self.array_get_index(id, index, host)? };
+                let mut value = if checked_frame { self.array_copy_source_get(&source, &index.to_string(), host)? } else { self.array_get_index(id.ok_or_else(|| Fault::new("Missing flatten frame identity."))?, index, host)? };
                 if map {
                     let receiver = self.copy_value(receiver)?;
                     value = self.call_value(
@@ -432,7 +435,7 @@ impl Runtime {
                     )?;
                 }
                 if let Value::Object(child) = value {
-                    if depth > 0. {
+                    if depth > 0. && self.proxy_checked_is_array(&Value::Object(child))? {
                         if let Some(length) = self.object(child)?.length {
                             // No index can be visited in an empty child. In particular,
                             // this needs neither a depth guard nor an extra work frame.
@@ -440,7 +443,7 @@ impl Runtime {
                                 self.push_flat_frame(
                                     &mut frames,
                                     &mut owned,
-                                    child,
+                                    Some(child),
                                     length,
                                     depth - 1.,
                                     false,

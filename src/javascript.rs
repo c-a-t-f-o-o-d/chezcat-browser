@@ -15277,3 +15277,7 @@ mod array_to_spliced_nonarray;
 #[cfg(test)]
 #[path = "array_to_spliced_nonarray_tests.rs"]
 mod array_to_spliced_nonarray_tests;
+
+#[cfg(test)]
+#[path = "array_flat_native_tests.rs"]
+mod array_flat_native_tests;
