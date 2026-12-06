@@ -2,7 +2,57 @@
 //! matcher, captures and lastIndex share the existing code-unit engine.
 use super::*;
 
+enum FormatUnits<'a> {
+    Scalar(std::str::EncodeUtf16<'a>),
+    Raw(std::iter::Copied<std::slice::Iter<'a, u16>>),
+}
+impl<'a> FormatUnits<'a> {
+    fn of(value: &'a Value) -> Self {
+        match value {
+            Value::String(text) => Self::Scalar(text.encode_utf16()),
+            Value::StringUnits(units) => Self::Raw(units.iter().copied()),
+            _ => unreachable!("converted RegExp formatting string"),
+        }
+    }
+}
+impl Iterator for FormatUnits<'_> {
+    type Item = u16;
+    fn next(&mut self) -> Option<u16> {
+        match self { Self::Scalar(iter) => iter.next(), Self::Raw(iter) => iter.next() }
+    }
+}
+
 impl Runtime {
+    // https://262.ecma-international.org/17.0/#sec-regexp.prototype.tostring
+    pub(super) fn regexp_to_string(&mut self, receiver: Value, host: &mut dyn Host) -> Result<Value, Fault> {
+        if !matches!(receiver, Value::Object(_) | Value::Function(_) | Value::Host(_)) {
+            return Err(Fault::exception("TypeError", "RegExp.prototype.toString requires an object receiver."));
+        }
+        self.reject_foreign_window(&receiver, host)?;
+        let marker = self.inhibit_transient_collection();
+        let result = (|| {
+            let source = self.read_property(&receiver, "source", host)?;
+            let source = self.primitive_with_hint(source, true, host)?;
+            let source = if source.is_string() { source } else { Value::String(source.script_text()?) };
+            let source = self.checked_value(source)?;
+            // Source coercion must finish before flags Get: either can run
+            // author code, throw, or change the later observable property.
+            let flags = self.read_property(&receiver, "flags", host)?;
+            let flags = self.primitive_with_hint(flags, true, host)?;
+            let flags = if flags.is_string() { flags } else { Value::String(flags.script_text()?) };
+            let flags = self.checked_value(flags)?;
+            let count = source.string_length().unwrap().checked_add(flags.string_length().unwrap())
+                .and_then(|n| n.checked_add(2)).ok_or_else(|| self.string_limit_fault())?;
+            let scan = count.checked_mul(2).ok_or_else(|| self.string_limit_fault())?;
+            // Borrow captured exact code units through the bounded output
+            // builder; no scalar repair or uncharged concatenation buffer.
+            self.string_units_output(std::iter::once(0x2f).chain(FormatUnits::of(&source))
+                .chain(std::iter::once(0x2f)).chain(FormatUnits::of(&flags)), count, scan, "RegExp formatting")
+        })();
+        self.restore_transient_marker(marker);
+        result
+    }
+
     pub(super) fn regexp_source_value(&mut self, expression: &regexp::Regex) -> Result<Value, Fault> {
         if let Some(units) = &expression.source_units {
             self.string_from_units(units)
@@ -78,24 +128,6 @@ impl Runtime {
     }
 
     pub(super) fn regexp_method(&mut self, id: usize, method: &str, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
-        if method == "toString" {
-            let expression = self.object(id)?.regexp.clone().unwrap();
-            if let Some(source) = &expression.source_units {
-                let flags = expression.flags.text();
-                let count = source.len().saturating_add(flags.len()).saturating_add(2);
-                self.work_as(count.saturating_mul(2), WorkKind::ConversionOutput)?;
-                if count.saturating_mul(2) > self.limits.capacity.string_bytes {
-                    return Err(Fault::new("RegExp string exceeds the string limit."));
-                }
-                let mut units = Vec::with_capacity(count);
-                units.push(b'/' as u16);
-                units.extend_from_slice(source);
-                units.push(b'/' as u16);
-                units.extend(flags.encode_utf16());
-                return self.string_from_units(&units);
-            }
-            return self.checked_value(Value::String(format!("/{}/{}", expression.source, expression.flags.text())));
-        }
         // Genuine author conversion precedes the live lastIndex read.
         let value = self.copy_value(args.first().unwrap_or(&Value::Undefined))?;
         let value = self.primitive_with_hint(value, true, host)?;

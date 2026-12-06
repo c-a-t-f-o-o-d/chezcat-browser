@@ -263,6 +263,9 @@ mod function_source;
 #[path = "regexp_input_conversion_tests.rs"]
 mod regexp_input_conversion_tests;
 #[cfg(test)]
+#[path = "regexp_to_string_tests.rs"]
+mod regexp_to_string_tests;
+#[cfg(test)]
 #[path = "statement_expression_tests.rs"]
 mod statement_expression_tests;
 #[path = "binding_patterns.rs"]
@@ -10907,7 +10910,7 @@ impl Runtime {
             };
         }
         if let Value::Object(id) = object {
-            if self.object(id)?.regexp.is_some() && matches!(method, "test" | "exec" | "toString") {
+            if self.object(id)?.regexp.is_some() && matches!(method, "test" | "exec") {
                 return self.regexp_method(id, method, args, host);
             }
             if method == "hasOwnProperty" {
