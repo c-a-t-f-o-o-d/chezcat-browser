@@ -85,6 +85,29 @@ impl UiFont {
     }
 }
 
+/// Focus policy for links opened in a new tab. Explicit blank-tab commands
+/// still select their new tab so the address bar is ready for typing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NewTabFocus {
+    #[default]
+    Background,
+    Foreground,
+}
+
+impl NewTabFocus {
+    pub const ALL: [Self; 2] = [Self::Background, Self::Foreground];
+    pub const fn key(self) -> &'static str {
+        match self { Self::Background => "background", Self::Foreground => "foreground" }
+    }
+    pub const fn name(self) -> &'static str {
+        match self { Self::Background => "Background", Self::Foreground => "Foreground" }
+    }
+    pub fn parse(value: &str) -> Result<Self, String> {
+        Self::ALL.into_iter().find(|focus| focus.key() == value)
+            .ok_or_else(|| "The new-tab focus preference is not supported.".into())
+    }
+}
+
 pub const MAX_BOOKMARKS: usize = 512;
 pub const MAX_TITLE_BYTES: usize = 1024;
 pub const MAX_ADDRESS_BYTES: usize = 16 * 1024;
@@ -97,6 +120,7 @@ pub const MAX_FOLDER_DEPTH: usize = 16;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
     pub search_engine: SearchEngine,
+    pub new_tab_focus: NewTabFocus,
     pub javascript: bool,
     pub images: bool,
     pub blocking: crate::blocking::Config,
@@ -115,6 +139,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             search_engine: SearchEngine::Google,
+            new_tab_focus: NewTabFocus::default(),
             javascript: true,
             images: true,
             blocking: crate::blocking::Config::default(),
@@ -512,6 +537,10 @@ fn decode(bytes: &[u8]) -> Result<Data, String> {
                 if !extension_settings.insert("search_engine") { return Err(bad()); }
                 data.settings.search_engine=SearchEngine::parse(value)?;
             }
+            ["new_tab_focus", value] => {
+                if !extension_settings.insert("new_tab_focus") { return Err(bad()); }
+                data.settings.new_tab_focus = NewTabFocus::parse(value)?;
+            }
             ["ui_font", value] => {
                 if !extension_settings.insert("ui_font") { return Err(bad()); }
                 data.settings.ui_font = UiFont::parse(value)?;
@@ -627,6 +656,7 @@ fn encode(data: &Data) -> Result<Vec<u8>, String> {
     )?;
     text.push('\n');
     text.push_str(&format!("search_engine\t{}\n",data.settings.search_engine.name()));
+    text.push_str(&format!("new_tab_focus\t{}\n", data.settings.new_tab_focus.key()));
     text.push_str(&format!("ui_font\t{}\n", data.settings.ui_font.key()));
     for folder in &data.folders {
         text.push_str(&format!(
@@ -800,6 +830,33 @@ mod tests {
             let mut unavailable = Store::unavailable(fixture.file(), error);
             assert!(unavailable.save(Data::default()).is_err());
             assert_eq!(fs::read(fixture.file()).unwrap(), bytes);
+        }
+    }
+
+    #[test]
+    fn new_tab_focus_profiles_preserve_legacy_files_and_reject_ambiguous_values() {
+        let fixture = Fixture::new();
+        for header in ["OwnBrowser profile 1", "OwnBrowser profile 2"] {
+            let legacy = format!("{header}\njavascript\ttrue\nimages\ttrue\ndefault_zoom\t100\nhome\t\n");
+            fs::write(fixture.file(), legacy.as_bytes()).unwrap();
+            let mut store = Store::open(fixture.file()).unwrap();
+            assert_eq!(store.data().settings.new_tab_focus, NewTabFocus::Background);
+            assert_eq!(fs::read(fixture.file()).unwrap(), legacy.as_bytes());
+            for focus in NewTabFocus::ALL {
+                let mut data = store.data().clone();
+                data.settings.new_tab_focus = focus;
+                store.save(data.clone()).unwrap();
+                assert_eq!(Store::open(fixture.file()).unwrap().data(), &data);
+            }
+            for tail in ["new_tab_focus\tunknown\n", "new_tab_focus\t\n",
+                "new_tab_focus\tbackground\nnew_tab_focus\tforeground\n"] {
+                let invalid = format!("{legacy}{tail}");
+                fs::write(fixture.file(), invalid.as_bytes()).unwrap();
+                let error = Store::open(fixture.file()).unwrap_err();
+                let mut unavailable = Store::unavailable(fixture.file(), error);
+                assert!(unavailable.save(Data::default()).is_err());
+                assert_eq!(fs::read(fixture.file()).unwrap(), invalid.as_bytes());
+            }
         }
     }
 

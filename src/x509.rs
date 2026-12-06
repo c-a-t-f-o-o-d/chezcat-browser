@@ -1,9 +1,10 @@
 //! Bounded RSA/ECDSA X.509 server verification implemented for this browser.
 //!
-//! The accepted path is an ordered leaf -> issuer prefix of at most eight
-//! presented certificates. It ends as soon as an explicitly supplied root
-//! validates the current certificate; an unnecessary cross-sign or root suffix
-//! does not extend that path. Names are bound by exact DER, not display strings.
+//! A path is built from at most eight presented certificates, with the leaf
+//! first and supported issuers in any order. It ends as soon as an explicitly
+//! supplied root validates the current certificate; unused intermediates,
+//! cross-signs and peer roots do not extend that path. Names are bound by exact
+//! DER, not display strings. RFC 8446 section 4.4.2 permits this path selection.
 //! RFC 5280 supplies the certificate/constraint rules, RFC 9525 supplies SAN
 //! identity matching, RFC 8017 supplies RSA signature identifiers, and RFCs
 //! 5480 / 5758 specify the EC key and ECDSA signature encodings.
@@ -129,7 +130,7 @@ struct Certificate<'a> {
     fingerprint: [u8; 32],
 }
 
-/// Verify a bounded, ordered server path against explicitly supplied roots.
+/// Build and verify a bounded server path against explicitly supplied roots.
 /// Roots must be self-issued supported CA certificates; their own signatures and
 /// validity are checked too. KU/EKU restrictions apply whenever present.
 pub fn verify_server(
@@ -159,13 +160,6 @@ pub fn verify_server(
             parse_certificate(der).map_err(|error| format!("Trusted root {}: {error}", index + 1))
         })
         .collect::<Result<_, _>>()?;
-    for (index, certificate) in chain.iter().enumerate() {
-        if chain[..index].iter().any(|previous| {
-            previous.fingerprint == certificate.fingerprint && previous.der == certificate.der
-        }) {
-            return Err("A certificate is repeated in the server chain.".into());
-        }
-    }
     let leaf = &chain[0];
     check_time(leaf, now)?;
     check_purpose(leaf)?;
@@ -181,57 +175,119 @@ pub fn verify_server(
     }
     match_hostname(&leaf.extensions, hostname)?;
 
-    // Try our own roots at every verified prefix. A server may append a
-    // cross-signed version of a root we already trust, leading onward to an
-    // older CA we do not trust. Continuing past our root unnecessarily would
-    // reject an otherwise valid path (and could inherit an expired cross-sign).
-    // Trust still comes exclusively from the supplied store: issuer names and
-    // identifiers only select candidates; every chosen link is signed by the
-    // actual stored root key, with that root's constraints applied.
-    let mut candidates = 0;
-    let mut failure = None;
-    for (index, certificate) in chain.iter().enumerate() {
-        if index != 0 {
-            check_time(certificate, now)?;
-            check_ca(certificate, intermediate_count(&chain[1..index]))?;
-            if !issuer_matches(&chain[index - 1], certificate) {
-                return Err(
-                    "Server certificates are not an ordered issuer/subject/key-identifier chain."
-                        .into(),
-                );
-            }
-            verify_signature(&chain[index - 1], certificate)?;
-        }
-        for root in &roots {
-            if !issuer_matches(certificate, root) {
-                continue;
-            }
-            candidates += 1;
-            if candidates > MAX_ROOT_CANDIDATES {
-                return Err("Too many matching root candidates for this bounded verifier.".into());
-            }
-            let result = check_anchor(root, intermediate_count(&chain[1..index + 1]), now)
-                .and_then(|()| verify_signature(certificate, root));
-            match result {
-                Ok(()) => {
-                    return Ok(VerifiedServer {
-                        key: leaf.key.owned(),
-                        summary: format!(
-                            "{} certificate path verified for {hostname}\nLeaf SHA-256: {}\nTrusted root SHA-256: {}\nLeaf validity: {} to {}\nVerified server path: {} certificate(s); unused supplied suffix: {} certificate(s).\nRevocation and certificate transparency were not checked.",
-                            leaf.key.description(), fingerprint(&leaf.fingerprint), fingerprint(&root.fingerprint), leaf.before.display, leaf.after.display,
-                            index + 1, chain.len() - index - 1
-                        ),
-                    });
-                }
-                Err(error) => failure = Some(error),
-            }
-        }
+    let mut search = PathSearch {
+        chain: &chain,
+        roots: &roots,
+        now,
+        signatures: vec![vec![None; chain.len()]; chain.len()],
+        anchors: Vec::new(),
+        visited: [[false; 1 << MAX_CHAIN]; MAX_CHAIN],
+        failure: None,
+    };
+    let mut path = vec![0];
+    if let Some(root) = search.find(0, 1, 0, &mut path)? {
+        return Ok(VerifiedServer {
+            key: leaf.key.owned(),
+            summary: format!(
+                "{} certificate path verified for {hostname}\nLeaf SHA-256: {}\nTrusted root SHA-256: {}\nLeaf validity: {} to {}\nVerified server path: {} certificate(s); unused supplied certificates: {}.\nRevocation and certificate transparency were not checked.",
+                leaf.key.description(), fingerprint(&leaf.fingerprint), fingerprint(&roots[root].fingerprint), leaf.before.display, leaf.after.display,
+                path.len(), chain.len() - path.len()
+            ),
+        });
     }
-    let reason = match failure {
+    let reason = match search.failure {
         Some(error) => format!("No supplied trusted root validates this chain: {error}"),
         None => "The server chain does not reach a supplied trusted root.".to_owned(),
     };
     Err(format!("{reason}\n{}", untrusted_path_summary(&chain, &roots)))
+}
+
+struct AnchorCheck {
+    certificate: usize,
+    root: usize,
+    result: Result<(), String>,
+}
+
+struct PathSearch<'a, 'der> {
+    chain: &'a [Certificate<'der>],
+    roots: &'a [Certificate<'der>],
+    now: i64,
+    signatures: Vec<Vec<Option<Result<(), String>>>>,
+    anchors: Vec<AnchorCheck>,
+    visited: [[bool; 1 << MAX_CHAIN]; MAX_CHAIN],
+    failure: Option<String>,
+}
+
+impl PathSearch<'_, '_> {
+    fn find(
+        &mut self,
+        current: usize,
+        used: usize,
+        below: usize,
+        path: &mut Vec<usize>,
+    ) -> Result<Option<usize>, String> {
+        if self.visited[current][used] {
+            return Ok(None);
+        }
+        self.visited[current][used] = true;
+        // A state is a current certificate plus its used set. Path length
+        // depends only on the non-self-issued intermediates in that set.
+        // This bounds search to MAX_CHAIN * 2^MAX_CHAIN states, with each
+        // candidate signature checked once rather than once per permutation.
+        for root in 0..self.roots.len() {
+            if !issuer_matches(&self.chain[current], &self.roots[root]) {
+                continue;
+            }
+            let cached = self.anchors.iter().position(|check| {
+                check.certificate == current && check.root == root
+            });
+            let result = if let Some(index) = cached {
+                self.anchors[index].result.clone()
+            } else {
+                if self.anchors.len() == MAX_ROOT_CANDIDATES {
+                    return Err("Too many matching root candidates for this bounded verifier.".into());
+                }
+                let result = check_anchor(&self.roots[root], 0, self.now)
+                    .and_then(|()| verify_signature(&self.chain[current], &self.roots[root]));
+                self.anchors.push(AnchorCheck { certificate: current, root, result: result.clone() });
+                result
+            };
+            // The root's signature/time/purpose check is reusable, but its
+            // path-length constraint is checked against this actual path.
+            match result.and_then(|()| check_ca(&self.roots[root], below)) {
+                Ok(()) => return Ok(Some(root)),
+                Err(error) => self.failure = Some(error),
+            }
+        }
+        for issuer in 1..self.chain.len() {
+            if used & (1 << issuer) != 0
+                || !issuer_matches(&self.chain[current], &self.chain[issuer])
+                || path.iter().any(|&index| self.chain[index].der == self.chain[issuer].der)
+            {
+                continue;
+            }
+            let result = check_time(&self.chain[issuer], self.now)
+                .and_then(|()| check_ca(&self.chain[issuer], below));
+            if let Err(error) = result {
+                self.failure = Some(error);
+                continue;
+            }
+            let result = self.signatures[current][issuer].get_or_insert_with(|| {
+                verify_signature(&self.chain[current], &self.chain[issuer])
+            }).clone();
+            if let Err(error) = result {
+                self.failure = Some(error);
+                continue;
+            }
+            path.push(issuer);
+            let next_below = below + usize::from(self.chain[issuer].subject != self.chain[issuer].issuer);
+            if let Some(root) = self.find(issuer, used | (1 << issuer), next_below, path)? {
+                return Ok(Some(root));
+            }
+            path.pop();
+        }
+        Ok(None)
+    }
 }
 
 // This metadata identifies the failing peer path; it never supplies trust.
@@ -289,13 +345,6 @@ fn diagnostic_common_name(der: &[u8]) -> String {
         result.push_str(&escaped);
     }
     result
-}
-
-fn intermediate_count(certificates: &[Certificate<'_>]) -> usize {
-    certificates
-        .iter()
-        .filter(|certificate| certificate.subject != certificate.issuer)
-        .count()
 }
 
 fn check_time(certificate: &Certificate<'_>, now: i64) -> Result<(), String> {
@@ -1596,7 +1645,7 @@ mod tests {
     }
 
     #[test]
-    fn signed_demo_path_requires_identity_time_signature_order_and_exact_trust() {
+    fn signed_demo_path_requires_identity_time_signature_leaf_first_and_exact_trust() {
         let roots = parse_pem_certificates(include_bytes!("../tools/https-demo/ca.pem")).unwrap();
         let chain =
             parse_pem_certificates(include_bytes!("../tools/https-demo/server-chain.pem")).unwrap();
@@ -1621,7 +1670,11 @@ mod tests {
         assert!(verify_server(&altered, &roots, "localhost", now).is_err());
         let mut duplicate = chain.clone();
         duplicate.push(chain[1].clone());
-        assert!(verify_server(&duplicate, &roots, "localhost", now).is_err());
+        assert!(verify_server(&duplicate, &roots, "localhost", now).is_ok());
+        let shuffled = vec![chain[0].clone(), roots[0].clone(), chain[1].clone()];
+        let verified = verify_server(&shuffled, &roots, "localhost", now).unwrap();
+        assert!(verified.summary.contains("Verified server path: 2 certificate(s)"));
+        assert!(verified.summary.contains("unused supplied certificates: 1"));
         let mut reversed = chain.clone();
         reversed.reverse();
         assert!(verify_server(&reversed, &roots, "localhost", now).is_err());

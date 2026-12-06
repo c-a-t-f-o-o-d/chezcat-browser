@@ -1,6 +1,106 @@
 //! Real pointer hover uses the same clipped/topmost regions as native activation.
 use super::*;
 
+fn install_cursor_page(app: &mut App, html: &str) {
+    app.scripts_enabled = true;
+    let mut loaded = crate::loader::local_with_scripts(&Location::home(), true).unwrap();
+    loaded.document = crate::html::parse_loaded_document_with_scripting(html, true, &|| Ok(())).unwrap();
+    loaded.raw = html.into();
+    loaded.scripts.clear();
+    loaded.initial_viewport = None;
+    assert!(app.finish_navigation(NavigationKind::New, loaded, false));
+    app.test_wait_for_native_page();
+    assert!(app.native_page_active());
+}
+
+fn cursor_node(app: &mut App, id: &'static str) -> usize {
+    app.test_page_read(move |document, _, _|
+        (0..document.nodes.len()).find(|&node| document.attr(node, "id") == Some(id)).unwrap())
+}
+
+fn cursor_point(app: &App, node: usize) -> (i32, i32) {
+    let frame = app.native_page_frame().unwrap();
+    let rect = frame.viewport.border_rects[node].unwrap();
+    (rect.x + rect.width - 5, app.content_top() + rect.y + rect.height - 5 - frame.scroll)
+}
+
+#[test]
+fn native_hover_worker_cursor_and_link_status_follow_displayed_geometry() {
+    use crate::app::session::{Limits, Session};
+    let mut session = Session::adopt(Box::new(App::new()), Limits::default())
+        .map_err(|(_, error)| error).unwrap();
+    let window = session.window_ids().next().unwrap();
+    session.with_active(window, |app| {
+        app.resize(640, 440);
+        install_cursor_page(app, "<!doctype html><title>Cursor geometry</title><style>html,body{margin:0}#link{position:absolute;left:50%;top:90px;display:block;width:120px;height:40px;padding:12px}#link:hover{background:#20a040}#clip{position:absolute;left:20px;top:180px;width:60px;height:35px;overflow:hidden}#clipped{display:block;width:100px;height:35px}#covered,#cover{position:absolute;left:20px;top:240px;width:100px;height:30px}#tail{position:absolute;top:1800px;height:20px}</style><a id=link href=#destination>Link</a><div id=clip><a id=clipped href=#clipped>Clipped</a></div><a id=covered href=#covered>Covered</a><div id=cover></div><div id=tail></div>");
+        let link = cursor_node(app, "link");
+        let old = cursor_point(app, link);
+        assert!(app.wants_hand(old.0, old.1));
+        app.pointer_move(old.0, old.1, false);
+        assert_eq!(app.hover.as_deref(), Some("#destination"));
+        app.test_wait_for_native_page();
+
+        assert!(app.wants_hand(35, app.content_top() + 190));
+        assert!(!app.wants_hand(95, app.content_top() + 190));
+        assert!(!app.wants_hand(35, app.content_top() + 250));
+        assert!(!app.wants_hand(app.width - 5, old.1));
+
+        app.resize(1040, 440);
+        assert!(!app.wants_hand(old.0, old.1), "The retired viewport cannot supply a cursor");
+        app.test_wait_for_native_page();
+        let resized = cursor_point(app, link);
+        assert!(resized.0 > old.0 + 100);
+        assert!(!app.wants_hand(old.0, old.1));
+        assert!(app.wants_hand(resized.0, resized.1));
+        app.pointer_move(resized.0, resized.1, false);
+        assert_eq!(app.hover.as_deref(), Some("#destination"));
+        app.test_wait_for_native_page();
+
+        app.scroll_by(100);
+        assert_eq!(app.scroll, 100);
+        assert!(app.wants_hand(resized.0, resized.1), "A pending repaint still displays the previous frame");
+        app.test_wait_for_native_page();
+        let scrolled = cursor_point(app, link);
+        assert_eq!(scrolled.1, resized.1 - 100);
+        assert!(app.wants_hand(scrolled.0, scrolled.1));
+        assert!(!app.wants_hand(resized.0, resized.1));
+        app.pointer_move(scrolled.0, scrolled.1, false);
+        assert_eq!(app.hover.as_deref(), Some("#destination"));
+        app.pointer_move(35, app.content_top() + 150, false);
+        assert!(app.hover.is_none());
+    }).unwrap();
+}
+
+#[test]
+fn native_hover_worker_cursor_preserves_current_control_eligibility() {
+    use crate::app::session::{Limits, Session};
+    use crate::app::page_worker::{Command, InspectorCommand};
+    let mut session = Session::adopt(Box::new(App::new()), Limits::default())
+        .map_err(|(_, error)| error).unwrap();
+    let window = session.window_ids().next().unwrap();
+    session.with_active(window, |app| {
+        app.resize(640, 440);
+        install_cursor_page(app, "<!doctype html><title>Cursor controls</title><style>html,body{margin:0}button,input,select,textarea{display:block;width:180px;height:30px;margin:8px}</style><a href=#outer><button id=button tabindex=-1>Button</button><button id=disabled disabled>Disabled</button><input id=text><textarea id=area>Text</textarea><select id=select><option>One</option></select></a>");
+        let button = cursor_node(app, "button");
+        let disabled = cursor_node(app, "disabled");
+        for (id, expected) in [("button", true), ("disabled", false), ("text", false), ("area", false), ("select", true)] {
+            let node = cursor_node(app, id);
+            let point = cursor_point(app, node);
+            assert_eq!(app.wants_hand(point.0, point.1), expected, "{id}");
+        }
+        app.test_wait_for_native_page();
+        let origin = app.native_page_origin().unwrap();
+        app.try_native_page_command(Command::Inspector(origin, InspectorCommand::Evaluate(
+            "document.getElementById('button').disabled=true;document.getElementById('disabled').disabled=false;".into()
+        ))).map_err(|(reason, _)| reason).unwrap();
+        app.test_wait_for_native_page();
+        let button_point = cursor_point(app, button);
+        let enabled_point = cursor_point(app, disabled);
+        assert!(!app.wants_hand(button_point.0, button_point.1));
+        assert!(app.wants_hand(enabled_point.0, enabled_point.1));
+    }).unwrap();
+}
+
 #[test]
 fn native_hover_worker_resize_rechecks_stationary_pointer_and_keeps_real_editor_focus() {
     use crate::app::session::{Limits, Session};

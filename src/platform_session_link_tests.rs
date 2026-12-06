@@ -90,17 +90,17 @@ unsafe fn background_cancel_reentry(route: Binding) -> usize {
     no_native_borrows();
     SendMessageW(route.hwnd as Handle, 0x001f, 0, 0);
     no_native_borrows();
-    LINK_BACKGROUND
+    LINK_NEW_TAB
 }
 unsafe fn background_after_input(route: Binding) -> usize {
     no_native_borrows();
     SendMessageW(route.hwnd as Handle, 0x0200, 0x0001, packed(80, 160));
-    LINK_BACKGROUND
+    LINK_NEW_TAB
 }
 unsafe fn background_after_move(route: Binding) -> usize {
     no_native_borrows();
     SendMessageW(route.hwnd as Handle, 0x0003, 0, packed(41, 57));
-    LINK_BACKGROUND
+    LINK_NEW_TAB
 }
 unsafe fn background_after_owner_aba(route: Binding) -> usize {
     no_native_borrows();
@@ -109,13 +109,13 @@ unsafe fn background_after_owner_aba(route: Binding) -> usize {
         let _ = b.session.new_tab(original.window)?;
         b.session.switch_tab(original.window, original.tab)
     }).unwrap();
-    LINK_BACKGROUND
+    LINK_NEW_TAB
 }
 unsafe fn foreground_after_close(route: Binding) -> usize {
     no_native_borrows();
     close_native(route.owner.window(), false);
     no_native_borrows();
-    LINK_FOREGROUND
+    LINK_NEW_TAB
 }
 unsafe fn pre_context_input(route: Binding) {
     no_native_borrows();
@@ -126,7 +126,7 @@ unsafe fn pre_context_same_owner_reload(route: Binding) {
     let original = owner_for(route).unwrap();
     with_tab(original, |app| app.reload()).unwrap();
 }
-unsafe fn choose_foreground(_: Binding) -> usize { no_native_borrows(); LINK_FOREGROUND }
+unsafe fn choose_foreground(_: Binding) -> usize { no_native_borrows(); LINK_NEW_TAB }
 unsafe fn choose_window(_: Binding) -> usize { no_native_borrows(); LINK_WINDOW }
 unsafe fn context(shell: &Shell) {
     let point = screen_point(shell.hwnd, client_point(shell.origin()));
@@ -326,7 +326,13 @@ fn hidden_link_pre_native_origin_stamp_refuses_input_or_same_owner_reload_before
 fn hidden_link_foreground_admission_purges_old_translated_owner_before_new_page_text() {
     ui_thread(|| unsafe {
         let files = LinkFiles::new("");
-        let shell = Shell::new(files.app());
+        let mut profile = crate::profile::Store::memory();
+        let mut data = profile.data().clone();
+        data.settings.new_tab_focus = crate::profile::NewTabFocus::Foreground;
+        profile.save(data).unwrap();
+        let mut app = files.app();
+        app.attach_profile(profile);
+        let shell = Shell::new(app);
         let origin = shell.origin();
         let scan = 0x001e0001;
         // Retain the exact old translated owner and its posted character, with
@@ -558,7 +564,7 @@ unsafe fn background_after_passive_popup_hover(route: Binding) -> usize {
     SendMessageW(route.hwnd as Handle, 0x0200, 0, packed(5, 5));
     SendMessageW(route.hwnd as Handle, 0x0200, 0x0004 | 0x0008, packed(80, 160));
     no_native_borrows();
-    LINK_BACKGROUND
+    LINK_NEW_TAB
 }
 unsafe fn background_after_held_popup_move(route: Binding, buttons: usize) -> usize {
     no_native_borrows();
@@ -566,7 +572,7 @@ unsafe fn background_after_held_popup_move(route: Binding, buttons: usize) -> us
     assert!(POINTER_CAPTURE.with(|slot| slot.get().is_none()));
     SendMessageW(route.hwnd as Handle, 0x0200, buttons, packed(80, 160));
     no_native_borrows();
-    LINK_BACKGROUND
+    LINK_NEW_TAB
 }
 unsafe fn background_after_left_popup_move(route: Binding) -> usize { background_after_held_popup_move(route, 0x0001) }
 unsafe fn background_after_right_popup_move(route: Binding) -> usize { background_after_held_popup_move(route, 0x0002) }
@@ -611,5 +617,53 @@ fn hidden_link_popup_each_held_button_move_without_capture_refuses_command_and_d
             assert!(POINTER_CAPTURE.with(|slot|slot.get().is_none()));assert_eq!(GetCapture(),null_mut());
         }
         no_native_borrows();assert!(!TEST_REENTRY_BUSY.with(|slot|slot.get()));
+    });
+}
+
+unsafe fn choose_page_source(_: Binding) -> usize { no_native_borrows(); PAGE_SOURCE }
+unsafe fn choose_page_forward(_: Binding) -> usize { no_native_borrows(); PAGE_FORWARD }
+unsafe fn source_after_same_owner_reload(route: Binding) -> usize {
+    no_native_borrows();
+    with_tab(owner_for(route).unwrap(), |app| app.reload()).unwrap();
+    PAGE_SOURCE
+}
+unsafe fn page_context(shell: &Shell) {
+    let origin = shell.origin();
+    let client = observe_tab(origin, |app| (400, app.content_top() + 160
+        + crate::app::session::window_ui::STRIP_HEIGHT)).unwrap();
+    let point = screen_point(shell.hwnd, client);
+    SendMessageW(shell.hwnd, 0x007b, shell.hwnd as usize, packed(point.x, point.y));
+}
+
+#[test]
+fn hidden_page_context_disables_missing_history_and_routes_view_source_without_native_borrows() {
+    ui_thread(|| unsafe {
+        let files = LinkFiles::new("");
+        let shell = Shell::new(files.app());
+        let origin = shell.origin();
+        TEST_LINK_MENU.with(|slot| slot.set(Some(choose_page_forward)));
+        page_context(&shell);
+        assert!(!TEST_LINK_MENU.with(|slot| slot.get().is_some()));
+        assert_eq!(edit(|browser| Ok(browser.session.tab_count())).unwrap(), 1);
+        assert!(!observe_tab(origin, |app| app.title().starts_with("Source: ")).unwrap());
+        TEST_LINK_MENU.with(|slot| slot.set(Some(choose_page_source)));
+        page_context(&shell);
+        assert!(observe_tab(origin, |app| app.title().starts_with("Source: ")).unwrap());
+        assert!(!TEST_REENTRY_BUSY.with(|slot| slot.get()));
+    });
+}
+
+#[test]
+fn hidden_page_context_refuses_same_owner_navigation_during_popup_completion() {
+    ui_thread(|| unsafe {
+        let files = LinkFiles::new("");
+        let shell = Shell::new(files.app());
+        let origin = shell.origin();
+        TEST_LINK_MENU.with(|slot| slot.set(Some(source_after_same_owner_reload)));
+        page_context(&shell);
+        assert!(!TEST_LINK_MENU.with(|slot| slot.get().is_some()));
+        settle_page(origin.tab);
+        assert!(!observe_tab(origin, |app| app.title().starts_with("Source: ")).unwrap());
+        assert!(!TEST_REENTRY_BUSY.with(|slot| slot.get()));
     });
 }

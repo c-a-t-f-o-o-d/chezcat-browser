@@ -1,8 +1,9 @@
 //! UI-thread native shell. Windows retain checked numeric registry keys only.
 //! No Session/App/registry guard spans a native call, including modal dialogs.
 use super::*;
-use crate::app::session::window_ui::{Outcome, RoutedRequest, SessionUi};
-use crate::app::session::{Limits, LinkDisposition, Session, TabId, WindowId};
+use crate::app::session::window_ui::{ContextCommand, ContextMenu, Outcome, RoutedRequest, SessionUi};
+use crate::app::context_menu::PageCommand;
+use crate::app::session::{Limits, Session, TabId, WindowId};
 use crate::scripting::AnchorMouseInput;
 use crate::app::{PlatformCompletion, PlatformRequest};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -13,9 +14,14 @@ use routes::{InputRoutes, Registry};
 const CLASS: &str = "ChezCatWindow";
 const TIMER: usize = 0x4f45;
 const START_INITIAL_TAB: u32 = 0x8000 + 0x48;
-const LINK_FOREGROUND: usize = 1;
-const LINK_BACKGROUND: usize = 2;
+const LINK_NEW_TAB: usize = 1;
+const LINK_COPY: usize = 2;
 const LINK_WINDOW: usize = 3;
+const PAGE_BACK: usize = 4;
+const PAGE_FORWARD: usize = 5;
+const PAGE_RELOAD: usize = 6;
+const PAGE_STOP: usize = 7;
+const PAGE_SOURCE: usize = 8;
 /// One exact queued release. No App address or borrow crosses DispatchMessageW.
 #[derive(Clone, Copy)]
 struct MouseRelease {
@@ -988,17 +994,29 @@ impl Drop for LinkMenu {
         #[cfg(test)] TEST_LINK_MENU_DROPS.with(|slot| slot.set(slot.get() + 1));
     }
 }
-unsafe fn choose_link_command(route: Binding, origin: InputOwner, x: i32, y: i32) -> Option<LinkDisposition> {
+fn context_command_id(command: ContextCommand) -> usize {
+    match command {
+        ContextCommand::OpenNewTab => LINK_NEW_TAB,
+        ContextCommand::CopyLinkAddress => LINK_COPY,
+        ContextCommand::OpenNewWindow => LINK_WINDOW,
+        ContextCommand::Page(PageCommand::Back) => PAGE_BACK,
+        ContextCommand::Page(PageCommand::Forward) => PAGE_FORWARD,
+        ContextCommand::Page(PageCommand::Reload) => PAGE_RELOAD,
+        ContextCommand::Page(PageCommand::Stop) => PAGE_STOP,
+        ContextCommand::Page(PageCommand::ViewSource) => PAGE_SOURCE,
+    }
+}
+unsafe fn choose_context_command(route: Binding, origin: InputOwner, x: i32, y: i32,
+    context: &ContextMenu) -> Option<ContextCommand> {
     let raw = CreatePopupMenu();
     if raw.is_null() { return None; }
     let menu = LinkMenu(raw);
-    for (id, label) in [
-        (LINK_FOREGROUND, "Open link in foreground tab"),
-        (LINK_BACKGROUND, "Open link in background tab"),
-        (LINK_WINDOW, "Open link in new window"),
-    ] {
+    let entries = context.entries();
+    for &(command, label, enabled) in &entries {
         let label = wide(label);
-        if AppendMenuW(menu.0, 0, id, label.as_ptr()) == 0 { return None; }
+        if AppendMenuW(menu.0, if enabled { 0 } else { 0x0001 }, context_command_id(command), label.as_ptr()) == 0 {
+            return None;
+        }
         if !same_active(route, Some(origin)) { return None; }
     }
     // The hook is bounded to this task's hidden HWND controls. Production always
@@ -1009,24 +1027,19 @@ unsafe fn choose_link_command(route: Binding, origin: InputOwner, x: i32, y: i32
     let command = TrackPopupMenu(menu.0, 0x0100 | 0x0080 | 0x0002,
         x, y, 0, route.hwnd as Handle, null()) as usize;
     #[cfg(test)] let _ = (x, y);
-    match command {
-        LINK_FOREGROUND => Some(LinkDisposition::ForegroundTab),
-        LINK_BACKGROUND => Some(LinkDisposition::BackgroundTab),
-        LINK_WINDOW => Some(LinkDisposition::NewWindow),
-        _ => None,
-    }
+    entries.into_iter().find(|(entry, _, enabled)| *enabled && context_command_id(*entry) == command)
+        .map(|(entry, _, _)| entry)
 }
 /// Retain the original context locally through the modal loop. Every native
 /// call is outside edit/registry, and completion never re-hits or rebinds it.
-unsafe fn link_context_menu(route: Binding, initial: Option<InputOwner>, x: i32, y: i32) -> bool {
+unsafe fn context_menu(route: Binding, initial: Option<InputOwner>, x: i32, y: i32) -> bool {
     if (x, y) == (-1, -1) { return false; }
     let Some(origin) = initial.filter(|owner| !owner.inspector) else { return false; };
     if route.owner != Owner::Main(origin.window) || !same_active(route, Some(origin)) { return false; }
-    let _ = edit(|b| b.ui.pointer_cancel(&mut b.session, origin.window));
     // Capture source/document/input/geometry identity before the first native
     // conversion/capture call. Full owner IDs alone cannot reject same-owner
     // replacement during those reentrant operations.
-    let stamp = match edit(|b| b.ui.link_context_origin(&mut b.session, origin.window)) {
+    let stamp = match edit(|b| b.ui.context_menu_origin(&mut b.session, origin.window)) {
         Ok(Some(stamp)) => stamp,
         _ => return false,
     };
@@ -1037,13 +1050,13 @@ unsafe fn link_context_menu(route: Binding, initial: Option<InputOwner>, x: i32,
     let mut point = Point { x, y };
     if ScreenToClient(route.hwnd as Handle, &mut point) == 0
         || !same_active(route, Some(origin)) { return false; }
-    let context = match edit(|b| b.ui.link_context_from_origin(&mut b.session, stamp, point.x, point.y)) {
+    let context = match edit(|b| b.ui.context_menu_from_origin(&mut b.session, stamp, point.x, point.y)) {
         Ok(Some(context)) => context,
         _ => return false,
     };
-    let command = choose_link_command(route, origin, x, y);
-    if let Some(disposition) = command.filter(|_| same_active(route, Some(origin))) {
-        let result = mutate(|b| b.ui.open_link_context(&mut b.session, context, disposition));
+    let command = choose_context_command(route, origin, x, y, &context);
+    if let Some(command) = command.filter(|_| same_active(route, Some(origin))) {
+        let result = mutate(|b| b.ui.run_context_menu(&mut b.session, context, command));
         outcome(route, result);
     }
     true
@@ -1558,7 +1571,7 @@ unsafe extern "system" fn procedure(
         }
         0x007b => {
             let (x, y) = mouse_coordinates(lparam);
-            if link_context_menu(route, initial, x, y) { 0 }
+            if context_menu(route, initial, x, y) { 0 }
             else { DefWindowProcW(hwnd, message, wparam, lparam) }
         }
         0x0200 => {

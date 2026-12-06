@@ -40,6 +40,7 @@ enum Action {
     JavaScript,
     Images,
     SearchEngine(crate::profile::SearchEngine),
+    NewTabFocus(crate::profile::NewTabFocus),
     UiFont(crate::profile::UiFont),
     BlockingEnabled,
     BlockingOptions,
@@ -146,6 +147,7 @@ pub(super) struct BrowserPanel {
 
     images: bool,
     search_engine: crate::profile::SearchEngine,
+    new_tab_focus: crate::profile::NewTabFocus,
     blocking: crate::blocking::Config,
     error: String,
     pressed: Option<Action>,
@@ -190,6 +192,7 @@ impl BrowserPanel {
 
             images: true,
             search_engine: crate::profile::SearchEngine::Google,
+            new_tab_focus: crate::profile::NewTabFocus::default(),
             blocking: crate::blocking::Config::default(),
             error: String::new(),
             pressed: None,
@@ -742,6 +745,7 @@ impl App {
         panel.javascript = self.scripts_enabled;
         panel.images = self.images_enabled;
         panel.search_engine = settings.search_engine;
+        panel.new_tab_focus = settings.new_tab_focus;
         panel.blocking = settings.blocking.clone();
         panel.dark_mode = settings.dark_mode;
         panel.ui_font = settings.ui_font;
@@ -1016,6 +1020,7 @@ impl App {
         data.settings.javascript = javascript;
         data.settings.images = images;
         data.settings.search_engine = panel.search_engine;
+        data.settings.new_tab_focus = panel.new_tab_focus;
         data.settings.blocking = blocking;
         data.settings.default_zoom = zoom;
         data.settings.home = home;
@@ -1518,6 +1523,14 @@ impl App {
             for (index,engine) in crate::profile::SearchEngine::ALL.into_iter().enumerate() {
                 controls.push(Control {action:Action::SearchEngine(engine),rect:Rect{x:body.x,y:body.y+1192+appearance_ui::FONT_SECTION_HEIGHT+index as i32*44-panel.scroll,w:body.w,h:36},label:engine.name(),enabled:true});
             }
+            for (index, focus) in crate::profile::NewTabFocus::ALL.into_iter().enumerate() {
+                controls.push(Control {
+                    action: Action::NewTabFocus(focus),
+                    rect: Rect { x: body.x, y: body.y + 1524 + appearance_ui::FONT_SECTION_HEIGHT
+                        + index as i32 * 44 - panel.scroll, w: body.w, h: 36 },
+                    label: focus.name(), enabled: true,
+                });
+            }
             controls.extend(self.appearance_controls(body, panel));
         }
         if matches!(panel.kind, PanelKind::EditBookmark { .. }) {
@@ -1543,6 +1556,7 @@ impl App {
                 | Action::JavaScript
                 | Action::Images
                 | Action::SearchEngine(_)
+                | Action::NewTabFocus(_)
                 | Action::UiFont(_)
                 | Action::BlockingEnabled
                 | Action::BlockingOptions
@@ -1699,6 +1713,8 @@ impl App {
                 Action::SearchEngine(crate::profile::SearchEngine::DuckDuckGo),
                 Action::SearchEngine(crate::profile::SearchEngine::None),
                 Action::PasswordsOptions,
+                Action::NewTabFocus(crate::profile::NewTabFocus::Background),
+                Action::NewTabFocus(crate::profile::NewTabFocus::Foreground),
                 Action::Apply,
                 Action::Cancel,
                 Action::Close,
@@ -1766,7 +1782,7 @@ impl App {
         match self.browser_panel.as_ref().map(|panel| panel.kind) {
             Some(PanelKind::Passwords) => self.password_content_height(),
             Some(PanelKind::About) => self.browser_panel.as_ref().and_then(|p|p.about.as_ref()).map_or(0,|a|a.layout.height),
-            Some(PanelKind::Settings) => 1488 + appearance_ui::FONT_SECTION_HEIGHT,
+            Some(PanelKind::Settings) => 1648 + appearance_ui::FONT_SECTION_HEIGHT,
             Some(PanelKind::BlockingRules) => self.browser_body().h.max(272),
             Some(PanelKind::HistoryOptions) => 390,
             Some(PanelKind::HistoryClear) => 300,
@@ -1913,6 +1929,7 @@ impl App {
                 }
             }
             Action::SearchEngine(engine) => {if let Some(panel)=&mut self.browser_panel { panel.search_engine=engine; }}
+            Action::NewTabFocus(focus) => {if let Some(panel)=&mut self.browser_panel { panel.new_tab_focus=focus; }}
             Action::Images => {
                 if let Some(panel) = &mut self.browser_panel {
                     panel.images = !panel.images;
@@ -2795,6 +2812,7 @@ impl App {
             PanelKind::Settings => {
                 self.paint_appearance_settings(canvas, body, panel);
                 canvas.text(body.x,body.y+1158+appearance_ui::FONT_SECTION_HEIGHT-panel.scroll,"Address-bar search engine",2,palette.foreground);
+                canvas.text(body.x,body.y+1490+appearance_ui::FONT_SECTION_HEIGHT-panel.scroll,"Open new tabs in",2,palette.foreground);
                 canvas.text(
                     body.x,
                     body.y + 153 - panel.scroll,
@@ -2872,6 +2890,7 @@ impl App {
                     | Action::ClearOnExit
                     | Action::Retention(_)
                     | Action::SearchEngine(_)
+                    | Action::NewTabFocus(_)
                     | Action::UiFont(_)
                     | Action::ClearRange(_)
             ) {
@@ -2879,6 +2898,7 @@ impl App {
                     Action::JavaScript => panel.javascript,
                     Action::Images => panel.images,
                     Action::SearchEngine(engine) => panel.search_engine==engine,
+                    Action::NewTabFocus(focus) => panel.new_tab_focus == focus,
                     Action::UiFont(font) => panel.ui_font == font,
                     Action::DarkMode => panel.dark_mode,
                     Action::DarkPages => panel.dark_pages,
@@ -2912,7 +2932,7 @@ impl App {
                         palette.border
                     },
                 );
-                let radio = matches!(control.action, Action::Retention(_) | Action::ClearRange(_) | Action::SearchEngine(_) | Action::UiFont(_));
+                let radio = matches!(control.action, Action::Retention(_) | Action::ClearRange(_) | Action::SearchEngine(_) | Action::NewTabFocus(_) | Action::UiFont(_));
                 let marker = (control.rect.x + 9, control.rect.y + 8, 20, 20);
                 let radius = if radio { 10.0 } else { 5.0 };
                 ui::rounded_rect(

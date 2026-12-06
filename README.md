@@ -4,10 +4,11 @@
 
 # ChezCat Browser
 
-### An original browser engine. Written in Rust. Built one shared capability at a time.
+### A web browser built from scratch in Rust.
 
-*From network bytes to page pixels—networking, JavaScript, DOM, layout,
-rendering, and selected media decoding.*
+*ChezCat is an independent browser with its own engine for networking, HTML and
+CSS processing, DOM operations, JavaScript execution, layout, rendering, and
+selected media decoding. Production builds use no third-party Cargo dependencies.*
 
 [![Published prerelease](https://img.shields.io/static/v1?label=Published&message=0.84.0-alpha.2&color=0e7490&style=flat-square)](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.84.0-alpha.2)
 [![Windows x64](https://img.shields.io/static/v1?label=Platform&message=Windows%20x64&color=2563eb&style=flat-square)](docs/BUILDING.md)
@@ -151,18 +152,42 @@ reference inputs, not complete standards support or website compatibility.
 
 ```mermaid
 flowchart TD
-    INPUT["Network / local bytes"] --> PARSE["HTML + CSS parsing"]
-    PARSE --> DOM["Document + styles"]
-    JS["Original JavaScript + DOM APIs"] <--> DOM
-    DOM --> LAYOUT["Style + layout"]
-    LAYOUT --> PAINT["Software painting"]
-    PAINT --> WINDOW["Native Windows presentation"]
+    LOAD["Network and local resource loading"]
+
+    LOAD --> HTML["HTML parsing"]
+    LOAD --> CSS["CSS parsing and rules"]
+    LOAD --> JS["JavaScript and DOM APIs"]
+    LOAD --> ASSETS["Image, font, and supported media processing"]
+
+    HTML --> DOM["DOM and document state"]
+    JS <--> DOM
+    DOM -->|"Resource references"| LOAD
+    JS -->|"Resource requests"| LOAD
+
+    DOM --> LAYOUT["Style resolution and layout"]
+    CSS --> LAYOUT
+    ASSETS -->|"Metrics and dimensions"| LAYOUT
+
+    LAYOUT --> PAINT["Software rendering"]
+    ASSETS -->|"Images, glyphs, and video frames"| PAINT
+    JS -->|"Canvas bitmaps"| PAINT
+    ASSETS -->|"Audio samples"| AUDIO["Native audio output"]
+
+    PAINT --> SHELL["Native Windows shell"]
+    SHELL -->|"Input"| DOM
+    SHELL -->|"Events and timers"| JS
 ```
 
-*A conceptual view, not a complete scheduling or security diagram.* Browser-owned
-services and document-owned work keep explicit lifetime, origin, and access
-boundaries. The implementation currently uses **one Windows process with worker
-threads**. See [architecture and boundaries](docs/ARCHITECTURE.md).
+*A component overview of the current engine.* Initial loading and parsing prepare
+the document for its tab’s worker, which manages document state, script execution,
+layout, and page painting. The native shell handles browser controls, input
+routing, and frame presentation. Audio uses a separate output path. The application
+currently runs in **one Windows process with worker threads**.
+
+The loading box represents the browser’s resource coordination, policy checks,
+and loading mechanisms. The arrows show relationships between components rather
+than direct function calls or exact scheduling. See
+[architecture and boundaries](docs/ARCHITECTURE.md).
 
 ## Scope
 
@@ -189,8 +214,18 @@ for the supported variants and current limits.
 <details>
 <summary><strong>🖥️ Browser, navigation, and resources</strong></summary>
 
-Native tabs/windows and guarded current, foreground/background-tab, and new-window
-link actions are implemented. Address search supports Google by default, Bing,
+Native tabs/windows and guarded current, new-tab, and new-window link actions are
+implemented. Right-click a link for **Open in new tab**, **Open in new window**, or
+**Copy link address**. **Settings → Open new tabs in** selects Background (the
+default) or Foreground; choose **Apply** to save it. Ctrl-click and middle-click
+follow that preference, with Shift reversing it. The new-tab button and Ctrl+T
+select the new blank tab.
+
+Right-click page background for **Back**, **Forward**, **Reload**, and **View
+source**. History commands are disabled when unavailable; **Stop** appears while
+loading. Link cursor and status hints follow the displayed page frame.
+
+Address search supports Google by default, Bing,
 DuckDuckGo, or None; explicit URL/file intent remains distinct. Settings,
 bookmarks, optional history, downloads, and diagnostics are available within their
 contracts. Named contexts, script-opened windows, and wider accessibility remain gaps.

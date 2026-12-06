@@ -15,6 +15,19 @@
 > original gaps and release-time procedures do not override the current roadmap
 > or imply that later source changes are present in an old download.
 
+## Unreleased
+
+- Construct TLS certificate paths from supported issuer candidates in any order
+  after the server leaf. Try alternate issuers while retaining explicit trust,
+  hostname, signature, validity, CA, usage and path-length checks. The bundled
+  trust data is unchanged.
+- Keep link cursor and status hints aligned with the page frame actually on
+  screen, including worker-driven scrolling, layout and control-state changes.
+- Add page background menus for Back, Forward, Reload, View source and Stop while
+  loading. Link menus now offer one Open in new tab command and Copy link address.
+  Settings saves a Background/Foreground preference for new link tabs; Ctrl-click
+  and middle-click follow it, with Shift reversing the choice.
+
 ## 0.84.0-alpha.2
 
 Published [v0.84.0-alpha.2](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.84.0-alpha.2)
