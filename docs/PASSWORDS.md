@@ -5,7 +5,7 @@
 The native password manager stores sign-ins in the current browser profile on
 Windows. It has no ChezCat account, synchronization service or network upload.
 It is included in the
-[0.83.0-alpha.3 Windows prerelease](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.83.0-alpha.3).
+[0.84.0-alpha.2 Windows prerelease](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.84.0-alpha.2).
 
 ## Use the manager
 
@@ -30,7 +30,7 @@ clipboard path. Saved-password copying uses the separate Copy password action.
 
 ### Use a separate profile
 
-After extracting the [Windows runtime bundle](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/download/v0.83.0-alpha.3/ChezCat-windows-x64.zip)
+After extracting the [Windows runtime bundle](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/download/v0.84.0-alpha.2/ChezCat-windows-x64.zip)
 or following the [build guide](BUILDING.md), launch the executable beside its
 matching resources with a dedicated profile directory:
 

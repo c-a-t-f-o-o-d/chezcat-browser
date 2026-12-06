@@ -20,8 +20,9 @@
 >
 > For each accepted milestone, update the capability documentation, roadmap and
 > changelog, select an unused version, and qualify the exact tagged source.
-> Record the delivered source, assets and checksums after verifying the public
-> downloads and extracted runtime. Ordinary source PRs keep the current version.
+> Record the delivered source, assets and checksums after hosted package/runtime
+> checks pass and published asset bytes match their recorded digests. Ordinary
+> source PRs keep the current version.
 
 | Activity | Normal path | Release required? |
 | :--- | :--- | :--- |
@@ -30,7 +31,7 @@
 | **Development artifacts / dev channel** | Proposed roadmap work; not assumed operational | No |
 | **Named release** | Accepted milestone or specific release request → final source → immutable tag → exact delivery gates | Yes |
 
-[Routine verification](#contribution-and-routine-verification) · [Tagged delivery](#exact-tagged-delivery)
+[Routine verification](#contribution-and-routine-verification) · [Local pretag qualification](#local-windows-qualification-before-tagging) · [Tagged delivery](#exact-tagged-delivery)
 · [Payloads](#payloads-and-identity) · [Failures](#when-a-check-fails)
 
 ## Development discipline
@@ -50,20 +51,51 @@ different states. Report only the state actually reached.
 
 ## Current verified release
 
-**[v0.83.0-alpha.3](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.83.0-alpha.3) is the current verified Windows prerelease.**
-The immutable tag resolves to `526d6ec9c57601f03ab1df2df3374e31e657e4fa`. The
-[tagged Windows workflow](https://github.com/c-a-t-f-o-o-d/chezcat-browser/actions/runs/47204058346) passed build and publication.
-All four downloaded assets matched their recorded SHA-256 hashes. Source export,
-runtime manifest, Windows PE/resources and the extracted offline App/input
-journey were independently verified.
+**[v0.84.0-alpha.2](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.84.0-alpha.2) is the current verified Windows prerelease.**
+The immutable tag resolves to `6d545ccff02eef521744c9d2a94640d4be6fb502`. The
+[tagged Windows workflow](https://github.com/c-a-t-f-o-o-d/chezcat-browser/actions/runs/47666365708) passed normal offline
+qualification, the optimized build, package checks, extracted runtime startup and
+App/input checks, and publication. All four independently downloaded assets matched
+their recorded SHA-256 hashes. Independent static checks of the source export,
+runtime manifest, Windows PE/resources and bundled payload also passed.
 
-This cumulative release includes the updated native shell and zoom controls,
-local password manager, and integrated HTML, DOM, forms, layout and JavaScript
-improvements since v0.82.0-alpha.4. It does not close the remaining HTML/XHTML
-foundation requirements or establish new live-site compatibility results.
-See the [release notes](../CHANGELOG.md#0830-alpha3).
+This cumulative release includes responsive native controls while document work
+runs, smoother browser fonts, the cat-head bookmark icon, and expanded DOM and
+JavaScript behavior since v0.83.0-alpha.3. It does not close the remaining
+HTML/XHTML foundation requirements or establish new live-site compatibility
+results. See the [release notes](../CHANGELOG.md#0840-alpha2).
 
 ## Published baseline
+
+### Verified 0.84.0-alpha.2 assets
+
+Published 2026-12-06T15:37:10Z for source `6d545ccff02eef521744c9d2a94640d4be6fb502`.
+The sizes and hashes below describe the actual public downloads.
+
+| Download | Bytes | SHA-256 |
+| --- | ---: | --- |
+| [ChezCat-windows-x64.zip](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/download/v0.84.0-alpha.2/ChezCat-windows-x64.zip) | 7,113,445 | `1c869a7c43be94a8ba530a15391e611d36e40739c20a735803c52c073ce7a8d1` |
+| [ChezCat-source.zip](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/download/v0.84.0-alpha.2/ChezCat-source.zip) | 11,393,357 | `37ec573d2a09b092abaa8682ab125a6983c374aad1d59362eae383461e617720` |
+| [publication.json](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/download/v0.84.0-alpha.2/publication.json) | 6,051 | `4096def7cec102054991ac1af5c6deb5d1714a8f719ee4b9372ebc33c89bc902` |
+| [SHA256SUMS](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/download/v0.84.0-alpha.2/SHA256SUMS) | 261 | `e1e19f413dbb4f04160a656f79bc990284df0a0f78116b44b7e98e9d4aaf6145` |
+
+## Release history
+
+Earlier deliveries and validation candidates retain their original source,
+workflow results and immutable assets or tags. Their outcomes do not describe
+the current verified release.
+
+<details>
+<summary><strong>Earlier releases and validation candidates</strong></summary>
+
+### Historical 0.84.0-alpha.1 candidate
+
+The immutable `v0.84.0-alpha.1` tag identifies
+`9e0746513e58c4f3e52b654c1bfed096f6f6226b`. Its
+[tagged Windows workflow](https://github.com/c-a-t-f-o-o-d/chezcat-browser/actions/runs/47661220025)
+failed the normal native test gate: 10,021 passed and 8 failed. The optimized
+build and publication did not run. No release assets were published, and the
+failed tag remains unchanged.
 
 ### Verified 0.83.0-alpha.3 assets
 
@@ -75,15 +107,6 @@ Published 2026-12-03T21:31:57Z for source `526d6ec9c57601f03ab1df2df3374e31e657e
 | [ChezCat-source.zip](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/download/v0.83.0-alpha.3/ChezCat-source.zip) | 10,690,779 | `c152406c1eb1554241352ebc7859ef42d60b80450e0c5ff0a6276e2c0e4f57b2` |
 | [publication.json](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/download/v0.83.0-alpha.3/publication.json) | 7,509 | `967e82397792f2c336613003ebb78ae1f3b9d6312ce32d997b20c03949311ff0` |
 | [SHA256SUMS](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/download/v0.83.0-alpha.3/SHA256SUMS) | 261 | `ee46e14f197b236ce9f1b06634ef6cfaf328013a72453cd82de22bd842c41289` |
-
-## Release history
-
-Earlier deliveries and validation candidates retain their original source,
-workflow results and immutable assets or tags. Their outcomes do not describe
-the current verified release.
-
-<details>
-<summary><strong>Earlier releases and validation candidates</strong></summary>
 
 ### Historical 0.83.0-alpha.2 candidate
 
@@ -138,6 +161,8 @@ published**. The tag remains an unqualified historical candidate.
 
 | Snapshot | Recorded outcome |
 | :--- | :--- |
+| **[v0.84.0-alpha.2](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.84.0-alpha.2)** | Cumulative Windows prerelease from `6d545ccff02eef521744c9d2a94640d4be6fb502`. Hosted qualification, extracted runtime startup/App/input checks and publication passed; four public downloads and static payload checks independently verified. [Tagged workflow](https://github.com/c-a-t-f-o-o-d/chezcat-browser/actions/runs/47666365708) |
+| **v0.84.0-alpha.1** | Immutable candidate at `9e0746513e58c4f3e52b654c1bfed096f6f6226b`. The normal native test gate reported 10,021 passes and 8 failures. Optimized build and publication did not run; no release assets. [Validation attempt](https://github.com/c-a-t-f-o-o-d/chezcat-browser/actions/runs/47661220025) |
 | **[v0.83.0-alpha.3](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.83.0-alpha.3)** | Cumulative Windows prerelease from `526d6ec9c57601f03ab1df2df3374e31e657e4fa`. Four public assets and the extracted runtime verified. [Tagged workflow](https://github.com/c-a-t-f-o-o-d/chezcat-browser/actions/runs/47204058346) |
 | **v0.83.0-alpha.2** | Immutable candidate at `d47289c2ad686008742b0d4e1e3b2265ea287bfb`. The normal suite reported 8,704 passes and 11 failures; its serial diagnostic timed out. Qualification and publication did not complete. No release assets. [Validation attempt](https://github.com/c-a-t-f-o-o-d/chezcat-browser/actions/runs/47188070391) |
 | **v0.83.0-alpha.1** | Immutable candidate at `00d2b7d473f38220952ea1b53a38e410d0004796`. The outer test-capture process reached its 900-second timeout; qualification and publication did not complete. No release assets. [Validation attempt](https://github.com/c-a-t-f-o-o-d/chezcat-browser/actions/runs/47177359038) |
@@ -164,10 +189,58 @@ delivery does not authorize another release or retroactively include newer sourc
 
 For a development PR, compile where relevant and run the affected reproduction or
 focused tests, including a negative check for a changed security or resource
-boundary. Reuse applicable results for unchanged code. Each release candidate
-runs `tools/verify_offline.py` from clean Git source for the normal Windows suite,
-optimized build, PE/resources/version/import checks, identity/packaging controls
-and local App/input journeys.
+boundary. Reuse applicable results for unchanged code. A structural change alone
+does not require the full native suite. Full release qualification belongs to the
+final release candidate and its exact source.
+
+### Local Windows qualification before tagging
+
+For future release candidates following the December 6, 2026 publication of
+v0.84.0-alpha.2, complete local Windows qualification **before creating the release
+tag**. Use an isolated Windows Git checkout of the final merged commit, with the
+intended version, Windows resources and release notes already committed and the
+history required by the publication checker available. Source and tools must be
+clean and match committed bytes. Record that exact full SHA and keep it unchanged
+through qualification and tagging. A pass on an earlier feature branch or an
+unversioned revision does not qualify the final merged candidate.
+
+Run the existing no-argument `python tools/verify_offline.py` command. It performs
+the normal Windows suite, optimized build, PE/resources/version/import checks,
+identity/packaging controls and required local App/input journeys. Leave
+`CHEZCAT_DECLARED_BUILD_TAG` unset for this pretag run. Explicitly select the
+external directory containing the existing approved license receipt and check
+it; selecting a directory does not create acceptance or authorize new terms.
+The example uses the standard receipt location. If the approved receipt is
+elsewhere, select its actual external directory instead.
+
+```powershell
+git rev-parse HEAD
+git status --short
+Remove-Item Env:CHEZCAT_DECLARED_BUILD_TAG -ErrorAction SilentlyContinue
+$env:CHEZCAT_LICENSE_RECEIPT_DIR = Join-Path $env:LOCALAPPDATA 'ChezCat\License'
+python tools/accept_license.py --check
+if ($LASTEXITCODE -ne 0) { throw 'The approved license receipt did not validate.' }
+python tools/verify_offline.py
+if ($LASTEXITCODE -ne 0) { throw 'Local release qualification failed; do not tag.' }
+git rev-parse HEAD
+git status --short
+```
+
+Require the completed passing verification report, unchanged final SHA and clean
+source before tagging. Preserve any normal-suite failure and correct its cause;
+a diagnostic retry does not replace the required passing normal result. A change
+to source, version, resources or verification tools requires qualification of the
+new clean merged revision before tagging. An unchanged, already qualified
+candidate does not need another local run merely to proceed to tagging.
+
+The pretag optimized executable has development build identity because no
+release tag is declared. Its identity and bytes may differ from the later tagged
+executable. Retain each result with its actual source and executable hash; do not
+relabel the local executable or reuse its evidence as tagged delivery evidence.
+The hosted tag workflow independently repeats the full qualification and then
+checks the exact packages and extracted runtime before publication. These are
+future release preparation requirements, not a claim that a local full pretag
+run was performed for v0.84.0-alpha.2.
 
 The hosted workflow shows seven separate steps: preflight and license,
 publication history, tooling controls, normal native tests, optimized build,
@@ -222,8 +295,9 @@ same exact terms; changed license text needs fresh affirmative acceptance.
 ```mermaid
 flowchart TD
     REQUEST["Accepted milestone or specific release request"] --> SOURCE["Clean final source and version"]
-    SOURCE --> TAG["New immutable matching tag"]
-    TAG --> VERIFY["Offline tests and optimized build"]
+    SOURCE --> LOCAL["Local Windows qualification"]
+    LOCAL --> TAG["New immutable matching tag"]
+    TAG --> VERIFY["Independent hosted qualification"]
     VERIFY --> PACKAGE["Exact runtime and source packages"]
     PACKAGE --> EXTRACT["Payload checks and extracted App journey"]
     EXTRACT --> PUBLISH["Separate publication job"]
@@ -237,10 +311,16 @@ and matching tag.
 | Step | Required action | Do not substitute |
 | :--- | :--- | :--- |
 | **1 · Prepare** | Finish the finite scope, review trust-boundary changes, and deliberately update version/resources and release notes | Automatic versioning after every feature |
-| **2 · Bind source** | Validate the exact clean final commit, including merge identity; refresh main without force updates | Old build evidence relabeled as new source |
-| **3 · Tag** | Create an unused immutable `v<fullCargoVersion>` tag on that source | Moving/reusing a tag after source changes |
-| **4 · Build and package** | Existing `release.yml` checks the exact tag/license, runs offline gates, packages source/runtime/checksums and exercises extracted output | A locally staged ZIP treated as published |
-| **5 · Publish** | Separate write-permission job checks transferred hashes and remote tag, creates the release, uploads explicit assets, downloads and compares their bytes | A source merge or successful upload attempt treated as verified delivery |
+| **2 · Bind source** | Validate the exact clean final merged commit with version, resources and release notes committed; refresh main without force updates | Old build evidence relabeled as new source |
+| **3 · Qualify locally** | On Windows, run the complete existing `python tools/verify_offline.py` on that SHA with the approved receipt selected and `CHEZCAT_DECLARED_BUILD_TAG` unset; require a passing report and unchanged clean source | Focused tests or an earlier revision treated as full final qualification |
+| **4 · Tag** | Create an unused immutable `v<fullCargoVersion>` tag on the qualified source | Moving/reusing a tag after source changes |
+| **5 · Hosted qualification and package** | Existing `release.yml` independently checks the exact tag/license, repeats offline gates, packages source/runtime/checksums and exercises extracted output | A local pretag executable or staged ZIP treated as tagged delivery |
+| **6 · Publish** | Separate write-permission job checks transferred hashes and remote tag, creates the release, uploads explicit assets, downloads and compares their bytes | A source merge or successful upload attempt treated as verified delivery |
+
+After publication, the automatic asset download and byte/checksum comparison
+remains required. A separate local Windows startup or App/input run of the
+downloaded release is optional and does not block release completion. Manual
+testing may be performed independently after delivery.
 
 The operative CSAPUL 1.1 LICENSE digest remains
 `34003a38eeb1db77472c307e23b5a5540c7625c50d9f0ea0dc7bacf6e5b9b749`.
@@ -277,8 +357,9 @@ See [GitHub signature verification](https://docs.github.com/en/authentication/ma
 | **Source ZIP** | Buildable tracked source/resources/fixtures with applicable notices and source identity | Application binaries and private operations |
 | **Public provenance** | Actual source/tag, compiler/payload identities, performed checks and checksums | Private logs; invented signing, certification or reproducibility claims |
 
-Verify working/blob/ZIP LICENSE digests, tag/source agreement, complete payload and
-an extracted offline journey. Scope contains exactly one
+Before publication, hosted package checks verify working/blob/ZIP LICENSE digests,
+tag/source agreement, complete payload and an extracted offline journey. Scope
+contains exactly one
 `Scope: containing-source-revision` and one matching `License-SHA256: <digest>`
 line. Parentless snapshots are valid; old ancestry lists and withdrawn identities
 are not release prerequisites. Do not recursively archive a development workspace.
