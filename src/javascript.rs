@@ -413,6 +413,9 @@ mod array_reduce_proxy_tests;
 #[cfg(test)]
 #[path = "array_search_proxy_tests.rs"]
 mod array_search_proxy_tests;
+#[cfg(test)]
+#[path = "array_flat_proxy_tests.rs"]
+mod array_flat_proxy_tests;
 #[path = "array_slice_species.rs"]
 mod array_slice_species;
 #[cfg(test)]
