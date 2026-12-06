@@ -266,6 +266,9 @@ mod regexp_input_conversion_tests;
 #[path = "regexp_to_string_tests.rs"]
 mod regexp_to_string_tests;
 #[cfg(test)]
+#[path = "regexp_flags_tests.rs"]
+mod regexp_flags_tests;
+#[cfg(test)]
 #[path = "statement_expression_tests.rs"]
 mod statement_expression_tests;
 #[path = "binding_patterns.rs"]
@@ -6733,7 +6736,6 @@ impl Runtime {
         if let Some(expression) = self.object(id)?.regexp.clone() {
             let value = match name {
                 "source" => return self.regexp_source_value(&expression),
-                "flags" => Some(Value::String(expression.flags.text())),
                 "global" => Some(Value::Bool(expression.flags.global)),
                 "ignoreCase" => Some(Value::Bool(expression.flags.insensitive)),
                 "multiline" => Some(Value::Bool(expression.flags.multiline)),
@@ -6938,7 +6940,6 @@ impl Runtime {
             && matches!(
                 name.as_str(),
                 "source"
-                    | "flags"
                     | "global"
                     | "ignoreCase"
                     | "multiline"
