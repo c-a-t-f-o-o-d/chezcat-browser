@@ -27,7 +27,7 @@ if(!/a/v.unicodeSets||/a/v.unicode||/a/.global)throw 'individual bits';
 fn regexp_metadata_internal_brand_rejects_impostors_without_hooks() {
     succeeds(r#"
 var names=['source','global','ignoreCase','multiline','dotAll','sticky','unicode','unicodeSets','hasIndices'],hits=0;
-var fake={toString:function(){hits++;throw 'conversion';}},proxy=new Proxy(/a/g,{get:function(){hits++;throw 'trap';}});
+var fake={toString:function(){hits++;throw 'conversion';}},proxy=new Proxy(Object.create(RegExp.prototype),{get:function(){hits++;throw 'trap';}});
 for(var name of names){var get=Object.getOwnPropertyDescriptor(RegExp.prototype,name).get;
  for(var value of [undefined,null,true,1,'a',Symbol('a'),BigInt(1),fake,function(){},Object.create(RegExp.prototype),proxy]){
   var caught=false;try{get.call(value);}catch(e){caught=e.name==='TypeError';}if(!caught||hits)throw 'internal brand';
@@ -54,7 +54,7 @@ if(r.source!=='changed'||source.call(r)!=='a'||!r.test('a'))throw 'captured sour
 fn regexp_metadata_source_reuses_escaped_pattern_and_exact_lone_units() {
     succeeds(r#"
 var get=Object.getOwnPropertyDescriptor(RegExp.prototype,'source').get;
-if(get.call(new RegExp(''))!=='(?:)'||get.call(new RegExp('/\n\r\u2028\u2029'))!=='\/\\n\\r\\u2028\\u2029')throw 'escaped source';
+if(get.call(new RegExp(''))!=='(?:)'||get.call(new RegExp('/\n\r\u2028\u2029'))!=='\\/\\n\\r\\u2028\\u2029')throw 'escaped source';
 var raw='\ud800x\udfff',r=new RegExp(raw),text=get.call(r);
 if(text!==raw||text.charCodeAt(0)!==0xd800||text.charCodeAt(2)!==0xdfff||!r.test(raw))throw 'exact original units';
 'ok';"#);

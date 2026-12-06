@@ -52,6 +52,26 @@ impl Runtime {
         Ok(Value::Bool(value))
     }
 
+    // https://262.ecma-international.org/17.0/#sec-get-regexp.prototype.flags
+    pub(super) fn regexp_flags(&mut self, receiver: Value, host: &mut dyn Host) -> Result<Value, Fault> {
+        if !matches!(receiver, Value::Object(_) | Value::Function(_) | Value::Host(_)) {
+            return Err(Fault::exception("TypeError", "RegExp flags requires an object receiver."));
+        }
+        self.reject_foreign_window(&receiver, host)?;
+        let marker = self.inhibit_transient_collection();
+        let result = (|| {
+            let mut flags = String::new();
+            flags.try_reserve_exact(8).map_err(|_| Fault::new("RegExp flags allocation failed."))?;
+            for (name, flag) in [("hasIndices", 'd'), ("global", 'g'), ("ignoreCase", 'i'),
+                ("multiline", 'm'), ("dotAll", 's'), ("unicode", 'u'), ("unicodeSets", 'v'), ("sticky", 'y')] {
+                if self.read_property(&receiver, name, host)?.truthy() { flags.push(flag); }
+            }
+            self.checked_value(Value::String(flags))
+        })();
+        self.restore_transient_marker(marker);
+        result
+    }
+
     // https://262.ecma-international.org/17.0/#sec-regexp.prototype.tostring
     pub(super) fn regexp_to_string(&mut self, receiver: Value, host: &mut dyn Host) -> Result<Value, Fault> {
         if !matches!(receiver, Value::Object(_) | Value::Function(_) | Value::Host(_)) {
@@ -86,7 +106,15 @@ impl Runtime {
         if let Some(units) = &expression.source_units {
             self.string_from_units(units)
         } else {
-            self.checked_value(Value::String(expression.source.clone()))
+            let bytes = expression.source.len();
+            if bytes > self.limits.capacity.string_bytes {
+                return Err(self.string_limit_fault());
+            }
+            self.work_as(bytes, WorkKind::ConversionOutput)?;
+            let mut source = String::new();
+            source.try_reserve_exact(bytes).map_err(|_| Fault::new("RegExp source allocation failed."))?;
+            source.push_str(&expression.source);
+            Ok(Value::String(source))
         }
     }
 

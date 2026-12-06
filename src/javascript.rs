@@ -268,6 +268,8 @@ mod regexp_to_string_tests;
 #[cfg(test)]
 #[path = "regexp_metadata_tests.rs"]
 mod regexp_metadata_tests;
+#[path = "regexp_flags_tests.rs"]
+mod regexp_flags_tests;
 #[cfg(test)]
 #[path = "statement_expression_tests.rs"]
 mod statement_expression_tests;
@@ -6733,15 +6735,6 @@ impl Runtime {
         if let Some(index) = self.typed_numeric_key(id, name)? {
             return self.typed_index_value(id, index);
         }
-        if let Some(expression) = self.object(id)?.regexp.clone() {
-            let value = match name {
-                "flags" => Some(Value::String(expression.flags.text())),
-                _ => None,
-            };
-            if let Some(value) = value {
-                return self.checked_value(value);
-            }
-        }
         if name == "length" {
             if let Some(length) = self.object(id)?.length {
                 return Ok(Value::Number(length as f64));
@@ -6927,17 +6920,6 @@ impl Runtime {
             } else {
                 Ok(())
             };
-        }
-        if self.object(id)?.regexp.is_some()
-            && matches!(
-                name.as_str(),
-                "flags"
-            )
-        {
-            return Err(Fault::exception(
-                "TypeError",
-                "Regular-expression configuration is read-only.",
-            ));
         }
         if self.object(id)?.length.is_some() && name == "length" {
             if attributes.is_none() && !self.objects[id].length_writable {
