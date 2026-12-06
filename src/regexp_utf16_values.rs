@@ -119,7 +119,7 @@ impl Runtime {
     }
 
     pub(super) fn regexp_factory(&mut self, args: &[Value]) -> Result<Value, Fault> {
-        let expression = self.regexp_compile_expression(args)?;
+        let expression = self.regexp_compile_expression(args, 0)?;
         self.regexp_object(expression)
     }
 
@@ -138,6 +138,7 @@ impl Runtime {
                 if !matches!(flags, Value::Undefined) {
                     return Err(Fault::exception("TypeError", "RegExp compile flags must be undefined for a RegExp pattern."));
                 }
+                self.release_regexp(self.regexp_replacement_credit(id)?)?;
                 existing
             } else {
                 let pattern = self.copy_value(pattern)?;
@@ -150,7 +151,10 @@ impl Runtime {
                     else { self.primitive_with_hint(flags, true, host)? };
                 let flags = if flags.is_string() { flags } else { Value::String(flags.script_text()?) };
                 let flags = self.checked_value(flags)?;
-                self.regexp_compile_expression(&[pattern, flags])?
+                // Conversions can recompile this receiver. Credit only its
+                // current, uniquely owned matcher after those callbacks.
+                let credit = self.regexp_replacement_credit(id)?;
+                self.regexp_compile_expression(&[pattern, flags], credit)?
             };
             self.objects[id].regexp = Some(expression);
             self.set_property_throw(id, "lastIndex".into(), Value::Number(0.0))?;
@@ -160,7 +164,19 @@ impl Runtime {
         result
     }
 
-    fn regexp_compile_expression(&mut self, args: &[Value]) -> Result<Rc<regexp::Regex>, Fault> {
+    fn regexp_replacement_credit(&self, id: usize) -> Result<usize, Fault> {
+        Ok(self.object(id)?.regexp.as_ref()
+            .filter(|expression| Rc::strong_count(expression) == 1)
+            .map_or(0, |expression| expression.retained_bytes))
+    }
+
+    pub(super) fn release_regexp(&mut self, bytes: usize) -> Result<(), Fault> {
+        self.retained_regexp = self.retained_regexp.checked_sub(bytes)
+            .ok_or_else(|| Fault::new("Retained RegExp accounting underflow."))?;
+        Ok(())
+    }
+
+    fn regexp_compile_expression(&mut self, args: &[Value], credit: usize) -> Result<Rc<regexp::Regex>, Fault> {
         enum Pattern { Scalar(String), Units(Vec<u16>) }
         let pattern = args.first().unwrap_or(&Value::Undefined);
         let flags = args.get(1).unwrap_or(&Value::Undefined);
@@ -205,7 +221,12 @@ impl Runtime {
             }
         }.map_err(Self::regexp_fault)?;
         let expression = Rc::new(expression);
-        self.retain_regexp(expression.retained_bytes)?;
+        let prior = self.retained_regexp;
+        self.release_regexp(credit)?;
+        if let Err(error) = self.retain_regexp(expression.retained_bytes) {
+            self.retained_regexp = prior;
+            return Err(error);
+        }
         Ok(expression)
     }
 

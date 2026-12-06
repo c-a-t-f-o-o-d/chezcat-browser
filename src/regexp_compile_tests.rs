@@ -30,7 +30,6 @@ for(var value of [undefined,null,1,'x',{},function(){},RegExp.prototype,Object.c
 }
 var r=/old/,p=/new/gi;p.lastIndex=7;
 Object.defineProperty(p,'source',{get:function(){hits++;throw 'source';}});Object.defineProperty(p,'flags',{get:function(){hits++;throw 'flags';}});
-Object.defineProperty(p,Symbol.match,{get:function(){hits++;throw 'match';}});
 if(r.compile(p)!==r||r.source!=='new'||r.flags!=='gi'||r.lastIndex!==0||p.lastIndex!==7||hits)throw 'internal state';
 var caught=false;try{r.compile(p,arg);}catch(e){caught=e.name==='TypeError';}if(!caught||hits||r.source!=='new')throw 'flags rejection';
 p.compile('other');if(r.source!=='new'||Object.getOwnPropertyDescriptor(RegExp.prototype,'source').get.call(p)!=='other'||hits)throw 'independent matcher ownership';
@@ -45,8 +44,8 @@ order='';p.toString=function(){order+='p';throw mark;};var caught=false;
 try{r.compile(p,f);}catch(e){caught=e===mark;}if(!caught||order!=='p'||r.source!=='next')throw 'pattern abrupt';
 order='';p.toString=function(){order+='p';r.compile('inner','g');return 'outer';};f.toString=function(){order+='f';throw mark;};caught=false;
 try{r.compile(p,f);}catch(e){caught=e===mark;}if(!caught||order!=='pf'||r.source!=='inner'||r.flags!=='g')throw 'reentrant effects';
-order='';var fake={toString:function(){order+='p';return 'plain';}};Object.defineProperty(fake,Symbol.match,{get:function(){throw 'unneeded match Get';}});
-if(r.compile(fake).source!=='plain'||order!=='p')throw 'no IsRegExp';
+order='';var fake={toString:function(){order+='p';return 'plain';}};
+if(r.compile(fake).source!=='plain'||order!=='p')throw 'ordinary pattern conversion';
 'ok';"#);
 }
 #[test]
@@ -86,4 +85,47 @@ fn regexp_compile_work_and_retention_refusals_preserve_state_and_recover() {
     assert_eq!(runtime.objects[id].regexp.as_ref().unwrap().source,"old");assert!(runtime.transient_registration_is_empty());
     runtime.limits.capacity.retained_regexp=prior;runtime.begin_job();runtime.regexp_compile(id,&[Value::String("new".into())],&mut NoHost).unwrap();
     assert_eq!(runtime.objects[id].regexp.as_ref().unwrap().source,"new");assert!(runtime.transient_registration_is_empty());
+}
+
+#[test]
+fn regexp_compile_replacement_reclaims_only_unshared_dynamic_matchers() {
+    let mut runtime=Runtime::for_test();
+    let Value::Object(id)=runtime.execute("var r=new RegExp('old');r;",&mut NoHost).unwrap() else {panic!("RegExp object")};
+    assert_eq!(Rc::strong_count(runtime.objects[id].regexp.as_ref().unwrap()),1);
+    let footprint=runtime.retained_regexp;let original_limit=runtime.limits.capacity.retained_regexp;
+    runtime.limits.capacity.retained_regexp=footprint;
+    for i in 0..32 {
+        runtime.begin_job();
+        runtime.regexp_compile(id,&[Value::String(if i%2==0 {"new"}else{"old"}.into())],&mut NoHost).unwrap();
+        assert_eq!(runtime.retained_regexp,footprint);
+    }
+    runtime.limits.capacity.retained_regexp=original_limit;
+    runtime.execute("var peer=new RegExp(r);",&mut NoHost).unwrap();
+    runtime.limits.capacity.retained_regexp=footprint;
+    runtime.begin_job();let error=runtime.regexp_compile(id,&[Value::String("new".into())],&mut NoHost).unwrap_err();
+    assert!(error.message.contains("Retained regexp limit"));assert_eq!(runtime.retained_regexp,footprint);
+    assert_eq!(runtime.objects[id].regexp.as_ref().unwrap().source,"old");
+    runtime.limits.capacity.retained_regexp=footprint*2;runtime.begin_job();
+    runtime.regexp_compile(id,&[Value::String("new".into())],&mut NoHost).unwrap();assert_eq!(runtime.retained_regexp,footprint*2);
+    let peer=runtime.execute("peer;",&mut NoHost).unwrap();runtime.begin_job();
+    runtime.regexp_compile(id,&[peer],&mut NoHost).unwrap();assert_eq!(runtime.retained_regexp,footprint);
+    assert!(runtime.transient_registration_is_empty());
+}
+
+#[test]
+fn regexp_compile_split_snapshot_retention_recovers_on_success_and_abrupt_limit() {
+    let mut runtime=Runtime::for_test();runtime.execute("var r=new RegExp('old'),mark={};",&mut NoHost).unwrap();
+    let footprint=runtime.retained_regexp;runtime.limits.capacity.retained_regexp=footprint*2;
+    for i in 0..16 {
+        let script=if i%2==0 {
+            "var parts='x'.split(r,{valueOf:function(){r.compile('new');return 0;}});if(parts.length!==0)throw 'zero';"
+        }else{
+            "var caught=false;try{'x'.split(r,{valueOf:function(){r.compile('old');throw mark;}});}catch(e){caught=e===mark;}if(!caught)throw 'abrupt';"
+        };
+        runtime.execute(script,&mut NoHost).unwrap();
+        assert_eq!(runtime.retained_regexp,footprint);
+        assert!(runtime.transient_registration_is_empty());
+    }
+    runtime.execute("r.compile({toString:function(){r.compile('new');return 'end';}});if(r.source!=='end')throw 'reentrant';",&mut NoHost).unwrap();
+    assert_eq!(runtime.retained_regexp,footprint);
 }

@@ -271,6 +271,7 @@ mod regexp_metadata_tests;
 #[cfg(test)]
 #[path = "regexp_compile_tests.rs"]
 mod regexp_compile_tests;
+#[cfg(test)]
 #[path = "regexp_flags_tests.rs"]
 mod regexp_flags_tests;
 #[cfg(test)]

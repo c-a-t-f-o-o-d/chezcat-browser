@@ -84,10 +84,12 @@ impl Runtime {
     }
     pub(super) fn string_split_value(&mut self, receiver: &Value, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
         let mut owned = 0;
+        let mut snapshot = None;
         let result = (|| {
             self.work_as(receiver.bytes().saturating_mul(3), WorkKind::StringMethodInput)?;
             let separator = args.first().unwrap_or(&Value::Undefined);
-            let expression = match separator { Value::Object(id) => self.object(*id)?.regexp.clone(), _ => None };
+            snapshot = match separator { Value::Object(id) => self.object(*id)?.regexp.clone(), _ => None };
+            let expression = snapshot.as_ref();
             if expression.is_none() && !matches!(separator, Value::Symbol(_)) { separator.primitive()?; }
             let limit_value = args.get(1).unwrap_or(&Value::Undefined);
             let limit = if matches!(limit_value, Value::Undefined) { u32::MAX as usize }
@@ -169,6 +171,12 @@ impl Runtime {
             self.array_from_values(&pieces)
         })();
         self.split_refund(owned, &mut owned)?;
+        // Limit conversion can recompile the separator while this operation
+        // retains its original matcher. Release that displaced storage only
+        // after every success, early return and abrupt path has finished.
+        if let Some(expression) = snapshot.as_ref().filter(|expression| Rc::strong_count(expression) == 1) {
+            self.release_regexp(expression.retained_bytes)?;
+        }
         result
     }
 }
