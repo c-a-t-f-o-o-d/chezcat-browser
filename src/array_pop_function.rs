@@ -33,7 +33,7 @@ impl Runtime {
                     return Err(Fault::exception("TypeError", "Array pop cannot write the length property."));
                 }
             } else {
-                self.array_push_pop_native_set(&source, "length".into(), Value::Number(new_length as f64), host)?;
+                self.array_strict_native_set(&source, "length".into(), Value::Number(new_length as f64), host)?;
             }
             Ok(value)
         })();
