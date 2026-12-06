@@ -38,7 +38,7 @@ fn array_fill_native_strict_readonly_real_copy_guard_partial_failure_and_recover
 }
 #[test]
 fn array_fill_native_owner_revocation_initial_coercion_and_between_sets(){
-    for phase in ["initial","Gstart","Gend","S0"]{let(mut r,mut h)=fixture();h.allowed=phase!="initial";h.revoke=if phase=="initial"{None}else{Some(phase)};let previous=r.strict;let e=r.execute("Array.prototype.fill.call(native,9,{valueOf:function(){return native.start;}},{valueOf:function(){return native.end;}});",&mut h).unwrap_err();assert!(e.contains("access denied"),"{phase}: {e}");assert_eq!(r.strict,previous);clean(&r);if phase=="initial"{assert!(h.events.is_empty());}else{assert_eq!(h.events.last().map(String::as_str),Some(phase));}h.allowed=true;h.revoke=None;r.begin_job();r.execute("Array.prototype.fill.call(native,8);",&mut h).unwrap();clean(&r);}
+    for phase in ["initial","Gstart","Gend","S1"]{let(mut r,mut h)=fixture();h.allowed=phase!="initial";h.revoke=if phase=="initial"{None}else{Some(phase)};let previous=r.strict;let e=r.execute("Array.prototype.fill.call(native,9,{valueOf:function(){return native.start;}},{valueOf:function(){return native.end;}});",&mut h).unwrap_err();assert!(e.contains("access denied"),"{phase}: {e}");assert_eq!(r.strict,previous);clean(&r);if phase=="initial"{assert!(h.events.is_empty());}else{assert_eq!(h.events.last().map(String::as_str),Some(phase));}if phase=="S1"{assert_eq!(h.values[1].as_ref().unwrap().to_number(),9.0);assert_eq!(h.values[2].as_ref().unwrap().to_number(),3.0);}h.allowed=true;h.revoke=None;r.begin_job();r.execute("Array.prototype.fill.call(native,8);",&mut h).unwrap();clean(&r);}
 }
 #[test]
 fn array_fill_native_window_coercion_and_ordinary_setter_revalidate(){
