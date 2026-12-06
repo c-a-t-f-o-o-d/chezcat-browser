@@ -3357,13 +3357,13 @@ impl Runtime {
                 if method == "push" && !matches!(&this, Value::Object(_) | Value::Function(_) | Value::Host(_)) {
                     return self.array_push_primitive_receiver(this, args, host);
                 }
-                if method == "push" && matches!(&this, Value::Function(_)) {
+                if method == "push" && (matches!(&this, Value::Function(_)) || matches!(&this, Value::Object(id) if self.object(*id)?.proxy.is_some())) {
                     return self.array_push_function_receiver(this, args, host);
                 }
                 if method == "pop" && !matches!(&this, Value::Object(_) | Value::Function(_) | Value::Host(_)) {
                     return self.array_pop_primitive_receiver(this, host);
                 }
-                if method == "pop" && matches!(&this, Value::Function(_)) {
+                if method == "pop" && (matches!(&this, Value::Function(_)) || matches!(&this, Value::Object(id) if self.object(*id)?.proxy.is_some())) {
                     return self.array_pop_function_receiver(this, host);
                 }
                 if method == "copyWithin" && !matches!(&this, Value::Object(_) | Value::Function(_) | Value::Host(_)) {

@@ -1,11 +1,14 @@
-//! Original actual-Function admission for borrowed Array.prototype.push.
+//! Original Function and ordinary-Proxy admission for borrowed Array.prototype.push.
 //! https://262.ecma-international.org/17.0/#sec-array.prototype.push
 use super::{Fault, Host, Ordinary, PropertyKey, Runtime, Value};
 
 impl Runtime {
     pub(super) fn array_push_function_receiver(&mut self, this: Value, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
-        let Value::Function(id) = this else { return Err(Fault::new("Invalid Function push receiver.")); };
-        let source = Value::Function(id);
+        let (source, target) = match this {
+            Value::Function(id) => (Value::Function(id), Ordinary::Function(id)),
+            Value::Object(id) if self.object(id)?.proxy.is_some() => (Value::Object(id), Ordinary::Object(id)),
+            _ => return Err(Fault::new("Invalid checked push receiver.")),
+        };
         let marker = self.root_marker();
         let result = (|| {
             self.push_transient_value(&source)?;
@@ -19,11 +22,11 @@ impl Runtime {
                 return Err(Fault::new(format!("Array-like length limit reached ({}).", self.limits.heap.array_length)));
             }
             for (offset, value) in args.iter().enumerate() {
-                if !self.reflect_set_key(Ordinary::Function(id), PropertyKey::String((length + offset).to_string()), value, &source, host)? {
+                if !self.reflect_set_key(target, PropertyKey::String((length + offset).to_string()), value, &source, host)? {
                     return Err(Fault::exception("TypeError", "Array push cannot write the indexed property."));
                 }
             }
-            if !self.reflect_set_key(Ordinary::Function(id), PropertyKey::String("length".into()), &Value::Number(new_length as f64), &source, host)? {
+            if !self.reflect_set_key(target, PropertyKey::String("length".into()), &Value::Number(new_length as f64), &source, host)? {
                 return Err(Fault::exception("TypeError", "Array push cannot write the length property."));
             }
             Ok(Value::Number(new_length as f64))
