@@ -69,7 +69,7 @@ for(var source of [[],{}]){
 fn array_copy_length_order_actual_capacity_refusal_after_conversion_and_recovery() {
     for method in ["with", "toSpliced"] {
         let mut r=Runtime::for_test();
-        r.execute("var calls=0,reads=0,source={length:3};Object.defineProperty(source,'0',{get:function(){reads++;return 1;}});var index={valueOf:function(){calls++;return 0;}};", &mut NoHost).unwrap();
+        r.execute("var calls=0,reads=0,source={length:3};Object.defineProperty(source,'0',{get:function(){reads++;return 1;}});var index={valueOf:function(){calls++;return 1;}};", &mut NoHost).unwrap();
         let capacity=r.limits.heap.array_length;r.limits.heap.array_length=2;r.begin_job();
         let source=format!("Array.prototype.{method}.call(source,index,0);");
         let error=r.execute(&source,&mut NoHost).unwrap_err();
@@ -78,6 +78,7 @@ fn array_copy_length_order_actual_capacity_refusal_after_conversion_and_recovery
         r.limits.heap.array_length=capacity;r.begin_job();
         r.execute("if(calls!==1||reads!==0)throw 'conversion before allocation, no indexed reads';",&mut NoHost).unwrap();
         r.execute(&source,&mut NoHost).unwrap();
+        r.execute("if(calls!==2||reads!==1)throw 'restored capacity permits real copied Get';",&mut NoHost).unwrap();
         assert!(r.transient_registration_is_empty());
     }
 }
@@ -96,7 +97,33 @@ var source={length:9007199254740991},events=0,marker={},index={valueOf:function(
 var a=ChildSpliced.call(source,index,Infinity,'new');if(a.length!==1||a[0]!=='new'||Object.getPrototypeOf(a)!==ChildArray.prototype||events!==1)throw 'callee array';
 var caught;try{ChildWith.call(source,Infinity,0);}catch(e){caught=e;}if(!(caught instanceof ChildRangeError))throw 'callee range';
 caught=undefined;try{ChildSpliced.call(source,0,0,1);}catch(e){caught=e;}if(!(caught instanceof ChildTypeError))throw 'callee maximum';
+for(var method of [ChildWith,ChildSpliced]){caught=undefined;try{method.call({length:4294967296},0,0);}catch(e){caught=e;}if(!(caught instanceof ChildRangeError))throw 'callee ArrayCreate maximum';}
 if(Object.getPrototypeOf([])!==Array.prototype)throw 'restore';
 "#,&mut NoHost).unwrap();
     assert_eq!(r.active_realm,None);assert!(r.transient_registration_is_empty());
+}
+
+#[test]
+fn array_copy_length_order_array_create_maximum_before_heap_guard() {
+    succeeds(r#"
+for(var n of [4294967296,9007199254740991]){
+ for(var receiver of [{length:n},new Proxy({length:n},{})]){
+  var events=[],caught;
+  var index={valueOf:function(){events.push('index');return 0;}};
+  try{Array.prototype.with.call(receiver,index,'new');}catch(e){caught=e;}
+  if(!(caught instanceof RangeError)||events.join(',')!=='index')throw 'with ArrayCreate maximum';
+  events=[];caught=undefined;
+  try{Array.prototype.toSpliced.call(receiver,index,{valueOf:function(){events.push('skip');return 0;}});}catch(e){caught=e;}
+  if(!(caught instanceof RangeError)||events.join(',')!=='index,skip')throw 'splice ArrayCreate maximum';
+ }
+}
+var caught;try{Array.prototype.toSpliced.call({length:4294967295},0,0,'extra');}catch(e){caught=e;}if(!(caught instanceof RangeError))throw 'insertion crosses ArrayCreate maximum';
+"#);
+    for method in ["with","toSpliced"] {
+        let mut r=Runtime::for_test();r.begin_job();
+        let error=r.execute(&format!("Array.prototype.{method}.call({{length:4294967295}},0,0);"),&mut NoHost).unwrap_err();
+        assert!(error.contains("Array-like length limit"),"{error}");
+        assert!(r.transient_registration_is_empty());
+        r.begin_job();r.execute("if(Array.prototype.toSpliced.call({length:4294967296},0,Infinity).length!==0)throw 'fresh small result';",&mut NoHost).unwrap();
+    }
 }

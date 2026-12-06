@@ -23,6 +23,9 @@ impl Runtime {
                 return Err(Fault::exception("TypeError", "Array toSpliced exceeds the maximum safe length."));
             }
             let new_length = retained.checked_add(items.len()).ok_or_else(|| Fault::new("Array toSpliced length exceeds addressable storage."))?;
+            if new_length > u32::MAX as usize {
+                return Err(Fault::exception("RangeError", "Invalid Array copy length."));
+            }
             if new_length > self.limits.heap.array_length {
                 return Err(Fault::new(format!("Array-like length limit reached ({}).", self.limits.heap.array_length)));
             }

@@ -19,6 +19,9 @@ impl Runtime {
                 return Err(Fault::exception("RangeError", "Array with index is out of range."));
             }
             let replacement = replacement as usize;
+            if length > u32::MAX as usize {
+                return Err(Fault::exception("RangeError", "Invalid Array copy length."));
+            }
             if length > self.limits.heap.array_length {
                 return Err(Fault::new(format!("Array-like length limit reached ({}).", self.limits.heap.array_length)));
             }
