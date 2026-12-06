@@ -172,6 +172,36 @@ fn background_wait(app: &mut App, condition: impl Fn(&App) -> bool) {
         std::thread::sleep(Duration::from_millis(2));
     }
 }
+
+#[test]
+fn native_owner_holds_document_load_for_admitted_background_then_paints_and_releases() {
+    let site = BackgroundSite::new();
+    let mut session = crate::app::session::Session::adopt(Box::new(App::new()), crate::app::session::Limits::default())
+        .map_err(|(_, error)| error).unwrap();
+    let window = session.window_ids().next().unwrap();
+    let tab = session.active(window).unwrap().unwrap();
+    session.with_tab(tab, |app| {
+        app.resize(640, 480);
+        app.scripts_enabled = true;
+        app.images_enabled = true;
+        app.navigate_location(site.location("/held"), true);
+        background_wait(app, |app| site.count("/held.ppm") == 1 && !app.pending_backgrounds.is_empty()
+            && app.native_page_frame().is_some_and(|frame| frame.ready == Some("interactive")));
+        assert!(app.native_page_active());
+        assert!(app.scripting.is_none());
+        site.release();
+        background_wait(app, |app| app.pending_backgrounds.is_empty() && app.native_page_frame().is_some_and(|frame| {
+            if frame.ready != Some("complete") { return false; }
+            let Some((node, _)) = frame.viewport.background_sources().find(|(_, image)| image.url == "/held.ppm") else { return false; };
+            let Some(rect) = frame.viewport.border_rects.get(node).copied().flatten() else { return false; };
+            let (x, y) = (rect.x + 1, app.content_top() + rect.y - frame.scroll + 1);
+            x >= 0 && y >= 0 && (x as usize) < frame.canvas.width && (y as usize) < frame.canvas.height
+                && frame.canvas.pixels[y as usize * frame.canvas.width + x as usize] & 0x00ff_ffff == 0x0000ff
+        }));
+        assert_eq!(site.count("/held.ppm"), 1);
+        assert_eq!(app.native_page_frame().unwrap().script_errors, 0);
+    }).unwrap();
+}
 fn background_poll_for(app: &mut App, duration: Duration) {
     let deadline = Instant::now() + duration;
     while Instant::now() < deadline {

@@ -1,0 +1,260 @@
+//! Rasterization of one document viewport. All realm and form observations are
+//! borrowed from the same document owner for the duration of a paint.
+use super::*;
+use crate::paint::ClipRect;
+use std::sync::Arc;
+
+pub(super) struct DocumentPainter<'a> {
+    pub(super) document: &'a Document,
+    pub(super) forms: &'a Forms,
+    pub(super) scripting: Option<&'a crate::scripting::Page>,
+    pub(super) page: &'a layout::ViewportLayout,
+    pub(super) images: &'a HashMap<usize, Arc<Bitmap>>,
+    pub(super) backgrounds: &'a HashMap<usize, Arc<Bitmap>>,
+    pub(super) width: i32,
+    pub(super) height: i32,
+    pub(super) top: i32,
+    pub(super) bottom: i32,
+    pub(super) scroll: i32,
+    pub(super) focus: Focus,
+    pub(super) view: View,
+    pub(super) selection: Option<Selection>,
+    pub(super) matches: &'a [Selection],
+    pub(super) match_index: usize,
+    pub(super) video_retired: bool,
+    pub(super) background_color: &'a dyn Fn(u32) -> u32,
+    pub(super) text_color: &'a dyn Fn(&layout::TextRun) -> u32,
+}
+
+impl DocumentPainter<'_> {
+    pub(super) fn paint(
+        &self,
+        draw_video_controls: impl Fn(&mut Canvas, usize, ClipRect),
+        interrupt: Option<&crate::javascript::ExecutionInterrupt>,
+    ) -> Option<DocumentPaint> {
+        if interrupt.is_some_and(|signal| signal.is_cancelled()) { return None; }
+        let mut canvas = Canvas::new(self.width as usize, self.height as usize);
+        let top = self.top;
+        let bottom = self.bottom;
+        let viewport = crate::paint::ClipRect::new(0, top, self.width, bottom - top);
+        // Refuse document paint atomically before any authored pixels, while
+        // preserving the independently allocated browser/inspector surface.
+        let preflight = if self.page.opacity_unavailable { Err(()) }
+        else if self.page.opacity_groups.is_empty() { Ok(None) }
+        else {
+            self.opacity_paint_bounds(viewport).ok_or(()).and_then(|(regions, work)| {
+                crate::paint::OpacityPainter::new(
+                    &canvas, &self.page.opacity_groups, &regions, viewport, self.page.items.len(), work,
+                ).map(Some).ok_or(())
+            })
+        };
+        let paint_refused = preflight.is_err();
+        self.page.opacity_draw_refused.set(paint_refused);
+        let mut opacity = preflight.unwrap_or(None);
+        canvas.fill_rect(
+            0,
+            0,
+            self.width,
+            self.height,
+            (self.background_color)(0xffffff),
+        );
+        for (item_index, item) in self.page.items.iter().enumerate() {
+            if item_index % 64 == 0 && interrupt.is_some_and(|signal| signal.is_cancelled()) {
+                return None;
+            }
+            if paint_refused { break; }
+            if let Some(painter) = &mut opacity {
+                painter.advance(&mut canvas, item_index);
+                if painter.hidden() { continue; }
+            }
+            let clip = self.page.paint_clip(item_index).map_or(viewport, |clip| {
+                viewport.intersect(clip.translate_y(top - self.scroll))
+            });
+            canvas.set_clip(Some(clip));
+            match *item {
+                PaintItem::HitBox { .. } => {}
+                PaintItem::Control(index) => {
+                    if self.view != View::Page {
+                        continue;
+                    }
+                    let rect = &self.page.controls[index];
+                    let y = rect.y + top - self.scroll;
+                    if y >= bottom || y.saturating_add(rect.height) <= top {
+                        continue;
+                    }
+                    if let Some(control) = self.forms.controls.get(&rect.node) {
+                        draw_control(
+                            &mut canvas,
+                            rect,
+                            y,
+                            control,
+                            self.document.attr(rect.node, "placeholder").unwrap_or(""),
+                            self.focus == Focus::Control(rect.node),
+                            self.images.get(&rect.node).map(|bitmap| bitmap.as_ref()),
+                            self.backgrounds.get(&rect.node).map(|bitmap| bitmap.as_ref()),
+                        );
+                    }
+                }
+                PaintItem::Rect {
+                    x,
+                    y,
+                    width,
+                    height,
+                    color,
+                    alpha, .. } => {
+                    let y = y + top - self.scroll;
+                    if y < bottom && y.saturating_add(height) > top {
+                        canvas.fill_rect_alpha(x, y, width, height, (self.background_color)(color), alpha);
+                    }
+                }
+                PaintItem::RoundedRect { x, y, width, height, color, alpha, radius, border, background_insets,.. } => {
+                    let y = y + top - self.scroll;
+                    if y < bottom && y.saturating_add(height) > top {
+                        canvas.fill_color_box(x, y, width, height, radius,
+                            (self.background_color)(color), alpha, background_insets,
+                            border.map(|border| crate::paint::UniformBorder {
+                                    color: (self.background_color)(border.color), ..border
+                            }));
+                    }
+                }
+                PaintItem::Background { node, x, y, width, height, border, presentation, .. } => {
+                    if self.view == View::Page {
+                        if let Some(bitmap) = self.backgrounds.get(&node) {
+                            let rect = crate::paint::ClipRect::new(x, y + top - self.scroll, width, height);
+                            let origin = crate::paint::ClipRect::new(rect.left.saturating_add(border[3]),
+                                rect.top.saturating_add(border[0]), width.saturating_sub(border[1]).saturating_sub(border[3]),
+                                height.saturating_sub(border[0]).saturating_sub(border[2]));
+                            canvas.background_image(rect, origin, bitmap, presentation);
+                        }
+                    }
+                }
+                PaintItem::Image {
+                    node,
+                    x,
+                    y,
+                    width,
+                    height,
+                    presentation,
+                } => {
+                    let y = y + top - self.scroll;
+                    if y >= bottom || y.saturating_add(height) <= top {
+                        continue;
+                    }
+                    if crate::html_canvas::element(self.document, node) {
+                        if self.view == View::Page {
+                            if let Some(bitmap) = self.scripting.as_ref().and_then(|page| page.canvas_bitmap(node)) {
+                                canvas.fitted_image(crate::paint::ClipRect::new(x, y, width, height), bitmap, presentation);
+                            }
+                        }
+                        continue;
+                    }
+                    if self.view == View::Page {
+                        let video=self.document.nodes.get(node).is_some_and(|n|n.namespace==crate::html::Namespace::Html&&matches!(&n.kind,crate::html::NodeKind::Element {tag,..} if tag=="video"));
+                        if video {
+                            let rect=crate::paint::ClipRect::new(x,y,width,height);canvas.fill_rect(x,y,width,height,0xff000000);
+                            if !self.video_retired{if let Some(bitmap)=self.images.get(&node){canvas.fitted_image(rect,bitmap,presentation);}}
+                            draw_video_controls(&mut canvas, node, rect);
+                            continue;
+                        }
+                        if let Some(bitmap) = self.images.get(&node) {
+                            canvas.fitted_image(
+                                crate::paint::ClipRect::new(x, y, width, height),
+                                bitmap,
+                                presentation,
+                            );
+                            continue;
+                        }
+                    }
+                    canvas.fill_rect(x, y, width, height, 0xe9edf1);
+                    canvas.fill_rect(x, y, width, 1, 0x8a98a6);
+                    canvas.fill_rect(x, y, 1, height, 0x8a98a6);
+                    canvas.fill_rect(x, y + height - 1, width, 1, 0x8a98a6);
+                    canvas.fill_rect(x + width - 1, y, 1, height, 0x8a98a6);
+                    if width >= 12 && height >= 14 {
+                        let alt = self
+                            .document
+                            .attr(node, "alt")
+                            .unwrap_or("Image unavailable");
+                        canvas.text(
+                            x + 5,
+                            y + 5,
+                            &fit_text(alt, ((width - 10) / 6).max(0) as usize),
+                            1,
+                            0x5d6770,
+                        );
+                    }
+                }
+                PaintItem::Text(index) => {
+                    let run = &self.page.runs[index];
+                    let color = (self.text_color)(run);
+                    let y = run.y + top - self.scroll;
+                    let h = run.height();
+                    if y + h <= top || y >= bottom {
+                        continue;
+                    }
+                    let length = run.text.chars().count();
+                    let first_match = self.matches.partition_point(|found| found.end.run < index);
+                    for (i, found) in self
+                        .matches
+                        .iter()
+                        .enumerate()
+                        .skip(first_match)
+                        .take_while(|(_, found)| found.start.run <= index)
+                    {
+                        if let Some((a, b)) = found.slice(index, length) {
+                            canvas.fill_rect(
+                                run.x + run.character_x(a),
+                                y - 1,
+                                run.character_x(b) - run.character_x(a),
+                                h,
+                                if i == self.match_index {
+                                    0xffb95c
+                                } else {
+                                    0xffed96
+                                },
+                            );
+                        }
+                    }
+                    if let Some((a, b)) = self.selection.and_then(|s| s.slice(index, length)) {
+                        canvas.fill_rect(
+                            run.x + run.character_x(a),
+                            y - 1,
+                            run.character_x(b) - run.character_x(a),
+                            h,
+                            0xb4d8fa,
+                        );
+                    }
+                    if let Some(shape) = &run.shaped {
+                        shape.draw(&mut canvas, run.x, y, color);
+                    } else {
+                        let text = run.text.replace('\u{a0}', " ");
+                        canvas.styled_text(run.x, y, &text, run.scale, color, run.italic);
+                        if run.bold {
+                            canvas.styled_text(run.x + 1, y, &text, run.scale, color, run.italic);
+                        }
+                    }
+                    if run.underline {
+                        canvas.fill_rect(run.x, y + run.ascent() + 2, run.width(), 1, color);
+                    }
+                    // Keep search/selection readable on dark pages with light text.
+                    for found in self
+                        .matches
+                        .iter()
+                        .skip(first_match)
+                        .take_while(|found| found.start.run <= index)
+                    {
+                        if let Some((a, b)) = found.slice(index, length) {
+                            highlight_text(&mut canvas, run, y, a, b);
+                        }
+                    }
+                    if let Some((a, b)) = self.selection.and_then(|s| s.slice(index, length)) {
+                        highlight_text(&mut canvas, run, y, a, b);
+                    }
+                }
+            }
+        }
+        if let Some(painter) = &mut opacity { painter.finish(&mut canvas); }
+        canvas.set_clip(None);
+        Some(DocumentPaint { canvas, refused: paint_refused })
+    }
+}

@@ -35,6 +35,7 @@ impl App {
     /// particular keydown. Keyup is independent and is still delivered.
     pub fn key_event(&mut self, mut input: KeyboardInput) -> (PlatformAction, bool) {
         let down = input.down;
+        if down { self.native_input.translation = None; }
         let (key, ctrl, shift, alt, meta) = (
             input.key_code,
             input.ctrl,
@@ -44,6 +45,7 @@ impl App {
         );
         let mut prevented = false;
         if self.page_keyboard_allowed(key, ctrl, shift, alt, meta) {
+            if self.native_page_active() { return self.native_key_event(input); }
             input.target = match self.focus {
                 Focus::Control(node) => Some(node),
                 _ => None,
@@ -85,8 +87,7 @@ impl App {
         alt: bool,
         meta: bool,
     ) -> bool {
-        if !self.scripts_enabled
-            || self.scripting.is_none()
+        if (!self.native_page_active() && (!self.scripts_enabled || self.scripting.is_none()))
             || self.view != View::Page
             || self.browser_panel.is_some()
             || self.menu

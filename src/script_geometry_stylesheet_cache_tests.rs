@@ -1,5 +1,21 @@
 use super::*;
 
+#[test]
+fn interrupted_page_cannot_publish_a_partially_computed_stylesheet_snapshot() {
+    let doc = crate::html::parse("<style>p{color:red}</style><p>Text</p>");
+    let forms = Forms::new(&doc);
+    let signal = crate::javascript::ExecutionInterrupt::new();
+    let mut geometry = Geometry::new(640,480,1.0, &HashMap::new(), HashMap::new(), &Book::empty());
+    geometry.set_execution_interrupt(Some(signal.clone()));
+    signal.cancel();
+    let (mut work, mut copies) = (100_000, 8_000_000);
+    let result = geometry.computed_snapshot(&doc, &forms, &mut work, &mut copies);
+    assert_eq!(result.err().as_deref(), Some("Script execution cancelled."));
+    assert!(geometry.computed_properties.is_none());
+    geometry.set_execution_interrupt(Some(crate::javascript::ExecutionInterrupt::new()));
+    assert!(geometry.computed_snapshot(&doc, &forms, &mut work, &mut copies).is_ok());
+}
+
 fn id(doc: &Document, name: &str) -> usize {
     (0..doc.nodes.len())
         .find(|&node| doc.attr(node, "id") == Some(name))

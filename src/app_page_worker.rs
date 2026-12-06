@@ -1,0 +1,901 @@
+//! Single-writer page execution. Native messages and completions retain the
+//! originating tab, document, and work generation across asynchronous delivery.
+use super::page_document::PageDocument;
+use super::page_input::{InputResult, InputState, Request as InputRequest};
+use super::page_startup::PageStartup;
+use super::page_worker_history::{Navigation, PendingNavigation, WorkerHistory};
+use crate::session_history::{HistoryPresentation, Shared, Stack, Traversal, TraversalTarget, TraversalView};
+use super::session::TabId;
+use crate::csp::PolicySet;
+use crate::html::Document;
+use crate::javascript::ExecutionInterrupt;
+use crate::loader::{Script, Wake};
+use crate::scripting::{KeyboardInput, Outcome, Page};
+use std::io;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
+use std::sync::{Arc, Mutex, TryLockError};
+use std::thread;
+use std::time::Instant;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Origin {
+    pub(crate) tab: TabId,
+    pub(crate) document: u64,
+    pub(crate) generation: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Ticket {
+    pub(crate) origin: Origin,
+    pub(crate) sequence: u64,
+}
+
+/// C is the embedding's trusted startup configuration, fixed when the worker is
+/// created. Neither document markup nor author script can supply a host operation.
+pub(crate) enum Command<C> {
+    Install {
+        document_epoch: u64,
+        document: Box<Document>,
+        sources: Vec<Script>,
+        policy: PolicySet,
+        context: C,
+    },
+    FinishLoading(Origin),
+    Timer(Origin),
+    Present(Origin),
+    SelectHistory(Origin, Traversal),
+    TraverseSameDocument(Origin, Traversal, i32),
+    Fragment(Origin, TraversalView, crate::navigation::Location, bool, i32),
+    BeginNavigation(Origin, u64, Navigation),
+    CancelNavigation(PendingNavigation),
+    AdmitNavigation {
+        pending: PendingNavigation,
+        document_epoch: u64,
+        location: crate::navigation::Location,
+        request: crate::http::Request,
+        redirected: bool,
+        prior_scroll: i32,
+    },
+    StartAdmitted {
+        origin: Origin,
+        document: Box<Document>,
+        sources: Vec<Script>,
+        policy: PolicySet,
+        context: C,
+    },
+    InstallNavigation(Box<NavigationInstall<C>>),
+    CollectRequests(Origin),
+    Background(Ticket, bool),
+    Media(Origin, super::media_ui::PageMediaCommand),
+    Resource(Origin, Box<super::page_resource_events::ResourceCommand>),
+    NetworkResult(Origin, crate::script_request_core::Completion),
+    DynamicScript {
+        origin: Origin,
+        request: crate::scripting::DynamicScript,
+        result: Result<Script, String>,
+        storage: Option<crate::script_storage::Lease>,
+    },
+    Keyboard(Origin, KeyboardInput),
+    Inspector(Origin, InspectorCommand),
+    NativeInput(Origin, InputRequest),
+    PasswordFill(Origin, Box<super::browser_ui::password_ui::native_fill::AuthorizedFill>, Box<super::page_presentation::ViewportRequest>),
+    Resume(Origin),
+    ResumeCommitted(Origin),
+    #[cfg(test)]
+    ObserveDocument(Origin, Box<dyn FnOnce(&PageDocument) + Send>),
+}
+
+pub(crate) enum InspectorCommand { Evaluate(String), Clear }
+
+#[cfg(test)]
+impl<C> Command<C> {
+    fn trace_label(&self) -> &'static str {
+        use Command::*;
+        match self {
+            Install { .. } => "send Install", FinishLoading(_) => "send FinishLoading",
+            Timer(_) => "send Timer", Present(_) => "send Present",
+            SelectHistory(..) => "send SelectHistory", TraverseSameDocument(..) => "send Traverse",
+            Fragment(..) => "send Fragment", BeginNavigation(..) => "send BeginNavigation",
+            CancelNavigation(_) => "send CancelNavigation", AdmitNavigation { .. } => "send AdmitNavigation",
+            StartAdmitted { .. } => "send StartAdmitted", InstallNavigation(_) => "send InstallNavigation",
+            CollectRequests(_) => "send CollectRequests", Background(..) => "send Background",
+            Media(..) => "send Media", Resource(..) => "send Resource", NetworkResult(..) => "send NetworkResult",
+            DynamicScript { .. } => "send DynamicScript", Keyboard(..) => "send Keyboard",
+            Inspector(..) => "send Inspector", NativeInput(..) => "send NativeInput", PasswordFill(..) => "send PasswordFill", Resume(_) => "send Resume",
+            ResumeCommitted(_) => "send ResumeCommitted", ObserveDocument(..) => "send ObserveDocument",
+        }
+    }
+}
+
+#[cfg(test)]
+impl Completion {
+    fn trace_label(&self) -> &'static str {
+        use Completion::*;
+        match self {
+            Installed(_) => "recv Installed", Finished(_) => "recv Finished", Timer(_) => "recv Timer",
+            Presented => "recv Presented", HistorySelection(_) => "recv Selection",
+            HistoryTraversed(_) => "recv Traverse", HistoryFragment(_) => "recv Fragment",
+            NavigationPending(..) => "recv NavigationPending", NavigationAdmitted => "recv NavigationAdmitted",
+            NavigationCancelled(..) => "recv NavigationCancelled", NavigationRejected(_) => "recv NavigationRejected",
+            Requests(_) => "recv Requests", Resource(_) => "recv Resource", Media(_) => "recv Media",
+            DynamicScript(_) => "recv DynamicScript", NetworkResult(_) => "recv NetworkResult",
+            Keyboard(_) => "recv Keyboard", Inspector { .. } => "recv Inspector",
+            NativeInput(_) => "recv NativeInput", PasswordFilled(_) => "recv PasswordFilled", Hover => "recv Hover", Resumed => "recv Resumed",
+            Failed(_) => "recv Failed", Retired => "recv Retired",
+        }
+    }
+}
+
+pub(crate) struct NavigationInstall<C> {
+    pending: PendingNavigation,
+    epoch: u64,
+    location: crate::navigation::Location,
+    request: crate::http::Request,
+    redirected: bool,
+    prior_scroll: i32,
+    document: Box<Document>,
+    sources: Vec<Script>,
+    policy: PolicySet,
+    context: C,
+}
+
+impl Command<PageStartup<'static>> {
+    pub(crate) fn install_navigation(
+        pending: PendingNavigation, context: PageStartup<'static>, document: Box<Document>,
+        sources: Vec<Script>, policy: PolicySet, request: crate::http::Request,
+        redirected: bool, prior_scroll: i32,
+    ) -> Self {
+        Self::InstallNavigation(Box::new(NavigationInstall {
+            pending, epoch: context.document_epoch(), location: context.document_location().clone(),
+            request, redirected, prior_scroll, document, sources, policy, context,
+        }))
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Refusal {
+    Busy,
+    Closed,
+    Stale,
+    Stopped,
+    AlreadyRunning,
+    Exhausted,
+}
+
+#[derive(Debug)]
+pub(crate) enum Completion {
+    Installed(Option<Outcome>),
+    Finished(Option<Outcome>),
+    Timer(Option<Outcome>),
+    Presented,
+    HistorySelection(Option<TraversalTarget>),
+    HistoryTraversed(Option<(TraversalTarget, TraversalView)>),
+    HistoryFragment(Option<(TraversalTarget, TraversalView)>),
+    NavigationPending(PendingNavigation, TraversalView),
+    NavigationAdmitted,
+    NavigationCancelled(bool, Option<TraversalView>),
+    NavigationRejected(String),
+    Requests(Option<crate::scripting::BrowserRequests>),
+    Resource(super::page_resource_events::ResourceResult),
+    Media(super::media_ui::PageMediaResult),
+    DynamicScript(Option<Outcome>),
+    NetworkResult(Option<Outcome>),
+    Keyboard(Outcome),
+    Inspector { evaluated: bool, available: bool },
+    NativeInput(InputResult),
+    PasswordFilled(Result<(),String>),
+    Hover,
+    Resumed,
+    Failed(String),
+    /// The worker has returned or skipped this command. Its effects are retired.
+    Retired,
+}
+
+pub(crate) struct Event {
+    pub(crate) ticket: Ticket,
+    pub(crate) completion: Completion,
+    pub(crate) presentation_error: Option<String>,
+}
+
+pub(crate) struct Presentation<P> {
+    pub(crate) ticket: Ticket,
+    pub(crate) next_timer: Option<Instant>,
+    pub(crate) value: P,
+}
+
+pub(crate) struct PageView<P> {
+    pub(crate) page: P,
+    pub(crate) history: Option<HistoryPresentation>,
+}
+
+pub(crate) type TabPageWorker<P> = PageWorker<PageStartup<'static>, PageView<P>>;
+
+pub(super) struct HistoryHandoff {
+    tab: TabId,
+    sender: SyncSender<Stack>,
+    returned: Receiver<Stack>,
+}
+
+impl HistoryHandoff {
+    pub(super) fn transfer(self, stack: Stack) -> Result<HistoryReturn, Stack> {
+        let identity = stack.identity();
+        match self.sender.try_send(stack) {
+            Ok(()) => Ok(HistoryReturn { tab: self.tab, identity, returned: self.returned }),
+            Err(TrySendError::Disconnected(stack) | TrySendError::Full(stack)) => Err(stack),
+        }
+    }
+}
+
+/// Keep this receiver across asynchronous retirement when the tab remains live.
+/// Closing it explicitly discards the tab's returned history.
+#[must_use]
+pub(crate) struct HistoryReturn {
+    tab: TabId,
+    identity: Arc<()>,
+    returned: Receiver<Stack>,
+}
+
+impl HistoryReturn {
+    pub(super) fn owns(&self, tab: TabId, identity: &Arc<()>) -> bool {
+        self.tab == tab && Arc::ptr_eq(&self.identity, identity)
+    }
+    pub(crate) fn try_take(&self) -> Result<Option<Stack>, TryRecvError> {
+        match self.returned.try_recv() {
+            Ok(stack) => Ok(Some(stack)),
+            Err(TryRecvError::Empty) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+struct Pool {
+    limit: usize,
+    running: Mutex<Vec<TabId>>,
+    generation: AtomicU64,
+}
+
+impl Pool {
+    fn next_generation(&self) -> Result<u64, Refusal> {
+        self.generation.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+            .map(|previous| previous + 1).map_err(|_| Refusal::Exhausted)
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct PageWorkers(Arc<Pool>);
+
+struct Permit {
+    pool: Arc<Pool>,
+    tab: TabId,
+    wake: Wake,
+}
+
+impl Drop for Permit {
+    fn drop(&mut self) {
+        if let Ok(mut running) = self.pool.running.lock() {
+            if let Some(index) = running.iter().position(|tab| *tab == self.tab) {
+                running.swap_remove(index);
+            }
+        }
+        (self.wake)();
+    }
+}
+
+impl PageWorkers {
+    /// The owning Session supplies its active tab limit and shares this pool
+    /// across all of its page workers, including workers still retiring.
+    pub(crate) fn new(max_live_workers: usize) -> io::Result<Self> {
+        if max_live_workers == 0 {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "The page worker limit is zero."));
+        }
+        let mut running = Vec::new();
+        running.try_reserve_exact(max_live_workers).map_err(io::Error::other)?;
+        Ok(Self(Arc::new(Pool {
+            limit: max_live_workers, running: Mutex::new(running), generation: AtomicU64::new(0),
+        })))
+    }
+
+    pub(crate) fn spawn<C: Send + 'static, P: Send + 'static>(
+        &self,
+        tab: TabId,
+        queue_capacity: usize,
+        wake: Wake,
+        mut configure: impl FnMut(C, &mut Page, &Document) -> Result<(), String> + Send + 'static,
+        mut present: impl FnMut(&PageDocument, &ExecutionInterrupt) -> Result<P, String> + Send + 'static,
+    ) -> io::Result<PageWorker<C, P>> {
+        self.spawn_local(tab, queue_capacity, wake, move || Some((
+            move |context: C, page: &mut Page, document: &Document, _: Origin| configure(context, page, document),
+            move |doc: &mut PageDocument, signal: &ExecutionInterrupt, _: Origin| present(doc, signal),
+            None,
+        )))
+    }
+
+    /// Starts a persistent per-tab history authority on the page thread. A
+    /// rejected launch returns the original stack. The GUI never waits for it.
+    #[allow(dead_code)] // Direct users can still launch and transfer a ready stack together.
+    pub(crate) fn spawn_with_history<P: Send + 'static>(
+        &self, tab: TabId, queue_capacity: usize, wake: Wake, stack: Stack,
+        present: impl FnMut(&mut PageDocument, &ExecutionInterrupt) -> Result<P, String> + Send + 'static,
+    ) -> Result<(TabPageWorker<P>, HistoryReturn), (io::Error, Stack)> {
+        let (worker, handoff) = match self.reserve_with_history(tab, queue_capacity, wake, present) {
+            Ok(pair) => pair,
+            Err(error) => return Err((error, stack)),
+        };
+        handoff.transfer(stack).map(|returned| (worker, returned))
+            .map_err(|stack| (io::Error::other("Page worker could not receive the tab history."), stack))
+    }
+
+    pub(super) fn reserve_with_history<P: Send + 'static>(
+        &self, tab: TabId, queue_capacity: usize, wake: Wake,
+        mut present: impl FnMut(&mut PageDocument, &ExecutionInterrupt) -> Result<P, String> + Send + 'static,
+    ) -> io::Result<(TabPageWorker<P>, HistoryHandoff)> {
+        let (handoff, incoming) = mpsc::sync_channel::<Stack>(1);
+        let (release, returned) = mpsc::sync_channel(1);
+        let history_wake = wake.clone();
+        let launch = self.spawn_local(tab, queue_capacity, wake, move || {
+            // Only the new worker receives here. The constructor retains the
+            // original authority until spawn has succeeded.
+            let stack = incoming.recv().ok()?;
+            let shared = Shared::from_stack_with_return(stack, move |stack| {
+                // Exactly one last-owner callback and one reserved return slot.
+                let _ = release.try_send(stack);
+                history_wake();
+            });
+            let page_history = shared.clone();
+            let history = WorkerHistory::new(shared);
+            let traversal_history = history.clone();
+            Some((
+                move |context: PageStartup<'static>, page: &mut Page, doc: &Document, origin: Origin| {
+                    if context.document_epoch() != origin.document {
+                        return Err("Startup context belongs to another document.".into());
+                    }
+                    if !page_history.borrow().current().is_some_and(|entry| entry.document == origin.document) {
+                        return Err("Page history has no committed entry for this document.".into());
+                    }
+                    context.bind(page, doc, &page_history);
+                    Ok(())
+                },
+                move |doc: &mut PageDocument, signal: &ExecutionInterrupt, origin: Origin| {
+                    let page = present(doc, signal)?;
+                    let history = history.presentation(origin);
+                    if history.is_some() {
+                        // This owner has projected the committed stack. Leaving
+                        // the inline host-change flag set invents a due Timer
+                        // forever even when the document has no timer tasks.
+                        if let Some(realm) = &mut doc.scripting { realm.take_history_change(); }
+                    }
+                    Ok(PageView { page, history })
+                },
+                Some(traversal_history),
+            ))
+        });
+        Ok((launch?, HistoryHandoff { tab, sender: handoff, returned }))
+    }
+
+    fn spawn_local<C, P, F, G>(
+        &self, tab: TabId, queue_capacity: usize, wake: Wake,
+        initialize: impl FnOnce() -> Option<(F, G, Option<WorkerHistory>)> + Send + 'static,
+    ) -> io::Result<PageWorker<C, P>>
+    where
+        C: Send + 'static,
+        P: Send + 'static,
+        F: FnMut(C, &mut Page, &Document, Origin) -> Result<(), String> + 'static,
+        G: FnMut(&mut PageDocument, &ExecutionInterrupt, Origin) -> Result<P, String> + 'static,
+    {
+        if queue_capacity == 0 {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "The page command capacity is zero."));
+        }
+        {
+            let mut running = self.0.running.try_lock().map_err(|error| match error {
+                TryLockError::WouldBlock => io::Error::new(io::ErrorKind::WouldBlock, "Page workers are retiring."),
+                TryLockError::Poisoned(_) => io::Error::other("Page worker registry is unavailable."),
+            })?;
+            if running.len() >= self.0.limit || running.contains(&tab) {
+                return Err(io::Error::new(io::ErrorKind::WouldBlock, "The page worker slot is occupied."));
+            }
+            running.push(tab);
+        }
+        let permit = Permit { pool: self.0.clone(), tab, wake: wake.clone() };
+        let (commands, incoming) = mpsc::sync_channel::<Envelope<C>>(queue_capacity);
+        let (completed, events) = mpsc::sync_channel(queue_capacity);
+        let published = Arc::new(Mutex::new(None));
+        let outgoing = published.clone();
+        let executing = Arc::new(AtomicU64::new(0));
+        let interrupted = Arc::new(AtomicU64::new(0));
+        let active_turn = executing.clone();
+        let interrupted_turn = interrupted.clone();
+        thread::Builder::new().name("chezcat-page".into()).spawn(move || {
+            let _permit = permit;
+            let Some((mut configure, mut present, history)) = initialize() else { return };
+            let mut live: Option<(u64, PageDocument)> = None;
+            let mut admitted = None;
+            let mut input_state = InputState::default();
+            let mut last_frame = None;
+            while let Ok(Envelope { ticket, signal, command }) = incoming.recv() {
+                active_turn.store(ticket.sequence, Ordering::Release);
+                let turn = signal.for_turn(&interrupted_turn, ticket.sequence);
+                if let Some(page) = live.as_mut().filter(|(epoch, _)| *epoch == ticket.origin.document)
+                    .and_then(|(_, doc)| doc.scripting.as_mut()) {
+                    page.set_execution_interrupt(turn.clone());
+                }
+                let mut bind = |context, page: &mut Page, document: &Document, origin| {
+                    configure(context, page, document, origin)?;
+                    page.set_execution_interrupt(turn.clone());
+                    Ok(())
+                };
+                let valid_basis = !matches!(&command, Command::Background(basis, _) if Some(*basis) != last_frame);
+                #[cfg(test)]
+                let observation = matches!(&command, Command::ObserveDocument(..));
+                #[cfg(not(test))]
+                let observation = false;
+                let needs_presentation = !observation && valid_basis && !matches!(&command,
+                    Command::Resource(..) | Command::CollectRequests(_) | Command::SelectHistory(..) | Command::BeginNavigation(..) | Command::CancelNavigation(_));
+                let result = if matches!(&command, Command::PasswordFill(_, fill, _) if Some(fill.basis()) != last_frame) {
+                    Ok(Completion::PasswordFilled(Err("The sign-in page changed. Choose the saved password again.".into())))
+                } else if valid_basis {
+                    let execution = if matches!(&command, Command::PasswordFill(..)) { &turn } else { &signal };
+                    run(&mut live, &mut admitted, ticket, execution, command, &mut bind, history.as_ref(), &mut input_state)
+                } else { Ok(Completion::Retired) };
+                let mut completion = result.unwrap_or_else(Completion::Failed);
+                let mut presentation_error = None;
+                if needs_presentation && !turn.is_cancelled() {
+                    if let Some((_, doc)) = live.as_mut().filter(|(epoch, _)| *epoch == ticket.origin.document) {
+                        match present(doc, &turn, ticket.origin) {
+                            Ok(value) if !turn.is_cancelled() => {
+                                let next_timer = doc.scripting.as_ref().and_then(Page::next_timer_deadline);
+                                let view = Presentation { ticket, next_timer, value };
+                                *outgoing.lock().unwrap() = Some(view);
+                                last_frame = Some(ticket);
+                            }
+                            Err(error) if !turn.is_cancelled() => presentation_error = Some(error),
+                            Err(_) => {}
+                            Ok(_) => {}
+                        }
+                    }
+                }
+                if signal.is_cancelled() && !matches!(completion, Completion::NavigationRejected(_) | Completion::NavigationAdmitted) {
+                    completion = Completion::Retired;
+                    presentation_error = None;
+                }
+                // Admission reserves space for this exact event before sending a command.
+                active_turn.store(0, Ordering::Release);
+                if completed.send(Event { ticket, completion, presentation_error }).is_err() { break }
+                wake();
+            }
+        })?;
+        Ok(PageWorker {
+            #[cfg(test)]
+            recent: [(0, ""); 12],
+            executing, interrupted,
+            tab, pool: self.0.clone(), commands, events, published, capacity: queue_capacity,
+            outstanding: 0, deferred_resume: None, pending_install: None, prior_document: None, starting_admitted: None, sequence: 0, active: None,
+            initial_generation: None,
+        })
+    }
+}
+
+struct Envelope<C> {
+    ticket: Ticket,
+    signal: ExecutionInterrupt,
+    command: Command<C>,
+}
+
+pub(crate) struct PageWorker<C, P> {
+    #[cfg(test)]
+    recent: [(u64, &'static str); 12],
+    executing: Arc<AtomicU64>,
+    interrupted: Arc<AtomicU64>,
+    tab: TabId,
+    pool: Arc<Pool>,
+    commands: SyncSender<Envelope<C>>,
+    events: Receiver<Event>,
+    published: Arc<Mutex<Option<Presentation<P>>>>,
+    capacity: usize,
+    outstanding: usize,
+    // One validated resume may own the next generation while all transport
+    // credits still belong to cancelled work. Payloads remain in the input FIFO.
+    deferred_resume: Option<Envelope<C>>,
+    pending_install: Option<Ticket>,
+    prior_document: Option<(Origin, ExecutionInterrupt)>,
+    starting_admitted: Option<Origin>,
+    sequence: u64,
+    initial_generation: Option<u64>,
+    active: Option<(Origin, ExecutionInterrupt)>,
+}
+
+impl<C, P> PageWorker<C, P> {
+    pub(super) fn reserve_initial_generation(&mut self) -> Result<(), Refusal> {
+        if self.active.is_some() || self.sequence != 0 || self.initial_generation.is_some() {
+            return Err(Refusal::AlreadyRunning);
+        }
+        self.initial_generation = Some(self.pool.next_generation()?);
+        Ok(())
+    }
+    #[cfg(test)]
+    fn trace_operation(&mut self, ticket: Ticket, op: &'static str) {
+        self.recent.rotate_left(1);
+        self.recent[11] = (ticket.sequence, op);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_busy_state(&self) -> String {
+        format!("outstanding={}, seq={}, executing={}, deferred={:?}, install={:?}, starting={:?}, prior={}, recent={:?}",
+            self.outstanding, self.sequence, self.executing.load(Ordering::Acquire),
+            self.deferred_resume.as_ref().map(|e| e.ticket.sequence), self.pending_install.map(|t|t.sequence),
+            self.starting_admitted.map(|o|o.generation), self.prior_document.is_some(), self.recent)
+    }
+    /// Interrupt the running callback/layout only. A later turn still owns
+    /// the same VM, pending browser operations, timers and session history.
+    pub(super) fn interrupt_turn(&self) -> bool {
+        let sequence = self.executing.load(Ordering::Acquire);
+        sequence != 0 && self.interrupted.fetch_max(sequence, Ordering::AcqRel) < sequence
+    }
+    pub(crate) fn busy(&self) -> bool { self.outstanding != 0 || self.deferred_resume.is_some() }
+    pub(crate) fn active_origin(&self) -> Option<Origin> {
+        self.active.as_ref().map(|(origin, _)| *origin)
+    }
+
+    pub(crate) fn stop(&self, origin: Origin) -> bool {
+        if let Some((_, signal)) = self.active.as_ref().filter(|(current, _)| *current == origin) {
+            signal.cancel();
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn try_submit(&mut self, command: Command<C>) -> Result<Ticket, (Refusal, Command<C>)> {
+        let admitting = matches!(&command, Command::AdmitNavigation { .. });
+        let starting = matches!(&command, Command::StartAdmitted { .. });
+        if let Some(origin) = self.starting_admitted {
+            if self.pending_install.is_some() || !matches!(&command, Command::StartAdmitted { origin: next, .. } if *next == origin) {
+                return Err((Refusal::Busy, command));
+            }
+        } else if starting { return Err((Refusal::Stale, command)); }
+        let navigation = admitting || matches!(&command, Command::InstallNavigation(_));
+        let installed = navigation || matches!(&command, Command::Install { .. });
+        let resume = matches!(&command, Command::Resume(_) | Command::ResumeCommitted(_));
+        let replacing = installed || resume;
+        let document = match &command {
+            Command::AdmitNavigation { pending, document_epoch, .. } => {
+                if self.active_origin() != Some(pending.origin) || *document_epoch <= pending.origin.document {
+                    return Err((Refusal::Stale, command));
+                }
+                if self.pending_install.is_some() { return Err((Refusal::Busy, command)); }
+                *document_epoch
+            }
+            Command::StartAdmitted { origin, .. } => origin.document,
+            #[cfg(test)]
+            Command::ObserveDocument(origin, _) => {
+                if self.active_origin() != Some(*origin) { return Err((Refusal::Stale, command)); }
+                origin.document
+            }
+            Command::InstallNavigation(next) => {
+                if self.active_origin() != Some(next.pending.origin) || next.epoch <= next.pending.origin.document {
+                    return Err((Refusal::Stale, command));
+                }
+                if self.pending_install.is_some() { return Err((Refusal::Busy, command)); }
+                next.epoch
+            }
+            Command::Install { document_epoch, .. } => {
+                if self.active_origin().is_some_and(|origin| *document_epoch <= origin.document) {
+                    return Err((Refusal::Stale, command));
+                }
+                // A parsed document can be large. Admit only one pending installation per tab.
+                if self.pending_install.is_some() { return Err((Refusal::Busy, command)) }
+                *document_epoch
+            }
+            Command::FinishLoading(origin) | Command::Timer(origin) | Command::CollectRequests(origin)
+            | Command::Present(origin)
+            | Command::NetworkResult(origin, _)
+            | Command::DynamicScript { origin, .. } | Command::SelectHistory(origin, _)
+            | Command::Background(Ticket { origin, .. }, _) | Command::Resource(origin, _) | Command::Media(origin, _)
+            | Command::TraverseSameDocument(origin, _, _)
+            | Command::Fragment(origin, ..)
+            | Command::BeginNavigation(origin, _, _) | Command::CancelNavigation(PendingNavigation { origin, .. })
+            | Command::Keyboard(origin, _) | Command::Inspector(origin, _) | Command::NativeInput(origin, _) | Command::PasswordFill(origin, _, _)
+            | Command::Resume(origin) | Command::ResumeCommitted(origin) => {
+                if replacing && self.prior_document.is_some() {
+                    return Err((Refusal::Busy, command));
+                }
+                let Some((_, signal)) = self.active.as_ref().filter(|(active, _)| active == origin) else {
+                    return Err((Refusal::Stale, command));
+                };
+                if replacing && !signal.is_cancelled() { return Err((Refusal::AlreadyRunning, command)) }
+                if !replacing && signal.is_cancelled() { return Err((Refusal::Stopped, command)) }
+                origin.document
+            }
+        };
+        // Only a fresh resume of the stopped owner may replace an unsent,
+        // subsequently stopped resume. Nothing can overtake a live reservation.
+        if self.deferred_resume.as_ref().is_some_and(|prior| !resume || !prior.signal.is_cancelled()) {
+            return Err((Refusal::Busy, command));
+        }
+        let defer = self.outstanding == self.capacity || self.deferred_resume.is_some();
+        if defer && (!resume || self.pending_install.is_some()) { return Err((Refusal::Busy, command)) }
+        let Some(sequence) = self.sequence.checked_add(1) else { return Err((Refusal::Exhausted, command)) };
+        let (origin, signal) = if replacing {
+            let generation = match self.initial_generation.take().map_or_else(|| self.pool.next_generation(), Ok) {
+                Ok(id) => id, Err(reason) => return Err((reason, command)),
+            };
+            (Origin { tab: self.tab, document, generation }, ExecutionInterrupt::new())
+        } else {
+            self.active.as_ref().expect("Checked active page").clone()
+        };
+        let ticket = Ticket { origin, sequence };
+        #[cfg(test)]
+        let label = command.trace_label();
+        if defer {
+            #[cfg(test)]
+            self.trace_operation(ticket, label);
+            self.deferred_resume = Some(Envelope { ticket, signal: signal.clone(), command });
+            // Resume's source signal was already cancelled and its generation
+            // validated. Subsequent fresh input can now use its real successor.
+            self.active = Some((origin, signal));
+            self.sequence = sequence;
+            return Ok(ticket);
+        }
+        match self.commands.try_send(Envelope { ticket, signal: signal.clone(), command }) {
+            Ok(()) => {
+                #[cfg(test)]
+                self.trace_operation(ticket, label);
+                if replacing {
+                    if let Some(previous) = self.active.replace((origin, signal)) {
+                        previous.1.cancel();
+                        if installed { self.prior_document = Some(previous); }
+                    }
+                }
+                if installed || starting { self.pending_install = Some(ticket) }
+                if admitting { self.starting_admitted = Some(origin); }
+                if starting { self.starting_admitted = None; }
+                self.sequence = sequence;
+                self.outstanding += 1;
+                Ok(ticket)
+            }
+            Err(TrySendError::Full(message)) => Err((Refusal::Busy, message.command)),
+            Err(TrySendError::Disconnected(message)) => Err((Refusal::Closed, message.command)),
+        }
+    }
+
+    pub(crate) fn try_event(&mut self) -> Result<Option<Event>, TryRecvError> {
+        loop {
+            if self.outstanding < self.capacity {
+                if let Some(resume) = self.deferred_resume.take() {
+                    match self.commands.try_send(resume) {
+                        Ok(()) => self.outstanding += 1,
+                        Err(TrySendError::Full(resume)) => self.deferred_resume = Some(resume),
+                        Err(TrySendError::Disconnected(_)) => return Err(TryRecvError::Disconnected),
+                    }
+                }
+            }
+            let mut event = match self.events.try_recv() {
+                Ok(event) => event,
+                Err(TryRecvError::Empty) => return Ok(None),
+                Err(error) => return Err(error),
+            };
+            self.outstanding -= 1;
+            #[cfg(test)]
+            self.trace_operation(event.ticket, event.completion.trace_label());
+            if self.pending_install == Some(event.ticket) {
+                self.pending_install = None;
+                let prior = self.prior_document.take();
+                if matches!(event.completion, Completion::NavigationRejected(_))
+                    && self.active_origin() == Some(event.ticket.origin) {
+                    self.starting_admitted = None;
+                    self.active = prior;
+                    return Ok(Some(event));
+                }
+            }
+            if let Some((_, signal)) = self.active.as_ref().filter(|(origin, _)| *origin == event.ticket.origin) {
+                if signal.is_cancelled() && !matches!(&event.completion, Completion::NavigationAdmitted) {
+                    event.completion = Completion::Retired;
+                    event.presentation_error = None;
+                }
+                return Ok(Some(event));
+            }
+        }
+    }
+
+    pub(crate) fn take_presentation(&self) -> Option<Presentation<P>> {
+        let (origin, signal) = self.active.as_ref()?;
+        self.published.try_lock().ok()?.take()
+            .filter(|view| view.ticket.origin == *origin && !signal.is_cancelled())
+    }
+}
+
+impl<C, P> Drop for PageWorker<C, P> {
+    fn drop(&mut self) {
+        if let Some((_, signal)) = &self.active { signal.cancel() }
+    }
+}
+
+fn run<C>(
+    live: &mut Option<(u64, PageDocument)>,
+    admitted: &mut Option<(Origin, Option<u64>)>,
+    ticket: Ticket,
+    signal: &ExecutionInterrupt,
+    command: Command<C>,
+    configure: &mut impl FnMut(C, &mut Page, &Document, Origin) -> Result<(), String>,
+    history: Option<&WorkerHistory>,
+    input_state: &mut InputState,
+) -> Result<Completion, String> {
+    let origin = ticket.origin;
+    let (command, retag, history_committed) = match command {
+        Command::AdmitNavigation { pending, location, request, redirected, prior_scroll, .. } => {
+            if signal.is_cancelled() || !live.as_ref().is_some_and(|(epoch, _)| *epoch == pending.origin.document) {
+                return Ok(Completion::NavigationRejected("The source document retired before navigation admission.".into()));
+            }
+            let Some(history) = history else { return Ok(Completion::NavigationRejected("This tab has no worker-owned session history.".into())); };
+            let previous = match history.commit(pending, origin, &location, &request, redirected, prior_scroll) {
+                Ok(previous) => previous,
+                Err(error) => return Ok(Completion::NavigationRejected(error)),
+            };
+            *live = None;
+            *admitted = Some((origin, previous));
+            return Ok(Completion::NavigationAdmitted);
+        }
+        Command::StartAdmitted { origin: expected, document, sources, policy, context } => {
+            if !admitted.as_ref().is_some_and(|(identity, _)| *identity == expected && expected == origin) {
+                return Err("The startup belongs to another admitted navigation.".into());
+            }
+            let (_, previous) = admitted.take().expect("checked admitted origin");
+            (Command::Install { document_epoch: origin.document, document, sources, policy, context }, previous, true)
+        }
+        Command::InstallNavigation(next) => {
+            if signal.is_cancelled() || !live.as_ref().is_some_and(|(epoch, _)| *epoch == next.pending.origin.document) {
+                return Ok(Completion::NavigationRejected("The source document retired before navigation commit.".into()));
+            }
+            let Some(history) = history else {
+                return Ok(Completion::NavigationRejected("This tab has no worker-owned session history.".into()));
+            };
+            let previous = match history.commit(next.pending, origin, &next.location, &next.request, next.redirected, next.prior_scroll) {
+                Ok(previous) => previous,
+                Err(error) => return Ok(Completion::NavigationRejected(error)),
+            };
+            (Command::Install { document_epoch: next.epoch, document: next.document, sources: next.sources,
+                policy: next.policy, context: next.context }, previous, true)
+        }
+        command => (command, None, false),
+    };
+    if signal.is_cancelled() && !history_committed && !matches!(&command, Command::Install { .. }) { return Ok(Completion::Retired) }
+    if let Command::Install { document, sources, policy, context, .. } = command {
+        if history.is_some() && live.is_some() && !history_committed {
+            return Ok(Completion::NavigationRejected("Replacing this document requires its pending navigation.".into()));
+        }
+        *live = None;
+        let mut next = PageDocument::new(*document);
+        let outcome = if next.document.scripting_enabled {
+            let mut page = Page::new();
+            page.set_execution_interrupt(signal.clone());
+            configure(context, &mut page, &next.document, origin)?;
+            if signal.is_cancelled() {
+                next.scripting = Some(page);
+                None
+            } else {
+                Some(next.turn().start_before_load(page, &sources, &policy))
+            }
+        } else { None };
+        *live = Some((origin.document, next));
+        if let (Some(previous), Some(history)) = (retag, history) { history.finish(previous, origin.document)?; }
+        if signal.is_cancelled() { return Ok(Completion::Retired); }
+        return Ok(Completion::Installed(outcome));
+    }
+    let (_, doc) = live.as_mut().filter(|(epoch, _)| *epoch == origin.document)
+        .ok_or("The page did not finish installing.")?;
+    match command {
+        Command::Resume(_) | Command::ResumeCommitted(_) => {
+            if let Some(page) = &mut doc.scripting {
+                if matches!(command, Command::Resume(_)) {
+                    page.clear_host_requests();
+                    page.cancel_media_selection();
+                }
+                page.set_execution_interrupt(signal.clone());
+            }
+            Ok(Completion::Resumed)
+        }
+        Command::Background(_, pending) => {
+            let outcome = doc.scripting.as_mut().map(|page| {
+                page.set_background_pending(pending);
+                page.finish_background_loading(&mut doc.document, &mut doc.forms)
+            });
+            Ok(Completion::Finished(outcome))
+        }
+        Command::FinishLoading(_) => Ok(Completion::Finished(doc.turn().finish_loading())),
+        Command::Timer(_) => Ok(Completion::Timer(doc.turn().poll_timer())),
+        Command::Present(_) => Ok(Completion::Presented),
+        #[cfg(test)]
+        Command::ObserveDocument(_, read) => {
+            read(doc);
+            Ok(Completion::Presented)
+        }
+        Command::SelectHistory(_, selection) => {
+            let history = history.ok_or("This page worker has no session history authority.")?;
+            let target = history.select(origin, selection)?;
+            Ok(Completion::HistorySelection(target))
+        }
+        Command::TraverseSameDocument(_, selection, scroll) => {
+            let history = history.ok_or("This page worker has no session history authority.")?;
+            let target = history.traverse_same_document(origin, selection, scroll)?;
+            if let (Some(page), Some(target)) = (&mut doc.scripting, &target) {
+                page.apply_traversed_location(&target.location, target.scroll);
+            }
+            Ok(Completion::HistoryTraversed(target.and_then(|target|
+                history.presentation(origin).map(|p| (target, p.controls)))))
+        }
+        Command::Fragment(_, observed, location, replace, scroll) => {
+            let history = history.ok_or("This page worker has no session history authority.")?;
+            let target = history.fragment(origin, observed, location, replace, scroll)?;
+            if let (Some(page), Some((target, _))) = (&mut doc.scripting, &target) {
+                page.set_location(&target.location);
+            }
+            Ok(Completion::HistoryFragment(target))
+        }
+        Command::BeginNavigation(_, request, action) => {
+            let history = history.ok_or("This page worker has no session history authority.")?;
+            let (token, controls) = history.begin(origin, request, action)?;
+            Ok(Completion::NavigationPending(token, controls))
+        }
+        Command::Media(_, command) => Ok(Completion::Media(super::media_ui::run_page_media(doc, command))),
+        Command::Resource(_, command) => Ok(Completion::Resource(command.deliver_checked(doc, signal))),
+        Command::CancelNavigation(token) => {
+            let history = history.ok_or("This page worker has no session history authority.")?;
+            let cancelled = history.cancel(token);
+            Ok(Completion::NavigationCancelled(cancelled, history.presentation(origin).map(|view| view.controls)))
+        }
+        Command::CollectRequests(_) => Ok(Completion::Requests(doc.scripting.as_mut().map(Page::take_worker_browser_requests))),
+        Command::NetworkResult(_, result) => {
+            let outcome = doc.scripting.as_mut().map(|page| page.complete_native_request(&mut doc.document, &mut doc.forms, result));
+            Ok(Completion::NetworkResult(outcome))
+        }
+        Command::DynamicScript { request, result, storage, .. } => {
+            let outcome = doc.scripting.as_mut().map(|page|
+                page.complete_dynamic_script(&mut doc.document, &mut doc.forms, &request, result));
+            drop(storage);
+            Ok(Completion::DynamicScript(outcome))
+        }
+        Command::PasswordFill(source, fill, view) => {
+            let committed = history.and_then(|owner| owner.presentation(source));
+            let result = if committed.is_some_and(|p| p.address == fill.current().display()) {
+                fill.apply(origin,doc,view,signal)
+            } else {
+                Err("The sign-in page has changed.".into())
+            };
+            Ok(Completion::PasswordFilled(result))
+        }
+        Command::NativeInput(_, input) => {
+            let hover = input.is_hover();
+            let result = input_state.run(doc, ticket, input);
+            // Hover records CSS/query state and runs no author or host defaults.
+            Ok(if hover { Completion::Hover } else { Completion::NativeInput(result) })
+        }
+        Command::Inspector(_, action) => {
+            let evaluated = matches!(&action, InspectorCommand::Evaluate(_));
+            let available = if let Some(page) = doc.scripting.as_mut() {
+                match action {
+                    InspectorCommand::Evaluate(source) => {
+                        if source.len() > crate::scripting::MAX_CONSOLE_SOURCE {
+                            return Err("Inspector command exceeds its source limit.".into())
+                        }
+                        page.console_eval(&mut doc.document, &mut doc.forms, &source);
+                    }
+                    InspectorCommand::Clear => page.clear_console(),
+                }
+                true
+            } else { false };
+            Ok(Completion::Inspector { evaluated, available })
+        }
+        Command::Keyboard(_, input) => {
+            let outcome = if let Some(page) = &mut doc.scripting {
+                page.begin_job();
+                page.keyboard(&mut doc.document, &mut doc.forms, input)
+            } else { Outcome::default() };
+            Ok(Completion::Keyboard(outcome))
+        }
+        Command::Install { .. } | Command::InstallNavigation(_) | Command::AdmitNavigation { .. }
+        | Command::StartAdmitted { .. } => unreachable!(),
+    }
+}
+
+#[cfg(test)]
+#[path = "app_page_worker_tests.rs"]
+mod tests;

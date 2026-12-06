@@ -16,10 +16,17 @@ struct Job {
 }
 
 #[derive(Debug)]
-struct FetchedStylesheet {
+pub(crate) struct FetchedStylesheet {
     bytes: Vec<u8>,
     content_type: String,
     base: Location,
+}
+
+#[cfg(test)]
+impl FetchedStylesheet {
+    pub(super) fn from_test_response(bytes: &[u8], base: Location) -> Self {
+        Self { bytes: bytes.to_vec(), content_type: "text/css; charset=utf-8".into(), base }
+    }
 }
 
 struct Completion {
@@ -298,14 +305,7 @@ impl App {
     }
 
     pub(super) fn process_stylesheet_requests(&mut self) -> bool {
-        if !self.scripts_enabled
-            || !self.document.scripting_enabled
-            || self.resubmission.is_some()
-            || self
-                .pending
-                .as_ref()
-                .is_some_and(|pending| !pending.committed)
-        {
+        if self.script_jobs_paused() {
             return false;
         }
         let Some(page) = &mut self.scripting else {
@@ -313,6 +313,12 @@ impl App {
         };
         let removed = page.take_stylesheet_removals();
         let requests = page.take_dynamic_stylesheets();
+        self.admit_stylesheet_requests(removed, requests)
+    }
+
+    pub(super) fn admit_stylesheet_requests(
+        &mut self, removed: std::collections::HashSet<usize>, requests: VecDeque<DynamicStylesheet>,
+    ) -> bool {
         let mut changed = !requests.is_empty();
         let mut restyle = false;
         for node in removed {
@@ -352,14 +358,8 @@ impl App {
     }
 
     pub(super) fn poll_dynamic_stylesheets(&mut self) -> bool {
-        if !self.scripts_enabled
-            || !self.document.scripting_enabled
-            || self.resubmission.is_some()
-            || self
-                .pending
-                .as_ref()
-                .is_some_and(|pending| !pending.committed)
-        {
+        if self.native_resources_pending() { return false; }
+        if self.script_jobs_paused() {
             return false;
         }
         let Some(completion) = self.dynamic_stylesheets.as_ref().and_then(Worker::poll) else {
@@ -383,27 +383,15 @@ impl App {
         request: &DynamicStylesheet,
         result: Result<FetchedStylesheet, String>,
     ) {
+        if self.native_page_active() {
+            self.enqueue_native_resource(super::page_resource_events::Delivery::Stylesheet(request.clone(), result));
+            return;
+        }
         let Some(page) = &mut self.scripting else {
             return;
         };
         let owned = page.accepts_dynamic_stylesheet(&self.document, request);
-        let (result, base) = match result {
-            Ok(response) if owned => {
-                // LINK charset/document environment is live at response completion.
-                // Retired requests never allocate decoded source or publish CSS.
-                let limit = page.dynamic_stylesheet_output_limit(&self.document, request);
-                let environment = loader::stylesheet_environment(&self.document, request.node);
-                let check = || if request.cancel.load(Ordering::Acquire) {
-                    Err("Dynamic stylesheet canceled.".into())
-                } else { Ok(()) };
-                match loader::decode_stylesheet(&response.bytes, &response.content_type, Some(environment), limit, &check) {
-                    Ok(source) => (Ok(source), Some(response.base)),
-                    Err(error) => (Err(error), None),
-                }
-            }
-            Ok(_) => (Err("Retired stylesheet response.".into()), None),
-            Err(error) => (Err(error), None),
-        };
+        let (result, base) = decode_for_current_document(page, &self.document, request, result, || false);
         let outcome = page.complete_dynamic_stylesheet(
             &mut self.document,
             &mut self.forms,
@@ -440,6 +428,25 @@ impl App {
         if self.view == View::Resources {
             self.refresh_resource_view();
         }
+    }
+}
+
+pub(super) fn decode_for_current_document(
+    page: &crate::scripting::Page, document: &Document, request: &DynamicStylesheet,
+    result: Result<FetchedStylesheet, String>, interrupted: impl Fn() -> bool,
+) -> (Result<String, String>, Option<Location>) {
+    match result {
+        Ok(response) if page.accepts_dynamic_stylesheet(document, request) => {
+            let limit = page.dynamic_stylesheet_output_limit(document, request);
+            let environment = loader::stylesheet_environment(document, request.node);
+            let check = || if request.cancel.load(Ordering::Acquire) || interrupted() { Err("Dynamic stylesheet canceled.".into()) } else { Ok(()) };
+            match loader::decode_stylesheet(&response.bytes, &response.content_type, Some(environment), limit, &check) {
+                Ok(source) => (Ok(source), Some(response.base)),
+                Err(error) => (Err(error), None),
+            }
+        }
+        Ok(_) => (Err("Retired stylesheet response.".into()), None),
+        Err(error) => (Err(error), None),
     }
 }
 

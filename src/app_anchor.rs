@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 /// An opaque, one-shot snapshot of an actual rendered anchor before author code.
 pub(crate) struct AnchorHit {
+    worker:Option<(super::page_worker::Origin,u64,Option<u64>)>,
     scope:Rc<()>,geometry:Rc<()>,document:u64,source:Location,base:Location,
     node:usize,href:String,download:Option<String>,x:i32,y:i32,
     width:i32,height:i32,scroll:i32,zoom:u32,button:Option<u8>,
@@ -30,32 +31,48 @@ pub(crate) enum AnchorDefault {
 }
 impl App {
     fn anchor_connected(&self,node:usize)->bool{
-        if !self.document.nodes.get(node).is_some_and(|entry|entry.namespace==crate::html::Namespace::Html
+        connected_anchor(&self.document,node)
+    }
+}
+pub(super) fn connected_anchor(document:&crate::html::Document,node:usize)->bool {
+        if !document.nodes.get(node).is_some_and(|entry|entry.namespace==crate::html::Namespace::Html
             &&matches!(&entry.kind,crate::html::NodeKind::Element{tag,..}if tag=="a")){return false;}
         // Main Document node identities are retained in the arena. Reachability,
         // rather than an index's continued presence, rejects detached old nodes.
-        let mut seen=vec![false;self.document.nodes.len()];let mut todo=vec![0usize];
+        let mut seen=vec![false;document.nodes.len()];let mut todo=vec![0usize];
         while let Some(current)=todo.pop(){let Some(visited)=seen.get_mut(current)else{return false;};
             if *visited{continue;}*visited=true;if current==node{return true;}
-            let Some(entry)=self.document.nodes.get(current)else{return false;};todo.extend(entry.children.iter().copied());
+            let Some(entry)=document.nodes.get(current)else{return false;};todo.extend(entry.children.iter().copied());
         }false
-    }
+}
+impl App {
     fn anchor_surface(&self,x:i32,y:i32)->bool{
         self.view==View::Page&&!self.menu&&self.browser_panel.is_none()
             &&!self.downloads_open()&&!self.bookmark_popup_open()&&self.select_popup.is_none()
             &&x>=0&&x<self.width&&y>=self.content_top()&&y<self.content_bottom()
             &&(x<self.width-12||self.max_scroll()==0)
-            &&self.page.control_at(x,y-self.content_top()+self.scroll).is_none()
+            &&self.input_viewport().is_some_and(|view|view.control_at(x,y-self.content_top()+self.scroll).is_none())
             &&self.media_hit(x,y).is_none()
             &&!self.scripting.as_ref().is_some_and(|page|page.has_navigation_request())
     }
     fn anchor_snapshot(&self,x:i32,y:i32,button:Option<u8>)->Option<AnchorHit>{
         if !self.anchor_surface(x,y){return None;}
-        let page_y=y-self.content_top()+self.scroll;let node=self.page.link_node_at(x,page_y)?;
+        let page_y=y-self.content_top()+self.scroll;
+        if self.native_page_active(){
+            if button.is_some(){return None;}
+            let frame=self.native_input_frame()?;
+            let node=frame.viewport.link_node_at(x,page_y)?;
+            let href=frame.viewport.link_at(x,page_y)?.to_owned();
+            return Some(AnchorHit{worker:Some((self.native_page_origin()?,frame.revision,frame.dom_generation)),
+                scope:self.platform_request_scope.clone(),geometry:self.anchor_geometry_scope.clone(),document:self.script_epoch,
+                source:self.location.clone(),base:self.base_location.clone(),node,href,download:None,x,y,width:self.width,height:self.height,
+                scroll:self.scroll,zoom:self.zoom.to_bits(),button});
+        }
+        let node=self.page.link_node_at(x,page_y)?;
         if !self.anchor_connected(node){return None;}
         let href=self.document.attr(node,"href")?.to_owned();
         if self.page.link_at(x,page_y)!=Some(href.as_str()){return None;}
-        Some(AnchorHit{scope:self.platform_request_scope.clone(),geometry:self.anchor_geometry_scope.clone(),
+        Some(AnchorHit{worker:None,scope:self.platform_request_scope.clone(),geometry:self.anchor_geometry_scope.clone(),
             document:self.script_epoch,source:self.location.clone(),base:self.base_location.clone(),node,href,
             download:self.document.attr(node,"download").map(str::to_owned),x,y,
             width:self.width,height:self.height,scroll:self.scroll,zoom:self.zoom.to_bits(),button})
@@ -72,6 +89,7 @@ impl App {
     /// Middle input is anchor-only; it never enters primary controls/media/text.
     pub(crate) fn middle_anchor_down(&mut self,x:i32,y:i32)->Option<AnchorHit>{
         self.pointer_cancel();self.invalidate_platform_requests();
+        if self.native_page_active() { self.native_middle_press(x,y); return None; }
         self.hover_point=Some((x,y));self.refresh_native_hover();
         self.anchor_hit(x,y,1)
     }
@@ -80,7 +98,25 @@ impl App {
             &&hit.button==Some(button)&&matches!(button,0|1)&&self.anchor_before(hit,x,y)
     }
     pub(crate) fn anchor_context_valid(&self,context:&AnchorContext)->bool{
-        let hit=&context.0;self.anchor_before(hit,hit.x,hit.y)
+        let hit=&context.0;
+        if let Some((origin,revision,generation))=hit.worker{
+            return self.native_page_origin()==Some(origin) && self.anchor_source_unchanged(hit,&hit.scope)
+                && Rc::ptr_eq(&hit.geometry,&self.anchor_geometry_scope) && self.base_location==hit.base
+                && (self.width,self.height,self.scroll,self.zoom.to_bits())==(hit.width,hit.height,hit.scroll,hit.zoom)
+                && self.anchor_surface(hit.x,hit.y) && self.native_input_frame().is_some_and(|f|{
+                    let y=hit.y-self.content_top()+self.scroll;
+                    f.revision==revision && f.dom_generation==generation && f.viewport.link_node_at(hit.x,y)==Some(hit.node)
+                        && f.viewport.link_at(hit.x,y)==Some(hit.href.as_str())
+                });
+        }
+        self.anchor_before(hit,hit.x,hit.y)
+    }
+    pub(super) fn enqueue_worker_anchor_context(&mut self,context:AnchorContext)->Option<super::page_input::InputId>{
+        if !self.anchor_context_valid(&context){return None;}
+        let hit=context.0;
+        let (origin,_,generation)=hit.worker?;
+        self.invalidate_platform_requests();
+        self.queue_native_context_link(origin,generation,hit.node,hit.href)
     }
     pub(crate) fn anchor_context_origin(&self)->AnchorContextOrigin{
         AnchorContextOrigin{scope:self.platform_request_scope.clone(),geometry:self.anchor_geometry_scope.clone()}
@@ -108,10 +144,14 @@ impl App {
     fn anchor_default_target(&mut self,node:usize,trigger:AnchorTrigger)->Result<AnchorDefault,String>{
         if !self.anchor_connected(node){return Ok(AnchorDefault::Cancelled);}
         let Some(href)=self.document.attr(node,"href").map(str::to_owned)else{return Ok(AnchorDefault::Cancelled);};
+        let download=self.document.attr(node,"download").map(str::to_owned);
+        self.anchor_default_href(href,download,trigger)
+    }
+    pub(super) fn anchor_default_href(&mut self,href:String,download:Option<String>,trigger:AnchorTrigger)->Result<AnchorDefault,String>{
         // Resolve only after author callbacks/microtasks. This existing resolver
         // enforces local roots and web/file boundaries; explicit is never used.
         let location=navigation::resolve(&href,&self.base_location)?;
-        if let Some(name)=self.document.attr(node,"download").map(str::to_owned){
+        if let Some(name)=download{
             self.download_location(location,(!name.is_empty()).then_some(name));return Ok(AnchorDefault::Download);
         }
         Ok(AnchorDefault::Link(OwnedLinkTarget{location,initiator:self.location.url.clone(),fragment_navigation:href.contains('#')},trigger))
@@ -142,6 +182,7 @@ impl App {
     /// source-owned gesture/dispatch seam, never the legacy direct-follow path.
     pub(crate) fn release_anchor_pointer(&mut self,hit:Option<AnchorHit>,x:i32,y:i32,
         moved:bool,input:AnchorMouseInput)->(PlatformAction,Option<AnchorDefault>) {
+        if self.native_anchor_release(x,y,moved,input) { return (PlatformAction::None,None); }
         if let Some(hit)=hit {
             if self.anchor_hit_valid(&hit,x,y,moved,input.button) {
                 let page_y=y-self.content_top()+self.scroll;

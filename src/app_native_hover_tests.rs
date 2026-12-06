@@ -1,5 +1,51 @@
 //! Real pointer hover uses the same clipped/topmost regions as native activation.
 use super::*;
+
+#[test]
+fn native_hover_worker_resize_rechecks_stationary_pointer_and_keeps_real_editor_focus() {
+    use crate::app::session::{Limits, Session};
+    let mut session = Session::adopt(Box::new(App::new()), Limits::default())
+        .map_err(|(_, error)| error).unwrap();
+    let window = session.window_ids().next().unwrap();
+    session.with_active(window, |app| {
+        app.resize(640, 440);
+        app.scripts_enabled = true;
+        let mut loaded = crate::loader::local_with_scripts(&Location::home(), true).unwrap();
+        let html = "<!doctype html><title>Worker hover resize</title><style>html,body{margin:0}input{position:absolute;left:50%;top:40px;width:100px;height:30px}input:hover{background:#20a040}</style><input id=q value=seed>";
+        loaded.document = crate::html::parse_loaded_document_with_scripting(html, true, &|| Ok(())).unwrap();
+        loaded.raw = html.into();
+        loaded.scripts.clear();
+        loaded.initial_viewport = None;
+        assert!(app.finish_navigation(NavigationKind::New, loaded, false));
+        app.test_wait_for_native_page();
+        let node = app.test_page_read(|doc, _, _|
+            (0..doc.nodes.len()).find(|&n| doc.attr(n, "id") == Some("q")).unwrap());
+        let rect = app.native_page_frame().unwrap().viewport.controls.iter()
+            .find(|r| r.node == node).unwrap();
+        let (old_x, y) = (rect.x + 10, app.content_top() + rect.y + 10);
+        app.pointer_move(old_x, y, false);
+        app.test_wait_for_native_page();
+        assert_eq!(app.test_page_read(|doc, _, _| doc.native_hover.get()), Some(node));
+        app.resize(1040, 440);
+        app.test_wait_for_native_page();
+        app.refresh_native_hover();
+        app.test_wait_for_native_page();
+        assert_ne!(app.test_page_read(|doc, _, _| doc.native_hover.get()), Some(node));
+        let rect = app.native_page_frame().unwrap().viewport.controls.iter()
+            .find(|r| r.node == node).unwrap();
+        let new_x = rect.x + 10;
+        assert!(new_x > old_x + 100);
+        app.pointer_down(new_x, y, false);
+        app.pointer_up(new_x, y);
+        app.test_wait_for_native_page();
+        let (hover, focus, value) = app.test_page_read(move |doc, forms, _|
+            (doc.native_hover.get(), doc.native_focus.get(), forms.controls[&node].value.text().to_owned()));
+        assert_eq!(hover, Some(node));
+        assert_eq!(focus, Some(node));
+        assert_eq!(value, "seed");
+    }).unwrap();
+}
+
 fn eval(app: &mut App, source: &str) {
     let p = app.scripting.as_mut().unwrap();
     let out = p.console_eval(&mut app.document, &mut app.forms, source);

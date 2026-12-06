@@ -1,7 +1,7 @@
 //! Exact signed integer z levels within the existing declaration/storage guards.
 use super::*;
 use std::cmp::Ordering;
-use std::rc::Rc;
+use std::sync::Arc;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Value {
     text: String,
@@ -110,7 +110,7 @@ pub(super) fn apply(
     parent: &Style,
     decl: &Declaration,
     inline: bool,
-    sheet: &mut Option<Rc<Value>>,
+    sheet: &mut Option<Arc<Value>>,
     variables: &custom_properties::Variables,
     budget: &mut custom_properties::Budget,
 ) -> bool {
@@ -152,7 +152,7 @@ pub(super) fn apply(
         {
             Some(None)
         } else {
-            integer(value).map(|text| Some(Rc::new(Value { text })))
+            integer(value).map(|text| Some(Arc::new(Value { text })))
         }
     } else {
         None

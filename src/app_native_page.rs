@@ -1,0 +1,504 @@
+//! Native session adapter for the one live document owned by a tab worker.
+//! The Windows message thread only admits commands and consumes completed work.
+use super::page_presentation::{NativePageFrame, ViewportRequest};
+use super::page_startup::PageStartup;
+use super::page_worker::{Command, Completion, HistoryReturn, Origin, PageWorkers, Refusal, TabPageWorker, Ticket};
+use super::session::TabId;
+use super::App;
+use crate::loader::Script;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+type PageCommand = Command<PageStartup<'static>>;
+pub(super) struct InitialPageWorker {
+    worker: TabPageWorker<NativePageFrame>,
+    handoff: super::page_worker::HistoryHandoff,
+    mailbox: Arc<Mutex<Option<ViewportRequest>>>,
+}
+#[path = "app_native_page_navigation.rs"]
+mod navigation;
+#[path = "app_native_page_recovery.rs"]
+mod recovery;
+#[cfg(test)]
+#[path = "app_native_page_test_support.rs"]
+mod test_support;
+
+#[derive(Default)]
+pub(super) struct NativePage {
+    owner: Option<(TabId, PageWorkers)>,
+    worker: Option<TabPageWorker<NativePageFrame>>,
+    history_return: Option<HistoryReturn>,
+    view_request: Option<Arc<Mutex<Option<ViewportRequest>>>>,
+    revision: u64,
+    frame: Option<(Ticket, NativePageFrame)>,
+    pub(super) find_reveal: bool,
+    display_area: Option<(super::View, i32, i32)>,
+    pub(super) media: super::media_ui::NativeMedia,
+    next_timer: Option<Instant>,
+    finish: bool,
+    requests: bool,
+    present: bool,
+    stopped: bool,
+    pub(super) background: super::backgrounds::NativeBackground,
+    scripts: Option<crate::scripting::ScriptBatchIter>,
+    collection: Option<Ticket>,
+    paused_requests: Option<(Origin, crate::scripting::BrowserRequests)>,
+    pending_command: Option<PageCommand>,
+    navigation: Option<navigation::Replacement>,
+    loader_tail: Option<crate::loader::Poll>,
+    timer: Option<Ticket>,
+    resuming: bool,
+    recovery: recovery::Recovery,
+}
+
+impl NativePage {
+    pub(super) fn resources_may_dispatch(&self) -> bool { !self.stopped && !self.resuming }
+    pub(super) fn stopped_for_input(&self) -> bool { self.stopped && !self.resuming }
+    pub(super) fn enabled(&self) -> bool { self.owner.is_some() }
+}
+
+impl App {
+    pub(super) fn attach_native_page_owner(&mut self, tab: TabId, pool: PageWorkers) {
+        self.native_page.owner = Some((tab, pool));
+    }
+
+    pub(crate) fn native_page_active(&self) -> bool { self.native_page.worker.is_some() }
+
+    pub(crate) fn native_page_origin(&self) -> Option<Origin> {
+        self.native_page.worker.as_ref()?.active_origin()
+    }
+
+    pub(crate) fn native_page_frame(&self) -> Option<&NativePageFrame> {
+        let current = self.native_page_origin()?;
+        let (ticket, frame) = self.native_page.frame.as_ref()?;
+        (current == ticket.origin && frame.document_epoch == self.script_epoch
+            && self.native_page.display_area == Some((self.view, self.content_top(), self.content_bottom()))
+            && frame.canvas.width == self.width as usize && frame.canvas.height == self.height as usize)
+            .then_some(frame)
+    }
+
+    pub(in crate::app) fn password_input_frame(&self) -> Option<(Ticket,&NativePageFrame)> {
+        if self.view != super::View::Page || self.native_page.stopped || self.native_page.resuming
+            || self.pending.is_some() || self.resubmission.is_some() || self.native_navigation_pending()
+            || self.native_resources_pending() { return None; }
+        let (ticket, _) = self.native_page.frame.as_ref()?;
+        let frame = self.native_input_frame()?;
+        (Some(ticket.origin) == self.native_page_origin() && !frame.paint_refused).then_some((*ticket,frame))
+    }
+
+    pub(crate) fn try_native_page_command(&mut self, command: PageCommand) -> Result<Ticket,(Refusal,PageCommand)> {
+        let Some(worker) = &mut self.native_page.worker else { return Err((Refusal::Closed, command)) };
+        worker.try_submit(command)
+    }
+
+    pub(super) fn native_page_busy(&self) -> bool {
+        self.native_page.worker.as_ref().is_some_and(|worker| worker.busy())
+            || self.waiting_for_native_history()
+            || self.native_page.pending_command.is_some() || self.native_page.finish || self.native_page.requests
+            || self.native_page.scripts.is_some() || self.native_resources_pending() || self.native_input_pending()
+            || self.native_page.present || self.native_navigation_pending() || self.native_page.loader_tail.is_some()
+    }
+
+    pub(super) fn native_timer_deadline(&self) -> Option<Instant> {
+        if self.native_page.stopped || self.native_page.timer.is_some() || self.script_jobs_paused()
+            || self.native_navigation_pending() {
+            None
+        } else { self.native_page.next_timer }
+    }
+
+    pub(super) fn dispatch_native_timer(&mut self) -> bool {
+        let Some(origin) = self.native_page_origin() else { return false };
+        if self.native_timer_deadline().is_none_or(|time| time > Instant::now()) { return false }
+        let Ok(ticket) = self.try_native_page_command(Command::Timer(origin)) else { return false };
+        self.native_page.timer = Some(ticket);
+        self.native_page.next_timer = None;
+        true
+    }
+
+    pub(super) fn stop_native_page(&mut self) -> bool {
+        let Some(origin) = self.native_page_origin() else { return false };
+        if !self.native_page.worker.as_ref().is_some_and(|w| w.stop(origin)) { return false }
+        self.clear_native_recovery();
+        self.invalidate_native_input_view();
+        self.native_page.stopped = true;
+        self.native_page.paused_requests = None;
+        self.native_page.resuming = false;
+        self.native_page.scripts = None;
+        self.native_page.collection = None;
+        self.retire_native_resources();
+        self.native_page.next_timer = None;
+        self.native_page.finish = false;
+        self.native_page.timer = None;
+        self.native_page.requests = false;
+        self.native_page.present = false;
+        if !matches!(&self.native_page.pending_command, Some(Command::StartAdmitted { .. })) {
+            self.native_page.pending_command = None;
+        }
+        true
+    }
+
+    pub(super) fn request_native_presentation(&mut self) -> bool {
+        if !self.native_page_active() || self.native_page.stopped { return false }
+        let Some(revision) = self.native_page.revision.checked_add(1) else { return false };
+        let Some(request) = self.capture_viewport_request(revision, None) else { return false };
+        let Some(mailbox) = &self.native_page.view_request else { return false };
+        let Ok(mut slot) = mailbox.lock() else { return false };
+        *slot = Some(request);
+        drop(slot);
+        self.invalidate_native_input_view();
+        self.native_page.revision = revision;
+        self.native_page.present = true;
+        true
+    }
+
+    /// Reserve the actual thread and its bounded pool slot before changing
+    /// the committed document, session history or loader delivery state.
+    pub(super) fn reserve_initial_native_page(&self) -> Result<Option<InitialPageWorker>, String> {
+        let Some((tab, pool)) = &self.native_page.owner else { return Ok(None) };
+        if self.native_page_active() { return Ok(None); }
+        self.script_epoch.checked_add(1).ok_or("Document identity exhausted.")?;
+        self.native_page.revision.checked_add(1).ok_or("Page viewport revision exhausted.")?;
+        let history = self.history.local().ok_or("The tab's history has not returned from its page worker.")?;
+        if !history.transferable_after(self.scripting.as_ref().and_then(|page| page.bound_session_history())) {
+            return Err("An additional owner still holds the tab's session history.".into());
+        }
+        let state = history.try_borrow_mut().map_err(|_| "Session history is busy.")?;
+        if state.current().is_none_or(|entry| entry.document != self.script_epoch) {
+            return Err("The displayed document does not own the current session entry.".into());
+        }
+        drop(state);
+        let mailbox = Arc::new(Mutex::new(None::<ViewportRequest>));
+        let incoming = mailbox.clone();
+        let mut view = None;
+        let (mut worker, handoff) = pool.reserve_with_history(*tab, 16, self.wake.clone(), move |doc, signal| {
+            // Release the mailbox before dropping the old request or rendering.
+            let next = incoming.lock().map_err(|_| "Page viewport mailbox is unavailable.")?.take();
+            if let Some(next) = next { view = Some(next); }
+            view.as_ref().ok_or("Missing initial page viewport.")?.render(doc, signal)
+        }).map_err(|error| error.to_string())?;
+        worker.reserve_initial_generation().map_err(|reason| format!("Cannot reserve document identity: {reason:?}"))?;
+        Ok(Some(InitialPageWorker { worker, handoff, mailbox }))
+    }
+
+    pub(super) fn waiting_for_native_history(&self) -> bool {
+        self.native_page.worker.is_none() && self.native_page.history_return.is_some()
+    }
+
+    pub(super) fn fail_native_install(&mut self, error: String) {
+        self.retire_failed_native_page(format!("The admitted document could not start: {error}"));
+    }
+
+    fn retire_failed_native_page(&mut self, message: String) {
+        self.stop_native_page();
+        let abandoned = self.abandon_native_navigation();
+        self.cancel_embedded_video();
+        self.embedded_video = None;
+        self.install_media(None, None, false);
+        self.install_audio(None);
+        self.cancel_script_requests();
+        self.invalidate_native_input_view();
+        self.retire_native_resources();
+        self.native_page = NativePage {
+            owner: self.native_page.owner.take(),
+            history_return: self.native_page.history_return.take(),
+            revision: self.native_page.revision,
+            ..NativePage::default()
+        };
+        self.committed_request = None;
+        self.viewport_reflow.retire();
+        self.native_input = Default::default();
+        self.document = crate::html::parse("");
+        self.forms = Default::default();
+        self.scripting = None;
+        self.alternate = None;
+        self.source = None;
+        self.raw = String::new();
+        self.styles.clear();
+        self.stylesheet_cache = None;
+        self.style_bases.clear();
+        self.fonts = self.base_fonts.clone();
+        self.images.clear();
+        self.image_densities.clear();
+        self.inline_svg_sources.clear();
+        self.responsive_images = Default::default();
+        self.animations.clear();
+        self.backgrounds.clear();
+        self.background_requests.clear();
+        self.events.clear();
+        self.network = Default::default();
+        self.inspector.navigation(&[]);
+        self.page = crate::layout::build_viewport(&self.document, self.width - 12,
+            self.viewport_height(), self.zoom, &Default::default(), &Default::default());
+        self.scroll = 0;
+        self.page_scroll = 0;
+        self.anchor_geometry_scope = std::rc::Rc::new(());
+        self.link_paint.clear();
+        self.hover = None;
+        self.drag = super::Drag::None;
+        self.select_popup = None;
+        self.selection = None;
+        self.matches.clear();
+        self.match_index = 0;
+        if let Some(location) = abandoned {
+            self.last_failed_navigation = Some(format!("{location}\n{message}"));
+        }
+        self.error(message);
+    }
+
+    fn reconcile_returned_document(&mut self) {
+        // Admission can have committed on the other thread before its event
+        // reached the shell. The returned, identity-checked stack owns the URL.
+        let Some(history) = self.history.local() else { return };
+        let stack = history.borrow();
+        let Some(entry) = stack.current() else { return };
+        self.script_epoch = entry.document;
+        self.location.clone_from(&entry.location);
+        self.current_request.clone_from(&entry.request);
+        self.base_location.clone_from(&entry.location);
+        self.base_is_document_url = true;
+        if self.pending.is_none() { self.address.set(&entry.location.display()); }
+    }
+
+    pub(super) fn install_native_page(
+        &mut self, context: PageStartup<'static>, sources: Vec<Script>, policy: crate::csp::PolicySet,
+        images_pending: bool, initial: Option<InitialPageWorker>,
+    ) -> Result<(),String> {
+        self.retire_native_resources();
+        self.native_page.paused_requests = None;
+        self.native_page.background = Default::default();
+        self.native_page.scripts = None;
+        self.native_page.collection = None;
+        let tab = self.native_page.owner.as_ref().ok_or("Missing native page owner.")?.0;
+        let revision = self.native_page.revision.checked_add(1).ok_or("Page viewport revision exhausted.")?;
+        let view = self.capture_viewport_request(revision, None).ok_or("Missing initial page viewport.")?;
+        if let Some(origin) = self.native_page_origin() {
+            if origin.document != self.script_epoch { return Err("The admitted document origin has changed.".into()); }
+            let mailbox = self.native_page.view_request.as_ref().ok_or("Missing page viewport mailbox.")?;
+            *mailbox.lock().map_err(|_| "Page viewport mailbox is unavailable.")? = Some(view);
+            self.native_page.frame = None;
+            self.native_page.revision = revision;
+            self.native_page.next_timer = None;
+            self.native_page.timer = None;
+            self.native_page.finish = !images_pending;
+            let document = self.take_native_document();
+            let command = Command::StartAdmitted { origin, document, sources, policy, context };
+            self.set_history_worker_origin(origin);
+            if self.queue_native_completion(command) { return Ok(()); }
+            return Err("The admitted document could not start on its page worker.".into());
+        }
+        let InitialPageWorker { worker, handoff, mailbox } = initial.ok_or("Missing reserved document worker.")?;
+        *mailbox.lock().map_err(|_| "Page viewport mailbox is unavailable.")? = Some(view);
+        let history = self.take_history_for_worker(tab)?;
+        let returned = match handoff.transfer(history) {
+            Ok(returned) => returned,
+            Err(stack) => {
+                self.restore_worker_history(tab, stack).map_err(|_| "Cannot restore the owning tab's history.")?;
+                return Err("Page worker could not receive the tab history.".into());
+            }
+        };
+        self.native_page.worker = Some(worker);
+        self.native_page.history_return = Some(returned);
+        self.native_page.view_request = Some(mailbox);
+        self.native_page.frame = None;
+        self.native_page.revision = revision;
+        self.native_page.stopped = false;
+        self.native_page.next_timer = None;
+        self.native_page.finish = !images_pending;
+        // Before the first presentation chrome has only the committed title and MIME type.
+        // No page command executes against this display record. The full parsed tree is moved.
+        let document = self.take_native_document();
+        let command = Command::Install { document_epoch: self.script_epoch, document, sources, policy, context };
+        match self.try_native_page_command(command) {
+            Ok(ticket) => { self.set_history_worker_origin(ticket.origin); Ok(()) }
+            Err((reason, Command::Install { .. })) => {
+                self.native_page.worker.take();
+                self.native_page.finish = false;
+                Err(format!("Cannot start the native document: {reason:?}"))
+            }
+            Err(_) => unreachable!("the rejected command is returned intact"),
+        }
+    }
+
+    fn take_native_document(&mut self) -> Box<crate::html::Document> {
+        let mut display = crate::html::parse("");
+        display.title.clone_from(&self.document.title);
+        display.content_type.clone_from(&self.document.content_type);
+        display.scripting_enabled = self.document.scripting_enabled;
+        Box::new(std::mem::replace(&mut self.document, display))
+    }
+
+    pub(super) fn finish_native_page(&mut self) {
+        if !self.native_page.stopped { self.native_page.finish = true; }
+    }
+
+    pub(super) fn collect_native_page_effects(&mut self) {
+        if !self.native_page.stopped { self.native_page.requests = true; }
+    }
+
+    pub(super) fn queue_native_completion(&mut self, command: PageCommand) -> bool {
+        if self.native_page.pending_command.is_some() { return false }
+        match self.try_native_page_command(command) {
+            Ok(_) => true,
+            Err((Refusal::Busy, command)) => { self.native_page.pending_command = Some(command); true }
+            Err(_) => false,
+        }
+    }
+
+    pub(super) fn admit_native_scripts(&mut self, batch: crate::scripting::ScriptBatch) {
+        debug_assert!(self.native_page.scripts.is_none());
+        if !batch.is_empty() { self.native_page.scripts = Some(batch.into_iter()); }
+    }
+
+    pub(super) fn native_page_completion_pending(&self) -> bool {
+        self.native_page.pending_command.is_some()
+    }
+
+    pub(super) fn poll_native_page(&mut self) -> bool {
+        if self.native_page.worker.is_none() {
+            if let (Some((tab,_)), Some(returned)) = (self.native_page.owner.clone(), self.native_page.history_return.take()) {
+                match self.poll_history_return(tab, &returned) {
+                    Ok(true) => { self.reconcile_returned_document(); return true; }
+                    Ok(false) => self.native_page.history_return = Some(returned),
+                    Err(error) => self.error(error),
+                }
+            }
+            return false;
+        }
+        let mut changed = false;
+        let view = self.native_page.worker.as_ref().and_then(|worker| worker.take_presentation());
+        if let Some(view) = view {
+            if view.ticket.origin.document == self.script_epoch && view.value.page.revision == self.native_page.revision {
+                if let Some(history) = view.value.history { self.observe_worker_history(view.ticket.origin, history); }
+                self.native_page.next_timer = view.next_timer;
+                self.document.title.clone_from(&view.value.page.title);
+                self.native_page.display_area = Some((self.view, self.content_top(), self.content_bottom()));
+                self.native_page.frame = Some((view.ticket, view.value.page));
+                self.adopt_native_find();
+                self.accept_native_frame_scroll();
+                self.accept_native_backgrounds(view.ticket);
+                self.inspector.invalidate();
+                changed = true;
+            }
+        }
+        let event = self.native_page.worker.as_mut().unwrap().try_event();
+        match event {
+            Err(_) => {
+                self.retire_failed_native_page("The document worker stopped unexpectedly.".into());
+                return true;
+            }
+            Ok(Some(event)) => {
+                changed = true;
+                if self.native_page.collection == Some(event.ticket) { self.native_page.collection = None; }
+                if self.native_page.timer == Some(event.ticket) { self.native_page.timer = None; }
+                if let Some(error) = event.presentation_error { self.error(error); }
+                match event.completion {
+                    Completion::Media(result) => {
+                        self.native_page.requests = true;
+                        self.accept_native_media(event.ticket, result);
+                    }
+                    Completion::Resource(result) => self.accept_native_resource(event.ticket, result),
+                    Completion::PasswordFilled(result) => {
+                        self.native_page.requests = true;
+                        self.accept_native_password_fill(event.ticket,result);
+                    }
+                    Completion::Installed(_) | Completion::Finished(_) | Completion::Timer(_) |
+                    Completion::Keyboard(_) | Completion::DynamicScript(_) | Completion::NetworkResult(_) => self.native_page.requests = true,
+                    Completion::NativeInput(result) => {
+                        self.native_page.requests = true;
+                        self.apply_native_input_result(event.ticket, result);
+                    }
+                    Completion::Inspector { evaluated, available } => {
+                        self.inspector_command_finished(evaluated, available);
+                        if evaluated && available { self.native_page.requests = true; }
+                    }
+                    Completion::Requests(Some(requests)) => {
+                        if self.script_jobs_paused() || self.native_navigation_pending() {
+                            // A replacement can fail. Keep the old document's leased requests
+                            // until its ownership is either restored or definitively retired.
+                            self.native_page.paused_requests = Some((event.ticket.origin, requests));
+                        } else {
+                            self.apply_browser_requests(requests);
+                        }
+                    }
+                    Completion::NavigationPending(pending, controls) => {
+                        self.observe_history_controls(pending.origin, controls);
+                        self.accept_native_navigation_token(event.ticket, pending);
+                    }
+                    Completion::NavigationAdmitted => self.commit_admitted_native_page(event.ticket),
+                    Completion::HistorySelection(Some(target)) => { self.apply_native_history_target(event.ticket.origin, target); }
+                    Completion::HistoryTraversed(Some((target, controls))) => {
+                        self.accept_native_history_traversal(event.ticket.origin, target, controls);
+                    }
+                    Completion::HistoryFragment(Some((target, controls))) => {
+                        self.accept_native_fragment(event.ticket.origin, target, controls);
+                    }
+                    Completion::Failed(error) | Completion::NavigationRejected(error) => {
+                        self.finish_native_resume(event.ticket, false);
+                        if self.native_navigation_ticket(event.ticket) { self.refuse_native_navigation(error); }
+                        else { self.error(error); }
+                    }
+                    Completion::Resumed => {
+                        if self.finish_native_resume(event.ticket, true) {
+                            self.set_history_worker_origin(event.ticket.origin);
+                            // The first resumed projection may precede this acknowledgement
+                            // and carry history for a generation not accepted until now.
+                            // Refresh it after the exact transition, including idle pages.
+                            self.native_page.present = true;
+                            self.native_page.requests = true;
+                        }
+                    }
+                    Completion::Retired => { self.finish_native_resume(event.ticket, false); }
+                    _ => {}
+                }
+            }
+            Ok(None) => {}
+        }
+        self.refresh_native_inspection();
+        if self.native_page_origin().is_none() { return changed; }
+        if let Some(command) = self.native_page.pending_command.take() { self.queue_native_completion(command); }
+        changed |= self.advance_native_navigation();
+        changed |= self.poll_native_recovery();
+        // A replacement drains existing source tickets before admission. Keep
+        // unsent source work parked instead of extending that drain indefinitely.
+        if self.native_navigation_pending() { return changed; }
+        changed |= self.pump_native_input();
+        changed |= self.poll_native_resources();
+        changed |= self.poll_native_history_input();
+        if self.native_page.stopped { return changed }
+        let Some(origin) = self.native_page_origin().filter(|o| o.document == self.script_epoch) else { return changed };
+        if self.native_page.finish && !self.native_resources_pending() && self.try_native_page_command(Command::FinishLoading(origin)).is_ok() {
+            self.native_page.finish = false;
+        }
+        self.acknowledge_native_backgrounds();
+        if !self.document.scripting_enabled || !self.scripts_enabled {
+            self.native_page.requests = false;
+            self.native_page.paused_requests = None;
+        } else if !self.script_jobs_paused() && !self.native_navigation_pending() {
+            if let Some((owner, batch)) = self.native_page.paused_requests.take() {
+                if owner == origin { self.apply_browser_requests(batch); }
+                changed = true;
+            }
+        }
+        if self.native_page.pending_command.is_none() && !self.script_jobs_paused() {
+            if let Some(scripts) = &mut self.native_page.scripts {
+                match scripts.next() {
+                    Some(request) => self.submit_dynamic_script(request),
+                    None => self.native_page.scripts = None,
+                }
+                changed = true;
+            }
+        }
+        if self.native_page.requests && self.native_page.collection.is_none()
+            && self.native_page.scripts.is_none() && self.native_page.paused_requests.is_none() && !self.script_jobs_paused() {
+            if let Ok(ticket) = self.try_native_page_command(Command::CollectRequests(origin)) {
+                self.native_page.collection = Some(ticket);
+                self.native_page.requests = false;
+            }
+        }
+        if self.native_page.present && !self.native_navigation_pending() && self.pending.as_ref().is_none_or(|p| p.committed)
+            && self.try_native_page_command(Command::Present(origin)).is_ok() {
+            self.native_page.present = false;
+        }
+        changed
+    }
+}

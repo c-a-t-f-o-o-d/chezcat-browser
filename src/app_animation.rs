@@ -69,8 +69,11 @@ impl Playback {
     }
 }
 
-impl App {
-    pub(super) fn image_union_bytes(&self, excluded: usize, background: bool, asset: &crate::image::DecodedImage) -> Result<usize, String> {
+fn image_union_bytes<'a>(
+    images: &HashMap<usize, Arc<Bitmap>>, backgrounds: &HashMap<usize, Arc<Bitmap>>,
+    animations: impl Iterator<Item = (usize, &'a Arc<Animation>)>, excluded: usize,
+    background: bool, asset: &crate::image::DecodedImage,
+) -> Result<usize, String> {
         let mut seen = HashSet::new();
         let mut bytes = 0usize;
         let mut count = |bitmap: &Arc<Bitmap>| -> Result<(), String> {
@@ -82,24 +85,67 @@ impl App {
             }
             Ok(())
         };
-        for (&node, bitmap) in &self.images { if background || node != excluded { count(bitmap)?; } }
-        for (&node, bitmap) in &self.backgrounds { if !background || node != excluded { count(bitmap)?; } }
-        for (&node, player) in &self.animations {
-            if background || node != excluded { for frame in &player.animation.frames { count(&frame.bitmap)?; } }
+        for (&node, bitmap) in images { if background || node != excluded { count(bitmap)?; } }
+        for (&node, bitmap) in backgrounds { if !background || node != excluded { count(bitmap)?; } }
+        for (node, animation) in animations {
+            if background || node != excluded { for frame in &animation.frames { count(&frame.bitmap)?; } }
         }
         count(&asset.bitmap)?;
         if let Some(animation) = &asset.animation { for frame in &animation.frames { count(&frame.bitmap)?; } }
         Ok(bytes)
     }
 
-    pub(super) fn fit_document_image(&self, node: usize, asset: &mut crate::image::DecodedImage) -> Result<(), String> {
+fn fit_image(asset: &mut crate::image::DecodedImage, total: impl Fn(&crate::image::DecodedImage) -> Result<usize, String>) -> Result<(), String> {
         asset.retained_bytes()?;
-        if self.image_union_bytes(node, false, asset)? > loader::MAX_DECODED_IMAGE_BYTES && asset.animation.is_some() {
+        if total(asset)? > loader::MAX_DECODED_IMAGE_BYTES && asset.animation.is_some() {
             asset.animation = None;
             asset.notice = Some("Animation kept static to stay within the document's 64 MiB decoded image budget.".into());
         }
-        if self.image_union_bytes(node, false, asset)? > loader::MAX_DECODED_IMAGE_BYTES { return Err("Decoded image budget exceeded (64 MiB).".into()); }
+        if total(asset)? > loader::MAX_DECODED_IMAGE_BYTES { return Err("Decoded image budget exceeded (64 MiB).".into()); }
         Ok(())
+    }
+
+/// Shares immutable frames while the page owner admits a parser batch in source order.
+pub(crate) struct ImageBudget {
+    images: HashMap<usize, Arc<Bitmap>>,
+    backgrounds: HashMap<usize, Arc<Bitmap>>,
+    animations: HashMap<usize, Arc<Animation>>,
+    densities: HashMap<usize, f64>,
+}
+
+impl ImageBudget {
+    pub(super) fn admit(&mut self, node: usize, asset: &mut crate::image::DecodedImage, parser: bool) -> Result<(), String> {
+        fit_image(asset, |candidate| image_union_bytes(&self.images, &self.backgrounds,
+            self.animations.iter().map(|(&id, animation)| (id, animation)), node, false, candidate))?;
+        self.images.insert(node, asset.bitmap.clone());
+        if !parser { self.densities.insert(node, 1.0); }
+        if let Some(animation) = &asset.animation { self.animations.insert(node, animation.clone()); }
+        else { self.animations.remove(&node); }
+        Ok(())
+    }
+
+    pub(super) fn remove(&mut self, node: usize) {
+        self.images.remove(&node);
+        self.animations.remove(&node);
+        self.densities.remove(&node);
+    }
+
+    pub(super) fn sizes(&self) -> HashMap<usize, (usize, usize)> { super::natural_image_sizes(&self.images, &self.densities) }
+}
+
+impl App {
+    pub(super) fn image_budget_snapshot(&self) -> ImageBudget {
+        ImageBudget { images: self.images.clone(), backgrounds: self.backgrounds.clone(),
+            animations: self.animations.iter().map(|(&id, player)| (id, player.animation.clone())).collect(),
+            densities: self.image_densities.clone() }
+    }
+
+    pub(super) fn image_union_bytes(&self, excluded: usize, background: bool, asset: &crate::image::DecodedImage) -> Result<usize, String> {
+        image_union_bytes(&self.images, &self.backgrounds, self.animations.iter().map(|(&id, player)| (id, &player.animation)), excluded, background, asset)
+    }
+
+    pub(super) fn fit_document_image(&self, node: usize, asset: &mut crate::image::DecodedImage) -> Result<(), String> {
+        fit_image(asset, |candidate| self.image_union_bytes(node, false, candidate))
     }
 
     pub(super) fn install_animations(&mut self, animations: HashMap<usize, Arc<Animation>>) {

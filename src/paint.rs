@@ -113,6 +113,18 @@ pub(crate) fn border_segments(
 }
 
 impl Canvas {
+    /// Copy a finished document surface before composing native window chrome.
+    /// The source surface remains immutable for subsequent repaints.
+    pub(crate) fn copy_surface(&self) -> Self {
+        let mut pixels = Vec::new();
+        if pixels.try_reserve_exact(self.pixels.len()).is_err() {
+            return Self::new(0, 0);
+        }
+        pixels.extend_from_slice(&self.pixels);
+        Self { width: self.width, height: self.height, pixels,
+            clip: ClipRect::new(0, 0, self.width as i32, self.height as i32), ui_font: None }
+    }
+
     pub fn new(width: usize, height: usize) -> Self {
         let empty = || Self {
             width: 0,

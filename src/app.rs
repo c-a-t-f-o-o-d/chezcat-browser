@@ -3,6 +3,8 @@ use crate::forms::{Forms, Kind, SelectRow};
 use crate::html::{self, Document};
 use crate::image::Bitmap;
 use crate::layout::{self, Layout, PaintItem};
+#[path = "app_viewport_reflow.rs"]
+mod viewport_reflow;
 use crate::loader::{self, Loaded};
 use crate::navigation::{self, Location};
 use crate::paint::{Canvas, GLYPH_ADVANCE, GLYPH_HEIGHT};
@@ -48,6 +50,22 @@ mod search_tests;
 mod style_jobs;
 #[path = "app_session_history.rs"]
 mod session_history;
+#[path = "app_page_worker_history.rs"]
+pub(crate) mod page_worker_history;
+#[path = "app_page_resource_events.rs"]
+pub(crate) mod page_resource_events;
+#[path = "app_page_document.rs"]
+pub(crate) mod page_document;
+#[path = "app_page_startup.rs"]
+pub(crate) mod page_startup;
+#[path = "app_page_worker.rs"]
+pub(crate) mod page_worker;
+#[path = "app_native_page.rs"]
+mod native_page;
+#[path = "app_desktop_startup.rs"]
+mod desktop_startup;
+#[path = "app_page_input.rs"]
+pub(crate) mod page_input;
 #[path = "app_session.rs"]
 pub(crate) mod session;
 #[path = "app_platform_continuation.rs"]
@@ -215,6 +233,10 @@ struct Resubmission {
 }
 
 pub struct App {
+    native_page: native_page::NativePage,
+    native_input: page_input::Frontend,
+    native_resources: page_resource_events::Broker,
+    viewport_reflow: viewport_reflow::Scheduler,
     pub document: Document,
     pub page: Layout,
     pub width: i32,
@@ -297,7 +319,7 @@ pub struct App {
     script_epoch: u64,
     script_navigation_count: usize,
     script_navigation_since: std::time::Instant,
-    history: crate::session_history::Shared,
+    history: session_history::HistorySlot,
     history_index: usize,
     zoom: f32,
     focus: Focus,
@@ -347,7 +369,8 @@ impl App {
             &HashMap::new(),
             &HashMap::new(),
         );
-        let forms = Forms::new(&document);
+        let page_document::PageDocument { document, forms, scripting } =
+            page_document::PageDocument::new(document);
         let mut address = Editor::default();
         address.set(&location.display());
         let owned_downloads = crate::downloads::Shared::new();
@@ -357,6 +380,9 @@ impl App {
         let browsing_history = owned_history.view().expect("A fresh history authority is available.");
         let history_commands = owned_history.commands();
         Self {
+            native_page: native_page::NativePage::default(),
+            native_input: page_input::Frontend::default(),
+            native_resources: page_resource_events::Broker::default(),
             document,
             page,
             width: 1080,
@@ -422,7 +448,7 @@ impl App {
             browser_panel: None,
             password_store: None,
             password_offer: None,
-            scripting: None,
+            scripting,
             scripting_blocked: None,
             document_policy: crate::csp::PolicySet::default(),
             cookies: std::sync::Arc::new(crate::cookies::Session::default()),
@@ -437,13 +463,13 @@ impl App {
             script_epoch: 0,
             script_navigation_count: 0,
             script_navigation_since: std::time::Instant::now(),
-            history: SessionHistory::shared(HistoryEntry {
+            history: session_history::HistorySlot::Local(SessionHistory::shared(HistoryEntry {
                 location,
                 scroll: 0,
                 request: crate::http::Request::Get,
                 document: 0,
                 data: Default::default(),
-            }).expect("fixed initial session entry"),
+            }).expect("fixed initial session entry")),
             history_index: 0,
             zoom: 1.0,
             focus: Focus::Page,
@@ -467,6 +493,7 @@ impl App {
             wheel_remainder: 0,
             pending_surrogate: None,
             worker: None,
+            viewport_reflow: viewport_reflow::Scheduler::default(),
             trust: std::sync::Arc::new(crate::trust::Store::unconfigured()),
             wake: std::sync::Arc::new(|| {}),
             platform_request_scope: std::rc::Rc::new(()),
@@ -494,6 +521,10 @@ impl App {
         }
         if let Ok(location) = navigation::explicit(&path) {
             if let Ok(loaded) = loader::local_with_options(&location, self.load_options()) {
+                let initial = match self.reserve_initial_native_page() {
+                    Ok(initial) => initial,
+                    Err(error) => { self.error(error); return; }
+                };
                 self.home_location = location.clone();
                 let entry = HistoryEntry {
                     location: location.clone(),
@@ -509,10 +540,11 @@ impl App {
                         return;
                     }
                 };
-                self.history = history;
+                self.history = session_history::HistorySlot::Local(history);
                 self.history_index = 0;
-                self.commit(location, loaded, false);
-                self.apply_history_replacement();
+                if self.commit_with_worker(location, loaded, false, initial) {
+                    self.apply_history_replacement();
+                }
             }
         }
     }
@@ -661,7 +693,7 @@ impl App {
         self.set_javascript_enabled(!self.scripts_enabled);
     }
     pub fn is_loading(&self) -> bool {
-        self.pending.is_some()
+        self.native_page_busy() || self.pending.is_some()
             || self.embedded_video_loading()
             || self.dynamic_pending != 0
             || self.pending_stylesheets != 0
@@ -674,6 +706,7 @@ impl App {
                 .is_some_and(|page| page.has_host_tasks())
     }
     fn cancel_pending(&mut self) {
+        self.retire_staged_navigation();
         self.password_offer = None;
         self.suspend_media();
         if let Some(worker) = &self.worker {
@@ -684,8 +717,9 @@ impl App {
     }
     pub fn stop_loading(&mut self) {
         let was_loading=self.is_loading();
+        let interrupted=self.stop_native_page();
         self.stop_media();
-        if !was_loading {
+        if !was_loading && !interrupted {
             return;
         }
         self.cancel_script_requests();
@@ -743,6 +777,9 @@ impl App {
         link_origin: Option<Option<crate::url::HttpUrl>>,
     ) {
         // Complete only an already-finished owned document before replacement
+        if matches!(kind, NavigationKind::New | NavigationKind::History(..) | NavigationKind::Reload(_)) {
+            self.preempt_native_navigation();
+        }
         // clears its worker slot and retires the old script/resource queues.
         self.finish_ready_load_before_replacement();
         self.invalidate_platform_requests();
@@ -808,7 +845,10 @@ impl App {
         self.worker
             .as_ref()
             .unwrap()
-            .submit_request_with_options(id, location, mode, options, request);
+            .submit_viewport_request(id, location, mode, options, request, Some(loader::ViewportRequest {
+                width: self.width - 12, height: self.viewport_height(), zoom: self.zoom,
+                base_fonts: self.base_fonts.clone(),
+            }));
         if let Some((_, trace)) = self.worker.as_ref().and_then(loader::Worker::network_trace) {
             self.network = trace;
         }
@@ -818,7 +858,7 @@ impl App {
             && self.inspector.network_visible()
     }
     pub fn poll_load(&mut self) -> bool {
-        let changed = self.poll_load_once();
+        let changed = self.poll_native_page() | self.poll_load_once();
         let passwords_changed = self.poll_passwords();
         self.apply_script_scroll() || changed || passwords_changed
     }
@@ -839,6 +879,8 @@ impl App {
             || self.network_needs_tick();
         changed |= self.flush_embedded_video();
         self.last_network_revision = revision;
+        if self.native_navigation_pending() || self.native_resources_pending() || self.waiting_for_native_history() { return changed; }
+        if let Some(tail) = self.take_native_loader_tail() { return self.apply_loader_poll(tail) || changed; }
         let Some(worker) = &self.worker else {
             return changed;
         };
@@ -852,9 +894,9 @@ impl App {
 
     // Shared delivery path: handoff completion retains the ordinary resource,
     // source-ID and load-event ordering without polling unrelated script work.
-    fn apply_loader_poll(&mut self, poll: loader::Poll) -> bool {
+    fn apply_loader_poll(&mut self, mut poll: loader::Poll) -> bool {
         let mut changed = false;
-        if let Some((id, text)) = poll.progress {
+        if let Some((id, text)) = poll.progress.take() {
             if self
                 .pending
                 .as_ref()
@@ -864,7 +906,7 @@ impl App {
                 changed = true;
             }
         }
-        if let Some((id, response)) = poll.download {
+        if let Some((id, response)) = poll.download.take() {
             if self
                 .pending
                 .as_ref()
@@ -875,12 +917,20 @@ impl App {
                 changed = true;
             }
         }
-        if let Some((id, loaded)) = poll.document {
+        if let Some((id, loaded)) = poll.document.take() {
             if self
                 .pending
                 .as_ref()
                 .is_some_and(|pending| pending.id == id && !pending.committed)
             {
+                let initial = match self.reserve_initial_native_page() {
+                    Ok(initial) => initial,
+                    Err(error) => {
+                        self.error(error);
+                        self.reject_loaded_navigation(&loaded.location.display(), true);
+                        return true;
+                    }
+                };
                 let pending = self.pending.as_mut().unwrap();
                 pending.committed = true;
                 pending.location = loaded.location.clone();
@@ -902,21 +952,29 @@ impl App {
                     _ => None,
                 };
                 let destination = pending.location.display();
-                if self.finish_navigation(kind, loaded, true) {
+                let images_pending = !loaded.assembled_local;
+                let previous_epoch = self.script_epoch;
+                if self.finish_reserved_navigation(kind, loaded, images_pending, initial) {
+                    if self.native_navigation_pending() {
+                        self.pending.as_mut().unwrap().committed = false;
+                        self.hold_native_loader_tail(poll);
+                        return true;
+                    }
                     self.committed_request = Some(id);
                     self.status.push_str(" | Loading images; Esc stops");
                 } else {
-                    if let Some(pending) = &mut self.pending {
-                        pending.committed = false;
-                    }
-                    self.cancel_pending();
-                    self.address.set(&self.location.display());
-                    self.last_failed_navigation = Some(format!(
-                        "{destination}\n{}\nThe previous page is still displayed.",
-                        self.status
-                    ));
+                    self.reject_loaded_navigation(&destination, self.script_epoch == previous_epoch);
                 }
                 changed = true;
+            }
+        }
+        if self.native_page_active() {
+            if let Some((id, update)) = poll.images.take() {
+                if self.pending.as_ref().is_some_and(|p| p.id == id && p.committed) {
+                    self.enqueue_native_resource(page_resource_events::Delivery::Initial(update));
+                    self.hold_native_loader_tail(poll);
+                    return true;
+                }
             }
         }
         if let Some((id, mut update)) = poll.images {
@@ -986,10 +1044,8 @@ impl App {
                     Ok(end) if pending.committed => {
                         self.events.extend(end.events);
                         self.set_load_status(&end.notice, end.skipped);
-                        let outcome = self
-                            .scripting
-                            .as_mut()
-                            .map(|page| page.finish_loading(&mut self.document, &mut self.forms));
+                        let outcome = if self.native_page_active() { self.finish_native_page(); None }
+                            else { self.page_document_turn().finish_loading() };
                         if outcome.is_some_and(|outcome| outcome.layout_changed) {
                             self.reflow();
                             if self.view == View::Page {
@@ -1035,6 +1091,7 @@ impl App {
     }
 
     fn apply_loading_scroll(&mut self, target: Option<LoadingScroll>) {
+        if target.is_some_and(|target| self.defer_native_scroll(target)) { return; }
         match target {
             Some(LoadingScroll::Offset(scroll)) => {
                 self.set_scroll(scroll.clamp(0, self.max_scroll()));
@@ -1045,6 +1102,7 @@ impl App {
     }
 
     fn user_changed_loading_position(&mut self) {
+        self.discard_deferred_native_scroll();
         if let Some(pending) = &mut self.pending {
             pending.scroll_target = None;
         }
@@ -1092,10 +1150,12 @@ impl App {
         {
             return None;
         }
-        self.scripting.as_ref()?.next_timer_deadline()
+        if self.native_page_active() { self.native_timer_deadline() }
+        else { self.scripting.as_ref()?.next_timer_deadline() }
     }
 
     pub fn poll_script_timer(&mut self) -> bool {
+        if self.native_page_active() { return self.dispatch_native_timer(); }
         self.inspector.invalidate();
         if self.process_script_requests() {
             return true;
@@ -1103,11 +1163,7 @@ impl App {
         if self.next_script_timer().is_none() {
             return false;
         }
-        let Some(outcome) = self
-            .scripting
-            .as_mut()
-            .and_then(|page| page.poll_timer(&mut self.document, &mut self.forms))
-        else {
+        let Some(outcome) = self.page_document_turn().poll_timer() else {
             return false;
         };
         if outcome.layout_changed {
@@ -1148,6 +1204,9 @@ impl App {
             }
         }
         if self.select_popup.is_some_and(|popup| {
+            if self.native_page_active() {
+                return self.native_page_frame().is_some_and(|f| f.picker.as_ref().is_none_or(|p|p.node!=popup.node));
+            }
             self.focus != Focus::Control(popup.node)
                 || self
                     .forms
@@ -1196,89 +1255,64 @@ impl App {
             }
         }
     }
+    fn reject_loaded_navigation(&mut self, destination: &str, retained: bool) {
+        if let Some(pending) = &mut self.pending { pending.committed = false; }
+        self.cancel_pending();
+        self.address.set(&self.location.display());
+        let display = if retained { "The previous page is still displayed." }
+                      else { "The document could not start." };
+        self.last_failed_navigation = Some(format!("{destination}\n{}\n{display}", self.status));
+    }
+
     fn finish_navigation(
         &mut self,
         kind: NavigationKind,
         loaded: Loaded,
         images_pending: bool,
     ) -> bool {
+        let initial = match self.reserve_initial_native_page() {
+            Ok(initial) => initial,
+            Err(error) => { self.error(error); return false; }
+        };
+        self.finish_reserved_navigation(kind, loaded, images_pending, initial)
+    }
+
+    fn finish_reserved_navigation(&mut self, kind: NavigationKind, loaded: Loaded, images_pending: bool,
+        initial: Option<native_page::InitialPageWorker>) -> bool {
+        if self.native_page_active() { return self.stage_native_navigation(kind, loaded, images_pending); }
         self.apply_history_replacement();
         self.save_scroll();
         let location = loaded.location.clone();
         let same = self.location == location && self.current_request == loaded.request;
-        let index = match kind {
-            NavigationKind::History(index, _) => index,
-            _ => self.history_index,
+        let Some(local) = self.history.local() else {
+            self.error("The loaded document requires its page worker navigation commit.".into());
+            return false;
         };
-        let restore = !loaded.document_redirected
-            && matches!(
-                kind,
-                NavigationKind::Reload(_) | NavigationKind::History(_, _)
-            );
-        let previous_document = if restore {
-            self.history
-                .borrow()
-                .entry(index)
-                .map(|entry| entry.document)
-        } else {
-            None
-        };
-        let data = if restore {
-            let copied = self
-                .history
-                .borrow()
-                .entry(index)
-                .map(|entry| entry.data.try_copy())
-                .transpose();
-            match copied {
-                Ok(data) => data.unwrap_or_default(),
-                Err(error) => {
-                    self.error(error);
-                    return false;
-                }
-            }
-        } else {
-            Default::default()
-        };
-        let request = match crate::session_history::copy_request(&loaded.request) {
-            Ok(request) => request,
+        let result = page_worker_history::commit_document(
+            &mut local.borrow_mut(), kind, &location, &loaded.request,
+            loaded.document_redirected, self.script_epoch.wrapping_add(1), same, None,
+        );
+        let previous_document = match result {
+            Ok(previous) => previous,
             Err(error) => {
                 self.error(error);
                 return false;
             }
         };
-        let append = !same && matches!(kind, NavigationKind::New | NavigationKind::ScriptNew);
-        let entry = HistoryEntry {
-            location: location.clone(),
-            scroll: 0,
-            request,
-            document: self.script_epoch.wrapping_add(1),
-            data,
-        };
-        let result = {
-            let mut history = self.history.borrow_mut();
-            history
-                .prepare_at(entry, !append, index)
-                .and_then(|change| history.commit(change))
-        };
-        if let Err(error) = result {
-            self.error(error);
-            return false;
-        }
-        self.history_index = self.history.borrow().index();
-        self.commit(location, loaded, images_pending);
-        self.history_index = self.history.borrow().index();
+        self.history_index = local.borrow().index();
+        if !self.commit_with_worker(location, loaded, images_pending, initial) { return false; }
+        if let Some(local) = self.history.local() { self.history_index = local.borrow().index(); }
         match kind {
             NavigationKind::Reload(scroll) | NavigationKind::History(_, scroll) => {
-                self.set_scroll(scroll.clamp(0, self.max_scroll()))
+                self.apply_loading_scroll(Some(LoadingScroll::Offset(scroll)))
             }
             NavigationKind::ScriptReplace(Some(scroll)) => {
-                self.set_scroll(scroll.clamp(0, self.max_scroll()))
+                self.apply_loading_scroll(Some(LoadingScroll::Offset(scroll)))
             }
             _ => {}
         }
-        if let Some(previous) = previous_document {
-            let result = self.history.borrow_mut().retag_document(
+        if let (Some(previous), Some(local)) = (previous_document, self.history.local()) {
+            let result = local.borrow_mut().retag_document(
                 previous,
                 self.script_epoch,
                 &self.location,
@@ -1329,7 +1363,7 @@ impl App {
         } else {
             self.page_scroll
         };
-        if self.location.url.is_some() || crate::media::is_local_media(&self.location) {
+        if self.native_page.enabled() || self.location.url.is_some() || crate::media::is_local_media(&self.location) {
             if self.current_request.is_post() {
                 self.ask_resubmission(
                     self.location.clone(),
@@ -1353,7 +1387,8 @@ impl App {
         } else {
             self.page_scroll
         };
-        let result = self.history.borrow_mut().set_scroll(scroll);
+        let Some(local) = self.history.local() else { return; };
+        let result = local.borrow_mut().set_scroll(scroll);
         if let Err(error) = result {
             self.error(error);
         }
@@ -1465,7 +1500,7 @@ impl App {
                 Some(LoadingScroll::Fragment)
             };
         }
-        if !same_document && (location.url.is_some() || crate::media::is_local_media(&location)) {
+        if !same_document && (self.native_page.enabled() || location.url.is_some() || crate::media::is_local_media(&location)) {
             self.start_network_request_with_link_origin(
                 location,
                 if replace {
@@ -1498,6 +1533,7 @@ impl App {
             return;
         }
         self.last_failed_navigation = None;
+        if self.route_native_fragment(&location, replace) { return; }
         self.save_scroll();
         let same = self.location == location;
         if !same {
@@ -1508,13 +1544,17 @@ impl App {
                 document: self.script_epoch,
                 data: Default::default(),
             };
-            let result = self.history.borrow_mut().update(entry, replace);
+            let Some(local) = self.history.local() else { return; };
+            let result = local.borrow_mut().update(entry, replace);
             if let Err(error) = result {
                 self.error(error);
                 return;
             }
-            self.history_index = self.history.borrow().index();
+            self.history_index = local.borrow().index();
         }
+        self.display_fragment(location);
+    }
+    fn display_fragment(&mut self, location: Location) {
         self.location = location;
         if let Some(page) = &mut self.scripting {
             page.set_location(&self.location);
@@ -1538,50 +1578,33 @@ impl App {
         self.jump_fragment();
         self.apply_history_replacement();
     }
-    fn navigation_history_index(&self) -> usize {
-        match self
-            .pending
-            .as_ref()
-            .filter(|pending| !pending.committed)
-            .map(|pending| pending.kind)
-        {
-            Some(NavigationKind::History(index, _)) => index,
-            _ => self.history_index,
+    fn history_move(&mut self, delta: isize) {
+        if let Some(selection) = self.history_controls().select(delta) {
+            self.apply_history_traversal(selection);
+        } else {
+            self.invalidate_platform_requests();
+            self.apply_history_replacement();
         }
     }
-    fn history_move(&mut self, delta: isize) {
+
+    fn apply_history_traversal(&mut self, selection: crate::session_history::Traversal) {
+        if self.route_worker_history_selection(selection) { return; }
+        let view = self.history_controls();
+        let Some(local) = self.history.local() else { return; };
+        let Some(target) = local.borrow().traversal_target(selection, view).transpose() else {
+            return;
+        };
         self.invalidate_platform_requests();
         self.apply_history_replacement();
-        let index = self.navigation_history_index() as isize + delta;
-        if index < 0 || index >= self.history.borrow().len() as isize {
-            return;
-        }
-        let index = index as usize;
-        let (location, scroll, document, request) = {
-            let history = self.history.borrow();
-            let entry = history.entry(index).unwrap();
-            (
-                entry.location.clone(),
-                entry.scroll,
-                entry.document,
-                crate::session_history::copy_request(&entry.request),
-            )
-        };
-        let request = match request {
-            Ok(request) => request,
+        let target = match target {
+            Ok(target) => target,
             Err(error) => {
                 self.error(error);
                 return;
             }
         };
-        let compatible = match (&location.url, &self.location.url) {
-            (Some(old), Some(current)) => old.same_origin(current),
-            (None, None) => {
-                location.path == self.location.path && location.root == self.location.root
-            }
-            _ => false,
-        };
-        let same_document = document == self.script_epoch && compatible;
+        let same_document = target.is_same_document(self.script_epoch, &self.location);
+        let crate::session_history::TraversalTarget { index, location, request, scroll, .. } = target;
         let keep_images = same_document
             && self
                 .pending
@@ -1595,7 +1618,8 @@ impl App {
         }
         if same_document {
             self.save_scroll();
-            let result = self.history.borrow_mut().traverse(index);
+            let Some(local) = self.history.local() else { return; };
+            let result = local.borrow_mut().traverse(index);
             if let Err(error) = result {
                 self.error(error);
                 return;
@@ -1624,7 +1648,11 @@ impl App {
             self.failed = false;
             return;
         }
-        if location.url.is_some() || crate::media::is_local_media(&location) {
+        self.open_history_destination(index, location, request, scroll);
+    }
+
+    fn open_history_destination(&mut self, index: usize, location: Location, request: crate::http::Request, scroll: i32) {
+        if self.native_page.enabled() || location.url.is_some() || crate::media::is_local_media(&location) {
             if request.is_post() {
                 self.ask_resubmission(
                     location,
@@ -1655,7 +1683,13 @@ impl App {
             Err(e) => self.error(e),
         }
     }
-    fn commit(&mut self,location:Location,loaded:Loaded,images_pending:bool){
+    // Later worker-owned history admission already reserved the document owner.
+    fn commit(&mut self, location: Location, loaded: Loaded, images_pending: bool) -> bool {
+        self.commit_with_worker(location, loaded, images_pending, None)
+    }
+
+    fn commit_with_worker(&mut self, location: Location, loaded: Loaded, images_pending: bool,
+        reserved: Option<native_page::InitialPageWorker>) -> bool {
         self.invalidate_platform_requests();
         self.hide_passwords();
         self.cancel_embedded_video();
@@ -1671,17 +1705,23 @@ impl App {
         self.inspector.navigation(&scripts);
         self.scripting_blocked = loaded.scripting_blocked;
         self.document_policy = loaded.csp.clone();
-        self.scripting = None;
         self.base_location = loaded.base;
         self.base_is_document_url = loaded.base_is_document_url;
         self.inline_svg_sources.clear();
-        self.document = loaded.document;
-        self.stylesheet_cache = None;
+        self.stylesheet_cache = loaded.stylesheet_cache.map(|prepared| prepared.into_cache());
         // The viewport may have changed since loading began. Startup scripts
         // can synchronously request styles before the first reflow.
-        self.document.media_environment = Some(self.css_media_environment());
-        self.document.scripting_enabled = self.scripts_enabled && self.scripting_blocked.is_none();
-        self.forms = Forms::new(&self.document);
+        let mut document = loaded.document;
+        document.media_environment = Some(self.css_media_environment());
+        document.scripting_enabled = self.scripts_enabled && self.scripting_blocked.is_none();
+        let native_owner = self.native_page.enabled();
+        let (installed, mut initial) = if native_owner {
+            (page_document::PageDocument { document, forms: Forms::default(), scripting: None }, None)
+        } else { match loaded.initial_viewport.and_then(|ready| ready.into_parts(document.scripting_enabled)) {
+            Some((forms, viewport)) => (page_document::PageDocument { document, forms, scripting: None }, Some(viewport)),
+            None => (page_document::PageDocument::new(document), None),
+        }};
+        self.page_document_turn().install(installed);
         self.raw = loaded.raw;
         self.styles = loaded.styles;
         self.style_bases = loaded.style_bases;
@@ -1709,7 +1749,7 @@ impl App {
         self.source = location.path.clone();
         self.location = location;
         self.prepare_embedded_video();
-        self.remember_visit();
+        if !native_owner { self.remember_visit(); }
         self.close_bookmark_popup();
         self.view = View::Page;
         self.alternate = None;
@@ -1724,38 +1764,42 @@ impl App {
         self.address.set(&self.location.display());
         self.set_load_status(&loaded.notice, loaded.skipped);
         self.failed = false;
+        if native_owner {
+            let context = self.page_startup(loaded.document_timing, loaded.image_sources, images_pending).into_owned();
+            if let Err(error) = self.install_native_page(context, scripts, loaded.csp, images_pending, reserved) {
+                // Keep even an unexpected startup-channel failure from exposing
+                // the incoming document to standalone synchronous reflow.
+                self.fail_native_install(error);
+                return false;
+            }
+            self.remember_visit();
+            if self.profile.data().settings.visited_color.is_some() || self.profile.data().settings.link_color.is_some() {
+                self.request_native_presentation();
+            }
+            return true;
+        }
         if self.document.scripting_enabled {
             let mut page = crate::scripting::Page::new();
-            page.set_background_pending(false);
-            page.set_navigation_timing(loaded.document_timing);
-            page.set_embedded_video(self.embedded_video_snapshot());
-            page.set_location(&self.location);
-            page.set_cookie_session(self.cookies.clone());
-            page.set_resource_base(&self.base_location);
-            page.attach_session_history(self.history.clone(),self.script_epoch,self.base_is_document_url);
-            page.set_stylesheet_sources(&self.document,&self.styles);
-            page.set_initial_images(loaded.image_sources, &self.images, images_pending && self.images_enabled, self.images_enabled);
-            page.set_geometry(crate::script_geometry::Geometry::new(
-                self.width - 12,
-                self.viewport_height(),
-                self.zoom,
-                &self.styles,
-                inline_svg::natural_sizes(&self.images,&self.image_densities,&self.inline_svg_sources),
-                &self.fonts,
-            ).with_limits(self.geometry_limits));
+            let Some(local) = self.history.local() else {
+                self.error("Page startup requires the active document owner.".into());
+                return false;
+            };
+            self.page_startup(loaded.document_timing, loaded.image_sources, images_pending)
+                .bind(&mut page, &self.document, local);
             // Startup scripts and DOMContentLoaded can select CSS images too.
             // Commit their real resource plan before the window-load checkpoint.
-            page.start_before_load(&mut self.document, &mut self.forms, &scripts, &loaded.csp);
-            self.scripting = Some(page);
+            let outcome = self.page_document_turn().start_before_load(page, &scripts, &loaded.csp);
+            if outcome.layout_changed { initial = None; }
         }
-        self.reflow();
+        self.reflow_with_initial(initial);
         if !images_pending {
-            let outcome = self.scripting.as_mut().map(|page| page.finish_loading(&mut self.document, &mut self.forms));
+            let outcome = self.page_document_turn().finish_loading();
             if outcome.is_some_and(|outcome| outcome.layout_changed) { self.reflow(); }
         }
         self.jump_fragment();
         self.show_script_errors();
         self.flush_embedded_video();
+        true
     }
     fn set_load_status(&mut self, notice: &str, skipped: usize) {
         self.status = if skipped == 0 {
@@ -1782,11 +1826,15 @@ impl App {
         }
     }
     fn jump_fragment(&mut self) {
+        if !self.location.fragment.is_empty() && self.defer_native_scroll(LoadingScroll::Fragment) { return; }
         let fragment = &self.location.fragment;
-        if fragment.is_empty() || self.page.anchor_is_fixed(fragment) {
+        let layout = if self.view == View::Page {
+            self.native_page_frame().map(|frame| &frame.viewport).unwrap_or(&self.page)
+        } else { &self.page };
+        if fragment.is_empty() || layout.anchor_is_fixed(fragment) {
             return;
         }
-        if let Some((_, y)) = self.page.anchors.iter().find(|(id, _)| id == fragment) {
+        if let Some((_, y)) = layout.anchors.iter().find(|(id, _)| id == fragment) {
             self.set_scroll((*y - 12).clamp(0, self.max_scroll()));
         } else if fragment.eq_ignore_ascii_case("top") {
             self.set_scroll(0);
@@ -1795,6 +1843,14 @@ impl App {
         }
     }
     fn reflow(&mut self) {
+        self.reflow_with_initial(None);
+    }
+    fn reflow_with_initial(&mut self, initial: Option<loader::PreparedViewport>) {
+        if self.native_page_active() {
+            self.request_native_presentation();
+            return;
+        }
+        self.viewport_reflow.retire();
         self.sync_native_focus_css();
         let svg_started=std::time::Instant::now();
         let environment=Some(self.css_media_environment());
@@ -1805,6 +1861,9 @@ impl App {
         if let Some(report)=&mut self.alternate {report.media_environment=environment;}
         self.inspector.invalidate();
         self.select_popup = None;
+        let prepared = initial
+            .filter(|_| svg_complete && self.inline_svg_sources.is_empty() && self.images.is_empty())
+            .and_then(|ready| ready.take_for(self.width - 12, self.viewport_height(), self.zoom, &self.base_fonts, &self.document));
         self.page = if let Some(doc) = &self.alternate {
             layout::build_viewport_with_fonts(
                 doc,
@@ -1816,6 +1875,8 @@ impl App {
                 None,
                 &self.base_fonts,
             )
+        } else if let Some(viewport) = prepared {
+            layout::Layout::from_parts(viewport, self.stylesheet_cache.clone())
         } else {
             let sizes = inline_svg::natural_sizes(&self.images,&self.image_densities,&self.inline_svg_sources);
             let checked = |node| {
@@ -1837,6 +1898,10 @@ impl App {
                 self.stylesheet_cache.as_ref(),
             )
         };
+        self.finish_viewport_reflow(svg_started, svg_complete, previous_svg_error);
+    }
+
+    fn finish_viewport_reflow(&mut self, svg_started: std::time::Instant, svg_complete: bool, previous_svg_error: bool) {
         if self.alternate.is_none() {
             self.stylesheet_cache = self.page.stylesheet_cache.clone();
             let viewports_complete=self.sync_inline_svg_viewports(svg_started);
@@ -1877,16 +1942,23 @@ impl App {
         self.width = width;
         self.height = height;
         self.keep_menu_selection_visible();
+        let mut deferred = false;
         if changed {
             self.chrome.hover = None;
             self.chrome.pressed = None;
             if self.chrome.focus.is_some_and(|action| self.chrome_rect(action).is_none()) {
                 self.focus_chrome(chrome::ChromeAction::Menu);
             }
-            self.reflow();
-            self.process_responsive_images();
+            if self.native_page_active() && self.view == View::Page {
+                self.request_native_presentation();
+                deferred = true;
+            } else {
+                deferred = self.schedule_viewport_reflow();
+                if !deferred { self.reflow(); }
+                self.process_responsive_images();
+            }
         }
-        self.set_scroll(self.scroll.clamp(0, self.max_scroll()));
+        if !deferred { self.set_scroll(self.scroll.clamp(0, self.max_scroll())); }
         self.sync_editors();
         self.inspector_sync_editor();
     }
@@ -1914,6 +1986,10 @@ impl App {
         (self.content_bottom() - self.content_top()).max(1)
     }
     pub fn max_scroll(&self) -> i32 {
+        if self.native_page_active() {
+            return self.native_page_frame().map_or(self.scroll.max(0), |frame|
+                (frame.viewport.height - self.viewport_height()).max(0));
+        }
         (self.page.height - self.viewport_height()).max(0)
     }
     fn apply_script_scroll(&mut self) -> bool {
@@ -1942,6 +2018,7 @@ impl App {
             page.set_geometry_scroll(if self.view == View::Page { self.scroll } else { self.page_scroll });
         }
         if moved{self.refresh_native_hover();}
+        if moved && self.native_page_active() { self.request_native_presentation(); }
     }
     pub fn scroll_by(&mut self, delta: i32) {
         self.user_changed_loading_position();
@@ -1969,12 +2046,7 @@ impl App {
             return;
         }
         if let (Some(popup), Some(bounds)) = (self.select_popup, self.select_popup_box()) {
-            let rows = self.forms.controls[&popup.node]
-                .select
-                .as_ref()
-                .unwrap()
-                .rows
-                .len();
+            let rows = self.select_row_count(popup.node);
             let popup = self.select_popup.as_mut().unwrap();
             popup.wheel_remainder = popup.wheel_remainder.saturating_add(delta);
             let steps = popup.wheel_remainder / 120;
@@ -1983,6 +2055,7 @@ impl App {
                 .saturating_sub(steps.saturating_mul(3))
                 .clamp(0, rows.saturating_sub(bounds.visible) as i32)
                 as usize;
+            if self.native_page_active() { self.request_native_presentation(); }
             return;
         }
         self.wheel_remainder = self
@@ -2016,6 +2089,10 @@ impl App {
         self.toggle_view(View::Resources);
     }
     fn script_activity(&self) -> String {
+        if self.native_page_active() {
+            return self.native_page_frame().and_then(|frame| frame.script_report.clone())
+                .unwrap_or_else(|| "Awaiting a completed document activity snapshot.".into());
+        }
         if !self.scripts_enabled {
             "JavaScript is OFF. Ctrl+J enables it and reloads the page.".to_owned()
         } else if let Some(reason) = &self.scripting_blocked {
@@ -2071,22 +2148,16 @@ impl App {
         self.set_scroll(0);
         self.focus = Focus::Page;
         self.menu = false;
-        self.alternate = match view {
-            View::Page => None,
-            View::Source => Some(html::parse(&format!("<title>Page source</title><style>body {{ margin: 24px; }} pre {{ font-size: 14px; white-space: pre-wrap; }}</style><body><h1>Page source</h1><p>Ctrl+U returns to the page. Ctrl+F searches this view.</p><pre>{}</pre></body>", escape(&self.raw)))),
-            View::Resources => {
-                let scripting = self.script_activity();
-                Some(html::parse(&format!(
-                    "<title>Resource activity</title><style>body {{ margin: 24px; }} pre {{ font-size: 14px; white-space: pre-wrap; }}</style><body><h1>Resource activity</h1><p>Ctrl+I returns to the page. The document list belongs to the page still displayed.</p><pre>TRUST FILE: {}\n\nLAST FAILED NAVIGATION: {}\n\nDOCUMENT: {}\nCONTENT ROOT / ORIGIN: {}\n\n{}</pre><h2>JavaScript</h2><pre>{}</pre><p>Ctrl+J toggles scripting and reloads the page. The first language and DOM subset is limited; unsupported syntax and APIs are reported above.</p></body>",
-                    escape(self.trust.description()),
-                    escape(self.last_failed_navigation.as_deref().unwrap_or("None")),
-                    escape(&self.location.display()),
-                    escape(&self.location.root.as_ref().map(|p| p.display().to_string()).or_else(|| self.location.url.as_ref().map(|u| format!("{}://{}", if u.secure { "https" } else { "http" }, u.host_header()))).unwrap_or_else(|| "bundled".to_owned())),
-                    escape(&format!("{}\n{}", self.events.join("\n\n"), self.opacity_paint_report())),
-                    escape(&scripting),
-                )))
-            },
-        };
+        if self.native_page_active() {
+            self.alternate = None;
+            self.scroll = if view == View::Page { self.page_scroll } else { 0 };
+            self.request_native_presentation();
+            return;
+        }
+        self.alternate = self.alternate_input(view).map(|input| {
+            let scripting = if view == View::Resources { self.script_activity() } else { String::new() };
+            html::parse(&input.markup(&scripting))
+        });
         self.reflow();
         if view == View::Page {
             self.set_scroll(self.page_scroll.clamp(0, self.max_scroll()));
@@ -2247,44 +2318,12 @@ impl App {
         }
     }
     fn tab_focus(&mut self, previous: bool) {
-        let mut candidates: Vec<_> = if self.view == View::Page {
-            self.page
-                .controls
-                .iter()
-                .filter_map(|rect| {
-                    self.forms
-                        .controls
-                        .get(&rect.node)
-                        .filter(|c| c.focusable() && c.tab_index >= 0)
-                        .map(|c| {
-                            (
-                                if c.tab_index > 0 {
-                                    (0, c.tab_index)
-                                } else {
-                                    (1, 0)
-                                },
-                                rect.node,
-                            )
-                        })
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-        candidates.sort_unstable();
-        let index = if let Focus::Control(node) = self.focus {
-            candidates.iter().position(|(_, id)| *id == node)
-        } else {
-            None
-        };
-        let next = match index {
-            Some(index) if previous => index.checked_sub(1),
-            Some(index) => (index + 1 < candidates.len()).then_some(index + 1),
-            None if previous => candidates.len().checked_sub(1),
-            None => (!candidates.is_empty()).then_some(0),
-        };
-        if let Some(index) = next {
-            self.focus_control(candidates[index].1);
+        let current = match self.focus { Focus::Control(node) => Some(node), _ => None };
+        let next = (self.view == View::Page).then(|| {
+            page_input::FocusOrder::capture(&self.forms, &self.page).next_node(current, previous)
+        }).flatten();
+        if let Some(node) = next {
+            self.focus_control(node);
         } else {
             self.focus_address();
         }
@@ -2481,102 +2520,16 @@ impl App {
         Some((css_x as i32, css_y as i32))
     }
     fn select_popup_box(&self) -> Option<SelectPopupBox> {
-        let popup = self.select_popup?;
-        if self.view != View::Page || self.focus != Focus::Control(popup.node) {
-            return None;
-        }
-        let control = self.forms.controls.get(&popup.node)?;
-        if control.disabled {
-            return None;
-        }
-        let state = control.select.as_ref()?;
-        if state.rows.is_empty() {
-            return None;
-        }
-        let rect = self
-            .page
-            .controls
-            .iter()
-            .find(|rect| rect.node == popup.node)?;
-        let row_height = rect
-            .text_font
-            .as_ref()
-            .map_or((GLYPH_HEIGHT + 6) * rect.scale, |font| font.height() + 12);
-        let top = self.content_top();
-        let bottom = self.content_bottom();
-        if bottom <= top {
-            return None;
-        }
-        let raw_top = rect.y + top - self.scroll;
-        let control_top = raw_top.clamp(top, bottom);
-        let control_bottom = raw_top.saturating_add(rect.height).clamp(top, bottom);
-        let above = (control_top - top).max(0).min(self.viewport_height());
-        let below = (bottom - control_bottom).max(0).min(self.viewport_height());
-        let wanted = (state.rows.len().min(12) as i32 * row_height) + 2;
-        let upward = below < wanted && above > below;
-        let space = if upward { above } else { below };
-        let visible = ((space - 2).max(0) / row_height).min(12) as usize;
-        let visible = visible.min(state.rows.len());
-        if visible == 0 {
-            return None;
-        }
-        let widest = state
-            .rows
-            .iter()
-            .map(|row| match row {
-                SelectRow::Group { label, .. } => label.chars().count(),
-                SelectRow::Option(index) => {
-                    state.options[*index].label.chars().count()
-                        + usize::from(state.options[*index].group.is_some()) * 2
-                }
-            })
-            .max()
-            .unwrap_or(0)
-            .min(256) as i32;
-        let widest = rect
-            .text_font
-            .as_ref()
-            .map_or(widest * GLYPH_ADVANCE * rect.scale, |font| {
-                state
-                    .rows
-                    .iter()
-                    .map(|row| match row {
-                        SelectRow::Group { label, .. } => {
-                            font.measure(&label.chars().take(256).collect::<String>())
-                        }
-                        SelectRow::Option(index) => {
-                            let option = &state.options[*index];
-                            font.measure(&option.label.chars().take(256).collect::<String>())
-                                + if option.group.is_some() {
-                                    font.measure("  ")
-                                } else {
-                                    0
-                                }
-                        }
-                    })
-                    .max()
-                    .unwrap_or(0)
-            });
-        let width = (widest + 28).max(rect.width).min((self.width - 8).max(1));
-        let height = visible as i32 * row_height + 2;
-        let x = rect.x.clamp(0, (self.width - width).max(0));
-        let y = if upward {
-            control_top - height
-        } else {
-            control_bottom
-        };
-        Some(SelectPopupBox {
-            x,
-            y,
-            width,
-            height,
-            row_height,
-            visible,
-            scale: rect.scale,
-        })
+        if self.native_page_active(){return self.native_picker(self.select_popup?.node).map(|p|p.bounds);}
+        page_presentation::PopupSurface::from_app(self).bounds()
     }
 
+    fn select_row_count(&self,node:usize)->usize {
+        if self.native_page_active(){return self.native_picker(node).map_or(0,|p|p.rows.len());}
+        self.forms.controls.get(&node).and_then(|c|c.select.as_ref()).map_or(0,|s|s.rows.len())
+    }
     fn select_row_option(&self, node: usize, row: usize) -> Option<usize> {
+        if self.native_page_active(){return self.native_picker(node)?.rows.get(row)?.map(|(index,_)|index);}
         let state = self.forms.controls.get(&node)?.select.as_ref()?;
         let SelectRow::Option(index) = *state.rows.get(row)? else {
             return None;
@@ -2628,6 +2581,7 @@ impl App {
         let Some(bounds) = self.select_popup_box() else {
             return;
         };
+        let count=self.select_popup.map_or(0,|p|self.select_row_count(p.node));
         let Some(popup) = &mut self.select_popup else {
             return;
         };
@@ -2639,12 +2593,6 @@ impl App {
                 popup.first = row + 1 - bounds.visible;
             }
         }
-        let count = self.forms.controls[&popup.node]
-            .select
-            .as_ref()
-            .unwrap()
-            .rows
-            .len();
         popup.first = popup.first.min(count.saturating_sub(bounds.visible));
     }
 
@@ -2652,8 +2600,7 @@ impl App {
         let Some(popup) = self.select_popup else {
             return;
         };
-        let state = self.forms.controls[&popup.node].select.as_ref().unwrap();
-        let rows = state.rows.len();
+        let rows = self.select_row_count(popup.node);
         let candidate = if forward {
             let start = if edge {
                 0
@@ -2678,6 +2625,12 @@ impl App {
     }
 
     fn choose_select(&mut self, node: usize, index: usize) {
+        if self.native_choose_option(node,index){
+            self.select_popup=None;
+            self.drag=Drag::None;
+            self.request_native_presentation();
+            return;
+        }
         self.select_popup = None;
         self.drag = Drag::None;
         if self.forms.select_option(node, index).unwrap_or(false) {
@@ -2718,121 +2671,6 @@ impl App {
         }
     }
 
-    fn draw_select_popup(&self, canvas: &mut Canvas) {
-        let (Some(popup), Some(bounds)) = (self.select_popup, self.select_popup_box()) else {
-            return;
-        };
-        let state = self.forms.controls[&popup.node].select.as_ref().unwrap();
-        let font = self
-            .page
-            .controls
-            .iter()
-            .find(|rect| rect.node == popup.node)
-            .and_then(|rect| rect.text_font.as_ref());
-        canvas.set_clip(Some(crate::paint::ClipRect::new(
-            0,
-            self.content_top(),
-            self.width,
-            self.viewport_height(),
-        )));
-        canvas.fill_rect(bounds.x, bounds.y, bounds.width, bounds.height, 0x526d80);
-        canvas.fill_rect(
-            bounds.x + 1,
-            bounds.y + 1,
-            bounds.width - 2,
-            bounds.height - 2,
-            0xffffff,
-        );
-        for (visible, row) in state
-            .rows
-            .iter()
-            .enumerate()
-            .skip(popup.first)
-            .take(bounds.visible)
-        {
-            let y = bounds.y + 1 + (visible - popup.first) as i32 * bounds.row_height;
-            let (label, disabled, grouped) = match row {
-                SelectRow::Group { node, label } => {
-                    canvas.fill_rect(
-                        bounds.x + 1,
-                        y,
-                        bounds.width - 2,
-                        bounds.row_height,
-                        0xe7edf1,
-                    );
-                    (
-                        label.as_str(),
-                        self.document.attr(*node, "disabled").is_some(),
-                        false,
-                    )
-                }
-                SelectRow::Option(index) => {
-                    let option = &state.options[*index];
-                    if popup.highlighted == Some(visible) && !option.disabled {
-                        canvas.fill_rect(
-                            bounds.x + 1,
-                            y,
-                            bounds.width - 2,
-                            bounds.row_height,
-                            0xc4e2f5,
-                        );
-                    }
-                    (
-                        option.label.as_str(),
-                        option.disabled,
-                        option.group.is_some(),
-                    )
-                }
-            };
-            if let Some(font) = font {
-                let indent = if grouped { font.measure("  ") } else { 0 };
-                let label = font.fit(label, (bounds.width - 20 - indent).max(0));
-                let shape = font.shape(&label);
-                shape.draw(
-                    canvas,
-                    bounds.x + 7 + indent,
-                    y + (bounds.row_height - shape.height()) / 2,
-                    if disabled { 0x89929a } else { 0x26364a },
-                );
-                continue;
-            }
-            let indent = if grouped {
-                2 * GLYPH_ADVANCE * bounds.scale
-            } else {
-                0
-            };
-            let cells =
-                ((bounds.width - 20 - indent) / (GLYPH_ADVANCE * bounds.scale)).max(0) as usize;
-            canvas.text(
-                bounds.x + 7 + indent,
-                y + (bounds.row_height - GLYPH_HEIGHT * bounds.scale) / 2,
-                &fit_text(label, cells),
-                bounds.scale,
-                if disabled { 0x89929a } else { 0x26364a },
-            );
-        }
-        if state.rows.len() > bounds.visible && bounds.width >= 12 {
-            let track = bounds.height - 4;
-            let thumb = (track * bounds.visible as i32 / state.rows.len() as i32).max(4);
-            let offset = (track - thumb) * popup.first as i32
-                / state.rows.len().saturating_sub(bounds.visible).max(1) as i32;
-            canvas.fill_rect(
-                bounds.x + bounds.width - 6,
-                bounds.y + 2,
-                4,
-                track,
-                0xe7edf1,
-            );
-            canvas.fill_rect(
-                bounds.x + bounds.width - 6,
-                bounds.y + 2 + offset,
-                4,
-                thumb,
-                0x849aaa,
-            );
-        }
-        canvas.set_clip(None);
-    }
     fn script_begin_job(&mut self) {
         self.inspector.invalidate();
         if let Some(page) = &mut self.scripting {
@@ -2904,6 +2742,10 @@ impl App {
         } else {
             None
         }
+    }
+    #[cfg(all(test, windows))]
+    pub(crate) fn native_test_address_focused(&self) -> bool {
+        self.focus == Focus::Address
     }
     fn focus_address(&mut self) {
         self.invalidate_platform_requests();
@@ -3114,6 +2956,11 @@ impl App {
             0x1b => {
                 if self.is_loading() {
                     self.stop_loading();
+                    if self.native_page_active() && self.focus == Focus::Address {
+                        self.focus = Focus::Page;
+                        self.address.set(&self.location.display());
+                        self.sync_ui_editors();
+                    }
                     return PlatformAction::None;
                 }
                 if self.menu {
@@ -3207,6 +3054,7 @@ impl App {
     }
     pub fn text_input(&mut self, ch: char) {
         self.invalidate_platform_requests();
+        if self.submit_native_character(None,ch) { return; }
         if self.downloads_open() || self.bookmark_popup_open() {
             return;
         }
@@ -3235,6 +3083,7 @@ impl App {
     }
     pub fn utf16_input(&mut self, unit: u16) {
         self.invalidate_platform_requests();
+        if self.native_input_focused() { self.pending_surrogate = None; return; }
         if (0xd800..=0xdbff).contains(&unit) {
             self.pending_surrogate = Some(unit);
             return;
@@ -3312,55 +3161,21 @@ impl App {
         }
     }
     fn update_find(&mut self, reveal: bool) {
+        if self.native_page_active() { self.native_find_update(reveal, true); return; }
         self.matches.clear();
         self.match_index = 0;
         let needle = self.find.text().to_ascii_lowercase();
         if !self.find_open || needle.is_empty() {
             return;
         }
-        let mut text = String::new();
-        let mut spans = Vec::new();
-        for (i, run) in self.page.runs.iter().enumerate() {
-            if i > 0 && !run.separator_before.is_empty() {
-                text.push(' ');
-            }
-            let start = text.len();
-            text.push_str(&run.text);
-            spans.push((start, text.len(), i));
-            if text.len() > 2 * 1024 * 1024 {
-                break;
-            }
-        }
-        let lower = text.to_ascii_lowercase();
-        for (start, value) in lower.match_indices(&needle).take(2000) {
-            let end = start + value.len();
-            let a = spans.partition_point(|(_, b, _)| *b <= start);
-            let b = spans
-                .partition_point(|(a, _, _)| *a < end)
-                .saturating_sub(1);
-            if a >= spans.len() || b < a {
-                continue;
-            }
-            let (as_, ae, arun) = spans[a];
-            let (bs, be, brun) = spans[b];
-            let aoffset = text[as_..start.clamp(as_, ae)].chars().count();
-            let boffset = text[bs..end.clamp(bs, be)].chars().count();
-            self.matches.push(Selection {
-                start: TextPoint {
-                    run: arun,
-                    offset: aoffset,
-                },
-                end: TextPoint {
-                    run: brun,
-                    offset: boffset,
-                },
-            });
-        }
+        self.matches = page_presentation::find::matches(&self.page.runs, &needle, None)
+            .expect("uninterrupted document Find");
         if reveal {
             self.reveal_match();
         }
     }
     fn reveal_match(&mut self) {
+        if self.native_page_active() { self.native_find_update(true, false); return; }
         if let Some(found) = self.matches.get(self.match_index) {
             if self.page.run_is_fixed(found.start.run) {
                 return;
@@ -3381,13 +3196,22 @@ impl App {
         };
         self.reveal_match();
     }
+    fn input_viewport(&self) -> Option<&layout::ViewportLayout> {
+        if self.native_page_active() {
+            self.native_page_frame().map(|frame| &frame.viewport)
+        } else {
+            Some(&self.page)
+        }
+    }
+
     fn selected_text(&self) -> String {
         let Some(selection) = self.selection else {
             return String::new();
         };
+        let Some(page) = self.input_viewport() else { return String::new(); };
         let mut out = String::new();
         let mut previous: Option<usize> = None;
-        for (i, run) in self.page.runs.iter().enumerate() {
+        for (i, run) in page.runs.iter().enumerate() {
             if let Some((a, b)) = selection.slice(i, run.text.chars().count()) {
                 if previous.is_some() {
                     out.push_str(run.separator_before);
@@ -3399,13 +3223,14 @@ impl App {
         out
     }
     fn point_at(&self, x: i32, y: i32) -> Option<TextPoint> {
-        let y = y - self.content_top() + self.scroll;
+        let page = self.input_viewport()?;
+        let scroll = self.native_page_frame().map_or(self.scroll, |frame| frame.scroll);
+        let y = y - self.content_top() + scroll;
         // Runs remain in source order for copy/find. Pick overlapping text in
         // paint order, so an overlay cannot select the hidden text below it.
         let mut exact = None;
-        for (item_index, item) in self.page.items.iter().enumerate().rev() {
-            if self
-                .page
+        for (item_index, item) in page.items.iter().enumerate().rev() {
+            if page
                 .paint_clip(item_index)
                 .is_some_and(|clip| !clip.contains(x, y))
             {
@@ -3419,7 +3244,7 @@ impl App {
             };
             match *item {
                 PaintItem::Text(index) => {
-                    let run = &self.page.runs[index];
+                    let run = &page.runs[index];
                     if inside(run.x, run.y, run.width(), run.height()) {
                         exact = Some(index);
                         break;
@@ -3432,7 +3257,7 @@ impl App {
                     height,
                     ..
                 } | PaintItem::RoundedRect { x, y, width, height, .. } if inside(x, y, width, height) => {
-                    if self.page.paint_is_positioned(item_index) {
+                    if page.paint_is_positioned(item_index) {
                         return None;
                     }
                     break;
@@ -3445,7 +3270,7 @@ impl App {
                     ..
                 } if inside(x, y, width, height) => return None,
                 PaintItem::Control(index) => {
-                    let control = &self.page.controls[index];
+                    let control = &page.controls[index];
                     if inside(control.x, control.y, control.width, control.height) {
                         return None;
                     }
@@ -3454,12 +3279,12 @@ impl App {
             }
         }
         let nearest = || {
-            self.page
+            page
                 .runs
                 .iter()
                 .enumerate()
                 .filter(|(index, run)| {
-                    self.page.run_clip(*index).is_none_or(|clip| {
+                    page.run_clip(*index).is_none_or(|clip| {
                         let area =
                             crate::paint::ClipRect::new(run.x, run.y, run.width(), run.height())
                                 .intersect(clip);
@@ -3481,7 +3306,7 @@ impl App {
                 })
         };
         let (i, run) = exact
-            .map(|index| (index, &self.page.runs[index]))
+            .map(|index| (index, &page.runs[index]))
             .or_else(nearest)?;
         let offset = run.character_at(x - run.x);
         Some(TextPoint {
@@ -3490,14 +3315,7 @@ impl App {
         })
     }
     fn scrollbar(&self) -> (i32, i32, i32) {
-        let track = self.viewport_height();
-        let thumb = ((i64::from(track) * i64::from(track) / i64::from(self.page.height.max(1)))
-            as i32)
-            .clamp(24.min(track), track);
-        let y = self.content_top()
-            + ((i64::from(track - thumb) * i64::from(self.scroll))
-                / i64::from(self.max_scroll().max(1))) as i32;
-        (y, thumb, track)
+        page_presentation::scrollbar(self.content_top(), self.content_bottom(), self.input_viewport().map_or(self.viewport_height(), |page| page.height), self.scroll)
     }
     fn pointer_down_impl(&mut self, x: i32, y: i32, shift: bool) -> PlatformAction {
         self.invalidate_platform_requests();
@@ -3529,6 +3347,7 @@ impl App {
             } else {
                 self.select_popup = None;
                 self.drag = Drag::None;
+                self.request_native_presentation();
             }
             return PlatformAction::None;
         }
@@ -3551,6 +3370,7 @@ impl App {
             }
             return PlatformAction::None;
         }
+        if self.native_content_press(x,y,shift) { return PlatformAction::None; }
         if self.view == View::Page {
             if let Some(page) = self.scripting.as_mut() {
                 page.notify_user_activation();
@@ -3684,6 +3504,7 @@ impl App {
         if !dragging {
             return changed;
         }
+        if self.native_content_move(x, y) { return true; }
         match &mut self.drag {
             Drag::Text {
                 x: start_x,
@@ -3702,7 +3523,10 @@ impl App {
                 }
                 if let Some(point) = self.point_at(x, y) {
                     if let Some(selection) = &mut self.selection {
-                        selection.end = point;
+                        if selection.end != point {
+                            selection.end = point;
+                            self.request_native_presentation();
+                        }
                     }
                 }
             }
@@ -3786,6 +3610,7 @@ impl App {
             return self.browser_pointer_up(x, y);
         }
         if self.media_pointer_up(x,y) {return PlatformAction::None;}
+        if self.native_content_release(x,y,allow_link_default) { return PlatformAction::None; }
         let drag = std::mem::replace(&mut self.drag, Drag::None);
         if let Drag::SelectOption { node, index } = drag {
             if self.select_popup.is_some_and(|popup| popup.node == node)
@@ -3861,6 +3686,7 @@ impl App {
         PlatformAction::None
     }
     pub fn pointer_cancel(&mut self) {
+        self.clear_native_press();
         self.clear_native_hover();
         self.media_pointer_cancel();
         self.downloads_pointer_cancel();
@@ -3921,240 +3747,28 @@ impl App {
 
 #[path = "app_opacity.rs"]
 mod opacity_paint;
+#[path = "app_document_paint.rs"]
+mod document_paint;
+#[path = "app_page_presentation.rs"]
+pub(crate) mod page_presentation;
+
+/// An owned content raster, before any browser controls or inspector have been painted.
+struct DocumentPaint {
+    canvas: Canvas,
+    refused: bool,
+}
 
 impl App {
     pub fn draw(&self) -> Canvas {
-        let mut canvas = Canvas::new(self.width as usize, self.height as usize);
-        let top = self.content_top();
-        let bottom = self.content_bottom();
-        let viewport = crate::paint::ClipRect::new(0, top, self.width, bottom - top);
-        // Refuse document paint atomically before any authored pixels, while
-        // preserving the independently allocated browser/inspector surface.
-        let preflight = if self.page.opacity_unavailable { Err(()) }
-        else if self.page.opacity_groups.is_empty() { Ok(None) }
-        else {
-            self.opacity_paint_bounds(viewport).ok_or(()).and_then(|(regions, work)| {
-                crate::paint::OpacityPainter::new(
-                    &canvas, &self.page.opacity_groups, &regions, viewport, self.page.items.len(), work,
-                ).map(Some).ok_or(())
-            })
-        };
-        let paint_refused = preflight.is_err();
-        self.page.opacity_draw_refused.set(paint_refused);
-        let mut opacity = preflight.unwrap_or(None);
-        canvas.fill_rect(
-            0,
-            0,
-            self.width,
-            self.height,
-            self.page_background_color(0xffffff),
-        );
-        for (item_index, item) in self.page.items.iter().enumerate() {
-            if paint_refused { break; }
-            if let Some(painter) = &mut opacity {
-                painter.advance(&mut canvas, item_index);
-                if painter.hidden() { continue; }
-            }
-            let clip = self.page.paint_clip(item_index).map_or(viewport, |clip| {
-                viewport.intersect(clip.translate_y(top - self.scroll))
-            });
-            canvas.set_clip(Some(clip));
-            match *item {
-                PaintItem::HitBox { .. } => {}
-                PaintItem::Control(index) => {
-                    if self.view != View::Page {
-                        continue;
-                    }
-                    let rect = &self.page.controls[index];
-                    let y = rect.y + top - self.scroll;
-                    if y >= bottom || y.saturating_add(rect.height) <= top {
-                        continue;
-                    }
-                    if let Some(control) = self.forms.controls.get(&rect.node) {
-                        draw_control(
-                            &mut canvas,
-                            rect,
-                            y,
-                            control,
-                            self.document.attr(rect.node, "placeholder").unwrap_or(""),
-                            self.focus == Focus::Control(rect.node),
-                            self.images.get(&rect.node).map(|bitmap| bitmap.as_ref()),
-                            self.backgrounds.get(&rect.node).map(|bitmap| bitmap.as_ref()),
-                        );
-                    }
-                }
-                PaintItem::Rect {
-                    x,
-                    y,
-                    width,
-                    height,
-                    color,
-                    alpha, .. } => {
-                    let y = y + top - self.scroll;
-                    if y < bottom && y.saturating_add(height) > top {
-                        canvas.fill_rect_alpha(x, y, width, height, self.page_background_color(color), alpha);
-                    }
-                }
-                PaintItem::RoundedRect { x, y, width, height, color, alpha, radius, border, background_insets,.. } => {
-                    let y = y + top - self.scroll;
-                    if y < bottom && y.saturating_add(height) > top {
-                        canvas.fill_color_box(x, y, width, height, radius,
-                            self.page_background_color(color), alpha, background_insets,
-                            border.map(|border| crate::paint::UniformBorder {
-                                    color: self.page_background_color(border.color), ..border
-                            }));
-                    }
-                }
-                PaintItem::Background { node, x, y, width, height, border, presentation, .. } => {
-                    if self.view == View::Page {
-                        if let Some(bitmap) = self.backgrounds.get(&node) {
-                            let rect = crate::paint::ClipRect::new(x, y + top - self.scroll, width, height);
-                            let origin = crate::paint::ClipRect::new(rect.left.saturating_add(border[3]),
-                                rect.top.saturating_add(border[0]), width.saturating_sub(border[1]).saturating_sub(border[3]),
-                                height.saturating_sub(border[0]).saturating_sub(border[2]));
-                            canvas.background_image(rect, origin, bitmap, presentation);
-                        }
-                    }
-                }
-                PaintItem::Image {
-                    node,
-                    x,
-                    y,
-                    width,
-                    height,
-                    presentation,
-                } => {
-                    let y = y + top - self.scroll;
-                    if y >= bottom || y.saturating_add(height) <= top {
-                        continue;
-                    }
-                    if crate::html_canvas::element(&self.document, node) {
-                        if self.view == View::Page {
-                            if let Some(bitmap) = self.scripting.as_ref().and_then(|page| page.canvas_bitmap(node)) {
-                                canvas.fitted_image(crate::paint::ClipRect::new(x, y, width, height), bitmap, presentation);
-                            }
-                        }
-                        continue;
-                    }
-                    if self.view == View::Page {
-                        let video=self.document.nodes.get(node).is_some_and(|n|n.namespace==crate::html::Namespace::Html&&matches!(&n.kind,crate::html::NodeKind::Element {tag,..} if tag=="video"));
-                        if video {
-                            let rect=crate::paint::ClipRect::new(x,y,width,height);canvas.fill_rect(x,y,width,height,0xff000000);
-                            if !self.embedded_video_retired(){if let Some(bitmap)=self.images.get(&node){canvas.fitted_image(rect,bitmap,presentation);}}
-                            self.draw_embedded_video_controls(&mut canvas,node,rect);
-                            continue;
-                        }
-                        if let Some(bitmap) = self.images.get(&node) {
-                            canvas.fitted_image(
-                                crate::paint::ClipRect::new(x, y, width, height),
-                                bitmap,
-                                presentation,
-                            );
-                            continue;
-                        }
-                    }
-                    canvas.fill_rect(x, y, width, height, 0xe9edf1);
-                    canvas.fill_rect(x, y, width, 1, 0x8a98a6);
-                    canvas.fill_rect(x, y, 1, height, 0x8a98a6);
-                    canvas.fill_rect(x, y + height - 1, width, 1, 0x8a98a6);
-                    canvas.fill_rect(x + width - 1, y, 1, height, 0x8a98a6);
-                    if width >= 12 && height >= 14 {
-                        let alt = self
-                            .document
-                            .attr(node, "alt")
-                            .unwrap_or("Image unavailable");
-                        canvas.text(
-                            x + 5,
-                            y + 5,
-                            &fit_text(alt, ((width - 10) / 6).max(0) as usize),
-                            1,
-                            0x5d6770,
-                        );
-                    }
-                }
-                PaintItem::Text(index) => {
-                    let run = &self.page.runs[index];
-                    let color = self.page_text_color(run);
-                    let y = run.y + top - self.scroll;
-                    let h = run.height();
-                    if y + h <= top || y >= bottom {
-                        continue;
-                    }
-                    let length = run.text.chars().count();
-                    let first_match = self.matches.partition_point(|found| found.end.run < index);
-                    for (i, found) in self
-                        .matches
-                        .iter()
-                        .enumerate()
-                        .skip(first_match)
-                        .take_while(|(_, found)| found.start.run <= index)
-                    {
-                        if let Some((a, b)) = found.slice(index, length) {
-                            canvas.fill_rect(
-                                run.x + run.character_x(a),
-                                y - 1,
-                                run.character_x(b) - run.character_x(a),
-                                h,
-                                if i == self.match_index {
-                                    0xffb95c
-                                } else {
-                                    0xffed96
-                                },
-                            );
-                        }
-                    }
-                    if let Some((a, b)) = self.selection.and_then(|s| s.slice(index, length)) {
-                        canvas.fill_rect(
-                            run.x + run.character_x(a),
-                            y - 1,
-                            run.character_x(b) - run.character_x(a),
-                            h,
-                            0xb4d8fa,
-                        );
-                    }
-                    if let Some(shape) = &run.shaped {
-                        shape.draw(&mut canvas, run.x, y, color);
-                    } else {
-                        let text = run.text.replace('\u{a0}', " ");
-                        canvas.styled_text(run.x, y, &text, run.scale, color, run.italic);
-                        if run.bold {
-                            canvas.styled_text(run.x + 1, y, &text, run.scale, color, run.italic);
-                        }
-                    }
-                    if run.underline {
-                        canvas.fill_rect(run.x, y + run.ascent() + 2, run.width(), 1, color);
-                    }
-                    // Keep search/selection readable on dark pages with light text.
-                    for found in self
-                        .matches
-                        .iter()
-                        .skip(first_match)
-                        .take_while(|found| found.start.run <= index)
-                    {
-                        if let Some((a, b)) = found.slice(index, length) {
-                            highlight_text(&mut canvas, run, y, a, b);
-                        }
-                    }
-                    if let Some((a, b)) = self.selection.and_then(|s| s.slice(index, length)) {
-                        highlight_text(&mut canvas, run, y, a, b);
-                    }
-                }
-            }
-        }
-        if let Some(painter) = &mut opacity { painter.finish(&mut canvas); }
-        canvas.set_clip(None);
-        if !paint_refused && self.max_scroll() > 0 {
-            let (y, thumb, track) = self.scrollbar();
-            canvas.fill_rect(self.width - 12, top, 12, track, ui::SURFACE);
-            ui::rounded_rect(&mut canvas, (self.width - 9, y, 6, thumb), 3.0, ui::MUTED);
-        }
-        if !paint_refused { self.draw_select_popup(&mut canvas); }
-        else {
-            canvas.set_clip(Some(viewport));
-            canvas.text(16, top + 16, "Page painting unavailable.", 1, ui::ERROR);
-            canvas.text(16, top + 34, "Rendering work or memory limit. Ctrl+I shows details.", 1, ui::INK);
-            canvas.set_clip(None);
-        }
+        self.compose_browser_frame(self.paint_document())
+    }
+
+    fn paint_document(&self) -> DocumentPaint {
+        self.raster_current_document()
+    }
+
+    fn compose_browser_frame(&self, page: DocumentPaint) -> Canvas {
+        let DocumentPaint { mut canvas, refused: paint_refused } = page;
         canvas.set_ui_font(self.ui_font_spec(2));
         if self.inspector.mode == inspector::Mode::Docked {
             self.draw_inspector(&mut canvas);
@@ -4808,6 +4422,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     mod responsive_picture;
+    mod staged_initial_viewport;
     static SERIAL: AtomicUsize = AtomicUsize::new(0);
 
     #[test]
@@ -5052,6 +4667,17 @@ mod tests {
                                     "/assets/pixel.ppm" => { mime = "image/x-portable-pixmap"; "P3\n1 1\n255\n255 0 0\n".to_owned() }
                                     "/slow" | "/slow2" => { std::thread::sleep(std::time::Duration::from_millis(600)); "<title>Stale slow page</title><p>Slow</p>".to_owned() }
                                     "/empty" => { status = 204; String::new() }
+                                    "/initial-viewport" => concat!(
+                                        "<!doctype html><style>body{margin:0}#probe{display:block;width:40px;height:20px;background:#228844}",
+                                        "@media (min-width:700px){#probe{width:120px}}</style><a id=probe href=/next>Go</a>",
+                                        "<input type=checkbox id=option checked>"
+                                    ).to_owned(),
+                                    "/resize-script" => concat!(
+                                        "<!doctype html><style>body{margin:0}#probe.ready{display:block;width:40px;height:20px;background:#228844}",
+                                        "@media (min-width:700px){#probe.ready{width:120px}}</style>",
+                                        "<a id=probe href=/next>Go</a><script>document.getElementById('probe').className='ready';",
+                                        "document.title='scripted resize';</script>"
+                                    ).to_owned(),
                                     "/compat" => "<title>Compatibility controls</title><style>body{margin:0} .atomic{display:inline-block} .atomic button{display:block} .padded{display:inline-block;padding:12px} input{width:200px}</style><center><h1>Find something</h1><form action='/form'><table cellpadding=0 cellspacing=0><tr><td width='25%'></td><td align=center><input name=q value=seed></td><td width='25%'><a class=padded href='/fast'>Open</a></td></tr><tr><td></td><td align=center><span class=atomic><button name=go value=send>Search</button></span> <span class=atomic><button type=reset>Reset</button></span></td><td></td></tr></table></form></center>".to_owned(),
                                     path if path == "/form" || path.starts_with("/form?") => "<title>Live form</title><form action='/form' method=get><label for=q>Query</label><input id=q name=q value=hello required><input type=hidden name=source value=fixture><label><input type=checkbox name=details value=yes checked>Details</label><button name=go value=send>Submit</button><button type=reset>Reset</button></form>".to_owned(),
                                     _ => "<title>Next page</title><p>Fast</p>".to_owned(),

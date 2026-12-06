@@ -10,6 +10,9 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
+#[cfg(all(test, windows))]
+pub(crate) static TEST_LOG_OBSERVER: std::sync::Mutex<Option<fn(&str)>> = std::sync::Mutex::new(None);
+
 use crate::forms::{self, Forms, Kind};
 use crate::html::{Document, Node, NodeKind};
 use crate::dom_string::DomString;
@@ -189,6 +192,7 @@ mod script_resources;
 #[path="script_xhr.rs"]
 mod script_xhr;
 pub use script_resources::DynamicScript;
+pub(crate) use script_resources::{BrowserRequests, ScriptBatch, ScriptBatchIter};
 #[cfg(test)]
 pub use script_resources::ScriptRequest;
 use script_resources::DynamicState;
@@ -539,6 +543,7 @@ impl LocationView {
 struct State {
     background_pending: bool,
     background_tracking: bool,
+    initial_background_scan: Option<bool>,
     blank_frames: Vec<script_blank_frames::BlankFrame>,
     inert_documents: script_inert_documents::Arena,
     text_split_plan:Option<script_inert_documents::text_split::Plan>,
@@ -620,6 +625,7 @@ struct State {
     limits: crate::javascript::limits::Limits,
     host_work: usize,
     execution_deadline: Option<Instant>,
+    execution_interrupt: Option<crate::javascript::ExecutionInterrupt>,
     copy_work: usize,
     node_limit: usize,
     retained: usize,
@@ -721,6 +727,7 @@ impl State {
             limits: crate::javascript::limits::BROWSER,
             host_work: crate::javascript::limits::BROWSER.host_work,
             execution_deadline: None,
+            execution_interrupt: None,
             copy_work: crate::javascript::limits::BROWSER.copy_bytes,
             node_limit: 0,
             retained: 0,
@@ -736,6 +743,7 @@ impl State {
             current_script: None,
             background_pending: false,
             background_tracking: false,
+            initial_background_scan: None,
             document_complete: false,
             last_activation: None,
             navigation_incumbent: Some(WINDOW),
@@ -770,10 +778,13 @@ impl State {
             return Err(format!("DOM work limit reached ({} node/host operations per job).", self.limits.host_work));
         };
         self.host_work = left;
-        if remaining / 4096 != left / 4096
-            && self.execution_deadline.is_some_and(|deadline| Instant::now() >= deadline)
-        {
-            return Err("DOM computation time limit reached.".into());
+        if remaining / 4096 != left / 4096 {
+            if self.execution_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                return Err("DOM computation time limit reached.".into());
+            }
+            if self.execution_interrupt.as_ref().is_some_and(|signal| signal.is_cancelled()) {
+                return Err("Script execution cancelled.".into());
+            }
         }
         Ok(())
     }
@@ -1035,6 +1046,11 @@ impl State {
     }
 
     fn log(&mut self, message: &str) {
+        #[cfg(all(test, windows))]
+        {
+            let observe = *TEST_LOG_OBSERVER.lock().unwrap();
+            if let Some(observe) = observe { observe(message) }
+        }
         let message = prefix(message, MAX_LOG_LINE);
         if self.logs.len() >= MAX_LOG_LINES
             || self.log_bytes.saturating_add(message.len() + 1) > MAX_LOG_BYTES
@@ -1203,7 +1219,21 @@ impl Default for Page {
 }
 
 impl Page {
+    pub(crate) fn set_execution_interrupt(&mut self, signal: crate::javascript::ExecutionInterrupt) {
+        if let Some(geometry) = &mut self.state.geometry {
+            geometry.set_execution_interrupt(Some(signal.clone()));
+        }
+        self.state.execution_interrupt = Some(signal.clone());
+        self.runtime.set_execution_interrupt(signal);
+    }
+
     pub(crate) fn dom_commit_generation(&self) -> Option<u64> { self.state.dom_commits }
+
+    /// Inspect completed work on the realm's owning thread. The returned log
+    /// line has already been bounded by the document's console storage policy.
+    pub(crate) fn presentation_status(&self) -> (Option<&'static str>, Option<&str>) {
+        (self.state.enabled.then_some(self.state.ready), self.state.logs.last().map(String::as_str))
+    }
 
     #[cfg(test)]
     pub(crate) fn native_node_limit_for_test(&mut self,limit:usize)->usize{std::mem::replace(&mut self.state.node_limit,limit)}
@@ -1365,7 +1395,8 @@ impl Page {
     }
     pub fn set_embedded_video(&mut self,snapshot:Option<crate::embedded_video::Snapshot>){self.observe_media_snapshot(snapshot);}
 
-    pub fn set_geometry(&mut self, geometry: crate::script_geometry::Geometry) {
+    pub fn set_geometry(&mut self, mut geometry: crate::script_geometry::Geometry) {
+        geometry.set_execution_interrupt(self.state.execution_interrupt.clone());
         self.state.geometry = Some(geometry);
     }
 
@@ -1491,6 +1522,11 @@ impl Page {
         }
         self.begin_job();
         if let Err(error)=self.state.work(self.state.timers.maintenance_work()) {
+            if self.state.execution_interrupt.as_ref().is_some_and(|signal| signal.is_cancelled()) {
+                // This timer has not been removed. A later turn of the live
+                // document can run it with its existing callback and arguments.
+                return None;
+            }
             self.state.clear_timers();
             self.runtime.cancel_microtasks();
             self.cancel_media_selection();
@@ -1705,8 +1741,14 @@ impl Page {
         let history = std::mem::take(&mut self.state.history);
         let navigation_timing=self.state.navigation_timing;
         let embedded_video=self.state.embedded_video.take();
+        let initial_background_scan = self.state.initial_background_scan.take();
         let limits = self.state.limits;
+        let interrupt = self.state.execution_interrupt.take();
         *self = Self::with_limits(limits);
+        if let Some(pending) = initial_background_scan { self.set_background_pending(pending); }
+        if let Some(interrupt) = interrupt {
+            self.set_execution_interrupt(interrupt);
+        }
         self.set_navigation_timing(navigation_timing);
         self.set_embedded_video(embedded_video);
         self.state.geometry = geometry;
@@ -1901,6 +1943,12 @@ impl Page {
     pub(crate) fn set_background_pending(&mut self, pending: bool) {
         self.state.background_tracking = true;
         self.state.background_pending = pending;
+    }
+
+    pub(crate) fn background_pending(&self) -> bool { self.state.background_pending }
+
+    pub(crate) fn prepare_background_scan(&mut self, pending: bool) {
+        self.state.initial_background_scan = Some(pending);
     }
 
     // Real App resource callbacks can change the cascade before window load.
@@ -9199,6 +9247,21 @@ fn document_bytes(doc: &Document) -> usize {
 }
 fn child_link_bytes(children: &Vec<usize>) -> usize {
     children.capacity() * size_of::<usize>()
+}
+
+pub(crate) fn layout_node_bytes(node: &Node) -> usize {
+    let names = match &node.kind {
+        NodeKind::Element { tag, href, .. } => tag.capacity().saturating_add(href.as_ref().map_or(0, String::capacity)),
+        _ => 0,
+    };
+    node_bytes(node).saturating_add(names).saturating_add(child_link_bytes(&node.children))
+}
+
+pub(crate) fn copy_layout_node(node: &Node) -> Result<Node, String> {
+    let mut children = Vec::new();
+    children.try_reserve_exact(node.children.len()).map_err(|_| "Cannot copy layout children.")?;
+    children.extend_from_slice(&node.children);
+    Ok(Node { kind: script_clone_node::copy_node_kind(&node.kind)?, children, namespace: node.namespace })
 }
 fn prefix(text: &str, maximum: usize) -> &str {
     let mut end = text.len().min(maximum);

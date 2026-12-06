@@ -406,8 +406,8 @@ fn show_message(message: &str, kind: u32) {
     }
 }
 
-pub fn run(app: App) -> Result<(), String> {
-    session_window::run(app)
+pub fn run(app: App, address: Option<std::ffi::OsString>, views: crate::desktop_startup::Views) -> Result<(), String> {
+    session_window::run(app, address, views)
 }
 
 unsafe fn present_canvas(dc: Handle, rect: &Rect, canvas: &crate::paint::Canvas) {

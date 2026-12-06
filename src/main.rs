@@ -21,6 +21,7 @@ mod crypto_x25519;
 mod csp;
 mod css;
 mod diagnostics;
+mod desktop_startup;
 mod decimal_number;
 mod downloads;
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
@@ -506,7 +507,9 @@ HTTP, the TLS 1.3/1.2 HTTPS subset, gzip/deflate decoding, images, layout, contr
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            browser.use_home_file(dir.join("pages/start.html"));
+            let home = dir.join("pages/start.html");
+            if cfg!(target_os = "windows") && !headless { browser.configure_desktop_home(home); }
+            else { browser.use_home_file(home); }
         }
     }
     // Responsive image selection captures viewport and page zoom at load start.
@@ -515,12 +518,17 @@ HTTP, the TLS 1.3/1.2 HTTPS subset, gzip/deflate decoding, images, layout, contr
     if let Some(zoom) = zoom {
         browser.set_zoom(zoom as f32 / 100.0);
     }
+    let await_views = source_view || resource_view || find.is_some() || inspector_view.is_some();
+    let views = desktop_startup::Views { source: source_view, resources: resource_view, find, scroll,
+        inspector: inspector_view, inspector_window, width, height, browser: browser_view };
+    #[cfg(target_os = "windows")]
+    if !headless { return platform::run(browser, address, views); }
     if let Some(address) = address {
         browser.open_argument(&address);
     } else {
         browser.open_startup_home();
     }
-    if headless || source_view || resource_view || find.is_some() || inspector_view.is_some() {
+    if headless || await_views {
         browser.wait_for_load();
     }
     browser.wait_for_script_timers(std::time::Duration::from_millis(wait_ms as u64));
@@ -544,35 +552,7 @@ HTTP, the TLS 1.3/1.2 HTTPS subset, gzip/deflate decoding, images, layout, contr
             Ok(())
         };
     }
-    if source_view {
-        browser.show_source();
-    }
-    if resource_view {
-        browser.show_resources();
-    }
-    if let Some(query) = find {
-        browser.search(&query);
-    }
-    browser.scroll_by(scroll);
-    if let Some(tab) = inspector_view {
-        browser.open_inspector();
-        browser.inspector_tab_by_name(&tab);
-        if inspector_window {
-            browser.detach_inspector();
-            browser.inspector_window_size(width, height);
-        }
-    }
-    if let Some(view) = browser_view {
-        match view.as_str() {
-            "settings" => browser.show_settings(),
-            "appearance" => browser.show_appearance_settings(),
-            "passwords" => browser.show_passwords(),
-            "bookmarks" => browser.show_bookmarks(),
-            "downloads" => browser.show_downloads(),
-            "download-settings" => browser.show_download_settings(),
-            _ => {}
-        }
-    }
+    views.apply(&mut browser);
     if let Some(path) = render {
         if browser.failed {
             return Err(browser.status.clone());
@@ -597,7 +577,7 @@ HTTP, the TLS 1.3/1.2 HTTPS subset, gzip/deflate decoding, images, layout, contr
     }
     #[cfg(target_os = "windows")]
     {
-        platform::run(browser)
+        Err("The requested headless output was not produced.".into())
     }
     #[cfg(not(target_os = "windows"))]
     {

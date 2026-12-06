@@ -13,7 +13,7 @@ struct SourceKey {
     bytes: String,
 }
 
-struct Prepared {
+pub(crate) struct PreparedStylesheetCache {
     sources: Vec<SourceKey>,
     limits: StylesheetLimits,
     scripting: bool,
@@ -25,10 +25,10 @@ struct Prepared {
 }
 
 #[derive(Clone)]
-pub(crate) struct StylesheetCache(Rc<Prepared>);
+pub(crate) struct StylesheetCache(Rc<PreparedStylesheetCache>);
 
-pub(super) struct ParsedSheets {
-    pub cache: Option<StylesheetCache>,
+pub(super) struct ParsedSheets<C = StylesheetCache> {
+    pub cache: Option<C>,
     fresh: Vec<Rule>,
     pub has_transform: bool,
     pub has_hover:bool,
@@ -46,7 +46,27 @@ impl ParsedSheets {
     }
 }
 
+impl PreparedStylesheetCache {
+    /// Transfer sole ownership. Structural selectors keep thread-local match
+    /// scratch, so the consumer creates its own Rc after delivery.
+    pub(crate) fn for_loaded_document(
+        doc: &Document, external: &HashMap<usize, String>,
+    ) -> Option<Box<Self>> {
+        let sources = stylesheet_sources_with(doc, external, None, None).ok()?;
+        parse_sources(doc, sources, doc.media_environment, true, None, None, Box::new).ok()?.cache
+    }
+
+    pub(crate) fn into_cache(self: Box<Self>) -> StylesheetCache {
+        StylesheetCache(Rc::from(self))
+    }
+}
+
 impl StylesheetCache {
+    /// A completed loader layout has released every other reference to its selector scratch.
+    pub(crate) fn into_prepared(self) -> Option<Box<PreparedStylesheetCache>> {
+        Rc::try_unwrap(self.0).ok().map(Box::new)
+    }
+
     fn matches(
         &self,
         doc: &Document,
@@ -112,7 +132,7 @@ pub(super) fn prepare(
             previous.matches(doc, &sources, environment, transform_meter.as_deref_mut())?
         };
         if matched {
-            // Rc cloning copies no source, rule, selector or declaration.
+            // Cloning the cache copies no source, rule, selector or declaration.
             if let Some(budget) = meter.as_deref_mut() {
                 budget.work(1)?;
                 budget.copies(std::mem::size_of::<StylesheetCache>())?;
@@ -128,6 +148,16 @@ pub(super) fn prepare(
             });
         }
     }
+    parse_sources(doc, sources, environment, retain, meter, transform_meter, |prepared| {
+        StylesheetCache(Rc::new(prepared))
+    })
+}
+
+fn parse_sources<C>(
+    doc: &Document, sources: Vec<SheetCandidate<'_>>, environment: Option<MediaEnvironment>,
+    retain: bool, mut meter: Option<&mut CssBudget<'_>>, mut transform_meter: Option<&mut CssBudget<'_>>,
+    store: impl FnOnce(PreparedStylesheetCache) -> C,
+) -> Result<ParsedSheets<C>, String> {
     // Collection already charged its traversal and any inline copies. Reserve
     // admission and parsing only for sheets supplied to this cascade.
     if let Some(budget) = meter.as_deref_mut() {
@@ -187,7 +217,7 @@ pub(super) fn prepare(
     let storage = sources
         .len()
         .saturating_mul(std::mem::size_of::<SourceKey>())
-        .saturating_add(std::mem::size_of::<Prepared>() + 2 * std::mem::size_of::<usize>())
+        .saturating_add(std::mem::size_of::<PreparedStylesheetCache>() + 2 * std::mem::size_of::<usize>())
         .saturating_add(copied);
     if let Some(budget) = meter.as_deref_mut() {
         budget.work(copied.max(1).div_ceil(64))?;
@@ -229,7 +259,7 @@ pub(super) fn prepare(
     } else {
         RuleCandidates::build(&rules, transform_meter.as_deref_mut())?
     };
-    let cache = StylesheetCache(Rc::new(Prepared {
+    let cache = store(PreparedStylesheetCache {
         sources: keys,
         limits: doc.stylesheet_limits,
         scripting: doc.scripting_enabled,
@@ -238,7 +268,7 @@ pub(super) fn prepare(
         candidates,
         has_transform,
         has_hover,
-    }));
+    });
     Ok(ParsedSheets {
         cache: Some(cache),
         fresh: Vec::new(),

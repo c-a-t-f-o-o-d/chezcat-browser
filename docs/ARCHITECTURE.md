@@ -32,13 +32,13 @@ flowchart TD
     SHELL["Native windows, tabs and input"] --> APP["App: navigation and page coordination"]
     APP --> LOADER["Bounded loader and resource workers"]
     LOADER --> INPUT["HTML, styles, images and fonts"]
-    INPUT --> DOC["Document and style state"]
+    INPUT --> DOC["Tab worker: document, forms and style state"]
     DOC <--> JS["Original interpreter and branded host APIs"]
     JS --> REQUEST["Checked navigation and resource requests"]
     REQUEST --> APP
     DOC --> LAYOUT["Style and layout"]
     LAYOUT --> PAINT["Software paint items"]
-    PAINT --> WINDOW["Windows presentation"]
+    PAINT --> WINDOW["Native shell presents the completed frame"]
 ```
 
 This is a component map, not a complete event-order diagram. App commits navigation
@@ -66,6 +66,30 @@ The Session core owns bounded collections of boxed Apps and adopts the initial
 App's existing service authorities. Full tab/window identities combine a checked
 process-wide Session generation and a nonreused local serial. Scoped callbacks
 and typed wake messages avoid retaining App pointers in workers.
+
+In a native session, each active document executes on its tab's worker.
+The worker owns the DOM, form state, script realm and session-history stack.
+It computes layout, hit geometry, inspector data and pixels from the same
+document. The window thread owns browser controls and shared services. It can
+accept input, switch tabs, and interrupt a page turn while a script or layout
+is running. Document identity and generation travel with each request and
+completion. The shell accepts a new frame only for its current document and
+requested viewport.
+
+Stop cancels the page through an independent signal, including when its command
+queue is full. Fresh input can reserve one checked resume without overtaking
+earlier work. A rejected replacement restores the committed document's existing
+realm, timers and unsent resource deliveries; explicit Stop retires its pending
+host effects. Navigation drains already submitted completions before changing
+the document generation. This prevents a discarded completion from leaving a
+resource or timer permanently pending in the browser coordinator.
+
+Saved-password selection, vault access and native authentication remain on the
+window thread. A successful one-shot grant can send a revocable fill command to
+the document worker. Before assigning a secret, that worker checks the current
+document, address, viewport and visible form destinations again, including after
+username event handlers. Navigation or a changed input view revokes a pending
+grant; a refused fill requires another explicit user action.
 
 Closing an owner removes its routes before consuming its Box, retires source
 tokens, and drops its realm/resource workers. The native shell binds checked

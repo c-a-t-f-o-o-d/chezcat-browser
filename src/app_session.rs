@@ -75,6 +75,7 @@ pub struct Session {
     tabs:Vec<Tab>,windows:Vec<Window>,generation:u64,next_tab:u64,next_window:u64,
     cursor:usize,sweep:usize,limits:Limits,phase:Phase,mailbox:Mailbox,
     profile:crate::profile::Shared,downloads:Option<crate::downloads::Shared>,history:crate::history::Shared,
+    page_workers:page_worker::PageWorkers,
     cookies:Arc<crate::cookies::Session>,trust:Arc<crate::trust::Store>,
     base_fonts:crate::fonts::Book,home:Location,
 }
@@ -88,6 +89,9 @@ impl Session {
             return Err((app,"The initial App must own its live standalone browser services.".into()));
         }
         let mailbox=match Mailbox::new(limits.wakes){Ok(mailbox)=>mailbox,Err(error)=>return Err((app,error))};
+        let page_workers=match page_worker::PageWorkers::new(limits.tabs){
+            Ok(workers)=>workers, Err(error)=>return Err((app,error.to_string())),
+        };
         let (mut tabs,mut windows,mut window_tabs)=(Vec::new(),Vec::new(),Vec::new());
         if tabs.try_reserve_exact(limits.tabs).is_err()||windows.try_reserve_exact(limits.windows).is_err()
             ||window_tabs.try_reserve_exact(limits.tabs).is_err(){return Err((app,"Cannot reserve browser owner storage.".into()));}
@@ -103,10 +107,12 @@ impl Session {
         let profile=app.profile.shared();let cookies=app.cookies.clone();let trust=app.trust.clone();
         let base_fonts=app.base_fonts.clone();let home=app.home_location.clone();
         app.set_load_wake(mailbox.wake(Event::Tab(window,tab)));
+        app.enable_worker_reflow();
+        app.attach_native_page_owner(tab,page_workers.clone());
         window_tabs.push(tab);windows.push(Window{id:window,tabs:window_tabs,active:Some(tab),width:app.width,height:app.height});
         tabs.push(Tab{id:tab,window,app});
         Ok(Self{tabs,windows,generation,next_tab:1,next_window:1,cursor:0,sweep:0,limits,phase:Phase::Running,mailbox,
-            profile,downloads:Some(downloads),history,cookies,trust,base_fonts,home})
+            profile,downloads:Some(downloads),history,cookies,trust,base_fonts,home,page_workers})
     }
     pub fn tab_count(&self)->usize{self.tabs.len()}
     pub fn window_count(&self)->usize{self.windows.len()}
@@ -146,6 +152,8 @@ impl Session {
         app.cookies=self.cookies.clone();app.trust=self.trust.clone();
         app.base_fonts=self.base_fonts.clone();app.fonts=self.base_fonts.clone();app.home_location=self.home.clone();
         app.set_load_wake(self.mailbox.wake(Event::Tab(window,tab)));
+        app.enable_worker_reflow();
+        app.attach_native_page_owner(tab,self.page_workers.clone());
         app.width=width;app.height=height;app.reflow();app.sync_editors();
         // Pure observation: readonly/unavailable history must not trigger an
         // expiry/file transaction as a side effect of atomic tab admission.
@@ -232,7 +240,8 @@ impl Session {
         let mut served=Vec::new();served.try_reserve_exact(count).map_err(|_|"Cannot retain visited tab identities.")?;
         for _ in 0..count {
             self.cursor%=self.tabs.len();let tab=&mut self.tabs[self.cursor];self.cursor+=1;served.push(tab.id);
-            let changed=tab.app.poll_load()|tab.app.poll_page_timer()|tab.app.poll_history_maintenance();
+            let changed=tab.app.poll_load()|tab.app.poll_page_timer()|tab.app.poll_history_maintenance()
+                |tab.app.poll_viewport_reflow();
             if changed{report.changed.push(tab.id);}
         }
         self.sweep=self.sweep.saturating_sub(count);
@@ -246,7 +255,7 @@ impl Session {
         if self.phase!=Phase::Running{return None;}
         let page=self.tabs.iter().flat_map(|tab|[tab.app.next_page_timer(),tab.app.next_history_maintenance(),tab.app.password_deadline()]).flatten().min();
         let pending=self.mailbox.pending()||self.sweep!=0;
-        let loading=self.tabs.iter().any(|tab|tab.app.is_loading())
+        let loading=self.tabs.iter().any(|tab|tab.app.is_loading() || tab.app.viewport_reflow_pending())
             ||self.downloads.as_ref().is_some_and(|downloads|downloads.active_count().map_or(true,|count|count!=0));
         let host=if pending{Some(Instant::now())}else if loading{Some(Instant::now()+Duration::from_millis(20))}else{None};
         page.into_iter().chain(host).min()

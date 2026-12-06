@@ -37,6 +37,7 @@ pub(super) struct Chrome {
     pub menu_first: usize,
     menu_wheel: i32,
     pressed_stop: bool,
+    pressed_traversal: Option<crate::session_history::Traversal>,
 }
 
 fn contains((x, y, width, height): Rect, px: i32, py: i32) -> bool {
@@ -135,8 +136,8 @@ impl App {
 
     pub(super) fn chrome_enabled(&self, action: ChromeAction) -> bool {
         match action {
-            ChromeAction::Back => self.navigation_history_index() > 0,
-            ChromeAction::Forward => self.navigation_history_index() + 1 < self.history.len(),
+            ChromeAction::Back => self.history_controls().select(-1).is_some(),
+            ChromeAction::Forward => self.history_controls().select(1).is_some(),
             ChromeAction::ZoomOut | ChromeAction::MenuItem(3) => self.zoom > MIN_ZOOM,
             ChromeAction::ZoomIn | ChromeAction::MenuItem(2) => self.zoom < MAX_ZOOM,
             ChromeAction::FindPrevious | ChromeAction::FindNext => !self.matches.is_empty(),
@@ -276,6 +277,11 @@ impl App {
             self.chrome.focus = None;
             self.chrome.hover = Some(action);
             self.chrome.pressed = self.chrome_enabled(action).then_some(action);
+            self.chrome.pressed_traversal = match action {
+                ChromeAction::Back => self.history_controls().select(-1),
+                ChromeAction::Forward => self.history_controls().select(1),
+                _ => None,
+            };
             self.chrome.pressed_stop = action == ChromeAction::Reload && self.is_loading();
             if action == ChromeAction::Bookmark {
                 self.arm_current_bookmark_drag(x, y);
@@ -329,8 +335,13 @@ impl App {
     }
 
     pub(super) fn chrome_pointer_up(&mut self, x: i32, y: i32) -> Option<PlatformAction> {
+        let traversal = self.chrome.pressed_traversal.take();
         let pressed = self.chrome.pressed.take()?;
         if self.chrome_hit(x, y) != Some(pressed) || !self.chrome_enabled(pressed) {
+            return Some(PlatformAction::None);
+        }
+        if let Some(traversal) = traversal {
+            self.apply_history_traversal(traversal);
             return Some(PlatformAction::None);
         }
         if pressed == ChromeAction::Reload && self.chrome.pressed_stop {

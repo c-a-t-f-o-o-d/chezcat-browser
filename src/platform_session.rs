@@ -12,6 +12,7 @@ pub(super) use routes::{Binding, InputOwner, Owner};
 use routes::{InputRoutes, Registry};
 const CLASS: &str = "ChezCatWindow";
 const TIMER: usize = 0x4f45;
+const START_INITIAL_TAB: u32 = 0x8000 + 0x48;
 const LINK_FOREGROUND: usize = 1;
 const LINK_BACKGROUND: usize = 2;
 const LINK_WINDOW: usize = 3;
@@ -29,6 +30,7 @@ struct PointerCapture {
     generation: u64, route: Binding, origin: InputOwner, button: u8, pending: bool,
 }
 struct Browser {
+    startup: Option<InitialTab>,
     session: Session,
     ui: SessionUi,
     instance: usize,
@@ -39,6 +41,42 @@ struct Browser {
     show_auxiliary: bool,
     scheduler_failed: bool,
 }
+
+struct InitialTab {
+    window: WindowId,
+    tab: TabId,
+    address: Option<std::ffi::OsString>,
+    request: Option<u64>,
+    views: crate::desktop_startup::Views,
+}
+
+impl Browser {
+    fn begin_initial_tab(&mut self, window: WindowId) -> Result<(),String> {
+        let Some(mut initial) = self.startup.take() else { return Ok(()) };
+        if initial.window != window || initial.request.is_some() {
+            self.startup = Some(initial);
+            return Ok(());
+        }
+        let request = self.session.with_tab(initial.tab, |app| app.begin_desktop_navigation(initial.address.as_deref()))?;
+        if initial.views.needed() {
+            match request {
+                Some(request) => { initial.request = Some(request); self.startup = Some(initial); }
+                None => self.session.with_tab(initial.tab, |app| initial.views.apply(app))?,
+            }
+        }
+        Ok(())
+    }
+
+    fn finish_initial_views(&mut self) {
+        let Some(initial) = &self.startup else { return };
+        let Some(request) = initial.request else { return };
+        let ready = self.session.observe_tab(initial.tab, |app| app.desktop_view_ready(request)).unwrap_or(Some(false));
+        if let Some(apply) = ready {
+            let initial = self.startup.take().expect("the observed startup belongs to this browser");
+            if apply { let _ = self.session.with_tab(initial.tab, |app| initial.views.apply(app)); }
+        }
+    }
+}
 std::thread_local! {
     static BROWSER:RefCell<Option<Browser>>=const{RefCell::new(None)};
     static NATIVE:RefCell<Option<Registry>>=const{RefCell::new(None)};
@@ -46,6 +84,10 @@ std::thread_local! {
     static MOUSE_RELEASE:Cell<Option<MouseRelease>>=const{Cell::new(None)};
     static POINTER_CAPTURE:Cell<Option<PointerCapture>>=const{Cell::new(None)};
     static NEXT_POINTER_CAPTURE:Cell<u64>=const{Cell::new(0)};
+    // An owned frame is current only until a reentrant callback accesses the
+    // browser. Never hold a browser borrow to pin pixels across BeginPaint.
+    static PREPARED_PAINT:Cell<Option<usize>>=const{Cell::new(None)};
+    #[cfg(test)] static TEST_PAINT_REENTRY:Cell<Option<unsafe fn(Binding)>>=const{Cell::new(None)};
     #[cfg(test)] static TEST_CAPTURE_REENTRY:Cell<Option<unsafe fn(Binding)>>=const{Cell::new(None)};
     #[cfg(test)] static TEST_LINK_MENU:Cell<Option<unsafe fn(Binding)->usize>>=const{Cell::new(None)};
     #[cfg(test)] static TEST_LINK_CONTEXT_REENTRY:Cell<Option<unsafe fn(Binding)>>=const{Cell::new(None)};
@@ -57,6 +99,7 @@ std::thread_local! {
     #[cfg(test)] static TEST_MODAL_ERRORS:RefCell<Option<Vec<String>>>=const{RefCell::new(None)};
 }
 fn edit<T>(action: impl FnOnce(&mut Browser) -> Result<T, String>) -> Result<T, String> {
+    PREPARED_PAINT.with(|slot| slot.set(None));
     BROWSER.with(|slot| {
         let mut guard = slot
             .try_borrow_mut()
@@ -595,6 +638,7 @@ unsafe fn poll(route: Binding) {
     registry(|r| r.set_timer(route.key, None));
     let result = edit(|b| {
         let report = b.session.poll(4)?;
+        b.finish_initial_views();
         let windows = b
             .session
             .window_ids()
@@ -610,6 +654,19 @@ unsafe fn poll(route: Binding) {
     match result {
         Ok(windows) => {
             for window in windows {
+                if let Some(route)=main_route(window){
+                    if let Some(origin)=owner_for(route){
+                        if let Ok(Some(request))=with_tab(origin,|app|app.take_worker_clipboard_request()){
+                            perform_request(route,origin,request);
+                        }
+                    }
+                }
+                if edit(|b| Ok(b.ui.has_pending_native_anchor(window))).unwrap_or(false) {
+                    if let Some(source)=main_route(window) {
+                        let admission=mutate(|b|b.ui.poll_native_anchor(&mut b.session,window));
+                        outcome(source,admission);
+                    }
+                }
                 refresh_window(window);
             }
         }
@@ -991,6 +1048,9 @@ unsafe fn link_context_menu(route: Binding, initial: Option<InputOwner>, x: i32,
     }
     true
 }
+#[cfg(test)]
+std::thread_local! { static TEST_F6_DISPATCHED: Cell<Option<fn(Handle)>> = const { Cell::new(None) }; }
+
 unsafe fn dispatch_native(message: &Message) {
     if matches!(message.message, 0x0202 | 0x0208) {
         let release = release_envelope(message);
@@ -1006,6 +1066,10 @@ unsafe fn dispatch_native(message: &Message) {
         let origin = captured.and_then(owner_for);
         let prepared = keyboard_input::prepare(message);
         DispatchMessageW(message);
+        #[cfg(test)]
+        if message.message == 0x0100 && message.wparam == 0x75 {
+            TEST_F6_DISPATCHED.with(|slot| { if let Some(observe) = slot.get() { observe(message.window) } });
+        }
         let canceled = if prepared {
             keyboard_input::complete(message)
         } else {
@@ -1014,9 +1078,16 @@ unsafe fn dispatch_native(message: &Message) {
         if prepared && !canceled {
             if let Some(origin) = origin {
                 if observe_tab(origin, |_| ()).is_ok() && captured.is_some_and(attached) {
+                    let translation = if origin.inspector { None } else {
+                        with_tab(origin, |a| a.take_native_translation()).ok().flatten()
+                    };
                     INPUT.with(|r| {
-                        r.borrow_mut()
-                            .translated(message.window as usize, message.lparam, origin)
+                        let mut routes = r.borrow_mut();
+                        if translation.is_some() {
+                            routes.translated_for_page(message.window as usize, message.lparam, origin, translation);
+                        } else {
+                            routes.translated(message.window as usize, message.lparam, origin);
+                        }
                     });
                     TranslateMessage(message);
                 }
@@ -1028,7 +1099,7 @@ unsafe fn dispatch_native(message: &Message) {
     }
 }
 
-pub(super) fn run(app: App) -> Result<(), String> {
+pub(super) fn run(app: App, address: Option<std::ffi::OsString>, views: crate::desktop_startup::Views) -> Result<(), String> {
     unsafe {
         SetProcessDPIAware();
         let instance = GetModuleHandleW(null());
@@ -1042,6 +1113,7 @@ pub(super) fn run(app: App) -> Result<(), String> {
             .window_ids()
             .next()
             .ok_or("The browser has no initial window.")?;
+        let tab = session.active(initial)?.ok_or("The initial window has no tab.")?;
         let native_registry = Registry::new(40)?;
         let name = wide(CLASS);
         let class = WindowClass {
@@ -1066,6 +1138,7 @@ pub(super) fn run(app: App) -> Result<(), String> {
         NATIVE.with(|slot| *slot.borrow_mut() = Some(native_registry));
         BROWSER.with(|slot| {
             *slot.borrow_mut() = Some(Browser {
+                startup: None,
                 session,
                 ui: SessionUi::new(),
                 instance: instance as usize,
@@ -1078,7 +1151,14 @@ pub(super) fn run(app: App) -> Result<(), String> {
             })
         });
         let result = (|| {
-            create_main(initial, true)?;
+            // create_main shows and paints the browser before a local page can
+            // be read, parsed, or execute. The queued event owns this exact tab.
+            let hwnd = create_main(initial, true)?;
+            edit(|browser| {
+                browser.startup = Some(InitialTab { window: initial, tab, address, request: None, views });
+                Ok(())
+            })?;
+            if PostMessageW(hwnd, START_INITIAL_TAB, 0, 0) == 0 { return Err(std::io::Error::last_os_error().to_string()); }
             let mut message: Message = zeroed();
             loop {
                 arm_scheduler();
@@ -1121,6 +1201,49 @@ pub(super) fn run(app: App) -> Result<(), String> {
             _ => Ok(()),
         }
     }
+}
+
+unsafe fn paint_main(route: Binding, window: WindowId) -> bool {
+    let hwnd = route.hwnd as Handle;
+    let mut size: Rect = zeroed();
+    let frame = if GetClientRect(hwnd, &mut size) != 0 && size.right > 0 && size.bottom > 0 {
+        let resized = edit(|b| b.ui.resize(&mut b.session, window, size.right, size.bottom));
+        // Resize can retire a pointer lease. ReleaseCapture may reenter the
+        // window procedure, so produce pixels only after that work finishes.
+        reconcile_pointer_capture();
+        if resized.is_ok() && attached(route) {
+            edit(|b| b.ui.frame(&b.session, window)).ok()
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    if !attached(route) || !native_matches(route) {
+        return false;
+    }
+
+    PREPARED_PAINT.with(|slot| slot.set(Some(route.key)));
+    #[cfg(test)]
+    if let Some(hook) = TEST_PAINT_REENTRY.with(|slot| slot.take()) { hook(route); }
+    let mut paint: PaintStruct = zeroed();
+    let dc = BeginPaint(hwnd, &mut paint);
+    let mut current: Rect = zeroed();
+    let same_client = GetClientRect(hwnd, &mut current) != 0
+        && current.right == size.right && current.bottom == size.bottom;
+    let same_route = native_matches(route) && attached(route);
+    let current_frame = PREPARED_PAINT.with(|slot| slot.take() == Some(route.key));
+    let can_present = !dc.is_null() && same_client && same_route && current_frame;
+    if let Some(canvas) = frame.as_ref().filter(|_| can_present) {
+        present_canvas(dc, &current, canvas);
+    }
+    EndPaint(hwnd, &paint);
+    if frame.is_some() && (!same_client || !same_route || !current_frame) && native_matches(route) {
+        // BeginPaint validated the previous update region. A newer frame (or
+        // the closing retry host) needs its own paint after this transaction.
+        InvalidateRect(hwnd, null(), 0);
+    }
+    frame.is_some() && can_present
 }
 
 unsafe extern "system" fn procedure(
@@ -1216,6 +1339,12 @@ unsafe extern "system" fn procedure(
             close_native(window, false);
             0
         }
+        START_INITIAL_TAB => {
+            if let Err(error) = edit(|browser| browser.begin_initial_tab(window)) { report(route, &error); }
+            refresh_window(window);
+            arm_scheduler();
+            0
+        }
         0x0113 if wparam == TIMER => {
             poll(route);
             0
@@ -1226,21 +1355,7 @@ unsafe extern "system" fn procedure(
             DefWindowProcW(hwnd, message, wparam, lparam)
         }
         0x000f => {
-            let mut paint: PaintStruct = zeroed();
-            let dc = BeginPaint(hwnd, &mut paint);
-            let mut rect: Rect = zeroed();
-            GetClientRect(hwnd, &mut rect);
-            if !dc.is_null() && rect.right > 0 && rect.bottom > 0 && attached(route) {
-                let frame = edit(|b| {
-                    b.ui.resize(&mut b.session, window, rect.right, rect.bottom)?;
-                    b.ui.frame(&b.session, window)
-                });
-                reconcile_pointer_capture();
-                if let Ok(canvas) = frame {
-                    present_canvas(dc, &rect, &canvas);
-                }
-            }
-            EndPaint(hwnd, &paint);
+            paint_main(route, window);
             0
         }
         0x0003 => {
@@ -1368,11 +1483,16 @@ unsafe extern "system" fn procedure(
                 };
             }
             if wparam <= u16::MAX as usize && wparam >= 0x20 && wparam != 0x7f && (!ctrl || alt) {
-                if let Some(origin) = text_owner(hwnd, lparam) {
-                    if with_tab(origin, |a| a.utf16_input(wparam as u16)).is_ok() {
-                        refresh_window(window);
-                        arm_scheduler();
-                    }
+                let unit = wparam as u16;
+                let page = INPUT.with(|r| r.borrow_mut().page_text(hwnd as usize,lparam,unit));
+                let delivered = match page {
+                    Some(Some((origin,key))) => with_tab(origin, |a| a.native_key_unit(key,unit)).is_ok(),
+                    Some(None) => false,
+                    None => text_owner(hwnd,lparam).is_some_and(|origin| with_tab(origin, |a| a.utf16_input(unit)).is_ok()),
+                };
+                if delivered {
+                    refresh_window(window);
+                    arm_scheduler();
                 }
             }
             0

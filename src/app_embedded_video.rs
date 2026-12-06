@@ -38,6 +38,13 @@ impl App {
         else {
             return false;
         };
+        let tasks = self.scripting.as_ref().and_then(|page|page.media_tasks());
+        let element=crate::embedded_video::VideoElement::capture(&self.document, selection.node);
+        self.apply_media_selection(selection, tasks, element)
+    }
+
+    pub(in crate::app) fn apply_media_selection(&mut self, selection: crate::embedded_video::Selection, realm_tasks: Option<media_tasks::Shared>, element: Result<crate::embedded_video::VideoElement,String>) -> bool {
+        if selection.retired.load(Ordering::Acquire) { return false; }
         if let Some(worker) = &self.embedded_video_worker {
             worker.cancel();
         }
@@ -52,7 +59,7 @@ impl App {
         self.install_audio(None);
         let previous = self.embedded_video.take();
         let tasks=previous.as_ref().map(|v|v.tasks.clone())
-            .or_else(||self.scripting.as_ref().and_then(|page|page.media_tasks()))
+            .or(realm_tasks)
             .unwrap_or_else(||media_tasks::shared(crate::javascript::limits::BROWSER.host.media_tasks));
         let mut binding = Embedded {
             node: selection.node,
@@ -85,11 +92,10 @@ impl App {
                 .error
                 .map_or_else(
                     || {
-                        Plan::selected(
-                            selection.node,
+                        Plan::selected_element(
+                            element?,
                             &binding.raw,
                             selection.retired,
-                            &self.document,
                             &self.location,
                             &self.base_location,
                             &self.document_policy,
@@ -131,10 +137,10 @@ impl App {
             return None;
         }
         if let Some(p) = self.media.as_ref().filter(|p| p.embedded) {
-            if self.document.attr(p.node, "controls").is_none() {
+            if !self.media_has_controls(p.node) {
                 return None;
             }
-            self.page.items.iter().find_map(|item| {
+            self.media_layout()?.items.iter().find_map(|item| {
                 if let crate::layout::PaintItem::Image {
                     node,
                     x,
@@ -161,31 +167,13 @@ impl App {
                 .then(|| crate::paint::ClipRect::new(0, self.content_bottom() - 44, self.width, 44))
         }
     }
+    #[cfg(test)]
     pub(in crate::app) fn draw_embedded_video_controls(
-        &self,
-        canvas: &mut Canvas,
-        node: usize,
-        rect: crate::paint::ClipRect,
+        &self, canvas: &mut Canvas, node: usize, rect: crate::paint::ClipRect,
     ) {
-        if !self
-            .media
-            .as_ref()
-            .is_some_and(|p| p.embedded && p.node == node)
-            || self.embedded_video_retired()
-            || self.document.attr(node, "controls").is_none()
-            || !self.media_visible()
-            || rect.right - rect.left < 200
-            || rect.bottom - rect.top < 44
-        {
-            return;
+        if let Some(bar) = self.embedded_bar() {
+            bar.draw(canvas, &self.document, node, rect);
         }
-        let clip = canvas.clip();
-        canvas.set_clip(Some(clip.intersect(rect)));
-        self.draw_media_bar(
-            canvas,
-            crate::paint::ClipRect::new(rect.left, rect.bottom - 44, rect.right - rect.left, 44),
-        );
-        canvas.set_clip(Some(clip));
     }
     pub(in crate::app) fn embedded_video_loading(&self) -> bool {
         self.embedded_video.as_ref().is_some_and(|v| {
@@ -364,7 +352,7 @@ impl App {
         self.accept_embedded_video(completion)
     }
     fn accept_embedded_video(&mut self, completion: Completion) -> bool {
-        let Some(v) = &mut self.embedded_video else {
+        let Some(v) = &self.embedded_video else {
             return false;
         };
         if v.retired.load(Ordering::Relaxed)
@@ -374,8 +362,23 @@ impl App {
         {
             return false;
         }
+        if self.native_page_active() {
+            return self.check_native_media_completion(completion);
+        }
+        let eligible = crate::embedded_video::authored_node(&self.document) == Some(v.node);
+        let start = if eligible && completion.result.is_ok() {
+            self.scripting.as_mut().and_then(|page|page.take_media_default_start(&v.retired))
+        } else { None };
+        self.accept_checked_embedded_video(completion, eligible, start)
+    }
+
+    pub(super) fn accept_checked_embedded_video(&mut self, completion: Completion, eligible: bool, start: Option<f64>) -> bool {
+        let Some(v) = &mut self.embedded_video else { return false };
+        if v.retired.load(Ordering::Acquire) || !v.plan.as_ref().is_some_and(|plan| Arc::ptr_eq(plan,&completion.plan)) {
+            return false;
+        }
         v.plan = None;
-        if crate::embedded_video::authored_node(&self.document) != Some(v.node) {
+        if !eligible {
             v.aborted = true;
             v.enqueue_events(["abort"]);
             self.install_audio(None);
@@ -389,9 +392,8 @@ impl App {
                 // Metadata processing always clears the signed default. A
                 // positive start enters the same real seek/decode path, and
                 // initial data-ready events wait for its requested bitmap.
-                let start=self.scripting.as_mut().and_then(|page|page.take_media_default_start(&source));
                 let crate::embedded_video::Asset { video, audio } = asset;
-                self.install_media_with_readiness(Some(video),Some(node),true,start.is_some());
+                self.install_checked_media(video,node,true,start.is_some());
                 self.install_audio_for_source(audio, Some(source.clone()));
                 self.install_media_sync();
                 if let Some(seconds)=start {
@@ -431,6 +433,7 @@ impl App {
         // Preserve owned batch and pending rejection effects before any FIFO
         // entry is removed. This path never dispatches JS or checkpoints.
         if let Some(page)=&mut self.scripting {page.cancel_media_pause();}
+        if self.native_page_active() { self.abort_worker_media(); }
         if let Some(worker)=&self.media_worker {worker.cancel();}
         if let Some(worker)=&self.embedded_video_worker {worker.cancel();}
         if let Some(v)=&mut self.embedded_video {
@@ -504,7 +507,7 @@ impl App {
         let controls=self.apply_media_pause();
         let processed=self.process_media_selection() | controls;
         let controls=self.apply_media_pause() | controls;
-        if self.embedded_video_retired() {return processed | controls;}
+        if self.embedded_video_retired() {return processed | controls | (self.native_page_active() && self.submit_worker_media());}
         if let Some(problem)=self.embedded_video.as_ref().filter(|v|v.aborted).and_then(|v|v.error.clone()) {
             let stopped=self.media.as_ref().is_none_or(|p|p.suspended&&!p.decoder_enabled);
             let queue_empty=self.embedded_video.as_ref().is_none_or(|v|v.tasks.lock().map_or(false,|queue|!queue.has_pending()));
@@ -516,7 +519,9 @@ impl App {
                 self.fail_media_queue(problem);return true;
             }
         }
-        let Some(v)=&mut self.embedded_video else {return processed | controls;};
+        let Some(v)=&mut self.embedded_video else {
+            return processed | controls | (self.native_page_active() && self.submit_worker_media());
+        };
         let node=v.node;let resource=v.retired.clone();let tasks=v.tasks.clone();
         if let Some(player)=self.media.as_ref().filter(|player|player.embedded&&player.node==node) {
             let position=player.position(Instant::now());
@@ -529,6 +534,7 @@ impl App {
             }
         }
         let finish=v.plan.is_none()&&!v.aborted;
+        if self.native_page_active() { return processed | controls | self.submit_worker_media(); }
         let snapshot=self.embedded_video_snapshot();
         let mut captured_or_aborted=false;
         let fault=if let Some(page)=&mut self.scripting {

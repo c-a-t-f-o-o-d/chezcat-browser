@@ -1,0 +1,2000 @@
+//! Native content input follows the document that produced the displayed hit.
+use super::page_document::PageDocument;
+use super::page_worker::{Command, Origin, Refusal, Ticket};
+use super::{App, Drag, Focus, PlatformAction, View};
+use crate::forms::Kind;
+use crate::layout::ControlBox;
+use crate::scripting::{AnchorMouseInput, KeyboardInput, Outcome};
+use std::collections::VecDeque;
+#[path="app_page_clipboard.rs"]
+mod clipboard;
+
+#[derive(Clone)]
+pub(super) struct Picker {
+    pub(super) node: usize,
+    pub(super) bounds: super::SelectPopupBox,
+    pub(super) rows: std::sync::Arc<[Option<(usize, usize)>]>,
+    highlighted: Option<usize>,
+    generation: Option<u64>,
+}
+impl Picker {
+    pub(super) fn capture(
+        node: usize,
+        state: &crate::forms::SelectState,
+        bounds: super::SelectPopupBox,
+        generation: Option<u64>,
+    ) -> Self {
+        let rows: Vec<_> = state
+            .rows
+            .iter()
+            .map(|row| match row {
+                crate::forms::SelectRow::Option(i) => state
+                    .options
+                    .get(*i)
+                    .filter(|o| !o.disabled)
+                    .map(|o| (*i, o.node)),
+                crate::forms::SelectRow::Group { .. } => None,
+            })
+            .collect();
+        let highlighted = state
+            .selected
+            .and_then(|i| {
+                rows.iter()
+                    .position(|o| o.is_some_and(|(index, _)| index == i))
+            })
+            .or_else(|| rows.iter().position(Option::is_some));
+        Self {
+            node,
+            bounds,
+            rows: rows.into(),
+            highlighted,
+            generation,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Translation {
+    pub(crate) key: InputId,
+    pub(crate) units: VecDeque<u16>,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct InputId {
+    pub(crate) origin: Origin,
+    pub(crate) sequence: u64,
+}
+pub(crate) struct Request {
+    id: InputId,
+    action: PageInput,
+    view: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+}
+impl Request {
+    pub(super) fn is_hover(&self) -> bool {
+        matches!(self.action, PageInput::Hover { .. })
+    }
+}
+const MAX_PENDING_INPUT: usize = 128;
+
+#[derive(Clone, Default)]
+pub(crate) struct FocusOrder(std::sync::Arc<[TabStop]>);
+#[derive(Clone, Copy)]
+struct TabStop {
+    rank: (u8, i32),
+    node: usize,
+    y: i32,
+    height: i32,
+    fixed: bool,
+}
+
+impl FocusOrder {
+    pub(super) fn capture(
+        forms: &crate::forms::Forms,
+        viewport: &crate::layout::ViewportLayout,
+    ) -> Self {
+        let mut order: Vec<_> = viewport
+            .controls
+            .iter()
+            .filter_map(|rect| {
+                let control = forms.controls.get(&rect.node)?;
+                if !control.focusable() || control.tab_index < 0 {
+                    return None;
+                }
+                Some(TabStop {
+                    rank: if control.tab_index > 0 {
+                        (0, control.tab_index)
+                    } else {
+                        (1, 0)
+                    },
+                    node: rect.node,
+                    y: rect.y,
+                    height: rect.height,
+                    fixed: viewport.control_is_fixed(rect.node),
+                })
+            })
+            .collect();
+        order.sort_unstable_by_key(|stop| (stop.rank, stop.node));
+        Self(order.into())
+    }
+    fn next(&self, current: Option<usize>, back: bool) -> Option<TabStop> {
+        let current = current.and_then(|n| self.0.iter().position(|r| r.node == n));
+        let next = match (current, back) {
+            (Some(i), true) => i.checked_sub(1),
+            (Some(i), false) => i.checked_add(1),
+            (None, true) => self.0.len().checked_sub(1),
+            (None, false) => Some(0),
+        }?;
+        self.0.get(next).copied()
+    }
+    pub(super) fn next_node(&self, current: Option<usize>, back: bool) -> Option<usize> {
+        self.next(current, back).map(|s| s.node)
+    }
+}
+
+pub(crate) struct TabOrder {
+    generation: Option<u64>,
+    order: FocusOrder,
+}
+
+pub(crate) struct FormContext {
+    current: crate::navigation::Location,
+    base: crate::navigation::Location,
+    policy: crate::csp::PolicySet,
+    generation: Option<u64>,
+    visible: Option<std::sync::Arc<[usize]>>,
+}
+pub(crate) struct AcceptedForm {
+    current: crate::navigation::Location,
+    submission: crate::forms::Submission,
+    candidate: Option<crate::password_forms::Candidate>,
+}
+impl std::fmt::Debug for AcceptedForm {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AcceptedForm")
+    }
+}
+
+pub(crate) enum PageInput {
+    Hover { generation: Option<u64>, node: Option<usize> },
+    ContextLink{generation:Option<u64>,node:usize,href:String},
+    Clipboard(clipboard::Acknowledgement),
+    Key(KeyboardInput, Option<TabOrder>, Option<Box<FormContext>>),
+    Text {
+        key: Option<InputId>,
+        ch: char,
+    },
+    Press {
+        generation: Option<u64>,
+        target: Target,
+        rect: Option<Box<ControlBox>>,
+        x: i32,
+        y: i32,
+        shift: bool,
+        button: u8,
+    },
+    Release {
+        generation: Option<u64>,
+        press: InputId,
+        target: Target,
+        form: Option<Box<FormContext>>,
+        image_point: Option<(i32, i32)>,
+    },
+    Anchor {
+        generation: Option<u64>,
+        press: InputId,
+        node: usize,
+        input: AnchorMouseInput,
+    },
+    DragField {
+        generation: Option<u64>,
+        press: InputId,
+        node: usize,
+        rect: Box<ControlBox>,
+        x: i32,
+        y: i32,
+    },
+    PickerKey {
+        input: KeyboardInput,
+        node: usize,
+    },
+    Choose {
+        node: usize,
+        index: usize,
+        option: usize,
+        generation: Option<u64>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Target {
+    Background,
+    Control(usize),
+    Link(usize),
+}
+
+#[derive(Debug)]
+pub(crate) enum Effect {
+    ContextLink{href:String,download:Option<String>},
+    Clipboard(clipboard::Offer),
+    Scroll {
+        key: u32,
+        shift: bool,
+    },
+    Address,
+    Reveal(i32, i32),
+    Submit(AcceptedForm),
+    Message(String),
+    Validation(Option<String>),
+    OpenPicker(usize),
+    PickerKey {
+        node: usize,
+        key: u32,
+        shift: bool,
+    },
+    Anchor {
+        href: String,
+        download: Option<String>,
+        input: AnchorMouseInput,
+    },
+}
+
+#[derive(Default, Debug)]
+pub(crate) struct InputResult {
+    id: Option<InputId>,
+    pub(crate) outcome: Outcome,
+    pub(crate) effect: Option<Effect>,
+}
+
+#[derive(Default)]
+pub(crate) struct InputState {
+    clipboard: Option<clipboard::Editor>,
+    origin: Option<Origin>,
+    press: Option<(InputId, Target)>,
+    anchor: Option<(u8, String, Option<String>)>,
+    text: VecDeque<(InputId, VecDeque<char>, bool)>,
+}
+
+fn expected_text(input: &KeyboardInput) -> Option<&str> {
+    if !input.down || input.meta || input.ctrl && !input.alt || input.alt && !input.ctrl {
+        return None;
+    }
+    if super::keyboard::named_key(input.key_code).is_some() {
+        return (input.key_code == 0x20).then_some(" ");
+    }
+    let key = input.key.as_str();
+    (!key.is_empty()
+        && key.len() <= 64
+        && !matches!(key, "Dead" | "Unidentified")
+        && !key.chars().any(char::is_control))
+    .then_some(key)
+}
+
+fn merge(out: &mut Outcome, next: Outcome) {
+    out.prevented |= next.prevented;
+    out.layout_changed |= next.layout_changed;
+    out.errors = out.errors.saturating_add(next.errors);
+}
+
+fn event(doc: &mut PageDocument, node: usize, name: &str, cancelable: bool) -> Outcome {
+    doc.scripting
+        .as_mut()
+        .map_or_else(Outcome::default, |page| {
+            page.dispatch(&mut doc.document, &mut doc.forms, node, name, cancelable)
+        })
+}
+
+fn edited(
+    doc: &mut PageDocument,
+    node: usize,
+    edit: impl FnOnce(&mut crate::forms::Control),
+) -> Outcome {
+    let Some(control) = doc.forms.controls.get_mut(&node).filter(|c| c.editable()) else {
+        return Outcome::default();
+    };
+    let before = control.value.text();
+    edit(control);
+    if control.value.text() == before {
+        return Outcome::default();
+    }
+    control.mark_user_value_change();
+    if let Some(page) = &mut doc.scripting {
+        page.invalidate_geometry();
+        page.begin_job();
+    }
+    event(doc, node, "input", false)
+}
+
+fn activate(
+    doc: &mut PageDocument,
+    node: usize,
+    form: Option<&FormContext>,
+    image_point: Option<(i32, i32)>,
+    effect: &mut Option<Effect>,
+) -> Outcome {
+    let Some(control) = doc.forms.controls.get(&node).filter(|c| !c.disabled) else {
+        return Outcome::default();
+    };
+    let kind = control.kind;
+    let owner = control.owner;
+    let old = control.checked;
+    let previous = (kind == Kind::Radio)
+        .then(|| {
+            doc.forms
+                .controls
+                .iter()
+                .find(|(candidate, c)| c.checked && doc.forms.same_radio_group(**candidate, node))
+                .map(|(&id, _)| id)
+        })
+        .flatten();
+    if let Some(page) = &mut doc.scripting {
+        page.begin_job();
+    }
+    let checkable = matches!(kind, Kind::Radio | Kind::Checkbox);
+    if checkable {
+        doc.forms.toggle(node);
+        if let Some(page) = &mut doc.scripting {
+            page.invalidate_geometry();
+        }
+    }
+    let changed = checkable && doc.forms.controls[&node].checked != old;
+    let mut out = event(doc, node, "click", true);
+    if checkable && out.prevented {
+        if kind == Kind::Radio && previous.is_some_and(|n| doc.forms.same_radio_group(n, node)) {
+            doc.forms.check_radio(previous.unwrap());
+        } else if let Some(c) = doc.forms.controls.get_mut(&node) {
+            c.checked = kind != Kind::Radio && old;
+        }
+    } else if changed && doc.forms.controls.get(&node).is_some_and(|c| !c.disabled) {
+        merge(&mut out, event(doc, node, "input", false));
+        merge(&mut out, event(doc, node, "change", false));
+    }
+    out.layout_changed |= checkable;
+    if !out.prevented && doc.forms.controls.get(&node).is_some_and(|c| !c.disabled) {
+        match kind {
+            Kind::Submit | Kind::Image => {
+                if let Some(owner) = owner {
+                    if let Some((x, y)) = image_point.filter(|_| kind == Kind::Image) {
+                        if let Err(err) = doc.forms.select_image_point(node, x, y) {
+                            *effect = Some(Effect::Message(err));
+                            return out;
+                        }
+                    }
+                    if let Some(context) = form {
+                        submit(doc, owner, Some(node), context, &mut out, effect);
+                    }
+                } else {
+                    *effect = Some(Effect::Message("This button has no form.".into()));
+                }
+            }
+            Kind::Reset => {
+                if let Some(owner) = owner {
+                    let reset = event(doc, owner, "reset", true);
+                    let cancelled = reset.prevented;
+                    merge(&mut out, reset);
+                    if !cancelled {
+                        match crate::scripting::reset_form(
+                            &mut doc.document,
+                            &mut doc.forms,
+                            doc.scripting.as_mut(),
+                            owner,
+                        ) {
+                            Ok(next) => merge(&mut out, next),
+                            Err(e) => *effect = Some(Effect::Message(e)),
+                        }
+                    }
+                }
+            }
+            Kind::Select => *effect = Some(Effect::OpenPicker(node)),
+            Kind::Unsupported => {
+                *effect = Some(Effect::Message(format!(
+                    "{} in this build.",
+                    doc.forms.controls[&node].caption
+                )))
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn submit(
+    doc: &mut PageDocument,
+    owner: usize,
+    submitter: Option<usize>,
+    context: &FormContext,
+    out: &mut Outcome,
+    effect: &mut Option<Effect>,
+) {
+    let previous = doc
+        .scripting
+        .as_mut()
+        .map(|page| page.set_native_submission(Some(owner)));
+    let result = (|| -> Result<Option<Effect>, String> {
+        let (validation, invalid, unhandled) = if let Some(page) = &mut doc.scripting {
+            page.validate_native_submission(&mut doc.document, &mut doc.forms, owner, submitter)?
+        } else {
+            let snapshot =
+                doc.forms
+                    .validation_snapshot(&doc.document, owner, submitter, usize::MAX)?;
+            (
+                Outcome::default(),
+                !snapshot.nodes.is_empty(),
+                snapshot.nodes.first().copied(),
+            )
+        };
+        merge(out, validation);
+        if invalid {
+            let Some(node) = unhandled else {
+                return Ok(None);
+            };
+            let previous = doc.document.native_focus.get();
+            if let Some(page) = &mut doc.scripting {
+                merge(
+                    out,
+                    page.focus_transition(&mut doc.document, &mut doc.forms, previous, Some(node)),
+                );
+            } else {
+                doc.document.native_focus.set(Some(node));
+            }
+            let message = match &doc.scripting {
+                Some(page) => {
+                    page.control_validation_report_message(&doc.document, &doc.forms, node)?
+                }
+                None => doc.forms.validation_message(&doc.document, node)?,
+            };
+            return Ok(Some(Effect::Validation(Some(message))));
+        }
+        if let Some(page) = &mut doc.scripting {
+            let submitted =
+                page.dispatch_submit(&mut doc.document, &mut doc.forms, owner, submitter);
+            let cancelled = submitted.prevented;
+            merge(out, submitted);
+            if cancelled || page.has_navigation_request() {
+                return Ok(Some(Effect::Validation(None)));
+            }
+        }
+        let submission = doc.forms.validated_submit_request(
+            &doc.document,
+            owner,
+            submitter,
+            &context.current,
+            &context.base,
+        )?;
+        context.policy.allows_form_action(&submission.location)?;
+        let generation_matches = doc
+            .scripting
+            .as_ref()
+            .map_or(context.generation.is_none(), |p| {
+                context.generation.is_some() && p.dom_commit_generation() == context.generation
+            });
+        let candidate = context
+            .visible
+            .as_ref()
+            .filter(|_| generation_matches && !out.layout_changed)
+            .and_then(|visible| {
+                crate::password_forms::capture(
+                    &doc.document,
+                    &doc.forms,
+                    visible,
+                    &context.current,
+                    &context.base,
+                    owner,
+                    submitter,
+                    &submission,
+                    true,
+                )
+            });
+        Ok(Some(Effect::Submit(AcceptedForm {
+            current: context.current.clone(),
+            submission,
+            candidate,
+        })))
+    })();
+    if let (Some(page), Some(previous)) = (&mut doc.scripting, previous) {
+        page.set_native_submission(previous);
+    }
+    *effect = result.unwrap_or_else(|err| Some(Effect::Message(err)));
+}
+
+impl InputState {
+    pub(super) fn run(
+        &mut self,
+        doc: &mut PageDocument,
+        ticket: Ticket,
+        mut request: Request,
+    ) -> InputResult {
+        if request.id.origin != ticket.origin {
+            return InputResult::default();
+        }
+        if request
+            .view
+            .is_some_and(|v| !v.load(std::sync::atomic::Ordering::Acquire))
+        {
+            if let PageInput::Key(_, order, form) = &mut request.action {
+                *order = None;
+                *form = None;
+            } else {
+                return InputResult {
+                    id: Some(request.id),
+                    ..Default::default()
+                };
+            }
+        }
+        self.execute(doc, request.id, request.action)
+    }
+    fn execute(
+        &mut self,
+        doc: &mut PageDocument,
+        ticket: InputId,
+        input: PageInput,
+    ) -> InputResult {
+        if self.origin != Some(ticket.origin) {
+            self.clipboard=None;
+            self.origin = Some(ticket.origin);
+            self.press = None;
+            self.anchor = None;
+            self.text.clear();
+        }
+        let mut result = InputResult {
+            id: Some(ticket),
+            ..Default::default()
+        };
+        let current = |doc: &PageDocument, generation: Option<u64>| match &doc.scripting {
+            Some(page) => generation.is_some() && page.dom_commit_generation() == generation,
+            None => generation.is_none(),
+        };
+        match input {
+            PageInput::Hover { generation, node } => {
+                if current(doc, generation) && node.is_none_or(|n| doc.document.nodes.get(n).is_some()) {
+                    doc.document.native_hover.set(node);
+                    if let Some(page) = &mut doc.scripting { page.invalidate_geometry(); }
+                }
+            }
+            PageInput::ContextLink{generation,node,href}=>{
+                if current(doc,generation) && !doc.scripting.as_ref().is_some_and(|p|p.has_navigation_request())
+                    && super::anchor::connected_anchor(&doc.document,node) && doc.document.attr(node,"href")==Some(href.as_str()){
+                    result.effect=Some(Effect::ContextLink{href,download:doc.document.attr(node,"download").map(str::to_owned)});
+                }
+            }
+            PageInput::Clipboard(ack)=>{
+                result.outcome=self.finish_clipboard(doc,ack);
+            }
+            PageInput::Key(mut input, tab_order, form) => {
+                let focused = doc
+                    .document
+                    .native_focus
+                    .get()
+                    .filter(|n| doc.forms.controls.get(n).is_some_and(|c| c.focusable()));
+                input.target = focused;
+                let text = expected_text(&input).map(|s| s.chars().collect());
+                let (down, key, ctrl, shift, alt) = (
+                    input.down,
+                    input.key_code,
+                    input.ctrl,
+                    input.shift,
+                    input.alt,
+                );
+                if let Some(page) = &mut doc.scripting {
+                    page.begin_job();
+                    result.outcome = page.keyboard(&mut doc.document, &mut doc.forms, input);
+                }
+                if let Some(text) = text {
+                    if self.text.len() == 128 {
+                        self.text.pop_front();
+                    }
+                    self.text
+                        .push_back((ticket, text, result.outcome.prevented));
+                }
+                if !down || result.outcome.prevented || alt {
+                    return result;
+                }
+                let focused = doc.document.native_focus.get();
+                if ctrl && matches!(key,0x43|0x56|0x58) {
+                    result.effect=self.begin_clipboard(doc,ticket,key).map(Effect::Clipboard);
+                    return result;
+                }
+                if key == 0x09 && !ctrl {
+                    let Some(order) = tab_order.filter(|o| current(doc, o.generation)) else {
+                        return result;
+                    };
+                    let next = order.order.next(focused, shift);
+                    let node = next.map(|s| s.node);
+                    if node
+                        .is_some_and(|n| doc.forms.controls.get(&n).is_none_or(|c| !c.focusable()))
+                    {
+                        return result;
+                    }
+                    if let Some(page) = &mut doc.scripting {
+                        merge(
+                            &mut result.outcome,
+                            page.focus_transition(&mut doc.document, &mut doc.forms, focused, node),
+                        );
+                    } else {
+                        doc.document.native_focus.set(node);
+                    }
+                    result.effect = match next {
+                        None => Some(Effect::Address),
+                        Some(s) if !s.fixed => Some(Effect::Reveal(s.y, s.height)),
+                        Some(_) => None,
+                    };
+                    return result;
+                }
+                if let Some(node) = focused {
+                    if let Some(control) = doc.forms.controls.get_mut(&node) {
+                        if matches!(control.kind, Kind::Text | Kind::TextArea) {
+                            match key {
+                                0x41 if ctrl => control.value.select_all(),
+                                0x25 if !ctrl => control.value.left(shift),
+                                0x27 if !ctrl => control.value.right(shift),
+                                0x24 if !ctrl && control.kind == Kind::Text => {
+                                    control.value.move_to(0, shift)
+                                }
+                                0x23 if !ctrl && control.kind == Kind::Text => {
+                                    control.value.move_to(control.value.chars.len(), shift)
+                                }
+                                0x08 if !ctrl => merge(
+                                    &mut result.outcome,
+                                    edited(doc, node, |c| c.value.backspace()),
+                                ),
+                                0x2e if !ctrl => merge(
+                                    &mut result.outcome,
+                                    edited(doc, node, |c| c.value.delete()),
+                                ),
+                                0x0d if !ctrl && control.kind == Kind::TextArea => merge(
+                                    &mut result.outcome,
+                                    edited(doc, node, |c| c.insert("\n")),
+                                ),
+                                0x0d if !ctrl => {
+                                    if let Some(context) = form.as_deref() {
+                                        match doc.forms.implicit_submitter(node) {
+                                            Ok((_, Some(button))) => merge(
+                                                &mut result.outcome,
+                                                activate(
+                                                    doc,
+                                                    button,
+                                                    Some(context),
+                                                    None,
+                                                    &mut result.effect,
+                                                ),
+                                            ),
+                                            Ok((owner, None)) => submit(
+                                                doc,
+                                                owner,
+                                                None,
+                                                context,
+                                                &mut result.outcome,
+                                                &mut result.effect,
+                                            ),
+                                            Err(error) => {
+                                                result.effect = Some(Effect::Message(error))
+                                            }
+                                        }
+                                    }
+                                }
+                                _ => {}
+                            }
+                        } else if !ctrl
+                            && control.kind == Kind::Select
+                            && matches!(key, 0x26 | 0x28 | 0x24 | 0x23)
+                        {
+                            if let Some(state) = &control.select {
+                                let forward = matches!(key, 0x28 | 0x24);
+                                let edge = matches!(key, 0x24 | 0x23);
+                                let candidate = if forward {
+                                    let first = if edge {
+                                        0
+                                    } else {
+                                        state.selected.map_or(0, |i| i + 1)
+                                    };
+                                    (first..state.options.len())
+                                        .find(|i| !state.options[*i].disabled)
+                                } else {
+                                    let end = if edge {
+                                        state.options.len()
+                                    } else {
+                                        state.selected.unwrap_or(state.options.len())
+                                    };
+                                    (0..end).rev().find(|i| !state.options[*i].disabled)
+                                };
+                                if let Some(index) = candidate {
+                                    choose(doc, node, index, &mut result.outcome);
+                                }
+                            }
+                        } else if !ctrl && matches!(key, 0x0d | 0x20) {
+                            merge(
+                                &mut result.outcome,
+                                activate(doc, node, form.as_deref(), None, &mut result.effect),
+                            );
+                        }
+                    }
+                } else if !ctrl && matches!(key, 0x26 | 0x28 | 0x21 | 0x22 | 0x20 | 0x24 | 0x23) {
+                    result.effect = Some(Effect::Scroll { key, shift });
+                }
+            }
+            PageInput::Text { key, ch } => {
+                if ch.is_control() {
+                    return result;
+                }
+                if let Some(key) = key {
+                    let Some(index) = self.text.iter().position(|(t, _, _)| *t == key) else {
+                        return result;
+                    };
+                    let (_, chars, prevented) = &mut self.text[index];
+                    let allowed = chars.pop_front() == Some(ch) && !*prevented;
+                    if chars.is_empty() || !allowed {
+                        self.text.remove(index);
+                    }
+                    if !allowed {
+                        return result;
+                    }
+                }
+                if let Some(node) = doc.document.native_focus.get() {
+                    let mut bytes = [0; 4];
+                    result.outcome = edited(doc, node, |c| c.insert(ch.encode_utf8(&mut bytes)));
+                }
+            }
+            PageInput::PickerKey { mut input, node } => {
+                if doc.document.native_focus.get() != Some(node) {
+                    return result;
+                }
+                input.target = Some(node);
+                let (key, shift) = (input.key_code, input.shift);
+                if let Some(page) = &mut doc.scripting {
+                    page.begin_job();
+                    result.outcome = page.keyboard(&mut doc.document, &mut doc.forms, input);
+                }
+                if !result.outcome.prevented && doc.document.native_focus.get() == Some(node) {
+                    result.effect = Some(Effect::PickerKey { node, key, shift });
+                }
+            }
+            PageInput::Choose {
+                node,
+                index,
+                option,
+                generation,
+            } => {
+                if current(doc, generation)
+                    && doc.document.native_focus.get() == Some(node)
+                    && doc
+                        .forms
+                        .controls
+                        .get(&node)
+                        .filter(|c| !c.disabled)
+                        .and_then(|c| c.select.as_ref())
+                        .and_then(|s| s.options.get(index))
+                        .is_some_and(|o| o.node == option && !o.disabled)
+                {
+                    choose(doc, node, index, &mut result.outcome);
+                }
+            }
+            PageInput::Press {
+                generation,
+                target,
+                rect,
+                x,
+                y,
+                shift,
+                button,
+            } => {
+                self.press = None;
+                self.anchor = None;
+                if !current(doc, generation) {
+                    return result;
+                }
+                if let Target::Link(node) = target {
+                    if doc
+                        .scripting
+                        .as_ref()
+                        .is_some_and(|page| page.has_navigation_request())
+                        || !super::anchor::connected_anchor(&doc.document, node)
+                    {
+                        return result;
+                    }
+                    let Some(href) = doc.document.attr(node, "href") else {
+                        return result;
+                    };
+                    self.anchor = Some((
+                        button,
+                        href.to_owned(),
+                        doc.document.attr(node, "download").map(str::to_owned),
+                    ));
+                    if button == 1 {
+                        self.press = Some((ticket, target));
+                        return result;
+                    }
+                }
+                let previous = doc.document.native_focus.get();
+                let next = match target {
+                    Target::Control(node) => {
+                        let Some(control) =
+                            doc.forms.controls.get_mut(&node).filter(|c| c.focusable())
+                        else {
+                            return result;
+                        };
+                        let Some(rect) = rect.filter(|r| r.node == node) else {
+                            return result;
+                        };
+                        if matches!(control.kind, Kind::Text | Kind::TextArea) {
+                            let pos = if control.kind == Kind::TextArea {
+                                super::textarea::character_at(&rect, &control.value, x, y)
+                            } else {
+                                super::control_character_at(&rect, control, x)
+                            };
+                            control.value.move_to(pos, shift);
+                        }
+                        Some(node)
+                    }
+                    Target::Link(_) | Target::Background => None,
+                };
+                self.press = Some((ticket, target));
+                if let Some(page) = &mut doc.scripting {
+                    page.begin_job();
+                    page.notify_user_activation();
+                    result.outcome =
+                        page.focus_transition(&mut doc.document, &mut doc.forms, previous, next);
+                } else {
+                    doc.document.native_focus.set(next);
+                }
+            }
+            PageInput::Release {
+                generation,
+                press,
+                target,
+                form,
+                image_point,
+            } => {
+                if self.press.take() != Some((press, target)) || !current(doc, generation) {
+                    return result;
+                }
+                if let Target::Control(node) = target {
+                    result.outcome =
+                        activate(doc, node, form.as_deref(), image_point, &mut result.effect);
+                }
+            }
+            PageInput::DragField {
+                generation,
+                press,
+                node,
+                rect,
+                x,
+                y,
+            } => {
+                if !current(doc, generation)
+                    || rect.node != node
+                    || self.press != Some((press, Target::Control(node)))
+                    || doc.document.native_focus.get() != Some(node)
+                {
+                    return result;
+                }
+                if let Some(control) = doc.forms.controls.get_mut(&node) {
+                    let pos = match control.kind {
+                        Kind::TextArea => {
+                            super::textarea::character_at(&rect, &control.value, x, y)
+                        }
+                        Kind::Text => super::control_character_at(&rect, control, x),
+                        _ => return result,
+                    };
+                    control.value.move_to(pos, true);
+                    if control.kind == Kind::TextArea {
+                        super::textarea::sync(&rect, &mut control.value);
+                    }
+                }
+            }
+            PageInput::Anchor {
+                generation,
+                press,
+                node,
+                input,
+            } => {
+                if self.press.take() != Some((press, Target::Link(node)))
+                    || !current(doc, generation)
+                {
+                    return result;
+                }
+                let Some((button, href, download)) = self.anchor.take() else {
+                    return result;
+                };
+                if button != input.button
+                    || !super::anchor::connected_anchor(&doc.document, node)
+                    || doc.document.attr(node, "href") != Some(&*href)
+                    || doc.document.attr(node, "download") != download.as_deref()
+                    || doc
+                        .scripting
+                        .as_ref()
+                        .is_some_and(|p| p.has_navigation_request())
+                {
+                    return result;
+                }
+                if let Some(page) = &mut doc.scripting {
+                    page.begin_job();
+                    result.outcome =
+                        page.anchor_mouse(&mut doc.document, &mut doc.forms, node, input);
+                    if result.outcome.prevented || page.has_navigation_request() {
+                        return result;
+                    }
+                }
+                if super::anchor::connected_anchor(&doc.document, node) {
+                    if let Some(href) = doc.document.attr(node, "href") {
+                        result.effect = Some(Effect::Anchor {
+                            href: href.to_owned(),
+                            download: doc.document.attr(node, "download").map(str::to_owned),
+                            input,
+                        });
+                    }
+                }
+            }
+        }
+        result
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Frontend {
+    hover: Option<(Origin, u64, Option<u64>, Option<usize>)>,
+    clipboard:Option<clipboard::Pending>,
+    pub(super) translation: Option<Translation>,
+    press: Option<(InputId, i32, i32, Target, u64, u8)>,
+    anchor_result: Option<PendingAnchor>,
+    surrogate: Option<(InputId, u16)>,
+    sequence: u64,
+    keys_down: std::collections::HashMap<u32, Origin>,
+    pending: VecDeque<Request>,
+    view: Option<(Origin, u64, std::sync::Arc<std::sync::atomic::AtomicBool>)>,
+}
+
+struct PendingAnchor {
+    ticket: InputId,
+    scope: std::rc::Rc<()>,
+    source: crate::navigation::Location,
+    ready: Option<Option<(String, Option<String>, super::anchor::AnchorTrigger)>>,
+}
+fn choose(doc: &mut PageDocument, node: usize, index: usize, out: &mut Outcome) {
+    if doc.forms.select_option(node, index).unwrap_or(false) {
+        if let Some(page) = &mut doc.scripting {
+            page.begin_job();
+            page.invalidate_geometry();
+        }
+        merge(out, event(doc, node, "input", false));
+        merge(out, event(doc, node, "change", false));
+    }
+}
+
+impl App {
+    #[cfg(test)]
+    pub(crate) fn native_test_address_point(&self)->(i32,i32) {
+        let (left,top,width,height)=self.address_shell_rect();
+        (left+width/2,top+height/2)
+    }
+    pub(super) fn invalidate_native_input_view(&mut self) {
+        self.revoke_native_password_fill();
+        self.native_input.hover = None;
+        if let Some((_, _, live)) = self.native_input.view.take() {
+            live.store(false, std::sync::atomic::Ordering::Release);
+        }
+    }
+    fn native_input_view(
+        &mut self,
+        origin: Origin,
+    ) -> Option<std::sync::Arc<std::sync::atomic::AtomicBool>> {
+        let revision = self.native_input_frame()?.revision;
+        if let Some((owner, view, live)) = &self.native_input.view {
+            if *owner == origin && *view == revision {
+                return Some(live.clone());
+            }
+        }
+        self.invalidate_native_input_view();
+        let live = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        self.native_input.view = Some((origin, revision, live.clone()));
+        Some(live)
+    }
+    pub(super) fn native_input_pending(&self) -> bool {
+        !self.native_input.pending.is_empty()
+    }
+    pub(super) fn pump_native_input(&mut self) -> bool {
+        if self.native_navigation_pending() { return false; }
+        let Some(request) = self.native_input.pending.pop_front() else {
+            return false;
+        };
+        let origin = request.id.origin;
+        if self.native_page_origin() != Some(origin) || self.native_page.stopped_for_input() {
+            self.native_input.pending.retain(|r| r.id.origin != origin);
+            return true;
+        }
+        match self.try_native_page_command(Command::NativeInput(origin, request)) {
+            Ok(_) => true,
+            Err((Refusal::Busy, Command::NativeInput(_, request))) => {
+                self.native_input.pending.push_front(request);
+                false
+            }
+            Err(_) => {
+                self.native_input.pending.retain(|r| r.id.origin != origin);
+                self.status = "Page input is unavailable.".into();
+                true
+            }
+        }
+    }
+    fn enqueue_input(&mut self, origin: Origin, action: PageInput) -> Option<InputId> {
+        self.native_input.pending.retain(|r| r.id.origin == origin);
+        if self.native_page_origin() != Some(origin) || self.native_page.stopped_for_input() {
+            return None;
+        }
+        let Some(sequence) = self.native_input.sequence.checked_add(1) else {
+            self.error("Page input identity exhausted.".into());
+            return None;
+        };
+        let id = InputId { origin, sequence };
+        let view = match &action {
+            PageInput::Hover { .. }
+            | PageInput::Press { .. }
+            | PageInput::Release { .. }
+            | PageInput::Anchor { .. }
+            | PageInput::DragField { .. }
+            | PageInput::Key(_, Some(_), _)
+            | PageInput::Key(_, _, Some(_)) => Some(self.native_input_view(origin)?),
+            _ => None,
+        };
+        let request = Request { id, action, view };
+        let pending = if self.native_input.pending.is_empty() && !self.native_navigation_pending() {
+            match self.try_native_page_command(Command::NativeInput(origin, request)) {
+                Ok(_) => None,
+                Err((Refusal::Busy, Command::NativeInput(_, request))) => Some(request),
+                Err(_) => {
+                    self.status = "Page input is unavailable.".into();
+                    return None;
+                }
+            }
+        } else {
+            Some(request)
+        };
+        if let Some(request) = pending {
+            if request.is_hover() && self.native_input.pending.back().is_some_and(Request::is_hover) {
+                self.native_input.pending.pop_back();
+            }
+            if let PageInput::DragField { press, .. } = &request.action {
+                if self.native_input.pending.back().is_some_and(|last|matches!(&last.action,PageInput::DragField{press:before,..}if before==press)){
+                    self.native_input.pending.pop_back();
+                }
+            }
+            if self.native_input.pending.len() == MAX_PENDING_INPUT
+                || self.native_input.pending.try_reserve(1).is_err()
+            {
+                self.status = "The page input queue is full. Try the input again.".into();
+                return None;
+            }
+            self.native_input.pending.push_back(request);
+            (self.wake)();
+        }
+        self.native_input.sequence = sequence;
+        Some(id)
+    }
+    pub(super) fn native_input_focused(&self) -> bool {
+        self.native_page_active()
+            && self.view == View::Page
+            && !self.menu
+            && self.browser_panel.is_none()
+            && !self.downloads_open()
+            && !self.bookmark_popup_open()
+            && self.chrome.focus.is_none()
+            && !self.inspector.focused
+            && matches!(self.focus, Focus::Page | Focus::Control(_))
+    }
+
+    pub(super) fn native_key_event(&mut self, input: KeyboardInput) -> (PlatformAction, bool) {
+        let down = input.down;
+        let code = input.key_code;
+        if down {self.invalidate_platform_requests();}
+        let clipboard=down && input.ctrl && !input.alt && !input.meta && matches!(code,0x43|0x56|0x58);
+        let source = if down {
+            self.resume_for_native_input()
+        } else {
+            self.native_input
+                .keys_down
+                .remove(&code)
+                .filter(|old| Some(*old) == self.native_page_origin())
+        };
+        let Some(origin) = source else {
+            return (PlatformAction::None, down);
+        };
+        let units = expected_text(&input).map(|key| key.encode_utf16().collect());
+        let tab_order = if down && input.key_code == 0x09 {
+            self.native_input_frame().map(|f| TabOrder {
+                generation: f.dom_generation,
+                order: f.input_focus.clone(),
+            })
+        } else {
+            None
+        };
+        let form = if down && matches!(input.key_code, 0x0d | 0x20) {
+            self.native_form_context()
+        } else {
+            None
+        };
+        let action = if let Some(popup) = self.select_popup.filter(|_| {
+            down && !input.ctrl
+                && !input.alt
+                && matches!(code, 0x1b | 0x26 | 0x28 | 0x24 | 0x23 | 0x0d | 0x20)
+        }) {
+            PageInput::PickerKey {
+                node: popup.node,
+                input,
+            }
+        } else {
+            PageInput::Key(input, tab_order, form)
+        };
+        match self.enqueue_input(origin, action) {
+            Some(key) => {
+                if clipboard{self.native_input.clipboard=Some(clipboard::Pending::new(key,self.platform_request_scope.clone()));}
+                if down {
+                    self.native_input
+                        .keys_down
+                        .retain(|_, previous| *previous == origin);
+                    if self.native_input.keys_down.len() < MAX_PENDING_INPUT {
+                        self.native_input.keys_down.insert(code, origin);
+                    }
+                    self.native_input.translation = units.map(|units| Translation { key, units });
+                }
+                (PlatformAction::None, false)
+            }
+            None => (PlatformAction::None, down),
+        }
+    }
+
+    pub(crate) fn take_native_translation(&mut self) -> Option<Translation> {
+        self.native_input.translation.take()
+    }
+
+    pub(crate) fn native_key_unit(&mut self, key: InputId, unit: u16) {
+        if self.native_page_origin() != Some(key.origin) || !self.native_input_focused() {
+            return;
+        }
+        if (0xd800..=0xdbff).contains(&unit) {
+            self.native_input.surrogate = Some((key, unit));
+            return;
+        }
+        let high = self.native_input.surrogate.take();
+        let code = if (0xdc00..=0xdfff).contains(&unit) {
+            let Some((source, high)) = high else { return };
+            if source != key {
+                return;
+            }
+            0x10000 + ((u32::from(high) - 0xd800) << 10) + u32::from(unit) - 0xdc00
+        } else {
+            u32::from(unit)
+        };
+        if let Some(ch) = char::from_u32(code) {
+            self.submit_native_character(Some(key), ch);
+        }
+    }
+
+    pub(super) fn submit_native_character(&mut self, key: Option<InputId>, ch: char) -> bool {
+        if !self.native_input_focused() {
+            return false;
+        }
+        if !ch.is_control() {
+            let source = match key {
+                Some(k) => self.native_page_origin().filter(|o| *o == k.origin),
+                None => self.resume_for_native_input(),
+            };
+            if let Some(origin) = source {
+                self.enqueue_input(origin, PageInput::Text { key, ch });
+            }
+        }
+        true
+    }
+
+    fn displayed_input_target(&self, x: i32, y: i32) -> Option<(Option<u64>, Target, i32)> {
+        let frame = self.native_input_frame()?;
+        if y < self.content_top() || y >= self.content_bottom() {
+            return None;
+        }
+        let page_y = y - self.content_top() + frame.scroll;
+        let target = frame
+            .viewport
+            .control_at(x, page_y)
+            .map(Target::Control)
+            .or_else(|| frame.viewport.link_node_at(x, page_y).map(Target::Link))
+            .unwrap_or(Target::Background);
+        Some((frame.dom_generation, target, page_y))
+    }
+
+    pub(super) fn native_content_hover(&mut self, node: Option<usize>) -> bool {
+        let Some(frame) = self.native_input_frame() else { return false };
+        let (revision, generation) = (frame.revision, frame.dom_generation);
+        let Some(origin) = self.native_page_origin() else { return false };
+        let key = (origin, revision, generation, node);
+        if self.native_input.hover == Some(key) { return false; }
+        if self.enqueue_input(origin, PageInput::Hover { generation, node }).is_none() {
+            return false;
+        }
+        self.native_input.hover = Some(key);
+        true
+    }
+
+    pub(super) fn native_content_press(&mut self, x: i32, y: i32, shift: bool) -> bool {
+        if self.view != View::Page || !self.native_page_active() {
+            return false;
+        }
+        self.native_input.press = None;
+        self.focus = Focus::Page;
+        self.chrome.focus = None;
+        self.drag = Drag::None;
+        let Some(origin) = self.resume_for_native_input() else {
+            return true;
+        };
+        let Some((generation, target, page_y)) = self.displayed_input_target(x, y) else {
+            return true;
+        };
+        let rect = match target {
+            Target::Control(node) => self
+                .native_input_frame()
+                .and_then(|frame| {
+                    frame
+                        .viewport
+                        .controls
+                        .iter()
+                        .find(|rect| rect.node == node)
+                })
+                .cloned()
+                .map(Box::new),
+            _ => None,
+        };
+        let Some(revision) = self.native_input_frame().map(|f| f.revision) else {
+            return true;
+        };
+        let press = PageInput::Press {
+            generation,
+            target,
+            rect,
+            x,
+            y: page_y,
+            shift,
+            button: 0,
+        };
+        if let Some(ticket) = self.enqueue_input(origin, press) {
+            self.native_input.press = Some((ticket, x, y, target, revision, 0));
+            if matches!(target, Target::Control(_)) {
+                self.selection = None;
+            } else {
+                if let Some(point) = self.point_at(x, y) {
+                    let start = if shift {
+                        self.selection.map(|s| s.start).unwrap_or(point)
+                    } else {
+                        point
+                    };
+                    self.selection = Some(super::Selection { start, end: point });
+                }
+                let href = self
+                    .native_input_frame()
+                    .and_then(|frame| frame.viewport.link_at(x, page_y))
+                    .map(str::to_owned);
+                if !shift {
+                    if let Some(href) = &href {
+                        self.arm_page_bookmark_drag(href, x, y);
+                    }
+                }
+                self.drag = Drag::Text {
+                    x,
+                    y,
+                    href,
+                    moved: shift,
+                };
+            }
+        }
+        true
+    }
+
+    pub(super) fn native_content_move(&mut self, x: i32, y: i32) -> bool {
+        let Some((press, _, _, Target::Control(node), revision, 0)) = self.native_input.press
+        else {
+            return false;
+        };
+        if self.native_page_origin() != Some(press.origin) {
+            return true;
+        }
+        let Some(frame) = self.native_input_frame().filter(|f| f.revision == revision) else {
+            return true;
+        };
+        let Some(rect) = frame.viewport.controls.iter().find(|r| r.node == node) else {
+            return true;
+        };
+        let input = PageInput::DragField {
+            generation: frame.dom_generation,
+            press,
+            node,
+            rect: Box::new(rect.clone()),
+            x,
+            y: y.saturating_sub(self.content_top())
+                .saturating_add(frame.scroll),
+        };
+        self.enqueue_input(press.origin, input);
+        true
+    }
+
+    pub(super) fn native_content_release(&mut self, x: i32, y: i32, _allow_link: bool) -> bool {
+        let Some((press, _, _, _, revision, _)) = self.native_input.press.take() else {
+            return false;
+        };
+        self.drag = Drag::None;
+        if self.native_page_origin() != Some(press.origin) || self.view != View::Page {
+            return true;
+        }
+        if self
+            .native_input_frame()
+            .is_none_or(|frame| frame.revision != revision)
+        {
+            return true;
+        }
+        if let Some((generation, target, page_y)) = self.displayed_input_target(x, y) {
+            let form = if matches!(target, Target::Control(_)) {
+                self.native_form_context()
+            } else {
+                None
+            };
+            let image_point = if let Target::Control(node) = target {
+                self.native_input_frame()
+                    .and_then(|frame| frame.viewport.controls.iter().find(|r| r.node == node))
+                    .and_then(|r| {
+                        let image = r.image.as_ref()?;
+                        crate::paint::ClipRect::new(r.x, r.y, r.width, r.height)
+                            .contains(x, page_y)
+                            .then(|| {
+                                let zoom = f64::from(self.zoom);
+                                (
+                                    ((f64::from(x) - f64::from(r.x) - f64::from(image.x)) / zoom)
+                                        as i32,
+                                    ((f64::from(page_y) - f64::from(r.y) - f64::from(image.y))
+                                        / zoom) as i32,
+                                )
+                            })
+                    })
+            } else {
+                None
+            };
+            let release = PageInput::Release {
+                generation,
+                press,
+                target,
+                form,
+                image_point,
+            };
+            self.enqueue_input(press.origin, release);
+        }
+        true
+    }
+
+    pub(super) fn clear_native_press(&mut self) {
+        self.native_input.press = None;
+    }
+
+    fn native_form_context(&self) -> Option<Box<FormContext>> {
+        let frame = self.native_input_frame()?;
+        Some(Box::new(FormContext {
+            current: self.location.clone(),
+            base: self.base_location.clone(),
+            policy: self.document_policy.clone(),
+            generation: frame.dom_generation,
+            visible: (!frame.visible_password_controls.is_empty()
+                && self.profile.path().is_some()
+                && crate::password_security::available())
+            .then(|| frame.visible_password_controls.clone()),
+        }))
+    }
+    pub(super) fn native_picker(&self, node: usize) -> Option<&Picker> {
+        self.native_input_frame()?
+            .picker
+            .as_ref()
+            .filter(|p| p.node == node)
+    }
+    pub(super) fn native_choose_option(&mut self, node: usize, index: usize) -> bool {
+        if !self.native_page_active() {
+            return false;
+        }
+        let Some(origin) = self.native_page_origin() else {
+            return true;
+        };
+        let Some(picker) = self.native_picker(node) else {
+            return true;
+        };
+        let Some((_, option)) = picker
+            .rows
+            .iter()
+            .flatten()
+            .find(|(i, _)| *i == index)
+            .copied()
+        else {
+            return true;
+        };
+        let input = PageInput::Choose {
+            node,
+            index,
+            option,
+            generation: picker.generation,
+        };
+        self.enqueue_input(origin, input);
+        true
+    }
+
+    pub(super) fn native_middle_press(&mut self, x: i32, y: i32) {
+        if self.menu
+            || self.browser_panel.is_some()
+            || self.downloads_open()
+            || self.bookmark_popup_open()
+            || self.select_popup.is_some()
+            || self.view != View::Page
+            || self.media_hit(x, y).is_some()
+            || x < 0
+            || x >= self.width
+            || (x >= self.width - 12 && self.max_scroll() > 0)
+        {
+            return;
+        }
+        let Some(origin) = self.resume_for_native_input() else {
+            return;
+        };
+        let Some((generation, target @ Target::Link(_), page_y)) =
+            self.displayed_input_target(x, y)
+        else {
+            return;
+        };
+        let Some(revision) = self.native_input_frame().map(|f| f.revision) else {
+            return;
+        };
+        let input = PageInput::Press {
+            generation,
+            target,
+            rect: None,
+            x,
+            y: page_y,
+            shift: false,
+            button: 1,
+        };
+        if let Some(ticket) = self.enqueue_input(origin, input) {
+            self.native_input.press = Some((ticket, x, y, target, revision, 1));
+        }
+    }
+
+    pub(super) fn native_anchor_release(
+        &mut self,
+        x: i32,
+        y: i32,
+        moved: bool,
+        mut input: AnchorMouseInput,
+    ) -> bool {
+        let Some((press, start_x, start_y, Target::Link(node), revision, button)) =
+            self.native_input.press
+        else {
+            return false;
+        };
+        self.native_input.press = None;
+        self.drag = Drag::None;
+        if moved
+            || x.abs_diff(start_x) > 4
+            || y.abs_diff(start_y) > 4
+            || input.button != button
+            || !input.screen_x.is_finite()
+            || !input.screen_y.is_finite()
+            || self.native_page_origin() != Some(press.origin)
+            || self
+                .native_input_frame()
+                .is_none_or(|f| f.revision != revision)
+        {
+            return true;
+        }
+        let Some((generation, Target::Link(current), _)) = self.displayed_input_target(x, y) else {
+            return true;
+        };
+        if current != node {
+            return true;
+        }
+        input.client_x = f64::from(x) / f64::from(self.zoom);
+        input.client_y = f64::from(y - self.content_top()) / f64::from(self.zoom);
+        let command = PageInput::Anchor {
+            generation,
+            press,
+            node,
+            input,
+        };
+        if let Some(ticket) = self.enqueue_input(press.origin, command) {
+            self.native_input.anchor_result = Some(PendingAnchor {
+                ticket,
+                scope: self.platform_request_scope.clone(),
+                source: self.location.clone(),
+                ready: None,
+            });
+        }
+        true
+    }
+    pub(super) fn native_anchor_ticket(&self) -> Option<InputId> {
+        self.native_input.anchor_result.as_ref().map(|p| p.ticket)
+    }
+    pub(super) fn queue_native_context_link(&mut self,origin:Origin,generation:Option<u64>,node:usize,href:String)->Option<InputId>{
+        let ticket=self.enqueue_input(origin,PageInput::ContextLink{generation,node,href})?;
+        self.native_input.anchor_result=Some(PendingAnchor{ticket,scope:self.platform_request_scope.clone(),source:self.location.clone(),ready:None});
+        Some(ticket)
+    }
+    pub(super) fn take_native_anchor_default(
+        &mut self,
+        ticket: InputId,
+    ) -> Option<Option<super::anchor::AnchorDefault>> {
+        let pending = self.native_input.anchor_result.as_ref()?;
+        if pending.ticket != ticket {
+            return Some(None);
+        }
+        if self.native_page_origin() != Some(ticket.origin)
+            || self.view != View::Page
+            || self.location != pending.source
+            || !std::rc::Rc::ptr_eq(&pending.scope, &self.platform_request_scope)
+        {
+            self.native_input.anchor_result = None;
+            return Some(None);
+        }
+        pending.ready.as_ref()?;
+        let ready = self.native_input.anchor_result.take()?.ready?;
+        let Some((href, download, input)) = ready else {
+            return Some(None);
+        };
+        Some(
+            match self.anchor_default_href(
+                href,
+                download,
+                input,
+            ) {
+                Ok(default) => Some(default),
+                Err(error) => {
+                    self.anchor_default_error(error);
+                    None
+                }
+            },
+        )
+    }
+
+    pub(super) fn apply_native_input_result(&mut self, ticket: Ticket, result: InputResult) {
+        if self.native_page_origin() != Some(ticket.origin) {
+            return;
+        }
+        if let Some(pending) = self
+            .native_input
+            .anchor_result
+            .as_mut()
+            .filter(|p| Some(p.ticket) == result.id)
+        {
+            pending.ready = Some(match result.effect {
+                Some(Effect::Anchor {
+                    href,
+                    download,
+                    input,
+                }) => Some((href, download, super::anchor::AnchorTrigger::Pointer(input))),
+                Some(Effect::ContextLink{href,download})=>Some((href,download,super::anchor::AnchorTrigger::Context)),
+                _ => None,
+            });
+            return;
+        }
+        match result.effect {
+            Some(Effect::Clipboard(offer))=>self.accept_worker_clipboard(result.id,offer),
+            Some(Effect::Anchor { .. }|Effect::ContextLink{..}) => {}
+            Some(Effect::OpenPicker(node)) => {
+                if let Some(picker) = self
+                    .native_picker(node)
+                    .filter(|_| self.native_input_focused())
+                {
+                    self.select_popup = Some(super::SelectPopup {
+                        node,
+                        first: 0,
+                        wheel_remainder: 0,
+                        highlighted: picker.highlighted,
+                    });
+                    self.keep_select_highlight_visible();
+                    self.request_native_presentation();
+                }
+            }
+            Some(Effect::PickerKey { node, key, shift }) => {
+                if self.select_popup.is_some_and(|popup| popup.node == node)
+                    && self.native_picker(node).is_some()
+                {
+                    self.key_default(key, false, shift, false);
+                    self.request_native_presentation();
+                }
+            }
+            Some(Effect::Message(error)) => self.error(error),
+            Some(Effect::Validation(Some(message))) => {
+                self.error(message);
+                self.validation_status = Some((self.script_epoch, self.status.clone()));
+            }
+            Some(Effect::Validation(None)) => self.apply_validation_report(None),
+            Some(Effect::Submit(form)) => {
+                if form.current != self.location {
+                    return;
+                }
+                if let Err(error) = self
+                    .document_policy
+                    .allows_form_action(&form.submission.location)
+                {
+                    self.error(error);
+                    return;
+                }
+                self.apply_validation_report(None);
+                self.drag = Drag::None;
+                self.start_network_request_with_policy(
+                    form.submission.location,
+                    super::NavigationKind::New,
+                    crate::http::FetchMode::Normal,
+                    form.submission.request,
+                    Some(self.document_policy.clone()),
+                );
+                self.queue_password_offer(form.candidate);
+            }
+            Some(Effect::Address) if self.native_input_focused() => self.focus_address(),
+            Some(Effect::Reveal(top, height)) if self.native_input_focused() => {
+                if top < self.scroll {
+                    self.set_scroll(top);
+                } else if top.saturating_add(height)
+                    > self.scroll.saturating_add(self.viewport_height())
+                {
+                    self.set_scroll(
+                        top.saturating_add(height)
+                            .saturating_sub(self.viewport_height()),
+                    );
+                }
+            }
+            Some(Effect::Address | Effect::Reveal(..)) => {}
+            Some(Effect::Scroll { key, shift }) => match key {
+                0x26 => self.scroll_by(-24),
+                0x28 => self.scroll_by(24),
+                0x21 => self.scroll_by(24 - self.viewport_height()),
+                0x22 => self.scroll_by(self.viewport_height() - 24),
+                0x20 => self.scroll_by((self.viewport_height() - 24) * if shift { -1 } else { 1 }),
+                0x24 => self.set_scroll(0),
+                0x23 => self.set_scroll(self.max_scroll()),
+                _ => {}
+            },
+            None => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::session::{Limits, Session};
+
+    pub(super) fn owner() -> Origin {
+        let session = Session::adopt(Box::new(App::new()), Limits::default())
+            .map_err(|(_, e)| e)
+            .unwrap();
+        let window = session.window_ids().next().unwrap();
+        Origin {
+            tab: session.active(window).unwrap().unwrap(),
+            document: 1,
+            generation: 1,
+        }
+    }
+
+    #[test]
+    fn native_page_link_release_dispatches_mouse_once_and_reads_the_live_callback_default() {
+        let html = "<!doctype html><a href='/before' id='link'>Go</a>";
+        let document =
+            crate::html::parse_loaded_document_with_scripting(html, true, &|| Ok(())).unwrap();
+        let mut doc = PageDocument::new(document);
+        let node = (0..doc.document.nodes.len())
+            .find(|&n| doc.document.attr(n, "id") == Some("link"))
+            .unwrap();
+        let script=crate::loader::Script{node:0,label:"Click listener".into(),source:
+            "var a=document.getElementById('link');a.onclick=function(e){if(!e.isTrusted||!e.ctrlKey||e.screenX!==73)throw 'wrong gesture';a.setAttribute('href','/after');document.title='clicked';};a.addEventListener('auxclick',function(e){document.title='cancelled';e.preventDefault();});".into()};
+        assert_eq!(
+            doc.turn()
+                .start_before_load(
+                    crate::scripting::Page::new(),
+                    &[script],
+                    &crate::csp::PolicySet::default()
+                )
+                .errors,
+            0
+        );
+        let origin = owner();
+        let mut state = InputState::default();
+        for (sequence, button) in [(1, 0), (4, 1)] {
+            let press = InputId { origin, sequence };
+            let generation = doc.scripting.as_ref().unwrap().dom_commit_generation();
+            state.execute(
+                &mut doc,
+                press,
+                PageInput::Press {
+                    generation,
+                    target: Target::Link(node),
+                    rect: None,
+                    x: 20,
+                    y: 20,
+                    shift: false,
+                    button,
+                },
+            );
+            let generation = doc.scripting.as_ref().unwrap().dom_commit_generation();
+            let input = AnchorMouseInput {
+                button,
+                ctrl: true,
+                screen_x: 73.,
+                ..Default::default()
+            };
+            let release = || PageInput::Anchor {
+                generation,
+                press,
+                node,
+                input,
+            };
+            let result = state.execute(
+                &mut doc,
+                InputId {
+                    origin,
+                    sequence: sequence + 1,
+                },
+                release(),
+            );
+            assert_eq!(result.outcome.errors, 0);
+            if button == 0 {
+                assert_eq!(doc.document.title, "clicked");
+                assert!(
+                    matches!(result.effect,Some(Effect::Anchor{href,download:None,..}) if href=="/after")
+                );
+            } else {
+                assert_eq!(doc.document.title, "cancelled");
+                assert!(result.outcome.prevented);
+                assert!(result.effect.is_none());
+            }
+            assert!(state
+                .execute(
+                    &mut doc,
+                    InputId {
+                        origin,
+                        sequence: sequence + 2
+                    },
+                    release()
+                )
+                .effect
+                .is_none());
+        }
+    }
+
+    #[test]
+    fn native_page_form_uses_real_validation_cancelable_submit_and_confirmed_post_request() {
+        let html="<!doctype html><form method='post' action='/send'><input required id='field' name='q'><button id='go' name='go' value='yes'>Go</button></form>";
+        let document =
+            crate::html::parse_loaded_document_with_scripting(html, true, &|| Ok(())).unwrap();
+        let mut doc = PageDocument::new(document);
+        let node = |id| {
+            (0..doc.document.nodes.len())
+                .find(|&n| doc.document.attr(n, "id") == Some(id))
+                .unwrap()
+        };
+        let (field, go) = (node("field"), node("go"));
+        let script=crate::loader::Script{node:0,label:"Submit listener".into(),source:
+            "var calls=0;document.querySelector('form').addEventListener('submit', function(e){if(!e.isTrusted||e.submitter!==document.getElementById('go'))throw 'submit event';calls++;if(calls===1)e.preventDefault();});".into()};
+        assert_eq!(
+            doc.turn()
+                .start_before_load(
+                    crate::scripting::Page::new(),
+                    &[script],
+                    &crate::csp::PolicySet::default()
+                )
+                .errors,
+            0
+        );
+        let origin = owner();
+        let location = crate::navigation::address(
+            "https://example.test/start",
+            &crate::navigation::Location::home(),
+        )
+        .unwrap();
+        let context = || {
+            Box::new(FormContext {
+                current: location.clone(),
+                base: location.clone(),
+                policy: crate::csp::PolicySet::default(),
+                generation: None,
+                visible: None,
+            })
+        };
+        let mut state = InputState::default();
+        for sequence in 1..=3 {
+            if sequence == 2 {
+                doc.forms.controls.get_mut(&field).unwrap().insert("value");
+            }
+            doc.document.native_focus.set(Some(go));
+            let input = KeyboardInput {
+                down: true,
+                key: "Enter".into(),
+                key_code: 0x0d,
+                ..Default::default()
+            };
+            let result = state.execute(
+                &mut doc,
+                InputId { origin, sequence },
+                PageInput::Key(input, None, Some(context())),
+            );
+            assert_eq!(result.outcome.errors, 0);
+            match (sequence, result.effect) {
+                (1, Some(Effect::Validation(Some(_)))) => {
+                    assert_eq!(doc.document.native_focus.get(), Some(field))
+                }
+                (2, Some(Effect::Validation(None))) => {}
+                (3, Some(Effect::Submit(form))) => {
+                    assert_eq!(
+                        form.submission.location.display(),
+                        "https://example.test/send"
+                    );
+                    assert!(
+                        matches!(form.submission.request,crate::http::Request::FormPost{body,..} if body==b"q=value&go=yes")
+                    );
+                    assert!(form.candidate.is_none());
+                }
+                (i, effect) => panic!("Unexpected submission outcome for attempt {i}: {effect:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn native_page_select_keeps_disabled_rows_and_checks_option_identity_before_change() {
+        let html="<!doctype html><select id='picker'><option value='one'>One</option><optgroup label='More'><option disabled>Closed</option><option value='two'>Two</option></optgroup></select>";
+        let document =
+            crate::html::parse_loaded_document_with_scripting(html, true, &|| Ok(())).unwrap();
+        let mut doc = PageDocument::new(document);
+        let node = *doc.forms.controls.keys().next().unwrap();
+        let script=crate::loader::Script{node:0,label:"Select listener".into(),source:
+            "var picker=document.getElementById('picker');var calls='';picker.addEventListener('input',function(){calls+='input,';});picker.addEventListener('change',function(){document.title=calls+picker.value;});".into()};
+        assert_eq!(
+            doc.turn()
+                .start_before_load(
+                    crate::scripting::Page::new(),
+                    &[script],
+                    &crate::csp::PolicySet::default()
+                )
+                .errors,
+            0
+        );
+        doc.document.native_focus.set(Some(node));
+        let origin = owner();
+        let id = |sequence| InputId { origin, sequence };
+        let mut state = InputState::default();
+        let enter = KeyboardInput {
+            down: true,
+            key: "Enter".into(),
+            key_code: 0x0d,
+            ..Default::default()
+        };
+        assert!(
+            matches!(state.execute(&mut doc,id(1),PageInput::Key(enter,None,None)).effect,Some(Effect::OpenPicker(n)) if n==node)
+        );
+        let select = doc.forms.controls[&node].select.as_ref().unwrap();
+        let generation = doc.scripting.as_ref().unwrap().dom_commit_generation();
+        let bounds = super::super::SelectPopupBox {
+            x: 0,
+            y: 0,
+            width: 100,
+            height: 80,
+            row_height: 20,
+            visible: 4,
+            scale: 1,
+        };
+        let model = Picker::capture(node, select, bounds, generation);
+        let option = select.options[2].node;
+        assert_eq!(model.rows.get(1), Some(&None));
+        assert_eq!(model.rows.get(2), Some(&None));
+        state.execute(
+            &mut doc,
+            id(2),
+            PageInput::Choose {
+                node,
+                index: 2,
+                option: option + 1,
+                generation,
+            },
+        );
+        assert_eq!(
+            doc.forms.controls[&node].select.as_ref().unwrap().selected,
+            Some(0)
+        );
+        let result = state.execute(
+            &mut doc,
+            id(3),
+            PageInput::Choose {
+                node,
+                index: 2,
+                option,
+                generation,
+            },
+        );
+        assert_eq!(result.outcome.errors, 0);
+        assert_eq!(doc.document.title, "input,two");
+    }
+
+    #[test]
+    fn native_page_busy_actor_preserves_admitted_keys_and_actual_text_fifo() {
+        use std::time::{Duration, Instant};
+        let mut session = Session::adopt(Box::new(App::new()), Limits::default())
+            .map_err(|(_, e)| e)
+            .unwrap();
+        let window = session.window_ids().next().unwrap();
+        session.with_active(window,|app|{
+            app.resize(400,230);
+            let html="<!doctype html><title>Initial</title><input id='field'>";
+            let mut loaded=crate::loader::local_with_scripts(&crate::navigation::Location::home(),true).unwrap();
+            loaded.location=crate::navigation::address("https://example.test/keys",&crate::navigation::Location::home()).unwrap();
+            loaded.base=loaded.location.clone();
+            loaded.document=crate::html::parse_loaded_document_with_scripting(html,true,&||Ok(())).unwrap();
+            loaded.raw=html.into();
+            loaded.initial_viewport=None;
+            loaded.scripts=vec![crate::loader::Script{node:0,label:"Input witness".into(),source:
+                "var field=document.getElementById('field');field.addEventListener('input',function(){document.title=field.value;});".into()}];
+            assert!(app.finish_navigation(crate::app::NavigationKind::New,loaded,false));
+            let drive=|app:&mut App,predicate:&dyn Fn(&App)->bool|{
+                let deadline=Instant::now()+Duration::from_secs(20);
+                while !predicate(app){
+                    assert!(Instant::now()<deadline,"Native page input delivery stalled: {}",app.status);
+                    if !app.poll_native_page(){std::thread::sleep(Duration::from_millis(1));}
+                }
+            };
+            drive(app,&|a|a.native_page_frame().is_some_and(|f|f.title=="Initial"));
+            let frame=app.native_page_frame().unwrap();
+            let field=frame.viewport.controls.first().unwrap();
+            let x=field.x+field.width/2;
+            let y=app.content_top()+field.y+field.height/2-frame.scroll;
+            assert!(app.native_content_press(x,y,false));
+            assert!(app.native_content_release(x,y,true));
+            let expected="abcdefghijklmnopqrst";
+            for ch in expected.chars(){
+                let key=KeyboardInput{down:true,key:ch.to_string(),key_code:ch.to_ascii_uppercase() as u32,..Default::default()};
+                let (_,cancel)=app.key_event(key);
+                assert!(!cancel);
+                let ticket=app.take_native_translation().expect("Expected an accepted keyboard translation").key;
+                app.native_key_unit(ticket,ch as u16);
+            }
+            assert!(app.native_input_pending(),"The fixture must exercise worker backpressure");
+            drive(app,&|a|a.native_page_frame().is_some_and(|f|f.title==expected));
+        }).unwrap();
+    }
+
+    #[test]
+    fn native_page_key_default_waits_for_its_own_actual_character_and_obeys_prevent_default() {
+        let html = "<!doctype html><title>Before</title><input id='field'>";
+        let document =
+            crate::html::parse_loaded_document_with_scripting(html, true, &|| Ok(())).unwrap();
+        let mut doc = PageDocument::new(document);
+        let field = *doc.forms.controls.keys().next().unwrap();
+        let script = crate::loader::Script { node: 0, label: "Input listener".into(),
+            source: "document.getElementById('field').addEventListener('keydown', function(e){ if(e.key === 'a') e.preventDefault(); });".into() };
+        let startup = doc.turn().start_before_load(
+            crate::scripting::Page::new(),
+            &[script],
+            &crate::csp::PolicySet::default(),
+        );
+        assert_eq!(startup.errors, 0);
+        doc.document.native_focus.set(Some(field));
+        let origin = owner();
+        let ticket = |sequence| InputId { origin, sequence };
+        let mut state = InputState::default();
+        for (sequence, ch) in [(1, 'a'), (2, 'b')] {
+            let input = KeyboardInput {
+                down: true,
+                key: ch.to_string(),
+                key_code: ch.to_ascii_uppercase() as u32,
+                ..Default::default()
+            };
+            let result = state.execute(
+                &mut doc,
+                ticket(sequence),
+                PageInput::Key(input, None, None),
+            );
+            assert_eq!(result.outcome.prevented, ch == 'a');
+        }
+        assert_eq!(doc.forms.controls[&field].value.text(), "");
+        for (sequence, key, ch) in [(3, 1, 'a'), (4, 2, 'b'), (5, 2, 'b')] {
+            state.execute(
+                &mut doc,
+                ticket(sequence),
+                PageInput::Text {
+                    key: Some(ticket(key)),
+                    ch,
+                },
+            );
+        }
+        assert_eq!(doc.forms.controls[&field].value.text(), "b");
+    }
+}

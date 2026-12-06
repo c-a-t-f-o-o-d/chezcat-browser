@@ -18,11 +18,17 @@ impl App {
             let Some(request) = page.take_native_request() else {
                 break;
             };
-            if request.cancel.load(std::sync::atomic::Ordering::Acquire) {
-                continue;
-            }
-            changed = true;
             let (used, limit) = page.native_request_storage();
+            changed |= self.submit_page_network_request(request, used, limit);
+        }
+        changed
+    }
+
+    pub(super) fn submit_page_network_request(
+        &mut self, request: std::sync::Arc<crate::script_request_core::Request>,
+        used: std::sync::Arc<std::sync::atomic::AtomicUsize>, limit: usize,
+    ) -> bool {
+            if request.cancel.load(std::sync::atomic::Ordering::Acquire) { return false; }
             if self.script_requests.is_none() {
                 match Worker::new(
                     self.wake.clone(),
@@ -41,7 +47,7 @@ impl App {
                             result: Err(Failure::Storage),
                             _storage: None,
                         });
-                        continue;
+                        return true;
                     }
                 }
             }
@@ -63,10 +69,10 @@ impl App {
                     _storage: None,
                 });
             }
-        }
-        changed
+        true
     }
     pub(super) fn poll_native_script_requests(&mut self) -> bool {
+        if self.native_page_completion_pending() { return false; }
         if self.script_jobs_paused() {
             return false;
         }
@@ -80,6 +86,10 @@ impl App {
         true
     }
     fn finish_native_script_request(&mut self, completion: Completion) {
+        if let Some(origin) = self.native_page_origin() {
+            self.queue_native_completion(page_worker::Command::NetworkResult(origin, completion));
+            return;
+        }
         let Some(page) = &mut self.scripting else {
             return;
         };

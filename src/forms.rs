@@ -675,6 +675,7 @@ mod forms_email_url;
 pub(crate) use forms_email_url::TextInputState;
 pub(crate) use forms_validation::{ValidationSnapshot,validation_candidate,validation_candidate_attributes,validation_attribute_work};
 
+#[derive(Default)]
 pub struct Forms {
     pub controls: BTreeMap<usize, Control>,
     /// Bounds must not silently change the values sent to a server.

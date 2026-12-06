@@ -35,9 +35,9 @@ fn native_ui_disposition_matrix_retains_real_owner_and_exact_release_payload(){
         let before=session.observe_tab(source,|app|(app.document.nodes.as_ptr(),app.raw.clone(),app.location.clone(),app.scroll,app.history.len())).unwrap();
         let css=session.observe_tab(source,|app|(f64::from(point.0)/f64::from(app.zoom),f64::from(point.1-STRIP_HEIGHT-app.content_top())/f64::from(app.zoom))).unwrap();
         let out=release(&mut ui,&mut session,window,point,input(button,ctrl,shift));
-        if disposition==LinkDisposition::Current{assert_eq!(session.tab_count(),1);session.observe_tab(source,|app|assert_eq!(app.document.title,"UI link target")).unwrap();continue;}
+        if disposition==LinkDisposition::Current{assert_eq!(session.tab_count(),1);session.with_tab(source,|app|app.test_assert_loaded_link_title("UI link target")).unwrap();continue;}
         assert_eq!(session.tab_count(),2);let destination=if let Some((new_window,tab))=out.opened{assert_eq!(disposition,LinkDisposition::NewWindow);assert_ne!(new_window,window);assert_eq!(ui.logical_active,Some(new_window));tab}else{assert_ne!(disposition,LinkDisposition::NewWindow);*session.window_tabs(window).unwrap().last().unwrap()};
-        session.observe_tab(destination,|app|assert_eq!(app.document.title,"UI link target")).unwrap();
+        session.with_tab(destination,|app|app.test_assert_loaded_link_title("UI link target")).unwrap();
         let selected=if disposition==LinkDisposition::ForegroundTab{destination}else{source};assert_eq!(session.active(window).unwrap(),Some(selected));
         session.observe_tab(source,|app|{assert_eq!(app.document.nodes.as_ptr(),before.0);assert_eq!(app.raw,before.1);assert_eq!(app.location,before.2);assert_eq!(app.scroll,before.3);assert_eq!(app.history.len(),before.4);}).unwrap();
         realm(&mut session,source,u8::from(button==0),u8::from(button==1));
@@ -206,9 +206,35 @@ fn native_ui_unpaired_cancellation_without_origin_never_edits_replacement_input(
 fn native_ui_old_envelope_cancellation_does_not_consume_replacement_gesture(){
     let files=Files::new();let(mut session,mut ui,window,source)=files.setup();let replacement=session.new_tab(window).unwrap();
     session.with_tab(replacement,|app|app.open(&files.0.join("source.html"))).unwrap();ui.refresh(&session,window).unwrap();
-    let point=point(&session,replacement,"a");ui.link_pointer_down(&mut session,window,point.0,point.1,0,false).unwrap();
+    fn advance(session:&mut Session,ui:&mut SessionUi,window:WindowId,mut done:impl FnMut(&Session)->bool){
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(12);
+        while !done(session){
+            assert!(std::time::Instant::now()<deadline,"The replacement tab did not deliver its input observation");
+            session.poll(4).unwrap();
+            if ui.has_pending_native_anchor(window){ui.poll_native_anchor(session,window).unwrap();}
+            std::thread::yield_now();
+        }
+    }
+    advance(&mut session,&mut ui,window,|s|s.observe_tab(replacement,|app|app.native_page_frame().is_some_and(|f|f.title=="UI link source")).unwrap());
+    let point=session.observe_tab(replacement,|app|{
+        let frame=app.native_page_frame().unwrap();
+        frame.viewport.runs.iter().filter(|run|run.link.is_some()).find_map(|run|{
+            let(x,y)=(run.x+run.width()/2,run.y+run.height()/2);
+            (frame.viewport.link_at(x,y)==Some("target.html")).then_some((x,STRIP_HEIGHT+app.content_top()+y-frame.scroll))
+        }).expect("The displayed replacement page must have a genuine target link")
+    }).unwrap();
+    ui.link_pointer_down(&mut session,window,point.0,point.1,0,false).unwrap();
     ui.cancel_link_pointer(&mut session,window,Some(source)).unwrap();ui.link_pointer_up(&mut session,window,point.0,point.1,input(0,true,false)).unwrap();
-    assert_eq!(session.tab_count(),3);assert_eq!(session.active(window).unwrap(),Some(replacement));realm(&mut session,replacement,1,0);realm(&mut session,source,0,0);
+    advance(&mut session,&mut ui,window,|s|s.tab_count()==3);
+    assert_eq!(session.active(window).unwrap(),Some(replacement));
+    session.with_tab(replacement,|app|{
+        let origin=app.native_page_origin().unwrap();
+        use crate::app::page_worker::{Command,InspectorCommand};
+        let check="if(clicks!==1||auxes!==0)throw 'author count';document.title='replacement count verified';";
+        app.try_native_page_command(Command::Inspector(origin,InspectorCommand::Evaluate(check.into()))).map_err(|(r,_)|r).unwrap();
+    }).unwrap();
+    advance(&mut session,&mut ui,window,|s|s.observe_tab(replacement,|a|a.native_page_frame().is_some_and(|f|f.title=="replacement count verified"&&f.script_errors==0)).unwrap());
+    realm(&mut session,source,0,0);
 }
 
 
@@ -332,7 +358,7 @@ fn native_ui_context_survives_passive_hover_and_leave_without_author_callback(){
         let out=ui.open_link_context(&mut session,context,LinkDisposition::BackgroundTab).unwrap();
         assert!(out.opened.is_none());assert_eq!(session.tab_count(),2);assert_eq!(session.window_count(),1);assert_eq!(session.active(window).unwrap(),Some(source));
         let destination=*session.window_tabs(window).unwrap().last().unwrap();assert_ne!(destination,source);
-        session.observe_tab(destination,|app|{assert_eq!(app.location,expected);assert_eq!(app.document.title,"UI link target");}).unwrap();
+        session.with_tab(destination,|app|{app.test_assert_loaded_link_title("UI link target");assert_eq!(app.location,expected);}).unwrap();
         session.observe_tab(source,|app|assert_eq!(app.document.title,"UI link source")).unwrap();realm(&mut session,source,0,0);
         eval(&mut session,source,"if(document.getElementById('q').value!=='seed')throw 'passive hover changed editable value';");
     }

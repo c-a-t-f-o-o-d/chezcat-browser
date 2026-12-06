@@ -303,50 +303,52 @@ pub fn capture(
     Some(Candidate { origin: target.origin, username, secret: password.iter().collect::<String>().into_bytes() })
 }
 
-pub fn fill_target(
-    doc: &Document,
-    forms: &Forms,
-    visible_nodes: &[usize],
-    current: &Location,
-    base: &Location,
-    saved_origin: &str,
-    saved_username: &str,
+pub(crate) fn displayed_fill_target(
+    doc: &Document, forms: &Forms, visible_nodes: &[usize], current: &Location, base: &Location,
 ) -> Result<FillTarget, String> {
     let origin = secure_origin(current)?;
-    if crate::password_store::canonical_origin(saved_origin)? != origin {
-        return Err("This saved password belongs to a different origin.".into());
-    }
     let owners: BTreeSet<_> = forms.controls.iter().filter_map(|(&node, control)| {
         (control.password && control.editable() && visible_nodes.contains(&node))
             .then_some(control.owner).flatten()
     }).collect();
-    if owners.len() != 1 {
-        return Err("Choose a page with one unambiguous sign-in form.".into());
-    }
+    if owners.len() != 1 { return Err("Choose a page with one unambiguous sign-in form.".into()); }
     let owner = *owners.iter().next().unwrap();
     let form = inspect(doc, forms, visible_nodes, current, base, owner, None)?;
     check_submitter_destinations(doc, forms, current, base, owner, &origin)?;
     if !forms.controls[&form.password_node].value.chars.is_empty() {
         return Err("The password field already contains text; it will not be overwritten.".into());
     }
-    let username_before = match form.username_node {
-        Some(node) => {
-            let control = &forms.controls[&node];
-            let existing = control.value.text();
-            if !existing.is_empty() && existing != saved_username {
-                return Err("The form already contains a different username.".into());
-            }
-            if saved_username.encode_utf16().count() > control.max_length {
-                return Err("This username does not fit the form field.".into());
-            }
-            existing
-        }
-        None if !saved_username.is_empty() => {
-            return Err("This form has no matching username field.".into());
-        }
-        None => String::new(),
-    };
+    let username_before = form.username_node.map(|n| forms.controls[&n].value.text()).unwrap_or_default();
     Ok(FillTarget { form, username_before })
+}
+
+impl FillTarget {
+    pub(crate) fn matches_record(&self, origin: &str, username: &str) -> Result<(),String> {
+        if crate::password_store::canonical_origin(origin)? != self.form.origin {
+            return Err("This saved password belongs to a different origin.".into());
+        }
+        match self.form.username_max_length {
+            Some(_) if !self.username_before.is_empty() && self.username_before != username =>
+                Err("The form already contains a different username.".into()),
+            Some(limit) if username.encode_utf16().count() > limit =>
+                Err("This username does not fit the form field.".into()),
+            None if !username.is_empty() => Err("This form has no matching username field.".into()),
+            _ => Ok(()),
+        }
+    }
+}
+
+pub fn fill_target(
+    doc: &Document, forms: &Forms, visible_nodes: &[usize], current: &Location, base: &Location,
+    saved_origin: &str, saved_username: &str,
+) -> Result<FillTarget, String> {
+    // Preserve the existing early cross-origin refusal for the inline owner.
+    if crate::password_store::canonical_origin(saved_origin)? != secure_origin(current)? {
+        return Err("This saved password belongs to a different origin.".into());
+    }
+    let target = displayed_fill_target(doc, forms, visible_nodes, current, base)?;
+    target.matches_record(saved_origin, saved_username)?;
+    Ok(target)
 }
 
 #[cfg(test)]

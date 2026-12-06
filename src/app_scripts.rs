@@ -383,6 +383,7 @@ impl App {
         !self.scripts_enabled
             || !self.document.scripting_enabled
             || self.resubmission.is_some()
+            || self.native_navigation_pending()
             || self
                 .pending
                 .as_ref()
@@ -423,11 +424,15 @@ impl App {
         let Some(page) = &mut self.scripting else {
             return false;
         };
-        let focus = page.take_focus_request();
-        let validation_report=page.take_validation_report();
-        let navigation = page.take_navigation();
-        let requests = page.take_dynamic_scripts();
-        let changed = history_changed || scrolled || focus.is_some() || validation_report.is_some() || navigation.is_some() || !requests.is_empty();
+        let requests = page.take_browser_requests();
+        self.apply_browser_requests(requests) || scrolled || history_changed
+    }
+
+    pub(super) fn apply_browser_requests(&mut self, batch: crate::scripting::BrowserRequests) -> bool {
+        let crate::scripting::BrowserRequests {
+            focus, validation: validation_report, navigation, scripts: requests, native, more_native, stylesheets, images,
+        } = batch;
+        let changed = focus.is_some() || validation_report.is_some() || navigation.is_some() || !requests.is_empty() || native.is_some();
         if let Some(node) = focus {
             self.focus_control(node);
         }
@@ -478,35 +483,46 @@ impl App {
                 }
             }
         }
-        for request in requests {
-            if self.dynamic_scripts.is_none() {
-                match Worker::new(self.wake.clone(), self.trust.clone(), self.cookies.clone()) {
-                    Ok(worker) => self.dynamic_scripts = Some(worker),
-                    Err(error) => {
-                        self.finish_dynamic_script(&request, Err(error));
-                        continue;
-                    }
-                }
-            }
-            let job = Job {
-                epoch: self.script_epoch,
-                request: request.clone(),
-                blocking: Arc::new(crate::blocking::Policy::new(
-                    &self.profile.data().settings.blocking,
-                )),
-                network: self.network.clone(),
-                cancel: Arc::new(AtomicBool::new(false)),
-                _storage:None,
-            };
-            match self.dynamic_scripts.as_ref().unwrap().submit(job) {
-                Ok(()) => self.dynamic_pending += 1,
-                Err(error) => self.finish_dynamic_script(&request, Err(error)),
-            }
+        if let Some((request, storage, limit)) = native { self.submit_page_network_request(request, storage, limit); }
+        if let Some((removed, requests)) = stylesheets { self.admit_stylesheet_requests(removed, requests); }
+        if let Some((changed, removed, requests)) = images { self.admit_image_requests(changed, removed, requests); }
+        if more_native { self.collect_native_page_effects(); }
+        if self.native_page_active() {
+            self.admit_native_scripts(requests);
+        } else {
+            for request in requests { self.submit_dynamic_script(request); }
         }
         changed
     }
 
+    pub(super) fn submit_dynamic_script(&mut self, request: crate::scripting::DynamicScript) {
+        if self.dynamic_scripts.is_none() {
+            match Worker::new(self.wake.clone(), self.trust.clone(), self.cookies.clone()) {
+                Ok(worker) => self.dynamic_scripts = Some(worker),
+                Err(error) => {
+                    self.finish_dynamic_script(&request, Err(error));
+                    return;
+                }
+            }
+        }
+        let job = Job {
+            epoch: self.script_epoch,
+            request: request.clone(),
+            blocking: Arc::new(crate::blocking::Policy::new(
+                &self.profile.data().settings.blocking,
+            )),
+            network: self.network.clone(),
+            cancel: Arc::new(AtomicBool::new(false)),
+            _storage:None,
+        };
+        match self.dynamic_scripts.as_ref().unwrap().submit(job) {
+            Ok(()) => self.dynamic_pending += 1,
+            Err(error) => self.finish_dynamic_script(&request, Err(error)),
+        }
+    }
+
     pub(super) fn poll_dynamic_scripts(&mut self) -> bool {
+        if self.native_page_completion_pending() { return false; }
         if self.script_jobs_paused() {
             return false;
         }
@@ -517,6 +533,13 @@ impl App {
             return false;
         }
         self.dynamic_pending = self.dynamic_pending.saturating_sub(1);
+        if let Some(origin) = self.native_page_origin() {
+            self.events.extend(completion.events);
+            return self.queue_native_completion(page_worker::Command::DynamicScript {
+                origin, request: completion.request, result: completion.result.map_err(ScriptFailure::into_message),
+                storage: completion._storage,
+            });
+        }
         let _active_storage=completion._storage;
         self.events.extend(completion.events);
         self.finish_dynamic_script(&completion.request,completion.result.map_err(ScriptFailure::into_message));
@@ -528,6 +551,12 @@ impl App {
         request: &DynamicScript,
         result: Result<loader::Script, String>,
     ) {
+        if let Some(origin) = self.native_page_origin() {
+            self.queue_native_completion(page_worker::Command::DynamicScript {
+                origin, request: request.clone(), result, storage: None,
+            });
+            return;
+        }
         let Some(page) = &mut self.scripting else {
             return;
         };

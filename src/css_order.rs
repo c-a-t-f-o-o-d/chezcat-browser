@@ -1,10 +1,10 @@
 use super::*;
 use std::borrow::Cow;
 use std::cmp::Ordering;
-use std::rc::Rc;
+use std::sync::Arc;
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub(crate) struct Value(Option<Rc<z_index::Value>>);
+pub(crate) struct Value(Option<Arc<z_index::Value>>);
 
 impl Value {
     pub(crate) fn text(&self) -> &str {
@@ -17,7 +17,7 @@ impl Value {
 
     fn parse(source: &str) -> Option<Self> {
         let value = z_index::Value::from_integer(source)?;
-        Some(if value.sign() == 0 { Self::default() } else { Self(Some(Rc::new(value))) })
+        Some(if value.sign() == 0 { Self::default() } else { Self(Some(Arc::new(value))) })
     }
 }
 

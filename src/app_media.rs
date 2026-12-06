@@ -10,6 +10,9 @@ use std::sync::atomic::{AtomicBool,Ordering};
 use std::time::{Duration, Instant};
 #[path="app_embedded_video.rs"]
 mod embedded;
+#[path = "app_page_media.rs"]
+mod page_owner;
+pub(crate) use page_owner::{PageMediaCommand, PageMediaResult, NativeMedia, run_page_media};
 
 pub(super) struct Embedded {
     retired:Arc<AtomicBool>,
@@ -31,6 +34,27 @@ pub(super) struct ControlState {
     pub duration: Duration,
     pub error: bool,
     pub pending: bool,
+}
+
+/// Browser-owned snapshot. The page never receives playback state or UI fonts.
+pub(super) struct EmbeddedBar {
+    node: usize,
+    state: ControlState,
+    font: Option<crate::text::FontSpec>,
+}
+
+impl EmbeddedBar {
+    pub(super) fn draw(&self, canvas: &mut Canvas, document: &crate::html::Document,
+                       node: usize, rect: crate::paint::ClipRect) {
+        let width = rect.right - rect.left;
+        if node != self.node || document.attr(node, "controls").is_none()
+            || width < 200 || rect.bottom - rect.top < 44 { return; }
+        let clip = canvas.clip();
+        canvas.set_clip(Some(clip.intersect(rect)));
+        paint_media_bar(canvas, crate::paint::ClipRect::new(rect.left, rect.bottom - 44, width, 44),
+            &self.state, self.font.clone(), (rect.left + 170, (width - 194).max(1)));
+        canvas.set_clip(Some(clip));
+    }
 }
 pub(super) struct Player {
     embedded:bool,
@@ -592,14 +616,16 @@ impl App {
         self.install_media_with_readiness(asset,node,embedded,false);
     }
     pub(super) fn install_media_with_readiness(&mut self, asset: Option<media::Asset>,node:Option<usize>,embedded:bool,defer_data:bool) {
-        if let Some(worker) = &self.media_worker {
-            worker.cancel();
+        let node=node.filter(|&node|self.document.nodes.get(node).is_some_and(|item|item.namespace==crate::html::Namespace::Html&&matches!(&item.kind,crate::html::NodeKind::Element {tag,..} if tag==if embedded{"video"}else{"img"})));
+        if let (Some(asset),Some(node))=(asset,node) {
+            self.install_checked_media(asset,node,embedded,defer_data);
+        } else {
+            if let Some(worker)=&self.media_worker { worker.cancel(); }
+            self.media=None;
         }
-        self.media = None;
-        let Some(asset) = asset else {
-            return;
-        };
-        let Some(node)=node.filter(|&node|self.document.nodes.get(node).is_some_and(|item|item.namespace==crate::html::Namespace::Html&&matches!(&item.kind,crate::html::NodeKind::Element {tag,..} if tag==if embedded{"video"}else{"img"}))) else{return;};
+    }
+    fn install_checked_media(&mut self, asset: media::Asset, node: usize, embedded: bool, defer_data: bool) {
+        if let Some(worker) = &self.media_worker { worker.cancel(); }
         self.images.insert(node, asset.first.clone());
         let mut player = Player {
             embedded,controls_focused:false,
@@ -930,6 +956,10 @@ impl App {
     // Both clock kinds use Page's original source-bound Pause task/Promise
     // capture. true means this native action was handled, including a refusal.
     fn capture_authored_native_pause(&mut self)->bool {
+        if self.native_page_active() && self.media.as_ref().is_some_and(|p| p.embedded) && self.scripts_enabled {
+            self.request_worker_media_pause();
+            return true;
+        }
         if !self.media.as_ref().is_some_and(|p|p.embedded)||!self.scripts_enabled
             ||!self.document.scripting_enabled
             ||!self.scripting.as_ref().is_some_and(|page|page.native_media_pause_enabled()) {return false;}
@@ -1024,7 +1054,7 @@ impl App {
     /// Removing authored controls revokes only their native input capture.
     /// Source ownership, decode work, clock and script media tasks stay intact.
     pub(super) fn sync_media_controls(&mut self) {
-        if self.media.as_ref().is_some_and(|p|p.embedded&&self.document.attr(p.node,"controls").is_none()) {
+        if self.media.as_ref().is_some_and(|p|p.embedded && !self.media_has_controls(p.node)) {
             self.media_pointer_cancel();
             if let Some(player)=&mut self.media {player.controls_focused=false;}
         }
@@ -1032,10 +1062,30 @@ impl App {
     fn media_visible(&self) -> bool {
         (self.media.is_some() || self.audio.is_some())
             && self.media_control_rect().is_some()
-            && self.view == View::Page
+            && self.media_surface_visible()
+    }
+    fn media_surface_visible(&self) -> bool {
+        self.view == View::Page
             && !self.menu
             && self.browser_panel.is_none()
             && !self.downloads_open()
+    }
+    fn media_layout(&self) -> Option<&crate::layout::ViewportLayout> {
+        if self.native_page_active() { self.native_page_frame().map(|frame| &frame.viewport) } else { Some(&self.page) }
+    }
+    fn media_has_controls(&self, node: usize) -> bool {
+        if self.native_page_active() {
+            self.native_page_frame().is_some_and(|frame| frame.media_controls == Some(node))
+        } else { self.document.attr(node, "controls").is_some() }
+    }
+    pub(super) fn media_owner_node(&self) -> Option<usize> { self.embedded_video.as_ref().map(|binding| binding.node) }
+    pub(super) fn embedded_bar(&self) -> Option<EmbeddedBar> {
+        let player = self.media.as_ref().filter(|p| p.embedded)?;
+        if self.embedded_video_retired() || !self.media_surface_visible() { return None; }
+        Some(EmbeddedBar { node: player.node, state: self.media_control_state()?, font: self.ui_font_spec(2) })
+    }
+    pub(super) fn embedded_retirement_signal(&self) -> Option<Arc<AtomicBool>> {
+        self.embedded_video.as_ref().map(|binding| binding.retired.clone())
     }
     fn media_control_state(&self) -> Option<ControlState> {
         if self.synchronized_media() {
@@ -1061,7 +1111,7 @@ impl App {
         if !self.media_visible(){return None;}
         let rect=self.media_control_rect()?;
         if !rect.contains(x,y) || y<self.content_top() || y>=self.content_bottom() || x<0 || x>=self.width {return None;}
-        if self.media.as_ref().is_some_and(|p|p.embedded&&!self.page.image_topmost_at(p.node,x,y-self.content_top()+self.scroll)){return None;}
+        if self.media.as_ref().is_some_and(|p|p.embedded && self.media_layout().is_none_or(|view| !view.image_topmost_at(p.node,x,y-self.content_top()+self.scroll))){return None;}
         if (rect.left+8..rect.left+84).contains(&x) {
             Some(Control::Toggle)
         } else if (rect.left+90..rect.left+160).contains(&x) {
@@ -1140,9 +1190,15 @@ impl App {
     }
     fn draw_media_bar(&self,canvas:&mut Canvas,rect:crate::paint::ClipRect) {
         let state = self.media_control_state().unwrap();
+        paint_media_bar(canvas, rect, &state, self.ui_font_spec(2), self.media_track());
+    }
+}
+
+fn paint_media_bar(canvas: &mut Canvas, rect: crate::paint::ClipRect, state: &ControlState,
+                   font: Option<crate::text::FontSpec>, track: (i32, i32)) {
         // Embedded media controls are browser-owned even while their video is
         // painted inside a page. Restore the page text state after this bar.
-        let previous_font = canvas.set_ui_font(self.ui_font_spec(2));
+        let previous_font = canvas.set_ui_font(font);
         let y=rect.top;let left=rect.left;let bar_width=rect.right-rect.left;
         canvas.fill_rect(left, y, bar_width, 44, 0xff162d3d);
         canvas.fill_rect(left+8, y + 5, 76, 30, 0xff346277);
@@ -1161,7 +1217,7 @@ impl App {
             0xffffffff,
         );
         canvas.text(left+100, y + 15, "Stop", 1, 0xffffffff);
-        let (start, width) = self.media_track();
+        let (start, width) = track;
         canvas.fill_rect(start, y + 8, width, 8, 0xff6d8794);
         let fraction = state.position.as_secs_f64() / state.duration.as_secs_f64();
         canvas.fill_rect(
@@ -1190,7 +1246,9 @@ impl App {
             0xffffffff,
         );
         canvas.set_ui_font(previous_font);
-    }
+}
+
+impl App {
     pub(super) fn media_report(&self) -> String {
         let element=self.embedded_video_snapshot().map_or_else(String::new,|s|format!("HTML video binding node={} ready_state={} network_state={} width={} height={} paused={} ended={} seeking={} current_ms={} duration_ms={:?} source_pending={} error={:?}\n",s.node,s.ready,s.network,s.width,s.height,s.paused,s.ended,s.seeking,s.position().as_millis(),s.duration.map(|d|d.as_millis()),self.embedded_video_loading(),self.embedded_video.as_ref().and_then(|v|v.error.as_deref())));
         let Some(player) = &self.media else {

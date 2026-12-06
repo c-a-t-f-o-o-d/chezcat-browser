@@ -19,11 +19,19 @@ impl App {
         {
             return None;
         }
-        self.page
+        let page = if self.native_page_active() {
+            &self.native_input_frame()?.viewport
+        } else {
+            &self.page
+        };
+        page
             .element_node_at(x, y - self.content_top() + self.scroll)
-            .or(self.page.root_hit_node)
+            .or(page.root_hit_node)
     }
     fn set_native_hover(&mut self, next: Option<usize>) -> bool {
+        if self.native_page_active() {
+            return self.native_content_hover(next);
+        }
         if self.document.native_hover.get() == next {
             return false;
         }

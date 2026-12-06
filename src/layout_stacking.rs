@@ -1,6 +1,6 @@
 //! Hierarchical context paint order. Geometry and source reading order stay separate.
 use super::*;
-use std::rc::Rc;
+use std::sync::Arc;
 #[derive(Clone, Copy)]
 enum Kind {
     Context(usize),
@@ -9,7 +9,7 @@ enum Kind {
 struct Unit {
     kind: Kind,
     order: usize,
-    level: Option<Rc<css::z_index::Value>>,
+    level: Option<Arc<css::z_index::Value>>,
 }
 impl Unit {
     fn category(&self) -> u8 {

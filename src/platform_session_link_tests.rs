@@ -3,6 +3,9 @@
 //! acceptance. No user-owned HWND, clipboard, popup interaction or live site.
 use super::*;
 use std::path::PathBuf;
+
+#[path = "platform_session_responsiveness_tests.rs"]
+mod responsiveness;
 std::thread_local! { static RECAPTURE_PATH:RefCell<Option<PathBuf>>=const{RefCell::new(None)}; }
 
 #[link(name = "user32")]
@@ -29,10 +32,21 @@ impl LinkFiles {
     }
 }
 impl Drop for LinkFiles { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
+fn settle_page(tab: crate::app::session::TabId) {
+    // Dispatcher/capture assertions remain immediate. Author callbacks and new
+    // document admission are observed after their actual owner has completed.
+    edit(|browser| browser.session.with_tab(tab, |app| app.test_wait_for_native_page())).unwrap();
+}
 fn client_point(origin: InputOwner) -> (i32, i32) {
-    observe_tab(origin, |app| {
+    with_tab(origin, |app| {
+        app.test_wait_for_native_page();
         let (x, y) = (80, app.content_top() + 16);
-        assert!(app.anchor_hit(x, y, 0).is_some(), "Fixture point is not a rendered original anchor");
+        let hit = if let Some(frame) = app.native_page_frame() {
+            frame.viewport.link_node_at(x, y - app.content_top() + frame.scroll).is_some()
+        } else {
+            app.anchor_hit(x, y, 0).is_some()
+        };
+        assert!(hit, "Fixture point is not a rendered original anchor");
         (x, y + crate::app::session::window_ui::STRIP_HEIGHT)
     }).unwrap()
 }
@@ -207,6 +221,7 @@ fn hidden_link_popup_capture_cancel_reenters_guard_free_and_background_keeps_ori
         let tabs = edit(|b| Ok(b.session.window_tabs(origin.window)?.to_vec())).unwrap();
         assert_eq!(tabs.len(), 2);
         assert!(observe_tab(origin, |app| app.title()).unwrap().contains("Native source"));
+        settle_page(tabs[1]);
         assert!(edit(|b| b.session.observe_tab(tabs[1], |app| app.title())).unwrap().contains("Native destination"));
         assert!(!TEST_REENTRY_BUSY.with(|slot| slot.get()));
     });
@@ -268,6 +283,7 @@ fn hidden_link_new_window_uses_existing_host_pipeline_and_deterministic_refusal_
         let opened = *windows.iter().find(|window| **window != origin.window).unwrap();
         let opened_route = main_route(opened).expect("Admitted window did not receive its native host");
         assert_eq!(IsWindow(opened_route.hwnd as Handle), 1);
+        settle_page(edit(|b| b.session.active(opened)).unwrap().unwrap());
         assert!(edit(|b| b.session.observe_active(opened, |app| app.title())).unwrap().contains("Native destination"));
         assert_eq!(edit(|b| b.session.active(origin.window)).unwrap(), Some(origin.tab));
         close_native(opened, false);
@@ -327,6 +343,7 @@ fn hidden_link_foreground_admission_purges_old_translated_owner_before_new_page_
         assert_eq!(INPUT.with(|routes| routes.borrow().text(shell.hwnd as usize, scan)), None);
         assert_eq!(PeekMessageW(&mut character, shell.hwnd, 0x0102, 0x0102, 0), 0);
         assert!(edit(|b| b.session.observe_tab(origin.tab, |app| app.title())).unwrap().contains("Native source"));
+        settle_page(active);
         assert!(edit(|b| b.session.observe_tab(active, |app| app.title())).unwrap().contains("Native destination"));
         assert!(!TEST_REENTRY_BUSY.with(|slot| slot.get()));
     });
@@ -390,6 +407,7 @@ fn hidden_link_old_owner_envelope_preserves_replacement_press_capture_and_transl
         assert_eq!(INPUT.with(|routes| routes.borrow().text(shell.hwnd as usize, scan)), Some(replacement));
         let up = queued_up(shell.hwnd, 0, point.0, point.1, 0, (121, 222));
         dispatch_native(&up);
+        settle_page(replacement.tab);
         assert!(observe_tab(replacement, |app| app.title()).unwrap().contains("Retained press 1"), "Old source release cancelled the new owner's gesture");
         assert_eq!(GetCapture(), null_mut());
         assert_eq!(INPUT.with(|routes| routes.borrow().text(shell.hwnd as usize, scan)), Some(replacement), "Capture loss cleared unchanged keyboard ownership");
@@ -444,6 +462,8 @@ fn hidden_link_capture_release_reentry_preserves_higher_generation_replacement_u
         dispatch_native(&up);
         assert_eq!(GetCapture(), null_mut());
         assert!(POINTER_CAPTURE.with(|slot| slot.get().is_none()));
+        settle_page(replacement.tab);
+        settle_page(original.tab);
         assert!(observe_tab(replacement, |app| app.title()).unwrap().contains("Retained press 1"));
         assert!(edit(|b| b.session.observe_tab(original.tab, |app| app.title())).unwrap().contains("Retained press 1"));
         RECAPTURE_PATH.with(|slot| slot.borrow_mut().take());
@@ -520,6 +540,7 @@ fn hidden_link_unpaired_up_cannot_consume_programmatic_pure_press_without_native
         let result = mutate(|b| b.ui.link_pointer_up(&mut b.session, replacement.window, point.0, point.1,
             AnchorMouseInput { screen_x: 121.0, screen_y: 222.0, ..AnchorMouseInput::default() }));
         outcome(binding(shell.hwnd).unwrap(), result);
+        settle_page(replacement.tab);
         assert!(observe_tab(replacement, |app| app.title()).unwrap().contains("Pure retained 1"));
         assert!(!edit(|b| Ok(b.ui.has_link_pointer(&b.session, replacement.window, replacement.tab, 0))).unwrap());
         assert!(POINTER_CAPTURE.with(|slot| slot.get().is_none()));
@@ -569,6 +590,7 @@ fn hidden_link_popup_passive_hover_keeps_exact_target_without_author_callback_an
         assert_eq!(edit(|b|b.session.active(origin.window)).unwrap(),Some(origin.tab));
         let tabs=edit(|b|Ok(b.session.window_tabs(origin.window)?.to_vec())).unwrap();
         assert_eq!(tabs.len(),2);assert_ne!(tabs[1],origin.tab);
+        settle_page(tabs[1]);
         edit(|b|b.session.observe_tab(tabs[1],|app|{assert_eq!(app.context_hover_test_locations().0,expected);assert_eq!(app.document.title,"Native destination");})).unwrap();
         assert_eq!(observe_tab(origin,|app|app.document.title.clone()).unwrap(),"Native source");context_author_counts_zero(origin);
         no_native_borrows();assert!(!TEST_REENTRY_BUSY.with(|slot|slot.get()));

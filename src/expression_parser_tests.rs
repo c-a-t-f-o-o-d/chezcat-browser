@@ -297,7 +297,7 @@ fn scratch_parser(source: &str, enclosing: usize) -> Parser {
             source: source.into(), strict: false, exprs: Vec::new(), stmts: Vec::new(),
             templates: Vec::new(), classes: Vec::new(), class_members: 0, patterns: Vec::new(), body: Vec::new(), chain_steps: 0, resumption_plan_nodes: 0,
         },
-        tokens, token_storage_bytes: 0, compilation_deadline: None, deferred_bodies: Vec::new(),
+        tokens, token_storage_bytes: 0, compilation_deadline: None, compilation_interrupt: None, deferred_bodies: Vec::new(),
         current: 0, depth: 0, expression_frames: enclosing, expression_storage_bytes: 0, argument_entries: 0,
         if_branches: 0, strict: false, loops: Vec::new(), breakables: Vec::new(),
         labels: Vec::new(), allow_in: false, functions: 0, await_count: None, yield_count: None, new_target_allowed: false,

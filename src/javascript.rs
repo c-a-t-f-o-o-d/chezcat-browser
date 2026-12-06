@@ -10,8 +10,55 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use work_attribution::Kind as WorkKind;
+
+#[cfg(test)]
+#[path = "javascript_interrupt_tests.rs"]
+mod interrupt_tests;
+
+/// An irreversible Stop signal for one generation of page work. The runtime itself
+/// stays on its owning thread. Replacing the handle admits a new generation.
+#[derive(Clone)]
+pub(crate) struct ExecutionInterrupt {
+    document: Arc<AtomicBool>,
+    turn: Option<(Arc<AtomicU64>, u64)>,
+}
+
+impl ExecutionInterrupt {
+    pub(crate) fn from_flag(flag: Arc<AtomicBool>) -> Self {
+        Self { document: flag, turn: None }
+    }
+
+    pub(crate) fn new() -> Self {
+        Self::from_flag(Arc::new(AtomicBool::new(false)))
+    }
+
+    /// A navigation gesture may interrupt the turn which was actually running.
+    /// Later turns of this same document continue on its original lifetime.
+    pub(crate) fn for_turn(&self, interrupted: &Arc<AtomicU64>, sequence: u64) -> Self {
+        Self { document: self.document.clone(), turn: Some((interrupted.clone(), sequence)) }
+    }
+
+    pub(crate) fn cancel(&self) {
+        self.document.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.document.load(Ordering::Acquire) ||
+            self.turn.as_ref().is_some_and(|(through, sequence)| through.load(Ordering::Acquire) >= *sequence)
+    }
+}
+
+fn check_interrupt(interrupt: Option<&ExecutionInterrupt>) -> Result<(), Fault> {
+    if interrupt.is_some_and(ExecutionInterrupt::is_cancelled) {
+        return Err(Fault::new("Script execution cancelled."));
+    }
+    Ok(())
+}
+
 #[path = "object_group_by.rs"]
 mod object_group_by;
 #[path = "regexp_escape.rs"]
@@ -2049,8 +2096,16 @@ fn compilation_storage_limit(capacity: limits::Capacities) -> Fault {
     Fault::new(format!("Script compilation storage limit reached ({} MiB).", capacity.compilation_bytes / (1024 * 1024)))
 }
 
+#[cfg(test)]
 fn tokenize_for_parse(
     source: &str, regexp_budget: &mut usize, capacity: limits::Capacities, deadline: Option<Instant>,
+) -> Result<(Vec<Token>, usize), Fault> {
+    tokenize_interruptible(source, regexp_budget, capacity, deadline, None)
+}
+
+fn tokenize_interruptible(
+    source: &str, regexp_budget: &mut usize, capacity: limits::Capacities, deadline: Option<Instant>,
+    interrupt: Option<&ExecutionInterrupt>,
 ) -> Result<(Vec<Token>, usize), Fault> {
     let source_limit = capacity.source_bytes.min(Token::MAX_SOURCE_BYTES);
     if source.len() > source_limit {
@@ -2069,6 +2124,7 @@ fn tokenize_for_parse(
     let mut regexp_bytes = 0usize;
     while at < source.len() {
         if at >= next_deadline_check {
+            check_interrupt(interrupt)?;
             check_compilation_deadline(deadline).map_err(|error| error.at(source, at))?;
             next_deadline_check = at + 65_536;
         }
@@ -2081,6 +2137,7 @@ fn tokenize_for_parse(
         if source[at..].starts_with("//") {
             while at < source.len() {
                 if at >= next_deadline_check {
+                    check_interrupt(interrupt)?;
                     check_compilation_deadline(deadline).map_err(|error| error.at(source, at))?;
                     next_deadline_check = at + 65_536;
                 }
@@ -2249,11 +2306,11 @@ fn tokenize_for_parse(
                         }
                         'x' | 'u' => {
                             let first = if escaped == 'u' {
-                                unicode_escape(source, &mut at, deadline)?
+                                unicode_escape_interruptible(source, &mut at, deadline, interrupt)?
                             } else { hex_escape(source, &mut at, 2)? };
                             if (0xd800..=0xdbff).contains(&first) && source[at..].starts_with("\\u") {
                                 let mut next = at + 2;
-                                let low = unicode_escape(source, &mut next, deadline)?;
+                                let low = unicode_escape_interruptible(source, &mut next, deadline, interrupt)?;
                                 if (0xdc00..=0xdfff).contains(&low) {
                                     at = next;
                                     let scalar = 0x10000 + ((first - 0xd800) << 10) + low - 0xdc00;
@@ -2320,6 +2377,7 @@ fn tokenize_for_parse(
             Fault::exception("SyntaxError", "Unterminated template substitution.").at(source, at),
         );
     }
+    check_interrupt(interrupt)?;
     check_compilation_deadline(deadline).map_err(|error| error.at(source, at))?;
     push_token(&mut tokens, Token::new(TokenKind::End, at, at, newline), max_records, &mut owned_bytes, capacity)?;
     let charged = owned_bytes.saturating_add(tokens.capacity().saturating_mul(size_of::<Token>()));
@@ -2385,7 +2443,7 @@ fn compilation_storage_and_deadline_reject_before_program_registration() {
         .err().unwrap();
     assert!(error.message.contains("Script compilation storage limit"), "{}", error.display());
     let error = Parser::parse_invocation_context("1;", &mut regexp_work, false, 0, limits::REGRESSION_CAPACITIES,
-        limits::REGRESSION_HEAP, Some(Instant::now()), false, false, false).err().unwrap();
+        limits::REGRESSION_HEAP, Some(Instant::now()), None, false, false, false).err().unwrap();
     assert_eq!(error.message, "Script compilation deadline reached.");
     assert!(error.exception.is_none());
 }
@@ -2393,6 +2451,11 @@ fn compilation_storage_and_deadline_reject_before_program_registration() {
 // The caller has consumed the u. Both forms produce UTF-16 string
 // values; the caller decides how to represent possible surrogate units.
 fn unicode_escape(source: &str, at: &mut usize, deadline: Option<Instant>) -> Result<u32, Fault> {
+    unicode_escape_interruptible(source, at, deadline, None)
+}
+
+fn unicode_escape_interruptible(source: &str, at: &mut usize, deadline: Option<Instant>,
+    interrupt: Option<&ExecutionInterrupt>) -> Result<u32, Fault> {
     if source.as_bytes().get(*at) != Some(&b'{') { return hex_escape(source, at, 4); }
     *at += 1; // Opening brace after the already-consumed backslash-u.
     let start = *at;
@@ -2404,7 +2467,10 @@ fn unicode_escape(source: &str, at: &mut usize, deadline: Option<Instant>) -> Re
     {
         value = value.saturating_mul(16).saturating_add(digit);
         *at += 1;
-        if (*at-start) % 65_536 == 0 { check_compilation_deadline(deadline).map_err(|e| e.at(source, *at))?; }
+        if (*at-start) % 65_536 == 0 {
+            check_interrupt(interrupt)?;
+            check_compilation_deadline(deadline).map_err(|e| e.at(source, *at))?;
+        }
         if value > 0x10ffff {
             return Err(
                 Fault::exception("SyntaxError", "Unicode code point is out of range.")
@@ -2628,6 +2694,7 @@ struct Parser {
     tokens: Vec<Token>,
     token_storage_bytes: usize,
     compilation_deadline: Option<Instant>,
+    compilation_interrupt: Option<ExecutionInterrupt>,
     deferred_bodies: Vec<DeferredBody>,
     current: usize,
     depth: usize,
@@ -2666,20 +2733,25 @@ impl Parser {
             limits::REGRESSION_CAPACITIES, limits::REGRESSION_HEAP)
     }
 
+    #[cfg(test)]
     fn parse_context_with_capacity(source: &str, regexp_budget: &mut usize,
         strict: bool, active_depth: usize, capacity: limits::Capacities,
         heap: limits::HeapLimits) -> Result<Program, Fault> {
-        Self::parse_invocation_context(source, regexp_budget, strict, active_depth, capacity, heap, None, false, false, false)
+        Self::parse_invocation_context(source, regexp_budget, strict, active_depth, capacity, heap, None, None, false, false, false)
     }
 
     fn parse_invocation_context(source: &str, regexp_budget: &mut usize,
         strict: bool, active_depth: usize, capacity: limits::Capacities,
-        heap: limits::HeapLimits, compilation_deadline: Option<Instant>, new_target_allowed: bool,
+        heap: limits::HeapLimits, compilation_deadline: Option<Instant>, compilation_interrupt: Option<ExecutionInterrupt>,
+        new_target_allowed: bool,
         super_property_allowed: bool, super_call_allowed: bool) -> Result<Program, Fault> {
-        let (mut tokens, token_storage_bytes) = tokenize_for_parse(source, regexp_budget, capacity, compilation_deadline)?;
+        let (mut tokens, token_storage_bytes) = tokenize_interruptible(
+            source, regexp_budget, capacity, compilation_deadline, compilation_interrupt.as_ref(),
+        )?;
         // Index braces and parentheses once. Deferred bodies and arrow lookahead
         // reuse these links instead of rescanning nested token ranges.
         index_token_delimiters(&mut tokens);
+        check_interrupt(compilation_interrupt.as_ref())?;
         check_compilation_deadline(compilation_deadline)?;
         let mut owned_source = String::new();
         owned_source.try_reserve_exact(source.len()).map_err(|_| compilation_storage_limit(capacity))?;
@@ -2704,6 +2776,7 @@ impl Parser {
             tokens,
             token_storage_bytes,
             compilation_deadline,
+            compilation_interrupt,
             deferred_bodies: Vec::new(),
             current: 0,
             // Dynamic compilation runs on the caller's native stack. Account
@@ -2727,6 +2800,7 @@ impl Parser {
         };
         let mut directives = true;
         while !matches!(parser.token().kind, TokenKind::End) {
+            check_interrupt(parser.compilation_interrupt.as_ref())?;
             let stmt = parser.statement()?;
             parser.directive(stmt, &mut directives);
             parser.program.body.push(stmt);
@@ -2736,6 +2810,7 @@ impl Parser {
         parser.check_compilation_progress()?;
         parser.check_finished_compilation_storage()?;
         validate_program(&parser.program)?;
+        check_interrupt(parser.compilation_interrupt.as_ref())?;
         check_compilation_deadline(compilation_deadline)?;
         Ok(parser.program)
     }
@@ -2857,7 +2932,7 @@ impl Parser {
     fn attach_resumption_plan(&mut self, template: usize, count: usize) -> Result<(), Fault> {
         if count != 0 {
             let available=self.capacity.compilation_bytes.saturating_sub(self.compilation_bytes());
-            let plan = async_plan::compile(&self.program, template, count, self.capacity.ast_nodes,available,self.compilation_deadline)?;
+            let plan = async_plan::compile(&self.program, template, count, self.capacity.ast_nodes,available,self.compilation_deadline,self.compilation_interrupt.clone())?;
             self.program.resumption_plan_nodes += plan.len();
             self.program.templates[template].resumption_plan = plan;
             self.check_compilation_progress()?;
@@ -2971,8 +3046,13 @@ impl Parser {
             .saturating_add(self.expression_storage_bytes)
     }
 
+    fn check_compilation_clock(&self) -> Result<(), Fault> {
+        check_interrupt(self.compilation_interrupt.as_ref())?;
+        check_compilation_deadline(self.compilation_deadline)
+    }
+
     fn check_compilation_progress(&self) -> Result<(), Fault> {
-        check_compilation_deadline(self.compilation_deadline)?;
+        self.check_compilation_clock()?;
         if self.compilation_bytes() > self.capacity.compilation_bytes {
             return Err(compilation_storage_limit(self.capacity).at(&self.program.source, self.at()));
         }
@@ -4619,6 +4699,7 @@ pub struct Runtime {
     steps: usize,
     limits: limits::Limits,
     job_deadline: Instant,
+    execution_interrupt: Option<ExecutionInterrupt>,
     job_allowance: (usize, usize, usize),
     copy_bytes: usize,
     work_attribution: work_attribution::Tracker,
@@ -4785,6 +4866,7 @@ impl Runtime {
             limits,
             steps: limits.steps,
             job_deadline: Instant::now() + Duration::from_secs(limits.job_seconds),
+            execution_interrupt: None,
             job_allowance: (limits.steps, limits.copy_bytes, limits.regexp_work),
             copy_bytes: limits.copy_bytes,
             work_attribution: work_attribution::Tracker::new(limits.copy_bytes),
@@ -5051,6 +5133,12 @@ impl Runtime {
             *receiver_required = true;
         }
         Ok(function)
+    }
+
+    /// Bind only at the owning page's admission boundary. Nested jobs and budget
+    /// resets must keep a Stop that was already signalled for this generation.
+    pub(crate) fn set_execution_interrupt(&mut self, interrupt: ExecutionInterrupt) {
+        self.execution_interrupt = Some(interrupt);
     }
 
     pub fn begin_job(&mut self) {
@@ -5352,13 +5440,15 @@ impl Runtime {
         self.pin_exported_value(&function);
         self.pin_exported_value(&this);
         for value in args { self.pin_exported_value(value); }
-        let result = self.call_value(function, args, this, host);
+        let result = check_interrupt(self.execution_interrupt.as_ref())
+            .and_then(|()| self.call_value(function, args, this, host));
         self.finish_invocation(result, host)
     }
 
     pub(crate) fn invoke_native_dispatch(&mut self, token: usize, host: &mut dyn Host) -> Result<(), String> {
         self.flush_native_microtask_cancellations(host);
-        let result = self.dispatch_native_event(token, host).map(Value::Bool);
+        let result = check_interrupt(self.execution_interrupt.as_ref())
+            .and_then(|()| self.dispatch_native_event(token, host)).map(Value::Bool);
         self.finish_invocation(result, host).map(|_| ())
     }
 
@@ -5394,6 +5484,7 @@ impl Runtime {
         &mut self, source: &str, handler: bool, strict: bool, new_target_allowed: bool,
         super_property_allowed: bool, super_call_allowed: bool,
     ) -> Result<Rc<Program>, Fault> {
+        check_interrupt(self.execution_interrupt.as_ref())?;
         self.step()?;
         self.prepare_program_capacity(source.len(), 0, true)?;
         if self.program_count_refused()
@@ -5403,7 +5494,8 @@ impl Runtime {
         }
         self.work_as(source.len(), WorkKind::ProgramCompilation)?;
         let program = Rc::new(Parser::parse_invocation_context(source, &mut self.regexp_work,
-            strict, self.eval_depth, self.limits.capacity, self.limits.heap, Some(self.job_deadline), new_target_allowed,
+            strict, self.eval_depth, self.limits.capacity, self.limits.heap, Some(self.job_deadline),
+            self.execution_interrupt.clone(), new_target_allowed,
             super_property_allowed, super_call_allowed).map_err(|mut fault| {
             if self.eval_depth != 0 && (fault.message.contains("Parser nesting limit")
                 || fault.message.contains("Native stack headroom exhausted during parser entry")) {
@@ -5439,6 +5531,7 @@ impl Runtime {
     }
 
     fn retain_parsed_program(&mut self,program:Rc<Program>) -> Result<Rc<Program>, Fault> {
+        check_interrupt(self.execution_interrupt.as_ref())?;
         self.prepare_program_capacity(program.source.len(), program.node_count(), true)?;
         if self.program_count_refused()
             || self.retained_source.saturating_add(program.source.len()) > self.limits.capacity.retained_source
@@ -5489,12 +5582,15 @@ impl Runtime {
         if self.steps == 0 {
             return Err(Fault::new(format!("Execution step limit reached ({} per job).", self.limits.steps)));
         }
-        if self.steps & 255 == 0 && Instant::now() >= self.job_deadline {
-            self.steps = 0;
-            return Err(Fault::new(format!(
-                "Execution time limit reached ({} second{} per job).",
-                self.limits.job_seconds, if self.limits.job_seconds == 1 { "" } else { "s" },
-            )));
+        if self.steps & 255 == 0 {
+            check_interrupt(self.execution_interrupt.as_ref())?;
+            if Instant::now() >= self.job_deadline {
+                self.steps = 0;
+                return Err(Fault::new(format!(
+                    "Execution time limit reached ({} second{} per job).",
+                    self.limits.job_seconds, if self.limits.job_seconds == 1 { "" } else { "s" },
+                )));
+            }
         }
         self.steps -= 1;
         Ok(())

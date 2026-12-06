@@ -31,6 +31,9 @@ impl App {
         report
     }
 
+}
+
+impl super::document_paint::DocumentPainter<'_> {
     pub(super) fn opacity_paint_bounds(
         &self,
         viewport: ClipRect,
@@ -49,8 +52,8 @@ impl App {
         let mut stack: Vec<(usize, bool)> = Vec::new();
         stack.try_reserve_exact(128).ok()?;
         let mut next = 0;
-        let top = self.content_top();
-        let bottom = self.content_bottom();
+        let top = self.top;
+        let bottom = self.bottom;
         let dy = top - self.scroll;
         for (index, item) in self.page.items.iter().enumerate() {
             while stack
