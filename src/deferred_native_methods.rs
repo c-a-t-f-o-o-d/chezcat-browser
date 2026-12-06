@@ -591,9 +591,16 @@ mod tests {
         let owner = runtime.new_object(None).unwrap();
         let before = runtime.functions.len();
         let retained = runtime.value_bytes;
+        let capacity = runtime.deferred_native_methods.capacity();
+        let pending = runtime.deferred_native_methods.len();
         for index in 0..64 { runtime.prototype_method(owner, &format!("original{index}"), Builtin::IsNaN).unwrap(); }
         assert_eq!(runtime.functions.len(), before);
-        assert!(runtime.value_bytes >= retained + 64 * std::mem::size_of::<NativeMethod>());
+        assert_eq!(runtime.deferred_native_methods.len(), pending + 64);
+        // Spare arena slots were already charged before this workload. Only
+        // newly reserved capacity and each new method name add retained bytes.
+        let growth = (runtime.deferred_native_methods.capacity() - capacity) * std::mem::size_of::<NativeMethod>();
+        let names: usize = (0..64).map(|index| format!("original{index}").len()).sum();
+        assert!(runtime.value_bytes >= retained + growth + names);
         let mut ids = Vec::new();
         for index in 0..3 {
             let Value::Function(function) = runtime.own_property(owner, &format!("original{index}")).unwrap() else { panic!("callable") };

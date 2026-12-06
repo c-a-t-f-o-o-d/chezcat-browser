@@ -90,6 +90,7 @@ fn number_significant_work_output_deadline_refusal_and_fresh_job_recovery() {
 fn number_significant_exact_binary64_full_width_coefficients() {
     let mut r=Runtime::for_capacity_test();
     for (bits,expected) in [
+        (0x001fffffffffffff, "4.4501477170144022721148195934182639518696390927032912960468522194496444440421538910330590478162701758e-308"),
         (0x3fb999999999999a, "1.0000000000000000555111512312578270211815834045410156250000000000000000000000000000000000000000000000e-1"),
         (0x0000000000000001, "4.9406564584124654417656879286822137236505980261432476442558568250067550727020875186529983636163599238e-324"),
         (0x7fefffffffffffff, "1.7976931348623157081452742373170435679807056752584499659891747680315726078002853876058955863276687817e+308"),
@@ -115,4 +116,15 @@ fn number_significant_fatal_work_refusal_unwinds_real_calls() {
     r.begin_job();r.steps=1024;let error=r.execute("format();",&mut NoHost).unwrap_err();
     assert!(error.contains("Execution step limit"),"{error}");assert_eq!((r.eval_depth,r.call_depth,r.evaluation_frames),(0,0,0));assert!(r.transient_registration_is_empty());
     r.begin_job();assert_eq!(r.execute("entered&&!caught&&!after&&(2.5).toExponential(0)==='3e+0';",&mut NoHost).unwrap().to_text(),"true");
+}
+
+#[test]
+fn number_significant_zero_avoids_subnormal_work_with_small_test_budgets() {
+    for value in [0.0,-0.0] {
+        for (exponential,expected) in [(true,"0.00e+0"),(false,"0.00")] {
+            let mut r=Runtime::for_capacity_test();r.begin_job();r.steps=64;r.copy_bytes=256;
+            assert_eq!(r.number_significant_format(value,Some(3),exponential).unwrap().to_text(),expected);
+            assert!(r.steps>0);assert!(r.transient_registration_is_empty());
+        }
+    }
 }

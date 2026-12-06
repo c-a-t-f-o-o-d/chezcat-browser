@@ -14,6 +14,12 @@ fn bound() -> Fault { Fault::new("Number significant formatting exceeded binary6
 impl Runtime {
     #[inline(never)]
     fn number_rounded_significand(&mut self, value: f64, precision: usize) -> Result<([u8; SIGNIFICANT_DIGITS], i32), Fault> {
+        // Zero has no binary scaling or rounding work. Retain the small digit
+        // scratch charge and the common output admission/emission checks.
+        if value == 0.0 {
+            self.work_as(SIGNIFICANT_DIGITS, WorkKind::NumberScratch)?;
+            return Ok(([b'0'; SIGNIFICANT_DIGITS], 0));
+        }
         self.work_as(std::mem::size_of::<Coefficient<COEFFICIENT_WORDS>>() + EXACT_DIGITS + SIGNIFICANT_DIGITS, WorkKind::NumberScratch)?;
         let bits=value.abs().to_bits();let raw_exponent=((bits>>52)&2047) as i32;
         let fraction=bits&((1u64<<52)-1);
