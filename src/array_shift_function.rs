@@ -39,7 +39,7 @@ impl Runtime {
                         }
                     } else {
                         if matches!(&source, Value::Host(_)) { self.reject_foreign_window(&source, host)?; }
-                            self.delete_reference_with_strict(Reference::Property(source.clone(), to), host, true)?;
+                        self.delete_reference_with_strict(Reference::Property(source.clone(), to), host, true)?;
                     }
                     Ok(())
                 })();
