@@ -81,11 +81,12 @@ fn array_sort_native_current_window_comparator_setter_and_delete_revalidation(){
         let(mut r,mut h)=fixture();h.window_properties=true;r.bind_browser_global(1234).unwrap();r.define_host_function("revoke",1234,"revoke").unwrap();
         r.execute("var entered=0,stored=undefined,later=0;Object.defineProperty(native,'length',{value:2,configurable:true});",&mut h).unwrap();
         if phase==2{
+            h.values[0]=None;
             r.execute("Object.defineProperty(native,'1',{configurable:true,get:function(){Object.defineProperty(native,'0',{configurable:true,set:function(v){entered++;stored=v;revoke();}});return 7;}});",&mut h).unwrap();
         }else{
             r.execute(if phase==0{"Object.defineProperty(native,'0',{configurable:true,get:function(){return 2;},set:function(v){entered++;stored=v;}});Object.defineProperty(native,'1',{configurable:true,get:function(){return 1;},set:function(){later++;}});"}else{"Object.defineProperty(native,'0',{configurable:true,get:function(){return 2;},set:function(v){entered++;stored=v;revoke();}});Object.defineProperty(native,'1',{configurable:true,get:function(){return 1;},set:function(){later++;}});"},&mut h).unwrap();
         }
-        let error=r.execute(if phase==0{"Array.prototype.sort.call(native,function(a,b){revoke();return a-b;});"}else{"Array.prototype.sort.call(native);"},&mut h).unwrap_err();assert!(error.contains("access denied"),"phase {phase}: {error}");assert!(h.events.is_empty());assert!(r.transient_registration_is_empty());
+        let error=r.execute(if phase==0{"Array.prototype.sort.call(native,function(a,b){revoke();return a-b;});"}else{"Array.prototype.sort.call(native);"},&mut h).unwrap_err();assert!(error.contains("access denied"),"phase {phase}: {error}");if phase==2{assert_eq!(h.events,["H0"]);}else{assert!(h.events.is_empty());}assert!(r.transient_registration_is_empty());
         h.allowed=true;r.begin_job();
         r.execute(match phase{0=>"if(entered||stored!==undefined||later)throw 'revoked comparator reached setter';",1=>"if(entered!==1||stored!==1||later)throw 'setter effect or later suppression';",_=>"if(entered!==1||stored!==7||!Object.hasOwn(native,'1'))throw 'delete crossed revoked authority';"},&mut h).unwrap();
         r.execute("Object.defineProperty(native,'0',{value:2,writable:true,configurable:true});Object.defineProperty(native,'1',{value:1,writable:true,configurable:true});if(Array.prototype.sort.call(native)!==native||native[0]!==1||native[1]!==2)throw 'Window fresh sort';",&mut h).unwrap();assert!(r.transient_registration_is_empty());
