@@ -15,6 +15,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use work_attribution::Kind as WorkKind;
 
+#[path = "number_significant.rs"]
+mod number_significant;
+#[cfg(test)]
+#[path = "number_significant_tests.rs"]
+mod number_significant_tests;
+
 #[cfg(test)]
 #[path = "number_construct_tests.rs"]
 mod number_construct_tests;

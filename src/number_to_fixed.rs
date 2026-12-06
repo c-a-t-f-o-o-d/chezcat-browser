@@ -12,25 +12,25 @@ use super::{Fault, Runtime, Value, WorkKind};
 const LIMBS: usize = 14;
 const MAX_DIGITS: usize = 122;
 
-struct Coefficient {
-    words: [u32; LIMBS],
-    len: usize,
+pub(super) struct Coefficient<const N: usize = LIMBS> {
+    words: [u32; N],
+    pub(super) len: usize,
 }
 
 fn bound() -> Fault {
     Fault::new("Bounded Number fixed-point arithmetic exceeded its binary64 storage.")
 }
 
-impl Coefficient {
-    fn new(value: u64) -> Self {
-        let mut words = [0; LIMBS];
+impl<const N: usize> Coefficient<N> {
+    pub(super) fn new(value: u64) -> Self {
+        let mut words = [0; N];
         words[0] = value as u32;
         words[1] = (value >> 32) as u32;
         let len = if words[1] != 0 { 2 } else { usize::from(words[0] != 0) };
         Self { words, len }
     }
 
-    fn multiply_five(&mut self, runtime: &mut Runtime) -> Result<(), Fault> {
+    pub(super) fn multiply_five(&mut self, runtime: &mut Runtime) -> Result<(), Fault> {
         let mut carry = 0u64;
         for word in &mut self.words[..self.len] {
             runtime.step()?;
@@ -40,20 +40,20 @@ impl Coefficient {
         }
         if carry != 0 {
             runtime.step()?;
-            if self.len == LIMBS { return Err(bound()); }
+            if self.len == N { return Err(bound()); }
             self.words[self.len] = carry as u32;
             self.len += 1;
         }
         Ok(())
     }
 
-    fn shift_left(&mut self, shift: usize, runtime: &mut Runtime) -> Result<(), Fault> {
+    pub(super) fn shift_left(&mut self, shift: usize, runtime: &mut Runtime) -> Result<(), Fault> {
         if self.len == 0 || shift == 0 { return Ok(()); }
         let whole = shift / 32;
         let part = shift % 32;
         let high = usize::from(part != 0 && self.words[self.len - 1] >> (32 - part) != 0);
         let length = self.len.checked_add(whole).and_then(|n| n.checked_add(high)).ok_or_else(bound)?;
-        if length > LIMBS { return Err(bound()); }
+        if length > N { return Err(bound()); }
         for index in (0..length).rev() {
             runtime.step()?;
             let source = index.checked_sub(whole);
@@ -92,7 +92,7 @@ impl Coefficient {
             loop {
                 runtime.step()?;
                 if index == self.len {
-                    if index == LIMBS { return Err(bound()); }
+                    if index == N { return Err(bound()); }
                     self.words[index] = 1;
                     self.len += 1;
                     break;
@@ -114,7 +114,7 @@ impl Coefficient {
         Ok(())
     }
 
-    fn decimal_digit(&mut self, runtime: &mut Runtime) -> Result<u8, Fault> {
+    pub(super) fn decimal_digit(&mut self, runtime: &mut Runtime) -> Result<u8, Fault> {
         let mut remainder = 0u64;
         for index in (0..self.len).rev() {
             runtime.step()?;
@@ -143,7 +143,7 @@ impl Runtime {
         let fraction = bits & ((1u64 << 52) - 1);
         let significand = if exponent == 0 { fraction } else { fraction | (1u64 << 52) };
         let exponent = if exponent == 0 { -1074 } else { exponent - 1075 };
-        let mut coefficient = Coefficient::new(significand);
+        let mut coefficient = Coefficient::<LIMBS>::new(significand);
         for _ in 0..digits {
             self.step()?;
             coefficient.multiply_five(self)?;
