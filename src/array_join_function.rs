@@ -11,7 +11,7 @@ impl Runtime {
         let result = (|| {
             self.push_transient_value(&this)?;
             let length = self.array_copy_source_length(&this, host)?;
-            if length > self.limits.heap.array_length {
+            if matches!(this, Value::Function(_)) && length > self.limits.heap.array_length {
                 return Err(Fault::new(format!("Array-like length limit reached ({}).", self.limits.heap.array_length)));
             }
             let separator = if matches!(args.first(), None | Some(Value::Undefined)) {
@@ -20,6 +20,9 @@ impl Runtime {
                 let value = self.copy_value(&args[0])?;
                 Self::array_join_primitive(self.primitive_with_hint(value, true, host)?)?
             };
+            if matches!(this, Value::Host(_)) && length > self.limits.heap.array_length {
+                return Err(Fault::new(format!("Array-like length limit reached ({}).", self.limits.heap.array_length)));
+            }
             let text = match this {
                 Value::Function(function) => self.array_like_join_function(function, length, &separator, host)?,
                 Value::Host(handle) => self.array_like_join_host(handle, length, &separator, host)?,
