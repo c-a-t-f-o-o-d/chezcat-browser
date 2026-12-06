@@ -377,6 +377,9 @@ mod spread;
 mod string_objects;
 #[path = "string_replacement.rs"]
 mod string_replacement;
+#[cfg(test)]
+#[path = "array_concat_object_tests.rs"]
+mod array_concat_object_tests;
 #[path = "array_concat_nonarray.rs"]
 mod array_concat_nonarray;
 #[cfg(test)]
