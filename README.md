@@ -152,18 +152,42 @@ reference inputs, not complete standards support or website compatibility.
 
 ```mermaid
 flowchart TD
-    INPUT["Network / local bytes"] --> PARSE["HTML + CSS parsing"]
-    PARSE --> DOM["Document + styles"]
-    JS["Original JavaScript + DOM APIs"] <--> DOM
-    DOM --> LAYOUT["Style + layout"]
-    LAYOUT --> PAINT["Software painting"]
-    PAINT --> WINDOW["Native Windows presentation"]
+    LOAD["Network and local resource loading"]
+
+    LOAD --> HTML["HTML parsing"]
+    LOAD --> CSS["CSS parsing and rules"]
+    LOAD --> JS["JavaScript and DOM APIs"]
+    LOAD --> ASSETS["Image, font, and supported media processing"]
+
+    HTML --> DOM["DOM and document state"]
+    JS <--> DOM
+    DOM -->|"Resource references"| LOAD
+    JS -->|"Resource requests"| LOAD
+
+    DOM --> LAYOUT["Style resolution and layout"]
+    CSS --> LAYOUT
+    ASSETS -->|"Metrics and dimensions"| LAYOUT
+
+    LAYOUT --> PAINT["Software rendering"]
+    ASSETS -->|"Images, glyphs, and video frames"| PAINT
+    JS -->|"Canvas bitmaps"| PAINT
+    ASSETS -->|"Audio samples"| AUDIO["Native audio output"]
+
+    PAINT --> SHELL["Native Windows shell"]
+    SHELL -->|"Input"| DOM
+    SHELL -->|"Events and timers"| JS
 ```
 
-*A conceptual view, not a complete scheduling or security diagram.* Browser-owned
-services and document-owned work keep explicit lifetime, origin, and access
-boundaries. The implementation currently uses **one Windows process with worker
-threads**. See [architecture and boundaries](docs/ARCHITECTURE.md).
+*A component overview of the current engine.* Initial loading and parsing prepare
+the document for its tab’s worker, which manages document state, script execution,
+layout, and page painting. The native shell handles browser controls, input
+routing, and frame presentation. Audio uses a separate output path. The application
+currently runs in **one Windows process with worker threads**.
+
+The loading box represents the browser’s resource coordination, policy checks,
+and loading mechanisms. The arrows show relationships between components rather
+than direct function calls or exact scheduling. See
+[architecture and boundaries](docs/ARCHITECTURE.md).
 
 ## Scope
 
