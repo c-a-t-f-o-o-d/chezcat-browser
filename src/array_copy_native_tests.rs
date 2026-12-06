@@ -16,6 +16,7 @@ impl Default for Native {
     }
 }
 impl Host for Native {
+    fn owns_property(&self, handle: u32, _: &str) -> bool { handle==1234 }
     fn get_with_caller(&mut self, caller: Option<u32>, handle: u32, name: &str) -> Result<Value, String> {
         self.callers.push(caller);self.get(handle,name)
     }
