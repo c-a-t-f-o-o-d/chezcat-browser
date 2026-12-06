@@ -108,7 +108,7 @@ fn array_copy_length_order_array_create_maximum_before_heap_guard() {
     succeeds(r#"
 for(var n of [4294967296,9007199254740991]){
  for(var receiver of [{length:n},new Proxy({length:n},{})]){
-  var events=[],caught;
+  var events=[],caught=undefined;
   var index={valueOf:function(){events.push('index');return 0;}};
   try{Array.prototype.with.call(receiver,index,'new');}catch(e){caught=e;}
   if(!(caught instanceof RangeError)||events.join(',')!=='index')throw 'with ArrayCreate maximum';
@@ -117,7 +117,7 @@ for(var n of [4294967296,9007199254740991]){
   if(!(caught instanceof RangeError)||events.join(',')!=='index,skip')throw 'splice ArrayCreate maximum';
  }
 }
-var caught;try{Array.prototype.toSpliced.call({length:4294967295},0,0,'extra');}catch(e){caught=e;}if(!(caught instanceof RangeError))throw 'insertion crosses ArrayCreate maximum';
+var caught=undefined;try{Array.prototype.toSpliced.call({length:4294967295},0,0,'extra');}catch(e){caught=e;}if(!(caught instanceof RangeError))throw 'insertion crosses ArrayCreate maximum';
 "#);
     for method in ["with","toSpliced"] {
         let mut r=Runtime::for_test();r.begin_job();
