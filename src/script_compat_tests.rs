@@ -2517,7 +2517,10 @@ fn named_map_laziness_quota_rollback_and_unsupported_surfaces_preserve_real_entr
     assert!(bridge.own_keys(map).unwrap_err().contains("enumeration"));
     assert!(bridge.get(map, "title").unwrap_err().contains("named-property"));
     for name in ["setNamedItem", "setNamedItemNS", "removeNamedItem", "removeNamedItemNS"] {
-        assert!(bridge.method(map, name).is_none()); assert!(bridge.get(map, name).unwrap_err().contains("not implemented"));
+        // Mutators live on the canonical prototype, not as host own methods.
+        assert!(bridge.method(map, name).is_none());
+        assert!(matches!(bridge.get(map, name).unwrap(), Value::Undefined));
+        assert_eq!(bridge.state.attributes.len(), 1);
     }
     bridge.doc.nodes[node].namespace = crate::html::Namespace::UnknownForeign;
     assert!(!bridge.named_map_receiver(map)); assert!(bridge.get(object, "attributes").is_err()); assert!(bridge.get(map, "0").is_err());

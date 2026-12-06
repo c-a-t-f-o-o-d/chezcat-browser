@@ -14779,10 +14779,8 @@ if(errors!==6)throw 'quantifier syntax';'brace-ok';
             "let text='{}';for(var n=0;n<1000;n++)text.toUpperCase();",
             "b".repeat(16_000)
         );
-        assert!(runtime
-            .execute(&source, &mut host)
-            .unwrap_err()
-            .contains("work limit"));
+        let error = runtime.execute(&source, &mut host).unwrap_err();
+        assert!(error.contains("work limit"), "actual uppercase refusal: {error}");
     }
 
     #[test]

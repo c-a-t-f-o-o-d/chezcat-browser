@@ -341,16 +341,35 @@ fn heap_evaluation_step_exhaustion_preserves_original_charges() {
 #[test]
 fn heap_evaluation_original_missing_method_is_catchable_not_a_work_fault() {
     let (mut runtime, mut host) = realm();
-    // Preserve the old failed test input with its actual expected semantics.
-    // String.prototype.repeat remains unsupported in this pass.
+    // Use an intentionally absent fixture member: repeat is now implemented.
+    // Ordinary missing-method errors remain catchable and preserve later jobs.
     runtime.execute(concat!(
-        "Promise.resolve().then(function(){try{'x'.repeat(100000).repeat(2);}",
+        "Promise.resolve().then(function(){try{'x'.terraMissingFixtureMethod();}",
         "catch(e){probe.record('caught');}finally{probe.record('finally');}});",
         "Promise.resolve().then(function(){probe.record('late');});"
     ), &mut host).unwrap();
     assert!(runtime.microtask_checkpoint(&mut host).unwrap().is_empty());
     assert_eq!(host.records, ["caught", "finally", "late"]);
     assert!(runtime.string_work_failure_report().is_none());
+    clean(&runtime);
+}
+
+#[test]
+fn heap_evaluation_original_repeat_workload_is_fatal_and_recovers_next_job() {
+    let (mut runtime, mut host) = realm();
+    runtime.execute(concat!(
+        "Promise.resolve().then(function(){try{'x'.repeat(100000).repeat(2);}",
+        "catch(e){probe.record('caught');}finally{probe.record('finally');}});",
+        "Promise.resolve().then(function(){probe.record('late');});"
+    ), &mut host).unwrap();
+    let error = runtime.microtask_checkpoint(&mut host).unwrap_err();
+    assert!(error.contains("Execution step limit reached (250000 per job)"), "{error}");
+    assert!(host.records.is_empty());
+    clean(&runtime);
+    runtime.begin_job();
+    runtime.execute("Promise.resolve().then(function(){probe.record('fresh');});", &mut host).unwrap();
+    assert!(runtime.microtask_checkpoint(&mut host).unwrap().is_empty());
+    assert_eq!(host.records, ["fresh"]);
     clean(&runtime);
 }
 

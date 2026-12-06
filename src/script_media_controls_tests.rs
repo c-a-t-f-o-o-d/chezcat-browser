@@ -70,9 +70,9 @@ if(video.setAttributeNode(incoming)!==null||incoming.ownerElement!==video||!vide
 if(video.attributes.getNamedItem('controls')!==incoming)throw 'actual NamedNodeMap read identity';
 "#);
     let commits=page.state.dom_commits;
-    let outcome=page.console_eval(&mut doc,&mut forms,"video.attributes.removeNamedItem('controls');");
-    assert_eq!(outcome.errors,1,"NamedNodeMap mutation retains its explicit unsupported boundary.");
-    assert_eq!(page.state.dom_commits,commits);assert_eq!(doc.attr(node,"controls"),Some("retained"));
+    eval(&mut page,&mut doc,&mut forms,"if(video.attributes.removeNamedItem('controls')!==incoming||video.controls||incoming.ownerElement!==null||incoming.value!=='retained')throw 'named map removal';");
+    assert!(page.state.dom_commits>commits);assert_eq!(doc.attr(node,"controls"),None);
+    eval(&mut page,&mut doc,&mut forms,"if(video.attributes.setNamedItem(incoming)!==null||incoming.ownerElement!==video||!video.controls)throw 'named map adoption';");
     eval(&mut page,&mut doc,&mut forms,r#"
 if(video.removeAttributeNode(incoming)!==incoming||video.controls||incoming.ownerElement!==null||incoming.value!=='retained')throw 'existing element Attr removal and recovery';
 video.setAttributeNS(null,'controls','ns-null');if(!video.controls)throw 'null namespace controls';video.removeAttributeNS(null,'controls');
@@ -82,8 +82,9 @@ setControls.call(video,true);if(metadata.value!=='still-metadata'||video.getAttr
 video.removeAttributeNode(video.getAttributeNode('controls'));if(video.controls||metadata.ownerElement!==video)throw 'qualified identity isolation';
 video.removeAttributeNS('urn:original-controls','controls');if(metadata.ownerElement!==null||metadata.value!=='still-metadata')throw 'metadata removal';
 "#);
+    eval(&mut page,&mut doc,&mut forms,"if(video.toggleAttribute('controls')!==true||!video.controls||video.getAttribute('controls')!=='')throw 'toggle presence';if(video.toggleAttribute('controls')!==false||video.controls||video.hasAttribute('controls'))throw 'toggle removal';");
     let before=page.state.dom_commits;
-    for source in ["video.setAttribute('autoplay','');","video.setAttribute('width','999');","video.toggleAttribute('controls');"] {
+    for source in ["video.setAttribute('autoplay','');","video.setAttribute('width','999');"] {
         let outcome=page.console_eval(&mut doc,&mut forms,source);assert_eq!(outcome.errors,1,"{source}: {}",page.report());
         assert_eq!(page.state.dom_commits,before);assert_eq!(doc.attr(node,"controls"),None);assert_eq!(doc.attr(node,"autoplay"),None);assert_eq!(doc.attr(node,"width"),None);
     }
