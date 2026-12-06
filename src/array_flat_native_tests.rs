@@ -77,3 +77,13 @@ fn array_flat_native_foreign_window_callee_arrays_errors_and_caller_restore(){
     r.execute("var a=ChildFlat.call(native),b=ChildFlatMap.call(native,function(v,i,s){if(s!==native||Object.getPrototypeOf([])!==Array.prototype)throw 'caller mapper realm';return v;});if(a.join()!=='1,2,3'||b.join()!=='1,2,3'||Object.getPrototypeOf(a)!==ChildArray.prototype||Object.getPrototypeOf(b)!==ChildArray.prototype)throw 'callee Array';var caught;try{ChildFlatMap.call(native,null);}catch(e){caught=e;}if(!(caught instanceof ChildTypeError)||caught instanceof TypeError)throw 'callee error';",&mut h).unwrap();assert!(!h.callers.is_empty());assert!(h.callers.iter().all(|c|*c==Some(55)));assert_eq!(r.active_realm,None);clean(&r);
     h.callers.clear();r.native_access_caller=Some(Some(999));r.execute("ChildFlat.call(native);",&mut h).unwrap();assert!(h.callers.iter().all(|c|*c==Some(999)));assert!(!h.callers.is_empty());assert_eq!(r.native_access_caller,Some(Some(999)));clean(&r);
 }
+
+#[test]
+fn array_flat_native_revoked_leaf_depth_zero_positive_mapper_and_live_proxy(){
+    for mapper in [false,true] {
+        let(mut r,mut h)=fixture();let proxy=r.execute("var pair=Proxy.revocable({},{get:function(){throw 'IsArray must not trap';}}),revoked=pair.proxy;pair.revoke();revoked;",&mut h).unwrap();
+        h.values[0]=Some(proxy);r.execute("var a=Array.prototype.flat.call(native,0);if(a.length!==2||a[0]!==revoked||a[1]!==3)throw 'zero depth revoked identity';",&mut h).unwrap();h.events.clear();
+        let source=if mapper{"var caught;try{Array.prototype.flatMap.call(native,function(v,i,s){if(i!==0||s!==native)throw 'mapper order';return revoked;});}catch(e){caught=e;}if(!(caught instanceof TypeError))throw 'mapper IsArray revoked';"}else{"var caught;try{Array.prototype.flat.call(native);}catch(e){caught=e;}if(!(caught instanceof TypeError))throw 'positive IsArray revoked';"};r.execute(source,&mut h).unwrap();assert_eq!(h.events,["Glength","H0","G0"]);clean(&r);
+        let live=r.execute("var live=new Proxy({0:99,length:1},{get:function(){throw 'non-array Proxy must not be read';}});live;",&mut h).unwrap();h.values[0]=Some(live);r.begin_job();r.execute("var a=Array.prototype.flat.call(native,Infinity);if(a.length!==2||a[0]!==live||a[1]!==3)throw 'live Proxy leaf recovery';",&mut h).unwrap();clean(&r);
+    }
+}

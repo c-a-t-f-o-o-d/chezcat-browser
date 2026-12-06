@@ -435,7 +435,7 @@ impl Runtime {
                     )?;
                 }
                 if let Value::Object(child) = value {
-                    if depth > 0. {
+                    if depth > 0. && self.proxy_checked_is_array(&Value::Object(child))? {
                         if let Some(length) = self.object(child)?.length {
                             // No index can be visited in an empty child. In particular,
                             // this needs neither a depth guard nor an extra work frame.
