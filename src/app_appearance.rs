@@ -42,55 +42,62 @@ impl App {
             } else {
                 std::collections::HashSet::new()
             };
-        for (index, href) in self.page.link_targets().enumerate() {
-            let location = navigation::resolve(href, &self.base_location).ok();
-            let visited = location.as_ref().is_some_and(|location| {
-                let display = location.display();
-                let key = visit_key(&display);
-                self.visited.contains(key) || history.contains(key)
-            });
-            if let Some(color) = if visited {
-                settings.visited_color
-            } else {
-                settings.link_color
-            } {
-                self.link_paint.insert(index, color);
-            }
-        }
+        self.link_paint = link_colors(&self.page, &self.base_location, settings.link_color,
+            settings.visited_color, |key| self.visited.contains(key) || history.contains(key));
     }
 
+    #[cfg(test)]
     pub(super) fn page_background_color(&self, color: u32) -> u32 {
-        if !self.profile.data().settings.dark_pages {
-            return color;
-        }
-        if luminance(color) > 150 {
-            // Lower light surfaces while retaining a small amount of their
-            // original hue. Images and media pixels never pass through here.
-            let r = 12 + ((color >> 16) & 255) / 20;
-            let g = 18 + ((color >> 8) & 255) / 20;
-            let b = 29 + (color & 255) / 20;
-            (r << 16) | (g << 8) | b
-        } else {
-            color
-        }
+        background_color(self.profile.data().settings.dark_pages, color)
     }
 
+    #[cfg(test)]
     pub(super) fn page_text_color(&self, run: &layout::TextRun) -> u32 {
-        if let Some(color) = run.link.and_then(|id| self.link_paint.get(&id)).copied() {
-            return color;
-        }
-        let color = run.color;
-        if !self.profile.data().settings.dark_pages || luminance(color) >= 165 {
-            return color;
-        }
-        let r = 174 + ((color >> 16) & 255) / 4;
-        let g = 180 + ((color >> 8) & 255) / 4;
-        let b = 190 + (color & 255) / 4;
-        (r << 16) | (g << 8) | b
+        text_color(self.profile.data().settings.dark_pages, &self.link_paint, run)
     }
 }
 
-fn visit_key(address: &str) -> &str {
+pub(super) fn background_color(dark: bool, color: u32) -> u32 {
+    if !dark {
+        return color;
+    }
+    if luminance(color) > 150 {
+        // Lower light surfaces while retaining a small amount of their
+        // original hue. Images and media pixels never pass through here.
+        let r = 12 + ((color >> 16) & 255) / 20;
+        let g = 18 + ((color >> 8) & 255) / 20;
+        let b = 29 + (color & 255) / 20;
+        (r << 16) | (g << 8) | b
+    } else {
+        color
+    }
+}
+
+pub(super) fn text_color(dark: bool, link_paint: &HashMap<usize, u32>, run: &layout::TextRun) -> u32 {
+    if let Some(color) = run.link.and_then(|id| link_paint.get(&id)).copied() {
+        return color;
+    }
+    let color = run.color;
+    if !dark || luminance(color) >= 165 {
+        return color;
+    }
+    let r = 174 + ((color >> 16) & 255) / 4;
+    let g = 180 + ((color >> 8) & 255) / 4;
+    let b = 190 + (color & 255) / 4;
+    (r << 16) | (g << 8) | b
+}
+
+pub(super) fn link_colors(viewport: &layout::ViewportLayout, base: &Location,
+    unvisited_color: Option<u32>, visited_color: Option<u32>, visited: impl Fn(&str) -> bool,
+) -> HashMap<usize, u32> {
+    viewport.link_targets().enumerate().filter_map(|(index, href)| {
+        let seen = navigation::resolve(href, base).ok()
+            .is_some_and(|location| visited(visit_key(&location.display())));
+        (if seen { visited_color } else { unvisited_color }).map(|color| (index, color))
+    }).collect()
+}
+
+pub(super) fn visit_key(address: &str) -> &str {
     address.split('#').next().unwrap_or(address)
 }
 fn luminance(color: u32) -> u32 {

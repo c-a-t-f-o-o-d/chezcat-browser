@@ -23,6 +23,33 @@ impl From<media::Asset> for Asset {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SourceKind { Ivf, LocalMatroska, Network }
 
+/// The element inputs used to check one selected source. Capture them on the
+/// thread owning the actual DOM; origin, policy and local authority stay with
+/// the resource owner.
+pub(crate) struct VideoElement {
+    node: usize,
+    unsupported: Option<&'static str>,
+    credentials: Option<crate::http::MediaCredentials>,
+    muted: bool,
+}
+impl VideoElement {
+    pub(crate) fn capture(doc: &Document, node: usize) -> Result<Self, String> {
+        if !doc.nodes.get(node).is_some_and(|n| n.namespace == Namespace::Html
+            && matches!(&n.kind, NodeKind::Element { tag, .. } if tag == "video")) {
+            return Err("Embedded media plan requires its actual HTML video node.".into());
+        }
+        Ok(Self {
+            node,
+            unsupported: ["loop", "poster", "autoplay"].into_iter().find(|name| doc.attr(node, name).is_some()),
+            credentials: doc.attr(node, "crossorigin").map(|value| {
+                if value.eq_ignore_ascii_case("use-credentials") { crate::http::MediaCredentials::Include }
+                else { crate::http::MediaCredentials::SameOrigin }
+            }),
+            muted: doc.attr(node, "muted").is_some(),
+        })
+    }
+}
+
 pub struct Plan {
     pub retired: Arc<AtomicBool>,
     pub node: usize,
@@ -71,22 +98,23 @@ impl Plan {
         limits: media::Limits,
         policy_scope: usize,
     ) -> Result<Self, String> {
-        if !doc.nodes.get(node).is_some_and(|n| {
-            n.namespace == Namespace::Html
-                && matches!(&n.kind,NodeKind::Element {tag,..} if tag=="video")
-        }) {
-            return Err("Embedded media plan requires its actual HTML video node.".into());
-        }
+        Self::selected_element(VideoElement::capture(doc,node)?,raw,retired,location,base,policy,limits,policy_scope)
+    }
+
+    pub(crate) fn selected_element(
+        element: VideoElement, raw: &str, retired: Arc<AtomicBool>, location: &Location,
+        base: &Location, policy: &crate::csp::PolicySet, limits: media::Limits, policy_scope: usize,
+    ) -> Result<Self, String> {
+        let node = element.node;
         if location.url.is_none() && location.path.is_none() {
             return Err("Embedded video requires a local or HTTP(S) document.".into());
         }
         if location.url.is_some() && (location.path.is_some() || location.root.is_some()) {
             return Err("A network video document cannot carry local-file authority.".into());
         }
-        if let Some(name) = ["loop", "poster", "autoplay", "crossorigin"]
-            .into_iter()
-            .find(|name| (*name != "crossorigin" || location.url.is_none())
-                && doc.attr(node, name).is_some())
+        if let Some(name) = element.unsupported.or_else(|| {
+            (location.url.is_none() && element.credentials.is_some()).then_some("crossorigin")
+        })
         {
             return Err(format!("Authored video attribute {name:?} is not implemented in this element slice; source was not loaded."));
         }
@@ -97,13 +125,7 @@ impl Plan {
         // path. Any present value except the exact ASCII-insensitive
         // use-credentials keyword selects anonymous/same-origin credentials.
         // Do not trim: whitespace is an invalid value with that same default.
-        let cors_mode = doc.attr(node, "crossorigin").map(|value| {
-            if value.eq_ignore_ascii_case("use-credentials") {
-                crate::http::MediaCredentials::Include
-            } else {
-                crate::http::MediaCredentials::SameOrigin
-            }
-        });
+        let cors_mode = element.credentials;
         let source = if let Some(origin) = &location.url {
             // Check the base before resolution: network documents must never
             // enter local canonicalization/opening, even for a malformed base.
@@ -143,7 +165,7 @@ impl Plan {
             else if extension.eq_ignore_ascii_case("mkv") { SourceKind::LocalMatroska }
             else { return Err("Local authored video requires the supported IVF or Matroska VP8/PCM16 profile.".into()); }
         };
-        if kind == SourceKind::LocalMatroska && doc.attr(node, "muted").is_some() {
+        if kind == SourceKind::LocalMatroska && element.muted {
             return Err("Authored PCM muting is not implemented; a muted Matroska source was not loaded.".into());
         }
         Ok(Self {
@@ -154,7 +176,7 @@ impl Plan {
             limits,
             audio_limits: None,
             kind,
-            muted: doc.attr(node, "muted").is_some(),
+            muted: element.muted,
             document_origin: location.url.clone(),
             cors_mode,
             network: None,

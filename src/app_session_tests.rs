@@ -37,10 +37,44 @@ impl Drop for Temp {
 }
 fn adopt(app:App,limits:Limits)->Session{match Session::adopt(Box::new(app),limits){Ok(session)=>session,Err((_app,error))=>panic!("{error}")}}
 fn first(session:&Session)->(WindowId,TabId){let window=session.window_ids().next().unwrap();(window,session.active(window).unwrap().unwrap())}
-fn node(app:&App,name:&str)->usize{(0..app.document.nodes.len()).find(|&node|app.document.attr(node,"id")==Some(name)).unwrap()}
-fn point(app:&App,name:&str)->(i32,i32){let node=node(app,name);let rect=app.page.controls.iter().find(|rect|rect.node==node).unwrap();(rect.x+rect.width/2,app.content_top()+rect.y-app.scroll+rect.height/2)}
-fn edit(app:&mut App,text:&str){assert!(!app.failed,"Fixture page failed: {}",app.status);let(x,y)=point(app,"q");app.pointer_down(x,y,false);app.pointer_up(x,y);app.key(0x41,true,false,false);app.paste(text);assert_eq!(app.forms.controls[&node(app,"q")].value.text(),text);}
-fn tap(app:&mut App,name:&str){let(x,y)=point(app,name);app.pointer_down(x,y,false);app.pointer_up(x,y);}
+fn node(doc:&crate::html::Document,name:&str)->usize{(0..doc.nodes.len()).find(|&n|doc.attr(n,"id")==Some(name)).unwrap()}
+fn control_value(app:&mut App)->String{
+    app.test_page_read(|doc,forms,_|forms.controls[&node(doc,"q")].value.text().to_owned())
+}
+fn nodes_identity(app:&mut App)->usize{app.test_page_read(|doc,_,_|doc.nodes.as_ptr() as usize)}
+fn point(app:&mut App,name:&'static str)->(i32,i32){
+    app.test_wait_for_native_page();
+    let node=app.test_page_read(move |doc,_,_|node(doc,name));
+    let controls=app.native_page_frame().map_or(&app.page.controls,|f|&f.viewport.controls);
+    let rect=controls.iter().find(|rect|rect.node==node).unwrap();
+    (rect.x+rect.width/2,app.content_top()+rect.y-app.scroll+rect.height/2)
+}
+fn edit(app:&mut App,text:&str){
+    let(x,y)=point(app,"q");
+    assert!(!app.failed,"Fixture page failed: {}",app.status);
+    app.pointer_down(x,y,false);
+    app.pointer_up(x,y);
+    app.test_wait_for_native_page();
+    if app.native_page_active(){
+        let (focus,expected)=app.test_page_read(|doc,_,_|(doc.native_focus.get(),node(doc,"q")));
+        assert_eq!(focus,Some(expected),"Pointer must focus the authored editor before paste");
+    }
+    app.key(0x41,true,false,false);
+    if app.native_page_active(){
+        app.key(0x56,true,false,false);
+        let deadline=Instant::now()+Duration::from_secs(12);
+        let request=loop {
+            app.poll_load();
+            if let Some(request)=app.take_worker_clipboard_request(){break request;}
+            assert!(Instant::now()<deadline,"The focused page editor requested paste");
+            thread::sleep(Duration::from_millis(1));
+        };
+        assert!(app.complete_platform_request(request,PlatformCompletion::Paste(text.into())));
+        app.test_wait_for_native_page();
+    }else{app.paste(text);}
+    assert_eq!(control_value(app),text);
+}
+fn tap(app:&mut App,name:&'static str){let(x,y)=point(app,name);app.pointer_down(x,y,false);app.pointer_up(x,y);app.test_wait_for_native_page();}
 fn until(session:&mut Session,mut ready:impl FnMut(&mut Session)->bool){let deadline=Instant::now()+Duration::from_secs(15);while !ready(session){session.poll(4).unwrap();assert!(Instant::now()<deadline,"Real session ownership fixture timed out.");thread::sleep(Duration::from_millis(2));}}
 fn received()->crate::http::Response{crate::http::Response{document_timing:None,redirected:false,url:crate::url::parse("https://download.invalid/session.bin").unwrap().0,fragment:None,status:200,status_text:"OK".into(),encoded_body_bytes:b"browser download".len(),protocol:Some("TLS 1.3"),request_is_post:true,cookie_same_site:false,headers:vec![("content-disposition".into(),"attachment; filename=session.bin".into())],body:b"browser download".to_vec(),events:Vec::new()}}
 
@@ -48,12 +82,12 @@ fn received()->crate::http::Response{crate::http::Response{document_timing:None,
 fn session_core_real_tabs_keep_independent_forms_vm_source_scroll_and_back_history(){
     let temp=Temp::new();let a=temp.page("a.html","A");let b=temp.page("b.html","B");let later=temp.page("later.html","Later");
     let mut initial=App::new();initial.open(&a);edit(&mut initial,"edited A");tap(&mut initial,"change");initial.scroll_by(170);
-    let a_location=initial.location.clone();let raw=initial.raw.clone();let epoch=initial.script_epoch;let nodes=initial.document.nodes.as_ptr();let scroll=initial.scroll;
+    let a_location=initial.location.clone();let raw=initial.raw.clone();let epoch=initial.script_epoch;let nodes=nodes_identity(&mut initial);let scroll=initial.scroll;
     let mut session=adopt(initial,Limits::default());let(window,one)=first(&session);let two=session.new_tab(window).unwrap();
-    let b_location=session.with_tab(two,|app|{assert!(app.scripting.is_none());assert_eq!(app.history.len(),1);app.open(&b);edit(app,"edited B");tap(app,"change");app.location.clone()}).unwrap();
-    session.switch_tab(window,one).unwrap();session.with_active(window,|app|{assert_eq!(app.raw,raw);assert_eq!(app.script_epoch,epoch);assert_eq!(app.document.nodes.as_ptr(),nodes);assert_eq!(app.scroll,scroll);assert_eq!(app.document.title,"A 1");assert_eq!(app.forms.controls[&node(app,"q")].value.text(),"edited A");}).unwrap();
-    session.switch_tab(window,two).unwrap();session.with_active(window,|app|{assert_eq!(app.document.title,"B 1");assert_eq!(app.forms.controls[&node(app,"q")].value.text(),"edited B");app.open(&later);app.mouse_navigation(false);assert_eq!(app.location,b_location);assert_eq!(app.history.len(),3);}).unwrap();
-    session.switch_tab(window,one).unwrap();session.with_active(window,|app|{assert_eq!(app.document.title,"A 1");assert_eq!(app.history.len(),2);assert_eq!(app.raw,raw);}).unwrap();
+    let b_location=session.with_tab(two,|app|{assert!(app.test_page_read(|_,_,page|page.is_none()));assert_eq!(app.history_controls().len(),1);app.open(&b);edit(app,"edited B");tap(app,"change");app.location.clone()}).unwrap();
+    session.switch_tab(window,one).unwrap();session.with_active(window,|app|{assert_eq!(app.raw,raw);assert_eq!(app.script_epoch,epoch);assert_eq!(nodes_identity(app),nodes);assert_eq!(app.scroll,scroll);assert_eq!(app.document.title,"A 1");assert_eq!(control_value(app),"edited A");}).unwrap();
+    session.switch_tab(window,two).unwrap();session.with_active(window,|app|{assert_eq!(app.document.title,"B 1");assert_eq!(control_value(app),"edited B");app.open(&later);app.test_wait_for_native_page();app.mouse_navigation(false);app.test_wait_for_native_page();assert_eq!(app.location,b_location);assert_eq!(app.history_controls().len(),3);}).unwrap();
+    session.switch_tab(window,one).unwrap();session.with_active(window,|app|{assert_eq!(app.document.title,"A 1");assert_eq!(app.history_controls().len(),2);assert_eq!(app.raw,raw);}).unwrap();
     // Compare actual shared jars/trust without replacing each App's own origin.
     let jar=session.cookies.clone();let trust=session.trust.clone();session.with_tab(one,|app|{assert!(Arc::ptr_eq(&app.cookies,&jar));assert!(Arc::ptr_eq(&app.trust,&trust));assert_eq!(app.location,a_location);}).unwrap();
     session.with_tab(two,|app|{assert!(Arc::ptr_eq(&app.cookies,&jar));assert!(Arc::ptr_eq(&app.trust,&trust));assert_eq!(app.location,b_location);}).unwrap();
@@ -71,16 +105,16 @@ fn session_core_switch_cancels_old_input_capture_without_resetting_page_state(){
 #[test]
 fn session_core_close_active_refreshes_real_neighbor_viewport_and_shared_observations(){
     let temp=Temp::new();let page=temp.page("neighbor.html","Neighbor");let other=temp.page("other.html","Other");
-    let mut initial=App::new();initial.open(&page);edit(&mut initial,"kept");let nodes=initial.document.nodes.as_ptr();let epoch=initial.script_epoch;
+    let mut initial=App::new();initial.open(&page);edit(&mut initial,"kept");let nodes=nodes_identity(&mut initial);let epoch=initial.script_epoch;
     let mut session=adopt(initial,Limits::default());let(window,one)=first(&session);let two=session.new_tab(window).unwrap();session.resize_window(window,1400,900).unwrap();
     let mut profile=session.profile.view().unwrap();let mut data=profile.data().clone();data.settings.dark_mode=true;profile.save(data).unwrap();
     session.history.configure(crate::history::Policy{enabled:true,retention_days:None,clear_on_exit:false},crate::history::now()).unwrap();
-    session.with_tab(two,|app|app.open(&other)).unwrap();
+    session.with_tab(two,|app|{app.open(&other);app.test_wait_for_native_page();}).unwrap();
     let mut downloads=session.downloads.as_ref().unwrap().view().unwrap();downloads.start_received(received(),&temp.0.join("downloads"),session.trust.clone()).unwrap();
     let deadline=Instant::now()+Duration::from_secs(5);while session.downloads.as_ref().unwrap().active_count().unwrap()!=0{session.downloads.as_ref().unwrap().poll().unwrap();assert!(Instant::now()<deadline);thread::sleep(Duration::from_millis(2));}
     session.with_tab(one,|app|{assert_ne!(app.width,1400);assert!(!app.profile.data().settings.dark_mode);assert!(app.downloads.entries().is_empty());assert!(!app.browsing_history.data().policy.enabled);}).unwrap();
     session.close_tab(two).unwrap();assert_eq!(session.active(window).unwrap(),Some(one));
-    session.with_active(window,|app|{assert_eq!((app.width,app.height),(1400,900));assert!(app.profile.data().settings.dark_mode);assert_eq!(app.downloads.entries().len(),1);assert!(app.browsing_history.data().policy.enabled);assert_eq!(app.browsing_history.data().entries.len(),1);assert_eq!(app.document.nodes.as_ptr(),nodes);assert_eq!(app.script_epoch,epoch);assert_eq!(app.forms.controls[&node(app,"q")].value.text(),"kept");assert_eq!(app.document.title,"Neighbor");}).unwrap();
+    session.with_active(window,|app|{assert_eq!((app.width,app.height),(1400,900));assert!(app.profile.data().settings.dark_mode);assert_eq!(app.downloads.entries().len(),1);assert!(app.browsing_history.data().policy.enabled);assert_eq!(app.browsing_history.data().entries.len(),1);assert_eq!(nodes_identity(app),nodes);assert_eq!(app.script_epoch,epoch);assert_eq!(control_value(app),"kept");assert_eq!(app.document.title,"Neighbor");}).unwrap();
 }
 
 #[test]
@@ -100,10 +134,34 @@ fn session_core_checked_nonreused_ids_caps_foreign_sessions_and_stale_wakes(){
 #[test]
 fn session_core_bounded_overflow_poll_serves_real_inactive_timers_without_hot_loop(){
     let temp=Temp::new();let mut session=adopt(App::new(),Limits{tabs:3,windows:1,wakes:1,poll_tabs:1});let(window,one)=first(&session);let two=session.new_tab(window).unwrap();let three=session.new_tab(window).unwrap();
-    for (id,name) in [(one,"One"),(two,"Two"),(three,"Three")] {
-        let path=temp.0.join(format!("{name}.html"));fs::write(&path,format!("<title>{name} waiting</title><p>{name}</p><script>setTimeout(function(){{document.title='{name} done';}},0);</script>")).unwrap();session.with_tab(id,|app|app.open(&path)).unwrap();
+    let tabs=[(one,"One"),(two,"Two"),(three,"Three")];
+    let (notify,wakes)=mpsc::channel();
+    for (id,name) in tabs {
+        let path=temp.0.join(format!("{name}.html"));fs::write(&path,format!("<title>{name} waiting</title><p>{name}</p><script>setTimeout(function(){{document.title='{name} done';}},0);</script>")).unwrap();
+        let routed=session.tab_wake(id).unwrap();
+        let notify=notify.clone();
+        session.with_tab(id,|app|{
+            app.set_load_wake(Arc::new(move||{routed();let _=notify.send(());}));
+            app.open(&path);
+        }).unwrap();
     }
-    thread::sleep(Duration::from_millis(2));let mut visits=0;loop{let report=session.poll(1).unwrap();assert!(report.changed.len()<=1);visits+=1;if !report.more{break;}assert!(visits<=12,"Mailbox continuation did not converge.");}
+    let deadline=Instant::now()+Duration::from_secs(15);
+    let mut visits=0;
+    loop{
+        let report=session.poll(1).unwrap();
+        assert!(report.changed.len()<=1);
+        if wakes.try_iter().count()!=0{visits=0;}
+        assert!(Instant::now()<deadline,"The three owners did not finish their timer turns.");
+        if report.more{
+            visits+=1;
+            assert!(visits<=12,"Mailbox continuation did not converge.");
+            continue;
+        }
+        if tabs.iter().all(|(id,name)|session.observe_tab(*id,|a|a.document.title==format!("{name} done")).unwrap()){break;}
+        let next=session.next_deadline().unwrap_or(deadline).min(deadline);
+        let _=wakes.recv_timeout(next.saturating_duration_since(Instant::now()));
+        visits=0;
+    }
     for (id,name) in [(one,"One"),(two,"Two"),(three,"Three")] {session.with_tab(id,|app|assert_eq!(app.document.title,format!("{name} done"))).unwrap();}
 }
 
@@ -217,7 +275,7 @@ fn session_held_peer_reads_split_image_request_before_holding_and_releasing_body
 fn session_core_close_consumes_held_script_stylesheet_image_and_background_owners(){
     for(kind,resource)in[("sheet","/held.css"),("script","/held.js"),("image","/held.ppm"),("background","/held.ppm")]{
         let temp=Temp::new();let survivor=temp.page("survivor.html","Survivor");let site=Site::new(kind);let mut session=adopt(App::new(),Limits::default());let(window,closing)=first(&session);let alive=session.new_tab(window).unwrap();
-        session.with_tab(alive,|app|{app.open(&survivor);edit(app,"survives");let x=app.width-20;let y=app.content_top()+app.viewport_height()-24;app.pointer_down(x,y,false);app.pointer_up(x,y);assert!(matches!(app.focus,Focus::Page));}).unwrap();
+        session.with_tab(alive,|app|{app.open(&survivor);edit(app,"survives");let x=app.width-20;let y=app.content_top()+app.viewport_height()-24;app.pointer_down(x,y,false);app.pointer_up(x,y);app.test_wait_for_native_page();assert!(matches!(app.focus,Focus::Page));}).unwrap();
         session.with_tab(closing,|app|app.open_address(&site.url("/"))).unwrap();
         if kind=="image" {
             // Deliberately let the parser resource arrive before the UI polls
@@ -236,13 +294,13 @@ fn session_core_close_consumes_held_script_stylesheet_image_and_background_owner
             if let Some(worker)=&app.dynamic_images{probes.push(Box::new(worker.retirement_probe()));}
             assert!(!probes.is_empty()&&probes.iter().all(|probe|!probe()));probes
         }).unwrap();
-        let before=session.with_tab(alive,|app|(app.raw.clone(),app.script_epoch,app.document.nodes.as_ptr(),app.draw().pixels.clone(),app.forms.controls[&node(app,"q")].value.text().to_owned())).unwrap();let stale=session.tab_wake(closing).unwrap();
+        let before=session.with_tab(alive,|app|(app.raw.clone(),app.script_epoch,nodes_identity(app),app.draw().pixels.clone(),control_value(app))).unwrap();let stale=session.tab_wake(closing).unwrap();
         session.close_tab(closing).unwrap();assert!(session.with_tab(closing,|_|()).is_err());let replacement=session.new_tab(window).unwrap();assert_ne!(replacement,closing);site.release();stale();
         until(&mut session,|_|site.finished(resource)&&retired.iter().all(|probe|probe()));
         let deadline=Instant::now()+Duration::from_secs(15);
         while session.poll(4).unwrap().more{assert!(Instant::now()<deadline,"{kind}: retired wakes did not drain.");}
         assert!(!site.seen("/escaped"),"A retired script performed navigation.");session.with_tab(replacement,|app|{assert_ne!(app.document.title,"LATE");assert!(app.styles.is_empty());assert!(app.backgrounds.is_empty());}).unwrap();
-        session.with_tab(alive,|app|{assert_eq!(app.raw,before.0);assert_eq!(app.script_epoch,before.1);assert_eq!(app.document.nodes.as_ptr(),before.2);assert_eq!(app.draw().pixels,before.3);assert_eq!(app.forms.controls[&node(app,"q")].value.text(),before.4);assert_eq!(app.document.title,"Survivor");}).unwrap();
+        session.with_tab(alive,|app|{assert_eq!(app.raw,before.0);assert_eq!(app.script_epoch,before.1);assert_eq!(nodes_identity(app),before.2);assert_eq!(app.draw().pixels,before.3);assert_eq!(control_value(app),before.4);assert_eq!(app.document.title,"Survivor");}).unwrap();
     }
 }
 
@@ -264,7 +322,7 @@ fn session_core_consumed_media_owner_retires_source_tokens_without_notifications
 #[test]
 fn session_core_shared_history_clears_only_explicit_final_shutdown_and_retries_failure(){
     let temp=Temp::new();let page=temp.page("history.html","History");let file=temp.0.join("history.txt");let mut store=crate::history::Store::open(file.clone()).unwrap();store.configure(crate::history::Policy{enabled:true,retention_days:None,clear_on_exit:true},crate::history::now()).unwrap();
-    let mut app=App::new();app.attach_browsing_history(store);app.open(&page);let mut session=adopt(app,Limits::default());let(window,one)=first(&session);let two=session.new_tab(window).unwrap();session.with_tab(two,|app|app.open(&page)).unwrap();let before=fs::read(&file).unwrap();
+    let mut app=App::new();app.attach_browsing_history(store);app.open(&page);let mut session=adopt(app,Limits::default());let(window,one)=first(&session);let two=session.new_tab(window).unwrap();session.with_tab(two,|app|{app.open(&page);app.test_wait_for_native_page();}).unwrap();let before=fs::read(&file).unwrap();
     session.close_tab(one).unwrap();session.close_tab(two).unwrap();assert_eq!(fs::read(&file).unwrap(),before);assert_eq!(crate::history::Store::open(file.clone()).unwrap().data().entries.len(),2);
     let original=fs::metadata(&file).unwrap().permissions();let mut readonly=original.clone();readonly.set_readonly(true);fs::set_permissions(&file,readonly).unwrap();assert!(session.shutdown(crate::history::now()).is_err());assert_eq!(session.tab_count(),0);assert!(session.new_window(1,1).is_err());assert_eq!(fs::read(&file).unwrap(),before);
     fs::set_permissions(&file,original).unwrap();let done=session.shutdown(crate::history::now()).unwrap();assert_eq!(done.history_removed,2);assert!(crate::history::Store::open(file.clone()).unwrap().data().entries.is_empty());let after=fs::read(&file).unwrap();assert_eq!(session.shutdown(crate::history::now()).unwrap().history_removed,0);assert_eq!(fs::read(&file).unwrap(),after);

@@ -208,6 +208,18 @@ impl App {
         if self.script_jobs_paused() { return false; }
         let Some(page) = &mut self.scripting else { return false; };
         let (changed, removed, requests) = page.take_image_changes();
+        let any = self.admit_image_requests(changed, removed, requests);
+        if let Some(page) = &mut self.scripting {
+            let outcome = page.finish_image_changes(&mut self.document, &mut self.forms);
+            if outcome.layout_changed { self.reflow(); }
+        }
+        any
+    }
+
+    pub(super) fn admit_image_requests(
+        &mut self, changed: std::collections::HashSet<usize>, removed: std::collections::HashSet<usize>,
+        requests: VecDeque<DynamicImage>,
+    ) -> bool {
         let any = !changed.is_empty();
         for node in changed {
             if let Some(worker) = &self.dynamic_images { worker.cancel_node(node, Slot::ScriptImage); }
@@ -233,14 +245,11 @@ impl App {
                 Err(error) => self.finish_dynamic_image(&request, Err(error)),
             }
         }
-        if let Some(page) = &mut self.scripting {
-            let outcome = page.finish_image_changes(&mut self.document, &mut self.forms);
-            if outcome.layout_changed { self.reflow(); }
-        }
         any
     }
 
     pub(super) fn poll_dynamic_images(&mut self) -> bool {
+        if self.native_resources_pending() { return false; }
         let backgrounds_only = self.script_jobs_paused();
         let Some(completion) = self.dynamic_images.as_ref().and_then(|worker| worker.poll(backgrounds_only)) else { return false; };
         if completion.epoch != self.script_epoch { return false; }
@@ -256,7 +265,8 @@ impl App {
         }
         if self.pending_images.get(&completion.request.node) != Some(&completion.request.generation) { return false; }
         self.pending_images.remove(&completion.request.node);
-        if self.scripting.as_ref().is_none_or(|page| !page.current_image_request(&completion.request)) { return false; }
+        if !self.native_page_active()
+            && self.scripting.as_ref().is_none_or(|page| !page.current_image_request(&completion.request)) { return false; }
         self.events.extend(completion.events);
         self.finish_dynamic_image(&completion.request, completion.result);
         true
@@ -275,6 +285,10 @@ impl App {
     }
 
     fn finish_dynamic_image(&mut self, request: &DynamicImage, result: Result<crate::image::DecodedImage, String>) {
+        if self.native_page_active() {
+            self.enqueue_native_resource(super::page_resource_events::Delivery::Image(request.clone(), result));
+            return;
+        }
         if self.scripting.as_ref().is_none_or(|page| !page.current_image_request(request)) { return; }
         let result = result.and_then(|mut asset| {
             self.fit_document_image(request.node, &mut asset)?;

@@ -45,7 +45,7 @@ impl Window {
     fn bump(&mut self)->Result<(),String>{let revision=self.revision.checked_add(1).ok_or("Tab strip interaction identity exhausted.")?;self.press=None;self.menu_scope=Rc::new(());self.revision=revision;Ok(())}
 }
 #[derive(Default)]
-pub struct SessionUi {windows:Vec<Window>,logical_active:Option<WindowId>}
+pub struct SessionUi {windows:Vec<Window>,logical_active:Option<WindowId>,pending_anchors:Vec<(Token,TabId,super::page_input::InputId,LinkDisposition)>}
 impl SessionUi {
     pub fn new()->Self{Self::default()}
     fn index(&self,id:WindowId)->Result<usize,String>{self.windows.iter().position(|window|window.id==id).ok_or_else(||"This browser window has no UI binding.".into())}
@@ -112,7 +112,7 @@ impl SessionUi {
         }
         self.refresh(session,id)
     }
-    pub fn forget(&mut self,id:WindowId){self.windows.retain(|window|window.id!=id);if self.logical_active==Some(id){self.logical_active=None;}}
+    pub fn forget(&mut self,id:WindowId){self.pending_anchors.retain(|(token,_,_,_)|token.window!=id);self.windows.retain(|window|window.id!=id);if self.logical_active==Some(id){self.logical_active=None;}}
     pub fn activate_window(&mut self,session:&mut Session,id:WindowId)->Result<(),String>{
         session.window_tabs(id)?;
         if self.logical_active!=Some(id){
@@ -339,11 +339,15 @@ impl SessionUi {
         }
         let moved=press.moved||(i64::from(x)-i64::from(press.x)).abs()>4||(i64::from(y)-i64::from(press.y)).abs()>4;
         let mut request=None;
-        let default=session.with_tab(tab,|app|{
+        let (default,worker_ticket)=session.with_tab(tab,|app|{
+            let previous=app.native_anchor_ticket();
             let(action,default)=app.release_anchor_pointer(press.anchor,x,y-STRIP_HEIGHT,moved,input);
             request=Self::route(id,tab,app,action);
-            default
+            (default,app.native_anchor_ticket().filter(|next|Some(*next)!=previous))
         })?;
+        if let Some(ticket)=worker_ticket {
+            self.queue_anchor_admission(geometry.token,tab,ticket,Self::link_disposition(input))?;
+        }
         if let Some(AnchorDefault::Link(target,_))=default{return self.admit_link(session,id,tab,target,Self::link_disposition(input));}
         Ok(Outcome{request,repaint:true,..Outcome::default()})
     }
@@ -354,6 +358,24 @@ impl SessionUi {
         if input.button==1{return if input.shift{LinkDisposition::ForegroundTab}else{LinkDisposition::BackgroundTab};}
         if input.ctrl{return if input.shift{LinkDisposition::ForegroundTab}else{LinkDisposition::BackgroundTab};}
         if input.shift{LinkDisposition::NewWindow}else{LinkDisposition::Current}
+    }
+    fn queue_anchor_admission(&mut self,token:Token,tab:TabId,ticket:super::page_input::InputId,disposition:LinkDisposition)->Result<(),String>{
+        self.pending_anchors.retain(|(_,source,_,_)|*source!=tab);
+        self.pending_anchors.try_reserve(1).map_err(|_|"Cannot reserve native anchor admission.")?;
+        self.pending_anchors.push((token,tab,ticket,disposition));
+        Ok(())
+    }
+    pub(crate) fn has_pending_native_anchor(&self,window:WindowId)->bool{self.pending_anchors.iter().any(|(token,_,_,_)|token.window==window)}
+    pub(crate) fn poll_native_anchor(&mut self,session:&mut Session,window:WindowId)->Result<Outcome,String>{
+        let Some(index)=self.pending_anchors.iter().position(|(token,_,_,_)|token.window==window) else { return Ok(Outcome::default()) };
+        let (token,tab,ticket,disposition)=&self.pending_anchors[index];
+        if self.geometry(session,window)?.token!=*token { self.pending_anchors.remove(index); return Ok(Outcome::default()); }
+        let (tab,ticket,disposition)=(*tab,*ticket,*disposition);
+        let Some(default)=session.with_tab(tab,|a|a.take_native_anchor_default(ticket))? else { return Ok(Outcome::default()) };
+        self.pending_anchors.remove(index);
+        if let Some(AnchorDefault::Link(target,_))=default {
+            self.admit_link(session,window,tab,target,disposition)
+        } else { Ok(Outcome{repaint:true,..Outcome::default()}) }
     }
     fn admit_link(&mut self,session:&mut Session,window:WindowId,tab:TabId,target:OwnedLinkTarget,disposition:LinkDisposition)->Result<Outcome,String>{
         self.refresh(session,window)?;let index=self.index(window)?;self.windows[index].preflight()?;
@@ -413,6 +435,12 @@ impl SessionUi {
         if token!=geometry.token||!Rc::ptr_eq(&scope,&self.windows[index].menu_scope)
             ||session.active(window).ok().flatten()!=Some(tab){return Ok(Outcome::default());}
         self.invalidate_link_context(window);
+        if session.observe_tab(tab,|app|app.native_page_active())? {
+            if let Some(ticket)=session.with_tab(tab,|app|app.enqueue_worker_anchor_context(anchor))?{
+                self.queue_anchor_admission(token,tab,ticket,disposition)?;
+            }
+            return Ok(Outcome{repaint:true,..Outcome::default()});
+        }
         let default=session.with_tab(tab,|app|{
             if !app.anchor_context_valid(&anchor){return None;}
             match app.open_anchor_context(anchor){Ok(default)=>Some(default),Err(error)=>{app.anchor_default_error(error);None}}

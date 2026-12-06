@@ -1,0 +1,211 @@
+//! Native navigation commits to the tab's single stack before the new realm starts.
+use super::NavigationKind;
+use super::page_worker::Origin;
+use crate::http::Request;
+use crate::navigation::Location;
+use crate::session_history::{copy_request, Data, Entry, HistoryPresentation, Shared, Stack, Traversal, TraversalTarget, TraversalView};
+use std::cell::Cell;
+use std::rc::Rc;
+
+#[derive(Clone, Copy)]
+pub(crate) enum Navigation {
+    New,
+    Replace,
+    Reload,
+    Traverse(Traversal),
+}
+
+/// Issued by the owner after the requested action and history revision match.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PendingNavigation {
+    pub(crate) origin: Origin,
+    request: u64,
+}
+
+impl PendingNavigation {
+    pub(crate) fn request(self) -> u64 { self.request }
+}
+
+#[derive(Clone, Copy)]
+struct Pending {
+    token: PendingNavigation,
+    kind: NavigationKind,
+    preimage: TraversalView,
+}
+
+struct NavigationState {
+    shared: Shared,
+    last_request: Cell<u64>,
+    pending: Cell<Option<Pending>>,
+}
+
+#[derive(Clone)]
+pub(super) struct WorkerHistory(Rc<NavigationState>);
+
+impl WorkerHistory {
+    pub(super) fn new(shared: Shared) -> Self {
+        Self(Rc::new(NavigationState { shared, last_request: Cell::new(0), pending: Cell::new(None) }))
+    }
+
+    fn controls(&self, stack: &Stack, origin: Origin) -> TraversalView {
+        let pending = self.0.pending.get().filter(|p| p.token.origin == origin);
+        let index = pending.and_then(|p| match p.kind {
+            NavigationKind::History(index, _) => Some(index),
+            _ => None,
+        });
+        stack.traversal_view(origin.document, pending.map(|p| p.token.request), index)
+    }
+
+    pub(super) fn presentation(&self, origin: Origin) -> Option<HistoryPresentation> {
+        let stack = self.0.shared.borrow();
+        let mut view = stack.presentation(origin.document)?;
+        view.controls = self.controls(&stack, origin);
+        Some(view)
+    }
+
+    pub(super) fn select(&self, origin: Origin, selection: Traversal) -> Result<Option<TraversalTarget>, String> {
+        let stack = self.0.shared.borrow();
+        if !stack.current().is_some_and(|entry| entry.document == origin.document) { return Ok(None); }
+        stack.traversal_target(selection, self.controls(&stack, origin))
+    }
+
+    pub(super) fn traverse_same_document(
+        &self, origin: Origin, selection: Traversal, leaving_scroll: i32,
+    ) -> Result<Option<TraversalTarget>, String> {
+        let mut stack = self.0.shared.borrow_mut();
+        let Some(current) = stack.current().filter(|entry| entry.document == origin.document) else { return Ok(None) };
+        let Some(target) = stack.traversal_target(selection, self.controls(&stack, origin))? else { return Ok(None) };
+        if !target.is_same_document(origin.document, &current.location) { return Ok(None); }
+        stack.traverse_with_scroll(target.index, Some(leaving_scroll))?;
+        self.0.pending.set(None);
+        Ok(Some(target))
+    }
+
+    pub(super) fn fragment(
+        &self, origin: Origin, observed: TraversalView, location: Location, replace: bool, scroll: i32,
+    ) -> Result<Option<(TraversalTarget, TraversalView)>, String> {
+        let mut stack = self.0.shared.borrow_mut();
+        if self.controls(&stack, origin) != observed { return Ok(None); }
+        let Some(entry) = stack.current().filter(|entry| entry.document == origin.document) else { return Ok(None) };
+        if entry.location.url != location.url || entry.location.path != location.path || entry.location.root != location.root {
+            return Ok(None);
+        }
+        if entry.location == location {
+            stack.set_scroll(scroll)?;
+        } else {
+            let entry = Entry { location, scroll, document: origin.document, request: copy_request(&entry.request)?, data: Data::Null };
+            let change = stack.prepare(entry, replace)?.preserve_scroll(stack.index(), scroll);
+            stack.commit(change)?;
+        }
+        self.0.pending.set(None);
+        let controls = self.controls(&stack, origin);
+        let selected = controls.select(0).ok_or("The current history entry has closed.")?;
+        Ok(stack.traversal_target(selected, controls)?.map(|target| (target, controls)))
+    }
+
+    pub(super) fn begin(&self, origin: Origin, request: u64, action: Navigation) -> Result<(PendingNavigation, TraversalView), String> {
+        if request <= self.0.last_request.get() { return Err("The navigation request is stale.".into()); }
+        let stack = self.0.shared.borrow();
+        let current = stack.current().filter(|entry| entry.document == origin.document)
+            .ok_or("The source document no longer owns this history.")?;
+        let kind = match action {
+            Navigation::New => NavigationKind::New,
+            Navigation::Replace => NavigationKind::ScriptReplace(None),
+            Navigation::Reload => NavigationKind::Reload(current.scroll),
+            Navigation::Traverse(selection) => {
+                let index = selection.resolve(self.controls(&stack, origin)).ok_or("The history selection is stale.")?;
+                let entry = stack.entry(index).ok_or("The history destination has closed.")?;
+                NavigationKind::History(index, entry.scroll)
+            }
+        };
+        let token = PendingNavigation { origin, request };
+        let preimage = stack.traversal_view(origin.document, None, None);
+        self.0.pending.set(Some(Pending { token, kind, preimage }));
+        self.0.last_request.set(request);
+        Ok((token, self.controls(&stack, origin)))
+    }
+
+    pub(super) fn cancel(&self, token: PendingNavigation) -> bool {
+        if !self.0.pending.get().is_some_and(|p| p.token == token) { return false; }
+        self.0.pending.set(None);
+        true
+    }
+
+    pub(super) fn commit(
+        &self,
+        token: PendingNavigation,
+        next: Origin,
+        location: &Location,
+        request: &Request,
+        redirected: bool,
+        prior_scroll: i32,
+    ) -> Result<Option<u64>, String> {
+        let p = self.0.pending.get().filter(|p| p.token == token)
+            .ok_or("The loader completion belongs to a retired navigation.")?;
+        if token.origin.tab != next.tab || token.origin.document >= next.document {
+            return Err("The new document does not belong to this tab's navigation.".into());
+        }
+        let mut stack = self.0.shared.borrow_mut();
+        if p.preimage != stack.traversal_view(token.origin.document, None, None) {
+            return Err("Session history changed before document commit.".into());
+        }
+        if !redirected {
+            let selected = match p.kind {
+                NavigationKind::History(index, _) => stack.entry(index),
+                NavigationKind::Reload(_) => stack.current(),
+                _ => None,
+            };
+            if selected.is_some_and(|entry| &entry.location != location || &entry.request != request) {
+                return Err("The completed navigation does not match its history destination and request.".into());
+            }
+        }
+        let same = stack.current().is_some_and(|entry| &entry.location == location && &entry.request == request);
+        let previous = commit_document(&mut stack, p.kind, location, request, redirected, next.document, same, Some(prior_scroll))?;
+        self.0.pending.set(None);
+        Ok(previous)
+    }
+
+    pub(super) fn finish(&self, previous: u64, document: u64) -> Result<(), String> {
+        let mut stack = self.0.shared.borrow_mut();
+        let location = stack.current().filter(|entry| entry.document == document)
+            .ok_or("The replacement document retired before history restoration.")?.location.clone();
+        stack.retag_document(previous, document, &location)
+    }
+}
+
+/// Return the previous document to retag after startup. Startup script may have
+/// changed the effective document URL before compatible sibling entries are retagged.
+pub(super) fn commit_document(
+    history: &mut Stack,
+    kind: NavigationKind,
+    location: &Location,
+    request: &Request,
+    redirected: bool,
+    document: u64,
+    same: bool,
+    prior_scroll: Option<i32>,
+) -> Result<Option<u64>, String> {
+    let index = match kind {
+        NavigationKind::History(index, _) => index,
+        _ => history.index(),
+    };
+    let restored = if !redirected && matches!(kind, NavigationKind::History(..) | NavigationKind::Reload(_)) {
+        history.entry(index)
+    } else {
+        None
+    };
+    let previous = restored.map(|entry| entry.document);
+    let data = restored.map(|entry| entry.data.try_copy()).transpose()?.unwrap_or(Data::Null);
+    let append = !same && matches!(kind, NavigationKind::New | NavigationKind::ScriptNew);
+    let entry = Entry {
+        location: location.clone(),
+        scroll: 0,
+        request: copy_request(request)?,
+        document,
+        data,
+    };
+    let mut change = history.prepare_at(entry, !append, index)?;
+    if let Some(scroll) = prior_scroll { change = change.preserve_scroll(history.index(), scroll); }
+    history.commit(change)?;
+    Ok(previous)
+}

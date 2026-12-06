@@ -44,6 +44,7 @@ impl Shell {
         NATIVE.with(|s| *s.borrow_mut() = Some(Registry::new(40).unwrap()));
         BROWSER.with(|s| {
             *s.borrow_mut() = Some(Browser {
+                startup: None,
                 session,
                 ui: SessionUi::new(),
                 instance: instance as usize,
@@ -262,6 +263,44 @@ impl Drop for Fixture {
         let _ = fs::remove_dir_all(&self.root);
     }
 }
+
+#[test]
+fn posted_desktop_startup_keeps_local_parser_images_ready_and_waits_without_blocking_the_window() {
+    ui_thread(|| unsafe {
+        let fixture = Fixture::new();
+        let location = fixture.root.join("opened.html");
+        fs::write(&location, "<title>pending</title><img id='photo' src='photo.ppm'><script>var photo=document.getElementById('photo');if(!photo.complete||photo.naturalWidth!==1)throw 'local image not assembled';window.onload=function(){document.title='local startup complete';};</script>").unwrap();
+        fs::write(fixture.root.join("photo.ppm"), b"P3\n1 1\n255\n255 0 0\n").unwrap();
+        let shell = Shell::new(App::new());
+        let owner = shell.origin();
+        edit(|b| {
+            b.startup = Some(InitialTab { window: owner.window, tab: owner.tab,
+                address: Some(location.into_os_string()), request: None,
+                views: crate::desktop_startup::Views { source: false, resources: false, find: None, scroll: 0,
+                    inspector: Some("console".into()), inspector_window: false, width: 600, height: 400, browser: None } });
+            Ok(())
+        }).unwrap();
+        assert_ne!(PostMessageW(shell.hwnd, START_INITIAL_TAB, 0, 0), 0);
+        assert!(observe_tab(owner, |a| !a.is_loading() && !a.native_page_active()).unwrap());
+        let mut initial: Message = zeroed();
+        assert_ne!(PeekMessageW(&mut initial, shell.hwnd, START_INITIAL_TAB, START_INITIAL_TAB, 1), 0);
+        dispatch_native(&initial);
+        assert!(observe_tab(owner, App::is_loading).unwrap());
+        assert!(edit(|b| Ok(b.startup.as_ref().is_some_and(|i| i.request.is_some()))).unwrap());
+        // The dispatch returned to the HWND queue before it consumed a single
+        // document result or applied the command-line inspector selection.
+        let route = binding(shell.hwnd).unwrap();
+        let deadline = Instant::now() + std::time::Duration::from_secs(15);
+        loop {
+            poll(route);
+            if edit(|b| Ok(b.startup.is_none())).unwrap()
+                && observe_tab(owner, |a| a.document.title == "local startup complete").unwrap() { break; }
+            assert!(Instant::now() < deadline, "{}", observe_tab(owner, |a| format!("{} | {}", a.document.title, a.status)).unwrap());
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(observe_tab(owner, |a| a.native_page_active() && !a.failed).unwrap());
+    });
+}
 #[test]
 fn hidden_native_final_history_failure_keeps_retry_host_and_posts_quit_only_after_success() {
     ui_thread(|| unsafe {
@@ -331,3 +370,6 @@ fn hidden_native_final_history_failure_keeps_retry_host_and_posts_quit_only_afte
 // New original hidden-HWND link controls; every existing assertion above is retained.
 #[path = "platform_session_link_tests.rs"]
 mod links;
+
+#[path = "platform_session_paint_tests.rs"]
+mod paint;

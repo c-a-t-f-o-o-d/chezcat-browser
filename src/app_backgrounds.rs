@@ -8,6 +8,49 @@ pub(super) struct Request {
     generation: u64,
 }
 
+#[derive(Default)]
+pub(super) struct NativeBackground {
+    basis: Option<page_worker::Ticket>,
+    seen_pending: Option<bool>,
+    submitted: Option<bool>,
+    pub(super) inline_nodes: std::collections::HashSet<usize>,
+}
+
+pub(super) struct RasterBindings {
+    keys: HashMap<usize, (String, String, bool)>,
+    bases: HashMap<usize, String>,
+    document_base: String,
+}
+
+impl RasterBindings {
+    pub(super) fn capture(app: &App) -> Self {
+        Self {
+            keys: app.backgrounds.keys().filter_map(|&id| app.background_requests.get(&id).map(|r| (id, r.key.clone()))).collect(),
+            bases: app.style_bases.iter().map(|(&id, base)| (id, base.display())).collect(),
+            document_base: app.base_location.display(),
+        }
+    }
+
+    pub(super) fn eligible(&self, viewport: &layout::ViewportLayout, images: &HashMap<usize, std::sync::Arc<Bitmap>>)
+        -> HashMap<usize, std::sync::Arc<Bitmap>> {
+        if images.is_empty() { return HashMap::new(); }
+        viewport.background_sources().filter_map(|(node, selected)| {
+            let (source, base, enabled) = self.keys.get(&node)?;
+            let current_base = selected.stylesheet.and_then(|id| self.bases.get(&id)).unwrap_or(&self.document_base);
+            (*enabled && source == &selected.url && base == current_base).then(|| images.get(&node).cloned()).flatten().map(|image| (node, image))
+        }).collect()
+    }
+}
+
+fn selected_backgrounds(viewport: &layout::ViewportLayout) -> Result<HashMap<usize, crate::css::BackgroundImage>, ()> {
+    let mut selected = HashMap::new();
+    for (node, image) in viewport.background_sources() {
+        selected.try_reserve(1).map_err(|_| ())?;
+        selected.insert(node, image.clone());
+    }
+    Ok(selected)
+}
+
 impl App {
     fn discard_background_plan(&mut self, reason: &str) {
         self.cancel_background_requests();
@@ -34,13 +77,46 @@ impl App {
         if self.alternate.is_some() {
             return;
         }
-        let mut selected = HashMap::new();
-        let mut selection_failed=false;
-        for (node,image) in self.page.background_sources(){
-            if selected.try_reserve(1).is_err(){selection_failed=true;break;}
-            selected.insert(node,image.clone());
+        self.apply_selected_backgrounds(selected_backgrounds(&self.page));
+    }
+
+    /// Called after the shell has accepted this exact ticket and frame revision.
+    pub(super) fn accept_native_backgrounds(&mut self, basis: page_worker::Ticket) {
+        let Some(frame) = self.native_page_frame() else { return; };
+        let pending = frame.background_pending;
+        let selected = (self.view == View::Page).then(|| selected_backgrounds(&frame.viewport));
+        let inline = (self.view == View::Page).then(|| (frame.inline_images.clone(), frame.inline_notice.clone()));
+        self.native_page.background.basis = Some(basis);
+        self.native_page.background.seen_pending = pending;
+        self.native_page.background.submitted = None;
+        if let Some((images, notice)) = inline {
+            for retired in self.native_page.background.inline_nodes.drain() { self.images.remove(&retired); }
+            self.native_page.background.inline_nodes.extend(images.keys().copied());
+            self.images.extend(images);
+            if !notice.is_empty() { self.status = notice; }
         }
-        if selection_failed{self.discard_background_plan("BACKGROUND IMAGE: cannot reserve selection storage.");return;}
+        if let Some(selected) = selected { self.apply_selected_backgrounds(selected); }
+        self.acknowledge_native_backgrounds();
+    }
+
+    pub(super) fn acknowledge_native_backgrounds(&mut self) {
+        if self.native_navigation_pending() { return; }
+        if self.native_page_frame().is_none() { return; }
+        let state = &self.native_page.background;
+        let Some(basis) = state.basis else { return; };
+        let Some(seen) = state.seen_pending else { return; };
+        let pending = !self.pending_backgrounds.is_empty();
+        if seen == pending || state.submitted == Some(pending) || self.native_page_origin() != Some(basis.origin) { return; }
+        if self.try_native_page_command(page_worker::Command::Background(basis, pending)).is_ok() {
+            self.native_page.background.submitted = Some(pending);
+        }
+    }
+
+    fn apply_selected_backgrounds(&mut self, selected: Result<HashMap<usize, crate::css::BackgroundImage>, ()>) {
+        let Ok(selected) = selected else {
+            self.discard_background_plan("BACKGROUND IMAGE: cannot reserve selection storage.");
+            return;
+        };
         let removals = self
             .background_requests
             .keys()
@@ -171,10 +247,15 @@ impl App {
         if self.view == View::Resources {
             self.refresh_resource_view();
         }
+        if self.native_page_active() {
+            self.acknowledge_native_backgrounds();
+            self.request_native_presentation();
+        }
     }
 
     pub(super) fn resume_background_loading(&mut self) -> bool {
         if self.script_jobs_paused() { return false; }
+        if self.native_page_active() { self.acknowledge_native_backgrounds(); return false; }
         let outcome = self
             .scripting
             .as_mut()

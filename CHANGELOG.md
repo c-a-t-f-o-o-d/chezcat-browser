@@ -17,6 +17,10 @@
 
 ## Unreleased
 
+- Native tabs run page scripts, layout and document painting on their document
+  worker. Browser controls and inspectors can receive input while page work is
+  running. Stop and navigation use independent cancellation and checked recovery
+  of the committed document; this does not add a separate renderer process.
 - Browser controls use a smoother installed system font by default. Appearance
   settings offer System, Sans serif, Serif, Monospace and Original pixel, with
   staged preview, Apply/Cancel and persisted selection. Text fields, tabs,

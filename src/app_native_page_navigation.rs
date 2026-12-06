@@ -1,0 +1,627 @@
+use super::{App, Command, Refusal, Ticket};
+use crate::app::page_worker_history::{Navigation, PendingNavigation};
+use crate::app::NavigationKind;
+use crate::loader::{Loaded, Poll};
+
+#[derive(Clone, Copy)]
+enum Stage { Begin, Starting(Ticket), Selected(PendingNavigation), Admitting(Ticket) }
+
+pub(super) struct Replacement {
+    request: u64,
+    network_request: Option<u64>,
+    action: Navigation,
+    stage: Stage,
+    kind: NavigationKind,
+    loaded: Box<Loaded>,
+    images_pending: bool,
+    prior_scroll: i32,
+    // Once admitted to the worker a history commit can already have happened.
+    // Retain its document until that ticket resolves, with at most one replacement.
+    successor: Option<Box<Replacement>>,
+    retired: bool,
+    stop_retired: bool,
+}
+
+impl App {
+    pub(crate) fn native_navigation_pending(&self) -> bool { self.native_page.navigation.is_some() }
+
+    pub(super) fn abandon_native_navigation(&mut self) -> Option<String> {
+        let staged = self.native_page.navigation.take();
+        let request = staged.as_ref().and_then(|next| next.network_request);
+        let successor = staged.as_ref().and_then(|next| next.successor.as_ref())
+            .and_then(|next| next.network_request);
+        if self.pending.as_ref().is_some_and(|p| p.committed || Some(p.id) == request || Some(p.id) == successor) {
+            self.cancel_pending();
+        }
+        staged.map(|next| next.loaded.location.display())
+    }
+    pub(crate) fn hold_native_loader_tail(&mut self, tail: Poll) { self.native_page.loader_tail = Some(tail); }
+    pub(crate) fn take_native_loader_tail(&mut self) -> Option<Poll> { self.native_page.loader_tail.take() }
+
+    pub(crate) fn retire_staged_navigation(&mut self) {
+        let Some(next)=self.native_page.navigation.as_mut() else {return};
+        self.native_page.loader_tail=None;
+        if matches!(next.stage,Stage::Admitting(_)) {
+            next.retired=true;
+            next.stop_retired |= self.native_page.stopped;
+            next.successor=None;
+        } else {
+            let stage=next.stage;
+            self.native_page.navigation=None;
+            if let Stage::Selected(token)=stage { self.cancel_selected_navigation(token); }
+        }
+    }
+
+    fn cancel_selected_navigation(&mut self,token:PendingNavigation){
+        if self.native_page_origin()==Some(token.origin) && !self.native_page.stopped {
+            self.queue_native_completion(Command::CancelNavigation(token));
+        }
+    }
+
+    pub(crate) fn stage_native_navigation(&mut self, kind: NavigationKind, loaded: Loaded, images_pending: bool) -> bool {
+        let Some(action) = self.native_history_navigation(kind) else {
+            self.error("The history selection no longer belongs to this navigation.".into());
+            return false;
+        };
+        let network_request = self.pending.as_ref().filter(|_| images_pending || loaded.assembled_local).map(|p| p.id);
+        let request = match network_request {
+            Some(id) => id,
+            None => {
+                let Some(id) = self.next_request.checked_add(1) else {
+                    self.error("Navigation request identity exhausted.".into());
+                    return false;
+                };
+                self.next_request = id;
+                id
+            }
+        };
+        let replacement=Replacement { request, network_request, action, stage: Stage::Begin,
+            kind, loaded: Box::new(loaded), images_pending, prior_scroll: self.scroll, successor:None,retired:false,stop_retired:false };
+        if let Some(current)=self.native_page.navigation.as_mut().filter(|r|matches!(r.stage,Stage::Admitting(_))){
+            current.retired=true;
+            current.successor=Some(Box::new(replacement));
+        }else{
+            self.retire_staged_navigation();
+            self.native_page.navigation=Some(replacement);
+        }
+        (self.wake)();
+        true
+    }
+
+    pub(super) fn advance_native_navigation(&mut self) -> bool {
+        let Some(current) = self.native_page_origin() else { return false };
+        let Some(next) = self.native_page.navigation.as_ref() else { return false };
+        if next.network_request.is_some_and(|id| self.pending.as_ref().is_none_or(|p| p.id != id))
+            && !matches!(next.stage, Stage::Admitting(_)) {
+            self.retire_staged_navigation();
+            return true;
+        }
+        if matches!(next.stage,Stage::Admitting(_) | Stage::Starting(_)){return false;}
+        if self.native_page.stopped {
+            if self.native_page.resuming {return false;}
+            if self.native_committed_recovery_pending() { return self.poll_native_recovery(); }
+            return match self.submit_native_resume(current,false){
+                Ok(_)=>true,
+                Err(Refusal::Busy)=>false,
+                Err(Refusal::AlreadyRunning)=>{self.native_page.stopped=false;true}
+                Err(reason)=>{self.refuse_native_navigation(format!("Cannot resume document to navigate: {reason:?}"));true}
+            };
+        }
+        let stage = next.stage;
+        let command = match stage {
+            Stage::Begin => Command::BeginNavigation(current, next.request, next.action),
+            Stage::Selected(pending) => {
+                // Changing the active generation filters retired events. Consume
+                // every already-admitted source completion first so its exact
+                // resource, timer and request tickets cannot remain stranded.
+                if self.native_page.worker.as_ref().is_some_and(|worker| worker.busy()) {
+                    return false;
+                }
+                if self.native_page.revision == u64::MAX {
+                    self.cancel_selected_navigation(pending);
+                    self.refuse_native_navigation("Page viewport revision exhausted.".into());
+                    return true;
+                }
+                let Some(document_epoch) = self.script_epoch.checked_add(1) else {
+                    self.cancel_selected_navigation(pending);
+                    self.refuse_native_navigation("Document identity exhausted.".into());
+                    return true;
+                };
+                let request = match crate::session_history::copy_request(&next.loaded.request) {
+                    Ok(request) => request,
+                    Err(error) => { self.refuse_native_navigation(error); return true; }
+                };
+                Command::AdmitNavigation { pending, document_epoch, location: next.loaded.location.clone(),
+                    request, redirected: next.loaded.document_redirected, prior_scroll: next.prior_scroll }
+            }
+            Stage::Starting(_) | Stage::Admitting(_) => return false,
+        };
+        match self.try_native_page_command(command) {
+            Ok(ticket) => {
+                let next = self.native_page.navigation.as_mut().unwrap();
+                next.stage = match stage { Stage::Begin => Stage::Starting(ticket), _ => Stage::Admitting(ticket) };
+                true
+            }
+            Err((Refusal::Busy, _)) => false,
+            Err((error, _)) => { self.refuse_native_navigation(format!("Cannot admit navigation: {error:?}")); true }
+        }
+    }
+
+    pub(super) fn accept_native_navigation_token(&mut self, ticket: Ticket, pending: PendingNavigation) {
+        if let Some(next)=self.native_page.navigation.as_mut().filter(|next|
+            matches!(next.stage, Stage::Starting(expected) if expected == ticket)
+            && pending.origin == ticket.origin && pending.request() == next.request) {
+            next.stage = Stage::Selected(pending);
+        }else{self.cancel_selected_navigation(pending);}
+    }
+
+    pub(super) fn native_navigation_ticket(&self, ticket: Ticket) -> bool {
+        self.native_page.navigation.as_ref().is_some_and(|next| matches!(next.stage,
+            Stage::Admitting(expected) | Stage::Starting(expected) if expected == ticket))
+    }
+
+    pub(super) fn refuse_native_navigation(&mut self, error: String) {
+        if let Some(mut next) = self.native_page.navigation.take() {
+            if next.network_request.is_some_and(|id| self.pending.as_ref().is_some_and(|p| p.id == id)) {
+                self.cancel_pending();
+            }
+            if next.successor.is_none(){self.native_page.loader_tail = None;}
+            if matches!(next.stage,Stage::Admitting(_)) {
+                // Admission replaces/cancels the former turn. Its rejection
+                // restores that cancelled owner; Resume obtains a fresh signal.
+                if !next.stop_retired {
+                    self.resume_rejected_navigation();
+                } else {
+                    self.native_page.stopped = true;
+                    self.native_page.resuming = false;
+                }
+            }
+            self.native_page.navigation=next.successor.take().map(|later|*later);
+            if next.retired{return;}
+        }
+        self.error(error);
+    }
+
+    pub(super) fn commit_admitted_native_page(&mut self, ticket: Ticket) {
+        if !self.native_navigation_ticket(ticket) { return }
+        self.clear_native_recovery();
+        let mut next = self.native_page.navigation.take().unwrap();
+        let successor=next.successor.take();
+        let newer_address=self.pending.as_ref().filter(|p|Some(p.id)!=next.network_request)
+            .map(|p|p.location.display());
+        let stopped=self.native_page.stopped && next.retired;
+        let location = next.loaded.location.clone();
+        if !self.commit(location.clone(), *next.loaded, next.images_pending && !next.retired) {
+            // The owner already committed this stack entry. A disconnected
+            // startup cannot claim a successful load, visit, or former page.
+            let successor_request = successor.as_ref().and_then(|stage| stage.network_request);
+            if self.pending.as_ref().is_some_and(|p| Some(p.id) == next.network_request || Some(p.id) == successor_request) {
+                self.reject_loaded_navigation(&location.display(), false);
+            } else {
+                self.last_failed_navigation = Some(format!("{}\n{}", location.display(), self.status));
+                if let Some(address) = newer_address { self.address.set(&address); }
+            }
+            return;
+        }
+        if let Some(id) = next.network_request {
+            if let Some(pending) = self.pending.as_mut().filter(|p| p.id == id) {
+                pending.committed = true;
+                self.committed_request = Some(id);
+            }
+        }
+        self.record_browsing_visit();
+        if let Some(address)=newer_address{self.address.set(&address);}
+        if stopped {
+            self.native_page.finish=false;
+            self.native_page.requests=false;
+            self.native_page.present=false;
+            self.status="Loading stopped.".into();
+            self.failed=false;
+        }
+        self.native_page.navigation=successor.map(|later|*later);
+        if next.retired{return;}
+        let scroll = match next.kind {
+            NavigationKind::Reload(scroll) | NavigationKind::History(_, scroll)
+            | NavigationKind::ScriptReplace(Some(scroll)) => Some(scroll),
+            _ => None,
+        };
+        if let Some(scroll) = scroll { self.apply_loading_scroll(Some(crate::app::LoadingScroll::Offset(scroll))); }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::session::{Limits,Session};
+    use crate::navigation::Location;
+    use std::time::{Duration,Instant};
+
+    fn loaded(name:&str)->Loaded {
+        // The bundled document supplies a normal loader result without network I/O.
+        let mut page=crate::loader::local_with_scripts(&Location::home(),true).unwrap();
+        let markup=format!("<!doctype html><title>{name}</title><p>{name}</p>");
+        page.document=crate::html::parse_loaded_document_with_scripting(&markup,true,&||Ok(())).unwrap();
+        page.raw=markup;
+        page.scripts.clear();
+        page.initial_viewport=None;
+        page.location=crate::navigation::address(&format!("https://example.test/{name}"),&Location::home()).unwrap();
+        page.base=page.location.clone();
+        page
+    }
+
+    fn drive(app:&mut App,until:impl Fn(&App)->bool) {
+        let deadline=Instant::now()+Duration::from_secs(15);
+        while !until(app){
+            assert!(Instant::now()<deadline,"Navigation stalled at {}: {}",app.location.display(),app.status);
+            if !app.poll_native_page(){std::thread::sleep(Duration::from_millis(1));}
+        }
+    }
+
+    #[test]
+    fn native_page_superseding_admission_keeps_irrevocable_history_and_only_latest_successor(){
+        let mut session=Session::adopt(Box::new(App::new()),Limits::default()).map_err(|(_,err)|err).unwrap();
+        let window=session.window_ids().next().unwrap();
+        session.with_active(window,|app|{
+            app.scripts_enabled=true;
+            assert!(app.finish_navigation(NavigationKind::New,loaded("first"),false));
+            drive(app,|a|a.native_page_frame().is_some_and(|frame|frame.title=="first"));
+            let start=app.script_epoch;
+            assert!(app.finish_navigation(NavigationKind::New,loaded("admitted"),false));
+            drive(app,|a|a.native_page.navigation.as_ref().is_some_and(|n|matches!(n.stage,Stage::Admitting(_))));
+            assert!(app.finish_navigation(NavigationKind::New,loaded("superseded"),false));
+            assert!(app.finish_navigation(NavigationKind::New,loaded("latest"),false));
+            drive(app,|a|a.native_page_frame().is_some_and(|frame|frame.title=="latest"));
+            assert_eq!(app.script_epoch,start+2);
+            assert_eq!(app.location.display(),"https://example.test/latest");
+            assert!(app.history_controls().select(-1).is_some());
+        }).unwrap();
+    }
+
+    #[test]
+    fn content_input_during_navigation_neither_runs_on_source_nor_retargets_replacement() {
+        fn listening(name: &str) -> Loaded {
+            let mut page = loaded(name);
+            page.scripts.push(crate::loader::Script {
+                node: 0,
+                label: "Page key listener".into(),
+                source: "document.addEventListener('keydown',function(e){document.title=e.key;});".into(),
+            });
+            page
+        }
+
+        let mut session = Session::adopt(Box::new(App::new()), Limits::default())
+            .map_err(|(_, error)| error).unwrap();
+        let window = session.window_ids().next().unwrap();
+        session.with_active(window, |app| {
+            app.scripts_enabled = true;
+            assert!(app.finish_navigation(NavigationKind::New, listening("source"), false));
+            app.test_wait_for_native_page();
+            app.key(0x41, false, false, false);
+            assert_eq!(app.test_page_read(|doc, _, _| doc.title.clone()), "a");
+            app.test_wait_for_native_page();
+            let source = app.native_page_origin().unwrap();
+
+            assert!(app.finish_navigation(NavigationKind::New, listening("replacement"), false));
+            assert!(app.advance_native_navigation());
+            assert!(app.native_navigation_pending() && app.native_page_origin() == Some(source));
+            app.key(0x42, false, false, false);
+            // Read from the old owner after the physical key. An incorrectly
+            // submitted key would already have changed its title at this point.
+            assert_eq!(app.test_page_read(|doc, _, _| doc.title.clone()), "a");
+            app.test_wait_for_native_page();
+            assert_ne!(app.native_page_origin().unwrap().document, source.document);
+            assert_eq!(app.location.display(), "https://example.test/replacement");
+            assert_eq!(app.test_page_read(|doc, _, _| doc.title.clone()), "replacement");
+
+            app.key(0x43, false, false, false);
+            assert_eq!(app.test_page_read(|doc, _, _| doc.title.clone()), "c");
+        }).unwrap();
+    }
+
+    #[test]
+    fn first_document_rejected_by_retiring_worker_slot_keeps_previous_page_and_history() {
+        use crate::app::page_worker::PageWorkers;
+        use std::sync::{mpsc, Arc};
+
+        let mut session = Session::adopt(Box::new(App::new()), Limits::default())
+            .map_err(|(_, error)| error).unwrap();
+        let window = session.window_ids().next().unwrap();
+        let old_tab = session.active(window).unwrap().unwrap();
+        let fresh_tab = session.new_tab(window).unwrap();
+        let pool = PageWorkers::new(1).unwrap();
+        let (notify, retired) = mpsc::channel();
+        let (closing, handoff) = pool.reserve_with_history(old_tab, 1,
+            Arc::new(move || { let _ = notify.send(()); }), |_, _| Ok(())).unwrap();
+        // Dropping the front end does not join the owner. Its thread holds the
+        // pool permit until the real, still-open history handoff is released.
+        drop(closing);
+        session.with_tab(fresh_tab, |app| {
+            app.attach_native_page_owner(fresh_tab, pool);
+            let old_location = app.location.clone();
+            let old_epoch = app.script_epoch;
+            let old_history = app.history_controls();
+            let old_document = (app.document.title.clone(), app.document.nodes.len());
+            app.start_network(Location::home(), NavigationKind::New, crate::http::FetchMode::Normal);
+            app.test_wait_for_native_page();
+            assert!(app.failed && app.last_failed_navigation.as_ref()
+                .is_some_and(|error| error.contains("worker slot is occupied")));
+            assert_eq!(app.location, old_location);
+            assert_eq!(app.script_epoch, old_epoch);
+            assert_eq!(app.history_controls(), old_history);
+            assert!(app.committed_request.is_none() && !app.native_page_active());
+            app.set_zoom(1.25);
+            assert_eq!((app.document.title.clone(), app.document.nodes.len()), old_document);
+
+            drop(handoff);
+            retired.recv_timeout(Duration::from_secs(10)).unwrap();
+            assert!(app.finish_navigation(NavigationKind::New, loaded("available"), false));
+            app.test_wait_for_native_page();
+            assert_eq!(app.script_epoch, old_epoch + 1);
+            assert!(app.native_page_frame().is_some_and(|frame| frame.title == "available"));
+        }).unwrap();
+    }
+
+    #[test]
+    fn first_worker_preflight_preserves_inline_realm_and_rejects_only_additional_history_owners() {
+        let mut app = App::new();
+        app.scripts_enabled = true;
+        assert!(app.finish_navigation(NavigationKind::New, loaded("inline"), false));
+        assert!(app.scripting.is_some());
+        let extra = app.history.local().unwrap().clone();
+        let mut session = Session::adopt(Box::new(app), Limits::default())
+            .map_err(|(_, error)| error).unwrap();
+        let window = session.window_ids().next().unwrap();
+        session.with_active(window, |app| {
+            let old_history = app.history_controls();
+            let old_epoch = app.script_epoch;
+            let old_location = app.location.clone();
+            assert!(!app.finish_navigation(NavigationKind::New, loaded("refused"), false));
+            assert!(app.status.contains("additional owner"));
+            assert_eq!(app.script_epoch, old_epoch);
+            assert_eq!(app.history_controls(), old_history);
+            assert_eq!(app.location, old_location);
+            assert_eq!(app.document.title, "inline");
+            assert!(app.scripting.is_some());
+            drop(extra);
+            assert!(app.finish_navigation(NavigationKind::New, loaded("accepted"), false));
+            app.test_wait_for_native_page();
+            assert!(app.native_page_frame().is_some_and(|f| f.title == "accepted"));
+        }).unwrap();
+    }
+
+    fn clickable_inline_page() -> (App, (i32, i32)) {
+        let mut initial = App::new();
+        let mut inline = loaded("adopted");
+        inline.raw = "<title>Adopted</title><a href='/retired'>FormerLink</a>".into();
+        inline.document = crate::html::parse(&inline.raw);
+        assert!(initial.finish_navigation(NavigationKind::New, inline, false));
+        let run = initial.page.runs.iter().find(|run| run.text == "FormerLink").unwrap();
+        let point = (run.x + 2, run.y + 2);
+        assert_eq!(initial.page.link_at(point.0, point.1), Some("/retired"));
+        (initial, point)
+    }
+
+    #[test]
+    fn failure_after_history_admission_retires_loader_without_claiming_visit_or_previous_page() {
+        let (initial, point) = clickable_inline_page();
+        let mut session = Session::adopt(Box::new(initial), Limits::default())
+            .map_err(|(_, error)| error).unwrap();
+        let window = session.window_ids().next().unwrap();
+        session.with_active(window, |app| {
+            assert!(app.finish_navigation(NavigationKind::New, loaded("previous"), false));
+            app.test_wait_for_native_page();
+            let visits = app.browsing_history.data().entries.len();
+            app.start_network(Location::home(), NavigationKind::New, crate::http::FetchMode::Normal);
+            let id = app.pending.as_ref().unwrap().id;
+            let mut next = loaded("failed-install");
+            next.styles.insert(0, "p { color: red }".into());
+            next.events.push("uninstalled resource".into());
+            let destination = next.location.clone();
+            assert!(app.apply_loader_poll(crate::loader::Poll {
+                download: None, progress: None, images: None, completed: None, document: Some((id, next)),
+            }));
+            drive(app, |a| a.native_page.navigation.as_ref().is_some_and(|n| matches!(n.stage, Stage::Admitting(_))));
+            // Admission is now irrevocable. Force the next UI revision to fail
+            // only after that boundary, before StartAdmitted can be enqueued.
+            app.native_page.revision = u64::MAX;
+            drive(app, |a| a.failed && !a.native_navigation_pending() && a.history.local().is_some());
+            assert!(app.status.contains("could not start"));
+            assert!(app.last_failed_navigation.as_ref().is_some_and(|r| r.contains("could not start")
+                && !r.contains("previous page is still displayed")));
+            assert!(app.pending.is_none() && app.committed_request.is_none());
+            assert_eq!(app.browsing_history.data().entries.len(), visits);
+            assert!(!app.visited.contains(crate::app::appearance::visit_key(&destination.display())));
+            assert_eq!(app.history.local().unwrap().borrow().current().unwrap().location, destination);
+            assert!(!app.native_page_active());
+            assert_ne!(app.document.title, "previous");
+            assert!(app.page.runs.is_empty());
+            assert_eq!(app.page.link_targets().count(), 0);
+            assert_eq!(app.page.link_at(point.0, point.1), None);
+            assert!(app.selection.is_none() && app.matches.is_empty());
+            assert!(app.document_source().is_empty() && app.styles.is_empty());
+            assert!(app.events.is_empty() && app.forms.controls.is_empty());
+            assert_eq!(app.draw().width, app.width as usize);
+        }).unwrap();
+    }
+
+    #[cfg(panic = "unwind")]
+    #[test]
+    fn worker_disconnect_during_replacement_clears_stale_surface_and_allows_fresh_navigation() {
+        use std::sync::mpsc;
+        let (initial, point) = clickable_inline_page();
+        let mut session = Session::adopt(Box::new(initial), Limits::default())
+            .map_err(|(_, error)| error).unwrap();
+        let window = session.window_ids().next().unwrap();
+        session.with_active(window, |app| {
+            assert!(app.finish_navigation(NavigationKind::New, loaded("source"), false));
+            app.test_wait_for_native_page();
+            let source = app.native_page_origin().unwrap();
+            let history = app.history_controls();
+            let (entered, running) = mpsc::channel();
+            let (release, gate) = mpsc::channel();
+            app.try_native_page_command(Command::ObserveDocument(source, Box::new(move |_| {
+                entered.send(()).unwrap();
+                gate.recv_timeout(Duration::from_secs(10)).unwrap();
+                panic!("deliberate isolated document worker disconnect");
+            }))).map_err(|(reason, _)| reason).unwrap();
+            running.recv_timeout(Duration::from_secs(10)).unwrap();
+
+            app.start_network(Location::home(), NavigationKind::New, crate::http::FetchMode::Normal);
+            let id = app.pending.as_ref().unwrap().id;
+            assert!(app.apply_loader_poll(crate::loader::Poll {
+                document: Some((id, loaded("abandoned"))), download: None, progress: None,
+                images: None, completed: None,
+            }));
+            assert!(app.native_navigation_pending());
+            app.key(0x41, false, false, false);
+            assert!(app.native_input_pending());
+            release.send(()).unwrap();
+            drive(app, |a| !a.native_page_active() && a.history.local().is_some());
+            assert!(app.status.contains("worker stopped unexpectedly"));
+            assert!(app.pending.is_none() && !app.native_page_busy());
+            assert_eq!(app.history_controls(), history);
+            assert_eq!(app.script_epoch, source.document);
+            assert_eq!(app.address.text(), "https://example.test/source");
+            assert!(app.document_source().is_empty() && app.page.runs.is_empty());
+            assert_eq!(app.page.link_at(point.0, point.1), None);
+
+            app.home();
+            app.test_wait_for_native_page();
+            assert!(app.native_page_frame().is_some_and(|f| !f.title.is_empty()));
+            assert_eq!(app.location, Location::home());
+            assert_eq!(app.script_epoch, source.document + 1);
+            assert!(app.history_controls().select(-1).is_some());
+        }).unwrap();
+    }
+
+    #[test]
+    fn superseded_rejected_reload_resumes_the_committed_realm_and_due_timer() {
+        rejected_reload(false);
+    }
+
+    #[test]
+    fn explicitly_stopped_rejected_reload_keeps_the_committed_timer_dormant() {
+        rejected_reload(true);
+    }
+
+    fn rejected_reload(stop: bool) {
+        let mut session = Session::adopt(Box::new(App::new()), Limits::default())
+            .map_err(|(_, error)| error).unwrap();
+        let window = session.window_ids().next().unwrap();
+        session.with_active(window, |app| {
+            app.scripts_enabled = true;
+            let mut initial = loaded("original");
+            initial.scripts.push(crate::loader::Script {
+                node: 0, label: "Original document".into(),
+                source: "var count=0;setTimeout(function(){document.title='original '+(++count);},0);".into(),
+            });
+            assert!(app.finish_navigation(NavigationKind::New, initial, false));
+            // Drive the document/admission mailbox without delivering the due timer.
+            drive(app, |a| !a.native_page_busy() && a.native_timer_deadline().is_some()
+                && a.native_page_frame().is_some_and(|f| f.title == "original" && f.script_errors == 0));
+            let source = app.native_page_origin().unwrap();
+            let history = app.history_controls();
+            let location = app.location.clone();
+
+            let wrong = loaded("wrong-reload-destination");
+            assert_ne!(wrong.location, location);
+            assert!(!wrong.document_redirected);
+            assert!(app.finish_navigation(NavigationKind::Reload(0), wrong, false));
+            drive(app, |a| a.native_page.navigation.as_ref().is_some_and(|n| matches!(n.stage, Stage::Admitting(_))));
+            assert_ne!(app.native_page_origin().unwrap().document, source.document);
+            if stop {
+                app.stop_loading();
+            } else {
+                // Supersede the admitted reload with an address rejected before any I/O.
+                app.open_address("http://[");
+            }
+            let staged = app.native_page.navigation.as_ref().unwrap();
+            assert!(staged.retired && staged.successor.is_none());
+            assert_eq!(staged.stop_retired, stop);
+            drive(app, |a| !a.native_navigation_pending() && !a.native_page.resuming && !a.native_page_busy());
+            assert_eq!(app.location, location);
+            assert_eq!(app.script_epoch, source.document);
+            assert_eq!(app.native_page.stopped, stop);
+            if stop {
+                assert_eq!(app.native_page_origin(), Some(source));
+                assert!(app.native_timer_deadline().is_none());
+                assert!(!app.dispatch_native_timer());
+                assert_eq!(app.document.title, "original");
+            } else {
+                let recovered = app.native_page_origin().unwrap();
+                assert_eq!((recovered.tab, recovered.document), (source.tab, source.document));
+                assert_ne!(recovered.generation, source.generation);
+                assert_eq!(app.history_controls(), history);
+                assert!(app.poll_page_timer());
+                drive(app, |a| a.native_page_frame().is_some_and(|f| f.title == "original 1" && f.script_errors == 0));
+            }
+        }).unwrap();
+    }
+
+    #[test]
+    fn native_page_stop_before_navigation_admission_retires_request_and_next_navigation_resumes(){
+        let mut session=Session::adopt(Box::new(App::new()),Limits::default()).map_err(|(_,err)|err).unwrap();
+        let window=session.window_ids().next().unwrap();
+        session.with_active(window,|app|{
+            app.scripts_enabled=true;
+            assert!(app.finish_navigation(NavigationKind::New,loaded("first"),false));
+            drive(app,|a|a.native_page_frame().is_some_and(|frame|frame.title=="first"));
+            let start=app.script_epoch;
+            assert!(app.finish_navigation(NavigationKind::New,loaded("cancelled"),false));
+            assert!(app.advance_native_navigation());
+            app.stop_loading();
+            assert!(!app.native_navigation_pending());
+            assert!(app.finish_navigation(NavigationKind::New,loaded("replacement"),false));
+            drive(app,|a|a.native_page_frame().is_some_and(|frame|frame.title=="replacement"));
+            assert_eq!(app.script_epoch,start+1);
+            assert_eq!(app.address.text(),"https://example.test/replacement");
+        }).unwrap();
+    }
+// Proposed insertion in app_native_page_navigation.rs::tests. Uses the existing exercised
+// loaded()/drive() wrappers. This test produces the queued/issued split without timing a thread.
+#[test]
+fn rejected_reload_drains_admitted_resource_and_collect_then_restores_only_unsent_deliveries() {
+    use crate::app::page_resource_events::Delivery;
+    fn delivery(label: &str) -> Delivery {
+        Delivery::Initial(crate::loader::ImageUpdate {
+            images: Default::default(), animations: Default::default(),
+            outcomes: Vec::new(), events: vec![label.to_owned()], skipped: 0,
+        })
+    }
+    let mut session = Session::adopt(Box::new(App::new()), Limits::default())
+        .map_err(|(_,error)| error).unwrap();
+    let window = session.window_ids().next().unwrap();
+    session.with_active(window, |app| {
+        app.scripts_enabled = true;
+        assert!(app.finish_navigation(NavigationKind::New,loaded("resource-owner"),false));
+        drive(app, |a| a.native_page_frame().is_some() && !a.native_page_busy());
+        let source = app.native_page_origin().unwrap();
+        let first = "First resource delivered exactly once";
+        let second = "Parked resource delivered exactly once";
+        let seen = |a:&App,label:&str| a.events.iter().filter(|e| e.as_str()==label).count();
+        assert!(app.finish_navigation(NavigationKind::Reload(0),loaded("wrong-resource-reload"),false));
+        assert!(app.advance_native_navigation()); // BeginNavigation is enqueued first.
+        app.enqueue_native_resource(delivery(first));
+        assert!(app.poll_native_resources());     // A real assigned broker credit.
+        app.enqueue_native_resource(delivery(second)); // Still unsent on the source.
+        let collect = app.try_native_page_command(Command::CollectRequests(source))
+            .map_err(|(reason,_)|reason).unwrap();
+        app.native_page.collection = Some(collect);
+        drive(app, |a| a.native_page.navigation.as_ref().is_some_and(|n| matches!(n.stage,Stage::Admitting(_))));
+        assert_eq!(seen(app,first),1, "The submitted resource must finish before admission");
+        assert_eq!(seen(app,second),0);
+        assert!(app.native_page.collection.is_none());
+        assert_eq!(app.native_page.paused_requests.as_ref().map(|p|p.0),Some(source));
+        assert!(app.native_resources_pending());
+        app.open_address("http://[");
+        drive(app, |a| !a.native_page_busy() && !a.native_page.resuming && !a.native_page.stopped);
+        let resumed = app.native_page_origin().unwrap();
+        assert_eq!((resumed.tab,resumed.document),(source.tab,source.document));
+        assert_ne!(resumed.generation,source.generation);
+        assert!(!app.native_resources_pending());
+        assert!(app.native_page.paused_requests.is_none());
+        assert_eq!((seen(app,first),seen(app,second)),(1,1));
+    }).unwrap();
+}
+
+}

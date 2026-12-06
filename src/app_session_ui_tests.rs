@@ -28,13 +28,42 @@ fn adopt(app:App,limits:Limits)->Session{match Session::adopt(Box::new(app),limi
 fn setup(app:App)->(Session,SessionUi,WindowId,TabId){
     let mut session=adopt(app,Limits::default());let window=session.window_ids().next().unwrap();let tab=session.active(window).unwrap().unwrap();let mut ui=SessionUi::new();ui.resize(&mut session,window,900,700).unwrap();(session,ui,window,tab)
 }
-fn open(app:&mut App,path:&PathBuf,title:&str){app.open(path);assert!(!app.failed,"Fixture admission failed: {}",app.status);assert_eq!(app.document.title,title);}
+fn open(app:&mut App,path:&PathBuf,title:&str){app.open(path);app.test_wait_for_native_page();assert!(!app.failed,"Fixture admission failed: {}",app.status);assert_eq!(app.document.title,title);}
 fn node(app:&App,id:&str)->usize{(0..app.document.nodes.len()).find(|&n|app.document.attr(n,"id")==Some(id)).expect("Fixture id missing after successful admission")}
-fn point(session:&Session,tab:TabId,id:&str)->(i32,i32){session.observe_tab(tab,|app|{let node=node(app,id);let r=app.page.controls.iter().find(|r|r.node==node).unwrap();(r.x+r.width/2,STRIP_HEIGHT+app.content_top()+r.y-app.scroll+r.height/2)}).unwrap()}
+fn point(session: &mut Session, tab: TabId, id: &'static str) -> (i32, i32) {
+    session.with_tab(tab, |app| {
+        app.test_wait_for_native_page();
+        let node = app.test_page_read(move |doc, _, _| (0..doc.nodes.len()).find(|&n| doc.attr(n, "id") == Some(id))).unwrap();
+        let rect = app.input_viewport().unwrap().controls.iter().find(|r| r.node == node).unwrap();
+        (rect.x + rect.width / 2, STRIP_HEIGHT + app.content_top() + rect.y - app.scroll + rect.height / 2)
+    }).unwrap()
+}
+fn editor_value(app: &mut App) -> String {
+    app.test_page_read(|doc, forms, _| {
+        let node = (0..doc.nodes.len()).find(|&n| doc.attr(n, "id") == Some("q")).unwrap();
+        forms.controls[&node].value.text().to_owned()
+    })
+}
 fn tap(ui:&mut SessionUi,session:&mut Session,window:WindowId,point:(i32,i32))->Outcome{ui.pointer_down(session,window,point.0,point.1,false).unwrap();ui.pointer_up(session,window,point.0,point.1).unwrap()}
 fn edit(ui:&mut SessionUi,session:&mut Session,window:WindowId,tab:TabId,text:&str){
-    let p=point(session,tab,"q");tap(ui,session,window,p);ui.key_event(session,window,key(0x41,true,false,true)).unwrap();for unit in text.encode_utf16(){ui.utf16_input(session,window,unit).unwrap();}
-    session.observe_tab(tab,|app|assert_eq!(app.forms.controls[&node(app,"q")].value.text(),text)).unwrap();
+    let p=point(session,tab,"q");
+    tap(ui,session,window,p);
+    session.with_tab(tab,|app|app.test_wait_for_native_page()).unwrap();
+    ui.key_event(session,window,key(0x41,true,false,true)).unwrap();
+    for ch in text.chars(){
+        let input=KeyboardInput{key:ch.to_string(),key_code:ch.to_ascii_uppercase() as u32,down:true,..KeyboardInput::default()};
+        ui.key_event(session,window,input.clone()).unwrap();
+        let translation=session.with_tab(tab,|app|app.take_native_translation()).unwrap();
+        for unit in ch.encode_utf16(&mut [0;2]).iter().copied(){
+            if let Some(translation)=&translation{
+                session.with_tab(tab,|app|app.native_key_unit(translation.key,unit)).unwrap();
+            }else{
+                ui.utf16_input(session,window,unit).unwrap();
+            }
+        }
+        ui.key_event(session,window,KeyboardInput{down:false,..input}).unwrap();
+    }
+    session.with_tab(tab, |app| { app.test_wait_for_native_page(); assert_eq!(editor_value(app), text); }).unwrap();
 }
 fn control(ui:&SessionUi,session:&Session,window:WindowId,hit:Hit)->(i32,i32){let geometry=ui.geometry(session,window).unwrap();let(_,r)=geometry.controls.iter().find(|(candidate,_)|*candidate==hit).expect("Control is not visible");((r.left+r.right)/2,(r.top+r.bottom)/2)}
 fn idle(session:&mut Session){for _ in 0..64{if !session.poll(4).unwrap().more{return;}}panic!("Owned wake queue did not converge");}
@@ -151,14 +180,30 @@ fn session_ui_new_tab_follows_tabs_and_refuses_relocated_releases(){
 #[test]
 fn session_ui_controls_preserve_original_page_forms_vm_scroll_and_back_history(){
     let temp=Temp::new();let a=temp.page("one.html","One");let b=temp.page("two.html","Two");let later=temp.page("later.html","Later");let mut app=App::new();open(&mut app,&a,"One");let(mut session,mut ui,window,one)=setup(app);
-    edit(&mut ui,&mut session,window,one,"edited one");let p=point(&session,one,"change");tap(&mut ui,&mut session,window,p);
-    let before=session.with_tab(one,|app|{app.scroll_by(170);assert_eq!(app.document.title,"One 1");(app.raw.clone(),app.script_epoch,app.document.nodes.as_ptr(),app.scroll,app.history.len())}).unwrap();
+    edit(&mut ui,&mut session,window,one,"edited one");let p=point(&mut session,one,"change");tap(&mut ui,&mut session,window,p);
+    let before=session.with_tab(one,|app|{
+        app.test_wait_for_native_page();
+        app.scroll_by(170);
+        app.test_wait_for_native_page();
+        assert_eq!(app.document.title,"One 1");
+        let identity=app.test_page_read(|doc,_,_|doc.nodes.as_ptr() as usize);
+        (app.raw.clone(),app.script_epoch,identity,app.scroll,app.history_controls().len())
+    }).unwrap();
     let outcome=ui.key_event(&mut session,window,key(0x54,true,false,true)).unwrap();assert!(outcome.suppress_text);let two=session.active(window).unwrap().unwrap();assert_ne!(one,two);
-    session.with_tab(two,|app|{assert!(app.scripting.is_none());assert_eq!(app.history.len(),1);open(app,&b,"Two");}).unwrap();edit(&mut ui,&mut session,window,two,"edited two");let p=point(&session,two,"change");tap(&mut ui,&mut session,window,p);
+    session.with_tab(two,|app|{assert!(app.test_page_read(|_,_,page|page.is_none()));assert_eq!(app.history_controls().len(),1);open(app,&b,"Two");}).unwrap();edit(&mut ui,&mut session,window,two,"edited two");let p=point(&mut session,two,"change");tap(&mut ui,&mut session,window,p);
     ui.key_event(&mut session,window,key(9,true,true,true)).unwrap();assert_eq!(session.active(window).unwrap(),Some(one));
-    session.observe_tab(one,|app|{assert_eq!(app.document.title,"One 1");assert_eq!(app.raw,before.0);assert_eq!(app.script_epoch,before.1);assert_eq!(app.document.nodes.as_ptr(),before.2);assert_eq!(app.scroll,before.3);assert_eq!(app.history.len(),before.4);assert_eq!(app.forms.controls[&node(app,"q")].value.text(),"edited one");}).unwrap();
+    session.with_tab(one,|app|{
+        app.test_wait_for_native_page();
+        assert_eq!(app.document.title,"One 1");
+        assert_eq!(app.raw,before.0);
+        assert_eq!(app.script_epoch,before.1);
+        assert_eq!(app.test_page_read(|doc,_,_|doc.nodes.as_ptr() as usize),before.2);
+        assert_eq!(app.scroll,before.3);
+        assert_eq!(app.history_controls().len(),before.4);
+        assert_eq!(editor_value(app),"edited one");
+    }).unwrap();
     let p=control(&ui,&session,window,Hit::Select(two));tap(&mut ui,&mut session,window,p);assert_eq!(session.active(window).unwrap(),Some(two));
-    session.with_tab(two,|app|{assert_eq!(app.document.title,"Two 1");assert_eq!(app.forms.controls[&node(app,"q")].value.text(),"edited two");let accepted=app.location.clone();open(app,&later,"Later");app.mouse_navigation(false);assert_eq!(app.location.path,accepted.path);assert_eq!(app.history.len(),3);}).unwrap();
+    session.with_tab(two,|app|{app.test_wait_for_native_page();assert_eq!(app.document.title,"Two 1");assert_eq!(editor_value(app),"edited two");let accepted=app.location.clone();open(app,&later,"Later");app.mouse_navigation(false);app.test_wait_for_native_page();assert_eq!(app.location.path,accepted.path);assert_eq!(app.history_controls().len(),3);}).unwrap();
     let p=control(&ui,&session,window,Hit::Close(two));tap(&mut ui,&mut session,window,p);assert_eq!(session.active(window).unwrap(),Some(one));assert!(session.observe_tab(two,|_|()).is_err());assert_eq!(session.tab_count(),1);
     session.observe_active(window,|app|{assert_eq!(app.document.title,"One 1");assert_eq!((app.width,app.height),(900,668));assert_eq!(app.raw,before.0);}).unwrap();
 }
@@ -166,7 +211,7 @@ fn session_ui_controls_preserve_original_page_forms_vm_scroll_and_back_history()
 #[test]
 fn session_ui_translates_page_pointer_and_wheel_once_and_never_sends_strip_to_page(){
     let temp=Temp::new();let page=temp.page("input.html","Input");let mut app=App::new();open(&mut app,&page,"Input");let(mut session,mut ui,window,tab)=setup(app);
-    let p=point(&session,tab,"change");assert!(ui.wants_hand(&session,window,p.0,p.1).unwrap());tap(&mut ui,&mut session,window,p);session.observe_tab(tab,|app|assert_eq!(app.document.title,"Input 1")).unwrap();
+    let p=point(&mut session,tab,"change");assert!(ui.wants_hand(&session,window,p.0,p.1).unwrap());tap(&mut ui,&mut session,window,p);session.observe_tab(tab,|app|assert_eq!(app.document.title,"Input 1")).unwrap();
     let before=session.observe_tab(tab,|app|(app.scroll,app.downloads.entries().len(),app.forms.controls[&node(app,"q")].value.text().to_owned())).unwrap();
     ui.wheel_at(&mut session,window,100,16,-120,false,false).unwrap();assert!(!ui.download_at(&mut session,window,100,16).unwrap());assert!(!ui.resize_cursor(&session,window,100,16).unwrap());
     session.observe_tab(tab,|app|{assert_eq!(app.scroll,before.0);assert_eq!(app.downloads.entries().len(),before.1);assert_eq!(app.forms.controls[&node(app,"q")].value.text(),before.2);}).unwrap();
@@ -261,7 +306,7 @@ impl Drop for HeldSite{fn drop(&mut self){self.release();self.stop.store(true,st
 
 #[test]
 fn session_ui_close_control_consumes_held_page_and_stale_wake_without_changing_survivor(){
-    let temp=Temp::new();let page=temp.page("survivor.html","UI survivor");let mut app=App::new();open(&mut app,&page,"UI survivor");let(mut session,mut ui,window,alive)=setup(app);edit(&mut ui,&mut session,window,alive,"surviving editor");let p=point(&session,alive,"change");tap(&mut ui,&mut session,window,p);
+    let temp=Temp::new();let page=temp.page("survivor.html","UI survivor");let mut app=App::new();open(&mut app,&page,"UI survivor");let(mut session,mut ui,window,alive)=setup(app);edit(&mut ui,&mut session,window,alive,"surviving editor");let p=point(&mut session,alive,"change");tap(&mut ui,&mut session,window,p);
     ui.new_tab(&mut session,window).unwrap();let closing=session.active(window).unwrap().unwrap();let site=HeldSite::new();session.with_tab(closing,|app|app.open_address(&format!("http://{}/owner",site.address))).unwrap();
     let deadline=Instant::now()+Duration::from_secs(8);while !site.seen("/late.js"){assert!(Instant::now()<deadline,"Held UI fixture never requested its external script");session.poll(4).unwrap();std::thread::sleep(Duration::from_millis(2));}
     session.observe_tab(closing,|app|assert_eq!(app.document.title,"Held UI owner")).unwrap();assert!(!site.state.0.lock().unwrap().finished,"Fixture was released before close");

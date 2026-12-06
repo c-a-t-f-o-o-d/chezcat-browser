@@ -1,0 +1,219 @@
+//! Per-document resource delivery. Network workers retain their existing CSP,
+//! TLS, redirect and storage checks. The page owner validates the current DOM
+//! generation and runs all resource callbacks before publishing accepted assets.
+use super::*;
+use super::animation::ImageBudget;
+use super::page_document::PageDocument;
+use super::page_worker::{Command, Origin, Refusal, Ticket};
+use super::style_jobs::FetchedStylesheet;
+use crate::image::DecodedImage;
+use crate::scripting::{DynamicImage, DynamicStylesheet};
+use std::collections::{HashSet, VecDeque};
+
+#[cfg(test)]
+#[path = "app_page_resource_events_tests.rs"]
+mod tests;
+
+pub(crate) enum Delivery {
+    Stylesheet(DynamicStylesheet, Result<FetchedStylesheet, String>),
+    Image(DynamicImage, Result<DecodedImage, String>),
+    Initial(loader::ImageUpdate),
+}
+
+pub(crate) enum ResourceCommand {
+    Stylesheet(DynamicStylesheet, Result<FetchedStylesheet, String>, HashMap<usize, String>),
+    Image(DynamicImage, Result<DecodedImage, String>, ImageBudget),
+    Initial(loader::ImageUpdate, ImageBudget),
+}
+
+pub(crate) enum ResourceResult {
+    Stylesheet { request: DynamicStylesheet, source: Option<(String, Location)>, removed: HashSet<usize> },
+    Images { current: Vec<(usize, Option<DecodedImage>)>, events: Vec<String>, parser: bool },
+    Retired,
+}
+
+impl std::fmt::Debug for ResourceResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self { Self::Stylesheet { .. } => "Stylesheet", Self::Images { .. } => "Images", Self::Retired => "Retired" })
+    }
+}
+
+impl ResourceCommand {
+    #[cfg(test)]
+    pub(super) fn deliver(self, doc: &mut PageDocument) -> ResourceResult {
+        self.deliver_checked(doc, &crate::javascript::ExecutionInterrupt::new())
+    }
+
+    pub(super) fn deliver_checked(self, doc: &mut PageDocument, signal: &crate::javascript::ExecutionInterrupt) -> ResourceResult {
+        if signal.is_cancelled() { return ResourceResult::Retired; }
+        let page = doc.scripting.as_mut();
+        match self {
+            Self::Stylesheet(request, response, mut styles) => {
+                let Some(page) = page else { return ResourceResult::Retired };
+                // The stylesheet source map is a UI projection. The realm may
+                // already have detached a node since that projection was taken.
+                let mut removed = page.take_stylesheet_removals();
+                for node in &removed { styles.remove(node); }
+                styles.remove(&request.node);
+                let (source, final_base) = style_jobs::decode_for_current_document(page, &doc.document, &request, response, || signal.is_cancelled());
+                if signal.is_cancelled() { return ResourceResult::Retired; }
+                page.complete_dynamic_stylesheet(&mut doc.document, &mut doc.forms, &mut styles, &request, source);
+                let after_callback = page.take_stylesheet_removals();
+                let accepted = !after_callback.contains(&request.node) && page.owns_dynamic_stylesheet(&request);
+                removed.extend(after_callback);
+                let source = if accepted { final_base.and_then(|base| styles.remove(&request.node).map(|css| (css, base))) } else { None };
+                ResourceResult::Stylesheet { request, source, removed }
+            }
+            Self::Image(request, response, mut budget) => {
+                let Some(page) = page else { return ResourceResult::Retired };
+                if !page.current_image_request(&request) { return ResourceResult::Retired; }
+                let mut events = Vec::new();
+                let result = response.and_then(|mut asset| { budget.admit(request.node, &mut asset, false)?; Ok(asset) });
+                let asset = match result {
+                    Ok(asset) => Some(asset),
+                    Err(error) => { events.push(format!("DYNAMIC IMAGE node {}: {error}", request.node)); budget.remove(request.node); None }
+                };
+                page.set_native_image_dimensions(request.node, budget.sizes().get(&request.node).copied());
+                page.settle_dynamic_image(&request, asset.is_some());
+                page.finish_image_event(&mut doc.document, &mut doc.forms, request.node, asset.is_some());
+                let current = if page.matches_image_generation(request.node, request.generation) { vec![(request.node, asset)] } else { Vec::new() };
+                ResourceResult::Images { current, events, parser: false }
+            }
+            Self::Initial(mut update, mut budget) => {
+                let mut current = Vec::new();
+                let mut outcomes = Vec::new();
+                let mut page = page;
+                // The existing loader settles all current images before the
+                // first handler. An earlier handler may change a later source.
+                for (node, loaded) in update.outcomes {
+                    if signal.is_cancelled() { return ResourceResult::Retired; }
+                    if page.as_ref().is_some_and(|p| !p.initial_image_current(node)) { continue; }
+                    let mut success = loaded;
+                    let asset = loaded.then(|| update.images.remove(&node)).flatten().and_then(|bitmap| {
+                        let mut asset = DecodedImage { bitmap, animation: update.animations.remove(&node), notice: None };
+                        match budget.admit(node, &mut asset, true) {
+                            Ok(()) => Some(asset),
+                            Err(error) => { success = false; update.events.push(format!("IMAGE node {node}: {error}")); None }
+                        }
+                    });
+                    if let Some(page) = page.as_mut() { page.settle_initial_image(node, success); }
+                    current.push((node, asset));
+                    outcomes.push((node, success));
+                }
+                if let Some(page) = page {
+                    let sizes = budget.sizes();
+                    for (node, asset) in &current {
+                        if asset.is_some() { page.set_native_image_dimensions(*node, sizes.get(node).copied()); }
+                    }
+                    for (node, success) in outcomes {
+                        if signal.is_cancelled() { return ResourceResult::Retired; }
+                        if page.initial_image_current(node) {
+                            page.finish_image_event(&mut doc.document, &mut doc.forms, node, success);
+                        }
+                    }
+                    current.retain(|(node, _)| page.initial_image_current(*node));
+                }
+                ResourceResult::Images { current, events: update.events, parser: true }
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Broker {
+    queued: VecDeque<(Origin, Delivery)>,
+    prepared: Option<(Origin, Box<ResourceCommand>)>,
+    active: Option<Ticket>,
+}
+
+impl App {
+    pub(super) fn native_resources_pending(&self) -> bool {
+        self.native_resources.active.is_some() || self.native_resources.prepared.is_some() || !self.native_resources.queued.is_empty()
+    }
+
+    pub(super) fn retire_native_resources(&mut self) { self.native_resources = Broker::default(); }
+
+    pub(super) fn resume_native_resources(&mut self, source: Origin, restored: Origin) {
+        // Admission drained every submitted source ticket. Only unsent payloads
+        // of this exact restored owner can survive a rejected replacement.
+        if let Some((owner, _)) = self.native_resources.prepared.as_mut() {
+            if *owner == source { *owner = restored; }
+        }
+        for (owner, _) in &mut self.native_resources.queued {
+            if *owner == source { *owner = restored; }
+        }
+    }
+
+    pub(super) fn enqueue_native_resource(&mut self, delivery: Delivery) {
+        let Some(origin) = self.native_page_origin().filter(|o| o.document == self.script_epoch) else { return; };
+        if self.native_resources.queued.try_reserve(1).is_err() {
+            self.stop_loading();
+            self.error("Could not reserve the document resource delivery.".into());
+            return;
+        }
+        self.native_resources.queued.push_back((origin, delivery));
+        (self.wake)();
+    }
+
+    pub(super) fn poll_native_resources(&mut self) -> bool {
+        // A successful committed resume rebinds unsent deliveries only when its
+        // exact acknowledgement arrives. Do not discard the old owner's queue
+        // merely because the reserved successor generation already exists.
+        if !self.native_page.resources_may_dispatch() { return false; }
+        if self.native_resources.active.is_some() { return false; }
+        let (origin, command) = if let Some(ready) = self.native_resources.prepared.take() { ready } else {
+            let Some((origin, delivery)) = self.native_resources.queued.pop_front() else { return false };
+            if self.native_page_origin() != Some(origin) || origin.document != self.script_epoch { return true; }
+            let command = match delivery {
+                Delivery::Stylesheet(request, result) => ResourceCommand::Stylesheet(request, result, self.styles.clone()),
+                Delivery::Image(request, result) => ResourceCommand::Image(request, result, self.image_budget_snapshot()),
+                Delivery::Initial(update) => ResourceCommand::Initial(update, self.image_budget_snapshot()),
+            };
+            (origin, Box::new(command))
+        };
+        if self.native_page_origin() != Some(origin) || origin.document != self.script_epoch { return true; }
+        match self.try_native_page_command(Command::Resource(origin, command)) {
+            Ok(ticket) => self.native_resources.active = Some(ticket),
+            Err((Refusal::Busy, Command::Resource(_, command))) => {
+                self.native_resources.prepared = Some((origin, command));
+                return false;
+            }
+            Err((Refusal::Stopped | Refusal::Stale, _)) => {},
+            Err((reason, _)) => self.error(format!("Cannot deliver the document resource: {reason:?}")),
+        }
+        true
+    }
+
+    pub(super) fn accept_native_resource(&mut self, ticket: Ticket, result: ResourceResult) {
+        if self.native_resources.active != Some(ticket) { return; }
+        self.native_resources.active = None;
+        if self.native_page_origin() != Some(ticket.origin) || self.script_epoch != ticket.origin.document { return; }
+        match result {
+            ResourceResult::Stylesheet { request, source, removed } => {
+                for node in removed { self.styles.remove(&node); self.style_bases.remove(&node); }
+                if !request.cancel.load(std::sync::atomic::Ordering::Acquire) {
+                    if let Some((source, base)) = source { self.styles.insert(request.node, source); self.style_bases.insert(request.node, base); }
+                }
+            }
+            ResourceResult::Images { current, events, parser } => {
+                self.events.extend(events);
+                for (node, asset) in current {
+                    if let Some(asset) = asset {
+                        self.animations.remove(&node);
+                        self.images.insert(node, asset.bitmap);
+                        if !parser { self.image_densities.insert(node, 1.0); }
+                        if let Some(animation) = asset.animation { self.install_animations(HashMap::from([(node, animation)])); }
+                        if let Some(notice) = asset.notice { self.events.push(format!("IMAGE node {node}: {notice}")); }
+                    } else if !parser {
+                        self.images.remove(&node);
+                        self.animations.remove(&node);
+                        self.image_densities.remove(&node);
+                    }
+                }
+            }
+            ResourceResult::Retired => {},
+        }
+        self.request_native_presentation();
+        self.collect_native_page_effects();
+    }
+}

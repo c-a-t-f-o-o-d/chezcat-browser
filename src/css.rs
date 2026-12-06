@@ -5,7 +5,7 @@ use std::time::Instant;
 mod stylesheet_cache;
 #[path="css_rule_candidates.rs"]
 mod rule_candidates;
-pub(crate) use stylesheet_cache::StylesheetCache;
+pub(crate) use stylesheet_cache::{PreparedStylesheetCache, StylesheetCache};
 
 #[path="css_media.rs"]
 mod media;
@@ -433,7 +433,7 @@ pub struct Style {
     pub overflow: Overflow,
     pub visible:bool,
     pub pointer_events:bool,
-    pub(crate) z_index:Option<std::rc::Rc<z_index::Value>>,
+    pub(crate) z_index:Option<std::sync::Arc<z_index::Value>>,
     pub(crate) order: order::Value,
     /// Physical offsets: top, right, bottom, left.
     pub inset: [Length; 4],

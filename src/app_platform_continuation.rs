@@ -37,6 +37,22 @@ impl EditorState {
 struct ControlState {
     owner:Option<usize>,kind:Kind,password:bool,name:String,disabled:bool,readonly:bool,max_length:usize,
 }
+impl ControlState {
+    fn capture(control:&crate::forms::Control)->Self {
+        Self{owner:control.owner,kind:control.kind,password:control.password,name:control.name.clone(),
+            disabled:control.disabled,readonly:control.readonly,max_length:control.max_length}
+    }
+}
+pub(super) struct NativeEditorStamp(EditorState,ControlState);
+impl NativeEditorStamp {
+    pub(super) fn capture(control:&crate::forms::Control)->Self{
+        Self(EditorState::capture(&control.value),ControlState::capture(control))
+    }
+    pub(super) fn matches(&self,control:&crate::forms::Control)->bool{
+        self.0.chars==control.value.chars && self.0.cursor==control.value.cursor && self.0.anchor==control.value.anchor
+            && self.1==ControlState::capture(control)
+    }
+}
 #[derive(Clone, PartialEq, Eq)]
 enum Target {
     Main {focus:Focus,editor:EditorState,control:Option<ControlState>},
@@ -53,12 +69,13 @@ struct Context {
 }
 #[derive(Clone, Copy)]
 enum Origin { Main, Inspector }
-struct Continuation {scope:Rc<()>,context:Context,target:Option<Target>,origin:Origin}
+struct Continuation {scope:Rc<()>,context:Context,target:Option<Target>,origin:Origin,native:Option<page_input::InputId>}
 
 impl App {
     /// Invalidate on a real logical activation/input/navigation change, never
     /// merely because an owned native dialog temporarily takes OS focus.
     pub fn invalidate_platform_requests(&mut self) {
+        self.revoke_native_password_fill();
         self.platform_request_scope=Rc::new(());
     }
 
@@ -100,8 +117,7 @@ impl App {
                 if !matches!(control.kind,Kind::Text|Kind::TextArea) || editable&&!control.editable()
                     || self.document.nodes.get(node).is_none()
                     || !self.page.controls.iter().any(|rect|rect.node==node) {return None;}
-                (&control.value,Some(ControlState {owner:control.owner,kind:control.kind,password:control.password,name:control.name.clone(),
-                    disabled:control.disabled,readonly:control.readonly,max_length:control.max_length}))
+                (&control.value,Some(ControlState::capture(control)))
             },
             _=>return None,
         };
@@ -128,9 +144,15 @@ impl App {
                 };
                 !text.is_empty()&&selected.as_ref()==Some(text)
             }else{!needs_editor||target.is_some()};
-            valid.then(||Continuation {scope:self.platform_request_scope.clone(),context:self.platform_context(),target,origin})
+            valid.then(||Continuation {scope:self.platform_request_scope.clone(),context:self.platform_context(),target,origin,native:None})
         }else{None};
         PlatformRequest {action,continuation}
+    }
+    pub(super) fn worker_clipboard_request(&mut self,id:page_input::InputId,action:PlatformAction)->PlatformRequest{
+        let continuation=matches!(&action,PlatformAction::Cut(_)|PlatformAction::Paste).then(||Continuation{
+            scope:self.platform_request_scope.clone(),context:self.platform_context(),target:None,origin:Origin::Main,native:Some(id)
+        });
+        PlatformRequest{action,continuation}
     }
 
     /// Called only after the native shell re-resolves the captured full TabId.
@@ -154,10 +176,13 @@ impl App {
             |(PlatformAction::AuthenticatePassword {..},PlatformCompletion::PasswordAuthenticated));
         if !matching || !Rc::ptr_eq(&continuation.scope,&self.platform_request_scope)
             || continuation.context!=self.platform_context()
-            || !password&&continuation.target!=self.platform_editor_target(continuation.origin,matches!(&request.action,PlatformAction::Cut(_)|PlatformAction::Paste)) {
+            || continuation.native.is_none() && !password&&continuation.target!=self.platform_editor_target(continuation.origin,matches!(&request.action,PlatformAction::Cut(_)|PlatformAction::Paste)) {
             return None;
         }
         self.invalidate_platform_requests();
+        if let Some(id)=continuation.native{
+            return self.complete_worker_clipboard(id,result).then_some(PlatformAction::None);
+        }
         match (request.action,result,continuation.origin) {
             (PlatformAction::Cut(text),PlatformCompletion::CutWritten,Origin::Main)=>self.cut_copied(&text),
             (PlatformAction::Cut(text),PlatformCompletion::CutWritten,Origin::Inspector)=>self.inspector_cut_copied(&text),

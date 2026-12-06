@@ -363,6 +363,7 @@ impl Page {
     pub fn take_media_selection(&mut self) -> Option<crate::embedded_video::Selection> {
         self.state.media_changes.ready.take()
     }
+    pub(crate) fn has_ready_media_selection(&self) -> bool { self.state.media_changes.ready.is_some() }
     pub fn has_media_selection(&self) -> bool {
         self.state.media_changes.pending.is_some() || self.state.media_changes.ready.is_some()
     }

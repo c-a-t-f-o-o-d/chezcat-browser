@@ -41,6 +41,17 @@ pub(super) struct HistoryState {
     pub pending: bool,
 }
 impl Page {
+    pub(crate) fn bound_session_history(&self) -> Option<&session_history::Shared> {
+        self.state.history.active.as_ref()
+    }
+
+    /// Credentials are bound to the live realm's URL, document base and scroll.
+    pub(crate) fn password_fill_context_matches(&self, current: &Location, base: &Location, scroll: i32) -> bool {
+        self.state.location.as_ref().is_some_and(|location| &location.source == current)
+            && self.state.dynamic.base.as_ref() == Some(base)
+            && self.state.geometry.as_ref().is_some_and(|geometry| geometry.device_scroll_y() == scroll)
+            && !self.has_navigation_request()
+    }
     pub(crate) fn attach_session_history(
         &mut self,
         history: session_history::Shared,
@@ -53,6 +64,24 @@ impl Page {
     }
     pub fn take_history_change(&mut self) -> bool {
         std::mem::take(&mut self.state.history.pending)
+    }
+
+    pub(crate) fn apply_traversed_location(&mut self, location: &crate::navigation::Location, scroll: i32) {
+        self.set_location(location);
+        if self.state.history.document_base { self.set_resource_base(location); }
+        self.set_geometry_scroll(scroll);
+        self.state.history.pending = false;
+    }
+
+    pub(crate) fn history_presentation(
+        &self,
+        document: u64,
+    ) -> Result<Option<session_history::HistoryPresentation>, String> {
+        let history = &self.state.history;
+        if history.document != document { return Ok(None); }
+        let Some(active) = &history.active else { return Ok(None); };
+        let stack = active.try_borrow().map_err(|_| "Session history is busy.")?;
+        Ok(stack.presentation(document))
     }
     #[cfg(test)]
     pub fn set_history_context(&mut self, data: HistoryData, document_base: bool, length: usize) {
@@ -223,6 +252,77 @@ impl Bridge<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transferred_stack_retains_synchronous_script_history_and_returns_after_the_last_realm() {
+        use std::sync::mpsc::{sync_channel, TryRecvError};
+        use std::time::Duration;
+
+        let location = crate::navigation::address("https://history.test/initial", &Location::home()).unwrap();
+        let mut stack = session_history::Stack::new(session_history::BYTE_ALLOWANCE);
+        stack.update(Entry {
+            location: location.clone(), scroll: 14, request: crate::http::Request::Get,
+            document: 7, data: HistoryData::Null,
+        }, false).unwrap();
+        let shared = session_history::Shared::from_stack(stack);
+        let alias = shared.clone();
+        let shared = shared.try_into_stack().err().expect("a live alias retains its stack");
+        drop(alias);
+        let stack = shared.try_into_stack().ok().unwrap();
+
+        let (show, shown) = sync_channel(1);
+        let (queue, requests) = sync_channel(1);
+        let (resume, paused) = sync_channel(1);
+        let (return_stack, returned) = sync_channel(1);
+        let watchdog = Duration::from_secs(10);
+        let worker = std::thread::spawn(move || {
+            let history = session_history::Shared::from_stack_with_return(stack, move |stack| {
+                let _ = return_stack.try_send(stack);
+            });
+            let mut doc = crate::html::parse("<title>Initial</title>");
+            doc.scripting_enabled = true;
+            let mut forms = Forms::new(&doc);
+            let mut page = Page::for_test();
+            page.set_location(&location);
+            page.set_resource_base(&location);
+            page.attach_session_history(history.clone(), 7, true);
+            let script = Script { node: 0, label: "worker history".into(), source: r#"
+                history.pushState(41, '', '#first');
+                if (history.length !== 2 || history.state !== 41) throw 'push was not synchronous';
+                history.replaceState(42, '', '#final');
+                if (history.length !== 2 || history.state !== 42) throw 'replace was not synchronous';
+                document.title = 'updated';
+            "#.into() };
+            assert_eq!(page.start(&mut doc, &mut forms, &[script]).errors, 0);
+            assert_eq!(doc.title, "updated");
+            assert!(page.history_presentation(8).unwrap().is_none());
+            let presentation = page.history_presentation(7).unwrap().unwrap();
+            let controls = presentation.controls;
+            show.send(presentation).unwrap();
+
+            // The browser can enqueue its selection while this owner is occupied.
+            paused.recv_timeout(watchdog).unwrap();
+            let selection = requests.recv_timeout(watchdog).unwrap();
+            let target = history.borrow().traversal_target(selection, controls).unwrap().unwrap();
+            assert!(target.is_same_document(7, &location));
+            assert_eq!((target.index, target.location), (0, location));
+            let history = history.try_into_stack().err().expect("a return destination is already registered");
+            drop(history);
+            // The realm is now the sole history owner.
+            assert!(page.history_presentation(7).unwrap().is_some());
+        });
+        let presentation = shown.recv_timeout(watchdog).unwrap();
+        assert_eq!(presentation.address, "https://history.test/initial#final");
+        queue.try_send(presentation.controls.select(-1).unwrap()).unwrap();
+        assert!(matches!(returned.try_recv(), Err(TryRecvError::Empty)));
+        resume.try_send(()).unwrap();
+        worker.join().unwrap();
+        let stack = returned.recv_timeout(watchdog).unwrap();
+        assert_eq!((stack.len(), stack.index()), (2, 1));
+        assert!(matches!(stack.current().unwrap().data, HistoryData::Number(42.0)));
+        assert!(matches!(returned.try_recv(), Err(TryRecvError::Disconnected)));
+    }
+
     #[test]
     fn history_owned_storage_and_unsupported_data_preserve_current_and_recover() {
         let mut doc = crate::html::parse("<html><body><p>History data fixture</p></body></html>");

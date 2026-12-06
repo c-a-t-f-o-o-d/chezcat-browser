@@ -54,6 +54,17 @@ fn first(session: &Session) -> (WindowId, TabId) {
     let window = session.window_ids().next().unwrap();
     (window, session.active(window).unwrap().unwrap())
 }
+
+impl App {
+    /// A successful admission names the target tab before its page is loaded.
+    /// Check both the document on its owner and the frame accepted by that tab.
+    pub(in crate::app::session) fn test_assert_loaded_link_title(&mut self, expected: &str) {
+        self.test_wait_for_native_page();
+        let frame = self.native_page_frame().expect("The admitted tab must present its loaded document");
+        assert_eq!(frame.title, expected);
+        assert_eq!(self.test_page_read(|document, _, _| document.title.clone()), expected);
+    }
+}
 fn node(app: &App, id: &str) -> usize {
     (0..app.document.nodes.len()).find(|&n| app.document.attr(n, "id") == Some(id)).unwrap()
 }
@@ -187,8 +198,8 @@ fn session_link_background_publishes_unselected_owner_without_touching_source_st
     assert_eq!(session.active(window).unwrap(), Some(source));
     assert_eq!(session.window_tabs(window).unwrap(), &[source, admission.tab]);
     same(&session, source, &before);
+    session.with_tab(admission.tab, |app| app.test_assert_loaded_link_title("Destination 🦉")).unwrap();
     session.observe_tab(admission.tab, |app| {
-        assert_eq!(app.document.title, "Destination 🦉");
         assert!(app.owned_downloads.is_none() && app.owned_history.is_none());
         assert!(Arc::ptr_eq(&app.cookies, &session.cookies));
         assert!(Arc::ptr_eq(&app.trust, &session.trust));
@@ -221,8 +232,8 @@ fn session_link_foreground_selects_new_tab_and_new_window_selects_only_its_own_f
         let admission = session.open_link(window, source, accepted, disposition).unwrap();
         assert_eq!(admission.disposition, disposition);
         assert_eq!(session.active(admission.window).unwrap(), Some(admission.tab));
+        session.with_tab(admission.tab, |app| app.test_assert_loaded_link_title("Destination 🦉")).unwrap();
         session.observe_tab(admission.tab, |app| {
-            assert_eq!(app.document.title, "Destination 🦉");
             assert_eq!((app.width, app.height), before.state.size);
         }).unwrap();
         if disposition == LinkDisposition::ForegroundTab {
@@ -259,7 +270,7 @@ fn session_link_current_uses_existing_owner_even_when_creation_caps_and_ids_are_
     assert_eq!(admission, LinkAdmission { window, tab: source, disposition: LinkDisposition::Current });
     assert_eq!((session.tab_count(), session.window_count()), (1, 1));
     assert_eq!((session.next_tab, session.next_window), (u64::MAX, u64::MAX));
-    session.observe_tab(source, |app| assert_eq!(app.document.title, "Destination 🦉")).unwrap();
+    session.with_tab(source, |app| app.test_assert_loaded_link_title("Destination 🦉")).unwrap();
 }
 
 #[test]
@@ -381,10 +392,10 @@ fn session_link_file_target_retains_exact_resolved_base_and_original_content_roo
     }).unwrap();
     let accepted = target(&mut session, source);
     let admission = session.open_link(window, source, accepted, LinkDisposition::BackgroundTab).unwrap();
+    session.with_tab(admission.tab, |app| app.test_assert_loaded_link_title("Destination 🦉")).unwrap();
     session.observe_tab(admission.tab, |app| {
         assert_eq!(app.location, expected);
         assert_eq!(app.location.root, root);
-        assert_eq!(app.document.title, "Destination 🦉");
         assert!(navigation::resolve("../../outside.html", &app.base_location).is_err(), "New owner silently granted a wider explicit file root");
     }).unwrap();
 }

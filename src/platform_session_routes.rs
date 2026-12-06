@@ -157,11 +157,11 @@ pub(crate) struct InputOwner {
     pub tab: TabId,
     pub inspector: bool,
 }
-#[derive(Clone, Copy)]
 struct TextRoute {
     hwnd: usize,
     scan: usize,
     owner: InputOwner,
+    translation: Option<crate::app::page_input::Translation>,
 }
 pub(super) struct InputRoutes {
     text: std::collections::VecDeque<TextRoute>,
@@ -175,6 +175,10 @@ impl InputRoutes {
         }
     }
     pub(super) fn translated(&mut self, hwnd: usize, lparam: isize, owner: InputOwner) {
+        self.translated_for_page(hwnd, lparam, owner, None);
+    }
+    pub(super) fn translated_for_page(&mut self, hwnd: usize, lparam: isize, owner: InputOwner,
+        translation: Option<crate::app::page_input::Translation>) {
         if self.text.len() == 128 {
             self.text.pop_front();
         }
@@ -182,7 +186,19 @@ impl InputRoutes {
             hwnd,
             scan: (lparam as usize >> 16) & 0x1ff,
             owner,
+            translation,
         });
+    }
+    pub(super) fn page_text(&mut self, hwnd: usize, lparam: isize, unit: u16)
+        -> Option<Option<(InputOwner,crate::app::page_input::InputId)>> {
+        let scan = (lparam as usize >> 16) & 0x1ff;
+        let index = self.text.iter().position(|r| r.hwnd == hwnd && r.scan == scan && r.translation.is_some())?;
+        let route = &mut self.text[index];
+        let translation = route.translation.as_mut()?;
+        let matches = translation.units.pop_front() == Some(unit);
+        let destination = (route.owner, translation.key);
+        if !matches || translation.units.is_empty() { self.text.remove(index); }
+        Some(matches.then_some(destination))
     }
     pub(super) fn text(&self, hwnd: usize, lparam: isize) -> Option<InputOwner> {
         let scan = (lparam as usize >> 16) & 0x1ff;
@@ -275,6 +291,24 @@ mod tests {
         assert!(r.key_up(4, 65).is_none());
         r.forget(4);
         assert!(r.text(4, 0x1e0001).is_none());
+    }
+    #[test]
+    fn native_page_translated_units_are_matched_fifo_and_surrogate_halves_keep_one_key(){
+        let (_session,window,tab)=owners();
+        let owner=InputOwner{window,tab,inspector:false};
+        let origin=crate::app::page_worker::Origin{tab,document:7,generation:2};
+        let ticket=|sequence|crate::app::page_input::InputId{origin,sequence};
+        let mut routes=InputRoutes::new();
+        for (sequence,text) in [(1,"a"),(2,"A"),(3,"𐐷")] {
+            routes.translated_for_page(9,0x1e0001,owner,Some(crate::app::page_input::Translation{
+                key:ticket(sequence),units:text.encode_utf16().collect()}));
+        }
+        assert_eq!(routes.page_text(9,0x1e0001,97),Some(Some((owner,ticket(1)))));
+        assert_eq!(routes.page_text(9,0x1e0001,65),Some(Some((owner,ticket(2)))));
+        for unit in "𐐷".encode_utf16() {
+            assert_eq!(routes.page_text(9,0x1e0001,unit),Some(Some((owner,ticket(3)))));
+        }
+        assert!(routes.page_text(9,0x1e0001,97).is_none());
     }
     #[test]
     fn shutdown_routes_refuse_before_any_native_handle_is_destroyed() {

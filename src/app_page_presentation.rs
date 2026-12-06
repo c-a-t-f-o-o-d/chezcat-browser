@@ -1,0 +1,962 @@
+//! Document-owner rendering. The shell supplies its viewport and admitted paint
+//! resources. The live document, forms and canvas pixels stay on their owning thread.
+use super::document_paint::DocumentPainter;
+use super::page_document::PageDocument;
+use super::*;
+use crate::javascript::ExecutionInterrupt;
+use crate::paint::ClipRect;
+use std::borrow::Cow;
+use std::collections::HashSet;
+use std::sync::Arc;
+
+type Images = HashMap<usize, Arc<Bitmap>>;
+
+#[path = "app_page_find.rs"]
+pub(super) mod find;
+
+pub(super) enum AlternatePage {
+    Source(String),
+    Resources {
+        trust: String,
+        failed: String,
+        location: String,
+        origin: String,
+        events: String,
+    },
+}
+
+impl AlternatePage {
+    pub(super) fn markup(&self, scripting: &str) -> String {
+        match self {
+            Self::Source(raw) => format!("<title>Page source</title><style>body {{ margin: 24px; }} pre {{ font-size: 14px; white-space: pre-wrap; }}</style><body><h1>Page source</h1><p>Ctrl+U returns to the page. Ctrl+F searches this view.</p><pre>{}</pre></body>", escape(raw)),
+            Self::Resources { trust, failed, location, origin, events } => format!(
+                "<title>Resource activity</title><style>body {{ margin: 24px; }} pre {{ font-size: 14px; white-space: pre-wrap; }}</style><body><h1>Resource activity</h1><p>Ctrl+I returns to the page. The document list belongs to the page still displayed.</p><pre>TRUST FILE: {}\n\nLAST FAILED NAVIGATION: {}\n\nDOCUMENT: {}\nCONTENT ROOT / ORIGIN: {}\n\n{}</pre><h2>JavaScript</h2><pre>{}</pre><p>Ctrl+J toggles scripting and reloads the page. The first language and DOM subset is limited; unsupported syntax and APIs are reported above.</p></body>", escape(trust), escape(failed), escape(location),
+                escape(origin), escape(events), escape(scripting)),
+        }
+    }
+}
+
+impl App {
+    pub(super) fn alternate_input(&self, view: View) -> Option<AlternatePage> {
+        match view {
+            View::Page => None,
+            View::Source => Some(AlternatePage::Source(self.raw.clone())),
+            View::Resources => Some(AlternatePage::Resources {
+                trust: self.trust.description().into(),
+                failed: self
+                    .last_failed_navigation
+                    .clone()
+                    .unwrap_or_else(|| "None".into()),
+                location: self.location.display(),
+                origin: self
+                    .location
+                    .root
+                    .as_ref()
+                    .map(|p| p.display().to_string())
+                    .or_else(|| {
+                        self.location.url.as_ref().map(|u| {
+                            format!(
+                                "{}://{}",
+                                if u.secure { "https" } else { "http" },
+                                u.host_header()
+                            )
+                        })
+                    })
+                    .unwrap_or_else(|| "bundled".into()),
+                events: format!(
+                    "{}\n{}",
+                    self.events.join("\n\n"),
+                    self.opacity_paint_report()
+                ),
+            }),
+        }
+    }
+}
+
+struct RasterInputs<'a> {
+    width: i32,
+    height: i32,
+    top: i32,
+    bottom: i32,
+    scroll: i32,
+    focus: Focus,
+    view: View,
+    selection: Option<Selection>,
+    popup: Option<SelectPopup>,
+    images: Cow<'a, Images>,
+    backgrounds: Cow<'a, Images>,
+    dark: bool,
+    retired: bool,
+    retirement: Option<Arc<std::sync::atomic::AtomicBool>>,
+    bar: Option<media_ui::EmbeddedBar>,
+}
+
+impl<'a> RasterInputs<'a> {
+    fn from_app(app: &'a App) -> Self {
+        Self {
+            width: app.width,
+            height: app.height,
+            top: app.content_top(),
+            bottom: app.content_bottom(),
+            scroll: app.scroll,
+            focus: app.focus,
+            view: app.view,
+            selection: app.selection,
+            popup: app.select_popup,
+            images: Cow::Borrowed(&app.images),
+            backgrounds: Cow::Borrowed(&app.backgrounds),
+            dark: app.profile.data().settings.dark_pages,
+            retired: app.embedded_video_retired(),
+            retirement: app.embedded_retirement_signal(),
+            bar: app.embedded_bar(),
+        }
+    }
+
+    fn into_owned(self) -> RasterInputs<'static> {
+        RasterInputs {
+            width: self.width,
+            height: self.height,
+            top: self.top,
+            bottom: self.bottom,
+            scroll: self.scroll,
+            focus: self.focus,
+            view: self.view,
+            selection: self.selection,
+            popup: self.popup,
+            images: Cow::Owned(self.images.into_owned()),
+            backgrounds: Cow::Owned(self.backgrounds.into_owned()),
+            dark: self.dark,
+            retired: self.retired,
+            retirement: self.retirement,
+            bar: self.bar,
+        }
+    }
+
+    fn paint(
+        &self,
+        document: &Document,
+        forms: &Forms,
+        scripting: Option<&crate::scripting::Page>,
+        page: &layout::ViewportLayout,
+        scroll: i32,
+        links: &HashMap<usize, u32>,
+        images: &Images,
+        backgrounds: &Images,
+        matches: &[Selection],
+        match_index: usize,
+        interrupt: Option<&ExecutionInterrupt>,
+    ) -> Option<DocumentPaint> {
+        let focus = if interrupt.is_some() && self.focus == Focus::Page {
+            document
+                .native_focus
+                .get()
+                .map_or(self.focus, Focus::Control)
+        } else {
+            self.focus
+        };
+        let retired = self.retired || self.retirement.as_ref().is_some_and(|signal| signal.load(std::sync::atomic::Ordering::Relaxed));
+        let painter = DocumentPainter {
+            document,
+            forms,
+            scripting,
+            page,
+            images,
+            backgrounds,
+            width: self.width,
+            height: self.height,
+            top: self.top,
+            bottom: self.bottom,
+            scroll,
+            focus,
+            view: self.view,
+            selection: self.selection,
+            matches,
+            match_index,
+            video_retired: retired,
+            background_color: &|color| appearance::background_color(self.dark, color),
+            text_color: &|run| appearance::text_color(self.dark, links, run),
+        };
+        let mut paint = painter.paint(
+            |canvas, node, rect| {
+                if let Some(bar) = self.bar.as_ref().filter(|_| !retired) {
+                    bar.draw(canvas, document, node, rect);
+                }
+            },
+            interrupt,
+        )?;
+        let canvas = &mut paint.canvas;
+        if paint.refused {
+            canvas.set_clip(Some(ClipRect::new(
+                0,
+                self.top,
+                self.width,
+                self.bottom - self.top,
+            )));
+            canvas.text(
+                16,
+                self.top + 16,
+                "Page painting unavailable.",
+                1,
+                ui::ERROR,
+            );
+            canvas.text(
+                16,
+                self.top + 34,
+                "Rendering work or memory limit. Ctrl+I shows details.",
+                1,
+                ui::INK,
+            );
+            canvas.set_clip(None);
+        } else {
+            if page.height > (self.bottom - self.top).max(1) {
+                let (y, thumb, track) = scrollbar(self.top, self.bottom, page.height, scroll);
+                canvas.fill_rect(self.width - 12, self.top, 12, track, ui::SURFACE);
+                ui::rounded_rect(canvas, (self.width - 9, y, 6, thumb), 3.0, ui::MUTED);
+            }
+            PopupSurface {
+                document,
+                forms,
+                page,
+                top: self.top,
+                bottom: self.bottom,
+                width: self.width,
+                scroll,
+                focus,
+                view: self.view,
+                select_popup: self.popup,
+            }
+            .draw(canvas);
+        }
+        Some(paint)
+    }
+}
+
+pub(super) fn scrollbar(top: i32, bottom: i32, page_height: i32, scroll: i32) -> (i32, i32, i32) {
+    let track = (bottom - top).max(1);
+    let thumb = ((i64::from(track) * i64::from(track) / i64::from(page_height.max(1))) as i32)
+        .clamp(24.min(track), track);
+    let y = top
+        + (i64::from(track - thumb) * i64::from(scroll) / i64::from((page_height - track).max(1)))
+            as i32;
+    (y, thumb, track)
+}
+
+pub(super) struct PopupSurface<'a> {
+    document: &'a Document,
+    forms: &'a Forms,
+    page: &'a layout::ViewportLayout,
+    top: i32,
+    bottom: i32,
+    width: i32,
+    scroll: i32,
+    view: View,
+    focus: Focus,
+    select_popup: Option<SelectPopup>,
+}
+
+impl<'a> PopupSurface<'a> {
+    pub(super) fn from_app(app: &'a App) -> Self {
+        Self {
+            document: &app.document,
+            forms: &app.forms,
+            page: &app.page,
+            top: app.content_top(),
+            bottom: app.content_bottom(),
+            width: app.width,
+            scroll: app.scroll,
+            view: app.view,
+            focus: app.focus,
+            select_popup: app.select_popup,
+        }
+    }
+
+    pub(super) fn bounds(&self) -> Option<SelectPopupBox> {
+        let popup = self.select_popup?;
+        if self.view != View::Page || self.focus != Focus::Control(popup.node) {
+            return None;
+        }
+        let control = self.forms.controls.get(&popup.node)?;
+        if control.disabled {
+            return None;
+        }
+        let state = control.select.as_ref()?;
+        if state.rows.is_empty() {
+            return None;
+        }
+        let rect = self
+            .page
+            .controls
+            .iter()
+            .find(|rect| rect.node == popup.node)?;
+        let row_height = rect
+            .text_font
+            .as_ref()
+            .map_or((GLYPH_HEIGHT + 6) * rect.scale, |font| font.height() + 12);
+        let top = self.top;
+        let bottom = self.bottom;
+        if bottom <= top {
+            return None;
+        }
+        let raw_top = rect.y + top - self.scroll;
+        let control_top = raw_top.clamp(top, bottom);
+        let control_bottom = raw_top.saturating_add(rect.height).clamp(top, bottom);
+        let above = (control_top - top)
+            .max(0)
+            .min((self.bottom - self.top).max(1));
+        let below = (bottom - control_bottom)
+            .max(0)
+            .min((self.bottom - self.top).max(1));
+        let wanted = (state.rows.len().min(12) as i32 * row_height) + 2;
+        let upward = below < wanted && above > below;
+        let space = if upward { above } else { below };
+        let visible = ((space - 2).max(0) / row_height).min(12) as usize;
+        let visible = visible.min(state.rows.len());
+        if visible == 0 {
+            return None;
+        }
+        let widest = state
+            .rows
+            .iter()
+            .map(|row| match row {
+                SelectRow::Group { label, .. } => label.chars().count(),
+                SelectRow::Option(index) => {
+                    state.options[*index].label.chars().count()
+                        + usize::from(state.options[*index].group.is_some()) * 2
+                }
+            })
+            .max()
+            .unwrap_or(0)
+            .min(256) as i32;
+        let widest = rect
+            .text_font
+            .as_ref()
+            .map_or(widest * GLYPH_ADVANCE * rect.scale, |font| {
+                state
+                    .rows
+                    .iter()
+                    .map(|row| match row {
+                        SelectRow::Group { label, .. } => {
+                            font.measure(&label.chars().take(256).collect::<String>())
+                        }
+                        SelectRow::Option(index) => {
+                            let option = &state.options[*index];
+                            font.measure(&option.label.chars().take(256).collect::<String>())
+                                + if option.group.is_some() {
+                                    font.measure("  ")
+                                } else {
+                                    0
+                                }
+                        }
+                    })
+                    .max()
+                    .unwrap_or(0)
+            });
+        let width = (widest + 28).max(rect.width).min((self.width - 8).max(1));
+        let height = visible as i32 * row_height + 2;
+        let x = rect.x.clamp(0, (self.width - width).max(0));
+        let y = if upward {
+            control_top - height
+        } else {
+            control_bottom
+        };
+        Some(SelectPopupBox {
+            x,
+            y,
+            width,
+            height,
+            row_height,
+            visible,
+            scale: rect.scale,
+        })
+    }
+
+    pub(super) fn draw(&self, canvas: &mut Canvas) {
+        let (Some(popup), Some(bounds)) = (self.select_popup, self.bounds()) else {
+            return;
+        };
+        let state = self.forms.controls[&popup.node].select.as_ref().unwrap();
+        let font = self
+            .page
+            .controls
+            .iter()
+            .find(|rect| rect.node == popup.node)
+            .and_then(|rect| rect.text_font.as_ref());
+        canvas.set_clip(Some(crate::paint::ClipRect::new(
+            0,
+            self.top,
+            self.width,
+            (self.bottom - self.top).max(1),
+        )));
+        canvas.fill_rect(bounds.x, bounds.y, bounds.width, bounds.height, 0x526d80);
+        canvas.fill_rect(
+            bounds.x + 1,
+            bounds.y + 1,
+            bounds.width - 2,
+            bounds.height - 2,
+            0xffffff,
+        );
+        for (visible, row) in state
+            .rows
+            .iter()
+            .enumerate()
+            .skip(popup.first)
+            .take(bounds.visible)
+        {
+            let y = bounds.y + 1 + (visible - popup.first) as i32 * bounds.row_height;
+            let (label, disabled, grouped) = match row {
+                SelectRow::Group { node, label } => {
+                    canvas.fill_rect(
+                        bounds.x + 1,
+                        y,
+                        bounds.width - 2,
+                        bounds.row_height,
+                        0xe7edf1,
+                    );
+                    (
+                        label.as_str(),
+                        self.document.attr(*node, "disabled").is_some(),
+                        false,
+                    )
+                }
+                SelectRow::Option(index) => {
+                    let option = &state.options[*index];
+                    if popup.highlighted == Some(visible) && !option.disabled {
+                        canvas.fill_rect(
+                            bounds.x + 1,
+                            y,
+                            bounds.width - 2,
+                            bounds.row_height,
+                            0xc4e2f5,
+                        );
+                    }
+                    (
+                        option.label.as_str(),
+                        option.disabled,
+                        option.group.is_some(),
+                    )
+                }
+            };
+            if let Some(font) = font {
+                let indent = if grouped { font.measure("  ") } else { 0 };
+                let label = font.fit(label, (bounds.width - 20 - indent).max(0));
+                let shape = font.shape(&label);
+                shape.draw(
+                    canvas,
+                    bounds.x + 7 + indent,
+                    y + (bounds.row_height - shape.height()) / 2,
+                    if disabled { 0x89929a } else { 0x26364a },
+                );
+                continue;
+            }
+            let indent = if grouped {
+                2 * GLYPH_ADVANCE * bounds.scale
+            } else {
+                0
+            };
+            let cells =
+                ((bounds.width - 20 - indent) / (GLYPH_ADVANCE * bounds.scale)).max(0) as usize;
+            canvas.text(
+                bounds.x + 7 + indent,
+                y + (bounds.row_height - GLYPH_HEIGHT * bounds.scale) / 2,
+                &fit_text(label, cells),
+                bounds.scale,
+                if disabled { 0x89929a } else { 0x26364a },
+            );
+        }
+        if state.rows.len() > bounds.visible && bounds.width >= 12 {
+            let track = bounds.height - 4;
+            let thumb = (track * bounds.visible as i32 / state.rows.len() as i32).max(4);
+            let offset = (track - thumb) * popup.first as i32
+                / state.rows.len().saturating_sub(bounds.visible).max(1) as i32;
+            canvas.fill_rect(
+                bounds.x + bounds.width - 6,
+                bounds.y + 2,
+                4,
+                track,
+                0xe7edf1,
+            );
+            canvas.fill_rect(
+                bounds.x + bounds.width - 6,
+                bounds.y + 2 + offset,
+                4,
+                thumb,
+                0x849aaa,
+            );
+        }
+        canvas.set_clip(None);
+    }
+}
+
+/// One shell presentation revision covers input, resource state and viewport changes.
+pub(crate) struct ViewportRequest {
+    password_location: Location,
+    password_base: Location,
+    password_verification: bool,
+    resolved_scroll: std::cell::Cell<Option<i32>>,
+    document_scroll: std::cell::Cell<i32>,
+    find: find::FindRequest,
+    media_node: Option<usize>,
+    svg: std::cell::RefCell<inline_svg::WorkerSvg>,
+    previous_svg: std::collections::HashSet<usize>,
+    background_bindings: backgrounds::RasterBindings,
+    alternate: Option<AlternatePage>,
+    environment: crate::css::MediaEnvironment,
+    script_notice: Option<String>,
+    inspection: Option<inspector::InspectionRequest>,
+    epoch: u64,
+    revision: u64,
+    inspected_node: Option<usize>,
+    raster: RasterInputs<'static>,
+    styles: HashMap<usize, String>,
+    natural_sizes: HashMap<usize, (usize, usize)>,
+    fonts: crate::fonts::Book,
+    zoom: f32,
+    link_preferences: Option<LinkPreferences>,
+}
+
+struct LinkPreferences {
+    base: Location,
+    unvisited: Option<u32>,
+    visited: Option<u32>,
+    visited_urls: HashSet<String>,
+}
+
+pub(crate) struct NativePageFrame {
+    pub(super) alternate_document_scroll: Option<i32>,
+    pub(super) find_matches: Vec<Selection>,
+    pub(super) find_index: usize,
+    pub(super) media_controls: Option<usize>,
+    pub(super) media_work: bool,
+    pub(super) inline_images: Images,
+    pub(super) inline_notice: String,
+    pub(super) background_pending: Option<bool>,
+    pub(super) stylesheet_labels: HashMap<usize, String>,
+    pub(super) inspection: Option<inspector::InspectionFrame>,
+    pub(crate) script_report: Option<String>,
+    pub(crate) document_epoch: u64,
+    pub(crate) revision: u64,
+    pub(crate) dom_generation: Option<u64>,
+    pub(super) input_focus: super::page_input::FocusOrder,
+    pub(super) input_control:Option<usize>,
+    pub(super) picker: Option<super::page_input::Picker>,
+    pub(super) visible_password_controls: std::sync::Arc<[usize]>,
+    pub(in crate::app) password_fill_target: Option<std::sync::Arc<crate::password_forms::FillTarget>>,
+    pub(crate) title: String,
+    pub(crate) ready: Option<&'static str>,
+    pub(crate) script_errors: usize,
+    pub(crate) last_console: Option<String>,
+    pub(crate) viewport: layout::ViewportLayout,
+    pub(crate) canvas: Canvas,
+    pub(crate) paint_refused: bool,
+    pub(crate) scroll: i32,
+    pub(crate) inspected: Option<InspectedNode>,
+}
+
+/// Read-only structural data for the chosen node in precisely this frame.
+pub(crate) struct InspectedNode {
+    pub(crate) node: usize,
+    pub(crate) namespace: html::Namespace,
+    pub(crate) child_count: usize,
+    pub(crate) border: Option<layout::BorderRect>,
+}
+
+impl App {
+    pub(super) fn raster_current_document(&self) -> DocumentPaint {
+        if self.native_page_active() {
+            if let Some(frame) = self.native_page_frame().filter(|frame| {
+                frame.canvas.width == self.width as usize
+                    && frame.canvas.height == self.height as usize
+            }) {
+                return DocumentPaint {
+                    canvas: frame.canvas.copy_surface(),
+                    refused: frame.paint_refused,
+                };
+            }
+            let mut canvas = Canvas::new(self.width as usize, self.height as usize);
+            canvas.fill_rect(
+                0,
+                0,
+                self.width,
+                self.height,
+                appearance::background_color(self.profile.data().settings.dark_pages, 0xffffff),
+            );
+            return DocumentPaint {
+                canvas,
+                refused: false,
+            };
+        }
+        RasterInputs::from_app(self)
+            .paint(
+                &self.document,
+                &self.forms,
+                self.scripting.as_ref(),
+                &self.page,
+                self.scroll,
+                &self.link_paint,
+                &self.images,
+                &self.backgrounds,
+                &self.matches,
+                self.match_index,
+                None,
+            )
+            .expect("uninterrupted document paint")
+    }
+
+    pub(crate) fn capture_viewport_request(
+        &self,
+        revision: u64,
+        inspected_node: Option<usize>,
+    ) -> Option<ViewportRequest> {
+        let settings = &self.profile.data().settings;
+        let link_preferences = (settings.link_color.is_some() || settings.visited_color.is_some())
+            .then(|| {
+                let mut visited_urls = self.visited.clone();
+                if self.browsing_history.data().policy.enabled {
+                    visited_urls.extend(
+                        self.browsing_history
+                            .data()
+                            .entries
+                            .iter()
+                            .map(|entry| appearance::visit_key(&entry.url).to_owned()),
+                    );
+                }
+                LinkPreferences {
+                    base: self.base_location.clone(),
+                    visited_urls,
+                    unvisited: settings.link_color,
+                    visited: settings.visited_color,
+                }
+            });
+        Some(ViewportRequest {
+            password_location: self.location.clone(),
+            password_base: self.base_location.clone(),
+            password_verification: false,
+            resolved_scroll: std::cell::Cell::new(None),
+            document_scroll: std::cell::Cell::new(self.page_scroll),
+            find: find::FindRequest::from_app(self),
+            media_node: self.media_owner_node(),
+            svg: std::cell::RefCell::default(),
+            previous_svg: self.native_page.background.inline_nodes.clone(),
+            background_bindings: backgrounds::RasterBindings::capture(self),
+            alternate: self.alternate_input(self.view),
+            environment: self.css_media_environment(),
+            script_notice: if !self.scripts_enabled {
+                Some("JavaScript is disabled in Settings.".into())
+            } else {
+                self.scripting_blocked
+                    .as_ref()
+                    .map(|reason| format!("JavaScript is blocked: {reason}"))
+            },
+            inspection: self.inspector.inspection_request(),
+            epoch: self.script_epoch,
+            revision,
+            inspected_node,
+            raster: RasterInputs::from_app(self).into_owned(),
+            styles: self.styles.clone(),
+            natural_sizes: inline_svg::natural_sizes(
+                &self.images,
+                &self.image_densities,
+                &self.inline_svg_sources,
+            ),
+            fonts: if self.view == View::Page {
+                self.fonts.clone()
+            } else {
+                self.base_fonts.clone()
+            },
+            zoom: self.zoom,
+            link_preferences,
+        })
+    }
+}
+
+impl ViewportRequest {
+    pub(in crate::app) fn verify_password_paint(&mut self, doc: &mut PageDocument,
+        signal: &ExecutionInterrupt) -> Result<NativePageFrame,String> {
+        self.password_verification = true;
+        self.render(doc,signal)
+    }
+
+    pub(crate) fn render(
+        &self,
+        page: &mut PageDocument,
+        interrupt: &ExecutionInterrupt,
+    ) -> Result<NativePageFrame, String> {
+        let raster = &self.raster;
+        let height = (raster.bottom - raster.top).max(1);
+        page.document.media_environment = Some(self.environment);
+        let script_report = self
+            .script_notice
+            .clone()
+            .or_else(|| page.scripting.as_ref().map(|realm| realm.report()));
+        let alternate = self.alternate.as_ref().map(|input| {
+            let mut document = html::parse(
+                &input.markup(
+                    script_report
+                        .as_deref()
+                        .unwrap_or("No active page runtime."),
+                ),
+            );
+            document.media_environment = Some(self.environment);
+            document
+        });
+        if interrupt.is_cancelled() {
+            return Err("Document presentation cancelled.".into());
+        }
+        let document = alternate.as_ref().unwrap_or(&page.document);
+        let no_styles = HashMap::new();
+        let no_sizes = HashMap::new();
+        let mut svg = if alternate.is_none() {
+            self.svg.borrow_mut().prepare(page, &self.styles, &raster.images, &self.natural_sizes, &self.previous_svg, interrupt)
+        } else { None };
+        let document_checked = |node| {
+            page.forms
+                .controls
+                .get(&node)
+                .filter(|control| matches!(control.kind, Kind::Checkbox | Kind::Radio))
+                .map(|control| control.checked)
+        };
+        let checked = |node| if alternate.is_some() { None } else { document_checked(node) };
+        let (layout, mut selected_style) = layout::build_worker_viewport_with_style(
+            document,
+            raster.width - 12,
+            height,
+            self.zoom,
+            if alternate.is_some() {
+                &no_styles
+            } else {
+                &self.styles
+            },
+            if alternate.is_some() { &no_sizes } else { svg.as_ref().map_or(&self.natural_sizes, |turn| &turn.sizes) },
+            &checked,
+            &self.fonts,
+            interrupt,
+            self.inspection
+                .as_ref()
+                .filter(|_| alternate.is_none())
+                .and_then(|query| query.selected()),
+        )?;
+        if let Some(node) = self.inspection.as_ref().filter(|_| alternate.is_some()).and_then(|query| query.selected()) {
+            // The alternate view has its own layout. The selected element still
+            // belongs to the live document; compute its style on that same owner.
+            let mut work = usize::MAX;
+            let mut copies = usize::MAX;
+            let mut budget = crate::css::CssBudget::new(&mut work, &mut copies).with_interrupt(Some(interrupt.clone()));
+            selected_style = crate::css::compute_with_environment_and_properties_budgeted_cached(
+                &page.document, &self.styles, Some(&document_checked), Some(self.environment), &mut budget, None,
+            )?.styles.get(node).cloned();
+        }
+        let mut scroll_request = None;
+        if let Some(realm) = page.scripting.as_mut() {
+            let sizes = svg.as_ref().map_or(&self.natural_sizes, |turn| &turn.sizes).clone();
+            if alternate.is_none() {
+                realm.sync_geometry(raster.width - 12, height, self.zoom, sizes, &layout);
+                if !self.password_verification { scroll_request = realm.take_viewport_scroll_request(); }
+            } else {
+                // Author geometry continues to refer to the live page while
+                // Source or Resources uses a separate native viewport.
+                realm.update_geometry(raster.width - 12, height, self.zoom, sizes);
+                if let Some(target) = realm.take_viewport_scroll_request() { self.document_scroll.set(target); }
+            }
+        }
+        let (mut viewport, _) = layout.into_parts();
+        let inline_images = svg.as_mut().map(|turn| self.svg.borrow_mut().finish(turn, &viewport, interrupt)).unwrap_or_default();
+        let eligible_backgrounds = self.background_bindings.eligible(&viewport, &raster.backgrounds);
+        let requested = scroll_request.or(self.resolved_scroll.get()).unwrap_or(raster.scroll);
+        let (find_matches, find_index, scroll) = self.find.resolve(&viewport, height, requested, interrupt)?;
+        self.resolved_scroll.set(Some(scroll));
+        viewport.set_scroll(scroll);
+        if let Some(realm) = page.scripting.as_mut() {
+            realm.set_geometry_scroll(if alternate.is_none() { scroll } else { self.document_scroll.get() });
+        }
+        let scripting = page.scripting.as_ref();
+        let links = self
+            .link_preferences
+            .as_ref()
+            .filter(|_| alternate.is_none())
+            .map(|prefs| {
+                appearance::link_colors(
+                    &viewport,
+                    &prefs.base,
+                    prefs.unvisited,
+                    prefs.visited,
+                    |key| prefs.visited_urls.contains(key),
+                )
+            })
+            .unwrap_or_default();
+        let paint = raster
+            .paint(
+                document,
+                &page.forms,
+                page.scripting.as_ref(),
+                &viewport,
+                scroll,
+                &links,
+                svg.as_ref().map_or(raster.images.as_ref(), |turn| &turn.images),
+                &eligible_backgrounds,
+                &find_matches,
+                find_index,
+                Some(interrupt),
+            )
+            .ok_or("document paint cancelled")?;
+        if interrupt.is_cancelled() {
+            return Err("document paint cancelled".into());
+        }
+        let inspected = self.inspected_node.and_then(|node| {
+            page.document.nodes.get(node).map(|entry| InspectedNode {
+                node,
+                namespace: entry.namespace,
+                child_count: entry.children.len(),
+                border: viewport.border_rects.get(node).copied().flatten(),
+            })
+        });
+        let inspection = self.inspection.as_ref().map(|query| {
+            query.render(
+                &page.document,
+                &viewport,
+                self.raster.view,
+                selected_style,
+                script_report.as_deref(),
+            )
+        });
+        let (ready, last_console) = scripting
+            .map(|realm| realm.presentation_status())
+            .unwrap_or_default();
+        let picker=page.document.native_focus.get().and_then(|node|{
+            if alternate.is_some(){return None;}
+            let state=page.forms.controls.get(&node).filter(|c|!c.disabled)?.select.as_ref()?;
+            let popup=SelectPopup{node,highlighted:None,first:0,wheel_remainder:0};
+            let bounds=PopupSurface{document:&page.document,forms:&page.forms,page:&viewport,top:raster.top,
+                bottom:raster.bottom,width:raster.width,scroll,view:raster.view,focus:Focus::Control(node),select_popup:Some(popup)}.bounds()?;
+            Some(super::page_input::Picker::capture(node,state,bounds,scripting.and_then(|p|p.dom_commit_generation())))
+        });
+        let visible_password_controls: std::sync::Arc<[usize]> = if alternate.is_none() && !paint.refused
+            && page.forms.controls.values().any(|c| c.password) {
+            App::visible_password_controls(&page.document,&viewport,raster.width,height,scroll).into()
+        } else { std::sync::Arc::default() };
+        let password_fill_target = if !self.password_verification && !visible_password_controls.is_empty() {
+            crate::password_forms::displayed_fill_target(&page.document, &page.forms, &visible_password_controls,
+                &self.password_location, &self.password_base).ok().map(std::sync::Arc::new)
+        } else { None };
+        Ok(NativePageFrame {
+            alternate_document_scroll: alternate.as_ref().map(|_| self.document_scroll.get()),
+            picker,
+            find_matches,
+            find_index,
+            media_controls: self.media_node.filter(|&node| page.document.attr(node, "controls").is_some()),
+            media_work: scripting.is_some_and(|page| page.has_ready_media_selection() || page.has_media_promise_effects()),
+            inline_images,
+            inline_notice: svg.map(|turn| turn.notice).unwrap_or_default(),
+            background_pending: scripting.map(crate::scripting::Page::background_pending),
+            stylesheet_labels: self.styles.keys().filter_map(|&node| page.document.attr(node, "href")
+                .map(|href| (node, href.chars().take(160).collect()))).collect(),
+            inspection,
+            script_report,
+            document_epoch: self.epoch,
+            revision: self.revision,
+            input_focus: super::page_input::FocusOrder::capture(&page.forms,&viewport),
+            input_control:page.document.native_focus.get().filter(|n|viewport.controls.iter().any(|r|r.node==*n)),
+            visible_password_controls,
+            password_fill_target,
+            viewport,
+            scroll,
+            dom_generation: scripting.and_then(|realm| realm.dom_commit_generation()),
+            title: page.document.title.clone(),
+            ready,
+            script_errors: scripting.map_or(0, |realm| realm.error_count()),
+            last_console: last_console.map(str::to_owned),
+            canvas: paint.canvas,
+            paint_refused: paint.refused,
+            inspected,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn owner_svg_uses_intrinsic_source_and_used_viewport_and_retires_removed_pixels() {
+        let mut app = App::new();
+        app.resize(450, 340);
+        let request = app.capture_viewport_request(3, None).unwrap();
+        let markup = "<body><svg width='10' height='5' viewBox='0 0 10 5' style='width:40px;height:20px'><rect width='10' height='5' fill='#ac3198'/></svg></body>";
+        let mut page = PageDocument::new(html::parse(markup));
+        let signal = ExecutionInterrupt::new();
+        let frame = request.render(&mut page, &signal).unwrap();
+        assert!(frame.inline_notice.is_empty(), "{}", frame.inline_notice);
+        assert_eq!(frame.inline_images.len(), 1);
+        let image = frame.inline_images.values().next().unwrap();
+        assert_eq!((image.width, image.height), (40, 20));
+        assert!(frame.canvas.pixels.iter().any(|value| value & 0x00ff_ffff == 0xac3198));
+        let mut replacement = PageDocument::new(html::parse("<body><p>Text only</p></body>"));
+        let next = request.render(&mut replacement, &signal).unwrap();
+        assert!(next.inline_images.is_empty());
+        assert!(!next.canvas.pixels.iter().any(|value| value & 0x00ff_ffff == 0xac3198));
+    }
+
+    #[test]
+    fn owner_raster_matches_native_pixels_and_selection_geometry() {
+        const SOURCE: &str = "<title>Presented</title><style>body{background:#dae3ea}a{color:#7c1250}</style><body><a href='#item'>link</a><select id='item'><option>one</option><option>two</option></select><div style='height:1000px;background:#275273'>content</div>";
+        let mut app = App::new();
+        app.resize(412, 320);
+        app.document = html::parse(SOURCE);
+        app.forms = Forms::new(&app.document);
+        app.reflow();
+        app.set_scroll(4);
+        let node = (0..app.document.nodes.len())
+            .find(|&node| app.document.attr(node, "id") == Some("item"))
+            .unwrap();
+        app.focus = Focus::Control(node);
+        app.select_popup = Some(SelectPopup {
+            node,
+            highlighted: Some(1),
+            first: 0,
+            wheel_remainder: 0,
+        });
+        assert!(app.select_popup_box().is_some());
+        let paint = app.paint_document();
+        assert!(!paint.refused);
+        let request = app.capture_viewport_request(7, Some(node)).unwrap();
+        let frame = std::thread::spawn(move || {
+            let mut page = PageDocument::new(html::parse(SOURCE));
+            request.render(&mut page, &ExecutionInterrupt::new())
+        })
+        .join()
+        .unwrap()
+        .unwrap();
+        assert_eq!(frame.document_epoch, app.script_epoch);
+        assert_eq!(frame.revision, 7);
+        assert_eq!(frame.scroll, app.scroll);
+        assert_eq!(frame.title, "Presented");
+        assert!(frame.ready.is_none());
+        assert!(!frame.paint_refused);
+        assert_eq!(
+            (frame.canvas.width, frame.canvas.height),
+            (paint.canvas.width, paint.canvas.height)
+        );
+        assert_eq!(
+            frame
+                .canvas
+                .pixels
+                .iter()
+                .zip(&paint.canvas.pixels)
+                .position(|(a, b)| a != b),
+            None
+        );
+        let inspected = frame.inspected.unwrap();
+        assert_eq!(inspected.node, node);
+        assert_eq!(inspected.namespace, html::Namespace::Html);
+        assert_eq!(
+            inspected.child_count,
+            app.document.nodes[node].children.len()
+        );
+        assert!(inspected.border.is_some());
+        let signal = ExecutionInterrupt::new();
+        signal.cancel();
+        let request = app.capture_viewport_request(8, None).unwrap();
+        assert!(request
+            .render(&mut PageDocument::new(html::parse(SOURCE)), &signal)
+            .is_err());
+    }
+}

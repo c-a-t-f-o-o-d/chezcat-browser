@@ -143,8 +143,9 @@ impl Runtime {
         self.work_as(source.len(), super::WorkKind::ProgramCompilation)?;
         // Dynamic functions do not inherit caller strictness. Active evaluator
         // depth still counts because parsing happens on the same native stack.
-        let program = Parser::parse_context_with_capacity(source, &mut self.regexp_work,
-            false, self.eval_depth, self.limits.capacity, self.limits.heap)?;
+        let program = Parser::parse_invocation_context(source, &mut self.regexp_work,
+            false, self.eval_depth, self.limits.capacity, self.limits.heap, Some(self.job_deadline),
+            self.execution_interrupt.clone(), false, false, false)?;
         let nodes = program.node_count();
         self.prepare_program_capacity(0, nodes, false)?;
         if self.ast_count_refused(nodes) {

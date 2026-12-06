@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 mod password_paint;
 #[path = "app_password_visibility.rs"]
 mod password_visibility;
+#[path = "app_page_password_fill.rs"]
+pub(in crate::app) mod native_fill;
 
 const REVEAL_TIME: Duration = Duration::from_secs(30);
 const OFFER_TIME: Duration = Duration::from_secs(120);
@@ -82,12 +84,14 @@ pub(super) struct PasswordPanel {
     selected: Option<u64>,
     revealed: Option<(u64, Instant)>,
     fill_target: Option<crate::password_forms::FillTarget>,
+    native_target: Option<native_fill::Prepared>,
+    active_fill: Option<native_fill::Pending>,
 }
 impl PasswordPanel {
     fn new() -> Self {
         Self { mode: Mode::List, query: Editor::default(), site: Editor::default(),
             username: Editor::default(), secret: Editor { chars: Vec::with_capacity(CREDENTIAL_CHARACTERS), ..Editor::default() }, selected: None,
-            revealed: None, fill_target: None }
+            revealed: None, fill_target: None, native_target: None, active_fill: None }
     }
     pub(super) fn editor_ref(&self, command: Command) -> Option<&Editor> {
         match (self.mode, command) {
@@ -260,7 +264,7 @@ impl App {
             panel.first = panel.first.min(ids.len().saturating_sub(rows));
             if let Some(state) = &mut panel.passwords {
                 if state.selected.is_some_and(|id| !ids.contains(&id)) && matches!(state.mode, Mode::List) {
-                    state.selected = None; state.revealed = None; state.fill_target = None;
+                    state.selected = None; state.revealed = None; state.fill_target = None; state.native_target = None; state.active_fill = None;
                 }
                 for (command, width) in fields {
                     if let Some(editor) = state.editor(command) {
@@ -312,7 +316,7 @@ impl App {
         if self.password_store.as_ref().and_then(|s| s.record(id)).is_none() { return; }
         if let Some(panel) = &mut self.browser_panel {
             if let Some(state) = &mut panel.passwords {
-                state.selected = Some(id); state.revealed = None; state.fill_target = None;
+                state.selected = Some(id); state.revealed = None; state.fill_target = None; state.native_target = None; state.active_fill = None;
                 panel.focus = Action::Password(Command::Row(id)); panel.error.clear();
             }
         }
@@ -446,10 +450,17 @@ impl App {
                 if let Err(error) = result { self.password_error(error); return PlatformAction::None; }
                 if command == Command::Fill {
                     let Some(entry) = self.password_store.as_ref().and_then(|store| store.record(id)) else { return PlatformAction::None; };
-                    match crate::password_forms::fill_target(&self.document, &self.forms, &self.password_visible_nodes(),
-                        &self.location, &self.base_location, &entry.origin, &entry.username) {
-                        Ok(target) => { if let Some(state) = self.passwords_mut() { state.fill_target = Some(target); } },
-                        Err(error) => { self.password_error(error); return PlatformAction::None; },
+                    if self.native_page_active() {
+                        match self.prepare_native_password(&entry.origin, &entry.username) {
+                            Ok(target) => { if let Some(state) = self.passwords_mut() { state.native_target = Some(target); } }
+                            Err(error) => { self.password_error(error); return PlatformAction::None; }
+                        }
+                    } else {
+                        match crate::password_forms::fill_target(&self.document, &self.forms, &self.password_visible_nodes(),
+                            &self.location, &self.base_location, &entry.origin, &entry.username) {
+                            Ok(target) => { if let Some(state) = self.passwords_mut() { state.fill_target = Some(target); } }
+                            Err(error) => { self.password_error(error); return PlatformAction::None; }
+                        }
                     }
                 }
                 let operation = match command { Command::Reveal => PasswordOperation::Reveal, Command::Copy => PasswordOperation::Copy,
@@ -500,7 +511,7 @@ impl App {
 
     pub(in crate::app) fn password_authentication_current(&self, id: u64, operation: PasswordOperation) -> bool {
         self.passwords().is_some_and(|panel| matches!(panel.mode, Mode::List) && panel.selected == Some(id)
-            && (operation != PasswordOperation::Fill || panel.fill_target.is_some()))
+            && (operation != PasswordOperation::Fill || if self.native_page_active() { panel.native_target.is_some() } else { panel.fill_target.is_some() }))
             && self.password_store.as_ref().and_then(|store| store.record(id)).is_some()
     }
     /// Called only by a successful, identity-checked native continuation.
@@ -518,7 +529,8 @@ impl App {
             },
             PasswordOperation::Edit => self.edit_password(Some(id)),
             PasswordOperation::Fill => {
-                if let Err(error) = self.fill_saved_password(id) { self.password_error(error); return None; }
+                let result = if self.native_page_active() { self.submit_saved_native_password(id) } else { self.fill_saved_password(id) };
+                if let Err(error) = result { self.password_error(error); return None; }
             },
         }
         Some(PlatformAction::None)

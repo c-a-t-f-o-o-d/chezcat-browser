@@ -40,6 +40,12 @@ impl ImagesState {
 }
 
 impl Page {
+    pub(crate) fn matches_image_generation(&self, node: usize, generation: u64) -> bool {
+        self.state.images.entries.get(&node).is_some_and(|entry| entry.generation == generation)
+    }
+    pub(crate) fn set_native_image_dimensions(&mut self, node: usize, size: Option<(usize, usize)>) {
+        if let Some(geometry) = &mut self.state.geometry { geometry.set_image(node, size); }
+    }
     pub(crate) fn begin_environment_images(&mut self, doc: &Document) -> Result<(), String> {
         self.begin_job();
         self.state.rebuild(doc)

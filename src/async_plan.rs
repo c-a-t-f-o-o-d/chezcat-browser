@@ -70,9 +70,13 @@ struct Storage {
     used: std::cell::Cell<usize>,
     peak: std::cell::Cell<usize>,
     deadline: Option<Instant>,
+    interrupt: Option<ExecutionInterrupt>,
 }
 impl Storage {
-    fn tick(&self)->Result<(),Fault>{check_compilation_deadline(self.deadline)}
+    fn tick(&self) -> Result<(), Fault> {
+        check_interrupt(self.interrupt.as_ref())?;
+        check_compilation_deadline(self.deadline)
+    }
     fn quota()->Fault{Fault::new("Script compilation storage limit reached building resumption plan.")}
 }
 struct StorageVec<'a,T> {
@@ -871,8 +875,8 @@ fn set_branch_target(code: &mut [Instruction], destination: usize) {
     }
 }
 
-pub(super) fn compile(program: &Program, template: usize, expected_suspensions: usize, ast_limit: usize, storage_limit:usize, deadline:Option<Instant>) -> Result<Vec<Instruction>, Fault> {
-    let ledger=Storage{limit:storage_limit,used:std::cell::Cell::new(0),peak:std::cell::Cell::new(0),deadline};
+pub(super) fn compile(program: &Program, template: usize, expected_suspensions: usize, ast_limit: usize, storage_limit:usize, deadline:Option<Instant>, interrupt:Option<ExecutionInterrupt>) -> Result<Vec<Instruction>, Fault> {
+    let ledger=Storage{limit:storage_limit,used:std::cell::Cell::new(0),peak:std::cell::Cell::new(0),deadline,interrupt};
     compile_with_storage(&ledger,program,template,expected_suspensions,ast_limit)
 }
 fn compile_with_storage(storage:&Storage,program:&Program,template:usize,expected_suspensions:usize,ast_limit:usize)->Result<Vec<Instruction>,Fault>{

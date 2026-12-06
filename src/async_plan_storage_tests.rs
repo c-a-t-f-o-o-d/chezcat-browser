@@ -1,6 +1,6 @@
 //! Original shared builder storage, refusal and real suspension acceptance.
 use super::*;
-fn storage(limit:usize)->Storage{Storage{limit,used:std::cell::Cell::new(0),peak:std::cell::Cell::new(0),deadline:None}}
+fn storage(limit:usize)->Storage{Storage{limit,used:std::cell::Cell::new(0),peak:std::cell::Cell::new(0),deadline:None,interrupt:None}}
 #[test]
 fn plan_builder_joint_backing_exact_fit_refusal_and_release_preserve_existing_records() {
     let ledger=storage(38);

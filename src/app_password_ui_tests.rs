@@ -333,6 +333,110 @@ fn password_reveal_expires_and_hides_without_a_timer_sleep() {
 }
 
 #[test]
+fn worker_page_saved_fill_preserves_authentication_and_rechecks_username_handlers() {
+    worker_saved_fill_cases(&["accepted", "hidden", "navigation"]);
+}
+
+#[test]
+fn worker_page_saved_fill_revoked_after_submission_keeps_both_fields_empty() {
+    worker_saved_fill_cases(&["revoked after submission"]);
+}
+
+fn worker_saved_fill_cases(scenarios: &[&str]) {
+    use crate::app::session::{Limits, Session};
+    let fixture = Fixture::new();
+    for &scenario in scenarios {
+        let conceal_after_username = scenario == "hidden";
+        let script = if conceal_after_username {
+            "<script>document.getElementById('u').oninput=function(){document.getElementById('p').style.display='none';};</script>"
+        } else {
+            "<script>var order='';document.getElementById('u').oninput=function(){order+='uI';};document.getElementById('u').onchange=function(){order+='uC';};document.getElementById('p').oninput=function(){order+='pI';};document.getElementById('p').onchange=function(){document.title=order+'pC';};</script>"
+        };
+        let path = fixture.file("native-login.html", &format!("{LOGIN}{script}"));
+        let mut loaded = crate::loader::local_with_scripts(&crate::navigation::explicit(&path).unwrap(), true).unwrap();
+        loaded.location = crate::navigation::address(&format!("{SITE}/start"), &Location::home()).unwrap();
+        loaded.base = loaded.location.clone();
+        let mut session = Session::adopt(Box::new(App::new()), Limits::default())
+            .map_err(|(_, e)| e).unwrap();
+        let window = session.window_ids().next().unwrap();
+        session.with_active(window, |app| {
+            app.resize(1100, 760);
+            app.set_javascript_enabled(true);
+            app.password_store = Some(crate::password_store::Store::memory());
+            let id = add_record(app, SITE, USER, SECRET);
+            assert!(app.finish_navigation(crate::app::NavigationKind::New, loaded, false));
+            app.test_wait_for_native_page();
+            assert!(app.native_page_active());
+            assert!(app.native_page_frame().is_some_and(|v| !v.visible_password_controls.is_empty()));
+            app.show_passwords();
+            app.select_password(id);
+            // The native panel changes the viewport; authenticate the frame actually displayed afterward.
+            app.test_wait_for_native_page();
+            // Native hover can repaint :hover geometry. Let the visible Fill
+            // control settle before the authentication click captures its frame.
+            let fill = app.browser_controls().into_iter().find(|c|
+                c.enabled && c.action == Action::Password(Command::Fill)).unwrap();
+            app.pointer_move(fill.rect.x + fill.rect.w / 2, fill.rect.y + fill.rect.h / 2, false);
+            app.test_wait_for_native_page();
+            let request = authentication(app, Command::Fill, PasswordOperation::Fill);
+            assert!(app.test_page_read(|d, f, _| {
+                let p = (0..d.nodes.len()).find(|&n| d.attr(n,"id")==Some("p")).unwrap();
+                f.controls[&p].value.chars.is_empty()
+            }));
+            if scenario == "navigation" {
+                app.open_address("http://[");
+                assert!(approve(app,request).is_none());
+                assert!(app.test_page_read(|d,f,_| f.controls.iter().filter(|(_,c)|c.password).all(|(_,c)|c.value.chars.is_empty()) && d.title == "Password fixture"));
+                return;
+            }
+            if scenario == "revoked after submission" {
+                use crate::app::page_worker::Command as PageCommand;
+                let origin = app.native_page_origin().unwrap();
+                let (entered, started) = std::sync::mpsc::channel();
+                let (release, resume) = std::sync::mpsc::channel();
+                let deadline = Duration::from_secs(12);
+                // This read-only turn holds the owner without replacing its displayed frame.
+                app.try_native_page_command(PageCommand::ObserveDocument(origin, Box::new(move |_| {
+                    let _ = entered.send(());
+                    let _ = resume.recv_timeout(deadline);
+                }))).map_err(|(reason, _)| reason).unwrap();
+                started.recv_timeout(deadline).unwrap();
+                assert!(matches!(approve(app, request), Some(PlatformAction::None)));
+                assert!(app.passwords().unwrap().active_fill.is_some(), "The authorized command must be admitted");
+                // An invalid new address revokes the grant and retains the original document.
+                app.open_address("http://[");
+                assert!(app.passwords().unwrap().active_fill.is_none());
+                release.send(()).unwrap();
+                app.test_wait_for_native_page();
+                assert_eq!(app.native_page_origin(), Some(origin));
+                assert!(app.test_page_read(|doc, forms, _| ["u", "p"].iter().all(|id| {
+                    let node = (0..doc.nodes.len()).find(|&n| doc.attr(n, "id") == Some(*id)).unwrap();
+                    forms.controls[&node].value.chars.is_empty()
+                }) && doc.title == "Password fixture"));
+                return;
+            }
+            assert!(matches!(approve(app, request), Some(PlatformAction::None)));
+            app.test_wait_for_native_page();
+            let result = app.test_page_read(|d, f, _| {
+                let at = |id| (0..d.nodes.len()).find(|&n| d.attr(n,"id")==Some(id)).unwrap();
+                (f.controls[&at("u")].value.chars.iter().copied().eq(USER.chars()),
+                 f.controls[&at("p")].value.chars.iter().copied().eq(SECRET.chars()),
+                 f.controls[&at("p")].value.chars.is_empty(), d.title.clone())
+            });
+            assert!(result.0, "{scenario}: the username was not written, panel error {:?}, fill pending {}",
+                app.browser_panel.as_ref().map(|panel| panel.error.as_str()),
+                app.passwords().is_some_and(|panel| panel.active_fill.is_some()));
+            if conceal_after_username {
+                assert!(result.2 && !result.1, "A field hidden by the username handler must remain empty");
+            } else {
+                assert!(result.1);
+                assert_eq!(result.3, "uIuCpIpC");
+            }
+        }).unwrap();
+    }
+}
+
+#[test]
 fn password_fill_requires_authentication_and_never_submits_the_form() {
     let fixture = Fixture::new();
     let source = format!("{LOGIN}<script>document.getElementById('p').onchange=function(){{document.title='Password field changed';}};</script>");

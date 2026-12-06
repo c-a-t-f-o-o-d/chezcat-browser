@@ -1,0 +1,512 @@
+use super::*;
+use crate::app::{App, session::{Limits, Session}};
+use std::sync::mpsc::{channel, Receiver};
+use std::time::Duration;
+
+const WATCHDOG: Duration = Duration::from_secs(10);
+
+fn session_tabs() -> (Session, TabId, TabId) {
+    let mut session = Session::adopt(Box::new(App::new()), Limits::default()).map_err(|(_, error)| error).unwrap();
+    let window = session.window_ids().next().unwrap();
+    let first = session.active(window).unwrap().unwrap();
+    let second = session.new_tab(window).unwrap();
+    (session, first, second)
+}
+
+fn install(epoch: u64, title: &str, source: Option<&str>) -> Command<()> {
+    let html = format!("<!doctype html><title>{title}</title><p>Local fixture</p>");
+    let document = crate::html::parse_loaded_document_with_scripting(&html, source.is_some(), &|| Ok(())).unwrap();
+    let sources = source.into_iter().map(|text| Script {
+        node: 0, source: text.to_owned(), label: "Local inline script".into(),
+    }).collect();
+    Command::Install {
+        document_epoch: epoch, document: Box::new(document), sources, policy: PolicySet::default(), context: (),
+    }
+}
+
+fn submit<C, P>(worker: &mut PageWorker<C, P>, command: Command<C>) -> Ticket {
+    worker.try_submit(command).map_err(|(reason, _)| reason).unwrap()
+}
+
+fn next<C, P>(worker: &mut PageWorker<C, P>, wake: &Receiver<()>) -> Event {
+    let deadline = Instant::now() + WATCHDOG;
+    loop {
+        if let Some(event) = worker.try_event().unwrap() { return event }
+        wake.recv_timeout(deadline.saturating_duration_since(Instant::now())).expect("Page worker did not signal");
+    }
+}
+
+fn refused<P>(worker: &mut PageWorker<(), P>, command: Command<()>) -> Refusal {
+    worker.try_submit(command).expect_err("Refused command was accepted").0
+}
+
+#[test]
+fn exhausted_credits_reserve_one_resume_before_the_first_new_gesture() {
+    let (_session, tab, _) = session_tabs();
+    let (notify, wake) = channel();
+    let pool = PageWorkers::new(1).unwrap();
+    let mut worker = pool.spawn(tab, 1, Arc::new(move || { let _ = notify.send(()); }),
+        |(), _, _| Ok(()), |doc, _| Ok(doc.document.title.clone())).unwrap();
+    let first = submit(&mut worker, install(1, "Before", Some(
+        "var presses=0; document.addEventListener('keydown',function(e){if(e.isTrusted)document.title=e.key+' '+(++presses);});"
+    )));
+    assert!(matches!(next(&mut worker, &wake).completion, Completion::Installed(Some(Outcome { errors: 0, .. }))));
+    submit(&mut worker, Command::Present(first.origin)); // Credit is held until observed.
+    assert!(worker.stop(first.origin));
+    let resume = submit(&mut worker, Command::Resume(first.origin));
+    assert_eq!(worker.active_origin(), Some(resume.origin));
+    assert_eq!(resume.origin.document, first.origin.document);
+    assert_ne!(resume.origin.generation, first.origin.generation);
+    assert_eq!(worker.outstanding, 1);
+    assert_eq!(refused(&mut worker, Command::Present(first.origin)), Refusal::Stale);
+    let fresh = match worker.try_submit(Command::Keyboard(resume.origin, KeyboardInput {
+        down: true, key: "x".into(), code: "KeyX".into(), key_code: 88, ..Default::default()
+    })) {
+        Err((Refusal::Busy, intact)) => intact,
+        _ => panic!("The new gesture must wait behind its resume"),
+    };
+    let event = next(&mut worker, &wake);
+    assert_eq!(event.ticket, resume);
+    assert!(matches!(event.completion, Completion::Resumed));
+    let key = submit(&mut worker, fresh);
+    let event = next(&mut worker, &wake);
+    assert_eq!(event.ticket, key);
+    assert!(matches!(event.completion, Completion::Keyboard(Outcome { errors: 0, .. })));
+    assert_eq!(worker.take_presentation().unwrap().value, "x 1");
+    assert!(!worker.busy());
+}
+
+#[test]
+fn another_stop_retires_the_reserved_generation_without_accepting_its_input() {
+    let (_session, tab, _) = session_tabs();
+    let (notify, wake) = channel();
+    let pool = PageWorkers::new(1).unwrap();
+    let mut worker = pool.spawn(tab, 1, Arc::new(move || { let _ = notify.send(()); }),
+        |(), _, _| Ok(()), |doc, _| Ok(doc.document.title.clone())).unwrap();
+    let first = submit(&mut worker, install(1, "Original", None));
+    next(&mut worker, &wake);
+    submit(&mut worker, Command::Present(first.origin));
+    assert!(worker.stop(first.origin));
+    let discarded = submit(&mut worker, Command::Resume(first.origin));
+    assert!(worker.stop(discarded.origin));
+    let kept = submit(&mut worker, Command::Resume(discarded.origin));
+    assert_ne!(kept.origin, discarded.origin);
+    assert_eq!(worker.outstanding, 1);
+    assert_eq!(refused(&mut worker, Command::Keyboard(discarded.origin, KeyboardInput::default())), Refusal::Stale);
+    let event = next(&mut worker, &wake);
+    assert_eq!(event.ticket, kept);
+    assert!(matches!(event.completion, Completion::Resumed));
+    assert_eq!(worker.take_presentation().unwrap().ticket, kept);
+    assert!(!worker.busy());
+
+    // With no new gesture, Stop retires the reserved resume without restarting the VM.
+    submit(&mut worker, Command::Present(kept.origin));
+    assert!(worker.stop(kept.origin));
+    let cancelled = submit(&mut worker, Command::Resume(kept.origin));
+    assert!(worker.stop(cancelled.origin));
+    let event = next(&mut worker, &wake);
+    assert_eq!(event.ticket, cancelled);
+    assert!(matches!(event.completion, Completion::Retired));
+    assert!(worker.take_presentation().is_none());
+    assert!(!worker.busy());
+}
+
+#[test]
+fn page_worker_routes_a_dynamic_script_to_its_requesting_document() {
+    let (_session, tab, _) = session_tabs();
+    let (notify, wake) = channel();
+    let pool = PageWorkers::new(1).unwrap();
+    let mut worker = pool.spawn(tab, 2, Arc::new(move || { let _ = notify.send(()); }),
+        |(), page, _| {
+            let location = crate::navigation::address("https://example.test/start", &crate::navigation::Location::home())?;
+            page.set_location(&location);
+            page.set_resource_base(&location);
+            Ok(())
+        }, |doc, _| Ok(doc.document.title.clone())).unwrap();
+    let installed = submit(&mut worker, install(1, "Initial", Some(
+        "var script=document.createElement('script');script.src='/later.js';document.body.appendChild(script);"
+    )));
+    assert!(matches!(next(&mut worker, &wake).completion, Completion::Installed(Some(Outcome { errors: 0, .. }))));
+    submit(&mut worker, Command::CollectRequests(installed.origin));
+    let Completion::Requests(Some(mut requests)) = next(&mut worker, &wake).completion else { panic!("Expected a request batch") };
+    assert_eq!(requests.scripts.len(), 1);
+    let request = requests.scripts.pop_front().unwrap();
+    assert_eq!(request.target.display(), "https://example.test/later.js");
+    assert!(request.error.is_none());
+    submit(&mut worker, Command::CollectRequests(installed.origin));
+    assert!(matches!(next(&mut worker, &wake).completion, Completion::Requests(Some(batch)) if batch.scripts.is_empty()));
+    let delivery = || Command::DynamicScript {
+        origin: installed.origin,
+        request: request.clone(),
+        result: Ok(Script { node: request.node, label: "Local response".into(), source: "document.title='Executed';".into() }),
+        storage: None,
+    };
+    submit(&mut worker, delivery());
+    assert!(matches!(next(&mut worker, &wake).completion, Completion::DynamicScript(Some(Outcome { errors: 0, .. }))));
+    assert_eq!(worker.take_presentation().unwrap().value, "Executed");
+    submit(&mut worker, install(2, "Next", None));
+    next(&mut worker, &wake);
+    assert_eq!(refused(&mut worker, delivery()), Refusal::Stale);
+    assert_eq!(worker.take_presentation().unwrap().value, "Next");
+}
+
+#[test]
+fn page_worker_stamps_real_startup_timer_and_keyboard_completions_and_never_retargets_stale_input() {
+    let (_session, tab, second) = session_tabs();
+    let pool = PageWorkers::new(2).unwrap();
+    let (notify, wake) = channel();
+    let gui = thread::current().id();
+    let mut worker = pool.spawn(tab, 3, Arc::new(move || { let _ = notify.send(()); }),
+        |(), _, _| Ok(()), move |doc, _| {
+            assert_ne!(gui, thread::current().id());
+            Ok(doc.document.title.clone())
+        }).unwrap();
+    let first = submit(&mut worker, install(11, "Original", Some(
+        "document.title='Started';setTimeout(function(){document.title='Timer ran';},0);",
+    )));
+    let arrived = next(&mut worker, &wake);
+    assert_eq!(arrived.ticket, first);
+    assert!(matches!(arrived.completion, Completion::Installed(Some(Outcome { errors: 0, .. }))));
+    let snapshot = worker.take_presentation().unwrap();
+    assert_eq!(snapshot.ticket, first);
+    assert_eq!(snapshot.value, "Started");
+    assert!(snapshot.next_timer.is_some());
+
+    let finished = submit(&mut worker, Command::FinishLoading(first.origin));
+    let timer = submit(&mut worker, Command::Timer(first.origin));
+    let key = submit(&mut worker, Command::Keyboard(first.origin, KeyboardInput::default()));
+    assert_eq!(refused(&mut worker, Command::Timer(first.origin)), Refusal::Busy);
+    let load_event = next(&mut worker, &wake);
+    assert_eq!(load_event.ticket, finished);
+    assert!(matches!(load_event.completion, Completion::Finished(Some(_))));
+    let timer_event = next(&mut worker, &wake);
+    assert_eq!(timer_event.ticket, timer);
+    assert!(matches!(timer_event.completion, Completion::Timer(Some(Outcome { errors: 0, .. }))));
+    let key_event = next(&mut worker, &wake);
+    assert_eq!(key_event.ticket, key);
+    assert!(matches!(key_event.completion, Completion::Keyboard(_)));
+    assert_eq!(worker.take_presentation().unwrap().value, "Timer ran");
+
+    let replacement = submit(&mut worker, install(12, "Replacement", None));
+    assert_ne!(replacement.origin, first.origin);
+    assert_eq!(refused(&mut worker, Command::Keyboard(first.origin, KeyboardInput::default())), Refusal::Stale);
+    assert!(!worker.stop(first.origin));
+    let foreign = Origin { tab: second, ..replacement.origin };
+    assert!(!worker.stop(foreign));
+    assert_eq!(refused(&mut worker, Command::FinishLoading(foreign)), Refusal::Stale);
+    assert_eq!(next(&mut worker, &wake).ticket, replacement);
+    assert_eq!(worker.take_presentation().unwrap().value, "Replacement");
+}
+
+#[test]
+fn page_worker_stop_bypasses_exhausted_credits_and_resume_cannot_rebind_queued_input() {
+    let (_session, tab, _) = session_tabs();
+    let pool = PageWorkers::new(1).unwrap();
+    let (notify, wake) = channel();
+    let mut worker = pool.spawn(tab, 1, Arc::new(move || { let _ = notify.send(()); }),
+        |(), _, _| Ok(()), |doc, _| Ok(doc.document.title.clone())).unwrap();
+    let first = submit(&mut worker, install(1, "First", None));
+    next(&mut worker, &wake);
+    let pending = submit(&mut worker, Command::Timer(first.origin));
+    let replacement = match worker.try_submit(install(2, "Next", None)) {
+        Err((Refusal::Busy, request)) => request,
+        _ => panic!("Expected intact installation request while the only credit is occupied"),
+    };
+    assert!(worker.stop(first.origin));
+    assert!(worker.take_presentation().is_none());
+    assert_eq!(refused(&mut worker, Command::Timer(first.origin)), Refusal::Stopped);
+    let retired = next(&mut worker, &wake);
+    assert_eq!(retired.ticket, pending);
+    assert!(matches!(retired.completion, Completion::Retired));
+    let resumed = submit(&mut worker, Command::Resume(first.origin));
+    assert_ne!(first.origin, resumed.origin);
+    assert!(!worker.stop(first.origin));
+    assert!(matches!(next(&mut worker, &wake).completion, Completion::Resumed));
+    let last = submit(&mut worker, replacement);
+    assert_eq!(next(&mut worker, &wake).ticket, last);
+    assert_eq!(worker.take_presentation().unwrap().value, "Next");
+}
+
+#[test]
+fn navigation_interrupt_keeps_the_committed_document_and_its_next_timer_after_refusal() {
+    let (_session, tab, _) = session_tabs();
+    let pool = PageWorkers::new(1).unwrap();
+    let (notify, wake) = channel();
+    let location = crate::navigation::address("https://navigation.example.test/", &crate::navigation::Location::home()).unwrap();
+    let url = location.url.clone().unwrap();
+    let cookies = Arc::new(crate::cookies::Session::default());
+    let page_cookies = cookies.clone();
+    let mut worker = pool.spawn(tab, 3, Arc::new(move || { let _ = notify.send(()); }),
+        move |(), page, _| {
+            page.set_location(&location);
+            page.set_cookie_session(page_cookies.clone());
+            Ok(())
+        }, |doc, _| Ok(doc.document.title.clone())).unwrap();
+    let installed = submit(&mut worker, install(9, "current", Some(
+        "var calls=0;setTimeout(function(){calls++;document.cookie='entered=yes';while(true){}},0);
+         setTimeout(function(){document.title='retained '+calls;},0);")));
+    assert!(matches!(next(&mut worker, &wake).completion, Completion::Installed(Some(Outcome { errors: 0, .. }))));
+    let timer = submit(&mut worker, Command::Timer(installed.origin));
+    let deadline = Instant::now() + WATCHDOG;
+    while cookies.document(&url) != "entered=yes" {
+        assert!(Instant::now() < deadline, "The first callback never started");
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert!(worker.interrupt_turn());
+    // This fixture has no transferable browser history authority. Its checked
+    // navigation must fail and leave the current document installed.
+    submit(&mut worker, Command::BeginNavigation(installed.origin, 1, Navigation::New));
+    assert_eq!(next(&mut worker, &wake).ticket, timer);
+    assert!(matches!(next(&mut worker, &wake).completion, Completion::Failed(_)));
+    assert_eq!(worker.active_origin(), Some(installed.origin));
+    submit(&mut worker, Command::Timer(installed.origin));
+    assert!(matches!(next(&mut worker, &wake).completion, Completion::Timer(Some(Outcome { errors: 0, .. }))));
+    assert_eq!(worker.take_presentation().unwrap().value, "retained 1");
+}
+
+#[test]
+fn page_worker_drop_returns_before_running_startup_retires_its_tab_slot() {
+    let (_session, tab, _) = session_tabs();
+    let pool = PageWorkers::new(1).unwrap();
+    let (entered, active) = channel();
+    let (release, gate) = channel();
+    let (notify, retired) = channel();
+    let mut worker = pool.spawn(tab, 1, Arc::new(move || { let _ = notify.send(()); }),
+        move |(), _, _| {
+            entered.send(()).unwrap();
+            gate.recv_timeout(WATCHDOG).map_err(|e| e.to_string())?;
+            Ok(())
+        }, |_, _| Ok(())).unwrap();
+    submit(&mut worker, install(1, "First", Some("0;")));
+    active.recv_timeout(WATCHDOG).unwrap();
+    let (closed, drop_ack) = channel();
+    let closing = thread::spawn(move || { drop(worker); closed.send(()).unwrap() });
+    drop_ack.recv_timeout(WATCHDOG).expect("The caller joined a running page worker");
+    closing.join().unwrap();
+    let duplicate = pool.spawn(tab, 1, Arc::new(|| {}), |(): (), _, _| Ok(()), |_, _| Ok(()));
+    assert!(matches!(duplicate, Err(e) if e.kind() == io::ErrorKind::WouldBlock));
+    release.send(()).unwrap();
+    retired.recv_timeout(WATCHDOG).expect("The retiring worker never released its slot");
+    assert!(pool.spawn(tab, 1, Arc::new(|| {}), |(): (), _, _| Ok(()), |_, _| Ok(())).is_ok());
+}
+
+#[test]
+fn worker_commits_later_traversal_restores_script_state_and_retags_same_document_siblings() {
+    use crate::http::Request;
+    use crate::navigation::{self, Location};
+    use crate::session_history::{BYTE_ALLOWANCE, Data, Entry};
+
+    fn context(location: &Location, epoch: u64) -> PageStartup<'static> {
+        let mut app = App::new();
+        app.location = location.clone();
+        app.base_location = location.clone();
+        app.base_is_document_url = true;
+        app.script_epoch = epoch;
+        app.page_startup(None, Default::default(), false).into_owned()
+    }
+    fn document(script: bool) -> Box<Document> {
+        Box::new(crate::html::parse_loaded_document_with_scripting("<title>History</title>", script, &|| Ok(())).unwrap())
+    }
+
+    let previous = navigation::address("https://history.example.test/earlier", &Location::home()).unwrap();
+    let mut target = previous.clone();
+    target.fragment = "target".into();
+    let current = navigation::address("https://history.example.test/current", &Location::home()).unwrap();
+    let post = Request::FormPost { body: b"kept=once".to_vec(), origin: current.url.clone() };
+    let mut stack = Stack::new(BYTE_ALLOWANCE);
+    for (location, epoch, request, data) in [
+        (previous.clone(), 10, Request::Get, Data::Null),
+        (target.clone(), 10, post.clone(), Data::Number(77.0)),
+        (current.clone(), 11, Request::Get, Data::Null),
+    ] {
+        stack.update(Entry { location, scroll: 5, request, document: epoch, data }, false).unwrap();
+    }
+    let (_session, tab, _) = session_tabs();
+    let pool = PageWorkers::new(1).unwrap();
+    let (notify, wake) = channel();
+    let (mut worker, returned) = pool.spawn_with_history(tab, 2, Arc::new(move || { let _ = notify.send(()); }),
+        stack, |doc, _| Ok(doc.document.title.clone())).map_err(|(error, _)| error).unwrap();
+    let initial = submit(&mut worker, Command::Install { document_epoch: 11, document: document(true),
+        sources: vec![Script { node: 0, label: "Current".into(), source:
+            "var count=10;setTimeout(function(){document.title='original '+(++count);},0);".into() }],
+        policy: PolicySet::default(), context: context(&current, 11) });
+    assert!(matches!(next(&mut worker, &wake).completion, Completion::Installed(Some(Outcome { errors: 0, .. }))));
+    let back = worker.take_presentation().unwrap().value.history.unwrap().controls.select(-1).unwrap();
+
+    submit(&mut worker, Command::BeginNavigation(initial.origin, 1, Navigation::Traverse(back)));
+    let Completion::NavigationPending(first, controls) = next(&mut worker, &wake).completion else { panic!("Back not admitted") };
+    submit(&mut worker, Command::BeginNavigation(initial.origin, 2, Navigation::Traverse(controls.select(1).unwrap())));
+    let Completion::NavigationPending(second, _) = next(&mut worker, &wake).completion else { panic!("pending Forward not admitted") };
+    submit(&mut worker, Command::CancelNavigation(first));
+    assert!(matches!(next(&mut worker, &wake).completion, Completion::NavigationCancelled(false, _)));
+    submit(&mut worker, Command::CancelNavigation(second));
+    let Completion::NavigationCancelled(true, Some(controls)) = next(&mut worker, &wake).completion else { panic!("pending history not cancelled") };
+    submit(&mut worker, Command::BeginNavigation(initial.origin, 3, Navigation::Traverse(controls.select(-1).unwrap())));
+    let Completion::NavigationPending(approved, _) = next(&mut worker, &wake).completion else { panic!("fresh Back not admitted") };
+
+    // An unredirected history completion cannot silently exchange the original POST for a GET.
+    submit(&mut worker, Command::install_navigation(approved, context(&target, 12), document(false),
+        vec![], PolicySet::default(), Request::Get, false, 88));
+    assert!(matches!(next(&mut worker, &wake).completion, Completion::NavigationRejected(_)));
+    assert_eq!(worker.active_origin(), Some(initial.origin));
+    let resumed = submit(&mut worker, Command::ResumeCommitted(initial.origin));
+    assert!(matches!(next(&mut worker, &wake).completion, Completion::Resumed));
+    let view = worker.take_presentation().unwrap().value.history.unwrap();
+    assert_eq!(view.address, current.display());
+    submit(&mut worker, Command::Timer(resumed.origin));
+    assert!(matches!(next(&mut worker, &wake).completion, Completion::Timer(Some(Outcome { errors: 0, .. }))));
+    assert_eq!(worker.take_presentation().unwrap().value.page, "original 11");
+    submit(&mut worker, Command::BeginNavigation(resumed.origin, 4, Navigation::Traverse(view.controls.select(-1).unwrap())));
+    let Completion::NavigationPending(approved, _) = next(&mut worker, &wake).completion else { panic!("fresh navigation not admitted") };
+
+    let sources = vec![Script { node: 0, label: "restored history".into(), source:
+        "if(history.state!==77)throw 'restore';history.replaceState(42,'','#landed');document.title='restored';".into() }];
+    let admitted = submit(&mut worker, Command::AdmitNavigation { pending: approved, document_epoch: 12,
+        location: target.clone(), request: post.clone(), redirected: false, prior_scroll: 88 });
+    assert!(matches!(next(&mut worker, &wake).completion, Completion::NavigationAdmitted));
+    assert!(matches!(worker.try_submit(Command::Timer(admitted.origin)), Err((Refusal::Busy, _))));
+    assert!(worker.take_presentation().is_none());
+    let installed = submit(&mut worker, Command::StartAdmitted { origin: admitted.origin, document: document(true),
+        sources, policy: PolicySet::default(), context: context(&target, 12) });
+    assert_eq!(installed.origin, admitted.origin);
+    assert!(matches!(next(&mut worker, &wake).completion, Completion::Installed(Some(Outcome { errors: 0, .. }))));
+    let view = worker.take_presentation().unwrap();
+    assert_eq!(view.ticket, installed);
+    assert_eq!(view.value.page, "restored");
+    let history = view.value.history.unwrap();
+    assert!(history.address.ends_with("#landed"));
+    submit(&mut worker, Command::SelectHistory(installed.origin, history.controls.select(-1).unwrap()));
+    let Completion::HistorySelection(Some(sibling)) = next(&mut worker, &wake).completion else { panic!("sibling was lost") };
+    assert_eq!(sibling.location, previous);
+    assert!(sibling.is_same_document(12, &target));
+    submit(&mut worker, Command::TraverseSameDocument(installed.origin, sibling.selection, 26));
+    let Completion::HistoryTraversed(Some((committed, moved))) = next(&mut worker, &wake).completion else { panic!("same-document Back did not commit") };
+    assert_eq!(committed.location, previous);
+    submit(&mut worker, Command::TraverseSameDocument(installed.origin, sibling.selection, 99));
+    assert!(matches!(next(&mut worker, &wake).completion, Completion::HistoryTraversed(None)));
+    submit(&mut worker, Command::TraverseSameDocument(installed.origin, moved.select(1).unwrap(), 17));
+    let Completion::HistoryTraversed(Some((committed, _))) = next(&mut worker, &wake).completion else { panic!("same-document Forward did not commit") };
+    assert_eq!(committed.scroll, 26);
+    assert!(committed.location.display().ends_with("#landed"));
+    drop(worker);
+    let deadline = Instant::now() + WATCHDOG;
+    let stack = loop {
+        if let Some(stack) = returned.try_take().unwrap() { break stack; }
+        wake.recv_timeout(deadline.saturating_duration_since(Instant::now())).unwrap();
+    };
+    assert_eq!((stack.len(), stack.index()), (3, 1));
+    let selected = stack.current().unwrap();
+    assert_eq!(selected.request, post);
+    assert!(matches!(selected.data, Data::Number(42.0)));
+    assert_eq!(stack.entry(2).unwrap().scroll, 88);
+}
+
+#[test]
+fn page_worker_selects_a_history_target_without_scripting_or_replaying_a_post() {
+    use crate::http::Request;
+    use crate::navigation::{self, Location};
+    use crate::session_history::{BYTE_ALLOWANCE, Data, Entry};
+
+    let (_session, tab, other_tab) = session_tabs();
+    let address = navigation::address("https://history.example.test/browse", &Location::home()).unwrap();
+    let previous = navigation::address("https://history.example.test/submitted", &Location::home()).unwrap();
+    let mut app = App::new();
+    app.location = address.clone();
+    app.base_location = address.clone();
+    app.script_epoch = 9;
+    let context = app.page_startup(None, Default::default(), false).into_owned();
+    let mut stack = Stack::new(BYTE_ALLOWANCE);
+    let post = Request::FormPost { body: b"original=post".to_vec(), origin: address.url.clone() };
+    stack.update(Entry {
+        location: previous.clone(), request: post.clone(), scroll: 12, document: 8, data: Data::Null,
+    }, false).unwrap();
+    stack.update(Entry {
+        location: address.clone(), request: Request::Get, scroll: 0, document: 9, data: Data::Null,
+    }, false).unwrap();
+    let pool = PageWorkers::new(1).unwrap();
+    let (notify, wake) = channel();
+    let (mut worker, returned) = pool.spawn_with_history(tab, 2,
+        Arc::new(move || { let _ = notify.send(()); }), stack, |_, _| Ok(())
+    ).map_err(|(error, _)| error).unwrap();
+    let document = crate::html::parse_loaded_document_with_scripting("<title>No script</title>", false, &|| Ok(())).unwrap();
+    let installed = submit(&mut worker, Command::Install {
+        document_epoch: 9, document: Box::new(document), policy: PolicySet::default(), context, sources: Vec::new(),
+    });
+    assert!(matches!(next(&mut worker, &wake).completion, Completion::Installed(None)));
+    let view = worker.take_presentation().unwrap().value.history.unwrap();
+    let selection = view.controls.select(-1).unwrap();
+    let foreign = Origin { tab: other_tab, ..installed.origin };
+    assert!(matches!(worker.try_submit(Command::SelectHistory(foreign, selection)), Err((Refusal::Stale, _))));
+    let ticket = submit(&mut worker, Command::SelectHistory(installed.origin, selection));
+    let event = next(&mut worker, &wake);
+    assert_eq!(event.ticket, ticket);
+    let Completion::HistorySelection(Some(target)) = event.completion else { panic!("history target lost") };
+    assert!(!target.is_same_document(9, &address));
+    assert_eq!((target.location, target.request, target.scroll), (previous, post, 12));
+    assert!(worker.take_presentation().is_none(), "selecting a target should not repaint the page");
+    drop(worker);
+    let deadline = Instant::now() + WATCHDOG;
+    let stack = loop {
+        if let Some(stack) = returned.try_take().unwrap() { break stack; }
+        wake.recv_timeout(deadline.saturating_duration_since(Instant::now())).unwrap();
+    };
+    assert_eq!((stack.index(), &stack.current().unwrap().location), (1, &address));
+}
+
+#[test]
+fn page_worker_restores_the_same_history_mutated_by_startup_and_preserves_it_on_refused_spawn() {
+    use crate::http::Request;
+    use crate::navigation::{self, Location};
+    use crate::session_history::{BYTE_ALLOWANCE, Data, Entry};
+
+    let (_session, tab, _) = session_tabs();
+    let pool = PageWorkers::new(1).unwrap();
+    let (notify, wake) = channel();
+    let address = navigation::address("https://history.example.test/page", &Location::home()).unwrap();
+    let mut app = App::new();
+    app.location = address.clone();
+    app.base_location = address.clone();
+    app.base_is_document_url = true;
+    app.script_epoch = 17;
+    let context = app.page_startup(None, Default::default(), false).into_owned();
+
+    let mut stack = Stack::new(BYTE_ALLOWANCE);
+    stack.update(Entry {
+        location: address.clone(), scroll: 0, request: Request::Get, document: 17, data: Data::Number(19.0),
+    }, false).unwrap();
+    let (mut worker, returned) = pool.spawn_with_history(tab, 2, Arc::new(move || { let _ = notify.send(()); }),
+        stack, |doc, _| Ok(doc.document.title.clone())).map_err(|(e, _)| e).unwrap();
+    assert!(returned.try_take().unwrap().is_none());
+    let document = crate::html::parse_loaded_document_with_scripting("<title>Pending</title>", true, &|| Ok(())).unwrap();
+    let installed = submit(&mut worker, Command::Install {
+        document_epoch: 17, document: Box::new(document), policy: PolicySet::default(), context,
+        sources: vec![Script { node: 0, label: "Inline history fixture".into(),
+            source: "if(history.state!==19)throw 'wrong authority';history.replaceState(23,'');document.title='Updated';".into() }],
+    });
+    let event = next(&mut worker, &wake);
+    assert_eq!(event.ticket, installed);
+    assert!(matches!(event.completion, Completion::Installed(Some(Outcome { errors: 0, .. }))), "{:?}", event.completion);
+    let view = worker.take_presentation().unwrap();
+    assert_eq!(view.value.page, "Updated");
+    assert_eq!(view.value.history.unwrap().address, address.display());
+    assert!(returned.try_take().unwrap().is_none());
+    drop(worker);
+    let deadline = Instant::now() + WATCHDOG;
+    let stack = loop {
+        if let Some(stack) = returned.try_take().unwrap() { break stack }
+        wake.recv_timeout(deadline.saturating_duration_since(Instant::now())).unwrap();
+    };
+    let current = stack.current().unwrap();
+    assert_eq!(current.location, address);
+    assert!(matches!(current.data, Data::Number(n) if n == 23.0));
+    assert!(matches!(returned.try_take(), Ok(None) | Err(TryRecvError::Disconnected)));
+
+    let refused = pool.spawn_with_history(tab, 0, Arc::new(|| {}), stack, |_, _| Ok(()));
+    let (error, original) = match refused {
+        Err(failure) => failure,
+        Ok(_) => panic!("A zero-capacity page worker was admitted"),
+    };
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    assert_eq!(original.current().unwrap().location, address);
+    assert!(matches!(original.current().unwrap().data, Data::Number(n) if n == 23.0));
+}

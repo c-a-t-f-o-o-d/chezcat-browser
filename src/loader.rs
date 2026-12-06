@@ -25,6 +25,10 @@ mod document_encoding_app_tests;
 
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
+#[path = "loader_initial_viewport.rs"]
+mod initial_viewport;
+pub(crate) use initial_viewport::{InitialViewport, PreparedViewport, ViewportRequest};
+
 pub(crate) fn read_local_media(path: &std::path::Path, limit: usize, cancel: &AtomicBool) -> Result<Vec<u8>, String> {
     read_local_media_checked(path,limit,&||check_cancel(cancel))
 }
@@ -129,6 +133,8 @@ fn retain_script(scripts:&mut Vec<Script>,payload:&mut usize,script:Script,limit
 }
 
 pub struct Loaded {
+    /// A local desktop navigation retains parser images before document startup.
+    pub(crate) assembled_local: bool,
     pub document_timing:Option<crate::network_trace::DocumentTiming>,
     pub media: Option<crate::media::Asset>,
     pub media_node: Option<usize>,
@@ -144,6 +150,8 @@ pub struct Loaded {
     pub document: Document,
     pub raw: String,
     pub styles: HashMap<usize, String>,
+    pub(crate) stylesheet_cache: Option<Box<css::PreparedStylesheetCache>>,
+    pub(crate) initial_viewport: Option<InitialViewport>,
     /// Final CSS response/local locations, keyed by external stylesheet owner.
     pub style_bases: HashMap<usize, Location>,
     pub fonts: fonts::Book,
@@ -237,6 +245,7 @@ struct Request {
     cancel: Arc<AtomicBool>,
     mode: http::FetchMode,
     options: LoadOptions,
+    viewport: Option<ViewportRequest>,
     http_request: http::Request,
 }
 struct WorkerState {
@@ -331,7 +340,20 @@ impl Worker {
                     };
                     wake();
                 };
-                let mut deliver = |delivery| {
+                let mut deliver = |mut delivery| {
+                    if let Delivery::Document(loaded) = &mut delivery {
+                        check_cancel(&request.cancel)?;
+                        // Keep parsing outside the mailbox lock so Stop and a
+                        // replacement can retire this request during preparation.
+                        if let Some(viewport) = &request.viewport {
+                            viewport.prepare(loaded, &request.cancel)?;
+                        }
+                        if loaded.initial_viewport.is_none() {
+                            loaded.stylesheet_cache = css::PreparedStylesheetCache::for_loaded_document(
+                                &loaded.document, &loaded.styles,
+                            );
+                        }
+                    }
                     let wake = {
                         let mut guard = state.0.lock().unwrap();
                         if guard.stopping || request.cancel.load(Ordering::Relaxed) {
@@ -362,7 +384,19 @@ impl Worker {
                     wake();
                     Ok(())
                 };
-                let result = load_request_progressively(
+                let result = if request.viewport.is_some() && request.location.url.is_none() && !crate::media::is_local_media(&request.location) {
+                    // Preserve the direct local loader's trust, cookies, file root,
+                    // complete image set and event order. Only its thread changes.
+                    load_request_with_options(&request.location, &request.http_request, &request.cancel,
+                        &progress, &trust::Store::unconfigured(), request.mode, request.options.clone())
+                        .and_then(|mut loaded| {
+                            loaded.assembled_local = true;
+                            let end = LoadEnd { download: false, events: Vec::new(),
+                                skipped: loaded.skipped, notice: loaded.notice.clone() };
+                            deliver(Delivery::Document(Box::new(loaded)))?;
+                            Ok(end)
+                        })
+                } else { load_request_progressively(
                     &request.location,
                     &request.http_request,
                     &request.cancel,
@@ -373,7 +407,7 @@ impl Worker {
                     request.network.clone(),
                     cookies.clone(),
                     &mut deliver,
-                );
+                ) };
                 let wake = {
                     let mut guard = state.0.lock().unwrap();
                     guard.active = None;
@@ -438,6 +472,13 @@ impl Worker {
         options: LoadOptions,
         http_request: http::Request,
     ) {
+        self.submit_viewport_request(id, location, mode, options, http_request, None);
+    }
+
+    pub(crate) fn submit_viewport_request(
+        &self, id: u64, location: Location, mode: http::FetchMode, options: LoadOptions,
+        http_request: http::Request, viewport: Option<ViewportRequest>,
+    ) {
         let mut state = self.shared.0.lock().unwrap();
         if let Some(active) = &state.active {
             active.store(true, Ordering::Relaxed);
@@ -455,6 +496,7 @@ impl Worker {
             mode,
             options,
             http_request,
+            viewport,
         });
         state.completed = None;
         state.download = None;
@@ -1018,6 +1060,7 @@ fn load_request_progressively(
     }
     events.push(format!("HTML/text loaded: {}", location.display()));
     let mut loaded = Loaded {
+        assembled_local: false,
         document_timing,
         media: document_media,
         media_node,
@@ -1032,6 +1075,8 @@ fn load_request_progressively(
         document,
         raw,
         styles: HashMap::new(),
+        stylesheet_cache: None,
+        initial_viewport: None,
         style_bases: HashMap::new(),
         fonts: fonts::Book::empty(),
         images: HashMap::new(),
@@ -4027,7 +4072,7 @@ mod tests {
             true,
         );
         let started = Instant::now();
-        let document = loop {
+        let mut document = loop {
             let poll = worker.poll();
             assert!(poll.images.is_none() && poll.completed.is_none());
             if let Some((id, document)) = poll.document {
@@ -4039,6 +4084,15 @@ mod tests {
         };
         assert_eq!(document.document.title, "Staged page");
         assert_eq!(document.styles.len(), 1);
+        let prepared = document.stylesheet_cache.take().expect("worker prepared the staged stylesheet").into_cache();
+        let cascade = css::compute_with_environment_and_properties_cached(
+            &document.document, &document.styles, None, document.document.media_environment, Some(&prepared),
+        );
+        assert!(prepared.shares_rules(cascade.stylesheet_cache.as_ref().unwrap()));
+        let paragraph = document.document.nodes.iter().position(|node| {
+            matches!(&node.kind, NodeKind::Element { tag, .. } if tag == "p")
+        }).unwrap();
+        assert_eq!(cascade.styles[paragraph].color, 0x123456);
         assert_eq!(document.scripts.len(), 1);
         assert!(document.images.is_empty());
         assert!(document
@@ -4155,6 +4209,7 @@ mod tests {
             if let Some((id, document)) = poll.document {
                 assert_eq!(id, 3);
                 assert_eq!(document.document.title, "Fresh page");
+                assert!(document.stylesheet_cache.is_none(), "replacement inherited the previous stylesheet");
                 replacement = true;
             }
             if let Some(completion) = poll.completed {

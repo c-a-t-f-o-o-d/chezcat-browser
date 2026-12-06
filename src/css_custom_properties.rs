@@ -3,7 +3,7 @@
 //! Values inherit after substitution. This adds neither CSSOM nor URL loads.
 use super::*;
 use std::collections::BTreeMap;
-use std::rc::Rc;
+use std::sync::Arc;
 
 const MAX_NAMES: usize = 256;
 const MAX_MAP_BYTES: usize = 64 * 1024;
@@ -51,7 +51,7 @@ impl Budget {
 }
 
 #[derive(Clone, Default)]
-pub(super) struct Variables { values: Rc<BTreeMap<String, Option<String>>>, blocked: bool }
+pub(super) struct Variables { values: Arc<BTreeMap<String, Option<String>>>, blocked: bool }
 enum Raw { Ready(Option<String>), Tokens(String) }
 enum Part<'a> { Text(&'a str), Var(&'a str, Option<&'a str>) }
 
@@ -207,7 +207,7 @@ impl Variables {
             if bytes > MAX_MAP_BYTES { return Err(()); }
             values.insert(resolver.budget.text(name)?,value);
         }
-        Ok(Self {values:Rc::new(values),blocked:false})
+        Ok(Self {values:Arc::new(values),blocked:false})
     }
     pub(super) fn substitute(&self,text:&str,budget:&mut Budget)->Result<Option<String>,()> {
         if self.blocked { return Err(()); }

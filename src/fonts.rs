@@ -115,6 +115,11 @@ impl Book {
         self.faces.len()
     }
 
+    pub(crate) fn same_faces(&self, other: &Self) -> bool {
+        self.faces.len() == other.faces.len()
+            && self.faces.iter().zip(&other.faces).all(|(a, b)| Arc::ptr_eq(a, b))
+    }
+
     #[cfg(test)]
     pub fn add(
         &mut self,

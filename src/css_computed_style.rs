@@ -1,18 +1,18 @@
 //! Shared, immutable computed-property readback from the rendering cascade.
 use super::*;
-use std::rc::Rc;
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ComputedStyleUnavailable;
 
 #[derive(Clone)]
-pub(crate) struct ComputedPresentation {pub display:&'static str,pub color:u32,pub visible:bool,pub pointer_events:bool,pub z_index:Option<Rc<z_index::Value>>,pub order:order::Value}
+pub(crate) struct ComputedPresentation {pub display:&'static str,pub color:u32,pub visible:bool,pub pointer_events:bool,pub z_index:Option<Arc<z_index::Value>>,pub order:order::Value}
 pub(crate) fn display_css(value:Display)->&'static str{match value{Display::None=>"none",Display::Block=>"block",Display::Inline=>"inline",Display::InlineBlock=>"inline-block",Display::InlineFlex=>"inline-flex",Display::Flex=>"flex",Display::Grid=>"grid",Display::Table=>"table",Display::TableRowGroup=>"table-row-group",Display::TableRow=>"table-row",Display::TableCell=>"table-cell"}}
 
 pub(super) fn style_display(style:&Style)->&'static str{match (style.display,style.display_alias){(Display::Block,Some("list-item"))=>"list-item",(Display::TableRowGroup,Some("table-header-group"))=>"table-header-group",(Display::TableRowGroup,Some("table-footer-group"))=>"table-footer-group",_=>display_css(style.display)}}
 
 #[derive(Clone)]
-pub(crate) struct ComputedProperties(Rc<Snapshot>);
+pub(crate) struct ComputedProperties(Arc<Snapshot>);
 struct Snapshot {
     variables: Vec<custom_properties::Variables>,
     eligible: Vec<bool>,
@@ -29,6 +29,11 @@ struct Snapshot {
     svg_geometry:HashMap<usize,Option<crate::image::SvgStyle>>,
 }
 impl ComputedProperties {
+    #[cfg(test)]
+    pub(crate) fn shares_snapshot(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
         variables: Vec<custom_properties::Variables>,
@@ -45,7 +50,7 @@ impl ComputedProperties {
         presentation:Vec<ComputedPresentation>,
         svg_geometry:HashMap<usize,Option<crate::image::SvgStyle>>,
     ) -> Self {
-        Self(Rc::new(Snapshot {
+        Self(Arc::new(Snapshot {
             variables,
             eligible,
             complete,
@@ -189,6 +194,7 @@ pub(crate) struct CssBudget<'a> {
     host_work: &'a mut usize,
     copy_work: &'a mut usize,
     deadline: Option<Instant>,
+    interrupt: Option<crate::javascript::ExecutionInterrupt>,
     next_clock_check: usize,
 }
 
@@ -228,12 +234,18 @@ impl<'a> CssBudget<'a> {
             host_work,
             copy_work,
             deadline: None,
+            interrupt: None,
             next_clock_check,
         }
     }
 
     pub(crate) fn with_deadline(mut self, deadline: Option<Instant>) -> Self {
         self.deadline = deadline;
+        self
+    }
+
+    pub(crate) fn with_interrupt(mut self, interrupt: Option<crate::javascript::ExecutionInterrupt>) -> Self {
+        self.interrupt = interrupt;
         self
     }
 
@@ -245,7 +257,10 @@ impl<'a> CssBudget<'a> {
         match self.host_work.checked_sub(amount) {
             Some(left) => {
                 *self.host_work = left;
-                if self.deadline.is_some() && left <= self.next_clock_check {
+                if (self.deadline.is_some() || self.interrupt.is_some()) && left <= self.next_clock_check {
+                    if self.interrupt.as_ref().is_some_and(|signal| signal.is_cancelled()) {
+                        return Err("Script execution cancelled.".into());
+                    }
                     check_css_deadline(self.deadline)?;
                     self.next_clock_check = left.saturating_sub(4096);
                 }

@@ -10,6 +10,28 @@ use crate::script_storage::Lease;
 
 pub type DynamicScript=Arc<ScriptRequest>;
 
+pub(crate) struct BrowserRequests {
+    pub(crate) stylesheets: Option<(std::collections::HashSet<usize>, std::collections::VecDeque<DynamicStylesheet>)>,
+    pub(crate) images: Option<(std::collections::HashSet<usize>, std::collections::HashSet<usize>, std::collections::VecDeque<DynamicImage>)>,
+    pub(crate) native: Option<(Arc<crate::script_request_core::Request>, Arc<AtomicUsize>, usize)>,
+    pub(crate) more_native: bool,
+    pub(crate) focus: Option<usize>,
+    pub(crate) validation: Option<Option<usize>>,
+    pub(crate) navigation: Option<Navigation>,
+    pub(crate) scripts: ScriptBatch,
+}
+
+impl std::fmt::Debug for BrowserRequests {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BrowserRequests")
+            .field("has_focus_request", &self.focus.is_some())
+            .field("has_validation_report", &self.validation.is_some())
+            .field("has_navigation", &self.navigation.is_some())
+            .field("script_count", &self.scripts.len())
+            .finish()
+    }
+}
+
 #[derive(Debug)]
 pub struct ScriptRequest {
     pub node: usize,
@@ -71,6 +93,32 @@ pub(super) struct DynamicState {
 }
 
 impl Page {
+    /// Move the requests from this turn together, retaining each script's original
+    /// origin, policy and storage leases until the browser consumes the batch.
+    pub(crate) fn take_browser_requests(&mut self) -> BrowserRequests {
+        BrowserRequests {
+            stylesheets: None, images: None,
+            native: None,
+            more_native: false,
+            focus: self.take_focus_request(),
+            validation: self.take_validation_report(),
+            navigation: self.take_navigation(),
+            scripts: self.take_dynamic_scripts(),
+        }
+    }
+
+    pub(crate) fn take_worker_browser_requests(&mut self) -> BrowserRequests {
+        let mut requests = self.take_browser_requests();
+        requests.stylesheets = Some((self.take_stylesheet_removals(), self.take_dynamic_stylesheets()));
+        requests.images = Some(self.take_image_changes());
+        if let Some(request) = self.take_native_request() {
+            let (storage, limit) = self.native_request_storage();
+            requests.native = Some((request, storage, limit));
+            requests.more_native = self.native_request_pending_count() != 0;
+        }
+        requests
+    }
+
     pub(super) fn run_classic_script(
         &mut self, doc: &mut Document, forms: &mut Forms, script: &Script,
         dynamic_node: Option<usize>,

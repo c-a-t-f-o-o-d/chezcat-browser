@@ -31,6 +31,7 @@ impl Default for Limits {fn default()->Self{Self {layouts_per_job:1024}}}
 
 pub struct Geometry {
     execution_deadline: Option<Instant>,
+    execution_interrupt: Option<crate::javascript::ExecutionInterrupt>,
     width: i32,
     height: i32,
     zoom: f32,
@@ -70,6 +71,7 @@ impl Geometry {
     ) -> Self {
         Self {
             execution_deadline: None,
+            execution_interrupt: None,
             width: width.clamp(1, 16_384),
             height: height.clamp(1, 16_384),
             zoom: valid_zoom(zoom),
@@ -103,6 +105,9 @@ impl Geometry {
 
     pub(crate) fn set_execution_deadline(&mut self, deadline: Instant) {
         self.execution_deadline = Some(deadline);
+    }
+    pub(crate) fn set_execution_interrupt(&mut self, signal: Option<crate::javascript::ExecutionInterrupt>) {
+        self.execution_interrupt = signal;
     }
     pub fn with_limits(mut self,limits:Limits)->Self{self.limits=limits;self.remaining=limits.layouts_per_job;self}
 
@@ -205,7 +210,8 @@ impl Geometry {
             }
             *host_work -= doc.nodes.len();
             let mut budget = crate::css::CssBudget::new(host_work, copy_work)
-                .with_deadline(self.execution_deadline);
+                .with_deadline(self.execution_deadline)
+                .with_interrupt(self.execution_interrupt.clone());
             budget.work(layout::offset_parent_work(doc))?;
             budget.copies(layout::offset_parent_storage(doc.nodes.len()))?;
             let checked = |node| live_checked(forms, node);
@@ -221,11 +227,12 @@ impl Geometry {
                 &mut budget,
                 self.stylesheet_cache.as_ref(),
             )?;
+            let (layout, stylesheet_cache) = layout.into_parts();
             self.remaining -= 1;
             self.update_scroll_range(layout.height);
             self.boxes = Some(layout.client_boxes);
             self.computed_properties = Some(layout.computed_properties);
-            self.stylesheet_cache = layout.stylesheet_cache;
+            self.stylesheet_cache = stylesheet_cache;
             self.scroll_heights=layout.scroll_heights;
             self.viewport_scroll_height=layout.viewport_scroll_height;
             self.viewport_scroll_unavailable=layout.viewport_scroll_unavailable;
@@ -259,7 +266,8 @@ impl Geometry {
             let environment = layout::viewport_style_environment(doc, self.width, self.height, self.zoom);
             let checked = |node| live_checked(forms, node);
             let mut budget = crate::css::CssBudget::new(host_work, copy_work)
-                .with_deadline(self.execution_deadline);
+                .with_deadline(self.execution_deadline)
+                .with_interrupt(self.execution_interrupt.clone());
             let cascade = crate::css::compute_with_environment_and_properties_budgeted_cached(
                 doc, &self.styles, Some(&checked), Some(environment), &mut budget, self.stylesheet_cache.as_ref(),
             )?;

@@ -1,0 +1,285 @@
+//! Resume the already committed document on a fresh input after toolbar Stop.
+use super::{App, Command, NativePageFrame, Origin, Refusal, Ticket};
+
+#[derive(Default)]
+pub(super) struct Recovery {
+    input_basis: Option<Ticket>,
+    resume_committed: bool,
+    transition: Option<ResumeTransition>,
+}
+
+struct ResumeTransition {
+    source: Origin,
+    accepted: Ticket,
+    committed: bool,
+}
+
+impl App {
+    pub(in crate::app) fn preempt_native_navigation(&mut self) {
+        if self.native_page.stopped || self.native_page_origin().is_none_or(|o| o.document != self.script_epoch) {
+            return;
+        }
+        if self.native_page.worker.as_ref().is_some_and(|worker| worker.interrupt_turn()) {
+            // A cancelled layout cannot publish a deadline/frame. The valid
+            // committed document republishes both if the navigation fails.
+            self.native_page.present = true;
+        }
+    }
+
+    pub(crate) fn native_input_frame(&self) -> Option<&NativePageFrame> {
+        if let Some(frame) = self.native_page_frame() {
+            return (frame.revision == self.native_page.revision && frame.scroll == self.scroll).then_some(frame);
+        }
+        let owner = self.native_page_origin()?;
+        let (ticket, frame) = self.native_page.frame.as_ref()?;
+        (self.native_page.recovery.input_basis == Some(*ticket)
+            && ticket.origin.tab == owner.tab && ticket.origin.document == owner.document
+            && owner.document == self.script_epoch && frame.document_epoch == self.script_epoch
+            && self.native_page.display_area == Some((self.view, self.content_top(), self.content_bottom()))
+            && frame.revision == self.native_page.revision && frame.scroll == self.scroll
+            && frame.canvas.width == self.width as usize && frame.canvas.height == self.height as usize)
+            .then_some(frame)
+    }
+
+    pub(crate) fn resume_for_native_input(&mut self) -> Option<Origin> {
+        let origin = self.native_page_origin().filter(|o| o.document == self.script_epoch)?;
+        if !self.native_page.stopped || self.native_page.resuming { return Some(origin); }
+        let committed = self.native_committed_recovery_pending();
+        self.submit_native_resume(origin, committed).ok().map(|t| t.origin)
+    }
+
+    pub(super) fn native_committed_recovery_pending(&self) -> bool {
+        self.native_page.recovery.resume_committed
+    }
+
+    pub(super) fn submit_native_resume(&mut self, source: Origin, committed: bool) -> Result<Ticket, Refusal> {
+        if self.native_page_origin() != Some(source) || source.document != self.script_epoch {
+            return Err(Refusal::Stale);
+        }
+        // Only a frame actually shown for the cancelled owner can supply a hit
+        // for the new physical gesture while its fresh frame is in flight.
+        let basis = self.native_input_frame().and_then(|_| self.native_page.frame.as_ref())
+            .filter(|(ticket, _)| ticket.origin == source).map(|(ticket, _)| *ticket);
+        let command = if committed { Command::ResumeCommitted(source) } else { Command::Resume(source) };
+        let ticket = self.try_native_page_command(command).map_err(|(reason, _)| reason)?;
+        self.native_page.resuming = true;
+        self.native_page.recovery.resume_committed = false;
+        self.native_page.recovery.input_basis = basis;
+        self.native_page.recovery.transition = Some(ResumeTransition { source, accepted: ticket, committed });
+        Ok(ticket)
+    }
+
+    /// Only the acknowledgement of the reserved transition can rebind an
+    /// already leased batch from a rejected replacement's committed realm.
+    pub(super) fn finish_native_resume(&mut self, ticket: Ticket, succeeded: bool) -> bool {
+        let transition = &mut self.native_page.recovery.transition;
+        if !transition.as_ref().is_some_and(|t| t.accepted == ticket) { return false; }
+        let transition = transition.take().expect("checked resume ticket");
+        if self.native_page_origin() != Some(ticket.origin) || self.script_epoch != ticket.origin.document {
+            return false;
+        }
+        self.native_page.resuming = false;
+        self.native_page.stopped = !succeeded;
+        if !succeeded {
+            self.native_page.recovery.input_basis = None;
+        }
+        if transition.committed {
+            if succeeded { self.resume_native_resources(transition.source, ticket.origin); }
+            if let Some((owner, _)) = self.native_page.paused_requests.as_mut() {
+                if *owner == transition.source {
+                    if succeeded { *owner = ticket.origin; }
+                    else { self.native_page.paused_requests = None; }
+                }
+            }
+        }
+        true
+    }
+
+    pub(super) fn resume_rejected_navigation(&mut self) {
+        self.native_page.stopped = true;
+        self.native_page.resuming = false;
+        self.native_page.recovery.resume_committed = true;
+        (self.wake)();
+    }
+
+    pub(super) fn clear_native_recovery(&mut self) {
+        self.native_page.recovery = Recovery::default();
+    }
+
+    pub(super) fn poll_native_recovery(&mut self) -> bool {
+        if !self.native_page.recovery.resume_committed || self.native_page.resuming { return false; }
+        let Some(origin) = self.native_page_origin().filter(|o| o.document == self.script_epoch) else {
+            self.clear_native_recovery();
+            return false;
+        };
+        match self.submit_native_resume(origin, true) {
+            Ok(_) => {}
+            Err(Refusal::Busy) => return false,
+            Err(Refusal::AlreadyRunning) => { self.native_page.stopped = false; }
+            Err(reason) => self.error(format!("Could not resume the committed document: {reason:?}")),
+        }
+        self.native_page.recovery.resume_committed = false;
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::page_worker::{Completion, Event, InspectorCommand};
+    use crate::app::session::{Limits, Session};
+    use crate::app::NavigationKind;
+    use crate::navigation::Location;
+    use std::time::{Duration, Instant};
+
+    fn receive(app: &mut App, ticket: Ticket) -> Event {
+        let end = Instant::now() + Duration::from_secs(12);
+        loop {
+            if let Some(event) = app.native_page.worker.as_mut().unwrap().try_event().unwrap() {
+                assert_eq!(event.ticket, ticket);
+                return event;
+            }
+            assert!(Instant::now() < end, "The page owner did not return its operation");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn install_committed_page(app: &mut App) -> Location {
+        app.scripts_enabled = true;
+        let base = crate::navigation::address("https://recovery.example.test/page", &Location::home()).unwrap();
+        let mut loaded = crate::loader::local_with_scripts(&Location::home(), true).unwrap();
+        let html = "<!doctype html><title>Committed</title><body>Original document";
+        loaded.document = crate::html::parse_loaded_document_with_scripting(html, true, &|| Ok(())).unwrap();
+        loaded.raw = html.into();
+        loaded.scripts.clear();
+        loaded.initial_viewport = None;
+        loaded.location = base.clone();
+        loaded.base = base.clone();
+        assert!(app.finish_navigation(NavigationKind::New, loaded, false));
+        app.test_wait_for_native_page();
+        base
+    }
+
+    #[test]
+    fn resumed_idle_document_republishes_history_after_its_work_generation_is_accepted() {
+        use crate::app::page_worker_history::Navigation;
+        use crate::http::Request;
+        use std::sync::mpsc;
+
+        let mut session = Session::adopt(Box::new(App::new()), Limits::default()).map_err(|(_, e)| e).unwrap();
+        let window = session.window_ids().next().unwrap();
+        session.with_active(window, |app| {
+            let base = install_committed_page(app);
+            let source = app.native_page_origin().unwrap();
+            assert!(app.history_controls().select(-2).is_none());
+            let script = app.try_native_page_command(Command::Inspector(source, InspectorCommand::Evaluate(
+                "history.pushState(1,'','#saved');".into()
+            ))).map_err(|(reason, _)| reason).unwrap();
+            assert!(matches!(receive(app, script).completion, Completion::Inspector { evaluated: true, available: true }));
+
+            // Chrome has not consumed the author's history projection. The real
+            // admission check rejects an unredirected reload of the prior URL.
+            let begin = app.try_native_page_command(Command::BeginNavigation(source, app.next_request + 1, Navigation::Reload))
+                .map_err(|(reason, _)| reason).unwrap();
+            let Completion::NavigationPending(pending, _) = receive(app, begin).completion else { panic!("Reload did not begin") };
+            let admit = app.try_native_page_command(Command::AdmitNavigation {
+                pending, document_epoch: source.document + 1, location: base.clone(),
+                request: Request::Get, redirected: false, prior_scroll: 0,
+            }).map_err(|(reason, _)| reason).unwrap();
+            assert!(matches!(receive(app, admit).completion, Completion::NavigationRejected(_)));
+            assert_eq!(app.native_page_origin(), Some(source));
+            assert_eq!(app.location, base);
+            app.resume_rejected_navigation();
+            assert!(app.poll_native_recovery());
+
+            // This FIFO observation runs after the resumed frame was published
+            // and its acknowledgement sent. It does not publish another frame.
+            let restored = app.native_page_origin().unwrap();
+            let (send, barrier) = mpsc::channel();
+            app.try_native_page_command(Command::ObserveDocument(restored, Box::new(move |_| {
+                send.send(()).unwrap();
+            }))).map_err(|(reason, _)| reason).unwrap();
+            barrier.recv_timeout(Duration::from_secs(12)).unwrap();
+            assert_eq!(app.address.text(), base.display());
+            assert!(app.history_controls().select(-2).is_none());
+            let deadline = Instant::now() + Duration::from_secs(12);
+            let mut projection_arrived = false;
+            loop {
+                app.poll_load();
+                app.poll_page_timer();
+                projection_arrived |= app.location.fragment == "saved"
+                    && app.address.text() == format!("{}#saved", base.display())
+                    && app.history_controls().select(-2).is_some();
+                if !app.is_loading() { break; }
+                if Instant::now() >= deadline {
+                    let page = &app.native_page;
+                    panic!(concat!("Idle history recovery did not settle: status={}, projection={}, address={}, history={:?}, ",
+                        "origin={:?}, stopped={}, resuming={}, worker_busy={}, finish={}, requests={}, collection={:?}, ",
+                        "scripts={}, paused_requests={}, command={}, present={}, navigation={}, loader_tail={}, ",
+                        "native_resources={}, native_input={}, pending={}, dynamic={}, styles={}, images={}, ",
+                        "responsive={}, backgrounds={}, embedded_video={}, page_timer={:?}, actor={:?}"),
+                        app.status, projection_arrived, app.address.text(), app.history_controls(),
+                        app.native_page_origin(), page.stopped, page.resuming, page.worker.as_ref().is_some_and(|w|w.busy()),
+                        page.finish, page.requests, page.collection, page.scripts.is_some(), page.paused_requests.is_some(),
+                        page.pending_command.is_some(), page.present, app.native_navigation_pending(), page.loader_tail.is_some(),
+                        app.native_resources_pending(), app.native_input_pending(), app.pending.is_some(), app.dynamic_pending,
+                        app.pending_stylesheets, app.pending_images.len(), app.responsive_images.pending(),
+                        app.pending_backgrounds.len(), app.embedded_video_loading(), app.next_page_timer(),
+                        page.worker.as_ref().map(|w| w.test_busy_state()));
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!(app.native_page_origin(), Some(restored));
+            assert_eq!(restored.document, source.document);
+            assert_ne!(restored.generation, source.generation);
+            assert_eq!(app.address.text(), format!("{}#saved", base.display()));
+            assert_eq!(app.location.fragment, "saved");
+            assert!(app.history_controls().select(-2).is_some());
+            assert!(app.next_page_timer().is_none());
+        }).unwrap();
+    }
+
+    #[test]
+    fn parked_script_lease_moves_only_after_the_matching_committed_resume_acknowledgement() {
+        let mut session = Session::adopt(Box::new(App::new()), Limits::default()).map_err(|(_, e)| e).unwrap();
+        let window = session.window_ids().next().unwrap();
+        session.with_active(window, |app| {
+            install_committed_page(app);
+            let source = app.native_page_origin().unwrap();
+            let evaluate = app.try_native_page_command(Command::Inspector(source, InspectorCommand::Evaluate(
+                "var s=document.createElement('script');s.src='/leased.js';document.body.appendChild(s);".into()
+            ))).map_err(|(reason, _)| reason).unwrap();
+            assert!(matches!(receive(app, evaluate).completion, Completion::Inspector { evaluated: true, available: true }));
+            let collect = app.try_native_page_command(Command::CollectRequests(source)).map_err(|(reason, _)| reason).unwrap();
+            let Completion::Requests(Some(original)) = receive(app, collect).completion else { panic!("No lease") };
+            assert_eq!(original.scripts.len(), 1);
+            let request = original.scripts[0].clone();
+            app.native_page.paused_requests = Some((source, original));
+
+            // A rejected admission restores this cancelled committed owner. No
+            // network transfer is started while checking the exact lease identity.
+            assert!(app.native_page.worker.as_ref().unwrap().stop(source));
+            app.resume_rejected_navigation();
+            assert!(app.poll_native_recovery());
+            let accepted = app.native_page.recovery.transition.as_ref().unwrap().accepted;
+            assert_ne!(accepted.origin, source);
+            assert!(!app.finish_native_resume(Ticket { sequence: collect.sequence, ..accepted }, true));
+            assert_eq!(app.native_page.paused_requests.as_ref().unwrap().0, source);
+            assert!(matches!(receive(app, accepted).completion, Completion::Resumed));
+            assert!(app.finish_native_resume(accepted, true));
+            assert!(!app.finish_native_resume(accepted, true));
+            let (owner, rebound) = app.native_page.paused_requests.take().unwrap();
+            assert_eq!(owner, accepted.origin);
+            assert!(std::sync::Arc::ptr_eq(&request, &rebound.scripts[0]));
+            assert_eq!(request.target.display(), "https://recovery.example.test/leased.js");
+
+            app.native_page.paused_requests = Some((owner, rebound));
+            assert!(app.stop_native_page());
+            assert!(app.native_page.paused_requests.is_none());
+            let fresh = app.submit_native_resume(owner, false).unwrap();
+            assert!(matches!(receive(app, fresh).completion, Completion::Resumed));
+            assert!(app.finish_native_resume(fresh, true));
+            assert!(app.native_page.paused_requests.is_none());
+        }).unwrap();
+    }
+}

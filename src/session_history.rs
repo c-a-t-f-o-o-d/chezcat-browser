@@ -4,19 +4,55 @@ use crate::{http::Request, navigation::Location};
 use std::mem::size_of;
 use std::{cell::RefCell, rc::Rc};
 #[derive(Clone)]
-pub(crate) struct Shared(Rc<RefCell<Stack>>);
+pub(crate) struct Shared(Rc<Authority>);
+
+struct Authority {
+    stack: Option<RefCell<Stack>>,
+    on_release: Option<Box<dyn FnOnce(Stack)>>,
+}
+
+impl Drop for Authority {
+    fn drop(&mut self) {
+        if let (Some(return_stack), Some(stack)) = (self.on_release.take(), self.stack.take()) {
+            return_stack(stack.into_inner());
+        }
+    }
+}
+
 impl Shared {
+    /// Only the App and its retiring inline realm may own the initial handoff.
+    pub(crate) fn transferable_after(&self, retiring: Option<&Shared>) -> bool {
+        let realm_owns_stack = retiring.is_some_and(|other| Rc::ptr_eq(&self.0, &other.0));
+        self.0.on_release.is_none()
+            && Rc::strong_count(&self.0) == 1 + usize::from(realm_owns_stack)
+    }
+
     pub(crate) fn from_stack(stack: Stack) -> Self {
-        Self(Rc::new(RefCell::new(stack)))
+        Self(Rc::new(Authority { stack: Some(RefCell::new(stack)), on_release: None }))
+    }
+
+    /// The last document or tab handle returns the sole stack to its designated owner.
+    pub(crate) fn from_stack_with_return(stack: Stack, on_release: impl FnOnce(Stack) + 'static) -> Self {
+        Self(Rc::new(Authority {
+            stack: Some(RefCell::new(stack)),
+            on_release: Some(Box::new(on_release)),
+        }))
+    }
+
+    /// A live realm or a designated return destination keeps its ownership intact.
+    pub(crate) fn try_into_stack(self) -> Result<Stack, Self> {
+        if self.0.on_release.is_some() { return Err(self); }
+        let mut owner = Rc::try_unwrap(self.0).map_err(Self)?;
+        Ok(owner.stack.take().expect("a live history authority owns its stack").into_inner())
     }
     pub(crate) fn len(&self) -> usize {
-        self.0.borrow().len()
+        self.borrow().len()
     }
 }
 impl std::ops::Deref for Shared {
     type Target = RefCell<Stack>;
     fn deref(&self) -> &Self::Target {
-        self.0.as_ref()
+        self.0.stack.as_ref().expect("a live history authority owns its stack")
     }
 }
 pub(crate) const BYTE_ALLOWANCE: usize = crate::javascript::limits::BROWSER.host.retained_bytes;
@@ -139,12 +175,94 @@ pub(crate) fn copy_request(request: &Request) -> Result<Request, String> {
 }
 
 pub(crate) struct Stack {
+    identity: std::sync::Arc<()>,
     entries: Vec<Entry>,
     index: usize,
     payload: usize,
     limit: usize,
     revision: u64,
 }
+
+/// Per-tab chrome state. POST bytes, script state and locations stay in the stack.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TraversalView {
+    document: u64,
+    revision: u64,
+    pending: Option<u64>,
+    index: usize,
+    len: usize,
+}
+
+pub(crate) struct HistoryPresentation {
+    pub(crate) address: String,
+    pub(crate) controls: TraversalView,
+    url: Option<crate::url::HttpUrl>,
+    fragment: String,
+}
+
+impl HistoryPresentation {
+    pub(crate) fn update_location(&self, location: &mut Location) -> bool {
+        match (&self.url, &location.url) {
+            (Some(next), Some(old)) if next.same_origin(old) => location.url = self.url.clone(),
+            (None, None) => {},
+            _ => return false,
+        }
+        location.fragment.clone_from(&self.fragment);
+        true
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Traversal {
+    observed: TraversalView,
+    target: usize,
+}
+
+/// Trusted navigation data for the owning tab. Script history.state stays in the stack.
+pub(crate) struct TraversalTarget {
+    pub(crate) selection: Traversal,
+    pub(crate) index: usize,
+    pub(crate) location: Location,
+    pub(crate) request: Request,
+    pub(crate) scroll: i32,
+    document: u64,
+}
+
+impl std::fmt::Debug for TraversalTarget {
+    fn fmt(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        fmt.debug_struct("TraversalTarget")
+            .field("index", &self.index)
+            .field("document", &self.document)
+            .finish_non_exhaustive()
+    }
+}
+
+impl TraversalTarget {
+    pub(crate) fn is_same_document(&self, document: u64, active: &Location) -> bool {
+        self.document == document && match (&self.location.url, &active.url) {
+            (Some(target), Some(current)) => target.same_origin(current),
+            (None, None) => self.location.path == active.path && self.location.root == active.root,
+            _ => false,
+        }
+    }
+}
+
+impl TraversalView {
+    #[cfg(test)]
+    pub(crate) fn len(self) -> usize { self.len }
+    pub(crate) fn revision(self) -> u64 { self.revision }
+    pub(crate) fn select(self, delta: isize) -> Option<Traversal> {
+        let target = self.index.checked_add_signed(delta)?;
+        (target < self.len).then_some(Traversal { observed: self, target })
+    }
+}
+
+impl Traversal {
+    pub(crate) fn resolve(self, current: TraversalView) -> Option<usize> {
+        (self.observed == current).then_some(self.target)
+    }
+}
+
 pub(crate) struct Change {
     revision: u64,
     next_revision: u64,
@@ -169,6 +287,7 @@ impl Change {
 impl Stack {
     pub(crate) fn new(limit: usize) -> Self {
         Self {
+            identity: std::sync::Arc::new(()),
             entries: Vec::new(),
             index: 0,
             payload: 0,
@@ -179,6 +298,7 @@ impl Stack {
     pub(crate) fn len(&self) -> usize {
         self.entries.len()
     }
+    pub(crate) fn identity(&self) -> std::sync::Arc<()> { self.identity.clone() }
     pub(crate) fn index(&self) -> usize {
         self.index
     }
@@ -187,6 +307,51 @@ impl Stack {
     }
     pub(crate) fn current(&self) -> Option<&Entry> {
         self.entry(self.index)
+    }
+
+    pub(crate) fn presentation(&self, document: u64) -> Option<HistoryPresentation> {
+        let entry = self.current().filter(|entry| entry.document == document)?;
+        Some(HistoryPresentation {
+            address: entry.location.display(),
+            controls: self.traversal_view(document, None, None),
+            url: entry.location.url.clone(),
+            fragment: entry.location.fragment.clone(),
+        })
+    }
+
+    pub(crate) fn traversal_target(
+        &self,
+        selection: Traversal,
+        current: TraversalView,
+    ) -> Result<Option<TraversalTarget>, String> {
+        if self.revision != current.revision {
+            return Ok(None);
+        }
+        let Some(index) = selection.resolve(current) else { return Ok(None) };
+        let Some(entry) = self.entry(index) else { return Ok(None) };
+        Ok(Some(TraversalTarget {
+            selection,
+            index,
+            location: entry.location.clone(),
+            request: copy_request(&entry.request)?,
+            scroll: entry.scroll,
+            document: entry.document,
+        }))
+    }
+
+    pub(crate) fn traversal_view(
+        &self,
+        document: u64,
+        pending: Option<u64>,
+        pending_index: Option<usize>,
+    ) -> TraversalView {
+        TraversalView {
+            document,
+            revision: self.revision,
+            pending,
+            index: pending_index.unwrap_or(self.index),
+            len: self.len(),
+        }
     }
     #[cfg(test)]
     pub(crate) fn storage_bytes(&self) -> usize {
@@ -369,6 +534,10 @@ impl Stack {
         self.commit(change)
     }
     pub(crate) fn traverse(&mut self, index: usize) -> Result<(), String> {
+        self.traverse_with_scroll(index, None)
+    }
+
+    pub(crate) fn traverse_with_scroll(&mut self, index: usize, leaving: Option<i32>) -> Result<(), String> {
         if index >= self.entries.len() {
             return Err("Session traversal index is outside the entry list.".into());
         }
@@ -376,6 +545,7 @@ impl Stack {
             .revision
             .checked_add(1)
             .ok_or("Session revision identity exhausted.")?;
+        if let Some(scroll) = leaving { self.entries[self.index].scroll = scroll; }
         self.index = index;
         self.revision = next;
         Ok(())
@@ -399,6 +569,28 @@ mod tests {
             data: Data::String(format!("state-{index}")),
         }
     }
+    #[test]
+    fn traversal_selection_requires_the_displayed_document_stack_and_pending_request() {
+        let mut history = Stack::new(BYTE_ALLOWANCE);
+        for index in 0..3 {
+            history.update(entry(index), false).unwrap();
+        }
+        let shown = history.traversal_view(7, None, None);
+        let back = shown.select(-1).unwrap();
+        assert_eq!(back.resolve(shown), Some(1));
+        assert!(shown.select(1).is_none());
+        let loading_back = history.traversal_view(7, Some(11), Some(1));
+        let forward = loading_back.select(1).unwrap();
+        assert_eq!(forward.resolve(loading_back), Some(2));
+        assert!(back.resolve(loading_back).is_none());
+        assert!(forward.resolve(history.traversal_view(7, Some(12), Some(1))).is_none());
+        assert!(back.resolve(history.traversal_view(8, None, None)).is_none());
+        history.update(entry(3), true).unwrap();
+        let changed = history.traversal_view(7, None, None);
+        assert!(back.resolve(changed).is_none());
+        assert_eq!(changed.select(-1).unwrap().resolve(changed), Some(1));
+    }
+
     #[test]
     fn session_entries_exceed_former_count_then_truncate_only_the_forward_branch() {
         let mut stack = Stack::new(crate::javascript::limits::BROWSER.host.retained_bytes);

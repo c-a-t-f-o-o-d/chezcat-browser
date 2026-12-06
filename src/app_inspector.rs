@@ -126,6 +126,61 @@ struct Snapshot {
     network: Option<crate::network_trace::Snapshot>,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct InspectionKey {
+    tab: Tab,
+    selected: Option<usize>,
+    filter: String,
+    collapse_revision: u64,
+}
+
+pub(super) struct InspectionRequest {
+    key: InspectionKey,
+    collapsed: HashSet<usize>,
+    collapse_all: bool,
+}
+
+pub(super) struct InspectionFrame {
+    key: InspectionKey,
+    data: Snapshot,
+}
+
+enum SnapshotRead<'a> {
+    Local(Ref<'a, Snapshot>),
+    Worker(&'a Snapshot),
+    Pending(Snapshot),
+}
+
+impl std::ops::Deref for SnapshotRead<'_> {
+    type Target = Snapshot;
+    fn deref(&self) -> &Snapshot {
+        match self { Self::Local(data) => data, Self::Worker(data) => data, Self::Pending(data) => data }
+    }
+}
+
+impl InspectionRequest {
+    pub(super) fn selected(&self) -> Option<usize> { self.key.selected }
+
+    pub(super) fn render(&self, document: &Document, viewport: &layout::ViewportLayout, view: View,
+                         style: Option<crate::css::Style>, script_report: Option<&str>) -> InspectionFrame {
+        let mut data = Snapshot::default();
+        match self.key.tab {
+            Tab::Elements => {
+                element_rows(&mut data, document, |node| node != 0 && (self.collapse_all ^ self.collapsed.contains(&node)),
+                    !self.key.filter.is_empty());
+                data.details = selected_details(document, viewport, view, self.key.selected, |_| style);
+            }
+            Tab::Console => {
+                data.label = "Page JavaScript / command output".into();
+                add_lines(&mut data, script_report.unwrap_or("No active page JavaScript runtime."), false);
+            }
+            _ => unreachable!(),
+        }
+        filter_rows(&mut data, &self.key.filter);
+        InspectionFrame { key: self.key.clone(), data }
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct PlatformInspectorState {
     identity: std::rc::Rc<()>,mode:Mode,focused:bool,tab:Tab,pane:Pane,
@@ -155,6 +210,9 @@ pub(super) struct Inspector {
     network_resize: bool,
     network_revision: Cell<u64>,
     collapsed: HashSet<usize>,
+    collapse_all: bool,
+    collapse_revision: u64,
+    requested: Option<InspectionKey>,
     filter: Editor,
     command: Editor,
     history: Vec<String>,
@@ -192,6 +250,9 @@ impl Default for Inspector {
             network_resize: false,
             network_revision: Cell::new(0),
             collapsed: HashSet::new(),
+            collapse_all: false,
+            collapse_revision: 0,
+            requested: None,
             filter: Editor::default(),
             command: Editor::default(),
             history: Vec::new(),
@@ -211,6 +272,17 @@ impl Default for Inspector {
 }
 
 impl Inspector {
+    fn is_collapsed(&self, node: usize) -> bool { node != 0 && (self.collapse_all ^ self.collapsed.contains(&node)) }
+
+    fn inspection_key(&self) -> Option<InspectionKey> {
+        if self.mode == Mode::Closed || !matches!(self.tab, Tab::Elements | Tab::Console) { return None; }
+        Some(InspectionKey { tab: self.tab, selected: self.selected, filter: self.filter.text().to_lowercase(),
+            collapse_revision: self.collapse_revision })
+    }
+
+    pub(super) fn inspection_request(&self) -> Option<InspectionRequest> {
+        Some(InspectionRequest { key: self.inspection_key()?, collapsed: self.collapsed.clone(), collapse_all: self.collapse_all })
+    }
     pub(super) fn network_visible(&self) -> bool {
         self.mode != Mode::Closed && self.tab == Tab::Network
     }
@@ -234,6 +306,8 @@ impl Inspector {
         self.selected = None;
         self.network_selected = None;
         self.collapsed.clear();
+        self.collapse_all = false;
+        self.requested = None;
         self.source_index = 0;
         self.scroll = 0;
         self.detail_scroll = 0;
@@ -267,6 +341,37 @@ impl Inspector {
 }
 
 impl App {
+    fn enqueue_inspector_command(&mut self, action: page_worker::InspectorCommand) -> bool {
+        if self.native_navigation_pending() {
+            self.inspector.notice = "Document is busy or stopped. The command can be retried.".into();
+            return false;
+        }
+        let Some(origin) = self.native_page_origin() else { return false; };
+        match self.try_native_page_command(page_worker::Command::Inspector(origin, action)) {
+            Ok(_) => true,
+            Err(_) => {
+                self.inspector.notice = "Document is busy or stopped. The command can be retried.".into();
+                false
+            }
+        }
+    }
+
+    pub(super) fn inspector_command_finished(&mut self, evaluated: bool, available: bool) {
+        self.inspector.notice = if !available {
+            "This document has no active JavaScript runtime.".into()
+        } else if evaluated { String::new() } else {
+            "Console log cleared; page state and error count are unchanged.".into()
+        };
+        self.inspector.invalidate();
+        if evaluated { self.inspector.scroll = self.inspector_max_scroll(false); }
+    }
+    pub(super) fn refresh_native_inspection(&mut self) {
+        if !self.native_page_active() { return; }
+        let key = self.inspector.inspection_key();
+        if self.inspector.requested != key && self.request_native_presentation() {
+            self.inspector.requested = key;
+        }
+    }
     /// The inspector does not navigate, reload, or replace the inspected page.
     pub fn open_inspector(&mut self) {
         self.invalidate_platform_requests();
@@ -589,7 +694,15 @@ impl App {
         buttons
     }
 
-    fn inspector_snapshot(&self) -> Ref<'_, Snapshot> {
+    fn inspector_snapshot(&self) -> SnapshotRead<'_> {
+        if self.native_page_active() {
+            if let Some(key) = self.inspector.inspection_key() {
+                return match self.native_page_frame().and_then(|frame| frame.inspection.as_ref()).filter(|frame| frame.key == key) {
+                    Some(frame) => SnapshotRead::Worker(&frame.data),
+                    None => SnapshotRead::Pending(Snapshot { label: "Waiting for document inspection".into(), ..Snapshot::default() }),
+                }
+            }
+        }
         if self.inspector.tab == Tab::Network {
             let revision = self.network.revision();
             if self.inspector.network_revision.get() != revision {
@@ -608,7 +721,7 @@ impl App {
                 self.inspector.dirty.set(false);
             }
         }
-        self.inspector.snapshot.borrow()
+        SnapshotRead::Local(self.inspector.snapshot.borrow())
     }
 
     fn inspector_visible_rows(&self) -> usize {
@@ -843,6 +956,7 @@ impl App {
             Action::Refresh => {
                 self.inspector.invalidate();
                 self.inspector.notice.clear();
+                self.inspector.requested = None;
             }
             Action::Copy => return PlatformAction::Copy(self.inspector_copy()),
             Action::PreviousSource | Action::NextSource => {
@@ -857,25 +971,25 @@ impl App {
                 self.inspector.invalidate();
             }
             Action::Collapse => {
-                self.inspector.collapsed = self
-                    .document
-                    .nodes
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(node, item)| {
-                        (node != 0 && !item.children.is_empty()).then_some(node)
-                    })
-                    .collect();
+                self.inspector.collapse_all = true;
+                self.inspector.collapsed.clear();
+                self.inspector.collapse_revision = self.inspector.collapse_revision.wrapping_add(1);
                 self.inspector.scroll = 0;
                 self.inspector.invalidate();
             }
             Action::Expand => {
+                self.inspector.collapse_all = false;
                 self.inspector.collapsed.clear();
+                self.inspector.collapse_revision = self.inspector.collapse_revision.wrapping_add(1);
                 self.inspector.scroll = 0;
                 self.inspector.invalidate();
             }
             Action::Run => self.inspector_run_command(),
             Action::ClearConsole => {
+                if self.native_page_active() {
+                    self.enqueue_inspector_command(page_worker::InspectorCommand::Clear);
+                    return PlatformAction::None;
+                }
                 if let Some(page) = &mut self.scripting {
                     page.clear_console();
                 }
@@ -885,12 +999,16 @@ impl App {
                 self.inspector.invalidate();
             }
             Action::Row(node, expand) => {
-                if self.document.nodes.get(node).is_some() {
+                let valid = if self.native_page_active() {
+                    self.inspector_snapshot().rows.iter().any(|row| row.node == Some(node))
+                } else { self.document.nodes.get(node).is_some() };
+                if valid {
                     self.inspector.selected = Some(node);
                     self.inspector.detail_scroll = 0;
                     if expand && !self.inspector.collapsed.remove(&node) {
                         self.inspector.collapsed.insert(node);
                     }
+                    if expand { self.inspector.collapse_revision = self.inspector.collapse_revision.wrapping_add(1); }
                     self.inspector.invalidate();
                 }
             }
@@ -899,6 +1017,7 @@ impl App {
                 self.inspector.invalidate();
             }
         }
+        self.refresh_native_inspection();
         PlatformAction::None
     }
 
@@ -916,6 +1035,7 @@ impl App {
         };
         self.inspector.notice.clear();
         self.inspector.invalidate();
+        self.refresh_native_inspection();
     }
 
     fn inspector_scroll(&mut self, rows: i32, details: bool) {
@@ -1040,6 +1160,7 @@ impl App {
                 self.inspector.filter.set("");
                 self.inspector.scroll = 0;
                 self.inspector.invalidate();
+                self.refresh_native_inspection();
             } else {
                 self.inspector.focused = self.inspector.mode == Mode::Detached;
                 self.inspector.pane = Pane::Content;
@@ -1157,6 +1278,7 @@ impl App {
     }
 
     pub(super) fn inspector_sync_editor(&mut self) {
+        self.refresh_native_inspection();
         let filter_width = self.inspector_filter_rect().w - 16;
         let command_width = self.inspector_command_rect().w - 30;
         if let Some(font) = self.ui_font_spec(1) {
@@ -1229,8 +1351,13 @@ impl App {
         self.inspector.history_position = None;
         self.inspector.history_draft.clear();
         self.inspector.notice.clear();
-        self.update_script_geometry();
-        if let Some(page) = &mut self.scripting {
+        if self.native_page_active() {
+            if !self.enqueue_inspector_command(page_worker::InspectorCommand::Evaluate(source.to_owned())) {
+                self.inspector.command.set(source);
+            }
+        } else {
+          self.update_script_geometry();
+          if let Some(page) = &mut self.scripting {
             let outcome = page.console_eval(&mut self.document, &mut self.forms, source);
             if outcome.layout_changed {
                 self.reflow();
@@ -1245,6 +1372,7 @@ impl App {
                 "JavaScript is disabled. Enable it in Settings to run console commands."
             }
             .into();
+          }
         }
         self.inspector.pane = Pane::Command;
         self.inspector.invalidate();
@@ -1890,7 +2018,7 @@ impl App {
                         y + 4,
                         if row
                             .node
-                            .is_some_and(|node| self.inspector.collapsed.contains(&node))
+                            .is_some_and(|node| self.inspector.is_collapsed(node))
                         {
                             "+"
                         } else {
@@ -2312,73 +2440,12 @@ fn build_snapshot(app: &App) -> Snapshot {
     let mut snapshot = Snapshot::default();
     match inspector.tab {
         Tab::Elements => {
-            snapshot.label = "Parsed document / current computed styles".into();
-            let mut stack = vec![(0usize, 0usize)];
-            let mut seen = HashSet::new();
-            let mut bytes = 0usize;
-            while let Some((node, depth)) = stack.pop() {
-                if !seen.insert(node) || seen.len() > MAX_LINES {
-                    snapshot.truncated = true;
-                    break;
-                }
-                let Some(item) = app.document.nodes.get(node) else {
-                    continue;
-                };
-                let mut text = String::new();
-                match &item.kind {
-                    html::NodeKind::DocumentFragment => text.push_str("#document-fragment"),
-                    html::NodeKind::DocumentType(data)=>{text=format!("<!DOCTYPE {}>",truncate(&data.name,128));},
-                    html::NodeKind::Element { tag, attrs, .. } => {
-                        let _ = write!(text, "<{tag}");
-                        for attr in attrs.iter().take(8) {
-                            let (key, value) = (&attr.name.qualified, &attr.value);
-                            let _ =
-                                write!(text, " {}=\"{}\"", truncate(key, 50), truncate(value, 100));
-                            if text.len() > 300 {
-                                break;
-                            }
-                        }
-                        text.push('>');
-                    }
-                    html::NodeKind::Comment(value) => { text = format!("<!--{}-->", truncate(value, 240)); }
-                    html::NodeKind::ProcessingInstruction { target, data } => {
-                        text = format!("<?{} {}?>", truncate(target, 128), truncate(data, 240));
-                    }
-                    html::NodeKind::Text(value) | html::NodeKind::Cdata(value) => {
-                        let value = value
-                            .split_whitespace()
-                            .take(60)
-                            .collect::<Vec<_>>()
-                            .join(" ");
-                        if !value.is_empty() {
-                            text = format!("\"{}\"", truncate(&value, 240));
-                        }
-                    }
-                }
-                if node != 0 && !text.is_empty() {
-                    if bytes.saturating_add(text.len()) > MAX_VIEW_BYTES {
-                        snapshot.truncated = true;
-                        break;
-                    }
-                    bytes += text.len();
-                    snapshot.rows.push(Row {
-                        text,
-                        node: Some(node),
-                        depth: depth.saturating_sub(1),
-                        children: !item.children.is_empty(),
-                        number: 0,
-                        color: if item.kind.character_data().is_some() {
-                            ui::MUTED
-                        } else {
-                            ui::INK
-                        },
-                    });
-                }
-                if !inspector.collapsed.contains(&node) || !inspector.filter.chars.is_empty() {
-                    stack.extend(item.children.iter().rev().map(|child| (*child, depth + 1)));
-                }
-            }
-            snapshot.details = selected_details(app);
+            element_rows(&mut snapshot, &app.document, |node| inspector.is_collapsed(node), !inspector.filter.chars.is_empty());
+            snapshot.details = selected_details(&app.document, &app.page, app.view, inspector.selected, |index| {
+                let checked = |node| app.forms.controls.get(&node)
+                    .filter(|control| matches!(control.kind, Kind::Checkbox | Kind::Radio)).map(|control| control.checked);
+                crate::css::compute_with_state(&app.document, &app.styles, Some(&checked)).get(index).cloned()
+            });
         }
         Tab::Sources => {
             let count = 1 + inspector.scripts.len() + app.styles.len();
@@ -2402,8 +2469,8 @@ fn build_snapshot(app: &App) -> Snapshot {
                 ids.sort_unstable();
                 let node = ids[index - 1 - inspector.scripts.len()];
                 (
-                    app.document
-                        .attr(node, "href")
+                    app.native_page_frame().and_then(|frame| frame.stylesheet_labels.get(&node).map(String::as_str))
+                        .or_else(|| app.document.attr(node, "href"))
                         .map(str::to_owned)
                         .unwrap_or_else(|| format!("Stylesheet node {node}")),
                     app.styles[&node].as_str(),
@@ -2458,14 +2525,17 @@ fn build_snapshot(app: &App) -> Snapshot {
             snapshot.network = Some(network);
         }
     }
+    filter_rows(&mut snapshot, &inspector.filter.text().to_lowercase());
+    snapshot
+}
+
+fn filter_rows(snapshot: &mut Snapshot, query: &str) {
     snapshot.total = snapshot.rows.len();
-    let query = inspector.filter.text().to_lowercase();
     if !query.is_empty() {
         snapshot
             .rows
-            .retain(|row| row.text.to_lowercase().contains(&query));
+            .retain(|row| row.text.to_lowercase().contains(query));
     }
-    snapshot
 }
 
 fn add_lines(snapshot: &mut Snapshot, source: &str, numbers: bool) {
@@ -2501,11 +2571,79 @@ fn add_lines(snapshot: &mut Snapshot, source: &str, numbers: bool) {
     }
 }
 
-fn selected_details(app: &App) -> Vec<String> {
-    let Some(node) = app
-        .inspector
-        .selected
-        .and_then(|node| app.document.nodes.get(node).map(|item| (node, item)))
+fn element_rows(snapshot: &mut Snapshot, document: &Document, collapsed: impl Fn(usize) -> bool, searching: bool) {
+    snapshot.label = "Parsed document / current computed styles".into();
+    let mut stack = vec![(0usize, 0usize)];
+    let mut seen = HashSet::new();
+    let mut bytes = 0usize;
+    while let Some((node, depth)) = stack.pop() {
+        if !seen.insert(node) || seen.len() > MAX_LINES {
+            snapshot.truncated = true;
+            break;
+        }
+        let Some(item) = document.nodes.get(node) else {
+            continue;
+        };
+        let mut text = String::new();
+        match &item.kind {
+            html::NodeKind::DocumentFragment => text.push_str("#document-fragment"),
+            html::NodeKind::DocumentType(data)=>{text=format!("<!DOCTYPE {}>",truncate(&data.name,128));},
+            html::NodeKind::Element { tag, attrs, .. } => {
+                let _ = write!(text, "<{tag}");
+                for attr in attrs.iter().take(8) {
+                    let (key, value) = (&attr.name.qualified, &attr.value);
+                    let _ =
+                        write!(text, " {}=\"{}\"", truncate(key, 50), truncate(value, 100));
+                    if text.len() > 300 {
+                        break;
+                    }
+                }
+                text.push('>');
+            }
+            html::NodeKind::Comment(value) => { text = format!("<!--{}-->", truncate(value, 240)); }
+            html::NodeKind::ProcessingInstruction { target, data } => {
+                text = format!("<?{} {}?>", truncate(target, 128), truncate(data, 240));
+            }
+            html::NodeKind::Text(value) | html::NodeKind::Cdata(value) => {
+                let value = value
+                    .split_whitespace()
+                    .take(60)
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if !value.is_empty() {
+                    text = format!("\"{}\"", truncate(&value, 240));
+                }
+            }
+        }
+        if node != 0 && !text.is_empty() {
+            if bytes.saturating_add(text.len()) > MAX_VIEW_BYTES {
+                snapshot.truncated = true;
+                break;
+            }
+            bytes += text.len();
+            snapshot.rows.push(Row {
+                text,
+                node: Some(node),
+                depth: depth.saturating_sub(1),
+                children: !item.children.is_empty(),
+                number: 0,
+                color: if item.kind.character_data().is_some() {
+                    ui::MUTED
+                } else {
+                    ui::INK
+                },
+            });
+        }
+        if !collapsed(node) || searching {
+            stack.extend(item.children.iter().rev().map(|child| (*child, depth + 1)));
+        }
+    }
+}
+
+fn selected_details(document: &Document, viewport: &layout::ViewportLayout, view: View, selected: Option<usize>,
+    selected_style: impl FnOnce(usize) -> Option<crate::css::Style>) -> Vec<String> {
+    let Some(node) = selected
+        .and_then(|node| document.nodes.get(node).map(|item| (node, item)))
     else {
         return vec![
             "Select an element to inspect it.".into(),
@@ -2556,8 +2694,8 @@ fn selected_details(app: &App) -> Vec<String> {
     }
     lines.push(String::new());
     lines.push("Layout (zoomed pixels):".into());
-    if app.view == View::Page {
-        if let Some(Some(client)) = app.page.client_boxes.get(index) {
+    if view == View::Page {
+        if let Some(Some(client)) = viewport.client_boxes.get(index) {
             lines.push(format!("  clientWidth: {}", client.width));
             lines.push(format!("  clientHeight: {}", client.height));
             lines.push(format!("  clientLeft: {}", client.left));
@@ -2570,15 +2708,7 @@ fn selected_details(app: &App) -> Vec<String> {
     }
     lines.push(String::new());
     lines.push("Computed styles (supported subset):".into());
-    let checked = |node| {
-        app.forms
-            .controls
-            .get(&node)
-            .filter(|control| matches!(control.kind, Kind::Checkbox | Kind::Radio))
-            .map(|control| control.checked)
-    };
-    let styles = crate::css::compute_with_state(&app.document, &app.styles, Some(&checked));
-    if let Some(style) = styles.get(index) {
+    if let Some(style) = selected_style(index) {
         lines.extend([
             format!("  display: {:?}", style.display),
             format!("  position: {:?}", style.position),
@@ -2647,6 +2777,143 @@ fn selected_details(app: &App) -> Vec<String> {
         ]);
     }
     lines
+}
+
+
+#[cfg(test)]
+mod native_document_tests {
+    use super::*;
+    use super::super::session::{Limits, Session};
+    use std::sync::mpsc::{channel, Receiver};
+    use std::time::{Duration, Instant};
+
+    #[track_caller]
+    fn until(app: &mut App, wake: &Receiver<()>, probe: impl Fn(&App) -> bool) {
+        let at = std::panic::Location::caller();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            app.poll_load();
+            if probe(app) { return; }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            assert!(!remaining.is_zero(), "Document did not publish the expected frame: {}", app.status);
+            // The first poll can enqueue a new command before its worker wake arrives.
+            if wake.recv_timeout(remaining).is_err() {
+                let frame = app.native_page_frame();
+                let snapshot = app.inspector_snapshot();
+                panic!("No matching document completion for assertion at {at}; native={} status={} title={:?} ready={:?} errors={:?} last={:?} tab={:?} filter={:?} rows={:?} matches={} scroll={}",
+                    app.native_page_active(), app.status, frame.map(|f| &f.title), frame.and_then(|f| f.ready),
+                    frame.map(|f| f.script_errors), frame.and_then(|f| f.last_console.as_ref()), app.inspector.tab,
+                    app.inspector.filter.text(), snapshot.rows.iter().take(4).map(|r| &r.text).collect::<Vec<_>>(),
+                    app.matches.len(), app.scroll);
+            }
+        }
+    }
+
+    #[test]
+    fn console_evaluation_during_replacement_requires_an_explicit_retry() {
+        let mut session = Session::adopt(Box::new(App::new()), Limits::default())
+            .map_err(|(_, error)| error).unwrap();
+        let window = session.window_ids().next().unwrap();
+        session.with_active(window, |app| {
+            app.scripts_enabled = true;
+            let home = || crate::loader::local_with_scripts(&Location::home(), true).unwrap();
+            assert!(app.finish_navigation(NavigationKind::New, home(), false));
+            app.open_inspector();
+            app.inspector_tab(Tab::Console);
+            app.test_wait_for_native_page();
+            let before = app.test_page_read(|doc, _, vm| {
+                assert!(vm.is_some());
+                doc.title.clone()
+            });
+            let source = app.native_page_origin().unwrap();
+
+            assert!(app.finish_navigation(NavigationKind::Reload(0), home(), false));
+            assert!(app.native_navigation_pending());
+            let command = "document.title='explicit console retry'";
+            app.inspector.command.set(command);
+            app.inspector_run_command();
+            assert!(app.inspector.notice.contains("can be retried"));
+            assert_eq!(app.inspector.command.text(), command);
+            assert_eq!(app.test_page_read(|doc, _, _| doc.title.clone()), before);
+            app.test_wait_for_native_page();
+            assert_ne!(app.native_page_origin().unwrap().document, source.document);
+            assert_eq!(app.test_page_read(|doc, _, _| doc.title.clone()), before);
+
+            app.inspector.command.set(command);
+            app.inspector_run_command();
+            app.test_wait_for_native_page();
+            assert_eq!(app.test_page_read(|doc, _, _| doc.title.clone()), "explicit console retry");
+        }).unwrap();
+    }
+
+    #[test]
+    fn native_document_inspector_observes_mutated_tree_console_and_original_source() {
+        const SOURCE: &str = "<!doctype html><html><head><title>before</title></head><body><p id='entry'>original source witness</p><div style='height:850px'></div><p>worker DOM witness</p><script>document.title='ready witness';document.getElementById('entry').textContent='worker DOM witness';console.log('worker console witness');</script></body></html>";
+        struct Fixture(std::path::PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); }
+        }
+        let path = std::env::temp_dir().join(format!("chezcat-inspection-{}-{}.html",
+            std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let mut output = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).unwrap();
+        let fixture = Fixture(path);
+        std::io::Write::write_all(&mut output, SOURCE.as_bytes()).unwrap();
+        drop(output);
+        let mut session = Session::adopt(Box::new(App::new()), Limits::default()).map_err(|(_, err)| err).unwrap();
+        let window = session.window_ids().next().unwrap();
+        let tab = session.active(window).unwrap().unwrap();
+        session.with_tab(tab, |app| {
+            let (sender, wake) = channel();
+            app.set_load_wake(std::sync::Arc::new(move || { let _ = sender.send(()); }));
+            app.resize(600, 480);
+            app.scripts_enabled = true;
+            app.open(&fixture.0);
+            until(app, &wake, |app| app.native_page_frame().is_some_and(|frame|
+                frame.ready == Some("complete") && frame.title == "ready witness"));
+            assert!(app.native_page_active());
+            assert!(app.scripting.is_none());
+            assert_eq!(app.native_page_frame().unwrap().script_errors, 0);
+            app.open_inspector();
+            app.inspector_tab(Tab::Elements);
+            app.inspector_key(0x46, true, false, false);
+            app.inspector_paste("worker DOM witness");
+            until(app, &wake, |app| app.inspector_snapshot().rows.iter()
+                .any(|row| row.text == "\"worker DOM witness\""));
+            assert_eq!(app.document_source(), SOURCE);
+            app.detach_inspector();
+            app.inspector_tab(Tab::Console);
+            until(app, &wake, |app| app.inspector_snapshot().rows.iter()
+                .any(|row| row.text.contains("console.log: worker console witness")));
+            app.inspector.command.set("document.title='console updated';console.log('after eval')");
+            app.inspector_run_command();
+            until(app, &wake, |app| app.native_page_frame().is_some_and(|frame| frame.title == "console updated")
+                && app.inspector_snapshot().rows.iter().any(|row| row.text.contains("console.log: after eval")));
+            assert!(app.inspector_detached());
+            app.inspector.command.set("document.documentElement.scrollTop=112;");
+            app.inspector_run_command();
+            until(app, &wake, |app| app.native_page_frame().is_some_and(|frame| frame.scroll == 112) && app.scroll == 112);
+            app.inspector.command.set("console.log('native scroll '+document.documentElement.scrollTop);");
+            app.inspector_run_command();
+            until(app, &wake, |app| app.inspector_snapshot().rows.iter().any(|row| row.text.contains("native scroll 112")));
+            app.search("worker DOM witness");
+            until(app, &wake, |app| app.matches.len() == 2 && app.native_page_frame().is_some());
+            let first = app.scroll;
+            app.find_next(false);
+            until(app, &wake, |app| app.match_index == 1 && app.scroll > first && app.native_page_frame().is_some());
+            app.show_source();
+            until(app, &wake, |app| app.native_page_frame().is_some_and(|frame|
+                frame.viewport.runs.iter().any(|run| run.text.contains("original"))));
+            app.search("original source witness");
+            until(app, &wake, |app| app.matches.len() == 1 && app.native_page_frame().is_some());
+            app.show_resources();
+            until(app, &wake, |app| app.native_page_frame().is_some_and(|frame|
+                frame.viewport.runs.iter().any(|run| run.text.contains("Resource"))));
+            app.show_resources();
+            until(app, &wake, |app| app.native_page_frame().is_some_and(|frame|
+                frame.viewport.runs.iter().any(|run| run.text.contains("witness"))));
+            assert!(app.native_page_active());
+        }).unwrap();
+    }
 }
 
 fn length(value: crate::css::Length) -> String {

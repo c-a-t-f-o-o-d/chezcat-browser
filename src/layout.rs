@@ -53,6 +53,10 @@ mod background_tests;
 mod native_padding_tests;
 
 #[cfg(test)]
+#[path = "layout_cascaded_viewport_tests.rs"]
+mod cascaded_viewport_tests;
+
+#[cfg(test)]
 #[path = "layout_offset_parent_tests.rs"]
 mod offset_parent_tests;
 
@@ -400,11 +404,41 @@ pub struct BorderRect {
 }
 
 pub struct Layout {
+    viewport: ViewportLayout,
+    pub(crate) stylesheet_cache: Option<css::StylesheetCache>,
+}
+
+impl Layout {
+    pub(crate) fn from_parts(viewport: ViewportLayout, stylesheet_cache: Option<css::StylesheetCache>) -> Self {
+        Self { viewport, stylesheet_cache }
+    }
+
+    /// Separate the completed viewport from the selector cache owned by the layout thread.
+    pub(crate) fn into_parts(self) -> (ViewportLayout, Option<css::StylesheetCache>) {
+        (self.viewport, self.stylesheet_cache)
+    }
+}
+
+impl std::ops::Deref for Layout {
+    type Target = ViewportLayout;
+
+    fn deref(&self) -> &Self::Target {
+        &self.viewport
+    }
+}
+
+impl std::ops::DerefMut for Layout {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.viewport
+    }
+}
+
+/// Painting and hit testing use the same geometry for this document and viewport.
+pub struct ViewportLayout {
     pub(crate) unpainted_backgrounds:Vec<(usize,css::BackgroundImage)>,
     pub(crate) has_hover_styles:bool,
     pub(crate) root_hit_node:Option<usize>,
     pub(crate) computed_properties: css::ComputedProperties,
-    pub(crate) stylesheet_cache: Option<css::StylesheetCache>,
     pub runs: Vec<TextRun>,
     pub items: Vec<PaintItem>,
     pub(crate) opacity_groups: Vec<crate::paint::OpacityGroup>,
@@ -444,7 +478,7 @@ pub struct Layout {
     scroll: i32,
 }
 
-impl Layout {
+impl ViewportLayout {
     pub fn link_targets(&self) -> impl Iterator<Item = &str> {
         self.targets.iter().map(String::as_str)
     }
@@ -679,6 +713,7 @@ struct TextInlineBox {
 }
 
 struct Engine<'a> {
+    interrupt: Option<&'a crate::javascript::ExecutionInterrupt>,
     fonts: &'a Book,
     doc: &'a Document,
     styles: Vec<std::rc::Rc<Style>>,
@@ -686,7 +721,7 @@ struct Engine<'a> {
     canvas_background:Option<usize>,
     image_sizes: &'a HashMap<usize, (usize, usize)>,
     zoom: f32,
-    layout: Layout,
+    layout: ViewportLayout,
     flow: Flow,
     atoms: Vec<Atom>,
     decorations: Vec<Decoration>,
@@ -836,9 +871,34 @@ pub(crate) fn build_viewport_with_fonts_budgeted_cached(
 fn build_viewport_with_fonts_inner(
     doc: &Document, width: i32, height: i32, zoom: f32,
     external_styles: &HashMap<usize, String>, image_sizes: &HashMap<usize, (usize, usize)>,
-    checked: Option<&dyn Fn(usize) -> Option<bool>>, fonts: &Book, mut budget: Option<&mut css::CssBudget<'_>>,
+    checked: Option<&dyn Fn(usize) -> Option<bool>>, fonts: &Book, budget: Option<&mut css::CssBudget<'_>>,
     stylesheet_cache: Option<&css::StylesheetCache>,
 ) -> Result<Layout, String> {
+    let prepared = prepare_viewport_cascade(
+        doc, width, height, zoom, external_styles, checked, budget, stylesheet_cache,
+    )?;
+    build_cascaded_viewport(prepared, image_sizes, fonts)
+}
+
+/// The cascade owns the computed styles for this viewport. Keep its document
+/// borrowed until formatting finishes so a different DOM cannot be paired
+/// with node-indexed style, geometry or hit data. Script-forced layout keeps
+/// charging its original counters and deadline through both stages.
+pub(crate) struct CascadedViewport<'a, 'counters> {
+    doc: &'a Document,
+    width: i32,
+    height: i32,
+    zoom: f32,
+    cascade: css::CascadeOutput,
+    budget: Option<&'a mut css::CssBudget<'counters>>,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn prepare_viewport_cascade<'a, 'counters>(
+    doc: &'a Document, width: i32, height: i32, zoom: f32,
+    external_styles: &HashMap<usize, String>, checked: Option<&dyn Fn(usize) -> Option<bool>>,
+    mut budget: Option<&'a mut css::CssBudget<'counters>>, stylesheet_cache: Option<&css::StylesheetCache>,
+) -> Result<CascadedViewport<'a, 'counters>, String> {
     let width = width.clamp(1, 16_384);
     let zoom = if zoom.is_finite() {
         zoom.clamp(0.25, 5.0)
@@ -857,6 +917,59 @@ fn build_viewport_with_fonts_inner(
             doc, external_styles, checked, Some(environment), stylesheet_cache,
         ),
     };
+    Ok(CascadedViewport { doc, width, height, zoom, cascade, budget })
+}
+
+pub(crate) fn build_cascaded_viewport(
+    prepared: CascadedViewport<'_, '_>, image_sizes: &HashMap<usize, (usize, usize)>, fonts: &Book,
+) -> Result<Layout, String> {
+    format_viewport(prepared, image_sizes, fonts, None)
+}
+
+/// The loader uses the full presentation cascade, with its normal document limits.
+/// Charging the interruptible meter here does not consume an author script job.
+pub(crate) fn build_worker_viewport(
+    doc: &Document, width: i32, height: i32, zoom: f32, styles: &HashMap<usize, String>,
+    image_sizes: &HashMap<usize, (usize, usize)>, checked: &dyn Fn(usize) -> Option<bool>, fonts: &Book,
+    interrupt: &crate::javascript::ExecutionInterrupt,
+) -> Result<Layout, String> {
+    build_worker_viewport_with_style(doc, width, height, zoom, styles, image_sizes, checked, fonts,
+        interrupt, None).map(|(layout, _)| layout)
+}
+
+pub(crate) fn build_worker_viewport_with_style(
+    doc: &Document, width: i32, height: i32, zoom: f32, styles: &HashMap<usize, String>,
+    image_sizes: &HashMap<usize, (usize, usize)>, checked: &dyn Fn(usize) -> Option<bool>, fonts: &Book,
+    interrupt: &crate::javascript::ExecutionInterrupt, inspected_node: Option<usize>,
+) -> Result<(Layout, Option<css::Style>), String> {
+    let width = width.clamp(1, 16_384);
+    let environment = viewport_style_environment(doc, width, height, zoom);
+    let mut work = usize::MAX;
+    let mut copies = usize::MAX;
+    let mut meter = css::CssBudget::new(&mut work, &mut copies).with_interrupt(Some(interrupt.clone()));
+    let cascade = css::compute_with_environment_and_properties_budgeted_cached(
+        doc, styles, Some(checked), Some(environment), &mut meter, None,
+    )?;
+    let inspected = inspected_node.and_then(|node| cascade.styles.get(node)).cloned();
+    let prepared = CascadedViewport { doc, width, height, zoom, cascade, budget: None };
+    format_viewport(prepared, image_sizes, fonts, Some(interrupt)).map(|layout| (layout, inspected))
+}
+
+#[cfg(test)]
+pub(crate) static WORKER_FORMAT_OBSERVER: std::sync::Mutex<Option<fn(&str, &crate::javascript::ExecutionInterrupt)>> =
+    std::sync::Mutex::new(None);
+
+fn format_viewport(
+    prepared: CascadedViewport<'_, '_>, image_sizes: &HashMap<usize, (usize, usize)>, fonts: &Book,
+    interrupt: Option<&crate::javascript::ExecutionInterrupt>,
+) -> Result<Layout, String> {
+    let check = || {
+        if interrupt.is_some_and(crate::javascript::ExecutionInterrupt::is_cancelled) {
+            Err(String::from("Navigation canceled."))
+        } else { Ok(()) }
+    };
+    check()?;
+    let CascadedViewport { doc, width, height, zoom, cascade, mut budget } = prepared;
     let css::CascadeOutput { styles, computed_properties, stylesheet_cache,has_hover } = cascade;
     if let Some(meter) = budget.as_deref_mut() {
         if computed_properties.has_transform_geometry() {
@@ -871,11 +984,10 @@ fn build_viewport_with_fonts_inner(
         }
     }
     let root_hit_node=doc.nodes.first().and_then(|root|root.children.iter().copied().find(|&node|doc.nodes.get(node).is_some_and(|n|n.namespace==crate::html::Namespace::Html&&matches!(&n.kind,NodeKind::Element{tag,..}if tag=="html"))&&styles.get(node).is_some_and(|s|s.display!=Display::None&&s.visible&&s.pointer_events)));
-    let mut page = Layout {
+    let mut page = ViewportLayout {
         unpainted_backgrounds:Vec::new(),
         has_hover_styles:has_hover,root_hit_node,
         computed_properties,
-        stylesheet_cache,
         runs: Vec::new(),
         items: Vec::new(),
         opacity_groups: Vec::new(),
@@ -911,6 +1023,12 @@ fn build_viewport_with_fonts_inner(
         fixed: FixedGeometry::default(),
         scroll: 0,
     };
+    #[cfg(test)]
+    if let Some(interrupt)=interrupt {
+        let observe=*WORKER_FORMAT_OBSERVER.lock().unwrap();
+        if let Some(observe)=observe {observe(&doc.title,interrupt);}
+        check()?;
+    }
     // The root background extends over the page viewport, including short pages.
     let root_background = ["html", "body"].iter().find_map(|wanted| {
         doc.nodes.iter().enumerate().find_map(|(index, node)| {
@@ -968,6 +1086,7 @@ fn build_viewport_with_fonts_inner(
     shared_styles.try_reserve_exact(styles.len()).map_err(|_| "Layout style storage allocation failed".to_owned())?;
     shared_styles.extend(styles.into_iter().map(std::rc::Rc::new));
     let mut engine = Engine {
+        interrupt,
         fonts,
         doc,
         styles: shared_styles,
@@ -1023,6 +1142,7 @@ fn build_viewport_with_fonts_inner(
     if !doc.nodes.is_empty() {
         engine.walk(0, None, 0);
     }
+    check()?;
     engine.finish_line(false, 0);
     engine.cache_decorations();
     engine.apply_relative();
@@ -1035,6 +1155,7 @@ fn build_viewport_with_fonts_inner(
     engine.finish_offset_parents();
     engine.finish_border_rects(&fixed_boxes);
     engine.finish_scroll_heights(&fixed_boxes);
+    check()?;
     if engine.grid_budget.incomplete {
         engine.withhold_incomplete_grid_geometry(budget.as_deref_mut())?;
     }
@@ -1046,6 +1167,7 @@ fn build_viewport_with_fonts_inner(
         engine.layout.border_rects[node].get_or_insert(rect);
     }
     engine.prepare_opacity(budget.as_deref_mut())?;
+    check()?;
     let atom_clips = engine.clip_overflow();
     // Flex children may move up as well as down after their single paint pass.
     // Recompute the final extent instead of retaining intermediate coordinates.
@@ -1121,6 +1243,7 @@ fn build_viewport_with_fonts_inner(
     engine.build_hits();
     engine.restore_source_order(budget.as_deref_mut())?;
     engine.finish_visibility_outputs(budget.as_deref_mut())?;
+    check()?;
     let indices = |flags: &[bool]| {
         flags
             .iter()
@@ -1135,7 +1258,7 @@ fn build_viewport_with_fonts_inner(
         anchors: indices(&engine.layout.fixed_anchors),
         hits: indices(&engine.layout.fixed_hits),
     };
-    Ok(engine.layout)
+    Ok(Layout { viewport: engine.layout, stylesheet_cache })
 }
 
 impl<'a> Engine<'a> {
@@ -2065,7 +2188,8 @@ impl<'a> Engine<'a> {
     }
 
     fn finished(&self) -> bool {
-        self.layout.runs.len() >= MAX_RUNS
+        self.interrupt.is_some_and(crate::javascript::ExecutionInterrupt::is_cancelled)
+            || self.layout.runs.len() >= MAX_RUNS
             || self.layout.items.len() >= MAX_ITEMS
             || self.flow.y >= MAX_HEIGHT
             || self.visits >= 40_000
