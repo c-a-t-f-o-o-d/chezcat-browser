@@ -3509,7 +3509,7 @@ impl Runtime {
                 if method == "splice" && !matches!(&this, Value::Object(_) | Value::Function(_) | Value::Host(_)) {
                     return self.array_splice_primitive_receiver(this, args, host);
                 }
-                if method == "splice" && matches!(&this, Value::Function(_)) {
+                if method == "splice" && matches!(&this, Value::Function(_) | Value::Host(_)) {
                     return self.array_splice_function_receiver(this, args, host);
                 }
                 if method == "sort" && (matches!(&this, Value::Function(_) | Value::Host(_)) || matches!(&this, Value::Object(id) if self.object(*id)?.proxy.is_some())) {
