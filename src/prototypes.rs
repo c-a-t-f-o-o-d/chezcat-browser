@@ -3315,6 +3315,9 @@ impl Runtime {
                 }
             }
             Builtin::ArrayMethod(method) => {
+                if method == "concat" && !matches!(&this, Value::Object(_) | Value::Host(_)) {
+                    return self.array_concat_nonarray_receiver(this, args, host);
+                }
                 if method == "sort" && !matches!(&this, Value::Object(_) | Value::Function(_) | Value::Host(_)) {
                     return self.array_sort_primitive_receiver(this, args, host);
                 }
