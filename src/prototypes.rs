@@ -221,6 +221,7 @@ impl Runtime {
                 "pop" | "toString" | "shift" | "reverse" | "toReversed" | "flat",
             ) => 0,
             Builtin::ArrayMethod("slice" | "splice" | "copyWithin" | "with" | "toSpliced") => 2,
+            Builtin::RegExpMethod("compile") => 2,
             Builtin::RegExpMethod("toString" | "\0get flags" | "\0get source" | "\0get global" | "\0get ignoreCase"
                 | "\0get multiline" | "\0get dotAll" | "\0get sticky" | "\0get unicode"
                 | "\0get unicodeSets" | "\0get hasIndices") => 0,
@@ -502,7 +503,7 @@ impl Runtime {
         self.store_accessor_property(regexp, "flags".into(), Accessors { get: Some(flags), set: None }, (false, true))?;
         let regexp_constructor = self.ordinary_id(Ordinary::Function(self.regexp_constructor.unwrap()))?;
         self.prototype_method(regexp_constructor, "escape", Builtin::RegExpEscape)?;
-        for name in ["test", "exec", "toString"] {
+        for name in ["test", "exec", "toString", "compile"] {
             self.prototype_method(regexp, name, Builtin::RegExpMethod(name))?;
         }
         for name in [
@@ -3661,6 +3662,9 @@ impl Runtime {
                         "TypeError",
                         "RegExp method requires a RegExp receiver.",
                     ));
+                }
+                if method == "compile" {
+                    return self.regexp_compile(id, args, host);
                 }
                 self.regexp_method(id, method, args, host)
             }

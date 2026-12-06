@@ -119,6 +119,48 @@ impl Runtime {
     }
 
     pub(super) fn regexp_factory(&mut self, args: &[Value]) -> Result<Value, Fault> {
+        let expression = self.regexp_compile_expression(args)?;
+        self.regexp_object(expression)
+    }
+
+    // Parse and resource refusals precede publication. The lastIndex Set
+    // follows publication and can throw without rolling the new matcher back.
+    pub(super) fn regexp_compile(&mut self, id: usize, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
+        let marker = self.inhibit_transient_collection();
+        let result = (|| {
+            let pattern = args.first().unwrap_or(&Value::Undefined);
+            let flags = args.get(1).unwrap_or(&Value::Undefined);
+            let existing = match pattern {
+                Value::Object(pattern) => self.object(*pattern)?.regexp.clone(),
+                _ => None,
+            };
+            let expression = if let Some(existing) = existing {
+                if !matches!(flags, Value::Undefined) {
+                    return Err(Fault::exception("TypeError", "RegExp compile flags must be undefined for a RegExp pattern."));
+                }
+                existing
+            } else {
+                let pattern = self.copy_value(pattern)?;
+                let pattern = if matches!(pattern, Value::Undefined) { Value::String(String::new()) }
+                    else { self.primitive_with_hint(pattern, true, host)? };
+                let pattern = if pattern.is_string() { pattern } else { Value::String(pattern.script_text()?) };
+                let pattern = self.checked_value(pattern)?;
+                let flags = self.copy_value(flags)?;
+                let flags = if matches!(flags, Value::Undefined) { Value::String(String::new()) }
+                    else { self.primitive_with_hint(flags, true, host)? };
+                let flags = if flags.is_string() { flags } else { Value::String(flags.script_text()?) };
+                let flags = self.checked_value(flags)?;
+                self.regexp_compile_expression(&[pattern, flags])?
+            };
+            self.objects[id].regexp = Some(expression);
+            self.set_property_throw(id, "lastIndex".into(), Value::Number(0.0))?;
+            Ok(Value::Object(id))
+        })();
+        self.restore_transient_marker(marker);
+        result
+    }
+
+    fn regexp_compile_expression(&mut self, args: &[Value]) -> Result<Rc<regexp::Regex>, Fault> {
         enum Pattern { Scalar(String), Units(Vec<u16>) }
         let pattern = args.first().unwrap_or(&Value::Undefined);
         let flags = args.get(1).unwrap_or(&Value::Undefined);
@@ -164,7 +206,7 @@ impl Runtime {
         }.map_err(Self::regexp_fault)?;
         let expression = Rc::new(expression);
         self.retain_regexp(expression.retained_bytes)?;
-        self.regexp_object(expression)
+        Ok(expression)
     }
 
     // Result material comes from the matched code units, including halves of
