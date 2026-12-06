@@ -266,6 +266,8 @@ mod regexp_input_conversion_tests;
 #[path = "regexp_to_string_tests.rs"]
 mod regexp_to_string_tests;
 #[cfg(test)]
+#[path = "regexp_metadata_tests.rs"]
+mod regexp_metadata_tests;
 #[path = "regexp_flags_tests.rs"]
 mod regexp_flags_tests;
 #[cfg(test)]
@@ -6733,23 +6735,6 @@ impl Runtime {
         if let Some(index) = self.typed_numeric_key(id, name)? {
             return self.typed_index_value(id, index);
         }
-        if let Some(expression) = self.object(id)?.regexp.clone() {
-            let value = match name {
-                "source" => return self.regexp_source_value(&expression),
-                "global" => Some(Value::Bool(expression.flags.global)),
-                "ignoreCase" => Some(Value::Bool(expression.flags.insensitive)),
-                "multiline" => Some(Value::Bool(expression.flags.multiline)),
-                "dotAll" => Some(Value::Bool(expression.flags.dot_all)),
-                "sticky" => Some(Value::Bool(expression.flags.sticky)),
-                "unicode" => Some(Value::Bool(expression.flags.unicode && !expression.flags.unicode_sets)),
-                "unicodeSets" => Some(Value::Bool(expression.flags.unicode_sets)),
-                "hasIndices" => Some(Value::Bool(false)),
-                _ => None,
-            };
-            if let Some(value) = value {
-                return self.checked_value(value);
-            }
-        }
         if name == "length" {
             if let Some(length) = self.object(id)?.length {
                 return Ok(Value::Number(length as f64));
@@ -6935,25 +6920,6 @@ impl Runtime {
             } else {
                 Ok(())
             };
-        }
-        if self.object(id)?.regexp.is_some()
-            && matches!(
-                name.as_str(),
-                "source"
-                    | "global"
-                    | "ignoreCase"
-                    | "multiline"
-                    | "dotAll"
-                    | "sticky"
-                    | "unicode"
-                    | "unicodeSets"
-                    | "hasIndices"
-            )
-        {
-            return Err(Fault::exception(
-                "TypeError",
-                "Regular-expression configuration is read-only.",
-            ));
         }
         if self.object(id)?.length.is_some() && name == "length" {
             if attributes.is_none() && !self.objects[id].length_writable {

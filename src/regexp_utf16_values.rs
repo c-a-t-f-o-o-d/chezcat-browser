@@ -24,6 +24,34 @@ impl Iterator for FormatUnits<'_> {
 }
 
 impl Runtime {
+    // ECMA-262 RegExpHasFlag and get RegExp.prototype.source use internal
+    // state, never public properties or author conversion hooks.
+    pub(super) fn regexp_metadata(&mut self, name: &str, receiver: Value) -> Result<Value, Fault> {
+        let Value::Object(id) = receiver else {
+            return Err(Fault::exception("TypeError", "RegExp metadata requires a RegExp receiver."));
+        };
+        let Some(expression) = self.object(id)?.regexp.clone() else {
+            if Some(id) == self.regexp_prototype {
+                return if name == "source" { self.checked_value(Value::String("(?:)".into())) }
+                    else { Ok(Value::Undefined) };
+            }
+            return Err(Fault::exception("TypeError", "RegExp metadata requires a RegExp receiver."));
+        };
+        let value = match name {
+            "source" => return self.regexp_source_value(&expression),
+            "global" => expression.flags.global,
+            "ignoreCase" => expression.flags.insensitive,
+            "multiline" => expression.flags.multiline,
+            "dotAll" => expression.flags.dot_all,
+            "sticky" => expression.flags.sticky,
+            "unicode" => expression.flags.unicode && !expression.flags.unicode_sets,
+            "unicodeSets" => expression.flags.unicode_sets,
+            "hasIndices" => false, // The matcher does not yet accept the d flag.
+            _ => return Err(Fault::new("Invalid RegExp metadata getter.")),
+        };
+        Ok(Value::Bool(value))
+    }
+
     // https://262.ecma-international.org/17.0/#sec-get-regexp.prototype.flags
     pub(super) fn regexp_flags(&mut self, receiver: Value, host: &mut dyn Host) -> Result<Value, Fault> {
         if !matches!(receiver, Value::Object(_) | Value::Function(_) | Value::Host(_)) {
@@ -78,7 +106,15 @@ impl Runtime {
         if let Some(units) = &expression.source_units {
             self.string_from_units(units)
         } else {
-            self.checked_value(Value::String(expression.source.clone()))
+            let bytes = expression.source.len();
+            if bytes > self.limits.capacity.string_bytes {
+                return Err(self.string_limit_fault());
+            }
+            self.work_as(bytes, WorkKind::ConversionOutput)?;
+            let mut source = String::new();
+            source.try_reserve_exact(bytes).map_err(|_| Fault::new("RegExp source allocation failed."))?;
+            source.push_str(&expression.source);
+            Ok(Value::String(source))
         }
     }
 
