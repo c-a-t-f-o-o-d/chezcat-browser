@@ -8,6 +8,10 @@ use crate::paint::{Canvas,ClipRect,GLYPH_HEIGHT};
 use crate::scripting::{KeyboardInput,AnchorMouseInput};
 use crate::ui;
 
+#[path = "app_session_ui_context.rs"]
+mod context_menu;
+pub(crate) use context_menu::{ContextCommand, ContextMenu};
+
 pub const STRIP_HEIGHT:i32=32;
 const MAX_WINDOWS:usize=8;
 const MIN_TAB:i32=72;
@@ -345,18 +349,22 @@ impl SessionUi {
             request=Self::route(id,tab,app,action);
             (default,app.native_anchor_ticket().filter(|next|Some(*next)!=previous))
         })?;
+        let focus=session.profile.snapshot()?.data().settings.new_tab_focus;
+        let disposition=Self::link_disposition(input,focus);
         if let Some(ticket)=worker_ticket {
-            self.queue_anchor_admission(geometry.token,tab,ticket,Self::link_disposition(input))?;
+            self.queue_anchor_admission(geometry.token,tab,ticket,disposition)?;
         }
-        if let Some(AnchorDefault::Link(target,_))=default{return self.admit_link(session,id,tab,target,Self::link_disposition(input));}
+        if let Some(AnchorDefault::Link(target,_))=default{return self.admit_link(session,id,tab,target,disposition);}
         Ok(Outcome{request,repaint:true,..Outcome::default()})
     }
-    fn link_disposition(input:AnchorMouseInput)->LinkDisposition{
+    fn link_disposition(input:AnchorMouseInput,focus:crate::profile::NewTabFocus)->LinkDisposition{
         // Alt/Meta remain honest event data; only the approved button/Ctrl/Shift
         // combinations select a disposition. The native Alt-only shortcut runs
         // before this path and retains its existing download behavior.
-        if input.button==1{return if input.shift{LinkDisposition::ForegroundTab}else{LinkDisposition::BackgroundTab};}
-        if input.ctrl{return if input.shift{LinkDisposition::ForegroundTab}else{LinkDisposition::BackgroundTab};}
+        if input.button==1||input.ctrl{
+            let foreground=(focus==crate::profile::NewTabFocus::Foreground)!=input.shift;
+            return if foreground{LinkDisposition::ForegroundTab}else{LinkDisposition::BackgroundTab};
+        }
         if input.shift{LinkDisposition::NewWindow}else{LinkDisposition::Current}
     }
     fn queue_anchor_admission(&mut self,token:Token,tab:TabId,ticket:super::page_input::InputId,disposition:LinkDisposition)->Result<(),String>{
