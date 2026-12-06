@@ -1143,3 +1143,7 @@ mod array_reduce_nonarray_tests;
 #[cfg(test)]
 #[path = "array_map_filter_native_tests.rs"]
 mod array_map_filter_native_tests;
+
+#[cfg(test)]
+#[path = "array_reduce_native_tests.rs"]
+mod array_reduce_native_tests;

@@ -8,12 +8,13 @@ impl Runtime {
         if matches!(this, Value::Null | Value::Undefined) {
             return Err(Fault::exception("TypeError", "Array reduction requires a non-null receiver."));
         }
-        let source = if matches!(&this, Value::Function(_) | Value::Object(_)) { this } else { self.box_primitive(this)? };
+        let source = if matches!(&this, Value::Function(_) | Value::Object(_) | Value::Host(_)) { this } else { self.box_primitive(this)? };
         let marker = self.root_marker();
         let result = (|| {
             self.push_transient_value(&source)?;
-            let length = self.binary_source_length(&source, host)?;
-            if length > self.limits.heap.array_length {
+            let native = matches!(&source, Value::Host(_));
+            let length = self.array_copy_source_length(&source, host)?;
+            if !native && length > self.limits.heap.array_length {
                 return Err(Fault::new(format!("Array-like length limit reached ({}).", self.limits.heap.array_length)));
             }
             let callback = args.first().unwrap_or(&Value::Undefined);
@@ -21,6 +22,12 @@ impl Runtime {
                 return Err(Fault::exception("TypeError", "Array callback must be callable."));
             }
             self.push_transient_value(callback)?;
+            // Callable validation requires no seed copy or indexed search.
+            // Keep the previous nonnative refusal order, and the same native
+            // traversal cap before any accumulator allocation or iteration.
+            if native && length > self.limits.heap.array_length {
+                return Err(Fault::new(format!("Array-like length limit reached ({}).", self.limits.heap.array_length)));
+            }
             let accumulator_marker = self.root_marker();
             // Presence is distinct from a supplied undefined accumulator.
             let mut accumulator = match args.get(1) {
@@ -34,10 +41,15 @@ impl Runtime {
                 let index = if reverse { length - 1 - next } else { next };
                 let name = index.to_string();
                 if !matches!(self.has_property_value(Value::String(name.clone()), source.clone(), host)?, Value::Bool(true)) { continue; }
-                let value = self.read_property(&source, &name, host)?;
-                let updated = if let Some(previous) = &accumulator {
+                let value = self.array_copy_source_get(&source, &name, host)?;
+                let updated = if accumulator.is_some() {
                     self.push_transient_value(&value)?;
-                    let values = [self.copy_value(previous)?, self.copy_value(&value)?, Value::Number(index as f64), source.clone()];
+                    // Native Get and the previous accumulator already own their
+                    // payloads. The registered accumulator/item roots remain
+                    // live while call_value roots these moved arguments.
+                    let previous = if native { accumulator.take().unwrap() } else { self.copy_value(accumulator.as_ref().unwrap())? };
+                    let value = if native { value } else { self.copy_value(&value)? };
+                    let values = [previous, value, Value::Number(index as f64), source.clone()];
                     self.call_value(callback.clone(), &values, Value::Undefined, host)?
                 } else { value };
                 // Replace the single accumulator root before the next live Get;
