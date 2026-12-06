@@ -1,9 +1,9 @@
-//! Original non-Array receiver admission for borrowed Array.prototype.concat.
+//! Original checked non-native Array.prototype.concat receiver traversal.
 //! https://262.ecma-international.org/17.0/#sec-array.prototype.concat
 use super::{Fault, Host, Runtime, Value};
 
 impl Runtime {
-    pub(super) fn array_concat_nonarray_receiver(&mut self, this: Value, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
+    pub(super) fn array_concat_receiver(&mut self, this: Value, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
         if matches!(this, Value::Null | Value::Undefined) {
             return Err(Fault::exception("TypeError", "Array concat requires a non-null receiver."));
         }
@@ -12,10 +12,7 @@ impl Runtime {
         let result = (|| {
             self.push_transient_value(&source)?;
             for value in args { self.push_transient_value(value)?; }
-            // A Function or primitive box is not an Array. No constructor or
-            // species lookup is performed before creating this callee Array.
-            let output = self.new_object(Some(0))?;
-            let array = Value::Object(output);
+            let array = self.array_concat_species_target(&source, host)?;
             self.push_transient_value(&array)?;
             let key = self.symbol_is_concat_spreadable.ok_or_else(|| Fault::new("Concat spreadability key is unavailable."))?;
             let mut at = 0usize;
@@ -40,7 +37,7 @@ impl Runtime {
                             if matches!(self.has_property_value(Value::String(property.clone()), item.clone(), host)?, Value::Bool(true)) {
                                 let value = self.read_property(item, &property, host)?;
                                 self.push_transient_value(&value)?;
-                                self.set_property(output, (at + index).to_string(), value)?;
+                                self.create_data_property(&array, super::PropertyKey::String((at + index).to_string()), value, host)?;
                             }
                             Ok(())
                         })();
@@ -56,11 +53,14 @@ impl Runtime {
                         return Err(Fault::new(format!("Array-like length limit reached ({}).", self.limits.heap.array_length)));
                     }
                     let value = self.copy_value(item)?;
-                    self.set_property(output, at.to_string(), value)?;
+                    self.create_data_property(&array, super::PropertyKey::String(at.to_string()), value, host)?;
                     at += 1;
                 }
             }
-            self.set_array_length(output, at)?;
+            let target = self.ordinary_required(&array)?;
+            if !self.reflect_set_key(target, super::PropertyKey::String("length".into()), &Value::Number(at as f64), &array, host)? {
+                return Err(Fault::exception("TypeError", "Array concat cannot write the result length."));
+            }
             Ok(array)
         })();
         self.restore_root_marker(marker);

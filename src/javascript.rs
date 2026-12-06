@@ -380,6 +380,11 @@ mod string_replacement;
 #[cfg(test)]
 #[path = "array_concat_object_tests.rs"]
 mod array_concat_object_tests;
+#[path = "array_concat_species.rs"]
+mod array_concat_species;
+#[cfg(test)]
+#[path = "array_concat_species_tests.rs"]
+mod array_concat_species_tests;
 #[path = "array_concat_nonarray.rs"]
 mod array_concat_nonarray;
 #[cfg(test)]
@@ -7245,11 +7250,10 @@ impl Runtime {
                 "Array comparator must be callable.",
             ));
         }
-        let length = if method == "concat" {
-            0
-        } else {
-            self.array_like_length(id, host)?
-        };
+        if method == "concat" {
+            return self.array_concat_receiver(Value::Object(id), args, host);
+        }
+        let length = self.array_like_length(id, host)?;
         match method {
             "push" => {
                 if length.saturating_add(args.len()) > self.limits.heap.array_length {
