@@ -117,6 +117,7 @@ for(var n of [4294967296,9007199254740991]){
   if(!(caught instanceof RangeError)||events.join(',')!=='index,skip')throw 'splice ArrayCreate maximum';
  }
 }
+
 var caught=undefined;try{Array.prototype.toSpliced.call({length:4294967295},0,0,'extra');}catch(e){caught=e;}if(!(caught instanceof RangeError))throw 'insertion crosses ArrayCreate maximum';
 "#);
     for method in ["with","toSpliced"] {
@@ -125,5 +126,23 @@ var caught=undefined;try{Array.prototype.toSpliced.call({length:4294967295},0,0,
         assert!(error.contains("Array-like length limit"),"{error}");
         assert!(r.transient_registration_is_empty());
         r.begin_job();r.execute("if(Array.prototype.toSpliced.call({length:4294967296},0,Infinity).length!==0)throw 'fresh small result';",&mut NoHost).unwrap();
+    }
+}
+
+#[test]
+fn array_copy_creation_reverse_sorted_array_maximum_before_implementation_guard() {
+    succeeds(r#"
+for(var method of ['toReversed','toSorted']){
+ for(var n of [4294967296,9007199254740991,Infinity]){
+  var calls=0,source={};Object.defineProperty(source,'length',{get:function(){calls++;return n;}});
+  var caught=undefined;try{Array.prototype[method].call(source);}catch(e){caught=e;}if(!(caught instanceof RangeError)||calls!==1)throw 'ordinary ArrayCreate maximum';
+ }
+}
+var calls=0,source={};Object.defineProperty(source,'length',{get:function(){calls++;throw 'length';}});var caught=undefined;try{Array.prototype.toSorted.call(source,7);}catch(e){caught=e;}if(!(caught instanceof TypeError)||calls)throw 'comparator before length';
+"#);
+    for method in ["toReversed","toSorted"] {
+        let mut r=Runtime::for_test();r.begin_job();
+        let error=r.execute(&format!("Array.prototype.{method}.call({{length:4294967295}});"),&mut NoHost).unwrap_err();assert!(error.contains("Array-like length limit"),"{error}");assert!(r.transient_registration_is_empty());
+        r.begin_job();r.execute(&format!("var source=['b',,'a'],a=source.{method}();if(a.length!==3||!Object.hasOwn(a,'1')||source.length!==3||Object.hasOwn(source,'1'))throw 'fresh dense Array';"),&mut NoHost).unwrap();assert!(r.transient_registration_is_empty());
     }
 }

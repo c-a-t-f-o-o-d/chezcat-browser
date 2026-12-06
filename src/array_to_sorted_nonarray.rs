@@ -11,12 +11,15 @@ impl Runtime {
         if matches!(this, Value::Null | Value::Undefined) {
             return Err(Fault::exception("TypeError", "Array toSorted requires a non-null receiver."));
         }
-        let source = if matches!(&this, Value::Function(_) | Value::Object(_)) { this } else { self.box_primitive(this)? };
+        let source = if matches!(&this, Value::Function(_) | Value::Object(_) | Value::Host(_)) { this } else { self.box_primitive(this)? };
         let marker = self.root_marker();
         let result = (|| {
             self.push_transient_value(&source)?;
             if let Some(comparator) = comparator { self.push_transient_value(comparator)?; }
-            let length = self.binary_source_length(&source, host)?;
+            let length = self.array_copy_source_length(&source, host)?;
+            if length > u32::MAX as usize {
+                return Err(Fault::exception("RangeError", "Invalid Array copy length."));
+            }
             if length > self.limits.heap.array_length {
                 return Err(Fault::new(format!("Array-like length limit reached ({}).", self.limits.heap.array_length)));
             }
@@ -29,7 +32,7 @@ impl Runtime {
             let mut values = Vec::new();
             values.try_reserve_exact(length).map_err(|_| Fault::new("Array toSorted workspace allocation failed."))?;
             for index in 0..length {
-                let value = self.read_property(&source, &index.to_string(), host)?;
+                let value = self.array_copy_source_get(&source, &index.to_string(), host)?;
                 self.work(8usize.saturating_add(value.bytes()))?;
                 let stored = self.copy_value(&value)?;
                 self.set_property(output, index.to_string(), stored)?;

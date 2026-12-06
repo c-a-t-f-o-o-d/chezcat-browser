@@ -3515,7 +3515,7 @@ impl Runtime {
                 if method == "sort" && (matches!(&this, Value::Function(_)) || matches!(&this, Value::Object(id) if self.object(*id)?.proxy.is_some())) {
                     return self.array_sort_function_receiver(this, args, host);
                 }
-                if method == "toSorted" && (!matches!(&this, Value::Object(_) | Value::Host(_)) || matches!(&this, Value::Object(id) if self.object(*id)?.proxy.is_some())) {
+                if method == "toSorted" && (!matches!(&this, Value::Object(_)) || matches!(&this, Value::Object(id) if self.object(*id)?.proxy.is_some())) {
                     return self.array_to_sorted_nonarray_receiver(this, args, host);
                 }
                 if method == "toSpliced" && (!matches!(&this, Value::Object(_)) || matches!(&this, Value::Object(id) if self.object(*id)?.proxy.is_some())) {

@@ -7388,6 +7388,12 @@ impl Runtime {
         if method == "with" {
             return self.array_with_nonarray_receiver(Value::Object(id), args, host);
         }
+        if method == "toReversed" {
+            return self.array_to_reversed_nonarray_receiver(Value::Object(id), host);
+        }
+        if method == "toSorted" {
+            return self.array_to_sorted_nonarray_receiver(Value::Object(id), args, host);
+        }
         if method == "splice" && (self.object(id)?.length.is_some() || self.object(id)?.proxy.is_some()) {
             return self.array_splice_species_receiver(id, args, host);
         }
