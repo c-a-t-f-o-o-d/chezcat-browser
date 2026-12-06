@@ -18,7 +18,7 @@ var f=RegExp.prototype.toString;
 if(f.call({source:'a/b',flags:'mi'})!=='/a/b/mi'||f.call({})!=='/undefined/undefined')throw 'generic';
 function receiver(){};receiver.source='function';receiver.flags=12;
 if(f.call(receiver)!=='/function/12'||f.call({source:null,flags:false})!=='/null/false')throw 'function or primitive property';
-for(var value of [undefined,null,true,1,'x',Symbol('x'),1n]){
+for(var value of [undefined,null,true,1,'x',Symbol('x'),BigInt(1)]){
  var caught=false;try{f.call(value);}catch(e){caught=e.name==='TypeError';}if(!caught)throw 'receiver brand';
 }
 if(/abc/gi.toString()!=='/abc/gi')throw 'ordinary RegExp';
@@ -66,13 +66,34 @@ var rev=Proxy.revocable({},{});rev.revoke();var caught=false;try{f.call(rev.prox
 }
 
 #[test]
-fn regexp_to_string_native_denial_unwinds_without_host_reads_and_recovers() {
+fn regexp_to_string_native_owner_checks_each_get_and_recovers() {
+    struct Native { denied: std::cell::Cell<bool>, revoke: bool, reads: Vec<String> }
+    impl Host for Native {
+        fn native_access_owner(&self, _: u32) -> Option<u32> { Some(99) }
+        fn validate_window_access(&self, _: Option<u32>, _: u32) -> Result<(), String> {
+            if self.denied.get() { Err("RegExp format owner denied".into()) } else { Ok(()) }
+        }
+        fn get(&mut self, id: u32, name: &str) -> Result<Value, String> {
+            assert_eq!(id, 42); assert!(!self.denied.get(), "read after denial");
+            self.reads.push(name.into());
+            if name == "source" { if self.revoke { self.denied.set(true); } Ok(Value::String("native".into())) }
+            else { assert_eq!(name, "flags"); Ok(Value::String("gi".into())) }
+        }
+        fn set(&mut self, _: u32, _: &str, _: Value) -> Result<(), String> { panic!("native write") }
+        fn call(&mut self, _: u32, _: &str, _: &[Value]) -> Result<Value, String> { panic!("native call") }
+    }
     let mut runtime = Runtime::for_test();
-    let error = runtime.regexp_to_string(Value::Host(42), &mut NoHost).unwrap_err();
-    assert!(error.exception.is_none(), "native capability refusal remains fatal");
+    let mut host = Native { denied: std::cell::Cell::new(true), revoke: false, reads: vec![] };
+    let error = runtime.regexp_to_string(Value::Host(42), &mut host).unwrap_err();
+    assert!(error.exception.is_none()); assert_eq!(error.message, "RegExp format owner denied");
+    assert!(host.reads.is_empty()); assert!(runtime.transient_registration_is_empty());
+    host.denied.set(false); host.revoke = true; runtime.begin_job();
+    let error = runtime.regexp_to_string(Value::Host(42), &mut host).unwrap_err();
+    assert_eq!(error.message, "RegExp format owner denied"); assert_eq!(host.reads, ["source"]);
     assert!(runtime.transient_registration_is_empty());
-    runtime.begin_job();
-    assert_eq!(runtime.execute("RegExp.prototype.toString.call({source:'ok',flags:''});", &mut NoHost).unwrap().to_text(), "/ok/");
+    host.denied.set(false); host.revoke = false; host.reads.clear(); runtime.begin_job();
+    assert_eq!(runtime.regexp_to_string(Value::Host(42), &mut host).unwrap().to_text(), "/native/gi");
+    assert_eq!(host.reads, ["source", "flags"]); assert!(runtime.transient_registration_is_empty());
 }
 
 #[test]
@@ -90,4 +111,35 @@ fn regexp_to_string_fatal_work_guard_preserves_effects_and_fresh_job_recovery() 
     runtime.begin_job();
     runtime.execute("if(hits!==1||caught||finalized||after)throw 'fatal partial effects';if(RegExp.prototype.toString.call({source:'fresh',flags:''})!=='/fresh/')throw 'recovery';", &mut NoHost).unwrap();
     assert!(runtime.transient_registration_is_empty());
+}
+
+#[test]
+fn regexp_to_string_output_guards_refund_workspace_and_recover() {
+    let mut runtime = Runtime::for_test();
+    let receiver = runtime.execute("({source:'abc',flags:'def'});", &mut NoHost).unwrap();
+    let heap = runtime.limits.heap; let string_limit = runtime.limits.capacity.string_bytes;
+    let bytes = runtime.value_bytes;
+    for mode in ["string", "workspace", "copy", "steps"] {
+        runtime.limits.heap = heap; runtime.limits.capacity.string_bytes = string_limit; runtime.begin_job();
+        match mode {
+            "string" => runtime.limits.capacity.string_bytes = 7,
+            "workspace" => runtime.limits.heap.retained_values = bytes,
+            "copy" => runtime.copy_bytes = 0,
+            _ => runtime.steps = 0,
+        }
+        let fault = runtime.regexp_to_string(receiver.clone(), &mut NoHost).unwrap_err();
+        assert!(fault.exception.is_none(), "{mode}: {}", fault.message);
+        assert_eq!(runtime.value_bytes, bytes, "{mode}");
+        assert!(runtime.transient_registration_is_empty());
+    }
+    runtime.limits.heap = heap; runtime.limits.capacity.string_bytes = string_limit; runtime.begin_job();
+    assert_eq!(runtime.regexp_to_string(receiver, &mut NoHost).unwrap().to_text(), "/abc/def");
+    runtime.execute("var hits=0,o={get source(){hits++;return 'abc';},get flags(){hits++;return 'def';}};", &mut NoHost).unwrap();
+    let receiver = runtime.binding_value(runtime.global_environment, "o").unwrap();
+    runtime.limits.capacity.string_bytes = 7; runtime.begin_job();
+    let fault = runtime.regexp_to_string(receiver, &mut NoHost).unwrap_err();
+    assert!(fault.exception.is_none()); assert!(fault.message.contains("String limit"), "{}", fault.message);
+    assert!(runtime.transient_registration_is_empty());
+    runtime.limits.capacity.string_bytes = string_limit; runtime.begin_job();
+    runtime.execute("if(hits!==2)throw 'output failure preserves both Get effects';", &mut NoHost).unwrap();
 }
