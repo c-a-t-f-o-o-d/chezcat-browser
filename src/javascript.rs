@@ -380,6 +380,11 @@ mod string_replacement;
 #[cfg(test)]
 #[path = "array_concat_object_tests.rs"]
 mod array_concat_object_tests;
+#[path = "array_map_filter_species.rs"]
+mod array_map_filter_species;
+#[cfg(test)]
+#[path = "array_map_filter_species_tests.rs"]
+mod array_map_filter_species_tests;
 #[path = "array_slice_species.rs"]
 mod array_slice_species;
 #[cfg(test)]
@@ -7260,6 +7265,9 @@ impl Runtime {
         }
         if method == "slice" && self.object(id)?.length.is_some() {
             return self.array_slice_species_receiver(id, args, host);
+        }
+        if matches!(method, "map" | "filter") && self.object(id)?.length.is_some() {
+            return self.array_map_filter_species_receiver(id, method == "map", args, host);
         }
         let length = self.array_like_length(id, host)?;
         match method {
