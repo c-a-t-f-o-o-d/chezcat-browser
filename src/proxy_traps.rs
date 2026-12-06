@@ -243,48 +243,6 @@ impl Runtime {
         })
     }
 
-    /// OrdinarySetWithOwnDescriptor delegates these two internal operations to
-    /// the receiver. Their nullish traps forward, preserving a distinct Proxy
-    /// receiver's target rather than writing either wrapper or original target.
-    pub(super) fn proxy_receiver_set_data(
-        &mut self,
-        proxy: usize,
-        key: PropertyKey,
-        value: &Value,
-        host: &mut dyn Host,
-    ) -> Result<bool, Fault> {
-        self.with_proxy_operation(
-            proxy,
-            &Value::Object(proxy),
-            Some(value),
-            |runtime, target, handler| {
-                runtime.proxy_descriptor_forward(handler, "getOwnPropertyDescriptor", host)?;
-                let previous = runtime.stored_descriptor_property(target, &key);
-                if previous.is_some_and(|property| {
-                    property.accessor.is_some() || property.getter.is_some() || !property.writable
-                }) {
-                    return Ok(false);
-                }
-                let create = previous.is_none();
-                runtime.proxy_define_value_property(proxy, key, value, create, host)
-            },
-        )
-    }
-
-    pub(super) fn proxy_descriptor_forward(
-        &mut self,
-        handler: usize,
-        name: &str,
-        host: &mut dyn Host,
-    ) -> Result<(), Fault> {
-        if self.proxy_method(handler, name, host)?.is_some() {
-            return Err(Fault::new(format!(
-                "Proxy {name} trap is not implemented."
-            )));
-        }
-        Ok(())
-    }
-
 
 }
 
