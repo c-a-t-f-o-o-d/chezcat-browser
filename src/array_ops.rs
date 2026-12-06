@@ -526,6 +526,24 @@ impl Runtime {
     ) -> Result<Value, Fault> {
         self.array_like_join_ordinary(Ordinary::Function(function), length, separator, host)
     }
+    pub(super) fn array_like_join_host(
+        &mut self, handle: u32, length: usize, separator: &Value, host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
+        let mut output = JoinOutput::new();
+        let result = (|| {
+            for index in 0..length {
+                self.step()?;
+                if index != 0 { output.append(self, separator)?; }
+                let value = self.array_copy_source_get(&Value::Host(handle), &index.to_string(), host)?;
+                // Admitting a source grants no new implicit native-element access.
+                let text = self.array_join_element(value, host)?;
+                output.append(self, &text)?;
+            }
+            output.finish(self)
+        })();
+        output.release(self)?;
+        result
+    }
     fn array_like_join_ordinary(
         &mut self,
         receiver: Ordinary,
