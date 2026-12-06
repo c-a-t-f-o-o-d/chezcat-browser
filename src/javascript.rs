@@ -15264,6 +15264,9 @@ mod array_sort_function;
 #[cfg(test)]
 #[path = "array_sort_function_tests.rs"]
 mod array_sort_function_tests;
+#[cfg(test)]
+#[path = "array_sort_native_tests.rs"]
+mod array_sort_native_tests;
 #[path = "array_to_sorted_nonarray.rs"]
 mod array_to_sorted_nonarray;
 #[cfg(test)]
