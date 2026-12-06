@@ -344,7 +344,7 @@ fn heap_evaluation_original_missing_method_is_catchable_not_a_work_fault() {
     // Use an intentionally absent fixture member: repeat is now implemented.
     // Ordinary missing-method errors remain catchable and preserve later jobs.
     runtime.execute(concat!(
-        "Promise.resolve().then(function(){try{'x'.terraMissingFixtureMethod();}",
+        "Promise.resolve().then(function(){try{'x'.missingFixtureMethod();}",
         "catch(e){probe.record('caught');}finally{probe.record('finally');}});",
         "Promise.resolve().then(function(){probe.record('late');});"
     ), &mut host).unwrap();
