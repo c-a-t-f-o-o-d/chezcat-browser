@@ -402,6 +402,11 @@ mod array_map_filter_species_tests;
 #[cfg(test)]
 #[path = "array_slice_proxy_tests.rs"]
 mod array_slice_proxy_tests;
+#[path = "array_visitors_proxy.rs"]
+mod array_visitors_proxy;
+#[cfg(test)]
+#[path = "array_visitors_proxy_tests.rs"]
+mod array_visitors_proxy_tests;
 #[path = "array_slice_species.rs"]
 mod array_slice_species;
 #[cfg(test)]
@@ -7288,6 +7293,9 @@ impl Runtime {
         }
         if matches!(method, "map" | "filter") && (self.object(id)?.length.is_some() || self.object(id)?.proxy.is_some()) {
             return self.array_map_filter_species_receiver(id, method == "map", args, host);
+        }
+        if matches!(method, "forEach" | "every" | "some") && self.object(id)?.proxy.is_some() {
+            return self.array_visitors_proxy_receiver(id, method, args, host);
         }
         let length = self.array_like_length(id, host)?;
         match method {
