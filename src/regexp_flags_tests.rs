@@ -21,6 +21,10 @@ if(r.flags!=='gimsuy'||Object.hasOwn(r,'flags')||Object.getOwnPropertyDescriptor
 Object.defineProperty(r,'flags',{value:'custom',configurable:true});
 if(r.flags!=='custom'||r.toString()!=='/abc/custom')throw 'own override';
 delete r.flags;if(r.flags!=='gimsuy')throw 'restore inherited';
+r.flags='ignored';if(r.flags!=='gimsuy'||Object.hasOwn(r,'flags'))throw 'sloppy assignment';
+var refused=false;try{(function(){'use strict';r.flags='refused';})();}catch(e){refused=e.name==='TypeError';}
+if(!refused||r.flags!=='gimsuy'||Object.hasOwn(r,'flags'))throw 'strict assignment';
+
 Object.defineProperty(RegExp.prototype,'flags',{value:'replaced',configurable:true});
 if(r.flags!=='replaced'||f.call(r)!=='gimsuy')throw 'captured getter';
 'ok';"#);
