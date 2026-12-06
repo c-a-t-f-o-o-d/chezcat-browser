@@ -15031,6 +15031,9 @@ mod array_join_function;
 #[cfg(test)]
 #[path = "array_join_function_tests.rs"]
 mod array_join_function_tests;
+#[cfg(test)]
+#[path = "array_join_native_tests.rs"]
+mod array_join_native_tests;
 
 #[path = "array_slice_receiver.rs"]
 mod array_slice_receiver;

@@ -3611,7 +3611,7 @@ impl Runtime {
                 if method == "toString" {
                     return self.array_to_string(this, host);
                 }
-                if method == "join" && matches!(&this, Value::Function(_)) {
+                if method == "join" && matches!(&this, Value::Function(_) | Value::Host(_)) {
                     return self.array_join_function_receiver(this, args, host);
                 }
                 if method == "join" && !matches!(&this, Value::Object(_) | Value::Function(_) | Value::Host(_)) {

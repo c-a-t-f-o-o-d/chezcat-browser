@@ -1,14 +1,16 @@
-//! Original Function receiver admission for borrowed Array.prototype.join.
+//! Original Function and checked native receiver admission for borrowed Array.prototype.join.
 //! https://262.ecma-international.org/17.0/index.html#sec-array.prototype.join
 use super::{Fault, Host, Runtime, Value};
 
 impl Runtime {
     pub(super) fn array_join_function_receiver(&mut self, this: Value, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
-        let Value::Function(function) = this else { return Err(Fault::new("Function Array join requires a function receiver.")); };
+        if !matches!(this, Value::Function(_) | Value::Host(_)) {
+            return Err(Fault::new("Array join requires a Function or native receiver."));
+        }
         let marker = self.root_marker();
         let result = (|| {
-            self.push_transient_value(&Value::Function(function))?;
-            let length = self.binary_source_length(&Value::Function(function), host)?;
+            self.push_transient_value(&this)?;
+            let length = self.array_copy_source_length(&this, host)?;
             if length > self.limits.heap.array_length {
                 return Err(Fault::new(format!("Array-like length limit reached ({}).", self.limits.heap.array_length)));
             }
@@ -18,7 +20,11 @@ impl Runtime {
                 let value = self.copy_value(&args[0])?;
                 Self::array_join_primitive(self.primitive_with_hint(value, true, host)?)?
             };
-            let text = self.array_like_join_function(function, length, &separator, host)?;
+            let text = match this {
+                Value::Function(function) => self.array_like_join_function(function, length, &separator, host)?,
+                Value::Host(handle) => self.array_like_join_host(handle, length, &separator, host)?,
+                _ => unreachable!(),
+            };
             self.checked_value(text)
         })();
         self.restore_root_marker(marker);
