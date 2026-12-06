@@ -15074,6 +15074,9 @@ mod array_shift_unshift_proxy_tests;
 #[cfg(test)]
 #[path = "array_copy_proxy_tests.rs"]
 mod array_copy_proxy_tests;
+#[cfg(test)]
+#[path = "array_to_spliced_proxy_tests.rs"]
+mod array_to_spliced_proxy_tests;
 #[path = "array_find_function.rs"]
 mod array_find_function;
 #[cfg(test)]
