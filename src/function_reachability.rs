@@ -1147,3 +1147,7 @@ mod array_map_filter_native_tests;
 #[cfg(test)]
 #[path = "array_reduce_native_tests.rs"]
 mod array_reduce_native_tests;
+
+#[cfg(test)]
+#[path = "array_push_pop_native_tests.rs"]
+mod array_push_pop_native_tests;
