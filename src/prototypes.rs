@@ -3560,7 +3560,7 @@ impl Runtime {
                 if method == "reverse" && !matches!(&this, Value::Object(_) | Value::Function(_) | Value::Host(_)) {
                     return self.array_reverse_primitive_receiver(this, host);
                 }
-                if method == "reverse" && (matches!(&this, Value::Function(_)) || matches!(&this, Value::Object(id) if self.object(*id)?.proxy.is_some())) {
+                if method == "reverse" && (matches!(&this, Value::Function(_) | Value::Host(_)) || matches!(&this, Value::Object(id) if self.object(*id)?.proxy.is_some())) {
                     return self.array_reverse_function_receiver(this, host);
                 }
                 if method == "fill" && !matches!(&this, Value::Object(_) | Value::Function(_) | Value::Host(_)) {
