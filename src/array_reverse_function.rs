@@ -33,15 +33,14 @@ impl Runtime {
                         self.push_transient_value(&value)?;
                         Some(value)
                     } else { None };
-                    let set = |runtime: &mut Runtime, key: &str, value: &Value, host: &mut dyn Host| -> Result<(), Fault> {
+                    let set = |runtime: &mut Runtime, key: &str, value: Value, host: &mut dyn Host| -> Result<(), Fault> {
                         if let Some(receiver) = receiver {
-                            if runtime.reflect_set_key(receiver, PropertyKey::String(key.into()), value, &source, host)? { Ok(()) }
+                            if runtime.reflect_set_key(receiver, PropertyKey::String(key.into()), &value, &source, host)? { Ok(()) }
                             else { Err(Fault::exception("TypeError", "Array reverse cannot write the indexed property.")) }
                         } else {
                             // A prior getter/setter may have revoked even the
                             // current Window's ordinary-property authority.
                             runtime.reject_foreign_window(&source, host)?;
-                            let value = runtime.copy_value(value)?;
                             let previous = runtime.strict;
                             runtime.strict = true;
                             let written = runtime.write_reference(Reference::Property(source.clone(), key.into()), value, host);
@@ -50,16 +49,16 @@ impl Runtime {
                         }
                     };
                     match (lower_value, upper_value) {
-                        (Some(a), Some(b)) => { set(self, &lower, &b, host)?; set(self, &upper, &a, host)?; }
+                        (Some(a), Some(b)) => { set(self, &lower, b, host)?; set(self, &upper, a, host)?; }
                         (None, Some(b)) => {
-                            set(self, &lower, &b, host)?;
+                            set(self, &lower, b, host)?;
                             if matches!(&source, Value::Host(_)) { self.reject_foreign_window(&source, host)?; }
                             self.delete_reference_with_strict(Reference::Property(source.clone(), upper), host, true)?;
                         }
                         (Some(a), None) => {
                             if matches!(&source, Value::Host(_)) { self.reject_foreign_window(&source, host)?; }
                             self.delete_reference_with_strict(Reference::Property(source.clone(), lower), host, true)?;
-                            set(self, &upper, &a, host)?;
+                            set(self, &upper, a, host)?;
                         }
                         (None, None) => {}
                     }
