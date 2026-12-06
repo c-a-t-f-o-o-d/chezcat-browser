@@ -506,6 +506,9 @@ mod array_concat_nonarray;
 #[cfg(test)]
 #[path = "array_concat_nonarray_tests.rs"]
 mod array_concat_nonarray_tests;
+#[cfg(test)]
+#[path = "array_concat_native_tests.rs"]
+mod array_concat_native_tests;
 #[path = "symbols.rs"]
 mod symbols;
 #[cfg(test)]
