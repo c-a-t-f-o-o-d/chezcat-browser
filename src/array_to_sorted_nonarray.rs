@@ -1,4 +1,4 @@
-//! Original Function and primitive admission for borrowed Array.prototype.toSorted.
+//! Original Function, primitive and ordinary-Proxy admission for borrowed Array.prototype.toSorted.
 //! https://262.ecma-international.org/17.0/#sec-array.prototype.tosorted
 use super::{Fault, Host, Runtime, Value};
 
@@ -11,7 +11,7 @@ impl Runtime {
         if matches!(this, Value::Null | Value::Undefined) {
             return Err(Fault::exception("TypeError", "Array toSorted requires a non-null receiver."));
         }
-        let source = if matches!(&this, Value::Function(_)) { this } else { self.box_primitive(this)? };
+        let source = if matches!(&this, Value::Function(_) | Value::Object(_)) { this } else { self.box_primitive(this)? };
         let marker = self.root_marker();
         let result = (|| {
             self.push_transient_value(&source)?;

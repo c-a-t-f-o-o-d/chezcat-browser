@@ -12,6 +12,7 @@ html,body{margin:0;background:white}#go{position:absolute;left:20px;top:20px;wid
 </style></head><body><button id=go>Query</button><input id=neighbor value=seed><p id=out>Waiting</p><a id=stable href=#destination>Go</a><div id=destination></div><script>
 document.getElementById('go').onclick=function(e){
  if(!e.isTrusted)throw 'native input';
+ var sortCopyTarget={0:3,1:1,length:2},sortCopyProxy=new Proxy(sortCopyTarget,{}),sortCopy=Array.prototype.toSorted.call(sortCopyProxy,function(a,b){return a-b;});if(sortCopy.join(',')!=='1,3'||sortCopyTarget[0]!==3||sortCopyTarget.length!==2)throw 'Proxy toSorted native input';
  var spliceCopyTarget={0:'native',1:'input',length:2},spliceCopyProxy=new Proxy(spliceCopyTarget,{});if(Array.prototype.toSpliced.call(spliceCopyProxy,1,1,'paint').join(' ')!=='native paint'||spliceCopyTarget[1]!=='input'||spliceCopyTarget.length!==2)throw 'Proxy toSpliced native input';
  var copyTarget={0:'native',1:'input',length:2},copyProxy=new Proxy(copyTarget,{});if(Array.prototype.toReversed.call(copyProxy).join(' ')!=='input native'||Array.prototype.with.call(copyProxy,1,'paint').join(' ')!=='native paint'||copyTarget[1]!=='input')throw 'Proxy copying native input';
  var queueTarget={0:'old',length:1},queueProxy=new Proxy(queueTarget,{});if(Array.prototype.unshift.call(queueProxy,'new')!==2||Array.prototype.shift.call(queueProxy)!=='new'||Array.prototype.shift.call(queueProxy)!=='old'||queueTarget.length!==0)throw 'Proxy shift/unshift native input';
