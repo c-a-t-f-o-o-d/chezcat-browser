@@ -1,11 +1,14 @@
-//! Original actual-Function admission for borrowed Array.prototype.shift.
+//! Original Function and ordinary-Proxy admission for borrowed Array.prototype.shift.
 //! https://262.ecma-international.org/17.0/#sec-array.prototype.shift
 use super::{Fault, Host, Ordinary, PropertyKey, Reference, Runtime, Value};
 
 impl Runtime {
     pub(super) fn array_shift_function_receiver(&mut self, this: Value, host: &mut dyn Host) -> Result<Value, Fault> {
-        let Value::Function(id) = this else { return Err(Fault::new("Invalid Function shift receiver.")); };
-        let source = Value::Function(id);
+        let (source, target) = match this {
+            Value::Function(id) => (Value::Function(id), Ordinary::Function(id)),
+            Value::Object(id) if self.object(id)?.proxy.is_some() => (Value::Object(id), Ordinary::Object(id)),
+            _ => return Err(Fault::new("Invalid checked shift receiver.")),
+        };
         let marker = self.root_marker();
         let result = (|| {
             self.push_transient_value(&source)?;
@@ -26,7 +29,7 @@ impl Runtime {
                     if matches!(self.has_property_value(Value::String(from.clone()), source.clone(), host)?, Value::Bool(true)) {
                         let value = self.read_property(&source, &from, host)?;
                         self.push_transient_value(&value)?;
-                        if !self.reflect_set_key(Ordinary::Function(id), PropertyKey::String(to), &value, &source, host)? {
+                        if !self.reflect_set_key(target, PropertyKey::String(to), &value, &source, host)? {
                             return Err(Fault::exception("TypeError", "Array shift cannot write the indexed property."));
                         }
                     } else {
@@ -41,7 +44,7 @@ impl Runtime {
                 self.delete_reference_with_strict(Reference::Property(source.clone(), (length - 1).to_string()), host, true)?;
             }
             // Even an empty receiver must receive the final throwing length Set.
-            if !self.reflect_set_key(Ordinary::Function(id), PropertyKey::String("length".into()), &Value::Number(length.saturating_sub(1) as f64), &source, host)? {
+            if !self.reflect_set_key(target, PropertyKey::String("length".into()), &Value::Number(length.saturating_sub(1) as f64), &source, host)? {
                 return Err(Fault::exception("TypeError", "Array shift cannot write the length property."));
             }
             Ok(first)

@@ -12,6 +12,7 @@ html,body{margin:0;background:white}#go{position:absolute;left:20px;top:20px;wid
 </style></head><body><button id=go>Query</button><input id=neighbor value=seed><p id=out>Waiting</p><a id=stable href=#destination>Go</a><div id=destination></div><script>
 document.getElementById('go').onclick=function(e){
  if(!e.isTrusted)throw 'native input';
+ var queueTarget={0:'old',length:1},queueProxy=new Proxy(queueTarget,{});if(Array.prototype.unshift.call(queueProxy,'new')!==2||Array.prototype.shift.call(queueProxy)!=='new'||Array.prototype.shift.call(queueProxy)!=='old'||queueTarget.length!==0)throw 'Proxy shift/unshift native input';
  var stackTarget={length:0},stackProxy=new Proxy(stackTarget,{});if(Array.prototype.push.call(stackProxy,'native','input')!==2||Array.prototype.pop.call(stackProxy)!=='input'||Array.prototype.pop.call(stackProxy)!=='native'||stackTarget.length!==0)throw 'Proxy pop/push native input';
  var ancestryCaught;try{Object.prototype.isPrototypeOf.call(null,document);}catch(e){ancestryCaught=e;}if(!(ancestryCaught instanceof TypeError)||!Object.prototype.isPrototypeOf.call(Object.prototype,document))throw 'native ancestry receiver';
  var calls=0,poison={toString:function(){calls++;throw 'ignored';}},f=DOMImplementation.prototype.hasFeature,impl=document.implementation;
