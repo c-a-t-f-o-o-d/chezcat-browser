@@ -38,7 +38,7 @@ var own=0,t={x:1},h={preventExtensions:function(){return false;},get ownKeys(){o
 #[test]
 fn proxy_integrity_mutation_later_define_refusal_keeps_prior_definitions() {
     let mut r=Runtime::for_test();r.execute("var calls=0,defs=0,t={a:1,b:2},h={get defineProperty(){defs++;return defs===1?null:function(){calls++;};}},p=new Proxy(t,h);",&mut NoHost).unwrap();
-    let e=r.execute("Object.freeze(p);",&mut NoHost).unwrap_err();assert!(e.contains("TypeError"),"{e}");assert!(r.transient_registration_is_empty());
+    let e=r.execute("Object.freeze(p);",&mut NoHost).unwrap_err();assert!(e.contains("Proxy defineProperty trap returned false."),"{e}");assert!(r.transient_registration_is_empty());
     r.begin_job();r.execute("if(calls!==1||defs!==2||Object.isExtensible(t)||Object.getOwnPropertyDescriptor(t,'a').configurable||Object.getOwnPropertyDescriptor(t,'a').writable||!Object.getOwnPropertyDescriptor(t,'b').configurable)throw 'partial define';delete h.defineProperty;Object.freeze(p);if(!Object.isFrozen(t))throw 'recovery';",&mut NoHost).unwrap();assert!(r.transient_registration_is_empty());
 }
 

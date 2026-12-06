@@ -1798,13 +1798,6 @@ impl Runtime {
         if previous.configurable {
             return if descriptor.configurable == Some(false) { Err(invalid()) } else { Ok(()) };
         }
-        // Realize descriptor identities only when a fixed accessor needs them;
-        // this never invokes its value getter or setter.
-        if let PropertyKey::String(name) = key {
-            self.materialize_host_accessor(target, name, false)?;
-            self.materialize_host_accessor(target, name, true)?;
-        }
-        let previous = self.stored_descriptor_property(target, key).unwrap();
         let accessor = previous.accessor.is_some() || previous.getter.is_some();
         if descriptor.configurable == Some(true)
             || descriptor.enumerable.is_some_and(|value| value != previous.enumerable)
@@ -1812,17 +1805,36 @@ impl Runtime {
             return Err(invalid());
         }
         if accessor {
-            let accessors = if let Some(accessors) = previous.accessor { accessors } else {
-                let Value::Function(getter) = previous.value.as_value()? else { return Err(Fault::new("Built-in accessor identity is unavailable.")); };
-                Accessors { get: Some(*getter), set: matches!(previous.getter, Some(super::NativeGetter::ArgumentsCallee)).then_some(*getter) }
-            };
-            if descriptor.get.is_some_and(|value| value != accessors.get)
-                || descriptor.set.is_some_and(|value| value != accessors.set) { return Err(invalid()); }
+            for (setter, requested) in [(false, descriptor.get), (true, descriptor.set)] {
+                let Some(requested) = requested else { continue; };
+                let previous = self.stored_descriptor_property(target, key).unwrap();
+                let actual = if let Some(accessors) = previous.accessor {
+                    let current = if setter { accessors.set } else { accessors.get };
+                    if current.is_none() && matches!(previous.value, super::StoredValue::DeferredHostAttribute(_)) {
+                        let exists = !setter || self.accessor_has_setter(previous);
+                        if exists != requested.is_some() { return Err(invalid()); }
+                        if exists {
+                            let PropertyKey::String(name) = key else { return Err(Fault::new("Deferred accessor requires a scalar key.")); };
+                            self.materialize_host_accessor(target, name, setter)?;
+                        }
+                    }
+                    let accessors = self.stored_descriptor_property(target, key).unwrap().accessor.unwrap();
+                    if setter { accessors.set } else { accessors.get }
+                } else {
+                    let has_identity = !setter || matches!(previous.getter, Some(super::NativeGetter::ArgumentsCallee));
+                    if has_identity {
+                        let Value::Function(getter) = previous.value.as_value()? else { return Err(Fault::new("Built-in accessor identity is unavailable.")); };
+                        Some(*getter)
+                    } else { None }
+                };
+                if requested != actual { return Err(invalid()); }
+            }
         } else if previous.writable {
             if descriptor.writable == Some(false) { return Err(invalid()); }
         } else {
             if descriptor.writable == Some(true) { return Err(invalid()); }
             if let Some(value) = &descriptor.value {
+                if !matches!(value, Value::Function(_)) && matches!(previous.value, super::StoredValue::DeferredNative(_)) { return Err(invalid()); }
                 if let PropertyKey::String(name) = key { self.materialize_native_property(target, name)?; }
                 let previous = self.stored_descriptor_property(target, key).unwrap();
                 self.work(previous.value.bytes().saturating_add(value.bytes()))?;

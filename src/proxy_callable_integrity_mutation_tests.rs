@@ -19,7 +19,7 @@ var s=Symbol(),log='',descs=0,t={a:1};t[s]=2;var h={preventExtensions:function(t
 "#); }
 #[test]
 fn proxy_callable_integrity_mutation_full_validation_precedes_definitions() { check(r#"
-function run(list){var s=Symbol(),defs=0,t={a:1};t[s]=2;var h={ownKeys:function(){return list(s);},get defineProperty(){defs++;return null;}},p=new Proxy(t,h),caught;try{Object.freeze(p);}catch(e){caught=e;}if(!(caught instanceof TypeError)||Object.isExtensible(t)||defs!==1||!Object.getOwnPropertyDescriptor(t,'a').configurable||!Object.getOwnPropertyDescriptor(t,s).writable)throw 'validation effects';}run(function(s){return ['a',s,7];});run(function(s){return ['a',s,'a'];});run(function(s){return ['a'];});run(function(s){return ['a',s,'extra'];});
+function run(list){var s=Symbol(),defs=0,t={a:1};t[s]=2;var h={ownKeys:function(){return list(s);},get defineProperty(){defs++;return null;}},p=new Proxy(t,h),caught;try{Object.freeze(p);}catch(e){caught=e;}if(!(caught instanceof TypeError)||Object.isExtensible(t)||defs||!Object.getOwnPropertyDescriptor(t,'a').configurable||!Object.getOwnPropertyDescriptor(t,s).writable)throw 'validation effects';}run(function(s){return ['a',s,7];});run(function(s){return ['a',s,'a'];});run(function(s){return ['a'];});run(function(s){return ['a',s,'extra'];});
 "#); }
 #[test]
 fn proxy_callable_integrity_mutation_freeze_live_queries_and_fixed_snapshot() { check(r#"

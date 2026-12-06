@@ -69,7 +69,7 @@ fn proxy_define_trap_actual_intrinsic_realm_descriptor_and_restoration() {
 #[test]
 fn proxy_define_trap_fatal_queue_cancellation_and_fresh_job_recovery() {
     let mut r=Runtime::for_test();r.execute("var effects=0,tail=0,caught=0,finalized=0,p=new Proxy({},{defineProperty:function(){effects++;while(true){}}});Promise.resolve().then(function(){try{Object.defineProperty(p,'x',{value:1});}catch(e){caught++;}finally{finalized++;}});Promise.resolve().then(function(){tail++;});",&mut NoHost).unwrap();
-    let steps=r.limits.steps;r.limits.steps=2048;r.begin_job();let errors=r.microtask_checkpoint(&mut NoHost).unwrap();assert!(errors.iter().any(|e|e.contains("2048")),"{errors:?}");assert!(r.transient_registration_is_empty());
+    let steps=r.limits.steps;r.limits.steps=2048;r.begin_job();let error=r.microtask_checkpoint(&mut NoHost).unwrap_err();assert!(error.contains("Execution step limit reached (2048 per job)"),"{error}");assert!(r.transient_registration_is_empty());
     r.limits.steps=steps;r.begin_job();r.execute("if(effects!==1||tail||caught||finalized)throw 'fatal effects';var target={},q=new Proxy(target,{defineProperty:function(t,k,d){return Reflect.defineProperty(t,k,d);}});Object.defineProperty(q,'x',{value:17});if(target.x!==17)throw 'fresh operation';Promise.resolve().then(function(){tail++;});",&mut NoHost).unwrap();assert!(r.microtask_checkpoint(&mut NoHost).unwrap().is_empty());r.begin_job();r.execute("if(tail!==1)throw 'fresh queue';",&mut NoHost).unwrap();assert!(r.transient_registration_is_empty());
 }
 fn check(source:&str){let mut runtime=Runtime::for_test();runtime.execute(source,&mut NoHost).unwrap();assert!(runtime.transient_registration_is_empty());}
@@ -98,4 +98,27 @@ fn proxy_define_trap_descriptor_allocation_guards_and_small_stack_recovery() {
             r.limits.heap=heap;r.call_depth=0;r.begin_job();r.execute("if(calls||Object.hasOwn(target,'x'))throw 'allocation effects';Object.defineProperty(p,'x',{value:7});if(calls!==1||target.x!==7)throw 'allocation recovery';",&mut NoHost).unwrap();assert!(r.transient_registration_is_empty());
         }
     }).unwrap().join().unwrap();
+}
+
+#[test]
+fn proxy_define_trap_fixed_deferred_descriptors_do_not_allocate_unused_identities() {
+    let mut r=Runtime::for_test();let target=r.new_object(None).unwrap();
+    r.define_host_attribute(target,77,"field","read",Some("write")).unwrap();
+    r.define_host_attribute(target,77,"readonly","read",None).unwrap();
+    r.deferred_native_method(target,"method",Builtin::ReflectGet).unwrap();
+    for name in ["field","readonly","method"] {let property=r.objects[target].properties.get_mut(name).unwrap();property.configurable=false;property.writable=false;}
+    r.define_global("fixedTarget",Value::Object(target)).unwrap();
+    r.execute("var handler={defineProperty:function(){return true;}},p=new Proxy(fixedTarget,handler),empty={},data={value:7},unset={get:undefined},unsetSetter={set:undefined},flags={configurable:true},wrongEnum={enumerable:false},kind={get:handler.defineProperty};Reflect.defineProperty({},'warm',{});",&mut NoHost).unwrap();
+    let proxy=r.binding_value(r.global_environment,"p").unwrap();
+    let cases=[("field","empty",true),("field","flags",false),("field","wrongEnum",false),("field","data",false),("field","unset",false),("field","unsetSetter",false),("readonly","unsetSetter",true),("method","empty",true),("method","data",false),("method","kind",false)];
+    let inputs=cases.iter().map(|(_,name,_)|r.binding_value(r.global_environment,name).unwrap()).collect::<Vec<_>>();
+    let count=r.function_arena.occupied;let limit=r.limits.capacity.functions;r.limits.capacity.functions=count;
+    for ((name,_,success),descriptor) in cases.into_iter().zip(inputs) {
+        r.begin_job();let result=r.reflect_define_property(&[proxy.clone(),Value::String(name.into()),descriptor],&mut NoHost);
+        if success {assert!(matches!(result,Ok(Value::Bool(true))),"{name}");}else{let error=result.unwrap_err();assert!(error.exception.is_some()&&error.message.contains("violates the target descriptor"),"{}",error.message);}
+        assert_eq!(r.function_arena.occupied,count);assert!(r.transient_registration_is_empty());
+    }
+    assert!(matches!(r.objects[target].properties["method"].value,StoredValue::DeferredNative(_)));
+    assert_eq!(r.objects[target].properties["field"].accessor.unwrap().get,None);assert_eq!(r.objects[target].properties["field"].accessor.unwrap().set,None);
+    r.limits.capacity.functions=limit;r.begin_job();r.materialize_native_property(target,"method").unwrap();r.materialize_host_accessor(target,"field",false).unwrap();assert!(matches!(r.objects[target].properties["method"].value.as_value().unwrap(),Value::Function(_)));assert!(r.objects[target].properties["field"].accessor.unwrap().get.is_some());assert!(r.transient_registration_is_empty());
 }
