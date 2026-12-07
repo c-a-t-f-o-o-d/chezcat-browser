@@ -11478,6 +11478,9 @@ impl Runtime {
         if matches!(method,"replace"|"replaceAll") && object.is_string() {
             return self.string_replace_value(object,args,method=="replaceAll",host);
         }
+        if matches!(method,"match"|"search") && object.is_string(){
+            return self.string_match_search_value(object,method,args,host);
+        }
         if matches!(method, "slice" | "substring" | "substr") && object.is_string() {
             return self.string_slice_value(&object, method, args, host);
         }
@@ -15474,6 +15477,13 @@ mod instanceof_protocol_tests;
 #[cfg(test)]
 #[path="well_known_symbol_keys_tests.rs"]
 mod well_known_symbol_keys_tests;
+
+#[path="string_match_search_protocol.rs"]
+mod string_match_search_protocol;
+
+#[cfg(test)]
+#[path="string_match_search_protocol_tests.rs"]
+mod string_match_search_protocol_tests;
 
 #[path = "parse_float.rs"]
 mod parse_float;
