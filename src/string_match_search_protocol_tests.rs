@@ -101,3 +101,14 @@ fn string_match_search_protocol_owned_fallback_exact_work_and_recovery(){
   refused.begin_job();refused.execute("if('abc'.search({[Symbol.search]:function(v){return v;}})!=='abc')throw 'fresh recovery';",&mut NoHost).unwrap();clean(&refused);
  }}
 }
+
+#[test]
+fn string_match_search_protocol_owned_fallback_keeps_string_limit_before_work(){
+ for method in ["match","search"]{for receiver in [Value::String("a".repeat(2048)),Value::StringUnits(vec![0xd800;2048])]{
+  let mut r=Runtime::for_capacity_test();let cap=r.limits.capacity.string_bytes;let bytes=receiver.bytes();let args=[Value::String("Z".into())];r.begin_job();r.limits.capacity.string_bytes=bytes-1;
+  let copy=r.copy_bytes;let regexp=r.regexp_work;let objects=r.objects.len();let retained=r.value_bytes;
+  let fault=r.string_match_search_value(receiver.clone(),method,&args,&mut NoHost).unwrap_err();assert!(fault.exception.is_none()&&fault.message.contains("String limit"),"{}",fault.message);assert_eq!(r.copy_bytes,copy);assert_eq!(r.regexp_work,regexp);assert_eq!(r.objects.len(),objects);assert_eq!(r.value_bytes,retained);clean(&r);
+  r.limits.capacity.string_bytes=bytes;r.begin_job();let out=r.string_match_search_value(receiver,method,&args,&mut NoHost).unwrap();assert!(if method=="match"{matches!(out,Value::Null)}else{matches!(out,Value::Number(n) if n == -1.0)});clean(&r);
+  r.limits.capacity.string_bytes=cap;r.begin_job();r.execute("if('abc'.search({[Symbol.search]:function(v){return v;}})!=='abc')throw 'fresh size recovery';",&mut NoHost).unwrap();clean(&r);
+ }}
+}

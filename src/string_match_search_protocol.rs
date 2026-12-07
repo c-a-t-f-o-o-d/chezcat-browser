@@ -27,6 +27,7 @@ impl Runtime {
                     return self.call_value(hook,std::slice::from_ref(&receiver),this,host);
                 }
             }
+            if receiver.is_string() && receiver.bytes()>self.limits.capacity.string_bytes{return Err(self.string_limit_fault());}
             // Owned strings already satisfy ToString; preserve existing work.
             match &receiver {
                 Value::String(text)=>return self.regexp_string_method(text,method,args,host),
