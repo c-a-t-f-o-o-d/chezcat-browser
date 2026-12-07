@@ -2195,12 +2195,17 @@ fn quoted_literal(
                     }
                 }
                 '0' if !bytes.get(at).is_some_and(u8::is_ascii_digit) => value.push('\0'),
-                '0'..='9' => {
-                    return Err(Fault::new(
-                        "Legacy numeric string escapes are not supported.",
-                    )
-                    .at(source, at - 1))
+                '0'..='7' => {
+                    let mut unit = escaped as u32 - '0' as u32;
+                    let width = if escaped <= '3' { 3 } else { 2 };
+                    for _ in 1..width {
+                        let Some(&digit @ b'0'..=b'7') = bytes.get(at) else { break; };
+                        unit = unit * 8 + u32::from(digit - b'0');
+                        at += 1;
+                    }
+                    value.push(char::from_u32(unit).expect("legacy octal byte"));
                 }
+                '8' | '9' => value.push(escaped),
                 'x' | 'u' => {
                     let first = if escaped == 'u' {
                         unicode_escape_interruptible(source, &mut at, deadline, interrupt)?
@@ -2288,6 +2293,10 @@ mod html_like_comment_tests;
 #[cfg(test)]
 #[path = "legacy_number_literal_tests.rs"]
 mod legacy_number_literal_tests;
+
+#[cfg(test)]
+#[path = "legacy_string_escape_tests.rs"]
+mod legacy_string_escape_tests;
 
 fn tokenize_interruptible(
     source: &str, regexp_budget: &mut usize, capacity: limits::Capacities, deadline: Option<Instant>,
@@ -3032,6 +3041,35 @@ struct DeferredBody {
     super_call_allowed: bool,
 }
 
+fn strict_string_literal_source(source: &str, token: &Token, deadline: Option<Instant>, interrupt: Option<&ExecutionInterrupt>) -> Result<(), Fault> {
+    // Inspect authored escapes, not the decoded value: an escaped
+    // backslash or Unicode escape producing a backslash is still legal.
+    let bytes = source.as_bytes();
+    let mut at = token.at() + 1;
+    let end = token.end() - 1;
+    check_interrupt(interrupt).map_err(|error| error.at(source, at))?;
+    check_compilation_deadline(deadline).map_err(|error| error.at(source, at))?;
+    let mut next_check = at + 65_536;
+    while at < end {
+        if at >= next_check {
+            check_interrupt(interrupt).map_err(|error| error.at(source, at))?;
+            check_compilation_deadline(deadline).map_err(|error| error.at(source, at))?;
+            next_check = at + 65_536;
+        }
+        if bytes[at] == b'\\' {
+            if bytes[at + 1].is_ascii_digit()
+                && (bytes[at + 1] != b'0' || bytes.get(at + 2).is_some_and(u8::is_ascii_digit))
+            {
+                return Err(Fault::exception("SyntaxError", "Legacy numeric string escapes are forbidden in strict code.").at(source, at));
+            }
+            at += 2;
+        } else {
+            at += 1;
+        }
+    }
+    Ok(())
+}
+
 struct Parser {
     capacity: limits::Capacities,
     heap: limits::HeapLimits,
@@ -3147,7 +3185,7 @@ impl Parser {
         while !matches!(parser.token().kind, TokenKind::End) {
             check_interrupt(parser.compilation_interrupt.as_ref())?;
             let stmt = parser.statement()?;
-            parser.directive(stmt, &mut directives);
+            parser.directive(stmt, &mut directives)?;
             parser.program.body.push(stmt);
         }
         parser.program.strict = parser.strict;
@@ -3293,6 +3331,12 @@ impl Parser {
     }
     fn error(&self, message: impl Into<String>) -> Fault {
         Fault::exception("SyntaxError", message).at(&self.program.source, self.at())
+    }
+    fn strict_string_literal(&self, token: &Token) -> Result<(), Fault> {
+        if !self.strict || !matches!(token.kind, TokenKind::String(_) | TokenKind::StringUnits(_)) {
+            return Ok(());
+        }
+        strict_string_literal_source(&self.program.source, token, self.compilation_deadline, self.compilation_interrupt.as_ref())
     }
     fn strict_number_literal(&self) -> Result<(), Fault> {
         let tail = &self.program.source.as_bytes()[self.at()..];
@@ -3443,24 +3487,34 @@ impl Parser {
         }
         Ok(body)
     }
-    fn directive(&mut self, statement: StmtId, active: &mut bool) -> bool {
-        if !*active {
-            return false;
-        }
+    fn directive(&mut self, statement: StmtId, active: &mut bool) -> Result<bool, Fault> {
+        if !*active { return Ok(false); }
         let stmt = &self.program.stmts[statement];
         if let StmtKind::Expr(expression) = stmt.kind {
             let expr = &self.program.exprs[expression];
             if matches!(&expr.kind, ExprKind::Literal(Value::String(_) | Value::StringUnits(_))) && expr.at == stmt.at {
                 let source = &self.program.source[stmt.at..];
                 if source.starts_with("\"use strict\"") || source.starts_with("'use strict'") {
-                    self.strict = true;
-                    return true;
+                    if !self.strict {
+                        self.strict = true;
+                        // The active prologue contains only string-literal
+                        // statements. Check earlier literals retroactively,
+                        // stopping at the containing body's opening token.
+                        for token in self.tokens[..self.current].iter().rev() {
+                            match token.kind {
+                                TokenKind::String(_) | TokenKind::StringUnits(_) => self.strict_string_literal(token)?,
+                                TokenKind::Punct(";") => self.check_compilation_progress()?,
+                                _ => break,
+                            }
+                        }
+                    }
+                    return Ok(true);
                 }
-                return false;
+                return Ok(false);
             }
         }
         *active = false;
-        false
+        Ok(false)
     }
     fn function_body(&mut self) -> Result<(Vec<StmtId>, bool, bool), Fault> {
         self.need("{")?;
@@ -3473,7 +3527,7 @@ impl Parser {
                 return Err(self.error("Unterminated function body."));
             }
             let statement = self.statement()?;
-            own_strict |= self.directive(statement, &mut directives);
+            own_strict |= self.directive(statement, &mut directives)?;
             body.push(statement);
         }
         let strict = self.strict;
@@ -4070,10 +4124,12 @@ impl Parser {
                 ExprKind::Literal(Value::BigInt(value))
             }
             TokenKind::String(value) => {
+                self.strict_string_literal(self.token())?;
                 self.current += 1;
                 ExprKind::Literal(Value::String(value))
             }
             TokenKind::StringUnits(units) => {
+                self.strict_string_literal(self.token())?;
                 self.current += 1;
                 ExprKind::Literal(Value::StringUnits(units))
             }
@@ -4173,6 +4229,7 @@ impl Parser {
                 self.need("]")?;
                 (key, None)
             } else if let TokenKind::StringUnits(units) = self.token().kind.clone() {
+                self.strict_string_literal(self.token())?;
                 if units.len().saturating_mul(2) > self.capacity.property_bytes {
                     return Err(self.unsupported("Property-name limit reached."));
                 }
@@ -4184,7 +4241,7 @@ impl Parser {
                         let shorthand = (!reserved(&name)).then(|| name.clone());
                         (name, shorthand)
                     }
-                    TokenKind::String(name) => (name, None),
+                    TokenKind::String(name) => { self.strict_string_literal(self.token())?; (name, None) },
                     TokenKind::Number(number) => {
                         self.strict_number_literal()?;
                         (number_text(number), None)

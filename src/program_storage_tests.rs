@@ -93,7 +93,7 @@ fn completed_compilation_charges_live_parser_backing_and_deadline_without_double
     let mut parser=super::super::expression_parser_tests::scratch_parser_for_storage(source);
     let mut directives=true;
     while !matches!(parser.token().kind,TokenKind::End) {
-        let statement=parser.statement().unwrap();parser.directive(statement,&mut directives);parser.program.body.push(statement);
+        let statement=parser.statement().unwrap();parser.directive(statement,&mut directives).unwrap();parser.program.body.push(statement);
     }
     parser.parse_deferred_bodies(0).unwrap();
     assert!(parser.loops.capacity()>0 && parser.breakables.capacity()>0 && parser.labels.capacity()>0 && parser.deferred_bodies.capacity()>0);
