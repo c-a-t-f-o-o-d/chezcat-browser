@@ -198,7 +198,7 @@ impl Runtime {
 
     fn regexp_selected_backing(&mut self, value: &Value, owned: &mut usize) -> Result<usize, Fault> {
         let bytes = match value {
-            Value::String(text) | Value::BigInt(text) => text.capacity(),
+            Value::String(text) => text.capacity(),
             Value::StringUnits(units) => units.capacity().checked_mul(2)
                 .ok_or_else(|| Fault::new("RegExp selected input backing overflow."))?,
             _ => 0,

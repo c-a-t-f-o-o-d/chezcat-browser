@@ -47,7 +47,7 @@ fn regexp_constructor_input_bigint_refusal_publishes_no_matcher_and_recovers(){
  for mode in ["size","work","heap"]{
   let mut r=Runtime::for_capacity_test();r.execute("RegExp;var flagsCalls=0,f={toString:function(){flagsCalls++;return 'g';}};",&mut NoHost).unwrap();let f=r.binding_value(r.global_environment,"f").unwrap();r.begin_job();let before=r.value_bytes;let retained=r.retained_regexp;let objects=r.objects.len();let heap=r.limits.heap.retained_values;let cap=r.limits.capacity.string_bytes;
   match mode{"size"=>r.limits.capacity.string_bytes=127,"work"=>r.copy_bytes=255,_=>r.limits.heap.retained_values=before+127}
-  let error=r.regexp_construct(&[Value::BigInt("9".repeat(128)),f],&mut NoHost).unwrap_err();assert!(error.exception.is_none());assert!(error.message.contains(match mode{"size"=>"String limit","work"=>"String/copy work limit",_=>"RegExp input workspace limit"}),"{}",error.message);assert_eq!(r.value_bytes,before);assert_eq!(r.retained_regexp,retained);assert_eq!(r.objects.len(),objects);clean(&r);
+  let error=r.regexp_construct(&[Value::BigInt("9".repeat(128).into()),f],&mut NoHost).unwrap_err();assert!(error.exception.is_none());assert!(error.message.contains(match mode{"size"=>"String limit","work"=>"String/copy work limit",_=>"RegExp input workspace limit"}),"{}",error.message);assert_eq!(r.value_bytes,before);assert_eq!(r.retained_regexp,retained);assert_eq!(r.objects.len(),objects);clean(&r);
   r.limits.heap.retained_values=heap;r.limits.capacity.string_bytes=cap;r.begin_job();r.execute("if(flagsCalls!==0)throw 'later flags conversion';if(!new RegExp({toString:function(){return 12n;}},'g').test('12'))throw 'fresh recovery';",&mut NoHost).unwrap();clean(&r);
  }
 }
