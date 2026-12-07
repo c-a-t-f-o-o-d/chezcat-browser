@@ -15523,6 +15523,9 @@ mod regexp_compile_admission_tests;
 #[cfg(test)]
 #[path = "regexp_format_admission_tests.rs"]
 mod regexp_format_admission_tests;
+#[cfg(test)]
+#[path = "regexp_flags_window_tests.rs"]
+mod regexp_flags_window_tests;
 #[path="string_growth_receiver.rs"]
 mod string_growth_receiver;
 #[path="string_match_search_protocol.rs"]
