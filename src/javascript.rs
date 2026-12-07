@@ -2246,6 +2246,7 @@ fn tokenize_interruptible(
         } else if ch.is_ascii_digit()
             || (ch == '.' && bytes.get(at + 1).is_some_and(u8::is_ascii_digit))
         {
+            'numeric_literal: {
             let tail = &source[at..];
             let mut digits = 0;
             while bytes.get(at + digits).is_some_and(u8::is_ascii_digit) {
@@ -2428,19 +2429,26 @@ fn tokenize_interruptible(
                             suffix += 1;
                         }
                     }
+                    if invalid_radix_separator || radix_digits == 0 {
+                        return Err(Fault::exception("SyntaxError", "A radix literal needs valid digits with separators only between digits.").at(source, start));
+                    }
+                    if bytes.get(at) == Some(&b'n') {
+                        let end = at;
+                        at += 1;
+                        if source[at..].starts_with('\\')
+                            || source[at..].chars().next().is_some_and(identifier_names::part)
+                        {
+                            return Err(Fault::exception("SyntaxError", "An identifier cannot immediately follow a BigInt literal.").at(source, at));
+                        }
+                        let arena = tokens.capacity().max(tokens.len() + 1).saturating_mul(size_of::<Token>());
+                        let available = capacity.compilation_bytes.saturating_sub(owned_bytes).saturating_sub(arena);
+                        let text = radix_bigint_literal::convert(&bytes[digits..end], radix, available, capacity, || {
+                            check_interrupt(interrupt)?;
+                            check_compilation_deadline(deadline)
+                        }).map_err(|error| error.at(source, start))?;
+                        break 'numeric_literal TokenKind::BigInt(text);
+                    }
                     if has_separator {
-                        if invalid_radix_separator || radix_digits == 0 {
-                            return Err(Fault::exception("SyntaxError", "A numeric separator must occur between valid radix digits.").at(source, start));
-                        }
-                        if bytes.get(at) == Some(&b'n') {
-                            let after = at + 1;
-                            if source[after..].starts_with('\\')
-                                || source[after..].chars().next().is_some_and(identifier_names::part)
-                            {
-                                return Err(Fault::exception("SyntaxError", "An identifier cannot immediately follow a BigInt literal.").at(source, after));
-                            }
-                            return Err(Fault::new("Radix BigInt literals are not implemented.").at(source, start));
-                        }
                         if source[at..].starts_with('\\')
                             || source[at..].chars().next().is_some_and(identifier_names::part)
                         {
@@ -2495,22 +2503,10 @@ fn tokenize_interruptible(
                 if at < source.len()
                     && identifier_names::part(source[at..].chars().next().unwrap())
                 {
-                    if bytes.get(at) == Some(&b'n')
-                        && (tail.starts_with("0x") || tail.starts_with("0X")
-                            || tail.starts_with("0b") || tail.starts_with("0B")
-                            || tail.starts_with("0o") || tail.starts_with("0O"))
-                    {
-                        let after = at + 1;
-                        if source[after..].starts_with('\\')
-                            || source[after..].chars().next().is_some_and(identifier_names::part)
-                        {
-                            return Err(Fault::exception("SyntaxError", "An identifier cannot immediately follow a BigInt literal.").at(source, after));
-                        }
-                        return Err(Fault::new("Radix BigInt literals are not implemented.").at(source, start));
-                    }
                     return Err(Fault::exception("SyntaxError", "An identifier or invalid digit cannot immediately follow a numeric literal.").at(source, at));
                 }
                 TokenKind::Number(value)
+            }
             }
         } else if ch == '\'' || ch == '"' {
             at += 1;
@@ -15574,3 +15570,10 @@ mod number_literal_member_tests;
 #[cfg(test)]
 #[path = "numeric_suffix_syntax_tests.rs"]
 mod numeric_suffix_syntax_tests;
+
+#[path = "radix_bigint_literal.rs"]
+mod radix_bigint_literal;
+
+#[cfg(test)]
+#[path = "radix_bigint_literal_tests.rs"]
+mod radix_bigint_literal_tests;
