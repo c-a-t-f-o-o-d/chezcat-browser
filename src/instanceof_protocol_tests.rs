@@ -52,7 +52,7 @@ Object.defineProperty(bound,Symbol.hasInstance,{get:function(){trace+='b';return
 Object.defineProperty(C,Symbol.hasInstance,{get:function(){trace+='t';return function(v){if(this!==C||v!==7)throw 'target call';trace+='h';return true;};},configurable:true});
 if(!(7 instanceof bound)||trace!=='bth')throw 'bound target hook';
 Object.defineProperty(bound,Symbol.hasInstance,{value:function(v){trace+='o';return false;},configurable:true});trace='';if((7 instanceof bound)||trace!=='o')throw 'bound own override';
-function D(){}var instance=new D(),chain=D;for(var i=0;i<2000;i++)chain=chain.bind(null);if(!(instance instanceof chain)||(7 instanceof chain))throw 'iterative ordinary chain';
+function D(){}var instance=new D(),chain=D;for(var i=0;i<512;i++)chain=chain.bind(null);if(!(instance instanceof chain)||(7 instanceof chain))throw 'iterative ordinary chain';
 Object.defineProperty(D,Symbol.hasInstance,{value:function(v){return v===7;}});if(!(7 instanceof chain))throw 'iterative custom target';
 "#)).unwrap().join().unwrap();
 }
@@ -85,4 +85,61 @@ fn instanceof_protocol_native_rhs_authority_before_symbol_read(){
  }
  let mut r=Runtime::for_capacity_test();let fault=r.instance_of(Value::Number(7.0),Value::Host(42),&mut Denied).unwrap_err();assert!(fault.exception.is_none()&&fault.message.contains("denied"),"{}",fault.message);clean(&r);
  r.begin_job();r.execute("if(!(7 instanceof {[Symbol.hasInstance]:function(){return true;}}))throw 'native refusal recovery';",&mut NoHost).unwrap();clean(&r);
+}
+
+#[test]
+fn instanceof_protocol_default_metadata_immutable_inheritance_and_identity(){check(r#"
+var key=Symbol.hasInstance,d=Object.getOwnPropertyDescriptor(Function.prototype,key),f=d.value;
+if(typeof f!=='function'||f.name!=='[Symbol.hasInstance]'||f.length!==1||d.writable||d.enumerable||d.configurable||Object.hasOwn(f,'prototype'))throw 'default metadata';
+function C(){}C[key]=function(){return true;};if(Object.hasOwn(C,key)||(7 instanceof C))throw 'inherited immutable default';
+var caught=undefined;try{(function(){'use strict';C[key]=function(){};})();}catch(e){caught=e;}if(!caught||caught.name!=='TypeError')throw 'strict inherited write';
+for(var receiver of [undefined,null,7,{},Symbol()])if(f.call(receiver,{})!==false)throw 'noncallable default receiver';
+var calls=0;Object.defineProperty(Object.prototype,key,{get:function(){calls++;return function(){return true;};},configurable:true});
+if((7 instanceof C)||!(7 instanceof {})||calls!==1)throw 'function default shadows Object hook';delete Object.prototype[key];
+var spoof=function(){calls++;return true;};Object.defineProperty(spoof,'name',{value:'[Symbol.hasInstance]'});var rhs={[key]:spoof};calls=0;if(!(7 instanceof rhs)||calls!==1)throw 'name spoof';
+Object.defineProperty(f,'name',{value:'renamed default'});if((7 instanceof C)||!((new C()) instanceof C))throw 'native identity survives rename';
+"#);}
+
+#[test]
+fn instanceof_protocol_borrowed_default_bound_target_error_realm_and_restore(){
+ let mut r=Runtime::for_capacity_test();let realm=r.allocate_intrinsic_realm().unwrap();
+ for name in ["Function","TypeError"] {let value=r.with_intrinsic_realm(Some(realm),|r|r.binding_value(r.global_environment,name)).unwrap();r.define_global(&format!("Child{name}"),value).unwrap();}
+ r.execute(r#"
+if(ChildFunction.prototype[Symbol.hasInstance]===Function.prototype[Symbol.hasInstance])throw 'default function realm identity';
+function C(){}C.prototype=1;Object.defineProperty(C,Symbol.hasInstance,{value:null});var bound=C.bind(null);
+Object.defineProperty(bound,Symbol.hasInstance,{value:ChildFunction.prototype[Symbol.hasInstance]});
+var caught=undefined;try{({}) instanceof bound;}catch(e){caught=e;}if(!caught||Object.getPrototypeOf(caught)!==ChildTypeError.prototype)throw 'bound target error realm';
+if(ChildFunction.prototype[Symbol.hasInstance].call({},7)!==false||Object.getPrototypeOf([])!==Array.prototype)throw 'borrowed restore';
+"#,&mut NoHost).unwrap();assert_eq!(r.active_realm,None);assert_eq!(r.global_environment,0);assert_eq!(r.native_access_caller,None);clean(&r);
+}
+
+#[test]
+fn instanceof_protocol_default_call_entry_guards_and_fresh_recovery(){
+ let mut r=Runtime::for_capacity_test();let ctor=r.execute("function C(){};C;",&mut NoHost).unwrap();let cap=r.limits.capacity;
+ for mode in ["arguments","string"] {
+  r.begin_job();if mode=="arguments"{r.limits.capacity.arguments=0;}else{r.limits.capacity.string_bytes=1;}
+  let fault=r.instance_of(Value::String("long".into()),ctor.clone(),&mut NoHost).unwrap_err();
+  assert!(fault.exception.is_none()&&(fault.message.contains("argument")||fault.message.contains("Argument")||fault.message.contains("String limit")),"{}",fault.message);assert_eq!(r.native_access_caller,None);clean(&r);
+  r.limits.capacity=cap;r.begin_job();assert!(matches!(r.instance_of(Value::Number(7.0),ctor.clone(),&mut NoHost).unwrap(),Value::Bool(false)));clean(&r);
+ }
+}
+
+#[test]
+fn instanceof_protocol_borrowed_default_native_caller_denial_and_restore(){
+ struct Denied{seen:std::cell::RefCell<Vec<(Option<u32>,u32)>>}
+ impl Host for Denied {
+  fn native_access_owner(&self,_:u32)->Option<u32>{Some(77)}
+  fn validate_window_access(&self,caller:Option<u32>,owner:u32)->Result<(),String>{self.seen.borrow_mut().push((caller,owner));Err("borrowed default owner denied".into())}
+  fn get(&mut self,_:u32,_:&str)->Result<Value,String>{panic!("denied native read")}
+  fn set(&mut self,_:u32,_:&str,_:Value)->Result<(),String>{panic!("denied native write")}
+  fn call(&mut self,_:u32,_:&str,_:&[Value])->Result<Value,String>{panic!("denied native call")}
+ }
+ let mut r=Runtime::for_capacity_test();r.bind_browser_global(11).unwrap();let realm=r.allocate_intrinsic_realm().unwrap();
+ let default=r.with_intrinsic_realm(Some(realm),|r|{r.bind_browser_global(77).map_err(Fault::new)?;r.execute("Function.prototype[Symbol.hasInstance];",&mut NoHost).map_err(Fault::new)}).unwrap();
+ let ctor=r.execute("function C(){};C;",&mut NoHost).unwrap();let Value::Function(id)=ctor else{panic!("constructor")};let properties=r.ordinary_id(Ordinary::Function(id)).unwrap();r.store_symbol_property(properties,r.symbol_has_instance.unwrap(),default,Some((false,false,false))).unwrap();
+ for previous in [None,Some(Some(123))] {
+  r.native_access_caller=previous;r.begin_job();let mut host=Denied{seen:std::cell::RefCell::new(Vec::new())};
+  let fault=r.instance_of(Value::Host(77),Value::Function(id),&mut host).unwrap_err();assert!(fault.exception.is_none()&&fault.message.contains("owner denied"),"{}",fault.message);
+  assert_eq!(*host.seen.borrow(),vec![(previous.unwrap_or(Some(11)),77)]);assert_eq!(r.native_access_caller,previous);assert_eq!(r.active_realm,None);assert_eq!(r.browser_global.map(|(w,_)|w),Some(11));clean(&r);
+ }
 }

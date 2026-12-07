@@ -193,7 +193,11 @@ impl Runtime {
             key
         };
         self.symbol_has_instance = Some(key);
-        self.store_property(owner, "hasInstance".into(), Value::Symbol(key), Some((false, false, false)))
+        self.store_property(owner, "hasInstance".into(), Value::Symbol(key), Some((false, false, false)))?;
+        let function=self.function_prototype.ok_or_else(||Fault::new("Function prototype is unavailable."))?;
+        let properties=self.ordinary_id(Ordinary::Function(function))?;
+        let method=self.native_function(Builtin::FunctionMethod("\0hasInstance"),"[Symbol.hasInstance]")?;
+        self.store_symbol_property(properties,key,method,Some((false,false,false)))
     }
 
     fn symbol_receiver(&self, receiver: &Value) -> Result<usize, Fault> {
