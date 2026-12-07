@@ -3,7 +3,7 @@ use super::*;
 struct NoHost;
 impl Host for NoHost {
  fn get(&mut self,_:u32,_:&str)->Result<Value,String>{panic!("unexpected native read")}
- fn set(&mut self,_:u32,_:&str,_:Value)->Result<Value,String>{panic!("unexpected native write")}
+ fn set(&mut self,_:u32,_:&str,_:Value)->Result<(),String>{panic!("unexpected native write")}
  fn call(&mut self,_:u32,_:&str,_:&[Value])->Result<Value,String>{panic!("unexpected native call")}
 }
 const METHODS:[&str;4]=["charAt","charCodeAt","codePointAt","at"];
