@@ -18,15 +18,24 @@ impl Runtime{
   let total=owned.checked_add(bytes).ok_or_else(||Fault::new("Numeric prefix accounting overflow."))?;
   self.value_bytes=next;*owned=total;Ok(())
  }
- pub(super) fn parse_float_value(&mut self,value:&Value,host:&mut dyn Host)->Result<Value,Fault>{
+ fn numeric_prefix_input(&mut self,value:&Value,host:&mut dyn Host,owned:&mut usize)->Result<Value,Fault>{
   let value=self.copy_value(value)?;
-  let value=self.primitive_with_hint(value,true,host)?;
-  let value=if value.is_string(){value}else{Value::String(value.script_text()?)};
-  let value=self.checked_value(value)?;
+  let primitive=self.primitive_with_hint(value,true,host)?;
+  if let Value::BigInt(digits)=&primitive {
+   if digits.len()>self.limits.capacity.string_bytes{return Err(self.string_limit_fault());}
+   self.float_workspace(digits.len(),owned)?;
+  }
+  let value=if primitive.is_string(){self.checked_value(primitive)?}else{self.string_primitive_text(primitive)?};
   let backing=match &value{Value::String(s)=>s.capacity(),Value::StringUnits(s)=>s.capacity().checked_mul(2).ok_or_else(||Fault::new("Numeric input size overflow."))?,_=>unreachable!()};
+  if backing>*owned{self.float_workspace(backing-*owned,owned)?;}
+  else if backing<*owned{self.value_bytes-=*owned-backing;*owned=backing;}
+  Ok(value)
+ }
+ pub(super) fn parse_float_value(&mut self,value:&Value,host:&mut dyn Host)->Result<Value,Fault>{
   let mut owned=0;
   let result=(||{
-   self.float_workspace(backing,&mut owned)?;
+   let value=self.numeric_prefix_input(value,host,&mut owned)?;
+
    self.work_as(value.bytes().saturating_mul(3),WorkKind::NumberScratch)?;
    let units=match &value{Value::String(s)=>Units::Scalar(s.encode_utf16()),Value::StringUnits(s)=>Units::Raw(s.iter().copied()),_=>unreachable!()};
    let mut cursor=Cursor{units:units.peekable(),count:0};
@@ -64,15 +73,11 @@ impl Runtime{
 
 impl Runtime{
  pub(super) fn parse_int_value(&mut self,value:&Value,radix:Option<&Value>,host:&mut dyn Host)->Result<Value,Fault>{
-  let value=self.copy_value(value)?;
-  let value=self.primitive_with_hint(value,true,host)?;
-  let value=if value.is_string(){value}else{Value::String(value.script_text()?)};
-  let value=self.checked_value(value)?;
-  let backing=match &value{Value::String(s)=>s.capacity(),Value::StringUnits(s)=>s.capacity().checked_mul(2).ok_or_else(||Fault::new("Numeric input size overflow."))?,_=>unreachable!()};
   let mut owned=0;
   let result=(||{
+   let value=self.numeric_prefix_input(value,host,&mut owned)?;
    // The captured primitive and cursor stay immutable across the radix hook.
-   self.float_workspace(backing,&mut owned)?;
+
    self.work_as(value.bytes().saturating_mul(3),WorkKind::NumberScratch)?;
    let units=match &value{Value::String(s)=>Units::Scalar(s.encode_utf16()),Value::StringUnits(s)=>Units::Raw(s.iter().copied()),_=>unreachable!()};
    let mut cursor=Cursor{units:units.peekable(),count:0};
@@ -102,3 +107,7 @@ impl Runtime{
   result
  }
 }
+
+#[cfg(test)]
+#[path="numeric_prefix_conversion_tests.rs"]
+mod numeric_prefix_conversion_tests;
