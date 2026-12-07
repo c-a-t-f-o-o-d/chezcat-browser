@@ -11476,9 +11476,7 @@ impl Runtime {
             return self.checked_value(value);
         }
         if method=="replace" && object.is_string(){return self.string_replace_protocol_value(object,args,host);}
-        if matches!(method,"replace"|"replaceAll") && object.is_string() {
-            return self.string_replace_value(object,args,method=="replaceAll",host);
-        }
+        if method=="replaceAll" && object.is_string(){return self.string_replace_all_protocol_value(object,args,host);}
         if matches!(method,"match"|"search") && object.is_string(){
             return self.string_match_search_value(object,method,args,host);
         }
@@ -15479,6 +15477,9 @@ mod instanceof_protocol_tests;
 #[path="well_known_symbol_keys_tests.rs"]
 mod well_known_symbol_keys_tests;
 
+#[cfg(test)]
+#[path="string_replace_all_protocol_tests.rs"]
+mod string_replace_all_protocol_tests;
 #[path="string_replace_protocol.rs"]
 mod string_replace_protocol;
 #[cfg(test)]
