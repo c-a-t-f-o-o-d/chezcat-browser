@@ -253,6 +253,7 @@ impl Parser {
                         }
                         TokenKind::String(name) => (name, None),
                         TokenKind::Number(n) => (super::number_text(n), None),
+                        TokenKind::BigInt(n) => (n.to_string(), None),
                         _ => return Err(self.error("Expected an object pattern property name.")),
                     };
                     if name.len() > self.capacity.property_bytes {

@@ -226,6 +226,13 @@ impl Parser {
     }
     fn class_literal_key(&mut self) -> Result<String, Fault> {
         self.check_compilation_progress()?;
+        if let TokenKind::BigInt(number)=&self.token().kind {
+            if number.len()>self.capacity.property_bytes{return Err(self.unsupported("Class property-name limit reached."));}
+            let name=number.to_string();
+            self.charge_expression_text(name.capacity())?;
+            self.current+=1;
+            return Ok(name);
+        }
         if let TokenKind::Number(number)=self.token().kind {
             // Numeric formatting has the existing scalar conversion scratch
             // policy. Admit the returned owned key before retaining it.
