@@ -121,7 +121,7 @@ impl Runtime {
 
     /// IsRegExp precedes search-string and position conversion. Match uses an
     /// actual well-known symbol; a Proxy never inherits its target's brand.
-    fn string_predicate_is_regexp(&mut self, value: &Value, host: &mut dyn Host) -> Result<bool, Fault> {
+    pub(super) fn string_predicate_is_regexp(&mut self, value: &Value, host: &mut dyn Host) -> Result<bool, Fault> {
         if !matches!(value, Value::Object(_) | Value::Function(_) | Value::Host(_)) { return Ok(false); }
         self.reject_foreign_window(value, host)?;
         self.ensure_global_intrinsics("Symbol")?;

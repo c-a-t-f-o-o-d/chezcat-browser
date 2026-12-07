@@ -3692,9 +3692,7 @@ impl Runtime {
                     return self.string_match_search_value(this,method,args,host);
                 }
                 if method=="replace" { return self.string_replace_protocol_value(this,args,host); }
-                if matches!(method,"replace"|"replaceAll") {
-                    return self.string_replace_value(this,args,method=="replaceAll",host);
-                }
+                if method=="replaceAll" { return self.string_replace_all_protocol_value(this,args,host); }
                 let this = if matches!(method, "toString" | "valueOf") {
                     match self.wrapped_data(&this) {
                         Some(super::primitive_wrappers::Data::String { .. }) => {

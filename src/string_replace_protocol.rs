@@ -2,6 +2,12 @@
 use super::{Fault,Host,Runtime,Value};
 impl Runtime {
     pub(super) fn string_replace_protocol_value(&mut self,receiver:Value,args:&[Value],host:&mut dyn Host)->Result<Value,Fault>{
+        self.string_replace_protocol_dispatch(receiver,args,false,host)
+    }
+    pub(super) fn string_replace_all_protocol_value(&mut self,receiver:Value,args:&[Value],host:&mut dyn Host)->Result<Value,Fault>{
+        self.string_replace_protocol_dispatch(receiver,args,true,host)
+    }
+    fn string_replace_protocol_dispatch(&mut self,receiver:Value,args:&[Value],all:bool,host:&mut dyn Host)->Result<Value,Fault>{
         self.step()?;
         if matches!(receiver,Value::Null|Value::Undefined){return Err(Fault::exception("TypeError","String replace receiver cannot be null or undefined."));}
         let marker=self.inhibit_transient_collection();
@@ -9,6 +15,9 @@ impl Runtime {
             let pattern=args.first().unwrap_or(&Value::Undefined);
             // The pinned edition performs GetMethod only for Object patterns.
             if matches!(pattern,Value::Object(_)|Value::Function(_)|Value::Host(_)){
+                if all && self.string_predicate_is_regexp(pattern,host)? {
+                    self.string_replace_global_flags(pattern,host)?;
+                }
                 let key=self.symbol_replace.ok_or_else(||Fault::new("String replace symbol identity is unavailable."))?;
                 let lookup=self.copy_value(pattern)?;
                 let hook=self.get_symbol_property(lookup,key,host)?;
@@ -26,7 +35,7 @@ impl Runtime {
                     return self.call_value(hook,&[receiver,replacement],this,host);
                 }
             }
-            self.string_replace_value(receiver,args,false,host)
+            self.string_replace_after_flags(receiver,args,all,host)
         })();
         self.restore_transient_marker(marker);
         result

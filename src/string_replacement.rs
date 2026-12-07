@@ -2,8 +2,8 @@
 //! Callable replacements receive the native captures, UTF-16 position and
 //! original string, followed by a null-prototype named-groups object when needed.
 //! Global matching finishes before the first callback. String.replace custom
-//! Symbol.replace dispatch is handled by its entry helper; replaceAll custom
-//! dispatch and default RegExp execution protocols remain outside this subset.
+//! Symbol.replace dispatch for replace and replaceAll is handled by their entry
+//! helper; default RegExp execution protocols remain outside this subset.
 
 #[cfg(test)]
 use super::MAX_ARRAY_LENGTH;
@@ -27,27 +27,31 @@ impl Runtime {
         host: &mut dyn Host,
     ) -> Result<Value, Fault> {
         Self::require_property_receiver(&receiver)?;
+        let pattern=args.first().unwrap_or(&Value::Undefined);
+        if all && matches!(pattern,Value::Object(id) if self.object(*id)?.regexp.is_some()) {
+            self.string_replace_global_flags(pattern,host)?;
+        }
+        self.string_replace_after_flags(receiver,args,all,host)
+    }
+    pub(super) fn string_replace_global_flags(&mut self,pattern:&Value,host:&mut dyn Host)->Result<(),Fault>{
+        if matches!(pattern,Value::Host(_)){self.reject_foreign_window(pattern,host)?;}
+        let flags=self.read_property(pattern,"flags",host)?;
+        Self::require_property_receiver(&flags)?;
+        let primitive=self.primitive_with_hint(flags,true,host)?;
+        self.work(primitive.bytes())?;
+        let value=self.string_primitive_text(primitive)?;
+        let global=match value {Value::String(s)=>s.contains('g'),Value::StringUnits(u)=>u.contains(&103),_=>unreachable!()};
+        if !global{return Err(Fault::exception("TypeError","replaceAll requires a global RegExp."));}
+        Ok(())
+    }
+    // Callers admit flags exactly once before entering this shared fallback.
+    pub(super) fn string_replace_after_flags(&mut self,receiver:Value,args:&[Value],all:bool,host:&mut dyn Host)->Result<Value,Fault>{
+        Self::require_property_receiver(&receiver)?;
         let pattern = args.first().unwrap_or(&Value::Undefined);
         let regex = match pattern {
             Value::Object(id) if self.object(*id)?.regexp.is_some() => Some(*id),
             _ => None,
         };
-        if let Some(id) = regex.filter(|_| all) {
-            let flags = self.get_property_with_host(id, "flags", host)?;
-            Self::require_property_receiver(&flags)?;
-            let value = self.replacement_value(flags, host)?;
-            let global = match value {
-                Value::String(s) => s.contains('g'),
-                Value::StringUnits(u) => u.contains(&103),
-                _ => unreachable!(),
-            };
-            if !global {
-                return Err(Fault::exception(
-                    "TypeError",
-                    "replaceAll requires a global RegExp.",
-                ));
-            }
-        }
         let text = self.replacement_value(receiver, host)?;
         self.work_as(
             text.bytes().saturating_mul(3),
