@@ -37,7 +37,9 @@ impl Runtime {
         if matches!(pattern,Value::Host(_)){self.reject_foreign_window(pattern,host)?;}
         let flags=self.read_property(pattern,"flags",host)?;
         Self::require_property_receiver(&flags)?;
-        let value=self.replacement_value(flags,host)?;
+        let primitive=self.primitive_with_hint(flags,true,host)?;
+        self.work(primitive.bytes())?;
+        let value=self.string_primitive_text(primitive)?;
         let global=match value {Value::String(s)=>s.contains('g'),Value::StringUnits(u)=>u.contains(&103),_=>unreachable!()};
         if !global{return Err(Fault::exception("TypeError","replaceAll requires a global RegExp."));}
         Ok(())

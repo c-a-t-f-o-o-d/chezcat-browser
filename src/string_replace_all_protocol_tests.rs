@@ -144,3 +144,10 @@ fn string_replace_all_protocol_native_match_getter_revokes_before_flags(){
  let error=r.execute("String.prototype.replaceAll.call(7,native,9);",&mut h).unwrap_err();assert!(error.contains("replaceAll native owner revoked"),"{error}");clean(&r);
  h.allowed=true;r.begin_job();r.execute("if(matches!==1||flagsReads!==0||replaceReads!==0)throw 'crossed revoked flags read';Object.defineProperty(native,Symbol.match,{configurable:true,get:function(){matches++;return true;}});if(String.prototype.replaceAll.call(7,native,9)!==7||matches!==2||flagsReads!==1||replaceReads!==1)throw 'authorized native recovery';",&mut h).unwrap();clean(&r);
 }
+
+#[test]
+fn string_replace_all_protocol_bigint_flags_admitted_before_text_allocation(){
+ let mut r=Runtime::for_capacity_test();let p=r.execute("var replaceReads=0,p={[Symbol.match]:true,flags:BigInt('9'.repeat(128)),get [Symbol.replace](){replaceReads++;return function(){return 7;};}};p;",&mut NoHost).unwrap();let cap=r.limits.capacity.string_bytes;r.limits.capacity.string_bytes=127;r.begin_job();let copy=r.copy_bytes;let objects=r.objects.len();let retained=r.value_bytes;
+ let fault=r.string_replace_all_protocol_value(Value::Number(7.0),std::slice::from_ref(&p),&mut NoHost).unwrap_err();assert!(fault.exception.is_none()&&fault.message.contains("String limit"),"{}",fault.message);assert_eq!(copy-r.copy_bytes,256,"Only the flags property copy and legacy input charge, no decimal output conversion");assert_eq!(r.objects.len(),objects);assert_eq!(r.value_bytes,retained);clean(&r);
+ r.limits.capacity.string_bytes=cap;r.begin_job();r.execute("if(replaceReads!==0)throw 'hook after oversized flags';p.flags='g';if('abc'.replaceAll(p)!==7||replaceReads!==1)throw 'flags recovery';",&mut NoHost).unwrap();clean(&r);
+}
