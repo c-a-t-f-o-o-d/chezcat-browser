@@ -96,7 +96,9 @@ fn decimal_bigint_separator_static_key_limits_use_canonical_digits(){
  for source in ["var o={1_2_3_4_5n:1};","var {1_2_3_4_5n:v}={};","class C{1_2_3_4_5n(){}}"] {
   let mut r=Runtime::for_capacity_test();let cap=r.limits.capacity.property_bytes;r.limits.capacity.property_bytes=4;
   let e=r.execute(source,&mut NoHost).unwrap_err();assert!(e.contains("Property-name limit reached for a BigInt literal."),"{e}");clean(&r);
-  r.limits.capacity.property_bytes=5;r.execute(source,&mut NoHost).unwrap();clean(&r);
+  let mut exact=limits::REGRESSION_CAPACITIES;exact.property_bytes=5;let mut work=MAX_REGEXP_WORK;
+  Parser::parse_context_with_capacity(source,&mut work,false,0,exact,limits::REGRESSION_HEAP).unwrap();
+  r.limits.capacity.property_bytes=cap;r.execute(source,&mut NoHost).unwrap();clean(&r);
   r.limits.capacity.property_bytes=cap;r.execute("if(({1_2_3_4_5n:1})['12345']!==1)throw 'fresh key';",&mut NoHost).unwrap();clean(&r);
  }
 }

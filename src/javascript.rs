@@ -2322,8 +2322,8 @@ fn tokenize_interruptible(
             } else {
                 // Invalid decimal fractions/exponents with separators and an n
                 // suffix are syntax errors, not fatal unsupported-Number refusals.
-                let mut numeric_end = start + digits;
-                let mut has_separator = false;
+                let mut numeric_end = bigint_end;
+                let mut has_separator = bigint_end > start + digits;
                 while let Some(&byte) = bytes.get(numeric_end) {
                     if !(byte.is_ascii_digit() || matches!(byte, b'_' | b'.' | b'e' | b'E')
                         || (matches!(byte, b'+' | b'-') && numeric_end > start
