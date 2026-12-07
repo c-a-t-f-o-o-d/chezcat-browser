@@ -2285,6 +2285,10 @@ mod regexp_scan_interrupt_tests;
 #[path = "html_like_comment_tests.rs"]
 mod html_like_comment_tests;
 
+#[cfg(test)]
+#[path = "legacy_number_literal_tests.rs"]
+mod legacy_number_literal_tests;
+
 fn tokenize_interruptible(
     source: &str, regexp_budget: &mut usize, capacity: limits::Capacities, deadline: Option<Instant>,
     interrupt: Option<&ExecutionInterrupt>,
@@ -2401,12 +2405,14 @@ fn tokenize_interruptible(
             'numeric_literal: {
             let tail = &source[at..];
             let mut digits = 0;
+            let mut legacy_octal = true;
             while bytes.get(at + digits).is_some_and(u8::is_ascii_digit) {
                 if at + digits >= next_deadline_check {
                     check_interrupt(interrupt)?;
                     check_compilation_deadline(deadline).map_err(|error| error.at(source, at + digits))?;
                     next_deadline_check = at + digits + 65_536;
                 }
+                legacy_octal &= bytes[at + digits] <= b'7';
                 digits += 1;
             }
             // Preserve the Number digit prefix. Only an n-terminated run selects
@@ -2631,13 +2637,19 @@ fn tokenize_interruptible(
                             Fault::exception("SyntaxError", "A radix literal needs digits.").at(source, start)
                         })?
                     }
+                } else if ch == '0' && digits > 1 && legacy_octal {
+                    // Legacy octal stops at its integer digits. Unlike decimal
+                    // syntax, a following dot is member access, not a fraction.
+                    at += digits;
+                    radix_number_literal::parse_checked(&source[start..at], 8, || {
+                        check_interrupt(interrupt)?;
+                        check_compilation_deadline(deadline)
+                    }).map_err(|error| error.at(source, start))?.ok_or_else(|| {
+                        Fault::exception("SyntaxError", "Invalid legacy octal literal.").at(source, start)
+                    })?
                 } else {
-                    if ch == '0' && bytes.get(at + 1).is_some_and(u8::is_ascii_digit) {
-                        return Err(Fault::new(
-                            "Legacy leading-zero number literals are not supported.",
-                        )
-                        .at(source, start));
-                    }
+                    // A leading-zero run containing 8 or 9 is decimal in
+                    // non-strict Script, including its fraction and exponent.
                     // Reuse the checked digit run for ordinary integers.
                     at += if digits != 0 && !matches!(tail.as_bytes().get(digits), Some(b'.' | b'e' | b'E')) {
                         digits
@@ -3280,6 +3292,13 @@ impl Parser {
     }
     fn error(&self, message: impl Into<String>) -> Fault {
         Fault::exception("SyntaxError", message).at(&self.program.source, self.at())
+    }
+    fn strict_number_literal(&self) -> Result<(), Fault> {
+        let tail = &self.program.source.as_bytes()[self.at()..];
+        if self.strict && tail.first() == Some(&b'0') && tail.get(1).is_some_and(u8::is_ascii_digit) {
+            return Err(self.error("Legacy leading-zero number literals are forbidden in strict code."));
+        }
+        Ok(())
     }
     fn unsupported(&self, message: impl Into<String>) -> Fault {
         Fault::new(message).at(&self.program.source, self.at())
@@ -4041,6 +4060,7 @@ impl Parser {
         }
         let kind = match self.token().kind.clone() {
             TokenKind::Number(value) => {
+                self.strict_number_literal()?;
                 self.current += 1;
                 ExprKind::Literal(Value::Number(value))
             }
@@ -4164,7 +4184,10 @@ impl Parser {
                         (name, shorthand)
                     }
                     TokenKind::String(name) => (name, None),
-                    TokenKind::Number(number) => (number_text(number), None),
+                    TokenKind::Number(number) => {
+                        self.strict_number_literal()?;
+                        (number_text(number), None)
+                    },
                     TokenKind::BigInt(number) => (self.decimal_bigint_key(&number)?, None),
                     _ => return Err(self.error("Expected an object property name.")),
                 };

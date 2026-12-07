@@ -252,7 +252,7 @@ impl Parser {
                             (name, shorthand)
                         }
                         TokenKind::String(name) => (name, None),
-                        TokenKind::Number(n) => (super::number_text(n), None),
+                        TokenKind::Number(n) => { self.strict_number_literal()?; (super::number_text(n), None) },
                         TokenKind::BigInt(n) => (self.decimal_bigint_key(&n)?, None),
                         _ => return Err(self.error("Expected an object pattern property name.")),
                     };
