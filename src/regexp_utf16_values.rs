@@ -247,22 +247,53 @@ impl Runtime {
         Ok(Value::Object(id))
     }
 
+    fn regexp_input_workspace(&mut self,bytes:usize,owned:&mut usize)->Result<(),Fault>{
+        let next=self.value_bytes.checked_add(bytes).filter(|n|*n<=self.limits.heap.retained_values)
+            .ok_or_else(||Fault::new("RegExp input workspace limit reached."))?;
+        let total=owned.checked_add(bytes).ok_or_else(||Fault::new("RegExp input workspace accounting overflow."))?;
+        self.value_bytes=next;*owned=total;Ok(())
+    }
+
     pub(super) fn regexp_method(&mut self, id: usize, method: &str, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
-        // Genuine author conversion precedes the live lastIndex read.
-        let value = self.copy_value(args.first().unwrap_or(&Value::Undefined))?;
-        let value = self.primitive_with_hint(value, true, host)?;
-        self.work_as(value.bytes().saturating_mul(3), WorkKind::StringMethodInput)?;
-        let original = if value.is_string() { value } else { Value::String(value.script_text()?) };
-        match original {
-            Value::String(text) => {
-                let input: Vec<_> = text.encode_utf16().collect();
-                self.regexp_exec_or_test(id, method, &input, || Value::String(text))
+        let mut owned=0usize;
+        let result=(||{
+            // Author conversion remains before the live lastIndex read. Only
+            // our captured text and staging are refunded after execution.
+            let value=self.copy_value(args.first().unwrap_or(&Value::Undefined))?;
+            let value=self.primitive_with_hint(value,true,host)?;
+            self.work_as(value.bytes().saturating_mul(3),WorkKind::StringMethodInput)?;
+            if let Value::BigInt(digits)=&value {
+                if digits.len()>self.limits.capacity.string_bytes{return Err(self.string_limit_fault());}
+                self.regexp_input_workspace(digits.len(),&mut owned)?;
             }
-            Value::StringUnits(units) => {
-                self.regexp_exec_or_test(id, method, &units, || Value::StringUnits(units.clone()))
+            let original=if value.is_string(){value}else{self.string_primitive_text(value)?};
+            let backing=match &original {
+                Value::String(s)=>s.capacity(),
+                Value::StringUnits(u)=>u.capacity().checked_mul(2).ok_or_else(||Fault::new("RegExp input backing overflow."))?,
+                _=>unreachable!(),
+            };
+            if backing>owned{self.regexp_input_workspace(backing-owned,&mut owned)?;}
+            else if backing<owned{self.value_bytes-=owned-backing;owned=backing;}
+            match original {
+                Value::String(text)=>{
+                    let mut count=0usize;
+                    for _ in text.encode_utf16(){self.step()?;count=count.checked_add(1).ok_or_else(||Fault::new("RegExp input unit count overflow."))?;}
+                    let bytes=count.checked_mul(2).ok_or_else(||Fault::new("RegExp input staging size overflow."))?;
+                    self.work_as(bytes,WorkKind::ConversionOutput)?;
+                    self.regexp_input_workspace(bytes,&mut owned)?;
+                    let mut input=Vec::new();
+                    input.try_reserve_exact(count).map_err(|_|Fault::new("RegExp input staging allocation failed."))?;
+                    let actual=input.capacity().checked_mul(2).ok_or_else(||Fault::new("RegExp input staging backing overflow."))?;
+                    if actual>bytes{self.regexp_input_workspace(actual-bytes,&mut owned)?;}
+                    for unit in text.encode_utf16(){self.step()?;input.push(unit);}
+                    self.regexp_exec_or_test(id,method,&input,||Value::String(text))
+                }
+                Value::StringUnits(units)=>self.regexp_exec_or_test(id,method,&units,||Value::StringUnits(units.clone())),
+                _=>unreachable!(),
             }
-            _ => unreachable!(),
-        }
+        })();
+        self.value_bytes=self.value_bytes.checked_sub(owned).ok_or_else(||Fault::new("RegExp input workspace refund accounting failed."))?;
+        result
     }
 
     fn regexp_exec_or_test(
