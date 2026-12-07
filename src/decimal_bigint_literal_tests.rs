@@ -58,3 +58,56 @@ fn decimal_bigint_literal_keys_admit_before_owned_copy(){
 fn decimal_bigint_literal_invalid_forms_are_catchable_syntax_errors(){
  let mut r=Runtime::for_capacity_test();r.execute(r#"for(var source of ['00n','01n','1nn','1nname','1n0','1n\\u0061','1n\\u{61}','1n.2','1.0n','1e3n','1e+3n','.1n']){var caught=undefined;try{Function('return '+source+';');}catch(e){caught=e;}if(!(caught instanceof SyntaxError))throw 'decimal BigInt SyntaxError';}"#,&mut EvalHost).unwrap();clean(&r);
 }
+
+#[test]
+fn decimal_bigint_separator_exact_values_and_canonical_keys(){
+ check(r#"if(typeof 1_000n!=='bigint'||1_000n!==1000n||9_007_199_254_740_993n.toString()!=='9007199254740993'||1_2_3_4_5n!==12345n)throw 'separated exact';var o={9_007_199_254_740_993n:'exact',get 1_2n(){return 'getter';}};var {9_007_199_254_740_993n:v}=o;if(v!=='exact'||o['12']!=='getter'||Object.hasOwn(o,'9_007_199_254_740_993'))throw 'canonical object/binding';class C{1_2n(){return 12;}static 3_4n(){return 34;}}if(new C()['12']()!==12||C['34']()!==34)throw 'canonical class';"#);
+}
+#[test]
+fn decimal_bigint_separator_functions_source_and_lexical_goal(){
+ check_eval(r#"function strict(){'use strict';return 1_234n;}function sloppy(){return 1_234n;}if(strict()!==1234n||sloppy()!==1234n||strict.toString().indexOf('1_234n')<0||Function('return 9_007_199_254_740_993n;')()!==9007199254740993n)throw 'source/function';if(false){1_0n / 2n;}if(`${1_234n}`!=='1234')throw 'template';function asi(){return
+  1_234n;}if(asi()!==undefined)throw 'ASI';if(1!==1||1e2!==100||.25!==0.25||0x10!==16||0o10!==8||0b10!==2)throw 'Number controls';"#);
+}
+#[test]
+fn decimal_bigint_separator_invalid_grammar_syntax_and_no_prefix_execution(){
+ let mut r=Runtime::for_capacity_test();r.execute("var marker=0;",&mut NoHost).unwrap();
+ for invalid in ["1__0n","1_n","0_0n","0_1n","00_1n","01_2n","1_2nn","1_2n0","1_2nname",r"1_2n\u0061","1_2n.0","1.2_3n","1_2.3n","1e2_3n",".1_2n","1_2e+3_4n"] {
+  let source=format!("marker=1;var bad={invalid};");assert!(r.execute(&source,&mut NoHost).is_err(),"{invalid}");clean(&r);r.execute("if(marker!==0)throw 'invalid prefix';",&mut NoHost).unwrap();
+ }
+ check_eval(r#"for(var source of ['1__0n','1_n','0_0n','0_1n','00_1n','01_2n','1_2nn','1_2n0','1_2nname','1_2n\\u0061','1.2_3n','1_2.3n','1e2_3n','.1_2n','1_2e+3_4n']){var caught=undefined;try{Function('return '+source+';');}catch(e){caught=e;}if(!(caught instanceof SyntaxError))throw 'separator SyntaxError';}"#);
+ r.execute("if(1_234n!==1234n)throw 'recovery';",&mut NoHost).unwrap();clean(&r);
+}
+#[test]
+fn decimal_bigint_separator_payload_workspace_and_recovery(){
+ let source="1_".repeat(127)+"1n";
+ let mut cap=limits::REGRESSION_CAPACITIES;cap.string_bytes=127;let mut budget=MAX_REGEXP_WORK;
+ let e=tokenize_with_capacity(&source,&mut budget,cap).err().unwrap();assert!(e.message.contains("BigInt literal payload"));
+ cap=limits::REGRESSION_CAPACITIES;
+ // The final 128-byte Arc would fit; its simultaneous 128-byte staging
+ // allocation must also be admitted before either payload is materialized.
+ cap.compilation_bytes=source.len()*2+size_of::<Token>()+128+2*size_of::<usize>()+127;
+ let mut budget=MAX_REGEXP_WORK;let e=tokenize_with_capacity(&source,&mut budget,cap).err().unwrap();assert!(e.exception.is_none()&&e.message.contains("compilation storage"));
+ cap.string_bytes=128;cap.compilation_bytes+=1;
+ let mut budget=MAX_REGEXP_WORK;let tokens=tokenize_with_capacity(&source,&mut budget,cap).unwrap();assert!(matches!(&tokens[0].kind,TokenKind::BigInt(v) if v.as_ref()=="1".repeat(128)));assert!(matches!(tokens[1].kind,TokenKind::End));
+ check("if(1_234n!==1234n)throw 'fresh recovery';");
+}
+#[test]
+fn decimal_bigint_separator_static_key_limits_use_canonical_digits(){
+ for source in ["var o={1_2_3_4_5n:1};","var {1_2_3_4_5n:v}={};","class C{1_2_3_4_5n(){}}"] {
+  let mut r=Runtime::for_capacity_test();let cap=r.limits.capacity.property_bytes;r.limits.capacity.property_bytes=4;
+  let e=r.execute(source,&mut NoHost).unwrap_err();assert!(e.contains("Property-name limit reached for a BigInt literal."),"{e}");clean(&r);
+  let mut exact=limits::REGRESSION_CAPACITIES;exact.property_bytes=5;let mut work=MAX_REGEXP_WORK;
+  Parser::parse_context_with_capacity(source,&mut work,false,0,exact,limits::REGRESSION_HEAP).unwrap();
+  r.limits.capacity.property_bytes=cap;r.execute(source,&mut NoHost).unwrap();clean(&r);
+  r.limits.capacity.property_bytes=cap;r.execute("if(({1_2_3_4_5n:1})['12345']!==1)throw 'fresh key';",&mut NoHost).unwrap();clean(&r);
+ }
+}
+
+#[test]
+fn decimal_bigint_separator_number_member_boundary_keeps_existing_refusal(){
+ for source in ["1.._name","1e2._name"] {
+  let mut budget=MAX_REGEXP_WORK;let error=tokenize(source,&mut budget).err().unwrap();
+  assert!(error.exception.is_none(),"{source}: {}",error.message);
+  assert!(error.message.contains("Invalid or unsupported numeric literal"),"{}",error.message);
+ }
+}
