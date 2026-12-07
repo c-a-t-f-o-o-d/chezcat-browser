@@ -185,13 +185,15 @@ fn utf16_regexp_raw_compilation_limits_remain_fatal_and_do_not_publish_regex() {
 #[test]
 fn utf16_regexp_scalar_result_input_keeps_the_original_copy_budget() {
     let text = "x".repeat(4096);
-    for (method, pattern, input_charges) in [("exec", "/x/g", 5), ("match", "/x/", 4)] {
+    for (method, pattern, input_charges) in [("exec", "/x/g", 7), ("match", "/x/", 4)] {
         let mut runtime = Runtime::for_test();
         let expression = runtime.execute(pattern, &mut NoHost).unwrap();
         let Value::Object(regex) = expression else { panic!("expected RegExp") };
         runtime.begin_job();
         // Three lengths for matching input and one for the retained property.
         // RegExp.exec additionally snapshots its argument before conversion.
+        // Its checked UTF-16 staging adds two bytes per scalar code unit;
+        // moving the original input into the result still adds no copy.
         runtime.copy_bytes = text.len() * input_charges + 128;
         let value = if method == "exec" {
             runtime.regexp_method(regex, method, &[Value::String(text.clone())], &mut NoHost)
