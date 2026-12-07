@@ -2129,6 +2129,103 @@ fn tokenize_for_parse(
     tokenize_interruptible(source, regexp_budget, capacity, deadline, None)
 }
 
+// The tokenizer checks entry; this scanner observes its shared periodic stride.
+fn quoted_literal(
+    source: &str, start: usize, cursor: &mut usize, next_check: &mut usize,
+    capacity: limits::Capacities, deadline: Option<Instant>, interrupt: Option<&ExecutionInterrupt>,
+) -> Result<TokenKind, Fault> {
+    let bytes = source.as_bytes();
+    let mut at = *cursor;
+    let mut next_deadline_check = *next_check;
+    at += 1;
+    let mut value = string_units::LiteralBuffer::new();
+    let mut closed = false;
+    while at < source.len() {
+        if at >= next_deadline_check {
+            check_interrupt(interrupt).map_err(|error| error.at(source, at))?;
+            check_compilation_deadline(deadline).map_err(|error| error.at(source, at))?;
+            next_deadline_check = at + 65_536;
+        }
+        let ch = source[at..].chars().next().unwrap();
+        at += ch.len_utf8();
+        if ch == source[start..].chars().next().unwrap() {
+            closed = true;
+            break;
+        }
+        // Raw LS/PS are string data; only LF/CR require escaping.
+        if matches!(ch, '\n' | '\r') {
+            return Err(
+                Fault::exception("SyntaxError", "Unescaped newline in string.")
+                    .at(source, at - ch.len_utf8()),
+            );
+        }
+        if ch != '\\' {
+            value.push(ch);
+        } else {
+            let escaped = source[at..].chars().next().ok_or_else(|| {
+                Fault::exception("SyntaxError", "Unterminated string escape.")
+                    .at(source, at)
+            })?;
+            at += escaped.len_utf8();
+            match escaped {
+                'n' => value.push('\n'),
+                'r' => value.push('\r'),
+                't' => value.push('\t'),
+                'b' => value.push('\u{8}'),
+                'f' => value.push('\u{c}'),
+                'v' => value.push('\u{b}'),
+                '\n' | '\u{2028}' | '\u{2029}' => {}
+                '\r' => {
+                    if bytes.get(at) == Some(&b'\n') {
+                        at += 1;
+                    }
+                }
+                '0' if !bytes.get(at).is_some_and(u8::is_ascii_digit) => value.push('\0'),
+                '0'..='9' => {
+                    return Err(Fault::new(
+                        "Legacy numeric string escapes are not supported.",
+                    )
+                    .at(source, at - 1))
+                }
+                'x' | 'u' => {
+                    let first = if escaped == 'u' {
+                        unicode_escape_interruptible(source, &mut at, deadline, interrupt)?
+                    } else { hex_escape(source, &mut at, 2)? };
+                    if (0xd800..=0xdbff).contains(&first) && source[at..].starts_with("\\u") {
+                        let mut next = at + 2;
+                        let low = unicode_escape_interruptible(source, &mut next, deadline, interrupt)?;
+                        if (0xdc00..=0xdfff).contains(&low) {
+                            at = next;
+                            let scalar = 0x10000 + ((first - 0xd800) << 10) + low - 0xdc00;
+                            value.push(char::from_u32(scalar).expect("valid surrogate pair"));
+                        } else {
+                            value.push_unpaired(first as u16, capacity.string_bytes)?;
+                        }
+                    } else if let Some(c) = char::from_u32(first) {
+                        value.push(c);
+                    } else {
+                        value.push_unpaired(first as u16, capacity.string_bytes)?;
+                    }
+                }
+                other => value.push(other),
+            }
+        }
+        if value.len() > capacity.string_bytes {
+            return Err(Fault::new(format!("String limit reached ({} KiB).", capacity.string_bytes / 1024)).at(source, start));
+        }
+    }
+    if !closed {
+        return Err(
+            Fault::exception("SyntaxError", "Unterminated string literal.")
+                .at(source, start),
+        );
+    }
+    let token = value.finish(capacity.string_bytes)?;
+    *cursor = at;
+    *next_check = next_deadline_check;
+    Ok(token)
+}
+
 fn tokenize_interruptible(
     source: &str, regexp_budget: &mut usize, capacity: limits::Capacities, deadline: Option<Instant>,
     interrupt: Option<&ExecutionInterrupt>,
@@ -2508,84 +2605,7 @@ fn tokenize_interruptible(
             }
             }
         } else if ch == '\'' || ch == '"' {
-            at += 1;
-            let mut value = string_units::LiteralBuffer::new();
-            let mut closed = false;
-            while at < source.len() {
-                let ch = source[at..].chars().next().unwrap();
-                at += ch.len_utf8();
-                if ch == source[start..].chars().next().unwrap() {
-                    closed = true;
-                    break;
-                }
-                if line_end(ch) {
-                    return Err(
-                        Fault::exception("SyntaxError", "Unescaped newline in string.")
-                            .at(source, at - ch.len_utf8()),
-                    );
-                }
-                if ch != '\\' {
-                    value.push(ch);
-                } else {
-                    let escaped = source[at..].chars().next().ok_or_else(|| {
-                        Fault::exception("SyntaxError", "Unterminated string escape.")
-                            .at(source, at)
-                    })?;
-                    at += escaped.len_utf8();
-                    match escaped {
-                        'n' => value.push('\n'),
-                        'r' => value.push('\r'),
-                        't' => value.push('\t'),
-                        'b' => value.push('\u{8}'),
-                        'f' => value.push('\u{c}'),
-                        'v' => value.push('\u{b}'),
-                        '\n' | '\u{2028}' | '\u{2029}' => {}
-                        '\r' => {
-                            if bytes.get(at) == Some(&b'\n') {
-                                at += 1;
-                            }
-                        }
-                        '0' if !bytes.get(at).is_some_and(u8::is_ascii_digit) => value.push('\0'),
-                        '0'..='9' => {
-                            return Err(Fault::new(
-                                "Legacy numeric string escapes are not supported.",
-                            )
-                            .at(source, at - 1))
-                        }
-                        'x' | 'u' => {
-                            let first = if escaped == 'u' {
-                                unicode_escape_interruptible(source, &mut at, deadline, interrupt)?
-                            } else { hex_escape(source, &mut at, 2)? };
-                            if (0xd800..=0xdbff).contains(&first) && source[at..].starts_with("\\u") {
-                                let mut next = at + 2;
-                                let low = unicode_escape_interruptible(source, &mut next, deadline, interrupt)?;
-                                if (0xdc00..=0xdfff).contains(&low) {
-                                    at = next;
-                                    let scalar = 0x10000 + ((first - 0xd800) << 10) + low - 0xdc00;
-                                    value.push(char::from_u32(scalar).expect("valid surrogate pair"));
-                                } else {
-                                    value.push_unpaired(first as u16, capacity.string_bytes)?;
-                                }
-                            } else if let Some(c) = char::from_u32(first) {
-                                value.push(c);
-                            } else {
-                                value.push_unpaired(first as u16, capacity.string_bytes)?;
-                            }
-                        }
-                        other => value.push(other),
-                    }
-                }
-                if value.len() > capacity.string_bytes {
-                    return Err(Fault::new(format!("String limit reached ({} KiB).", capacity.string_bytes / 1024)).at(source, start));
-                }
-            }
-            if !closed {
-                return Err(
-                    Fault::exception("SyntaxError", "Unterminated string literal.")
-                        .at(source, start),
-                );
-            }
-            value.finish(capacity.string_bytes)?
+            quoted_literal(source, start, &mut at, &mut next_deadline_check, capacity, deadline, interrupt)?
         } else if !ch.is_ascii() && identifier_names::part(ch) {
             return Err(Fault::exception("SyntaxError", "This character can only continue an identifier.").at(source, start));
         } else {
@@ -15583,3 +15603,7 @@ mod radix_number_literal;
 #[cfg(test)]
 #[path = "radix_number_literal_tests.rs"]
 mod radix_number_literal_tests;
+
+#[cfg(test)]
+#[path = "string_literal_separator_tests.rs"]
+mod string_literal_separator_tests;

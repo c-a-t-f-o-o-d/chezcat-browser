@@ -15,6 +15,7 @@ document.getElementById('go').onclick=function(e){
  var nativeButtons=document.getElementsByTagName('button'),nativeButton=document.getElementById('go'),nativeOut=document.getElementById('out');
  if(0xffff_ffff_ffff_ffffn.toString()!=='18446744073709551615'||({0x1_0000_0000_0000_0000n:'exact'})['18446744073709551616']!=='exact')throw 'radix BigInt literal';
  if(0x1000000000000081!==1152921504606847232||Number('0x1000000000000081')!==1152921504606847232)throw 'radix Number rounding';
+ if('a b'.charCodeAt(1)!==8232||'a b'.length!==3)throw 'raw string separators';
  if(typeof 1n!=='bigint'||9007199254740993n.toString()!=='9007199254740993'||({9007199254740993n:'exact'})['9007199254740993']!=='exact')throw 'decimal BigInt literal';
  if(9_007_199_254_740_993n!==9007199254740993n||({1_2n:'separator'})['12']!=='separator')throw 'decimal BigInt separators';
  if(1_234.5_6!==1234.56||({1_2:'Number'})['12']!=='Number')throw 'decimal Number separators';
