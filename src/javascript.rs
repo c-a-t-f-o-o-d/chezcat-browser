@@ -2256,9 +2256,31 @@ fn tokenize_interruptible(
                 }
                 digits += 1;
             }
-            if digits != 0 && tail.as_bytes().get(digits) == Some(&b'n') {
-                let end = at + digits;
-                if digits > 1 && ch == '0' {
+            // Preserve the Number digit prefix. Only an n-terminated run selects
+            // decimal BigInt separator grammar; other numeric forms stay unchanged.
+            let mut bigint_end = at + digits;
+            let mut bigint_digits = digits;
+            let mut invalid_separator = false;
+            if digits != 0 && bytes.get(bigint_end) == Some(&b'_') {
+                while bytes.get(bigint_end).is_some_and(|b| b.is_ascii_digit() || *b == b'_') {
+                    if bigint_end >= next_deadline_check {
+                        check_interrupt(interrupt)?;
+                        check_compilation_deadline(deadline).map_err(|error| error.at(source, bigint_end))?;
+                        next_deadline_check = bigint_end + 65_536;
+                    }
+                    if bytes[bigint_end] == b'_' {
+                        invalid_separator |= !bytes[bigint_end - 1].is_ascii_digit()
+                            || !bytes.get(bigint_end + 1).is_some_and(u8::is_ascii_digit);
+                    } else { bigint_digits += 1; }
+                    bigint_end += 1;
+                }
+            }
+            if digits != 0 && bytes.get(bigint_end) == Some(&b'n') {
+                let end = bigint_end;
+                if invalid_separator {
+                    return Err(Fault::exception("SyntaxError", "A numeric separator must occur between decimal BigInt digits.").at(source, start));
+                }
+                if bigint_digits > 1 && ch == '0' {
                     return Err(Fault::exception("SyntaxError", "A decimal BigInt literal cannot have leading zeros.").at(source, start));
                 }
                 at = end + 1;
@@ -2267,17 +2289,36 @@ fn tokenize_interruptible(
                 {
                     return Err(Fault::exception("SyntaxError", "An identifier cannot immediately follow a BigInt literal.").at(source, at));
                 }
-                if digits > capacity.string_bytes {
+                if bigint_digits > capacity.string_bytes {
                     return Err(Fault::new("BigInt literal payload exceeds the string capacity.").at(source, start));
                 }
-                let backing = digits.saturating_add(2 * size_of::<usize>());
+                let backing = bigint_digits.saturating_add(2 * size_of::<usize>());
                 let arena = tokens.capacity().max(tokens.len() + 1).saturating_mul(size_of::<Token>());
-                if backing > capacity.compilation_bytes.saturating_sub(owned_bytes).saturating_sub(arena) {
+                let available = capacity.compilation_bytes.saturating_sub(owned_bytes).saturating_sub(arena);
+                let separated = end - start != bigint_digits;
+                let staging = if separated { bigint_digits } else { 0 };
+                if backing.saturating_add(staging) > available {
                     return Err(compilation_storage_limit(capacity).at(source, start));
                 }
                 check_interrupt(interrupt)?;
                 check_compilation_deadline(deadline).map_err(|error| error.at(source, start))?;
-                TokenKind::BigInt(std::sync::Arc::from(&source[start..end]))
+                let text = if separated {
+                    let mut text = String::new();
+                    text.try_reserve_exact(bigint_digits).map_err(|_| compilation_storage_limit(capacity).at(source, start))?;
+                    // String -> Arc may copy. Admit their actual simultaneous peak.
+                    if backing.saturating_add(text.capacity()) > available {
+                        return Err(compilation_storage_limit(capacity).at(source, start));
+                    }
+                    for (offset, byte) in bytes[start..end].iter().enumerate() {
+                        if offset % 65_536 == 0 {
+                            check_interrupt(interrupt)?;
+                            check_compilation_deadline(deadline).map_err(|error| error.at(source, start + offset))?;
+                        }
+                        if *byte != b'_' { text.push(*byte as char); }
+                    }
+                    std::sync::Arc::from(text)
+                } else { std::sync::Arc::from(&source[start..end]) };
+                TokenKind::BigInt(text)
             } else {
                 let value = if tail.starts_with("0x")
                     || tail.starts_with("0X")
