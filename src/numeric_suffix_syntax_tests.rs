@@ -50,5 +50,12 @@ fn numeric_suffix_syntax_valid_modern_and_legacy_numbers_retain_invalid_suffix_c
  // Legacy integer support replaces the former unsupported-syntax refusal;
  // invalid legacy fractions/exponents still fail as catchable SyntaxError.
  check("if(01!==1||077!==63||08!==8)throw 'legacy numeric values';");
- syntax_cases(&["00.1","01e2"]);
+ syntax_cases(&["01e2"]);
+ // 00.1 has two valid numeric tokens, so adjacency fails in the parser.
+ let mut work=MAX_REGEXP_WORK;let tokens=tokenize("00.1",&mut work).unwrap();
+ assert!(matches!(tokens[0].kind,TokenKind::Number(n) if n==0.0));
+ assert!(matches!(tokens[1].kind,TokenKind::Number(n) if n==0.1));
+ let mut runtime=Runtime::for_capacity_test();runtime.execute("var effect=0;",&mut NoHost).unwrap();
+ assert!(runtime.execute("effect=1;var value=00.1;",&mut NoHost).is_err());clean(&runtime);
+ runtime.execute("if(effect!==0)throw 'legacy adjacency prefix';var caught=false;try{Function('return 00.1;');}catch(e){caught=e instanceof SyntaxError;}if(!caught)throw 'legacy adjacency SyntaxError';",&mut EvalHost).unwrap();clean(&runtime);
 }
