@@ -28,6 +28,67 @@ fn succeeds(source: &str) {
 }
 
 #[test]
+fn string_last_index_of_conversion_owned_strings_exact_fit() {
+    for reverse in [false,true] {
+        for needle in [Value::String("x".repeat(128)),Value::StringUnits(vec![0xd800;128])] {
+            let mut r=Runtime::for_capacity_test();let n=needle.bytes();let retained=r.value_bytes;
+            r.begin_job();r.copy_bytes=4*n;
+            assert!(matches!(r.string_index_value(&Value::String(String::new()),&[needle],reverse,&mut NoHost::default()).unwrap(),Value::Number(-1.0)));
+            assert_eq!(r.copy_bytes,0);assert_eq!(r.value_bytes,retained);assert!(r.transient_registration_is_empty());
+        }
+    }
+}
+
+#[test]
+fn string_last_index_of_conversion_bigint_full_preflight_and_exact_fit() {
+    for reverse in [false,true] {
+        let mut r=Runtime::for_capacity_test();let needle=Value::BigInt("9".repeat(128).into());let retained=r.value_bytes;
+        r.begin_job();r.copy_bytes=255;
+        let fault=r.string_index_value(&Value::String(String::new()),&[needle.clone()],reverse,&mut NoHost::default()).unwrap_err();
+        assert!(fault.exception.is_none());let report=r.work_attribution.failure_report().unwrap();
+        assert!(report.contains("First rejected: category=conversion-output; requested=128; remaining-before=127."),"{report}");
+        assert!(report.contains("conversion-output: bytes=0;"),"{report}");assert_eq!(r.value_bytes,retained);assert!(r.transient_registration_is_empty());
+        r.begin_job();r.copy_bytes=512;
+        assert!(matches!(r.string_index_value(&Value::String(String::new()),&[needle],reverse,&mut NoHost::default()).unwrap(),Value::Number(-1.0)));
+        assert_eq!(r.copy_bytes,0);assert_eq!(r.value_bytes,retained);assert!(r.transient_registration_is_empty());
+    }
+}
+
+#[test]
+fn string_last_index_of_conversion_symbol_type_error_before_work_refusal() {
+    for reverse in [false,true] {
+        let mut r=Runtime::for_capacity_test();let symbol=r.execute("Symbol('search');",&mut NoHost::default()).unwrap();
+        r.begin_job();r.copy_bytes=0;
+        let fault=r.string_index_value(&Value::String(String::new()),&[symbol],reverse,&mut NoHost::default()).unwrap_err();
+        assert!(fault.exception.is_some()&&fault.message.contains("Symbol"),"{}",fault.message);
+        assert!(r.work_attribution.failure_report().is_none());assert!(r.transient_registration_is_empty());
+    }
+}
+
+#[test]
+fn string_last_index_of_conversion_fixed_primitives_exact_fit() {
+    for reverse in [false,true] {
+        for (needle,n) in [(Value::Bool(false),5),(Value::Bool(true),4),(Value::Null,4),(Value::Undefined,9),(Value::Number(12.0),2)] {
+            let mut r=Runtime::for_capacity_test();r.begin_job();r.copy_bytes=3*n;
+            assert!(matches!(r.string_index_value(&Value::String(String::new()),&[needle],reverse,&mut NoHost::default()).unwrap(),Value::Number(-1.0)));
+            assert_eq!(r.copy_bytes,0);assert!(r.transient_registration_is_empty());
+        }
+    }
+}
+
+#[test]
+fn string_last_index_of_conversion_object_bigint_order_and_no_match_get() {
+    succeeds(r#"
+for(var method of ['indexOf','lastIndexOf']){
+ var trace='',needle={get [Symbol.match](){throw 'unused match';},[Symbol.toPrimitive]:function(h){if(h!=='string')throw 'hint';trace+='s';return BigInt(12);}},position={valueOf:function(){trace+='p';needle[Symbol.toPrimitive]=function(){throw 'reread';};return 0;}};
+ if('12'[method](needle,position)!==0||trace!=='sp')throw 'object bigint capture';
+ var marker={},needle={toString:function(){trace+='x';throw marker;}},caught=undefined;trace='';
+ try{'12'[method](needle,position);}catch(e){caught=e;}if(caught!==marker||trace!=='x')throw 'abrupt conversion before position';
+}
+"#);
+}
+
+#[test]
 fn string_last_index_of_original_primitive_property_name_and_prefix_search() {
     succeeds(
         r#"
