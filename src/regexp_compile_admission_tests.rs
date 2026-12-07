@@ -22,9 +22,11 @@ fn regexp_compile_admission_bigint_preflight_keeps_old_matcher_and_last_index(){
  for mode in ["size","work","heap"]{
   let mut r=Runtime::for_capacity_test();let id=regex(&mut r,"var re=/old/g;re.lastIndex=7;re;");let before=r.value_bytes;let retained=r.retained_regexp;let objects=r.objects.len();let heap=r.limits.heap.retained_values;let cap=r.limits.capacity.string_bytes;
   match mode{"size"=>{r.limits.capacity.string_bytes=127;r.copy_bytes=128;},"work"=>r.copy_bytes=255,_=>r.limits.heap.retained_values=before+127}
+  let initial_work=r.copy_bytes;
   let error=r.regexp_compile(id,&[Value::BigInt("9".repeat(128).into()),Value::String("g".into())],&mut NoHost).unwrap_err();assert!(error.exception.is_none());
   assert!(error.message.contains(match mode{"size"=>"String limit","work"=>"String/copy work limit",_=>"RegExp input workspace limit"}),"{}",error.message);
   if mode=="work"{assert!(r.work_attribution.failure_report().unwrap().contains("category=conversion-output; requested=128;"));}
+  else{assert_eq!(initial_work-r.copy_bytes,128,"size/heap refusal must precede successful formatter work");assert!(r.work_attribution.failure_report().is_none());}
   assert_eq!(r.value_bytes,before);assert_eq!(r.retained_regexp,retained);assert_eq!(r.objects.len(),objects);clean(&r);
   r.limits.heap.retained_values=heap;r.limits.capacity.string_bytes=cap;r.begin_job();r.execute("if(re.source!=='old'||re.flags!=='g'||re.lastIndex!==7)throw 'unchanged';re.lastIndex=0;if(!re.test('old'))throw 'recovery';",&mut NoHost).unwrap();clean(&r);
  }

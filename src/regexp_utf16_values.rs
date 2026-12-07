@@ -149,7 +149,7 @@ impl Runtime {
                 // Conversions can recompile this receiver. Credit only its
                 // current, uniquely owned matcher after those callbacks.
                 let credit = self.regexp_replacement_credit(id)?;
-                self.regexp_compile_expression(&[pattern, flags], credit)?
+                self.regexp_compile_captured(&pattern, &flags, credit)?
             };
             self.objects[id].regexp = Some(expression);
             self.set_property_throw(id, "lastIndex".into(), Value::Number(0.0))?;
@@ -187,6 +187,27 @@ impl Runtime {
         if backing > admitted { self.regexp_input_workspace(backing - admitted, owned)?; }
         else if backing < admitted { self.value_bytes -= admitted - backing; *owned -= admitted - backing; }
         Ok(text)
+    }
+
+    // Capture already owns these exact strings. Borrow them into the
+    // compiler rather than making another unadmitted pattern/flags pair.
+    fn regexp_compile_captured(&mut self, pattern: &Value, flags: &Value, credit: usize) -> Result<Rc<regexp::Regex>, Fault> {
+        match pattern {
+            Value::String(_) => self.work(pattern.bytes())?,
+            Value::StringUnits(_) => self.work_as(pattern.bytes().saturating_mul(3), WorkKind::ConversionOutput)?,
+            _ => unreachable!(),
+        }
+        self.work(flags.bytes())?;
+        let Value::String(flags) = flags else {
+            return Err(Fault::exception("SyntaxError", "Invalid regular-expression flag."));
+        };
+        self.work(pattern.bytes().saturating_add(flags.len()))?;
+        let expression = match pattern {
+            Value::String(pattern) => regexp::Regex::compile(pattern, flags, &mut self.regexp_work),
+            Value::StringUnits(pattern) => regexp::Regex::compile_units(pattern, flags, &mut self.regexp_work),
+            _ => unreachable!(),
+        }.map_err(Self::regexp_fault)?;
+        self.regexp_retain_compiled(expression, credit)
     }
 
     fn regexp_replacement_credit(&self, id: usize) -> Result<usize, Fault> {
@@ -245,6 +266,10 @@ impl Runtime {
                 regexp::Regex::compile_units(&pattern, &flags, &mut self.regexp_work)
             }
         }.map_err(Self::regexp_fault)?;
+        self.regexp_retain_compiled(expression, credit)
+    }
+
+    fn regexp_retain_compiled(&mut self, expression: regexp::Regex, credit: usize) -> Result<Rc<regexp::Regex>, Fault> {
         let expression = Rc::new(expression);
         let prior = self.retained_regexp;
         self.release_regexp(credit)?;
