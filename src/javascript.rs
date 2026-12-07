@@ -2226,6 +2226,35 @@ fn quoted_literal(
     Ok(token)
 }
 
+// Scan the first multiline-comment terminator while preserving the lexer's
+// pending checkpoint and line-break state for restricted productions.
+fn block_comment(
+    source: &str, at: &mut usize, next_check: &mut usize, newline: &mut bool,
+    deadline: Option<Instant>, interrupt: Option<&ExecutionInterrupt>,
+) -> Result<(), Fault> {
+    let start = *at;
+    *at += 2;
+    while *at < source.len() {
+        if *at >= *next_check {
+            check_interrupt(interrupt).map_err(|error| error.at(source, *at))?;
+            check_compilation_deadline(deadline).map_err(|error| error.at(source, *at))?;
+            *next_check = at.saturating_add(65_536);
+        }
+        if source[*at..].starts_with("*/") {
+            *at += 2;
+            return Ok(());
+        }
+        let ch = source[*at..].chars().next().unwrap();
+        *newline |= line_end(ch);
+        *at += ch.len_utf8();
+    }
+    Err(Fault::exception("SyntaxError", "Unterminated block comment.").at(source, start))
+}
+
+#[cfg(test)]
+#[path = "block_comment_interrupt_tests.rs"]
+mod block_comment_interrupt_tests;
+
 fn tokenize_interruptible(
     source: &str, regexp_budget: &mut usize, capacity: limits::Capacities, deadline: Option<Instant>,
     interrupt: Option<&ExecutionInterrupt>,
@@ -2273,14 +2302,7 @@ fn tokenize_interruptible(
             continue;
         }
         if source[at..].starts_with("/*") {
-            let Some(end) = source[at + 2..].find("*/") else {
-                return Err(
-                    Fault::exception("SyntaxError", "Unterminated block comment.").at(source, at),
-                );
-            };
-            let end = at + 2 + end + 2;
-            newline |= source[at..end].chars().any(line_end);
-            at = end;
+            block_comment(source, &mut at, &mut next_deadline_check, &mut newline, deadline, interrupt)?;
             continue;
         }
         if tokens.len() >= capacity.tokens {
