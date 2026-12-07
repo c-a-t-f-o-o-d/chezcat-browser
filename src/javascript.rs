@@ -2255,6 +2255,10 @@ fn block_comment(
 #[path = "block_comment_interrupt_tests.rs"]
 mod block_comment_interrupt_tests;
 
+#[cfg(test)]
+#[path = "hashbang_source_start_tests.rs"]
+mod hashbang_source_start_tests;
+
 fn tokenize_interruptible(
     source: &str, regexp_budget: &mut usize, capacity: limits::Capacities, deadline: Option<Instant>,
     interrupt: Option<&ExecutionInterrupt>,
@@ -2286,7 +2290,8 @@ fn tokenize_interruptible(
             at += ch.len_utf8();
             continue;
         }
-        if source[at..].starts_with("//") {
+        // Hashbang is available only for the first source input element.
+        if source[at..].starts_with("//") || at == 0 && source.starts_with("#!") {
             while at < source.len() {
                 if at >= next_deadline_check {
                     check_interrupt(interrupt)?;
@@ -2309,6 +2314,9 @@ fn tokenize_interruptible(
             return Err(
                 Fault::new(format!("Script token limit reached ({}).", capacity.tokens)).at(source, at),
             );
+        }
+        if source[at..].starts_with("#!") {
+            return Err(Fault::exception("SyntaxError", "A hashbang comment is only allowed at source start.").at(source, at));
         }
         if newline && goal.jump_end {
             goal.end_expression = false;
