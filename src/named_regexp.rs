@@ -14,9 +14,9 @@ impl Runtime {
         }
         let id = self.new_object(None)?;
         self.objects[id].prototype = None;
-        for (name, capture) in &found.named_captures {
-            let value = if let Some((start, end)) = capture {
-                self.string_from_units(&input[*start..*end])?
+        for (name, index) in &found.named_captures {
+            let value = if let Some((start, end)) = found.captures[*index] {
+                self.string_from_units(&input[start..end])?
             } else {
                 Value::Undefined
             };

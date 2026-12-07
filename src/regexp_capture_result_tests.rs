@@ -8,7 +8,7 @@ impl Host for NoHost {
 }
 fn clean(r:&Runtime){assert!(r.transient_registration_is_empty());assert_eq!(r.call_depth,0);assert_eq!(r.active_realm,None);assert_eq!(r.native_access_caller,None);}
 fn runtime()->Runtime{let mut r=Runtime::for_capacity_test();r.execute("Array;RegExp;",&mut NoHost).unwrap();r.begin_job();r}
-fn found(captures:Vec<Option<(usize,usize)>>)->regexp::Match{regexp::Match{captures,named_captures:vec![]}}
+fn found(captures:Vec<Option<(usize,usize)>>)->regexp::Match{regexp::Match{captures,named_captures:vec![],has_indices:false}}
 #[test]
 fn regexp_capture_result_public_descriptors_raw_optional_named_and_match(){
  let mut r=runtime();r.execute(r#"

@@ -345,10 +345,10 @@ impl Runtime {
                     let name = &template[end..end + length];
                     end += length + 1;
                     let mut matched = None;
-                    for (key, capture) in &found.named_captures {
+                    for (key, index) in &found.named_captures {
                         self.work(key.len().saturating_add(name.len().saturating_mul(2)))?;
                         if key.encode_utf16().eq(name.iter().copied()) {
-                            matched = *capture;
+                            matched = found.captures[*index];
                             break;
                         }
                     }
@@ -398,6 +398,7 @@ impl Runtime {
         Ok(position.map(|start| regexp::Match {
             captures: vec![Some((start, start + needle.len()))],
             named_captures: Vec::new(),
+            has_indices: false,
         }))
     }
 }

@@ -15,7 +15,7 @@ impl Runtime {
     }
     fn split_match_backing(found: &regexp::Match) -> Result<usize, Fault> {
         let mut held = found.captures.capacity().checked_mul(std::mem::size_of::<Option<(usize,usize)>>())
-            .and_then(|n| found.named_captures.capacity().checked_mul(std::mem::size_of::<(String,Option<(usize,usize)>)>()).and_then(|m| n.checked_add(m)))
+            .and_then(|n| found.named_captures.capacity().checked_mul(std::mem::size_of::<(String,usize)>()).and_then(|m| n.checked_add(m)))
             .ok_or_else(|| Fault::new("String split capture backing overflow."))?;
         for (name, _) in &found.named_captures { held = held.checked_add(name.capacity()).ok_or_else(|| Fault::new("String split name backing overflow."))?; }
         Ok(held)

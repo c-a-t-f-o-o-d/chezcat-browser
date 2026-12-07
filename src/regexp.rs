@@ -47,6 +47,7 @@ impl Error {
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Flags {
+    pub has_indices: bool,
     pub global: bool,
     pub insensitive: bool,
     pub multiline: bool,
@@ -62,6 +63,7 @@ impl Flags {
         let mut flags = Self::default();
         for ch in text.chars() {
             let entry = match ch {
+                'd' => &mut flags.has_indices,
                 'g' => &mut flags.global,
                 'i' => &mut flags.insensitive,
                 'm' => &mut flags.multiline,
@@ -69,11 +71,6 @@ impl Flags {
                 'u' => &mut flags.unicode,
                 'v' => &mut flags.unicode_sets,
                 'y' => &mut flags.sticky,
-                'd' => {
-                    return Err(Error::Unsupported(
-                        "RegExp indices are not implemented.",
-                    ))
-                }
                 _ => return Err(Error::Syntax("Invalid regular-expression flag.")),
             };
             if *entry {
@@ -103,6 +100,7 @@ impl Flags {
 
     pub fn text(self) -> String {
         [
+            (self.has_indices, 'd'),
             (self.global, 'g'),
             (self.insensitive, 'i'),
             (self.multiline, 'm'),
@@ -1169,13 +1167,15 @@ struct Choice {
 #[derive(Debug)]
 pub struct Match {
     pub captures: Vec<Option<(usize, usize)>>,
-    pub named_captures: Vec<(String, Option<(usize, usize)>)>,
+    // Names select numbered captures, retaining identity even for equal ranges.
+    pub named_captures: Vec<(String, usize)>,
+    pub has_indices: bool,
 }
 impl Match {
     pub fn retained_bytes(&self) -> usize {
         std::mem::size_of::<Self>()
             + self.captures.len() * std::mem::size_of::<Option<(usize, usize)>>()
-            + self.named_captures.len() * std::mem::size_of::<(String, Option<(usize, usize)>)>()
+            + self.named_captures.len() * std::mem::size_of::<(String, usize)>()
             + self
                 .named_captures
                 .iter()
@@ -1427,7 +1427,7 @@ impl Regex {
                         _ => None,
                     })
                     .collect();
-                let mut named_captures: Vec<(String, Option<(usize, usize)>)> = Vec::new();
+                let mut named_captures: Vec<(String, usize)> = Vec::new();
                 for (index, name) in self.capture_names.iter().enumerate() {
                     if let Some(name) = name {
                         spend(budget, name.len() + named_captures.len() + 1)?;
@@ -1435,16 +1435,17 @@ impl Regex {
                             named_captures.iter_mut().find(|(known, _)| known == name)
                         {
                             if captures[index].is_some() {
-                                *current = captures[index];
+                                *current = index;
                             }
                         } else {
-                            named_captures.push((name.clone(), captures[index]));
+                            named_captures.push((name.clone(), index));
                         }
                     }
                 }
                 return Ok(Some(Match {
                     captures,
                     named_captures,
+                    has_indices: self.flags.has_indices,
                 }));
             }
         }
@@ -1776,7 +1777,8 @@ mod tests {
             let found = regex.find(&input, 0, false, &mut budget).unwrap();
             assert_eq!(found.is_some(), expected.is_some(), "{text}");
             if let Some(found) = found {
-                assert_eq!(found.named_captures, vec![("x".into(), expected)]);
+                assert_eq!(found.named_captures, vec![("x".into(), if text=="aa"{1}else{2})]);
+                assert_eq!(found.captures[found.named_captures[0].1], expected);
                 assert!(found.retained_bytes() >= found.captures.len() * 16 + 1);
             }
         }
