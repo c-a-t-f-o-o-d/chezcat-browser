@@ -15,9 +15,9 @@ var test=RegExp.prototype.test,reads=0,calls=0;
 for(var receiver of [{},function(){},new Proxy({},{})]){
  Object.defineProperty(receiver,'exec',{configurable:true,get:function(){reads++;return function(s){if(this!==receiver||arguments.length!==1||s!=='12')throw 'call shape';calls++;return null;};}});
  if(test.call(receiver,12n)!==false)throw 'null result';
- for(var result of [{},function(){},new Proxy({},{})]){receiver.exec;Object.defineProperty(receiver,'exec',{configurable:true,value:function(s){if(this!==receiver||s!=='x')throw 'object result shape';return result;}});if(test.call(receiver,'x')!==true)throw 'object result';}
+ for(var result of [{},function(){},new Proxy({},{})]){Object.defineProperty(receiver,'exec',{configurable:true,value:function(s){if(this!==receiver||s!=='x')throw 'object result shape';return result;}});if(test.call(receiver,'x')!==true)throw 'object result';}
 }
-if(calls!==3)throw 'custom calls';
+if(calls!==3||reads!==3)throw 'custom calls and getter count';
 for(var result of [undefined,false,0,'',Symbol('bad'),1n]){var receiver={exec:function(){return result;}},caught=false;try{test.call(receiver,'x');}catch(e){caught=e instanceof TypeError;}if(!caught)throw 'invalid result';}
 "#);
 }
@@ -70,4 +70,23 @@ fn regexp_test_protocol_window_revalidates_after_conversion_and_exec_get(){
   r.execute(&format!("var converted=0,gets=0,calls=0,revoking=true,input={{toString:function(){{converted++;if(revoking&&'{stage}'==='conversion')revoke();return 'x';}}}};Object.defineProperty(native,'exec',{{get:function(){{gets++;if(revoking&&'{stage}'==='getter')revoke();return function(s){{calls++;if(this!==native||s!=='x')throw 'native call shape';return {{}};}};}}}});"),&mut h).unwrap();let input=r.binding_value(r.global_environment,"input").unwrap();r.begin_job();if stage=="initial"{h.allowed=false;}
   let error=r.regexp_test_value(Value::Host(1234),&[input],&mut h).unwrap_err();assert!(error.exception.is_none()&&error.message.contains("test Window access denied"),"{}",error.message);clean(&r);h.allowed=true;r.begin_job();r.execute(&format!("if(converted!=={}||gets!=={}||calls)throw 'denied prefix';revoking=false;if(!RegExp.prototype.test.call(native,input)||calls!==1)throw 'fresh native recovery';",if stage=="initial"{0}else{1},if stage=="getter"{1}else{0}),&mut h).unwrap();clean(&r);
  }
+}
+#[test]
+fn regexp_test_protocol_default_exec_keeps_fixed_object_headroom_and_custom_allocations(){
+ let mut r=Runtime::for_capacity_test();r.execute("var re=/a/,test=RegExp.prototype.test,exec=re.exec,gets=0,calls=0,custom={exec:function(){calls++;return [];}},bound={exec:exec.bind(re)};Object.defineProperty(re,'exec',{get:function(){gets++;return exec;}});test.call(re,'a');",&mut NoHost).unwrap();let test=r.binding_value(r.global_environment,"test").unwrap();let re=r.binding_value(r.global_environment,"re").unwrap();let custom=r.binding_value(r.global_environment,"custom").unwrap();let bound=r.binding_value(r.global_environment,"bound").unwrap();r.begin_job();let objects=r.objects.len();let before=r.value_bytes;let limit=r.limits.heap.objects;r.limits.heap.objects=objects;
+ for _ in 0..100{assert!(matches!(r.call_value(test.clone(),&[Value::String("a".into())],re.clone(),&mut NoHost).unwrap(),Value::Bool(true)));assert_eq!(r.objects.len(),objects);assert_eq!(r.value_bytes,before);clean(&r);}
+ for receiver in [custom,bound]{let error=r.call_value(test.clone(),&[Value::String("a".into())],receiver,&mut NoHost).unwrap_err();assert!(error.exception.is_none()&&error.message.contains("Object identity limit"),"{}",error.message);assert_eq!(r.objects.len(),objects);clean(&r);r.begin_job();}
+ r.limits.heap.objects=limit;r.execute("if(gets!==101||calls!==1)throw 'default Get and custom Call';if(!test.call(re,'a'))throw 'fixed-headroom recovery';",&mut NoHost).unwrap();clean(&r);
+}
+#[test]
+fn regexp_test_protocol_borrowed_native_exec_uses_actual_callee_error_realm(){
+ let mut r=Runtime::for_capacity_test();let realm=r.allocate_intrinsic_realm().unwrap();for name in ["RegExp","TypeError"]{let value=r.with_intrinsic_realm(Some(realm),|r|r.binding_value(r.global_environment,name)).unwrap();r.define_global(&format!("Child{name}"),value).unwrap();}
+ r.execute("var caught,receiver={exec:ChildRegExp.prototype.exec};try{RegExp.prototype.test.call(receiver,'x');}catch(e){caught=e;}if(!caught||Object.getPrototypeOf(caught)!==ChildTypeError.prototype)throw 'child exec brand realm';receiver.exec=RegExp.prototype.exec;caught=undefined;try{ChildRegExp.prototype.test.call(receiver,'x');}catch(e){caught=e;}if(!caught||Object.getPrototypeOf(caught)!==TypeError.prototype)throw 'local exec brand realm';var re=/x/;re.exec=ChildRegExp.prototype.exec;if(!re.test('x')||Object.getPrototypeOf([])!==Array.prototype)throw 'foreign exec success';",&mut NoHost).unwrap();clean(&r);
+}
+#[test]
+fn regexp_test_protocol_default_exec_retains_nested_call_and_argument_guards(){
+ let mut r=Runtime::for_capacity_test();r.execute("var re=/a/g,test=RegExp.prototype.test;re.exec;re.lastIndex=7;",&mut NoHost).unwrap();let test=r.binding_value(r.global_environment,"test").unwrap();let re=r.binding_value(r.global_environment,"re").unwrap();let Value::Object(id)=re else{panic!("regexp")};r.begin_job();let before=r.value_bytes;r.limits.test_call_depth=Some(1);
+ let error=r.call_value(test.clone(),&[Value::String("a".into())],Value::Object(id),&mut NoHost).unwrap_err();assert!(error.exception.is_none()&&error.message.contains("Function call limit"),"{}",error.message);assert_eq!(r.value_bytes,before);assert!(matches!(r.get_property(id,"lastIndex").unwrap(),Value::Number(n) if n==7.0));clean(&r);
+ r.limits.test_call_depth=None;r.begin_job();let args=r.limits.capacity.arguments;r.limits.capacity.arguments=0;let error=r.call_value(test.clone(),&[],Value::Object(id),&mut NoHost).unwrap_err();assert!(error.exception.is_none()&&error.message.contains("argument"),"{}",error.message);assert_eq!(r.value_bytes,before);assert!(matches!(r.get_property(id,"lastIndex").unwrap(),Value::Number(n) if n==7.0));clean(&r);
+ r.limits.capacity.arguments=args;r.begin_job();r.set_property(id,"lastIndex".into(),Value::Number(0.0)).unwrap();assert!(matches!(r.call_value(test,&[Value::String("a".into())],Value::Object(id),&mut NoHost).unwrap(),Value::Bool(true)));clean(&r);
 }
