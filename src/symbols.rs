@@ -181,7 +181,13 @@ impl Runtime {
             "species".into(),
             Value::Symbol(key),
             Some((false, false, false)),
-        )
+        )?;
+        let key = if let Some(key) = self.symbol_match { key } else {
+            let Value::Symbol(key) = self.new_symbol(Some("Symbol.match".into()), false)? else { unreachable!() };
+            key
+        };
+        self.symbol_match = Some(key);
+        self.store_property(owner, "match".into(), Value::Symbol(key), Some((false, false, false)))
     }
 
     fn symbol_receiver(&self, receiver: &Value) -> Result<usize, Fault> {

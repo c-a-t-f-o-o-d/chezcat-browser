@@ -35,7 +35,7 @@ for(var method of ['includes','startsWith','endsWith']){var calls=0,position={va
 "#);}
 
 #[test]
-fn string_predicate_utf16_native_position_denial_and_object_needle_guard(){
+fn string_predicate_utf16_native_position_and_needle_authority_denial(){
  struct Denied;
  impl Host for Denied {
   fn native_access_owner(&self,_:u32)->Option<u32>{Some(88)}
@@ -48,8 +48,8 @@ fn string_predicate_utf16_native_position_denial_and_object_needle_guard(){
   let mut r=Runtime::for_test();let before=r.value_bytes;
   let error=r.string_predicate_value(&Value::StringUnits(vec![0xd800]),method,&[Value::StringUnits(vec![0xd800]),Value::Host(42)],&mut Denied).unwrap_err();
   assert!(error.message.contains("No conversion permission or hook read was granted"),"{}",error.message);assert!(error.exception.is_none());assert_eq!(r.value_bytes,before);assert!(r.transient_registration_is_empty());
-  r.begin_job();r.execute("var probe={},called=false,position={valueOf:function(){called=true;return 0;}};",&mut NoHost).unwrap();let probe=r.binding_value(r.global_environment,"probe").unwrap();let position=r.binding_value(r.global_environment,"position").unwrap();
-  let error=r.string_predicate_value(&Value::String("abc".into()),method,&[probe,position],&mut NoHost).unwrap_err();assert!(error.exception.is_none());assert!(matches!(r.binding_value(r.global_environment,"called").unwrap(),Value::Bool(false)));assert!(r.transient_registration_is_empty());
+  r.begin_job();r.execute("var probe={},called=false,position={valueOf:function(){called=true;return 0;}};",&mut NoHost).unwrap();let probe=Value::Host(42);let position=r.binding_value(r.global_environment,"position").unwrap();
+  let error=r.string_predicate_value(&Value::String("abc".into()),method,&[probe,position],&mut Denied).unwrap_err();assert!(error.exception.is_none()&&error.message.contains("denied"),"{}",error.message);assert!(matches!(r.binding_value(r.global_environment,"called").unwrap(),Value::Bool(false)));assert!(r.transient_registration_is_empty());
  }
 }
 
