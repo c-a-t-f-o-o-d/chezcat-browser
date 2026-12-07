@@ -2493,8 +2493,7 @@ fn tokenize_interruptible(
                     return Err(Fault::exception("SyntaxError", "An identifier cannot immediately follow a numeric literal.").at(source, at));
                 }
                 if at < source.len()
-                    && (identifier_names::part(source[at..].chars().next().unwrap())
-                        || (!has_separator && source[at..].starts_with('.')))
+                    && identifier_names::part(source[at..].chars().next().unwrap())
                 {
                     return Err(Fault::new("Invalid or unsupported numeric literal.").at(source, start));
                 }
@@ -15554,3 +15553,7 @@ mod decimal_number_separator_tests;
 #[cfg(test)]
 #[path = "radix_number_separator_tests.rs"]
 mod radix_number_separator_tests;
+
+#[cfg(test)]
+#[path = "number_literal_member_tests.rs"]
+mod number_literal_member_tests;
