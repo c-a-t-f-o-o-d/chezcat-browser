@@ -7,6 +7,17 @@ impl Host for NoHost {
  fn call(&mut self, _:u32, _:&str, _:&[Value])->Result<Value,String>{panic!("unexpected native call")}
 }
 fn check(s:&str){let mut r=Runtime::for_test();r.execute(s,&mut NoHost).unwrap();assert!(r.transient_registration_is_empty());}
+
+#[test]
+fn string_concat_workspace_primitive_conversion_exact_fit_and_recovery(){
+ for needle in [Value::String("x".repeat(128)),Value::StringUnits(vec![0xd800;64]),Value::BigInt("9".repeat(128).into()),Value::Bool(false)] {
+  let mut r=Runtime::for_capacity_test();let n=if matches!(needle,Value::Bool(_)){5}else{needle.bytes()};let budget=if matches!(needle,Value::Bool(_)){7*n}else{8*n};let before=r.value_bytes;
+  r.begin_job();r.copy_bytes=budget;
+  let result=r.string_primitive_concat(Value::String(String::new()),&[needle],&mut NoHost).unwrap();
+  assert_eq!(result.bytes(),n);assert_eq!(r.copy_bytes,0);assert_eq!(r.value_bytes,before);assert!(r.transient_registration_is_empty());
+  r.begin_job();assert_eq!(r.string_primitive_concat(Value::String("a".into()),&[Value::String("b".into())],&mut NoHost).unwrap().to_text(),"ab");assert_eq!(r.value_bytes,before);
+ }
+}
 #[test]
 fn string_concat_workspace_all_literal_surrogates_preserved_on_both_sides(){
  let mut r=Runtime::for_test();let bytes=r.value_bytes;

@@ -59,7 +59,7 @@ impl Runtime {
             // value while the search and numeric-position hooks run in order.
             let value=self.copy_value(args.first().unwrap_or(&Value::Undefined))?;
             let value=self.primitive_with_hint(value,true,host)?;
-            let search=self.string_search_primitive(value)?;
+            let search=self.string_primitive_text(value)?;
             let backing=match &search {
                 Value::String(s)=>s.capacity(),Value::StringUnits(s)=>s.capacity().checked_mul(2)
                     .ok_or_else(||Fault::new("String search capture size overflow."))?,_=>unreachable!(),
@@ -96,10 +96,10 @@ impl Runtime {
 }
 
 impl Runtime {
-    /// Admit each primitive search conversion once. BigInt's stored decimal
+    /// Admit each primitive String-method conversion once. BigInt's stored decimal
     /// length is known before its output allocation; Number formatting is
     /// bounded independently of author-controlled string length.
-    fn string_search_primitive(&mut self,value:Value)->Result<Value,Fault> {
+    pub(super) fn string_primitive_text(&mut self,value:Value)->Result<Value,Fault> {
         value.primitive()?;
         match &value {
             Value::String(_)|Value::StringUnits(_)=>self.checked_value(value),
@@ -154,7 +154,7 @@ impl Runtime {
                 return Err(Fault::exception("TypeError", "String search predicate does not accept a regular expression."));
             }
             let value=self.primitive_with_hint(value,true,host)?;
-            let search=self.string_search_primitive(value)?;
+            let search=self.string_primitive_text(value)?;
             let backing=match &search {
                 Value::String(s)=>s.capacity(),Value::StringUnits(s)=>s.capacity().checked_mul(2).ok_or_else(||Fault::new("String predicate capture size overflow."))?,_=>unreachable!(),
             };
