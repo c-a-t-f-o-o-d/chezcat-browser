@@ -2299,7 +2299,7 @@ fn tokenize_interruptible(
             use template_literals::Part;
             let initial = ch == '`';
             at += 1;
-            let (text, tail) = template_literals::chunk(source, &mut at, start, capacity.string_bytes, deadline)?;
+            let (text, tail) = template_literals::chunk(source, &mut at, &mut next_deadline_check, start, capacity.string_bytes, deadline, interrupt)?;
             let part = match (initial, tail) {
                 (true, true) => Part::NoSubstitution,
                 (true, false) => {
@@ -2719,6 +2719,7 @@ fn compilation_storage_and_deadline_reject_before_program_registration() {
 
 // The caller has consumed the u. Both forms produce UTF-16 string
 // values; the caller decides how to represent possible surrogate units.
+#[cfg(test)]
 fn unicode_escape(source: &str, at: &mut usize, deadline: Option<Instant>) -> Result<u32, Fault> {
     unicode_escape_interruptible(source, at, deadline, None)
 }
@@ -15607,3 +15608,7 @@ mod radix_number_literal_tests;
 #[cfg(test)]
 #[path = "string_literal_separator_tests.rs"]
 mod string_literal_separator_tests;
+
+#[cfg(test)]
+#[path = "template_scan_interrupt_tests.rs"]
+mod template_scan_interrupt_tests;
