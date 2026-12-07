@@ -101,7 +101,7 @@ impl Runtime {
                 converted_separator = if let Value::BigInt(text) = separator {
                     // This borrowed primitive already owns its decimal digits.
                     // Admit the one output before allocating, without cloning
-                    // an intermediate BigInt or charging a redundant input copy.
+                    // an intermediate BigInt or charging redundant input work.
                     if text.len() > self.limits.capacity.string_bytes {
                         return Err(self.string_limit_fault());
                     }
