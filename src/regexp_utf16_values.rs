@@ -79,17 +79,19 @@ impl Runtime {
         }
         self.reject_foreign_window(&receiver, host)?;
         let marker = self.inhibit_transient_collection();
+        let mut owned = 0usize;
         let result = (|| {
             let source = self.read_property(&receiver, "source", host)?;
             let source = self.primitive_with_hint(source, true, host)?;
-            let source = if source.is_string() { source } else { Value::String(source.script_text()?) };
-            let source = self.checked_value(source)?;
+            let source = self.regexp_capture_primitive(source, &mut owned)?;
             // Source coercion must finish before flags Get: either can run
             // author code, throw, or change the later observable property.
+            // Ordinary current-Window accessors also need revalidation after
+            // the source getter/conversion has had a chance to revoke access.
+            self.reject_foreign_window(&receiver, host)?;
             let flags = self.read_property(&receiver, "flags", host)?;
             let flags = self.primitive_with_hint(flags, true, host)?;
-            let flags = if flags.is_string() { flags } else { Value::String(flags.script_text()?) };
-            let flags = self.checked_value(flags)?;
+            let flags = self.regexp_capture_primitive(flags, &mut owned)?;
             let count = source.string_length().unwrap().checked_add(flags.string_length().unwrap())
                 .and_then(|n| n.checked_add(2)).ok_or_else(|| self.string_limit_fault())?;
             let scan = count.checked_mul(2).ok_or_else(|| self.string_limit_fault())?;
@@ -98,6 +100,10 @@ impl Runtime {
             self.string_units_output(std::iter::once(0x2f).chain(FormatUnits::of(&source))
                 .chain(std::iter::once(0x2f)).chain(FormatUnits::of(&flags)), count, scan, "RegExp formatting")
         })();
+        let result = match self.value_bytes.checked_sub(owned) {
+            Some(retained) => { self.value_bytes = retained; result }
+            None => Err(Fault::new("RegExp formatting input refund accounting failed.")),
+        };
         self.restore_transient_marker(marker);
         result
     }
@@ -170,6 +176,12 @@ impl Runtime {
         let value = self.copy_value(value)?;
         let value = if matches!(value, Value::Undefined) { Value::String(String::new()) }
             else { self.primitive_with_hint(value, true, host)? };
+        self.regexp_capture_primitive(value, owned)
+    }
+
+    // The caller owns conversion order and its undefined semantics. This
+    // helper admits only the captured primitive's actual formatted backing.
+    fn regexp_capture_primitive(&mut self, value: Value, owned: &mut usize) -> Result<Value, Fault> {
         let prior = *owned;
         if let Value::BigInt(digits) = &value {
             if digits.len() > self.limits.capacity.string_bytes { return Err(self.string_limit_fault()); }
@@ -180,7 +192,7 @@ impl Runtime {
         let backing = match &text {
             Value::String(text) => text.capacity(),
             Value::StringUnits(units) => units.capacity().checked_mul(2)
-                .ok_or_else(|| Fault::new("RegExp compile input backing overflow."))?,
+                .ok_or_else(|| Fault::new("RegExp captured input backing overflow."))?,
             _ => unreachable!(),
         };
         let admitted = *owned - prior;
