@@ -36,7 +36,7 @@ fn radix_bigint_literal_invalid_syntax_precedes_prefix_effects(){
  for source in ["0xn","0bn","0on","0x_n","0b1_n","0o7__7n","0b12n","0o78n","0xGFn","0x1nn","0b1n2",r"0x1n\u0061","0o7n\u{200c}"] {
   let mut work=MAX_REGEXP_WORK;let e=tokenize(source,&mut work).err().unwrap();assert!(matches!(e.exception.as_deref(),Some(Exception::Error("SyntaxError"))),"{source}: {}",e.message);
   assert!(r.execute(&format!("marker=1;var bad={source};"),&mut NoHost).is_err());clean(&r);
-  let input=format!("var caught;try{{Function({:?});}}catch(e){{caught=e;}}if(!(caught instanceof SyntaxError)||marker!==0)throw 'typed invalid radix';",format!("return {source};"));r.execute(&input,&mut EvalHost).unwrap();clean(&r);
+  let input=format!("var caught=undefined;try{{Function({:?});}}catch(e){{caught=e;}}if(!(caught instanceof SyntaxError)||marker!==0)throw 'typed invalid radix';",format!("return {source};"));r.execute(&input,&mut EvalHost).unwrap();clean(&r);
  }
  r.execute("if(0xABn!==171n)throw 'fresh recovery';",&mut NoHost).unwrap();clean(&r);
 }
@@ -66,9 +66,11 @@ fn radix_bigint_literal_token_workspace_payload_and_key_limits(){
 }
 #[test]
 fn radix_bigint_literal_inner_work_interrupt_deadline_and_fresh_generation(){
- let digits=vec![b'f';4096];let cap=limits::REGRESSION_CAPACITIES;let interrupt=ExecutionInterrupt::new();let mut polls=0;
- let e=radix_bigint_literal::convert(&digits,16,cap.compilation_bytes,cap,||{polls+=1;if polls==2{interrupt.cancel();}check_interrupt(Some(&interrupt))}).err().unwrap();assert_eq!(polls,2);assert!(e.message.contains("cancelled")&&e.exception.is_none());
- let mut polls=0;let e=radix_bigint_literal::convert(&digits,16,cap.compilation_bytes,cap,||{polls+=1;check_compilation_deadline(if polls==2{Some(Instant::now()-Duration::from_secs(1))}else{None})}).err().unwrap();assert_eq!(polls,2);assert!(e.exception.is_none());
+ // With only 2048 input bytes and fewer than 300 output words, a third
+ // callback cannot occur without polling the inner multiplication work.
+ let digits=vec![b'f';2048];let cap=limits::REGRESSION_CAPACITIES;let interrupt=ExecutionInterrupt::new();let mut polls=0;
+ let e=radix_bigint_literal::convert(&digits,16,cap.compilation_bytes,cap,||{polls+=1;if polls==3{interrupt.cancel();}check_interrupt(Some(&interrupt))}).err().unwrap();assert_eq!(polls,3);assert!(e.message.contains("cancelled")&&e.exception.is_none());
+ let mut polls=0;let e=radix_bigint_literal::convert(&digits,16,cap.compilation_bytes,cap,||{polls+=1;check_compilation_deadline(if polls==3{Some(Instant::now()-Duration::from_secs(1))}else{None})}).err().unwrap();assert_eq!(polls,3);assert!(e.exception.is_none());
  let mut work=MAX_REGEXP_WORK;assert!(tokenize_interruptible("0xFFn",&mut work,cap,None,Some(&interrupt)).err().unwrap().message.contains("cancelled"));
  let fresh=ExecutionInterrupt::new();let mut work=MAX_REGEXP_WORK;let (tokens,_)=tokenize_interruptible("0xFFn",&mut work,cap,None,Some(&fresh)).unwrap();assert!(matches!(&tokens[0].kind,TokenKind::BigInt(v) if v.as_ref()=="255"));
  check("if(0xFFn!==255n)throw 'fresh generation';");
