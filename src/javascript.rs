@@ -2481,6 +2481,7 @@ fn tokenize_interruptible(
             } else {
                 // Invalid decimal fractions/exponents with separators and an n
                 // suffix are syntax errors, not fatal unsupported-Number refusals.
+                let legacy_integer = ch == '0' && digits > 1 && legacy_octal && bigint_end == start + digits;
                 let mut numeric_end = bigint_end;
                 let mut has_separator = bigint_end > start + digits;
                 let mut separator_count = bigint_end - start - bigint_digits;
@@ -2502,11 +2503,11 @@ fn tokenize_interruptible(
                     }
                     Ok(())
                 };
-                if bytes.get(numeric_end) == Some(&b'.') {
+                if !legacy_integer && bytes.get(numeric_end) == Some(&b'.') {
                     numeric_end += 1;
                     scan_decimal_digits(&mut numeric_end)?;
                 }
-                if matches!(bytes.get(numeric_end), Some(b'e' | b'E')) {
+                if !legacy_integer && matches!(bytes.get(numeric_end), Some(b'e' | b'E')) {
                     numeric_end += 1;
                     if matches!(bytes.get(numeric_end), Some(b'+' | b'-')) { numeric_end += 1; }
                     let exponent_start = numeric_end;
@@ -2516,7 +2517,7 @@ fn tokenize_interruptible(
                 if has_separator && bytes.get(numeric_end) == Some(&b'n') {
                     return Err(Fault::exception("SyntaxError", "A decimal BigInt literal cannot have a fraction or exponent.").at(source, start));
                 }
-                let value = if ch == '0' && digits > 1 && legacy_octal && bigint_end == start + digits {
+                let value = if legacy_integer {
                     // Legacy octal stops at its integer digits. Unlike decimal
                     // syntax, a following dot is member access, not a fraction.
                     at += digits;
