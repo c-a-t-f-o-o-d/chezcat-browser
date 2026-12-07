@@ -285,6 +285,9 @@ mod regexp_compile_tests;
 #[path = "regexp_call_identity_tests.rs"]
 mod regexp_call_identity_tests;
 #[cfg(test)]
+#[path = "regexp_constructor_input_tests.rs"]
+mod regexp_constructor_input_tests;
+#[cfg(test)]
 #[path = "regexp_flags_tests.rs"]
 mod regexp_flags_tests;
 #[cfg(test)]
@@ -6847,21 +6850,35 @@ impl Runtime {
     }
 
     fn regexp_object(&mut self, expression: Rc<regexp::Regex>) -> Result<Value, Fault> {
-        let id = self.new_object(None)?;
-        self.objects[id].regexp = Some(expression);
-        self.objects[id].prototype = self.regexp_prototype.map(Ordinary::Object);
-        self.set_property(id, "lastIndex".into(), Value::Number(0.0))?;
-        self.objects[id]
-            .properties
-            .get_mut("lastIndex")
-            .unwrap()
-            .enumerable = false;
-        self.objects[id]
-            .properties
-            .get_mut("lastIndex")
-            .unwrap()
-            .configurable = false;
-        Ok(Value::Object(id))
+        // No author callbacks run while initializing this fresh own object.
+        // Only a uniquely owned newly compiled matcher loses its charge on
+        // failure; shared existing/literal/program matchers remain retained.
+        let matcher_credit = if Rc::strong_count(&expression) == 1 { expression.retained_bytes } else { 0 };
+        let checkpoint = (self.objects.len(), self.properties, self.value_bytes);
+        let result = (|| {
+            let id = self.new_object(None)?;
+            self.objects[id].regexp = Some(expression);
+            self.objects[id].prototype = self.regexp_prototype.map(Ordinary::Object);
+            self.set_property(id, "lastIndex".into(), Value::Number(0.0))?;
+            self.objects[id]
+                .properties
+                .get_mut("lastIndex")
+                .unwrap()
+                .enumerable = false;
+            self.objects[id]
+                .properties
+                .get_mut("lastIndex")
+                .unwrap()
+                .configurable = false;
+            Ok(Value::Object(id))
+        })();
+        if result.is_err() {
+            self.objects.truncate(checkpoint.0);
+            self.properties = checkpoint.1;
+            self.value_bytes = checkpoint.2;
+            self.release_regexp(matcher_credit)?;
+        }
+        result
     }
 
 
@@ -9534,16 +9551,7 @@ impl Runtime {
             Some(Function::Native(Builtin::Binary(binary_data::Op::Constructor(kind)))) => {
                 self.construct_binary(*kind, args, host)
             }
-            Some(Function::Native(Builtin::RegExp)) => {
-                if matches!(args.get(1), None | Some(Value::Undefined)) {
-                    if let Some(Value::Object(id)) = args.first() {
-                        if let Some(expression) = self.object(*id)?.regexp.clone() {
-                            return self.regexp_object(expression);
-                        }
-                    }
-                }
-                self.regexp_factory(args)
-            }
+            Some(Function::Native(Builtin::RegExp)) => self.regexp_construct(args, host),
             Some(Function::Native(Builtin::Error(kind))) => {
                 let kind = *kind;
                 let bytes = args.first().map_or(0, Value::bytes);
