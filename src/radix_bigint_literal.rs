@@ -34,6 +34,12 @@ pub(super) fn convert(
             *word = (total % 1_000_000_000) as u32;
             carry = total / 1_000_000_000;
         }
+        // Every flushed unsigned prefix is monotone. Refuse an impossible
+        // payload before growing another word or doing more quadratic work.
+        let length = if carry != 0 {
+            words.len().saturating_mul(9).saturating_add(carry.ilog10() as usize + 1)
+        } else { decimal_length(&words) };
+        if length > capacity.string_bytes { return Err(Fault::new("BigInt literal payload exceeds the string capacity.")); }
         if carry != 0 {
             if words.len() == words.capacity() {
                 let old = words.capacity().saturating_mul(size_of::<u32>());
@@ -53,10 +59,7 @@ pub(super) fn convert(
         chunk = 0;
         count = 0;
     }
-    let length = match words.last() {
-        Some(last) => (words.len() - 1).saturating_mul(9).saturating_add(last.ilog10() as usize + 1),
-        None => 1,
-    };
+    let length = decimal_length(&words);
     if length > capacity.string_bytes { return Err(Fault::new("BigInt literal payload exceeds the string capacity.")); }
     let scratch = words.capacity().saturating_mul(size_of::<u32>());
     let backing = length.saturating_add(2 * size_of::<usize>());
@@ -77,4 +80,11 @@ pub(super) fn convert(
     checkpoint()?;
     debug_assert_eq!(text.len(), length);
     Ok(Arc::from(text))
+}
+
+fn decimal_length(words: &[u32]) -> usize {
+    match words.last() {
+        Some(last) => (words.len() - 1).saturating_mul(9).saturating_add(last.ilog10() as usize + 1),
+        None => 1,
+    }
 }

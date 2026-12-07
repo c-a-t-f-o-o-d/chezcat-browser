@@ -43,14 +43,20 @@ fn radix_bigint_literal_invalid_syntax_precedes_prefix_effects(){
 #[test]
 fn radix_bigint_literal_actual_conversion_peak_and_string_capacity(){
  let mut cap=limits::REGRESSION_CAPACITIES;
- // One u32 word (4), decimal staging (2), Arc bytes plus header (18).
- assert_eq!(&*radix_bigint_literal::convert(b"f",16,24,cap,||Ok(())).unwrap(),"15");
- let e=radix_bigint_literal::convert(b"f",16,23,cap,||Ok(())).err().unwrap();assert!(e.exception.is_none()&&e.message.contains("compilation storage"));
- assert_eq!(&*radix_bigint_literal::convert(b"000",16,18,cap,||Ok(())).unwrap(),"0");
+ // Actual word, decimal staging and Arc data/header simultaneous peak.
+ let peak=size_of::<u32>()+2+2+2*size_of::<usize>();let zero_peak=1+1+2*size_of::<usize>();
+ assert_eq!(&*radix_bigint_literal::convert(b"f",16,peak,cap,||Ok(())).unwrap(),"15");
+ let e=radix_bigint_literal::convert(b"f",16,peak-1,cap,||Ok(())).err().unwrap();assert!(e.exception.is_none()&&e.message.contains("compilation storage"));
+ assert_eq!(&*radix_bigint_literal::convert(b"000",16,zero_peak,cap,||Ok(())).unwrap(),"0");
  cap.string_bytes=1;let e=radix_bigint_literal::convert(b"f",16,100,cap,||Ok(())).err().unwrap();assert!(e.message.contains("BigInt literal payload"));
- cap.string_bytes=2;assert_eq!(&*radix_bigint_literal::convert(b"f",16,24,cap,||Ok(())).unwrap(),"15");
+ cap.string_bytes=2;assert_eq!(&*radix_bigint_literal::convert(b"f",16,peak,cap,||Ok(())).unwrap(),"15");
  // Reallocation must admit the old and next word allocations together.
- let e=radix_bigint_literal::convert(b"ffffffff",16,11,cap,||Ok(())).err().unwrap();assert!(e.message.contains("compilation storage"));
+ let e=radix_bigint_literal::convert(b"ffffffff",16,3*size_of::<u32>()-1,limits::REGRESSION_CAPACITIES,||Ok(())).err().unwrap();assert!(e.message.contains("compilation storage"));
+ // This payload is already impossible at the first chunk. No word
+ // allocation or later inner-work checkpoint may supersede that guard.
+ cap.string_bytes=1;let digits=vec![b'f';2048];let mut polls=0;
+ let e=radix_bigint_literal::convert(&digits,16,0,cap,||{polls+=1;if polls>1{Err(Fault::new("late checkpoint must not run"))}else{Ok(())}}).err().unwrap();
+ assert_eq!(polls,1);assert!(e.message.contains("BigInt literal payload"));
  check("if(0xffffn!==65535n)throw 'fresh workspace';");
 }
 #[test]
