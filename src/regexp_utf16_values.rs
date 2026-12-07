@@ -232,7 +232,7 @@ impl Runtime {
 
     // Result material comes from the matched code units, including halves of
     // a scalar pair, rather than a repaired scalar approximation.
-    fn regexp_array_units(&mut self, found: &regexp::Match, input: &[u16], original: impl FnOnce() -> Value) -> Result<Value, Fault> {
+    fn regexp_array_units(&mut self, found: &regexp::Match, input: &[u16], original: impl FnOnce(&mut Self) -> Result<Value, Fault>) -> Result<Value, Fault> {
         let mut values = Vec::with_capacity(found.captures.len());
         for capture in &found.captures {
             values.push(if let Some((start, end)) = capture {
@@ -241,7 +241,8 @@ impl Runtime {
         }
         let Value::Object(id) = self.array_from_values(&values)? else { unreachable!() };
         self.set_property_throw(id, "index".into(), Value::Number(found.start() as f64))?;
-        self.set_property_throw(id, "input".into(), original())?;
+        let original = original(self)?;
+        self.set_property_throw(id, "input".into(), original)?;
         let groups = self.regexp_named_groups(found, input)?;
         self.set_property_throw(id, "groups".into(), groups)?;
         Ok(Value::Object(id))
@@ -259,13 +260,16 @@ impl Runtime {
         let result=(||{
             // Author conversion remains before the live lastIndex read. Only
             // our captured text and staging are refunded after execution.
-            let value=self.copy_value(args.first().unwrap_or(&Value::Undefined))?;
+            let source=args.first().unwrap_or(&Value::Undefined);
+            if source.is_string() && source.bytes()>self.limits.capacity.string_bytes{return Err(self.string_limit_fault());}
+            let value=self.copy_value(source)?;
             let value=self.primitive_with_hint(value,true,host)?;
             self.work_as(value.bytes().saturating_mul(3),WorkKind::StringMethodInput)?;
             if let Value::BigInt(digits)=&value {
                 if digits.len()>self.limits.capacity.string_bytes{return Err(self.string_limit_fault());}
                 self.regexp_input_workspace(digits.len(),&mut owned)?;
             }
+            if value.is_string() && value.bytes()>self.limits.capacity.string_bytes{return Err(self.string_limit_fault());}
             let original=if value.is_string(){value}else{self.string_primitive_text(value)?};
             let backing=match &original {
                 Value::String(s)=>s.capacity(),
@@ -286,9 +290,27 @@ impl Runtime {
                     let actual=input.capacity().checked_mul(2).ok_or_else(||Fault::new("RegExp input staging backing overflow."))?;
                     if actual>bytes{self.regexp_input_workspace(actual-bytes,&mut owned)?;}
                     for unit in text.encode_utf16(){self.step()?;input.push(unit);}
-                    self.regexp_exec_or_test(id,method,&input,||Value::String(text))
+                    self.regexp_exec_or_test(id,method,&input,|runtime|{
+                        // The property store takes this allocation; stop charging
+                        // it as temporary before the store admits its value.
+                        runtime.value_bytes=runtime.value_bytes.checked_sub(backing).ok_or_else(||Fault::new("RegExp input transfer accounting failed."))?;
+                        owned-=backing;
+                        Ok(Value::String(text))
+                    })
                 }
-                Value::StringUnits(units)=>self.regexp_exec_or_test(id,method,&units,||Value::StringUnits(units.clone())),
+                Value::StringUnits(units)=>self.regexp_exec_or_test(id,method,&units,|runtime|{
+                    let bytes=units.len().checked_mul(2).ok_or_else(||Fault::new("RegExp result input size overflow."))?;
+                    runtime.work_as(bytes,WorkKind::ValueCopy)?;
+                    runtime.regexp_input_workspace(bytes,&mut owned)?;
+                    let mut copy=Vec::new();
+                    copy.try_reserve_exact(units.len()).map_err(|_|Fault::new("RegExp result input allocation failed."))?;
+                    let actual=copy.capacity().checked_mul(2).ok_or_else(||Fault::new("RegExp result input backing overflow."))?;
+                    if actual>bytes{runtime.regexp_input_workspace(actual-bytes,&mut owned)?;}
+                    for unit in &units{runtime.step()?;copy.push(*unit);}
+                    runtime.value_bytes=runtime.value_bytes.checked_sub(actual).ok_or_else(||Fault::new("RegExp input transfer accounting failed."))?;
+                    owned-=actual;
+                    Ok(Value::StringUnits(copy))
+                }),
                 _=>unreachable!(),
             }
         })();
@@ -297,7 +319,7 @@ impl Runtime {
     }
 
     fn regexp_exec_or_test(
-        &mut self, id: usize, method: &str, input: &[u16], original: impl FnOnce() -> Value,
+        &mut self, id: usize, method: &str, input: &[u16], original: impl FnOnce(&mut Self) -> Result<Value, Fault>,
     ) -> Result<Value, Fault> {
         let found = self.regexp_run(id, input)?;
         if method == "test" { return Ok(Value::Bool(found.is_some())); }
@@ -338,7 +360,7 @@ impl Runtime {
         }
         if !expression.flags.global {
             return if let Some(found) = self.regexp_run(id, input)? {
-                self.regexp_array_units(&found, input, original)
+                self.regexp_array_units(&found, input, |_| Ok(original()))
             } else { Ok(Value::Null) };
         }
         self.set_property_throw(id, "lastIndex".into(), Value::Number(0.0))?;

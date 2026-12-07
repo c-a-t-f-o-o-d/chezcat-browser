@@ -55,3 +55,36 @@ fn regexp_input_admission_intrinsic_realms_and_native_authority(){
  r.execute("var re=new ChildRegExp('12'),caught=undefined;try{re.test(Symbol());}catch(e){caught=e;}if(!caught||Object.getPrototypeOf(caught)!==ChildTypeError.prototype)throw 'regexp foreign error';var result=re.exec(12n);if(result.input!=='12'||Object.getPrototypeOf(result)!==ChildArray.prototype||Object.getPrototypeOf([])!==Array.prototype)throw 'regexp realm restore';",&mut NoHost).unwrap();clean(&r);
  let id=regex(&mut r,"/12/;");let before=r.value_bytes;let e=r.regexp_method(id,"test",&[Value::Host(42)],&mut NoHost).unwrap_err();assert!(e.exception.is_none()&&e.message.contains("No conversion permission or hook read was granted"));assert_eq!(r.value_bytes,before);clean(&r);r.begin_job();assert!(matches!(r.regexp_method(id,"test",&[Value::BigInt("12".into())],&mut NoHost).unwrap(),Value::Bool(true)));clean(&r);
 }
+#[test]
+fn regexp_input_admission_existing_strings_obey_size_before_copy_or_match(){
+ for raw in [false,true]{
+  let mut r=Runtime::for_capacity_test();let id=regex(&mut r,"/x/g;");let before=r.value_bytes;
+  let input=if raw{Value::StringUnits(vec![0xd800;64])}else{Value::String("x".repeat(128))};
+  r.limits.capacity.string_bytes=127;r.copy_bytes=0;
+  let error=r.regexp_method(id,"test",&[input],&mut NoHost).unwrap_err();
+  assert!(error.message.contains("String limit"),"{}",error.message);assert_eq!(r.value_bytes,before);assert_eq!(r.copy_bytes,0);clean(&r);
+ }
+ let mut r=Runtime::for_capacity_test();let id=regex(&mut r,"/x/g;");
+ let input=r.execute("({toString:function(){return 'xxxxxxxx';}});",&mut NoHost).unwrap();
+ r.begin_job();r.limits.capacity.string_bytes=7;
+ assert!(r.regexp_method(id,"test",&[input],&mut NoHost).unwrap_err().message.contains("String limit"));clean(&r);
+}
+#[test]
+fn regexp_input_admission_scalar_exec_transfers_and_raw_exec_preflights_result(){
+ let n=4096;
+ let mut r=Runtime::for_capacity_test();let id=regex(&mut r,"/x/g;");let before=r.value_bytes;
+ r.limits.heap.retained_values=before+3*n+256;
+ let Value::Object(result)=r.regexp_method(id,"exec",&[Value::String("x".repeat(n))],&mut NoHost).unwrap()else{panic!("result")};
+ assert!(matches!(r.own_property(result,"input").unwrap(),Value::String(s) if s=="x".repeat(n)));
+ assert!(r.value_bytes>=before+n&&r.value_bytes<before+n+256,"retained {} baseline {}",r.value_bytes,before);clean(&r);
+ let mut r=Runtime::for_capacity_test();let id=regex(&mut r,"/[\\s\\S]/g;");let before=r.value_bytes;let heap=r.limits.heap.retained_values;
+ r.limits.heap.retained_values=before+2*n+256;
+ let error=r.regexp_method(id,"exec",&[Value::StringUnits(vec![0xd800;n])],&mut NoHost).unwrap_err();
+ assert!(error.message.contains("RegExp input workspace limit"),"{}",error.message);
+ // Result construction has already published its short capture and index.
+ // Those normative effects remain; only temporary input storage is refunded.
+ assert!(r.value_bytes>=before&&r.value_bytes<before+256);clean(&r);
+ r.limits.heap.retained_values=heap;r.begin_job();assert!(matches!(r.get_property(id,"lastIndex").unwrap(),Value::Number(n) if n==1.0));
+ let Value::Object(result)=r.regexp_method(id,"exec",&[Value::StringUnits(vec![0xd800;n])],&mut NoHost).unwrap()else{panic!("result")};
+ assert!(matches!(r.own_property(result,"input").unwrap(),Value::StringUnits(u) if u==vec![0xd800;n]));clean(&r);
+}
