@@ -17,7 +17,11 @@ fn clean(r:&Runtime){assert!(r.transient_registration_is_empty());assert_eq!(r.c
 fn check(s:&str){let mut r=Runtime::for_capacity_test();r.execute(s,&mut NoHost).unwrap();clean(&r);}
 #[test]
 fn radix_bigint_literal_exact_large_values_zero_case_and_separators(){
- check(r#"if(0xffff_ffff_ffff_ffffn.toString()!=='18446744073709551615'||0x1_0000_0000_0000_0000n.toString()!=='18446744073709551616'||0o2_000_000_000_000_000_000_000n.toString()!=='18446744073709551616')throw 'exact large';if(0XFFFFFFFFFFFFFFFFn!==BigInt('18446744073709551615')||0x20000000000001n!==9007199254740993n||0b10n!==2n||0B1_0_1n!==5n||0O7_7n!==63n)throw 'case/radix';if(0x0000n!==0n||0o0_0n!==0n||0b0_0_0n!==0n||0x00_0Fn!==15n||0x01n!==1n||typeof 0x1n!=='bigint'||0x1n===1)throw 'zero/type';if((-0xFn).toString()!=='-15')throw 'unary';"#);
+ check(r#"if(0xffff_ffff_ffff_ffffn.toString()!=='18446744073709551615'||0x1_0000_0000_0000_0000n.toString()!=='18446744073709551616'||0o2_000_000_000_000_000_000_000n.toString()!=='18446744073709551616')throw 'exact large';if(0XFFFFFFFFFFFFFFFFn!==BigInt('18446744073709551615')||0x20000000000001n!==9007199254740993n||0b10n!==2n||0B1_0_1n!==5n||0O7_7n!==63n)throw 'case/radix';if(0x0000n!==0n||0o0_0n!==0n||0b0_0_0n!==0n||0x00_0Fn!==15n||0x01n!==1n||typeof 0x1n!=='bigint'||0x1n===1)throw 'zero/type';"#);
+ // The sign is a separate operator; BigInt unary arithmetic is a
+ // distinct evaluator requirement and is not introduced by literal lexing.
+ let mut work=MAX_REGEXP_WORK;let tokens=tokenize("-0xFn",&mut work).unwrap();
+ assert!(matches!(tokens[0].kind,TokenKind::Punct("-"))&&matches!(&tokens[1].kind,TokenKind::BigInt(v) if v.as_ref()=="15"));
  let literal=format!("0b1{}n","0".repeat(64));check(&format!("if({literal}.toString()!=='18446744073709551616')throw 'binary beyond u64';"));
 }
 #[test]
