@@ -34,14 +34,32 @@ impl Runtime {
     fn raw_append(&mut self,units:&mut Vec<u16>,value:Value,owned:&mut usize,host:&mut dyn Host)->Result<(),Fault>{
         let primitive=self.primitive_with_hint(value,true,host)?;
         self.work_as(primitive.bytes(),WorkKind::ConversionOutput)?;
-        let text=if primitive.is_string(){primitive}else{Value::String(primitive.script_text()?)};
-        match text{
-            Value::String(s)=>{for unit in s.encode_utf16(){self.raw_push(units,unit,owned)?;}},
-            Value::StringUnits(u)=>{for unit in u{self.raw_push(units,unit,owned)?;}},
-            _=>unreachable!(),
-        }
-        Ok(())
+        let mut temporary=0usize;
+        let result=(||{
+            if let Value::BigInt(digits)=&primitive {
+                if digits.len()>self.limits.capacity.string_bytes{return Err(self.string_limit_fault());}
+                self.raw_workspace(digits.len(),&mut temporary)?;
+            }
+            let text=if primitive.is_string(){primitive}else{self.string_primitive_text(primitive)?};
+            let backing=match &text {
+                Value::String(s)=>s.capacity(),
+                Value::StringUnits(u)=>u.capacity().checked_mul(2).ok_or_else(||Fault::new("String.raw temporary backing overflow."))?,
+                _=>unreachable!(),
+            };
+            if backing>temporary{self.raw_workspace(backing-temporary,&mut temporary)?;}
+            else if backing<temporary{self.value_bytes-=temporary-backing;temporary=backing;}
+            match text{
+                Value::String(s)=>{for unit in s.encode_utf16(){self.raw_push(units,unit,owned)?;}},
+                Value::StringUnits(u)=>{for unit in u{self.raw_push(units,unit,owned)?;}},
+                _=>unreachable!(),
+            }
+            Ok(())
+        })();
+        // Outer staging and completed author effects remain owned separately.
+        self.value_bytes=self.value_bytes.checked_sub(temporary).ok_or_else(||Fault::new("String.raw temporary refund accounting failed."))?;
+        result
     }
+
     pub(super) fn string_raw_value(&mut self,args:&[Value],host:&mut dyn Host)->Result<Value,Fault>{
         self.step()?;
         let template=self.copy_value(args.first().unwrap_or(&Value::Undefined))?;
@@ -71,3 +89,7 @@ impl Runtime {
         result
     }
 }
+
+#[cfg(test)]
+#[path="string_raw_conversion_tests.rs"]
+mod string_raw_conversion_tests;
