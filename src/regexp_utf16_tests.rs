@@ -110,9 +110,10 @@ fn utf16_regexp_raw_and_scalar_compilation_keep_sources_costs_and_invalid_gramma
     let unicode = Regex::compile_units(&[0xd842],"u",&mut 100_000).unwrap();
     assert_eq!(unicode.source_units.as_deref(),Some([0xd842].as_slice()));
     assert_eq!(unicode.find(&[0xd842],0,false,&mut 100_000).unwrap().unwrap().captures[0],Some((0,1)));
-    for flags in ["d"] {
-        assert!(matches!(Regex::compile_units(&[0xd842],flags,&mut 100_000),Err(Error::Unsupported(_))));
-    }
+    let indices=Regex::compile_units(&[0xd842],"d",&mut 100_000).unwrap();
+    let found=indices.find(&[0xd842],0,false,&mut 100_000).unwrap().unwrap();
+    assert!(found.has_indices);assert_eq!(found.captures[0],Some((0,1)));
+    assert!(matches!(Regex::compile_units(&[0xd842],"dd",&mut 100_000),Err(Error::Syntax(_))));
     let mut empty = 0;
     assert!(matches!(Regex::compile_units(&[0xd842],"",&mut empty),Err(Error::Limit(_))));
     assert_eq!(empty,0);
@@ -228,8 +229,10 @@ fn unicode_character_sets_work_refusal_preserves_compiled_recovery() {
     for pattern in [r"[^\d-q]", r"[q-\D]", r"\q", "[z-a]"] {
         assert!(matches!(Regex::compile(pattern,"u",&mut 100_000),Err(Error::Syntax(_))));
     }
-    for (pattern, flags) in [(".","d")] {
-        assert!(matches!(Regex::compile(pattern,flags,&mut 100_000),Err(Error::Unsupported(_))));
+    for flags in ["d","du","dv"] {
+        let regex=Regex::compile(".",flags,&mut 100_000).unwrap();
+        let found=regex.find(&[97],0,false,&mut 100_000).unwrap().unwrap();
+        assert!(found.has_indices);assert_eq!(found.captures[0],Some((0,1)));
     }
 }
 
@@ -333,8 +336,10 @@ fn unicode_group_reference_grammar_syntax_and_work_refusal_preserve_recovery() {
     }
     assert!(Regex::compile(r"(?=a)?a","",&mut 100_000).unwrap().find(&[97],0,false,&mut 100_000).unwrap().is_some());
     assert!(matches!(Regex::compile(r"\1","",&mut 100_000),Err(Error::Unsupported(_))));
-    for (pattern,flags) in [(".","d")] {
-        assert!(matches!(Regex::compile(pattern,flags,&mut 100_000),Err(Error::Unsupported(_))));
+    for flags in ["d","du","dv"] {
+        let regex=Regex::compile(".",flags,&mut 100_000).unwrap();
+        let found=regex.find(&[97],0,false,&mut 100_000).unwrap().unwrap();
+        assert!(found.has_indices);assert_eq!(found.captures[0],Some((0,1)));
     }
     let pattern=r"(?<=(.))\1";assert!(matches!(Regex::compile(pattern,"u",&mut 0),Err(Error::Limit(_))));
     let re=Regex::compile(pattern,"u",&mut 100_000).unwrap();
@@ -446,7 +451,11 @@ fn unicode_string_set_syntax_work_refusal_and_fresh_recovery_are_preserved() {
     for pattern in [r"[^\q{ab}]",r"[^\q{}]",r"[^\q{ab}--\q{ab}]",r"[^\q{ab}&&\q{ab}]",r"[\q{a}-z]",r"[a-\q{z}]",r"[\q{a-b}]",r"[\q{\d}]",r"[\q{a]",r"[\q]",r"[\q{!!}]"] {
         assert!(matches!(Regex::compile(pattern,"v",&mut 100_000),Err(Error::Syntax(_))),"{pattern}");
     }
-    for (pattern,flags) in [(".","d")] {assert!(matches!(Regex::compile(pattern,flags,&mut 100_000),Err(Error::Unsupported(_))));}
+    for flags in ["d","du","dv"] {
+        let regex=Regex::compile(".",flags,&mut 100_000).unwrap();
+        let found=regex.find(&[97],0,false,&mut 100_000).unwrap().unwrap();
+        assert!(found.has_indices);assert_eq!(found.captures[0],Some((0,1)));
+    }
     assert!(matches!(Regex::compile(r"[\q{ab}]","u",&mut 100_000),Err(Error::Syntax(_))));
     let pattern=format!(r"[\q{{{}}}]",["abcdef";64].join("|"));assert!(matches!(Regex::compile(&pattern,"v",&mut 1_000),Err(Error::Limit(_))));
     let re=Regex::compile(&pattern,"v",&mut 100_000).unwrap();assert!(matches!(re.find(&[97,98,99,100,101,102],0,false,&mut 0),Err(Error::Limit(_))));
@@ -541,7 +550,7 @@ fn unicode_capture_names_decode_identifiers_and_reference_identity() {
     for flags in ["","u","v"] {
         for (spelling,name) in [("猫","猫"),("é","é"),("e\u{301}","e\u{301}"),("a\u{200c}","a\u{200c}"),("a\u{200d}","a\u{200d}"),("𐐨","𐐨"),(r"\uD801\uDC28","𐐨"),(r"\u{10428}","𐐨"),(r"\u00e9","é"),("__proto__","__proto__")] {
             let re=Regex::compile(&format!(r"^(?<{spelling}>a)\k<{name}>$"),flags,&mut 100_000).unwrap();
-            assert_eq!(re.find(&[97,97],0,false,&mut 100_000).unwrap().unwrap().named_captures,vec![(name.into(),Some((0,1)))]);
+            let found=re.find(&[97,97],0,false,&mut 100_000).unwrap().unwrap();assert_eq!(found.named_captures,vec![(name.into(),1)]);assert_eq!(found.captures[1],Some((0,1)));
         }
     }
 }
@@ -552,7 +561,7 @@ fn unicode_capture_names_duplicates_forward_reverse_and_no_normalization() {
         let re=Regex::compile(r"^(?:(?<猫>a)|(?<\u732b>b))\k<猫>$",flags,&mut 100_000).unwrap();
         for input in [[97,97],[98,98]] {assert!(re.find(&input,0,false,&mut 100_000).unwrap().is_some());}
         let re=Regex::compile(r"^\k<é>(?<\u00e9>a)$",flags,&mut 100_000).unwrap();assert!(re.find(&[97],0,false,&mut 100_000).unwrap().is_some());
-        let re=Regex::compile(r"(?<=(?<猫>a))\k<\u732b>",flags,&mut 100_000).unwrap();assert_eq!(re.find(&[97,97],0,false,&mut 100_000).unwrap().unwrap().named_captures,vec![("猫".into(),Some((0,1)))]);
+        let re=Regex::compile(r"(?<=(?<猫>a))\k<\u732b>",flags,&mut 100_000).unwrap();let found=re.find(&[97,97],0,false,&mut 100_000).unwrap().unwrap();assert_eq!(found.named_captures,vec![("猫".into(),1)]);assert_eq!(found.captures[1],Some((0,1)));
         assert!(matches!(Regex::compile(r"(?<é>a)(?<\u00e9>b)",flags,&mut 100_000),Err(Error::Syntax(_))));
         assert!(matches!(Regex::compile("(?<é>a)\\k<e\u{301}>",flags,&mut 100_000),Err(Error::Syntax(_))));
         assert!(Regex::compile("(?<é>a)(?<e\u{301}>b)",flags,&mut 100_000).is_ok());

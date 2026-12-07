@@ -46,7 +46,7 @@ impl Runtime {
             "sticky" => expression.flags.sticky,
             "unicode" => expression.flags.unicode && !expression.flags.unicode_sets,
             "unicodeSets" => expression.flags.unicode_sets,
-            "hasIndices" => false, // The matcher does not yet accept the d flag.
+            "hasIndices" => expression.flags.has_indices,
             _ => return Err(Fault::new("Invalid RegExp metadata getter.")),
         };
         Ok(Value::Bool(value))
@@ -442,6 +442,10 @@ impl Runtime {
             self.set_property_throw(id, "input".into(), original?)?;
             let groups = self.regexp_named_groups(found, input)?;
             self.set_property_throw(id, "groups".into(), groups)?;
+            if found.has_indices {
+                let indices = self.regexp_match_indices(found)?;
+                self.store_property(id, "indices".into(), indices, Some((true, true, true)))?;
+            }
             Ok(Value::Object(id))
         })();
         if result.is_err() {
@@ -450,6 +454,32 @@ impl Runtime {
             self.value_bytes = rollback_bytes;
         }
         result
+    }
+
+    // The outer callback-free result transaction owns every fresh pair and
+    // dictionary. Named entries alias numbered pairs rather than equal ranges.
+    fn regexp_match_indices(&mut self, found: &regexp::Match) -> Result<Value, Fault> {
+        let id = self.new_object(Some(found.captures.len()))?;
+        for (index, capture) in found.captures.iter().enumerate() {
+            let value = if let Some((start, end)) = capture {
+                let pair = self.new_object(Some(2))?;
+                self.store_property(pair, "0".into(), Value::Number(*start as f64), Some((true, true, true)))?;
+                self.store_property(pair, "1".into(), Value::Number(*end as f64), Some((true, true, true)))?;
+                Value::Object(pair)
+            } else { Value::Undefined };
+            self.store_property(id, index.to_string(), value, Some((true, true, true)))?;
+        }
+        let groups = if found.named_captures.is_empty() { Value::Undefined } else {
+            let groups = self.new_object(None)?;
+            self.objects[groups].prototype = None;
+            for (name, index) in &found.named_captures {
+                let value = self.get_property(id, &index.to_string())?;
+                self.store_property(groups, name.clone(), value, Some((true, true, true)))?;
+            }
+            Value::Object(groups)
+        };
+        self.store_property(id, "groups".into(), groups, Some((true, true, true)))?;
+        Ok(Value::Object(id))
     }
 
     fn regexp_input_workspace(&mut self,bytes:usize,owned:&mut usize)->Result<(),Fault>{
@@ -671,3 +701,7 @@ mod capture_result_tests;
 #[cfg(test)]
 #[path = "regexp_result_rollback_tests.rs"]
 mod result_rollback_tests;
+
+#[cfg(test)]
+#[path = "regexp_match_indices_tests.rs"]
+mod match_indices_tests;
