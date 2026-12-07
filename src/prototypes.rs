@@ -3473,6 +3473,10 @@ impl Runtime {
             Builtin::ObjectStatic(method) => self.object_static(method, args, host),
             Builtin::ObjectMethod(method) => self.object_method(method, this, args, host),
             Builtin::FunctionMethod(method) => {
+                if method=="\0hasInstance" {
+                    let value=args.first().unwrap_or(&Value::Undefined);
+                    return self.ordinary_has_instance(value,this,host);
+                }
                 let Value::Function(index) = this else {
                     return Err(Fault::exception(
                         "TypeError",

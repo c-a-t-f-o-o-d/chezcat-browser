@@ -1538,6 +1538,12 @@ enum Exception {
     Error(&'static str),
 }
 
+enum InstanceOfStep {
+    Complete(bool),
+    NativeDefault { receiver: Value, function: usize, realm: Option<usize>, caller: Option<Option<u32>> },
+    Delegate(usize),
+}
+
 #[derive(Debug)]
 struct Fault {
     message: String,
@@ -5084,6 +5090,7 @@ pub struct Runtime {
     symbol_to_string_tag: Option<usize>,
     symbol_species: Option<usize>,
     symbol_match: Option<usize>,
+    symbol_has_instance: Option<usize>,
     symbol_unscopables: Option<usize>,
     promises: promises::Arena,
     mutations: mutation_observers::Arena,
@@ -5254,6 +5261,7 @@ impl Runtime {
             symbol_to_string_tag: None,
             symbol_species: None,
             symbol_match: None,
+            symbol_has_instance: None,
             symbol_unscopables: None,
             promises: promises::Arena::default(),
             mutations: mutation_observers::Arena::default(),
@@ -10044,25 +10052,104 @@ impl Runtime {
         constructor: Value,
         host: &mut dyn Host,
     ) -> Result<Value, Fault> {
+        self.instance_of_mode(&value,constructor,false,host)
+    }
+
+    fn ordinary_has_instance(&mut self,value:&Value,constructor:Value,host:&mut dyn Host)->Result<Value,Fault> {
+        self.instance_of_mode(value,constructor,true,host)
+    }
+
+    fn instance_of_mode(&mut self,value:&Value,mut constructor:Value,mut ordinary:bool,host:&mut dyn Host)->Result<Value,Fault> {
+        let marker=self.inhibit_transient_collection();
+        let mut realm=self.active_realm;
+        let previous_caller=self.native_access_caller;
+        let mut caller=previous_caller;
+        let mut default_function=None;
+        let result=(||loop {
+            // Each phase returns before entering the next realm. Bound links
+            // therefore do not accumulate native frames, even across realms.
+            self.native_access_caller=caller;
+            let function=default_function.take();
+            let step=self.with_intrinsic_realm(realm,|r| {
+                if let Some(id)=function {r.default_instance_step(value,constructor,id,host)}
+                else if ordinary {r.ordinary_instance_step(value,constructor,host)}
+                else {r.instance_of_step(value,constructor,host)}
+            })?;
+            match step {
+                InstanceOfStep::Complete(value)=>return Ok(Value::Bool(value)),
+                InstanceOfStep::NativeDefault{receiver,function,realm:callee,caller:effective}=>{
+                    constructor=receiver;realm=callee;caller=effective;default_function=Some(function);ordinary=true;
+                }
+                InstanceOfStep::Delegate(target)=>{constructor=Value::Function(target);ordinary=false;}
+            }
+        })();
+        self.native_access_caller=previous_caller;
+        self.restore_transient_marker(marker);
+        result
+    }
+
+    fn instance_of_step(&mut self,value:&Value,constructor:Value,host:&mut dyn Host)->Result<InstanceOfStep,Fault> {
         self.step()?;
-        let Value::Function(mut id) = constructor else {
-            return Err(Fault::exception(
-                "TypeError",
-                "The right side of instanceof must be callable.",
-            ));
-        };
-        // Bound functions delegate instanceof to their original target. Walk
-        // the arena links without adding native stack frames for each binding.
-        while let Some(Function::Bound(bound)) = self.functions.get(id) {
-            id = bound.target;
-            self.step()?;
+        if !matches!(constructor,Value::Object(_)|Value::Function(_)|Value::Host(_)) {
+            return Err(Fault::exception("TypeError","The right side of instanceof must be an object."));
         }
+        let key=self.symbol_has_instance.ok_or_else(||Fault::new("Symbol.hasInstance identity is unavailable."))?;
+        let receiver=self.copy_value(&constructor)?;
+        let method=self.get_symbol_property(receiver,key,host)?;
+        if !matches!(method,Value::Undefined|Value::Null) {
+            let Value::Function(id)=method else {
+                return Err(Fault::exception("TypeError","Symbol.hasInstance method must be callable."));
+            };
+            // Match the actual native operation, never its mutable visible name.
+            if matches!(self.functions.get(id),Some(Function::Native(Builtin::FunctionMethod("\0hasInstance")))) {
+                // Capture caller before entering a borrowed native's realm,
+                // just as call_with_native_access_caller does for normal calls.
+                let caller=self.native_access_caller.or_else(||Some(self.browser_global.map(|(window,_)|window)));
+                return Ok(InstanceOfStep::NativeDefault{receiver:constructor,function:id,realm:self.function_realms[id],caller});
+            }
+            let result=self.call_value(Value::Function(id),std::slice::from_ref(value),constructor,host)?;
+            return Ok(InstanceOfStep::Complete(result.truthy()));
+        }
+        if !matches!(constructor,Value::Function(_)) {
+            return Err(Fault::exception("TypeError","The right side of instanceof must be callable."));
+        }
+        self.ordinary_instance_step(value,constructor,host)
+    }
+
+    fn default_instance_step(&mut self,value:&Value,constructor:Value,function:usize,host:&mut dyn Host)->Result<InstanceOfStep,Fault> {
+        let args=std::slice::from_ref(value);
+        let marker=self.publish_call_inputs(&Value::Function(function),&constructor,args)?;
+        let result=(|| {
+            self.preflight_call_value(&Value::Function(function),args,&constructor)?;
+            self.check_native_call_stack("Function call")?;
+            self.call_depth+=1;
+            let result=self.ordinary_instance_step(value,constructor,host);
+            self.call_depth-=1;
+            result
+        })();
+        self.restore_transient_marker(marker);
+        result
+    }
+
+    fn ordinary_instance_step(&mut self,value:&Value,constructor:Value,host:&mut dyn Host)->Result<InstanceOfStep,Fault> {
+        self.step()?;
+        let Value::Function(id)=constructor else {return Ok(InstanceOfStep::Complete(false));};
+        if let Some(Function::Bound(bound))=self.functions.get(id) {return Ok(InstanceOfStep::Delegate(bound.target));}
+        if !matches!(value,Value::Object(_)|Value::Function(_)|Value::Host(_)) {return Ok(InstanceOfStep::Complete(false));}
+        let value=self.copy_value(value)?;
+        let result=self.ordinary_instance_result(value,id,host)?;
+        let Value::Bool(result)=result else {unreachable!()};
+        Ok(InstanceOfStep::Complete(result))
+    }
+
+    fn ordinary_instance_result(&mut self,value:Value,id:usize,host:&mut dyn Host)->Result<Value,Fault> {
         if !matches!(
             value,
             Value::Object(_) | Value::Function(_) | Value::Host(_)
         ) {
             return Ok(Value::Bool(false));
         }
+        if let Value::Host(handle)=&value {self.validate_native_access(*handle,host)?;}
         if let (
             Value::Host(handle),
             Some(Function::Host {
@@ -10108,7 +10195,7 @@ impl Runtime {
             }
             self.reject_foreign_window(&Value::Host(handle),host)?;
             if let Some(ancestry) = host.instance_ancestry(handle) {
-                let caller = self.browser_global.map(|(window,_)|window);
+                let caller = self.native_access_caller.unwrap_or_else(||self.browser_global.map(|(window,_)|window));
                 if caller != Some(ancestry.window) {
                     host.validate_window_access(caller,ancestry.window).map_err(Fault::new)?;
                 }
@@ -15372,6 +15459,9 @@ mod string_predicate_utf16_tests;
 #[cfg(test)]
 #[path="string_predicate_protocol_tests.rs"]
 mod string_predicate_protocol_tests;
+#[cfg(test)]
+#[path="instanceof_protocol_tests.rs"]
+mod instanceof_protocol_tests;
 
 #[path = "parse_float.rs"]
 mod parse_float;

@@ -1761,6 +1761,21 @@ document.title='deferred-ok';
     }
 
     #[test]
+    fn deferred_replace_child_preserves_descriptor_identity_and_owner() {
+        let source=format!("{CREATE}{}",r#"
+var d=Object.getOwnPropertyDescriptor(Node.prototype,'replaceChild'),m=d.value;
+if(typeof m!=='function'||m.name!=='replaceChild'||m.length!==2||!d.writable||!d.enumerable||!d.configurable||m!==Node.prototype.replaceChild)throw 'replace metadata';
+if(w.Node.prototype.replaceChild===m||w.Node.prototype.replaceChild!==w.Node.prototype.replaceChild)throw 'replace realm identity';
+var parent=document.createElement('div'),old=document.createElement('i'),next=document.createElement('b');parent.appendChild(old);
+if(m.call(parent,next,old)!==old||parent.firstChild!==next||old.parentNode!==null)throw 'replace native operation';
+var caught=false;try{m.call({},next,next);}catch(e){caught=true;}if(!caught)throw 'replace receiver brand';
+document.title='replace-deferred-ok';
+"#);
+        let (doc,_,page,result)=start(&source,&crate::csp::PolicySet::default());
+        assert_eq!(result.errors,0,"{}",page.report());assert_eq!(doc.title,"replace-deferred-ok");
+    }
+
+    #[test]
     fn deferred_constructor_global_function_overrides_preserve_sibling_intrinsics() {
         for (name, sibling) in [("URL", "URLSearchParams"), ("Uint8Array", "DataView"), ("TextEncoder", "TextDecoder")] {
             let source = format!("{CREATE}var original={name};w.eval('function {name}(){{return 17;}}');if(w.{name}()!==17||typeof w.{sibling}!=='function'||{name}!==original)throw 'global function override';document.title='override-ok';");

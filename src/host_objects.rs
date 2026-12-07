@@ -348,7 +348,7 @@ impl Runtime {
                     for (name, operation, length) in readers.into_iter().chain(
                         NODE_MUTATION_METHODS.map(|(name, length)| (name, name, length)),
                     ) {
-                        if matches!(name,"contains"|"hasChildNodes"|"getRootNode"|"isSameNode"|"isEqualNode"|"compareDocumentPosition"|"isDefaultNamespace"|"lookupNamespaceURI"|"lookupPrefix"|"normalize"|"cloneNode"|"insertBefore"){self.deferred_host_method(prototype,window,name,operation,length)?;continue;}
+                        if matches!(name,"contains"|"hasChildNodes"|"getRootNode"|"isSameNode"|"isEqualNode"|"compareDocumentPosition"|"isDefaultNamespace"|"lookupNamespaceURI"|"lookupPrefix"|"normalize"|"cloneNode"|"insertBefore"|"replaceChild"){self.deferred_host_method(prototype,window,name,operation,length)?;continue;}
                         let method = self.allocate_host_function_with_length(window, operation, length).map_err(Fault::new)?;
                         if let Some(Function::Host { receiver_required, .. }) = self.functions.get_mut(method.id) {
                             *receiver_required = true;
