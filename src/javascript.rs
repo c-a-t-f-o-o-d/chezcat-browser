@@ -2395,13 +2395,54 @@ fn tokenize_interruptible(
                     };
                     at += 2;
                     let digits = at;
-                    while at < source.len() && source[at..].chars().next().unwrap().is_digit(radix) {
+                    let mut radix_digits = 0usize;
+                    let mut invalid_radix_separator = false;
+                    while let Some(&byte) = bytes.get(at) {
+                        if !(byte as char).is_digit(radix) && byte != b'_' { break; }
+                        if at >= next_deadline_check {
+                            check_interrupt(interrupt)?;
+                            check_compilation_deadline(deadline).map_err(|error| error.at(source, at))?;
+                            next_deadline_check = at + 65_536;
+                        }
+                        if byte == b'_' {
+                            has_separator = true;
+                            invalid_radix_separator |= at == digits
+                                || !(bytes[at - 1] as char).is_digit(radix)
+                                || !bytes.get(at + 1).is_some_and(|b| (*b as char).is_digit(radix));
+                        } else { radix_digits += 1; }
                         at += 1;
                     }
-                    radix_number(&source[digits..at], radix).ok_or_else(|| {
-                        Fault::exception("SyntaxError", "A radix literal needs digits.")
-                            .at(source, start)
-                    })?
+                    if has_separator {
+                        if invalid_radix_separator || radix_digits == 0 {
+                            return Err(Fault::exception("SyntaxError", "A numeric separator must occur between valid radix digits.").at(source, start));
+                        }
+                        if bytes.get(at) == Some(&b'n') {
+                            return Err(Fault::new("Radix BigInt literals are not implemented.").at(source, start));
+                        }
+                        if source[at..].starts_with('\\')
+                            || source[at..].chars().next().is_some_and(identifier_names::part)
+                        {
+                            return Err(Fault::exception("SyntaxError", "An identifier or invalid digit cannot follow a radix literal.").at(source, at));
+                        }
+                        let arena = tokens.capacity().max(tokens.len() + 1).saturating_mul(size_of::<Token>());
+                        let available = capacity.compilation_bytes.saturating_sub(owned_bytes).saturating_sub(arena);
+                        if radix_digits > available { return Err(compilation_storage_limit(capacity).at(source, start)); }
+                        let mut text = String::new();
+                        text.try_reserve_exact(radix_digits).map_err(|_| compilation_storage_limit(capacity).at(source, start))?;
+                        if text.capacity() > available { return Err(compilation_storage_limit(capacity).at(source, start)); }
+                        for (offset, byte) in bytes[digits..at].iter().enumerate() {
+                            if offset % 65_536 == 0 {
+                                check_interrupt(interrupt)?;
+                                check_compilation_deadline(deadline).map_err(|error| error.at(source, digits + offset))?;
+                            }
+                            if *byte != b'_' { text.push(*byte as char); }
+                        }
+                        radix_number(&text, radix).ok_or_else(|| Fault::exception("SyntaxError", "A radix literal needs digits.").at(source, start))?
+                    } else {
+                        radix_number(&source[digits..at], radix).ok_or_else(|| {
+                            Fault::exception("SyntaxError", "A radix literal needs digits.").at(source, start)
+                        })?
+                    }
                 } else {
                     if ch == '0' && bytes.get(at + 1).is_some_and(u8::is_ascii_digit) {
                         return Err(Fault::new(
@@ -15487,3 +15528,7 @@ mod decimal_bigint_literal_tests;
 #[cfg(test)]
 #[path = "decimal_number_separator_tests.rs"]
 mod decimal_number_separator_tests;
+
+#[cfg(test)]
+#[path = "radix_number_separator_tests.rs"]
+mod radix_number_separator_tests;
