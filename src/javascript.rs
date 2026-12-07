@@ -5083,6 +5083,7 @@ pub struct Runtime {
     symbol_async_iterator: Option<usize>,
     symbol_to_string_tag: Option<usize>,
     symbol_species: Option<usize>,
+    symbol_match: Option<usize>,
     symbol_unscopables: Option<usize>,
     promises: promises::Arena,
     mutations: mutation_observers::Arena,
@@ -5252,6 +5253,7 @@ impl Runtime {
             symbol_async_iterator: None,
             symbol_to_string_tag: None,
             symbol_species: None,
+            symbol_match: None,
             symbol_unscopables: None,
             promises: promises::Arena::default(),
             mutations: mutation_observers::Arena::default(),
@@ -15366,6 +15368,10 @@ mod object_tag_output_tests;
 #[cfg(test)]
 #[path = "string_predicate_utf16_tests.rs"]
 mod string_predicate_utf16_tests;
+
+#[cfg(test)]
+#[path="string_predicate_protocol_tests.rs"]
+mod string_predicate_protocol_tests;
 
 #[path = "parse_float.rs"]
 mod parse_float;

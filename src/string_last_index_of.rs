@@ -99,8 +99,28 @@ impl Runtime {
 }
 
 impl Runtime {
-    /// Existing primitive-needle subset, with exact UTF-16 and checked numeric
-    /// positions. Object/RegExp needles await their separate IsRegExp protocol.
+    /// IsRegExp precedes search-string and position conversion. Match uses an
+    /// actual well-known symbol; a Proxy never inherits its target's brand.
+    fn string_predicate_is_regexp(&mut self, value: &Value, host: &mut dyn Host) -> Result<bool, Fault> {
+        if !matches!(value, Value::Object(_) | Value::Function(_) | Value::Host(_)) { return Ok(false); }
+        self.reject_foreign_window(value, host)?;
+        self.ensure_global_intrinsics("Symbol")?;
+        let key = self.symbol_match.ok_or_else(|| Fault::new("Symbol.match identity is unavailable."))?;
+        let marker = self.inhibit_transient_collection();
+        let result = (|| {
+            let receiver = self.copy_value(value)?;
+            let matcher = self.get_symbol_property(receiver, key, host)?;
+            if !matches!(matcher, Value::Undefined) { return Ok(matcher.truthy()); }
+            match value {
+                Value::Object(id) => Ok(self.object(*id)?.regexp.is_some()),
+                _ => Ok(false),
+            }
+        })();
+        self.restore_transient_marker(marker);
+        result
+    }
+
+    /// Exact UTF-16 predicates with observable conversion and checked scratch.
     pub(super) fn string_predicate_value(&mut self,receiver:&Value,method:&str,args:&[Value],host:&mut dyn Host)->Result<Value,Fault> {
         let input=match receiver {
             Value::String(s)=>Input::Scalar(s),Value::StringUnits(s)=>Input::Units(s),
@@ -110,11 +130,35 @@ impl Runtime {
         let mut owned=0usize;
         let result=(|| {
             let value=self.copy_value(args.first().unwrap_or(&Value::Undefined))?;
-            // Preserve the existing unsupported object-needle boundary. For a
-            // primitive IsRegExp is false, before the checked ToString below.
+            if self.string_predicate_is_regexp(&value,host)? {
+                return Err(Fault::exception("TypeError", "String search predicate does not accept a regular expression."));
+            }
+            let value=self.primitive_with_hint(value,true,host)?;
+            // Reject Symbols before admitting conversion work. Already owned
+            // strings need no allocating conversion; checked_value charges
+            // their existing payload exactly once. BigInt stores decimal text,
+            // so admit its full length before script_text allocates the copy.
             value.primitive()?;
-            let search=if value.is_string(){value}else{Value::String(value.script_text()?)};
-            let search=self.checked_value(search)?;
+            let search=match &value {
+                Value::String(_)|Value::StringUnits(_)=>self.checked_value(value)?,
+                // Number formatting has a fixed, bounded output. Charge its
+                // actual result rather than a speculative constant allowance.
+                Value::Number(_)=>self.checked_value(Value::String(value.script_text()?))?,
+                _=>{
+                    let bytes=match &value {
+                        Value::BigInt(text)=>text.len(),Value::Undefined=>9,
+                        Value::Null|Value::Bool(true)=>4,Value::Bool(false)=>5,
+                        _=>unreachable!(),
+                    };
+                    if bytes>self.limits.capacity.string_bytes {
+                        return Err(Fault::new(format!("String limit reached ({} KiB).",self.limits.capacity.string_bytes/1024)));
+                    }
+                    self.work_as(bytes,WorkKind::ConversionOutput)?;
+                    // Size and conversion work were admitted before allocation;
+                    // do not charge the same materialized output a second time.
+                    Value::String(value.script_text()?)
+                }
+            };
             let backing=match &search {
                 Value::String(s)=>s.capacity(),Value::StringUnits(s)=>s.capacity().checked_mul(2).ok_or_else(||Fault::new("String predicate capture size overflow."))?,_=>unreachable!(),
             };
