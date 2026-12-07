@@ -56,8 +56,8 @@ fn radix_number_separator_bigint_scope_never_publishes_a_rounded_number(){
 }
 
 #[test]
-fn radix_number_separator_invalid_unseparated_digit_controls_remain_separate(){
+fn radix_number_separator_invalid_unseparated_digits_keep_syntax_identity(){
  for source in ["0b12","0o78"]{
-  let mut work=MAX_REGEXP_WORK;let error=tokenize(source,&mut work).err().unwrap();assert!(error.exception.is_none()&&error.message.contains("Invalid or unsupported numeric literal"));
+  let mut work=MAX_REGEXP_WORK;let error=tokenize(source,&mut work).err().unwrap();assert!(matches!(error.exception.as_deref(),Some(Exception::Error("SyntaxError"))));
  }
 }
