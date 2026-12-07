@@ -77,10 +77,14 @@ fn string_split_conversion_fatal_effect_and_fresh_recovery(){
 
 #[test]
 fn string_split_conversion_bigint_size_and_workspace_refusal_recover(){
- let mut r=Runtime::for_capacity_test();let p=r.execute("var p={toString:function(){return huge;}};var huge=BigInt('9'.repeat(128));p;",&mut NoHost).unwrap();let cap=r.limits.capacity.string_bytes;r.limits.capacity.string_bytes=127;r.begin_job();let retained=r.value_bytes;
- let fault=r.string_split_protocol_value(Value::String("a".into()),&[p.clone(),Value::Number(0.0)],&mut NoHost).unwrap_err();assert!(fault.exception.is_none()&&fault.message.contains("String limit"),"{}",fault.message);assert_eq!(r.value_bytes,retained);clean(&r);
- r.limits.capacity.string_bytes=cap;r.begin_job();r.execute("p.toString=function(){return 'a';};",&mut NoHost).unwrap();let retained=r.value_bytes;let limit=r.limits.heap.retained_values;r.limits.heap.retained_values=retained;
- let fault=r.string_split_protocol_value(Value::String("a".into()),&[p,Value::Number(0.0)],&mut NoHost).unwrap_err();assert!(fault.message.contains("String split workspace limit"),"{}",fault.message);assert_eq!(r.value_bytes,retained);clean(&r);
+ fn setup()->(Runtime,Value){let mut r=Runtime::for_capacity_test();let p=r.execute("var p={toString:function(){return huge;}};var huge=BigInt('9'.repeat(128));p;",&mut NoHost).unwrap();(r,p)}
+ fn converted(r:&mut Runtime,p:Value)->Result<Value,Fault>{let marker=r.inhibit_transient_collection();let result=r.primitive_with_hint(p,true,&mut NoHost);r.restore_transient_marker(marker);result}
+ let (mut r,p)=setup();let (mut control,cp)=setup();let cap=r.limits.capacity.string_bytes;
+ r.limits.capacity.string_bytes=127;control.limits.capacity.string_bytes=127;r.begin_job();control.begin_job();let expected=converted(&mut control,cp.clone()).unwrap_err();
+ let fault=r.string_split_protocol_value(Value::String("a".into()),&[p.clone(),Value::Number(0.0)],&mut NoHost).unwrap_err();assert!(fault.exception.is_none()&&fault.message.contains("String limit"),"{}",fault.message);assert_eq!(fault.message,expected.message);assert_eq!(r.value_bytes,control.value_bytes,"Keep exactly the callback's own runtime bookkeeping, without split workspace");clean(&r);clean(&control);
+ for runtime in [&mut r,&mut control]{runtime.limits.capacity.string_bytes=cap;runtime.begin_job();runtime.execute("p.toString=function(){return 'a';};",&mut NoHost).unwrap();runtime.begin_job();}
+ assert!(matches!(converted(&mut control,cp).unwrap(),Value::String(s) if s=="a"));let limit=r.limits.heap.retained_values;r.limits.heap.retained_values=control.value_bytes;
+ let fault=r.string_split_protocol_value(Value::String("a".into()),&[p,Value::Number(0.0)],&mut NoHost).unwrap_err();assert!(fault.message.contains("String split workspace limit"),"{}",fault.message);assert_eq!(r.value_bytes,control.value_bytes,"Refund only operation-owned backing; preserve callback bookkeeping");clean(&r);clean(&control);
  r.limits.heap.retained_values=limit;r.begin_job();r.execute("if('a'.split(p).length!==2)throw 'size and workspace recovery';",&mut NoHost).unwrap();clean(&r);
 }
 
