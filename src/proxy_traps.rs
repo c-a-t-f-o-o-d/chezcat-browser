@@ -97,6 +97,18 @@ impl Runtime {
         Ok(())
     }
 
+    fn proxy_frozen_data_matches(&mut self,target:usize,key:&PropertyKey,value:&Value)->Result<bool,Fault>{
+        if let (PropertyKey::Symbol(_),StoredValue::DeferredNative(index))=(key,&self.stored_descriptor_property(target,key).unwrap().value){
+            let index=*index;
+            self.work(value.bytes())?;
+            return if let Value::Function(function)=value{self.deferred_native_identity_matches(index,*function)}else{Ok(false)};
+        }
+        self.proxy_materialize_descriptor(target,key)?;
+        let bytes=self.stored_descriptor_property(target,key).unwrap().value.bytes();
+        self.work(bytes.saturating_add(value.bytes()))?;
+        Ok(prototypes::same_value(self.stored_descriptor_property(target,key).unwrap().value.as_value()?,value))
+    }
+
     pub(super) fn proxy_get(
         &mut self,
         proxy: usize,
@@ -150,19 +162,7 @@ impl Runtime {
                 } else if property
                     .is_some_and(|property| property.getter.is_none() && !property.writable)
                 {
-                    runtime.proxy_materialize_descriptor(target, &key)?;
-                    let bytes = runtime
-                        .stored_descriptor_property(target, &key)
-                        .unwrap()
-                        .value
-                        .bytes();
-                    runtime.work(bytes.saturating_add(result.bytes()))?;
-                    let expected = runtime
-                        .stored_descriptor_property(target, &key)
-                        .unwrap()
-                        .value
-                        .as_value()?;
-                    if !prototypes::same_value(expected, &result) {
+                    if !runtime.proxy_frozen_data_matches(target, &key, &result)? {
                         return Err(Fault::exception(
                             "TypeError",
                             "Proxy get violates a frozen data property.",
@@ -219,19 +219,7 @@ impl Runtime {
                 if property.is_some_and(|property| {
                     property.accessor.is_none() && property.getter.is_none() && !property.writable
                 }) {
-                    runtime.proxy_materialize_descriptor(target, &key)?;
-                    let bytes = runtime
-                        .stored_descriptor_property(target, &key)
-                        .unwrap()
-                        .value
-                        .bytes();
-                    runtime.work(bytes.saturating_add(value.bytes()))?;
-                    let expected = runtime
-                        .stored_descriptor_property(target, &key)
-                        .unwrap()
-                        .value
-                        .as_value()?;
-                    if !prototypes::same_value(expected, value) {
+                    if !runtime.proxy_frozen_data_matches(target, &key, value)? {
                         return Err(Fault::exception(
                             "TypeError",
                             "Proxy set violates a frozen data property.",

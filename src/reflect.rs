@@ -395,6 +395,7 @@ impl Runtime {
         if self.objects[owner].proxy.is_some() {
             return self.proxy_get(owner, PropertyKey::Symbol(key), receiver, host);
         }
+        self.materialize_native_symbol(owner,key)?;
         let property = &self.objects[owner].symbol_properties[&key];
         if let Some(accessor) = property.accessor {
             let receiver = if accessor.get.is_some() {

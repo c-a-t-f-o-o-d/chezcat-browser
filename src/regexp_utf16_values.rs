@@ -542,6 +542,17 @@ impl Runtime {
                 super::prototypes::same_value(&current, &previous)
             };
             if !unchanged {
+                // This exact live own-data route moves the snapshot into the
+                // property. No author hook can intervene before the same Set.
+                // Accessors, proxies, hosts and deferred values keep their
+                // reservation across their real callback/copy boundaries.
+                if let Value::Object(id) = &receiver {
+                    let object = self.object(*id)?;
+                    if object.proxy.is_none() && !object.window_named_properties
+                        && object.properties.get("lastIndex").is_some_and(|p|p.writable && p.accessor.is_none() && p.getter.is_none() && matches!(p.value, StoredValue::Value(_))) {
+                        self.regexp_search_refund(&mut previous_owned)?;
+                    }
+                }
                 self.array_strict_native_set(&receiver, "lastIndex".into(), previous, host)?;
             } else { drop(previous); }
             self.regexp_search_refund(&mut previous_owned)?;
