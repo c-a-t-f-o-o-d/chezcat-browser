@@ -294,6 +294,9 @@ mod regexp_newtarget_tests;
 #[path = "regexp_test_protocol_tests.rs"]
 mod regexp_test_protocol_tests;
 #[cfg(test)]
+#[path = "regexp_last_index_tests.rs"]
+mod regexp_last_index_tests;
+#[cfg(test)]
 #[path = "regexp_flags_tests.rs"]
 mod regexp_flags_tests;
 #[cfg(test)]
@@ -6893,18 +6896,31 @@ impl Runtime {
 
 
     fn regexp_run(&mut self, id: usize, input: &[u16]) -> Result<Option<regexp::Match>, Fault> {
+        let index = self.get_property(id, "lastIndex")?;
+        index.primitive()?;
+        self.work(index.bytes())?;
+        self.regexp_run_at(id, input, index.script_number()?)
+    }
+
+    fn regexp_run_with_host(&mut self, id: usize, input: &[u16], host: &mut dyn Host) -> Result<Option<regexp::Match>, Fault> {
+        // RegExpBuiltinExec converts lastIndex even for nonstateful patterns.
+        // Author conversion can compile a new matcher or change its flags;
+        // capture that live state only after ToNumber has completed.
+        let index = self.get_property(id, "lastIndex")?;
+        let index = self.primitive_with_hint(index, false, host)?;
+        self.work(index.bytes())?;
+        self.regexp_run_at(id, input, index.script_number()?)
+    }
+
+    fn regexp_run_at(&mut self, id: usize, input: &[u16], number: f64) -> Result<Option<regexp::Match>, Fault> {
         let expression = self
             .object(id)?
             .regexp
             .clone()
             .ok_or_else(|| Fault::new("Expected a regexp object."))?;
-        let index = self.get_property(id, "lastIndex")?;
-        index.primitive()?;
-        self.work(index.bytes())?;
-        let number = index.script_number()?;
         let stateful = expression.flags.global || expression.flags.sticky;
         let start = if stateful && !number.is_nan() && number > 0.0 {
-            number.trunc() as usize
+            number.trunc().min(9_007_199_254_740_991.0) as usize
         } else {
             0
         };
