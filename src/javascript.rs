@@ -2320,6 +2320,25 @@ fn tokenize_interruptible(
                 } else { std::sync::Arc::from(&source[start..end]) };
                 TokenKind::BigInt(text)
             } else {
+                // Invalid decimal fractions/exponents with separators and an n
+                // suffix are syntax errors, not fatal unsupported-Number refusals.
+                let mut numeric_end = start + digits;
+                let mut has_separator = false;
+                while let Some(&byte) = bytes.get(numeric_end) {
+                    if !(byte.is_ascii_digit() || matches!(byte, b'_' | b'.' | b'e' | b'E')
+                        || (matches!(byte, b'+' | b'-') && numeric_end > start
+                            && matches!(bytes[numeric_end - 1], b'e' | b'E'))) { break; }
+                    if numeric_end >= next_deadline_check {
+                        check_interrupt(interrupt)?;
+                        check_compilation_deadline(deadline).map_err(|error| error.at(source, numeric_end))?;
+                        next_deadline_check = numeric_end + 65_536;
+                    }
+                    has_separator |= byte == b'_';
+                    numeric_end += 1;
+                }
+                if has_separator && bytes.get(numeric_end) == Some(&b'n') {
+                    return Err(Fault::exception("SyntaxError", "A decimal BigInt literal cannot have a fraction or exponent.").at(source, start));
+                }
                 let value = if tail.starts_with("0x")
                     || tail.starts_with("0X")
                     || tail.starts_with("0b")
