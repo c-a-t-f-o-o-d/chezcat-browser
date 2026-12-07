@@ -367,8 +367,13 @@ impl Runtime {
                 Self::require_property_receiver(&this)?;
                 let primitive = self.primitive_with_hint(this, true, host)?;
                 self.work(primitive.bytes())?;
-                let text = primitive.script_text()?;
-                self.new_string_iterator(text).map(Value::Object)
+                match primitive {
+                    Value::StringUnits(units) => self.new_raw_string_iterator(units).map(Value::Object),
+                    value => {
+                        let text = value.script_text()?;
+                        self.new_string_iterator(text).map(Value::Object)
+                    }
+                }
             }
         })();
         self.call_depth -= 1;

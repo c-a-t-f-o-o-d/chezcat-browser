@@ -210,12 +210,26 @@ enum IteratorSource {
     Function(usize),
     IndexedHost { handle: u32, owner: u32 },
 }
+// Preserve scalar storage and its byte cursor; raw strings use a code-unit
+// cursor so unmatched surrogates never pass through lossy scalar conversion.
+enum StringIteratorText {
+    Scalar(String),
+    Units(Vec<u16>),
+}
+impl StringIteratorText {
+    fn bytes(&self) -> usize {
+        match self {
+            Self::Scalar(text) => text.len(),
+            Self::Units(units) => units.len().saturating_mul(2),
+        }
+    }
+}
 pub(super) struct IteratorData {
     pub family: Family,
     source: Option<IteratorSource>,
     next: usize,
     mode: Mode,
-    text: Option<String>,
+    text: Option<StringIteratorText>,
 }
 impl IteratorData {
     pub(super) fn reachability_edges(&self, add: &mut impl FnMut(super::function_reachability::Edge)) {
@@ -656,15 +670,24 @@ impl Runtime {
     }
 
     pub(super) fn new_string_iterator(&mut self, text: String) -> Result<usize, Fault> {
-        if text.len() > self.limits.capacity.string_bytes {
+        self.new_string_iterator_text(StringIteratorText::Scalar(text))
+    }
+
+    pub(super) fn new_raw_string_iterator(&mut self, units: Vec<u16>) -> Result<usize, Fault> {
+        self.new_string_iterator_text(StringIteratorText::Units(units))
+    }
+
+    fn new_string_iterator_text(&mut self, text: StringIteratorText) -> Result<usize, Fault> {
+        let bytes = text.bytes();
+        if bytes > self.limits.capacity.string_bytes {
             return Err(Fault::new(format!("String limit reached ({} KiB).", self.limits.capacity.string_bytes / 1024)));
         }
-        if self.value_bytes.saturating_add(text.len()) > self.limits.heap.retained_values {
+        if self.value_bytes.saturating_add(bytes) > self.limits.heap.retained_values {
             return Err(Fault::new(format!("Retained value limit reached ({} bytes).", self.limits.heap.retained_values)));
         }
-        self.work(text.len())?;
+        self.work(bytes)?;
         let id = self.new_object(None)?;
-        self.value_bytes += text.len();
+        self.value_bytes += bytes;
         self.objects[id].iterator = Some(IteratorData {
             family: Family::String,
             source: None,
@@ -696,15 +719,38 @@ impl Runtime {
             let Some(text) = &iterator.text else {
                 return Ok(None);
             };
-            let Some(ch) = text[next..].chars().next() else {
-                let bytes = text.len();
+            // Compute one scalar or one unmatched unit before charging output.
+            // No author callback runs between inspection and cursor publication.
+            let item = match text {
+                StringIteratorText::Scalar(text) =>
+                    text[next..].chars().next().map(|ch| (Some(ch), 0, ch.len_utf8(), ch.len_utf8())),
+                StringIteratorText::Units(units) => units.get(next).map(|&first| {
+                    if (0xd800..=0xdbff).contains(&first) {
+                        if let Some(&second) = units.get(next + 1) {
+                            if (0xdc00..=0xdfff).contains(&second) {
+                                let point = 0x10000 + ((first as u32 - 0xd800) << 10)
+                                    + (second as u32 - 0xdc00);
+                                return (char::from_u32(point), 0, 2, 4);
+                            }
+                        }
+                    }
+                    let scalar = char::from_u32(first as u32);
+                    let bytes = scalar.map_or(2, char::len_utf8);
+                    (scalar, first, 1, bytes)
+                }),
+            };
+            let Some((scalar, unit, advance, bytes)) = item else {
+                let bytes = text.bytes();
                 self.objects[id].iterator.as_mut().unwrap().text = None;
                 self.value_bytes -= bytes;
                 return Ok(None);
             };
-            self.work(ch.len_utf8())?;
-            self.objects[id].iterator.as_mut().unwrap().next += ch.len_utf8();
-            return Ok(Some(Value::String(ch.to_string())));
+            self.work(bytes)?;
+            self.objects[id].iterator.as_mut().unwrap().next += advance;
+            return Ok(Some(match scalar {
+                Some(ch) => Value::String(ch.to_string()),
+                None => Value::StringUnits(vec![unit]),
+            }));
         }
         let Some(source) = source else {
             return Ok(None);
@@ -949,12 +995,33 @@ impl Runtime {
                         "Iterator next has an incompatible receiver.",
                     ));
                 }
+                let string_cursor = (family == Family::String)
+                    .then(|| self.objects[id].iterator.as_ref().unwrap().next);
                 let value = self.next_native_iterator(id, host)?;
-                let result = self.new_object(None)?;
-                let done = value.is_none();
-                self.set_property(result, "value".into(), value.unwrap_or(Value::Undefined))?;
-                self.set_property(result, "done".into(), Value::Bool(done))?;
-                Ok(Value::Object(result))
+                let yielded = value.is_some();
+                // The result is unpublished and has no callbacks. Snapshot
+                // after stepping so an exhausted string's refund stays final.
+                let publication = string_cursor.map(|_| (self.objects.len(), self.properties, self.value_bytes));
+                let result = (|| {
+                    let result = self.new_object(None)?;
+                    let done = value.is_none();
+                    self.set_property(result, "value".into(), value.unwrap_or(Value::Undefined))?;
+                    self.set_property(result, "done".into(), Value::Bool(done))?;
+                    Ok(Value::Object(result))
+                })();
+                // Publishing a fresh result has no author hooks. A refusal
+                // must not consume a String item that was never delivered.
+                if result.is_err() {
+                    if let Some((objects, properties, bytes)) = publication {
+                        self.objects.truncate(objects);
+                        self.properties = properties;
+                        self.value_bytes = bytes;
+                        if yielded {
+                            self.objects[id].iterator.as_mut().unwrap().next = string_cursor.unwrap();
+                        }
+                    }
+                }
+                result
             }
             Op::Method(kind, method) => {
                 if kind.is_weak() {
@@ -1297,3 +1364,7 @@ mod array_iterator_primitive_tests;
 #[cfg(test)]
 #[path = "array_iterator_function_tests.rs"]
 mod array_iterator_function_tests;
+
+#[cfg(test)]
+#[path = "raw_string_iterator_tests.rs"]
+mod raw_string_iterator_tests;
