@@ -3693,7 +3693,7 @@ impl Runtime {
                 }
                 if method=="replace" { return self.string_replace_protocol_value(this,args,host); }
                 if method=="replaceAll" { return self.string_replace_all_protocol_value(this,args,host); }
-                if matches!(method,"concat"|"padStart"|"padEnd"|"repeat"|"charAt"|"charCodeAt"|"codePointAt"|"at") {
+                if matches!(method,"concat"|"padStart"|"padEnd"|"repeat"|"charAt"|"charCodeAt"|"codePointAt"|"at"|"slice"|"substring"|"substr") {
                     return self.string_captured_receiver_value(this,method,args,host);
                 }
                 let this = if matches!(method, "toString" | "valueOf") {
