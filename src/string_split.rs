@@ -1,4 +1,4 @@
-//! Exact UTF-16 string splitting for primitive separators and native RegExp.
+//! Exact UTF-16 string splitting with ordered separator conversion and native RegExp.
 use super::{int32, regexp, Fault, Host, Runtime, Value, WorkKind};
 
 impl Runtime {
@@ -90,18 +90,35 @@ impl Runtime {
             let separator = args.first().unwrap_or(&Value::Undefined);
             snapshot = match separator { Value::Object(id) => self.object(*id)?.regexp.clone(), _ => None };
             let expression = snapshot.as_ref();
-            if expression.is_none() && !matches!(separator, Value::Symbol(_)) { separator.primitive()?; }
             let limit_value = args.get(1).unwrap_or(&Value::Undefined);
             let limit = if matches!(limit_value, Value::Undefined) { u32::MAX as usize }
                 else { int32(self.binary_number(limit_value, host)?) as u32 as usize };
-            // The admitted primitive-separator fallback performs ToString after
+            // The ordinary-separator fallback performs ToString after
             // ToUint32 even when the limit is zero. In particular a Symbol
             // separator still throws, while a limit conversion abrupt wins.
             let converted_separator;
             let separator_text = if expression.is_none() && !separator.is_string() {
-                converted_separator = self.checked_value(Value::String(separator.script_text()?))?;
-                let Value::String(text) = &converted_separator else { unreachable!() };
-                self.split_charge(text.capacity(), &mut owned)?;
+                converted_separator = if let Value::BigInt(text) = separator {
+                    // This borrowed primitive already owns its decimal digits.
+                    // Admit the one output before allocating, without cloning
+                    // an intermediate BigInt or charging redundant input work.
+                    if text.len() > self.limits.capacity.string_bytes {
+                        return Err(self.string_limit_fault());
+                    }
+                    self.work_as(text.len(), WorkKind::ConversionOutput)?;
+                    Value::String(separator.script_text()?)
+                } else {
+                    let value = self.copy_value(separator)?;
+                    let primitive = self.primitive_with_hint(value, true, host)?;
+                    self.string_primitive_text(primitive)?
+                };
+                let bytes = match &converted_separator {
+                    Value::String(text) => text.capacity(),
+                    Value::StringUnits(units) => units.capacity().checked_mul(2)
+                        .ok_or_else(|| Fault::new("String split separator backing overflow."))?,
+                    _ => unreachable!(),
+                };
+                self.split_charge(bytes, &mut owned)?;
                 &converted_separator
             } else { separator };
             let mut pieces = Vec::new();
@@ -253,15 +270,15 @@ if('a\ud800b'.split(/(\ud800)/u,2).length!==2)throw 'capture limit';
         assert_eq!(runtime.execute(r"'a\ud800b'.split('').length===3?'ok':'bad'",&mut NoHost).unwrap().to_text(),"ok");
     }
     #[test]
-    fn utf16_string_split_primitive_conversion_and_unsupported_protocols_stay_explicit(){
+    fn utf16_string_split_primitive_and_ordinary_conversion(){
         succeeds(r#"
 if('anullb'.split(null).join('|')!=='a|b'||'atrueb'.split(true).join('|')!=='a|b'||'a12b'.split(12).join('|')!=='a|b')throw 'primitive separator';
 if('a,b,c'.split(',',4294967298).join('|')!=='a|b'||'a,b'.split(',',NaN).length!==0)throw 'uint32 conversion';
 var caught=null;try{'abc'.split(Symbol('x'));}catch(e){caught=e;}if(!(caught instanceof TypeError))throw 'symbol separator';
 'ok';
 "#);
-        let mut runtime=Runtime::for_test();let error=runtime.execute("'a'.split({toString:function(){return 'a';}})",&mut NoHost).unwrap_err();
-        assert!(error.contains("Implicit object conversion is not implemented."),"{error}");
+        let mut runtime=Runtime::for_test();
+        assert_eq!(runtime.execute("'a'.split({toString:function(){return 'a';}}).length;",&mut NoHost).unwrap().to_text(),"2");
         assert_eq!(runtime.execute(r"'\ud800'.split('').length===1?'ok':'bad'",&mut NoHost).unwrap().to_text(),"ok");
     }
 
