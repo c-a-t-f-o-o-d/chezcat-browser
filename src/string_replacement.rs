@@ -224,10 +224,7 @@ impl Runtime {
     fn replacement_value(&mut self, value: Value, host: &mut dyn Host) -> Result<Value, Fault> {
         let value = self.primitive_with_hint(value, true, host)?;
         self.work(value.bytes())?;
-        match value {
-            Value::String(_) | Value::StringUnits(_) => self.checked_value(value),
-            _ => self.checked_value(Value::String(value.script_text()?)),
-        }
+        self.string_primitive_text(value)
     }
 
     fn replacement_units(&mut self, value: Value, host: &mut dyn Host) -> Result<Vec<u16>, Fault> {
@@ -749,4 +746,38 @@ if(!caught||reads!==1||order!=='')throw 'flags read before receiver';
             .unwrap_err();
         assert!(error.contains("call limit"), "{error}");
     }
+    #[test]
+    fn replacement_bigint_conversion_single_output_and_refusal_admission() {
+        for allowance in [256, 255] {
+            let mut runtime=Runtime::for_capacity_test();runtime.begin_job();runtime.copy_bytes=allowance;
+            let value=Value::BigInt("9".repeat(128).into());
+            let result=runtime.replacement_value(value,&mut NoHost);
+            if allowance==256 {
+                assert!(matches!(result.unwrap(),Value::String(s) if s=="9".repeat(128)));
+                assert_eq!(runtime.copy_bytes,0);
+            } else {
+                let fault=result.unwrap_err();assert!(fault.exception.is_none()&&fault.message.contains("String/copy work limit"));
+                let report=runtime.work_attribution.failure_report().unwrap();assert!(report.contains("First rejected: category=conversion-output; requested=128;"),"{report}");
+            }
+            assert!(runtime.transient_registration_is_empty());assert_eq!(runtime.call_depth,0);
+            runtime.begin_job();assert!(matches!(runtime.replacement_value(Value::BigInt("12".into()),&mut NoHost).unwrap(),Value::String(s) if s=="12"));
+        }
+        let mut runtime=Runtime::for_capacity_test();runtime.limits.capacity.string_bytes=127;runtime.begin_job();runtime.copy_bytes=128;
+        let fault=runtime.replacement_value(Value::BigInt("9".repeat(128).into()),&mut NoHost).unwrap_err();assert!(fault.exception.is_none()&&fault.message.contains("String limit"),"{}",fault.message);assert_eq!(runtime.copy_bytes,0);assert!(runtime.work_attribution.failure_report().is_none(),"Size refusal precedes any output-work request");
+    }
+
+    #[test]
+    fn replacement_bigint_conversion_actual_receiver_pattern_template_and_callback() {
+        succeeds(r#"
+if(String.prototype.replace.call(12n,'1','x')!=='x2')throw 'bigint receiver';
+if('a12b'.replace(12n,'x')!=='axb'||'1212'.replaceAll(12n,7n)!=='77')throw 'bigint pattern';
+if('abc'.replace('b',12n)!=='a12c'||'aba'.replaceAll('a',12n)!=='12b12')throw 'bigint template';
+if('abc'.replace('b',function(){return 12n;})!=='a12c'||'aba'.replaceAll('a',function(){return 12n;})!=='12b12')throw 'bigint callback';
+var trace='',receiver={toString:function(){trace+='s';return 12n;}},pattern={toString:function(){trace+='p';return 1n;}},replacement={toString:function(){trace+='r';return 7n;}};
+if(String.prototype.replace.call(receiver,pattern,replacement)!=='72'||trace!=='spr')throw 'ordered bigint conversions';
+if('a\ud800b'.replace('a',12n)!=='12\ud800b')throw 'raw neighbor';
+'ok';
+"#);
+    }
+
 }
