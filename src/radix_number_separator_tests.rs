@@ -29,7 +29,7 @@ fn radix_number_separator_source_strict_sloppy_functions_and_string_grammar(){
 }
 #[test]
 fn radix_number_separator_invalid_forms_are_syntax_errors_before_prefix_effects(){
- let invalid=["0x_A0","0b_1","0o_7","0xA_","0b1_","0o7_","0xA__B","0b1__0","0o7__0","0b1_2","0o7_8","0xA_G","0xA_Bz",r"0xA_B\u0061","0xA_Bnn","0b1_0n2",r"0o7_7n\u0061","0xA_Bn\u{200c}"];
+ let invalid=["0x_A0","0b_1","0o_7","0xA_","0b1_","0o7_","0xA__B","0b1__0","0o7__0","0b1_2","0o7_8","0b12_0","0o78_0","0b2_0","0o8_0","0xAg_B","0b1z_0","0xA_G","0xA_Bz",r"0xA_B\u0061","0xA_Bnn","0b1_0n2",r"0o7_7n\u0061","0xA_Bn\u{200c}"];
  let mut r=Runtime::for_capacity_test();r.execute("var marker=0;",&mut NoHost).unwrap();
  for source in invalid {
   let input=format!("marker=1;var value={source};");assert!(r.execute(&input,&mut NoHost).is_err(),"{source}");clean(&r);r.execute("if(marker!==0)throw 'prefix executed';",&mut NoHost).unwrap();
@@ -53,4 +53,11 @@ fn radix_number_separator_bigint_scope_never_publishes_a_rounded_number(){
   assert!(r.execute(&format!("marker=1;var value={source};"),&mut NoHost).is_err());clean(&r);r.execute("if(marker!==0)throw 'unsupported BigInt prefix';",&mut NoHost).unwrap();
  }
  r.execute("if(0xA_B!==171||1_000n!==1000n)throw 'fresh numeric recovery';",&mut NoHost).unwrap();clean(&r);
+}
+
+#[test]
+fn radix_number_separator_invalid_unseparated_digit_controls_remain_separate(){
+ for source in ["0b12","0o78"]{
+  let mut work=MAX_REGEXP_WORK;let error=tokenize(source,&mut work).err().unwrap();assert!(error.exception.is_none()&&error.message.contains("Invalid or unsupported numeric literal"));
+ }
 }

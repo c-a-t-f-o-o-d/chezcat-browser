@@ -2412,6 +2412,22 @@ fn tokenize_interruptible(
                         } else { radix_digits += 1; }
                         at += 1;
                     }
+                    // A bad radix digit/letter before an underscore is also a
+                    // separated malformed token. Keep the old unseparated path.
+                    if !has_separator {
+                        let mut suffix = at;
+                        while bytes.get(suffix).is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_') {
+                            if suffix >= next_deadline_check {
+                                check_interrupt(interrupt)?;
+                                check_compilation_deadline(deadline).map_err(|error| error.at(source, suffix))?;
+                                next_deadline_check = suffix + 65_536;
+                            }
+                            if bytes[suffix] == b'_' {
+                                return Err(Fault::exception("SyntaxError", "Invalid digit before a radix numeric separator.").at(source, suffix));
+                            }
+                            suffix += 1;
+                        }
+                    }
                     if has_separator {
                         if invalid_radix_separator || radix_digits == 0 {
                             return Err(Fault::exception("SyntaxError", "A numeric separator must occur between valid radix digits.").at(source, start));
