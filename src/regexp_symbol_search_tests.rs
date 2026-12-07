@@ -110,8 +110,10 @@ fn regexp_symbol_search_restoration_revalidates_distinct_native_result(){
 }
 #[test]
 fn regexp_symbol_search_plain_data_restore_transfers_saved_backing(){
- let mut r=runtime();let rx=r.execute("var payload='q'.repeat(32768),published='',result={index:4},rx={lastIndex:'p'.repeat(32768),exec:function(){published=payload;return result}};rx;",&mut NoHost).unwrap();r.begin_job();let baseline=r.value_bytes;let limit=r.limits.heap.retained_values;r.limits.heap.retained_values=baseline+40960;
+ for receiver in ["{}", "function(){}"] {
+ let mut r=runtime();let rx=r.execute(&format!("var payload='q'.repeat(32768),published='',result={{index:4}},rx={receiver};rx.lastIndex='p'.repeat(32768);rx.exec=function(){{published=payload;return result}};rx.exec();published='';rx;"),&mut NoHost).unwrap();r.begin_job();let baseline=r.value_bytes;let limit=r.limits.heap.retained_values;r.limits.heap.retained_values=baseline+40960;
  assert!(matches!(r.regexp_symbol_search(rx,&[Value::String("a".into())],&mut NoHost).unwrap(),Value::Number(n) if n==4.0));assert_eq!(r.value_bytes,baseline+32768);clean(&r);r.limits.heap.retained_values=limit;r.begin_job();r.execute("if(rx.lastIndex.length!==32768||rx.lastIndex[0]!=='p'||published!==payload)throw 'ordinary restoration transfer';if('ba'.search(/a/)!==1)throw 'data transfer recovery';",&mut NoHost).unwrap();clean(&r);
+ }
 }
 #[test]
 fn regexp_symbol_search_deferred_first_reflect_observation_and_foreign_descriptor(){

@@ -546,8 +546,8 @@ impl Runtime {
                 // property. No author hook can intervene before the same Set.
                 // Accessors, proxies, hosts and deferred values keep their
                 // reservation across their real callback/copy boundaries.
-                if let Value::Object(id) = &receiver {
-                    let object = self.object(*id)?;
+                if let Some(ordinary) = Ordinary::from_value(&receiver) {
+                    let object = self.object(self.ordinary_id(ordinary)?)?;
                     if object.proxy.is_none() && !object.window_named_properties
                         && object.properties.get("lastIndex").is_some_and(|p|p.writable && p.accessor.is_none() && p.getter.is_none() && matches!(p.value, StoredValue::Value(_))) {
                         self.regexp_search_refund(&mut previous_owned)?;
