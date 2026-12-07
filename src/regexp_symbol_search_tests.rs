@@ -1,0 +1,94 @@
+//! Original generic native search protocol ordering and restoration witnesses.
+use super::*;
+struct NoHost;
+impl Host for NoHost {
+ fn get(&mut self,_:u32,_:&str)->Result<Value,String>{panic!("unexpected native read")}
+ fn set(&mut self,_:u32,_:&str,_:Value)->Result<(),String>{panic!("unexpected native write")}
+ fn call(&mut self,_:u32,_:&str,_:&[Value])->Result<Value,String>{panic!("unexpected native call")}
+}
+fn runtime()->Runtime{let mut r=Runtime::for_capacity_test();r.execute("Array;RegExp;Symbol;",&mut NoHost).unwrap();r.begin_job();r}
+fn clean(r:&Runtime){assert!(r.transient_registration_is_empty());assert_eq!(r.call_depth,0);assert_eq!(r.active_realm,None);assert_eq!(r.native_access_caller,None);}
+#[test]
+fn regexp_symbol_search_descriptors_native_utf16_and_string_dispatch(){
+ let mut r=runtime();r.execute(r#"
+var search=RegExp.prototype[Symbol.search],desc=Object.getOwnPropertyDescriptor(RegExp.prototype,Symbol.search);
+if(typeof search!=='function'||search.name!=='[Symbol.search]'||search.length!==1||!desc.writable||desc.enumerable||!desc.configurable)throw 'intrinsic descriptor';
+var re=/a/dg;re.lastIndex=17;if(search.call(re,'😀\ud800a')!==3||re.lastIndex!==17)throw 'raw native position and restore';
+if('ba'.search(re)!==1||re.lastIndex!==17)throw 'string dispatch';
+if('b'.search(re)!==-1||re.lastIndex!==17)throw 'native failure restore';
+re=/a/y;re.lastIndex=1;if(search.call(re,'ba')!==-1||re.lastIndex!==1)throw 'sticky starts zero';
+var seen=0;re.exec=function(s){seen++;return {index:'custom'}};if('x'.search(re)!=='custom'||seen!==1||re.lastIndex!==1)throw 'actual override';
+"#,&mut NoHost).unwrap();clean(&r);
+}
+#[test]
+fn regexp_symbol_search_generic_order_proxy_function_and_uncoerced_index(){
+ let mut r=runtime();r.execute(r#"
+var search=RegExp.prototype[Symbol.search],seen='',last=7,token={};
+var result={get index(){seen+='I';if(last!==7)throw 'index before restore';return token}},rx={};
+Object.defineProperty(rx,'lastIndex',{get:function(){seen+='L';return last},set:function(v){seen+='S'+v;last=v}});
+Object.defineProperty(rx,'exec',{get:function(){seen+='E';return function(s){seen+='C';if(this!==rx||s!=='ab'||last!==0)throw 'actual exec';last=4;return result}}});
+var input={toString:function(){seen+='T';return 'ab'}};if(search.call(rx,input)!==token||seen!=='TLS0ECLS7I')throw seen;
+function f(){};f.lastIndex=2;f.exec=function(s){if(this!==f||s!=='undefined')throw 'function call';return {index:12}};if(search.call(f)!==12||f.lastIndex!==2)throw 'function receiver';
+var trace='',target={lastIndex:5,exec:function(){this.lastIndex=8;return {index:3}}};var p=new Proxy(target,{get:function(t,k,r){trace+='G'+k+';';return Reflect.get(t,k,r)},set:function(t,k,v,r){trace+='S'+k+':'+v+';';return Reflect.set(t,k,v,r)}});
+if(search.call(p,'a')!==3||target.lastIndex!==5||trace!=='GlastIndex;SlastIndex:0;Gexec;SlastIndex:8;GlastIndex;SlastIndex:5;')throw trace;
+"#,&mut NoHost).unwrap();clean(&r);
+}
+#[test]
+fn regexp_symbol_search_same_value_nan_signed_zero_and_object_identity(){
+ let mut r=runtime();r.execute(r#"
+var search=RegExp.prototype[Symbol.search];
+for(var previous of [0,-0,NaN,undefined,'0',{},2n]){var last=previous,sets=[],rx={exec:function(){last=previous;return null}};Object.defineProperty(rx,'lastIndex',{get:function(){return last},set:function(v){sets.push(v);last=v}});if(search.call(rx,'x')!==-1||!Object.is(last,previous)||sets.length!==(Object.is(previous,0)?0:1))throw 'SameValue unchanged';
+rx.exec=function(){last=8;return {index:0}};sets=[];if(search.call(rx,'x')!==0||!Object.is(last,previous)||sets.length!==(Object.is(previous,0)?1:2))throw 'SameValue restore';}
+"#,&mut NoHost).unwrap();clean(&r);
+}
+#[test]
+fn regexp_symbol_search_abrupt_paths_do_not_speculatively_restore(){
+ let mut r=runtime();r.execute(r#"
+var search=RegExp.prototype[Symbol.search],marker={},reads=0,rx={lastIndex:5,exec:function(){this.lastIndex=9;throw marker}};
+try{search.call(rx,'a');throw 'missing exec throw'}catch(e){if(e!==marker)throw e}if(rx.lastIndex!==9)throw 'exec abrupt restored';
+rx={get lastIndex(){reads++;return 0},exec:function(){return 7}};var caught=false;try{search.call(rx,'a')}catch(e){caught=e instanceof TypeError}if(!caught||reads!==1)throw 'invalid result before second Get';
+rx={lastIndex:5,exec:function(){throw 'must not execute'}};Object.defineProperty(rx,'lastIndex',{writable:false});caught=false;try{search.call(rx,'a')}catch(e){caught=e instanceof TypeError}if(!caught)throw 'strict reset';
+var last=5,calls=0;rx={exec:function(){calls++;last=9;return {get index(){throw 'must not Get index'}}}};Object.defineProperty(rx,'lastIndex',{get:function(){return last},set:function(v){if(v===5)throw marker;last=v}});try{search.call(rx,'a');throw 'missing restore throw'}catch(e){if(e!==marker)throw e}if(calls!==1||last!==9)throw 'restore abrupt';
+reads=0;rx={get lastIndex(){reads++;throw 'must not Get lastIndex'}};try{search.call(rx,{toString:function(){throw marker}});throw 'missing conversion throw'}catch(e){if(e!==marker)throw e}if(reads)throw 'conversion order';
+var converted=0;for(var value of [null,undefined,1,'x',true,Symbol()]){caught=false;try{search.call(value,{toString:function(){converted++;return 'a'}})}catch(e){caught=e instanceof TypeError}if(!caught||converted)throw 'initial receiver check';}
+"#,&mut NoHost).unwrap();clean(&r);
+}
+#[test]
+fn regexp_symbol_search_noncallable_exec_fallback_and_abrupt_index(){
+ let mut r=runtime();r.execute(r#"
+var search=RegExp.prototype[Symbol.search],re=/a/g;re.exec=17;re.lastIndex=6;if(search.call(re,'ba')!==1||re.lastIndex!==6)throw 'internal matcher fallback';
+var rx={lastIndex:6,exec:17},caught=false;try{search.call(rx,'a')}catch(e){caught=e instanceof TypeError}if(!caught||rx.lastIndex!==0)throw 'impostor reset then fallback';
+var marker={};rx={lastIndex:5,exec:function(){this.lastIndex=9;return {get index(){if(rx.lastIndex!==5)throw 'late restore';throw marker}}}};try{search.call(rx,'a');throw 'missing index throw'}catch(e){if(e!==marker)throw e}if(rx.lastIndex!==5)throw 'index after restore';
+rx={lastIndex:0,exec:function(){return function(){}}};if(search.call(rx,'a')!==undefined)throw 'function result is object';
+"#,&mut NoHost).unwrap();clean(&r);
+}
+#[test]
+fn regexp_symbol_search_actual_callee_error_realm_and_caller_recovery(){
+ let mut r=runtime();let realm=r.allocate_intrinsic_realm().unwrap();for name in ["RegExp","TypeError"]{let value=r.with_intrinsic_realm(Some(realm),|r|r.binding_value(r.global_environment,name)).unwrap();r.define_global(&format!("Child{name}"),value).unwrap();}
+ r.execute("var child=ChildRegExp.prototype[Symbol.search],caught;try{child.call(null,'a')}catch(e){caught=e}if(!(caught instanceof ChildTypeError)||caught instanceof TypeError)throw 'child receiver error';try{child.call({lastIndex:0,exec:function(){return 1}},'a')}catch(e){caught=e}if(!(caught instanceof ChildTypeError))throw 'child exec result error';if('ba'.search(/a/)!==1)throw 'caller recovery';",&mut NoHost).unwrap();clean(&r);
+}
+struct Native{allowed:bool}
+impl Host for Native{
+ fn owns_property(&self,_:u32,_:&str)->bool{false}
+ fn native_access_owner(&self,_:u32)->Option<u32>{Some(77)}
+ fn validate_window_access(&self,_:Option<u32>,owner:u32)->Result<(),String>{assert_eq!(owner,77);if self.allowed{Ok(())}else{Err("search Window access denied".into())}}
+ fn get(&mut self,_:u32,_:&str)->Result<Value,String>{panic!("ordinary Window Get must stay in VM")}
+ fn set(&mut self,_:u32,_:&str,_:Value)->Result<(),String>{panic!("ordinary Window Set must stay in VM")}
+ fn call(&mut self,id:u32,name:&str,_:&[Value])->Result<Value,String>{assert_eq!((id,name),(1234,"revoke"));self.allowed=false;Ok(Value::Undefined)}
+}
+#[test]
+fn regexp_symbol_search_window_revalidates_each_observable_boundary(){
+ for stage in ["conversion","previous","execGet","execCall","current"]{
+ let mut r=runtime();r.define_global("native",Value::Host(1234)).unwrap();r.bind_browser_global(1234).unwrap();r.define_host_function("revoke",1234,"revoke").unwrap();let mut h=Native{allowed:true};
+ r.execute(&format!(r#"var stage='{stage}',last=7,seen='',gets=0,revoking=true,input={{toString:function(){{seen+='T';if(revoking&&stage==='conversion')revoke();return 'a'}}}};
+ Object.defineProperty(native,'lastIndex',{{configurable:true,get:function(){{seen+='L';gets++;if(revoking&&(stage==='previous'&&gets===1||stage==='current'&&gets===2))revoke();return last}},set:function(v){{seen+='S';last=v}}}});
+ Object.defineProperty(native,'exec',{{configurable:true,get:function(){{seen+='E';if(revoking&&stage==='execGet')revoke();return function(){{seen+='C';last=9;if(revoking&&stage==='execCall')revoke();return {{index:4}}}}}}}});"#),&mut h).unwrap();let input=r.binding_value(r.global_environment,"input").unwrap();r.begin_job();let error=r.regexp_symbol_search(Value::Host(1234),&[input],&mut h).unwrap_err();assert!(error.exception.is_none()&&error.message.contains("search Window access denied"),"{stage}: {}",error.message);clean(&r);h.allowed=true;r.begin_job();
+ let expected=match stage{"conversion"=>"T","previous"=>"TL","execGet"=>"TLSE","execCall"=>"TLSEC",_=>"TLSECL"};r.execute(&format!("if(seen!=='{expected}')throw seen;revoking=false;last=7;seen='';gets=0;"),&mut h).unwrap();let input=r.binding_value(r.global_environment,"input").unwrap();assert!(matches!(r.regexp_symbol_search(Value::Host(1234),&[input],&mut h).unwrap(),Value::Number(n) if n==4.0));r.execute("if(last!==7||seen!=='TLSECLS')throw 'fresh Window recovery';",&mut h).unwrap();clean(&r);
+ }
+}
+#[test]
+fn regexp_symbol_search_owned_snapshot_refusal_refunds_and_recovers(){
+ let mut r=runtime();let rx=r.execute("var gets=0,calls=0,rx={get lastIndex(){gets++;return 0},exec:function(){calls++;return null}};rx;",&mut NoHost).unwrap();r.begin_job();let baseline=r.value_bytes;let limit=r.limits.heap.retained_values;r.limits.heap.retained_values=baseline+8191;
+ for _ in 0..16{r.begin_job();let error=r.regexp_symbol_search(rx.clone(),&[Value::String("a".repeat(8192))],&mut NoHost).unwrap_err();assert!(error.exception.is_none()&&error.message.contains("RegExp input workspace limit"),"{}",error.message);assert_eq!(r.value_bytes,baseline);clean(&r);}
+ r.limits.heap.retained_values=limit;r.begin_job();r.execute("if(gets||calls)throw 'refused snapshot executed Get';if(RegExp.prototype[Symbol.search].call(rx,'a')!==-1||calls!==1||gets!==2)throw 'snapshot recovery';",&mut NoHost).unwrap();clean(&r);
+}

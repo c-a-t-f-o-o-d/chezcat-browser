@@ -489,6 +489,61 @@ impl Runtime {
         self.value_bytes=next;*owned=total;Ok(())
     }
 
+    // ECMA-262 RegExp.prototype[@@search]. Each callback boundary precedes
+    // another checked Get/Set/Call; restoration is only on normal exec return.
+    pub(super) fn regexp_symbol_search(&mut self, receiver: Value, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
+        if !matches!(receiver, Value::Object(_) | Value::Function(_) | Value::Host(_)) {
+            return Err(Fault::exception("TypeError", "RegExp search requires an object receiver."));
+        }
+        self.reject_foreign_window(&receiver, host)?;
+        let marker = self.inhibit_transient_collection();
+        let mut owned = 0usize;
+        let result = (|| {
+            let input = self.copy_value(args.first().unwrap_or(&Value::Undefined))?;
+            let input = self.primitive_with_hint(input, true, host)?;
+            let input = self.regexp_capture_primitive(input, &mut owned)?;
+            self.reject_foreign_window(&receiver, host)?;
+            let previous = self.read_property(&receiver, "lastIndex", host)?;
+            // Keep an owned string/BigInt snapshot admitted across exec hooks.
+            let backing = match &previous {
+                Value::String(s) | Value::BigInt(s) => s.capacity(),
+                Value::StringUnits(u) => u.capacity().checked_mul(2).ok_or_else(||Fault::new("RegExp search snapshot backing overflow."))?,
+                _ => 0,
+            };
+            self.regexp_input_workspace(backing, &mut owned)?;
+            if !super::prototypes::same_value(&previous, &Value::Number(0.0)) {
+                self.array_strict_native_set(&receiver, "lastIndex".into(), Value::Number(0.0), host)?;
+            }
+            self.reject_foreign_window(&receiver, host)?;
+            let exec = self.read_property(&receiver, "exec", host)?;
+            self.reject_foreign_window(&receiver, host)?;
+            let result = if matches!(exec, Value::Function(_)) {
+                self.call_value(exec, &[input], receiver.clone(), host)?
+            } else {
+                let Value::Object(id) = receiver else {
+                    return Err(Fault::exception("TypeError", "RegExp exec requires an internal matcher."));
+                };
+                if self.object(id)?.regexp.is_none() { return Err(Fault::exception("TypeError", "RegExp exec requires an internal matcher.")); }
+                self.regexp_method(id, "exec", &[input], host)?
+            };
+            if !matches!(result, Value::Null | Value::Object(_) | Value::Function(_) | Value::Host(_)) {
+                return Err(Fault::exception("TypeError", "RegExp exec must return an object or null."));
+            }
+            self.reject_foreign_window(&receiver, host)?;
+            let current = self.read_property(&receiver, "lastIndex", host)?;
+            if !super::prototypes::same_value(&current, &previous) {
+                self.array_strict_native_set(&receiver, "lastIndex".into(), previous, host)?;
+            }
+            if matches!(result, Value::Null) { return Ok(Value::Number(-1.0)); }
+            self.reject_foreign_window(&result, host)?;
+            self.read_property(&result, "index", host)
+        })();
+        let refund = self.value_bytes.checked_sub(owned).ok_or_else(||Fault::new("RegExp search snapshot refund accounting failed."));
+        self.restore_transient_marker(marker);
+        self.value_bytes = refund?;
+        result
+    }
+
     pub(super) fn regexp_test_value(&mut self, receiver: Value, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
         if !matches!(receiver, Value::Object(_) | Value::Function(_) | Value::Host(_)) {
             return Err(Fault::exception("TypeError", "RegExp.prototype.test requires an object receiver."));
@@ -705,3 +760,7 @@ mod result_rollback_tests;
 #[cfg(test)]
 #[path = "regexp_match_indices_tests.rs"]
 mod match_indices_tests;
+
+#[cfg(test)]
+#[path = "regexp_symbol_search_tests.rs"]
+mod symbol_search_tests;

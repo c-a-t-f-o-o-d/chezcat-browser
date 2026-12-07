@@ -3648,6 +3648,9 @@ impl Runtime {
             }
             Builtin::RegExpEscape => self.regexp_escape_value(args.first().unwrap_or(&Value::Undefined)),
             Builtin::RegExpMethod(method) => {
+                if method == "\0search" {
+                    return self.regexp_symbol_search(this, args, host);
+                }
                 if method == "\0get flags" {
                     return self.regexp_flags(this, host);
                 }
