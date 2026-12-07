@@ -21,6 +21,13 @@ impl Runtime {
         self.defer_method(owner,name,Definition::Native(builtin),false)
     }
 
+    pub(super) fn deferred_native_symbol_method(&mut self, owner:usize, key:usize, name:&str, builtin:Builtin)->Result<(),Fault>{
+        let index=self.register_deferred_method(name,Definition::Native(builtin))?;
+        self.store_symbol_property(owner,key,Value::Undefined,Some((false,true,true)))?;
+        self.objects[owner].symbol_properties.get_mut(&key).unwrap().value=StoredValue::DeferredNative(index);
+        Ok(())
+    }
+
     pub(super) fn deferred_host_method(&mut self, owner:usize, window:u32, name:&'static str, operation:&'static str, length:usize)->Result<(),Fault>{
         self.defer_method(owner,name,Definition::Host{window,operation,length},true)
     }
@@ -126,6 +133,14 @@ impl Runtime {
     }
 
     fn defer_method(&mut self, owner:usize, name:&str, definition:Definition, enumerable:bool)->Result<(),Fault>{
+        let index=self.register_deferred_method(name,definition)?;
+        // No callbacks intervene before publishing the private data slot.
+        self.store_property(owner, name.into(), Value::Undefined, Some((enumerable, true, true)))?;
+        self.objects[owner].properties.get_mut(name).unwrap().value = StoredValue::DeferredNative(index);
+        Ok(())
+    }
+
+    fn register_deferred_method(&mut self,name:&str,definition:Definition)->Result<usize,Fault>{
         // Pending descriptors consume retained storage/work, not callable slots.
         // The function arena is charged when an identity is materialized.
         let available = self.limits.heap.retained_values.checked_sub(self.value_bytes)
@@ -138,11 +153,7 @@ impl Runtime {
         let index = self.deferred_native_methods.len();
         self.deferred_native_methods.push(NativeMethod { definition, name: name.into(), realm: self.active_realm, state: State::Pending });
         self.value_bytes += bytes;
-        // There are no callbacks between registration and replacing the private
-        // slot. Failed registrations retain only bounded, charged metadata.
-        self.store_property(owner, name.into(), Value::Undefined, Some((enumerable, true, true)))?;
-        self.objects[owner].properties.get_mut(name).unwrap().value = StoredValue::DeferredNative(index);
-        Ok(())
+        Ok(index)
     }
 
     pub(super) fn materialize_native_property(&mut self, owner: usize, name: &str) -> Result<(), Fault> {
@@ -150,6 +161,13 @@ impl Runtime {
         let function = self.materialize_native_identity(*index)?;
         // Preserve descriptor flags/order when realizing a conceptual data value.
         self.objects[owner].properties.get_mut(name).unwrap().value = StoredValue::Value(Value::Function(function));
+        Ok(())
+    }
+
+    pub(super) fn materialize_native_symbol(&mut self,owner:usize,key:usize)->Result<(),Fault>{
+        let Some(StoredValue::DeferredNative(index))=self.object(owner)?.symbol_properties.get(&key).map(|p|&p.value)else{return Ok(())};
+        let function=self.materialize_native_identity(*index)?;
+        self.objects[owner].symbol_properties.get_mut(&key).unwrap().value=StoredValue::Value(Value::Function(function));
         Ok(())
     }
 

@@ -206,6 +206,8 @@ impl Runtime {
             }
             self.store_property(owner,name.into(),Value::Symbol(key),Some((false,false,false)))?;
         }
+        let regexp = self.regexp_prototype.ok_or_else(||Fault::new("RegExp prototype is unavailable."))?;
+        self.deferred_native_symbol_method(regexp,self.symbol_search.unwrap(),"[Symbol.search]",Builtin::RegExpMethod("\0search"))?;
         let key = if let Some(key) = self.symbol_has_instance { key } else {
             let Value::Symbol(key) = self.new_symbol(Some("Symbol.hasInstance".into()), false)? else { unreachable!() };
             key
@@ -461,6 +463,7 @@ impl Runtime {
         if self.objects[owner].proxy.is_some() {
             return self.proxy_get(owner, PropertyKey::Symbol(key), &receiver, host);
         }
+        self.materialize_native_symbol(owner,key)?;
         let property = &self.objects[owner].symbol_properties[&key];
         if let Some(accessor) = property.accessor {
             return self.call_accessor(accessor.get, receiver, &[], host);

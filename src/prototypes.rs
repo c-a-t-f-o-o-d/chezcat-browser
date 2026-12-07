@@ -1684,6 +1684,7 @@ impl Runtime {
     fn own_symbol_descriptor(&mut self, object: Ordinary, key: usize) -> Result<Value, Fault> {
         let id = self.ordinary_id(object)?;
         self.reject_unsupported_proxy_operation(id, "getOwnPropertyDescriptor")?;
+        self.materialize_native_symbol(id,key)?;
         let Some(property) = self.objects[id].symbol_properties.get(&key) else {
             return Ok(Value::Undefined);
         };
@@ -2137,9 +2138,14 @@ impl Runtime {
                         && matches!(self.stored_descriptor_property(id, &key).unwrap().value, super::StoredValue::DeferredNative(_)) {
                         return Ok(PropertyDefinition::Refused("Cannot redefine a nonconfigurable property."));
                     }
-                    if let PropertyKey::String(name) = &key { self.materialize_native_property(id, name)?; }
-                    let previous = self.stored_descriptor_property(id, &key).unwrap().value.as_value()?;
-                    if !same_value(previous, value) {
+                    let equal=if let (PropertyKey::Symbol(_),super::StoredValue::DeferredNative(index))=(&key,&self.stored_descriptor_property(id,&key).unwrap().value){
+                        let index=*index;
+                        if let Value::Function(function)=value{self.deferred_native_identity_matches(index,*function)?}else{false}
+                    }else{
+                        if let PropertyKey::String(name) = &key { self.materialize_native_property(id, name)?; }
+                        same_value(self.stored_descriptor_property(id, &key).unwrap().value.as_value()?,value)
+                    };
+                    if !equal {
                         return Ok(PropertyDefinition::Refused("Cannot redefine a nonconfigurable property."));
                     }
                 }
@@ -3648,6 +3654,9 @@ impl Runtime {
             }
             Builtin::RegExpEscape => self.regexp_escape_value(args.first().unwrap_or(&Value::Undefined)),
             Builtin::RegExpMethod(method) => {
+                if method == "\0search" {
+                    return self.regexp_symbol_search(this, args, host);
+                }
                 if method == "\0get flags" {
                     return self.regexp_flags(this, host);
                 }
