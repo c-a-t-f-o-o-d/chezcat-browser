@@ -17,7 +17,7 @@ fn clean(r:&Runtime){assert!(r.transient_registration_is_empty());assert_eq!(r.c
 fn check(s:&str){let mut r=Runtime::for_capacity_test();r.execute(s,&mut NoHost).unwrap();clean(&r);}
 #[test]
 fn radix_number_literal_single_round_guard_sticky_and_even_ties(){
- for (hex,bits) in [("20000000000001",0x4340000000000000),("20000000000003",0x4340000000000002),("1000000000000080",0x43b0000000000000),("1000000000000081",0x43b0000000000001),("1000000000000180",0x43b0000000000002),("10000000000000801",0x43f0000000000001),("10000000000000800000000001",0x4630000000000001)] {
+ for (hex,bits) in [("20000000000001",0x4340000000000000),("20000000000003",0x4340000000000002),("3fffffffffffff",0x4350000000000000),("1000000000000080",0x43b0000000000000),("1000000000000081",0x43b0000000000001),("1000000000000180",0x43b0000000000002),("10000000000000801",0x43f0000000000001),("10000000000000800000000001",0x4630000000000001)] {
   assert_eq!(radix_number(hex,16).unwrap().to_bits(),bits,"{hex}");
   let source=format!("0x{hex}");let mut work=MAX_REGEXP_WORK;let tokens=tokenize(&source,&mut work).unwrap();assert!(matches!(tokens[0].kind,TokenKind::Number(v) if v.to_bits()==bits));
  }
@@ -51,7 +51,9 @@ fn radix_number_literal_invalid_tail_is_syntax_before_effects_even_after_overflo
 }
 #[test]
 fn radix_number_literal_conversion_checkpoint_deadline_and_fresh_recovery(){
- let digits="0".repeat(65_537);let interrupt=ExecutionInterrupt::new();let mut polls=0;
+ // The invalid final byte prevents a final-only checkpoint from satisfying
+ // the second poll: periodic conversion polling must run before that byte.
+ let digits="0".repeat(65_536)+"g";let interrupt=ExecutionInterrupt::new();let mut polls=0;
  let e=radix_number_literal::parse_checked(&digits,16,||{polls+=1;if polls==2{interrupt.cancel();}check_interrupt(Some(&interrupt))}).err().unwrap();assert_eq!(polls,2);assert!(e.message.contains("cancelled")&&e.exception.is_none());
  let mut polls=0;let e=radix_number_literal::parse_checked(&digits,16,||{polls+=1;check_compilation_deadline(if polls==2{Some(Instant::now()-Duration::from_secs(1))}else{None})}).err().unwrap();assert_eq!(polls,2);assert!(e.message.contains("deadline")&&e.exception.is_none());
  assert_eq!(radix_number_literal::parse_checked("1000000000000081",16,||Ok(())).unwrap().unwrap().to_bits(),0x43b0000000000001);
