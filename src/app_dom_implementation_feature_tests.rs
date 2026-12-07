@@ -17,6 +17,7 @@ document.getElementById('go').onclick=function(e){
  if(0x1000000000000081!==1152921504606847232||Number('0x1000000000000081')!==1152921504606847232)throw 'radix Number rounding';
  if(077!==63||08.5!==8.5||09e2!==900||({077:'legacy'})['63']!=='legacy'||Number('077')!==77)throw 'legacy Script numbers';
  if('\141'!=='a'||'\400'!==' 0'||'\8'!=='8'||({'\141':'legacy'})['a']!=='legacy')throw 'legacy quoted strings';
+ if((function(public){return public;})(7)!==7)throw 'contextual identifiers';
  if('a b'.charCodeAt(1)!==8232||'a b'.length!==3)throw 'raw string separators';
  function nativeTemplateProbe(p,v){return p[0]+v+p[1];}if(nativeTemplateProbe`raw${3}tail`!=='raw3tail'||`a${1}b`!=='a1b')throw 'template scan semantics';
  if(typeof 1n!=='bigint'||9007199254740993n.toString()!=='9007199254740993'||({9007199254740993n:'exact'})['9007199254740993']!=='exact')throw 'decimal BigInt literal';

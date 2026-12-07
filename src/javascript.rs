@@ -1769,13 +1769,6 @@ fn reserved(name: &str) -> bool {
             | "with"
             | "yield"
             | "await"
-            | "implements"
-            | "interface"
-            | "package"
-            | "private"
-            | "protected"
-            | "public"
-            | "static"
     )
 }
 
@@ -2297,6 +2290,10 @@ mod legacy_number_literal_tests;
 #[cfg(test)]
 #[path = "legacy_string_escape_tests.rs"]
 mod legacy_string_escape_tests;
+
+#[cfg(test)]
+#[path = "strict_identifier_context_tests.rs"]
+mod strict_identifier_context_tests;
 
 fn tokenize_interruptible(
     source: &str, regexp_budget: &mut usize, capacity: limits::Capacities, deadline: Option<Instant>,
@@ -3373,6 +3370,7 @@ impl Parser {
     fn name(&mut self) -> Result<String, Fault> {
         if let TokenKind::Word(word) | TokenKind::EscapedWord(word) = &self.token().kind {
             if !reserved(word) {
+                self.strict_identifier(word, self.strict)?;
                 let word = word.clone();
                 self.current += 1;
                 return Ok(word);
@@ -3552,7 +3550,15 @@ impl Parser {
         *self.yield_count.as_mut().expect("generator statement context") += 1;
         Ok(kind)
     }
+    fn strict_identifier(&self, name: &str, strict: bool) -> Result<(), Fault> {
+        if strict && matches!(name, "implements" | "interface" | "package" | "private" | "protected" | "public" | "static") {
+            Err(self.error("This identifier is reserved in strict code."))
+        } else {
+            Ok(())
+        }
+    }
     fn strict_binding(&self, name: &str, strict: bool) -> Result<(), Fault> {
+        self.strict_identifier(name, strict)?;
         if strict && matches!(name, "eval" | "arguments") {
             Err(self.error("eval and arguments cannot be bound or assigned in strict code."))
         } else {
@@ -4145,10 +4151,12 @@ impl Parser {
                 if reserved(&name) {
                     return Err(self.error("A reserved word cannot be used as an identifier reference."));
                 }
+                self.strict_identifier(&name, self.strict)?;
                 self.current += 1;
                 ExprKind::Name(name)
             }
             TokenKind::Word(word) => {
+                self.strict_identifier(&word, self.strict)?;
                 self.current += 1;
                 match word.as_str() {
                     "true" => ExprKind::Literal(Value::Bool(true)),
@@ -4316,6 +4324,7 @@ impl Parser {
             } else if self.eat(":") {
                 (self.assignment_with_in()?, Kind::Data)
             } else if let Some(name) = shorthand {
+                self.strict_identifier(&name, self.strict)?;
                 (self.expr(ExprKind::Name(name), position)?, Kind::Data)
             } else {
                 return Err(self.error("Expected ':' after the object property name."));
