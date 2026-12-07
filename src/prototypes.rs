@@ -3657,6 +3657,9 @@ impl Runtime {
                 if method == "toString" {
                     return self.regexp_to_string(this, host);
                 }
+                if method == "test" {
+                    return self.regexp_test_value(this, args, host);
+                }
                 let Value::Object(id) = this else {
                     return Err(Fault::exception(
                         "TypeError",
