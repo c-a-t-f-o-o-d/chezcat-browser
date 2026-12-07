@@ -21,7 +21,7 @@ fn identifier_scan_interrupt_braced_escape_and_nearby_pending_checkpoint(){
  let source=r"\u{".to_owned()+&"0".repeat(70_000)+"G}";let stop=ExecutionInterrupt::new();stop.cancel();
  for (deadline,interrupt,message) in [(None,Some(&stop),"cancelled"),(Some(Instant::now()-Duration::from_secs(1)),None,"deadline")] {
   let mut at=0;let mut next=65_536;let e=identifier_names::read(&source,&mut at,&mut next,deadline,interrupt).err().unwrap();assert!(e.exception.is_none()&&e.message.contains(message),"{}",e.message);assert_eq!(at,0);let loc=e.location.unwrap();assert_eq!((loc.line,loc.column),(1,65_537));
-  let mut at=7;let mut next=8;let e=identifier_names::read("paddingabcd\u{G}",&mut at,&mut next,deadline,interrupt).err().unwrap();assert!(e.exception.is_none()&&e.message.contains(message));assert_eq!(at,8);
+  let mut at=7;let mut next=8;let e=identifier_names::read(r"paddingabcd\u{G}",&mut at,&mut next,deadline,interrupt).err().unwrap();assert!(e.exception.is_none()&&e.message.contains(message));assert_eq!(at,8);
  }
  let source=r"\u{".to_owned()+&"0".repeat(70_000)+"61}";let mut at=0;let mut next=65_536;let token=identifier_names::read(&source,&mut at,&mut next,None,None).unwrap();assert!(matches!(token,TokenKind::EscapedWord(ref word) if word=="a"));assert_eq!(at,source.len());assert_eq!(next,131_072);
 }
