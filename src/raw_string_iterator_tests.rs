@@ -35,6 +35,49 @@ fn raw_string_iterator_real_storage_admission_and_completion_release(){
 }
 #[test]
 fn raw_string_iterator_step_refusal_keeps_cursor_and_fresh_job_recovers(){
- let mut r=Runtime::for_capacity_test();for units in [vec![0xd800],vec![0xd83d,0xde00,0xd800]]{r.begin_job();let id=r.new_raw_string_iterator(units.clone()).unwrap();let charge=if units.len()==1{2}else{4};r.copy_bytes=charge-1;let e=r.next_native_iterator(id,&mut NoHost).unwrap_err();assert!(e.exception.is_none());assert_eq!(r.objects[id].iterator.as_ref().unwrap().next,0);assert!(r.objects[id].iterator.as_ref().unwrap().text.is_some());clean(&r);r.begin_job();let v=r.next_native_iterator(id,&mut NoHost).unwrap().unwrap();if charge==2{assert!(matches!(v,Value::StringUnits(v) if v==[0xd800]));}else{assert!(matches!(v,Value::String(v) if v=="\u{1f600}"));assert!(matches!(r.next_native_iterator(id,&mut NoHost).unwrap(),Some(Value::StringUnits(v)) if v==[0xd800]));}assert!(r.next_native_iterator(id,&mut NoHost).unwrap().is_none());clean(&r);}
+ let mut r=Runtime::for_capacity_test();
+ for (units,charge) in [(vec![0xd800],2),(vec![0xd83d,0xde00,0xd800],4),(vec![0x0800,0xd800],3),(vec![0x0041,0xd800],1)] {
+  r.begin_job();let id=r.new_raw_string_iterator(units.clone()).unwrap();r.copy_bytes=charge-1;let e=r.next_native_iterator(id,&mut NoHost).unwrap_err();assert!(e.exception.is_none());assert_eq!(r.objects[id].iterator.as_ref().unwrap().next,0);assert!(r.objects[id].iterator.as_ref().unwrap().text.is_some());clean(&r);
+  r.begin_job();let v=r.next_native_iterator(id,&mut NoHost).unwrap().unwrap();
+  match units[0] {
+   0xd800=>assert!(matches!(v,Value::StringUnits(v) if v==[0xd800])),
+   0xd83d=>assert!(matches!(v,Value::String(v) if v=="\u{1f600}")),
+   0x0800=>assert!(matches!(v,Value::String(v) if v=="\u{0800}")),
+   0x0041=>assert!(matches!(v,Value::String(v) if v=="A")),
+   _=>unreachable!(),
+  }
+  if units.len()>1{assert!(matches!(r.next_native_iterator(id,&mut NoHost).unwrap(),Some(Value::StringUnits(v)) if v==[0xd800]));}
+  assert!(r.next_native_iterator(id,&mut NoHost).unwrap().is_none());clean(&r);
+ }
  r.begin_job();r.execute(r#"if(Array.from('\ud800X')[0]!=='\ud800')throw 'fresh consumer';"#,&mut NoHost).unwrap();clean(&r);
+}
+
+#[test]
+fn raw_string_iterator_public_next_refusal_retries_undelivered_item(){
+ for failure in 0..4 {
+  let mut r=Runtime::for_capacity_test();r.execute(r#"var it='\ud800X'[Symbol.iterator](),next=it.next;"#,&mut NoHost).unwrap();
+  let it=r.binding_value(r.global_environment,"it").unwrap();let next=r.binding_value(r.global_environment,"next").unwrap();let Value::Object(id)=it else{panic!()};
+  let objects=r.limits.heap.objects;let properties=r.limits.heap.properties;
+  let before=(r.objects.len(),r.properties,r.value_bytes);r.begin_job();
+  if failure==0{r.limits.heap.objects=r.objects.len();}
+  if failure==1{r.limits.heap.properties=r.properties;}
+  if failure==3{r.limits.heap.properties=r.properties+1;}
+  // One yielded raw unit (2), property name "value" (5), then one byte
+  // short of its two-byte PropertyStore. Function/receiver carry no payload.
+  if failure==2{r.copy_bytes=8;}
+  let e=r.call_value(next.clone(),&[],Value::Object(id),&mut NoHost).unwrap_err();assert!(e.exception.is_none());assert_eq!(r.objects[id].iterator.as_ref().unwrap().next,0);assert_eq!((r.objects.len(),r.properties,r.value_bytes),before);clean(&r);
+  if failure==2{assert!(r.work_attribution.failure_report().unwrap().contains("First rejected: category=property-store; requested=2;"));}
+  r.limits.heap.objects=objects;r.limits.heap.properties=properties;r.begin_job();
+  let result=r.call_value(next,&[],Value::Object(id),&mut NoHost).unwrap();let Value::Object(result)=result else{panic!()};
+  assert!(matches!(r.get_ordinary_property_with_host(Ordinary::Object(result),"value",&mut NoHost).unwrap(),Value::StringUnits(v) if v==[0xd800]));clean(&r);
+ }
+}
+
+#[test]
+fn raw_string_iterator_public_done_refusal_preserves_single_payload_refund(){
+ let mut r=Runtime::for_capacity_test();r.execute(r#"var it='\ud800'[Symbol.iterator](),next=it.next;next.call(it);"#,&mut NoHost).unwrap();
+ let it=r.binding_value(r.global_environment,"it").unwrap();let next=r.binding_value(r.global_environment,"next").unwrap();let Value::Object(id)=it else{panic!()};
+ let before=(r.objects.len(),r.properties,r.value_bytes);let cap=r.limits.heap.objects;r.limits.heap.objects=r.objects.len();r.begin_job();
+ assert!(r.call_value(next.clone(),&[],Value::Object(id),&mut NoHost).is_err());assert!(r.objects[id].iterator.as_ref().unwrap().text.is_none());assert_eq!(r.objects.len(),before.0);assert_eq!(r.properties,before.1);assert_eq!(r.value_bytes,before.2-2);clean(&r);
+ r.limits.heap.objects=cap;r.begin_job();let v=r.call_value(next,&[],Value::Object(id),&mut NoHost).unwrap();let Value::Object(result)=v else{panic!()};assert!(matches!(r.get_ordinary_property_with_host(Ordinary::Object(result),"done",&mut NoHost).unwrap(),Value::Bool(true)));assert!(r.objects[id].iterator.as_ref().unwrap().text.is_none());clean(&r);
 }

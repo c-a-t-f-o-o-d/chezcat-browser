@@ -734,7 +734,9 @@ impl Runtime {
                             }
                         }
                     }
-                    (char::from_u32(first as u32), first, 1, 2)
+                    let scalar = char::from_u32(first as u32);
+                    let bytes = scalar.map_or(2, char::len_utf8);
+                    (scalar, first, 1, bytes)
                 }),
             };
             let Some((scalar, unit, advance, bytes)) = item else {
@@ -993,12 +995,33 @@ impl Runtime {
                         "Iterator next has an incompatible receiver.",
                     ));
                 }
+                let string_cursor = (family == Family::String)
+                    .then(|| self.objects[id].iterator.as_ref().unwrap().next);
                 let value = self.next_native_iterator(id, host)?;
-                let result = self.new_object(None)?;
-                let done = value.is_none();
-                self.set_property(result, "value".into(), value.unwrap_or(Value::Undefined))?;
-                self.set_property(result, "done".into(), Value::Bool(done))?;
-                Ok(Value::Object(result))
+                let yielded = value.is_some();
+                // The result is unpublished and has no callbacks. Snapshot
+                // after stepping so an exhausted string's refund stays final.
+                let publication = string_cursor.map(|_| (self.objects.len(), self.properties, self.value_bytes));
+                let result = (|| {
+                    let result = self.new_object(None)?;
+                    let done = value.is_none();
+                    self.set_property(result, "value".into(), value.unwrap_or(Value::Undefined))?;
+                    self.set_property(result, "done".into(), Value::Bool(done))?;
+                    Ok(Value::Object(result))
+                })();
+                // Publishing a fresh result has no author hooks. A refusal
+                // must not consume a String item that was never delivered.
+                if result.is_err() {
+                    if let Some((objects, properties, bytes)) = publication {
+                        self.objects.truncate(objects);
+                        self.properties = properties;
+                        self.value_bytes = bytes;
+                        if yielded {
+                            self.objects[id].iterator.as_mut().unwrap().next = string_cursor.unwrap();
+                        }
+                    }
+                }
+                result
             }
             Op::Method(kind, method) => {
                 if kind.is_weak() {
