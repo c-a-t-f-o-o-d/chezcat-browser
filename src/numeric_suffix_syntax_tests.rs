@@ -45,9 +45,10 @@ fn numeric_suffix_syntax_valid_radix_bigint_is_exact_and_not_a_number(){
  }
 }
 #[test]
-fn numeric_suffix_syntax_valid_numbers_source_grammar_and_legacy_scope_remain_unchanged(){
+fn numeric_suffix_syntax_valid_modern_and_legacy_numbers_retain_invalid_suffix_controls(){
  check(r#"if(1e+2!==100||0x1e+2!==32||0x10!==16||0o10!==8||0b10!==2||.5!==0.5||1_234.5_6!==1234.56||0xA_B!==171||1_000n!==1000n||0..toString()!=='0')throw 'valid numeric controls';if(Number('0x10')!==16||!Number.isNaN(Number('1foo'))||parseFloat('1foo')!==1)throw 'string conversion';"#);
- for source in ["01","00.1","01e2"]{
-  let mut work=MAX_REGEXP_WORK;let error=tokenize(source,&mut work).err().unwrap();assert!(error.exception.is_none()&&error.message.contains("Legacy leading-zero number literals are not supported"));
- }
+ // Legacy integer support replaces the former unsupported-syntax refusal;
+ // invalid legacy fractions/exponents still fail as catchable SyntaxError.
+ check("if(01!==1||077!==63||08!==8)throw 'legacy numeric values';");
+ syntax_cases(&["00.1","01e2"]);
 }

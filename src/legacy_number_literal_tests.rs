@@ -18,10 +18,10 @@ fn rejects(body: &str) {
 }
 #[test]
 fn legacy_number_literal_sloppy_values_fraction_exponent_and_modern_distinctions() {
-    check("if(00!==0||077!==63||0010!==8||08!==8||09!==9||078!==78||0009!==9||008.5!==8.5||09e2!==900||08.5e-1!==0.85)throw 'legacy values';");
+    check("if(00!==0||077!==63||0010!==8||08!==8||09!==9||078!==78||0009!==9||008.5!==8.5||09e2!==900||08.5e-1!==0.85||08.1_2!==8.12||09e1_2!==9e12||008.0_5!==8.05)throw 'legacy values';");
     check("if(077.toString()!=='63'||08..toString()!=='8'||(077).toString()!=='63')throw 'member access';if(0o77!==63||0x77!==119||0b11!==3||0n!==BigInt(0)||0o77n!==BigInt(63))throw 'modern forms';if(Number('077')!==77||Number('08')!==8||Number('0o77')!==63)throw 'string numeric grammar';");
     check("var o={077:1,08:2};var {077:x,08:y}=o;if(o['63']!==1||o['8']!==2||x!==1||y!==2)throw 'sloppy keys';function f(){return 077;}if(f()!==63)throw 'sloppy function';");
-    for body in ["077.5;", "077e1;", "00.1;", "00e1;", "077n;", "08n;", "077_7;", "08_0;", "077name;", "08name;"] { rejects(body); }
+    for body in ["077.5;", "077e1;", "00.1;", "00e1;", "077n;", "08n;", "077_7;", "08_0;", "0_8;", "08_1;", "01.2_3;", "077name;", "08name;"] { rejects(body); }
 }
 #[test]
 fn legacy_number_literal_exact_octal_rounding_offsets_and_negative_zero() {
@@ -36,7 +36,7 @@ fn legacy_number_literal_exact_octal_rounding_offsets_and_negative_zero() {
 }
 #[test]
 fn legacy_number_literal_strict_script_inheritance_dynamic_and_dormant_bodies() {
-    for body in ["'use strict';077;", "'use strict';08;", "'use strict';008.5;", "'use strict';09e2;", "function unused(){'use strict';return 077;}", "'use strict';function unused(){return 08;}", "'use strict';({077:1});", "'use strict';var {08:x}={};", "class C{077(){}}", "class C{[077](){}}", "class C extends (077) {}"] { rejects(body); }
+    for body in ["'use strict';077;", "'use strict';08;", "'use strict';008.5;", "'use strict';09e2;", "'use strict';08.1_2;", "'use strict';09e1_2;", "function unused(){'use strict';return 077;}", "'use strict';function unused(){return 08;}", "'use strict';({077:1});", "'use strict';var {08:x}={};", "class C{077(){}}", "class C{[077](){}}", "class C extends (077) {}"] { rejects(body); }
     let script = "077;";
     check(&format!("'use strict';var caught=false;try{{eval({script:?});}}catch(e){{caught=e instanceof SyntaxError;}}if(!caught)throw 'strict eval';"));
     let body = "return 077;";

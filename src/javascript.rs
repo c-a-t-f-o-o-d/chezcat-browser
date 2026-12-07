@@ -2516,9 +2516,19 @@ fn tokenize_interruptible(
                 if has_separator && bytes.get(numeric_end) == Some(&b'n') {
                     return Err(Fault::exception("SyntaxError", "A decimal BigInt literal cannot have a fraction or exponent.").at(source, start));
                 }
-                let value = if has_separator {
+                let value = if ch == '0' && digits > 1 && legacy_octal && bigint_end == start + digits {
+                    // Legacy octal stops at its integer digits. Unlike decimal
+                    // syntax, a following dot is member access, not a fraction.
+                    at += digits;
+                    radix_number_literal::parse_checked(&source[start..at], 8, || {
+                        check_interrupt(interrupt)?;
+                        check_compilation_deadline(deadline)
+                    }).map_err(|error| error.at(source, start))?.ok_or_else(|| {
+                        Fault::exception("SyntaxError", "Invalid legacy octal literal.").at(source, start)
+                    })?
+                } else if has_separator {
                     if invalid_separator || invalid_decimal
-                        || (ch == '0' && bigint_end - start > 1)
+                        || (ch == '0' && bigint_end > start + digits)
                         || source[numeric_end..].starts_with('\\')
                         || source[numeric_end..].chars().next().is_some_and(identifier_names::part)
                     {
@@ -2637,16 +2647,6 @@ fn tokenize_interruptible(
                             Fault::exception("SyntaxError", "A radix literal needs digits.").at(source, start)
                         })?
                     }
-                } else if ch == '0' && digits > 1 && legacy_octal {
-                    // Legacy octal stops at its integer digits. Unlike decimal
-                    // syntax, a following dot is member access, not a fraction.
-                    at += digits;
-                    radix_number_literal::parse_checked(&source[start..at], 8, || {
-                        check_interrupt(interrupt)?;
-                        check_compilation_deadline(deadline)
-                    }).map_err(|error| error.at(source, start))?.ok_or_else(|| {
-                        Fault::exception("SyntaxError", "Invalid legacy octal literal.").at(source, start)
-                    })?
                 } else {
                     // A leading-zero run containing 8 or 9 is decimal in
                     // non-strict Script, including its fraction and exponent.
