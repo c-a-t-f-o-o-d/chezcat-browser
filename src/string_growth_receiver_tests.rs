@@ -58,9 +58,9 @@ fn string_growth_receiver_native_conversion_gate_and_fresh_recovery(){
 #[test]
 fn string_growth_receiver_retained_preflight_and_exact_refund(){
  for headroom in [127,128]{
-  let mut r=Runtime::for_capacity_test();let before=r.value_bytes;let heap=r.limits.heap.retained_values;r.limits.heap.retained_values=before+headroom;r.begin_job();
+  let mut r=Runtime::for_capacity_test();let before=r.value_bytes;let heap=r.limits.heap.retained_values;r.limits.heap.retained_values=before+headroom;r.begin_job();let work_before=r.copy_bytes;
   let result=r.prototype_builtin(Builtin::StringMethod("repeat"),&[Value::Number(0.0)],Value::BigInt("9".repeat(128).into()),&mut NoHost);
-  if headroom==128{assert!(matches!(result.unwrap(),Value::String(s) if s.is_empty()));}else{let fault=result.unwrap_err();assert!(fault.exception.is_none()&&fault.message.contains("String growth receiver workspace limit"),"{}",fault.message);assert!(r.work_attribution.failure_report().is_none(),"Retained refusal precedes output-work admission");}
+  if headroom==128{assert!(matches!(result.unwrap(),Value::String(s) if s.is_empty()));}else{let fault=result.unwrap_err();assert!(fault.exception.is_none()&&fault.message.contains("String growth receiver workspace limit"),"{}",fault.message);assert_eq!(work_before-r.copy_bytes,128,"Only legacy receiver input work is consumed before retained refusal");assert!(r.work_attribution.failure_report().is_none(),"Retained refusal precedes output-work admission");}
   assert_eq!(r.value_bytes,before);clean(&r);r.limits.heap.retained_values=heap;r.begin_job();r.execute("if(String.prototype.repeat.call(12n,0)!=='')throw 'retained recovery';",&mut NoHost).unwrap();clean(&r);
  }
 }
