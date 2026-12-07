@@ -28,7 +28,18 @@ pub(super) fn part(ch: char) -> bool {
     }
 }
 
-fn escape(source: &str, at: &mut usize) -> Result<char, Fault> {
+fn checkpoint(source: &str, position: usize, next_check: &mut usize,
+    deadline: Option<std::time::Instant>, interrupt: Option<&super::ExecutionInterrupt>) -> Result<(), Fault> {
+    if position >= *next_check {
+        super::check_interrupt(interrupt).map_err(|error| error.at(source, position))?;
+        super::check_compilation_deadline(deadline).map_err(|error| error.at(source, position))?;
+        *next_check = position.saturating_add(65_536);
+    }
+    Ok(())
+}
+
+fn escape(source: &str, at: &mut usize, next_check: &mut usize,
+    deadline: Option<std::time::Instant>, interrupt: Option<&super::ExecutionInterrupt>) -> Result<char, Fault> {
     let slash = *at;
     let bytes = source.as_bytes();
     let invalid = || Fault::exception("SyntaxError", "Invalid Unicode identifier escape.").at(source, slash);
@@ -43,6 +54,7 @@ fn escape(source: &str, at: &mut usize) -> Result<char, Fault> {
     let first = pos;
     let mut value = 0;
     while braced || pos - first < 4 {
+        checkpoint(source, pos, next_check, deadline, interrupt)?;
         let Some(digit) = bytes.get(pos).and_then(|byte| char::from(*byte).to_digit(16)) else {
             break;
         };
@@ -65,14 +77,16 @@ fn escape(source: &str, at: &mut usize) -> Result<char, Fault> {
     Ok(ch)
 }
 
-pub(super) fn read(source: &str, at: &mut usize) -> Result<TokenKind, Fault> {
+pub(super) fn read(source: &str, at: &mut usize, next_check: &mut usize,
+    deadline: Option<std::time::Instant>, interrupt: Option<&super::ExecutionInterrupt>) -> Result<TokenKind, Fault> {
     let first = *at;
     let mut literal_start = first;
     let mut decoded: Option<String> = None;
     while let Some(ch) = source[*at..].chars().next() {
+        checkpoint(source, *at, next_check, deadline, interrupt)?;
         if ch == '\\' {
             let slash = *at;
-            let value = escape(source, at)?;
+            let value = escape(source, at, next_check, deadline, interrupt)?;
             let allowed = if slash == first { start(value) } else { part(value) };
             if !allowed {
                 return Err(Fault::exception("SyntaxError", "Escaped character is invalid here in an identifier.").at(source, slash));

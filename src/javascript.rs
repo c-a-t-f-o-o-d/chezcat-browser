@@ -2259,6 +2259,10 @@ mod block_comment_interrupt_tests;
 #[path = "hashbang_source_start_tests.rs"]
 mod hashbang_source_start_tests;
 
+#[cfg(test)]
+#[path = "identifier_scan_interrupt_tests.rs"]
+mod identifier_scan_interrupt_tests;
+
 fn tokenize_interruptible(
     source: &str, regexp_budget: &mut usize, capacity: limits::Capacities, deadline: Option<Instant>,
     interrupt: Option<&ExecutionInterrupt>,
@@ -2362,7 +2366,7 @@ fn tokenize_interruptible(
             }
             TokenKind::RegExp(expression)
         } else if identifier_names::start(ch) || ch == '\\' {
-            identifier_names::read(source, &mut at)?
+            identifier_names::read(source, &mut at, &mut next_deadline_check, deadline, interrupt)?
         } else if ch.is_ascii_digit()
             || (ch == '.' && bytes.get(at + 1).is_some_and(u8::is_ascii_digit))
         {
