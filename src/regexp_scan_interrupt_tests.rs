@@ -38,3 +38,14 @@ fn regexp_scan_interrupt_early_errors_actual_entry_guards_and_fresh_generation()
  let mut runtime=Runtime::for_capacity_test();runtime.execute("var effect=0;",&mut NoHost).unwrap();assert!(runtime.execute("effect=1;/x/gg;",&mut NoHost).is_err());assert!(matches!(runtime.execute("effect;",&mut NoHost).unwrap(),Value::Number(n) if n==0.0));runtime.execute("if(!/fresh/i.test('FRESH'))throw 'recovery';",&mut NoHost).unwrap();clean(&runtime);
  let stop=ExecutionInterrupt::new();stop.cancel();let cap=limits::REGRESSION_CAPACITIES;let mut work=MAX_REGEXP_WORK;let e=tokenize_interruptible("/x/",&mut work,cap,None,Some(&stop)).err().unwrap();assert!(e.exception.is_none()&&e.message.contains("cancelled"));let mut work=MAX_REGEXP_WORK;let small=limits::Capacities{source_bytes:2,..cap};let e=tokenize_interruptible("/x/",&mut work,small,None,None).err().unwrap();assert!(e.exception.is_none()&&e.message.contains("source limit"));let fresh=ExecutionInterrupt::new();let mut work=MAX_REGEXP_WORK;tokenize_interruptible("/x/",&mut work,cap,None,Some(&fresh)).unwrap();
 }
+
+#[test]
+fn regexp_scan_interrupt_pending_boundary_before_compile_or_unterminated_error(){
+ let stop=ExecutionInterrupt::new();stop.cancel();
+ for (source,pending) in [("/x/",3),("/x/g;",4),("/xx",3)] {
+  for (deadline,interrupt,message) in [(None,Some(&stop),"cancelled"),(Some(Instant::now()-Duration::from_secs(1)),None,"deadline")] {
+   let mut at=0;let mut next=pending;let mut work=MAX_REGEXP_WORK;let e=regexp_literal(source,&mut at,&mut work,&mut next,deadline,interrupt).err().unwrap();assert!(e.exception.is_none()&&e.message.contains(message),"{}",e.message);assert_eq!(at,pending);assert_eq!(work,MAX_REGEXP_WORK);
+  }
+ }
+ for (source,pending) in [("/x/",3),("/x/g;",4)] {let mut at=0;let mut next=pending;let mut work=MAX_REGEXP_WORK;regexp_literal(source,&mut at,&mut work,&mut next,None,None).unwrap();assert_eq!(at,pending);assert_eq!(next,pending+65_536);assert!(work<MAX_REGEXP_WORK);}
+}

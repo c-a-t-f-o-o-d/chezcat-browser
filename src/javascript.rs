@@ -2060,13 +2060,14 @@ fn regexp_literal(
     let pattern_start = *at;
     let mut in_class = false;
     let mut escaped = false;
-    while let Some(ch) = source[*at..].chars().next() {
+    loop {
         if *at >= *next_check {
             check_interrupt(interrupt).map_err(|error| error.at(source, *at))?;
             check_compilation_deadline(deadline).map_err(|error| error.at(source, *at))?;
             *next_check = at.saturating_add(65_536);
         }
 
+        let Some(ch) = source[*at..].chars().next() else { break };
         if line_end(ch) {
             return Err(Fault::exception(
                 "SyntaxError",
@@ -2078,12 +2079,13 @@ fn regexp_literal(
             let pattern_end = *at;
             *at += 1;
             let flags_start = *at;
-            while let Some(flag) = source[*at..].chars().next().filter(|&ch| identifier_names::part(ch)) {
+            loop {
                 if *at >= *next_check {
                     check_interrupt(interrupt).map_err(|error| error.at(source, *at))?;
                     check_compilation_deadline(deadline).map_err(|error| error.at(source, *at))?;
                     *next_check = at.saturating_add(65_536);
                 }
+                let Some(flag) = source[*at..].chars().next().filter(|&ch| identifier_names::part(ch)) else { break };
                 *at += flag.len_utf8();
             }
             if source[*at..].starts_with('\\') {
