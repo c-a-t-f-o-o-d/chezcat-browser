@@ -39,10 +39,11 @@ var calls=0,p={get [key](){Object.defineProperty(p,key,{value:function(){throw '
 #[test]
 fn string_match_search_protocol_foreign_hooks_and_borrowed_method_restore(){
  let mut r=Runtime::for_capacity_test();let realm=r.allocate_intrinsic_realm().unwrap();
- for name in ["Function","Object","String","TypeError"]{let value=r.with_intrinsic_realm(Some(realm),|r|r.binding_value(r.global_environment,name)).unwrap();r.define_global(&format!("Child{name}"),value).unwrap();}
+ for name in ["Object","String","TypeError"]{let value=r.with_intrinsic_realm(Some(realm),|r|r.binding_value(r.global_environment,name)).unwrap();r.define_global(&format!("Child{name}"),value).unwrap();}
+ let foreign=r.with_intrinsic_realm(Some(realm),|r|r.execute("(function(v){return {value:v};});",&mut NoHost).map_err(Fault::new)).unwrap();r.define_global("foreignHook",foreign).unwrap();
  r.execute(r#"
-for(var method of ['match','search']){var key=Symbol[method],receiver={},foreign=ChildFunction('return function(v){return {value:v};};')(),p={[key]:foreign},out=String.prototype[method].call(receiver,p);if(out.value!==receiver||Object.getPrototypeOf(out)!==ChildObject.prototype)throw 'foreign hook realm';
-var touched=0,p={get [key](){touched++;throw 'early lookup';}},caught;try{ChildString.prototype[method].call(null,p);}catch(e){caught=e;}if(!caught||Object.getPrototypeOf(caught)!==ChildTypeError.prototype||touched!==0)throw 'native error realm';
+for(var method of ['match','search']){var key=Symbol[method],receiver={},p={[key]:foreignHook},out=String.prototype[method].call(receiver,p);if(out.value!==receiver||Object.getPrototypeOf(out)!==ChildObject.prototype)throw 'foreign hook realm';
+var touched=0,p={get [key](){touched++;throw 'early lookup';}},caught=undefined;try{ChildString.prototype[method].call(null,p);}catch(e){caught=e;}if(!caught||Object.getPrototypeOf(caught)!==ChildTypeError.prototype||touched!==0)throw 'native error realm';
 if(ChildString.prototype[method].call(receiver,{[key]:function(v){return v;}})!==receiver||Object.getPrototypeOf([])!==Array.prototype)throw 'borrowed restore';}
 "#,&mut NoHost).unwrap();assert_eq!(r.global_environment,0);assert_eq!(r.native_access_caller,None);clean(&r);
 }
