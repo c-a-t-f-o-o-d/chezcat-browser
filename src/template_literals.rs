@@ -70,16 +70,15 @@ fn push_cooked(text: &mut String, high: &mut Option<u32>, value: u32, string_lim
     Ok(())
 }
 
-pub(super) fn chunk(source: &str, at: &mut usize, start: usize, string_limit: usize, deadline: Option<std::time::Instant>, interrupt: Option<&super::ExecutionInterrupt>) -> Result<(String, bool), Fault> {
+pub(super) fn chunk(source: &str, at: &mut usize, next_check: &mut usize, start: usize, string_limit: usize, deadline: Option<std::time::Instant>, interrupt: Option<&super::ExecutionInterrupt>) -> Result<(String, bool), Fault> {
     let bytes = source.as_bytes();
     let mut text = String::new();
     let mut high = None;
-    let mut next_check = at.saturating_add(65_536);
     while let Some(ch) = source[*at..].chars().next() {
-        if *at >= next_check {
+        if *at >= *next_check {
             super::check_interrupt(interrupt).map_err(|error| error.at(source, *at))?;
             super::check_compilation_deadline(deadline).map_err(|error| error.at(source, *at))?;
-            next_check = at.saturating_add(65_536);
+            *next_check = at.saturating_add(65_536);
         }
         if ch == '`' || ch == '$' && bytes.get(*at + 1) == Some(&b'{') {
             if high.is_some() {
