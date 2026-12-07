@@ -226,6 +226,12 @@ impl Parser {
     }
     fn class_literal_key(&mut self) -> Result<String, Fault> {
         self.check_compilation_progress()?;
+        if let TokenKind::BigInt(number)=&self.token().kind {
+            let number=std::sync::Arc::clone(number);
+            let name=self.decimal_bigint_key(&number)?;
+            self.current+=1;
+            return Ok(name);
+        }
         if let TokenKind::Number(number)=self.token().kind {
             // Numeric formatting has the existing scalar conversion scratch
             // policy. Admit the returned owned key before retaining it.

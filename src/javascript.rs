@@ -1656,6 +1656,7 @@ enum TokenKind {
     Word(String),
     EscapedWord(String),
     Number(f64),
+    BigInt(std::sync::Arc<str>),
     String(String),
     StringUnits(Vec<u16>),
     Template(String, template_literals::Part),
@@ -2031,6 +2032,7 @@ impl LexGoal {
                 self.jump_end = false;
             }
             TokenKind::Number(_)
+            | TokenKind::BigInt(_)
             | TokenKind::String(_)
             | TokenKind::StringUnits(_)
             | TokenKind::RegExp(_)
@@ -2245,51 +2247,94 @@ fn tokenize_interruptible(
             || (ch == '.' && bytes.get(at + 1).is_some_and(u8::is_ascii_digit))
         {
             let tail = &source[at..];
-            let value = if tail.starts_with("0x")
-                || tail.starts_with("0X")
-                || tail.starts_with("0b")
-                || tail.starts_with("0B")
-                || tail.starts_with("0o")
-                || tail.starts_with("0O")
-            {
-                let radix = match bytes[at + 1].to_ascii_lowercase() {
-                    b'x' => 16,
-                    b'b' => 2,
-                    _ => 8,
-                };
-                at += 2;
-                let digits = at;
-                while at < source.len() && source[at..].chars().next().unwrap().is_digit(radix) {
-                    at += 1;
+            let mut digits = 0;
+            while bytes.get(at + digits).is_some_and(u8::is_ascii_digit) {
+                if at + digits >= next_deadline_check {
+                    check_interrupt(interrupt)?;
+                    check_compilation_deadline(deadline).map_err(|error| error.at(source, at + digits))?;
+                    next_deadline_check = at + digits + 65_536;
                 }
-                radix_number(&source[digits..at], radix).ok_or_else(|| {
-                    Fault::exception("SyntaxError", "A radix literal needs digits.")
-                        .at(source, start)
-                })?
+                digits += 1;
+            }
+            if digits != 0 && tail.as_bytes().get(digits) == Some(&b'n') {
+                let end = at + digits;
+                if digits > 1 && ch == '0' {
+                    return Err(Fault::exception("SyntaxError", "A decimal BigInt literal cannot have leading zeros.").at(source, start));
+                }
+                at = end + 1;
+                if source[at..].starts_with('\\')
+                    || source[at..].chars().next().is_some_and(identifier_names::part)
+                {
+                    return Err(Fault::exception("SyntaxError", "An identifier cannot immediately follow a BigInt literal.").at(source, at));
+                }
+                if digits > capacity.string_bytes {
+                    return Err(Fault::new("BigInt literal payload exceeds the string capacity.").at(source, start));
+                }
+                let backing = digits.saturating_add(2 * size_of::<usize>());
+                let arena = tokens.capacity().max(tokens.len() + 1).saturating_mul(size_of::<Token>());
+                if backing > capacity.compilation_bytes.saturating_sub(owned_bytes).saturating_sub(arena) {
+                    return Err(compilation_storage_limit(capacity).at(source, start));
+                }
+                check_interrupt(interrupt)?;
+                check_compilation_deadline(deadline).map_err(|error| error.at(source, start))?;
+                TokenKind::BigInt(std::sync::Arc::from(&source[start..end]))
             } else {
-                if ch == '0' && bytes.get(at + 1).is_some_and(u8::is_ascii_digit) {
-                    return Err(Fault::new(
-                        "Legacy leading-zero number literals are not supported.",
-                    )
-                    .at(source, start));
+                let value = if tail.starts_with("0x")
+                    || tail.starts_with("0X")
+                    || tail.starts_with("0b")
+                    || tail.starts_with("0B")
+                    || tail.starts_with("0o")
+                    || tail.starts_with("0O")
+                {
+                    let radix = match bytes[at + 1].to_ascii_lowercase() {
+                        b'x' => 16,
+                        b'b' => 2,
+                        _ => 8,
+                    };
+                    at += 2;
+                    let digits = at;
+                    while at < source.len() && source[at..].chars().next().unwrap().is_digit(radix) {
+                        at += 1;
+                    }
+                    radix_number(&source[digits..at], radix).ok_or_else(|| {
+                        Fault::exception("SyntaxError", "A radix literal needs digits.")
+                            .at(source, start)
+                    })?
+                } else {
+                    if ch == '0' && bytes.get(at + 1).is_some_and(u8::is_ascii_digit) {
+                        return Err(Fault::new(
+                            "Legacy leading-zero number literals are not supported.",
+                        )
+                        .at(source, start));
+                    }
+                    // Reuse the checked digit run for ordinary integers.
+                    at += if digits != 0 && !matches!(tail.as_bytes().get(digits), Some(b'.' | b'e' | b'E')) {
+                        digits
+                    } else { decimal_end(tail.as_bytes(), false).unwrap() };
+                    source[start..at].parse::<f64>().map_err(|_| {
+                        Fault::exception("SyntaxError", "Invalid number literal.").at(source, start)
+                    })?
+                };
+                if bytes.get(at) == Some(&b'n')
+                    && !(tail.starts_with("0x") || tail.starts_with("0X")
+                        || tail.starts_with("0b") || tail.starts_with("0B")
+                        || tail.starts_with("0o") || tail.starts_with("0O"))
+                {
+                    return Err(Fault::exception("SyntaxError", "A decimal BigInt literal cannot have a fraction or exponent.").at(source, start));
                 }
-                at += decimal_end(tail.as_bytes(), false).unwrap();
-                source[start..at].parse::<f64>().map_err(|_| {
-                    Fault::exception("SyntaxError", "Invalid number literal.").at(source, start)
-                })?
-            };
-            if source[at..].starts_with('\\')
-                || source[at..].chars().next().is_some_and(|ch| !ch.is_ascii() && identifier_names::part(ch))
-            {
-                return Err(Fault::exception("SyntaxError", "An identifier cannot immediately follow a numeric literal.").at(source, at));
+                if source[at..].starts_with('\\')
+                    || source[at..].chars().next().is_some_and(|ch| !ch.is_ascii() && identifier_names::part(ch))
+                {
+                    return Err(Fault::exception("SyntaxError", "An identifier cannot immediately follow a numeric literal.").at(source, at));
+                }
+                if at < source.len()
+                    && (identifier_names::part(source[at..].chars().next().unwrap())
+                        || source[at..].starts_with('.'))
+                {
+                    return Err(Fault::new("Invalid or unsupported numeric literal.").at(source, start));
+                }
+                TokenKind::Number(value)
             }
-            if at < source.len()
-                && (identifier_names::part(source[at..].chars().next().unwrap())
-                    || source[at..].starts_with('.'))
-            {
-                return Err(Fault::new("Invalid or unsupported numeric literal.").at(source, start));
-            }
-            TokenKind::Number(value)
         } else if ch == '\'' || ch == '"' {
             at += 1;
             let mut value = string_units::LiteralBuffer::new();
@@ -2422,6 +2467,7 @@ fn push_token(
         TokenKind::Word(value) | TokenKind::EscapedWord(value) | TokenKind::String(value)
         | TokenKind::Template(value, _) => value.capacity(),
         TokenKind::StringUnits(value) => value.capacity().saturating_mul(size_of::<u16>()),
+        TokenKind::BigInt(value) => value.len().saturating_add(2 * size_of::<usize>()),
         TokenKind::RegExp(value) => value.retained_bytes,
         _ => 0,
     };
@@ -3713,6 +3759,19 @@ impl Parser {
         self.need(")")?;
         Ok(args)
     }
+    fn decimal_bigint_key(&mut self, number: &str) -> Result<String, Fault> {
+        self.check_compilation_progress()?;
+        if number.len() > self.capacity.property_bytes {
+            return Err(self.unsupported("Property-name limit reached for a BigInt literal."));
+        }
+        self.charge_expression_text(number.len())?;
+        let mut name = String::new();
+        name.try_reserve_exact(number.len()).map_err(|_| compilation_storage_limit(self.capacity))?;
+        name.push_str(number);
+        self.charge_expression_text(name.capacity() - number.len())?;
+        Ok(name)
+    }
+
     fn primary(&mut self) -> Result<ExprId, Fault> {
         let at = self.at();
         if self.is("function") || self.async_function_ahead() {
@@ -3729,6 +3788,10 @@ impl Parser {
             TokenKind::Number(value) => {
                 self.current += 1;
                 ExprKind::Literal(Value::Number(value))
+            }
+            TokenKind::BigInt(value) => {
+                self.current += 1;
+                ExprKind::Literal(Value::BigInt(value))
             }
             TokenKind::String(value) => {
                 self.current += 1;
@@ -3805,6 +3868,7 @@ impl Parser {
                         | TokenKind::String(_)
                         | TokenKind::StringUnits(_)
                         | TokenKind::Number(_)
+                        | TokenKind::BigInt(_)
                         | TokenKind::Punct("[")
                 )
             );
@@ -3846,6 +3910,7 @@ impl Parser {
                     }
                     TokenKind::String(name) => (name, None),
                     TokenKind::Number(number) => (number_text(number), None),
+                    TokenKind::BigInt(number) => (self.decimal_bigint_key(&number)?, None),
                     _ => return Err(self.error("Expected an object property name.")),
                 };
                 if name.len() > self.capacity.property_bytes {
@@ -15312,3 +15377,7 @@ mod array_predicate_native_tests;
 #[cfg(test)]
 #[path = "array_find_native_tests.rs"]
 mod array_find_native_tests;
+
+#[cfg(test)]
+#[path = "decimal_bigint_literal_tests.rs"]
+mod decimal_bigint_literal_tests;
