@@ -34,6 +34,24 @@ fn string_padding_bigint_output_capacity_preflight_and_unused_filler(){
   r.limits.capacity.string_bytes=cap;r.begin_job();assert_eq!(r.string_padding_value(&Value::String(String::new()),&[Value::Number(1.0),filler],start,&mut NoHost).unwrap().to_text(),"9");assert_eq!(r.value_bytes,before);
  }
 }
+
+#[test]
+fn string_padding_captured_filler_shares_output_workspace_and_refunds(){
+ for start in [true,false] {
+  for filler in [Value::BigInt("9".repeat(128).into()),Value::StringUnits(vec![0xd800;64])] {
+   let mut r=Runtime::for_capacity_test();let before=r.value_bytes;let cap=r.limits.heap.retained_values;
+   for headroom in [1,128] {
+    r.limits.heap.retained_values=before+headroom;r.begin_job();
+    let fault=r.string_padding_value(&Value::String(String::new()),&[Value::Number(1.0),filler.clone()],start,&mut NoHost).unwrap_err();
+    assert!(fault.exception.is_none()&&fault.message.contains("workspace"),"{}",fault.message);assert_eq!(r.value_bytes,before);assert!(r.transient_registration_is_empty());
+   }
+   r.limits.heap.retained_values=before+130;r.begin_job();
+   let result=r.string_padding_value(&Value::String(String::new()),&[Value::Number(1.0),filler],start,&mut NoHost).unwrap();
+   assert!(matches!(result,Value::String(ref s) if s=="9")||matches!(result,Value::StringUnits(ref u) if u==&[0xd800]));assert_eq!(r.value_bytes,before);assert!(r.transient_registration_is_empty());
+   r.limits.heap.retained_values=cap;r.begin_job();assert_eq!(r.string_padding_value(&Value::String("A".into()),&[Value::Number(2.0),Value::String("x".into())],start,&mut NoHost).unwrap().to_text(),if start{"xA"}else{"Ax"});
+  }
+ }
+}
 #[test]
 fn string_padding_metadata_generic_and_receivers(){succeeds(r#"
 for(var name of ['padStart','padEnd']){var f=String.prototype[name],d=Object.getOwnPropertyDescriptor(String.prototype,name);if(f.name!==name||f.length!==1||!d.writable||d.enumerable||!d.configurable||Object.hasOwn(f,'prototype'))throw 'metadata';for(var v of [true,false,123,BigInt(17)]){var s=String(v);if(f.call(v,s.length+2,'x')!==(name==='padStart'?'xx'+s:s+'xx'))throw 'generic';}for(var v of [null,undefined,Symbol()]){var caught;try{f.call(v,3);}catch(e){caught=e;}if(!(caught instanceof TypeError))throw 'receiver';}var caught;try{new f();}catch(e){caught=e;}if(!(caught instanceof TypeError))throw 'nonconstructor';}

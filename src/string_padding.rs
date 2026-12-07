@@ -41,17 +41,29 @@ impl Runtime {
         // Empty filler is observable even for a huge target: do not reject the
         // output size until after the required conversion and empty check.
         if matches!(&filler,Value::String(s) if s.is_empty())||matches!(&filler,Value::StringUnits(u) if u.is_empty()){
+            drop(filler);
             return self.padding_unchanged(receiver,length);
         }
         if target>self.limits.capacity.string_bytes as f64{return Err(self.string_limit_fault());}
         let total=target as usize;
         let fill=total.checked_sub(length).ok_or_else(||self.string_limit_fault())?;
         let scan=total.checked_mul(2).ok_or_else(||self.string_limit_fault())?;
+        // Filler and output coexist. Keep the actual captured backing charged
+        // until the builder finishes; author publications preceded this charge.
+        let backing=match &filler {
+            Value::String(s)=>s.capacity(),
+            Value::StringUnits(u)=>u.capacity().checked_mul(2).ok_or_else(||self.string_limit_fault())?,
+            _=>unreachable!(),
+        };
+        self.value_bytes=self.value_bytes.checked_add(backing).filter(|n|*n<=self.limits.heap.retained_values)
+            .ok_or_else(||Fault::new(format!("String padding workspace limit reached ({} bytes).",self.limits.heap.retained_values)))?;
         let repeated=Units::of(&filler).cycle().take(fill);
         let receiver=Units::of(receiver);
         // Canonicalize only the completed concatenation, so pairs may compose
         // across the truncation/receiver boundary without replacing lone units.
-        if start{self.string_units_output(repeated.chain(receiver),total,scan,"String padding")}
-        else{self.string_units_output(receiver.chain(repeated),total,scan,"String padding")}
+        let result=if start{self.string_units_output(repeated.chain(receiver),total,scan,"String padding")}
+        else{self.string_units_output(receiver.chain(repeated),total,scan,"String padding")};
+        self.value_bytes=self.value_bytes.checked_sub(backing).ok_or_else(||Fault::new("String padding workspace refund failed."))?;
+        result
     }
 }
