@@ -49,7 +49,7 @@ fn decimal_bigint_literal_real_payload_and_compilation_admission(){
 fn decimal_bigint_literal_keys_admit_before_owned_copy(){
  for source in ["var o={12345n:1};","var {12345n:v}={};","class C{12345n(){}}"] {
   let mut r=Runtime::for_capacity_test();let cap=r.limits.capacity.property_bytes;r.limits.capacity.property_bytes=4;
-  let e=r.execute(source,&mut NoHost).unwrap_err();assert!(e.contains("Property-name limit reached"),"{e}");clean(&r);
+  let e=r.execute(source,&mut NoHost).unwrap_err();assert!(e.contains("Property-name limit reached for a BigInt literal."),"{e}");clean(&r);
   r.limits.capacity.property_bytes=cap;r.execute("if(({12345n:1})['12345']!==1)throw 'fresh key';",&mut NoHost).unwrap();clean(&r);
  }
 }
