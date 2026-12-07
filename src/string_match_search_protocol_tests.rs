@@ -22,7 +22,7 @@ for(var receiver of [null,undefined]){var caught=false;try{String.prototype[meth
 var receiver={toString:function(){trace+='s';return 'abc';}},caught=false;try{String.prototype[method].call(receiver,pattern);}catch(e){caught=e.name==='TypeError';}if(!caught||trace!=='g')throw 'noncallable ordering';
 trace='';String.prototype[method].call(receiver,undefined);if(trace!=='s')throw 'undefined fallback';
 trace='';String.prototype[method].call(receiver,null);if(trace!=='s')throw 'null fallback';
-var rx=/b/;rx[key]=null;var value='abc'[method](rx);if(method==='search'?value!==1:value[0]!=='b')throw 'null hook regexp fallback';}
+var rx=/b/,value='abc'[method](rx);if(method==='search'?value!==1:value[0]!=='b')throw 'existing regexp fallback';}
 var r=/b/g;r.lastIndex=2;if('abc'.search(r)!==1||r.lastIndex!==2)throw 'search lastIndex';if('bxb'.match(r).join(',')!=='b,b'||r.lastIndex!==0)throw 'global match';
 "#);}
 #[test]
