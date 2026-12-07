@@ -97,7 +97,7 @@ fn regexp_constructor_input_reentrant_flags_release_only_displaced_matcher(){
 fn regexp_constructor_input_initialization_refusal_is_atomic_for_unique_and_shared_matchers(){
  for shared in [false,true]{for mode in ["objects","properties"]{let mut r=Runtime::for_capacity_test();let p=r.execute("var original=new RegExp('a','g');RegExp(original);original;",&mut NoHost).unwrap();r.begin_job();let before=(r.objects.len(),r.properties,r.value_bytes,r.retained_regexp);let objects=r.limits.heap.objects;let properties=r.limits.heap.properties;
    if mode=="objects"{r.limits.heap.objects=r.objects.len();}else{r.limits.heap.properties=r.properties;}
-   for _ in 0..3{r.begin_job();let arg=if shared{p.clone()}else{Value::String("new".into())};let error=r.regexp_construct(&[arg],&mut NoHost).unwrap_err();assert!(error.exception.is_none());assert!(error.message.contains(if mode=="objects"{"Object identity limit"}else{"Property"}),"{}",error.message);assert_eq!((r.objects.len(),r.properties,r.value_bytes,r.retained_regexp),before);clean(&r);}
+   for _ in 0..3{r.begin_job();let arg=if shared{p.clone()}else{Value::String("new".into())};let error=r.regexp_construct(&[arg],&mut NoHost).unwrap_err();assert!(error.exception.is_none());assert!(error.message.contains(if mode=="objects"{"Object identity limit"}else{"Object property limit"}),"{}",error.message);assert_eq!((r.objects.len(),r.properties,r.value_bytes,r.retained_regexp),before);clean(&r);}
    r.limits.heap.objects=objects;r.limits.heap.properties=properties;r.begin_job();r.execute("if(original.source!=='a'||original.flags!=='g'||!original.test('a')||new RegExp('new').source!=='new')throw 'real initialization recovery';",&mut NoHost).unwrap();clean(&r);
   }}
 }
