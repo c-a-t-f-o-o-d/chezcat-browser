@@ -104,10 +104,12 @@ fn decimal_bigint_separator_static_key_limits_use_canonical_digits(){
 }
 
 #[test]
-fn decimal_bigint_separator_number_member_boundary_keeps_existing_refusal(){
+fn decimal_bigint_separator_number_member_boundary_preserves_distinct_tokens(){
  for source in ["1.._name","1e2._name"] {
-  let mut budget=MAX_REGEXP_WORK;let error=tokenize(source,&mut budget).err().unwrap();
-  assert!(error.exception.is_none(),"{source}: {}",error.message);
-  assert!(error.message.contains("Invalid or unsupported numeric literal"),"{}",error.message);
+  let mut budget=MAX_REGEXP_WORK;let tokens=tokenize(source,&mut budget).unwrap();
+  assert!(matches!(tokens[0].kind,TokenKind::Number(_)));
+  assert!(matches!(tokens[1].kind,TokenKind::Punct(".")));
+  assert!(matches!(&tokens[2].kind,TokenKind::Word(v) if v=="_name"));
+  assert!(matches!(tokens[3].kind,TokenKind::End));
  }
 }

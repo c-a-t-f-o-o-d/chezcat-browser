@@ -51,8 +51,10 @@ fn decimal_number_separator_actual_normalization_workspace_and_recovery(){
 #[test]
 fn decimal_number_separator_member_access_stops_at_authoritative_literal_boundary(){
  check(r#"if(1_2..toString()!=='12'||1.2_3.toString()!=='1.23'||1e1_0.toString()!=='10000000000'||.1_2.toString()!=='0.12')throw 'separated Number member';"#);
- // Preserve the existing unseparated lexical refusal in this bounded slice.
+ // Ordinary members now share the same authoritative Number/dot boundary.
  for source in ["1.._name","1e2._name"] {
-  let mut work=MAX_REGEXP_WORK;let error=tokenize(source,&mut work).err().unwrap();assert!(error.exception.is_none()&&error.message.contains("Invalid or unsupported numeric literal"));
+  let mut work=MAX_REGEXP_WORK;let tokens=tokenize(source,&mut work).unwrap();
+  assert!(matches!(tokens[0].kind,TokenKind::Number(_))&&matches!(tokens[1].kind,TokenKind::Punct(".")));
+  assert!(matches!(&tokens[2].kind,TokenKind::Word(v) if v=="_name"));
  }
 }
