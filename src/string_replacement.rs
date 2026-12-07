@@ -1,8 +1,9 @@
 //! Bounded String.prototype.replace/replaceAll for literal and native RegExp patterns.
 //! Callable replacements receive the native captures, UTF-16 position and
 //! original string, followed by a null-prototype named-groups object when needed.
-//! Global matching finishes before the first callback. Custom Symbol.replace/
-//! RegExp execution protocols remain outside the existing subset.
+//! Global matching finishes before the first callback. String.replace custom
+//! Symbol.replace dispatch is handled by its entry helper; replaceAll custom
+//! dispatch and default RegExp execution protocols remain outside this subset.
 
 #[cfg(test)]
 use super::MAX_ARRAY_LENGTH;
