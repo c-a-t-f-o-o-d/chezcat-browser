@@ -62,8 +62,11 @@ impl Runtime {
         let result = (|| {
             let mut flags = String::new();
             flags.try_reserve_exact(8).map_err(|_| Fault::new("RegExp flags allocation failed."))?;
-            for (name, flag) in [("hasIndices", 'd'), ("global", 'g'), ("ignoreCase", 'i'),
-                ("multiline", 'm'), ("dotAll", 's'), ("unicode", 'u'), ("unicodeSets", 'v'), ("sticky", 'y')] {
+            for (index, (name, flag)) in [("hasIndices", 'd'), ("global", 'g'), ("ignoreCase", 'i'),
+                ("multiline", 'm'), ("dotAll", 's'), ("unicode", 'u'), ("unicodeSets", 'v'), ("sticky", 'y')].into_iter().enumerate() {
+                // A preceding ordinary Window getter can revoke access even
+                // when the next Get stays entirely inside the VM.
+                if index != 0 { self.reject_foreign_window(&receiver, host)?; }
                 if self.read_property(&receiver, name, host)?.truthy() { flags.push(flag); }
             }
             self.checked_value(Value::String(flags))
