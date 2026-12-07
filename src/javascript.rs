@@ -2495,7 +2495,20 @@ fn tokenize_interruptible(
                 if at < source.len()
                     && identifier_names::part(source[at..].chars().next().unwrap())
                 {
-                    return Err(Fault::new("Invalid or unsupported numeric literal.").at(source, start));
+                    if bytes.get(at) == Some(&b'n')
+                        && (tail.starts_with("0x") || tail.starts_with("0X")
+                            || tail.starts_with("0b") || tail.starts_with("0B")
+                            || tail.starts_with("0o") || tail.starts_with("0O"))
+                    {
+                        let after = at + 1;
+                        if source[after..].starts_with('\\')
+                            || source[after..].chars().next().is_some_and(identifier_names::part)
+                        {
+                            return Err(Fault::exception("SyntaxError", "An identifier cannot immediately follow a BigInt literal.").at(source, after));
+                        }
+                        return Err(Fault::new("Radix BigInt literals are not implemented.").at(source, start));
+                    }
+                    return Err(Fault::exception("SyntaxError", "An identifier or invalid digit cannot immediately follow a numeric literal.").at(source, at));
                 }
                 TokenKind::Number(value)
             }
@@ -15557,3 +15570,7 @@ mod radix_number_separator_tests;
 #[cfg(test)]
 #[path = "number_literal_member_tests.rs"]
 mod number_literal_member_tests;
+
+#[cfg(test)]
+#[path = "numeric_suffix_syntax_tests.rs"]
+mod numeric_suffix_syntax_tests;
