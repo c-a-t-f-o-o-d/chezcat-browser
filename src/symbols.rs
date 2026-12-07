@@ -208,7 +208,7 @@ impl Runtime {
         }
         let search = self.native_function(Builtin::RegExpMethod("\0search"), "[Symbol.search]")?;
         let regexp = self.regexp_prototype.ok_or_else(||Fault::new("RegExp prototype is unavailable."))?;
-        self.store_symbol_property(regexp, self.symbol_search.unwrap(), search, Some((true, false, true)))?;
+        self.store_symbol_property(regexp, self.symbol_search.unwrap(), search, Some((false, true, true)))?;
         let key = if let Some(key) = self.symbol_has_instance { key } else {
             let Value::Symbol(key) = self.new_symbol(Some("Symbol.hasInstance".into()), false)? else { unreachable!() };
             key
