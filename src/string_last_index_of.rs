@@ -134,9 +134,16 @@ impl Runtime {
                 return Err(Fault::exception("TypeError", "String search predicate does not accept a regular expression."));
             }
             let value=self.primitive_with_hint(value,true,host)?;
-            let bytes=if value.is_string(){value.bytes()}else{64};
-            self.work_as(bytes,WorkKind::ConversionOutput)?;
-            let search=if value.is_string(){value}else{Value::String(value.script_text()?)};
+            // Reject Symbols before admitting conversion work. Already owned
+            // strings need no allocating conversion; checked_value charges
+            // their existing payload exactly once. BigInt stores decimal text,
+            // so admit its full length before script_text allocates the copy.
+            value.primitive()?;
+            let search=if value.is_string(){value}else{
+                let bytes=match &value{Value::BigInt(text)=>text.len(),_=>64};
+                self.work_as(bytes,WorkKind::ConversionOutput)?;
+                Value::String(value.script_text()?)
+            };
             let search=self.checked_value(search)?;
             let backing=match &search {
                 Value::String(s)=>s.capacity(),Value::StringUnits(s)=>s.capacity().checked_mul(2).ok_or_else(||Fault::new("String predicate capture size overflow."))?,_=>unreachable!(),

@@ -86,3 +86,53 @@ fn string_predicate_protocol_actual_regexp_proxy_endpoint_guard_stays_explicit()
     assert!(error.contains("Proxy")&&error.contains("not implemented"),"{error}");clean(&r);
     r.begin_job();r.execute("if(!'a'.includes({toString:function(){return 'a';}}))throw 'fresh permitted endpoint';",&mut NoHost).unwrap();clean(&r);
 }
+
+#[test]
+fn string_predicate_protocol_owned_string_exact_fit_budget() {
+    for method in ["includes","startsWith","endsWith"] {
+        for needle in [Value::String("x".repeat(128)),Value::StringUnits(vec![0xd800;128])] {
+            let mut r=Runtime::for_capacity_test();let bytes=needle.bytes();let before=r.value_bytes;
+            r.begin_job();r.copy_bytes=5*bytes;
+            assert!(matches!(r.string_predicate_value(&Value::String(String::new()),method,&[needle],&mut NoHost).unwrap(),Value::Bool(false)));
+            assert_eq!(r.copy_bytes,0);assert_eq!(r.value_bytes,before);clean(&r);
+        }
+    }
+}
+
+#[test]
+fn string_predicate_protocol_symbol_type_error_precedes_conversion_budget() {
+    for method in ["includes","startsWith","endsWith"] {
+        let mut r=Runtime::for_capacity_test();
+        let symbol=r.execute("Symbol('needle');",&mut NoHost).unwrap();
+        r.begin_job();r.copy_bytes=0;
+        let fault=r.string_predicate_value(&Value::String(String::new()),method,&[symbol],&mut NoHost).unwrap_err();
+        assert!(fault.exception.is_some()&&fault.message.contains("Symbol"),"{}",fault.message);
+        assert!(r.work_attribution.failure_report().is_none());clean(&r);
+    }
+}
+
+#[test]
+fn string_predicate_protocol_bigint_full_conversion_preflight_and_recovery() {
+    for method in ["includes","startsWith","endsWith"] {
+        let mut r=Runtime::for_capacity_test();let digits="9".repeat(128);
+        let needle=Value::BigInt(digits.clone().into());let before=r.value_bytes;
+        r.begin_job();r.copy_bytes=2*digits.len()-1;
+        let fault=r.string_predicate_value(&Value::String(String::new()),method,&[needle.clone()],&mut NoHost).unwrap_err();
+        assert!(fault.exception.is_none());
+        let report=r.work_attribution.failure_report().unwrap();
+        assert!(report.contains("First rejected: category=conversion-output; requested=128; remaining-before=127."),"{report}");
+        assert!(report.contains("conversion-output: bytes=0;"),"{report}");
+        assert_eq!(r.value_bytes,before);clean(&r);
+        r.begin_job();assert!(matches!(r.string_predicate_value(&Value::String(digits),method,&[needle],&mut NoHost).unwrap(),Value::Bool(true)));clean(&r);
+    }
+}
+
+#[test]
+fn string_predicate_protocol_undefined_match_falls_back_and_primitives_skip_get() { check(r#"
+for(var method of ['includes','startsWith','endsWith']){
+ var re=/a/;re[Symbol.match]=undefined;var caught=undefined;
+ try{'/a/'[method](re);}catch(e){caught=e;}if(!(caught instanceof TypeError))throw 'undefined brand fallback';
+ Object.defineProperty(String.prototype,Symbol.match,{get:function(){throw 'primitive match read';},configurable:true});
+ if(!'a'[method]('a'))throw 'primitive needle';delete String.prototype[Symbol.match];
+}
+"#); }
