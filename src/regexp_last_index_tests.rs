@@ -67,8 +67,11 @@ fn regexp_last_index_intrinsic_realms_use_actual_exec_error_realm(){
 #[test]
 fn regexp_last_index_conversion_precedes_scalar_matcher_workspace_refusal(){
  fn setup(throwing:bool)->(Runtime,usize,Value){let mut r=Runtime::for_capacity_test();let Value::Object(id)=r.execute(&format!("var re=new RegExp('a','g'),published=0,marker={{}},index={{valueOf:function(){{published++;if({throwing})throw marker;return 0;}}}};re.lastIndex=index;re;"),&mut NoHost).unwrap()else{panic!("regexp")};let index=r.binding_value(r.global_environment,"index").unwrap();r.begin_job();(r,id,index)}
- for throwing in [false,true]{let(mut r,id,_)=setup(throwing);let(mut control,_,index)=setup(throwing);let expected=control.primitive_with_hint(index,false,&mut NoHost);assert_eq!(expected.is_err(),throwing);let heap=r.limits.heap.retained_values;r.limits.heap.retained_values=control.value_bytes+4096;let error=r.regexp_method(id,"test",&[Value::String("a".repeat(4096))],&mut NoHost).unwrap_err();
-  if throwing{let Value::Object(marker)=r.binding_value(r.global_environment,"marker").unwrap()else{panic!("marker")};assert!(matches!(error.exception.as_deref(),Some(Exception::Value(Value::Object(id))) if *id==marker));}else{assert!(error.exception.is_none()&&error.message.contains("RegExp input workspace limit"),"{}",error.message);}
+ // Keep room for callback suspended scopes, while captured scalar input
+ // plus its UTF-16 staging still exceed the fixture-only retained allowance.
+ let input_len=65536;
+ for throwing in [false,true]{let(mut r,id,_)=setup(throwing);let(mut control,_,index)=setup(throwing);let expected=control.primitive_with_hint(index,false,&mut NoHost);assert_eq!(expected.is_err(),throwing);let heap=r.limits.heap.retained_values;r.limits.heap.retained_values=control.value_bytes+input_len*2;let error=r.regexp_method(id,"test",&[Value::String("a".repeat(input_len))],&mut NoHost).unwrap_err();
+  if throwing{let Value::Object(marker)=r.binding_value(r.global_environment,"marker").unwrap()else{panic!("marker")};assert!(matches!(error.exception.as_deref(),Some(Exception::Value(Value::Object(id))) if *id==marker),"actual throw: {:?}",error);}else{assert!(error.exception.is_none()&&error.message.contains("RegExp input workspace limit"),"{}",error.message);}
   assert_eq!(r.value_bytes,control.value_bytes);assert_eq!(r.retained_regexp,control.retained_regexp);assert_eq!(r.objects.len(),control.objects.len());assert_eq!(r.properties,control.properties);clean(&r);clean(&control);r.limits.heap.retained_values=heap;r.begin_job();r.execute("if(published!==1||re.lastIndex!==index)throw 'conversion effect before staging';re.lastIndex=0;if(!re.test('a'))throw 'scalar staging recovery';",&mut NoHost).unwrap();clean(&r);
  }
 }
@@ -78,7 +81,7 @@ impl Host for Native{
  fn owns_property(&self,_:u32,_:&str)->bool{false}
  fn native_access_owner(&self,_:u32)->Option<u32>{Some(77)}
  fn validate_window_access(&self,_:Option<u32>,owner:u32)->Result<(),String>{assert_eq!(owner,77);if self.allowed{Ok(())}else{Err("conversion owner revoked".into())}}
- fn get(&mut self,_:u32,_:&str)->Result<Value,String>{self.reads+=1;Err("unexpected native conversion read".into())}
+ fn get(&mut self,_:u32,key:&str)->Result<Value,String>{self.reads+=1;Err(format!("unexpected native conversion read: {key}"))}
  fn set(&mut self,_:u32,_:&str,_:Value)->Result<(),String>{panic!("unexpected native write")}
  fn call(&mut self,id:u32,name:&str,_:&[Value])->Result<Value,String>{assert_eq!(id,1234);match name{"revokePermission"=>self.conversion=false,"revokeOrigin"=>self.allowed=false,_=>panic!("unexpected operation")};Ok(Value::Undefined)}
 }

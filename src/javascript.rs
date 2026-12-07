@@ -7297,7 +7297,10 @@ impl Runtime {
             let hint = if string_hint { primitive_conversion::Hint::String } else { primitive_conversion::Hint::Number };
             self.validate_primitive_receiver(&value, hint, host)?;
             let method = if let Value::Host(object) = value {
-                self.host_read(object, name, host)?
+                // Current Window descriptors live in the global property store,
+                // just as for an ordinary named Get on that same receiver.
+                if self.is_browser_global(object) { self.global_value(name, host)? }
+                else { self.host_read(object, name, host)? }
             } else {
                 self.get_ordinary_property_with_host(
                     Ordinary::from_value(&value).unwrap(),
