@@ -50,8 +50,8 @@ fn string_replace_protocol_fatal_hook_effect_and_fresh_recovery(){
  for stage in ["get","call"]{
   let mut r=Runtime::for_capacity_test();let body="published={kept:7};while(true){}";
   let source=if stage=="get"{format!("var published,p={{get [Symbol.replace](){{{body}}}}};")}else{format!("var published,p={{[Symbol.replace]:function(){{{body}}}}};")};
-  r.execute(&source,&mut NoHost).unwrap();let steps=r.replacements.steps;r.replacements.steps=2048;r.begin_job();let error=r.execute("'abc'.replace(p);",&mut NoHost).unwrap_err();assert!(error.contains("2048"),"{error}");clean(&r);
-  r.replacements.steps=steps;r.begin_job();r.execute("if(published.kept!==7||'abc'.replace({[Symbol.replace]:function(v){return v;}})!=='abc')throw 'fresh recovery';",&mut NoHost).unwrap();clean(&r);
+  r.execute(&source,&mut NoHost).unwrap();let steps=r.limits.steps;r.limits.steps=2048;r.begin_job();let error=r.execute("'abc'.replace(p);",&mut NoHost).unwrap_err();assert!(error.contains("2048"),"{error}");clean(&r);
+  r.limits.steps=steps;r.begin_job();r.execute("if(published.kept!==7||'abc'.replace({[Symbol.replace]:function(v){return v;}})!=='abc')throw 'fresh recovery';",&mut NoHost).unwrap();clean(&r);
  }
 }
 #[test]
@@ -71,25 +71,25 @@ fn string_replace_protocol_native_separator_denied_after_coercibility(){
 }
 #[test]
 fn string_replace_protocol_call_guards_and_recovery(){
- let mut r=Runtime::for_capacity_test();let pattern=r.execute("var calls=0,p={[Symbol.replace]:function(v){calls++;return v;}};p;",&mut NoHost).unwrap();let cap=r.replacements.capacity;
+ let mut r=Runtime::for_capacity_test();let pattern=r.execute("var calls=0,p={[Symbol.replace]:function(v){calls++;return v;}};p;",&mut NoHost).unwrap();let cap=r.limits.capacity;
  for mode in ["arguments","string"]{
-  r.begin_job();if mode=="arguments"{r.replacements.capacity.arguments=1;}else{r.replacements.capacity.string_bytes=1;}
+  r.begin_job();if mode=="arguments"{r.limits.capacity.arguments=1;}else{r.limits.capacity.string_bytes=1;}
   let fault=r.string_replace_protocol_value(Value::String("long".into()),std::slice::from_ref(&pattern),&mut NoHost).unwrap_err();assert!(fault.exception.is_none()&&(fault.message.contains("argument")||fault.message.contains("Argument")||fault.message.contains("String limit")),"{}",fault.message);clean(&r);
-  r.replacements.capacity=cap;r.begin_job();r.execute("if(calls!==0)throw 'premature hook';",&mut NoHost).unwrap();assert!(matches!(r.string_replace_protocol_value(Value::Number(7.0),std::slice::from_ref(&pattern),&mut NoHost).unwrap(),Value::Number(7.0)));r.execute("calls=0;",&mut NoHost).unwrap();clean(&r);
+  r.limits.capacity=cap;r.begin_job();r.execute("if(calls!==0)throw 'premature hook';",&mut NoHost).unwrap();assert!(matches!(r.string_replace_protocol_value(Value::Number(7.0),std::slice::from_ref(&pattern),&mut NoHost).unwrap(),Value::Number(7.0)));r.execute("calls=0;",&mut NoHost).unwrap();clean(&r);
  }
 }
 
 #[test]
 fn string_replace_protocol_replacement_refused_before_copy_and_hook(){
- let mut r=Runtime::for_capacity_test();let p=r.execute("var calls=0,p={[Symbol.replace]:function(){calls++;return 7;}};p;",&mut NoHost).unwrap();let cap=r.replacements.capacity;
+ let mut r=Runtime::for_capacity_test();let p=r.execute("var calls=0,p={[Symbol.replace]:function(){calls++;return 7;}};p;",&mut NoHost).unwrap();let cap=r.limits.capacity;
  for mode in ["arguments","string"]{
-  r.begin_job();r.copy_bytes=0;r.replacements.capacity=cap;
-  if mode=="arguments"{r.replacements.capacity.arguments=1;}else{r.replacements.capacity.string_bytes=1;}
+  r.begin_job();r.copy_bytes=0;r.limits.capacity=cap;
+  if mode=="arguments"{r.limits.capacity.arguments=1;}else{r.limits.capacity.string_bytes=1;}
   let args=[p.clone(),Value::StringUnits(vec![0xd800;8192])];
   let fault=r.string_replace_protocol_value(Value::Number(7.0),&args,&mut NoHost).unwrap_err();
   assert!(fault.exception.is_none());assert!(if mode=="arguments"{fault.message.contains("argument limit")}else{fault.message.contains("String limit")},"{}",fault.message);assert_eq!(r.copy_bytes,0);clean(&r);
  }
- r.replacements.capacity=cap;r.begin_job();r.execute("if(calls!==0||'abc'.replace(p)!==7)throw 'guard recovery';",&mut NoHost).unwrap();clean(&r);
+ r.limits.capacity=cap;r.begin_job();r.execute("if(calls!==0||'abc'.replace(p)!==7)throw 'guard recovery';",&mut NoHost).unwrap();clean(&r);
 }
 
 #[test]
