@@ -288,6 +288,9 @@ mod regexp_call_identity_tests;
 #[path = "regexp_constructor_input_tests.rs"]
 mod regexp_constructor_input_tests;
 #[cfg(test)]
+#[path = "regexp_newtarget_tests.rs"]
+mod regexp_newtarget_tests;
+#[cfg(test)]
 #[path = "regexp_flags_tests.rs"]
 mod regexp_flags_tests;
 #[cfg(test)]
@@ -6850,6 +6853,10 @@ impl Runtime {
     }
 
     fn regexp_object(&mut self, expression: Rc<regexp::Regex>) -> Result<Value, Fault> {
+        self.regexp_object_with_prototype(expression, self.regexp_prototype.map(Ordinary::Object))
+    }
+
+    fn regexp_object_with_prototype(&mut self, expression: Rc<regexp::Regex>, prototype: Option<Ordinary>) -> Result<Value, Fault> {
         // No author callbacks run while initializing this fresh own object.
         // Only a uniquely owned newly compiled matcher loses its charge on
         // failure; shared existing/literal/program matchers remain retained.
@@ -6858,7 +6865,7 @@ impl Runtime {
         let result = (|| {
             let id = self.new_object(None)?;
             self.objects[id].regexp = Some(expression);
-            self.objects[id].prototype = self.regexp_prototype.map(Ordinary::Object);
+            self.objects[id].prototype = prototype;
             self.set_property(id, "lastIndex".into(), Value::Number(0.0))?;
             self.objects[id]
                 .properties
@@ -9551,7 +9558,7 @@ impl Runtime {
             Some(Function::Native(Builtin::Binary(binary_data::Op::Constructor(kind)))) => {
                 self.construct_binary(*kind, args, host)
             }
-            Some(Function::Native(Builtin::RegExp)) => self.regexp_construct(args, host),
+            Some(Function::Native(Builtin::RegExp)) => self.regexp_construct_target(args, new_target, host),
             Some(Function::Native(Builtin::Error(kind))) => {
                 let kind = *kind;
                 let bytes = args.first().map_or(0, Value::bytes);
