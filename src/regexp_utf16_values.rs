@@ -143,18 +143,23 @@ impl Runtime {
                     return self.copy_value(pattern);
                 }
             }
-            self.regexp_create_from_arguments(args, is_regexp, host)
+            self.regexp_create_from_arguments(args, is_regexp, self.regexp_constructor, host)
         })();
         self.restore_transient_marker(marker);
         result
     }
 
+    #[cfg(test)]
     pub(super) fn regexp_construct(&mut self, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
+        self.regexp_construct_target(args, None, host)
+    }
+
+    pub(super) fn regexp_construct_target(&mut self, args: &[Value], new_target: Option<usize>, host: &mut dyn Host) -> Result<Value, Fault> {
         let pattern = args.first().unwrap_or(&Value::Undefined);
         let marker = self.inhibit_transient_collection();
         let result = (|| {
             let is_regexp = self.string_predicate_is_regexp(pattern, host)?;
-            self.regexp_create_from_arguments(args, is_regexp, host)
+            self.regexp_create_from_arguments(args, is_regexp, new_target, host)
         })();
         self.restore_transient_marker(marker);
         result
@@ -162,12 +167,23 @@ impl Runtime {
 
     // Select both arguments before converting either. An unbranded RegExp-like
     // object's flags getter can change the later source conversion.
-    fn regexp_create_from_arguments(&mut self, args: &[Value], is_regexp: bool, host: &mut dyn Host) -> Result<Value, Fault> {
+    fn regexp_create_from_arguments(&mut self, args: &[Value], is_regexp: bool, new_target: Option<usize>, host: &mut dyn Host) -> Result<Value, Fault> {
         let pattern = args.first().unwrap_or(&Value::Undefined);
         let flags = args.get(1).unwrap_or(&Value::Undefined);
-        let existing = match pattern { Value::Object(id) => self.object(*id)?.regexp.clone(), _ => None };
-        if let Some(existing) = &existing {
-            if matches!(flags, Value::Undefined) { return self.regexp_object(existing.clone()); }
+        let mut existing = match pattern { Value::Object(id) => self.object(*id)?.regexp.clone(), _ => None };
+        if matches!(flags, Value::Undefined) {
+            if let Some(existing) = existing.take() {
+                let prototype = self.builtin_instance_prototype(new_target, |r| r.regexp_prototype.map(Ordinary::Object), host);
+                return match prototype {
+                    Ok(prototype) => self.regexp_object_with_prototype(existing, prototype),
+                    Err(error) => {
+                        // The getter may recompile the original and leave
+                        // this snapshot as the displaced matcher's last owner.
+                        if Rc::strong_count(&existing) == 1 { self.release_regexp(existing.retained_bytes)?; }
+                        Err(error)
+                    }
+                };
+            }
         }
         let branded = existing.is_some();
         let mut owned = 0usize;
@@ -187,9 +203,10 @@ impl Runtime {
                 self.read_property(receiver, "flags", host)?
             } else { self.regexp_copy_argument(flags)? };
             let flags_backing = self.regexp_selected_backing(&flags, &mut owned)?;
+            let prototype = self.builtin_instance_prototype(new_target, |r| r.regexp_prototype.map(Ordinary::Object), host)?;
             let pattern = self.regexp_selected_text(pattern, pattern_backing, &mut owned, host)?;
             let flags = self.regexp_selected_text(flags, flags_backing, &mut owned, host)?;
-            self.regexp_compile_captured(&pattern, &flags, 0)
+            self.regexp_compile_captured(&pattern, &flags, 0).map(|expression| (expression, prototype))
         })();
         let result = match self.value_bytes.checked_sub(owned) {
             Some(retained) => { self.value_bytes = retained; result }
@@ -197,7 +214,7 @@ impl Runtime {
         };
         // Captures and their charge end before callback-free initialization.
         // A fresh object's lastIndex store must not compete with dead inputs.
-        result.and_then(|expression| self.regexp_object(expression))
+        result.and_then(|(expression, prototype)| self.regexp_object_with_prototype(expression, prototype))
     }
 
     fn regexp_copy_argument(&mut self, value: &Value) -> Result<Value, Fault> {
