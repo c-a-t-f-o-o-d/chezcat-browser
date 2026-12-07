@@ -14,13 +14,19 @@ impl Runtime {
                 let hook=self.get_symbol_property(lookup,key,host)?;
                 if !matches!(hook,Value::Null|Value::Undefined){
                     if !matches!(hook,Value::Function(_)){return Err(Fault::exception("TypeError","String split symbol method must be callable."));}
+                    let limit=args.get(1).unwrap_or(&Value::Undefined);
+                    // Refuse the known call shape and borrowed payloads before
+                    // copying an arbitrarily large author-supplied limit.
+                    if 2>self.limits.capacity.arguments{return Err(self.argument_limit_fault());}
+                    if receiver.bytes()>self.limits.capacity.string_bytes || limit.bytes()>self.limits.capacity.string_bytes{return Err(self.string_limit_fault());}
                     let this=self.copy_value(separator)?;
-                    let limit=self.copy_value(args.get(1).unwrap_or(&Value::Undefined))?;
+                    let limit=self.copy_value(limit)?;
                     // Exactly two original arguments, including an omitted limit.
                     // Neither receiver nor limit is converted before custom Call.
                     return self.call_value(hook,&[receiver,limit],this,host);
                 }
             }
+            if receiver.is_string(){return self.string_split_value(&receiver,args,host); }
             let primitive=self.primitive_with_hint(receiver,true,host)?;
             let text=self.string_primitive_text(primitive)?;
             self.string_split_value(&text,args,host)

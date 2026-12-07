@@ -78,3 +78,24 @@ fn string_split_protocol_call_guards_and_recovery(){
   r.limits.capacity=cap;r.begin_job();r.execute("if(calls!==0)throw 'premature hook';",&mut NoHost).unwrap();assert!(matches!(r.string_split_protocol_value(Value::Number(7.0),std::slice::from_ref(&pattern),&mut NoHost).unwrap(),Value::Number(7.0)));r.execute("calls=0;",&mut NoHost).unwrap();clean(&r);
  }
 }
+
+#[test]
+fn string_split_protocol_owned_fallback_keeps_exact_work_budget(){
+ for receiver in [Value::String("a".repeat(8192)),Value::StringUnits(vec![0xd800;8192])]{
+  let mut r=Runtime::for_capacity_test();r.begin_job();r.copy_bytes=receiver.bytes()*3;
+  let out=r.string_split_protocol_value(receiver,&[Value::String("|".into()),Value::Number(0.0)],&mut NoHost).unwrap();
+  assert!(matches!(out,Value::Object(_)));assert_eq!(r.copy_bytes,0);clean(&r);
+ }
+}
+#[test]
+fn string_split_protocol_limit_refused_before_copy_and_hook(){
+ let mut r=Runtime::for_capacity_test();let p=r.execute("var calls=0,p={[Symbol.split]:function(){calls++;return 7;}};p;",&mut NoHost).unwrap();let cap=r.limits.capacity;
+ for mode in ["arguments","string"]{
+  r.begin_job();r.copy_bytes=0;r.limits.capacity=cap;
+  if mode=="arguments"{r.limits.capacity.arguments=1;}else{r.limits.capacity.string_bytes=1;}
+  let args=[p.clone(),Value::StringUnits(vec![0xd800;8192])];
+  let fault=r.string_split_protocol_value(Value::Number(7.0),&args,&mut NoHost).unwrap_err();
+  assert!(fault.exception.is_none());assert!(if mode=="arguments"{fault.message.contains("argument limit")}else{fault.message.contains("String limit")},"{}",fault.message);assert_eq!(r.copy_bytes,0);clean(&r);
+ }
+ r.limits.capacity=cap;r.begin_job();r.execute("if(calls!==0||'abc'.split(p)!==7)throw 'guard recovery';",&mut NoHost).unwrap();clean(&r);
+}
