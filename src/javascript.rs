@@ -2299,7 +2299,7 @@ fn tokenize_interruptible(
             use template_literals::Part;
             let initial = ch == '`';
             at += 1;
-            let (text, tail) = template_literals::chunk(source, &mut at, start, capacity.string_bytes, deadline)?;
+            let (text, tail) = template_literals::chunk(source, &mut at, start, capacity.string_bytes, deadline, interrupt)?;
             let part = match (initial, tail) {
                 (true, true) => Part::NoSubstitution,
                 (true, false) => {
@@ -15607,3 +15607,7 @@ mod radix_number_literal_tests;
 #[cfg(test)]
 #[path = "string_literal_separator_tests.rs"]
 mod string_literal_separator_tests;
+
+#[cfg(test)]
+#[path = "template_scan_interrupt_tests.rs"]
+mod template_scan_interrupt_tests;
