@@ -2281,6 +2281,10 @@ mod identifier_scan_interrupt_tests;
 #[path = "regexp_scan_interrupt_tests.rs"]
 mod regexp_scan_interrupt_tests;
 
+#[cfg(test)]
+#[path = "html_like_comment_tests.rs"]
+mod html_like_comment_tests;
+
 fn tokenize_interruptible(
     source: &str, regexp_budget: &mut usize, capacity: limits::Capacities, deadline: Option<Instant>,
     interrupt: Option<&ExecutionInterrupt>,
@@ -2312,8 +2316,14 @@ fn tokenize_interruptible(
             at += ch.len_utf8();
             continue;
         }
-        // Hashbang is available only for the first source input element.
-        if source[at..].starts_with("//") || at == 0 && source.starts_with("#!") {
+        // Script HTML comments share the ordinary line-comment scanner. A
+        // closing marker requires source start or a preceding line terminator,
+        // with only whitespace/comments since then. Hashbang requires byte zero.
+        if source[at..].starts_with("//")
+            || at == 0 && source.starts_with("#!")
+            || source[at..].starts_with("<!--")
+            || (tokens.is_empty() || newline) && source[at..].starts_with("-->")
+        {
             while at < source.len() {
                 if at >= next_deadline_check {
                     check_interrupt(interrupt)?;
