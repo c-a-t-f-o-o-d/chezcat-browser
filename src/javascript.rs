@@ -5090,6 +5090,10 @@ pub struct Runtime {
     symbol_to_string_tag: Option<usize>,
     symbol_species: Option<usize>,
     symbol_match: Option<usize>,
+    symbol_match_all: Option<usize>,
+    symbol_replace: Option<usize>,
+    symbol_search: Option<usize>,
+    symbol_split: Option<usize>,
     symbol_has_instance: Option<usize>,
     symbol_unscopables: Option<usize>,
     promises: promises::Arena,
@@ -5261,6 +5265,10 @@ impl Runtime {
             symbol_to_string_tag: None,
             symbol_species: None,
             symbol_match: None,
+            symbol_match_all: None,
+            symbol_replace: None,
+            symbol_search: None,
+            symbol_split: None,
             symbol_has_instance: None,
             symbol_unscopables: None,
             promises: promises::Arena::default(),
@@ -15462,6 +15470,10 @@ mod string_predicate_protocol_tests;
 #[cfg(test)]
 #[path="instanceof_protocol_tests.rs"]
 mod instanceof_protocol_tests;
+
+#[cfg(test)]
+#[path="well_known_symbol_keys_tests.rs"]
+mod well_known_symbol_keys_tests;
 
 #[path = "parse_float.rs"]
 mod parse_float;

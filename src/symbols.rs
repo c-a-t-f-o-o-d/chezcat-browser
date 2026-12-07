@@ -188,6 +188,24 @@ impl Runtime {
         };
         self.symbol_match = Some(key);
         self.store_property(owner, "match".into(), Value::Symbol(key), Some((false, false, false)))?;
+        // These identities belong to the agent, while every realm owns its
+        // immutable constructor property. They are distinct from registry keys.
+        for (name, cached) in [
+            ("matchAll",self.symbol_match_all), ("replace",self.symbol_replace),
+            ("search",self.symbol_search), ("split",self.symbol_split),
+        ] {
+            let key=if let Some(key)=cached {key} else {
+                let Value::Symbol(key)=self.new_symbol(Some(format!("Symbol.{name}")),false)? else {unreachable!()};key
+            };
+            match name {
+                "matchAll"=>self.symbol_match_all=Some(key),
+                "replace"=>self.symbol_replace=Some(key),
+                "search"=>self.symbol_search=Some(key),
+                "split"=>self.symbol_split=Some(key),
+                _=>unreachable!(),
+            }
+            self.store_property(owner,name.into(),Value::Symbol(key),Some((false,false,false)))?;
+        }
         let key = if let Some(key) = self.symbol_has_instance { key } else {
             let Value::Symbol(key) = self.new_symbol(Some("Symbol.hasInstance".into()), false)? else { unreachable!() };
             key
