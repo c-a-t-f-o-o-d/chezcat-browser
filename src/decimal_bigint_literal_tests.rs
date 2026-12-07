@@ -102,3 +102,12 @@ fn decimal_bigint_separator_static_key_limits_use_canonical_digits(){
   r.limits.capacity.property_bytes=cap;r.execute("if(({1_2_3_4_5n:1})['12345']!==1)throw 'fresh key';",&mut NoHost).unwrap();clean(&r);
  }
 }
+
+#[test]
+fn decimal_bigint_separator_number_member_boundary_keeps_existing_refusal(){
+ for source in ["1.._name","1e2._name"] {
+  let mut budget=MAX_REGEXP_WORK;let error=tokenize(source,&mut budget).err().unwrap();
+  assert!(error.exception.is_none(),"{source}: {}",error.message);
+  assert!(error.message.contains("Invalid or unsupported numeric literal"),"{}",error.message);
+ }
+}

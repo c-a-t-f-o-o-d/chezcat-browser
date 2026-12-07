@@ -2324,17 +2324,26 @@ fn tokenize_interruptible(
                 // suffix are syntax errors, not fatal unsupported-Number refusals.
                 let mut numeric_end = bigint_end;
                 let mut has_separator = bigint_end > start + digits;
-                while let Some(&byte) = bytes.get(numeric_end) {
-                    if !(byte.is_ascii_digit() || matches!(byte, b'_' | b'.' | b'e' | b'E')
-                        || (matches!(byte, b'+' | b'-') && numeric_end > start
-                            && matches!(bytes[numeric_end - 1], b'e' | b'E'))) { break; }
-                    if numeric_end >= next_deadline_check {
-                        check_interrupt(interrupt)?;
-                        check_compilation_deadline(deadline).map_err(|error| error.at(source, numeric_end))?;
-                        next_deadline_check = numeric_end + 65_536;
+                let mut scan_decimal_digits = |cursor: &mut usize| -> Result<(), Fault> {
+                    while bytes.get(*cursor).is_some_and(|b| b.is_ascii_digit() || *b == b'_') {
+                        if *cursor >= next_deadline_check {
+                            check_interrupt(interrupt)?;
+                            check_compilation_deadline(deadline).map_err(|error| error.at(source, *cursor))?;
+                            next_deadline_check = *cursor + 65_536;
+                        }
+                        has_separator |= bytes[*cursor] == b'_';
+                        *cursor += 1;
                     }
-                    has_separator |= byte == b'_';
+                    Ok(())
+                };
+                if bytes.get(numeric_end) == Some(&b'.') {
                     numeric_end += 1;
+                    scan_decimal_digits(&mut numeric_end)?;
+                }
+                if matches!(bytes.get(numeric_end), Some(b'e' | b'E')) {
+                    numeric_end += 1;
+                    if matches!(bytes.get(numeric_end), Some(b'+' | b'-')) { numeric_end += 1; }
+                    scan_decimal_digits(&mut numeric_end)?;
                 }
                 if has_separator && bytes.get(numeric_end) == Some(&b'n') {
                     return Err(Fault::exception("SyntaxError", "A decimal BigInt literal cannot have a fraction or exponent.").at(source, start));
