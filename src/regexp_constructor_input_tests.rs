@@ -23,7 +23,7 @@ fn regexp_constructor_input_explicit_flags_false_match_and_internal_snapshot(){
  let mut r=Runtime::for_capacity_test();r.execute(r#"
 for(var construct of [false,true]){
  var seen='',p={get [Symbol.match](){seen+='M';return true;},get constructor(){seen+='C';return null;},get source(){seen+='S';return 'a';},get flags(){throw 'explicit flags suppress Get';}},f={toString:function(){seen+='F';return 'i';}};
- var re=construct?new RegExp(p,f):RegExp(p,f);if(seen!==(construct?'MSF':'MSF')||re.flags!=='i'||!re.test('A'))throw 'explicit flags';
+ var re=construct?new RegExp(p,f):RegExp(p,f);if(seen!=='MSF'||re.flags!=='i'||!re.test('A'))throw 'explicit flags';
  p={get [Symbol.match](){seen+='m';return false;},get constructor(){throw 'false constructor';},get source(){throw 'false source';},get flags(){throw 'false flags';},toString:function(){seen+='p';return 12n;}};seen='';re=construct?new RegExp(p):RegExp(p);if(seen!=='mp'||re.source!=='12')throw 'false match string hint';
  var original=/a/g;original.lastIndex=7;original[Symbol.match]=false;Object.defineProperty(original,'constructor',{get:function(){throw 'false brand constructor';}});Object.defineProperty(original,'source',{get:function(){throw 'brand source';}});Object.defineProperty(original,'flags',{get:function(){throw 'brand flags';}});
  re=construct?new RegExp(original):RegExp(original);if(re===original||re.source!=='a'||re.flags!=='g'||re.lastIndex!==0||original.lastIndex!==7)throw 'brand snapshot';
@@ -77,7 +77,27 @@ fn regexp_constructor_input_window_source_revocation_prevents_flags_get_and_reco
   fn set(&mut self,_:u32,_:&str,_:Value)->Result<(),String>{panic!("unexpected native write")}
   fn call(&mut self,id:u32,name:&str,_:&[Value])->Result<Value,String>{assert_eq!((id,name),(1234,"revoke"));self.allowed=false;Ok(Value::Undefined)}
  }
- for construct in [false,true]{let mut r=Runtime::for_capacity_test();let mut h=Native{allowed:true};r.define_global("native",Value::Host(1234)).unwrap();r.bind_browser_global(1234).unwrap();r.define_host_function("revoke",1234,"revoke").unwrap();r.execute("var sourceGets=0,flagsGets=0,revoking=true;native[Symbol.match]=true;Object.defineProperty(native,'constructor',{get:function(){return null;}});Object.defineProperty(native,'source',{get:function(){sourceGets++;if(revoking)revoke();return 'a';}});Object.defineProperty(native,'flags',{get:function(){flagsGets++;return 'i';}});",&mut h).unwrap();r.begin_job();let before=r.value_bytes;
+ for construct in [false,true]{let mut r=Runtime::for_capacity_test();let mut h=Native{allowed:true};r.define_global("native",Value::Host(1234)).unwrap();r.bind_browser_global(1234).unwrap();r.define_host_function("revoke",1234,"revoke").unwrap();r.execute("var sourceGets=0,flagsGets=0,revoking=false;native[Symbol.match]=true;Object.defineProperty(native,'constructor',{get:function(){return null;}});Object.defineProperty(native,'source',{get:function(){sourceGets++;if(revoking)revoke();return 'a';}});Object.defineProperty(native,'flags',{get:function(){flagsGets++;return 'i';}});native.constructor;native.source;native.flags;sourceGets=0;flagsGets=0;revoking=true;",&mut h).unwrap();r.begin_job();let before=r.value_bytes;
   let result=if construct{r.regexp_construct(&[Value::Host(1234)],&mut h)}else{r.regexp_call(&[Value::Host(1234)],&mut h)};let error=result.unwrap_err();assert!(error.exception.is_none()&&error.message.contains("constructor Window access denied"));assert_eq!(r.value_bytes,before);clean(&r);h.allowed=true;r.begin_job();r.execute("if(sourceGets!==1||flagsGets)throw 'denied flags prefix';revoking=false;",&mut h).unwrap();let result=if construct{r.regexp_construct(&[Value::Host(1234)],&mut h)}else{r.regexp_call(&[Value::Host(1234)],&mut h)};assert!(matches!(result.unwrap(),Value::Object(_)));r.execute("if(sourceGets!==2||flagsGets!==1)throw 'restored Get sequence';",&mut h).unwrap();clean(&r);
  }
+}
+
+#[test]
+fn regexp_constructor_input_oversized_direct_strings_refuse_before_copy(){
+ for flags in [false,true]{let mut r=Runtime::for_capacity_test();r.execute("RegExp;",&mut NoHost).unwrap();r.begin_job();let before=r.value_bytes;let objects=r.objects.len();let retained=r.retained_regexp;let cap=r.limits.capacity.string_bytes;r.limits.capacity.string_bytes=127;r.copy_bytes=0;
+  let value=Value::String("a".repeat(128));let args=if flags{vec![Value::Undefined,value]}else{vec![value]};let error=r.regexp_construct(&args,&mut NoHost).unwrap_err();assert!(error.exception.is_none()&&error.message.contains("String limit"),"{}",error.message);assert!(r.work_attribution.failure_report().is_none());assert_eq!(r.copy_bytes,0);assert_eq!(r.value_bytes,before);assert_eq!(r.objects.len(),objects);assert_eq!(r.retained_regexp,retained);clean(&r);r.limits.capacity.string_bytes=cap;r.begin_job();r.execute("if(!RegExp('a').test('a'))throw 'recovery';",&mut NoHost).unwrap();clean(&r);
+ }
+}
+#[test]
+fn regexp_constructor_input_reentrant_flags_release_only_displaced_matcher(){
+ fn setup()->(Runtime,Value,Value){let mut r=Runtime::for_capacity_test();let p=r.execute("var original=new RegExp('a','g'),marker={},published=0,flags={toString:function(){published++;original.compile('later','i');throw marker;}};RegExp(original);original;",&mut NoHost).unwrap();let Value::Object(id)=p else{panic!("regexp")};assert_eq!(Rc::strong_count(r.object(id).unwrap().regexp.as_ref().unwrap()),1);let f=r.binding_value(r.global_environment,"flags").unwrap();r.begin_job();(r,p,f)}
+ let(mut r,p,f)=setup();let(mut control,_,cf)=setup();let control_error=control.primitive_with_hint(cf,true,&mut NoHost).unwrap_err();let error=r.regexp_construct(&[p,f],&mut NoHost).unwrap_err();assert!(error.exception.is_some()&&control_error.exception.is_some());assert_eq!(r.retained_regexp,control.retained_regexp);assert_eq!(r.value_bytes,control.value_bytes);clean(&r);clean(&control);r.begin_job();r.execute("if(published!==1||original.source!=='later'||original.flags!=='i'||!original.test('LATER'))throw 'author replacement survives';",&mut NoHost).unwrap();clean(&r);
+}
+#[test]
+fn regexp_constructor_input_initialization_refusal_is_atomic_for_unique_and_shared_matchers(){
+ for shared in [false,true]{for mode in ["objects","properties"]{let mut r=Runtime::for_capacity_test();let p=r.execute("var original=new RegExp('a','g');RegExp(original);original;",&mut NoHost).unwrap();r.begin_job();let before=(r.objects.len(),r.properties,r.value_bytes,r.retained_regexp);let objects=r.limits.heap.objects;let properties=r.limits.heap.properties;
+   if mode=="objects"{r.limits.heap.objects=r.objects.len();}else{r.limits.heap.properties=r.properties;}
+   for _ in 0..3{r.begin_job();let arg=if shared{p.clone()}else{Value::String("new".into())};let error=r.regexp_construct(&[arg],&mut NoHost).unwrap_err();assert!(error.exception.is_none());assert!(error.message.contains(if mode=="objects"{"Object identity limit"}else{"Property"}),"{}",error.message);assert_eq!((r.objects.len(),r.properties,r.value_bytes,r.retained_regexp),before);clean(&r);}
+   r.limits.heap.objects=objects;r.limits.heap.properties=properties;r.begin_job();r.execute("if(original.source!=='a'||original.flags!=='g'||!original.test('a')||new RegExp('new').source!=='new')throw 'real initialization recovery';",&mut NoHost).unwrap();clean(&r);
+  }}
 }

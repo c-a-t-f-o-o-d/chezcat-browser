@@ -6850,21 +6850,35 @@ impl Runtime {
     }
 
     fn regexp_object(&mut self, expression: Rc<regexp::Regex>) -> Result<Value, Fault> {
-        let id = self.new_object(None)?;
-        self.objects[id].regexp = Some(expression);
-        self.objects[id].prototype = self.regexp_prototype.map(Ordinary::Object);
-        self.set_property(id, "lastIndex".into(), Value::Number(0.0))?;
-        self.objects[id]
-            .properties
-            .get_mut("lastIndex")
-            .unwrap()
-            .enumerable = false;
-        self.objects[id]
-            .properties
-            .get_mut("lastIndex")
-            .unwrap()
-            .configurable = false;
-        Ok(Value::Object(id))
+        // No author callbacks run while initializing this fresh own object.
+        // Only a uniquely owned newly compiled matcher loses its charge on
+        // failure; shared existing/literal/program matchers remain retained.
+        let matcher_credit = if Rc::strong_count(&expression) == 1 { expression.retained_bytes } else { 0 };
+        let checkpoint = (self.objects.len(), self.properties, self.value_bytes);
+        let result = (|| {
+            let id = self.new_object(None)?;
+            self.objects[id].regexp = Some(expression);
+            self.objects[id].prototype = self.regexp_prototype.map(Ordinary::Object);
+            self.set_property(id, "lastIndex".into(), Value::Number(0.0))?;
+            self.objects[id]
+                .properties
+                .get_mut("lastIndex")
+                .unwrap()
+                .enumerable = false;
+            self.objects[id]
+                .properties
+                .get_mut("lastIndex")
+                .unwrap()
+                .configurable = false;
+            Ok(Value::Object(id))
+        })();
+        if result.is_err() {
+            self.objects.truncate(checkpoint.0);
+            self.properties = checkpoint.1;
+            self.value_bytes = checkpoint.2;
+            self.release_regexp(matcher_credit)?;
+        }
+        result
     }
 
 

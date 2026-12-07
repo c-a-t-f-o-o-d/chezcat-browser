@@ -169,31 +169,42 @@ impl Runtime {
         if let Some(existing) = &existing {
             if matches!(flags, Value::Undefined) { return self.regexp_object(existing.clone()); }
         }
+        let branded = existing.is_some();
         let mut owned = 0usize;
         let result = (|| {
-            let pattern = if let Some(existing) = &existing {
-                self.regexp_source_value(existing)?
+            let pattern = if let Some(existing) = existing {
+                // Drop the matcher snapshot with this source copy, before a
+                // flags hook can replace the original object's last owner.
+                self.regexp_source_value(&existing)?
             } else if is_regexp {
                 self.reject_foreign_window(pattern, host)?;
                 self.read_property(pattern, "source", host)?
-            } else { self.copy_value(pattern)? };
+            } else { self.regexp_copy_argument(pattern)? };
             let pattern_backing = self.regexp_selected_backing(&pattern, &mut owned)?;
-            let flags = if existing.is_none() && is_regexp && matches!(flags, Value::Undefined) {
+            let flags = if !branded && is_regexp && matches!(flags, Value::Undefined) {
                 let receiver = args.first().unwrap_or(&Value::Undefined);
                 self.reject_foreign_window(receiver, host)?;
                 self.read_property(receiver, "flags", host)?
-            } else { self.copy_value(flags)? };
+            } else { self.regexp_copy_argument(flags)? };
             let flags_backing = self.regexp_selected_backing(&flags, &mut owned)?;
             let pattern = self.regexp_selected_text(pattern, pattern_backing, &mut owned, host)?;
             let flags = self.regexp_selected_text(flags, flags_backing, &mut owned, host)?;
-            let expression = self.regexp_compile_captured(&pattern, &flags, 0)?;
-            self.regexp_object(expression)
+            self.regexp_compile_captured(&pattern, &flags, 0)
         })();
         let result = match self.value_bytes.checked_sub(owned) {
             Some(retained) => { self.value_bytes = retained; result }
             None => Err(Fault::new("RegExp constructor input refund accounting failed.")),
         };
-        result
+        // Captures and their charge end before callback-free initialization.
+        // A fresh object's lastIndex store must not compete with dead inputs.
+        result.and_then(|expression| self.regexp_object(expression))
+    }
+
+    fn regexp_copy_argument(&mut self, value: &Value) -> Result<Value, Fault> {
+        if value.is_string() && value.bytes() > self.limits.capacity.string_bytes {
+            return Err(self.string_limit_fault());
+        }
+        self.copy_value(value)
     }
 
     fn regexp_selected_backing(&mut self, value: &Value, owned: &mut usize) -> Result<usize, Fault> {
