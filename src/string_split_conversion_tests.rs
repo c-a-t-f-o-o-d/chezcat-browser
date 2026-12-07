@@ -83,3 +83,12 @@ fn string_split_conversion_bigint_size_and_workspace_refusal_recover(){
  let fault=r.string_split_protocol_value(Value::String("a".into()),&[p,Value::Number(0.0)],&mut NoHost).unwrap_err();assert!(fault.message.contains("String split workspace limit"),"{}",fault.message);assert_eq!(r.value_bytes,retained);clean(&r);
  r.limits.heap.retained_values=limit;r.begin_job();r.execute("if('a'.split(p).length!==2)throw 'size and workspace recovery';",&mut NoHost).unwrap();clean(&r);
 }
+
+#[test]
+fn string_split_conversion_borrowed_bigint_one_output_budget_and_preflight(){
+ let mut r=Runtime::for_capacity_test();let separator=Value::BigInt("9".repeat(128));let args=[separator,Value::Number(0.0)];
+ r.begin_job();r.copy_bytes=128;let out=r.string_split_value(&Value::String(String::new()),&args,&mut NoHost).unwrap();assert!(matches!(out,Value::Object(_)));assert_eq!(r.copy_bytes,0);clean(&r);
+ r.begin_job();r.copy_bytes=127;let retained=r.value_bytes;let fault=r.string_split_value(&Value::String(String::new()),&args,&mut NoHost).unwrap_err();assert!(fault.message.contains("String/copy work limit"),"{}",fault.message);let report=r.work_attribution.failure_report().unwrap();assert!(report.contains("First rejected: category=conversion-output; requested=128;"),"{report}");assert_eq!(r.value_bytes,retained);clean(&r);
+ r.begin_job();r.limits.capacity.string_bytes=127;let copy=r.copy_bytes;let fault=r.string_split_value(&Value::String(String::new()),&args,&mut NoHost).unwrap_err();assert!(fault.message.contains("String limit"),"{}",fault.message);assert_eq!(r.copy_bytes,copy);assert_eq!(r.value_bytes,retained);clean(&r);
+ r.limits.capacity.string_bytes=Runtime::for_capacity_test().limits.capacity.string_bytes;r.begin_job();r.execute("if('a12b'.split(12n).join('|')!=='a|b')throw 'borrowed bigint recovery';",&mut NoHost).unwrap();clean(&r);
+}

@@ -98,9 +98,20 @@ impl Runtime {
             // separator still throws, while a limit conversion abrupt wins.
             let converted_separator;
             let separator_text = if expression.is_none() && !separator.is_string() {
-                let value = self.copy_value(separator)?;
-                let primitive = self.primitive_with_hint(value, true, host)?;
-                converted_separator = self.string_primitive_text(primitive)?;
+                converted_separator = if let Value::BigInt(text) = separator {
+                    // This borrowed primitive already owns its decimal digits.
+                    // Admit the one output before allocating, without cloning
+                    // an intermediate BigInt or charging a redundant input copy.
+                    if text.len() > self.limits.capacity.string_bytes {
+                        return Err(self.string_limit_fault());
+                    }
+                    self.work_as(text.len(), WorkKind::ConversionOutput)?;
+                    Value::String(separator.script_text()?)
+                } else {
+                    let value = self.copy_value(separator)?;
+                    let primitive = self.primitive_with_hint(value, true, host)?;
+                    self.string_primitive_text(primitive)?
+                };
                 let bytes = match &converted_separator {
                     Value::String(text) => text.capacity(),
                     Value::StringUnits(units) => units.capacity().checked_mul(2)
