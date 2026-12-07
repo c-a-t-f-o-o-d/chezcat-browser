@@ -3687,6 +3687,9 @@ impl Runtime {
             Builtin::StringFromCodePoint => self.string_from_codes(args,host,true),
             Builtin::StringRaw => self.string_raw_value(args,host),
             Builtin::StringMethod(method) => {
+                if matches!(method,"match"|"search") {
+                    return self.string_match_search_value(this,method,args,host);
+                }
                 if matches!(method,"replace"|"replaceAll") {
                     return self.string_replace_value(this,args,method=="replaceAll",host);
                 }
