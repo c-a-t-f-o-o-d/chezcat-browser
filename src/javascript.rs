@@ -2053,13 +2053,21 @@ fn regexp_literal(
     source: &str,
     at: &mut usize,
     budget: &mut usize,
+    next_check: &mut usize, deadline: Option<Instant>, interrupt: Option<&ExecutionInterrupt>,
 ) -> Result<Rc<regexp::Regex>, Fault> {
     let start = *at;
     *at += 1;
     let pattern_start = *at;
     let mut in_class = false;
     let mut escaped = false;
-    while let Some(ch) = source[*at..].chars().next() {
+    loop {
+        if *at >= *next_check {
+            check_interrupt(interrupt).map_err(|error| error.at(source, *at))?;
+            check_compilation_deadline(deadline).map_err(|error| error.at(source, *at))?;
+            *next_check = at.saturating_add(65_536);
+        }
+
+        let Some(ch) = source[*at..].chars().next() else { break };
         if line_end(ch) {
             return Err(Fault::exception(
                 "SyntaxError",
@@ -2071,7 +2079,13 @@ fn regexp_literal(
             let pattern_end = *at;
             *at += 1;
             let flags_start = *at;
-            while let Some(flag) = source[*at..].chars().next().filter(|&ch| identifier_names::part(ch)) {
+            loop {
+                if *at >= *next_check {
+                    check_interrupt(interrupt).map_err(|error| error.at(source, *at))?;
+                    check_compilation_deadline(deadline).map_err(|error| error.at(source, *at))?;
+                    *next_check = at.saturating_add(65_536);
+                }
+                let Some(flag) = source[*at..].chars().next().filter(|&ch| identifier_names::part(ch)) else { break };
                 *at += flag.len_utf8();
             }
             if source[*at..].starts_with('\\') {
@@ -2263,6 +2277,10 @@ mod hashbang_source_start_tests;
 #[path = "identifier_scan_interrupt_tests.rs"]
 mod identifier_scan_interrupt_tests;
 
+#[cfg(test)]
+#[path = "regexp_scan_interrupt_tests.rs"]
+mod regexp_scan_interrupt_tests;
+
 fn tokenize_interruptible(
     source: &str, regexp_budget: &mut usize, capacity: limits::Capacities, deadline: Option<Instant>,
     interrupt: Option<&ExecutionInterrupt>,
@@ -2359,7 +2377,7 @@ fn tokenize_interruptible(
             };
             TokenKind::Template(text, part)
         } else if ch == '/' && !goal.end_expression {
-            let expression = regexp_literal(source, &mut at, regexp_budget)?;
+            let expression = regexp_literal(source, &mut at, regexp_budget, &mut next_deadline_check, deadline, interrupt)?;
             regexp_bytes = regexp_bytes.saturating_add(expression.retained_bytes);
             if regexp_bytes > capacity.retained_regexp {
                 return Err(Fault::new(format!("Retained regexp limit reached ({} MiB).", capacity.retained_regexp / (1024 * 1024))).at(source, start));
