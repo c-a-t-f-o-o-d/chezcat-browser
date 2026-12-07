@@ -139,12 +139,26 @@ impl Runtime {
             // their existing payload exactly once. BigInt stores decimal text,
             // so admit its full length before script_text allocates the copy.
             value.primitive()?;
-            let search=if value.is_string(){value}else{
-                let bytes=match &value{Value::BigInt(text)=>text.len(),_=>64};
-                self.work_as(bytes,WorkKind::ConversionOutput)?;
-                Value::String(value.script_text()?)
+            let search=match &value {
+                Value::String(_)|Value::StringUnits(_)=>self.checked_value(value)?,
+                // Number formatting has a fixed, bounded output. Charge its
+                // actual result rather than a speculative constant allowance.
+                Value::Number(_)=>self.checked_value(Value::String(value.script_text()?))?,
+                _=>{
+                    let bytes=match &value {
+                        Value::BigInt(text)=>text.len(),Value::Undefined=>9,
+                        Value::Null|Value::Bool(true)=>4,Value::Bool(false)=>5,
+                        _=>unreachable!(),
+                    };
+                    if bytes>self.limits.capacity.string_bytes {
+                        return Err(Fault::new(format!("String limit reached ({} KiB).",self.limits.capacity.string_bytes/1024)));
+                    }
+                    self.work_as(bytes,WorkKind::ConversionOutput)?;
+                    // Size and conversion work were admitted before allocation;
+                    // do not charge the same materialized output a second time.
+                    Value::String(value.script_text()?)
+                }
             };
-            let search=self.checked_value(search)?;
             let backing=match &search {
                 Value::String(s)=>s.capacity(),Value::StringUnits(s)=>s.capacity().checked_mul(2).ok_or_else(||Fault::new("String predicate capture size overflow."))?,_=>unreachable!(),
             };

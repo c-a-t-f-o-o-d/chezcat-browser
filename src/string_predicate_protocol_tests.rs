@@ -123,7 +123,21 @@ fn string_predicate_protocol_bigint_full_conversion_preflight_and_recovery() {
         assert!(report.contains("First rejected: category=conversion-output; requested=128; remaining-before=127."),"{report}");
         assert!(report.contains("conversion-output: bytes=0;"),"{report}");
         assert_eq!(r.value_bytes,before);clean(&r);
+        r.begin_job();r.copy_bytes=5*digits.len();
+        assert!(matches!(r.string_predicate_value(&Value::String(String::new()),method,&[needle.clone()],&mut NoHost).unwrap(),Value::Bool(false)));
+        assert_eq!(r.copy_bytes,0);assert_eq!(r.value_bytes,before);clean(&r);
         r.begin_job();assert!(matches!(r.string_predicate_value(&Value::String(digits),method,&[needle],&mut NoHost).unwrap(),Value::Bool(true)));clean(&r);
+    }
+}
+
+#[test]
+fn string_predicate_protocol_fixed_primitive_exact_fit_budget() {
+    for method in ["includes","startsWith","endsWith"] {
+        for (needle,bytes) in [(Value::Bool(false),5),(Value::Bool(true),4),(Value::Null,4),(Value::Undefined,9),(Value::Number(12.0),2)] {
+            let mut r=Runtime::for_capacity_test();r.begin_job();r.copy_bytes=4*bytes;
+            assert!(matches!(r.string_predicate_value(&Value::String(String::new()),method,&[needle],&mut NoHost).unwrap(),Value::Bool(false)));
+            assert_eq!(r.copy_bytes,0);clean(&r);
+        }
     }
 }
 
