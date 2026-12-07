@@ -15493,6 +15493,11 @@ mod string_split_protocol_tests;
 #[cfg(test)]
 #[path="string_split_conversion_tests.rs"]
 mod string_split_conversion_tests;
+#[cfg(test)]
+#[path="string_growth_receiver_tests.rs"]
+mod string_growth_receiver_tests;
+#[path="string_growth_receiver.rs"]
+mod string_growth_receiver;
 #[path="string_match_search_protocol.rs"]
 mod string_match_search_protocol;
 
