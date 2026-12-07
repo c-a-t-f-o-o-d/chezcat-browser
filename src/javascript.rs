@@ -11506,7 +11506,7 @@ impl Runtime {
             return self.string_trim_edges(&object,method=="trimStart",method=="trimEnd");
         }
         if method == "split" && object.is_string() {
-            return self.string_split_value(&object, args, host);
+            return self.string_split_protocol_value(object, args, host);
         }
         if matches!(method,"includes"|"startsWith"|"endsWith") && object.is_string() {
             return self.string_predicate_value(&object,method,args,host);
@@ -15478,6 +15478,11 @@ mod instanceof_protocol_tests;
 #[path="well_known_symbol_keys_tests.rs"]
 mod well_known_symbol_keys_tests;
 
+#[path="string_split_protocol.rs"]
+mod string_split_protocol;
+#[cfg(test)]
+#[path="string_split_protocol_tests.rs"]
+mod string_split_protocol_tests;
 #[path="string_match_search_protocol.rs"]
 mod string_match_search_protocol;
 

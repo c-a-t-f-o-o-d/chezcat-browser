@@ -3687,6 +3687,7 @@ impl Runtime {
             Builtin::StringFromCodePoint => self.string_from_codes(args,host,true),
             Builtin::StringRaw => self.string_raw_value(args,host),
             Builtin::StringMethod(method) => {
+                if method=="split" { return self.string_split_protocol_value(this,args,host); }
                 if matches!(method,"match"|"search") {
                     return self.string_match_search_value(this,method,args,host);
                 }
