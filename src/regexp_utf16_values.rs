@@ -127,6 +127,7 @@ impl Runtime {
     // follows publication and can throw without rolling the new matcher back.
     pub(super) fn regexp_compile(&mut self, id: usize, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
         let marker = self.inhibit_transient_collection();
+        let mut owned = 0usize;
         let result = (|| {
             let pattern = args.first().unwrap_or(&Value::Undefined);
             let flags = args.get(1).unwrap_or(&Value::Undefined);
@@ -141,27 +142,72 @@ impl Runtime {
                 self.release_regexp(self.regexp_replacement_credit(id)?)?;
                 existing
             } else {
-                let pattern = self.copy_value(pattern)?;
-                let pattern = if matches!(pattern, Value::Undefined) { Value::String(String::new()) }
-                    else { self.primitive_with_hint(pattern, true, host)? };
-                let pattern = if pattern.is_string() { pattern } else { Value::String(pattern.script_text()?) };
-                let pattern = self.checked_value(pattern)?;
-                let flags = self.copy_value(flags)?;
-                let flags = if matches!(flags, Value::Undefined) { Value::String(String::new()) }
-                    else { self.primitive_with_hint(flags, true, host)? };
-                let flags = if flags.is_string() { flags } else { Value::String(flags.script_text()?) };
-                let flags = self.checked_value(flags)?;
+                let pattern = self.regexp_compile_text(pattern, host, &mut owned)?;
+                // Keep captured pattern storage admitted across flags hooks,
+                // including hooks that recompile this same receiver.
+                let flags = self.regexp_compile_text(flags, host, &mut owned)?;
                 // Conversions can recompile this receiver. Credit only its
                 // current, uniquely owned matcher after those callbacks.
                 let credit = self.regexp_replacement_credit(id)?;
-                self.regexp_compile_expression(&[pattern, flags], credit)?
+                self.regexp_compile_captured(&pattern, &flags, credit)?
             };
             self.objects[id].regexp = Some(expression);
             self.set_property_throw(id, "lastIndex".into(), Value::Number(0.0))?;
             Ok(Value::Object(id))
         })();
+        let result = match self.value_bytes.checked_sub(owned) {
+            Some(retained) => { self.value_bytes = retained; result }
+            None => Err(Fault::new("RegExp compile input refund accounting failed.")),
+        };
         self.restore_transient_marker(marker);
         result
+    }
+
+    fn regexp_compile_text(&mut self, value: &Value, host: &mut dyn Host, owned: &mut usize) -> Result<Value, Fault> {
+        if value.is_string() && value.bytes() > self.limits.capacity.string_bytes {
+            return Err(self.string_limit_fault());
+        }
+        let value = self.copy_value(value)?;
+        let value = if matches!(value, Value::Undefined) { Value::String(String::new()) }
+            else { self.primitive_with_hint(value, true, host)? };
+        let prior = *owned;
+        if let Value::BigInt(digits) = &value {
+            if digits.len() > self.limits.capacity.string_bytes { return Err(self.string_limit_fault()); }
+            self.regexp_input_workspace(digits.len(), owned)?;
+        }
+        let text = if value.is_string() { self.checked_value(value)? }
+            else { self.string_primitive_text(value)? };
+        let backing = match &text {
+            Value::String(text) => text.capacity(),
+            Value::StringUnits(units) => units.capacity().checked_mul(2)
+                .ok_or_else(|| Fault::new("RegExp compile input backing overflow."))?,
+            _ => unreachable!(),
+        };
+        let admitted = *owned - prior;
+        if backing > admitted { self.regexp_input_workspace(backing - admitted, owned)?; }
+        else if backing < admitted { self.value_bytes -= admitted - backing; *owned -= admitted - backing; }
+        Ok(text)
+    }
+
+    // Capture already owns these exact strings. Borrow them into the
+    // compiler rather than making another unadmitted pattern/flags pair.
+    fn regexp_compile_captured(&mut self, pattern: &Value, flags: &Value, credit: usize) -> Result<Rc<regexp::Regex>, Fault> {
+        match pattern {
+            Value::String(_) => self.work(pattern.bytes())?,
+            Value::StringUnits(_) => self.work_as(pattern.bytes().saturating_mul(3), WorkKind::ConversionOutput)?,
+            _ => unreachable!(),
+        }
+        self.work(flags.bytes())?;
+        let Value::String(flags) = flags else {
+            return Err(Fault::exception("SyntaxError", "Invalid regular-expression flag."));
+        };
+        self.work(pattern.bytes().saturating_add(flags.len()))?;
+        let expression = match pattern {
+            Value::String(pattern) => regexp::Regex::compile(pattern, flags, &mut self.regexp_work),
+            Value::StringUnits(pattern) => regexp::Regex::compile_units(pattern, flags, &mut self.regexp_work),
+            _ => unreachable!(),
+        }.map_err(Self::regexp_fault)?;
+        self.regexp_retain_compiled(expression, credit)
     }
 
     fn regexp_replacement_credit(&self, id: usize) -> Result<usize, Fault> {
@@ -220,6 +266,10 @@ impl Runtime {
                 regexp::Regex::compile_units(&pattern, &flags, &mut self.regexp_work)
             }
         }.map_err(Self::regexp_fault)?;
+        self.regexp_retain_compiled(expression, credit)
+    }
+
+    fn regexp_retain_compiled(&mut self, expression: regexp::Regex, credit: usize) -> Result<Rc<regexp::Regex>, Fault> {
         let expression = Rc::new(expression);
         let prior = self.retained_regexp;
         self.release_regexp(credit)?;

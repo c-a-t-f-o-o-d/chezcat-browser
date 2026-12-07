@@ -15517,6 +15517,9 @@ mod string_iterator_conversion_tests;
 #[cfg(test)]
 #[path="regexp_input_admission_tests.rs"]
 mod regexp_input_admission_tests;
+#[cfg(test)]
+#[path = "regexp_compile_admission_tests.rs"]
+mod regexp_compile_admission_tests;
 #[path="string_growth_receiver.rs"]
 mod string_growth_receiver;
 #[path="string_match_search_protocol.rs"]
