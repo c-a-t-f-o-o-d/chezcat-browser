@@ -10,9 +10,10 @@ fn clean(r:&Runtime){assert!(r.transient_registration_is_empty());assert_eq!(r.c
 fn check(s:&str){let mut r=Runtime::for_capacity_test();r.execute(s,&mut NoHost).unwrap();clean(&r);}
 #[test]
 fn string_replace_protocol_original_arguments_order_and_arbitrary_result(){check(r#"
-var trace='',receiver={toString:function(){throw 'early receiver';}},replacement={valueOf:function(){throw 'early replacement';}},result={},p={get [Symbol.replace](){trace+='g';return function(v,l){trace+='h';if(this!==p||arguments.length!==2||v!==receiver||l!==replacement)throw 'inputs';return result;};}};
+var trace='',receiver={toString:function(){throw 'early receiver';}},replacement={toString:function(){throw 'early replacement';}},result={},p={get [Symbol.replace](){trace+='g';return function(v,l){trace+='h';if(this!==p||arguments.length!==2||v!==receiver||l!==replacement)throw 'inputs';return result;};}};
 if(String.prototype.replace.call(receiver,p,replacement,99)!==result||trace!=='gh')throw 'dispatch';
 for(var value of [undefined,null,false,0,'raw\ud800',Symbol(),7n]){var p={[Symbol.replace]:function(){if(arguments.length!==2||arguments[1]!==undefined)throw 'missing replacement';return value;}};if('abc'.replace(p)!==value)throw 'arbitrary result';}
+var branded=/a/g;branded.lastIndex=9;var replacementCalls=0,replacementFunction=function(){replacementCalls++;throw 'replacement called';};branded[Symbol.replace]=function(v,r){if(this!==branded||v!==receiver||r!==replacementFunction||arguments.length!==2)throw 'branded inputs';return result;};if(String.prototype.replace.call(receiver,branded,replacementFunction)!==result||branded.lastIndex!==9||replacementCalls!==0)throw 'custom wins brand';
 var raw='A\ud800';if(raw.replace({[Symbol.replace]:function(v,l){if(v!==raw||l!==0||arguments.length!==2)throw 'raw';return v;}},0)!==raw)throw 'raw route';
 "#);}
 #[test]
@@ -99,6 +100,6 @@ fn string_replace_protocol_fallback_keeps_existing_work_accounting(){
   let args=[Value::String("missing".into()),Value::String("x".into())];
   let expected=direct.string_replace_value(receiver.clone(),&args,false,&mut NoHost).unwrap();
   let actual=routed.string_replace_protocol_value(receiver,&args,&mut NoHost).unwrap();
-  assert_eq!(actual.to_text(),expected.to_text());assert_eq!(actual.bytes(),expected.bytes());assert_eq!(routed.copy_bytes,direct.copy_bytes);assert_eq!(routed.value_bytes,direct.value_bytes);clean(&routed);clean(&direct);
+  assert!(strict_equal(&actual,&expected));assert_eq!(routed.copy_bytes,direct.copy_bytes);assert_eq!(routed.value_bytes,direct.value_bytes);clean(&routed);clean(&direct);
  }
 }
