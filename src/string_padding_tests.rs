@@ -45,7 +45,8 @@ fn string_padding_captured_filler_shares_output_workspace_and_refunds(){
     let fault=r.string_padding_value(&Value::String(String::new()),&[Value::Number(1.0),filler.clone()],start,&mut NoHost).unwrap_err();
     assert!(fault.exception.is_none()&&fault.message.contains("workspace"),"{}",fault.message);assert_eq!(r.value_bytes,before);assert!(r.transient_registration_is_empty());
    }
-   r.limits.heap.retained_values=before+130;r.begin_job();
+   let output_bytes=if matches!(filler,Value::BigInt(_)){1}else{2};
+   r.limits.heap.retained_values=before+128+output_bytes;r.begin_job();
    let result=r.string_padding_value(&Value::String(String::new()),&[Value::Number(1.0),filler],start,&mut NoHost).unwrap();
    assert!(matches!(result,Value::String(ref s) if s=="9")||matches!(result,Value::StringUnits(ref u) if u==&[0xd800]));assert_eq!(r.value_bytes,before);assert!(r.transient_registration_is_empty());
    r.limits.heap.retained_values=cap;r.begin_job();assert_eq!(r.string_padding_value(&Value::String("A".into()),&[Value::Number(2.0),Value::String("x".into())],start,&mut NoHost).unwrap().to_text(),if start{"xA"}else{"Ax"});
