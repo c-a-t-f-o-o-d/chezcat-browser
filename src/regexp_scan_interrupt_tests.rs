@@ -30,7 +30,7 @@ fn regexp_scan_interrupt_nearby_pending_pattern_and_flag_boundaries(){
 }
 #[test]
 fn regexp_scan_interrupt_delimiters_classes_flags_metadata_and_division(){
- check(r"var r=/[a/]+\/x/gim;if(r.source!=='[a/]+\/x'||r.flags!=='gim'||!r.test('A//x'))throw 'class escape metadata';var v=12/3/2;if(v!==2)throw 'division goal';if(true)/x/.test('x');if(!/x/.test('x'))throw 'statement regexp goal';");
+ let expected=r"[a\/]+\/x";check(&format!(r"var r=/[a/]+\/x/gim;if(r.source!=={expected:?}||r.flags!=='gim'||!r.test('A//x'))throw 'class escape metadata';var v=12/3/2;if(v!==2)throw 'division goal';if(true)/x/.test('x');if(!/x/.test('x'))throw 'statement regexp goal';"));
  for source in [r"/x/gg",r"/x/z",r"/x/uv",r"/x/\u0069","/a\nb/","/a\rb/","/a\u{2028}b/","/a\u{2029}b/","/[a/"] {let mut work=MAX_REGEXP_WORK;let e=tokenize(source,&mut work).err().unwrap();assert!(matches!(e.exception.as_deref(),Some(Exception::Error("SyntaxError"))),"{}",e.message);}
 }
 #[test]
