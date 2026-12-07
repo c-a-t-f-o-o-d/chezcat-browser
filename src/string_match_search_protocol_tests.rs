@@ -87,3 +87,17 @@ fn string_match_search_protocol_hook_call_guards_and_recovery(){
   }
  }
 }
+
+#[test]
+fn string_match_search_protocol_owned_fallback_exact_work_and_recovery(){
+ for method in ["match","search"]{for receiver in [Value::String("a".repeat(2048)),Value::StringUnits(vec![0xd800;2048])]{
+  let args=[Value::String("Z".into())];let mut control=Runtime::for_capacity_test();control.begin_job();let allowance=control.copy_bytes;
+  let expected=match &receiver {Value::String(text)=>control.regexp_string_method(text,method,&args,&mut NoHost),Value::StringUnits(units)=>control.regexp_string_method_units(units,method,&args,&mut NoHost),_=>unreachable!()}.unwrap();
+  let used=allowance-control.copy_bytes;assert!(used>0);clean(&control);
+  let mut r=Runtime::for_capacity_test();r.begin_job();r.copy_bytes=used;
+  let actual=r.string_match_search_value(receiver.clone(),method,&args,&mut NoHost).unwrap();assert!(strict_equal(&actual,&expected));assert_eq!(r.copy_bytes,0);assert_eq!(r.value_bytes,control.value_bytes);clean(&r);
+  let mut refused=Runtime::for_capacity_test();refused.begin_job();refused.copy_bytes=used-1;
+  let fault=refused.string_match_search_value(receiver,method,&args,&mut NoHost).unwrap_err();assert!(fault.exception.is_none()&&fault.message.contains("String/copy work limit"),"{}",fault.message);clean(&refused);
+  refused.begin_job();refused.execute("if('abc'.search({[Symbol.search]:function(v){return v;}})!=='abc')throw 'fresh recovery';",&mut NoHost).unwrap();clean(&refused);
+ }}
+}
