@@ -94,3 +94,22 @@ fn legacy_string_escape_existing_storage_interrupt_deadline_and_recovery() {
     tokenize_interruptible(&source,&mut work,capacity,None,Some(&fresh)).unwrap();
     check(r"'use strict';if('\u0061'!=='a')throw 'fresh legal escape';");
 }
+
+#[test]
+fn legacy_string_escape_strict_source_scan_checks_empty_tokens_and_raw_offsets() {
+    let stop=ExecutionInterrupt::new();stop.cancel();
+    for source in ["''", r"'\1'"] {
+        let mut work=MAX_REGEXP_WORK;let tokens=tokenize(source,&mut work).unwrap();
+        for (deadline,interrupt,message) in [(None,Some(&stop),"cancelled"),(Some(Instant::now()-Duration::from_secs(1)),None,"deadline")] {
+            let error=strict_string_literal_source(source,&tokens[0],deadline,interrupt).err().unwrap();
+            assert!(error.exception.is_none()&&error.message.contains(message),"{}",error.message);
+        }
+    }
+    let source="'".to_owned()+&"x".repeat(70_000)+r"\1'";
+    let mut work=MAX_REGEXP_WORK;let tokens=tokenize(&source,&mut work).unwrap();
+    let error=strict_string_literal_source(&source,&tokens[0],None,None).err().unwrap();
+    assert!(matches!(error.exception.as_deref(),Some(Exception::Error("SyntaxError"))));
+    let loc=error.location.unwrap();assert_eq!((loc.line,loc.column),(1,70_002));
+    let prologue="''\n".repeat(2_000)+"'use strict';";
+    let mut work=MAX_REGEXP_WORK;assert!(Parser::parse(&prologue,&mut work).unwrap().strict);
+}

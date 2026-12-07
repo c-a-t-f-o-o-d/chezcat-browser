@@ -3041,6 +3041,35 @@ struct DeferredBody {
     super_call_allowed: bool,
 }
 
+fn strict_string_literal_source(source: &str, token: &Token, deadline: Option<Instant>, interrupt: Option<&ExecutionInterrupt>) -> Result<(), Fault> {
+    // Inspect authored escapes, not the decoded value: an escaped
+    // backslash or Unicode escape producing a backslash is still legal.
+    let bytes = source.as_bytes();
+    let mut at = token.at() + 1;
+    let end = token.end() - 1;
+    check_interrupt(interrupt).map_err(|error| error.at(source, at))?;
+    check_compilation_deadline(deadline).map_err(|error| error.at(source, at))?;
+    let mut next_check = at + 65_536;
+    while at < end {
+        if at >= next_check {
+            check_interrupt(interrupt).map_err(|error| error.at(source, at))?;
+            check_compilation_deadline(deadline).map_err(|error| error.at(source, at))?;
+            next_check = at + 65_536;
+        }
+        if bytes[at] == b'\\' {
+            if bytes[at + 1].is_ascii_digit()
+                && (bytes[at + 1] != b'0' || bytes.get(at + 2).is_some_and(u8::is_ascii_digit))
+            {
+                return Err(Fault::exception("SyntaxError", "Legacy numeric string escapes are forbidden in strict code.").at(source, at));
+            }
+            at += 2;
+        } else {
+            at += 1;
+        }
+    }
+    Ok(())
+}
+
 struct Parser {
     capacity: limits::Capacities,
     heap: limits::HeapLimits,
@@ -3307,31 +3336,7 @@ impl Parser {
         if !self.strict || !matches!(token.kind, TokenKind::String(_) | TokenKind::StringUnits(_)) {
             return Ok(());
         }
-        // Inspect authored escapes, not the decoded value: an escaped
-        // backslash or Unicode escape producing a backslash is still legal.
-        let source = &self.program.source;
-        let bytes = source.as_bytes();
-        let mut at = token.at() + 1;
-        let end = token.end() - 1;
-        let mut next_check = at;
-        while at < end {
-            if at >= next_check {
-                check_interrupt(self.compilation_interrupt.as_ref()).map_err(|error| error.at(source, at))?;
-                check_compilation_deadline(self.compilation_deadline).map_err(|error| error.at(source, at))?;
-                next_check = at + 65_536;
-            }
-            if bytes[at] == b'\\' {
-                if bytes[at + 1].is_ascii_digit()
-                    && (bytes[at + 1] != b'0' || bytes.get(at + 2).is_some_and(u8::is_ascii_digit))
-                {
-                    return Err(Fault::exception("SyntaxError", "Legacy numeric string escapes are forbidden in strict code.").at(source, at));
-                }
-                at += 2;
-            } else {
-                at += 1;
-            }
-        }
-        Ok(())
+        strict_string_literal_source(&self.program.source, token, self.compilation_deadline, self.compilation_interrupt.as_ref())
     }
     fn strict_number_literal(&self) -> Result<(), Fault> {
         let tail = &self.program.source.as_bytes()[self.at()..];
