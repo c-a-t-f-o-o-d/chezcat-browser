@@ -5084,6 +5084,7 @@ pub struct Runtime {
     symbol_to_string_tag: Option<usize>,
     symbol_species: Option<usize>,
     symbol_match: Option<usize>,
+    symbol_has_instance: Option<usize>,
     symbol_unscopables: Option<usize>,
     promises: promises::Arena,
     mutations: mutation_observers::Arena,
@@ -5254,6 +5255,7 @@ impl Runtime {
             symbol_to_string_tag: None,
             symbol_species: None,
             symbol_match: None,
+            symbol_has_instance: None,
             symbol_unscopables: None,
             promises: promises::Arena::default(),
             mutations: mutation_observers::Arena::default(),
@@ -10044,19 +10046,38 @@ impl Runtime {
         constructor: Value,
         host: &mut dyn Host,
     ) -> Result<Value, Fault> {
-        self.step()?;
-        let Value::Function(mut id) = constructor else {
-            return Err(Fault::exception(
-                "TypeError",
-                "The right side of instanceof must be callable.",
-            ));
-        };
-        // Bound functions delegate instanceof to their original target. Walk
-        // the arena links without adding native stack frames for each binding.
-        while let Some(Function::Bound(bound)) = self.functions.get(id) {
-            id = bound.target;
+        let marker=self.inhibit_transient_collection();
+        let result=self.instance_of_unpublished(value,constructor,host);
+        self.restore_transient_marker(marker);
+        result
+    }
+
+    fn instance_of_unpublished(&mut self,value:Value,mut constructor:Value,host:&mut dyn Host)->Result<Value,Fault> {
+        // GetMethod precedes callable fallback, including at each bound target.
+        // Keep the delegation iterative instead of adding a native frame for
+        // every bound link. Opaque native receivers retain symbol-read checks.
+        let id=loop {
             self.step()?;
-        }
+            if !matches!(constructor,Value::Object(_)|Value::Function(_)|Value::Host(_)) {
+                return Err(Fault::exception("TypeError","The right side of instanceof must be an object."));
+            }
+            let key=self.symbol_has_instance.ok_or_else(||Fault::new("Symbol.hasInstance identity is unavailable."))?;
+            let receiver=self.copy_value(&constructor)?;
+            let method=self.get_symbol_property(receiver,key,host)?;
+            if !matches!(method,Value::Undefined|Value::Null) {
+                if !matches!(method,Value::Function(_)) {
+                    return Err(Fault::exception("TypeError","Symbol.hasInstance method must be callable."));
+                }
+                let result=self.call_value(method,std::slice::from_ref(&value),constructor,host)?;
+                return Ok(Value::Bool(result.truthy()));
+            }
+            let Value::Function(id)=constructor else {
+                return Err(Fault::exception("TypeError","The right side of instanceof must be callable."));
+            };
+            if let Some(Function::Bound(bound))=self.functions.get(id) {
+                constructor=Value::Function(bound.target);
+            } else {break id;}
+        };
         if !matches!(
             value,
             Value::Object(_) | Value::Function(_) | Value::Host(_)
@@ -15372,6 +15393,9 @@ mod string_predicate_utf16_tests;
 #[cfg(test)]
 #[path="string_predicate_protocol_tests.rs"]
 mod string_predicate_protocol_tests;
+#[cfg(test)]
+#[path="instanceof_protocol_tests.rs"]
+mod instanceof_protocol_tests;
 
 #[path = "parse_float.rs"]
 mod parse_float;

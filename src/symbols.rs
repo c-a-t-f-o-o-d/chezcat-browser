@@ -187,7 +187,13 @@ impl Runtime {
             key
         };
         self.symbol_match = Some(key);
-        self.store_property(owner, "match".into(), Value::Symbol(key), Some((false, false, false)))
+        self.store_property(owner, "match".into(), Value::Symbol(key), Some((false, false, false)))?;
+        let key = if let Some(key) = self.symbol_has_instance { key } else {
+            let Value::Symbol(key) = self.new_symbol(Some("Symbol.hasInstance".into()), false)? else { unreachable!() };
+            key
+        };
+        self.symbol_has_instance = Some(key);
+        self.store_property(owner, "hasInstance".into(), Value::Symbol(key), Some((false, false, false)))
     }
 
     fn symbol_receiver(&self, receiver: &Value) -> Result<usize, Fault> {
