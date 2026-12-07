@@ -55,8 +55,8 @@ fn string_predicate_protocol_proxy_get_receiver_and_no_target_brand_unwrap() { c
 for(var method of ['includes','startsWith','endsWith']){
  var trace='',target={toString:function(){trace+='s';return 'a';}},p=new Proxy(target,{get:function(t,k,r){if(t!==target||r!==p)throw 'Proxy receiver';if(k===Symbol.match){trace+='m';return undefined;}return Reflect.get(t,k,r);}});
  if(!'a'[method](p)||trace!=='ms')throw 'Proxy ordered Get';
- var target=/a/,p=new Proxy(target,{get:function(t,k,r){if(k===Symbol.match)return undefined;if(k===Symbol.toPrimitive)return undefined;if(k==='toString')return function(){return 'a';};return Reflect.get(t,k,r);}});
- if(!'a'[method](p))throw 'Proxy has no RegExp internal brand';
+ var target=Object.create(RegExp.prototype),p=new Proxy(target,{get:function(t,k,r){if(k===Symbol.match)return undefined;if(k===Symbol.toPrimitive)return undefined;if(k==='toString')return function(){return 'a';};return Reflect.get(t,k,r);}});
+ if(!'a'[method](p))throw 'Proxy prototype lookalike has no RegExp brand';
  var pair=Proxy.revocable({},{});pair.revoke();var called=false,position={valueOf:function(){called=true;return 0;}},caught=undefined;try{'a'[method](pair.proxy,position);}catch(e){caught=e;}if(!(caught instanceof TypeError)||called)throw 'revoked Proxy abrupt';
 }
 "#); }
@@ -77,4 +77,12 @@ fn string_predicate_protocol_fatal_match_getter_retains_effect_and_recovers() {
     let error=r.execute("'a'.includes(needle);",&mut NoHost).unwrap_err();assert!(error.contains("2048"),"{error}");clean(&r);
     r.limits.steps=steps;r.begin_job();
     r.execute("if(published.kept!==7||!'a'.includes({toString:function(){return 'a';}}))throw 'fresh object needle';",&mut NoHost).unwrap();clean(&r);
+}
+
+#[test]
+fn string_predicate_protocol_actual_regexp_proxy_endpoint_guard_stays_explicit() {
+    let mut r=Runtime::for_capacity_test();
+    let error=r.execute("new Proxy(/a/,{});",&mut NoHost).unwrap_err();
+    assert!(error.contains("Proxy")&&error.contains("not implemented"),"{error}");clean(&r);
+    r.begin_job();r.execute("if(!'a'.includes({toString:function(){return 'a';}}))throw 'fresh permitted endpoint';",&mut NoHost).unwrap();clean(&r);
 }
