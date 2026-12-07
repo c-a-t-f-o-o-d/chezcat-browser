@@ -13,6 +13,7 @@ html,body{margin:0;background:white}#go{position:absolute;left:20px;top:20px;wid
 document.getElementById('go').onclick=function(e){
  if(!e.isTrusted)throw 'native input';
  var nativeButtons=document.getElementsByTagName('button'),nativeButton=document.getElementById('go'),nativeOut=document.getElementById('out');
+ var bigintEmpty=Array.from(7n);if(bigintEmpty.length!==0)throw 'BigInt empty fallback';BigInt.prototype.length=1;BigInt.prototype[0]='boxed';var bigintIndexed=Array.from(7n);delete BigInt.prototype.length;delete BigInt.prototype[0];if(bigintIndexed.length!==1||bigintIndexed[0]!=='boxed')throw 'BigInt indexed fallback';
  var rawIterated=Array.from('\ud800\ud83d\ude00X');if(rawIterated.length!==3||rawIterated[0]!=='\ud800'||rawIterated[1]!=='\ud83d\ude00'||rawIterated[2]!=='X')throw 'raw string iteration';
  var rawIteratorDescriptor=Object.getOwnPropertyDescriptor(String.prototype,Symbol.iterator);String.prototype[Symbol.iterator]=undefined;var rawFallback=Array.from('\ud800\ud83d\ude00X');Object.defineProperty(String.prototype,Symbol.iterator,rawIteratorDescriptor);if(rawFallback.length!==4||rawFallback[0]!=='\ud800'||rawFallback[1]!=='\ud83d'||rawFallback[2]!=='\ude00'||rawFallback[3]!=='X')throw 'raw string fallback';
  var nativeReverse=Array.prototype.toReversed.call(nativeButtons),nativeWith=Array.prototype.with.call(nativeButtons,0,nativeOut),nativeSpliced=Array.prototype.toSpliced.call(nativeButtons,0,1,nativeOut);

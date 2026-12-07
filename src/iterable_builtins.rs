@@ -218,7 +218,7 @@ impl Runtime {
         // an ordinary string iterator keeps its separate code-point traversal.
         let source = match source {
             Value::Object(_) | Value::Function(_) => self.copy_value(source)?,
-            Value::Number(_) | Value::Bool(_) | Value::Symbol(_) | Value::String(_) | Value::StringUnits(_) => {
+            Value::Number(_) | Value::BigInt(_) | Value::Bool(_) | Value::Symbol(_) | Value::String(_) | Value::StringUnits(_) => {
                 let source = self.copy_value(source)?;
                 self.box_primitive(source)?
             }
@@ -544,3 +544,7 @@ if(!descriptor.writable||!descriptor.enumerable||!descriptor.configurable||descr
 #[cfg(test)]
 #[path = "array_from_raw_string_tests.rs"]
 mod array_from_raw_string_tests;
+
+#[cfg(test)]
+#[path = "array_from_bigint_tests.rs"]
+mod array_from_bigint_tests;
