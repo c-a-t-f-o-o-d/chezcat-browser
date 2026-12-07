@@ -6,7 +6,7 @@
 //! https://tc39.es/ecma262/#sec-iteratorstepvalue
 //! https://tc39.es/ecma262/#sec-iteratorclose
 
-use super::{Builtin, Fault, Function, Host, Ordinary, Runtime, Value};
+use super::{Builtin, Fault, Function, Host, Ordinary, Runtime, Value, WorkKind};
 use super::function_reachability::Edge;
 use super::generator_functions::Op as GeneratorOp;
 
@@ -369,6 +369,19 @@ impl Runtime {
                 self.work(primitive.bytes())?;
                 match primitive {
                     Value::StringUnits(units) => self.new_raw_string_iterator(units).map(Value::Object),
+                    Value::String(text) => self.new_string_iterator(text).map(Value::Object),
+                    Value::BigInt(digits) => {
+                        // Its text size is known without allocating a formatted
+                        // copy. Admit that copy before formatting; the builder
+                        // then checks and owns its actual persistent backing.
+                        let bytes=digits.len();
+                        if bytes>self.limits.capacity.string_bytes{return Err(self.string_limit_fault());}
+                        self.value_bytes.checked_add(bytes).filter(|n|*n<=self.limits.heap.retained_values)
+                            .ok_or_else(||Fault::new("String iterator receiver workspace limit reached."))?;
+                        self.work_as(bytes,WorkKind::ConversionOutput)?;
+                        let text=Value::BigInt(digits).script_text()?;
+                        self.new_string_iterator(text).map(Value::Object)
+                    }
                     value => {
                         let text = value.script_text()?;
                         self.new_string_iterator(text).map(Value::Object)

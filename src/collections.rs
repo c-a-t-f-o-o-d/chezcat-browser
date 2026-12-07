@@ -217,6 +217,12 @@ enum StringIteratorText {
     Units(Vec<u16>),
 }
 impl StringIteratorText {
+    fn backing_bytes(&self) -> Result<usize,Fault> {
+        match self {
+            Self::Scalar(text)=>Ok(text.capacity()),
+            Self::Units(units)=>units.capacity().checked_mul(2).ok_or_else(||Fault::new("String iterator backing size overflow.")),
+        }
+    }
     fn bytes(&self) -> usize {
         match self {
             Self::Scalar(text) => text.len(),
@@ -679,15 +685,16 @@ impl Runtime {
 
     fn new_string_iterator_text(&mut self, text: StringIteratorText) -> Result<usize, Fault> {
         let bytes = text.bytes();
+        let backing = text.backing_bytes()?;
         if bytes > self.limits.capacity.string_bytes {
             return Err(Fault::new(format!("String limit reached ({} KiB).", self.limits.capacity.string_bytes / 1024)));
         }
-        if self.value_bytes.saturating_add(bytes) > self.limits.heap.retained_values {
+        if self.value_bytes.checked_add(backing).is_none_or(|n|n>self.limits.heap.retained_values) {
             return Err(Fault::new(format!("Retained value limit reached ({} bytes).", self.limits.heap.retained_values)));
         }
         self.work(bytes)?;
         let id = self.new_object(None)?;
-        self.value_bytes += bytes;
+        self.value_bytes += backing;
         self.objects[id].iterator = Some(IteratorData {
             family: Family::String,
             source: None,
@@ -740,7 +747,7 @@ impl Runtime {
                 }),
             };
             let Some((scalar, unit, advance, bytes)) = item else {
-                let bytes = text.bytes();
+                let bytes = text.backing_bytes()?;
                 self.objects[id].iterator.as_mut().unwrap().text = None;
                 self.value_bytes -= bytes;
                 return Ok(None);
