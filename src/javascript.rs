@@ -2518,7 +2518,8 @@ fn tokenize_interruptible(
                     closed = true;
                     break;
                 }
-                if line_end(ch) {
+                // Raw LS/PS are string data; only LF/CR require escaping.
+                if matches!(ch, '\n' | '\r') {
                     return Err(
                         Fault::exception("SyntaxError", "Unescaped newline in string.")
                             .at(source, at - ch.len_utf8()),
@@ -15583,3 +15584,7 @@ mod radix_number_literal;
 #[cfg(test)]
 #[path = "radix_number_literal_tests.rs"]
 mod radix_number_literal_tests;
+
+#[cfg(test)]
+#[path = "string_literal_separator_tests.rs"]
+mod string_literal_separator_tests;
