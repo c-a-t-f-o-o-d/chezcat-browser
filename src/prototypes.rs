@@ -3530,13 +3530,13 @@ impl Runtime {
                 if method == "unshift" && !matches!(&this, Value::Object(_) | Value::Function(_) | Value::Host(_)) {
                     return self.array_unshift_primitive_receiver(this, args, host);
                 }
-                if method == "unshift" && (matches!(&this, Value::Function(_)) || matches!(&this, Value::Object(id) if self.object(*id)?.proxy.is_some())) {
+                if method == "unshift" && (matches!(&this, Value::Function(_) | Value::Host(_)) || matches!(&this, Value::Object(id) if self.object(*id)?.proxy.is_some())) {
                     return self.array_unshift_function_receiver(this, args, host);
                 }
                 if method == "shift" && !matches!(&this, Value::Object(_) | Value::Function(_) | Value::Host(_)) {
                     return self.array_shift_primitive_receiver(this, host);
                 }
-                if method == "shift" && (matches!(&this, Value::Function(_)) || matches!(&this, Value::Object(id) if self.object(*id)?.proxy.is_some())) {
+                if method == "shift" && (matches!(&this, Value::Function(_) | Value::Host(_)) || matches!(&this, Value::Object(id) if self.object(*id)?.proxy.is_some())) {
                     return self.array_shift_function_receiver(this, host);
                 }
                 if method == "push" && !matches!(&this, Value::Object(_) | Value::Function(_) | Value::Host(_)) {

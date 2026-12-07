@@ -1151,3 +1151,7 @@ mod array_reduce_native_tests;
 #[cfg(test)]
 #[path = "array_push_pop_native_tests.rs"]
 mod array_push_pop_native_tests;
+
+#[cfg(test)]
+#[path = "array_shift_unshift_native_tests.rs"]
+mod array_shift_unshift_native_tests;

@@ -31,7 +31,7 @@ impl Runtime {
                 } else {
                     self.reject_foreign_window(&source, host)?;
                     let value = self.copy_value(value)?;
-                    self.array_push_pop_native_set(&source, key, value, host)?;
+                    self.array_strict_native_set(&source, key, value, host)?;
                 }
             }
             if let Some(target) = target {
@@ -39,7 +39,7 @@ impl Runtime {
                     return Err(Fault::exception("TypeError", "Array push cannot write the length property."));
                 }
             } else {
-                self.array_push_pop_native_set(&source, "length".into(), Value::Number(new_length as f64), host)?;
+                self.array_strict_native_set(&source, "length".into(), Value::Number(new_length as f64), host)?;
             }
             Ok(Value::Number(new_length as f64))
         })();
@@ -48,7 +48,7 @@ impl Runtime {
     }
     // Caller moves an owned Get or pays the real borrowed argument copy.
     // Each strict native Set revalidates even current-Window ordinary access.
-    pub(super) fn array_push_pop_native_set(&mut self, source: &Value, key: String, value: Value, host: &mut dyn Host) -> Result<(), Fault> {
+    pub(super) fn array_strict_native_set(&mut self, source: &Value, key: String, value: Value, host: &mut dyn Host) -> Result<(), Fault> {
         self.reject_foreign_window(source, host)?;
         let previous = self.strict;
         self.strict = true;
