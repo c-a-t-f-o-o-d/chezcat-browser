@@ -3721,7 +3721,10 @@ impl Runtime {
                     value => {
                         let value = self.primitive_with_hint(value, true, host)?;
                         self.work(value.bytes())?;
-                        if value.is_string() { value } else { Value::String(value.script_text()?) }
+                        if value.is_string() { value }
+                        else if matches!(method,"concat"|"padStart"|"padEnd"|"repeat") {
+                            self.string_primitive_text(value)?
+                        } else { Value::String(value.script_text()?) }
                     }
                 };
                 self.call_member(receiver, method, args, host)
