@@ -10,7 +10,9 @@ impl Runtime {
         let marker=self.inhibit_transient_collection();
         let result=(||{
             let pattern=args.first().unwrap_or(&Value::Undefined);
-            if !matches!(pattern,Value::Null|Value::Undefined){
+            // The pinned edition performs GetMethod only for Object patterns;
+            // primitive patterns proceed directly to RegExp creation.
+            if matches!(pattern,Value::Object(_)|Value::Function(_)|Value::Host(_)){
                 let key=match method {"match"=>self.symbol_match,"search"=>self.symbol_search,_=>None}
                     .ok_or_else(||Fault::new("String pattern symbol identity is unavailable."))?;
                 let lookup=self.copy_value(pattern)?;

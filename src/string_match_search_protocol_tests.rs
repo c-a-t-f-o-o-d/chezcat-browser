@@ -26,9 +26,9 @@ var rx=/b/;rx[key]=null;var value='abc'[method](rx);if(method==='search'?value!=
 var r=/b/g;r.lastIndex=2;if('abc'.search(r)!==1||r.lastIndex!==2)throw 'search lastIndex';if('bxb'.match(r).join(',')!=='b,b'||r.lastIndex!==0)throw 'global match';
 "#);}
 #[test]
-fn string_match_search_protocol_proxy_and_inherited_primitive_hooks(){check(r#"
+fn string_match_search_protocol_proxy_and_primitive_vs_boxed_lookup(){check(r#"
 for(var method of ['match','search']){var key=Symbol[method],trace='',target={},p=new Proxy(target,{get:function(t,k,r){if(t!==target||k!==key||r!==p)throw 'proxy get';trace+='g';return function(v){if(this!==p||v!=='abc')throw 'proxy call';trace+='h';return 7;};}});if('abc'[method](p)!==7||trace!=='gh')throw 'proxy order';
-Object.defineProperty(String.prototype,key,{value:function(v){'use strict';if(this!=='needle'||v!=='abc')throw 'primitive inputs';return 42;},configurable:true});if('abc'[method]('needle')!==42)throw 'inherited primitive hook';delete String.prototype[key];
+var reads=0,boxed=new String('b');Object.defineProperty(String.prototype,key,{get:function(){reads++;return function(v){if(this!==boxed||v!=='abc')throw 'boxed inputs';return 42;};},configurable:true});var nativeResult='abc'[method]('b');if(reads!==0||(method==='search'?nativeResult!==1:nativeResult[0]!=='b'))throw 'primitive skips symbol lookup';if('abc'[method](boxed)!==42||reads!==1)throw 'boxed inherited hook';delete String.prototype[key];
 var pair=Proxy.revocable({},{});pair.revoke();var caught=false;try{'abc'[method](pair.proxy);}catch(e){caught=e.name==='TypeError';}if(!caught)throw 'revoked hook';}
 "#);}
 #[test]
