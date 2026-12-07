@@ -127,6 +127,28 @@ impl Runtime {
         }
     }
 
+    // Function-call identity selection precedes the existing allocation path.
+    // IsRegExp observes the actual well-known symbol, including on nonbranded
+    // objects, and is required even when explicit flags suppress the shortcut.
+    pub(super) fn regexp_call(&mut self, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
+        let pattern = args.first().unwrap_or(&Value::Undefined);
+        let marker = self.inhibit_transient_collection();
+        let result = (|| {
+            let is_regexp = self.string_predicate_is_regexp(pattern, host)?;
+            if is_regexp && matches!(args.get(1), None | Some(Value::Undefined)) {
+                // A Symbol.match getter may revoke current-Window access.
+                self.reject_foreign_window(pattern, host)?;
+                let constructor = self.read_property(pattern, "constructor", host)?;
+                if matches!(constructor, Value::Function(id) if Some(id) == self.regexp_constructor) {
+                    return self.copy_value(pattern);
+                }
+            }
+            self.regexp_factory(args)
+        })();
+        self.restore_transient_marker(marker);
+        result
+    }
+
     pub(super) fn regexp_factory(&mut self, args: &[Value]) -> Result<Value, Fault> {
         let expression = self.regexp_compile_expression(args, 0)?;
         self.regexp_object(expression)

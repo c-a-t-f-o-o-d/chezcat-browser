@@ -282,6 +282,9 @@ mod regexp_metadata_tests;
 #[path = "regexp_compile_tests.rs"]
 mod regexp_compile_tests;
 #[cfg(test)]
+#[path = "regexp_call_identity_tests.rs"]
+mod regexp_call_identity_tests;
+#[cfg(test)]
 #[path = "regexp_flags_tests.rs"]
 mod regexp_flags_tests;
 #[cfg(test)]
@@ -11693,19 +11696,7 @@ impl Runtime {
             Builtin::Eval => Err(Fault::new("Intrinsic eval needs an execution context.")),
             Builtin::JsonParse => self.json_parse_builtin(args, host),
             Builtin::JsonStringify => self.json_stringify(args, host),
-            Builtin::RegExp => {
-                if matches!(args.get(1), None | Some(Value::Undefined)) {
-                    if let Some(Value::Object(id)) = args.first() {
-                        if self.object(*id)?.regexp.is_some() {
-                            let constructor = self.get_property_with_host(*id, "constructor", host)?;
-                            if matches!(constructor, Value::Function(id) if Some(id) == self.regexp_constructor) {
-                                return self.copy_value(&args[0]);
-                            }
-                        }
-                    }
-                }
-                self.regexp_factory(args)
-            }
+            Builtin::RegExp => self.regexp_call(args, host),
             Builtin::LegacyEscape(encode) => {
                 let value = self.copy_value(value)?;
                 let value = self.primitive_with_hint(value, true, host)?;
