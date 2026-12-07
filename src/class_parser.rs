@@ -98,6 +98,7 @@ impl Parser {
                 self.need("]")?;
                 MemberKey::Computed(expression)
             } else if let TokenKind::StringUnits(units) = &self.token().kind {
+                self.strict_string_literal(self.token())?;
                 let at = self.at();
                 let length = units.len();
                 let bytes = length.saturating_mul(std::mem::size_of::<u16>());
@@ -206,6 +207,7 @@ impl Parser {
     // Admit owned text before copying token payload. The lexer keeps its own
     // copy alive, so both allocations participate in compiler admission.
     fn class_token_text(&mut self,identifier:bool)->Result<String,Fault> {
+        self.strict_string_literal(self.token())?;
         let length=match &self.token().kind {
             TokenKind::Word(name)|TokenKind::EscapedWord(name) if !identifier||!super::reserved(name)=>name.len(),
             TokenKind::String(name) if !identifier=>name.len(),
