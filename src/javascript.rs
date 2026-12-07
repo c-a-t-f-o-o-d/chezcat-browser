@@ -291,6 +291,9 @@ mod regexp_constructor_input_tests;
 #[path = "regexp_newtarget_tests.rs"]
 mod regexp_newtarget_tests;
 #[cfg(test)]
+#[path = "regexp_test_protocol_tests.rs"]
+mod regexp_test_protocol_tests;
+#[cfg(test)]
 #[path = "regexp_flags_tests.rs"]
 mod regexp_flags_tests;
 #[cfg(test)]
