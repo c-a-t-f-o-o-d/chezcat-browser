@@ -1769,14 +1769,11 @@ fn reserved(name: &str) -> bool {
             | "with"
             | "yield"
             | "await"
-            | "implements"
-            | "interface"
-            | "package"
-            | "private"
-            | "protected"
-            | "public"
-            | "static"
     )
+}
+
+fn strict_reserved_identifier(name: &str) -> bool {
+    matches!(name, "implements" | "interface" | "package" | "private" | "protected" | "public" | "static")
 }
 
 #[derive(Clone, Copy)]
@@ -2297,6 +2294,10 @@ mod legacy_number_literal_tests;
 #[cfg(test)]
 #[path = "legacy_string_escape_tests.rs"]
 mod legacy_string_escape_tests;
+
+#[cfg(test)]
+#[path = "strict_identifier_context_tests.rs"]
+mod strict_identifier_context_tests;
 
 fn tokenize_interruptible(
     source: &str, regexp_budget: &mut usize, capacity: limits::Capacities, deadline: Option<Instant>,
@@ -3373,6 +3374,7 @@ impl Parser {
     fn name(&mut self) -> Result<String, Fault> {
         if let TokenKind::Word(word) | TokenKind::EscapedWord(word) = &self.token().kind {
             if !reserved(word) {
+                self.strict_identifier(word, self.strict)?;
                 let word = word.clone();
                 self.current += 1;
                 return Ok(word);
@@ -3552,7 +3554,15 @@ impl Parser {
         *self.yield_count.as_mut().expect("generator statement context") += 1;
         Ok(kind)
     }
+    fn strict_identifier(&self, name: &str, strict: bool) -> Result<(), Fault> {
+        if strict && strict_reserved_identifier(name) {
+            Err(self.error("This identifier is reserved in strict code."))
+        } else {
+            Ok(())
+        }
+    }
     fn strict_binding(&self, name: &str, strict: bool) -> Result<(), Fault> {
+        self.strict_identifier(name, strict)?;
         if strict && matches!(name, "eval" | "arguments") {
             Err(self.error("eval and arguments cannot be bound or assigned in strict code."))
         } else {
@@ -4145,10 +4155,12 @@ impl Parser {
                 if reserved(&name) {
                     return Err(self.error("A reserved word cannot be used as an identifier reference."));
                 }
+                self.strict_identifier(&name, self.strict)?;
                 self.current += 1;
                 ExprKind::Name(name)
             }
             TokenKind::Word(word) => {
+                self.strict_identifier(&word, self.strict)?;
                 self.current += 1;
                 match word.as_str() {
                     "true" => ExprKind::Literal(Value::Bool(true)),
@@ -4316,6 +4328,7 @@ impl Parser {
             } else if self.eat(":") {
                 (self.assignment_with_in()?, Kind::Data)
             } else if let Some(name) = shorthand {
+                self.strict_identifier(&name, self.strict)?;
                 (self.expr(ExprKind::Name(name), position)?, Kind::Data)
             } else {
                 return Err(self.error("Expected ':' after the object property name."));
@@ -4647,14 +4660,18 @@ fn validate_program(program: &Program) -> Result<(), Fault> {
         match &statement.kind {
             StmtKind::Function(name, template)
                 if program.templates[*template].strict
-                    && matches!(name.as_str(), "eval" | "arguments") =>
+                    && (matches!(name.as_str(), "eval" | "arguments") || strict_reserved_identifier(name)) =>
             {
                 // A declaration's binding is not a named-function-expression
                 // binding. Check its name after the deferred directive prologue
                 // establishes strictness, without changing Template.name.
                 return Err(Fault::exception(
                     "SyntaxError",
-                    "eval and arguments cannot be bound or assigned in strict code.",
+                    if strict_reserved_identifier(name) {
+                        "This function declaration name is reserved in strict code."
+                    } else {
+                        "eval and arguments cannot be bound or assigned in strict code."
+                    },
                 )
                 .at(&program.source, statement.at));
             }
@@ -5617,6 +5634,7 @@ impl Runtime {
             || !name.chars().next().is_some_and(identifier_names::start)
             || !name.chars().all(identifier_names::part)
             || reserved(name)
+            || strict_reserved_identifier(name)
         {
             return Err(Fault::new("Invalid global identifier.").display());
         }
