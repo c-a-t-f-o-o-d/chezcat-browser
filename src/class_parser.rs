@@ -233,6 +233,7 @@ impl Parser {
             return Ok(name);
         }
         if let TokenKind::Number(number)=self.token().kind {
+            self.strict_number_literal()?;
             // Numeric formatting has the existing scalar conversion scratch
             // policy. Admit the returned owned key before retaining it.
             let name=number_text(number);
