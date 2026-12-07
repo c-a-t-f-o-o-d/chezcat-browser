@@ -418,11 +418,11 @@ impl Runtime {
     // Result material comes from the matched code units, including halves of
     // a scalar pair, rather than a repaired scalar approximation.
     fn regexp_array_units(&mut self, found: &regexp::Match, input: &[u16], original: impl FnOnce(&mut Self) -> Result<Value, Fault>) -> Result<Value, Fault> {
-        // This prefix runs no author code. Admit the array first and move each
-        // capture into its own slot without an intermediate vector or copy.
-        // A later refusal must not retain an unpublished prefix array.
+        // All current native input thunks and result stores run no author
+        // code. A refused result must retain neither its array nor dictionary.
         let checkpoint = (self.objects.len(), self.properties, self.value_bytes);
-        let prefix = (|| {
+        let mut rollback_bytes = checkpoint.2;
+        let result = (|| {
             let id = self.new_object(Some(found.captures.len()))?;
             for (index, capture) in found.captures.iter().enumerate() {
                 let value = if let Some((start, end)) = capture {
@@ -431,21 +431,25 @@ impl Runtime {
                 self.store_property(id, index.to_string(), value, Some((true, true, true)))?;
             }
             self.store_property(id, "index".into(), Value::Number(found.start() as f64), Some((true, true, true)))?;
-            Ok(id)
+            let prefix_bytes = self.value_bytes.checked_sub(checkpoint.2)
+                .ok_or_else(|| Fault::new("RegExp result prefix accounting failed."))?;
+            let original = original(self);
+            // A scalar thunk transfers captured backing out of outer `owned`;
+            // a refused raw copy can leave newly reserved workspace in it.
+            // Preserve either movement before propagating even a thunk error.
+            rollback_bytes = self.value_bytes.checked_sub(prefix_bytes)
+                .ok_or_else(|| Fault::new("RegExp result input accounting failed."))?;
+            self.set_property_throw(id, "input".into(), original?)?;
+            let groups = self.regexp_named_groups(found, input)?;
+            self.set_property_throw(id, "groups".into(), groups)?;
+            Ok(Value::Object(id))
         })();
-        if prefix.is_err() {
+        if result.is_err() {
             self.objects.truncate(checkpoint.0);
             self.properties = checkpoint.1;
-            self.value_bytes = checkpoint.2;
+            self.value_bytes = rollback_bytes;
         }
-        let id = prefix?;
-        // Input publication transfers the caller's captured backing. It is
-        // outside the prefix rollback so its accounting is never restored twice.
-        let original = original(self)?;
-        self.set_property_throw(id, "input".into(), original)?;
-        let groups = self.regexp_named_groups(found, input)?;
-        self.set_property_throw(id, "groups".into(), groups)?;
-        Ok(Value::Object(id))
+        result
     }
 
     fn regexp_input_workspace(&mut self,bytes:usize,owned:&mut usize)->Result<(),Fault>{
@@ -663,3 +667,7 @@ mod tests;
 #[cfg(test)]
 #[path = "regexp_capture_result_tests.rs"]
 mod capture_result_tests;
+
+#[cfg(test)]
+#[path = "regexp_result_rollback_tests.rs"]
+mod result_rollback_tests;
