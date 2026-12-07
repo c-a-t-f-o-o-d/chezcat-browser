@@ -2196,12 +2196,11 @@ mod tests {
         }
         assert!(matches!(Regex::compile("}", "u", &mut 100_000), Err(Error::Syntax(_))));
         assert!(matches!(Regex::compile("}", "v", &mut 100_000), Err(Error::Syntax(_))));
-        for flags in ["d"] {
-            assert!(matches!(
-                Regex::compile("}", flags, &mut 100_000),
-                Err(Error::Unsupported(_))
-            ));
-        }
+        let indices = Regex::compile("}", "d", &mut 100_000).unwrap();
+        let found = indices.find(&[125], 0, false, &mut 100_000).unwrap().unwrap();
+        assert!(found.has_indices);
+        assert_eq!(found.captures[0], Some((0, 1)));
+        assert!(matches!(Regex::compile("}", "dd", &mut 100_000), Err(Error::Syntax(_))));
         assert!(matches!(
             Regex::compile("}", "", &mut 0),
             Err(Error::Limit(_))
