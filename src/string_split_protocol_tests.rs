@@ -1,0 +1,101 @@
+//! Original split hook ordering, authority and recovery witnesses.
+use super::*;
+struct NoHost;
+impl Host for NoHost {
+ fn get(&mut self,_:u32,_:&str)->Result<Value,String>{panic!("unexpected native read")}
+ fn set(&mut self,_:u32,_:&str,_:Value)->Result<(),String>{panic!("unexpected native write")}
+ fn call(&mut self,_:u32,_:&str,_:&[Value])->Result<Value,String>{panic!("unexpected native call")}
+}
+fn clean(r:&Runtime){assert!(r.transient_registration_is_empty());assert_eq!(r.call_depth,0);assert_eq!(r.active_realm,None);}
+fn check(s:&str){let mut r=Runtime::for_capacity_test();r.execute(s,&mut NoHost).unwrap();clean(&r);}
+#[test]
+fn string_split_protocol_original_arguments_order_and_arbitrary_result(){check(r#"
+var trace='',receiver={toString:function(){throw 'early receiver';}},limit={valueOf:function(){throw 'early limit';}},result={},p={get [Symbol.split](){trace+='g';return function(v,l){trace+='h';if(this!==p||arguments.length!==2||v!==receiver||l!==limit)throw 'inputs';return result;};}};
+if(String.prototype.split.call(receiver,p,limit,99)!==result||trace!=='gh')throw 'dispatch';
+for(var value of [undefined,null,false,0,'raw\ud800',Symbol(),7n]){var p={[Symbol.split]:function(){if(arguments.length!==2||arguments[1]!==undefined)throw 'missing limit';return value;}};if('abc'.split(p)!==value)throw 'arbitrary result';}
+var raw='A\ud800';if(raw.split({[Symbol.split]:function(v,l){if(v!==raw||l!==0||arguments.length!==2)throw 'raw';return v;}},0)!==raw)throw 'raw route';
+"#);}
+#[test]
+fn string_split_protocol_coercibility_and_noncallable_order(){check(r#"
+var reads=0,p={get [Symbol.split](){reads++;return 7;}};
+for(var receiver of [null,undefined]){var caught=false;try{String.prototype.split.call(receiver,p);}catch(e){caught=e.name==='TypeError';}if(!caught||reads!==0)throw 'coercibility first';}
+var receiver={toString:function(){throw 'early conversion';}},caught=false;try{String.prototype.split.call(receiver,p);}catch(e){caught=e.name==='TypeError';}if(!caught||reads!==1)throw 'noncallable ordering';
+var trace='',receiver={toString:function(){trace+='s';return 'a,b';}},limit={valueOf:function(){trace+='l';return 1;}};if(String.prototype.split.call(receiver,',',limit).join('|')!=='a'||trace!=='sl')throw 'fallback order';
+if('a,b'.split(',').join('|')!=='a|b'||'abc'.split(undefined)[0]!=='abc'||'a1b2'.split(/\d/).join('|')!=='a|b|')throw 'existing fallback';
+"#);}
+#[test]
+fn string_split_protocol_proxy_boxed_and_primitive_lookup(){check(r#"
+var trace='',target={},p=new Proxy(target,{get:function(t,k,r){if(t!==target||k!==Symbol.split||r!==p)throw 'get';trace+='g';return function(v,l){if(this!==p||v!=='abc'||l!==4)throw 'call';trace+='h';return 7;};}});if('abc'.split(p,4)!==7||trace!=='gh')throw 'proxy';
+var reads=0,boxed=new String(',');Object.defineProperty(String.prototype,Symbol.split,{get:function(){reads++;return function(v){if(this!==boxed||v!=='a,b')throw 'boxed';return 42;};},configurable:true});if('a,b'.split(',').join('|')!=='a|b'||reads!==0)throw 'primitive skips get';if('a,b'.split(boxed)!==42||reads!==1)throw 'boxed inherits';delete String.prototype[Symbol.split];
+var pair=Proxy.revocable({},{});pair.revoke();var caught=false;try{'abc'.split(pair.proxy);}catch(e){caught=e.name==='TypeError';}if(!caught)throw 'revoked';
+"#);}
+#[test]
+fn string_split_protocol_abrupt_capture_and_reentry(){check(r#"
+for(var stage of ['get','call']){var trace='',marker={},p={get [Symbol.split](){trace+='g';if(stage==='get')throw marker;return function(){trace+='h';throw marker;};}},caught=undefined;try{'abc'.split(p);}catch(e){caught=e;}if(caught!==marker||trace!==(stage==='get'?'g':'gh'))throw 'abrupt';}
+var calls=0,p={get [Symbol.split](){Object.defineProperty(p,Symbol.split,{value:function(){throw 'reread';}});return function(){calls++;if('nested'.split({[Symbol.split]:function(v){return v;}})!=='nested')throw 'reentry';return 7;};}};if('abc'.split(p)!==7||calls!==1)throw 'captured';
+"#);}
+#[test]
+fn string_split_protocol_foreign_hook_and_borrowed_method_restore(){
+ let mut r=Runtime::for_capacity_test();let realm=r.allocate_intrinsic_realm().unwrap();
+ for name in ["Object","String","TypeError"]{let value=r.with_intrinsic_realm(Some(realm),|r|r.binding_value(r.global_environment,name)).unwrap();r.define_global(&format!("Child{name}"),value).unwrap();}
+ let foreign=r.with_intrinsic_realm(Some(realm),|r|r.execute("(function(v,l){return {value:v,limit:l};});",&mut NoHost).map_err(Fault::new)).unwrap();r.define_global("foreignHook",foreign).unwrap();
+ r.execute(r#"
+var receiver={},limit={},out=String.prototype.split.call(receiver,{[Symbol.split]:foreignHook},limit);if(out.value!==receiver||out.limit!==limit||Object.getPrototypeOf(out)!==ChildObject.prototype)throw 'foreign realm';
+var reads=0,caught;try{ChildString.prototype.split.call(null,{get [Symbol.split](){reads++;throw 'early';}});}catch(e){caught=e;}if(!caught||Object.getPrototypeOf(caught)!==ChildTypeError.prototype||reads!==0)throw 'error realm';
+if(ChildString.prototype.split.call(receiver,{[Symbol.split]:function(v){return v;}})!==receiver||Object.getPrototypeOf([])!==Array.prototype)throw 'borrowed restore';
+"#,&mut NoHost).unwrap();assert_eq!(r.global_environment,0);assert_eq!(r.native_access_caller,None);clean(&r);
+}
+#[test]
+fn string_split_protocol_fatal_hook_effect_and_fresh_recovery(){
+ for stage in ["get","call"]{
+  let mut r=Runtime::for_capacity_test();let body="published={kept:7};while(true){}";
+  let source=if stage=="get"{format!("var published,p={{get [Symbol.split](){{{body}}}}};")}else{format!("var published,p={{[Symbol.split]:function(){{{body}}}}};")};
+  r.execute(&source,&mut NoHost).unwrap();let steps=r.limits.steps;r.limits.steps=2048;r.begin_job();let error=r.execute("'abc'.split(p);",&mut NoHost).unwrap_err();assert!(error.contains("2048"),"{error}");clean(&r);
+  r.limits.steps=steps;r.begin_job();r.execute("if(published.kept!==7||'abc'.split({[Symbol.split]:function(v){return v;}})!=='abc')throw 'fresh recovery';",&mut NoHost).unwrap();clean(&r);
+ }
+}
+#[test]
+fn string_split_protocol_native_separator_denied_after_coercibility(){
+ struct Denied{calls:std::cell::Cell<usize>}
+ impl Host for Denied {
+  fn native_access_owner(&self,_:u32)->Option<u32>{Some(77)}
+  fn validate_window_access(&self,_:Option<u32>,_:u32)->Result<(),String>{self.calls.set(self.calls.get()+1);Err("separator owner denied".into())}
+  fn get(&mut self,_:u32,_:&str)->Result<Value,String>{panic!("denied read")}
+  fn set(&mut self,_:u32,_:&str,_:Value)->Result<(),String>{panic!("denied write")}
+  fn call(&mut self,_:u32,_:&str,_:&[Value])->Result<Value,String>{panic!("denied call")}
+ }
+ let mut r=Runtime::for_capacity_test();let mut host=Denied{calls:std::cell::Cell::new(0)};
+ let fault=r.string_split_protocol_value(Value::Null,&[Value::Host(42)],&mut host).unwrap_err();assert!(fault.exception.is_some());assert_eq!(host.calls.get(),0);clean(&r);
+ let fault=r.string_split_protocol_value(Value::Number(7.0),&[Value::Host(42)],&mut host).unwrap_err();assert!(fault.exception.is_none()&&fault.message.contains("owner denied"));assert_eq!(host.calls.get(),1);clean(&r);
+ r.begin_job();r.execute("if('abc'.split({[Symbol.split]:function(v){return v;}})!=='abc')throw 'recovery';",&mut NoHost).unwrap();clean(&r);
+}
+#[test]
+fn string_split_protocol_call_guards_and_recovery(){
+ let mut r=Runtime::for_capacity_test();let pattern=r.execute("var calls=0,p={[Symbol.split]:function(v){calls++;return v;}};p;",&mut NoHost).unwrap();let cap=r.limits.capacity;
+ for mode in ["arguments","string"]{
+  r.begin_job();if mode=="arguments"{r.limits.capacity.arguments=1;}else{r.limits.capacity.string_bytes=1;}
+  let fault=r.string_split_protocol_value(Value::String("long".into()),std::slice::from_ref(&pattern),&mut NoHost).unwrap_err();assert!(fault.exception.is_none()&&(fault.message.contains("argument")||fault.message.contains("Argument")||fault.message.contains("String limit")),"{}",fault.message);clean(&r);
+  r.limits.capacity=cap;r.begin_job();r.execute("if(calls!==0)throw 'premature hook';",&mut NoHost).unwrap();assert!(matches!(r.string_split_protocol_value(Value::Number(7.0),std::slice::from_ref(&pattern),&mut NoHost).unwrap(),Value::Number(7.0)));r.execute("calls=0;",&mut NoHost).unwrap();clean(&r);
+ }
+}
+
+#[test]
+fn string_split_protocol_owned_fallback_keeps_exact_work_budget(){
+ for receiver in [Value::String("a".repeat(8192)),Value::StringUnits(vec![0xd800;8192])]{
+  let mut r=Runtime::for_capacity_test();r.begin_job();r.copy_bytes=receiver.bytes()*3;
+  let out=r.string_split_protocol_value(receiver,&[Value::String("|".into()),Value::Number(0.0)],&mut NoHost).unwrap();
+  assert!(matches!(out,Value::Object(_)));assert_eq!(r.copy_bytes,0);clean(&r);
+ }
+}
+#[test]
+fn string_split_protocol_limit_refused_before_copy_and_hook(){
+ let mut r=Runtime::for_capacity_test();let p=r.execute("var calls=0,p={[Symbol.split]:function(){calls++;return 7;}};p;",&mut NoHost).unwrap();let cap=r.limits.capacity;
+ for mode in ["arguments","string"]{
+  r.begin_job();r.copy_bytes=0;r.limits.capacity=cap;
+  if mode=="arguments"{r.limits.capacity.arguments=1;}else{r.limits.capacity.string_bytes=1;}
+  let args=[p.clone(),Value::StringUnits(vec![0xd800;8192])];
+  let fault=r.string_split_protocol_value(Value::Number(7.0),&args,&mut NoHost).unwrap_err();
+  assert!(fault.exception.is_none());assert!(if mode=="arguments"{fault.message.contains("argument limit")}else{fault.message.contains("String limit")},"{}",fault.message);assert_eq!(r.copy_bytes,0);clean(&r);
+ }
+ r.limits.capacity=cap;r.begin_job();r.execute("if(calls!==0||'abc'.split(p)!==7)throw 'guard recovery';",&mut NoHost).unwrap();clean(&r);
+}
