@@ -540,6 +540,9 @@ impl Runtime {
             if self.object(id)?.regexp.is_none() {
                 return Err(Fault::exception("TypeError", "RegExp method requires a RegExp receiver."));
             }
+            // Matcher-only scalar staging must not suppress the observable
+            // index conversion or its abrupt completion and author effects.
+            let index = self.regexp_last_index_number(id, host)?;
             match original {
                 Value::String(text)=>{
                     let mut count=0usize;
@@ -552,7 +555,7 @@ impl Runtime {
                     let actual=input.capacity().checked_mul(2).ok_or_else(||Fault::new("RegExp input staging backing overflow."))?;
                     if actual>bytes{self.regexp_input_workspace(actual-bytes,owned)?;}
                     for unit in text.encode_utf16(){self.step()?;input.push(unit);}
-                    self.regexp_exec_or_test(id,method,&input,host,|runtime|{
+                    self.regexp_exec_or_test(id,method,&input,index,|runtime|{
                         // The property store takes this allocation; stop charging
                         // it as temporary before the store admits its value.
                         runtime.value_bytes=runtime.value_bytes.checked_sub(backing).ok_or_else(||Fault::new("RegExp input transfer accounting failed."))?;
@@ -560,7 +563,7 @@ impl Runtime {
                         Ok(Value::String(text))
                     })
                 }
-                Value::StringUnits(units)=>self.regexp_exec_or_test(id,method,&units,host,|runtime|{
+                Value::StringUnits(units)=>self.regexp_exec_or_test(id,method,&units,index,|runtime|{
                     let bytes=units.len().checked_mul(2).ok_or_else(||Fault::new("RegExp result input size overflow."))?;
                     runtime.work_as(bytes,WorkKind::ValueCopy)?;
                     runtime.regexp_input_workspace(bytes,owned)?;
@@ -578,9 +581,9 @@ impl Runtime {
     }
 
     fn regexp_exec_or_test(
-        &mut self, id: usize, method: &str, input: &[u16], host: &mut dyn Host, original: impl FnOnce(&mut Self) -> Result<Value, Fault>,
+        &mut self, id: usize, method: &str, input: &[u16], index: f64, original: impl FnOnce(&mut Self) -> Result<Value, Fault>,
     ) -> Result<Value, Fault> {
-        let found = self.regexp_run_with_host(id, input, host)?;
+        let found = self.regexp_run_at(id, input, index)?;
         if method == "test" { return Ok(Value::Bool(found.is_some())); }
         match found {
             Some(found) => self.regexp_array_units(&found, input, original),

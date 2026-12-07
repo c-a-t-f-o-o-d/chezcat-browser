@@ -6902,14 +6902,14 @@ impl Runtime {
         self.regexp_run_at(id, input, index.script_number()?)
     }
 
-    fn regexp_run_with_host(&mut self, id: usize, input: &[u16], host: &mut dyn Host) -> Result<Option<regexp::Match>, Fault> {
+    fn regexp_last_index_number(&mut self, id: usize, host: &mut dyn Host) -> Result<f64, Fault> {
         // RegExpBuiltinExec converts lastIndex even for nonstateful patterns.
         // Author conversion can compile a new matcher or change its flags;
         // capture that live state only after ToNumber has completed.
         let index = self.get_property(id, "lastIndex")?;
         let index = self.primitive_with_hint(index, false, host)?;
         self.work(index.bytes())?;
-        self.regexp_run_at(id, input, index.script_number()?)
+        index.script_number()
     }
 
     fn regexp_run_at(&mut self, id: usize, input: &[u16], number: f64) -> Result<Option<regexp::Match>, Fault> {
@@ -7294,6 +7294,8 @@ impl Runtime {
         for name in methods {
             // Do not cache both methods. The first callback may replace the
             // second method, alter the prototype, or throw an arbitrary value.
+            let hint = if string_hint { primitive_conversion::Hint::String } else { primitive_conversion::Hint::Number };
+            self.validate_primitive_receiver(&value, hint, host)?;
             let method = if let Value::Host(object) = value {
                 self.host_read(object, name, host)?
             } else {
@@ -7304,6 +7306,7 @@ impl Runtime {
                 )?
             };
             if matches!(method, Value::Function(_)) {
+                self.validate_primitive_receiver(&value, hint, host)?;
                 let primitive = self.call_value(method, &[], value.clone(), host)?;
                 if !matches!(
                     primitive,

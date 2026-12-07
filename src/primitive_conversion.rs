@@ -353,6 +353,14 @@ fn native_conversion_denied(object: u32, hint: Hint) -> Fault {
 }
 
 impl Runtime {
+    pub(super) fn validate_primitive_receiver(&self, value: &Value, hint: Hint, host: &dyn Host) -> Result<(), Fault> {
+        if let Value::Host(object) = value {
+            if !host.primitive_conversion(*object) { return Err(native_conversion_denied(*object, hint)); }
+            self.reject_foreign_window(value, host)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn primitive_with_preference(
         &mut self,
         value: Value,
@@ -360,13 +368,10 @@ impl Runtime {
         host: &mut dyn Host,
     ) -> Result<Value, Fault> {
         self.step()?;
-        if let Value::Host(object) = value {
-            if !host.primitive_conversion(object) {
-                return Err(native_conversion_denied(object, hint));
-            }
-        } else if Ordinary::from_value(&value).is_none() {
+        if !matches!(value, Value::Host(_)) && Ordinary::from_value(&value).is_none() {
             return Ok(value);
         }
+        self.validate_primitive_receiver(&value, hint, host)?;
         if let Some(primitive) = self.primitive_exotic(value.clone(), hint, host)? {
             return Ok(primitive);
         }
@@ -389,6 +394,7 @@ impl Runtime {
             let Some(key) = self.symbol_to_primitive else {
                 return Ok(None);
             };
+            self.validate_primitive_receiver(&value, hint, host)?;
             let method = self.get_symbol_property(value.clone(), key, host)?;
             if matches!(method, Value::Undefined | Value::Null) {
                 return Ok(None);
@@ -399,6 +405,7 @@ impl Runtime {
                     "Symbol.toPrimitive must be callable.",
                 ));
             }
+            self.validate_primitive_receiver(&value, hint, host)?;
             let primitive =
                 self.call_value(method, &[Value::String(hint.text().into())], value, host)?;
             if matches!(
