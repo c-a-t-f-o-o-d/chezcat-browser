@@ -1525,14 +1525,7 @@ fn string_number(text: &str) -> f64 {
 }
 
 fn radix_number(text: &str, radix: u32) -> Option<f64> {
-    if text.is_empty() {
-        return None;
-    }
-    let mut result = 0.0;
-    for ch in text.chars() {
-        result = result * f64::from(radix) + f64::from(ch.to_digit(radix)?);
-    }
-    Some(result)
+    radix_number_literal::parse(text, radix)
 }
 
 /// Longest syntactically complete decimal prefix; an incomplete exponent is
@@ -2467,9 +2460,15 @@ fn tokenize_interruptible(
                             }
                             if *byte != b'_' { text.push(*byte as char); }
                         }
-                        radix_number(&text, radix).ok_or_else(|| Fault::exception("SyntaxError", "A radix literal needs digits.").at(source, start))?
+                        radix_number_literal::parse_checked(&text, radix, || {
+                            check_interrupt(interrupt)?;
+                            check_compilation_deadline(deadline)
+                        }).map_err(|error| error.at(source, start))?.ok_or_else(|| Fault::exception("SyntaxError", "A radix literal needs digits.").at(source, start))?
                     } else {
-                        radix_number(&source[digits..at], radix).ok_or_else(|| {
+                        radix_number_literal::parse_checked(&source[digits..at], radix, || {
+                            check_interrupt(interrupt)?;
+                            check_compilation_deadline(deadline)
+                        }).map_err(|error| error.at(source, start))?.ok_or_else(|| {
                             Fault::exception("SyntaxError", "A radix literal needs digits.").at(source, start)
                         })?
                     }
@@ -15577,3 +15576,10 @@ mod radix_bigint_literal;
 #[cfg(test)]
 #[path = "radix_bigint_literal_tests.rs"]
 mod radix_bigint_literal_tests;
+
+#[path = "radix_number_literal.rs"]
+mod radix_number_literal;
+
+#[cfg(test)]
+#[path = "radix_number_literal_tests.rs"]
+mod radix_number_literal_tests;
