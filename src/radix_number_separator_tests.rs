@@ -47,10 +47,10 @@ fn radix_number_separator_actual_normalization_workspace_and_recovery(){
 }
 #[test]
 fn radix_number_separator_bigint_scope_never_publishes_a_rounded_number(){
- let mut r=Runtime::for_capacity_test();r.execute("var marker=0;",&mut NoHost).unwrap();
- for source in ["0xA_Bn","0o7_7n","0b1_0n"]{
-  let mut work=MAX_REGEXP_WORK;let error=tokenize(source,&mut work).err().unwrap();assert!(error.exception.is_none()&&error.message.contains("Radix BigInt literals are not implemented"));
-  assert!(r.execute(&format!("marker=1;var value={source};"),&mut NoHost).is_err());clean(&r);r.execute("if(marker!==0)throw 'unsupported BigInt prefix';",&mut NoHost).unwrap();
+ let mut r=Runtime::for_capacity_test();
+ for (source,expected) in [("0xA_Bn","171"),("0o7_7n","63"),("0b1_0n","2")]{
+  let mut work=MAX_REGEXP_WORK;let tokens=tokenize(source,&mut work).unwrap();assert!(matches!(&tokens[0].kind,TokenKind::BigInt(v) if v.as_ref()==expected));
+  r.execute(&format!("var value={source};if(typeof value!=='bigint'||value.toString()!=={expected:?})throw 'not rounded Number';"),&mut NoHost).unwrap();clean(&r);
  }
  r.execute("if(0xA_B!==171||1_000n!==1000n)throw 'fresh numeric recovery';",&mut NoHost).unwrap();clean(&r);
 }

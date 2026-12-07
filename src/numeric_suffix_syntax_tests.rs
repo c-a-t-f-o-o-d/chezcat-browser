@@ -37,12 +37,11 @@ fn numeric_suffix_syntax_radix_bigint_invalid_after_n_is_not_a_capability_failur
  syntax_cases(&["0x1nn","0b1n2","0o7nname","0XAn0",r"0x1n\u0061",r"0b1n\u{61}","0o7n\u{200c}","0xA_Bnn","0b1_0n2"]);
 }
 #[test]
-fn numeric_suffix_syntax_valid_radix_bigint_stays_an_uncatchable_unsupported_feature(){
- for source in ["0x1n","0XAn","0o7n","0O7n","0b1n","0B1n","0xA_Bn"]{
-  let mut work=MAX_REGEXP_WORK;let error=tokenize(source,&mut work).err().unwrap();assert!(error.exception.is_none()&&error.message.contains("Radix BigInt literals are not implemented"));
-  let mut r=Runtime::for_capacity_test();r.execute("var caught=0;var marker=0;",&mut NoHost).unwrap();
-  let input=format!("try{{Function({:?});}}catch(e){{caught++;}}marker=1;",format!("return {source};"));assert!(r.execute(&input,&mut EvalHost).is_err());clean(&r);
-  r.execute("if(caught!==0||marker!==0)throw 'fatal feature boundary';if(123n!==BigInt(123)||0x10.toString()!=='16')throw 'fresh supported path';",&mut NoHost).unwrap();clean(&r);
+fn numeric_suffix_syntax_valid_radix_bigint_is_exact_and_not_a_number(){
+ for (source,expected) in [("0x1n","1"),("0XAn","10"),("0o7n","7"),("0O7n","7"),("0b1n","1"),("0B1n","1"),("0xA_Bn","171")]{
+  let mut work=MAX_REGEXP_WORK;let tokens=tokenize(source,&mut work).unwrap();assert!(matches!(&tokens[0].kind,TokenKind::BigInt(v) if v.as_ref()==expected));
+  let mut r=Runtime::for_capacity_test();let input=format!("var value=Function({:?})();if(typeof value!=='bigint'||value.toString()!=={:?})throw 'exact BigInt boundary';",format!("return {source};"),expected);r.execute(&input,&mut EvalHost).unwrap();clean(&r);
+  r.execute("if(123n!==BigInt(123)||0x10.toString()!=='16')throw 'fresh supported path';",&mut NoHost).unwrap();clean(&r);
  }
 }
 #[test]
