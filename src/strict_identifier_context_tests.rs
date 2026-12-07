@@ -50,7 +50,7 @@ fn strict_identifier_context_property_identifier_names_remain_legal_in_strict_co
 #[test]
 fn strict_identifier_context_labels_and_regex_goals_keep_control_flow() {
     for name in NAMES {let raw=escaped(name);
-        check(&format!("var count=0;{raw}:while(true){{count++;break {name};}}if(count!==1)throw 'label break';{name}:{{break {raw};}}if(!/x/.test('x'))throw 'regex after label';"));
+        check(&format!("var count=0;{raw}:while(true){{count++;break {name};}}if(count!==1)throw 'label break';var matched=0;{name}:{{break {raw};}}/x/.test('x')&&(matched=1);if(matched!==1)throw 'regex directly after label';"));
         rejects(&format!("'use strict';while(true){{break {raw};}}"));
     }
 }
@@ -74,4 +74,13 @@ fn strict_identifier_context_error_before_effect_and_fresh_job_recovery() {
         runtime.execute(&format!("var {name}=9;if({name}!==9)throw 'fresh sloppy';"),&mut EvalHost).unwrap();
     }
     for keyword in ["class","return","enum"] {rejects(&format!("var {}=1;",escaped(keyword)));}
+}
+
+#[test]
+fn strict_identifier_context_embedder_registration_policy_is_unchanged() {
+    let mut runtime=Runtime::for_capacity_test();
+    for name in NAMES {assert!(runtime.define_global(name,Value::Number(1.0)).is_err());}
+    runtime.define_global("trustedName",Value::Number(2.0)).unwrap();
+    assert!(matches!(runtime.execute("trustedName;",&mut EvalHost).unwrap(),Value::Number(n) if n==2.0));
+    runtime.execute("var public=3;if(public!==3)throw 'Script binding remains distinct';",&mut EvalHost).unwrap();
 }

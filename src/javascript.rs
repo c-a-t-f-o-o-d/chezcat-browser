@@ -5634,6 +5634,7 @@ impl Runtime {
             || !name.chars().next().is_some_and(identifier_names::start)
             || !name.chars().all(identifier_names::part)
             || reserved(name)
+            || strict_reserved_identifier(name)
         {
             return Err(Fault::new("Invalid global identifier.").display());
         }
