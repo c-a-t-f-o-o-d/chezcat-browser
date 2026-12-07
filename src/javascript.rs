@@ -2247,7 +2247,15 @@ fn tokenize_interruptible(
             || (ch == '.' && bytes.get(at + 1).is_some_and(u8::is_ascii_digit))
         {
             let tail = &source[at..];
-            let digits = tail.bytes().take_while(u8::is_ascii_digit).count();
+            let mut digits = 0;
+            while bytes.get(at + digits).is_some_and(u8::is_ascii_digit) {
+                if at + digits >= next_deadline_check {
+                    check_interrupt(interrupt)?;
+                    check_compilation_deadline(deadline).map_err(|error| error.at(source, at + digits))?;
+                    next_deadline_check = at + digits + 65_536;
+                }
+                digits += 1;
+            }
             if digits != 0 && tail.as_bytes().get(digits) == Some(&b'n') {
                 let end = at + digits;
                 if digits > 1 && ch == '0' {
@@ -2262,7 +2270,9 @@ fn tokenize_interruptible(
                 if digits > capacity.string_bytes {
                     return Err(Fault::new("BigInt literal payload exceeds the string capacity.").at(source, start));
                 }
-                if digits > capacity.compilation_bytes.saturating_sub(owned_bytes) {
+                let backing = digits.saturating_add(2 * size_of::<usize>());
+                let arena = tokens.capacity().max(tokens.len() + 1).saturating_mul(size_of::<Token>());
+                if backing > capacity.compilation_bytes.saturating_sub(owned_bytes).saturating_sub(arena) {
                     return Err(compilation_storage_limit(capacity).at(source, start));
                 }
                 check_interrupt(interrupt)?;
@@ -2297,11 +2307,21 @@ fn tokenize_interruptible(
                         )
                         .at(source, start));
                     }
-                    at += decimal_end(tail.as_bytes(), false).unwrap();
+                    // Reuse the checked digit run for ordinary integers.
+                    at += if digits != 0 && !matches!(tail.as_bytes().get(digits), Some(b'.' | b'e' | b'E')) {
+                        digits
+                    } else { decimal_end(tail.as_bytes(), false).unwrap() };
                     source[start..at].parse::<f64>().map_err(|_| {
                         Fault::exception("SyntaxError", "Invalid number literal.").at(source, start)
                     })?
                 };
+                if bytes.get(at) == Some(&b'n')
+                    && !(tail.starts_with("0x") || tail.starts_with("0X")
+                        || tail.starts_with("0b") || tail.starts_with("0B")
+                        || tail.starts_with("0o") || tail.starts_with("0O"))
+                {
+                    return Err(Fault::exception("SyntaxError", "A decimal BigInt literal cannot have a fraction or exponent.").at(source, start));
+                }
                 if source[at..].starts_with('\\')
                     || source[at..].chars().next().is_some_and(|ch| !ch.is_ascii() && identifier_names::part(ch))
                 {
@@ -2447,7 +2467,7 @@ fn push_token(
         TokenKind::Word(value) | TokenKind::EscapedWord(value) | TokenKind::String(value)
         | TokenKind::Template(value, _) => value.capacity(),
         TokenKind::StringUnits(value) => value.capacity().saturating_mul(size_of::<u16>()),
-        TokenKind::BigInt(value) => value.len(),
+        TokenKind::BigInt(value) => value.len().saturating_add(2 * size_of::<usize>()),
         TokenKind::RegExp(value) => value.retained_bytes,
         _ => 0,
     };
@@ -3739,6 +3759,19 @@ impl Parser {
         self.need(")")?;
         Ok(args)
     }
+    fn decimal_bigint_key(&mut self, number: &str) -> Result<String, Fault> {
+        self.check_compilation_progress()?;
+        if number.len() > self.capacity.property_bytes {
+            return Err(self.unsupported("Property-name limit reached for a BigInt literal."));
+        }
+        self.charge_expression_text(number.len())?;
+        let mut name = String::new();
+        name.try_reserve_exact(number.len()).map_err(|_| compilation_storage_limit(self.capacity))?;
+        name.push_str(number);
+        self.charge_expression_text(name.capacity() - number.len())?;
+        Ok(name)
+    }
+
     fn primary(&mut self) -> Result<ExprId, Fault> {
         let at = self.at();
         if self.is("function") || self.async_function_ahead() {
@@ -3877,7 +3910,7 @@ impl Parser {
                     }
                     TokenKind::String(name) => (name, None),
                     TokenKind::Number(number) => (number_text(number), None),
-                    TokenKind::BigInt(number) => (number.to_string(), None),
+                    TokenKind::BigInt(number) => (self.decimal_bigint_key(&number)?, None),
                     _ => return Err(self.error("Expected an object property name.")),
                 };
                 if name.len() > self.capacity.property_bytes {
