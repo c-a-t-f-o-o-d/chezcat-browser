@@ -2310,13 +2310,13 @@ fn tokenize_interruptible(
             block_comment(source, &mut at, &mut next_deadline_check, &mut newline, deadline, interrupt)?;
             continue;
         }
-        if source[at..].starts_with("#!") {
-            return Err(Fault::exception("SyntaxError", "A hashbang comment is only allowed at source start.").at(source, at));
-        }
         if tokens.len() >= capacity.tokens {
             return Err(
                 Fault::new(format!("Script token limit reached ({}).", capacity.tokens)).at(source, at),
             );
+        }
+        if source[at..].starts_with("#!") {
+            return Err(Fault::exception("SyntaxError", "A hashbang comment is only allowed at source start.").at(source, at));
         }
         if newline && goal.jump_end {
             goal.end_expression = false;

@@ -41,5 +41,6 @@ fn hashbang_source_start_existing_guards_and_fresh_generation(){
  for (deadline,interrupt,message) in [(None,Some(&stop),"cancelled"),(Some(Instant::now()-Duration::from_secs(1)),None,"deadline")] {let mut work=MAX_REGEXP_WORK;let e=tokenize_interruptible(&source,&mut work,cap,deadline,interrupt).err().unwrap();assert!(e.exception.is_none()&&e.message.contains(message),"{}",e.message);}
  let mut work=MAX_REGEXP_WORK;let small=limits::Capacities{source_bytes:8,..cap};let e=tokenize_interruptible(&source,&mut work,small,None,None).err().unwrap();assert!(e.exception.is_none()&&e.message.contains("source limit"));
  let mut work=MAX_REGEXP_WORK;let small=limits::Capacities{tokens:0,..cap};let e=tokenize_interruptible("#!ok\n1;",&mut work,small,None,None).err().unwrap();assert!(e.exception.is_none()&&e.message.contains("token limit"));
+ let mut work=MAX_REGEXP_WORK;let small=limits::Capacities{tokens:1,..cap};let e=tokenize_interruptible(";#!bad",&mut work,small,None,None).err().unwrap();assert!(e.exception.is_none()&&e.message.contains("token limit"));
  let fresh=ExecutionInterrupt::new();let mut work=MAX_REGEXP_WORK;let (tokens,_)=tokenize_interruptible(&source,&mut work,cap,None,Some(&fresh)).unwrap();assert!(matches!(tokens[0].kind,TokenKind::Number(n) if n==1.0));
 }
