@@ -10052,14 +10052,14 @@ impl Runtime {
         constructor: Value,
         host: &mut dyn Host,
     ) -> Result<Value, Fault> {
-        self.instance_of_mode(value,constructor,false,host)
+        self.instance_of_mode(&value,constructor,false,host)
     }
 
-    fn ordinary_has_instance(&mut self,value:Value,constructor:Value,host:&mut dyn Host)->Result<Value,Fault> {
+    fn ordinary_has_instance(&mut self,value:&Value,constructor:Value,host:&mut dyn Host)->Result<Value,Fault> {
         self.instance_of_mode(value,constructor,true,host)
     }
 
-    fn instance_of_mode(&mut self,value:Value,mut constructor:Value,mut ordinary:bool,host:&mut dyn Host)->Result<Value,Fault> {
+    fn instance_of_mode(&mut self,value:&Value,mut constructor:Value,mut ordinary:bool,host:&mut dyn Host)->Result<Value,Fault> {
         let marker=self.inhibit_transient_collection();
         let mut realm=self.active_realm;
         let previous_caller=self.native_access_caller;
@@ -10071,9 +10071,9 @@ impl Runtime {
             self.native_access_caller=caller;
             let function=default_function.take();
             let step=self.with_intrinsic_realm(realm,|r| {
-                if let Some(id)=function {r.default_instance_step(&value,constructor,id,host)}
-                else if ordinary {r.ordinary_instance_step(&value,constructor,host)}
-                else {r.instance_of_step(&value,constructor,host)}
+                if let Some(id)=function {r.default_instance_step(value,constructor,id,host)}
+                else if ordinary {r.ordinary_instance_step(value,constructor,host)}
+                else {r.instance_of_step(value,constructor,host)}
             })?;
             match step {
                 InstanceOfStep::Complete(value)=>return Ok(Value::Bool(value)),

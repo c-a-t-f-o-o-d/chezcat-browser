@@ -114,6 +114,20 @@ if(ChildFunction.prototype[Symbol.hasInstance].call({},7)!==false||Object.getPro
 }
 
 #[test]
+fn instanceof_protocol_default_false_paths_borrow_supplied_payload(){
+ let mut r=Runtime::for_capacity_test();
+ let default=r.execute("Function.prototype[Symbol.hasInstance];",&mut NoHost).unwrap();
+ let ctor=r.execute("function C(){};C;",&mut NoHost).unwrap();
+ for raw in [Value::String("x".repeat(8192)),Value::StringUnits(vec![0xd800;8192])] {
+  for receiver in [Value::Null,ctor.clone()] {
+   r.begin_job();r.copy_bytes=0;
+   let result=r.call_value(default.clone(),std::slice::from_ref(&raw),receiver,&mut NoHost).unwrap();
+   assert!(matches!(result,Value::Bool(false)));assert_eq!(r.copy_bytes,0);clean(&r);
+  }
+ }
+}
+
+#[test]
 fn instanceof_protocol_default_call_entry_guards_and_fresh_recovery(){
  let mut r=Runtime::for_capacity_test();let ctor=r.execute("function C(){};C;",&mut NoHost).unwrap();let cap=r.limits.capacity;
  for mode in ["arguments","string"] {
