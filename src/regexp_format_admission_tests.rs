@@ -21,10 +21,10 @@ if(f.call({source:'\ud800😀',flags:'\udfff'})!=='/\ud800😀/\udfff')throw 'ex
 fn regexp_format_admission_bigint_preflight_precedes_flags_get(){
  for mode in ["size","work","heap"]{
   let mut r=Runtime::for_capacity_test();let value=receiver(&mut r,&format!("var flagsRead=0,receiver={{source:{}n,get flags(){{flagsRead++;return 'g';}}}};receiver;","9".repeat(128)));let before=r.value_bytes;let heap=r.limits.heap.retained_values;let cap=r.limits.capacity.string_bytes;
-  match mode{"size"=>r.limits.capacity.string_bytes=127,"work"=>r.copy_bytes=255,_=>r.limits.heap.retained_values=before+127}
+  match mode{"size"=>r.limits.capacity.string_bytes=127,"work"=>r.copy_bytes=261,_=>r.limits.heap.retained_values=before+127}
   let initial=r.copy_bytes;let error=r.regexp_to_string(value,&mut NoHost).unwrap_err();assert!(error.exception.is_none());
   assert!(error.message.contains(match mode{"size"=>"String limit","work"=>"String/copy work limit",_=>"RegExp input workspace limit"}),"{}",error.message);
-  if mode=="work"{assert!(r.work_attribution.failure_report().unwrap().contains("category=conversion-output; requested=128;"));}else{assert_eq!(initial-r.copy_bytes,128,"source copy only before formatter");assert!(r.work_attribution.failure_report().is_none());}
+  if mode=="work"{assert_eq!(r.copy_bytes,127);assert!(r.work_attribution.failure_report().unwrap().contains("category=conversion-output; requested=128;"));}else{assert_eq!(initial-r.copy_bytes,134,"source property name and copy only before formatter");assert!(r.work_attribution.failure_report().is_none());}
   assert_eq!(r.value_bytes,before);clean(&r);r.limits.capacity.string_bytes=cap;r.limits.heap.retained_values=heap;r.begin_job();r.execute("if(flagsRead!==0)throw 'late flags Get';if(RegExp.prototype.toString.call(receiver).length!==131||flagsRead!==1)throw 'fresh recovery';",&mut NoHost).unwrap();clean(&r);
  }
 }
@@ -67,4 +67,26 @@ fn regexp_format_admission_intrinsic_realms_and_native_authority(){
   fn call(&mut self,_:u32,_:&str,_:&[Value])->Result<Value,String>{panic!("call after denial")}
  }
  let before=r.value_bytes;let error=r.regexp_to_string(Value::Host(42),&mut Denied).unwrap_err();assert!(error.exception.is_none()&&error.message=="format owner denied");assert_eq!(r.value_bytes,before);clean(&r);r.begin_job();r.execute("if(RegExp.prototype.toString.call({source:12n,flags:''})!=='/12/')throw 'fresh native recovery';",&mut NoHost).unwrap();clean(&r);
+}
+
+#[test]
+fn regexp_format_admission_current_window_revalidates_after_source_effects(){
+ struct Native{allowed:bool}
+ impl Host for Native{
+  fn owns_property(&self,_:u32,_:&str)->bool{false}
+  fn native_access_owner(&self,_:u32)->Option<u32>{Some(77)}
+  fn validate_window_access(&self,_:Option<u32>,owner:u32)->Result<(),String>{assert_eq!(owner,77);if self.allowed{Ok(())}else{Err("format Window access denied".into())}}
+  fn get(&mut self,_:u32,_:&str)->Result<Value,String>{panic!("ordinary global getter must stay in VM")}
+  fn set(&mut self,_:u32,_:&str,_:Value)->Result<(),String>{panic!("unexpected native write")}
+  fn call(&mut self,id:u32,name:&str,_:&[Value])->Result<Value,String>{assert_eq!((id,name),(1234,"revoke"));self.allowed=false;Ok(Value::Undefined)}
+ }
+ for phase in ["get","convert"]{
+  let mut r=Runtime::for_capacity_test();let mut h=Native{allowed:true};r.define_global("native",Value::Host(1234)).unwrap();r.bind_browser_global(1234).unwrap();r.define_host_function("revoke",1234,"revoke").unwrap();
+  let source=if phase=="get"{"sourceGets++;revoke();return 12n;"}else{"sourceGets++;return {toString:function(){conversions++;revoke();return 12n;}};"};
+  r.execute(&format!("var sourceGets=0,conversions=0,flagsGets=0;Object.defineProperty(native,'source',{{configurable:true,get:function(){{{source}}}}});Object.defineProperty(native,'flags',{{configurable:true,get:function(){{flagsGets++;return 'g';}}}});"),&mut h).unwrap();r.begin_job();
+  let error=r.regexp_to_string(Value::Host(1234),&mut h).unwrap_err();assert!(error.exception.is_none()&&error.message.contains("format Window access denied"),"{}",error.message);assert!(!h.allowed);clean(&r);
+  // Restore authority before inspecting any Window-owned observation.
+  h.allowed=true;r.begin_job();r.execute(&format!("if(sourceGets!==1||conversions!=={}||flagsGets!==0)throw 'revoked later Get';Object.defineProperty(native,'source',{{configurable:true,value:12n}});",usize::from(phase=="convert")),&mut h).unwrap();
+  assert!(matches!(r.regexp_to_string(Value::Host(1234),&mut h).unwrap(),Value::String(s) if s=="/12/g"));r.execute("if(flagsGets!==1)throw 'restored flags Get';",&mut h).unwrap();clean(&r);
+ }
 }

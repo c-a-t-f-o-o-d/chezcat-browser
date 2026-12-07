@@ -86,6 +86,9 @@ impl Runtime {
             let source = self.regexp_capture_primitive(source, &mut owned)?;
             // Source coercion must finish before flags Get: either can run
             // author code, throw, or change the later observable property.
+            // Ordinary current-Window accessors also need revalidation after
+            // the source getter/conversion has had a chance to revoke access.
+            self.reject_foreign_window(&receiver, host)?;
             let flags = self.read_property(&receiver, "flags", host)?;
             let flags = self.primitive_with_hint(flags, true, host)?;
             let flags = self.regexp_capture_primitive(flags, &mut owned)?;
