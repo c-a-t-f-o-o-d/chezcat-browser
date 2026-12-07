@@ -2431,7 +2431,7 @@ fn tokenize_interruptible(
                 }
                 if at < source.len()
                     && (identifier_names::part(source[at..].chars().next().unwrap())
-                        || source[at..].starts_with('.'))
+                        || (!has_separator && source[at..].starts_with('.')))
                 {
                     return Err(Fault::new("Invalid or unsupported numeric literal.").at(source, start));
                 }
