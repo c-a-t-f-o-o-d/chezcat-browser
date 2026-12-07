@@ -1,4 +1,4 @@
-//! Original checked temporary receiver ownership for String growth methods.
+//! Original checked temporary receiver ownership for String methods.
 use super::{Fault,Host,Runtime,Value};
 impl Runtime {
     fn string_growth_receiver_workspace(&mut self,bytes:usize,owned:&mut usize)->Result<(),Fault>{
@@ -7,7 +7,7 @@ impl Runtime {
         let total=owned.checked_add(bytes).ok_or_else(||Fault::new("String growth receiver accounting overflow."))?;
         self.value_bytes=next;*owned=total;Ok(())
     }
-    pub(super) fn string_growth_receiver_value(&mut self,receiver:Value,method:&str,args:&[Value],host:&mut dyn Host)->Result<Value,Fault>{
+    pub(super) fn string_captured_receiver_value(&mut self,receiver:Value,method:&str,args:&[Value],host:&mut dyn Host)->Result<Value,Fault>{
         if matches!(receiver,Value::Null|Value::Undefined){return Err(Fault::exception("TypeError","String method receiver cannot be null or undefined."));}
         // An original String receiver is already owned by the caller. Only
         // newly captured/formatted receiver text needs this temporary claim.
