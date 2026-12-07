@@ -30,6 +30,8 @@ Object.defineProperty(r,'constructor',{configurable:true,get:function(){seen+='C
 Object.defineProperty(r,'source',{get:function(){throw 'internal source';}});Object.defineProperty(r,'flags',{get:function(){throw 'internal flags';}});
 var copy=RegExp(r);if(copy===r||seen!=='M'||copy.source!=='a'||copy.flags!=='g'||copy.lastIndex!==0||r.lastIndex!==7)throw 'false match internal snapshot';
 seen='';copy=RegExp(r,'i');if(seen!=='M'||copy.flags!=='i'||!copy.test('A'))throw 'explicit flags still read match';
+Object.defineProperty(r,Symbol.match,{configurable:true,get:function(){seen+='T';return true;}});
+seen='';copy=RegExp(r,'i');if(seen!=='T'||copy===r||copy.source!=='a'||copy.flags!=='i'||!copy.test('A')||r.lastIndex!==7)throw 'truthy match explicit flags skips constructor';
 Object.defineProperty(r,Symbol.match,{get:function(){seen+='U';return undefined;}});Object.defineProperty(r,'constructor',{get:function(){seen+='C';return RegExp;}});
 seen='';if(RegExp(r)!==r||seen!=='UC')throw 'undefined match uses brand';
 "#);
