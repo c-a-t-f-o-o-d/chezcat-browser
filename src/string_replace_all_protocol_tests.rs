@@ -148,6 +148,10 @@ fn string_replace_all_protocol_native_match_getter_revokes_before_flags(){
 #[test]
 fn string_replace_all_protocol_bigint_flags_admitted_before_text_allocation(){
  let mut r=Runtime::for_capacity_test();let p=r.execute("var replaceReads=0,p={[Symbol.match]:true,flags:BigInt('9'.repeat(128)),get [Symbol.replace](){replaceReads++;return function(){return 7;};}};p;",&mut NoHost).unwrap();let cap=r.limits.capacity.string_bytes;r.limits.capacity.string_bytes=127;r.begin_job();let copy=r.copy_bytes;let objects=r.objects.len();let retained=r.value_bytes;
- let fault=r.string_replace_all_protocol_value(Value::Number(7.0),std::slice::from_ref(&p),&mut NoHost).unwrap_err();assert!(fault.exception.is_none()&&fault.message.contains("String limit"),"{}",fault.message);assert_eq!(copy-r.copy_bytes,256,"Only the flags property copy and legacy input charge, no decimal output conversion");assert_eq!(r.objects.len(),objects);assert_eq!(r.value_bytes,retained);clean(&r);
+ let fault=r.string_replace_all_protocol_value(Value::Number(7.0),std::slice::from_ref(&p),&mut NoHost).unwrap_err();assert!(fault.exception.is_none()&&fault.message.contains("String limit"),"{}",fault.message);
+ // Ordinary named lookup admits the five-byte property name before copying
+ // its 128-byte value. The legacy input charge is another 128 bytes; no
+ // decimal output conversion is admitted after the string-size refusal.
+ assert_eq!(copy-r.copy_bytes,128*2+"flags".len(),"Only named lookup, flags property copy and legacy input charge");assert_eq!(r.objects.len(),objects);assert_eq!(r.value_bytes,retained);clean(&r);
  r.limits.capacity.string_bytes=cap;r.begin_job();r.execute("if(replaceReads!==0)throw 'hook after oversized flags';p.flags='g';if('abc'.replaceAll(p)!==7||replaceReads!==1)throw 'flags recovery';",&mut NoHost).unwrap();clean(&r);
 }
