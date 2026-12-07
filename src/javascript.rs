@@ -2417,6 +2417,12 @@ fn tokenize_interruptible(
                             return Err(Fault::exception("SyntaxError", "A numeric separator must occur between valid radix digits.").at(source, start));
                         }
                         if bytes.get(at) == Some(&b'n') {
+                            let after = at + 1;
+                            if source[after..].starts_with('\\')
+                                || source[after..].chars().next().is_some_and(identifier_names::part)
+                            {
+                                return Err(Fault::exception("SyntaxError", "An identifier cannot immediately follow a BigInt literal.").at(source, after));
+                            }
                             return Err(Fault::new("Radix BigInt literals are not implemented.").at(source, start));
                         }
                         if source[at..].starts_with('\\')

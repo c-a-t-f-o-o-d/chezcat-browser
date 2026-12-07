@@ -29,7 +29,7 @@ fn radix_number_separator_source_strict_sloppy_functions_and_string_grammar(){
 }
 #[test]
 fn radix_number_separator_invalid_forms_are_syntax_errors_before_prefix_effects(){
- let invalid=["0x_A0","0b_1","0o_7","0xA_","0b1_","0o7_","0xA__B","0b1__0","0o7__0","0b1_2","0o7_8","0xA_G","0xA_Bz",r"0xA_B\u0061"];
+ let invalid=["0x_A0","0b_1","0o_7","0xA_","0b1_","0o7_","0xA__B","0b1__0","0o7__0","0b1_2","0o7_8","0xA_G","0xA_Bz",r"0xA_B\u0061","0xA_Bnn","0b1_0n2",r"0o7_7n\u0061","0xA_Bn\u{200c}"];
  let mut r=Runtime::for_capacity_test();r.execute("var marker=0;",&mut NoHost).unwrap();
  for source in invalid {
   let input=format!("marker=1;var value={source};");assert!(r.execute(&input,&mut NoHost).is_err(),"{source}");clean(&r);r.execute("if(marker!==0)throw 'prefix executed';",&mut NoHost).unwrap();
