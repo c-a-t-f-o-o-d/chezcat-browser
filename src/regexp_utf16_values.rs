@@ -487,7 +487,7 @@ impl Runtime {
                     self.reject_foreign_window(&receiver, host)?;
                     if let Value::Function(function) = &exec {
                         if matches!(self.functions.get(*function), Some(Function::Native(Builtin::RegExpMethod("exec")))) {
-                            return self.regexp_test_native_exec(*function, receiver, original, &mut owned);
+                            return self.regexp_test_native_exec(*function, receiver, original, &mut owned, host);
                         }
                     }
                     let result = self.call_value(exec, &[original], receiver, host)?;
@@ -498,7 +498,7 @@ impl Runtime {
                     };
                 }
             }
-            self.regexp_match_converted(receiver, method, original, &mut owned)
+            self.regexp_match_converted(receiver, method, original, &mut owned, host)
         })();
         self.value_bytes=self.value_bytes.checked_sub(owned).ok_or_else(||Fault::new("RegExp input workspace refund accounting failed."))?;
         result
@@ -507,7 +507,7 @@ impl Runtime {
     // Only the immutable native exec identity can discard its match result.
     // Keep real call admission, roots, callee realm and nested depth guards;
     // custom/bound/wrapped exec functions still take the ordinary Call path.
-    fn regexp_test_native_exec(&mut self, function: usize, receiver: Value, original: Value, owned: &mut usize) -> Result<Value, Fault> {
+    fn regexp_test_native_exec(&mut self, function: usize, receiver: Value, original: Value, owned: &mut usize, host: &mut dyn Host) -> Result<Value, Fault> {
         let arguments = [original];
         let marker = self.publish_call_inputs(&Value::Function(function), &receiver, &arguments)?;
         self.inhibit_transient_collection_for("native-call");
@@ -519,7 +519,7 @@ impl Runtime {
             runtime.check_native_call_stack("Function call")?;
             runtime.call_depth += 1;
             let [original] = arguments;
-            let result = runtime.regexp_match_converted(receiver, "test", original, owned);
+            let result = runtime.regexp_match_converted(receiver, "test", original, owned, host);
             runtime.call_depth -= 1;
             result
         });
@@ -528,7 +528,7 @@ impl Runtime {
         result
     }
 
-    fn regexp_match_converted(&mut self, receiver: Value, method: &str, original: Value, owned: &mut usize) -> Result<Value, Fault> {
+    fn regexp_match_converted(&mut self, receiver: Value, method: &str, original: Value, owned: &mut usize, host: &mut dyn Host) -> Result<Value, Fault> {
             let backing = match &original {
                 Value::String(text) => text.capacity(),
                 Value::StringUnits(units) => units.capacity().checked_mul(2).ok_or_else(|| Fault::new("RegExp input backing overflow."))?,
@@ -540,6 +540,9 @@ impl Runtime {
             if self.object(id)?.regexp.is_none() {
                 return Err(Fault::exception("TypeError", "RegExp method requires a RegExp receiver."));
             }
+            // Matcher-only scalar staging must not suppress the observable
+            // index conversion or its abrupt completion and author effects.
+            let index = self.regexp_last_index_number(id, host)?;
             match original {
                 Value::String(text)=>{
                     let mut count=0usize;
@@ -552,7 +555,7 @@ impl Runtime {
                     let actual=input.capacity().checked_mul(2).ok_or_else(||Fault::new("RegExp input staging backing overflow."))?;
                     if actual>bytes{self.regexp_input_workspace(actual-bytes,owned)?;}
                     for unit in text.encode_utf16(){self.step()?;input.push(unit);}
-                    self.regexp_exec_or_test(id,method,&input,|runtime|{
+                    self.regexp_exec_or_test(id,method,&input,index,|runtime|{
                         // The property store takes this allocation; stop charging
                         // it as temporary before the store admits its value.
                         runtime.value_bytes=runtime.value_bytes.checked_sub(backing).ok_or_else(||Fault::new("RegExp input transfer accounting failed."))?;
@@ -560,7 +563,7 @@ impl Runtime {
                         Ok(Value::String(text))
                     })
                 }
-                Value::StringUnits(units)=>self.regexp_exec_or_test(id,method,&units,|runtime|{
+                Value::StringUnits(units)=>self.regexp_exec_or_test(id,method,&units,index,|runtime|{
                     let bytes=units.len().checked_mul(2).ok_or_else(||Fault::new("RegExp result input size overflow."))?;
                     runtime.work_as(bytes,WorkKind::ValueCopy)?;
                     runtime.regexp_input_workspace(bytes,owned)?;
@@ -578,9 +581,9 @@ impl Runtime {
     }
 
     fn regexp_exec_or_test(
-        &mut self, id: usize, method: &str, input: &[u16], original: impl FnOnce(&mut Self) -> Result<Value, Fault>,
+        &mut self, id: usize, method: &str, input: &[u16], index: f64, original: impl FnOnce(&mut Self) -> Result<Value, Fault>,
     ) -> Result<Value, Fault> {
-        let found = self.regexp_run(id, input)?;
+        let found = self.regexp_run_at(id, input, index)?;
         if method == "test" { return Ok(Value::Bool(found.is_some())); }
         match found {
             Some(found) => self.regexp_array_units(&found, input, original),

@@ -294,6 +294,9 @@ mod regexp_newtarget_tests;
 #[path = "regexp_test_protocol_tests.rs"]
 mod regexp_test_protocol_tests;
 #[cfg(test)]
+#[path = "regexp_last_index_tests.rs"]
+mod regexp_last_index_tests;
+#[cfg(test)]
 #[path = "regexp_flags_tests.rs"]
 mod regexp_flags_tests;
 #[cfg(test)]
@@ -6893,18 +6896,31 @@ impl Runtime {
 
 
     fn regexp_run(&mut self, id: usize, input: &[u16]) -> Result<Option<regexp::Match>, Fault> {
+        let index = self.get_property(id, "lastIndex")?;
+        index.primitive()?;
+        self.work(index.bytes())?;
+        self.regexp_run_at(id, input, index.script_number()?)
+    }
+
+    fn regexp_last_index_number(&mut self, id: usize, host: &mut dyn Host) -> Result<f64, Fault> {
+        // RegExpBuiltinExec converts lastIndex even for nonstateful patterns.
+        // Author conversion can compile a new matcher or change its flags;
+        // capture that live state only after ToNumber has completed.
+        let index = self.get_property(id, "lastIndex")?;
+        let index = self.primitive_with_hint(index, false, host)?;
+        self.work(index.bytes())?;
+        index.script_number()
+    }
+
+    fn regexp_run_at(&mut self, id: usize, input: &[u16], number: f64) -> Result<Option<regexp::Match>, Fault> {
         let expression = self
             .object(id)?
             .regexp
             .clone()
             .ok_or_else(|| Fault::new("Expected a regexp object."))?;
-        let index = self.get_property(id, "lastIndex")?;
-        index.primitive()?;
-        self.work(index.bytes())?;
-        let number = index.script_number()?;
         let stateful = expression.flags.global || expression.flags.sticky;
         let start = if stateful && !number.is_nan() && number > 0.0 {
-            number.trunc() as usize
+            number.trunc().min(9_007_199_254_740_991.0) as usize
         } else {
             0
         };
@@ -7278,8 +7294,13 @@ impl Runtime {
         for name in methods {
             // Do not cache both methods. The first callback may replace the
             // second method, alter the prototype, or throw an arbitrary value.
+            let hint = if string_hint { primitive_conversion::Hint::String } else { primitive_conversion::Hint::Number };
+            self.validate_primitive_receiver(&value, hint, host)?;
             let method = if let Value::Host(object) = value {
-                self.host_read(object, name, host)?
+                // Current Window descriptors live in the global property store,
+                // just as for an ordinary named Get on that same receiver.
+                if self.is_browser_global(object) { self.global_value(name, host)? }
+                else { self.host_read(object, name, host)? }
             } else {
                 self.get_ordinary_property_with_host(
                     Ordinary::from_value(&value).unwrap(),
@@ -7288,6 +7309,7 @@ impl Runtime {
                 )?
             };
             if matches!(method, Value::Function(_)) {
+                self.validate_primitive_receiver(&value, hint, host)?;
                 let primitive = self.call_value(method, &[], value.clone(), host)?;
                 if !matches!(
                     primitive,
