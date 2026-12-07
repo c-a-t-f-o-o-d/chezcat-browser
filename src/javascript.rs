@@ -1772,6 +1772,10 @@ fn reserved(name: &str) -> bool {
     )
 }
 
+fn strict_reserved_identifier(name: &str) -> bool {
+    matches!(name, "implements" | "interface" | "package" | "private" | "protected" | "public" | "static")
+}
+
 #[derive(Clone, Copy)]
 enum LexDelimiter {
     Parenthesis,
@@ -3551,7 +3555,7 @@ impl Parser {
         Ok(kind)
     }
     fn strict_identifier(&self, name: &str, strict: bool) -> Result<(), Fault> {
-        if strict && matches!(name, "implements" | "interface" | "package" | "private" | "protected" | "public" | "static") {
+        if strict && strict_reserved_identifier(name) {
             Err(self.error("This identifier is reserved in strict code."))
         } else {
             Ok(())
@@ -4656,14 +4660,18 @@ fn validate_program(program: &Program) -> Result<(), Fault> {
         match &statement.kind {
             StmtKind::Function(name, template)
                 if program.templates[*template].strict
-                    && matches!(name.as_str(), "eval" | "arguments") =>
+                    && (matches!(name.as_str(), "eval" | "arguments") || strict_reserved_identifier(name)) =>
             {
                 // A declaration's binding is not a named-function-expression
                 // binding. Check its name after the deferred directive prologue
                 // establishes strictness, without changing Template.name.
                 return Err(Fault::exception(
                     "SyntaxError",
-                    "eval and arguments cannot be bound or assigned in strict code.",
+                    if strict_reserved_identifier(name) {
+                        "This function declaration name is reserved in strict code."
+                    } else {
+                        "eval and arguments cannot be bound or assigned in strict code."
+                    },
                 )
                 .at(&program.source, statement.at));
             }
