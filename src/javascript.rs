@@ -285,6 +285,9 @@ mod regexp_compile_tests;
 #[path = "regexp_call_identity_tests.rs"]
 mod regexp_call_identity_tests;
 #[cfg(test)]
+#[path = "regexp_constructor_input_tests.rs"]
+mod regexp_constructor_input_tests;
+#[cfg(test)]
 #[path = "regexp_flags_tests.rs"]
 mod regexp_flags_tests;
 #[cfg(test)]
@@ -9534,16 +9537,7 @@ impl Runtime {
             Some(Function::Native(Builtin::Binary(binary_data::Op::Constructor(kind)))) => {
                 self.construct_binary(*kind, args, host)
             }
-            Some(Function::Native(Builtin::RegExp)) => {
-                if matches!(args.get(1), None | Some(Value::Undefined)) {
-                    if let Some(Value::Object(id)) = args.first() {
-                        if let Some(expression) = self.object(*id)?.regexp.clone() {
-                            return self.regexp_object(expression);
-                        }
-                    }
-                }
-                self.regexp_factory(args)
-            }
+            Some(Function::Native(Builtin::RegExp)) => self.regexp_construct(args, host),
             Some(Function::Native(Builtin::Error(kind))) => {
                 let kind = *kind;
                 let bytes = args.first().map_or(0, Value::bytes);

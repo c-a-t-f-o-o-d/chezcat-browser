@@ -143,10 +143,80 @@ impl Runtime {
                     return self.copy_value(pattern);
                 }
             }
-            self.regexp_factory(args)
+            self.regexp_create_from_arguments(args, is_regexp, host)
         })();
         self.restore_transient_marker(marker);
         result
+    }
+
+    pub(super) fn regexp_construct(&mut self, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
+        let pattern = args.first().unwrap_or(&Value::Undefined);
+        let marker = self.inhibit_transient_collection();
+        let result = (|| {
+            let is_regexp = self.string_predicate_is_regexp(pattern, host)?;
+            self.regexp_create_from_arguments(args, is_regexp, host)
+        })();
+        self.restore_transient_marker(marker);
+        result
+    }
+
+    // Select both arguments before converting either. An unbranded RegExp-like
+    // object's flags getter can change the later source conversion.
+    fn regexp_create_from_arguments(&mut self, args: &[Value], is_regexp: bool, host: &mut dyn Host) -> Result<Value, Fault> {
+        let pattern = args.first().unwrap_or(&Value::Undefined);
+        let flags = args.get(1).unwrap_or(&Value::Undefined);
+        let existing = match pattern { Value::Object(id) => self.object(*id)?.regexp.clone(), _ => None };
+        if let Some(existing) = &existing {
+            if matches!(flags, Value::Undefined) { return self.regexp_object(existing.clone()); }
+        }
+        let mut owned = 0usize;
+        let result = (|| {
+            let pattern = if let Some(existing) = &existing {
+                self.regexp_source_value(existing)?
+            } else if is_regexp {
+                self.reject_foreign_window(pattern, host)?;
+                self.read_property(pattern, "source", host)?
+            } else { self.copy_value(pattern)? };
+            let pattern_backing = self.regexp_selected_backing(&pattern, &mut owned)?;
+            let flags = if existing.is_none() && is_regexp && matches!(flags, Value::Undefined) {
+                let receiver = args.first().unwrap_or(&Value::Undefined);
+                self.reject_foreign_window(receiver, host)?;
+                self.read_property(receiver, "flags", host)?
+            } else { self.copy_value(flags)? };
+            let flags_backing = self.regexp_selected_backing(&flags, &mut owned)?;
+            let pattern = self.regexp_selected_text(pattern, pattern_backing, &mut owned, host)?;
+            let flags = self.regexp_selected_text(flags, flags_backing, &mut owned, host)?;
+            let expression = self.regexp_compile_captured(&pattern, &flags, 0)?;
+            self.regexp_object(expression)
+        })();
+        let result = match self.value_bytes.checked_sub(owned) {
+            Some(retained) => { self.value_bytes = retained; result }
+            None => Err(Fault::new("RegExp constructor input refund accounting failed.")),
+        };
+        result
+    }
+
+    fn regexp_selected_backing(&mut self, value: &Value, owned: &mut usize) -> Result<usize, Fault> {
+        let bytes = match value {
+            Value::String(text) | Value::BigInt(text) => text.capacity(),
+            Value::StringUnits(units) => units.capacity().checked_mul(2)
+                .ok_or_else(|| Fault::new("RegExp selected input backing overflow."))?,
+            _ => 0,
+        };
+        self.regexp_input_workspace(bytes, owned)?;
+        Ok(bytes)
+    }
+
+    fn regexp_selected_text(&mut self, value: Value, backing: usize, owned: &mut usize, host: &mut dyn Host) -> Result<Value, Fault> {
+        // Transfer the selected primitive's backing to the existing checked
+        // capture path; keep the other argument admitted across author hooks.
+        self.value_bytes = self.value_bytes.checked_sub(backing)
+            .ok_or_else(|| Fault::new("RegExp selected input transfer failed."))?;
+        *owned = owned.checked_sub(backing)
+            .ok_or_else(|| Fault::new("RegExp selected input ownership failed."))?;
+        let value = if matches!(value, Value::Undefined) { Value::String(String::new()) }
+            else { self.primitive_with_hint(value, true, host)? };
+        self.regexp_capture_primitive(value, owned)
     }
 
     pub(super) fn regexp_factory(&mut self, args: &[Value]) -> Result<Value, Fault> {
