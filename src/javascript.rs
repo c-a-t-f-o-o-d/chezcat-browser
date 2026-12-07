@@ -15490,6 +15490,9 @@ mod string_split_protocol;
 #[cfg(test)]
 #[path="string_split_protocol_tests.rs"]
 mod string_split_protocol_tests;
+#[cfg(test)]
+#[path="string_split_conversion_tests.rs"]
+mod string_split_conversion_tests;
 #[path="string_match_search_protocol.rs"]
 mod string_match_search_protocol;
 
