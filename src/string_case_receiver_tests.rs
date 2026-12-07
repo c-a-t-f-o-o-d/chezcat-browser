@@ -32,8 +32,16 @@ fn string_case_receiver_size_output_and_retained_preflight_refund(){
 }
 
 #[test]
-fn string_case_receiver_exact_fit_accounts_both_receiver_and_result(){
- for method in METHODS{let mut r=Runtime::for_capacity_test();let before=r.value_bytes;r.limits.heap.retained_values=before+4;r.begin_job();let result=r.prototype_builtin(Builtin::StringMethod(method),&[],Value::BigInt("12".into()),&mut NoHost).unwrap();assert!(matches!(result,Value::String(s) if s=="12"));assert_eq!(r.value_bytes,before);clean(&r);}
+fn string_case_receiver_exact_fit_accounts_actual_receiver_and_result(){
+ for digits in ["12".to_owned(),"9".repeat(128)]{
+  let receiver=Value::BigInt(digits.clone().into());let backing=receiver.script_text().unwrap().capacity();let mut result_probe=String::new();result_probe.try_reserve_exact(digits.len()).unwrap();let total=backing+result_probe.capacity();
+  // Formatting may overallocate a short receiver; measure its real backing.
+  // The independent output reservation must coexist with that entire backing.
+  for method in METHODS{for headroom in [total-1,total]{let mut r=Runtime::for_capacity_test();let before=r.value_bytes;r.limits.heap.retained_values=before+headroom;r.begin_job();let result=r.prototype_builtin(Builtin::StringMethod(method),&[],receiver.clone(),&mut NoHost);
+   if headroom==total{assert!(matches!(result.unwrap(),Value::String(s) if s==digits));}else{let fault=result.unwrap_err();let label=match method{"toLowerCase"=>"String lowercase workspace","toUpperCase"=>"String uppercase workspace",_=>"String trim workspace"};assert!(fault.exception.is_none()&&fault.message.contains(label),"{}",fault.message);}
+   assert_eq!(r.value_bytes,before);clean(&r);
+  }}
+ }
 }
 
 #[test]
