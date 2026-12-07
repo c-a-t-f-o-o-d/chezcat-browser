@@ -2324,6 +2324,8 @@ fn tokenize_interruptible(
                 // suffix are syntax errors, not fatal unsupported-Number refusals.
                 let mut numeric_end = bigint_end;
                 let mut has_separator = bigint_end > start + digits;
+                let mut separator_count = bigint_end - start - bigint_digits;
+                let mut invalid_decimal = false;
                 let mut scan_decimal_digits = |cursor: &mut usize| -> Result<(), Fault> {
                     while bytes.get(*cursor).is_some_and(|b| b.is_ascii_digit() || *b == b'_') {
                         if *cursor >= next_deadline_check {
@@ -2331,7 +2333,12 @@ fn tokenize_interruptible(
                             check_compilation_deadline(deadline).map_err(|error| error.at(source, *cursor))?;
                             next_deadline_check = *cursor + 65_536;
                         }
-                        has_separator |= bytes[*cursor] == b'_';
+                        if bytes[*cursor] == b'_' {
+                            has_separator = true;
+                            separator_count += 1;
+                            invalid_separator |= !bytes[*cursor - 1].is_ascii_digit()
+                                || !bytes.get(*cursor + 1).is_some_and(u8::is_ascii_digit);
+                        }
                         *cursor += 1;
                     }
                     Ok(())
@@ -2343,12 +2350,38 @@ fn tokenize_interruptible(
                 if matches!(bytes.get(numeric_end), Some(b'e' | b'E')) {
                     numeric_end += 1;
                     if matches!(bytes.get(numeric_end), Some(b'+' | b'-')) { numeric_end += 1; }
+                    let exponent_start = numeric_end;
                     scan_decimal_digits(&mut numeric_end)?;
+                    invalid_decimal = numeric_end == exponent_start;
                 }
                 if has_separator && bytes.get(numeric_end) == Some(&b'n') {
                     return Err(Fault::exception("SyntaxError", "A decimal BigInt literal cannot have a fraction or exponent.").at(source, start));
                 }
-                let value = if tail.starts_with("0x")
+                let value = if has_separator {
+                    if invalid_separator || invalid_decimal
+                        || (ch == '0' && bigint_end - start > 1)
+                        || source[numeric_end..].starts_with('\\')
+                        || source[numeric_end..].chars().next().is_some_and(identifier_names::part)
+                    {
+                        return Err(Fault::exception("SyntaxError", "Invalid decimal numeric separator literal.").at(source, start));
+                    }
+                    let length = numeric_end - start - separator_count;
+                    let arena = tokens.capacity().max(tokens.len() + 1).saturating_mul(size_of::<Token>());
+                    let available = capacity.compilation_bytes.saturating_sub(owned_bytes).saturating_sub(arena);
+                    if length > available { return Err(compilation_storage_limit(capacity).at(source, start)); }
+                    let mut text = String::new();
+                    text.try_reserve_exact(length).map_err(|_| compilation_storage_limit(capacity).at(source, start))?;
+                    if text.capacity() > available { return Err(compilation_storage_limit(capacity).at(source, start)); }
+                    for (offset, byte) in bytes[start..numeric_end].iter().enumerate() {
+                        if offset % 65_536 == 0 {
+                            check_interrupt(interrupt)?;
+                            check_compilation_deadline(deadline).map_err(|error| error.at(source, start + offset))?;
+                        }
+                        if *byte != b'_' { text.push(*byte as char); }
+                    }
+                    at = numeric_end;
+                    text.parse::<f64>().map_err(|_| Fault::exception("SyntaxError", "Invalid decimal numeric separator literal.").at(source, start))?
+                } else if tail.starts_with("0x")
                     || tail.starts_with("0X")
                     || tail.starts_with("0b")
                     || tail.starts_with("0B")
@@ -2398,7 +2431,7 @@ fn tokenize_interruptible(
                 }
                 if at < source.len()
                     && (identifier_names::part(source[at..].chars().next().unwrap())
-                        || source[at..].starts_with('.'))
+                        || (!has_separator && source[at..].starts_with('.')))
                 {
                     return Err(Fault::new("Invalid or unsupported numeric literal.").at(source, start));
                 }
@@ -15450,3 +15483,7 @@ mod array_find_native_tests;
 #[cfg(test)]
 #[path = "decimal_bigint_literal_tests.rs"]
 mod decimal_bigint_literal_tests;
+
+#[cfg(test)]
+#[path = "decimal_number_separator_tests.rs"]
+mod decimal_number_separator_tests;
