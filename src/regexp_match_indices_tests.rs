@@ -10,6 +10,13 @@ fn runtime()->Runtime{let mut r=Runtime::for_capacity_test();r.execute("Array;Re
 fn clean(r:&Runtime){assert!(r.transient_registration_is_empty());assert_eq!(r.call_depth,0);assert_eq!(r.active_realm,None);assert_eq!(r.native_access_caller,None);}
 fn counts(r:&Runtime)->(usize,usize,usize,usize){(r.objects.len(),r.properties,r.value_bytes,r.retained_regexp)}
 #[test]
+fn regexp_match_indices_snapshot_accounts_actual_spare_backing(){
+ let mut captures=Vec::with_capacity(11);captures.push(Some((0,1)));
+ let mut names=Vec::with_capacity(13);let mut name=String::with_capacity(29);name.push('x');names.push((name,0));
+ let expected=std::mem::size_of::<regexp::Match>()+captures.capacity()*std::mem::size_of::<Option<(usize,usize)>>() +names.capacity()*std::mem::size_of::<(String,usize)>()+names[0].0.capacity();
+ let found=regexp::Match{captures,named_captures:names,has_indices:true};assert_eq!(found.retained_bytes(),expected);
+}
+#[test]
 fn regexp_match_indices_flags_clones_and_own_metadata(){
  let mut r=runtime();r.execute(r#"
 var re=new RegExp('(a)','yusmigd');if(re.flags!=='dgimsuy'||re.hasIndices!==true)throw 'canonical flags';

@@ -1173,14 +1173,12 @@ pub struct Match {
 }
 impl Match {
     pub fn retained_bytes(&self) -> usize {
-        std::mem::size_of::<Self>()
-            + self.captures.len() * std::mem::size_of::<Option<(usize, usize)>>()
-            + self.named_captures.len() * std::mem::size_of::<(String, usize)>()
-            + self
-                .named_captures
-                .iter()
-                .map(|(name, _)| name.len())
-                .sum::<usize>()
+        self.named_captures.iter().fold(
+            std::mem::size_of::<Self>()
+                .saturating_add(self.captures.capacity().saturating_mul(std::mem::size_of::<Option<(usize, usize)>>()))
+                .saturating_add(self.named_captures.capacity().saturating_mul(std::mem::size_of::<(String, usize)>())),
+            |bytes, (name, _)| bytes.saturating_add(name.capacity()),
+        )
     }
     pub fn start(&self) -> usize {
         self.captures[0].unwrap().0
