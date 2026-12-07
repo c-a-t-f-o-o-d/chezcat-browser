@@ -11475,6 +11475,7 @@ impl Runtime {
             let value = self.call_host(object, method, args, host)?;
             return self.checked_value(value);
         }
+        if method=="replace" && object.is_string(){return self.string_replace_protocol_value(object,args,host);}
         if matches!(method,"replace"|"replaceAll") && object.is_string() {
             return self.string_replace_value(object,args,method=="replaceAll",host);
         }
@@ -15478,6 +15479,11 @@ mod instanceof_protocol_tests;
 #[path="well_known_symbol_keys_tests.rs"]
 mod well_known_symbol_keys_tests;
 
+#[path="string_replace_protocol.rs"]
+mod string_replace_protocol;
+#[cfg(test)]
+#[path="string_replace_protocol_tests.rs"]
+mod string_replace_protocol_tests;
 #[path="string_split_protocol.rs"]
 mod string_split_protocol;
 #[cfg(test)]

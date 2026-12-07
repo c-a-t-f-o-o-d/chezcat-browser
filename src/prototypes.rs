@@ -3691,6 +3691,7 @@ impl Runtime {
                 if matches!(method,"match"|"search") {
                     return self.string_match_search_value(this,method,args,host);
                 }
+                if method=="replace" { return self.string_replace_protocol_value(this,args,host); }
                 if matches!(method,"replace"|"replaceAll") {
                     return self.string_replace_value(this,args,method=="replaceAll",host);
                 }
