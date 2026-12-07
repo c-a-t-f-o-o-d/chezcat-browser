@@ -2512,6 +2512,11 @@ fn tokenize_interruptible(
             let mut value = string_units::LiteralBuffer::new();
             let mut closed = false;
             while at < source.len() {
+                if at >= next_deadline_check {
+                    check_interrupt(interrupt).map_err(|error| error.at(source, at))?;
+                    check_compilation_deadline(deadline).map_err(|error| error.at(source, at))?;
+                    next_deadline_check = at + 65_536;
+                }
                 let ch = source[at..].chars().next().unwrap();
                 at += ch.len_utf8();
                 if ch == source[start..].chars().next().unwrap() {

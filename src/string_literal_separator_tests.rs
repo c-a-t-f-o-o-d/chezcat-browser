@@ -52,7 +52,7 @@ fn string_literal_separator_outside_quotes_preserves_asi_comments_and_regexp_lin
  for separator in ['\u{2028}','\u{2029}'] {
   check(&format!("function f(){{return{separator}'x';}}function g(){{return 'a{separator}b';}}if(f()!==undefined||g().length!==3)throw 'ASI boundary';var n=1;//comment{separator}n=2;if(n!==2)throw 'comment boundary';"));
   for source in [format!("throw{separator}1;"),format!("/a{separator}b/;")] {
-   let mut r=Runtime::for_capacity_test();assert!(r.execute(&source,&mut NoHost).is_err());clean(&r);r.execute("if('a\u{2029}b'.charCodeAt(1)!==8233)throw 'fresh outside line';",&mut NoHost).unwrap();clean(&r);
+   let mut r=Runtime::for_capacity_test();let input=format!("var caught=undefined;try{{Function({source:?});}}catch(e){{caught=e;}}if(!(caught instanceof SyntaxError))throw 'outer parse-time line rejection';");r.execute(&input,&mut EvalHost).unwrap();clean(&r);r.execute("if('a\u{2029}b'.charCodeAt(1)!==8233)throw 'fresh outside line';",&mut NoHost).unwrap();clean(&r);
   }
  }
 }
@@ -64,4 +64,39 @@ fn string_literal_separator_real_payload_storage_deadline_interrupt_and_recovery
  let cap=limits::REGRESSION_CAPACITIES;let interrupt=ExecutionInterrupt::new();interrupt.cancel();let mut work=MAX_REGEXP_WORK;let e=tokenize_interruptible(source,&mut work,cap,None,Some(&interrupt)).err().unwrap();assert!(e.message.contains("cancelled")&&e.exception.is_none());
  let mut work=MAX_REGEXP_WORK;let e=tokenize_interruptible(source,&mut work,cap,Some(Instant::now()-Duration::from_secs(1)),None).err().unwrap();assert!(e.message.contains("deadline")&&e.exception.is_none());
  let fresh=ExecutionInterrupt::new();let mut work=MAX_REGEXP_WORK;tokenize_interruptible(source,&mut work,cap,None,Some(&fresh)).unwrap();check("if('a\u{2028}b'.charCodeAt(1)!==8232)throw 'fresh literal';");
+}
+
+#[test]
+fn string_literal_separator_running_scan_stop_and_deadline_before_invalid_tail(){
+ // Real browser capacities, not raised production limits. If in-token polls
+ // disappear, the raw LF sentinel produces SyntaxError instead of either
+ // requested fatal interruption. Error location distinguishes entry refusal.
+ let source=Arc::<str>::from("'\u{2028}".to_owned()+&"x".repeat(8*1024*1024-16)+"\n'");
+ let mut stopped_inside=false;
+ for delay in [2,8,32] {
+  let stop=ExecutionInterrupt::new();let worker_stop=stop.clone();let source=source.clone();
+  let (started,running)=std::sync::mpsc::channel();
+  let worker=std::thread::spawn(move || {
+   started.send(()).unwrap();let mut work=MAX_REGEXP_WORK;
+   let e=tokenize_interruptible(&source,&mut work,limits::BROWSER_CAPACITIES,None,Some(&worker_stop)).err().unwrap();
+   (e.message,e.exception.is_none(),e.location.map(|p|(p.line,p.column)))
+  });
+  let ready=running.recv_timeout(Duration::from_secs(5));
+  std::thread::sleep(Duration::from_millis(delay));stop.cancel();
+  let (message,fatal,location)=worker.join().unwrap();assert!(ready.is_ok());
+  assert!(fatal&&message.contains("cancelled"),"{message}");
+  if location.is_none(){continue;} // Only retry a proven pre-entry refusal.
+  assert!(matches!(location,Some((2,column)) if column>1));stopped_inside=true;break;
+ }
+ assert!(stopped_inside,"No actual in-string Stop observation in bounded attempts");
+ let mut expired_inside=false;
+ for delay in [2,8,32] {
+  let mut work=MAX_REGEXP_WORK;
+  let e=tokenize_interruptible(&source,&mut work,limits::BROWSER_CAPACITIES,Some(Instant::now()+Duration::from_millis(delay)),None).err().unwrap();
+  assert!(e.exception.is_none()&&e.message.contains("deadline"),"{}",e.message);
+  let location=e.location.unwrap();if (location.line,location.column)==(1,1){continue;}
+  assert!(location.line==2&&location.column>1);expired_inside=true;break;
+ }
+ assert!(expired_inside,"No actual in-string deadline observation in bounded attempts");
+ check("if('a\u{2028}b'.length!==3)throw 'fresh job after running scan';");
 }
