@@ -54,3 +54,21 @@ fn string_growth_receiver_native_conversion_gate_and_fresh_recovery(){
   r.begin_job();r.execute("if(calls!==0||String.prototype.repeat.call(12n,2)!=='1212')throw 'native gate recovery';",&mut NoHost).unwrap();clean(&r);
  }
 }
+
+#[test]
+fn string_growth_receiver_retained_preflight_and_exact_refund(){
+ for headroom in [127,128]{
+  let mut r=Runtime::for_capacity_test();let before=r.value_bytes;let heap=r.limits.heap.retained_values;r.limits.heap.retained_values=before+headroom;r.begin_job();
+  let result=r.prototype_builtin(Builtin::StringMethod("repeat"),&[Value::Number(0.0)],Value::BigInt("9".repeat(128).into()),&mut NoHost);
+  if headroom==128{assert!(matches!(result.unwrap(),Value::String(s) if s.is_empty()));}else{let fault=result.unwrap_err();assert!(fault.exception.is_none()&&fault.message.contains("String growth receiver workspace limit"),"{}",fault.message);assert!(r.work_attribution.failure_report().is_none(),"Retained refusal precedes output-work admission");}
+  assert_eq!(r.value_bytes,before);clean(&r);r.limits.heap.retained_values=heap;r.begin_job();r.execute("if(String.prototype.repeat.call(12n,0)!=='')throw 'retained recovery';",&mut NoHost).unwrap();clean(&r);
+ }
+}
+
+#[test]
+fn string_growth_receiver_callback_publication_survives_later_refusal(){
+ fn setup()->(Runtime,Value){let mut r=Runtime::for_capacity_test();let count=r.execute("var published='before',count={valueOf:function(){published='converted';return 2;}};count;",&mut NoHost).unwrap();r.limits.capacity.string_bytes=200;r.begin_job();(r,count)}
+ let(mut r,count)=setup();let(mut control,control_count)=setup();assert_eq!(control.binary_number(&control_count,&mut NoHost).unwrap(),2.0);
+ let fault=r.prototype_builtin(Builtin::StringMethod("repeat"),&[count],Value::BigInt("9".repeat(128).into()),&mut NoHost).unwrap_err();assert!(fault.exception.is_none()&&fault.message.contains("String limit"),"{}",fault.message);assert_eq!(r.value_bytes,control.value_bytes,"Refund receiver backing only; preserve callback publication and arena bookkeeping");clean(&r);clean(&control);
+ r.limits.capacity.string_bytes=Runtime::for_capacity_test().limits.capacity.string_bytes;r.begin_job();r.execute("if(published!=='converted'||String.prototype.repeat.call(12n,2)!=='1212')throw 'publication recovery';",&mut NoHost).unwrap();clean(&r);
+}

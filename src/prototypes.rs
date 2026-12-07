@@ -3693,6 +3693,9 @@ impl Runtime {
                 }
                 if method=="replace" { return self.string_replace_protocol_value(this,args,host); }
                 if method=="replaceAll" { return self.string_replace_all_protocol_value(this,args,host); }
+                if matches!(method,"concat"|"padStart"|"padEnd"|"repeat") {
+                    return self.string_growth_receiver_value(this,method,args,host);
+                }
                 let this = if matches!(method, "toString" | "valueOf") {
                     match self.wrapped_data(&this) {
                         Some(super::primitive_wrappers::Data::String { .. }) => {
@@ -3721,10 +3724,7 @@ impl Runtime {
                     value => {
                         let value = self.primitive_with_hint(value, true, host)?;
                         self.work(value.bytes())?;
-                        if value.is_string() { value }
-                        else if matches!(method,"concat"|"padStart"|"padEnd"|"repeat") {
-                            self.string_primitive_text(value)?
-                        } else { Value::String(value.script_text()?) }
+                        if value.is_string() { value } else { Value::String(value.script_text()?) }
                     }
                 };
                 self.call_member(receiver, method, args, host)
