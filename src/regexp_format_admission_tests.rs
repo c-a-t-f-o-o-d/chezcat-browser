@@ -24,7 +24,7 @@ fn regexp_format_admission_bigint_preflight_precedes_flags_get(){
   match mode{"size"=>r.limits.capacity.string_bytes=127,"work"=>r.copy_bytes=261,_=>r.limits.heap.retained_values=before+127}
   let initial=r.copy_bytes;let error=r.regexp_to_string(value,&mut NoHost).unwrap_err();assert!(error.exception.is_none());
   assert!(error.message.contains(match mode{"size"=>"String limit","work"=>"String/copy work limit",_=>"RegExp input workspace limit"}),"{}",error.message);
-  if mode=="work"{assert_eq!(r.copy_bytes,127);assert!(r.work_attribution.failure_report().unwrap().contains("category=conversion-output; requested=128;"));}else{assert_eq!(initial-r.copy_bytes,134,"source property name and copy only before formatter");assert!(r.work_attribution.failure_report().is_none());}
+  if mode=="work"{assert_eq!(r.copy_bytes,0);assert!(r.work_attribution.failure_report().unwrap().contains("First rejected: category=conversion-output; requested=128; remaining-before=127."));}else{assert_eq!(initial-r.copy_bytes,134,"source property name and copy only before formatter");assert!(r.work_attribution.failure_report().is_none());}
   assert_eq!(r.value_bytes,before);clean(&r);r.limits.capacity.string_bytes=cap;r.limits.heap.retained_values=heap;r.begin_job();r.execute("if(flagsRead!==0)throw 'late flags Get';if(RegExp.prototype.toString.call(receiver).length!==131||flagsRead!==1)throw 'fresh recovery';",&mut NoHost).unwrap();clean(&r);
  }
 }
