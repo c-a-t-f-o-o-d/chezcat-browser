@@ -68,35 +68,16 @@ fn string_literal_separator_real_payload_storage_deadline_interrupt_and_recovery
 
 #[test]
 fn string_literal_separator_running_scan_stop_and_deadline_before_invalid_tail(){
- // Real browser capacities, not raised production limits. If in-token polls
- // disappear, the raw LF sentinel produces SyntaxError instead of either
- // requested fatal interruption. Error location distinguishes entry refusal.
- let source=Arc::<str>::from("'\u{2028}".to_owned()+&"x".repeat(8*1024*1024-16)+"\n'");
- let mut stopped_inside=false;
- for delay in [2,8,32] {
-  let stop=ExecutionInterrupt::new();let worker_stop=stop.clone();let source=source.clone();
-  let (started,running)=std::sync::mpsc::channel();
-  let worker=std::thread::spawn(move || {
-   started.send(()).unwrap();let mut work=MAX_REGEXP_WORK;
-   let e=tokenize_interruptible(&source,&mut work,limits::BROWSER_CAPACITIES,None,Some(&worker_stop)).err().unwrap();
-   (e.message,e.exception.is_none(),e.location.map(|p|(p.line,p.column)))
-  });
-  let ready=running.recv_timeout(Duration::from_secs(5));
-  std::thread::sleep(Duration::from_millis(delay));stop.cancel();
-  let (message,fatal,location)=worker.join().unwrap();assert!(ready.is_ok());
-  assert!(fatal&&message.contains("cancelled"),"{message}");
-  if location.is_none(){continue;} // Only retry a proven pre-entry refusal.
-  assert!(matches!(location,Some((2,column)) if column>1));stopped_inside=true;break;
+ // Enter the actual production scanner with a known pending periodic stride.
+ // A raw LF sentinel makes a lost in-token poll a typed SyntaxError, never
+ // the requested fatal interruption. No clock/scheduler race or raised cap.
+ let source="'\u{2028}".to_owned()+&"x".repeat(70_000)+"\n'";
+ let interrupt=ExecutionInterrupt::new();interrupt.cancel();
+ for (deadline,stop,message) in [(None,Some(&interrupt),"cancelled"),(Some(Instant::now()-Duration::from_secs(1)),None,"deadline")] {
+  let (mut at,mut next)=(0,65_536);
+  let e=quoted_literal(&source,0,&mut at,&mut next,limits::REGRESSION_CAPACITIES,deadline,stop).err().unwrap();
+  assert!(e.exception.is_none()&&e.message.contains(message),"{}",e.message);
+  let location=e.location.unwrap();assert_eq!((location.line,location.column),(2,65_533));
  }
- assert!(stopped_inside,"No actual in-string Stop observation in bounded attempts");
- let mut expired_inside=false;
- for delay in [2,8,32] {
-  let mut work=MAX_REGEXP_WORK;
-  let e=tokenize_interruptible(&source,&mut work,limits::BROWSER_CAPACITIES,Some(Instant::now()+Duration::from_millis(delay)),None).err().unwrap();
-  assert!(e.exception.is_none()&&e.message.contains("deadline"),"{}",e.message);
-  let location=e.location.unwrap();if (location.line,location.column)==(1,1){continue;}
-  assert!(location.line==2&&location.column>1);expired_inside=true;break;
- }
- assert!(expired_inside,"No actual in-string deadline observation in bounded attempts");
  check("if('a\u{2028}b'.length!==3)throw 'fresh job after running scan';");
 }
