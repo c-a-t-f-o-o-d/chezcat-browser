@@ -46,3 +46,13 @@ fn string_raw_conversion_intrinsic_realms_and_native_authority(){
  r.execute("for(var source of [{raw:[Symbol()]},{raw:['A','B']}]){var caught=undefined;try{ChildString.raw(source,Symbol());}catch(e){caught=e;}if(!caught||Object.getPrototypeOf(caught)!==ChildTypeError.prototype)throw 'foreign raw error';}if(ChildString.raw({raw:[12n]})!=='12'||Object.getPrototypeOf({})!==Object.prototype)throw 'raw realm restore';",&mut NoHost).unwrap();clean(&r);
  let before=r.value_bytes;let mut units=Vec::new();let mut owned=0;let e=r.raw_append(&mut units,Value::Host(42),&mut owned,&mut NoHost).unwrap_err();assert!(e.exception.is_none()&&e.message.contains("No conversion permission or hook read was granted"));assert_eq!(r.value_bytes,before);assert_eq!(owned,0);assert!(units.is_empty());clean(&r);r.begin_job();r.execute("if(String.raw({raw:[12n]})!=='12')throw 'raw native recovery';",&mut NoHost).unwrap();clean(&r);
 }
+
+#[test]
+fn string_raw_conversion_formatted_bigint_capacity_and_partial_staging_refund(){
+ for short in [false,true]{
+  let mut r=Runtime::for_capacity_test();let before=r.value_bytes;let heap=r.limits.heap.retained_values;let receiver=Value::BigInt("12".into());let backing=receiver.script_text().unwrap().capacity();
+  r.limits.heap.retained_values=before+backing+4-usize::from(short);r.begin_job();let mut units=Vec::new();let mut owned=0;let result=r.raw_append(&mut units,receiver,&mut owned,&mut NoHost);
+  if short{let e=result.unwrap_err();assert!(e.exception.is_none()&&e.message.contains("String.raw workspace limit"),"{}",e.message);assert_eq!(units,vec![49]);assert_eq!(owned,2);}else{result.unwrap();assert_eq!(units,vec![49,50]);assert_eq!(owned,4);}
+  assert_eq!(owned,units.capacity()*2);assert_eq!(r.value_bytes,before+owned);r.value_bytes-=owned;assert_eq!(r.value_bytes,before);clean(&r);r.limits.heap.retained_values=heap;r.begin_job();r.execute("if(String.raw({raw:[12n]})!=='12')throw 'formatted backing recovery';",&mut NoHost).unwrap();clean(&r);
+ }
+}
