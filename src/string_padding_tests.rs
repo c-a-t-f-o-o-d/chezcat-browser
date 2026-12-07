@@ -7,6 +7,33 @@ impl Host for NoHost {
  fn call(&mut self,_:u32,_:&str,_:&[Value])->Result<Value,String>{Err("No native calls".into())}
 }
 fn succeeds(s:&str){Runtime::for_test().execute(s,&mut NoHost).unwrap();}
+
+#[test]
+fn string_padding_fixed_primitive_conversion_preflight_and_recovery(){
+ for start in [true,false] {
+  for (filler,n,expected) in [(Value::Bool(false),5,"f"),(Value::Bool(true),4,"t"),(Value::Null,4,"n"),(Value::Number(12.0),2,"1")] {
+   let mut r=Runtime::for_capacity_test();let before=r.value_bytes;r.begin_job();r.copy_bytes=0;
+   let fault=r.string_padding_value(&Value::String(String::new()),&[Value::Number(1.0),filler.clone()],start,&mut NoHost).unwrap_err();
+   assert!(fault.exception.is_none());let report=r.work_attribution.failure_report().unwrap();
+   assert!(report.contains(&format!("First rejected: category=conversion-output; requested={n}; remaining-before=0.")),"{report}");assert_eq!(r.value_bytes,before);assert!(r.transient_registration_is_empty());
+   r.begin_job();let result=r.string_padding_value(&Value::String(String::new()),&[Value::Number(1.0),filler],start,&mut NoHost).unwrap();
+   assert_eq!(result.to_text(),expected);
+   assert_eq!(r.value_bytes,before);assert!(r.transient_registration_is_empty());
+  }
+ }
+}
+
+#[test]
+fn string_padding_bigint_output_capacity_preflight_and_unused_filler(){
+ for start in [true,false] {
+  let mut r=Runtime::for_capacity_test();let cap=r.limits.capacity.string_bytes;let before=r.value_bytes;let filler=Value::BigInt("9".repeat(128).into());r.limits.capacity.string_bytes=64;
+  r.begin_job();let work=r.copy_bytes;
+  let fault=r.string_padding_value(&Value::String(String::new()),&[Value::Number(1.0),filler.clone()],start,&mut NoHost).unwrap_err();
+  assert!(fault.exception.is_none()&&fault.message.contains("String limit"),"{}",fault.message);assert_eq!(r.copy_bytes,work-128);assert_eq!(r.value_bytes,before);assert!(r.transient_registration_is_empty());
+  r.begin_job();assert_eq!(r.string_padding_value(&Value::String("a".into()),&[Value::Number(1.0),filler.clone()],start,&mut NoHost).unwrap().to_text(),"a");
+  r.limits.capacity.string_bytes=cap;r.begin_job();assert_eq!(r.string_padding_value(&Value::String(String::new()),&[Value::Number(1.0),filler],start,&mut NoHost).unwrap().to_text(),"9");assert_eq!(r.value_bytes,before);
+ }
+}
 #[test]
 fn string_padding_metadata_generic_and_receivers(){succeeds(r#"
 for(var name of ['padStart','padEnd']){var f=String.prototype[name],d=Object.getOwnPropertyDescriptor(String.prototype,name);if(f.name!==name||f.length!==1||!d.writable||d.enumerable||!d.configurable||Object.hasOwn(f,'prototype'))throw 'metadata';for(var v of [true,false,123,BigInt(17)]){var s=String(v);if(f.call(v,s.length+2,'x')!==(name==='padStart'?'xx'+s:s+'xx'))throw 'generic';}for(var v of [null,undefined,Symbol()]){var caught;try{f.call(v,3);}catch(e){caught=e;}if(!(caught instanceof TypeError))throw 'receiver';}var caught;try{new f();}catch(e){caught=e;}if(!(caught instanceof TypeError))throw 'nonconstructor';}

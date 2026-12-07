@@ -67,9 +67,7 @@ impl Runtime {
                 // converts the next argument. Convert only when reached.
                 let argument = self.copy_value(argument)?;
                 let primitive = self.primitive_with_hint(argument, true, host)?;
-                self.work_as(primitive.bytes(), WorkKind::ConversionOutput)?;
-                let primitive = if primitive.is_string() { primitive } else { Value::String(primitive.script_text()?) };
-                let primitive = self.checked_value(primitive)?;
+                let primitive = self.string_primitive_text(primitive)?;
                 self.concat_workspace(backing(&primitive)?, &mut owned)?;
                 let next = self.concat_pair(&output, &primitive)?;
                 // The checked builder charged its output during construction.

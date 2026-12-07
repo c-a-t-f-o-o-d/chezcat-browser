@@ -35,8 +35,7 @@ impl Runtime {
             Some(value)=>{
                 let value=self.copy_value(value)?;
                 let primitive=self.primitive_with_hint(value,true,host)?;
-                self.work_as(primitive.bytes(),WorkKind::ConversionOutput)?;
-                if primitive.is_string(){primitive}else{Value::String(primitive.script_text()?)}
+                self.string_primitive_text(primitive)?
             }
         };
         // Empty filler is observable even for a huge target: do not reject the
