@@ -15496,6 +15496,9 @@ mod string_split_conversion_tests;
 #[cfg(test)]
 #[path="string_growth_receiver_tests.rs"]
 mod string_growth_receiver_tests;
+#[cfg(test)]
+#[path="string_indexed_receiver_tests.rs"]
+mod string_indexed_receiver_tests;
 #[path="string_growth_receiver.rs"]
 mod string_growth_receiver;
 #[path="string_match_search_protocol.rs"]
