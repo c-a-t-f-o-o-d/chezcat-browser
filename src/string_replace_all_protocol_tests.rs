@@ -127,3 +127,20 @@ var receiver={toString:function(){trace+='s';return 'aa';}},replacement={toStrin
 if(String.prototype.replaceAll.call(receiver,r,replacement)!=='xx'||reads!==1||trace!=='fsp')throw 'one admitted flags read';
 if('aba'.replaceAll('a','x')!=='xbx'||'aba'.replace('a','x')!=='xba')throw 'neighbor methods';
 "#);}
+
+#[test]
+fn string_replace_all_protocol_native_match_getter_revokes_before_flags(){
+ struct Native{allowed:bool}
+ impl Host for Native {
+  fn owns_property(&self,_:u32,_:&str)->bool{false}
+  fn native_access_owner(&self,_:u32)->Option<u32>{Some(77)}
+  fn validate_window_access(&self,_:Option<u32>,owner:u32)->Result<(),String>{assert_eq!(owner,77);if self.allowed{Ok(())}else{Err("replaceAll native owner revoked".into())}}
+  fn get(&mut self,_:u32,name:&str)->Result<Value,String>{panic!("unexpected native get {name}")}
+  fn set(&mut self,_:u32,_:&str,_:Value)->Result<(),String>{panic!("unexpected native set")}
+  fn call(&mut self,handle:u32,name:&str,_:&[Value])->Result<Value,String>{assert_eq!((handle,name),(1234,"revoke"));self.allowed=false;Ok(Value::Undefined)}
+ }
+ let mut r=Runtime::for_capacity_test();let mut h=Native{allowed:true};r.define_global("native",Value::Host(1234)).unwrap();r.bind_browser_global(1234).unwrap();r.define_host_function("revoke",1234,"revoke").unwrap();
+ r.execute("var matches=0,flagsReads=0,replaceReads=0;Object.defineProperty(native,Symbol.match,{configurable:true,get:function(){matches++;revoke();return true;}});Object.defineProperty(native,'flags',{configurable:true,get:function(){flagsReads++;return 'g';}});Object.defineProperty(native,Symbol.replace,{configurable:true,get:function(){replaceReads++;return function(v,x){if(this!==native||x!==9)throw 'native inputs';return v;};}});",&mut h).unwrap();
+ let error=r.execute("String.prototype.replaceAll.call(7,native,9);",&mut h).unwrap_err();assert!(error.contains("replaceAll native owner revoked"),"{error}");clean(&r);
+ h.allowed=true;r.begin_job();r.execute("if(matches!==1||flagsReads!==0||replaceReads!==0)throw 'crossed revoked flags read';Object.defineProperty(native,Symbol.match,{configurable:true,get:function(){matches++;return true;}});if(String.prototype.replaceAll.call(7,native,9)!==7||matches!==2||flagsReads!==1||replaceReads!==1)throw 'authorized native recovery';",&mut h).unwrap();clean(&r);
+}

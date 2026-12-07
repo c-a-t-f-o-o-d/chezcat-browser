@@ -34,6 +34,7 @@ impl Runtime {
         self.string_replace_after_flags(receiver,args,all,host)
     }
     pub(super) fn string_replace_global_flags(&mut self,pattern:&Value,host:&mut dyn Host)->Result<(),Fault>{
+        if matches!(pattern,Value::Host(_)){self.reject_foreign_window(pattern,host)?;}
         let flags=self.read_property(pattern,"flags",host)?;
         Self::require_property_receiver(&flags)?;
         let value=self.replacement_value(flags,host)?;
