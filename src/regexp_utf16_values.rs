@@ -418,14 +418,29 @@ impl Runtime {
     // Result material comes from the matched code units, including halves of
     // a scalar pair, rather than a repaired scalar approximation.
     fn regexp_array_units(&mut self, found: &regexp::Match, input: &[u16], original: impl FnOnce(&mut Self) -> Result<Value, Fault>) -> Result<Value, Fault> {
-        let mut values = Vec::with_capacity(found.captures.len());
-        for capture in &found.captures {
-            values.push(if let Some((start, end)) = capture {
-                self.string_from_units(&input[*start..*end])?
-            } else { Value::Undefined });
+        // This prefix runs no author code. Admit the array first and move each
+        // capture into its own slot without an intermediate vector or copy.
+        // A later refusal must not retain an unpublished prefix array.
+        let checkpoint = (self.objects.len(), self.properties, self.value_bytes);
+        let prefix = (|| {
+            let id = self.new_object(Some(found.captures.len()))?;
+            for (index, capture) in found.captures.iter().enumerate() {
+                let value = if let Some((start, end)) = capture {
+                    self.string_from_units(&input[*start..*end])?
+                } else { Value::Undefined };
+                self.store_property(id, index.to_string(), value, Some((true, true, true)))?;
+            }
+            self.store_property(id, "index".into(), Value::Number(found.start() as f64), Some((true, true, true)))?;
+            Ok(id)
+        })();
+        if prefix.is_err() {
+            self.objects.truncate(checkpoint.0);
+            self.properties = checkpoint.1;
+            self.value_bytes = checkpoint.2;
         }
-        let Value::Object(id) = self.array_from_values(&values)? else { unreachable!() };
-        self.set_property_throw(id, "index".into(), Value::Number(found.start() as f64))?;
+        let id = prefix?;
+        // Input publication transfers the caller's captured backing. It is
+        // outside the prefix rollback so its accounting is never restored twice.
         let original = original(self)?;
         self.set_property_throw(id, "input".into(), original)?;
         let groups = self.regexp_named_groups(found, input)?;
@@ -644,3 +659,7 @@ impl Runtime {
 #[cfg(test)]
 #[path = "regexp_utf16_value_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "regexp_capture_result_tests.rs"]
+mod capture_result_tests;
