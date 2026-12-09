@@ -11,6 +11,7 @@ impl Page {
         if self.state.media_changes.pending.is_some() && !self.runtime.has_queued_microtasks(){self.cancel_media_selection();}
         if !self.state.enabled || !doc.scripting_enabled {
             self.runtime.cancel_microtasks();
+            self.runtime.clear_rejection_notifications();
             self.cancel_media_selection();
             return false;
         }
@@ -26,6 +27,73 @@ impl Page {
                 true
             }
             Err(error) => {self.cancel_media_selection();self.state.error("Microtask checkpoint", &error);false},
+        }
+    }
+
+    pub(super) fn poll_rejection_notification(
+        &mut self, doc: &mut Document, forms: &mut Forms, now: Instant,
+    ) -> Option<Outcome> {
+        if self.state.retiring {
+            self.runtime.clear_rejection_notifications();
+            return None;
+        }
+        self.runtime.rejection_notification_deadline().filter(|due| *due <= now)?;
+        self.begin_job();
+        let mut task = self.runtime.take_rejection_notification(now)?;
+        let before = self.state.errors;
+        loop {
+            if let Err(error) = self.state.work(1) {
+                self.state.error(task.name(), &error);
+                self.discard_rejection_batch_tail(task.ends_task, now);
+                break;
+            }
+            let event = self.runtime.rejection_notification_reason(task).map(|reason| {
+                Bridge { doc, forms, state: &mut self.state }.begin_main_window_rejection_event(
+                    task.name(), !task.handled, task.promise, reason,
+                )
+            });
+            match event {
+                Some(Ok(Some(token))) => {
+                    match self.run_retained_event_with_payload(
+                        doc, forms, task.name(), token, Some(Value::Object(task.promise)),
+                    ) {
+                        Ok(default_allowed) if !task.handled => {
+                            if default_allowed {
+                                let message = self.runtime.rejection_notification_diagnostic(task.promise);
+                                self.state.error(task.name(), &message);
+                            }
+                            self.runtime.retain_outstanding_rejection(task.promise);
+                        }
+                        Ok(_) => {}
+                        Err(error) => self.state.error(task.name(), &error),
+                    }
+                }
+                Some(Err(error)) => self.state.error(task.name(), &error),
+                Some(Ok(None)) | None => {}
+            }
+            if self.runtime.invocation_failed_fatally() {
+                self.discard_rejection_batch_tail(task.ends_task, now);
+                break;
+            }
+            if task.ends_task {
+                break;
+            }
+            let Some(next) = self.runtime.take_rejection_notification(now) else {
+                break;
+            };
+            task = next;
+        }
+        Some(Outcome {
+            layout_changed: std::mem::take(&mut self.state.changed),
+            errors: self.state.errors.saturating_sub(before),
+            ..Outcome::default()
+        })
+    }
+
+    fn discard_rejection_batch_tail(&mut self, mut end: bool, now: Instant) {
+        while !end {
+            let Some(task) = self.runtime.take_rejection_notification(now) else { break };
+            end = task.ends_task;
         }
     }
 }
@@ -74,6 +142,158 @@ mod tests {
         page.set_resource_base(&location);
         let outcome = page.start(&mut doc, &mut forms, &scripts);
         (doc, forms, page, outcome)
+    }
+
+    fn run_classified_promise_script(
+        page: &mut Page, doc: &mut Document, forms: &mut Forms, source: &str,
+        visibility: crate::javascript::ClassicErrorVisibility,
+    ) {
+        page.begin_job();
+        page.runtime.execute_owned_classic(
+            source, visibility, &mut Bridge { doc, forms, state: &mut page.state },
+        ).unwrap();
+        assert!(page.microtask_checkpoint(doc, forms), "{}", page.report());
+    }
+
+    fn poll_next_promise_task(page: &mut Page, doc: &mut Document, forms: &mut Forms) -> Outcome {
+        let deadline = page.next_queued_timer_deadline().expect("an owning document task");
+        page.poll_timer_at(doc, forms, deadline).expect("poll the exact next deadline")
+    }
+
+    #[test]
+    fn main_window_rejection_notifications_preserve_batch_order_identity_and_late_handling() {
+        use crate::javascript::ClassicErrorVisibility::Report;
+        let (mut doc, mut forms, mut page, _) = make_page("<p></p>", &[]);
+        run_classified_promise_script(&mut page, &mut doc, &mut forms, r#"
+var trace = '', rejectA, rejectB, reasonA = new Error('A'), reasonB = {};
+var b = new Promise(function(resolve, reject) { rejectB = reject; });
+var a = new Promise(function(resolve, reject) { rejectA = reject; });
+var handled = function(event) {
+    if (!(event instanceof PromiseRejectionEvent) || event.target !== window || !event.isTrusted
+        || event.cancelable || event.promise !== a || event.reason !== reasonA) throw 'late event fields';
+    event.preventDefault();
+    if (event.defaultPrevented) throw 'late event was canceled';
+    document.title = trace + 'H';
+};
+window.onrejectionhandled = handled;
+if (window.onrejectionhandled !== handled || !('onunhandledrejection' in window)) throw 'Window event handlers';
+window.onunhandledrejection = function(event) {
+    if (!(event instanceof PromiseRejectionEvent) || event.target !== window || event.currentTarget !== window
+        || !event.isTrusted || !event.cancelable || event.bubbles) throw 'unhandled event fields';
+    if (event.promise === a && event.reason === reasonA) {
+        trace += 'A';
+        queueMicrotask(function() { trace += 'm'; });
+        setTimeout(function() { a.catch(function() {}); }, 0);
+    } else if (event.promise === b && event.reason === reasonB) {
+        trace += 'B';
+        b.catch(function() {});
+    } else throw 'unexpected rejection or changed identity';
+    event.preventDefault();
+    document.title = trace;
+};
+rejectA(reasonA);
+rejectB(reasonB);
+var early = Promise.reject('handled by a microtask');
+queueMicrotask(function() { early.catch(function() {}); trace += 'Q'; });
+var beforeDispatch = Promise.reject('handled after the checkpoint');
+document.title = 'script';
+"#, Report);
+        assert_eq!(doc.title, "script");
+        run_classified_promise_script(
+            &mut page, &mut doc, &mut forms, "beforeDispatch.catch(function() {});", Report,
+        );
+        assert_eq!(poll_next_promise_task(&mut page, &mut doc, &mut forms).errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "QAmB");
+        assert_eq!(poll_next_promise_task(&mut page, &mut doc, &mut forms).errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "QAmB");
+        assert_eq!(poll_next_promise_task(&mut page, &mut doc, &mut forms).errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "QAmBH");
+        assert!(page.next_queued_timer_deadline().is_none());
+    }
+
+    #[test]
+    fn main_window_rejection_notifications_refuse_muted_and_retire_before_unload() {
+        use crate::javascript::ClassicErrorVisibility::{Muted, Report};
+        let (mut doc, mut forms, mut page, _) = make_page("<p></p>", &[]);
+        run_classified_promise_script(&mut page, &mut doc, &mut forms, r#"
+window.addEventListener('unhandledrejection', function() { document.title = 'unexpected'; });
+window.addEventListener('unload', function() { Promise.reject('retiring'); });
+document.title = 'original';
+"#, Report);
+        run_classified_promise_script(&mut page, &mut doc, &mut forms, "Promise.reject('muted secret');", Muted);
+        assert!(page.next_queued_timer_deadline().is_none());
+        let report = page.report();
+        assert!(!report.contains("muted secret"), "{report}");
+        assert!(report.contains("reason=[muted]"), "{report}");
+
+        run_classified_promise_script(&mut page, &mut doc, &mut forms, "Promise.reject('outgoing');", Report);
+        let deadline = page.next_queued_timer_deadline().unwrap();
+        page.retire_closed_document(&mut doc, &mut forms);
+        assert_eq!(doc.title, "original");
+        assert!(page.poll_timer_at(&mut doc, &mut forms, deadline).is_none());
+        assert!(page.next_queued_timer_deadline().is_none());
+        assert!(!page.report().contains("Unhandled Promise rejection: outgoing"));
+    }
+
+    #[test]
+    fn main_window_rejection_notifications_recover_after_host_event_storage_refusal() {
+        use crate::javascript::ClassicErrorVisibility::Report;
+        let (mut doc, mut forms, mut page, _) = make_page("<p></p>", &[]);
+        run_classified_promise_script(&mut page, &mut doc, &mut forms, r#"
+window.addEventListener('unhandledrejection', function(event) { document.title = event.reason; });
+Promise.reject('refused');
+"#, Report);
+        let limit = page.state.retained_limit;
+        page.state.retained_limit = page.state.retained;
+        assert_eq!(poll_next_promise_task(&mut page, &mut doc, &mut forms).errors, 1, "{}", page.report());
+        assert_ne!(doc.title, "refused");
+        assert!(page.next_queued_timer_deadline().is_none());
+
+        page.state.retained_limit = limit;
+        run_classified_promise_script(&mut page, &mut doc, &mut forms, "Promise.reject('recovered');", Report);
+        assert_eq!(poll_next_promise_task(&mut page, &mut doc, &mut forms).errors, 1, "{}", page.report());
+        assert_eq!(doc.title, "recovered");
+        assert!(page.report().contains("Unhandled Promise rejection: recovered"));
+        assert!(page.next_queued_timer_deadline().is_none());
+    }
+
+    #[test]
+    fn main_window_rejection_notifications_keep_muting_through_implicit_exception_forwarding() {
+        use crate::javascript::ClassicErrorVisibility::{Muted, Report};
+        let (mut doc, mut forms, mut page, _) = make_page("<p></p>", &[]);
+        run_classified_promise_script(&mut page, &mut doc, &mut forms, r#"
+var original = new Error('restricted executor reason');
+function mutedExecutor() { throw original; }
+"#, Muted);
+        run_classified_promise_script(&mut page, &mut doc, &mut forms, r#"
+var forbidden = 0;
+window.addEventListener('unhandledrejection', function() { forbidden++; });
+var direct = new Promise(mutedExecutor);
+var forwarded = new Promise(mutedExecutor).then();
+var finallyForwarded = new Promise(mutedExecutor).finally(function() {});
+var awaited = (async function() { await new Promise(mutedExecutor); })();
+var nativeForwarded = Promise.all([new Promise(mutedExecutor)]);
+"#, Report);
+        assert!(page.next_queued_timer_deadline().is_none(), "{}", page.report());
+        let report = page.report();
+        assert!(report.contains("reason=[muted]"), "{report}");
+        assert!(!report.contains("restricted executor reason"), "{report}");
+        assert!(!report.contains("Unhandled Promise rejection"), "{report}");
+
+        run_classified_promise_script(&mut page, &mut doc, &mut forms, r#"
+var caught = 0;
+function record(reason) {
+    if (reason !== original) throw 'muted rejection identity changed';
+    document.title = ++caught + ':' + forbidden;
+}
+direct.catch(record);
+forwarded.catch(record);
+finallyForwarded.catch(record);
+awaited.catch(record);
+nativeForwarded.catch(record);
+"#, Report);
+        assert_eq!(doc.title, "5:0", "{}", page.report());
+        assert!(page.next_queued_timer_deadline().is_none());
     }
 
     #[test]

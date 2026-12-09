@@ -588,9 +588,9 @@ impl Bridge<'_> {
         !event.prevented
     }
 
-    pub(super) fn finish_window_error_dispatch(&mut self, token: usize, observed: bool) -> Result<bool, String> {
+    pub(super) fn finish_tracked_window_dispatch(&mut self, token: usize, observed: bool) -> Result<bool, String> {
         if token.checked_add(1) != Some(self.state.synthetic_dispatches.len()) {
-            return Err("Window error dispatch stack mismatch.".into());
+            return Err("Tracked Window event dispatch stack mismatch.".into());
         }
         let event = self.state.synthetic_dispatches[token].event;
         let accepted = self.finish_synthetic_dispatch(token);

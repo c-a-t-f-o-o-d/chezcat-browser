@@ -14,15 +14,16 @@ pub(super) enum Reaction {
 }
 
 impl Reaction {
-    pub(super) fn into_job(self, value: Value, rejected: bool) -> Job {
+    pub(super) fn into_job(self, value: Value, rejected: bool, muted: bool) -> Job {
         match self {
             Self::Then { capability, fulfill, reject } => Job::Reaction {
                 capability,
                 handler: if rejected { reject } else { fulfill },
                 value,
                 reject: rejected,
+                muted,
             },
-            Self::Await(frame) => Job::Await { frame, value, reject: rejected },
+            Self::Await(frame) => Job::Await { frame, value, reject: rejected, muted },
         }
     }
 
@@ -95,11 +96,11 @@ impl Runtime {
             }
             State::Rejected(value) | State::Fulfilled(value) => {
                 let reject = matches!(data.state, State::Rejected(_));
-                let job = reaction.into_job(value.clone(), reject);
+                let job = reaction.into_job(value.clone(), reject, data.muted_rejection);
                 self.promise_enqueue(job)?;
             }
         }
         self.objects[promise].promise.as_mut().unwrap().handled = true;
-        Ok(())
+        self.track_promise_handled(promise)
     }
 }

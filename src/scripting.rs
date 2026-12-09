@@ -1588,6 +1588,7 @@ impl Page {
             .chain(self.state.abort_timeout_deadline)
             .chain(self.state.history_events.deadline())
             .chain(self.state.details_toggles.deadline())
+            .chain(self.runtime.rejection_notification_deadline())
             .chain(self.interrupted_task_deadline())
             .min()
     }
@@ -1649,6 +1650,11 @@ impl Page {
             due <= now && self.next_queued_timer_deadline() == Some(due)
         }) {
             return self.poll_details_toggle(doc, forms);
+        }
+        if self.runtime.rejection_notification_deadline().is_some_and(|due| {
+            due <= now && self.next_queued_timer_deadline() == Some(due)
+        }) {
+            return self.poll_rejection_notification(doc, forms, now);
         }
         let timer_due = self.state.timers.deadline();
         if self.state.abort_timeout_deadline.is_some_and(|due|due<=now
@@ -1752,6 +1758,7 @@ impl Page {
 
     pub fn stop_timers(&mut self, reason: &str) {
         self.runtime.cancel_microtasks();
+        self.runtime.clear_rejection_notifications();
         self.cancel_media_selection();
         self.clear_message_tasks();
         self.clear_history_tasks();
@@ -2055,6 +2062,8 @@ impl Page {
                 "onbeforeunload",
                 "onpopstate",
                 "onhashchange",
+                "onunhandledrejection",
+                "onrejectionhandled",
                 "ontoggle",
                 "onkeydown",
                 "onkeyup",
@@ -2064,12 +2073,13 @@ impl Page {
             ] {
                 if !matches!(name,"onclick"|"onauxclick"|"oninput"|"onchange"|"onsubmit"|"onreset"|"oninvalid"|"onload"|"onpageshow"|"onpagehide"|"onunload"|"onbeforeunload"|"onpopstate"|"onhashchange"|"ontoggle"|"onkeydown"|"onkeyup"|"onfocus"|"onblur")
                     && !((script_element || window_error_element) && name == "onerror")
+                    && !(window_error_element && matches!(name, "onunhandledrejection" | "onrejectionhandled"))
                     && !self.state.embedded_video.as_ref().is_some_and(|video|video.node==node) {continue;}
                 let Some(source) = doc.attr(node, name) else {
                     continue;
                 };
                 let window_error_handler = name == "onerror" && window_error_element;
-                let target = if window_error_handler
+                let target = if window_error_handler || matches!(name, "onunhandledrejection" | "onrejectionhandled") && window_error_element
                     || matches!(name, "onload" | "onpageshow" | "onpagehide" | "onunload" | "onbeforeunload" | "onpopstate" | "onhashchange") && tag(doc, node) == "body"
                 {
                     WINDOW
@@ -2418,6 +2428,7 @@ impl Page {
         // tab or stopping the successor cannot cancel it after admission.
         self.set_execution_interrupt(crate::javascript::ExecutionInterrupt::new());
         self.state.retiring = true;
+        self.runtime.retire_rejection_notifications();
         self.clear_details_toggles();
         // Keep the old entry active throughout the callbacks. A scroll mode
         // assignment joins the prepared history commit after the old turn.
@@ -2585,6 +2596,14 @@ impl Page {
     }
 
     fn run_retained_event(&mut self, doc: &mut Document, forms: &mut Forms, name: &str, token: usize) {
+        let _ = self.run_retained_event_with_payload(doc, forms, name, token, None);
+    }
+
+    fn run_retained_event_with_payload(
+        &mut self, doc: &mut Document, forms: &mut Forms, name: &str, token: usize,
+        mut payload: Option<Value>,
+    ) -> Result<bool, String> {
+        let tracked = payload.is_some();
         loop {
             let mut bridge = Bridge { doc, forms, state: &mut self.state };
             let callback = match bridge.next_synthetic_callback(token) {
@@ -2597,6 +2616,9 @@ impl Page {
                     break;
                 }
             };
+            if let Some(value) = payload.take() {
+                self.runtime.pin_exported_value(&value);
+            }
             let result = self.runtime.invoke_event_listener(
                 callback.callback, &[Value::Host(callback.event)], Value::Host(callback.target), &mut bridge,
             );
@@ -2609,7 +2631,12 @@ impl Page {
                 break;
             }
         }
-        Bridge { doc, forms, state: &mut self.state }.finish_synthetic_dispatch(token);
+        let mut bridge = Bridge { doc, forms, state: &mut self.state };
+        if tracked {
+            bridge.finish_tracked_window_dispatch(token, payload.is_none())
+        } else {
+            Ok(bridge.finish_synthetic_dispatch(token))
+        }
     }
 
     /// Only the browser owner can turn the live realm's preflight result into
@@ -3730,7 +3757,8 @@ impl Bridge<'_> {
             "click" | "auxclick" | "input" | "change" | "submit" | "reset" | "invalid" | "keydown" | "keyup" | "focus" | "blur" | "focusin" | "focusout" | "toggle"
         ) || event == "DOMContentLoaded" && matches!(handle, DOCUMENT | WINDOW)
             || event == "visibilitychange" && handle == DOCUMENT
-            || matches!(event, "load" | "error" | "pageshow" | "pagehide" | "beforeunload" | "unload" | "popstate" | "hashchange") && handle == WINDOW
+            || matches!(event, "load" | "error" | "pageshow" | "pagehide" | "beforeunload" | "unload"
+                | "popstate" | "hashchange" | "unhandledrejection" | "rejectionhandled") && handle == WINDOW
             || matches!(event, "load" | "error") && self.element_result_handler_target(handle);
         if !allowed {
             return Err(format!("Event {event:?} is not supported on this target."));
@@ -3783,7 +3811,7 @@ impl Bridge<'_> {
     }
 
     fn handler_target(&self, object: u32, event: &str) -> u32 {
-        if event == "error" && node_index(object).is_some_and(|node| {
+        if matches!(event, "error" | "unhandledrejection" | "rejectionhandled") && node_index(object).is_some_and(|node| {
             self.dom_accessible(node) && html_window_error_element(self.doc, node)
         }) || matches!(event, "load" | "pageshow" | "pagehide" | "beforeunload" | "unload" | "popstate" | "hashchange") && node_index(object).is_some_and(|node| tag(self.doc, node) == "body") {
             WINDOW
@@ -7716,7 +7744,7 @@ impl Host for Bridge<'_> {
         self.synthetic_window_error_handler(token)
     }
     fn finish_main_script_error(&mut self, token: usize, observed: bool) -> Result<bool, String> {
-        self.finish_window_error_dispatch(token, observed)
+        self.finish_tracked_window_dispatch(token, observed)
     }
     fn window_error_handler_arguments(&mut self, event: u32) -> Result<[Value; 5], String> {
         let mut field = |name| self.created_event_get(event, name)
@@ -7961,7 +7989,8 @@ impl Host for Bridge<'_> {
                 ("clientInformation", true), ("location", true), ("performance", true),
                 ("onclick", true), ("onauxclick", true), ("oninput", true), ("onchange", true), ("onsubmit", true),
                 ("onreset", true), ("oninvalid", true), ("onload", true), ("onpageshow", true), ("onpagehide", true), ("onunload", true), ("onbeforeunload", true), ("onpopstate", true), ("onhashchange", true), ("onkeydown", true), ("onkeyup", true),
-                ("onfocus",true),("onblur",true),("ontoggle",true),("onerror",true)]);
+                ("onfocus",true),("onblur",true),("ontoggle",true),("onerror",true),
+                ("onunhandledrejection", true), ("onrejectionhandled", true)]);
         }
         if self.frame_context(window).is_none() { return Err("Unknown Window key receiver.".into()); }
         self.frame_window_access(Some(WINDOW), window)?;
@@ -10134,7 +10163,8 @@ fn history_event_getter(method: &str) -> Option<(bool, &'static str)> {
 fn handler_event(property: &str) -> Option<&str> {
     match property {
         "onclick" | "onauxclick" | "oninput" | "onchange" | "onsubmit" | "onreset" | "oninvalid" | "onload" | "onkeydown"
-        | "onkeyup" | "onerror" | "onfocus" | "onblur" | "onpageshow" | "onpagehide" | "onunload" | "onbeforeunload" | "onpopstate" | "onhashchange" | "ontoggle" => Some(&property[2..]),
+        | "onkeyup" | "onerror" | "onfocus" | "onblur" | "onpageshow" | "onpagehide" | "onunload" | "onbeforeunload"
+        | "onpopstate" | "onhashchange" | "ontoggle" | "onunhandledrejection" | "onrejectionhandled" => Some(&property[2..]),
         _ => None,
     }
 }
