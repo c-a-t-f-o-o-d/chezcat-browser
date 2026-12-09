@@ -464,12 +464,12 @@ fn worker_commits_later_traversal_restores_script_state_and_retags_same_document
     assert_eq!(sibling.location, previous);
     assert!(sibling.is_same_document(12, &target));
     submit(&mut worker, Command::TraverseSameDocument(installed.origin, sibling.selection, 26));
-    let Completion::HistoryTraversed(Some((committed, moved))) = next(&mut worker, &wake).completion else { panic!("same-document Back did not commit") };
+    let Completion::HistoryTraversed(Some(HistoryCommit { target: committed, controls: moved, .. })) = next(&mut worker, &wake).completion else { panic!("same-document Back did not commit") };
     assert_eq!(committed.location, previous);
     submit(&mut worker, Command::TraverseSameDocument(installed.origin, sibling.selection, 99));
     assert!(matches!(next(&mut worker, &wake).completion, Completion::HistoryTraversed(None)));
     submit(&mut worker, Command::TraverseSameDocument(installed.origin, moved.select(1).unwrap(), 17));
-    let Completion::HistoryTraversed(Some((committed, _))) = next(&mut worker, &wake).completion else { panic!("same-document Forward did not commit") };
+    let Completion::HistoryTraversed(Some(HistoryCommit { target: committed, .. })) = next(&mut worker, &wake).completion else { panic!("same-document Forward did not commit") };
     assert_eq!(committed.scroll, 26);
     assert!(committed.location.display().ends_with("#landed"));
     drop(worker);
@@ -531,7 +531,7 @@ document.title='ready';
 
     submit(&mut worker, Command::Fragment(installed.origin, controls, fragment.clone(), false, 11));
     let event = next(&mut worker, &wake);
-    let Completion::HistoryFragment(Some((committed, pre_handler))) = event.completion else {
+    let Completion::HistoryFragment(Some(HistoryCommit { target: committed, controls: pre_handler, updated })) = event.completion else {
         panic!("fragment navigation did not commit");
     };
     assert_eq!(committed.location, fragment);
@@ -541,6 +541,7 @@ document.title='ready';
     let history = view.history.unwrap();
     assert!(history.address.ends_with("#updated"));
     assert!(history.controls.revision() > pre_handler.revision());
+    assert_eq!(updated.unwrap().controls, history.controls);
 
     submit(&mut worker, Command::Timer(installed.origin));
     assert!(matches!(next(&mut worker, &wake).completion, Completion::Timer(Some(Outcome { errors: 0, .. }))));
@@ -549,7 +550,7 @@ document.title='ready';
 
     submit(&mut worker, Command::TraverseSameDocument(installed.origin, history.controls.select(-1).unwrap(), 21));
     let event = next(&mut worker, &wake);
-    let Completion::HistoryTraversed(Some((target, controls))) = event.completion else { panic!("Back did not commit") };
+    let Completion::HistoryTraversed(Some(HistoryCommit { target, controls, .. })) = event.completion else { panic!("Back did not commit") };
     assert_eq!(target.location, start);
     assert!(event.timer_update.flatten().is_some());
     assert_eq!(worker.take_presentation().unwrap().value.page, "Pnull#nextmH>#nextP7m");

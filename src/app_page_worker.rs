@@ -165,14 +165,21 @@ pub(crate) enum Refusal {
 }
 
 #[derive(Debug)]
+pub(crate) struct HistoryCommit {
+    pub(crate) target: TraversalTarget,
+    pub(crate) controls: TraversalView,
+    pub(crate) updated: Option<HistoryPresentation>,
+}
+
+#[derive(Debug)]
 pub(crate) enum Completion {
     Installed(Option<Outcome>),
     Finished(Option<Outcome>),
     Timer(Option<Outcome>),
     Presented,
     HistorySelection(Option<TraversalTarget>),
-    HistoryTraversed(Option<(TraversalTarget, TraversalView)>),
-    HistoryFragment(Option<(TraversalTarget, TraversalView)>),
+    HistoryTraversed(Option<HistoryCommit>),
+    HistoryFragment(Option<HistoryCommit>),
     NavigationPending(PendingNavigation, TraversalView),
     NavigationAdmitted,
     NavigationCancelled(bool, Option<TraversalView>),
@@ -727,6 +734,22 @@ impl<C, P> Drop for PageWorker<C, P> {
     }
 }
 
+fn commit_history_location(
+    doc: &mut PageDocument, history: &WorkerHistory, origin: Origin, target: TraversalTarget,
+    controls: TraversalView, changed: bool, traversal: bool,
+) -> HistoryCommit {
+    if let Some(page) = &mut doc.scripting {
+        page.commit_same_document_location(
+            &mut doc.document, &mut doc.forms, &target.location, changed, traversal.then_some(target.scroll),
+        );
+    }
+    // A handler can mutate the active entry before App sees this completion,
+    // even when the separate viewport projection fails.
+    let updated = changed.then(|| history.presentation(origin)).flatten()
+        .filter(|view| view.controls.revision() > controls.revision());
+    HistoryCommit { target, controls, updated }
+}
+
 fn run<C>(
     live: &mut Option<(u64, PageDocument)>,
     admitted: &mut Option<(Origin, Option<u64>)>,
@@ -834,23 +857,16 @@ fn run<C>(
         Command::TraverseSameDocument(_, selection, scroll) => {
             let history = history.ok_or("This page worker has no session history authority.")?;
             let target = history.traverse_same_document(origin, selection, scroll)?;
-            if let (Some(page), Some((target, _, changed))) = (&mut doc.scripting, &target) {
-                page.commit_same_document_location(
-                    &mut doc.document, &mut doc.forms, &target.location, *changed, Some(target.scroll),
-                );
-            }
-            Ok(Completion::HistoryTraversed(target.map(|(target, controls, _)| (target, controls))))
+            Ok(Completion::HistoryTraversed(target.map(|(target, controls, changed)| {
+                commit_history_location(doc, history, origin, target, controls, changed, true)
+            })))
         }
         Command::Fragment(_, observed, location, replace, scroll) => {
             let history = history.ok_or("This page worker has no session history authority.")?;
             let target = history.fragment(origin, observed, location, replace, scroll)?;
-            if let (Some(page), Some((target, _))) = (&mut doc.scripting, &target) {
-                let changed = !page.same_committed_location(&target.location);
-                page.commit_same_document_location(
-                    &mut doc.document, &mut doc.forms, &target.location, changed, None,
-                );
-            }
-            Ok(Completion::HistoryFragment(target))
+            Ok(Completion::HistoryFragment(target.map(|(target, controls, changed)| {
+                commit_history_location(doc, history, origin, target, controls, changed, false)
+            })))
         }
         Command::BeginNavigation(_, request, action) => {
             let history = history.ok_or("This page worker has no session history authority.")?;

@@ -1,6 +1,6 @@
 //! Synchronize displayed App metadata after already committed same-document history changes.
 use super::*;
-use super::page_worker::{Command, HistoryReturn, Origin, Refusal};
+use super::page_worker::{Command, HistoryCommit, HistoryReturn, Origin, Refusal};
 use super::page_worker_history::Navigation;
 use super::session::TabId;
 use crate::session_history::{HistoryPresentation, Shared, Stack, Traversal, TraversalTarget, TraversalView};
@@ -99,6 +99,7 @@ impl App {
         let old = self.location.display();
         if !view.update_location(&mut self.location) { return false; }
         remote.controls = view.controls;
+        self.history_index = view.controls.index();
         if self.base_is_document_url { self.base_location = self.location.clone(); }
         if let Some(pending) = self.pending.as_mut().filter(|p| p.committed) { pending.location = self.location.clone(); }
         if self.focus != Focus::Address || self.address.text() == old { self.address.set(&view.address); }
@@ -171,16 +172,37 @@ impl App {
         true
     }
 
-    pub(crate) fn accept_native_fragment(&mut self, origin: Origin, target: TraversalTarget, controls: TraversalView) {
-        if !target.is_same_document(origin.document, &self.location) || !self.observe_history_controls(origin, controls) { return; }
-        self.history_index = target.index;
-        self.display_fragment(target.location);
+    fn accept_history_commit(&mut self, origin: Origin, commit: HistoryCommit) -> Option<TraversalTarget> {
+        let HistorySlot::Worker(remote) = &self.history else { return None };
+        let HistoryCommit { target, controls, updated } = commit;
+        if remote.origin != Some(origin) || self.script_epoch != origin.document
+            || !target.is_same_document(origin.document, &self.location)
+        {
+            return None;
+        }
+        if let Some(updated) = updated {
+            self.observe_worker_history(origin, updated);
+        }
+        if self.observe_history_controls(origin, controls) {
+            self.location = target.location.clone();
+            self.history_index = controls.index();
+            if self.base_is_document_url { self.base_location = self.location.clone(); }
+        }
+        // The committed scroll and chrome updates still apply when an author
+        // handler has already published a newer entry in this document.
+        Some(target)
     }
 
-    pub(super) fn defer_native_scroll(&mut self, target: LoadingScroll) -> bool {
+    pub(crate) fn accept_native_fragment(&mut self, origin: Origin, commit: HistoryCommit) {
+        if let Some(target) = self.accept_history_commit(origin, commit) {
+            self.show_fragment(target.location.fragment, false);
+        }
+    }
+
+    pub(super) fn defer_native_scroll(&mut self, target: &LoadingScroll) -> bool {
         if self.view != View::Page || self.native_page_frame().is_some() { return false; }
         let HistorySlot::Worker(remote) = &mut self.history else { return false };
-        remote.scroll_when_laid_out = Some((self.script_epoch, target));
+        remote.scroll_when_laid_out = Some((self.script_epoch, target.clone()));
         true
     }
 
@@ -212,17 +234,14 @@ impl App {
         }
     }
 
-    pub(crate) fn accept_native_history_traversal(&mut self, origin: Origin, target: TraversalTarget, controls: TraversalView) {
-        if !target.is_same_document(origin.document, &self.location) || !self.observe_history_controls(origin, controls) { return; }
+    pub(crate) fn accept_native_history_traversal(&mut self, origin: Origin, commit: HistoryCommit) {
+        let Some(target) = self.accept_history_commit(origin, commit) else { return };
         self.invalidate_platform_requests();
         if let Some(pending) = self.pending.as_mut().filter(|p| p.committed) {
-            pending.location = target.location.clone();
+            pending.location = self.location.clone();
             pending.scroll_target = Some(LoadingScroll::Offset(target.scroll));
         } else { self.cancel_pending(); }
-        self.location = target.location;
-        if self.base_is_document_url { self.base_location = self.location.clone(); }
         self.address.set(&self.location.display());
-        self.history_index = target.index;
         self.view = View::Page;
         self.alternate = None;
         self.selection = None;
@@ -368,7 +387,15 @@ mod native_history_tests {
         loaded.document = html::parse_loaded_document_with_scripting(raw, true, &|| Ok(())).unwrap();
         loaded.raw = raw.into();
         loaded.scripts = vec![loader::Script { node: 0, label: "offline navigation".into(),
-            source: "history.pushState(1,'','#one');history.pushState(2,'','#two');".into() }];
+            source: r#"
+                history.pushState(1,'','#one');history.pushState(2,'','#two');
+                window.onpopstate=function(e){
+                    if(location.hash==='#tail')history.replaceState(3,'','#renamed');
+                };
+                window.onhashchange=function(e){
+                    document.title=e.oldURL+'>'+e.newURL;
+                };
+            "#.into() }];
         assert!(app.finish_navigation(NavigationKind::New, loaded, false));
         settle(&mut app, &wake, |app| app.location.fragment == "two");
         let first = app.native_page_origin().unwrap();
@@ -382,7 +409,17 @@ mod native_history_tests {
         let mut target = location;
         target.fragment = "tail".into();
         app.navigate_location(target, true);
-        settle(&mut app, &wake, |app| app.location.fragment == "tail" && app.scroll > 0);
+        settle(&mut app, &wake, |app| app.location.fragment == "renamed" && app.scroll > 0);
+        assert_eq!(app.history_index, app.history_controls().index());
+        assert!(app.address.text().ends_with("#renamed"));
+        let deadline = Instant::now() + Duration::from_secs(12);
+        while !app.document.title.ends_with("#two>https://history.test/page#tail") {
+            let polled = app.poll_native_page() | app.poll_script_timer();
+            if !polled {
+                wake.recv_timeout(deadline.saturating_duration_since(Instant::now())).unwrap();
+            }
+            assert!(Instant::now() < deadline, "missing captured hashchange: {}", app.document.title);
+        }
         assert_eq!(app.script_epoch, epoch);
         assert_eq!(app.scroll, app.native_page_frame().unwrap().scroll);
         assert!(app.max_scroll() > 0);
