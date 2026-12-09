@@ -6248,15 +6248,19 @@ impl Runtime {
     }
 
     fn finish_invocation(&mut self, result: Result<Value, Fault>, host: &mut dyn Host) -> Result<Value, String> {
-        self.record_entry_result(true, &result);
+        self.complete_invocation(&result, host);
+        result.map_err(|error| self.display_fault(error))
+    }
+
+    fn complete_invocation(&mut self, result: &Result<Value, Fault>, host: &mut dyn Host) {
+        self.record_entry_result(true, result);
         if result.as_ref().is_err_and(|error| error.exception.is_none()) {
             self.job_failed_fatally = true;
             self.cancel_microtasks();
         }
         self.flush_native_microtask_cancellations(host);
-        if let Ok(value) = &result { self.pin_exported_value(value); }
+        if let Ok(value) = result { self.pin_exported_value(value); }
         self.collect_environments();
-        result.map_err(|error| self.display_fault(error))
     }
 
     /// Typed fatal state until the host begins a new job. Ordinary callback
@@ -10613,13 +10617,7 @@ impl Runtime {
                     Err(_) if reported_error.is_some() => return self.check_execution_time(),
                     Err(error) => return Err(Fault::new(error)),
                 };
-                let main_listener = self.browser_global.is_some()
-                    && self.active_realm.is_none()
-                    && match &callback.callback {
-                        Value::Function(index) => self.function_realms.get(*index) == Some(&None),
-                        Value::Object(id) => self.objects.get(*id).is_some_and(|object| object.realm.is_none()),
-                        _ => false,
-                    };
+                let main_listener = self.event_listener_in_main_window(&callback.callback);
                 // This is nested within the author's current job and realm.
                 let result = match host.legacy_window_error_handler(token) {
                     Some(event) => self.call_legacy_window_error_handler(callback, event, reported_error, &mut observed, host),
@@ -10655,16 +10653,10 @@ impl Runtime {
     fn report_event_listener_failure(
         &mut self, token: usize, fault: Fault, main_listener: bool, host: &mut dyn Host,
     ) -> Result<(), Fault> {
-        let visibility = fault.classic_visibility.unwrap_or(ClassicErrorVisibility::DiagnosticOnly);
-        if main_listener && visibility != ClassicErrorVisibility::DiagnosticOnly
-            && !self.reporting_main_script_error
-            && !self.report_classic_exception(&fault, visibility, host)?
-        {
+        if !self.event_listener_error_should_log(&fault, main_listener, host)? {
             return Ok(());
         }
-        if visibility == ClassicErrorVisibility::Muted
-            || self.active_classic_source == Some(ClassicErrorVisibility::Muted)
-        {
+        if self.event_listener_error_is_muted(&fault) {
             host.event_callback_error(token, "Script error.");
         } else {
             host.event_callback_error(token, &fault.display());

@@ -170,6 +170,89 @@ if (captures !== 1) throw 'capture did not recover';
 }
 
 #[test]
+fn native_listener_errors_preserve_callback_checkpoints_and_default_actions() {
+    use crate::javascript::ClassicErrorVisibility::{Muted, Report};
+
+    let mut doc = crate::html::parse(
+        "<html><body><button id=button type=button>Click</button><details id=details></details></body></html>",
+    );
+    doc.scripting_enabled = true;
+    let mut forms = Forms::new(&doc);
+    let mut page = Page::with_limits(crate::javascript::limits::BROWSER);
+    assert_eq!(page.start(&mut doc, &mut forms, &[]).errors, 0);
+    let button = (0..doc.nodes.len()).find(|&node| doc.attr(node, "id") == Some("button")).unwrap();
+    run(&mut doc, &mut forms, &mut page, r#"
+var button = document.getElementById('button'), details = document.getElementById('details');
+var trace = '', reason = new Error('native click failure'), activeClick;
+window.addEventListener('error', function(event) {
+    if (!event.isTrusted || event.currentTarget !== window) throw 'invalid native ErrorEvent';
+    if (event.error === reason) {
+        if (activeClick.currentTarget !== button || activeClick.defaultPrevented) throw 'native click state';
+        trace += 'E';
+        event.preventDefault();
+    } else if (event.error === null && event.message === 'Script error.'
+        && event.filename === '' && event.lineno === 0 && event.colno === 0) {
+        trace += 'R';
+    } else {
+        throw 'unexpected native listener error';
+    }
+});
+"#);
+    for (source, visibility) in [
+        (r#"
+button.addEventListener('click', function(event) {
+    if (!event.isTrusted || event.currentTarget !== button) throw 'native click callback';
+    activeClick = event;
+    trace += 'A';
+    Promise.resolve().then(function() { trace += 'M'; });
+    throw reason;
+});
+"#, Report),
+        (r#"
+details.addEventListener('toggle', { handleEvent: function(event) {
+    if (!event.isTrusted || event.currentTarget !== details) throw 'retained toggle callback';
+    trace += 'T';
+    Promise.resolve().then(function() { trace += 'U'; });
+    throw new Error('hidden native toggle detail');
+}});
+"#, Muted),
+    ] {
+        page.begin_job();
+        page.runtime.execute_owned_classic(
+            source, visibility, None,
+            &mut Bridge { doc: &mut doc, forms: &mut forms, state: &mut page.state },
+        ).unwrap();
+    }
+    run(&mut doc, &mut forms, &mut page, r#"
+button.addEventListener('click', function(event) {
+    if (event !== activeClick || event.defaultPrevented) throw 'outer click canceled';
+    trace += 'B';
+    document.title = trace;
+});
+details.addEventListener('toggle', function(event) {
+    if (event.defaultPrevented) throw 'outer toggle canceled';
+    trace += 'C';
+    document.title = trace;
+});
+"#);
+
+    page.begin_job();
+    let click = page.dispatch(&mut doc, &mut forms, button, "click", true);
+    assert_eq!(click.errors, 0, "{}", page.report());
+    assert!(!click.prevented);
+    assert_eq!(doc.title, "AEMB", "{}", page.report());
+
+    run(&mut doc, &mut forms, &mut page, "details.open = true;");
+    let toggle = page.poll_timer(&mut doc, &mut forms).expect("owned toggle task");
+    assert_eq!(toggle.errors, 1, "{}", page.report());
+    assert_eq!(doc.title, "AEMBTRUC", "{}", page.report());
+    assert!(page.report().contains("Script error."));
+    assert!(!page.report().contains("hidden native toggle detail"));
+    assert!(page.state.synthetic_dispatches.is_empty());
+    assert!(page.state.details_toggles.deadline().is_none());
+}
+
+#[test]
 fn synchronous_listener_errors_report_in_order_without_canceling_dispatch() {
     use crate::javascript::ClassicErrorVisibility::{Muted, Report};
 
