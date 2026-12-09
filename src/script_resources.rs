@@ -311,8 +311,15 @@ impl Page {
                 "error"
             }
         };
-        let outcome = self.dispatch(doc, forms, request.node, event, false);
-        self.defer_backgrounds_for_layout(outcome.layout_changed || self.state.changed);
+        let event_layout_changed = if request.parser_network.is_some() {
+            // Parser-owned nodes are deliberately absent from the DOM-created
+            // resource dispatcher. Use the same dispatch as parser startup.
+            self.dispatch_to(doc, forms, node_handle(request.node), event, false, false);
+            false
+        } else {
+            self.dispatch(doc, forms, request.node, event, false).layout_changed
+        };
+        self.defer_backgrounds_for_layout(event_layout_changed || self.state.changed);
         let loading = if self.state.dynamic.load_ready {
             self.finish_loading(doc, forms)
         } else {
@@ -320,7 +327,7 @@ impl Page {
         };
         Outcome {
             prevented: false,
-            layout_changed: outcome.layout_changed
+            layout_changed: event_layout_changed
                 | loading.layout_changed
                 | std::mem::take(&mut self.state.changed),
             errors: self.state.errors.saturating_sub(before),
