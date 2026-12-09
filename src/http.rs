@@ -237,6 +237,31 @@ pub fn fetch_request(
     )
 }
 
+struct ClassicScriptFetch<'a> {
+    origin: &'a HttpUrl,
+    muted_errors: std::cell::Cell<bool>,
+}
+
+impl<'a> ClassicScriptFetch<'a> {
+    fn new(origin: &'a HttpUrl) -> Self {
+        Self { origin, muted_errors: std::cell::Cell::new(false) }
+    }
+
+    fn admit_hop(&self, target: &HttpUrl) -> Result<bool, String> {
+        check_classic_script_origin(self.origin, target)?;
+        // Origin exit permanently mutes exception details and prevents
+        // credential use, even if a later redirect returns to the origin.
+        let same_origin_chain = !self.muted_errors.get() && target.same_origin(self.origin);
+        self.muted_errors.set(!same_origin_chain);
+        Ok(same_origin_chain)
+    }
+}
+
+pub(crate) struct ClassicScriptResponse {
+    pub(crate) response: Response,
+    pub(crate) muted_errors: bool,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn fetch_in_pool(
     pool: &Pool<'_>,
@@ -248,11 +273,12 @@ fn fetch_in_pool(
     retain: bool,
     kind: &'static str,
     document: bool,
-    classic_origin: Option<&HttpUrl>,
+    classic_script: Option<&ClassicScriptFetch<'_>>,
     resource_guard: Option<&ResourceFilter<'_>>,
     resource: Option<ResourceFetch<'_, '_>>,
 ) -> Result<Response, String> {
     let cancel = pool.cancel;
+    let classic_origin = classic_script.map(|script| script.origin);
     limits.validate()?;
     let body_limit=if matches!(initial,Request::Script {..}) {MAX_BODY_BYTES}else{MAX_FORM_BYTES};
     if initial.body().len() > body_limit {
@@ -314,12 +340,10 @@ fn fetch_in_pool(
                     }
                 }
             }
-            if let Some(origin) = classic_origin {
-                if let Err(error) = check_classic_script_origin(origin, &current) {
-                    pool.network.blocked(&current.display(), kind, &error);
-                    return Err(error);
-                }
-                resource_credentials &= current.same_origin(origin);
+            if let Some(script) = classic_script {
+                resource_credentials = script.admit_hop(&current).inspect_err(|error| {
+                    pool.network.blocked(&current.display(), kind, error);
+                })?;
             }
             if let Some(stylesheet) = stylesheet.as_deref_mut() {
                 if let Err(error) = stylesheet.prepare(&current) {
@@ -976,9 +1000,10 @@ impl<'a> Pool<'a> {
         mode: FetchMode,
         same_origin_only: bool,
         guard: &ResourceFilter<'_>,
-    ) -> Result<Response, String> {
+    ) -> Result<ClassicScriptResponse, String> {
         check_classic_script_mode(origin, url, same_origin_only)?;
-        fetch_in_pool(
+        let classic = ClassicScriptFetch::new(origin);
+        let response = fetch_in_pool(
             self,
             url,
             &Request::Get,
@@ -991,10 +1016,11 @@ impl<'a> Pool<'a> {
             true,
             "SCRIPT",
             false,
-            Some(origin),
+            Some(&classic),
             Some(guard),
             None,
-        )
+        )?;
+        Ok(ClassicScriptResponse { response, muted_errors: classic.muted_errors.get() })
     }
 
     /// Apply the document's small body limit after headers, while allowing an
@@ -2322,6 +2348,20 @@ fn extensions(mut rest: &[u8]) -> Result<(), String> {
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn classic_error_visibility_stays_muted_after_a_secure_origin_exit_and_return() {
+        let url = |text| crate::url::parse(text).unwrap().0;
+        let origin = url("https://example.test/page");
+        let script = ClassicScriptFetch::new(&origin);
+        assert!(script.admit_hop(&url("https://example.test/initial.js")).unwrap());
+        assert!(!script.muted_errors.get());
+        assert!(!script.admit_hop(&url("https://example.test:8443/foreign.js")).unwrap());
+        assert!(script.muted_errors.get());
+        assert!(!script.admit_hop(&url("https://example.test/final.js")).unwrap());
+        assert!(script.muted_errors.get());
+        assert!(script.admit_hop(&url("http://example.test/blocked.js")).is_err());
+    }
 
     #[test]
     fn user_agent_retains_the_complete_cargo_package_identity() {

@@ -786,8 +786,8 @@ impl Bridge<'_> {
             return Ok(None);
         }
         let message = self.string(message)?;
-        // Only report exceptions from the owning main document. The exception
-        // location is relative to its inline source, without guessed attribution.
+        // Report for the owning main document. Positions, when reported, are
+        // relative to the executed source. Do not guess a filename.
         let filename = Value::String(String::new());
         let fields = [("cancelable", Value::Bool(true))];
         let args = [Value::String("error".into())];

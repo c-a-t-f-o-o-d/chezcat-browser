@@ -182,8 +182,8 @@ impl Page {
                 && matches!(bridge.doc.nodes[node].namespace, crate::html::Namespace::Html | crate::html::Namespace::Svg)
                 && tag(bridge.doc, node) == "script";
             previous = std::mem::replace(&mut bridge.state.current_script, is_script_element.then_some(node));
-            if dynamic_node.is_none() && is_script_element && script.label.is_parser_inline() {
-                self.runtime.execute_parser_inline_classic(&script.source, &mut bridge)
+            if is_script_element {
+                self.runtime.execute_owned_classic(&script.source, script.label.error_visibility(), &mut bridge)
             } else {
                 self.runtime.execute(&script.source, &mut bridge)
             }

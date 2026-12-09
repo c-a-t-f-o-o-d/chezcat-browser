@@ -119,21 +119,27 @@ pub struct Script {
     pub label: ScriptLabel,
 }
 
-// The label's text is diagnostic only. Only the parser-inline loader admission
-// path can attach provenance that permits Window error disclosure.
+// The label's text is diagnostic only. Trusted classic sources separately
+// retain the permitted error visibility from the loader or network admission.
 #[derive(Debug)]
 pub struct ScriptLabel {
     text: String,
-    parser_inline: bool,
+    error_visibility: crate::javascript::ClassicErrorVisibility,
 }
 
 impl ScriptLabel {
     fn parser_inline(text: String) -> Self {
-        Self { text, parser_inline: true }
+        Self { text, error_visibility: crate::javascript::ClassicErrorVisibility::Report }
     }
 
-    pub(crate) fn is_parser_inline(&self) -> bool {
-        self.parser_inline
+    pub(crate) fn network(text: String, muted_errors: bool) -> Self {
+        use crate::javascript::ClassicErrorVisibility::{Muted, Report};
+        let error_visibility = if muted_errors { Muted } else { Report };
+        Self { text, error_visibility }
+    }
+
+    pub(crate) fn error_visibility(&self) -> crate::javascript::ClassicErrorVisibility {
+        self.error_visibility
     }
 
     pub(crate) fn as_str(&self) -> &str {
@@ -143,7 +149,7 @@ impl ScriptLabel {
 
 impl From<String> for ScriptLabel {
     fn from(text: String) -> Self {
-        Self { text, parser_inline: false }
+        Self { text, error_visibility: crate::javascript::ClassicErrorVisibility::DiagnosticOnly }
     }
 }
 
@@ -1739,7 +1745,7 @@ fn load_critical_resources(
                     .allows_external(node, csp::nonce(&loaded.document, node), &resolved)
                     .inspect_err(&mut record_policy_refusal)?;
             }
-            let (bytes, encoding, resolved_location) = if let Some(url) = &resolved.url {
+            let (bytes, encoding, resolved_location, muted_errors) = if let Some(url) = &resolved.url {
                 let origin = loaded.location.url.as_ref().ok_or("Local pages do not automatically fetch network resources. Follow a web link explicitly first.")?;
                 if kind == "SCRIPT" {
                     http::check_classic_script_origin(origin, url).inspect_err(&mut record_policy_refusal)?;
@@ -1774,13 +1780,14 @@ fn load_critical_resources(
                         loaded.csp.allows_external_style(node, nonce, &target)
                     }
                 };
-                let response = if kind == "SCRIPT" {
+                let (response, muted_errors) = if kind == "SCRIPT" {
                     parser_script_failure = Some(html::ParserScriptFailureDelivery::Acquisition {
                         before_source: loaded.scripts.len(),
                     });
                     let wire_limit = limit.min(remaining);
-                    pool.fetch_classic_script(url, wire_limit, wire_limit,
-                        origin, mode, same_origin_only, &guard)?
+                    let fetched = pool.fetch_classic_script(url, wire_limit, wire_limit,
+                        origin, mode, same_origin_only, &guard)?;
+                    (fetched.response, Some(fetched.muted_errors))
                 } else {
                     let fetched = match pool.fetch_stylesheet(url, limit.min(remaining), origin, mode, same_origin_only, &guard) {
                         Ok(fetched) => {
@@ -1795,7 +1802,7 @@ fn load_critical_resources(
                         }
                     };
                     stylesheet_hops = fetched.hops;
-                    fetched.response
+                    (fetched.response, None)
                 };
                 if kind == "SCRIPT" { stats.network_bytes += response.body.len(); }
                 let final_location = Location {
@@ -1835,7 +1842,7 @@ fn load_critical_resources(
                         }
                     ));
                 }
-                (response.body, encoding, final_location)
+                (response.body, encoding, final_location, muted_errors)
             } else {
                 if loaded.location.url.is_some() {
                     return Err("A web document cannot load local files.".to_owned());
@@ -1858,6 +1865,7 @@ fn load_critical_resources(
                     navigation::read_limited(path, limit)?,
                     String::new(),
                     resolved.clone(),
+                    None,
                 )
             };
             check_cancel(cancel)?;
@@ -1873,7 +1881,11 @@ fn load_critical_resources(
                 let source = decode_script(&bytes, &encoding, script_fallback(&loaded.document, node), script_limit, &|| check_cancel(cancel))?;
                 let bytes=source.len();
                 let limit = script_storage_after_parser_records(&loaded.document, capacity.script_storage_bytes);
-                retain_script(&mut loaded.scripts,&mut script_payload,Script{node,source,label:resolved_name.clone().into()},limit)?;
+                let label = match muted_errors {
+                    Some(muted) => ScriptLabel::network(resolved_name.clone(), muted),
+                    None => resolved_name.clone().into(),
+                };
+                retain_script(&mut loaded.scripts,&mut script_payload,Script{node,source,label},limit)?;
                 script_bytes+=bytes;
                 Ok(format!(
                     "queued classic script after document parsing: {resolved_name}"
@@ -3664,6 +3676,29 @@ mod tests {
                         "/assets/font.css" => { mime="text/css"; format!("@font-face{{font-family:Page;src:url(page-font.ttf) format(truetype)}}@font-face{{font-family:Other;src:url(http://localhost:{port}/must-not-fetch.ttf)}}") },
                         "/cors-page" => format!("<script crossorigin=anonymous src=/ok.js></script><script crossorigin=use-credentials src=/redirect.js></script><script crossorigin=invalid src=/ok.js></script><script crossorigin src=/bad.js></script><script crossorigin src='http://localhost:{port}/unfetched.js'></script><script crossorigin src=/foreign-redirect.js></script><script crossorigin integrity=declared src=/unfetched.js></script><script type=text/rms src=/unfetched.js></script>"),
                         "/cors-blocked" => { extra="Content-Security-Policy: script-src 'none'\r\n".into(); "<script crossorigin src=/ok.js></script>".into() },
+                        "/classic-exception-page" => r#"
+<script>
+var marker = new TypeError('same-origin detail'), trace = '';
+window.addEventListener('error', function(e) {
+    if (!e.isTrusted || !e.cancelable) throw 'untrusted classic report';
+    if (e.error === marker && e.message === 'TypeError: same-origin detail' && e.lineno > 0) trace += 'E';
+    else if (e.error === null && e.message === 'Script error.' && e.filename === '' && e.lineno === 0 && e.colno === 0) trace += 'M';
+    else throw 'incorrect error event detail';
+});
+window.onerror = function(message, filename, line, column, error) {
+    if (error === marker && message === 'TypeError: same-origin detail' && line > 0) trace += 'L';
+    else if (error === null && message === 'Script error.' && filename === '' && line === 0 && column === 0) trace += 'N';
+    else throw 'incorrect legacy detail';
+    return true;
+};
+</script>
+<script src=/classic-exception-redirect.js></script>
+<script src=/classic-muted-fixture.js></script>
+<script>document.title = trace;</script>
+"#.into(),
+                        "/classic-exception-redirect.js" => { status=302; extra="Location: /classic-exception.js\r\n".into(); String::new() },
+                        "/classic-exception.js" => { mime="text/javascript"; "trace += 'V'; throw marker;".into() },
+                        "/classic-muted-fixture.js" => { mime="text/javascript"; "trace += 'H'; throw new Error('hidden detail');".into() },
                         "/page" => format!("<script>var a=1;</script><script src=/ok.js></script><script src=/redirect.js></script><script src=/bad.js></script><script src=/no-type.js></script><script src='http://localhost:{port}/foreign.js'></script><script src=/foreign-redirect.js></script><script integrity=declared src=/unfetched.js></script><script async src=/async.js></script><script type=module src=/module.js></script>"),
                         "/ok.js" | "/last.js" => { mime = "text/javascript;charset=UTF-8"; "var external=2;".to_owned() },
                         "/redirect.js" => { status=302; extra="Location: /last.js\r\n".into(); String::new() },
@@ -4765,8 +4800,11 @@ throw marker;
         let [setup, failing, external, tail] = loaded.scripts.as_mut_slice() else {
             panic!("expected all four classic sources");
         };
-        assert!(setup.label.is_parser_inline() && failing.label.is_parser_inline() && tail.label.is_parser_inline());
-        assert!(!external.label.is_parser_inline());
+        use crate::javascript::ClassicErrorVisibility::{DiagnosticOnly, Report};
+        assert_eq!(setup.label.error_visibility(), Report);
+        assert_eq!(failing.label.error_visibility(), Report);
+        assert_eq!(tail.label.error_visibility(), Report);
+        assert_eq!(external.label.error_visibility(), DiagnosticOnly);
         // Reusing an inline diagnostic label must not confer its provenance.
         external.label = failing.label.as_str().to_owned().into();
 
@@ -4780,6 +4818,31 @@ throw marker;
         assert!(page.report().contains("Error: external failure"), "{}", page.report());
         assert!(!page.report().contains("TypeError: inline failure"), "{}", page.report());
         let outcome = page.console_eval(&mut doc, &mut forms, "if (document.currentScript !== null) throw 'stale script';");
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+    }
+
+    #[test]
+    fn network_classic_exceptions_report_same_origin_details_or_the_muted_tuple() {
+        use crate::javascript::ClassicErrorVisibility::{Muted, Report};
+        let site = Site::new();
+        let mut loaded = site.load("/classic-exception-page", http::FetchMode::Normal, true);
+        let [_, visible, muted, _] = loaded.scripts.as_mut_slice() else {
+            panic!("expected all four classics: {:?}", loaded.events);
+        };
+        assert_eq!(visible.label.error_visibility(), Report);
+        assert!(visible.label.as_str().ends_with("/classic-exception.js"));
+        assert_eq!(muted.label.error_visibility(), Report);
+        // This local HTTP fixture exercises the exact renderer redaction path
+        // with an injected admission outcome. HTTP rejects foreign origin hops.
+        muted.label = ScriptLabel::network(muted.label.as_str().to_owned(), true);
+        assert_eq!(muted.label.error_visibility(), Muted);
+
+        let mut doc = loaded.document;
+        let mut forms = crate::forms::Forms::new(&doc);
+        let mut page = crate::scripting::Page::new();
+        page.set_location(&loaded.location);
+        let outcome = page.start_with_policy(&mut doc, &mut forms, &loaded.scripts, &loaded.csp);
+        assert_eq!(doc.title, "VELHMN", "{}", page.report());
         assert_eq!(outcome.errors, 0, "{}", page.report());
     }
 

@@ -1625,6 +1625,13 @@ enum Exception {
     Error(&'static str),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ClassicErrorVisibility {
+    DiagnosticOnly,
+    Report,
+    Muted,
+}
+
 enum InstanceOfStep {
     Complete(bool),
     NativeDefault { receiver: Value, function: usize, realm: Option<usize>, caller: Option<Option<u32>> },
@@ -5757,20 +5764,18 @@ impl Runtime {
     }
 
     pub fn execute(&mut self, source: &str, host: &mut dyn Host) -> Result<Value, String> {
-        self.execute_classic_entry(source, host, false)
+        self.execute_owned_classic(source, ClassicErrorVisibility::DiagnosticOnly, host)
     }
 
-    pub(crate) fn execute_parser_inline_classic(&mut self, source: &str, host: &mut dyn Host) -> Result<Value, String> {
-        self.execute_classic_entry(source, host, true)
-    }
-
-    fn execute_classic_entry(&mut self, source: &str, host: &mut dyn Host, report_inline: bool) -> Result<Value, String> {
+    pub(crate) fn execute_owned_classic(
+        &mut self, source: &str, visibility: ClassicErrorVisibility, host: &mut dyn Host,
+    ) -> Result<Value, String> {
         self.flush_native_microtask_cancellations(host);
         let result = self.execute_classic_body(source, host);
         self.record_entry_result(false, &result);
         let result = match result {
-            Err(error) if report_inline && error.exception.is_some() => {
-                match self.with_intrinsic_realm(None, |runtime| runtime.report_inline_classic_exception(&error, host)) {
+            Err(error) if visibility != ClassicErrorVisibility::DiagnosticOnly && error.exception.is_some() => {
+                match self.with_intrinsic_realm(None, |runtime| runtime.report_classic_exception(&error, visibility, host)) {
                     Ok(true) => Err(error),
                     Ok(false) => Ok(Value::Undefined),
                     Err(fatal) => Err(fatal),
@@ -5825,7 +5830,7 @@ impl Runtime {
                 Ok(_) => host.finish_inline_classic(node, script.previous, None),
                 Err(error) if error.exception.is_some() => {
                     let report = self.with_intrinsic_realm(None, |runtime| {
-                        runtime.report_inline_classic_exception(&error, host)
+                        runtime.report_classic_exception(&error, ClassicErrorVisibility::Report, host)
                     });
                     let diagnostic = matches!(report, Ok(true)).then(|| self.display_fault(error));
                     host.finish_inline_classic(node, script.previous, diagnostic.as_deref());
@@ -5841,10 +5846,17 @@ impl Runtime {
     }
 
     #[inline(never)]
-    fn report_inline_classic_exception(&mut self, fault: &Fault, host: &mut dyn Host) -> Result<bool, Fault> {
+    fn report_classic_exception(
+        &mut self, fault: &Fault, visibility: ClassicErrorVisibility, host: &mut dyn Host,
+    ) -> Result<bool, Fault> {
         self.check_execution_time()?;
         if self.reporting_main_script_error || self.check_native_call_stack("Script exception reporting").is_err() {
             return Ok(true);
+        }
+        if visibility == ClassicErrorVisibility::Muted {
+            // HTML's muted error tuple contains no data derived from the
+            // original exception, source URL, or source position.
+            return self.dispatch_main_script_error(&Value::Null, "Script error.", 0, 0, host);
         }
         let (line, column) = fault.location.as_ref().map_or((0, 0), |location| (
             u32::try_from(location.line).unwrap_or(u32::MAX),
@@ -5876,8 +5888,8 @@ impl Runtime {
     fn dispatch_main_script_error(
         &mut self, error: &Value, message: &str, line: u32, column: u32, host: &mut dyn Host,
     ) -> Result<bool, Fault> {
-        // Admission can refuse the optional report. The inline script and its
-        // insertion are already committed, and the original error still applies.
+        // Admission can refuse the optional report. The script ran and the
+        // original error still applies.
         let Ok(Some(token)) = host.begin_main_script_error(error, message, line, column) else {
             self.check_execution_time()?;
             return Ok(true);
