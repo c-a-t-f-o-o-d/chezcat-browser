@@ -290,7 +290,7 @@ mod completion_tests {
         for limit in [2,1,2] {
             let result=fetch(&job,limit,&trust,cookies.clone(),&mut Vec::new());
             if limit==1 { assert!(result.err().unwrap().contains("Decoded text exceeds")); }
-            else {let script=result.unwrap();assert_eq!(script.source,"1;");assert_eq!(script.label.as_str(),location.display());}
+            else {let script=result.unwrap();assert_eq!(script.source,"1;");assert_eq!(script.label.as_str(),location.display());assert_eq!(script.label.error_visibility(),crate::javascript::ClassicErrorVisibility::Report);}
         }
         server.join().unwrap();
     }
@@ -365,7 +365,7 @@ fn fetch(
     let mut reservation = job.request.parser_network.as_ref().map(|network| network.reserve(document_limit, &job.cancel)).transpose()?;
     let wire_limit = reservation.as_ref().map_or(document_limit, loader::NetworkReservation::limit);
     let mode = job.request.parser_network.as_ref().map_or(crate::http::FetchMode::Normal, |network| network.mode);
-    let response = pool.fetch_classic_script(
+    let fetched = pool.fetch_classic_script(
         url,
         wire_limit,
         wire_limit,
@@ -374,6 +374,7 @@ fn fetch(
         job.request.same_origin_only,
         &filter,
     )?;
+    let response = fetched.response;
     if let Some(reservation) = &mut reservation {
         reservation.charge(response.body.len());
     }
@@ -401,7 +402,7 @@ fn fetch(
     Ok(loader::Script {
         node: job.request.node,
         source,
-        label: response.url.display().into(),
+        label: loader::ScriptLabel::network(response.url.display(), fetched.muted_errors),
     })
 }
 
