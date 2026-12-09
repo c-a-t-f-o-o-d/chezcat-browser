@@ -1293,6 +1293,14 @@ fn format_viewport(
 }
 
 impl<'a> Engine<'a> {
+    fn layout_children(&self, node: usize) -> &'a [usize] {
+        if self.styles[node].skip_contents {
+            &[]
+        } else {
+            &self.doc.nodes[node].children
+        }
+    }
+
     fn finish_border_rects(&mut self, fixed_boxes: &[bool]) {
         for (node, record) in self.boxes.iter().enumerate() {
             if let Some(record) = record {
@@ -1412,8 +1420,11 @@ impl<'a> Engine<'a> {
             let mut current=Some(node);
             for _ in 0..MAX_DEPTH {
                 let Some(parent)=current else {break;};
-                if self.styles[parent].display==Display::None || forms::kind(self.doc,parent)==Some(Kind::Hidden) {
-                    self.layout.offset_unavailable[node]=false;
+                if self.styles[parent].display == Display::None
+                    || forms::kind(self.doc, parent) == Some(Kind::Hidden)
+                    || parent != node && self.styles[parent].skip_contents
+                {
+                    self.layout.offset_unavailable[node] = false;
                     break;
                 }
                 current=self.parents[parent];
@@ -1580,8 +1591,8 @@ impl<'a> Engine<'a> {
             let original = self.styles[node].clone();
             let cb = self.containing_block(node, true);
             let margin = self.edges(original.margin, cb.width, &original, true);
-            let control = forms::kind(self.doc, node).is_some();
-            let image = self.replaced_image(node);
+            let control = !original.skip_contents && forms::kind(self.doc, node).is_some();
+            let image = !original.skip_contents && self.replaced_image(node);
             let replaced = control || image;
             let padding = if control && !image && !native_button_padding(forms::kind(self.doc,node)) {
                 [0; 4]
@@ -1623,7 +1634,7 @@ impl<'a> Engine<'a> {
                     None
                 }
             };
-            let canvas_size = self.canvas(node).then(|| self.image_dimensions(node, &original, cb.width));
+            let canvas_size = (image && self.canvas(node)).then(|| self.image_dimensions(node, &original, cb.width));
             let mut specified_width = self
                 .dimension(original.width, Some(cb.width), &original, edges[0])
                 .or_else(|| hint("width"))
@@ -2360,7 +2371,7 @@ impl<'a> Engine<'a> {
                     self.separate("\n");
                     return;
                 }
-                if tag == "img" || self.video(index) || self.canvas(index) || self.inline_svg(index) {
+                if !style.skip_contents && (tag == "img" || self.video(index) || self.canvas(index) || self.inline_svg(index)) {
                     if style.display.block_level() {
                         self.finish_line(false, 0);
                         self.separate("\n");
@@ -2375,7 +2386,7 @@ impl<'a> Engine<'a> {
                     }
                     return;
                 }
-                if let Some(kind) = forms::kind(self.doc, index) {
+                if let Some(kind) = forms::kind(self.doc, index).filter(|_| !style.skip_contents) {
                     if kind == Kind::Hidden {
                         return;
                     }
@@ -2399,7 +2410,9 @@ impl<'a> Engine<'a> {
                 }
                 if style.display.block_level() {
                     self.block(index, &style, link, depth);
-                } else if style.display.atomic_inline() {
+                } else if style.display.atomic_inline() || style.skip_contents
+                    && (self.replaced_image(index) || forms::kind(self.doc, index).is_some())
+                {
                     self.inline_block(index, &style, link, depth);
                 } else {
                     if let Some(id) = self.anchor_label(index) {
@@ -2606,7 +2619,9 @@ impl<'a> Engine<'a> {
         let atom_start = self.atoms.len();
         let vertical = border[0] + padding[0] + padding[2] + border[2];
         let specified_height = self.dimension(style.height, None, style, vertical);
-        let formatting = if style.display.flex_container() {
+        let formatting = if style.skip_contents {
+            None
+        } else if style.display.flex_container() {
             Some(FormattingContext::Flex(self.flex(index, style, link, depth, width, specified_height)))
         } else if style.display == Display::Grid {
             let group = self.grid(index, style, link, depth, width, specified_height);
@@ -2723,7 +2738,7 @@ impl<'a> Engine<'a> {
     ) {
         let rows = self.table_rows(index);
         if rows.is_empty() {
-            for &child in &self.doc.nodes[index].children {
+            for &child in self.layout_children(index) {
                 self.walk(child, link, depth + 1);
             }
             return;
@@ -3108,6 +3123,7 @@ impl<'a> Engine<'a> {
                     },
                 }
             }
+            NodeKind::Element { .. } if style.skip_contents => Intrinsic::default(),
             NodeKind::Element { tag, .. } if tag == "img" || self.video(node) || self.canvas(node) || self.inline_svg(node) || self.loaded_image_control(node) => {
                 let width = if self.canvas(node) {
                     let mut intrinsic_style = (*style).clone();
@@ -4310,7 +4326,7 @@ impl<'a> Engine<'a> {
             .x
             .saturating_add(padding[3] + border[3] + margin[3])
             .clamp(-MAX_HEIGHT, MAX_HEIGHT);
-        for &child in &self.doc.nodes[index].children {
+        for &child in self.layout_children(index) {
             self.walk(child, link, depth + 1);
             if self.finished() {
                 break;
@@ -5979,6 +5995,35 @@ mod tests {
             let page = layout(&doc, 200);
             let red = rectangle(&page, 0xff0000);
             assert_eq!((red.0, red.1), expected);
+        }
+    }
+
+    #[test]
+    fn hidden_until_found_preserves_outer_boxes_and_skips_descendant_projections() {
+        for display in ["block", "inline-block", "flex", "grid", "table"] {
+            let doc = parse(&format!(r#"<body style='margin:0'>
+                <section id=outer hidden=UNTIL-FOUND style='display:{display};width:80px;height:25px;
+                    margin:3px;padding:4px;border:2px solid blue;background:red'>
+                    <a id=fixed href=refused style='position:fixed;top:0;left:0;width:50px;height:50px'>secret</a>
+                    <button id=control>refused</button>
+                </section>
+                <div id=author hidden=until-found style='--show:visible;content-visibility:var(--show)'>
+                    <a href=allowed>visible</a></div>
+                <div id=ordinary hidden style='content-visibility:visible'>ordinary</div>"#));
+            let node = |id| (0..doc.nodes.len()).find(|&node| doc.attr(node, "id") == Some(id)).unwrap();
+            let page = layout(&doc, 400);
+            let outer = page.border_rects[node("outer")].unwrap();
+            assert_eq!((outer.width, outer.height), (92, 37), "{display}");
+            assert_eq!(rectangle(&page, 0xff0000), (outer.x, outer.y, outer.width, outer.height));
+            for id in ["fixed", "control", "ordinary"] {
+                assert!(page.border_rects[node(id)].is_none(), "{display} {id}");
+                assert!(!page.offset_unavailable[node(id)], "{display} {id} lacks a box");
+            }
+            assert!(page.controls.is_empty());
+            assert_eq!(page.targets, ["allowed"]);
+            assert!(page.link_at(5, 5).is_none());
+            assert!(page.runs.iter().any(|run| run.text == "visible"));
+            assert!(!page.runs.iter().any(|run| run.text == "secret" || run.text == "ordinary"));
         }
     }
 

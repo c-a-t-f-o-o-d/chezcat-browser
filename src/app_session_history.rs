@@ -963,8 +963,9 @@ document.addEventListener('beforematch',function(e){
         let base = navigation::address("https://history.test/reveal", &Location::home()).unwrap();
         let raw = "<!doctype html><title>Reveal</title><p id='decoy'>Near the top</p>
             <div style='height:1500px'></div>
-            <section id='outer' hidden='UNTIL-FOUND'><div id='inner' hidden='until-found'>
-            <p id='target'>Reveal this</p></div></section>
+            <section id='outer' hidden='UNTIL-FOUND' style='height:90px;padding:4px;border:2px solid red;background:#123456'>
+            <div id='inner' hidden='until-found'><p id='target' style='transform:translate(3px,4px)'>Reveal this</p>
+            <button id='revealControl'>Revealed control</button></div></section>
             <section id='kept' hidden='until-found'><p id='blocked' hidden='until-found'>Keep hidden</p></section>
             <style>p { color: rgb(16, 30, 45); } p:target { color: rgb(80, 120, 160); }</style>
             <div style='height:1000px'></div>";
@@ -985,6 +986,10 @@ document.addEventListener('beforematch',function(e){
     document.title='event flags'; return;
   }
   if (e.target===inner && inner.hasAttribute('hidden') && outer.hasAttribute('hidden')) {
+    if (outer.offsetHeight!==102 || target.offsetHeight!==0 || target.scrollHeight!==0 ||
+        target.offsetParent!==null || target.getBoundingClientRect().height!==0) {
+      document.title='until-found geometry'; return;
+    }
     document.title+=' inner';
     target.removeAttribute('id');
     decoy.id='target';
@@ -1006,10 +1011,12 @@ document.addEventListener('beforematch',function(e){
         assert!(app.finish_navigation(NavigationKind::New, loaded, false));
         settle(&mut app, &wake, |app| app.document.title == "Reveal");
         let owner = app.native_page_origin().unwrap();
+        assert!(app.native_page_frame().unwrap().viewport.controls.is_empty());
 
         app.navigate_location(navigation::resolve("#target", &base).unwrap(), true);
         settle(&mut app, &wake, |app| app.location.fragment.as_deref() == Some("target") && app.native_scroll_fragment().is_none());
         assert_eq!(app.document.title, "Reveal inner outer");
+        assert_eq!(app.native_page_frame().unwrap().viewport.controls.len(), 1);
         assert!(app.scroll > 1200, "Scroll must use the original target instead of the new matching ID");
         let scroll = app.scroll;
 
@@ -1029,6 +1036,13 @@ document.addEventListener('beforematch',function(e){
             const selected=document.querySelector(':target')===blocked;
             const targetColor=getComputedStyle(blocked).color;
             const decoyColor=getComputedStyle(document.getElementById('target')).color;
+            const retained=document.getElementById('kept');
+            const retainedStyle=getComputedStyle(retained);
+            if (retainedStyle.getPropertyValue('content-visibility')!=='hidden' || getComputedStyle(blocked).display!=='none')
+              throw 'retained ancestor and ordinary hidden target';
+            if (getComputedStyle(document.getElementById('outer')).contentVisibility!=='visible') throw 'revealed outer style';
+            retained.style.setProperty('content-visibility','visible');
+            if (getComputedStyle(retained).contentVisibility!=='visible') throw 'inline visibility override';
             if (!selected || targetColor!=='rgb(80, 120, 160)' || decoyColor!=='rgb(16, 30, 45)') {
               throw 'selection and colors '+selected+' '+targetColor+' '+decoyColor;
             }

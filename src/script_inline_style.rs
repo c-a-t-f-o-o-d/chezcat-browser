@@ -19,6 +19,7 @@ pub(super) const PROPERTIES: &[&str] = &[
     "box-sizing",
     "color",
     "column-gap",
+    "content-visibility",
     "display",
     "fill",
     "flex",
@@ -151,7 +152,7 @@ pub(super) fn winner<'a>(style: &'a str, name: &str, state: &mut State) -> Resul
         if name=="z-index"{state.work(specified.len())?;if !crate::css::z_index::valid(specified){continue;}}
         if name=="order"&&!crate::css::order::valid(specified){continue;}
         if name == "grid-template-columns" && normalize_grid_columns(specified, state)?.is_none() { continue; }
-        if matches!(name,"visibility"|"pointer-events"){
+        if crate::css::interaction_property(name){
             state.work(specified.len())?;state.copies(specified.len())?;
             if !crate::css::inline_interaction_value(name,specified){continue;}
         }

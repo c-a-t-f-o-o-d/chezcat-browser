@@ -48,7 +48,7 @@ impl Engine<'_> {
         let mut pending = vec![(root, 0usize)];
         let mut visits = 0;
         while let Some((parent, next)) = pending.last_mut() {
-            let Some(&node) = self.doc.nodes[*parent].children.get(*next) else {
+            let Some(&node) = self.layout_children(*parent).get(*next) else {
                 pending.pop();
                 continue;
             };
@@ -89,7 +89,7 @@ impl Engine<'_> {
         {
             let index = pending.len() - 1;
             let parent = pending[index].parent;
-            let Some(&node) = self.doc.nodes[parent].children.get(pending[index].next) else {
+            let Some(&node) = self.layout_children(parent).get(pending[index].next) else {
                 let mut frame = pending.pop().unwrap();
                 flush(&mut rows, &mut frame);
                 continue;
@@ -103,7 +103,7 @@ impl Engine<'_> {
                 Display::TableRow => {
                     flush(&mut rows, &mut pending[index]);
                     if rows.len() == MAX_TABLE_ROWS { break; }
-                    let row: Vec<_> = self.doc.nodes[node].children.iter().copied()
+                    let row: Vec<_> = self.layout_children(node).iter().copied()
                         .filter(|&cell| self.styles[cell].display == Display::TableCell)
                         .take(MAX_TABLE_COLUMNS.min(MAX_TABLE_CELLS - cells))
                         .collect();

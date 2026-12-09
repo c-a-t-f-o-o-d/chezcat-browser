@@ -67,7 +67,7 @@ impl ItemOrder {
         let zero = css::order::Value::default();
         let mut changed = false;
         for (node, parent) in doc.nodes.iter().enumerate() {
-            if !styles.get(node).is_some_and(|s| s.display.flex_container() || s.display == Display::Grid)
+            if !styles.get(node).is_some_and(|s| !s.skip_contents && (s.display.flex_container() || s.display == Display::Grid))
                 || parent.children.len() < 2 {
                 continue;
             }

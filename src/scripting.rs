@@ -3774,7 +3774,7 @@ impl Bridge<'_> {
         let value = if name=="z-index"{self.state.work(specified.len().saturating_mul(2))?;self.state.copies(specified.len().saturating_mul(2))?;crate::css::z_index::specified(specified).ok_or("Invalid selected z-index declaration.")?}
         else if name=="order"{crate::css::order::specified(specified).ok_or("Invalid selected order declaration.")?}
         else if name=="grid-template-columns"{script_inline_style::normalize_grid_columns(specified,self.state)?.ok_or("Invalid selected grid column declaration.")?}
-        else if matches!(name,"visibility"|"pointer-events"){
+        else if crate::css::interaction_property(name){
             self.state.work(specified.len().saturating_mul(2))?;self.state.copies(specified.len().saturating_mul(2))?;
             crate::css::specified_interaction_value(name,specified).ok_or("Invalid selected interaction declaration.")?
         } else if name == "touch-action" {
@@ -3836,7 +3836,7 @@ impl Bridge<'_> {
         } else if name=="z-index"&&!value.is_empty(){
             if !priority.is_empty()&&!priority.eq_ignore_ascii_case("important"){return Ok(());}
             self.state.work(value.len().saturating_mul(2))?;self.state.copies(value.len().saturating_mul(2))?;specified=match crate::css::z_index::specified(value){Some(value)=>value,None=>return Ok(())};specified.as_str()
-        } else if matches!(name,"visibility"|"pointer-events")&&!value.is_empty(){
+        } else if crate::css::interaction_property(name)&&!value.is_empty(){
             if !priority.is_empty()&&!priority.eq_ignore_ascii_case("important"){return Ok(());}
             self.state.work(value.len().saturating_mul(2))?;self.state.copies(value.len().saturating_mul(2))?;
             specified=match crate::css::specified_interaction_value(name,value){Some(value)=>value,None=>return Ok(())};specified.as_str()
@@ -5106,7 +5106,7 @@ impl Host for Bridge<'_> {
         if object == DOCUMENT && property == "textContent" {return true;}
         if self.content_editable_attribute(object,property) {return true;}
         if property == "value" && self.input_accessor_member(object, property) {return true;}
-        if matches!(property, "order" | "zIndex" | "z-index" | "visibility" | "pointerEvents" | "pointer-events" | "cssText" | "touchAction" | "touch-action" | "transform" | "opacity" | "animationTimingFunction" | "animation-timing-function" | "gridTemplateColumns" | "grid-template-columns") && (STYLE_BASE..DATASET_BASE).contains(&object) {return true;}
+        if matches!(property, "order" | "zIndex" | "z-index" | "visibility" | "contentVisibility" | "content-visibility" | "pointerEvents" | "pointer-events" | "cssText" | "touchAction" | "touch-action" | "transform" | "opacity" | "animationTimingFunction" | "animation-timing-function" | "gridTemplateColumns" | "grid-template-columns") && (STYLE_BASE..DATASET_BASE).contains(&object) {return true;}
         if self.button_string_property(object,property) {return true;}
         if self.fragment_receiver(object) && matches!(property,"nodeValue"|"textContent") {return true;}
         if self.doctype_receiver(object)&&matches!(property,"nodeValue"|"textContent"){return true;}
@@ -5977,7 +5977,7 @@ impl Host for Bridge<'_> {
         if self.textarea_value_member(object,property) {return true;}
         property == "innerHTML" && self.template_receiver(object)
             || property == "value" && self.input_accessor_member(object, property)
-            || matches!(property, "order" | "zIndex" | "z-index" | "visibility" | "pointerEvents" | "pointer-events" | "cssText" | "touchAction" | "touch-action" | "transform" | "opacity" | "animationTimingFunction" | "animation-timing-function" | "gridTemplateColumns" | "grid-template-columns") && (STYLE_BASE..DATASET_BASE).contains(&object)
+            || matches!(property, "order" | "zIndex" | "z-index" | "visibility" | "contentVisibility" | "content-visibility" | "pointerEvents" | "pointer-events" | "cssText" | "touchAction" | "touch-action" | "transform" | "opacity" | "animationTimingFunction" | "animation-timing-function" | "gridTemplateColumns" | "grid-template-columns") && (STYLE_BASE..DATASET_BASE).contains(&object)
             || property == "value" && self.hidden_input_property(object,property)
             || property == "value" && self.text_input_default_property(object,property)
             || property == "innerHTML" && (self.attr_element_receiver(object) || self.template_receiver(object))
