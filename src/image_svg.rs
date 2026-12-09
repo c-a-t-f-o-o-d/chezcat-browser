@@ -2772,17 +2772,15 @@ impl Renderer<'_> {
     }
 }
 
-fn viewbox(node: &Node, width: f64, height: f64) -> ImageResult<(Matrix, Point)> {
-    let Some(value) = node.attr("viewBox") else {
+fn viewbox(
+    node: &Node,
+    view_box: Option<[f64; 4]>,
+    width: f64,
+    height: f64,
+) -> ImageResult<(Matrix, Point)> {
+    let Some([x, y, w, h]) = view_box else {
         return Ok((Matrix::ID, (width, height)));
     };
-    let values = numbers(value)?;
-    let [x, y, w, h] = values.as_slice() else {
-        return Err("SVG viewBox needs four numbers.".into());
-    };
-    if *w <= 0. || *h <= 0. {
-        return Err("SVG viewBox dimensions must be positive.".into());
-    }
     let policy = node.attr("preserveAspectRatio").unwrap_or("xMidYMid meet");
     let mut parts = policy.split_ascii_whitespace();
     let mut align = parts.next().unwrap_or("xMidYMid");
@@ -2803,7 +2801,7 @@ fn viewbox(node: &Node, width: f64, height: f64) -> ImageResult<(Matrix, Point)>
                 -x * width / w,
                 -y * height / h,
             ]),
-            (*w, *h),
+            (w, h),
         ));
     }
     let scale = match mode {
@@ -2832,7 +2830,7 @@ fn viewbox(node: &Node, width: f64, height: f64) -> ImageResult<(Matrix, Point)>
             (width - w * scale) * horizontal - x * scale,
             (height - h * scale) * vertical - y * scale,
         ]),
-        (*w, *h),
+        (w, h),
     ))
 }
 
@@ -2876,21 +2874,24 @@ pub(super) fn decode_context(data:&[u8],used:Option<(usize,usize)>,geometry:Opti
         }
     }
     let root = &nodes[0];
-    let fallback = if let Some(value) = root.attr("viewBox") {
-        let values = numbers(value)?;
-        if values.len() != 4 || values[2] <= 0. || values[3] <= 0. {
-            return Err("Invalid SVG viewBox dimensions.".into());
-        }
-        (values[2], values[3])
+    let view_box = if let Some(value) = root.attr("viewBox") {
+        let values: [f64; 4] = numbers(value)?
+            .try_into()
+            .map_err(|_| "Invalid SVG viewBox dimensions.")?;
+        // Negative dimensions invalidate the attribute. Zero disables rendering
+        // but supplies neither intrinsic dimensions nor an aspect ratio.
+        (values[2] >= 0. && values[3] >= 0.).then_some(values)
     } else {
-        (300., 150.)
+        None
     };
+    let scalable_view_box = view_box.filter(|[_, _, width, height]| *width > 0. && *height > 0.);
+    let fallback = scalable_view_box.map_or((300., 150.), |[_, _, width, height]| (width, height));
     let rules=rules(&nodes)?;
     let root_style=computed(root,&Style::default(),&rules,fallback,true,geometry.and_then(|values|values.first()))?;
     let explicit_width=geometry::resolve(&root_style,"width",fallback.0)?;
     let explicit_height=geometry::resolve(&root_style,"height",fallback.1)?;
     let mut width=explicit_width.unwrap_or(fallback.0);let mut height=explicit_height.unwrap_or(fallback.1);
-    if root.attr("viewBox").is_some(){
+    if scalable_view_box.is_some(){
         if explicit_width.is_some()&&explicit_height.is_none(){height=width*fallback.1/fallback.0;}
         else if explicit_height.is_some()&&explicit_width.is_none(){width=height*fallback.0/fallback.1;}
     }
@@ -2900,7 +2901,13 @@ pub(super) fn decode_context(data:&[u8],used:Option<(usize,usize)>,geometry:Opti
     }
     let (width, height) = (width.ceil() as usize, height.ceil() as usize);
     let count = dimensions(width, height)?;
-    let (view, viewport) = viewbox(root, width as f64, height as f64)?;
+    if view_box.is_some() && scalable_view_box.is_none() {
+        let mut pixels = reserved(count)?;
+        pixels.resize(count, 0);
+        check()?;
+        return Ok(Bitmap { width, height, pixels });
+    }
+    let (view, viewport) = viewbox(root, scalable_view_box, width as f64, height as f64)?;
     let matrix = transform(root.attr("transform"))?.multiply(view)?;
     let rule_cost = rules
         .iter()
