@@ -73,6 +73,7 @@ roots! {
     native_constructor_prototypes:BTreeMap<(u32,&'static str),usize>,
     global_attributes: BTreeMap<String, (bool, bool, bool)>,
     deferred_global_orders: BTreeMap<&'static str, usize>,
+    deferred_event_constructors: BTreeMap<&'static str, usize>,
     deferred_param_constructor: Option<usize>,
     deferred_datalist_constructor: Option<usize>,
     deferred_option_constructor: Option<usize>,
@@ -128,17 +129,20 @@ impl Runtime {
                 for &id in roots.error_prototypes.values() { add(Edge::Object(id)); }
                 if let Some((_, id)) = roots.browser_global { add(Edge::Object(id)); }
                 for &id in roots.native_constructor_prototypes.values() { add(Edge::Object(id)); }
+                for &index in roots.deferred_event_constructors.values() {
+                    if let Some(function) = self.deferred_constructor_edge(index) { add(Edge::Function(function)); }
+                }
                 if let Some(index)=roots.deferred_param_constructor {
-                    if let Some(function)=self.deferred_param_constructor_edge(index){add(Edge::Function(function));}
+                    if let Some(function)=self.deferred_constructor_edge(index){add(Edge::Function(function));}
                 }
                 if let Some(index)=roots.deferred_datalist_constructor {
-                    if let Some(function)=self.deferred_param_constructor_edge(index){add(Edge::Function(function));}
+                    if let Some(function)=self.deferred_constructor_edge(index){add(Edge::Function(function));}
                 }
                 if let Some(index)=roots.deferred_option_constructor {
-                    if let Some(function)=self.deferred_param_constructor_edge(index){add(Edge::Function(function));}
+                    if let Some(function)=self.deferred_constructor_edge(index){add(Edge::Function(function));}
                 }
                 if let Some(index)=roots.deferred_optgroup_constructor {
-                    if let Some(function)=self.deferred_param_constructor_edge(index){add(Edge::Function(function));}
+                    if let Some(function)=self.deferred_constructor_edge(index){add(Edge::Function(function));}
                 }
                 roots.binary_roots.reachability_edges(add);
                 roots.collection_roots.reachability_edges(add);

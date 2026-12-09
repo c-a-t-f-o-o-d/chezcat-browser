@@ -1,5 +1,5 @@
-//! Persistent untrusted Event/CustomEvent/UIEvent/MouseEvent/KeyboardEvent state. These records never enter the
-//! trusted dispatch slot. Synchronous base/UI dispatch is separate and untrusted.
+//! Persistent native Event records for author construction and selected host
+//! deliveries. Author dispatch clears trust. Transient input has its own slot.
 use super::*;
 
 #[cfg(test)]

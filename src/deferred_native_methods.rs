@@ -32,17 +32,25 @@ impl Runtime {
         self.defer_method(owner,name,Definition::Host{window,operation,length},true)
     }
 
-    pub(super) fn defer_event_constructor(&mut self,window:u32,prototype:usize,parent:usize,interface:&'static str)->Result<(),Fault>{
-        self.defer_method(prototype,"constructor",Definition::EventConstructor{window,prototype,parent,interface},false)?;
-        self.reserve_deferred_global_orders(&[interface])
+    pub(super) fn defer_event_constructor(
+        &mut self, window: u32, prototype: usize, parent: usize, interface: &'static str,
+    ) -> Result<(), Fault> {
+        self.defer_method(prototype, "constructor", Definition::EventConstructor { window, prototype, parent, interface }, false)?;
+        let StoredValue::DeferredNative(index) = self.objects[prototype].properties["constructor"].value else {
+            unreachable!()
+        };
+        self.reserve_deferred_global_orders(&[interface])?;
+        // A native instance can expose this prototype before author code reads
+        // the global. The mutable prototype property cannot own that global.
+        self.deferred_event_constructors.insert(interface, index);
+        Ok(())
     }
-    pub(super) fn ensure_event_constructor(&mut self, interface:&'static str)->Result<(),Fault>{
-        if !self.deferred_global_orders.contains_key(interface){return Ok(());}
-        let(window,_)=self.browser_global.ok_or_else(||Fault::new(format!("{interface} requires a Window realm.")))?;
-        let prototype=*self.native_constructor_prototypes.get(&(window,interface)).ok_or_else(||Fault::new(format!("{interface} prototype is unavailable.")))?;
-        self.materialize_native_property(prototype,"constructor")?;
-        let value=self.objects[prototype].properties["constructor"].value.as_value()?.clone();
-        self.put_binding(self.global_environment,interface.into(),Some(value),Declaration::Var,false)?;
+
+    pub(super) fn ensure_event_constructor(&mut self, interface: &'static str) -> Result<(), Fault> {
+        let Some(&index) = self.deferred_event_constructors.get(interface) else { return Ok(()) };
+        let function = self.materialize_native_identity(index)?;
+        self.put_binding(self.global_environment, interface.into(), Some(Value::Function(function)), Declaration::Var, false)?;
+        self.deferred_event_constructors.remove(interface);
         Ok(())
     }
 
@@ -118,7 +126,7 @@ impl Runtime {
         Ok(())
     }
 
-    pub(super) fn deferred_param_constructor_edge(&self,index:usize)->Option<usize>{
+    pub(super) fn deferred_constructor_edge(&self,index:usize)->Option<usize>{
         match self.deferred_native_methods[index].state{State::Ready(function)=>Some(function),_=>None}
     }
 

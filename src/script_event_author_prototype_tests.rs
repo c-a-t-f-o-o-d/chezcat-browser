@@ -44,6 +44,30 @@ if(refused!==3)throw 'transition refusal';
 }
 
 #[test]
+fn native_pageshow_exposure_cannot_mutate_the_pending_global_constructor() {
+    for mutation in ["delete P.constructor;", "P.constructor=replacement;"] {
+        let (mut doc, mut forms, mut page) = fixture();
+        let source = format!(r#"
+var seen=false, replacement=function(){{}};
+window.addEventListener('pageshow',function(e){{
+  var P=Object.getPrototypeOf(e);
+  {mutation}
+  var before=Object.getOwnPropertyDescriptor(P,'constructor');
+  var C=PageTransitionEvent;
+  var after=Object.getOwnPropertyDescriptor(P,'constructor');
+  if(C===replacement||C.prototype!==P||!(e instanceof C)||!e.isTrusted||
+     (new C('authored')).persisted||Boolean(before)!==Boolean(after)||
+     (after&&after.value!==replacement))throw 'prototype mutation corrupted the Window binding';
+  seen=true;
+}});
+"#);
+        run(&mut doc, &mut forms, &mut page, &source);
+        assert_eq!(page.finish_loading(&mut doc, &mut forms).errors, 0, "{}", page.report());
+        run(&mut doc, &mut forms, &mut page, "if(!seen)throw 'native pageshow did not run';");
+    }
+}
+
+#[test]
 fn event_author_prototype_invalid_interface_and_proxy_chains_preserve_native_state() {
     let (mut doc,mut forms,mut page)=fixture();
     run(&mut doc,&mut forms,&mut page,r#"
