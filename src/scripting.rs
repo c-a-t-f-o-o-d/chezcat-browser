@@ -2498,14 +2498,27 @@ struct Bridge<'a> {
     state: &'a mut State,
 }
 
-// Web IDL long conversion used by timer delays/identifiers. Object coercion is
-// deliberately outside this bridge; primitive conversion matches the runtime.
 fn timer_deadline(now: Instant, delay: u64, nesting: u32) -> Result<Instant, String> {
     let delay = if nesting > 5 { delay.max(4) } else { delay };
     now.checked_add(Duration::from_millis(delay))
         .ok_or_else(|| "Timer deadline overflow.".into())
 }
 
+fn window_timer_argument(method: &str) -> Option<usize> {
+    match method {
+        "setTimeout" | "setInterval" => Some(1),
+        "clearTimeout" | "clearInterval" => Some(0),
+        _ => None,
+    }
+}
+
+fn needs_timer_number_conversion(value: &Value) -> bool {
+    // Other primitives already use the scheduler's budgeted long conversion.
+    matches!(value, Value::Object(_) | Value::Function(_) | Value::Host(_) | Value::BigInt(_))
+}
+
+// The runtime resolves author conversion before entering the timer scheduler.
+// The remaining Web IDL long step wraps a primitive to a signed 32-bit value.
 fn timer_integer(value: &Value) -> Result<i32, String> {
     if matches!(value, Value::Symbol(_)) {
         return Err("Cannot convert a Symbol value to a timer delay or identifier.".into());
@@ -2514,7 +2527,7 @@ fn timer_integer(value: &Value) -> Result<i32, String> {
         value,
         Value::Function(_) | Value::Object(_) | Value::Host(_)
     ) {
-        return Err("Timer delay/identifier requires a primitive value; object coercion is not implemented.".into());
+        return Err("Native integer conversion requires a primitive value.".into());
     }
     let number = value.to_number();
     if !number.is_finite() || number == 0.0 {
@@ -4962,6 +4975,19 @@ impl Host for Bridge<'_> {
             ||property=="textContent"&&!self.attr_receiver(object)&&self.text_content_receiver(object)
     }
     fn argument_conversions(&self, object: u32, method: &str, args: &[Value]) -> &'static [(usize, bool)] {
+        if object == WINDOW {
+            match window_timer_argument(method) {
+                Some(0) if args.first().is_some_and(needs_timer_number_conversion) => {
+                    return &[(0, false)];
+                }
+                Some(1) if matches!(args.first(), Some(Value::Function(_)))
+                    && args.get(1).is_some_and(needs_timer_number_conversion) =>
+                {
+                    return &[(1, false)];
+                }
+                _ => {}
+            }
+        }
         if method==crate::javascript::abort_interface::TIMEOUT&&self.event_target_interface(object){return &[(0,false)];}
         if crate::javascript::control_custom_validity_interface(method).is_some()||matches!(method,script_output_validity_state::SET|script_output_validity_state::FIELD_SET){return &[(0,true)];}
         let method=script_class_list::operation(method).unwrap_or(method);
@@ -5416,6 +5442,11 @@ impl Host for Bridge<'_> {
 
     fn validate_argument_prefix(&self, object: u32, method: &str, next_index: usize, args: &[Value])
         -> Result<(), (&'static str, String)> {
+        if object == WINDOW && window_timer_argument(method) == Some(next_index)
+            && (!self.state.enabled || !self.doc.scripting_enabled)
+        {
+            return Err(("SecurityError", "Timer capability is unavailable while scripting is disabled.".into()));
+        }
         if method==crate::javascript::DOCUMENT_GET_ELEMENTS_NAME{return self.validate_name_list(object);}
         if object==WINDOW && method=="cancelAnimationFrame" && (!self.state.enabled || !self.doc.scripting_enabled) {return Err(("SecurityError","Animation capability is unavailable while scripting is disabled.".into()));}
         if object==WINDOW && method=="getComputedStyle" && next_index==1 {self.validate_computed_target(args.first())?;}
@@ -6703,6 +6734,16 @@ impl Host for Bridge<'_> {
 
     fn global_operation_receiver(&self, object: u32, method: &str, receiver: &Value)
         -> Option<Result<u32, (&'static str, String)>> {
+        if object == WINDOW && window_timer_argument(method).is_some() {
+            return Some(match receiver {
+                Value::Null | Value::Undefined | Value::Host(WINDOW) => Ok(WINDOW),
+                Value::Host(handle) if self.frame_context(*handle).is_some() => Err((
+                    "NotSupportedError",
+                    "Child Window timer scheduling is unavailable.".into(),
+                )),
+                _ => Err(("TypeError", "Timer operation requires a Window receiver.".into())),
+            });
+        }
         if object==WINDOW && method=="matchMedia" {return Some(match receiver {
             Value::Null|Value::Undefined|Value::Host(WINDOW)=>Ok(WINDOW),
             Value::Host(handle) if self.frame_context(*handle).is_some()=>Err(("NotSupportedError","Child Window media query evaluation is unavailable.".into())),

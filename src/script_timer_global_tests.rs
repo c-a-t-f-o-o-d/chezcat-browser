@@ -572,6 +572,117 @@ setInterval(function(){
 }
 
 #[test]
+fn window_timer_arguments_convert_once_with_reentry_and_long_wrapping() {
+    let (mut doc, mut forms, mut page, start) = page(&[r#"
+var trace='', callback=function(){throw 'cancelled timer ran';}, token={};
+var timeout=setTimeout.call(null,callback,{valueOf:function(){
+    trace+='t';return 4295027296;
+}});
+var discarded=setInterval.apply(undefined,[callback,{valueOf:function(){
+    trace+='i';return {};},toString:function(){trace+='s';return '60000';}}]);
+clearTimeout({valueOf:function(){trace+='c';return discarded+4294967296.75;}});
+var kept=setInterval(function(value){
+    if(this!==window||value!==token)throw 'callback argument was converted';
+    trace+='f';
+    clearInterval({valueOf:function(){trace+='x';return kept;}});
+},{valueOf:function(){
+    trace+='r';
+    clearInterval({valueOf:function(){trace+='d';return timeout;}});
+    return -1;
+}},token);
+if(trace!=='tiscrd')throw 'coercion order';
+"#]);
+    assert_eq!(start.errors, 0, "{}", page.report());
+    assert_eq!(page.state.timers.len(), 1);
+    poll(&mut page, &mut doc, &mut forms);
+    assert_eq!(execute(&mut page, &mut doc, &mut forms, "trace;").unwrap().to_text(), "tiscrdfx");
+    assert!(page.next_timer_deadline().is_none());
+    assert_eq!(page.state.timer_bytes, 0);
+}
+
+#[test]
+fn window_timer_ownership_and_conversion_failures_precede_queue_mutation() {
+    let (mut doc, mut forms, mut page, start) = page(&[r#"
+var effects=0, caught=0, callback=function(){document.title='original ran';};
+var saved=setTimeout(callback,0);
+var value={valueOf:function(){effects++;return saved;}};
+var iframe=document.createElement('iframe');document.body.appendChild(iframe);
+var child=iframe.contentWindow;
+for(var receiver of [{},1,document,child]){
+    for(var method of [setTimeout,setInterval,clearTimeout,clearInterval]){
+        try{method.call(receiver,value,value);}
+        catch(e){if(e.name!=='TypeError'&&e.name!=='NotSupportedError')throw e;caught++;}
+    }
+}
+if(caught!==16||effects!==0)throw 'receiver validation before coercion';
+for(var bad of [1n,Symbol('invalid'),{valueOf:function(){effects++;return 1n;}}]){
+    for(var schedule of [setTimeout,setInterval]){
+        try{schedule(callback,bad);}catch(e){if(e.name!=='TypeError')throw e;caught++;}
+    }
+    for(var cancel of [clearTimeout,clearInterval]){
+        try{cancel(bad);}catch(e){if(e.name!=='TypeError')throw e;caught++;}
+    }
+}
+var marker={};
+try{clearTimeout({valueOf:function(){throw marker;}});}
+catch(e){if(e!==marker)throw e;caught++;}
+if(caught!==29||effects!==4)throw 'conversion result or error was lost';
+"#]);
+    assert_eq!(start.errors, 0, "{}", page.report());
+    assert_eq!(page.state.timers.len(), 1);
+    poll(&mut page, &mut doc, &mut forms);
+    assert_eq!(doc.title, "original ran");
+    assert!(page.next_timer_deadline().is_none());
+}
+
+#[test]
+fn disabled_window_rejects_timer_coercion_before_author_code() {
+    let (mut doc, mut forms, mut page, start) = page(&[]);
+    assert_eq!(start.errors, 0);
+    let schedule = execute(&mut page, &mut doc, &mut forms, "setInterval;").unwrap();
+    let callback = execute(&mut page, &mut doc, &mut forms, "(function(){});").unwrap();
+    let delay = execute(&mut page, &mut doc, &mut forms, r#"
+var coerced=0;
+({valueOf:function(){coerced++;return 0;}});
+"#).unwrap();
+    doc.scripting_enabled = false;
+    let error = page.runtime.invoke(schedule, &[callback, delay], Value::Host(WINDOW),
+        &mut Bridge { doc: &mut doc, forms: &mut forms, state: &mut page.state }).unwrap_err();
+    assert!(error.contains("scripting is disabled"), "{error}");
+    assert!(page.next_timer_deadline().is_none());
+    doc.scripting_enabled = true;
+    assert_eq!(execute(&mut page, &mut doc, &mut forms, "coerced;").unwrap().to_number(), 0.0);
+}
+
+#[test]
+fn interval_repetitions_share_nesting_and_checkpoint_timers_start_a_new_chain() {
+    let (mut doc, mut forms, mut page, start) = page(&[r#"
+var count=0, id=setInterval(function(){
+    if(++count!==7)return;
+    clearInterval(id);
+    setTimeout(function(){document.title+='-nested';}, {valueOf:function(){return 0;}});
+    Promise.resolve().then(function(){setTimeout(function(){document.title='microtask';},0);});
+},0);
+"#]);
+    assert_eq!(start.errors, 0, "{}", page.report());
+    for expected_nesting in 1..=7 {
+        assert_eq!(page.state.timers[0].nesting, expected_nesting);
+        let due = page.next_timer_deadline().unwrap();
+        let out = page.poll_timer_at(&mut doc, &mut forms, due).unwrap();
+        assert_eq!(out.errors, 0, "{}", page.report());
+        if expected_nesting == 6 {
+            assert!(page.next_timer_deadline().unwrap() >= due + Duration::from_millis(4));
+        }
+    }
+    assert_eq!(page.state.timers.len(), 2);
+    assert!(page.state.timers.iter().any(|timer| timer.nesting == 1));
+    assert!(page.state.timers.iter().any(|timer| timer.nesting == 8));
+    poll(&mut page, &mut doc, &mut forms);
+    poll(&mut page, &mut doc, &mut forms);
+    assert!(page.next_timer_deadline().is_none());
+}
+
+#[test]
 fn timer_wrappers_cannot_bypass_scheduler_limits_or_enable_string_timers() {
     let (_,_,page,start)=page_with_policy(&[r#"
 var original=setTimeout;
