@@ -635,6 +635,7 @@ struct State {
     standalone_targets: Vec<u32>,
     message_channels: script_message_channel::State,
     history_events: script_history::HistoryEvents,
+    details_toggles: script_details_toggle::ToggleTasks,
     xhr:script_xhr::State,
     media_queries: Vec<String>,
     abort_signals: Vec<script_abort::Record>,
@@ -751,6 +752,7 @@ impl State {
             standalone_targets: Vec::new(),
             message_channels: script_message_channel::State::default(),
             history_events: script_history::HistoryEvents::default(),
+            details_toggles: script_details_toggle::ToggleTasks::default(),
             xhr:script_xhr::State::default(),
             media_queries: Vec::new(),
             abort_signals: Vec::new(),
@@ -1310,6 +1312,8 @@ impl Default for Page {
 
 impl Page {
     pub(crate) fn set_execution_interrupt(&mut self, signal: crate::javascript::ExecutionInterrupt) {
+        // A resumed worker generation can still own the same Page and DOM.
+        // Its committed details changes retain queued tasks until retirement.
         if self.state.execution_interrupt.as_ref().is_some_and(|old| !old.same_document_generation(&signal)) {
             self.clear_history_tasks();
             self.clear_history_traversals();
@@ -1471,6 +1475,7 @@ impl Page {
         runtime.define_page_transition_event_interface(WINDOW).expect("fixed PageTransitionEvent interface");
         runtime.define_beforeunload_event_interface(WINDOW).expect("fixed BeforeUnloadEvent interface");
         runtime.define_history_event_interfaces(WINDOW).expect("fixed history event interfaces");
+        runtime.define_toggle_event_interface(WINDOW).expect("fixed toggle event interface");
         runtime.define_animation_event_interface(WINDOW).expect("fixed AnimationEvent interface");
         runtime.define_error_event_interface(WINDOW).expect("fixed ErrorEvent interface");
         runtime.define_xhr_interfaces(WINDOW).expect("fixed XMLHttpRequest interfaces");
@@ -1581,6 +1586,7 @@ impl Page {
             .chain(self.state.message_channels.next_deadline())
             .chain(self.state.abort_timeout_deadline)
             .chain(self.state.history_events.deadline())
+            .chain(self.state.details_toggles.deadline())
             .chain(self.interrupted_task_deadline())
             .min()
     }
@@ -1609,7 +1615,7 @@ impl Page {
         None
     }
 
-    /// Executes one due timer task or one bounded animation-frame batch.
+    /// Executes one due task or one bounded animation-frame batch.
     /// Work scheduled by callbacks waits until a later event-loop turn.
     pub fn poll_timer(&mut self, doc: &mut Document, forms: &mut Forms) -> Option<Outcome> {
         self.poll_timer_at(doc, forms, Instant::now())
@@ -1637,6 +1643,11 @@ impl Page {
             due <= now && self.next_queued_timer_deadline() == Some(due)
         }) {
             return self.poll_history_task(doc, forms);
+        }
+        if self.state.details_toggles.deadline().is_some_and(|due| {
+            due <= now && self.next_queued_timer_deadline() == Some(due)
+        }) {
+            return self.poll_details_toggle(doc, forms);
         }
         let timer_due = self.state.timers.deadline();
         if self.state.abort_timeout_deadline.is_some_and(|due|due<=now
@@ -1743,6 +1754,7 @@ impl Page {
         self.cancel_media_selection();
         self.clear_message_tasks();
         self.clear_history_tasks();
+        self.clear_details_toggles();
         self.clear_history_traversals();
         self.state.clear_timers();
         self.state.clear_abort_timeouts();
@@ -2031,13 +2043,14 @@ impl Page {
                 "onbeforeunload",
                 "onpopstate",
                 "onhashchange",
+                "ontoggle",
                 "onkeydown",
                 "onkeyup",
                 "onfocus", "onblur",
                 "onerror","onloadstart","onabort","onemptied","ondurationchange","onloadedmetadata","onloadeddata",
                 "oncanplay","oncanplaythrough","onplay","onplaying","onwaiting","onpause","onseeking","onseeked","ontimeupdate","onended",
             ] {
-                if !matches!(name,"onclick"|"onauxclick"|"oninput"|"onchange"|"onsubmit"|"onreset"|"oninvalid"|"onload"|"onpageshow"|"onpagehide"|"onunload"|"onbeforeunload"|"onpopstate"|"onhashchange"|"onkeydown"|"onkeyup"|"onfocus"|"onblur")
+                if !matches!(name,"onclick"|"onauxclick"|"oninput"|"onchange"|"onsubmit"|"onreset"|"oninvalid"|"onload"|"onpageshow"|"onpagehide"|"onunload"|"onbeforeunload"|"onpopstate"|"onhashchange"|"ontoggle"|"onkeydown"|"onkeyup"|"onfocus"|"onblur")
                     && !(script_element && name == "onerror")
                     && !self.state.embedded_video.as_ref().is_some_and(|video|video.node==node) {continue;}
                 let Some(source) = doc.attr(node, name) else {
@@ -2386,6 +2399,7 @@ impl Page {
         // tab or stopping the successor cannot cancel it after admission.
         self.set_execution_interrupt(crate::javascript::ExecutionInterrupt::new());
         self.state.retiring = true;
+        self.clear_details_toggles();
         // Keep the old entry active throughout the callbacks. A scroll mode
         // assignment joins the prepared history commit after the old turn.
         self.state.retirement_scroll_mode = Some(mode);
@@ -2394,7 +2408,7 @@ impl Page {
             self.dispatch_page_transition(doc, forms, "pagehide");
             self.set_document_visibility(doc, forms, false);
         }
-        self.dispatch_retained_window_event(doc, forms, "unload", |bridge| bridge.begin_unload());
+        self.dispatch_retained_event(doc, forms, "unload", |bridge| bridge.begin_unload());
         self.state.retirement_scroll_mode.unwrap_or(mode)
     }
 
@@ -2502,10 +2516,10 @@ impl Page {
     }
 
     fn dispatch_page_transition(&mut self, doc: &mut Document, forms: &mut Forms, name: &'static str) {
-        self.dispatch_retained_window_event(doc, forms, name, |bridge| bridge.begin_page_transition(name));
+        self.dispatch_retained_event(doc, forms, name, |bridge| bridge.begin_page_transition(name));
     }
 
-    fn dispatch_retained_window_event(
+    fn dispatch_retained_event(
         &mut self,
         doc: &mut Document,
         forms: &mut Forms,
@@ -2520,10 +2534,10 @@ impl Page {
                 return;
             }
         };
-        self.run_retained_window_event(doc, forms, name, token);
+        self.run_retained_event(doc, forms, name, token);
     }
 
-    fn run_retained_window_event(&mut self, doc: &mut Document, forms: &mut Forms, name: &str, token: usize) {
+    fn run_retained_event(&mut self, doc: &mut Document, forms: &mut Forms, name: &str, token: usize) {
         loop {
             let mut bridge = Bridge { doc, forms, state: &mut self.state };
             let callback = match bridge.next_synthetic_callback(token) {
@@ -2562,7 +2576,7 @@ impl Page {
             return Ok(false);
         };
         self.state.beforeunload_dispatching = true;
-        self.run_retained_window_event(doc, forms, "beforeunload", token);
+        self.run_retained_event(doc, forms, "beforeunload", token);
         self.state.beforeunload_dispatching = false;
         Ok(self.state.last_activation.is_some()
             && (Bridge { doc, forms, state: &mut self.state }).beforeunload_prompt_requested(event))
@@ -3335,13 +3349,28 @@ impl Bridge<'_> {
         let available=self.state.retained_limit.checked_sub(occupied).and_then(|n|n.checked_sub(selection_scratch)).ok_or("DOM retained attribute backing allowance exhausted.")?;
         let (replacement,backing)=if slot.is_none()&&value.is_some(){retained_storage::grow(attrs,1,available)?}else{(None,0)};
         if replacement.is_some(){self.state.copies(attrs.len()*size_of::<crate::html::Attribute>())?;}
+        let toggle = if name.html_is("open")
+            && slot.is_some() != value.is_some()
+            && self.doc.is_details(node)
+            && self.state.enabled && self.doc.scripting_enabled && !self.state.retiring
+            && self.state.dom.connected.get(node) == Some(&true)
+        {
+            Some(self.state.prepare_details_toggle(
+                node, slot.is_some(), value.is_some(), available.saturating_sub(backing),
+            )?)
+        } else {
+            None
+        };
         // Spare capacity is retained memory, not copied text. Keep payload
         // work and newly initialized records separate from allocation bytes.
         let payload_work=value.as_ref().map_or(0,|value|value.used_bytes()+slot.map_or_else(||name.bytes(),|slot|attrs[slot].name.bytes()));
         let detached_work=if detached_attr.is_some(){slot.map_or(0,|slot|attrs[slot].value.used_bytes())}else{0};
         let record_work=if slot.is_none()&&value.is_some(){size_of::<crate::html::Attribute>()}else{0};
         let work=payload_work.checked_add(copied_id.as_ref().map_or(0,String::len)).and_then(|bytes|bytes.checked_add(detached_work)).and_then(|bytes|bytes.checked_add(native_bytes)).and_then(|bytes|bytes.checked_add(record_work)).ok_or("Attribute payload work overflow.")?;
-        self.state.replace_storage(old,new_bytes.checked_add(backing).ok_or("Attribute retained backing overflow.")?,work)?;
+        let queue_backing = toggle.as_ref().map_or(0, |task| task.backing);
+        let retained = new_bytes.checked_add(backing).and_then(|bytes| bytes.checked_add(queue_backing))
+            .ok_or("Attribute retained backing overflow.")?;
+        self.state.replace_storage(old, retained, work)?;
         let NodeKind::Element { attrs, id, .. } = &mut self.doc.nodes[node].kind else {
             return Err("Not an element.".into());
         };
@@ -3366,6 +3395,7 @@ impl Bridge<'_> {
         } else if let Some(value) = value {
             attrs.push(crate::html::Attribute { name, value });
         }
+        if let Some(plan) = toggle { self.state.commit_details_toggle(plan); }
         if disabled {
             self.forms.refresh_disabled(self.doc);
         }
@@ -3641,7 +3671,7 @@ impl Bridge<'_> {
             || event == "message" && self.message_port_owner(handle).is_some()
             || self.media_element_receiver(handle) && script_media::event_name(event) || matches!(
             event,
-            "click" | "auxclick" | "input" | "change" | "submit" | "reset" | "invalid" | "keydown" | "keyup" | "focus" | "blur" | "focusin" | "focusout"
+            "click" | "auxclick" | "input" | "change" | "submit" | "reset" | "invalid" | "keydown" | "keyup" | "focus" | "blur" | "focusin" | "focusout" | "toggle"
         ) || event == "DOMContentLoaded" && matches!(handle, DOCUMENT | WINDOW)
             || event == "visibilitychange" && handle == DOCUMENT
             || matches!(event, "load" | "pageshow" | "pagehide" | "beforeunload" | "unload" | "popstate" | "hashchange") && handle == WINDOW
@@ -4522,6 +4552,7 @@ impl Host for Bridge<'_> {
                 else if self.beforeunload_receiver(object) {"BeforeUnloadEvent"}
                 else if self.pop_state_receiver(object) {"PopStateEvent"}
                 else if self.hash_change_receiver(object) {"HashChangeEvent"}
+                else if self.toggle_event_receiver(object) {"ToggleEvent"}
                 else if self.ui_receiver(object) {"UIEvent"}
                 else {"Event"};
             return Some(crate::javascript::NativeAncestry {window,constructor:Some((window,interface))});
@@ -5350,7 +5381,7 @@ impl Host for Bridge<'_> {
         if method==crate::javascript::range_interface::CONTEXTUAL_FRAGMENT {return index==0;}
         if processing_instruction_interface::operation(method).is_some(){return processing_instruction_interface::conversions(method).iter().any(|(i,string)|*i==index&&*string);}
         if index==0&&(self.listener_receiver(object)&&matches!(method,"addEventListener"|"removeEventListener")
-            ||self.event_target_interface(object)&&matches!(method,"Event"|"CustomEvent"|"UIEvent"|"MouseEvent"|"WheelEvent"|"KeyboardEvent"|"FocusEvent"|"SubmitEvent"|"ProgressEvent"|"PageTransitionEvent"|"PopStateEvent"|"HashChangeEvent"|"AnimationEvent"|"ErrorEvent")
+            ||self.event_target_interface(object)&&matches!(method,"Event"|"CustomEvent"|"UIEvent"|"MouseEvent"|"WheelEvent"|"KeyboardEvent"|"FocusEvent"|"SubmitEvent"|"ProgressEvent"|"PageTransitionEvent"|"PopStateEvent"|"HashChangeEvent"|"ToggleEvent"|"AnimationEvent"|"ErrorEvent")
             ||self.event_receiver(object)&&matches!(method,"initEvent"|"initCustomEvent"|"initUIEvent"|"initMouseEvent")){return true;}
         if index==0&&(crate::javascript::control_custom_validity_interface(method).is_some()||matches!(method,script_output_validity_state::SET|script_output_validity_state::FIELD_SET)){return true;}
         if index==0&&method==crate::javascript::DOCUMENT_GET_ELEMENTS_NAME{return true;}
@@ -5593,7 +5624,7 @@ impl Host for Bridge<'_> {
         if script_element_selectors::operation(method).is_some() && self.selector_operation_receiver(object,method) {
             return if self.is_frame_handle(object) {&[]} else {&[(0,true)]};
         }
-        if matches!(method,"Event"|"UIEvent"|"MouseEvent"|"WheelEvent"|"KeyboardEvent"|"FocusEvent"|"SubmitEvent"|"ProgressEvent"|"PageTransitionEvent"|"PopStateEvent"|"HashChangeEvent"|"AnimationEvent"|"ErrorEvent"|"CustomEvent")&&self.event_target_interface(object) {return &[(0,true)];}
+        if matches!(method,"Event"|"UIEvent"|"MouseEvent"|"WheelEvent"|"KeyboardEvent"|"FocusEvent"|"SubmitEvent"|"ProgressEvent"|"PageTransitionEvent"|"PopStateEvent"|"HashChangeEvent"|"ToggleEvent"|"AnimationEvent"|"ErrorEvent"|"CustomEvent")&&self.event_target_interface(object) {return &[(0,true)];}
         if method=="getModifierState"&&self.mouse_receiver(object) || method=="\0KeyboardEvent.getModifierState"&&self.keyboard_receiver(object) {return &[(0,true)];}
         if object==WINDOW && method=="cancelAnimationFrame" {return &[(0,false)];}
         if object == HISTORY && method == "go" { return &[(0, false)]; }
@@ -5936,7 +5967,8 @@ impl Host for Bridge<'_> {
         if self.event_target_interface(object)&&method.starts_with("\0AnimationEvent.") {return Some(object);}
         if self.event_target_interface(object)&&method.starts_with("\0ProgressEvent.") {return Some(object);}
         if self.event_target_interface(object)&&method.starts_with("\0BeforeUnloadEvent.") {return Some(object);}
-        if self.event_target_interface(object)&&(method=="\0PageTransitionEvent.get.persisted" || history_event_getter(method).is_some()) {return Some(object);}
+        if self.event_target_interface(object)&&(method=="\0PageTransitionEvent.get.persisted"
+            || history_event_getter(method).is_some() || script_details_toggle::event_getter(method).is_some()) {return Some(object);}
         if self.event_target_interface(object)&&method.starts_with("\0Media.")
             || self.event_target_interface(object)&&method.starts_with("\0Video.") {return Some(object);}
         if self.media_element_receiver(object)&&matches!(method,"load"|"pause"|"play") {return Some(WINDOW);}
@@ -5944,7 +5976,7 @@ impl Host for Bridge<'_> {
     }
 
     fn unpublished_base_event_owner(&self,object:u32,method:&str,result:u32)->Option<u32> {
-        if !(object==DOCUMENT&&method=="createEvent"||self.event_target_interface(object)&&matches!(method,"Event"|"UIEvent"|"MouseEvent"|"WheelEvent"|"KeyboardEvent"|"FocusEvent"|"SubmitEvent"|"ProgressEvent"|"PageTransitionEvent"|"PopStateEvent"|"HashChangeEvent"|"AnimationEvent"|"ErrorEvent"|"CustomEvent")) {
+        if !(object==DOCUMENT&&method=="createEvent"||self.event_target_interface(object)&&matches!(method,"Event"|"UIEvent"|"MouseEvent"|"WheelEvent"|"KeyboardEvent"|"FocusEvent"|"SubmitEvent"|"ProgressEvent"|"PageTransitionEvent"|"PopStateEvent"|"HashChangeEvent"|"ToggleEvent"|"AnimationEvent"|"ErrorEvent"|"CustomEvent")) {
             return None;
         }
         if self.state.created_events.last().is_none_or(|event|event.handle!=result) {return None;}
@@ -6082,7 +6114,7 @@ impl Host for Bridge<'_> {
             return match method { "setProperty" => 2, "getPropertyValue" | "removeProperty" => 1, _ => 0 };
         }
         if script_element_selectors::operation(method).is_some() && self.selector_operation_receiver(object,method) {return 1;}
-        if matches!(method,"Event"|"UIEvent"|"MouseEvent"|"WheelEvent"|"KeyboardEvent"|"FocusEvent"|"SubmitEvent"|"ProgressEvent"|"PageTransitionEvent"|"PopStateEvent"|"HashChangeEvent"|"AnimationEvent"|"ErrorEvent"|"CustomEvent")&&self.event_target_interface(object) {return 1;}
+        if matches!(method,"Event"|"UIEvent"|"MouseEvent"|"WheelEvent"|"KeyboardEvent"|"FocusEvent"|"SubmitEvent"|"ProgressEvent"|"PageTransitionEvent"|"PopStateEvent"|"HashChangeEvent"|"ToggleEvent"|"AnimationEvent"|"ErrorEvent"|"CustomEvent")&&self.event_target_interface(object) {return 1;}
         if method=="getModifierState"&&self.mouse_receiver(object) || method=="\0KeyboardEvent.getModifierState"&&self.keyboard_receiver(object) {return 1;}
         if object==WINDOW && matches!(method,"requestAnimationFrame"|"cancelAnimationFrame") {return 1;}
         if method=="dispatchEvent"&&self.dispatch_receiver(object){return 1;}
@@ -6470,7 +6502,7 @@ impl Host for Bridge<'_> {
         if matches!(method,"load"|"pause")&&self.media_interface_receiver(object)&&!self.media_element_receiver(object) {
             return Err(("NotSupportedError","This media element has no implemented player binding.".into()));
         }
-        if matches!(method,"Event"|"UIEvent"|"MouseEvent"|"WheelEvent"|"KeyboardEvent"|"FocusEvent"|"SubmitEvent"|"ProgressEvent"|"PageTransitionEvent"|"PopStateEvent"|"HashChangeEvent"|"AnimationEvent"|"ErrorEvent"|"CustomEvent")&&self.event_target_interface(object) {
+        if matches!(method,"Event"|"UIEvent"|"MouseEvent"|"WheelEvent"|"KeyboardEvent"|"FocusEvent"|"SubmitEvent"|"ProgressEvent"|"PageTransitionEvent"|"PopStateEvent"|"HashChangeEvent"|"ToggleEvent"|"AnimationEvent"|"ErrorEvent"|"CustomEvent")&&self.event_target_interface(object) {
             if !self.state.enabled||!self.doc.scripting_enabled {return Err(("InvalidStateError","Event construction is disabled.".into()));}
             if args.get(1).is_some_and(|value|!matches!(value,Value::Undefined|Value::Null|Value::Object(_)|Value::Function(_)|Value::Host(_))) {
                 return Err(("TypeError",format!("{method}Init requires an object, null or undefined.")));
@@ -6489,6 +6521,9 @@ impl Host for Bridge<'_> {
         if method.starts_with("\0WheelEvent.")&&!self.wheel_receiver(object) {return Err(("TypeError","WheelEvent operation requires a genuine WheelEvent.".into()));}
         if method.starts_with("\0ErrorEvent.")&&!self.error_event_receiver(object) {return Err(("TypeError","ErrorEvent operation requires a genuine ErrorEvent.".into()));}
         if method.starts_with("\0AnimationEvent.")&&!self.animation_receiver(object) {return Err(("TypeError","AnimationEvent operation requires a genuine AnimationEvent.".into()));}
+        if script_details_toggle::event_getter(method).is_some() && !self.toggle_event_receiver(object) {
+            return Err(("TypeError", "ToggleEvent getter requires a genuine receiver.".into()));
+        }
         if let Some((hash, _)) = history_event_getter(method) {
             if !self.history_event_getter_receiver(object, hash) {
                 return Err(("TypeError", "History event getter requires a genuine receiver.".into()));
@@ -7214,6 +7249,9 @@ impl Host for Bridge<'_> {
         if self.event_target_interface(object)&&method.starts_with("\0ProgressEvent.") {return self.progress_receiver(receiver);}
         if self.event_target_interface(object)&&method.starts_with("\0BeforeUnloadEvent.") {return self.beforeunload_receiver(receiver);}
         if self.event_target_interface(object)&&method=="\0PageTransitionEvent.get.persisted" {return self.page_transition_receiver(receiver);}
+        if script_details_toggle::event_getter(method).is_some() && self.event_target_interface(object) {
+            return self.toggle_event_receiver(receiver);
+        }
         if let Some((hash, _)) = history_event_getter(method).filter(|_| self.event_target_interface(object)) {
             return self.history_event_getter_receiver(receiver, hash);
         }
@@ -7582,6 +7620,9 @@ impl Host for Bridge<'_> {
         if method=="PageTransitionEvent"&&self.event_target_interface(object) {return Some((1,&["bubbles","cancelable","composed","persisted"]));}
         if method=="PopStateEvent"&&self.event_target_interface(object) {return Some((1,&["bubbles","cancelable","composed","hasUAVisualTransition","state"]));}
         if method=="HashChangeEvent"&&self.event_target_interface(object) {return Some((1,&["bubbles","cancelable","composed","newURL","oldURL"]));}
+        if method=="ToggleEvent"&&self.event_target_interface(object) {
+            return Some((1,&["bubbles","cancelable","composed","newState","oldState","source"]));
+        }
         if method=="ProgressEvent"&&self.event_target_interface(object) {return Some((1,&["bubbles","cancelable","composed","lengthComputable","loaded","total"]));}
         if method=="KeyboardEvent"&&self.event_target_interface(object) {return Some((1,&[
             "bubbles","cancelable","composed","detail","view",
@@ -7619,6 +7660,7 @@ impl Host for Bridge<'_> {
         if method=="ErrorEvent"&&self.event_target_interface(object) {return match member{"message"|"filename"=>Some(true),"lineno"|"colno"=>Some(false),_=>None};}
         if method=="AnimationEvent"&&self.event_target_interface(object) {return match member {"animationName"|"pseudoElement"=>Some(true),"elapsedTime"=>Some(false),_=>None};}
         if method=="HashChangeEvent"&&self.event_target_interface(object)&&matches!(member,"oldURL"|"newURL"){return Some(true);}
+        if method=="ToggleEvent"&&self.event_target_interface(object)&&matches!(member,"oldState"|"newState"){return Some(true);}
         if method=="ProgressEvent"&&self.event_target_interface(object)&&matches!(member,"loaded"|"total"){return Some(false);}
         if method=="KeyboardEvent"&&self.event_target_interface(object) {
             if matches!(member,"key"|"code") {return Some(true);}
@@ -7650,6 +7692,7 @@ impl Host for Bridge<'_> {
         }
         if method=="FocusEvent"&&self.event_target_interface(object)&&member=="relatedTarget" {self.mouse_target_argument(object,Some(value))?;}
         if method=="SubmitEvent"&&self.event_target_interface(object)&&member=="submitter" {self.submit_event_argument(object,Some(value))?;}
+        if method=="ToggleEvent"&&self.event_target_interface(object)&&member=="source" {self.toggle_event_source(object,Some(value))?;}
         if matches!(method,"MouseEvent"|"WheelEvent")&&self.event_target_interface(object) {
             if member=="relatedTarget" {self.mouse_target_argument(object,Some(value))?;}
             if matches!(member,"screenX"|"screenY"|"clientX"|"clientY")
@@ -7687,6 +7730,7 @@ impl Host for Bridge<'_> {
         if method=="PageTransitionEvent"&&self.event_target_interface(object) {return self.construct_page_transition_event(object,args,fields);}
         if method=="PopStateEvent"&&self.event_target_interface(object) {return self.construct_pop_state_event(object,args,fields);}
         if method=="HashChangeEvent"&&self.event_target_interface(object) {return self.construct_hash_change_event(object,args,fields);}
+        if method=="ToggleEvent"&&self.event_target_interface(object) {return self.construct_toggle_event(object,args,fields);}
         if method=="ProgressEvent"&&self.event_target_interface(object) {return self.construct_progress_event(object,args,fields);}
         if matches!(method, "addEventListener" | "removeEventListener") {
             self.state.work(1)?;
@@ -7770,7 +7814,7 @@ impl Host for Bridge<'_> {
                 ("clientInformation", true), ("location", true), ("performance", true),
                 ("onclick", true), ("onauxclick", true), ("oninput", true), ("onchange", true), ("onsubmit", true),
                 ("onreset", true), ("oninvalid", true), ("onload", true), ("onpageshow", true), ("onpagehide", true), ("onunload", true), ("onbeforeunload", true), ("onpopstate", true), ("onhashchange", true), ("onkeydown", true), ("onkeyup", true),
-                ("onfocus",true),("onblur",true)]);
+                ("onfocus",true),("onblur",true),("ontoggle",true)]);
         }
         if self.frame_context(window).is_none() { return Err("Unknown Window key receiver.".into()); }
         self.frame_window_access(Some(WINDOW), window)?;
@@ -9534,6 +9578,7 @@ impl Host for Bridge<'_> {
             return Ok(Value::Undefined);
         }
         if let Some((_, name)) = history_event_getter(method) { return self.get(object, name); }
+        if let Some(name) = script_details_toggle::event_getter(method) { return self.get(object, name); }
         if let Some(property)=method.strip_prefix("\0MouseEvent.get.") {return self.get(object,property);}
         if let Some(property)=method.strip_prefix("\0CustomEvent.get.") {return self.get(object,property);}
         if let Some(property)=method.strip_prefix("\0UIEvent.get.") {return self.get(object,property);}
@@ -9923,7 +9968,7 @@ fn history_event_getter(method: &str) -> Option<(bool, &'static str)> {
 fn handler_event(property: &str) -> Option<&str> {
     match property {
         "onclick" | "onauxclick" | "oninput" | "onchange" | "onsubmit" | "onreset" | "oninvalid" | "onload" | "onkeydown"
-        | "onkeyup" | "onerror" | "onfocus" | "onblur" | "onpageshow" | "onpagehide" | "onunload" | "onbeforeunload" | "onpopstate" | "onhashchange" => Some(&property[2..]),
+        | "onkeyup" | "onerror" | "onfocus" | "onblur" | "onpageshow" | "onpagehide" | "onunload" | "onbeforeunload" | "onpopstate" | "onhashchange" | "ontoggle" => Some(&property[2..]),
         _ => None,
     }
 }
@@ -12762,6 +12807,8 @@ mod ol_reversed_tests;
 mod script_ol_reversed;
 #[path = "script_details_open.rs"]
 mod script_details_open;
+#[path = "script_details_toggle.rs"]
+mod script_details_toggle;
 
 #[cfg(test)]
 #[path="script_ol_start_tests.rs"]

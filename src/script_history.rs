@@ -146,7 +146,7 @@ impl Page {
                     self.state.error("hashchange", &error);
                 }
             }
-            self.dispatch_retained_window_event(doc, forms, "popstate", |bridge| bridge.begin_native_pop_state());
+            self.dispatch_retained_event(doc, forms, "popstate", |bridge| bridge.begin_native_pop_state());
         }
         Outcome {
             layout_changed: std::mem::take(&mut self.state.changed),
@@ -205,7 +205,7 @@ impl Page {
         }
         self.begin_job();
         let before = self.state.errors;
-        self.dispatch_retained_window_event(doc, forms, "hashchange", |bridge| {
+        self.dispatch_retained_event(doc, forms, "hashchange", |bridge| {
             bridge.begin_native_hash_change(&task.old_url, &task.new_url)
         });
         self.state.retained -= task.retained_bytes();

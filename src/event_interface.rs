@@ -16,6 +16,14 @@ impl Runtime {
         ])
     }
 
+    pub(crate) fn define_toggle_event_interface(&mut self, window: u32) -> Result<(), String> {
+        self.define_deferred_event_subclass(window, "ToggleEvent", &[
+            ("oldState", "\0ToggleEvent.get.oldState", None),
+            ("newState", "\0ToggleEvent.get.newState", None),
+            ("source", "\0ToggleEvent.get.source", None),
+        ])
+    }
+
     pub(crate) fn define_history_event_interfaces(&mut self, window: u32) -> Result<(), String> {
         self.define_deferred_event_subclass(window, "PopStateEvent", &[
             ("state", "\0PopStateEvent.get.state", None),
