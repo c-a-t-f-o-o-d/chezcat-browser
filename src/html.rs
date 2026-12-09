@@ -154,6 +154,8 @@ pub struct Document {
     /// Host control focus; disconnected targets can be retired by native topology rebuilds.
     pub(crate) native_focus: NativeNode,
     pub(crate) native_hover: NativeNode,
+    /// The element selected by fragment navigation for this document.
+    pub(crate) fragment_target: NativeNode,
     pub title: String,
     /// The committed resource's MIME essence. Synthetic text/image viewers
     /// retain the source type; plain parser callers create HTML documents.
@@ -577,6 +579,7 @@ fn parse_internal_with_svg(
         parser_async_scripts: None,
             native_focus: crate::html::NativeNode::default(),
             native_hover: crate::html::NativeNode::default(),
+            fragment_target: crate::html::NativeNode::default(),
         nodes: vec![Node {
             kind: NodeKind::Element {expanded_name:Vec::new(),
                 tag: context.unwrap_or("#document").into(),

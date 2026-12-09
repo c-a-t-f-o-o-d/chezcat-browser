@@ -36,13 +36,34 @@ pub(crate) struct PageTurn<'a> {
 }
 
 impl PageTurn<'_> {
-    pub(crate) fn reveal_fragment(
-        self, fragment: &str, check: impl Fn() -> Result<(), String>,
+    pub(super) fn set_fragment_target(&mut self, target: Option<usize>) -> bool {
+        if self.document.fragment_target.get() == target { return false; }
+        self.document.fragment_target.set(target);
+        if let Some(page) = self.scripting { page.invalidate_geometry(); }
+        true
+    }
+
+    pub(super) fn select_fragment_target(
+        &mut self, fragment: Option<&str>, check: impl Fn() -> Result<(), String>,
     ) -> Result<(IndicatedPart, bool), String> {
-        let target = navigation::indicated_part(self.document, fragment, &check)?;
-        let IndicatedPart::Element(node) = target else { return Ok((target, false)) };
+        let target = fragment.map_or(Ok(IndicatedPart::Missing), |fragment| {
+            navigation::indicated_part(self.document, fragment, &check)
+        })?;
+        check()?;
+        let target_changed = self.set_fragment_target(match target {
+            IndicatedPart::Element(node) => Some(node),
+            IndicatedPart::Top | IndicatedPart::Missing => None,
+        });
+        Ok((target, target_changed))
+    }
+
+    pub(crate) fn reveal_fragment(
+        mut self, fragment: Option<&str>, check: impl Fn() -> Result<(), String>,
+    ) -> Result<(IndicatedPart, bool), String> {
+        let (target, target_changed) = self.select_fragment_target(fragment, &check)?;
+        let IndicatedPart::Element(node) = target else { return Ok((target, target_changed)) };
         let ancestors = self.document.hidden_until_found_ancestors(node, &check)?;
-        if ancestors.is_empty() { return Ok((target, false)); }
+        if ancestors.is_empty() { return Ok((target, target_changed)); }
         let changed = if let Some(page) = self.scripting {
             page.reveal_hidden_ancestors(self.document, self.forms, &ancestors, &check)?
         } else {
@@ -52,7 +73,7 @@ impl PageTurn<'_> {
             }
             true
         };
-        Ok((target, changed))
+        Ok((target, target_changed || changed))
     }
 
     pub(super) fn install(self, next: PageDocument) {

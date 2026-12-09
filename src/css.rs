@@ -627,6 +627,7 @@ struct Compound {
     focus:bool,
     focus_within:bool,
     hover:bool,
+    target: bool,
     disabled: bool,
     negations: Vec<Vec<Selector>>,
     groups: Vec<Vec<Selector>>,
@@ -2487,6 +2488,7 @@ fn parse_selector_at_depth(source: &str, depth: usize, state: &mut selector_grou
             focus:false,
             focus_within:false,
             hover:false,
+            target: false,
             disabled: false,
             negations: Vec::new(),
             groups: Vec::new(),
@@ -2585,6 +2587,8 @@ fn parse_selector_at_depth(source: &str, depth: usize, state: &mut selector_grou
                         part.structural.push(structural::parse(name,source,&mut position,&mut state.refused)?);specificity.1+=1;
                     } else if name.eq_ignore_ascii_case("root") {
                         part.root=true;specificity.1+=1;
+                    } else if name.eq_ignore_ascii_case("target") {
+                        part.target=true;specificity.1+=1;
                     } else if name.eq_ignore_ascii_case("hover") {
                         part.hover=true;specificity.1+=1;
                     } else if name.eq_ignore_ascii_case("focus") {
@@ -3039,6 +3043,9 @@ fn matches_selector(
                     return false;
                 }
             }
+        }
+        if compound.target && context.doc.fragment_target.get() != Some(node) {
+            return false;
         }
         if compound.hover && !context.interaction_matches(context.doc.native_hover.get(),node,true,budget){return false;}
         if compound.focus {if !context.focus_matches(node,false,budget){return false;}}

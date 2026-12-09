@@ -794,7 +794,12 @@ mod native_history_tests {
         assert_eq!(app.document.attr(node(&app, "target"), "hidden"), None);
         assert_eq!(app.document.attr(node(&app, "parent"), "hidden"), None);
         assert!(app.document.attr(node(&app, "always-hidden"), "hidden").is_some());
+        assert_eq!(app.document.fragment_target.get(), Some(node(&app, "target")));
         assert!(app.scroll > 1200);
+        app.navigate_location(base, true);
+        assert_eq!(app.document.fragment_target.get(), None);
+        app.history_move(-1);
+        assert_eq!(app.document.fragment_target.get(), Some(node(&app, "target")));
     }
 
     #[test]
@@ -863,6 +868,7 @@ document.addEventListener('beforematch',function(e){
             <section id='outer' hidden='UNTIL-FOUND'><div id='inner' hidden='until-found'>
             <p id='target'>Reveal this</p></div></section>
             <section id='kept' hidden='until-found'><p id='blocked' hidden='until-found'>Keep hidden</p></section>
+            <style>p { color: rgb(16, 30, 45); } p:target { color: rgb(80, 120, 160); }</style>
             <div style='height:1000px'></div>";
         let mut loaded = loader::local_with_options(&Location::home(), app.load_options()).unwrap();
         loaded.location = base.clone();
@@ -884,6 +890,9 @@ document.addEventListener('beforematch',function(e){
     document.title+=' inner';
     target.removeAttribute('id');
     decoy.id='target';
+    if (document.querySelector('p:target')!==target || !target.matches(':target') || decoy.matches(':target')) {
+      document.title='target changed with id'; return;
+    }
   } else if (e.target===outer && !inner.hasAttribute('hidden') && outer.hasAttribute('hidden')) {
     document.title+=' outer';
   } else if (e.target.id==='blocked') {
@@ -911,6 +920,51 @@ document.addEventListener('beforematch',function(e){
         assert_eq!(app.document.title, "Reveal inner outer blocked");
         assert_eq!(app.scroll, scroll);
         assert_eq!(app.native_page_origin(), Some(owner));
+
+        let inspect = |app: &mut App, source: &str| {
+            let command = page_worker::InspectorCommand::Evaluate(source.into());
+            app.try_native_page_command(Command::Inspector(owner, command)).map_err(|(reason, _)| reason).unwrap();
+        };
+        inspect(&mut app, r#"
+          try {
+            const blocked=document.getElementById('blocked');
+            const selected=document.querySelector(':target')===blocked;
+            const targetColor=getComputedStyle(blocked).color;
+            const decoyColor=getComputedStyle(document.getElementById('target')).color;
+            if (!selected || targetColor!=='rgb(80, 120, 160)' || decoyColor!=='rgb(16, 30, 45)') {
+              throw 'selection and colors '+selected+' '+targetColor+' '+decoyColor;
+            }
+            const inert=document.implementation.createHTMLDocument('isolated');
+            const inertChild=inert.createElement('p');
+            inertChild.id='blocked';
+            inert.body.appendChild(inertChild);
+            if (inert.querySelector(':target')!==null || inertChild.matches(':target')) throw 'inert target alias';
+            document.title='Target verified';
+          } catch (error) {
+            document.title='Target check failed: '+error;
+          }
+        "#);
+        settle(&mut app, &wake, |app| app.document.title.starts_with("Target "));
+        assert_eq!(app.document.title, "Target verified");
+        let top = navigation::resolve("#", &base).unwrap();
+        app.navigate_location(top.clone(), true);
+        settle(&mut app, &wake, |app| app.location == top && app.scroll == 0);
+        inspect(&mut app, r#"
+          if (document.querySelector(':target')!==null ||
+              document.getElementById('blocked').matches(':target')) throw 'top did not clear target';
+          document.title='Target cleared';
+        "#);
+        settle(&mut app, &wake, |app| app.document.title == "Target cleared");
+
+        app.history_move(-1);
+        settle(&mut app, &wake, |app| app.location.fragment.as_deref() == Some("blocked"));
+        inspect(&mut app, r#"
+          if (document.querySelector(':target')!==document.getElementById('blocked')) throw 'traversal target';
+          history.pushState(null,'','#target');
+          if (document.querySelector(':target')!==document.getElementById('blocked')) throw 'URL-only update changed target';
+          document.title='Traversal target verified';
+        "#);
+        settle(&mut app, &wake, |app| app.document.title == "Traversal target verified");
     }
 
     #[test]
