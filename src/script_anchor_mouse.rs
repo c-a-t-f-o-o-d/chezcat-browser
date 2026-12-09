@@ -1,5 +1,4 @@
-//! Native anchor release input only. Created events remain untrusted records;
-//! this payload exists only during one genuine trusted dispatch slot.
+//! Trusted native mouse dispatch payload. Created events remain untrusted.
 use super::*;
 
 /// Actual host input in CSS viewport coordinates. The App validates rendering
@@ -15,6 +14,12 @@ pub struct AnchorMouseInput {
     pub client_y: f64,
     pub screen_x: f64,
     pub screen_y: f64,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct NativeMouseEvent {
+    pub(crate) input: AnchorMouseInput,
+    pub(crate) detail: u8,
 }
 
 impl Page {
@@ -57,7 +62,8 @@ impl Page {
         }
         self.notify_user_activation();
         let event=if input.button==0 {"click"} else {"auxclick"};
-        let (prevented,complete)=self.dispatch_composed_status(doc,forms,node_handle(target),event,true,true,true,Some(input),None,None);
+        let (prevented,complete)=self.dispatch_composed_status(doc,forms,node_handle(target),event,true,true,true,
+            Some(NativeMouseEvent { input, detail: 1 }),None,None);
         Outcome {
             prevented:prevented || !complete || self.state.host_work==0 || self.state.copy_work==0,
             layout_changed:std::mem::take(&mut self.state.changed),
@@ -68,9 +74,9 @@ impl Page {
 
 impl Bridge<'_> {
     pub(super) fn trusted_mouse_get(&self,object:u32,property:&str)->Option<Result<Value,String>> {
-        let input=self.state.event.as_ref().filter(|event|event.handle==object)?.mouse.as_ref()?;
+        let NativeMouseEvent { input, detail } = self.state.event.as_ref().filter(|event|event.handle==object)?.mouse?;
         let value=match property {
-            "view"=>Value::Host(WINDOW),"detail"=>Value::Number(1.0),
+            "view"=>Value::Host(WINDOW),"detail"=>Value::Number(f64::from(detail)),
             "which"=>Value::Number(f64::from(input.button)+1.0),
             "screenX"=>Value::Number(input.screen_x),"screenY"=>Value::Number(input.screen_y),
             "clientX"|"x"=>Value::Number(input.client_x),"clientY"|"y"=>Value::Number(input.client_y),
@@ -88,7 +94,7 @@ impl Bridge<'_> {
         Some(Ok(value))
     }
     pub(super) fn trusted_mouse_call(&mut self,object:u32,method:&str,args:&[Value])->Option<Result<Value,String>> {
-        let input=self.state.event.as_ref().filter(|event|event.handle==object)?.mouse?;
+        let input=self.state.event.as_ref().filter(|event|event.handle==object)?.mouse?.input;
         match method {
             "initMouseEvent"=>Some(self.validate_created_event_call(object,method,args)
                 .map_err(|(_,message)|message).map(|()|Value::Undefined)),

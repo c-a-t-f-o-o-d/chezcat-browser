@@ -296,17 +296,40 @@ impl Document {
         self.is_details(node) && self.attr(node, "open").is_none()
     }
 
+    pub(crate) fn is_summary(&self, node: usize) -> bool {
+        self.nodes.get(node).is_some_and(|entry| {
+            entry.namespace == Namespace::Html
+                && matches!(&entry.kind, NodeKind::Element { tag, .. } if tag == "summary")
+        })
+    }
+
     pub(crate) fn first_details_summary_slot(
         &self, node: usize, mut check: impl FnMut() -> Result<(), String>,
     ) -> Result<Option<usize>, String> {
         for (slot, &child) in self.nodes[node].children.iter().enumerate() {
             check()?;
-            if self.nodes.get(child).is_some_and(|entry| {
-                entry.namespace == Namespace::Html
-                    && matches!(&entry.kind, NodeKind::Element { tag, .. } if tag == "summary")
-            }) {
-                return Ok(Some(slot));
+            if self.is_summary(child) { return Ok(Some(slot)); }
+        }
+        Ok(None)
+    }
+
+    pub(crate) fn disclosure_activation_target(
+        &self, target: usize, check: impl Fn() -> Result<(), String>,
+    ) -> Result<Option<(usize, usize)>, String> {
+        let Some(path) = self.fragment_parent_path(target, &check)? else { return Ok(None); };
+        let mut child = target;
+        for (parent, _) in path.into_iter().rev() {
+            check()?;
+            if self.is_summary(child) {
+                if self.is_details(parent)
+                    && self.first_details_summary_slot(parent, &check)?
+                        .map(|slot| self.nodes[parent].children[slot]) == Some(child)
+                {
+                    return Ok(Some((child, parent)));
+                }
+                return Ok(None);
             }
+            child = parent;
         }
         Ok(None)
     }
@@ -360,6 +383,19 @@ impl Document {
         self.nodes.get(node).is_some_and(|entry| entry.namespace == Namespace::Html)
             && self.dom_attr(node, "hidden").and_then(|value| value.scalar().ok())
                 .is_some_and(|value| value.eq_ignore_ascii_case("until-found"))
+    }
+
+    pub(crate) fn toggle_details_from_summary(&mut self, node: usize) -> Result<(), String> {
+        if self.is_closed_details(node) {
+            self.open_closed_details(node)
+        } else {
+            if self.is_details(node) {
+                if let NodeKind::Element { attrs, .. } = &mut self.nodes[node].kind {
+                    attrs.retain(|attr| !attr.name.html_is("open"));
+                }
+            }
+            Ok(())
+        }
     }
 
     pub(crate) fn remove_hidden_until_found(&mut self, node: usize) {

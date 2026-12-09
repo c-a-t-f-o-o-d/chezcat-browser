@@ -154,6 +154,7 @@ mod script_focus_events;
 #[path = "script_anchor_url.rs"]
 mod script_anchor_url;
 pub use script_anchor_mouse::AnchorMouseInput;
+pub(crate) use script_anchor_mouse::NativeMouseEvent;
 #[path = "script_dispatch.rs"]
 mod script_dispatch;
 #[path = "script_ranges.rs"]
@@ -422,7 +423,7 @@ struct Event {
     phase: u8,
     passive: bool,
     keyboard: Option<KeyboardInput>,
-    mouse: Option<AnchorMouseInput>,
+    mouse: Option<NativeMouseEvent>,
     focus: Option<Option<u32>>,
     submitter: Option<Option<u32>>,
     timestamp: f64,
@@ -2465,6 +2466,41 @@ impl Page {
         Ok(std::mem::take(&mut self.state.changed))
     }
 
+    pub(crate) fn activate_disclosure_summary(
+        &mut self, doc: &mut Document, forms: &mut Forms, target: usize, mouse: NativeMouseEvent,
+    ) -> Outcome {
+        if self.state.retiring || self.has_navigation_request() || self.runtime.invocation_failed_fatally() {
+            return Outcome::default();
+        }
+        let before = self.state.errors;
+        let result = (|| -> Result<bool, String> {
+            let Some((summary, _)) = doc.disclosure_activation_target(target, || {
+                if self.execution_interrupted() { Err("Summary activation was interrupted.".into()) } else { Ok(()) }
+            })? else { return Ok(false); };
+            if self.state.enabled && doc.scripting_enabled {
+                let (prevented, complete) = self.dispatch_composed_status(
+                    doc, forms, node_handle(target), "click", true, true, true, Some(mouse), None, None,
+                );
+                if prevented || !complete || self.has_navigation_request() { return Ok(true); }
+            }
+            let Some((_, details)) = doc.disclosure_activation_target(summary, || {
+                if self.execution_interrupted() { Err("Summary activation was interrupted.".into()) } else { Ok(()) }
+            })?.filter(|(node, _)| *node == summary) else { return Ok(false); };
+            let value = doc.is_closed_details(details).then(String::new);
+            (Bridge { doc, forms, state: &mut self.state }).attribute(details, "open", value)?;
+            Ok(false)
+        })();
+        let prevented = result.unwrap_or_else(|error| {
+            self.state.error("Summary activation", &error);
+            true
+        });
+        Outcome {
+            prevented,
+            layout_changed: std::mem::take(&mut self.state.changed),
+            errors: self.state.errors.saturating_sub(before),
+        }
+    }
+
     fn dispatch_page_transition(&mut self, doc: &mut Document, forms: &mut Forms, name: &'static str) {
         self.dispatch_retained_window_event(doc, forms, name, |bridge| bridge.begin_page_transition(name));
     }
@@ -2718,7 +2754,7 @@ impl Page {
     fn dispatch_composed_status(
         &mut self, doc: &mut Document, forms: &mut Forms, target: u32,
         event: &str, cancelable: bool, bubbles: bool, composed: bool,
-        mouse: Option<AnchorMouseInput>,
+        mouse: Option<NativeMouseEvent>,
         focus: Option<Option<u32>>,
         submitter: Option<u32>,
     ) -> (bool, bool) {
@@ -4034,6 +4070,7 @@ impl Bridge<'_> {
         if self.select_required_member(object,property){return true;}
         if self.option_default_selected_member(object,property){return true;}
         if self.optgroup_disabled_member(object,property){return true;}
+        if self.details_open_member(object,property){return true;}
         if self.ol_reversed_member(object,property){return true;}
         if self.dl_compact_member(object,property){return true;}
         if self.paragraph_align_member(object,property){return true;}
@@ -4349,6 +4386,7 @@ impl Host for Bridge<'_> {
         if self.select_required_member(target,property){return Some("required");}
         if self.option_default_selected_member(target,property){return Some("selected");}
         if self.optgroup_disabled_member(target,property){return Some("disabled");}
+        if self.details_open_member(target,property){return Some("open");}
         if self.ol_reversed_member(target,property){return Some("reversed");}
         if self.dl_compact_member(target,property){return Some("compact");}
         if self.paragraph_align_member(target,property){return Some("align");}
@@ -4676,6 +4714,7 @@ impl Host for Bridge<'_> {
         if self.select_required_member(object,property){return false;}
         if self.option_default_selected_member(object,property){return false;}
         if self.optgroup_disabled_member(object,property){return false;}
+        if self.details_open_member(object,property){return false;}
         if self.ol_reversed_member(object,property){return false;}
         if self.dl_compact_member(object,property){return false;}
         if self.paragraph_align_member(object,property){return false;}
@@ -4928,6 +4967,7 @@ impl Host for Bridge<'_> {
         if self.select_required_member(object,property){return false;}
         if self.option_default_selected_member(object,property){return false;}
         if self.optgroup_disabled_member(object,property){return false;}
+        if self.details_open_member(object,property){return false;}
         if self.ol_reversed_member(object,property){return false;}
         if self.dl_compact_member(object,property){return false;}
         if self.paragraph_align_member(object,property){return false;}
@@ -5073,6 +5113,7 @@ impl Host for Bridge<'_> {
         if self.select_required_member(object,property){return false;}
         if self.option_default_selected_member(object,property){return false;}
         if self.optgroup_disabled_member(object,property){return false;}
+        if self.details_open_member(object,property){return false;}
         if self.ol_reversed_member(object,property){return false;}
         if self.dl_compact_member(object,property){return false;}
         if self.paragraph_align_member(object,property){return true;}
@@ -5230,6 +5271,7 @@ impl Host for Bridge<'_> {
         if method==script_select_required::SET&&self.select_required_receiver(object){return Some("required");}
         if method==script_option_default_selected::SET&&self.option_default_selected_receiver(object){return Some("defaultSelected");}
         if method==script_optgroup_disabled::SET&&self.optgroup_disabled_receiver(object){return Some("disabled");}
+        if method==script_details_open::SET&&self.details_open_receiver(object){return Some("open");}
         if method==script_ol_reversed::SET&&self.ol_reversed_receiver(object){return Some("reversed");}
         if method==script_dl_compact::SET&&self.dl_compact_receiver(object){return Some("compact");}
         if method==script_paragraph_align::SET&&self.paragraph_align_receiver(object){return Some("align");}
@@ -5435,6 +5477,7 @@ impl Host for Bridge<'_> {
         if self.select_required_member(object,property){return false;}
         if self.option_default_selected_member(object,property){return false;}
         if self.optgroup_disabled_member(object,property){return false;}
+        if self.details_open_member(object,property){return false;}
         if self.ol_reversed_member(object,property){return false;}
         if self.dl_compact_member(object,property){return false;}
         if self.paragraph_align_member(object,property){return true;}
@@ -5823,6 +5866,7 @@ impl Host for Bridge<'_> {
         if script_select_required::operation(method)&&self.event_target_interface(object){return Some(object);}
         if script_option_default_selected::operation(method)&&self.event_target_interface(object){return Some(object);}
         if script_optgroup_disabled::operation(method)&&self.event_target_interface(object){return Some(object);}
+        if script_details_open::operation(method)&&self.event_target_interface(object){return Some(object);}
         if script_ol_reversed::operation(method)&&self.event_target_interface(object){return Some(object);}
         if script_dl_compact::operation(method)&&self.event_target_interface(object){return Some(object);}
         if script_paragraph_align::operation(method)&&self.event_target_interface(object){return Some(object);}
@@ -6316,6 +6360,7 @@ impl Host for Bridge<'_> {
         if script_select_required::operation(method){return self.validate_select_required(object);}
         if script_option_default_selected::operation(method){return self.validate_option_default_selected(object);}
         if script_optgroup_disabled::operation(method){return self.validate_optgroup_disabled(object);}
+        if script_details_open::operation(method){return self.validate_details_open(object);}
         if script_ol_reversed::operation(method){return self.validate_ol_reversed(object);}
         if script_dl_compact::operation(method){return self.validate_dl_compact(object);}
         if script_paragraph_align::operation(method){return self.validate_paragraph_align(object);}
@@ -6690,6 +6735,7 @@ impl Host for Bridge<'_> {
         if self.select_required_member(object,property){return self.validate_select_required(object);}
         if self.option_default_selected_member(object,property){return self.validate_option_default_selected(object);}
         if self.optgroup_disabled_member(object,property){return self.validate_optgroup_disabled(object);}
+        if self.details_open_member(object,property){return self.validate_details_open(object);}
         if self.ol_reversed_member(object,property){return self.validate_ol_reversed(object);}
         if self.dl_compact_member(object,property){return self.validate_dl_compact(object);}
         if self.paragraph_align_member(object,property){return self.validate_paragraph_align(object);}
@@ -7055,6 +7101,7 @@ impl Host for Bridge<'_> {
         if script_select_required::operation(method){return self.event_target_interface(object)&&self.select_required_receiver(receiver);}
         if script_option_default_selected::operation(method){return self.event_target_interface(object)&&self.option_default_selected_receiver(receiver);}
         if script_optgroup_disabled::operation(method){return self.event_target_interface(object)&&self.optgroup_disabled_receiver(receiver);}
+        if script_details_open::operation(method){return self.event_target_interface(object)&&self.details_open_receiver(receiver);}
         if script_ol_reversed::operation(method){return self.event_target_interface(object)&&self.ol_reversed_receiver(receiver);}
         if script_dl_compact::operation(method){return self.event_target_interface(object)&&self.dl_compact_receiver(receiver);}
         if script_paragraph_align::operation(method){return self.event_target_interface(object)&&self.paragraph_align_receiver(receiver);}
@@ -8144,6 +8191,7 @@ impl Host for Bridge<'_> {
         if self.select_required_member(object,property){return self.select_required_get(object);}
         if self.option_default_selected_member(object,property){return self.option_default_selected_get(object);}
         if self.optgroup_disabled_member(object,property){return self.optgroup_disabled_get(object);}
+        if self.details_open_member(object,property){return self.details_open_get(object);}
         if self.ol_reversed_member(object,property){return self.ol_reversed_get(object);}
         if self.dl_compact_member(object,property){return self.dl_compact_get(object);}
         if self.paragraph_align_member(object,property){return self.paragraph_align_get(object);}
@@ -8686,6 +8734,7 @@ impl Host for Bridge<'_> {
         if self.select_required_member(object,property){return self.select_required_set(object,&value);}
         if self.option_default_selected_member(object,property){return self.option_default_selected_set(object,&value);}
         if self.optgroup_disabled_member(object,property){return self.optgroup_disabled_set(object,&value);}
+        if self.details_open_member(object,property){return self.details_open_set(object,&value);}
         if self.ol_reversed_member(object,property){return self.ol_reversed_set(object,&value);}
         if self.dl_compact_member(object,property){return self.dl_compact_set(object,&value);}
         if self.paragraph_align_member(object,property){return self.paragraph_align_set(object,&value);}
@@ -9234,6 +9283,7 @@ impl Host for Bridge<'_> {
         if method==script_select_required::SET{return Err("Select required setters require the native conversion transaction.".into());}
         if method==script_option_default_selected::SET{return Err("Option defaultSelected setters require the native conversion transaction.".into());}
         if method==script_optgroup_disabled::SET{return Err("OptGroup disabled setters require the native conversion transaction.".into());}
+        if method==script_details_open::SET{return Err("Details open setters require the native conversion transaction.".into());}
         if method==script_ol_reversed::SET{return Err("OL reversed setters require the native conversion transaction.".into());}
         if method==script_dl_compact::SET{return Err("DL compact setters require the native conversion transaction.".into());}
         if method==script_paragraph_align::SET{return Err("Paragraph align setters require the native conversion transaction.".into());}
@@ -9310,6 +9360,7 @@ impl Host for Bridge<'_> {
         if method==script_select_required::GET{return self.select_required_get(object);}
         if method==script_option_default_selected::GET{return self.option_default_selected_get(object);}
         if method==script_optgroup_disabled::GET{return self.optgroup_disabled_get(object);}
+        if method==script_details_open::GET{return self.details_open_get(object);}
         if method==script_ol_reversed::GET{return self.ol_reversed_get(object);}
         if method==script_dl_compact::GET{return self.dl_compact_get(object);}
         if method==script_paragraph_align::GET{return self.paragraph_align_get(object);}
@@ -12700,11 +12751,17 @@ mod ol_type_tests;
 mod script_ol_type;
 
 #[cfg(test)]
+#[path="script_details_open_tests.rs"]
+mod details_open_tests;
+
+#[cfg(test)]
 #[path="script_ol_reversed_tests.rs"]
 mod ol_reversed_tests;
 
 #[path="script_ol_reversed.rs"]
 mod script_ol_reversed;
+#[path = "script_details_open.rs"]
+mod script_details_open;
 
 #[cfg(test)]
 #[path="script_ol_start_tests.rs"]

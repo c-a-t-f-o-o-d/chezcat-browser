@@ -212,7 +212,7 @@ impl App {
             if !moved {self.pointer_cancel();return (PlatformAction::None,None);}
         }
         // A missing/stale capture cannot acquire a new link on release.
-        if input.button==0 {(self.pointer_up_without_link_default(x,y),None)}
+        if input.button==0 {(self.pointer_up_mode(x,y,false,(!moved).then_some(input)),None)}
         else {self.pointer_cancel();(PlatformAction::None,None)}
     }
     /// Browser-owned Open commands revalidate their exact original menu target.

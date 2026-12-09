@@ -4,7 +4,7 @@ use super::page_worker::{Command, Origin, Refusal, Ticket};
 use super::{App, Drag, Focus, PlatformAction, View};
 use crate::forms::Kind;
 use crate::layout::ControlBox;
-use crate::scripting::{AnchorMouseInput, KeyboardInput, Outcome};
+use crate::scripting::{AnchorMouseInput, KeyboardInput, NativeMouseEvent, Outcome};
 use std::collections::VecDeque;
 #[path="app_page_clipboard.rs"]
 mod clipboard;
@@ -90,6 +90,7 @@ impl FocusOrder {
     pub(super) fn capture(
         forms: &crate::forms::Forms,
         viewport: &crate::layout::ViewportLayout,
+        document: Option<&crate::html::Document>,
     ) -> Self {
         let mut order: Vec<_> = viewport
             .controls
@@ -112,6 +113,19 @@ impl FocusOrder {
                 })
             })
             .collect();
+        if let Some(document) = document {
+            order.extend(viewport.rendered_summaries.iter().filter_map(|&node| {
+                let index = document.attr(node, "tabindex").and_then(crate::forms::parse_tab_index).unwrap_or(0);
+                let rect = viewport.border_rects.get(node)?.as_ref()?;
+                (index >= 0).then_some(TabStop {
+                    rank: if index > 0 { (0, index) } else { (1, 0) },
+                    node,
+                    y: rect.y,
+                    height: rect.height,
+                    fixed: rect.fixed,
+                })
+            }));
+        }
         order.sort_unstable_by_key(|stop| (stop.rank, stop.node));
         Self(order.into())
     }
@@ -182,6 +196,7 @@ impl FocusOrder {
 pub(crate) struct TabOrder {
     generation: Option<u64>,
     order: FocusOrder,
+    active_summary: Option<usize>,
 }
 
 pub(crate) struct FormContext {
@@ -226,6 +241,7 @@ pub(crate) enum PageInput {
         target: Target,
         form: Option<Box<FormContext>>,
         image_point: Option<(i32, i32)>,
+        disclosure_mouse: Option<NativeMouseEvent>,
     },
     Anchor {
         generation: Option<u64>,
@@ -257,6 +273,7 @@ pub(crate) enum PageInput {
 pub(crate) enum Target {
     Background,
     Control(usize),
+    Content(usize),
     Link(usize),
 }
 
@@ -299,6 +316,8 @@ pub(crate) struct InputState {
     origin: Option<Origin>,
     press: Option<(InputId, Target)>,
     anchor: Option<(u8, String, Option<String>)>,
+    summary_space: Option<usize>,
+    summary_press: Option<(usize, Option<u64>)>,
     text: VecDeque<(InputId, VecDeque<char>, bool)>,
 }
 
@@ -329,6 +348,22 @@ fn event(doc: &mut PageDocument, node: usize, name: &str, cancelable: bool) -> O
         .map_or_else(Outcome::default, |page| {
             page.dispatch(&mut doc.document, &mut doc.forms, node, name, cancelable)
         })
+}
+
+fn activate_summary(doc: &mut PageDocument, target: usize, mouse: NativeMouseEvent) -> Outcome {
+    if let Some(page) = &mut doc.scripting {
+        return page.activate_disclosure_summary(&mut doc.document, &mut doc.forms, target, mouse);
+    }
+    let result = doc.document.disclosure_activation_target(target, || Ok(())).and_then(|action| {
+        if let Some((_, details)) = action {
+            doc.document.toggle_details_from_summary(details)?;
+        }
+        Ok(action.is_some())
+    });
+    match result {
+        Ok(layout_changed) => Outcome { layout_changed, ..Outcome::default() },
+        Err(_) => Outcome { errors: 1, ..Outcome::default() },
+    }
 }
 
 fn edited(
@@ -582,6 +617,8 @@ impl InputState {
             self.press = None;
             self.anchor = None;
             self.text.clear();
+            self.summary_space = None;
+            self.summary_press = None;
         }
         let mut result = InputResult {
             id: Some(ticket),
@@ -612,7 +649,15 @@ impl InputState {
                     .document
                     .native_focus
                     .get()
-                    .filter(|n| doc.forms.controls.get(n).is_some_and(|c| c.focusable()));
+                    .filter(|n| doc.forms.controls.get(n).is_some_and(|c| c.focusable())
+                        || doc.document.is_summary(*n));
+                let summary = tab_order.as_ref()
+                    .filter(|order| current(doc, order.generation))
+                    .and_then(|order| order.active_summary)
+                    .filter(|node| focused == Some(*node) && doc.document.is_summary(*node));
+                let summary_key = !input.ctrl && !input.alt && !input.meta
+                    && matches!(input.key_code, 0x0d | 0x20);
+                let repeat = input.repeat;
                 input.target = focused;
                 let text = expected_text(&input).map(|s| s.chars().collect());
                 let (down, key, ctrl, shift, alt) = (
@@ -631,7 +676,29 @@ impl InputState {
                         self.text.pop_front();
                     }
                     self.text
-                        .push_back((ticket, text, result.outcome.prevented));
+                        .push_back((ticket, text, result.outcome.prevented || summary.is_some() && summary_key));
+                }
+                let held_summary = if key == 0x20 && (!down || !repeat) {
+                    self.summary_space.take()
+                } else {
+                    None
+                };
+                if let Some(summary) = summary.filter(|_| summary_key) {
+                    if !result.outcome.prevented && doc.document.native_focus.get() == Some(summary) {
+                        let mouse = NativeMouseEvent {
+                            input: AnchorMouseInput { shift, ..Default::default() },
+                            detail: 0,
+                        };
+                        match (key, down) {
+                            (0x0d, true) => merge(&mut result.outcome, activate_summary(doc, summary, mouse)),
+                            (0x20, true) if !repeat => self.summary_space = Some(summary),
+                            (0x20, false) if held_summary == Some(summary) => {
+                                merge(&mut result.outcome, activate_summary(doc, summary, mouse));
+                            }
+                            _ => {}
+                        }
+                    }
+                    return result;
                 }
                 if !down || result.outcome.prevented || alt {
                     return result;
@@ -648,7 +715,8 @@ impl InputState {
                     let next = order.order.next_for_document(&doc.document, focused, shift);
                     let node = next.map(|s| s.node);
                     if node
-                        .is_some_and(|n| doc.forms.controls.get(&n).is_none_or(|c| !c.focusable()))
+                        .is_some_and(|n| doc.forms.controls.get(&n).is_none_or(|c| !c.focusable())
+                            && !doc.document.is_summary(n))
                     {
                         return result;
                     }
@@ -659,6 +727,9 @@ impl InputState {
                         );
                     } else {
                         doc.document.native_focus.set(node);
+                    }
+                    if focused != doc.document.native_focus.get() {
+                        self.summary_space = None;
                     }
                     result.effect = match next {
                         None => Some(Effect::Address),
@@ -826,6 +897,7 @@ impl InputState {
             } => {
                 self.press = None;
                 self.anchor = None;
+                self.summary_press = None;
                 if !current(doc, generation) {
                     return result;
                 }
@@ -872,9 +944,15 @@ impl InputState {
                         }
                         Some(node)
                     }
+                    Target::Content(node) => doc.document.disclosure_activation_target(node, || Ok(()))
+                        .ok().flatten().map(|(summary, _)| summary),
                     Target::Link(_) | Target::Background => None,
                 };
                 self.press = Some((ticket, target));
+                if matches!(target, Target::Content(_)) {
+                    self.summary_press = next.map(|summary| (summary, generation));
+                }
+                self.summary_space = None;
                 if let Some(page) = &mut doc.scripting {
                     page.begin_job();
                     page.notify_user_activation();
@@ -890,13 +968,29 @@ impl InputState {
                 target,
                 form,
                 image_point,
+                disclosure_mouse,
             } => {
+                let summary_press = self.summary_press.take();
                 if self.press.take() != Some((press, target)) || !current(doc, generation) {
                     return result;
                 }
-                if let Target::Control(node) = target {
-                    result.outcome =
-                        activate(doc, node, form.as_deref(), image_point, &mut result.effect);
+                match target {
+                    Target::Control(node) => {
+                        result.outcome = activate(doc, node, form.as_deref(), image_point, &mut result.effect);
+                    }
+                    Target::Content(node) => {
+                        let Some((summary, press_generation)) = summary_press else { return result; };
+                        let Some(mouse) = disclosure_mouse.filter(|_| generation == press_generation)
+                            else { return result; };
+                        let current_summary = doc.document.disclosure_activation_target(node, || Ok(()))
+                            .ok().flatten().map(|(summary, _)| summary);
+                        if current_summary != Some(summary) { return result; }
+                        if let Some(page) = &mut doc.scripting {
+                            page.begin_job();
+                        }
+                        result.outcome = activate_summary(doc, node, mouse);
+                    }
+                    Target::Link(_) | Target::Background => {}
                 }
             }
             PageInput::DragField {
@@ -1144,10 +1238,11 @@ impl App {
             return (PlatformAction::None, down);
         };
         let units = expected_text(&input).map(|key| key.encode_utf16().collect());
-        let tab_order = if down && input.key_code == 0x09 {
+        let tab_order = if down && input.key_code == 0x09 || matches!(input.key_code, 0x0d | 0x20) {
             self.native_input_frame().map(|f| TabOrder {
                 generation: f.dom_generation,
                 order: f.input_focus.clone(),
+                active_summary: f.native_focus.filter(|node| f.viewport.rendered_summaries.contains(node)),
             })
         } else {
             None
@@ -1241,6 +1336,10 @@ impl App {
             .control_at(x, page_y)
             .map(Target::Control)
             .or_else(|| frame.viewport.link_node_at(x, page_y).map(Target::Link))
+            .or_else(|| {
+                if frame.viewport.rendered_summaries.is_empty() { return None; }
+                frame.viewport.element_node_at(x, page_y).map(Target::Content)
+            })
             .unwrap_or(Target::Background);
         Some((frame.dom_generation, target, page_y))
     }
@@ -1358,8 +1457,10 @@ impl App {
         true
     }
 
-    pub(super) fn native_content_release(&mut self, x: i32, y: i32, _allow_link: bool) -> bool {
-        let Some((press, _, _, _, revision, _)) = self.native_input.press.take() else {
+    pub(super) fn native_content_release(
+        &mut self, x: i32, y: i32, mouse: Option<AnchorMouseInput>,
+    ) -> bool {
+        let Some((press, start_x, start_y, _, revision, _)) = self.native_input.press.take() else {
             return false;
         };
         self.drag = Drag::None;
@@ -1373,6 +1474,15 @@ impl App {
             return true;
         }
         if let Some((generation, target, page_y)) = self.displayed_input_target(x, y) {
+            let disclosure_mouse = if matches!(target, Target::Content(_)) {
+                let Some(mut input) = mouse.filter(|input| {
+                    input.button == 0 && input.screen_x.is_finite() && input.screen_y.is_finite()
+                        && x.abs_diff(start_x) <= 4 && y.abs_diff(start_y) <= 4
+                }) else { return true; };
+                input.client_x = f64::from(x) / f64::from(self.zoom);
+                input.client_y = f64::from(y - self.content_top()) / f64::from(self.zoom);
+                Some(NativeMouseEvent { input, detail: 1 })
+            } else { None };
             let form = if matches!(target, Target::Control(_)) {
                 self.native_form_context()
             } else {
@@ -1404,6 +1514,7 @@ impl App {
                 target,
                 form,
                 image_point,
+                disclosure_mouse,
             };
             self.enqueue_input(press.origin, release);
         }
@@ -1955,6 +2066,139 @@ mod tests {
     }
 
     #[test]
+    fn native_disclosure_release_refuses_same_node_after_dom_generation_changes() {
+        let html = "<!doctype html><details id=d><summary id=s>Summary</summary>Extra</details>";
+        let document = crate::html::parse_loaded_document_with_scripting(html, true, &|| Ok(())).unwrap();
+        let mut doc = PageDocument::new(document);
+        let details = (0..doc.document.nodes.len()).find(|&node| doc.document.is_details(node)).unwrap();
+        let summary = (0..doc.document.nodes.len()).find(|&node| doc.document.is_summary(node)).unwrap();
+        let script = crate::loader::Script {
+            node: 0, label: "Same node changed generation".into(), source: r#"
+                var s=document.getElementById('s');
+                s.addEventListener('keydown',function() {s.setAttribute('data-changed','yes');});
+            "#.into(),
+        };
+        assert_eq!(doc.turn().start_before_load(
+            crate::scripting::Page::new(), &[script], &crate::csp::PolicySet::default(),
+        ).errors, 0);
+        let origin = owner();
+        let id = |sequence| InputId { origin, sequence };
+        let mut state = InputState::default();
+        let press = |generation| PageInput::Press {
+            generation, target: Target::Content(summary), rect: None, x: 0, y: 0, shift: false, button: 0,
+        };
+        let release = |generation, sequence| PageInput::Release {
+            generation, press: id(sequence), target: Target::Content(summary), form: None, image_point: None,
+            disclosure_mouse: Some(NativeMouseEvent { input: AnchorMouseInput::default(), detail: 1 }),
+        };
+        let generation = doc.scripting.as_ref().unwrap().dom_commit_generation();
+        state.execute(&mut doc, id(1), press(generation));
+        let result = state.execute(&mut doc, id(2), PageInput::Key(KeyboardInput {
+            down: true, key: "x".into(), code: "KeyX".into(), key_code: 0x58, ..Default::default()
+        }, None, None));
+        assert_eq!(result.outcome.errors, 0);
+        assert_eq!(doc.document.attr(summary, "data-changed"), Some("yes"));
+        let changed = doc.scripting.as_ref().unwrap().dom_commit_generation();
+        assert_ne!(generation, changed);
+        state.execute(&mut doc, id(3), release(changed, 1));
+        assert!(doc.document.is_closed_details(details));
+
+        state.execute(&mut doc, id(4), press(changed));
+        let result = state.execute(&mut doc, id(5), release(changed, 4));
+        assert_eq!(result.outcome.errors, 0);
+        assert!(!doc.document.is_closed_details(details));
+    }
+
+    #[test]
+    fn native_disclosure_summary_input_obeys_click_and_keyboard_cancellation() {
+        use std::time::{Duration, Instant};
+        let mut session = Session::adopt(Box::new(App::new()), Limits::default())
+            .map_err(|(_, error)| error).unwrap();
+        let window = session.window_ids().next().unwrap();
+        session.with_active(window, |app| {
+            app.resize(440, 260);
+            let html = "<!doctype html><title>ready</title><details id=d><summary id=s>Click summary</summary><p id=extra>Revealed content</p><summary id=second>Ordinary content</summary></details>";
+            let mut loaded = crate::loader::local_with_scripts(&crate::navigation::Location::home(), true).unwrap();
+            loaded.location = crate::navigation::address("https://example.test/disclosure", &crate::navigation::Location::home()).unwrap();
+            loaded.base = loaded.location.clone();
+            loaded.document = crate::html::parse_loaded_document_with_scripting(html, true, &|| Ok(())).unwrap();
+            loaded.raw = html.into();
+            loaded.initial_viewport = None;
+            loaded.scripts = vec![crate::loader::Script {
+                node: 0, label: "Disclosure input".into(), source: r#"
+                    var s=document.getElementById('s'), d=document.getElementById('d'), clicks=0;
+                    s.addEventListener('click',function(event){
+                        clicks++;
+                        if (!(event instanceof MouseEvent) || !event.isTrusted ||
+                            event.button!==0 || event.buttons!==0) {
+                            document.title='wrong native mouse event'; return;
+                        }
+                        if (clicks<=2 && (event.detail!==1 || event.screenX!==81 ||
+                            event.screenY!==109 || !event.shiftKey || event.clientX<=0)) {
+                            document.title='wrong pointer data'; return;
+                        }
+                        if (clicks===3 && (event.detail!==0 || event.screenX!==0 || event.clientX!==0)) {
+                            document.title='wrong keyboard data'; return;
+                        }
+                        document.title='click '+clicks+' '+d.open;
+                        if(clicks===1) event.preventDefault();
+                    });
+                    s.addEventListener('keydown',function(event){
+                        if(event.key==='Enter') {event.preventDefault();document.title='enter canceled';}
+                    });
+                "#.into(),
+            }];
+            assert!(app.finish_navigation(crate::app::NavigationKind::New, loaded, false));
+            let drive = |app: &mut App, title: &str| {
+                let deadline = Instant::now() + Duration::from_secs(20);
+                while app.native_page_frame().is_none_or(|frame| frame.title != title) {
+                    assert!(Instant::now() < deadline, "Waiting for {title}: {}", app.status);
+                    if !app.poll_native_page() { std::thread::sleep(Duration::from_millis(1)); }
+                }
+            };
+            let visible = |app: &App| app.native_page_frame().unwrap().viewport.runs.iter()
+                .any(|run| run.text.contains("Revealed"));
+            drive(app, "ready");
+            assert!(!visible(app));
+            let summary = app.native_page_frame().unwrap().viewport.rendered_summaries[0];
+            app.key_event(KeyboardInput {
+                down: true, key: "Tab".into(), code: "Tab".into(), key_code: 0x09, ..Default::default()
+            });
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while app.native_page_frame().is_none_or(|frame| frame.native_focus != Some(summary)) {
+                assert!(Instant::now() < deadline, "Waiting for summary focus: {}", app.status);
+                if !app.poll_native_page() { std::thread::sleep(Duration::from_millis(1)); }
+            }
+            for (title, shown) in [("click 1 false", false), ("click 2 false", true)] {
+                let frame = app.native_page_frame().unwrap();
+                assert_eq!(frame.viewport.rendered_summaries.len(), 1);
+                let node = frame.viewport.rendered_summaries[0];
+                let bounds = frame.viewport.border_rects[node].unwrap();
+                let x = bounds.x + 3;
+                let y = app.content_top() + bounds.y + bounds.height / 2 - frame.scroll;
+                assert!(app.native_content_press(x, y, false));
+                let input = AnchorMouseInput { screen_x: 81.0, screen_y: 109.0, shift: true, ..Default::default() };
+                let (_, anchor) = app.release_anchor_pointer(None, x, y, false, input);
+                assert!(anchor.is_none());
+                drive(app, title);
+                assert_eq!(visible(app), shown);
+            }
+            app.key_event(KeyboardInput {
+                down: true, key: "Enter".into(), code: "Enter".into(), key_code: 0x0d, ..Default::default()
+            });
+            drive(app, "enter canceled");
+            assert!(visible(app));
+            for down in [true, false] {
+                app.key_event(KeyboardInput {
+                    down, key: " ".into(), code: "Space".into(), key_code: 0x20, ..Default::default()
+                });
+            }
+            drive(app, "click 3 true");
+            assert!(!visible(app));
+        }).unwrap();
+    }
+
+    #[test]
     fn native_page_busy_actor_preserves_admitted_keys_and_actual_text_fifo() {
         use std::time::{Duration, Instant};
         let mut session = Session::adopt(Box::new(App::new()), Limits::default())
@@ -1986,7 +2230,7 @@ mod tests {
             let x=field.x+field.width/2;
             let y=app.content_top()+field.y+field.height/2-frame.scroll;
             assert!(app.native_content_press(x,y,false));
-            assert!(app.native_content_release(x,y,true));
+            assert!(app.native_content_release(x,y,None));
             let expected="abcdefghijklmnopqrst";
             for ch in expected.chars(){
                 let key=KeyboardInput{down:true,key:ch.to_string(),key_code:ch.to_ascii_uppercase() as u32,..Default::default()};
