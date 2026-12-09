@@ -18,11 +18,31 @@ fn event_author_prototype_concrete_families_keep_native_brand_trust_dispatch_and
     run(&mut doc,&mut forms,&mut page,r#"
 var button=document.getElementById('button'),calls=0,getType=Object.getOwnPropertyDescriptor(Event.prototype,'type').get,getTarget=Object.getOwnPropertyDescriptor(Event.prototype,'target').get;
 button.addEventListener('family',function(e){calls++;if(e.alias!=='family'||e.isTrusted||e.currentTarget!==button||getTarget.call(e)!==button)throw 'real author dispatch';e.preventDefault();});
-var cases=[[new Event('family',{cancelable:true}),Event],[new UIEvent('family',{cancelable:true,detail:7,view:window}),UIEvent],[new CustomEvent('family',{cancelable:true,detail:17}),CustomEvent],[new MouseEvent('family',{cancelable:true,clientX:23}),MouseEvent],[new WheelEvent('family',{cancelable:true,deltaY:3}),WheelEvent],[new KeyboardEvent('family',{cancelable:true,key:'A'}),KeyboardEvent],[new FocusEvent('family',{cancelable:true,relatedTarget:button}),FocusEvent],[new ProgressEvent('family',{cancelable:true,loaded:2,total:3}),ProgressEvent],[new AnimationEvent('family',{cancelable:true,animationName:'original'}),AnimationEvent],[new ErrorEvent('family',{cancelable:true,message:'original'}),ErrorEvent]];
+var cases=[[new Event('family',{cancelable:true}),Event],[new UIEvent('family',{cancelable:true,detail:7,view:window}),UIEvent],[new CustomEvent('family',{cancelable:true,detail:17}),CustomEvent],[new MouseEvent('family',{cancelable:true,clientX:23}),MouseEvent],[new WheelEvent('family',{cancelable:true,deltaY:3}),WheelEvent],[new KeyboardEvent('family',{cancelable:true,key:'A'}),KeyboardEvent],[new FocusEvent('family',{cancelable:true,relatedTarget:button}),FocusEvent],[new ProgressEvent('family',{cancelable:true,loaded:2,total:3}),ProgressEvent],[new AnimationEvent('family',{cancelable:true,animationName:'original'}),AnimationEvent],[new ErrorEvent('family',{cancelable:true,message:'original'}),ErrorEvent],[new PageTransitionEvent('family',{cancelable:true,persisted:true}),PageTransitionEvent]];
 for(var pair of cases){var e=pair[0],C=pair[1],native=Object.getPrototypeOf(e),P=Object.create(native,{alias:{get:function(){return this.type;}}});e.state={node:e};e.__proto__=P;if(Object.getPrototypeOf(e)!==P||e.__proto__!==P||!(e instanceof C)||!(e instanceof Event)||e.alias!=='family'||e.state.node!==e||getType.call(e)!=='family')throw 'concrete author chain';var trust=Object.getOwnPropertyDescriptor(e,'isTrusted');if(!trust||trust.configurable||trust.set!==undefined||e.isTrusted)throw 'real unforgeable trust';if(e instanceof MouseEvent){var refused=false;try{button.dispatchEvent(e);}catch(error){refused=error.name==='NotSupportedError';}if(!refused||getTarget.call(e)!==null||e.defaultPrevented)throw 'real mouse activation refusal';e.preventDefault();}else if(button.dispatchEvent(e)!==false||!e.defaultPrevented||e.currentTarget!==null||e.eventPhase!==0||e.composedPath().length)throw 'native cleanup';Object.defineProperty(P,'target',{configurable:true,get:function(){return 'author target';}});if(e.target!=='author target'||getTarget.call(e)!==(e instanceof MouseEvent?null:button))throw 'ordinary retargeting versus native fact';Object.setPrototypeOf(e,native);if(e.alias!==undefined||e.target!==(e instanceof MouseEvent?null:button)||e.state.node!==e||!(e instanceof C))throw 'restore native chain';}
-if(calls!==cases.length-2||cases[1][0].detail!==7||cases[1][0].view!==window||cases[2][0].detail!==17||cases[3][0].clientX!==23||cases[4][0].deltaY!==3||cases[5][0].key!=='A'||cases[6][0].relatedTarget!==button||cases[7][0].loaded!==2||cases[8][0].animationName!=='original'||cases[9][0].message!=='original')throw 'real subclass slots';
+if(calls!==cases.length-2||cases[1][0].detail!==7||cases[1][0].view!==window||cases[2][0].detail!==17||cases[3][0].clientX!==23||cases[4][0].deltaY!==3||cases[5][0].key!=='A'||cases[6][0].relatedTarget!==button||cases[7][0].loaded!==2||cases[8][0].animationName!=='original'||cases[9][0].message!=='original'||cases[10][0].persisted!==true)throw 'real subclass slots';
 "#);
 }
+#[test]
+fn page_transition_event_exposes_a_readonly_branded_persisted_attribute() {
+    let (mut doc, mut forms, mut page) = fixture();
+    run(&mut doc, &mut forms, &mut page, r#"
+var C=PageTransitionEvent, P=C.prototype, d=Object.getOwnPropertyDescriptor(P,'persisted');
+var e=new C('pageshow',{persisted:{}, bubbles:true, cancelable:true, composed:true});
+if(Object.getPrototypeOf(C)!==Event||Object.getPrototypeOf(P)!==Event.prototype||
+   P.constructor!==C||window.PageTransitionEvent!==C||C.length!==1||
+   Object.prototype.toString.call(e)!=='[object PageTransitionEvent]'||!(e instanceof Event)||
+   !e.persisted||!e.bubbles||!e.cancelable||!e.composed||e.isTrusted||
+   new C('pageshow').persisted!==false||Object.hasOwn(e,'persisted')||
+   d.set!==undefined||!d.enumerable||!d.configurable)throw 'transition interface';
+var refused=0;
+try{d.get.call(new Event('pageshow'));}catch(e){if(e instanceof TypeError)refused++;}
+try{C('pageshow');}catch(e){if(e instanceof TypeError)refused++;}
+try{new C();}catch(e){if(e instanceof TypeError)refused++;}
+if(refused!==3)throw 'transition refusal';
+"#);
+}
+
 #[test]
 fn event_author_prototype_invalid_interface_and_proxy_chains_preserve_native_state() {
     let (mut doc,mut forms,mut page)=fixture();

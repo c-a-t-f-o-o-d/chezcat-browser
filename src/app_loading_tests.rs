@@ -7,13 +7,13 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 const MARKUP: &str = r##"<!doctype html><html><head><title>Before startup</title>
-<link rel="stylesheet" href="/style.css"></head><body>
+<link rel="stylesheet" href="/style.css"></head><body onpageshow="inlinePageShow(event)">
 <h1>Styled and interactive</h1><input id="entry" value="original">
 <button id="change" type="button">Change counter</button>
-<p id="state">not ready</p><p id="timer">not run</p><p id="loaded">not loaded</p>
+<p id="state">not ready</p><p id="timer">not run</p><p id="loaded">not loaded</p><p id="shown">not shown</p>
 <a href="#tail">Tail</a><img id="image" src="/held.ppm"><p id="tail">Tail anchor</p>
 <script>
-var count=1; var loads=0; var completed=0; var completionCheckpoint=false;
+var count=1; var loads=0; var completed=0; var completionCheckpoint=false; var loadCheckpoint=false; var shows=0; var inlineShows=0; var showCheckpoint=false; var savedShow;
 document.title='Interactive page';
 document.getElementById('change').onclick=function(){count+=5;};
 document.addEventListener('DOMContentLoaded',function(){
@@ -27,12 +27,41 @@ document.addEventListener('readystatechange',function(event){
   completed+=1;
   queueMicrotask(function(){completionCheckpoint=document.readyState==='complete';});
 });
+document.addEventListener('pageshow',function(){throw 'wrong dispatch path';});
+function inlinePageShow(event){
+  if (event.target!==document||event.currentTarget!==window)throw 'inline body alias';
+  inlineShows++;
+}
 window.addEventListener('load',function(){
   if(completed!==1||!completionCheckpoint)throw 'readiness event and its checkpoint must precede load';
   loads+=1;
+  queueMicrotask(function(){
+    loadCheckpoint=true;
+    window.addEventListener('pageshow',function(event){
+      if(!showCheckpoint||event!==savedShow||!event.defaultPrevented)throw 'pageshow listener checkpoint';
+      document.getElementById('shown').textContent='shown-'+shows+'-'+inlineShows;
+    });
+  });
   document.title='Loaded '+count;
   document.getElementById('loaded').textContent=document.readyState+'-'+loads+'-'+document.getElementById('entry').value;
 });
+window.addEventListener('pageshow',function(event){
+  if(!loadCheckpoint||loads!==1||document.readyState!=='complete'||this!==window||
+     !(event instanceof PageTransitionEvent)||!event.isTrusted||event.persisted!==false||
+     event.target!==document||event.currentTarget!==window||event.eventPhase!==2||
+     !event.bubbles||!event.cancelable||event.composed||event.composedPath().length!==1||
+     event.composedPath()[0]!==window)throw 'native initial pageshow';
+  shows++;
+  savedShow=event;
+  event.preventDefault();
+  queueMicrotask(function(){showCheckpoint=true;});
+  setTimeout(function(){
+    if(savedShow.currentTarget!==null||savedShow.eventPhase!==0||savedShow.composedPath().length||
+       savedShow.target!==document||!savedShow.isTrusted||savedShow.persisted)
+      throw 'retained pageshow dispatch state';
+    document.getElementById('shown').textContent+='-retained';
+  },0);
+}, {capture:true});
 </script></body></html>"##;
 
 struct Peer {
@@ -246,6 +275,7 @@ fn styled_document_accepts_input_and_timers_before_images_then_fires_load_once()
     );
     assert_eq!(text(&app, "state"), "interactive");
     assert_eq!(text(&app, "loaded"), "not loaded");
+    assert_eq!(text(&app, "shown"), "not shown");
     assert_eq!(app.history.len(), 2);
     assert!(
         app.draw()
@@ -267,6 +297,7 @@ fn styled_document_accepts_input_and_timers_before_images_then_fires_load_once()
     assert_eq!(app.images.len(), 1);
     assert_eq!(app.document.title, "Loaded 6");
     assert_eq!(text(&app, "loaded"), "complete-1-edited while loading");
+    assert_eq!(text(&app, "shown"), "shown-1-1");
     assert_eq!(text(&app, "timer"), "timer-6");
     assert!(app.focus == Focus::Control(entry));
     assert_eq!(
@@ -274,8 +305,10 @@ fn styled_document_accepts_input_and_timers_before_images_then_fires_load_once()
         "edited while loading"
     );
     assert_eq!(app.history.len(), 2);
+    assert!(app.poll_script_timer());
     app.poll_load();
     assert_eq!(text(&app, "loaded"), "complete-1-edited while loading");
+    assert_eq!(text(&app, "shown"), "shown-1-1-retained");
     assert!(app
         .scripting
         .as_ref()
@@ -332,6 +365,7 @@ fn stop_retains_the_interactive_page_and_replacement_discards_late_images() {
     assert_eq!(app.document.title, "Interactive page");
     assert!(app.poll_script_timer());
     assert_eq!(text(&app, "loaded"), "not loaded");
+    assert_eq!(text(&app, "shown"), "not shown");
     app.open_address(&peer.url("/fresh"));
     until(&mut app, |app| !app.is_loading());
     peer.release();

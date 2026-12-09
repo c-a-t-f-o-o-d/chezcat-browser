@@ -167,7 +167,11 @@ impl Runtime {
     }
 
     pub(super) fn ensure_global_intrinsics(&mut self, name: &str) -> Result<(), Fault> {
-        if name=="SubmitEvent"{self.ensure_submit_event_constructor()?;}
+        match name {
+            "SubmitEvent" => self.ensure_event_constructor("SubmitEvent")?,
+            "PageTransitionEvent" => self.ensure_event_constructor("PageTransitionEvent")?,
+            _ => {}
+        }
         if name=="HTMLParamElement" {self.ensure_param_constructor()?;}
         if name=="HTMLDataListElement" {self.ensure_datalist_constructor()?;}
         if name=="HTMLOptionElement" {self.ensure_option_constructor()?;}
@@ -263,6 +267,7 @@ impl Runtime {
                 if host.event_target_interface(handle) {runtime.define_event_interface(handle).map_err(Fault::new)?;}
                 if host.event_target_interface(handle) {runtime.define_custom_event_interface(handle).map_err(Fault::new)?;}
                 if host.event_target_interface(handle) {runtime.define_submit_event_interface(handle).map_err(Fault::new)?;}
+                if host.event_target_interface(handle) {runtime.define_page_transition_event_interface(handle).map_err(Fault::new)?;}
                 if host.event_target_interface(handle) {runtime.define_ui_event_interface(handle).map_err(Fault::new)?;}
                 if host.event_target_interface(handle) {runtime.define_mouse_event_interface(handle).map_err(Fault::new)?;}
                 if host.event_target_interface(handle) {runtime.define_wheel_event_interface(handle).map_err(Fault::new)?;}

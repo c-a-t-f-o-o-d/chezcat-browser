@@ -7,7 +7,7 @@ use super::*;
 enum State { Pending, Ready(usize), Failed }
 
 #[derive(Clone, Copy)]
-enum Definition { SubmitConstructor { window:u32, prototype:usize, parent:usize }, Native(Builtin), Host { window:u32, operation:&'static str, length:usize }, ParamConstructor { window:u32, prototype:usize, parent:usize }, DataListConstructor { window:u32, prototype:usize, parent:usize }, OptionConstructor { window:u32, prototype:usize, parent:usize }, OptGroupConstructor { window:u32, prototype:usize, parent:usize } }
+enum Definition { EventConstructor { window:u32, prototype:usize, parent:usize, interface:&'static str }, Native(Builtin), Host { window:u32, operation:&'static str, length:usize }, ParamConstructor { window:u32, prototype:usize, parent:usize }, DataListConstructor { window:u32, prototype:usize, parent:usize }, OptionConstructor { window:u32, prototype:usize, parent:usize }, OptGroupConstructor { window:u32, prototype:usize, parent:usize } }
 
 pub(super) struct NativeMethod {
     definition: Definition,
@@ -32,17 +32,17 @@ impl Runtime {
         self.defer_method(owner,name,Definition::Host{window,operation,length},true)
     }
 
-    pub(super) fn defer_submit_event_constructor(&mut self,window:u32,prototype:usize,parent:usize)->Result<(),Fault>{
-        self.defer_method(prototype,"constructor",Definition::SubmitConstructor{window,prototype,parent},false)?;
-        self.reserve_deferred_global_orders(&["SubmitEvent"])
+    pub(super) fn defer_event_constructor(&mut self,window:u32,prototype:usize,parent:usize,interface:&'static str)->Result<(),Fault>{
+        self.defer_method(prototype,"constructor",Definition::EventConstructor{window,prototype,parent,interface},false)?;
+        self.reserve_deferred_global_orders(&[interface])
     }
-    pub(super) fn ensure_submit_event_constructor(&mut self)->Result<(),Fault>{
-        if !self.deferred_global_orders.contains_key("SubmitEvent"){return Ok(());}
-        let(window,_)=self.browser_global.ok_or_else(||Fault::new("SubmitEvent requires a Window realm."))?;
-        let prototype=*self.native_constructor_prototypes.get(&(window,"SubmitEvent")).ok_or_else(||Fault::new("SubmitEvent prototype is unavailable."))?;
+    pub(super) fn ensure_event_constructor(&mut self, interface:&'static str)->Result<(),Fault>{
+        if !self.deferred_global_orders.contains_key(interface){return Ok(());}
+        let(window,_)=self.browser_global.ok_or_else(||Fault::new(format!("{interface} requires a Window realm.")))?;
+        let prototype=*self.native_constructor_prototypes.get(&(window,interface)).ok_or_else(||Fault::new(format!("{interface} prototype is unavailable.")))?;
         self.materialize_native_property(prototype,"constructor")?;
         let value=self.objects[prototype].properties["constructor"].value.as_value()?.clone();
-        self.put_binding(self.global_environment,"SubmitEvent".into(),Some(value),Declaration::Var,false)?;
+        self.put_binding(self.global_environment,interface.into(),Some(value),Declaration::Var,false)?;
         Ok(())
     }
 
@@ -182,8 +182,8 @@ impl Runtime {
                 let name = self.deferred_native_methods[index].name.clone();
                 let result = self.with_intrinsic_realm(realm, |runtime| match definition {
                     Definition::Native(builtin)=>runtime.native_function(builtin,&name),
-                    Definition::SubmitConstructor{window,prototype,parent}=>{
-                        let allocation=runtime.allocate_host_function_with_length(window,"SubmitEvent",1).map_err(Fault::new)?;
+                    Definition::EventConstructor{window,prototype,parent,interface}=>{
+                        let allocation=runtime.allocate_host_function_with_length(window,interface,1).map_err(Fault::new)?;
                         if let Some(Function::Host{constructible,..})=runtime.functions.get_mut(allocation.id){*constructible=true;}
                         runtime.objects[runtime.function_properties[allocation.id]].prototype=Some(Ordinary::Function(parent));
                         runtime.store_property(runtime.function_properties[allocation.id],"prototype".into(),Value::Object(prototype),Some((false,false,false)))?;

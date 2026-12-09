@@ -457,6 +457,7 @@ enum UiRecord {
     Focus(UiData,Option<u32>),
     Submit(Option<u32>),
     Progress(crate::javascript::xhr_interface::Progress),
+    PageTransition(bool),
     Animation(AnimationData),
     Error(Vec<ErrorEventData>),
 }
@@ -469,8 +470,8 @@ impl UiRecord {
             _=>return Err("Event UI family data is inconsistent.".into()),
         })
     }
-    fn ui(&self)->Option<&UiData>{match self {Self::Ui(ui)|Self::Mouse(ui,_)|Self::Wheel(ui,_)|Self::Keyboard(ui,_)|Self::Focus(ui,_)=>Some(ui),Self::Base|Self::Submit(_)|Self::Progress(_)|Self::Animation(_)|Self::Error(_)=>None}}
-    fn ui_mut(&mut self)->Option<&mut UiData>{match self {Self::Ui(ui)|Self::Mouse(ui,_)|Self::Wheel(ui,_)|Self::Keyboard(ui,_)|Self::Focus(ui,_)=>Some(ui),Self::Base|Self::Submit(_)|Self::Progress(_)|Self::Animation(_)|Self::Error(_)=>None}}
+    fn ui(&self)->Option<&UiData>{match self {Self::Ui(ui)|Self::Mouse(ui,_)|Self::Wheel(ui,_)|Self::Keyboard(ui,_)|Self::Focus(ui,_)=>Some(ui),Self::Base|Self::Submit(_)|Self::Progress(_)|Self::PageTransition(_)|Self::Animation(_)|Self::Error(_)=>None}}
+    fn ui_mut(&mut self)->Option<&mut UiData>{match self {Self::Ui(ui)|Self::Mouse(ui,_)|Self::Wheel(ui,_)|Self::Keyboard(ui,_)|Self::Focus(ui,_)=>Some(ui),Self::Base|Self::Submit(_)|Self::Progress(_)|Self::PageTransition(_)|Self::Animation(_)|Self::Error(_)=>None}}
     fn mouse(&self)->Option<&MouseData>{match self {Self::Mouse(_,mouse)=>Some(mouse),Self::Wheel(_,data)=>Some(&data[0].mouse),_=>None}}
     fn mouse_mut(&mut self)->Option<&mut MouseData>{match self {Self::Mouse(_,mouse)=>Some(mouse),Self::Wheel(_,data)=>Some(&mut data[0].mouse),_=>None}}
     fn wheel(&self)->Option<&WheelData>{if let Self::Wheel(_,data)=self{data.first()}else{None}}
@@ -753,6 +754,53 @@ impl Bridge<'_> {
     }
     pub(super) fn progress_receiver(&self,handle:u32)->bool {self.created_event_index(handle).is_some_and(|id|matches!(self.state.created_events[id].data,UiRecord::Progress(_)))}
     pub(super) fn progress_property(&self,object:u32,name:&str)->bool {self.progress_receiver(object)&&matches!(name,"lengthComputable"|"loaded"|"total")}
+
+    pub(super) fn construct_page_transition_event(
+        &mut self, owner: u32, args: &[Value], fields: Option<&[(&str, Value)]>,
+    ) -> Result<Value, String> {
+        let persisted = fields
+            .and_then(|fields| fields.iter().find(|(name, _)| *name == "persisted"))
+            .is_some_and(|(_, value)| value.truthy());
+        let value = self.construct_base_event(owner, args, fields)?;
+        let Value::Host(handle) = value else { unreachable!() };
+        let index = self.created_event_index(handle).unwrap();
+        self.state.created_events[index].data = UiRecord::PageTransition(persisted);
+        Ok(value)
+    }
+
+    pub(super) fn begin_initial_page_show(&mut self) -> Result<Option<usize>, String> {
+        self.state.work(self.state.listeners.len())?;
+        if !self.state.listeners.iter().any(|listener| listener.target == WINDOW && listener.event == "pageshow") {
+            return Ok(None);
+        }
+        let Value::Host(event) = self.construct_page_transition_event(
+            WINDOW, &[Value::String("pageshow".into())],
+            Some(&[("bubbles", Value::Bool(true)), ("cancelable", Value::Bool(true))]),
+        )? else { unreachable!() };
+        let token = match self.begin_synthetic_dispatch(WINDOW, &[Value::Host(event)]) {
+            Ok(token) => token,
+            Err(error) => {
+                self.rollback_base_event(event)?;
+                return Err(error);
+            }
+        };
+        let index = self.created_event_index(event).unwrap();
+        let event = &mut self.state.created_events[index];
+        event.trusted = true;
+        // The legacy target override changes the visible target, while the
+        // dispatch path and the listeners' receiver remain the Window.
+        event.target = Some(DOCUMENT);
+        Ok(Some(token))
+    }
+
+    pub(super) fn page_transition_receiver(&self, handle: u32) -> bool {
+        self.created_event_index(handle)
+            .is_some_and(|id| matches!(self.state.created_events[id].data, UiRecord::PageTransition(_)))
+    }
+
+    fn page_transition_property(&self, object: u32, property: &str) -> bool {
+        property == "persisted" && self.page_transition_receiver(object)
+    }
     pub(super) fn focus_receiver(&self,handle:u32)->bool {
         self.created_event_index(handle).is_some_and(|id|matches!(self.state.created_events[id].data,UiRecord::Focus(..)))
             || self.state.event.as_ref().is_some_and(|event|event.handle==handle&&event.focus.is_some())
@@ -842,7 +890,7 @@ impl Bridge<'_> {
         Ok(())
     }
     pub(super) fn event_native_member(&self,object:u32,name:&str)->bool {
-        base_property(name) || self.progress_property(object,name) || self.animation_property(object,name) || self.error_event_property(object,name) || self.wheel_property(object,name) || matches!(name,"constructor"|"__proto__"|"srcElement"|"returnValue"|"composedPath"|"initEvent"|"preventDefault"|"stopPropagation"|"stopImmediatePropagation")
+        base_property(name) || self.page_transition_property(object,name) || self.progress_property(object,name) || self.animation_property(object,name) || self.error_event_property(object,name) || self.wheel_property(object,name) || matches!(name,"constructor"|"__proto__"|"srcElement"|"returnValue"|"composedPath"|"initEvent"|"preventDefault"|"stopPropagation"|"stopImmediatePropagation")
             || self.keyboard_receiver(object) && (keyboard_property(name)||name=="getModifierState")
             || self.custom_receiver(object) && matches!(name,"detail"|"initCustomEvent")
             || self.focus_receiver(object) && name=="relatedTarget"
@@ -921,7 +969,7 @@ impl Bridge<'_> {
     }
 
     pub(super) fn created_event_readonly(&self, object: u32, name: &str) -> bool {
-        !matches!(name,"cancelBubble"|"returnValue") && (self.progress_property(object,name) || self.animation_property(object,name) || self.error_event_property(object,name) || self.wheel_property(object,name) || (self.focus_receiver(object)&&name=="relatedTarget"||self.submit_event_receiver(object)&&name=="submitter") || self.keyboard_receiver(object)&&keyboard_property(name) || self.created_event_index(object).is_some_and(|id| base_property(name)
+        !matches!(name,"cancelBubble"|"returnValue") && (self.page_transition_property(object,name) || self.progress_property(object,name) || self.animation_property(object,name) || self.error_event_property(object,name) || self.wheel_property(object,name) || (self.focus_receiver(object)&&name=="relatedTarget"||self.submit_event_receiver(object)&&name=="submitter") || self.keyboard_receiver(object)&&keyboard_property(name) || self.created_event_index(object).is_some_and(|id| base_property(name)
             || self.state.created_events[id].data.mouse().is_some() && mouse_property(name)
             || self.custom_receiver(object) && name == "detail")
             || self.ui_receiver(object) && ui_property(name)
@@ -931,7 +979,7 @@ impl Bridge<'_> {
     pub(super) fn created_event_has(&mut self, object: u32, name: &str) -> Option<Result<bool, String>> {
         let id = self.created_event_index(object)?;
         Some(self.state.work(self.state.event_lookup_work(8)).map(|()| {
-            base_property(name) || self.progress_property(object,name) || self.animation_property(object,name) || self.error_event_property(object,name) || self.wheel_property(object,name) || (self.focus_receiver(object)&&name=="relatedTarget"||self.submit_event_receiver(object)&&name=="submitter") || self.keyboard_receiver(object)&&keyboard_property(name) || self.state.created_events[id].data.mouse().is_some() && mouse_property(name)
+            base_property(name) || self.page_transition_property(object,name) || self.progress_property(object,name) || self.animation_property(object,name) || self.error_event_property(object,name) || self.wheel_property(object,name) || (self.focus_receiver(object)&&name=="relatedTarget"||self.submit_event_receiver(object)&&name=="submitter") || self.keyboard_receiver(object)&&keyboard_property(name) || self.state.created_events[id].data.mouse().is_some() && mouse_property(name)
                 || self.custom_receiver(object) && name == "detail"
                 || self.state.created_events[id].data.ui().is_some() && ui_property(name)
                 || self.created_event_method(object, name).is_some()
@@ -976,6 +1024,10 @@ impl Bridge<'_> {
                 "momentum" if event.data.wheel().is_some()=>Value::Bool(event.data.wheel().unwrap().momentum),
                 "lineno"|"colno" if event.data.error_event().is_some()=>{let data=event.data.error_event().unwrap();Value::Number(f64::from(if name=="lineno"{data.line}else{data.column}))},
                 "elapsedTime" if event.data.animation().is_some()=>Value::Number(event.data.animation().unwrap().elapsed),
+                "persisted" if matches!(event.data, UiRecord::PageTransition(_)) => {
+                    let UiRecord::PageTransition(persisted) = event.data else { unreachable!() };
+                    Value::Bool(persisted)
+                }
                 "lengthComputable" if matches!(event.data,UiRecord::Progress(_)) => {let UiRecord::Progress(data)=event.data else {unreachable!()};Value::Bool(data.length_computable)},
                 "loaded"|"total" if matches!(event.data,UiRecord::Progress(_)) => {let UiRecord::Progress(data)=event.data else {unreachable!()};Value::Number(if name=="loaded" {data.loaded}else{data.total} as f64)},
                 "relatedTarget" if matches!(event.data,UiRecord::Focus(..)) => {let UiRecord::Focus(_,related)=&event.data else {unreachable!()};native(*related)},
