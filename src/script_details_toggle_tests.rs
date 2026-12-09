@@ -96,6 +96,61 @@ fn details_toggle_parser_initial_batch_coalesces_with_startup_scripts() {
 }
 
 #[test]
+fn details_toggle_parser_initial_groups_report_the_coalesced_closed_state() {
+    let mut doc = crate::html::parse_loaded_document_with_scripting(
+        "<!doctype html><title>ready</title><details id=a name=g open></details><details id=b name=g open></details>",
+        true, &|| Ok(()),
+    ).unwrap();
+    assert_eq!(doc.initial_details_closed.len(), 1);
+    let mut forms = Forms::new(&doc);
+    let mut page = Page::new();
+    let source = crate::loader::Script { node: 0, label: "Named parser disclosure".into(), source: r#"
+        var a=document.getElementById('a'), b=document.getElementById('b');
+        if (!a.open || b.open || b.hasAttribute('open') || a.name!=='g' || b.name!=='g')
+            throw 'initial group state';
+        document.addEventListener('toggle',function(event){
+            document.title+=':'+event.target.id+':'+event.oldState+'>'+event.newState;
+        },true);
+    "#.into() };
+    let outcome = page.start(&mut doc, &mut forms, &[source]);
+    assert_eq!(outcome.errors, 0, "{}", page.report());
+    assert!(doc.initial_details_closed.is_empty());
+    assert_eq!(doc.title, "ready");
+    for expected in ["ready:a:closed>open", "ready:a:closed>open:b:closed>closed"] {
+        let outcome = page.poll_timer(&mut doc, &mut forms).expect("group toggle");
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, expected);
+    }
+    assert!(page.poll_timer(&mut doc, &mut forms).is_none());
+}
+
+#[test]
+fn details_name_reflection_preserves_dom_strings_and_attribute_identity() {
+    let (mut doc, mut forms, mut page) = fixture(
+        "<!doctype html><details id=d name=seed></details><div id=x></div>", "",
+    );
+    run(&mut doc, &mut forms, &mut page, r#"
+        var d=document.getElementById('d'), x=document.getElementById('x');
+        var attr=d.getAttributeNode('name'), watch=new MutationObserver(function(){});
+        watch.observe(d,{attributes:true,attributeOldValue:true});
+        d.name='A\ud800Z';
+        var records=watch.takeRecords();
+        if (d.name!=='A\ud800Z' || attr.value!==d.name || d.getAttributeNode('name')!==attr ||
+            records.length!==1 || records[0].attributeName!=='name' || records[0].oldValue!=='seed')
+            throw 'exact reflected name';
+        d.setAttributeNS('urn:test','x:name','foreign');
+        d.removeAttribute('name');
+        if(d.name!=='' || attr.ownerElement!==null || d.getAttributeNS('urn:test','name')!=='foreign')
+            throw 'name namespace';
+        var desc=Object.getOwnPropertyDescriptor(HTMLDetailsElement.prototype,'name'), branded=false;
+        try { desc.set.call(x,'bad'); } catch(error){branded=error instanceof TypeError;}
+        if (!branded || x.hasAttribute('name')) throw 'name receiver';
+        d.name=null;
+        if(d.name!=='null' || d.getAttribute('name')!=='null') throw 'ordinary DOMString';
+    "#);
+}
+
+#[test]
 fn details_toggle_parser_initial_batch_respects_script_disabled_document() {
     let mut doc = crate::html::parse("<!doctype html><details open></details>");
     let mut forms = Forms::new(&doc);

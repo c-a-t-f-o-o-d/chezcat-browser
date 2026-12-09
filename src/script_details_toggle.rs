@@ -38,13 +38,15 @@ impl State {
         // this document participate; template and fallback content do not.
         self.work(doc.nodes.len().saturating_mul(2))?;
         let mut count = 0;
+        let mut closed = doc.initial_details_closed.iter().copied().peekable();
         for (node, entry) in doc.nodes.iter().enumerate() {
+            let closed_by_group = closed.next_if_eq(&node).is_some();
             if !doc.is_details(node) || !self.tree.active[node] {
                 continue;
             }
             let NodeKind::Element { attrs, .. } = &entry.kind else { unreachable!() };
             self.work(attrs.len().saturating_mul(2))?;
-            count += usize::from(doc.dom_attr(node, "open").is_some());
+            count += usize::from(closed_by_group || doc.dom_attr(node, "open").is_some());
         }
         if count == 0 {
             return Ok(());
@@ -61,9 +63,15 @@ impl State {
             return Err("Initial details toggle queue allocation exceeds its retained allowance.".into());
         }
         let queued = Instant::now();
+        let mut closed = doc.initial_details_closed.iter().copied().peekable();
         for node in 0..doc.nodes.len() {
-            if self.tree.active[node] && doc.is_details(node) && doc.dom_attr(node, "open").is_some() {
-                tasks.0.push_back(ToggleTask { node, old_open: false, new_open: true, queued });
+            let closed_by_group = closed.next_if_eq(&node).is_some();
+            if !self.tree.active[node] || !doc.is_details(node) {
+                continue;
+            }
+            let open = doc.dom_attr(node, "open").is_some();
+            if open || closed_by_group {
+                tasks.0.push_back(ToggleTask { node, old_open: false, new_open: open, queued });
             }
         }
         script_text_content::deadline(self)?;

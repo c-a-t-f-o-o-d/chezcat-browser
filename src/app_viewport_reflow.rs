@@ -103,6 +103,7 @@ impl Capture {
             withheld_inline_styles: copy_set(&src.withheld_inline_styles, &mut storage)?,
             parser_script_failures: Vec::new(),
             parser_async_scripts: None,
+            initial_details_closed: Vec::new(),
         };
         document.native_focus.set(key.focus);
         document.native_hover.set(key.hover);
