@@ -124,7 +124,7 @@ impl App {
             || self.native_page.pending_command.is_some() || self.native_page.finish || self.native_page.requests
             || self.native_page.script_history.is_some() || self.native_page.scripts.is_some() || self.native_resources_pending() || self.native_input_pending()
             || self.native_page.present
-            || !self.native_page.stopped && self.initial_fragment_pending()
+            || !self.native_page.stopped && (self.initial_fragment_pending() || self.native_fragment_focus_pending())
             || self.scripts_enabled && self.document.scripting_enabled && !self.native_page.stopped
                 && self.native_page.startup_task.is_some_and(|owner| self.native_page_origin() == Some(owner))
             || self.native_navigation_pending() || self.native_page.loader_tail.is_some()
@@ -143,6 +143,7 @@ impl App {
             && (self.native_page.fragment_commit.is_some_and(|ticket| ticket.origin == owner)
                 || self.native_scroll_fragment().is_some()
                 || self.initial_fragment_pending()
+                || self.native_fragment_focus_pending()
                 || self.native_page.fragment_scroll_sync == Some(owner))
         {
             return None;
@@ -496,6 +497,7 @@ impl App {
                 let collected = self.native_page.collection == Some(event.ticket);
                 if collected { self.native_page.collection = None; }
                 if self.native_page.timer == Some(event.ticket) { self.native_page.timer = None; }
+                let fragment_focus = self.complete_native_fragment_focus(event.ticket);
                 let fragment_commit = self.native_page.fragment_commit == Some(event.ticket);
                 if fragment_commit { self.native_page.fragment_commit = None; }
                 if let Some((ticket, revision)) = self.native_page.fragment_projection.filter(|(ticket, _)| *ticket == event.ticket) {
@@ -591,6 +593,9 @@ impl App {
                         self.native_page.requests = true;
                         self.accept_native_fragment(event.ticket.origin, commit);
                     }
+                    Completion::FocusedFragment(applied) if fragment_focus && self.native_page_origin() == Some(owner) => {
+                        self.native_page.requests |= applied;
+                    }
                     Completion::InitialFragment(result) if self.native_page_origin() == Some(owner)
                         && owner.document == self.script_epoch && !self.native_page.stopped => {
                         self.native_page.requests |= result.is_some();
@@ -646,6 +651,9 @@ impl App {
             && self.pending.as_ref().is_none_or(|pending| pending.committed)
         {
             changed |= self.pump_native_initial_fragment(origin);
+        }
+        if self.native_page.fragment_scroll_sync != Some(origin) {
+            changed |= self.pump_native_fragment_focus(origin);
         }
         if self.native_page.finish && !self.native_resources_pending() && self.try_native_page_command(Command::FinishLoading(origin)).is_ok() {
             self.native_page.finish = false;

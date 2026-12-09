@@ -125,8 +125,57 @@ impl FocusOrder {
         }?;
         self.0.get(next).copied()
     }
-    pub(super) fn next_node(&self, current: Option<usize>, back: bool) -> Option<usize> {
-        self.next(current, back).map(|s| s.node)
+    fn next_for_document(
+        &self, document: &crate::html::Document, current: Option<usize>, back: bool,
+    ) -> Option<TabStop> {
+        let start = document.fragment_focus_start.get();
+        document.fragment_focus_start.set(None);
+        if let Some(start) = start.filter(|start| {
+            current.is_none() || current == Some(*start) && !self.0.iter().any(|stop| stop.node == *start)
+        }) {
+            if let Some((previous, next)) = self.neighbors_in_tree(document, start) {
+                return if back { previous } else { next };
+            }
+        }
+        self.next(current, back)
+    }
+
+    fn neighbors_in_tree(
+        &self, document: &crate::html::Document, start: usize,
+    ) -> Option<(Option<TabStop>, Option<TabStop>)> {
+        // Controls are bounded by the rendered order. Match their identities in
+        // live tree order because DOM insertion can move a node past older IDs.
+        let mut stops = std::collections::HashMap::new();
+        stops.try_reserve(self.0.len()).ok()?;
+        stops.extend(self.0.iter().map(|stop| (stop.node, *stop)));
+        let mut path = vec![document.nodes.first()?.children.iter()];
+        let mut remaining = document.nodes.len().checked_sub(1)?;
+        let mut reached = false;
+        let mut previous = None;
+        while let Some(children) = path.last_mut() {
+            let Some(&node) = children.next() else { path.pop(); continue; };
+            remaining = remaining.checked_sub(1)?;
+            let entry = document.nodes.get(node)?;
+            if node == start {
+                reached = true;
+            } else if let Some(&stop) = stops.get(&node) {
+                if reached { return Some((previous, Some(stop))); }
+                previous = Some(stop);
+            }
+            let template = entry.namespace == crate::html::Namespace::Html
+                && matches!(&entry.kind, crate::html::NodeKind::Element { tag, .. } if tag == "template");
+            if !entry.children.is_empty() && !template {
+                path.try_reserve(1).ok()?;
+                path.push(entry.children.iter());
+            }
+        }
+        reached.then_some((previous, None))
+    }
+
+    pub(super) fn next_node_for_document(
+        &self, document: &crate::html::Document, current: Option<usize>, back: bool,
+    ) -> Option<usize> {
+        self.next_for_document(document, current, back).map(|stop| stop.node)
     }
 }
 
@@ -596,7 +645,7 @@ impl InputState {
                     let Some(order) = tab_order.filter(|o| current(doc, o.generation)) else {
                         return result;
                     };
-                    let next = order.order.next(focused, shift);
+                    let next = order.order.next_for_document(&doc.document, focused, shift);
                     let node = next.map(|s| s.node);
                     if node
                         .is_some_and(|n| doc.forms.controls.get(&n).is_none_or(|c| !c.focusable()))

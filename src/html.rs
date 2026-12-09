@@ -156,6 +156,8 @@ pub struct Document {
     pub(crate) native_hover: NativeNode,
     /// The element selected by fragment navigation for this document.
     pub(crate) fragment_target: NativeNode,
+    /// One keyboard-navigation starting point established by fragment scrolling.
+    pub(crate) fragment_focus_start: NativeNode,
     pub title: String,
     /// The committed resource's MIME essence. Synthetic text/image viewers
     /// retain the source type; plain parser callers create HTML documents.
@@ -248,7 +250,24 @@ impl Document {
     pub(crate) fn hidden_until_found_ancestors(
         &self, target: usize, check: impl Fn() -> Result<(), String>,
     ) -> Result<Vec<usize>, String> {
-        let Some(root) = self.nodes.first() else { return Ok(Vec::new()) };
+        let Some(path) = self.fragment_parent_path(target, check)? else { return Ok(Vec::new()); };
+        Ok(std::iter::once(target).chain(path.iter().rev().map(|(ancestor, _)| *ancestor))
+            .filter(|&ancestor| ancestor != 0 && self.is_hidden_until_found(ancestor)).collect())
+    }
+
+    pub(crate) fn connected_fragment_element(
+        &self, target: usize, check: impl Fn() -> Result<(), String>,
+    ) -> Result<bool, String> {
+        if !self.nodes.get(target).is_some_and(|node| matches!(node.kind, NodeKind::Element { .. })) {
+            return Ok(false);
+        }
+        Ok(self.fragment_parent_path(target, check)?.is_some())
+    }
+
+    fn fragment_parent_path(
+        &self, target: usize, check: impl Fn() -> Result<(), String>,
+    ) -> Result<Option<Vec<(usize, std::slice::Iter<'_, usize>)>>, String> {
+        let Some(root) = self.nodes.first() else { return Ok(None); };
         let mut path = vec![(0, root.children.iter())];
         let mut remaining = self.nodes.len() - 1;
         while let Some((_, children)) = path.last_mut() {
@@ -260,8 +279,7 @@ impl Document {
             remaining = remaining.checked_sub(1).ok_or("Invalid document tree during fragment revealing.")?;
             let entry = self.nodes.get(node).ok_or("Invalid fragment revealing node.")?;
             if node == target {
-                return Ok(std::iter::once(node).chain(path.iter().rev().map(|(ancestor, _)| *ancestor))
-                    .filter(|&ancestor| ancestor != 0 && self.is_hidden_until_found(ancestor)).collect());
+                return Ok(Some(path));
             }
             if entry.namespace == Namespace::Html
                 && matches!(&entry.kind, NodeKind::Element { tag, .. } if tag == "template") {
@@ -269,7 +287,7 @@ impl Document {
             }
             if !entry.children.is_empty() { path.push((node, entry.children.iter())); }
         }
-        Ok(Vec::new())
+        Ok(None)
     }
 
     pub(crate) fn is_hidden_until_found(&self, node: usize) -> bool {
@@ -580,6 +598,7 @@ fn parse_internal_with_svg(
             native_focus: crate::html::NativeNode::default(),
             native_hover: crate::html::NativeNode::default(),
             fragment_target: crate::html::NativeNode::default(),
+            fragment_focus_start: crate::html::NativeNode::default(),
         nodes: vec![Node {
             kind: NodeKind::Element {expanded_name:Vec::new(),
                 tag: context.unwrap_or("#document").into(),

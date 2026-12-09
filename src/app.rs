@@ -1165,8 +1165,8 @@ impl App {
             Some(LoadingScroll::Offset(scroll)) => {
                 self.set_scroll(scroll.clamp(0, self.max_scroll()));
             }
-            Some(LoadingScroll::Fragment) => self.jump_fragment(),
-            Some(LoadingScroll::NamedFragment(fragment, part)) => self.jump_to_fragment(&fragment, part),
+            Some(LoadingScroll::Fragment) => self.jump_fragment(false),
+            Some(LoadingScroll::NamedFragment(fragment, part)) => self.jump_to_fragment(&fragment, part, false),
             None => {}
         }
     }
@@ -1653,13 +1653,16 @@ impl App {
         if fragment.as_deref() == Some("") {
             self.set_scroll(0);
         }
-        self.focus = Focus::Page;
+        if self.native_page_active() || fragment.is_none() || !matches!(self.focus, Focus::Control(_)) {
+            self.focus = Focus::Page;
+        }
         self.selection = None;
         self.drag = Drag::None;
         self.hover = None;
         self.menu = false;
         self.status.clear();
         self.failed = false;
+        self.document.fragment_focus_start.set(None);
         let Some(fragment) = fragment else {
             if !self.native_page_active() && self.page_document_turn().set_fragment_target(None) {
                 self.reflow();
@@ -1667,6 +1670,7 @@ impl App {
             return;
         };
         match part {
+            Ok(part) if !self.native_page_active() => self.jump_to_fragment(&fragment, part, true),
             Ok(part) => self.apply_loading_scroll(Some(LoadingScroll::NamedFragment(fragment, part))),
             Err(error) => {
                 self.reflow();
@@ -1737,6 +1741,7 @@ impl App {
                 self.reflow();
             }
             self.history_index = index;
+            if changed { self.document.fragment_focus_start.set(None); }
             let target_changed = changed && self.page_document_turn()
                 .select_fragment_target(target.location.fragment.as_deref(), || Ok(()))
                 .is_ok_and(|(_, changed)| changed);
@@ -1870,7 +1875,7 @@ impl App {
                 return false;
             }
             self.remember_visit();
-            if self.location.fragment.is_some() { self.jump_fragment(); }
+            if self.location.fragment.is_some() { self.jump_fragment(true); }
             if self.profile.data().settings.visited_color.is_some() || self.profile.data().settings.link_color.is_some() {
                 self.request_native_presentation();
             }
@@ -1894,7 +1899,7 @@ impl App {
             let outcome = self.page_document_turn().finish_loading();
             if outcome.is_some_and(|outcome| outcome.layout_changed) { self.reflow(); }
         }
-        self.jump_fragment();
+        self.jump_fragment(true);
         self.show_script_errors();
         self.flush_embedded_video();
         true
@@ -1923,22 +1928,24 @@ impl App {
             self.status = format!("JavaScript subset: {script_errors} script error(s). Ctrl+I shows details; Ctrl+J toggles scripting.");
         }
     }
-    fn jump_fragment(&mut self) {
+    fn jump_fragment(&mut self, focus: bool) {
         let Some(fragment) = self.location.fragment.clone() else { return; };
         if self.defer_native_scroll(&LoadingScroll::Fragment) { return; }
-        self.jump_to_fragment(&fragment, None);
+        self.jump_to_fragment(&fragment, None, focus);
     }
 
-    fn jump_to_fragment(&mut self, fragment: &str, part: Option<IndicatedPart>) {
+    fn jump_to_fragment(&mut self, fragment: &str, part: Option<IndicatedPart>, focus: bool) {
         if let Some(part) = part {
             let result = self.page.scroll_to_indicated_part(part);
             self.apply_fragment_scroll(fragment, result);
+            if focus { self.focus_standalone_fragment(part); }
         } else if !self.native_page_active() {
             match self.page_document_turn().reveal_fragment(Some(fragment), || Ok(())) {
                 Ok((part, changed)) => {
                     if changed { self.reflow(); }
                     let result = self.page.scroll_to_indicated_part(part);
                     self.apply_fragment_scroll(fragment, result);
+                    if focus { self.focus_standalone_fragment(part); }
                 }
                 Err(error) => {
                     self.reflow();
@@ -1946,6 +1953,20 @@ impl App {
                 }
             }
         }
+    }
+
+    fn focus_standalone_fragment(&mut self, part: IndicatedPart) {
+        let IndicatedPart::Element(node) = part else {
+            self.focus = Focus::Page;
+            return;
+        };
+        if !self.document.connected_fragment_element(node, || Ok(())).unwrap_or(false) { return; }
+        let previous = self.document.native_focus.get();
+        self.focus = Focus::Page;
+        self.focus_control_with_scroll(node, false);
+        self.script_begin_job();
+        self.script_focus_transition(previous, Some(node));
+        self.document.fragment_focus_start.set(Some(node));
     }
 
     fn apply_fragment_scroll(&mut self, fragment: &str, target: layout::FragmentScroll) {
@@ -2396,6 +2417,7 @@ impl App {
         let lost=self.scripting.as_mut().is_some_and(|page|page.take_native_focus_loss());
         let previous=if !lost{if let Focus::Control(previous)=self.focus {Some(previous)}else{None}}else{None};
         self.focus = Focus::Control(node);
+        self.document.fragment_focus_start.set(None);
         self.selection = None;
         self.pending_surrogate = None;
         self.menu = false;
@@ -2433,7 +2455,7 @@ impl App {
     fn tab_focus(&mut self, previous: bool) {
         let current = match self.focus { Focus::Control(node) => Some(node), _ => None };
         let next = (self.view == View::Page).then(|| {
-            page_input::FocusOrder::capture(&self.forms, &self.page).next_node(current, previous)
+            page_input::FocusOrder::capture(&self.forms, &self.page).next_node_for_document(&self.document, current, previous)
         }).flatten();
         if let Some(node) = next {
             self.focus_control(node);
