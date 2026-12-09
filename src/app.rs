@@ -860,7 +860,7 @@ impl App {
         self.hide_passwords();
         self.password_offer = None;
         self.suspend_media();
-        self.cancel_script_requests();
+        self.cancel_provisional_script_requests();
         self.select_popup = None;
         self.resubmission = None;
         if self.worker.is_none() {

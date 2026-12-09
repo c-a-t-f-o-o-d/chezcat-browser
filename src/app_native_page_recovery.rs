@@ -89,7 +89,14 @@ impl App {
             self.native_page.recovery.input_basis = None;
         }
         if transition.committed {
-            if succeeded { self.resume_native_resources(transition.source, ticket.origin); }
+            if succeeded {
+                self.resume_native_resources(transition.source, ticket.origin);
+                if let Some(Command::DynamicScript { origin, .. }) = &mut self.native_page.pending_command {
+                    if *origin == transition.source { *origin = ticket.origin; }
+                }
+            } else {
+                self.cancel_classic_script_requests();
+            }
             if let Some((owner, batch)) = self.native_page.paused_requests.as_mut() {
                 if *owner == transition.source {
                     if succeeded {
@@ -124,7 +131,10 @@ impl App {
             Ok(_) => {}
             Err(Refusal::Busy) => return false,
             Err(Refusal::AlreadyRunning) => { self.native_page.stopped = false; }
-            Err(reason) => self.error(format!("Could not resume the committed document: {reason:?}")),
+            Err(reason) => {
+                self.cancel_classic_script_requests();
+                self.error(format!("Could not resume the committed document: {reason:?}"));
+            }
         }
         self.native_page.recovery.resume_committed = false;
         true
@@ -248,6 +258,54 @@ mod tests {
     }
 
     #[test]
+    fn classic_result_parked_at_a_full_mailbox_waits_for_provisional_navigation() {
+        use crate::http::{FetchMode, Request};
+
+        let mut session = Session::adopt(Box::new(App::new()), Limits::default()).map_err(|(_, e)| e).unwrap();
+        let window = session.window_ids().next().unwrap();
+        session.with_active(window, |app| {
+            let location = install_committed_page(app);
+            let origin = app.native_page_origin().unwrap();
+            let evaluate = app.try_native_page_command(Command::Inspector(origin, InspectorCommand::Evaluate(
+                "var s=document.createElement('script');s.src='/held.js';document.body.appendChild(s);".into()
+            ))).map_err(|(reason, _)| reason).unwrap();
+            assert!(matches!(receive(app, evaluate).completion, Completion::Inspector { evaluated: true, available: true }));
+            let collect = app.try_native_page_command(Command::CollectRequests(origin)).map_err(|(reason, _)| reason).unwrap();
+            let Completion::Requests(Some(batch)) = receive(app, collect).completion else { panic!("No lease") };
+            let request = batch.scripts[0].clone();
+
+            let mut observations = Vec::new();
+            loop {
+                match app.try_native_page_command(Command::ObserveDocument(origin, Box::new(|_| {}))) {
+                    Ok(ticket) => observations.push(ticket),
+                    Err((Refusal::Busy, _)) => break,
+                    Err((reason, _)) => panic!("Cannot fill the Page mailbox: {reason:?}"),
+                }
+            }
+            let result = Ok(crate::loader::Script {
+                node: request.node, source: "document.title='Classic result';".into(), label: "held.js".into(),
+            });
+            assert!(app.queue_native_completion(Command::DynamicScript { origin, request, result, storage: None }));
+            assert!(app.native_page_completion_pending());
+            for ticket in observations { receive(app, ticket); }
+
+            app.pending = Some(crate::app::Pending {
+                id: app.next_request + 1, location, kind: NavigationKind::New, mode: FetchMode::Normal,
+                request: Request::Get, committed: false, scroll_target: None,
+            });
+            app.cancel_provisional_script_requests();
+            app.poll_native_page();
+            assert!(app.native_page_completion_pending());
+            assert_eq!(app.test_page_read(|document, _, _| document.title.clone()), "Committed");
+
+            app.pending = None;
+            app.test_wait_for_native_page();
+            assert!(!app.native_page_completion_pending());
+            assert_eq!(app.test_page_read(|document, _, _| document.title.clone()), "Classic result");
+        }).unwrap();
+    }
+
+    #[test]
     fn parked_script_lease_moves_only_after_the_matching_committed_resume_acknowledgement() {
         let mut session = Session::adopt(Box::new(App::new()), Limits::default()).map_err(|(_, e)| e).unwrap();
         let window = session.window_ids().next().unwrap();
@@ -265,6 +323,9 @@ mod tests {
             assert!(original.more_history);
             let request = original.scripts[0].clone();
             app.native_page.paused_requests = Some((source, original));
+            app.native_page.pending_command = Some(Command::DynamicScript {
+                origin: source, request: request.clone(), result: Err("held classic response".into()), storage: None,
+            });
 
             // A rejected admission restores this cancelled committed owner. No
             // network transfer is started while checking the exact lease identity.
@@ -275,6 +336,8 @@ mod tests {
             assert_ne!(accepted.origin, source);
             assert!(!app.finish_native_resume(Ticket { sequence: collect.sequence, ..accepted }, true));
             assert_eq!(app.native_page.paused_requests.as_ref().unwrap().0, source);
+            app.retry_pending_native_completion();
+            assert!(matches!(&app.native_page.pending_command, Some(Command::DynamicScript { origin, .. }) if *origin == source));
             assert!(matches!(receive(app, accepted).completion, Completion::Resumed));
             assert!(app.finish_native_resume(accepted, true));
             assert!(!app.finish_native_resume(accepted, true));
@@ -284,14 +347,33 @@ mod tests {
             assert_eq!(rebound.history_delta, None);
             assert!(!rebound.more_history);
             assert_eq!(request.target.display(), "https://recovery.example.test/leased.js");
+            assert!(matches!(&app.native_page.pending_command, Some(Command::DynamicScript { origin, request: held, .. })
+                if *origin == owner && std::sync::Arc::ptr_eq(held, &request)));
 
             app.native_page.paused_requests = Some((owner, rebound));
             assert!(app.stop_native_page());
             assert!(app.native_page.paused_requests.is_none());
+            assert!(!app.native_page_completion_pending());
             let fresh = app.submit_native_resume(owner, false).unwrap();
             assert!(matches!(receive(app, fresh).completion, Completion::Resumed));
             assert!(app.finish_native_resume(fresh, true));
             assert!(app.native_page.paused_requests.is_none());
+
+            // Isolate failed recovery from toolbar Stop, which already cancels
+            // classics. A retired acknowledgement must also clear worker work.
+            app.dynamic_pending = 1;
+            app.native_page.pending_command = Some(Command::DynamicScript {
+                origin: fresh.origin, request, result: Err("held classic response".into()), storage: None,
+            });
+            assert!(app.native_page.worker.as_ref().unwrap().stop(fresh.origin));
+            app.resume_rejected_navigation();
+            assert!(app.poll_native_recovery());
+            let failed = app.native_page.recovery.transition.as_ref().unwrap().accepted;
+            assert!(app.native_page.worker.as_ref().unwrap().stop(failed.origin));
+            assert!(matches!(receive(app, failed).completion, Completion::Retired));
+            assert!(app.finish_native_resume(failed, false));
+            assert!(!app.native_page_completion_pending());
+            assert_eq!(app.dynamic_pending, 0);
         }).unwrap();
     }
 }
