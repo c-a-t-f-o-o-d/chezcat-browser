@@ -804,6 +804,9 @@ impl Bridge<'_> {
         object: u32,
         property: &'a str,
     ) -> Option<&'a str> {
+        if property == "onvisibilitychange" {
+            return (object == DOCUMENT).then_some("visibilitychange");
+        }
         if matches!(property, "onpageshow" | "onpagehide" | "onpopstate" | "onhashchange") {
             let event = &property[2..];
             return (self.handler_target(object, event) == WINDOW).then_some(event);

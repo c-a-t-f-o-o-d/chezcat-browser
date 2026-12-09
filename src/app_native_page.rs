@@ -54,6 +54,7 @@ pub(super) struct NativePage {
     navigation: Option<navigation::Replacement>,
     loader_tail: Option<crate::loader::Poll>,
     timer: Option<Ticket>,
+    visibility: Option<Ticket>,
     resuming: bool,
     recovery: recovery::Recovery,
 }
@@ -142,6 +143,9 @@ impl App {
         self.native_page.next_timer = None;
         self.native_page.finish = false;
         self.native_page.timer = None;
+        if self.native_page.visibility.take().is_some() {
+            self.visibility.resynchronize();
+        }
         self.native_page.requests = false;
         self.native_page.present = false;
         if !matches!(&self.native_page.pending_command, Some(Command::StartAdmitted { .. })) {
@@ -423,6 +427,7 @@ impl App {
                 changed = true;
                 if self.native_page.collection == Some(event.ticket) { self.native_page.collection = None; }
                 if self.native_page.timer == Some(event.ticket) { self.native_page.timer = None; }
+                if self.native_page.visibility == Some(event.ticket) { self.native_page.visibility = None; }
                 let script_history = self.native_page.script_history == Some(ScriptHistoryWork::InFlight(event.ticket));
                 if script_history { self.native_page.script_history = None; }
                 let owner = event.ticket.origin;
@@ -443,7 +448,8 @@ impl App {
                         self.accept_native_password_fill(event.ticket,result);
                     }
                     Completion::Installed(_) | Completion::Finished(_) | Completion::Timer(_) |
-                    Completion::Keyboard(_) | Completion::DynamicScript(_) | Completion::NetworkResult(_) => self.native_page.requests = true,
+                    Completion::Visibility | Completion::Keyboard(_) |
+                    Completion::DynamicScript(_) | Completion::NetworkResult(_) => self.native_page.requests = true,
                     Completion::NativeInput(result) => {
                         self.native_page.requests = true;
                         self.apply_native_input_result(event.ticket, result);
@@ -557,6 +563,16 @@ impl App {
             if let Ok(ticket) = self.try_native_page_command(Command::CollectRequests(origin)) {
                 self.native_page.collection = Some(ticket);
                 self.native_page.requests = false;
+            }
+        }
+        if self.native_page.visibility.is_none()
+            && self.native_page.pending_command.is_none() && !self.script_jobs_paused()
+        {
+            if let Some(visible) = self.visibility.front() {
+                if let Ok(ticket) = self.try_native_page_command(Command::Visibility(origin, visible)) {
+                    self.native_page.visibility = Some(ticket);
+                    self.visibility.advance();
+                }
             }
         }
         if self.native_page.present && !self.native_navigation_pending() && self.pending.as_ref().is_none_or(|p| p.committed)

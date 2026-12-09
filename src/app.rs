@@ -62,6 +62,9 @@ pub(crate) mod page_document;
 pub(crate) mod page_startup;
 #[path = "app_page_worker.rs"]
 pub(crate) mod page_worker;
+#[path = "app_document_visibility.rs"]
+mod document_visibility;
+use document_visibility::DocumentVisibility;
 #[path = "app_native_page.rs"]
 mod native_page;
 #[path = "app_desktop_startup.rs"]
@@ -248,6 +251,7 @@ struct Resubmission {
 
 pub struct App {
     native_page: native_page::NativePage,
+    visibility: DocumentVisibility,
     native_input: page_input::Frontend,
     native_resources: page_resource_events::Broker,
     viewport_reflow: viewport_reflow::Scheduler,
@@ -395,6 +399,7 @@ impl App {
         let history_commands = owned_history.commands();
         Self {
             native_page: native_page::NativePage::default(),
+            visibility: DocumentVisibility::default(),
             native_input: page_input::Frontend::default(),
             native_resources: page_resource_events::Broker::default(),
             document,
@@ -874,7 +879,7 @@ impl App {
             && self.inspector.network_visible()
     }
     pub fn poll_load(&mut self) -> bool {
-        let changed = self.poll_native_page() | self.poll_load_once();
+        let changed = self.poll_inline_visibility() | self.poll_native_page() | self.poll_load_once();
         let passwords_changed = self.poll_passwords();
         self.apply_script_scroll() || changed || passwords_changed
     }
@@ -1739,6 +1744,7 @@ impl App {
         self.embedded_video=None;
         self.cancel_script_requests();
         self.script_epoch = self.script_epoch.wrapping_add(1);
+        self.visibility.clear();
         self.committed_request = None;
         self.network = loaded.network.clone();
         self.cookie_same_site = loaded.cookie_same_site;

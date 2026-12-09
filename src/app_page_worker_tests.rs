@@ -349,6 +349,50 @@ fn navigation_interrupt_keeps_the_committed_document_and_its_next_timer_after_re
 }
 
 #[test]
+fn page_worker_visibility_delivery_survives_interrupted_projection_and_refused_navigation() {
+    let (_session, tab, _) = session_tabs();
+    let pool = PageWorkers::new(1).unwrap();
+    let (notify, wake) = channel();
+    let (projected, projecting) = channel();
+    let (release, projection_release) = channel();
+    let mut blocked = false;
+    let mut worker = pool.spawn(tab, 3, Arc::new(move || { let _ = notify.send(()); }),
+        |(), page, _| {
+            page.set_initial_document_visibility(true);
+            Ok(())
+        }, move |doc, signal| {
+            if !blocked && doc.document.title == "hidden once" {
+                blocked = true;
+                projected.send(()).unwrap();
+                projection_release.recv_timeout(WATCHDOG).unwrap();
+                assert!(signal.is_cancelled(), "Presentation must remain preemptible");
+            }
+            Ok(doc.document.title.clone())
+        }).unwrap();
+    let installed = submit(&mut worker, install(9, "visible", Some(
+        "document.addEventListener('visibilitychange',function(){
+           queueMicrotask(function(){document.title=document.visibilityState+' once';});
+         },{once:true});")));
+    assert!(matches!(next(&mut worker, &wake).completion, Completion::Installed(Some(Outcome { errors: 0, .. }))));
+    let changed = submit(&mut worker, Command::Visibility(installed.origin, false));
+    projecting.recv_timeout(WATCHDOG).unwrap();
+    let interrupted = worker.interrupt_turn();
+    release.send(()).unwrap();
+    assert!(interrupted);
+    let refused = submit(&mut worker, Command::BeginNavigation(installed.origin, 1, Navigation::New));
+    let delivered = next(&mut worker, &wake);
+    assert_eq!(delivered.ticket, changed);
+    assert!(matches!(delivered.completion, Completion::Visibility));
+    let rejected = next(&mut worker, &wake);
+    assert_eq!(rejected.ticket, refused);
+    assert!(matches!(rejected.completion, Completion::Failed(_)));
+    assert_eq!(worker.active_origin(), Some(installed.origin));
+    let observed = submit(&mut worker, Command::Present(installed.origin));
+    assert_eq!(next(&mut worker, &wake).ticket, observed);
+    assert_eq!(worker.take_presentation().unwrap().value, "hidden once");
+}
+
+#[test]
 fn page_worker_drop_returns_before_running_startup_retires_its_tab_slot() {
     let (_session, tab, _) = session_tabs();
     let pool = PageWorkers::new(1).unwrap();

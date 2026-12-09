@@ -19,6 +19,7 @@ pub(crate) struct PageStartup<'a> {
     base: Cow<'a, Location>,
     base_is_document_url: bool,
     document_epoch: u64,
+    visible: bool,
     cookies: Arc<cookies::Session>,
     timing: Option<DocumentTiming>,
     media: Option<embedded_video::Snapshot>,
@@ -47,6 +48,7 @@ impl App {
             base: Cow::Borrowed(&self.base_location),
             base_is_document_url: self.base_is_document_url,
             document_epoch: self.script_epoch,
+            visible: self.visibility.visible,
             cookies: self.cookies.clone(),
             timing,
             media: self.embedded_video_snapshot(),
@@ -78,6 +80,7 @@ impl PageStartup<'_> {
             base: Cow::Owned(self.base.into_owned()),
             base_is_document_url: self.base_is_document_url,
             document_epoch: self.document_epoch,
+            visible: self.visible,
             cookies: self.cookies,
             timing: self.timing,
             media: self.media,
@@ -99,6 +102,7 @@ impl PageStartup<'_> {
     /// The recipient supplies the one authoritative history for this tab on
     /// the local owner thread. No history stack is cloned or manufactured here.
     pub(crate) fn bind(self, page: &mut Page, document: &Document, history: &session_history::Shared) {
+        page.set_initial_document_visibility(self.visible);
         page.prepare_background_scan(self.native_background_scan);
         page.set_navigation_timing(self.timing);
         page.set_embedded_video(self.media);

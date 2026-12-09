@@ -60,7 +60,14 @@ impl Mailbox {
     fn close(&self){if let Ok(mut state)=self.0.lock(){state.closed=true;state.queue.clear();state.overflow=false;}}
 }
 struct Tab {id:TabId,window:WindowId,app:Box<App>}
-struct Window {id:WindowId,tabs:Vec<TabId>,active:Option<TabId>,width:i32,height:i32}
+struct Window {
+    id: WindowId,
+    tabs: Vec<TabId>,
+    active: Option<TabId>,
+    width: i32,
+    height: i32,
+    minimized: bool,
+}
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {Running,Finalizing,Closed}
 #[derive(Default, Debug)]
@@ -109,7 +116,7 @@ impl Session {
         app.set_load_wake(mailbox.wake(Event::Tab(window,tab)));
         app.enable_worker_reflow();
         app.attach_native_page_owner(tab,page_workers.clone());
-        window_tabs.push(tab);windows.push(Window{id:window,tabs:window_tabs,active:Some(tab),width:app.width,height:app.height});
+        window_tabs.push(tab);windows.push(Window{id:window,tabs:window_tabs,active:Some(tab),width:app.width,height:app.height,minimized:false});
         tabs.push(Tab{id:tab,window,app});
         Ok(Self{tabs,windows,generation,next_tab:1,next_window:1,cursor:0,sweep:0,limits,phase:Phase::Running,mailbox,
             profile,downloads:Some(downloads),history,cookies,trust,base_fonts,home,page_workers})
@@ -166,8 +173,9 @@ impl Session {
         let next=self.next_tab.checked_add(1).ok_or("Browser tab identity exhausted.")?;let tab=TabId{generation:self.generation,serial:next};
         // The global owner Vec and this window's list were bounded/reserved.
         self.windows[index].tabs.try_reserve(1).map_err(|_|"Cannot reserve window tab membership.")?;
-        let app=self.fresh_app(window,tab,self.windows[index].width,self.windows[index].height)?;
-        if let Some(old)=self.windows[index].active {let old_index=self.tab_index(old)?;self.tabs[old_index].app.invalidate_platform_requests();self.tabs[old_index].app.hide_passwords();self.tabs[old_index].app.pointer_cancel();self.tabs[old_index].app.pending_surrogate=None;}
+        let mut app=self.fresh_app(window,tab,self.windows[index].width,self.windows[index].height)?;
+        self.deactivate_tab(index)?;
+        app.set_host_document_visibility(!self.windows[index].minimized);
         self.next_tab=next;self.tabs.push(Tab{id:tab,window,app});self.windows[index].tabs.push(tab);self.windows[index].active=Some(tab);
         self.mailbox.send(Event::Tab(window,tab));Ok(tab)
     }
@@ -180,7 +188,7 @@ impl Session {
         let mut members=Vec::new();members.try_reserve_exact(self.limits.tabs).map_err(|_|"Cannot reserve new window tabs.")?;
         let app=self.fresh_app(window,tab,width,height)?;
         self.next_window=next_window;self.next_tab=next_tab;members.push(tab);
-        self.windows.push(Window{id:window,tabs:members,active:Some(tab),width,height});self.tabs.push(Tab{id:tab,window,app});
+        self.windows.push(Window{id:window,tabs:members,active:Some(tab),width,height,minimized:false});self.tabs.push(Tab{id:tab,window,app});
         self.mailbox.send(Event::Tab(window,tab));Ok((window,tab))
     }
     fn prepare_activation(&mut self,wi:usize,tab:TabId)->Result<(),String>{
@@ -191,8 +199,41 @@ impl Session {
     }
     pub fn switch_tab(&mut self,window:WindowId,tab:TabId)->Result<(),String>{
         self.running()?;let wi=self.window_index(window)?;self.prepare_activation(wi,tab)?;
-        if self.windows[wi].active!=Some(tab) {if let Some(old)=self.windows[wi].active {let old_index=self.tab_index(old)?;self.tabs[old_index].app.invalidate_platform_requests();self.tabs[old_index].app.hide_passwords();self.tabs[old_index].app.pointer_cancel();self.tabs[old_index].app.pending_surrogate=None;}}
-        self.windows[wi].active=Some(tab);Ok(())
+        if self.windows[wi].active != Some(tab) {
+            self.deactivate_tab(wi)?;
+            self.windows[wi].active = Some(tab);
+            self.update_active_visibility(wi)?;
+        }
+        Ok(())
+    }
+
+    fn deactivate_tab(&mut self, window: usize) -> Result<(), String> {
+        if let Some(tab) = self.windows[window].active {
+            let index = self.tab_index(tab)?;
+            let app = &mut self.tabs[index].app;
+            app.set_host_document_visibility(false);
+            app.invalidate_platform_requests();
+            app.hide_passwords();
+            app.pointer_cancel();
+            app.pending_surrogate = None;
+        }
+        Ok(())
+    }
+
+    fn update_active_visibility(&mut self, window: usize) -> Result<(), String> {
+        let owner = &self.windows[window];
+        if let Some(tab) = owner.active {
+            let index = self.tab_index(tab)?;
+            self.tabs[index].app.set_host_document_visibility(!owner.minimized);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn set_window_minimized(&mut self, id: WindowId, minimized: bool) -> Result<(), String> {
+        self.running()?;
+        let index = self.window_index(id)?;
+        self.windows[index].minimized = minimized;
+        self.update_active_visibility(index)
     }
     pub fn resize_window(&mut self,id:WindowId,width:i32,height:i32)->Result<(),String>{
         self.running()?;let index=self.window_index(id)?;let (width,height)=(width.clamp(1,8192),height.clamp(1,8192));
@@ -211,7 +252,10 @@ impl Session {
         if let Some(replacement)=replacement{self.prepare_activation(wi,replacement)?;}
         // Remove every identity route before consuming/dropping the Box<App>.
         let tab=self.tabs.remove(ti);self.windows[wi].tabs.remove(position);
-        if self.windows[wi].active==Some(id){self.windows[wi].active=replacement;}
+        if self.windows[wi].active == Some(id) {
+            self.windows[wi].active = replacement;
+            self.update_active_visibility(wi)?;
+        }
         self.cursor%=self.tabs.len().max(1);self.sweep=self.sweep.min(self.tabs.len());
         tab.app.retire_from_session();Ok(())
     }

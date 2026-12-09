@@ -1382,9 +1382,21 @@ unsafe extern "system" fn procedure(
             DefWindowProcW(hwnd, message, wparam, lparam)
         }
         0x0005 => {
+            if !attached(route) {
+                return 0;
+            }
+            let visibility_notification = matches!(wparam, 0..=2);
+            if visibility_notification {
+                // WM_SIZE already supplies SIZE_RESTORED, SIZE_MINIMIZED and
+                // SIZE_MAXIMIZED. No separate native visibility query is needed.
+                if let Err(error) = edit(|b| b.session.set_window_minimized(window, wparam == 1)) {
+                    report(route, &error);
+                }
+            }
             let mut rect: Rect = zeroed();
             GetClientRect(hwnd, &mut rect);
-            if rect.right > 0 && rect.bottom > 0 && attached(route) {
+            let resize = rect.right > 0 && rect.bottom > 0;
+            if resize {
                 if let Err(error) =
                     edit(|b| b.ui.resize(&mut b.session, window, rect.right, rect.bottom))
                 {
@@ -1393,6 +1405,8 @@ unsafe extern "system" fn procedure(
                 reconcile_pointer_capture();
                 inspector_window::sync(window);
                 InvalidateRect(hwnd, null(), 0);
+            }
+            if visibility_notification || resize {
                 arm_scheduler();
             }
             0

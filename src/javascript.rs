@@ -872,6 +872,12 @@ pub(crate) fn document_encoding_getter(method: &str) -> bool {
 
 pub(crate) const DOCUMENT_CURRENT_SCRIPT_GET: &str = "\0Document.get.currentScript";
 pub(crate) const DOCUMENT_ACTIVE_ELEMENT_GET:&str="\0Document.get.activeElement";
+pub(crate) const DOCUMENT_HIDDEN_GET: &str = "\0Document.get.hidden";
+pub(crate) const DOCUMENT_VISIBILITY_STATE_GET: &str = "\0Document.get.visibilityState";
+
+pub(crate) fn document_visibility_getter(method: &str) -> bool {
+    matches!(method, DOCUMENT_HIDDEN_GET | DOCUMENT_VISIBILITY_STATE_GET)
+}
 pub(crate) const TITLE_TEXT_GET: &str = "\0HTMLTitleElement.get.text";
 pub(crate) const TITLE_TEXT_SET: &str = "\0HTMLTitleElement.set.text";
 pub(crate) const HTML_SLOT_NAME_GET: &str = "\0HTMLSlotElement.get.name";

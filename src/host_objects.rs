@@ -509,6 +509,8 @@ impl Runtime {
                     }
                     self.define_readonly_node_getter(prototype, window, "currentScript", DOCUMENT_CURRENT_SCRIPT_GET)?;
                     self.define_readonly_node_getter(prototype, window, "activeElement", DOCUMENT_ACTIVE_ELEMENT_GET)?;
+                    self.define_readonly_node_getter(prototype, window, "hidden", super::DOCUMENT_HIDDEN_GET)?;
+                    self.define_readonly_node_getter(prototype, window, "visibilityState", super::DOCUMENT_VISIBILITY_STATE_GET)?;
                     for (name, operation, length) in [
                         ("createCDATASection", CREATE_CDATA_SECTION, 1),
                         ("createProcessingInstruction", CREATE_PROCESSING_INSTRUCTION, 2),

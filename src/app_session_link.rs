@@ -95,12 +95,16 @@ impl Session {
         // Reuse the same shared-service factory as ordinary real page owners.
         // Observation/preparation failure affects only this unpublished App.
         let mut app = self.fresh_app(window, tab, width, height)?;
+        let visible = new_window
+            || (disposition == LinkDisposition::ForegroundTab && !self.windows[wi].minimized);
+        app.set_host_document_visibility(visible);
         // No fallible admission step remains. Existing App's consuming seam is
         // the only executor of the exact resolved Location/root/top-URL origin.
         app.open_link_target(target);
 
         if disposition == LinkDisposition::ForegroundTab {
             let outgoing = &mut self.tabs[ti].app;
+            outgoing.set_host_document_visibility(false);
             outgoing.invalidate_platform_requests();
             outgoing.pointer_cancel();
             outgoing.pending_surrogate = None;
@@ -110,7 +114,7 @@ impl Session {
         if let Some(next_window) = next_window {
             self.next_window = next_window;
             members.push(tab);
-            self.windows.push(Window { id: window, tabs: members, active: Some(tab), width, height });
+            self.windows.push(Window { id: window, tabs: members, active: Some(tab), width, height, minimized: false });
         } else {
             self.windows[wi].tabs.push(tab);
             if disposition == LinkDisposition::ForegroundTab {
