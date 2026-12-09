@@ -3,6 +3,7 @@ use super::{App, Location, NavigationKind};
 use super::page_worker::{Command, Origin, Refusal, Ticket};
 use crate::javascript::ExecutionInterrupt;
 use crate::http::{FetchMode, Request};
+use crate::session_history::{Traversal, TraversalTarget};
 
 pub(super) struct NavigationRequest {
     pub(super) location: Location,
@@ -18,6 +19,8 @@ enum Stage {
     Waiting,
     Checking(Ticket),
     Prompt { owner: Option<Origin>, offered: bool },
+    ValidateHistory(Traversal),
+    ValidatingHistory(Ticket),
 }
 
 pub(super) struct BeforeUnload {
@@ -26,6 +29,9 @@ pub(super) struct BeforeUnload {
     request: NavigationRequest,
     stage: Stage,
     signal: ExecutionInterrupt,
+    history: Option<Traversal>,
+    history_revision: Option<u64>,
+    restore_stop: bool,
     pub(super) password_candidate: Option<crate::password_forms::Candidate>,
 }
 
@@ -38,11 +44,34 @@ impl App {
 
     pub(super) fn retire_hidden_beforeunload_prompt(&mut self) {
         if self.beforeunload.as_ref().is_some_and(|check| matches!(check.stage, Stage::Prompt { .. })) {
-            self.cancel_beforeunload();
+            self.decline_checked_navigation();
         }
     }
 
+    fn decline_checked_navigation(&mut self) {
+        let Some(check) = self.beforeunload.take() else { return };
+        check.signal.cancel();
+        if check.restore_stop && check.document == self.script_epoch {
+            self.stop_native_page();
+        }
+        self.apply_history_replacement();
+        self.address.set(&self.location.display());
+        self.failed = false;
+        self.status.clear();
+        (self.wake)();
+    }
+
     fn continue_checked_navigation(&mut self, check: BeforeUnload) {
+        if check.history_revision != self.inline_traversal_revision(check.request.kind) {
+            self.beforeunload = Some(check);
+            self.decline_checked_navigation();
+            return;
+        }
+        if let Some(selection) = check.history {
+            self.beforeunload = Some(BeforeUnload { stage: Stage::ValidateHistory(selection), history: None, ..check });
+            self.pump_beforeunload();
+            return;
+        }
         self.start_checked_request(check.request);
         if check.password_candidate.is_some() {
             self.queue_password_offer(check.password_candidate);
@@ -50,20 +79,30 @@ impl App {
     }
 
     pub(super) fn start_checked_navigation(&mut self, request: NavigationRequest) {
-        self.cancel_beforeunload();
+        self.cancel_provisional_navigation();
         if !self.scripts_enabled || !self.document.scripting_enabled {
             self.start_checked_request(request);
             return;
         }
         let native = self.native_page_active();
+        let history = match self.native_history_navigation(request.kind) {
+            Some(super::page_worker_history::Navigation::Traverse(selection)) => Some(selection),
+            _ if native && matches!(request.kind, NavigationKind::History(..)) => return,
+            _ => None,
+        };
+        let history_revision = self.inline_traversal_revision(request.kind);
         let result = if native {
-            self.preempt_native_navigation();
             Ok(true)
         } else if let Some(page) = &mut self.scripting {
             page.dispatch_beforeunload(&mut self.document, &mut self.forms)
         } else {
             Ok(false)
         };
+        if history_revision != self.inline_traversal_revision(request.kind) {
+            self.apply_history_replacement();
+            self.address.set(&self.location.display());
+            return;
+        }
         match result {
             Ok(true) if native || self.visibility.visible => {}
             Ok(_) => {
@@ -86,6 +125,9 @@ impl App {
             request,
             stage: if native { Stage::Waiting } else { Stage::Prompt { owner: None, offered: false } },
             signal: ExecutionInterrupt::new(),
+            history,
+            history_revision,
+            restore_stop: self.native_page_stopped(),
             password_candidate: None,
         });
         if native { self.pump_beforeunload(); }
@@ -94,10 +136,11 @@ impl App {
 
     pub(super) fn pump_beforeunload(&mut self) -> bool {
         let Some(check) = &self.beforeunload else { return false };
-        if !matches!(check.stage, Stage::Waiting) {
-            return false;
-        }
-        // Let an already-admitted replacement publish its new document first.
+        let selection = match check.stage {
+            Stage::Waiting => None,
+            Stage::ValidateHistory(selection) => Some(selection),
+            _ => return false,
+        };
         if self.native_navigation_pending() {
             return false;
         }
@@ -105,7 +148,7 @@ impl App {
             // An independent address-bar GET can still run against the newly
             // committed document. A link, POST, history selection or script
             // request keeps its initiating document and cannot be retargeted.
-            if !matches!(check.request.kind, NavigationKind::New)
+            if selection.is_some() || !matches!(check.request.kind, NavigationKind::New)
                 || check.request.link_origin.is_some() || check.request.request.is_post()
             {
                 self.cancel_beforeunload();
@@ -123,9 +166,17 @@ impl App {
             self.cancel_beforeunload();
             return true;
         };
-        match self.try_native_page_command(Command::BeforeUnload(owner, signal)) {
+        let command = match selection {
+            Some(selection) => Command::ValidateBeforeUnloadHistory(owner, selection),
+            None => Command::BeforeUnload(owner, signal),
+        };
+        match self.try_native_page_command(command) {
             Ok(ticket) => {
-                self.beforeunload.as_mut().unwrap().stage = Stage::Checking(ticket);
+                self.beforeunload.as_mut().unwrap().stage = if selection.is_some() {
+                    Stage::ValidatingHistory(ticket)
+                } else {
+                    Stage::Checking(ticket)
+                };
                 true
             }
             Err((Refusal::Busy | Refusal::Stopped, _)) => false,
@@ -139,7 +190,7 @@ impl App {
 
     pub(super) fn complete_beforeunload(&mut self, ticket: Ticket, result: Option<Result<bool, String>>) -> bool {
         if !self.beforeunload.as_ref().is_some_and(|check|
-            matches!(check.stage, Stage::Checking(active) if active == ticket))
+            matches!(check.stage, Stage::Checking(active) | Stage::ValidatingHistory(active) if active == ticket))
         {
             return false;
         }
@@ -156,12 +207,32 @@ impl App {
                 self.continue_checked_navigation(check);
             }
             Some(Err(error)) => {
-                self.cancel_beforeunload();
+                self.decline_checked_navigation();
                 self.error(error);
             }
-            None => self.cancel_beforeunload(),
+            None => self.decline_checked_navigation(),
         }
         true
+    }
+
+    pub(super) fn complete_beforeunload_history(&mut self, ticket: Ticket, target: Option<TraversalTarget>) {
+        if !self.beforeunload.as_ref().is_some_and(|check|
+            matches!(check.stage, Stage::ValidatingHistory(active) if active == ticket))
+        {
+            return;
+        }
+        let check = self.beforeunload.as_ref().unwrap();
+        if self.native_page_origin() == Some(ticket.origin) && self.script_epoch == ticket.origin.document
+            && target.is_some_and(|target| {
+                matches!(check.request.kind, NavigationKind::History(index, _) if target.index == index)
+                    && target.location == check.request.location && target.request == check.request.request
+            })
+        {
+            let check = self.beforeunload.take().unwrap();
+            self.continue_checked_navigation(check);
+        } else {
+            self.decline_checked_navigation();
+        }
     }
 
     pub(crate) fn take_beforeunload_prompt(&mut self) -> Option<u64> {
@@ -185,15 +256,11 @@ impl App {
         if check.id != id {
             return;
         }
-        let check = self.beforeunload.take().unwrap();
         if accepted && self.visibility.visible && check.document == self.script_epoch && owner == self.native_page_origin() {
+            let check = self.beforeunload.take().unwrap();
             self.continue_checked_navigation(check);
         } else {
-            check.signal.cancel();
-            self.address.set(&self.location.display());
-            self.failed = false;
-            self.status.clear();
-            (self.wake)();
+            self.decline_checked_navigation();
         }
     }
 }

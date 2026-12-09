@@ -117,6 +117,27 @@ mod tests {
         assert!(app.media.as_ref().unwrap().pending.is_none());
     }
     #[test]
+    fn beforeunload_denial_preserves_playback_on_the_committed_document() {
+        let mut app = app();
+        app.scripts_enabled = true;
+        app.document.scripting_enabled = true;
+        let mut page = crate::scripting::Page::new();
+        let outcome = page.console_eval(&mut app.document, &mut app.forms, "window.onbeforeunload=function(){return 'leave';};");
+        assert_eq!(outcome.errors, 0);
+        page.notify_user_activation();
+        app.scripting = Some(page);
+        app.input_media_action("Play").unwrap();
+        let source = app.location.clone();
+        assert!(app.media_control_state().unwrap().playing);
+        app.open_address("http://example.test/replacement");
+        let prompt = app.take_beforeunload_prompt().unwrap();
+        assert!(app.media_control_state().unwrap().playing);
+        app.confirm_beforeunload(prompt, false);
+        assert!(app.media_control_state().unwrap().playing);
+        assert_eq!(app.location, source);
+    }
+
+    #[test]
     fn local_video_native_controls_pause_seek_real_frames_end_replay_and_stop() {
         let mut app = app();
         let layout = app.page.items.as_ptr();

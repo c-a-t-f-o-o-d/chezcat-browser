@@ -40,6 +40,9 @@ impl Bridge<'_> {
     }
 
     pub(super) fn queue_form_submission(&mut self,form:usize,submitter:Option<usize>,validated:bool)->Result<Value,String>{
+        if self.state.retiring || self.state.beforeunload_dispatching {
+            return Ok(Value::Undefined);
+        }
         if !self.state.dom.connected.get(form).copied().unwrap_or(false) {
             return Ok(Value::Undefined); // A detached form cannot navigate.
         }

@@ -71,6 +71,7 @@ impl App {
     }
 
     pub(crate) fn native_page_active(&self) -> bool { self.native_page.worker.is_some() }
+    pub(super) fn native_page_stopped(&self) -> bool { self.native_page.stopped }
 
     pub(super) fn detach_native_page_for_close(&mut self) -> Option<std::sync::mpsc::Receiver<()>> {
         self.native_page.worker.take()?.retire_on_close(self.script_epoch)
@@ -459,6 +460,9 @@ impl App {
                         self.native_page.requests = true;
                         self.complete_beforeunload(event.ticket, Some(result));
                     }
+                    Completion::BeforeUnloadHistory(target) => {
+                        self.complete_beforeunload_history(event.ticket, target);
+                    }
                     Completion::NativeInput(result) => {
                         self.native_page.requests = true;
                         self.apply_native_input_result(event.ticket, result);
@@ -544,6 +548,7 @@ impl App {
         // A replacement drains existing source tickets before admission. Keep
         // unsent source work parked instead of extending that drain indefinitely.
         if self.native_navigation_pending() { return changed; }
+        if self.beforeunload.is_some() { return changed; }
         changed |= self.pump_native_input();
         changed |= self.poll_native_resources();
         changed |= self.poll_native_history_input();

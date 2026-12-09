@@ -46,6 +46,7 @@ pub(crate) enum Command<C> {
     Timer(Origin),
     Visibility(Origin, bool),
     BeforeUnload(Origin, ExecutionInterrupt),
+    ValidateBeforeUnloadHistory(Origin, Traversal),
     Present(Origin),
     SelectHistory(Origin, Traversal),
     ScriptHistory(Origin, i32, i32),
@@ -100,6 +101,7 @@ impl<C> Command<C> {
             Install { .. } => "send Install", FinishLoading(_) => "send FinishLoading",
             Timer(_) => "send Timer", Visibility(..) => "send Visibility", Present(_) => "send Present",
             BeforeUnload(..) => "send BeforeUnload",
+            ValidateBeforeUnloadHistory(..) => "send ValidateBeforeUnloadHistory",
             ScriptHistory(..) => "send ScriptHistory", SelectHistory(..) => "send SelectHistory", TraverseSameDocument(..) => "send Traverse",
             Fragment(..) => "send Fragment", BeginNavigation(..) => "send BeginNavigation",
             CancelNavigation(_) => "send CancelNavigation", AdmitNavigation { .. } => "send AdmitNavigation",
@@ -121,6 +123,7 @@ impl Completion {
             Installed(_) => "recv Installed", Finished(_) => "recv Finished", Timer(_) => "recv Timer",
             Visibility => "recv Visibility",
             BeforeUnload(_) => "recv BeforeUnload",
+            BeforeUnloadHistory(_) => "recv BeforeUnloadHistory",
             ScriptHistory(_) => "recv ScriptHistory", Presented => "recv Presented", HistorySelection(_) => "recv Selection",
             HistoryTraversed(_) => "recv Traverse", HistoryFragment(_) => "recv Fragment",
             NavigationPending(..) => "recv NavigationPending", NavigationAdmitted(_) => "recv NavigationAdmitted",
@@ -192,6 +195,7 @@ pub(crate) enum Completion {
     Timer(Option<Outcome>),
     Visibility,
     BeforeUnload(Result<bool, String>),
+    BeforeUnloadHistory(Option<TraversalTarget>),
     Presented,
     HistorySelection(Option<TraversalTarget>),
     ScriptHistory(ScriptHistoryResult),
@@ -473,7 +477,8 @@ impl PageWorkers {
                 #[cfg(not(test))]
                 let observation = false;
                 let needs_presentation = !observation && valid_basis && !matches!(&command,
-                    Command::Resource(..) | Command::CollectRequests(_) | Command::SelectHistory(..) | Command::BeginNavigation(..) | Command::CancelNavigation(_));
+                    Command::Resource(..) | Command::CollectRequests(_) | Command::SelectHistory(..)
+                    | Command::ValidateBeforeUnloadHistory(..) | Command::BeginNavigation(..) | Command::CancelNavigation(_));
                 let result = if matches!(&command, Command::PasswordFill(_, fill, _) if Some(fill.basis()) != last_frame) {
                     Ok(Completion::PasswordFilled(Err("The sign-in page changed. Choose the saved password again.".into())))
                 } else if valid_basis {
@@ -690,6 +695,7 @@ impl<C, P> PageWorker<C, P> {
             }
             Command::FinishLoading(origin) | Command::Timer(origin) | Command::Visibility(origin, _) | Command::CollectRequests(origin)
             | Command::Present(origin) | Command::BeforeUnload(origin, _)
+            | Command::ValidateBeforeUnloadHistory(origin, _)
             | Command::NetworkResult(origin, _)
             | Command::DynamicScript { origin, .. } | Command::SelectHistory(origin, _)
             | Command::Background(Ticket { origin, .. }, _) | Command::Resource(origin, _) | Command::Media(origin, _)
@@ -984,6 +990,10 @@ fn run<C>(
             let history = history.ok_or("This page worker has no session history authority.")?;
             let target = history.select(origin, selection)?;
             Ok(Completion::HistorySelection(target))
+        }
+        Command::ValidateBeforeUnloadHistory(_, selection) => {
+            let history = history.ok_or("This page worker has no session history authority.")?;
+            Ok(Completion::BeforeUnloadHistory(history.select(origin, selection)?))
         }
         Command::TraverseSameDocument(_, selection, scroll) => {
             let history = history.ok_or("This page worker has no session history authority.")?;

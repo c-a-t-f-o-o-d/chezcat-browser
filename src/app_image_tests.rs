@@ -78,7 +78,9 @@ impl Site {
                             let source = if path == "/parser-held" { "/held.ppm" } else if path == "/start" { "/one.ppm" } else { "" };
                             let base = if path == "/base" || path.starts_with("/history-explicit-base") || path.starts_with("/history-blocked-base") { "<base href='/assets/'>" } else { "" };
                             let history_content = if path.starts_with("/history-form") { "<form id=history-form><input id=entry name=q value=original><button id=go name=send>Go</button></form><div style='height:2000px'>History form fixture</div>" }
-                                else if path.starts_with("/history") { "<input id=entry value=original><div style='height:2000px'>History scroll fixture</div>" } else { "" };
+                                else if path.starts_with("/history") { "<input id=entry value=original><div style='height:2000px'>History scroll fixture</div>" }
+                                else if path == "/beforeunload-start" { "<form id=reentrant method=post action='/reentrant-form'><input name=value value=stale></form>" }
+                                else { "" };
                             let meta = if path == "/meta" { "<meta http-equiv='Content-Security-Policy' content=\"img-src 'none'\">" } else { "" };
                             if path == "/blocked" { headers = "Content-Security-Policy: script-src 'unsafe-inline'; img-src 'none'\r\n".into(); }
                             if path.starts_with("/history-blocked-base") { headers = "Content-Security-Policy: base-uri 'none'\r\n".into(); }
@@ -158,12 +160,21 @@ impl Site {
                                         document.cookie='checked='+(++checks)+'; Path=/';
                                         e.returnValue='page text must stay private';
                                         location.assign('/reentrant');
+                                        document.getElementById('reentrant').submit();
                                     });
                                     window.addEventListener('pagehide',function(){
                                         document.cookie='retired=yes; Path=/';
                                     });
                                     window.addEventListener('keydown',function(){document.title='Input recorded';});
                                     document.title='Beforeunload ready';
+                                "#,
+                                "/beforeunload-history" => r#"
+                                    window.onbeforeunload=function(){
+                                        history.replaceState(42,'','?changed');
+                                        document.cookie='traversal=checked; Path=/';
+                                        return 'confirm';
+                                    };
+                                    document.title='History preflight ready';
                                 "#,
                                 "/history-push-startup" => "var historyRuns=1,historyStart=history.length;history.pushState('first','','?p=1#first');history.replaceState('replaced','','?p=2#second');history.pushState('third','','?p=3#third');if(history.length!==historyStart+2||history.state!=='third'||location.search!=='?p=3'||document.URL!==location.href)throw Error('startup ordered pushes');",
                                 "/history-startup" => "if(history.state!==null)throw Error('initial entry');history.replaceState('startup','','/history-startup-clean?keep=2#ready');if(history.state!=='startup'||document.URL!==location.origin+'/history-startup-clean?keep=2#ready')throw Error('startup History');var startupMarker=61;",
@@ -1129,57 +1140,31 @@ fn history_closing_tabs_and_windows_retires_only_the_removed_document() {
 
 #[test]
 fn beforeunload_navigation_checks_before_fetch_and_refuses_stale_answers() {
-    use crate::app::page_worker::PageWorkers;
-    use crate::app::session::{Limits, Session};
     for native in [false, true] {
         let site = Site::new();
         let source = site.location("/beforeunload-start");
-        let mut app = App::new();
-        if native {
-            let session = Session::adopt(Box::new(App::new()), Limits::default()).map_err(|(_, error)| error).unwrap();
-            let window = session.window_ids().next().unwrap();
-            let tab = session.active(window).unwrap().unwrap();
-            app.attach_native_page_owner(tab, PageWorkers::new(1).unwrap());
-        }
-        app.resize(640, 480);
+        let mut app = beforeunload_app(native);
         app.navigate_location(source.clone(), false);
         wait(&mut app, |app| !app.is_loading() && app.document.title == "Beforeunload ready");
-        if native {
-            app.native_key_event(crate::scripting::KeyboardInput {
-                key_code: 0x41, key: "a".into(), code: "KeyA".into(), down: true, ..Default::default()
-            });
-            wait(&mut app, |app| !app.is_loading() && app.document.title == "Input recorded");
-        } else {
-            app.scripting.as_mut().unwrap().notify_user_activation();
-        }
+        activate_beforeunload_app(&mut app, native);
         let original = app.script_epoch;
         let original_index = app.history_index;
         let url = source.url.as_ref().unwrap();
         app.navigate_location(site.location("/beforeunload-denied"), false);
-        wait(&mut app, |app| app.cookies.document(url) == "checked=1");
-        let deadline = Instant::now() + Duration::from_secs(6);
-        let denied = loop {
-            if let Some(id) = app.take_beforeunload_prompt() { break id; }
-            assert!(Instant::now() < deadline, "The live navigation prompt did not arrive.");
-            app.poll_load();
-            std::thread::sleep(Duration::from_millis(1));
-        };
+        let denied = wait_beforeunload_prompt(&mut app);
+        assert_eq!(app.cookies.document(url), "checked=1");
         assert!(!site.requested("/beforeunload-denied"));
         assert!(app.take_beforeunload_prompt().is_none());
         app.confirm_beforeunload(denied, false);
+        wait(&mut app, |app| !app.is_loading());
         assert_eq!(app.script_epoch, original);
         assert_eq!(app.history_index, original_index);
         assert_eq!(app.location, source);
+        assert!(!site.requested("/reentrant-form"));
 
         app.navigate_location(site.location("/fresh"), false);
         app.confirm_beforeunload(denied, true);
-        let deadline = Instant::now() + Duration::from_secs(6);
-        let accepted = loop {
-            if let Some(id) = app.take_beforeunload_prompt() { break id; }
-            assert!(Instant::now() < deadline, "The replacement navigation prompt did not arrive.");
-            app.poll_load();
-            std::thread::sleep(Duration::from_millis(1));
-        };
+        let accepted = wait_beforeunload_prompt(&mut app);
         assert_ne!(accepted, denied);
         assert_eq!(app.cookies.document(url), "checked=2");
         assert!(!site.requested("/fresh"));
@@ -1189,6 +1174,68 @@ fn beforeunload_navigation_checks_before_fetch_and_refuses_stale_answers() {
         assert!(app.cookies.document(url).contains("retired=yes"));
         assert!(!site.requested("/beforeunload-denied"));
         assert!(!site.requested("/reentrant"));
+        assert!(!site.requested("/reentrant-form"));
+    }
+}
+
+fn beforeunload_app(native: bool) -> App {
+    use crate::app::page_worker::PageWorkers;
+    use crate::app::session::{Limits, Session};
+    let mut app = App::new();
+    if native {
+        let session = Session::adopt(Box::new(App::new()), Limits::default()).map_err(|(_, error)| error).unwrap();
+        let window = session.window_ids().next().unwrap();
+        let tab = session.active(window).unwrap().unwrap();
+        app.attach_native_page_owner(tab, PageWorkers::new(1).unwrap());
+    }
+    app.resize(640, 480);
+    app
+}
+
+fn activate_beforeunload_app(app: &mut App, native: bool) {
+    if native {
+        app.native_key_event(crate::scripting::KeyboardInput {
+            key_code: 0x41, key: "a".into(), code: "KeyA".into(), down: true, ..Default::default()
+        });
+        wait(app, |app| !app.is_loading());
+    } else {
+        app.scripting.as_mut().unwrap().notify_user_activation();
+    }
+}
+
+fn wait_beforeunload_prompt(app: &mut App) -> u64 {
+    let deadline = Instant::now() + Duration::from_secs(6);
+    loop {
+        if let Some(id) = app.take_beforeunload_prompt() { return id; }
+        assert!(Instant::now() < deadline, "The live navigation prompt did not arrive.");
+        app.poll_load();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn beforeunload_history_revalidates_the_selected_destination_before_fetch() {
+    for native in [false, true] {
+        let site = Site::new();
+        let destination = site.location("/fresh");
+        let source = site.location("/beforeunload-history");
+        let mut app = beforeunload_app(native);
+        app.navigate_location(destination, false);
+        wait(&mut app, |app| !app.is_loading() && app.document.title == "Fresh document");
+        app.navigate_location(source.clone(), false);
+        wait(&mut app, |app| !app.is_loading() && app.document.title == "History preflight ready");
+        activate_beforeunload_app(&mut app, native);
+        let epoch = app.script_epoch;
+        app.history_move(-1);
+        if native {
+            let id = wait_beforeunload_prompt(&mut app);
+            app.confirm_beforeunload(id, true);
+        }
+        wait(&mut app, |app| !app.is_loading());
+        assert_eq!(app.script_epoch, epoch);
+        assert_eq!(app.location, site.location("/beforeunload-history?changed"));
+        assert_eq!(app.cookies.document(source.url.as_ref().unwrap()), "traversal=checked");
+        assert_eq!(site.requests.lock().unwrap().iter().filter(|path| path.as_str() == "/fresh").count(), 1);
     }
 }
 

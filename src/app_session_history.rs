@@ -38,6 +38,14 @@ impl std::ops::Deref for HistorySlot {
 }
 
 impl App {
+    pub(super) fn inline_traversal_revision(&self, kind: NavigationKind) -> Option<u64> {
+        if matches!(kind, NavigationKind::History(..)) && self.history.local().is_some() {
+            Some(self.history_controls().revision())
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn take_history_for_worker(&mut self, tab: TabId) -> Result<Stack, String> {
         let history = self.history.local().ok_or("Session history already belongs to a page worker.")?;
         let state = history.borrow();
@@ -141,7 +149,6 @@ impl App {
             if selection.resolve(remote.controls).is_some() && origin.document == self.script_epoch {
                 if remote.action.is_none() {
                     remote.action = Some(HistoryAction::Select(selection));
-                    self.preempt_native_navigation();
                 }
                 else { self.status = "A browser history action is pending.".into(); }
             }
@@ -229,9 +236,6 @@ impl App {
         } else {
             remote.destination = Some((origin, target.index, target.selection));
             self.invalidate_platform_requests();
-            if !self.pending.as_ref().is_some_and(|pending| pending.committed) {
-                self.cancel_pending();
-            }
             self.open_history_destination(target.index, target.location, target.request, target.restored_scroll);
         }
     }

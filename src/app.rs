@@ -245,6 +245,7 @@ struct Pending {
 }
 struct Resubmission {
     token: u64,
+    history_revision: Option<u64>,
     location: Location,
     request: crate::http::Request,
     kind: NavigationKind,
@@ -587,10 +588,12 @@ impl App {
     }
     pub fn open(&mut self, path: &Path) {
         self.invalidate_platform_requests();
-        self.cancel_pending();
         match navigation::explicit(path) {
             Ok(location) => self.navigate(location),
-            Err(e) => self.navigation_error(&path.to_string_lossy(), e),
+            Err(e) => {
+                self.cancel_provisional_navigation();
+                self.navigation_error(&path.to_string_lossy(), e);
+            }
         }
     }
     fn submit_address_bar(&mut self, input: &str) {
@@ -616,7 +619,6 @@ impl App {
     /// Command-line relative paths start in the process working directory,
     /// while address-bar paths start beside the current local document.
     pub fn open_argument(&mut self, address: &std::ffi::OsStr) {
-        self.cancel_pending();
         // Preserve literal '#'/'%' filename characters from the shell or a
         // file association. `explicit` rejects network/device paths before I/O.
         match navigation::explicit(Path::new(address)) {
@@ -625,9 +627,13 @@ impl App {
                 if let Some(text) = address.to_str() {
                     match navigation::address(text, &Location::home()) {
                         Ok(location) => self.navigate(location),
-                        Err(error) => self.navigation_error(text, error),
+                        Err(error) => {
+                            self.cancel_provisional_navigation();
+                            self.navigation_error(text, error);
+                        }
                     }
                 } else {
+                    self.cancel_provisional_navigation();
                     self.navigation_error(&address.to_string_lossy(), file_error);
                 }
             }
@@ -741,6 +747,18 @@ impl App {
         }
         self.pending = None;
         self.resubmission = None;
+    }
+    fn cancel_provisional_navigation(&mut self) {
+        self.cancel_beforeunload();
+        self.resubmission = None;
+        self.retire_staged_navigation();
+        if self.pending.as_ref().is_some_and(|pending| !pending.committed) {
+            if let Some(worker) = &self.worker {
+                worker.cancel();
+            }
+            self.pending = None;
+            self.password_offer = None;
+        }
     }
     pub fn stop_loading(&mut self) {
         let was_loading=self.is_loading();
@@ -1459,11 +1477,16 @@ impl App {
         kind: NavigationKind,
         mode: crate::http::FetchMode,
     ) {
-        self.cancel_pending();
+        self.cancel_provisional_navigation();
         self.address.set(&self.location.display());
-        self.next_confirmation = self.next_confirmation.wrapping_add(1);
+        let Some(token) = self.next_confirmation.checked_add(1) else {
+            self.error("Navigation confirmation identity exhausted.".into());
+            return;
+        };
+        self.next_confirmation = token;
         self.resubmission = Some(Resubmission {
-            token: self.next_confirmation,
+            token,
+            history_revision: self.inline_traversal_revision(kind),
             location,
             request,
             kind,
@@ -1495,6 +1518,12 @@ impl App {
         }
         let question = self.resubmission.take().unwrap();
         if accepted {
+            if question.history_revision != self.inline_traversal_revision(question.kind) {
+                self.apply_history_replacement();
+                self.address.set(&self.location.display());
+                self.status.clear();
+                return;
+            }
             self.start_network_request(
                 question.location,
                 question.kind,
@@ -1545,10 +1574,6 @@ impl App {
             && location.path == self.location.path
             && location.root == self.location.root
             && (!self.current_request.is_post() || fragment_navigation);
-        let committed_load = self.pending.as_ref().is_some_and(|pending| pending.committed);
-        if !committed_load {
-            self.cancel_pending();
-        }
         if !same_document && (self.native_page.enabled() || location.url.is_some() || crate::media::is_local_media(&location)) {
             self.start_network_request_with_link_origin(
                 location,
@@ -1569,6 +1594,7 @@ impl App {
             self.start_local_navigation(location, kind);
             return;
         }
+        self.cancel_provisional_navigation();
         if let Some(pending) = &mut self.pending {
             pending.location = location.clone();
             pending.scroll_target = if location.fragment.is_empty() {
@@ -1664,10 +1690,8 @@ impl App {
         };
         let same_document = target.is_same_document(self.script_epoch, &self.location);
         let index = target.index;
-        let committed_load = self.pending.as_ref().is_some_and(|pending| pending.committed);
-        if !committed_load {
-            self.cancel_pending();
-        } else if same_document {
+        if same_document {
+            self.cancel_provisional_navigation();
             if let Some(pending) = &mut self.pending {
                 pending.location.clone_from(&target.location);
             }
