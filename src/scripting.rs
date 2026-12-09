@@ -1576,7 +1576,7 @@ impl Page {
     }
 
     pub(crate) fn next_queued_timer_deadline(&self) -> Option<Instant> {
-        if !self.state.enabled {
+        if !self.state.enabled || self.state.retiring {
             return None;
         }
         self.state
@@ -1594,17 +1594,20 @@ impl Page {
     }
 
     pub(crate) fn interrupted_task_deadline(&self) -> Option<Instant> {
+        if self.state.retiring {
+            return None;
+        }
         self.state.dynamic.ordered_retry.into_iter().chain(self.state.load_retry)
             .chain(self.state.content_ready_due).min()
     }
 
     pub(crate) fn native_startup_task_pending(&self) -> bool {
-        self.state.content_ready_due.is_some()
-            || (self.state.ready == "interactive" && self.state.load_retry.is_some())
+        !self.state.retiring && (self.state.content_ready_due.is_some()
+            || (self.state.ready == "interactive" && self.state.load_retry.is_some()))
     }
 
     pub(crate) fn poll_native_startup(&mut self, doc: &mut Document, forms: &mut Forms) -> Option<Outcome> {
-        if !self.state.enabled || !doc.scripting_enabled {
+        if !self.state.enabled || !doc.scripting_enabled || self.state.retiring {
             return None;
         }
         let now = Instant::now();
@@ -1629,7 +1632,7 @@ impl Page {
         forms: &mut Forms,
         now: Instant,
     ) -> Option<Outcome> {
-        if !self.state.enabled || !doc.scripting_enabled {
+        if !self.state.enabled || !doc.scripting_enabled || self.state.retiring {
             return None;
         }
         if self.state.content_ready_due.is_some_and(|due| due <= now) {
@@ -1757,6 +1760,11 @@ impl Page {
     }
 
     pub fn stop_timers(&mut self, reason: &str) {
+        self.discard_scheduled_callbacks();
+        self.state.error("setTimeout", reason);
+    }
+
+    fn discard_scheduled_callbacks(&mut self) {
         self.runtime.cancel_microtasks();
         self.runtime.clear_rejection_notifications();
         self.cancel_media_selection();
@@ -1768,7 +1776,6 @@ impl Page {
         self.state.clear_abort_timeouts();
         self.state.clear_animation_frames();
         self.state.animation_due = None;
-        self.state.error("setTimeout", reason);
     }
 
     fn poll_animation_frames(
@@ -2429,7 +2436,6 @@ impl Page {
         self.set_execution_interrupt(crate::javascript::ExecutionInterrupt::new());
         self.state.retiring = true;
         self.runtime.retire_rejection_notifications();
-        self.clear_details_toggles();
         // Keep the old entry active throughout the callbacks. A scroll mode
         // assignment joins the prepared history commit after the old turn.
         self.state.retirement_scroll_mode = Some(mode);
@@ -2439,6 +2445,10 @@ impl Page {
             self.set_document_visibility(doc, forms, false);
         }
         self.dispatch_retained_event(doc, forms, "unload", |bridge| bridge.begin_unload());
+        // Terminal listeners and their checkpoints may have queued more work.
+        // This document will never get another ordinary task.
+        self.discard_scheduled_callbacks();
+        self.discard_script_load_tasks();
         self.state.retirement_scroll_mode.unwrap_or(mode)
     }
 
@@ -10559,6 +10569,39 @@ mod tests {
         assert!(!page.state.document_complete);
         assert!(!page.state.page_showing);
         assert!(!page.state.dynamic.load_ready);
+    }
+
+    #[test]
+    fn retired_document_discards_unadmitted_startup_without_completing_load() {
+        let mut doc = html::parse("<title>Waiting</title>");
+        doc.scripting_enabled = true;
+        let mut forms = Forms::new(&doc);
+        let mut page = Page::new();
+        let source = Script { node: 0, label: "inline".into(), source: r#"
+            document.addEventListener('DOMContentLoaded', function() { document.title += ' content'; });
+            window.addEventListener('load', function() { document.title += ' load'; });
+            window.addEventListener('unload', function() { document.title += ' unload'; });
+        "#.into() };
+        let startup = page.start_native_page(&mut doc, &mut forms, &[source], &crate::csp::PolicySet::default());
+        assert_eq!(startup.errors, 0, "{}", page.report());
+        assert!(page.native_startup_task_pending());
+        assert!(page.interrupted_task_deadline().is_some());
+        let ready = page.state.ready;
+
+        page.retire_closed_document(&mut doc, &mut forms);
+        assert_eq!(page.error_count(), 0, "{}", page.report());
+        assert_eq!(doc.title, "Waiting unload");
+        assert_eq!(page.state.ready, ready);
+        assert!(!page.state.startup_complete);
+        assert!(!page.state.document_complete);
+        assert!(!page.state.dynamic.load_ready);
+        assert!(page.state.content_ready_due.is_none());
+        assert!(page.state.parser_preparation_tasks.is_none());
+        assert!(!page.native_startup_task_pending());
+        assert!(page.interrupted_task_deadline().is_none());
+        assert!(page.poll_native_startup(&mut doc, &mut forms).is_none());
+        assert!(page.poll_timer(&mut doc, &mut forms).is_none());
+        assert_eq!(doc.title, "Waiting unload");
     }
 
     #[test]

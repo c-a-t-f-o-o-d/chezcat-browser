@@ -217,23 +217,26 @@ impl Page {
         self.clear_history_traversals();
         self.clear_stylesheet_requests();
         self.clear_image_requests();
+        self.discard_script_load_tasks();
+        self.state.navigation = None;
+        self.state.dom.pending_focus = None;
+    }
+
+    pub(super) fn discard_script_load_tasks(&mut self) {
         self.state.dynamic.pending.clear();
         self.state.dynamic.ordered = VecDeque::new();
         self.state.dynamic.ordered_storage = None;
         self.state.dynamic.ordered_retry = None;
         self.state.content_ready_due = None;
         self.state.parser_preparation_tasks = None;
-        if self.state.pending_load_event.take().is_some() {
+        if self.state.pending_load_event.take().is_some() && !self.state.retiring {
             // Stop abandons the remaining notifications after readiness became
             // complete. Later Location requests use ordinary completed-load history.
             self.state.document_complete = true;
         }
         self.state.load_retry = None;
         self.state.dynamic.in_flight = 0;
-        // Explicit host cancellation abandons the deferred document load.
         self.state.dynamic.load_ready = false;
-        self.state.navigation = None;
-        self.state.dom.pending_focus = None;
     }
 
     pub(crate) fn complete_dynamic_script(
