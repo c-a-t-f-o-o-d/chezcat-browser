@@ -459,18 +459,16 @@ impl App {
     pub(super) fn apply_browser_requests(&mut self, batch: crate::scripting::BrowserRequests) -> bool {
         let crate::scripting::BrowserRequests {
             focus, validation: validation_report, navigation, history_delta, more_history,
-            scripts: requests, native, more_native, stylesheets, images,
+            scripts: requests, recollect_scripts, native, more_native, stylesheets, images,
         } = batch;
         let mut changed = focus.is_some() || validation_report.is_some() || navigation.is_some() || !requests.is_empty() || native.is_some();
         if more_history { self.collect_native_page_effects(); }
+        if recollect_scripts && self.native_page_active() { self.collect_native_page_effects(); }
         if let Some(node) = focus {
             self.focus_control(node);
         }
         if let Some(report)=validation_report{self.apply_validation_report(report);}
         if let Some(request) = navigation {
-            // The current document kept its queued scripts when it published
-            // navigation. Collect them again if that document remains active.
-            self.collect_native_page_effects();
             if self.admit_script_navigation() {
                 let fragment_only = !request.reload
                     && request.form_policy.is_none()

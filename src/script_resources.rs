@@ -22,6 +22,7 @@ pub(crate) struct BrowserRequests {
     pub(crate) history_delta: Option<i32>,
     pub(crate) more_history: bool,
     pub(crate) scripts: ScriptBatch,
+    pub(crate) recollect_scripts: bool,
 }
 
 impl std::fmt::Debug for BrowserRequests {
@@ -124,9 +125,11 @@ impl Page {
     pub(crate) fn take_browser_requests(&mut self) -> BrowserRequests {
         let navigation = self.take_navigation();
         let history_delta = if navigation.is_none() { self.take_history_traversal() } else { None };
-        // Navigation may be declined or fail while this Page remains alive.
-        // Keep unsubmitted script leases with it until navigation resolves.
-        let scripts = if navigation.is_some() || history_delta.is_some() {
+        // Parser requests are queued before author jobs and lead this batch.
+        // Keep them on their Page until a concurrent navigation resolves.
+        let recollect_scripts = navigation.is_some() && self.state.dynamic.pending.entries.front()
+            .is_some_and(|request| request.parser_network.is_some());
+        let scripts = if recollect_scripts || history_delta.is_some() {
             ScriptBatch::empty(self.state.dynamic.pending.used.clone())
         } else {
             self.take_dynamic_scripts()
@@ -141,6 +144,7 @@ impl Page {
             history_delta,
             more_history: self.has_history_traversals(),
             scripts,
+            recollect_scripts,
         }
     }
 
