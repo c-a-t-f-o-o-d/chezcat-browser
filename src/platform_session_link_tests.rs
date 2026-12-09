@@ -117,6 +117,14 @@ unsafe fn foreground_after_close(route: Binding) -> usize {
     no_native_borrows();
     LINK_NEW_TAB
 }
+unsafe fn settle_window_close(hwnd: Handle) {
+    let deadline = Instant::now() + std::time::Duration::from_secs(6);
+    while IsWindow(hwnd) != 0 {
+        SendMessageW(hwnd, 0x0113, TIMER, 0);
+        assert!(Instant::now() < deadline, "Unprompted link fixture window did not close.");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
 unsafe fn pre_context_input(route: Binding) {
     no_native_borrows();
     SendMessageW(route.hwnd as Handle, 0x0200, 0x0001, packed(80, 160));
@@ -260,6 +268,7 @@ fn hidden_link_popup_source_close_drops_original_context_without_touching_peer()
         let peer = create_main(other, false).unwrap();
         TEST_LINK_MENU.with(|slot| slot.set(Some(foreground_after_close)));
         context(&shell);
+        settle_window_close(shell.hwnd);
         assert_eq!(IsWindow(shell.hwnd), 0);
         assert_eq!(IsWindow(peer), 1);
         assert!(binding(shell.hwnd).is_none());
@@ -287,6 +296,7 @@ fn hidden_link_new_window_uses_existing_host_pipeline_and_deterministic_refusal_
         assert!(edit(|b| b.session.observe_active(opened, |app| app.title())).unwrap().contains("Native destination"));
         assert_eq!(edit(|b| b.session.active(origin.window)).unwrap(), Some(origin.tab));
         close_native(opened, false);
+        settle_window_close(opened_route.hwnd as Handle);
         TEST_LINK_HOST_REFUSAL.with(|slot| slot.set(true));
         TEST_LINK_MENU.with(|slot| slot.set(Some(choose_window)));
         context(&shell);

@@ -3,7 +3,7 @@
 use super::*;
 use crate::app::session::window_ui::{ContextCommand, ContextMenu, Outcome, RoutedRequest, SessionUi};
 use crate::app::context_menu::PageCommand;
-use crate::app::session::{Limits, Session, TabId, WindowId};
+use crate::app::session::{CloseProgress, CloseQuestion, Limits, Session, TabId, WindowId};
 use crate::scripting::AnchorMouseInput;
 use crate::app::{PlatformCompletion, PlatformRequest};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -100,6 +100,8 @@ std::thread_local! {
     #[cfg(test)] static TEST_LINK_MENU_DROPS:Cell<usize>=const{Cell::new(0)};
     #[cfg(test)] static TEST_LINK_HOST_REFUSAL:Cell<bool>=const{Cell::new(false)};
     static CLOSE_PROMPT:Cell<bool>=const{Cell::new(false)};
+    static CLOSE_PREFLIGHT_DIALOG:Cell<bool>=const{Cell::new(false)};
+    #[cfg(test)] static TEST_CLOSE_CHOICE:Cell<Option<unsafe fn(Binding, CloseQuestion)->bool>>=const{Cell::new(None)};
     #[cfg(test)] static TEST_HISTORY_CHOICE:Cell<Option<i32>>=const{Cell::new(None)};
     #[cfg(test)] static TEST_REENTRY_BUSY:Cell<bool>=const{Cell::new(false)};
     #[cfg(test)] static TEST_MODAL_ERRORS:RefCell<Option<Vec<String>>>=const{RefCell::new(None)};
@@ -488,6 +490,9 @@ pub(super) unsafe fn refresh_window(window: WindowId) {
     let Some(route) = main_route(window) else {
         return;
     };
+    if process_requested_close(route) {
+        return;
+    }
     let data = edit(|b| {
         let tab = b
             .session
@@ -563,6 +568,57 @@ pub(super) unsafe fn refresh_window(window: WindowId) {
     inspector_window::sync(window);
     if attached(route) {
         InvalidateRect(route.hwnd as Handle, null(), 0);
+    }
+}
+
+unsafe fn process_requested_close(route: Binding) -> bool {
+    let window = route.owner.window();
+    if !edit(|b| Ok(b.session.has_requested_close(window))).unwrap_or(false) {
+        return false;
+    }
+    loop {
+        let offer_prompt = !CLOSE_PREFLIGHT_DIALOG.with(Cell::get);
+        let progress = mutate(|b| {
+            let progress = b.session.poll_requested_close(window, offer_prompt)?;
+            if matches!(progress, CloseProgress::ClosedTab | CloseProgress::ClosedWindow) {
+                b.ui.finish_requested_close(&mut b.session, window, progress)
+                    .map(|outcome| {
+                        if outcome.closed.is_some() { CloseProgress::ClosedWindow } else { CloseProgress::ClosedTab }
+                    })
+            } else {
+                if matches!(progress, CloseProgress::Prompt(_)) {
+                    CLOSE_PREFLIGHT_DIALOG.with(|slot| slot.set(true));
+                }
+                Ok(progress)
+            }
+        });
+        match progress {
+            Ok(CloseProgress::Idle) => return false,
+            Ok(CloseProgress::Pending | CloseProgress::ClosedTab) => {
+                refresh_window_without_prompt(window);
+                return true;
+            }
+            Ok(CloseProgress::ClosedWindow) => {
+                close_native(window, true);
+                return true;
+            }
+            Ok(CloseProgress::Prompt(question)) => {
+                retire_capture_for(route, None);
+                let current = attached(route) && edit(|b| Ok(b.session.close_question_current(window, question))).unwrap_or(false);
+                if current {
+                    let accepted = close_prompt_choice(route, question);
+                    if attached(route) {
+                        let _ = mutate(|b| b.session.answer_close(window, question, accepted));
+                    }
+                }
+                CLOSE_PREFLIGHT_DIALOG.with(|slot| slot.set(false));
+                if !attached(route) { return true; }
+            }
+            Err(error) => {
+                report(route, &error);
+                return true;
+            }
+        }
     }
 }
 unsafe fn refresh_window_without_prompt(window: WindowId) {
@@ -670,7 +726,8 @@ unsafe fn poll(route: Binding) {
             .session
             .window_ids()
             .filter(|w| {
-                report.downloads_changed
+                b.session.has_requested_close(*w)
+                    || report.downloads_changed
                     || b.session
                         .window_tabs(*w)
                         .is_ok_and(|tabs| tabs.iter().any(|t| report.changed.contains(t)))
@@ -894,6 +951,13 @@ unsafe fn finalize(host: Binding) {
     CLOSE_PROMPT.with(|s| s.set(false));
 }
 unsafe fn close_native(window: WindowId, already_closed: bool) {
+    if !already_closed {
+        if let Some(host) = main_route(window) {
+            let result = mutate(|b| b.ui.close_window(&mut b.session, window));
+            outcome(host, result);
+        }
+        return;
+    }
     let routes = registry(|r| r.close_window(window)).unwrap_or_default();
     let host = routes
         .iter()
@@ -907,25 +971,8 @@ unsafe fn close_native(window: WindowId, already_closed: bool) {
     let Some(host) = host else {
         return;
     };
-    // Disable inspector/main routes before the core consumes any Box<App>.
-    let result = if already_closed {
-        edit(|b| {
-            b.ui.forget(window);
-            Ok(())
-        })
-    } else {
-        edit(|b| {
-            b.session.close_window(window)?;
-            b.ui.forget(window);
-            Ok(())
-        })
-    };
+    // The admitted Session close has already retired its tab routes.
     reconcile_pointer_capture();
-    if let Err(error) = result {
-        registry(|r| r.restore_window(window));
-        report(host, &error);
-        return;
-    }
     if edit(|b| Ok(b.session.window_count() == 0)).unwrap_or(true) {
         finalize(host);
         return;
@@ -935,6 +982,16 @@ unsafe fn close_native(window: WindowId, already_closed: bool) {
         destroy_route(route);
     }
     arm_scheduler();
+}
+
+unsafe fn close_prompt_choice(route: Binding, _question: CloseQuestion) -> bool {
+    #[cfg(test)]
+    if let Some(choice) = TEST_CLOSE_CHOICE.with(|slot| slot.take()) {
+        return choice(route, _question);
+    }
+    let text = wide("Close this page? Changes you made may not be saved.");
+    let caption = wide("ChezCat");
+    MessageBoxW(route.hwnd as Handle, text.as_ptr(), caption.as_ptr(), 0x124) == 6
 }
 
 fn current_capture(lease: PointerCapture) -> bool {

@@ -7,6 +7,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Instant, Duration};
 
+#[path="app_session_close.rs"]
+mod close;
+pub(crate) use close::{CloseProgress, CloseQuestion};
+
 // A checked process generation prevents retained IDs from an old/parallel
 // Session from matching a different Session's local serials. IDs are ephemeral.
 static NEXT_SESSION:AtomicU64=AtomicU64::new(0);
@@ -68,6 +72,7 @@ struct Window {
     width: i32,
     height: i32,
     minimized: bool,
+    close: Option<close::ClosePlan>,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {Running,Finalizing,Closed}
@@ -120,7 +125,7 @@ impl Session {
         app.set_load_wake(mailbox.wake(Event::Tab(window,tab)));
         app.enable_worker_reflow();
         app.attach_native_page_owner(tab,page_workers.clone());
-        window_tabs.push(tab);windows.push(Window{id:window,tabs:window_tabs,active:Some(tab),width:app.width,height:app.height,minimized:false});
+        window_tabs.push(tab);windows.push(Window{id:window,tabs:window_tabs,active:Some(tab),width:app.width,height:app.height,minimized:false,close:None});
         tabs.push(Tab{id:tab,window,app});
         Ok(Self{tabs,windows,generation,next_tab:1,next_window:1,cursor:0,sweep:0,limits,phase:Phase::Running,mailbox,
             profile,downloads:Some(downloads),history,cookies,trust,base_fonts,home,page_workers,closing_pages})
@@ -193,7 +198,7 @@ impl Session {
         let mut members=Vec::new();members.try_reserve_exact(self.limits.tabs).map_err(|_|"Cannot reserve new window tabs.")?;
         let app=self.fresh_app(window,tab,width,height)?;
         self.next_window=next_window;self.next_tab=next_tab;members.push(tab);
-        self.windows.push(Window{id:window,tabs:members,active:Some(tab),width,height,minimized:false});self.tabs.push(Tab{id:tab,window,app});
+        self.windows.push(Window{id:window,tabs:members,active:Some(tab),width,height,minimized:false,close:None});self.tabs.push(Tab{id:tab,window,app});
         self.mailbox.send(Event::Tab(window,tab));Ok((window,tab))
     }
     fn prepare_activation(&mut self,wi:usize,tab:TabId)->Result<(),String>{

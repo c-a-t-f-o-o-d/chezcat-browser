@@ -114,7 +114,7 @@ impl Session {
         if let Some(next_window) = next_window {
             self.next_window = next_window;
             members.push(tab);
-            self.windows.push(Window { id: window, tabs: members, active: Some(tab), width, height, minimized: false });
+            self.windows.push(Window { id: window, tabs: members, active: Some(tab), width, height, minimized: false, close: None });
         } else {
             self.windows[wi].tabs.push(tab);
             if disposition == LinkDisposition::ForegroundTab {
