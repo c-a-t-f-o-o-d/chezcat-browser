@@ -2038,6 +2038,7 @@ impl Page {
                 continue;
             }
             let script_element = html_script_element(doc, node);
+            let window_error_element = html_window_error_element(doc, node);
             for name in [
                 "onclick",
                 "onauxclick",
@@ -2061,12 +2062,15 @@ impl Page {
                 "oncanplay","oncanplaythrough","onplay","onplaying","onwaiting","onpause","onseeking","onseeked","ontimeupdate","onended",
             ] {
                 if !matches!(name,"onclick"|"onauxclick"|"oninput"|"onchange"|"onsubmit"|"onreset"|"oninvalid"|"onload"|"onpageshow"|"onpagehide"|"onunload"|"onbeforeunload"|"onpopstate"|"onhashchange"|"ontoggle"|"onkeydown"|"onkeyup"|"onfocus"|"onblur")
-                    && !(script_element && name == "onerror")
+                    && !((script_element || window_error_element) && name == "onerror")
                     && !self.state.embedded_video.as_ref().is_some_and(|video|video.node==node) {continue;}
                 let Some(source) = doc.attr(node, name) else {
                     continue;
                 };
-                let target = if matches!(name, "onload" | "onpageshow" | "onpagehide" | "onunload" | "onbeforeunload" | "onpopstate" | "onhashchange") && tag(doc, node) == "body" {
+                let window_error_handler = name == "onerror" && window_error_element;
+                let target = if window_error_handler
+                    || matches!(name, "onload" | "onpageshow" | "onpagehide" | "onunload" | "onbeforeunload" | "onpopstate" | "onhashchange") && tag(doc, node) == "body"
+                {
                     WINDOW
                 } else {
                     node_handle(node)
@@ -2091,7 +2095,11 @@ impl Page {
                         .error(&label, "Event listener limit reached (64 per document).");
                     break 'handlers;
                 }
-                let result = self.runtime.compile_handler(source);
+                let result = if window_error_handler {
+                    self.runtime.compile_window_error_handler(source)
+                } else {
+                    self.runtime.compile_handler(source)
+                };
                 match result {
                     Ok(function @ Value::Function(_)) => {
                         if let Err(error) = self.state.add_listener(
@@ -3774,7 +3782,9 @@ impl Bridge<'_> {
     }
 
     fn handler_target(&self, object: u32, event: &str) -> u32 {
-        if matches!(event, "load" | "pageshow" | "pagehide" | "beforeunload" | "unload" | "popstate" | "hashchange") && node_index(object).is_some_and(|node| tag(self.doc, node) == "body") {
+        if event == "error" && node_index(object).is_some_and(|node| {
+            self.dom_accessible(node) && html_window_error_element(self.doc, node)
+        }) || matches!(event, "load" | "pageshow" | "pagehide" | "beforeunload" | "unload" | "popstate" | "hashchange") && node_index(object).is_some_and(|node| tag(self.doc, node) == "body") {
             WINDOW
         } else {
             object
@@ -10047,6 +10057,13 @@ fn html_script_element(doc: &Document, node: usize) -> bool {
             && matches!(&entry.kind, NodeKind::Element { tag, .. } if tag == "script")
     })
 }
+
+fn html_window_error_element(doc: &Document, node: usize) -> bool {
+    doc.nodes.get(node).is_some_and(|entry| {
+        entry.namespace == crate::html::Namespace::Html
+            && matches!(&entry.kind, NodeKind::Element { tag, .. } if matches!(tag.as_str(), "body" | "frameset"))
+    })
+}
 fn same_event_listener(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Function(a), Value::Function(b)) | (Value::Object(a), Value::Object(b)) => a == b,
@@ -10946,6 +10963,40 @@ document.onkeyup=function(e){if(e.key!=='A' || e.type!=='keyup')throw Error('rel
         let result = page.console_eval(&mut doc, &mut forms, "location.href");
         assert_eq!(result.errors, 0);
         assert!(page.report().contains("about:home"));
+    }
+
+    #[test]
+    fn main_window_error_handler_alias_shares_one_slot_with_genuine_html_elements() {
+        let (_, _, page, outcome) = setup("<body><svg><g id=svg></g></svg></body>", &[r#"
+            var body = document.body;
+            var frameset = document.createElement('frameset');
+            var foreign = document.createElementNS('http://www.w3.org/2000/svg', 'body');
+            var inert = document.implementation.createHTMLDocument('').body;
+            function first() {}
+            function second() {}
+            body.onerror = first;
+            if (window.onerror !== first || frameset.onerror !== first) throw 'missing alias';
+            frameset.onerror = second;
+            if (body.onerror !== second || window.onerror !== second) throw 'missing replacement';
+            if ('onerror' in foreign || 'onerror' in inert) throw 'incorrect owner or namespace';
+            body.onerror = null;
+            if (window.onerror !== null || frameset.onerror !== null) throw 'missing removal';
+        "#]);
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        assert!(page.state.listeners.iter().all(|listener| listener.target != WINDOW || listener.event != "error"));
+    }
+
+    #[test]
+    fn parser_window_error_content_handler_obeys_attribute_csp() {
+        let mut doc = html::parse("<body onerror=\"document.title='unexpected'; return true;\"></body>");
+        doc.scripting_enabled = true;
+        let mut forms = Forms::new(&doc);
+        let mut page = Page::for_test();
+        let mut policy = crate::csp::PolicySet::default();
+        policy.add_header("script-src 'self'");
+        page.start_with_policy(&mut doc, &mut forms, &[], &policy);
+        assert!(page.report().contains("Content Security Policy"), "{}", page.report());
+        assert!(page.state.listeners.iter().all(|listener| listener.target != WINDOW || listener.event != "error"));
     }
 
     #[test]

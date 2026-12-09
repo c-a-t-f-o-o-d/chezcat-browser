@@ -4822,6 +4822,39 @@ throw marker;
     }
 
     #[test]
+    fn parser_body_and_frameset_content_handlers_receive_legacy_window_error_arguments() {
+        for tag in ["body", "frameset"] {
+            let folder = Folder::new();
+            let location = folder.page(&format!(r#"
+<!doctype html>
+<head>
+<script>var marker = new Error('failure');</script>
+<script id=failing>
+queueMicrotask(function() {{ document.title += ' micro'; }});
+throw marker;
+</script>
+</head>
+<{tag} id=alias onerror="
+    if (this !== window || event !== 'Error: failure' || source !== ''
+        || lineno <= 0 || colno <= 0 || error !== marker
+        || document.currentScript.id !== 'failing'
+        || document.getElementById('alias').onerror !== window.onerror) throw 'wrong handler';
+    document.title = 'reported';
+    return true;
+"></{tag}>
+"#));
+            let loaded = local(&location).unwrap();
+            let mut doc = loaded.document;
+            let mut forms = crate::forms::Forms::new(&doc);
+            let mut page = crate::scripting::Page::new();
+            page.set_location(&location);
+            let outcome = page.start_with_policy(&mut doc, &mut forms, &loaded.scripts, &loaded.csp);
+            assert_eq!(outcome.errors, 0, "{tag}: {}", page.report());
+            assert_eq!(doc.title, "reported micro", "{tag}: {}", page.report());
+        }
+    }
+
+    #[test]
     fn network_classic_exceptions_report_same_origin_details_or_the_muted_tuple() {
         use crate::javascript::ClassicErrorVisibility::{Muted, Report};
         let site = Site::new();

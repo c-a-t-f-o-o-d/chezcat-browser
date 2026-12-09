@@ -5982,7 +5982,7 @@ impl Runtime {
                 (data.home_object.is_some(), data.derived_constructor)
             } else { (false, false) };
             let program =
-                self.register_program_invocation(source, false, direct.is_some() && self.strict,
+                self.register_program_invocation(source, None, direct.is_some() && self.strict,
                     direct.is_some() && self.invocation.is_some(),
                     direct.is_some() && super_property_allowed,
                     direct.is_some() && super_call_allowed)?;
@@ -6074,12 +6074,22 @@ impl Runtime {
     /// wrapper AST prevents an attribute from closing the wrapper and executing
     /// statements while the host is only registering callbacks.
     pub fn compile_handler(&mut self, source: &str) -> Result<Value, String> {
+        self.compile_handler_with_parameters(source, &["event"])
+    }
+
+    pub(crate) fn compile_window_error_handler(&mut self, source: &str) -> Result<Value, String> {
+        self.compile_handler_with_parameters(source, &["event", "source", "lineno", "colno", "error"])
+    }
+
+    fn compile_handler_with_parameters(&mut self, source: &str, parameters: &[&str]) -> Result<Value, String> {
         let result = (|| {
             if source.len() > self.limits.capacity.source_bytes {
                 return Err(Fault::new(format!("Script source limit reached ({} KiB).", self.limits.capacity.source_bytes / 1024)));
             }
-            let wrapped = format!("(function(event) {{\n{source}\n}})");
-            let program = self.register_program(&wrapped, true)?;
+            let wrapped = format!("(function({}) {{\n{source}\n}})", parameters.join(", "));
+            let program = self.register_program_invocation(
+                &wrapped, Some(parameters), false, false, false, false,
+            )?;
             let StmtKind::Expr(expression) = program.stmts[program.body[0]].kind else {
                 unreachable!()
             };
@@ -6148,11 +6158,13 @@ impl Runtime {
         handler: bool,
         strict: bool,
     ) -> Result<Rc<Program>, Fault> {
-        self.register_program_invocation(source, handler, strict, false, false, false)
+        self.register_program_invocation(
+            source, handler.then_some(&["event"]), strict, false, false, false,
+        )
     }
 
     fn register_program_invocation(
-        &mut self, source: &str, handler: bool, strict: bool, new_target_allowed: bool,
+        &mut self, source: &str, handler_parameters: Option<&[&str]>, strict: bool, new_target_allowed: bool,
         super_property_allowed: bool, super_call_allowed: bool,
     ) -> Result<Rc<Program>, Fault> {
         check_interrupt(self.execution_interrupt.as_ref())?;
@@ -6161,7 +6173,7 @@ impl Runtime {
         if self.program_count_refused()
             || self.retained_source.saturating_add(source.len()) > self.limits.capacity.retained_source
         {
-            return Err(self.program_limit_fault(source, None, if handler { "handler" } else { "ordinary" }, Some(strict), false));
+            return Err(self.program_limit_fault(source, None, if handler_parameters.is_some() { "handler" } else { "ordinary" }, Some(strict), false));
         }
         self.work_as(source.len(), WorkKind::ProgramCompilation)?;
         let program = Rc::new(Parser::parse_invocation_context(source, &mut self.regexp_work,
@@ -6176,7 +6188,7 @@ impl Runtime {
             }
             fault
         })?);
-        if handler {
+        if let Some(parameters) = handler_parameters {
             let valid = match program.body.as_slice() {
                 [statement] => match program.stmts[*statement].kind {
                     StmtKind::Expr(expression) => match program.exprs[expression].kind {
@@ -6185,8 +6197,10 @@ impl Runtime {
                             !function.arrow
                                 && !function.non_simple(&program)
                                 && function.name.is_none()
-                                && function.params.len() == 1
-                                && program.pattern_name(function.params[0].pattern) == Some("event")
+                                && function.params.len() == parameters.len()
+                                && function.params.iter().zip(parameters).all(|(parameter, name)| {
+                                    program.pattern_name(parameter.pattern) == Some(*name)
+                                })
                         }
                         _ => false,
                     },
@@ -15316,6 +15330,8 @@ if(errors!==6)throw 'quantifier syntax';'brace-ok';
                 "Accepted escaped wrapper: {source}"
             );
         }
+        let escaped = "})();test.value='ran';(function(event, source, lineno, colno, error){";
+        assert!(runtime.compile_window_error_handler(escaped).is_err());
         assert_eq!(host.properties[&(1, "value".into())].to_text(), "3");
         assert_eq!(host.records, ["clicked"]);
     }
