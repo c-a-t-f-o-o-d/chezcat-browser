@@ -403,3 +403,144 @@ fn details_group_live_fragment_refusal_delivers_already_committed_observation() 
     assert_eq!(doc.title, "ready:observed:inner:toggle:inner");
     assert!(page.poll_timer(&mut doc, &mut forms).is_none());
 }
+
+#[test]
+fn details_insertion_preserves_open_attr_identity_and_projected_observer_order() {
+    let (mut doc, mut forms, mut page) = fixture(
+        "<!doctype html><title>ready</title><details id=peer name=shared open></details><div id=dest></div>",
+        r#"
+        var peer=document.getElementById('peer'), dest=document.getElementById('dest');
+        var donor=new DocumentFragment(), branch=document.createElement('section');
+        var entrant=document.createElement('details'); entrant.id='entrant'; entrant.name='shared';
+        entrant.setAttribute('open','legacy');
+        var attr=entrant.getAttributeNode('open');
+        branch.appendChild(entrant); donor.appendChild(branch);
+        var receiverRecords=[], donorRecords=[], directRecords=[];
+        function collect(records, prefix, output) {
+            for (var j=0; j<records.length; j++) {
+                var entry=records[j];
+                output.push(entry.type==='attributes' ?
+                    prefix+':'+entry.target.id+':'+entry.attributeName+':'+entry.oldValue :
+                    prefix+':'+entry.addedNodes.length+':'+entry.removedNodes.length);
+            }
+        }
+        var receiverWatch=new MutationObserver(function(){});
+        receiverWatch.observe(dest,{childList:true,subtree:true,attributes:true,attributeOldValue:true});
+        var donorWatch=new MutationObserver(function(){});
+        donorWatch.observe(donor,{childList:true,subtree:true,attributes:true,attributeOldValue:true});
+        var directWatch=new MutationObserver(function(){});
+        directWatch.observe(entrant,{attributes:true,attributeFilter:['open']});
+        entrant.ontoggle=function(event) {
+            if (event.target!==entrant || !event.isTrusted ||
+                event.oldState!=='open' || event.newState!=='closed') throw 'close toggle';
+            document.title+=':closed';
+        };
+        "#,
+    );
+    page.clear_details_toggles();
+    run(&mut doc, &mut forms, &mut page, r#"
+        if (dest.appendChild(branch)!==branch || branch.parentNode!==dest || donor.firstChild!==null ||
+            entrant.open || !peer.open || attr.ownerElement!==null || attr.value!=='legacy') throw 'native insertion';
+    "#);
+    run(&mut doc, &mut forms, &mut page, r#"
+        collect(receiverWatch.takeRecords(),'dest',receiverRecords);
+        collect(donorWatch.takeRecords(),'source',donorRecords);
+        collect(directWatch.takeRecords(),'direct',directRecords);
+        if (receiverRecords.join('|')!=='dest:entrant:open:legacy|dest:1:0') throw receiverRecords.join('|');
+        if (donorRecords.join('|')!=='source:0:1|source:entrant:open:legacy') throw donorRecords.join('|');
+        if (directRecords.join('|')!=='direct:entrant:open:null') throw directRecords.join('|');
+    "#);
+    assert_eq!(doc.title, "ready");
+    let event = page.poll_timer(&mut doc, &mut forms).unwrap();
+    assert_eq!(event.errors, 0, "{}", page.report());
+    assert_eq!(doc.title, "ready:closed");
+    assert!(page.poll_timer(&mut doc, &mut forms).is_none());
+}
+
+#[test]
+fn details_insertion_batches_visit_each_root_before_linking_the_next() {
+    let (mut doc, mut forms, mut page) = fixture(
+        "<!doctype html><div id=dest><details id=out name=old open></details></div>",
+        r#"
+        var dest=document.getElementById('dest'), out=document.getElementById('out');
+        var raw='\uD800', different='\uD801';
+        function openDetails(id,name) {
+            var element=document.createElement('details'); element.id=id;
+            element.name=name; element.open=true; return element;
+        }
+        var donor=new DocumentFragment(), branch=document.createElement('section');
+        var first=openDetails('first',raw), last=openDetails('last',raw);
+        var subsequent=openDetails('subsequent',raw), distinct=openDetails('distinct',different);
+        var replacement=openDetails('replacement','old');
+        branch.appendChild(first); branch.appendChild(last);
+        donor.appendChild(branch); donor.appendChild(subsequent); donor.appendChild(distinct); donor.appendChild(replacement);
+        var watch=new MutationObserver(function(){});
+        watch.observe(dest,{childList:true,subtree:true,attributes:true,attributeFilter:['open']});
+        "#,
+    );
+    page.clear_details_toggles();
+    run(&mut doc, &mut forms, &mut page, r#"
+        if (dest.replaceChild(donor,out)!==out || donor.firstChild!==null || out.parentNode!==null ||
+            first.open || !last.open || subsequent.open || !distinct.open || !replacement.open)
+            throw 'projected membership and replacement';
+    "#);
+    run(&mut doc, &mut forms, &mut page, r#"
+        var changes=[], records=watch.takeRecords();
+        for(var index=0;index<records.length;index++) {
+            var record=records[index];
+            changes.push(record.type==='attributes' ? record.target.id : record.addedNodes.length);
+        }
+        if(changes.join(',')!=='first,subsequent,4')throw changes.join(',');
+    "#);
+    let ids: Vec<_> = page.state.details_toggles.0.iter().map(|task| doc.attr(task.node, "id").unwrap()).collect();
+    assert_eq!(ids, ["first", "subsequent"]);
+}
+
+#[test]
+fn details_insertion_refusal_keeps_tree_attributes_and_toggle_queue_before_recovery() {
+    let (mut doc, mut forms, mut page) = fixture(
+        "<!doctype html><details id=peer name=shared open></details><div id=dest></div>",
+        r#"
+        var peer=document.getElementById('peer'), dest=document.getElementById('dest');
+        var donor=new DocumentFragment(), entrant=document.createElement('details');
+        entrant.id='entrant'; entrant.name='shared'; entrant.open=true; donor.appendChild(entrant);
+        var identity=entrant.getAttributeNode('open');
+        "#,
+    );
+    page.clear_details_toggles();
+    let dest = doc.nodes.iter().enumerate().find(|(node, _)| doc.attr(*node, "id")==Some("dest")).unwrap().0;
+    let donor = doc.nodes.iter().position(|node| matches!(node.kind, NodeKind::DocumentFragment)).unwrap();
+    let entrant = doc.nodes[donor].children[0];
+    page.begin_job();
+    let base = page.state.retained;
+    let limit = page.state.retained_limit;
+    let generation = page.state.dom_commits;
+    let allowance = (1..4096).find(|&allowance| {
+        // Measure the projection allowance independently before testing the
+        // full transaction just below that admission boundary.
+        page.begin_job();
+        page.state.retained_limit = base + allowance;
+        let mut bridge = Bridge { doc: &mut doc, forms: &mut forms, state: &mut page.state };
+        bridge.details_insertion_closures(dest, &[entrant], &[entrant], &[]).is_ok()
+    }).expect("a bounded insertion projection must fit");
+    page.begin_job();
+    page.state.retained_limit = base + allowance - 1;
+    let result = (Bridge { doc: &mut doc, forms: &mut forms, state: &mut page.state })
+        .splice_document_fragment(dest, "appendChild", &[Value::Host(node_handle(donor))]);
+    let error = result.unwrap_err();
+    assert!(error.contains("allowance"), "{error}");
+    assert!(doc.nodes[dest].children.is_empty());
+    assert_eq!(doc.nodes[donor].children, [entrant]);
+    assert!(!doc.is_closed_details(entrant));
+    assert_eq!(page.state.dom_commits, generation);
+    assert_eq!(page.state.retained, base);
+    assert!(page.state.details_toggles.0.is_empty());
+    page.state.retained_limit = limit;
+    run(&mut doc, &mut forms, &mut page, r#"
+        if (identity.ownerElement!==entrant) throw 'atomic Attr refusal';
+        dest.appendChild(donor);
+        if (entrant.open || !peer.open || identity.ownerElement!==null || entrant.parentNode!==dest)
+            throw 'insertion recovery';
+    "#);
+    assert_eq!(page.state.details_toggles.0.len(), 1);
+}

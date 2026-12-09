@@ -34,7 +34,86 @@ pub(super) struct PreparedToggle {
     pub(super) backing: usize,
 }
 
+pub(super) struct PreparedInsertionTasks {
+    outdated: Vec<usize>,
+    tasks: Vec<ToggleTask>,
+    replacement: Option<VecDeque<ToggleTask>>,
+    pub(super) backing: usize,
+}
+
 impl State {
+    pub(super) fn prepare_details_insertion_tasks(
+        &mut self, closures: &[script_details_insert::InsertionClosure], available: usize, scratch: usize,
+    ) -> Result<PreparedInsertionTasks, String> {
+        let mut incoming = Vec::new();
+        self.reserve_dispatch_temporary(&mut incoming, closures.len(), scratch)?;
+        let search_work = (usize::BITS - closures.len().leading_zeros()) as usize;
+        self.work(closures.len().saturating_mul(2 * search_work))?;
+        self.copies(closures.len().saturating_mul(size_of::<(usize, usize, bool)>()))?;
+        incoming.extend(closures.iter().enumerate().map(|(index, change)| (change.node, index, true)));
+        incoming.sort_unstable_by_key(|entry| entry.0);
+        let len = self.details_toggles.0.len();
+        let incoming_bytes = incoming.capacity() * size_of::<(usize, usize, bool)>();
+        let mut outdated = Vec::new();
+        self.reserve_dispatch_temporary(&mut outdated, len.min(incoming.len()), scratch + incoming_bytes)?;
+        self.work(len.saturating_mul(search_work.saturating_add(1)))?;
+        for (index, task) in self.details_toggles.0.iter().enumerate() {
+            if let Ok(at) = incoming.binary_search_by_key(&task.node, |entry| entry.0) {
+                incoming[at].2 = task.old_open;
+                outdated.push(index);
+            }
+        }
+        let outdated_bytes = outdated.capacity() * size_of::<usize>();
+        let slot = size_of::<ToggleTask>();
+        let mut tasks = Vec::new();
+        self.reserve_dispatch_temporary(&mut tasks, incoming.len(), scratch + incoming_bytes + outdated_bytes)?;
+        incoming.sort_unstable_by_key(|entry| entry.1);
+        let queued = Instant::now();
+        tasks.extend(incoming.into_iter().map(|(node, _, old_open)| ToggleTask {
+            node, old_open, new_open: false, queued,
+        }));
+        let count = len.checked_add(tasks.len() - outdated.len()).ok_or("Details insertion toggle queue size overflow.")?;
+        let base = self.details_toggles.0.capacity();
+        let budget = available.checked_sub(scratch + outdated_bytes + tasks.capacity() * slot)
+            .ok_or("Details insertion toggle staging allowance exhausted.")?;
+        let mut replacement = None;
+        let mut backing = 0;
+        if count > base {
+            let slots = budget / slot;
+            if count - base > slots {
+                return Err("Details insertion toggle queue retained allowance exhausted.".into());
+            }
+            let desired = base.saturating_mul(2).min(base.saturating_add(slots)).max(count);
+            let mut queue = VecDeque::new();
+            queue.try_reserve_exact(desired).map_err(|_| "Cannot reserve details insertion toggle tasks.")?;
+            backing = queue.capacity().checked_mul(slot)
+                .and_then(|bytes| bytes.checked_sub(self.details_toggles.retained_bytes()))
+                .filter(|bytes| *bytes <= budget).ok_or("Details insertion toggle queue backing allowance exhausted.")?;
+            replacement = Some(queue);
+        }
+        let movement = len.saturating_mul(usize::from(!outdated.is_empty()) + usize::from(replacement.is_some()));
+        self.copies(movement.saturating_add(tasks.len()).saturating_mul(slot))?;
+        Ok(PreparedInsertionTasks { outdated, tasks, replacement, backing })
+    }
+
+    pub(super) fn commit_details_insertion_tasks(&mut self, plan: PreparedInsertionTasks) {
+        let queue = &mut self.details_toggles.0;
+        if !plan.outdated.is_empty() {
+            let mut outdated = plan.outdated.into_iter().peekable();
+            let mut position = 0;
+            queue.retain(|_| {
+                let keep = outdated.next_if_eq(&position).is_none();
+                position += 1;
+                keep
+            });
+        }
+        if let Some(mut replacement) = plan.replacement {
+            replacement.append(queue);
+            *queue = replacement;
+        }
+        queue.extend(plan.tasks);
+    }
+
     pub(super) fn queue_initial_details_toggles(&mut self, doc: &Document) -> Result<(), String> {
         debug_assert!(self.details_toggles.0.capacity() == 0);
         // The loaded HTML arena retains parser insertion order even when

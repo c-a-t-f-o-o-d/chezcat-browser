@@ -108,6 +108,17 @@ impl Bridge<'_> {
         Ok(PreparedClosure { node, slot, detached, old_bytes, retained_bytes, copy_work })
     }
 
+    pub(super) fn commit_inserted_details_closure(&mut self, mut plan: PreparedClosure) {
+        if let Some((_, attr)) = plan.detached {
+            let NodeKind::Element { attrs, .. } = &self.doc.nodes[plan.node].kind else { unreachable!() };
+            // Earlier closures can shift an index while preserving the record.
+            let position = self.state.attribute_position(plan.node, &attrs[plan.slot].name)
+                .expect("The staged open Attr remains attached until its own closure");
+            plan.detached = Some((position, attr));
+        }
+        self.commit_details_group_closure(plan);
+    }
+
     pub(super) fn commit_details_group_closure(&mut self, plan: PreparedClosure) {
         let NodeKind::Element { attrs, .. } = &mut self.doc.nodes[plan.node].kind else { unreachable!() };
         let removed = attrs.remove(plan.slot).value;

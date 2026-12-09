@@ -4356,6 +4356,12 @@ impl Host for Bridge<'_> {
         self.child_list_change_plan(target, method, args)
     }
 
+    fn mutation_insertion_attributes(
+        &mut self, destination: &crate::javascript::NativeChildListChange,
+    ) -> Result<Vec<crate::javascript::NativeInsertionAttribute>, String> {
+        self.details_insertion_attributes(destination)
+    }
+
     fn mutation_content_target(&mut self,target:u32,property:&str)->Result<Option<u32>,String>{self.content_observation_target(target,property)}
     fn mutation_content_changes(&mut self,target:u32,property:&str,value:&Value)->Result<Vec<crate::javascript::NativeChildListChange>,String>{self.content_observation_changes(target,property,value)}
 
@@ -12881,6 +12887,8 @@ mod script_details_open;
 mod script_details_name;
 #[path = "script_details_group.rs"]
 mod script_details_group;
+#[path = "script_details_insert.rs"]
+mod script_details_insert;
 #[path = "script_details_toggle.rs"]
 mod script_details_toggle;
 

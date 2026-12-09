@@ -1349,12 +1349,16 @@ impl Bridge<'_> {
             // this Node. Preserve those live Range and native focus effects.
             let position=self.doc.nodes[parent].children.iter().position(|&node|node==child).ok_or("Self replacement child link is unavailable.")?;
             self.state.prepare_range_changes(2,incoming_nodes.len())?;
+            let closed = self.details_insertion_closures(parent, &[child], &incoming_nodes, &[])?;
+            let details = self.prepare_details_insertions(closed, 0, 0)?;
+            details.admit(self.state, 0, 0, 0)?;
             self.state.ranges_remove(parent,position,1,&incoming_nodes);
             self.state.ranges_insert(parent,position,1);
             let focus_removed=self.doc.native_focus.get().is_some_and(|node|incoming_nodes.contains(&node));
             if focus_removed {
                 self.doc.native_focus.set(None);self.state.dom.native_focus_removed=true;
             }
+            self.commit_details_insertions(details);
             self.state.dom_committed();self.state.dirty=true;
             if focus_removed||self.state.dom.connected[parent]{self.state.layout_changed();}
             return Ok(Value::Host(outgoing));
@@ -1398,7 +1402,9 @@ impl Bridge<'_> {
             (source_parent.and_then(|source|self.doc.nodes[source].children.iter().position(|&node|node==child)),
              children.iter().position(|&node|node==child).ok_or("Range replacement position is unavailable.")?)
         };
-        self.state.replace_storage(old_links, bytes, form_plan.retained_bytes)?;
+        let closed = self.details_insertion_closures(parent, &[child], &incoming_nodes, &outgoing_nodes)?;
+        let details = self.prepare_details_insertions(closed, old_links, bytes)?;
+        details.admit(self.state, old_links, bytes, form_plan.retained_bytes)?;
         if let (Some(source),Some(index))=(source_parent,source_position) {self.state.ranges_remove(source,index,1,&incoming_nodes);}
         self.state.ranges_remove(parent,replacement_position,1,&outgoing_nodes);
         self.state.ranges_insert(parent,replacement_position,1);
@@ -1420,6 +1426,7 @@ impl Bridge<'_> {
         }
         form_plan.commit(self.forms);
         self.commit_image_connections(images);self.commit_inline_sheet_batch(sheets);
+        self.commit_details_insertions(details);
         self.state.dom_committed();
         self.state.dirty = true;
         if changed_layout { self.state.layout_changed(); }
@@ -1576,7 +1583,11 @@ impl Bridge<'_> {
         let order_slot = if method == "appendChild" {
             self.leaf_append_order_slot(parent, child, copied)?
         } else { None };
-        self.state.replace_storage(0,bytes,copied)?;
+        let closed = if method != "removeChild" {
+            self.details_insertion_closures(parent, &[child], &descendants, &[])?
+        } else { Vec::new() };
+        let details = self.prepare_details_insertions(closed, 0, bytes)?;
+        details.admit(self.state, 0, bytes, copied)?;
         if let (Some(source),Some(index))=(old_parent,source_position) {self.state.ranges_remove(source,index,1,&descendants);}
         if let Some(mut children) = child_growth {
             children.append(&mut self.doc.nodes[parent].children);
@@ -1616,6 +1627,7 @@ impl Bridge<'_> {
         self.commit_inline_sheet_batch(sheets);
         self.commit_blank_frames(&descendants, frames);
         self.commit_image_connections(image_plans);
+        self.commit_details_insertions(details);
         self.state.dom_committed();
         if let Some(at) = order_slot.filter(|_| !self.state.dirty) {
             let tree = &mut self.state.tree;
