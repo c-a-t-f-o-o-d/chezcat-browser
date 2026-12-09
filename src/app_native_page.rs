@@ -2,7 +2,7 @@
 //! The Windows message thread only admits commands and consumes completed work.
 use super::page_presentation::{NativePageFrame, ViewportRequest};
 use super::page_startup::PageStartup;
-use super::page_worker::{Command, Completion, HistoryReturn, Origin, PageWorkers, Refusal, TabPageWorker, Ticket};
+use super::page_worker::{Command, Completion, HistoryReturn, Origin, PageWorkers, Refusal, ScriptHistoryResult, TabPageWorker, Ticket};
 use super::session::TabId;
 use super::App;
 use crate::loader::Script;
@@ -23,6 +23,12 @@ mod recovery;
 #[path = "app_native_page_test_support.rs"]
 mod test_support;
 
+#[derive(PartialEq, Eq)]
+enum ScriptHistoryWork {
+    Ready(Origin, i32),
+    InFlight(Ticket),
+}
+
 #[derive(Default)]
 pub(super) struct NativePage {
     owner: Option<(TabId, PageWorkers)>,
@@ -42,6 +48,7 @@ pub(super) struct NativePage {
     pub(super) background: super::backgrounds::NativeBackground,
     scripts: Option<crate::scripting::ScriptBatchIter>,
     collection: Option<Ticket>,
+    script_history: Option<ScriptHistoryWork>,
     paused_requests: Option<(Origin, crate::scripting::BrowserRequests)>,
     pending_command: Option<PageCommand>,
     navigation: Option<navigation::Replacement>,
@@ -95,7 +102,7 @@ impl App {
         self.native_page.worker.as_ref().is_some_and(|worker| worker.busy())
             || self.waiting_for_native_history()
             || self.native_page.pending_command.is_some() || self.native_page.finish || self.native_page.requests
-            || self.native_page.scripts.is_some() || self.native_resources_pending() || self.native_input_pending()
+            || self.native_page.script_history.is_some() || self.native_page.scripts.is_some() || self.native_resources_pending() || self.native_input_pending()
             || self.native_page.present || self.native_navigation_pending() || self.native_page.loader_tail.is_some()
     }
 
@@ -127,6 +134,7 @@ impl App {
         self.invalidate_native_input_view();
         self.native_page.stopped = true;
         self.native_page.paused_requests = None;
+        self.native_page.script_history = None;
         self.native_page.resuming = false;
         self.native_page.scripts = None;
         self.native_page.collection = None;
@@ -270,6 +278,7 @@ impl App {
     ) -> Result<(),String> {
         self.retire_native_resources();
         self.native_page.paused_requests = None;
+        self.native_page.script_history = None;
         self.native_page.background = Default::default();
         self.native_page.scripts = None;
         self.native_page.collection = None;
@@ -358,6 +367,26 @@ impl App {
         self.native_page.pending_command.is_some()
     }
 
+    pub(super) fn queue_native_script_history(&mut self, delta: i32) {
+        if let Some(origin) = self.native_page_origin().filter(|origin| origin.document == self.script_epoch) {
+            debug_assert!(self.native_page.script_history.is_none());
+            self.native_page.script_history = Some(ScriptHistoryWork::Ready(origin, delta));
+        }
+    }
+
+    fn pump_native_script_history(&mut self, origin: Origin) {
+        let Some(ScriptHistoryWork::Ready(source, delta)) = self.native_page.script_history else { return };
+        if source != origin {
+            self.native_page.script_history = None;
+        } else if !self.script_jobs_paused() {
+            match self.try_native_page_command(Command::ScriptHistory(origin, delta, self.scroll)) {
+                Ok(ticket) => self.native_page.script_history = Some(ScriptHistoryWork::InFlight(ticket)),
+                Err((Refusal::Busy, _)) => {}
+                Err(_) => self.native_page.script_history = None,
+            }
+        }
+    }
+
     pub(super) fn poll_native_page(&mut self) -> bool {
         if self.native_page.worker.is_none() {
             if let (Some((tab,_)), Some(returned)) = (self.native_page.owner.clone(), self.native_page.history_return.take()) {
@@ -394,6 +423,8 @@ impl App {
                 changed = true;
                 if self.native_page.collection == Some(event.ticket) { self.native_page.collection = None; }
                 if self.native_page.timer == Some(event.ticket) { self.native_page.timer = None; }
+                let script_history = self.native_page.script_history == Some(ScriptHistoryWork::InFlight(event.ticket));
+                if script_history { self.native_page.script_history = None; }
                 let owner = event.ticket.origin;
                 if owner.document == self.script_epoch && self.native_page_origin() == Some(owner) {
                     if let Some(deadline) = event.timer_update {
@@ -425,8 +456,9 @@ impl App {
                         if self.script_jobs_paused() || self.native_navigation_pending() {
                             // A replacement can fail. Keep the old document's leased requests
                             // until its ownership is either restored or definitively retired.
-                            self.native_page.paused_requests = Some((event.ticket.origin, requests));
-                        } else {
+                            self.native_page.paused_requests = Some((owner, requests));
+                        } else if owner.document == self.script_epoch && self.native_page_origin() == Some(owner)
+                            && !self.native_page.stopped {
                             self.apply_browser_requests(requests);
                         }
                     }
@@ -435,6 +467,24 @@ impl App {
                         self.accept_native_navigation_token(event.ticket, pending);
                     }
                     Completion::NavigationAdmitted => self.commit_admitted_native_page(event.ticket),
+                    Completion::ScriptHistory(result) if script_history && self.native_page_origin() == Some(owner)
+                        && owner.document == self.script_epoch && !self.native_page.stopped => {
+                        match result {
+                            ScriptHistoryResult::Noop => {}
+                            ScriptHistoryResult::Reload(view) => {
+                                if self.observe_worker_history(owner, view) && !self.script_jobs_paused() { self.reload(); }
+                            }
+                            ScriptHistoryResult::SameDocument(commit) => {
+                                self.native_page.requests = true;
+                                self.accept_native_history_traversal(owner, commit);
+                            }
+                            ScriptHistoryResult::CrossDocument(target, controls) => {
+                                if !self.script_jobs_paused() && self.observe_history_controls(owner, controls) {
+                                    self.apply_native_history_target(owner, target);
+                                }
+                            }
+                        }
+                    }
                     Completion::HistorySelection(Some(target)) => { self.apply_native_history_target(event.ticket.origin, target); }
                     Completion::HistoryTraversed(Some(commit)) => {
                         self.native_page.requests = true;
@@ -485,6 +535,7 @@ impl App {
         if !self.document.scripting_enabled || !self.scripts_enabled {
             self.native_page.requests = false;
             self.native_page.paused_requests = None;
+            self.native_page.script_history = None;
         } else if !self.script_jobs_paused() && !self.native_navigation_pending() {
             if let Some((owner, batch)) = self.native_page.paused_requests.take() {
                 if owner == origin { self.apply_browser_requests(batch); }
@@ -500,7 +551,8 @@ impl App {
                 changed = true;
             }
         }
-        if self.native_page.requests && self.native_page.collection.is_none()
+        self.pump_native_script_history(origin);
+        if self.native_page.requests && self.native_page.collection.is_none() && self.native_page.script_history.is_none()
             && self.native_page.scripts.is_none() && self.native_page.paused_requests.is_none() && !self.script_jobs_paused() {
             if let Ok(ticket) = self.try_native_page_command(Command::CollectRequests(origin)) {
                 self.native_page.collection = Some(ticket);

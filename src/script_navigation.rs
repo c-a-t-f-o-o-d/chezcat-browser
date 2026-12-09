@@ -6,6 +6,8 @@ use super::*;
 use crate::navigation::Location;
 use std::sync::Arc;
 
+pub(super) const NAVIGATION_REQUEST_ALLOWANCE: usize = 16;
+
 #[derive(Clone, Debug)]
 pub struct Navigation {
     pub target: Location,
@@ -22,14 +24,16 @@ impl Page {
     }
 
     /// Observe a queued author navigation without consuming its authority.
-    pub fn has_navigation_request(&self) -> bool { self.state.navigation.is_some() }
+    pub fn has_navigation_request(&self) -> bool {
+        self.state.navigation.is_some() || self.has_history_traversals()
+    }
 
     pub fn take_navigation(&mut self) -> Option<Navigation> {
         self.state.navigation.take()
     }
 
     pub fn has_host_tasks(&self) -> bool {
-        self.has_media_promise_effects() || self.has_media_tasks() || self.has_media_selection() || self.state.navigation.is_some()
+        self.has_media_promise_effects() || self.has_media_tasks() || self.has_media_selection() || self.has_navigation_request()
             || self.state.history.pending
             || !self.state.dynamic.pending.is_empty()
             || !self.state.stylesheets.pending.is_empty()
@@ -77,7 +81,7 @@ impl Bridge<'_> {
                     .into(),
             );
         }
-        if self.state.navigation_requests >= 16 {
+        if self.state.navigation_requests >= NAVIGATION_REQUEST_ALLOWANCE {
             return Err("Script navigation request limit reached (16 per document).".into());
         }
         self.state.navigation_requests += 1;

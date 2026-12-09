@@ -46,6 +46,7 @@ pub(crate) enum Command<C> {
     Timer(Origin),
     Present(Origin),
     SelectHistory(Origin, Traversal),
+    ScriptHistory(Origin, i32, i32),
     TraverseSameDocument(Origin, Traversal, i32),
     Fragment(Origin, TraversalView, crate::navigation::Location, bool, i32),
     BeginNavigation(Origin, u64, Navigation),
@@ -96,7 +97,7 @@ impl<C> Command<C> {
         match self {
             Install { .. } => "send Install", FinishLoading(_) => "send FinishLoading",
             Timer(_) => "send Timer", Present(_) => "send Present",
-            SelectHistory(..) => "send SelectHistory", TraverseSameDocument(..) => "send Traverse",
+            ScriptHistory(..) => "send ScriptHistory", SelectHistory(..) => "send SelectHistory", TraverseSameDocument(..) => "send Traverse",
             Fragment(..) => "send Fragment", BeginNavigation(..) => "send BeginNavigation",
             CancelNavigation(_) => "send CancelNavigation", AdmitNavigation { .. } => "send AdmitNavigation",
             StartAdmitted { .. } => "send StartAdmitted", InstallNavigation(_) => "send InstallNavigation",
@@ -115,7 +116,7 @@ impl Completion {
         use Completion::*;
         match self {
             Installed(_) => "recv Installed", Finished(_) => "recv Finished", Timer(_) => "recv Timer",
-            Presented => "recv Presented", HistorySelection(_) => "recv Selection",
+            ScriptHistory(_) => "recv ScriptHistory", Presented => "recv Presented", HistorySelection(_) => "recv Selection",
             HistoryTraversed(_) => "recv Traverse", HistoryFragment(_) => "recv Fragment",
             NavigationPending(..) => "recv NavigationPending", NavigationAdmitted => "recv NavigationAdmitted",
             NavigationCancelled(..) => "recv NavigationCancelled", NavigationRejected(_) => "recv NavigationRejected",
@@ -172,12 +173,21 @@ pub(crate) struct HistoryCommit {
 }
 
 #[derive(Debug)]
+pub(crate) enum ScriptHistoryResult {
+    Noop,
+    Reload(HistoryPresentation),
+    SameDocument(HistoryCommit),
+    CrossDocument(TraversalTarget, TraversalView),
+}
+
+#[derive(Debug)]
 pub(crate) enum Completion {
     Installed(Option<Outcome>),
     Finished(Option<Outcome>),
     Timer(Option<Outcome>),
     Presented,
     HistorySelection(Option<TraversalTarget>),
+    ScriptHistory(ScriptHistoryResult),
     HistoryTraversed(Option<HistoryCommit>),
     HistoryFragment(Option<HistoryCommit>),
     NavigationPending(PendingNavigation, TraversalView),
@@ -614,7 +624,7 @@ impl<C, P> PageWorker<C, P> {
             | Command::NetworkResult(origin, _)
             | Command::DynamicScript { origin, .. } | Command::SelectHistory(origin, _)
             | Command::Background(Ticket { origin, .. }, _) | Command::Resource(origin, _) | Command::Media(origin, _)
-            | Command::TraverseSameDocument(origin, _, _)
+            | Command::ScriptHistory(origin, _, _) | Command::TraverseSameDocument(origin, _, _)
             | Command::Fragment(origin, ..)
             | Command::BeginNavigation(origin, _, _) | Command::CancelNavigation(PendingNavigation { origin, .. })
             | Command::Keyboard(origin, _) | Command::Inspector(origin, _) | Command::NativeInput(origin, _) | Command::PasswordFill(origin, _, _)
@@ -848,6 +858,25 @@ fn run<C>(
         Command::ObserveDocument(_, read) => {
             read(doc);
             Ok(Completion::Presented)
+        }
+        Command::ScriptHistory(_, delta, scroll) => {
+            let history = history.ok_or("This page worker has no session history authority.")?;
+            let result = if delta == 0 {
+                history.presentation(origin).map_or(ScriptHistoryResult::Noop, ScriptHistoryResult::Reload)
+            } else {
+                match history.select_delta(origin, delta)? {
+                    Some((target, _, true)) => {
+                        let commit = history.traverse_same_document(origin, target.selection, scroll)?
+                            .map(|(target, controls, changed)| {
+                                commit_history_location(doc, history, origin, target, controls, changed, true)
+                            });
+                        commit.map_or(ScriptHistoryResult::Noop, ScriptHistoryResult::SameDocument)
+                    }
+                    Some((target, controls, false)) => ScriptHistoryResult::CrossDocument(target, controls),
+                    None => ScriptHistoryResult::Noop,
+                }
+            };
+            Ok(Completion::ScriptHistory(result))
         }
         Command::SelectHistory(_, selection) => {
             let history = history.ok_or("This page worker has no session history authority.")?;

@@ -63,6 +63,19 @@ impl WorkerHistory {
         Some(view)
     }
 
+    pub(super) fn select_delta(
+        &self, origin: Origin, delta: i32,
+    ) -> Result<Option<(TraversalTarget, TraversalView, bool)>, String> {
+        let stack = self.0.shared.borrow();
+        let Some(current) = stack.current().filter(|entry| entry.document == origin.document) else { return Ok(None) };
+        let controls = self.controls(&stack, origin);
+        let Some(selection) = controls.select(delta as isize) else { return Ok(None) };
+        Ok(stack.traversal_target(selection, controls)?.map(|target| {
+            let same_document = target.is_same_document(origin.document, &current.location);
+            (target, controls, same_document)
+        }))
+    }
+
     pub(super) fn select(&self, origin: Origin, selection: Traversal) -> Result<Option<TraversalTarget>, String> {
         let stack = self.0.shared.borrow();
         if !stack.current().is_some_and(|entry| entry.document == origin.document) { return Ok(None); }

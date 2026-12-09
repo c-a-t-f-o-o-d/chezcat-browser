@@ -372,6 +372,80 @@ mod native_history_tests {
     }
 
     #[test]
+    fn native_script_history_resolves_fifo_after_microtasks_and_preserves_post_guard() {
+        let (tab, _) = tabs();
+        let mut app = App::new();
+        let (send, wake) = channel();
+        app.set_load_wake(Arc::new(move || { let _ = send.send(()); }));
+        app.attach_native_page_owner(tab, page_worker::PageWorkers::new(1).unwrap());
+        let previous = navigation::address("https://history.test/prior", &Location::home()).unwrap();
+        let location = navigation::address("https://history.test/page", &Location::home()).unwrap();
+        let post = Request::FormPost { body: b"history=retained".to_vec(), origin: previous.url.clone() };
+        app.history.local().unwrap().borrow_mut().update(Entry {
+            location: previous.clone(), request: post, document: 1, scroll: 0, data: Data::Null,
+        }, false).unwrap();
+        app.script_epoch = 1;
+        let mut loaded = loader::local_with_options(&Location::home(), app.load_options()).unwrap();
+        loaded.location = location.clone();
+        loaded.base = location.clone();
+        loaded.base_is_document_url = true;
+        loaded.request = Request::FormPost { body: b"history=current".to_vec(), origin: location.url.clone() };
+        let raw = "<title>History</title>";
+        loaded.document = html::parse_loaded_document_with_scripting(raw, true, &|| Ok(())).unwrap();
+        loaded.raw = raw.into();
+        loaded.scripts = vec![loader::Script { node: 0, label: "ordered history".into(), source: r#"
+            var trace='';
+            history.pushState(1,'','#one');history.pushState(2,'','#two');
+            window.onpopstate=function(e){
+                trace+=':'+e.state+location.hash;
+                Promise.resolve().then(function(){trace+='!';document.title=trace;});
+            };
+            history.go(99);history.back();history.back();history.forward();
+            Promise.resolve().then(function(){trace='initial';});
+        "#.into() }];
+        assert!(app.finish_navigation(NavigationKind::New, loaded, false));
+        settle(&mut app, &wake, |app| app.document.title == "initial:1#one!:null!:1#one!");
+        assert_eq!(app.location.fragment, "one");
+        assert_eq!(app.history_index, 2);
+        assert!(app.pending.is_none());
+        let origin = app.native_page_origin().unwrap();
+        app.try_native_page_command(Command::Inspector(origin, page_worker::InspectorCommand::Evaluate(
+            "history.go(-2);history.forward();".into(),
+        ))).map_err(|(reason, _)| reason).unwrap();
+        let (token, destination) = history_resubmission(&mut app, &wake);
+        assert_eq!(destination, previous.display());
+        assert!(app.pending.is_none());
+        assert_eq!(app.native_page_origin(), Some(origin));
+        assert_eq!(app.location.fragment, "one");
+        app.confirm_resubmission(token, false);
+        settle(&mut app, &wake, |app| app.location.fragment == "two");
+        assert_eq!(app.history_index, 3);
+        assert_eq!(app.document.title, "initial:1#one!:null!:1#one!:2#two!");
+
+        app.try_native_page_command(Command::Inspector(origin, page_worker::InspectorCommand::Evaluate(
+            "history.go();".into(),
+        ))).map_err(|(reason, _)| reason).unwrap();
+        let (token, destination) = history_resubmission(&mut app, &wake);
+        assert_eq!(destination, format!("{}#two", location.display()));
+        assert!(app.pending.is_none());
+        assert_eq!(app.native_page_origin(), Some(origin));
+        app.confirm_resubmission(token, false);
+        settle(&mut app, &wake, |app| app.location.fragment == "two");
+        assert_eq!(app.history_index, 3);
+    }
+
+    fn history_resubmission(app: &mut App, wake: &Receiver<()>) -> (u64, String) {
+        let deadline = Instant::now() + Duration::from_secs(12);
+        loop {
+            let changed = app.poll_native_page();
+            if let Some(prompt) = app.take_resubmission_prompt() { return prompt; }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            assert!(!remaining.is_zero(), "Missing History.go POST confirmation: {}", app.status);
+            if !changed { wake.recv_timeout(remaining).unwrap(); }
+        }
+    }
+
+    #[test]
     fn native_history_stop_back_forward_and_fragment_use_the_committed_page_owner() {
         let (tab, _) = tabs();
         let mut app = App::new();

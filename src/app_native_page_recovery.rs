@@ -85,10 +85,13 @@ impl App {
         }
         if transition.committed {
             if succeeded { self.resume_native_resources(transition.source, ticket.origin); }
-            if let Some((owner, _)) = self.native_page.paused_requests.as_mut() {
+            if let Some((owner, batch)) = self.native_page.paused_requests.as_mut() {
                 if *owner == transition.source {
-                    if succeeded { *owner = ticket.origin; }
-                    else { self.native_page.paused_requests = None; }
+                    if succeeded {
+                        *owner = ticket.origin;
+                        batch.history_delta = None;
+                        batch.more_history = false;
+                    } else { self.native_page.paused_requests = None; }
                 }
             }
         }
@@ -247,12 +250,14 @@ mod tests {
             install_committed_page(app);
             let source = app.native_page_origin().unwrap();
             let evaluate = app.try_native_page_command(Command::Inspector(source, InspectorCommand::Evaluate(
-                "var s=document.createElement('script');s.src='/leased.js';document.body.appendChild(s);".into()
+                "var s=document.createElement('script');s.src='/leased.js';document.body.appendChild(s);history.back();history.forward();".into()
             ))).map_err(|(reason, _)| reason).unwrap();
             assert!(matches!(receive(app, evaluate).completion, Completion::Inspector { evaluated: true, available: true }));
             let collect = app.try_native_page_command(Command::CollectRequests(source)).map_err(|(reason, _)| reason).unwrap();
             let Completion::Requests(Some(original)) = receive(app, collect).completion else { panic!("No lease") };
             assert_eq!(original.scripts.len(), 1);
+            assert_eq!(original.history_delta, Some(-1));
+            assert!(original.more_history);
             let request = original.scripts[0].clone();
             app.native_page.paused_requests = Some((source, original));
 
@@ -271,6 +276,8 @@ mod tests {
             let (owner, rebound) = app.native_page.paused_requests.take().unwrap();
             assert_eq!(owner, accepted.origin);
             assert!(std::sync::Arc::ptr_eq(&request, &rebound.scripts[0]));
+            assert_eq!(rebound.history_delta, None);
+            assert!(!rebound.more_history);
             assert_eq!(request.target.display(), "https://recovery.example.test/leased.js");
 
             app.native_page.paused_requests = Some((owner, rebound));

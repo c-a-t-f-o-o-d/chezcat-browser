@@ -18,6 +18,8 @@ pub(crate) struct BrowserRequests {
     pub(crate) focus: Option<usize>,
     pub(crate) validation: Option<Option<usize>>,
     pub(crate) navigation: Option<Navigation>,
+    pub(crate) history_delta: Option<i32>,
+    pub(crate) more_history: bool,
     pub(crate) scripts: ScriptBatch,
 }
 
@@ -27,6 +29,7 @@ impl std::fmt::Debug for BrowserRequests {
             .field("has_focus_request", &self.focus.is_some())
             .field("has_validation_report", &self.validation.is_some())
             .field("has_navigation", &self.navigation.is_some())
+            .field("has_history_traversal", &self.history_delta.is_some())
             .field("script_count", &self.scripts.len())
             .finish()
     }
@@ -96,13 +99,17 @@ impl Page {
     /// Move the requests from this turn together, retaining each script's original
     /// origin, policy and storage leases until the browser consumes the batch.
     pub(crate) fn take_browser_requests(&mut self) -> BrowserRequests {
+        let navigation = self.take_navigation();
+        let history_delta = if navigation.is_none() { self.take_history_traversal() } else { None };
         BrowserRequests {
             stylesheets: None, images: None,
             native: None,
             more_native: false,
             focus: self.take_focus_request(),
             validation: self.take_validation_report(),
-            navigation: self.take_navigation(),
+            navigation,
+            history_delta,
+            more_history: self.has_history_traversals(),
             scripts: self.take_dynamic_scripts(),
         }
     }
@@ -158,6 +165,7 @@ impl Page {
         self.state.xhr.cancel();
         self.clear_message_tasks();
         self.clear_history_tasks();
+        self.clear_history_traversals();
         self.clear_stylesheet_requests();
         self.clear_image_requests();
         self.state.dynamic.pending.clear();
