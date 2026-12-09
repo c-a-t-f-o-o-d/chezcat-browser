@@ -112,7 +112,7 @@ impl Engine<'_> {
             }
         }
         while let Some(node) = pending.pop() {
-            let children = &self.doc.nodes[node].children;
+            let children = self.layout_children(node);
             if let Some(meter) = meter.as_deref_mut() {
                 meter.work(children.len() + 1)?;
             }
@@ -149,7 +149,7 @@ impl Engine<'_> {
     }
 
     pub(super) fn grid_intrinsic_cost(&mut self, node: usize) -> bool {
-        let children = self.doc.nodes[node].children.len();
+        let children = self.layout_children(node).len();
         let bytes = match &self.doc.nodes[node].kind {
             NodeKind::Text(text) | NodeKind::Cdata(text) => text.len(),
             _ => 0,

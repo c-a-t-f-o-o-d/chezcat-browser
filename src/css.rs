@@ -426,6 +426,7 @@ pub enum LineHeight {
 pub struct Style {
     pub display: Display,
     pub(crate) display_alias:Option<&'static str>,
+    pub(crate) skip_contents: bool,
     pub position: Position,
     /// A non-none identity translation still establishes a containing block.
     pub transform: Transform,
@@ -508,6 +509,7 @@ impl Default for Style {
         Self {
             display: Display::Inline,
             display_alias:None,
+            skip_contents: false,
             position: Position::Static,
             transform: Transform::None,
             overflow: Overflow::default(),
@@ -1097,12 +1099,12 @@ fn compute_cascade(
         let mut style = Style::inherited(&parent);
         if !has_element_parent { style.image_rendering = ImageRendering::Auto; }
         style.root_font_size = root_font_size;
-        user_agent(
-            &mut style,
-            tag,
-            doc.attr(index, "href").is_some(),
-            doc.attr(index, "hidden").is_some(),
-        );
+        let hidden_until_found = tag != "embed" && doc.is_hidden_until_found(index);
+        user_agent(&mut style, tag, doc.attr(index, "href").is_some());
+        if !hidden_until_found && doc.attr(index, "hidden").is_some() {
+            style.display = Display::None;
+        }
+        style.skip_contents = hidden_until_found;
         if tag == "th" && parent.align == Align::Left {
             style.align = Align::Center;
         }
@@ -1299,7 +1301,7 @@ fn compute_cascade(
         let mut sheet_line_height = parent.line_height;
         let mut sheet_z_index=None;
         let mut sheet_order=order::Value::default();
-        let mut sheet_interaction=[parent.visible,parent.pointer_events];
+        let mut sheet_interaction=[parent.visible,parent.pointer_events,hidden_until_found];
         let mut sheet_grid_alignment = (style.justify_items, style.justify_self);
         let mut sheet_grid_columns = GridColumns::default();
         let parent_font_known=parents[index].and_then(|parent|font_sizes.get(&parent)).is_none_or(Option::is_some);
@@ -1423,7 +1425,7 @@ fn compute_cascade(
             }
             let mut apply_box = |budget: &mut custom_properties::Budget| {
                 if z_index::apply(&mut style,&parent,declaration,priority.1,&mut sheet_z_index,&variables[index],budget){true}
-                else if interaction_style::apply(&mut style,&parent,declaration,priority.1,&mut sheet_interaction,&variables[index],budget){true}
+                else if interaction_style::apply(&mut style,&parent,declaration,priority.1,hidden_until_found,&mut sheet_interaction,&variables[index],budget){true}
                 else if grid_alignment::apply(&mut style,&parent,declaration,priority.1,&mut sheet_grid_alignment,&variables[index],budget) {
                     true
                 } else if line_height::apply(&mut style,&parent,declaration,priority.1,&mut sheet_line_height,&variables[index],budget) {
@@ -1438,7 +1440,9 @@ fn compute_cascade(
             };
             let applied = if let Some(meter) = meter.as_deref_mut() {
                 meter.variables(&mut variable_budget, apply_box)?
-            } else if custom_properties::flex_alignment_property(&declaration.name) {
+            } else if custom_properties::flex_alignment_property(&declaration.name)
+                || declaration.name == "content-visibility"
+            {
                 if let Some(meter) = transform_meter.as_deref_mut() {
                     meter.source(declaration.name.len().saturating_add(declaration.value.len()))?;
                     meter.variables(&mut variable_budget, apply_box)?
@@ -1589,7 +1593,7 @@ fn compute_cascade(
         presentation.try_reserve_exact(computed.len()).map_err(|_|"Computed presentation snapshot reservation failed.")?;
         let extra=presentation.capacity().checked_sub(computed.len()).and_then(|n|n.checked_mul(std::mem::size_of::<computed_style::ComputedPresentation>())).ok_or("Computed presentation extra backing overflow.")?;
         if extra!=0{if let Some(meter)=meter.as_deref_mut(){meter.copies(extra)?;}}
-        presentation.extend(computed.iter().map(|style|computed_style::ComputedPresentation{display:computed_style::style_display(style),color:style.color,visible:style.visible,pointer_events:style.pointer_events,z_index:style.z_index.clone(),order:style.order.clone()}));
+        presentation.extend(computed.iter().map(|style|computed_style::ComputedPresentation{display:computed_style::style_display(style),color:style.color,visible:style.visible,skip_contents:style.skip_contents,pointer_events:style.pointer_events,z_index:style.z_index.clone(),order:style.order.clone()}));
     }
     Ok(CascadeOutput { has_hover:prepared.has_hover,styles: computed, computed_properties: ComputedProperties::new(variables, eligible, complete, overflows, positions, transforms, has_transform_geometry, canvas_foregrounds, opacities, touch_actions, font_sizes, presentation, svg_geometry), stylesheet_cache:prepared.cache })
 }
@@ -1602,7 +1606,7 @@ fn prefix(text: &str, maximum: usize) -> &str {
     &text[..end]
 }
 
-fn user_agent(style: &mut Style, tag: &str, link: bool, hidden: bool) {
+fn user_agent(style: &mut Style, tag: &str, link: bool) {
     if tag=="video" {style.object_fit=ObjectFit::Contain;}
     if matches!(
         tag,
@@ -1648,8 +1652,7 @@ fn user_agent(style: &mut Style, tag: &str, link: bool, hidden: bool) {
         style.display = Display::Block;
     }
     if tag=="li"{style.display_alias=Some("list-item");}
-    if hidden
-        || matches!(
+    if matches!(
             tag,
             "head"
                 | "title"
@@ -3207,7 +3210,7 @@ pub(crate) fn inline_declaration_names(source: &str, supported: &[&str], mut met
             }
             "z-index" if !z_index::valid(&decl.value)=>continue,
             "order" if !order::valid(&decl.value)=>continue,
-            "visibility"|"pointer-events" if !interaction_style::valid(name,&decl.value)=>continue,
+            name if interaction_style::property(name) && !interaction_style::valid(name,&decl.value)=>continue,
             "color" | "background-color" if !inline_color_value(&value) => continue,
             "animation-timing-function" if !inline_easing_value(&value) => continue,
             "touch-action" if touch_action::specified(&value).is_none() => continue,
@@ -3273,6 +3276,7 @@ pub(crate) fn inline_text_declarations(source:&str,supported:&[&str],meter:&mut 
     Ok(result)
 }
 
+pub(crate) fn interaction_property(name: &str) -> bool { interaction_style::property(name) }
 pub(crate) fn inline_interaction_value(name:&str,value:&str)->bool{interaction_style::valid(name,value)}
 pub(crate) fn specified_interaction_value(name:&str,value:&str)->Option<String>{if !interaction_style::valid(name,value){return None;}Some(if custom_properties::has_var(value){value.trim_ascii().to_owned()}else{value.trim_ascii().to_ascii_lowercase()})}
 
