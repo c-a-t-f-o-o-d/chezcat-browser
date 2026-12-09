@@ -1020,6 +1020,18 @@ pub struct NativeChildListChange {
     pub next: Option<u32>,
 }
 
+pub struct NativeInsertionAttribute {
+    pub target: u32,
+    pub root: u32,
+    pub change: NativeAttributeChange,
+}
+
+impl NativeInsertionAttribute {
+    fn supports(method: &str) -> bool {
+        matches!(method, "appendChild" | "insertBefore" | "replaceChild" | parent_node_interface::REPLACE_ALL)
+    }
+}
+
 pub enum NativeNormalizeEvent{Data(u32),Child(NativeChildListChange)}
 pub struct NativeNormalizeInfo{pub events:Vec<NativeNormalizeEvent>}
 
@@ -1096,6 +1108,8 @@ pub trait Host {
     fn observed_attribute_setter(&self, _target: u32, _property: &str) -> Option<&'static str> { None }
     fn mutation_child_list_changes(&mut self, _target: u32, _method: &str, _args: &[Value])
         -> Result<Vec<NativeChildListChange>, String> { Ok(Vec::new()) }
+    fn mutation_insertion_attributes(&mut self, _destination: &NativeChildListChange)
+        -> Result<Vec<NativeInsertionAttribute>, String> { Ok(Vec::new()) }
     fn mutation_content_target(&mut self,_target:u32,_property:&str)->Result<Option<u32>,String>{Ok(None)}
     fn mutation_content_changes(&mut self,_receiver:u32,_property:&str,_value:&Value)->Result<Vec<NativeChildListChange>,String>{Ok(Vec::new())}
     fn mutation_attribute_setter_change(&mut self,_target:u32,_property:&str)->Result<Option<(u32,NativeAttributeChange)>,String>{Ok(None)}

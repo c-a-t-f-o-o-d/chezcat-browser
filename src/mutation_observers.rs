@@ -395,20 +395,29 @@ impl Runtime {
     }
 
     fn matching_observers(&mut self, target: u32, child_list: bool,
-        attribute: Option<&NativeAttributeChange>, host: &dyn Host)
+        attribute: Option<&NativeAttributeChange>, host: &dyn Host,
+    ) -> Result<BTreeMap<usize, bool>, Fault> {
+        self.matching_observers_in_tree(target, child_list, attribute, host, None)
+    }
+
+    fn matching_observers_in_tree(&mut self, target: u32, child_list: bool,
+        attribute: Option<&NativeAttributeChange>, host: &dyn Host,
+        insertion: Option<(u32, u32, Option<&TransientPlan>)>)
         -> Result<BTreeMap<usize, bool>, Fault>
     {
         let mut interested = BTreeMap::new();
         let mut current = Some(target);
         while let Some(node) = current {
-            let count=self.mutations.registration_count_at(node);
+            let projected = insertion.and_then(|(_, _, plan)| plan);
+            let count = self.mutations.registration_count_at(node)
+                .saturating_add(self.mutations.projected_registration_work(node, projected));
             let passes=if attribute.is_some_and(|change|change.namespace.is_none()){2}else{1};
             self.work(count.saturating_add(self.mutations.transient_lookup_work(node)).saturating_mul(passes).saturating_add(1))?;
             let filter_work=if let Some(change)=attribute.filter(|change|change.namespace.is_none()){
-                self.mutations.registrations_at(node).filter(|reg|node==target||reg.subtree).filter_map(|reg|reg.attribute_filter.as_ref()).map(|filter|filter.len().saturating_mul(change.local_name.len().saturating_add(1))).fold(0usize,usize::saturating_add)
+                self.mutations.registrations_at(node).chain(self.mutations.projected_registrations_at(node, projected)).filter(|reg|node==target||reg.subtree).filter_map(|reg|reg.attribute_filter.as_ref()).map(|filter|filter.len().saturating_mul(change.local_name.len().saturating_add(1))).fold(0usize,usize::saturating_add)
             }else{0};
             self.work(filter_work)?;
-            for registration in self.mutations.registrations_at(node){
+            for registration in self.mutations.registrations_at(node).chain(self.mutations.projected_registrations_at(node, projected)){
                 if node!=target&&!registration.subtree{continue;}
                 let (matches,old)=if let Some(change)=attribute{
                     let passes=registration.attribute_filter.as_ref().is_none_or(|filter|change.namespace.is_none()&&filter.iter().any(|name|change.local_name==*name));
@@ -416,7 +425,10 @@ impl Runtime {
                 }else if child_list{(registration.child_list,false)}else{(registration.character_data,registration.old_value)};
                 if matches{*interested.entry(registration.observer).or_insert(false)|=old;}
             }
-            current = host.mutation_observation_parent(node);
+            current = match insertion {
+                Some((root, parent, _)) if node == root => Some(parent),
+                _ => host.mutation_observation_parent(node),
+            };
         }
         Ok(interested)
     }
@@ -444,31 +456,51 @@ impl Runtime {
     pub(super) fn prepare_child_list_write(&mut self, target: u32, method: &str, args: &[Value], host: &mut dyn Host)
         -> Result<Option<PreparedChange>, Fault>
     {
-        if !self.mutations.observes_tree_mutations() && !self.node_iterators.has_states() { return Ok(None); }
+        let attributes = self.mutations.attribute_registrations != 0 && NativeInsertionAttribute::supports(method);
+        if !attributes && !self.mutations.observes_tree_mutations() && !self.node_iterators.has_states() { return Ok(None); }
         let Some(generation) = host.mutation_tree_generation() else { return Ok(None) };
         let changes = host.mutation_child_list_changes(target, method, args).map_err(Fault::new)?;
-        self.prepare_child_list_changes(target,generation,changes,true,host)
+        let insertions = match changes.last() {
+            Some(destination) if attributes && destination.target == target && !destination.added.is_empty() => {
+                host.mutation_insertion_attributes(destination).map_err(Fault::new)?
+            }
+            _ => Vec::new(),
+        };
+        self.prepare_child_list_changes(target, generation, changes, true, insertions, host)
     }
 
     pub(super) fn prepare_native_child_changes(&mut self,target:u32,generation:u64,changes:Vec<NativeChildListChange>,host:&mut dyn Host)->Result<Option<PreparedChange>,Fault>{
         if !self.mutations.observes_tree_mutations() && !self.node_iterators.has_states(){return Ok(None);}
-        self.prepare_child_list_changes(target,generation,changes,true,host)
+        self.prepare_child_list_changes(target,generation,changes,true,Vec::new(),host)
     }
     pub(super) fn prepare_normalize_child_changes(&mut self,target:u32,generation:u64,changes:Vec<NativeChildListChange>,host:&mut dyn Host)->Result<Option<PreparedChange>,Fault>{
         if !self.mutations.observes_tree_mutations(){return Ok(None);}
-        self.prepare_child_list_changes(target,generation,changes,false,host)
+        self.prepare_child_list_changes(target,generation,changes,false,Vec::new(),host)
     }
     pub(super) fn prepare_normalize_iterator_changes(&mut self,target:u32,generation:u64,events:&[NativeNormalizeEvent],host:&mut dyn Host)->Result<Option<PreparedChange>,Fault>{
         let changes=events.iter().filter_map(|event|match event{NativeNormalizeEvent::Child(change)=>Some(change),_=>None});
         let iterators=self.prepare_iterator_removals(changes,host)?;
         self.prepare_mutation_effects_with_iterators(target,generation,Vec::new(),None,iterators)
     }
-    fn prepare_child_list_changes(&mut self,target:u32,generation:u64,changes:Vec<NativeChildListChange>,positions:bool,host:&mut dyn Host)->Result<Option<PreparedChange>,Fault>{
+    fn prepare_child_list_changes(
+        &mut self, target: u32, generation: u64, changes: Vec<NativeChildListChange>,
+        positions: bool, mut insertions: Vec<NativeInsertionAttribute>, host: &mut dyn Host,
+    ) -> Result<Option<PreparedChange>, Fault> {
         if changes.is_empty() { return Ok(None); }
         let iterators=if positions{self.prepare_iterator_removals(changes.iter(),host)?}else{None};
         let transient=self.prepare_transient_changes(&changes,host)?;
         let mut entries = Vec::new();
-        for change in changes {
+        let destination = changes.len() - 1;
+        for (index, change) in changes.into_iter().enumerate() {
+            if index == destination {
+                for attr in insertions.drain(..) {
+                    let observers = self.matching_observers_in_tree(
+                        attr.target, false, Some(&attr.change), host,
+                        Some((attr.root, change.target, transient.as_ref())),
+                    )?;
+                    self.push_attribute_records(&mut entries, attr.target, attr.change, observers)?;
+                }
+            }
             let observers = self.matching_observers(change.target, true, None, host)?;
             entries.try_reserve(observers.len()).map_err(|_| Fault::new("Cannot reserve child-list records."))?;
             let change = Rc::new(change);
@@ -502,7 +534,7 @@ impl Runtime {
                 if self.node_iterators.has_states()||self.has_subtree_sources(target,host)?||!self.matching_observers(target,true,None,host)?.is_empty(){
                     if let Some(generation)=host.mutation_tree_generation(){
                         let changes=host.mutation_content_changes(handle,name,value).map_err(Fault::new)?;
-                        return self.prepare_child_list_changes(target,generation,changes,true,host).map(|pending|(pending,true));
+                        return self.prepare_child_list_changes(target,generation,changes,true,Vec::new(),host).map(|pending|(pending,true));
                     }
                 }
                 return Ok((None,true));
@@ -547,20 +579,28 @@ impl Runtime {
         let followup = input.map(|input| host.mutation_attribute_followup(target, &change, input))
             .transpose().map_err(Fault::new)?.flatten();
         let mut entries = Vec::new();
-        for (target, mut change) in std::iter::once((target, change)).chain(followup) {
+        for (target, change) in std::iter::once((target, change)).chain(followup) {
             let observers = self.matching_observers(target, false, Some(&change), host)?;
-            if observers.is_empty() { continue; }
-            let old = change.old_value.take().unwrap_or(Value::Null);
-            let change = Rc::new(change);
-            entries.try_reserve(observers.len()).map_err(|_| Fault::new("Cannot reserve attribute records."))?;
-            for (observer, retain_old) in observers {
-                entries.push((observer, Record {
-                    target, old_value: if retain_old { self.copy_value(&old)? } else { Value::Null },
-                    child_list: None, attribute: Some(Rc::clone(&change)), added_nodes: None, removed_nodes: None,
-                }));
-            }
+            self.push_attribute_records(&mut entries, target, change, observers)?;
         }
         self.prepare_mutation_records(target, generation, entries)
+    }
+
+    fn push_attribute_records(
+        &mut self, entries: &mut Vec<(usize, Record)>, target: u32, mut change: NativeAttributeChange,
+        observers: BTreeMap<usize, bool>,
+    ) -> Result<(), Fault> {
+        if observers.is_empty() { return Ok(()); }
+        let old = change.old_value.take().unwrap_or(Value::Null);
+        let change = Rc::new(change);
+        entries.try_reserve(observers.len()).map_err(|_| Fault::new("Cannot reserve attribute records."))?;
+        for (observer, retain_old) in observers {
+            entries.push((observer, Record {
+                target, old_value: if retain_old { self.copy_value(&old)? } else { Value::Null },
+                child_list: None, attribute: Some(Rc::clone(&change)), added_nodes: None, removed_nodes: None,
+            }));
+        }
+        Ok(())
     }
 
     pub(super) fn prepare_operation_observation(&mut self,target:u32,method:&str,args:&[Value],host:&mut dyn Host)->Result<Option<PreparedChange>,Fault>{

@@ -19,6 +19,11 @@ pub(super) struct TransientPlan {
     ordered: bool,
 }
 impl TransientPlan {
+    fn at(&self, node: u32) -> &[Transient] {
+        let start = self.entries.partition_point(|entry| entry.target < node);
+        let length = self.entries[start..].partition_point(|entry| entry.target == node);
+        &self.entries[start..start + length]
+    }
     pub(super) fn retained_bytes(&self) -> usize {
         self.entries.capacity() * std::mem::size_of::<Transient>()
             + self
@@ -45,6 +50,19 @@ impl Arena {
                 .iter()
                 .filter_map(|entry| self.source_registration(*entry)),
         )
+    }
+    pub(super) fn projected_registrations_at<'a>(
+        &'a self, node: u32, plan: Option<&'a TransientPlan>,
+    ) -> impl Iterator<Item = &'a Registration> {
+        plan.into_iter().flat_map(move |plan| plan.at(node)).filter_map(|entry| self.source_registration(*entry))
+    }
+    pub(super) fn projected_registration_work(&self, node: u32, plan: Option<&TransientPlan>) -> usize {
+        plan.map_or(0, |plan| {
+            let search = usize::BITS - plan.entries.len().leading_zeros();
+            plan.at(node).iter().fold(search as usize * 2, |work, entry| {
+                work.saturating_add(self.targets.get(&entry.source).map_or(0, Vec::len)).saturating_add(1)
+            })
+        })
     }
     pub(super) fn registration_count_at(&self, node: u32) -> usize {
         self.targets

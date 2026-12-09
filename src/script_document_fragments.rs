@@ -149,7 +149,10 @@ impl Bridge<'_> {
         let images=self.prepare_image_connections(&incoming,connected)?;
         let bytes = child_link_bytes(&children).checked_add(form_plan.retained_bytes).ok_or("Fragment child/native storage overflow.")?;
         self.state.prepare_range_changes(3,incoming.len().saturating_add(outgoing.len()))?;
-        self.state.replace_storage(child_link_bytes(&self.doc.nodes[parent].children), bytes, form_plan.retained_bytes)?;
+        let old_links = child_link_bytes(&self.doc.nodes[parent].children);
+        let closed = self.details_insertion_closures(parent, &roots, &incoming, &outgoing)?;
+        let details = self.prepare_details_insertions(closed, old_links, bytes)?;
+        details.admit(self.state, old_links, bytes, form_plan.retained_bytes)?;
         if all {self.state.ranges_remove(parent,0,old_count,&outgoing);}
         if fragment{self.state.ranges_remove(donor,0,roots.len(),&incoming);}
         else if let Some(source)=source_parent.filter(|source|*source!=parent){self.state.ranges_remove(source,source_at.unwrap(),1,&incoming);}
@@ -167,6 +170,7 @@ impl Bridge<'_> {
             if connected {self.state.detached_nodes.remove(&node);} else {self.state.detached_nodes.insert(node);}
         }
         form_plan.commit(self.forms);self.commit_image_connections(images);self.commit_inline_sheet_batch(sheets);
+        self.commit_details_insertions(details);
         self.state.dom_committed();self.state.dirty=true;
         if connected {self.state.layout_changed();}
         Ok(Value::Host(old.map_or(*handle,node_handle)))
