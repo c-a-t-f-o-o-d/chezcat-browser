@@ -97,6 +97,7 @@ impl Capture {
             encoding: src.encoding, nodes, scripting_enabled: src.scripting_enabled,
             nonce_unsafe_nodes: copy_set(&src.nonce_unsafe_nodes, &mut storage)?,
             withheld_inline_styles: copy_set(&src.withheld_inline_styles, &mut storage)?,
+            parser_script_failures: Vec::new(),
         };
         document.native_focus.set(key.focus);
         document.native_hover.set(key.hover);

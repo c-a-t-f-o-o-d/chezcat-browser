@@ -131,6 +131,13 @@ impl DocumentTypeData {
 }
 
 #[derive(Debug)]
+pub(crate) struct ParserScriptFailure {
+    pub(crate) node: usize,
+    /// The number of executable startup sources already retained at failure.
+    pub(crate) before_source: usize,
+}
+
+#[derive(Debug)]
 pub struct Document {
     pub(crate) kind:DocumentKind,
     pub(crate) mode:DocumentMode,
@@ -151,6 +158,8 @@ pub struct Document {
     /// noscript as raw text; disabled and inert parses retain fallback markup.
     /// Execution still requires the separate resource and native authority gates.
     pub scripting_enabled: bool,
+    /// Host-only results from the original loader, consumed once by startup.
+    pub(crate) parser_script_failures: Vec<ParserScriptFailure>,
     /// CSP nonceability needs duplicate-attribute evidence even though normal
     /// HTML attribute lookup keeps only the first occurrence.
     pub nonce_unsafe_nodes: HashSet<usize>,
@@ -481,6 +490,7 @@ fn parse_internal_with_svg(
         scripting_enabled: false,
         nonce_unsafe_nodes: HashSet::new(),
         withheld_inline_styles: HashSet::new(),
+        parser_script_failures: Vec::new(),
             native_focus: crate::html::NativeNode::default(),
             native_hover: crate::html::NativeNode::default(),
         nodes: vec![Node {

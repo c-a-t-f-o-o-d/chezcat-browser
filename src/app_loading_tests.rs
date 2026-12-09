@@ -98,6 +98,35 @@ if(document.readyState!=='loading')throw 'inline defer must not delay';
 order+='-inline';
 </script>"#;
 
+const PARSER_RESULTS_MARKUP: &str = r#"<!doctype html><title>Parser results pending</title>
+<script>
+var results=[];
+function result(event) {
+  if(event.target===document) return;
+  if(!event.isTrusted||event.cancelable||event.bubbles||document.currentScript!==null)
+    throw 'invalid parser script result event';
+  results.push(event.type+'-'+event.target.id+'-'+document.readyState);
+  queueMicrotask(function(){results.push('micro-'+event.target.id);});
+}
+window.addEventListener('load',result,true);
+window.addEventListener('error',result,true);
+function direct(event) {
+  if(this!==event.target||this!==event.currentTarget||event.eventPhase!==2)throw 'invalid direct result';
+  results.push('target-'+this.id);
+}
+document.getElementById('ordinary').addEventListener('load',direct);
+document.getElementById('wrong-type').addEventListener('error',direct);
+document.addEventListener('DOMContentLoaded',function(){results.push('dom');});
+window.addEventListener('load',function(){
+  document.title=results.join('|');
+});
+</script>
+<script id="missing" src="/parser-missing.js"></script>
+<script id="ordinary" src="/parser-ordinary.js"></script>
+<script id="wrong-type" defer src="/parser-wrong-type.js"></script>
+<script id="deferred" defer src="/parser-deferred.js"></script>
+<script id="refused" nomodule src="/parser-refused.js"></script>"#;
+
 struct Peer {
     address: SocketAddr,
     gate: Arc<(Mutex<bool>, Condvar)>,
@@ -148,6 +177,10 @@ impl Peer {
                         let _ = stream.write_all(b"HTTP/1.1 303 See Other\r\nLocation: /page\r\nContent-Length: 0\r\n\r\n");
                         return;
                     }
+                    if path == "/parser-missing.js" {
+                        let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Type: text/javascript\r\nContent-Length: 0\r\n\r\n");
+                        return;
+                    }
                     let (content_type, body) = if path == "/held.ppm" {
                         let open = gate.0.lock().unwrap();
                         let _ = gate.1.wait_timeout_while(open, Duration::from_secs(5), |open| !*open).unwrap();
@@ -164,6 +197,14 @@ impl Peer {
                         ("text/javascript", b"if(document.readyState!=='interactive')throw 'deferred readiness';order+='-first';queueMicrotask(function(){order+='-firstMicro';});".to_vec())
                     } else if path == "/deferred-second.js" {
                         ("text/javascript", b"if(document.readyState!=='interactive')throw 'deferred readiness';order+='-second';".to_vec())
+                    } else if path == "/parser-results" {
+                        ("text/html", PARSER_RESULTS_MARKUP.as_bytes().to_vec())
+                    } else if path == "/parser-ordinary.js" {
+                        ("text/javascript", b"results.push('ordinary');queueMicrotask(function(){results.push('ordinary-checkpoint');});".to_vec())
+                    } else if path == "/parser-wrong-type.js" {
+                        ("text/plain", b"throw 'non-JavaScript response ran';".to_vec())
+                    } else if path == "/parser-deferred.js" {
+                        ("text/javascript", b"results.push('deferred');".to_vec())
                     } else if path == "/fresh" {
                         ("text/html", b"<title>Fresh document</title><p id='fresh'>Replacement</p>".to_vec())
                     } else if path == "/hide" {
@@ -270,6 +311,34 @@ fn check_deferred_classic_order(app: &mut App) {
         assert_eq!(doc.title, "Deferred order passed", "{}", page.report());
         assert_eq!(page.error_count(), 0, "{}", page.report());
     });
+}
+
+#[test]
+fn parser_classic_results_keep_execution_checkpoints_and_readiness_order() {
+    let peer = Peer::new();
+    let mut session = crate::app::session::Session::adopt(
+        Box::new(App::new()), crate::app::session::Limits::default(),
+    ).map_err(|(_, error)| error).unwrap();
+    let window = session.window_ids().next().unwrap();
+    let tab = session.active(window).unwrap().unwrap();
+    session.with_tab(tab, |app| {
+        app.open_address(&peer.url("/parser-results"));
+        app.test_wait_for_native_page();
+        assert!(app.native_page_active());
+        app.test_page_read(|doc, _, page| {
+            let page = page.unwrap();
+            assert_eq!(page.error_count(), 0, "{}", page.report());
+            assert_eq!(doc.title, concat!(
+                "error-missing-loading|micro-missing|ordinary|ordinary-checkpoint|",
+                "load-ordinary-loading|micro-ordinary|target-ordinary|error-wrong-type-interactive|",
+                "micro-wrong-type|target-wrong-type|deferred|load-deferred-interactive|micro-deferred|dom"
+            ));
+        });
+    }).unwrap();
+    let requests = peer.requests.lock().unwrap();
+    assert!(requests.iter().any(|(_, path)| path == "/parser-missing.js"));
+    assert!(requests.iter().any(|(_, path)| path == "/parser-wrong-type.js"));
+    assert!(!requests.iter().any(|(_, path)| path == "/parser-refused.js"));
 }
 
 #[test]
