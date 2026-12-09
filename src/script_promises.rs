@@ -210,7 +210,7 @@ document.head.appendChild(child);
         let request=page.take_dynamic_scripts().pop_front().unwrap();assert!(request.error.is_none());
         let outcome=page.complete_dynamic_script(&mut doc,&mut forms,&request,Ok(Script {
             node:request.node,source:"window.document=9;".into(),label:"Original fatal dynamic-script tail".into(),
-        }));assert_eq!(outcome.errors,1,"{}",page.report());
+        }),None);assert_eq!(outcome.errors,1,"{}",page.report());
         let fresh=page.console_eval(&mut doc,&mut forms,"document.title='fresh dynamic control '+tails;");
         assert_eq!(fresh.errors,0,"{}",page.report());assert_eq!(doc.title,"fresh dynamic control 0");assert!(!page.runtime.has_microtasks());
     }
@@ -313,6 +313,7 @@ document.head.appendChild(child);
                 source: "Promise.resolve().then(function(){order+=':scriptjob';});".into(),
                 label: "original dynamic Promise fixture".into(),
             }),
+            None,
         );
         assert_eq!(outcome.errors, 0, "{}", page.report());
         assert_eq!(doc.title, "created:scriptjob:loadjob:windowjob");

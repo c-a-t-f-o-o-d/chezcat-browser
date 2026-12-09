@@ -50,6 +50,7 @@ pub struct ScriptRequest {
     pub source_limit: usize,
     pub error: Option<String>,
     pub storage_limit:usize,
+    pub(crate) order: Option<usize>,
     pub(crate) _storage:Lease,
     pub(crate) _policy_storage:Arc<Lease>,
 }
@@ -87,11 +88,25 @@ struct PreparedScriptStart {
     node: usize,
 }
 
+struct OrderedScript {
+    request: DynamicScript,
+    ready: Option<OrderedResult>,
+}
+
+struct OrderedResult {
+    result: Option<Result<Script, String>>,
+    _storage: Option<Lease>,
+}
+
 #[derive(Default)]
 pub(super) struct DynamicState {
     pub policy: crate::csp::PolicySet,
     pub base: Option<crate::navigation::Location>,
     pub pending: ScriptBatch,
+    ordered: VecDeque<OrderedScript>,
+    ordered_storage: Option<Lease>,
+    next_order: usize,
+    pub(super) ordered_retry: Option<Instant>,
     started:Vec<u64>,
     started_storage:Option<Lease>,
     shared_policy:Option<(Arc<crate::csp::PolicySet>,Arc<Lease>)>,
@@ -185,6 +200,9 @@ impl Page {
         self.clear_stylesheet_requests();
         self.clear_image_requests();
         self.state.dynamic.pending.clear();
+        self.state.dynamic.ordered = VecDeque::new();
+        self.state.dynamic.ordered_storage = None;
+        self.state.dynamic.ordered_retry = None;
         self.state.dynamic.in_flight = 0;
         // Explicit host cancellation abandons the deferred document load.
         self.state.dynamic.load_ready = false;
@@ -192,16 +210,87 @@ impl Page {
         self.state.dom.pending_focus = None;
     }
 
-    pub fn complete_dynamic_script(
+    pub(crate) fn complete_dynamic_script(
+        &mut self,
+        doc: &mut Document,
+        forms: &mut Forms,
+        request: &DynamicScript,
+        result: Result<Script, String>,
+        storage: Option<Lease>,
+    ) -> Outcome {
+        if !self.state.enabled || !doc.scripting_enabled || self.state.retiring {
+            return Outcome::default();
+        }
+        let Some(order) = request.order else {
+            return self.run_dynamic_completion(doc, forms, request, result);
+        };
+        let ordered = &mut self.state.dynamic.ordered;
+        let Some(first) = ordered.front().and_then(|entry| entry.request.order) else {
+            return Outcome::default();
+        };
+        let Some(entry) = order.checked_sub(first).and_then(|offset| ordered.get_mut(offset)) else {
+            return Outcome::default();
+        };
+        if !Arc::ptr_eq(&entry.request, request) || entry.ready.is_some() {
+            return Outcome::default();
+        }
+        let bytes = match &result {
+            Ok(script) => script.payload_bytes(),
+            Err(error) => error.capacity(),
+        };
+        let detail = storage.or_else(|| Lease::new(
+            self.state.dynamic.pending.used.clone(), bytes, self.state.limits.host.retained_bytes,
+        ).ok());
+        entry.ready = Some(OrderedResult {
+            result: detail.as_ref().map(|_| result),
+            _storage: detail,
+        });
+        self.drain_ordered_scripts(doc, forms)
+    }
+
+    pub(super) fn drain_ordered_scripts(&mut self, doc: &mut Document, forms: &mut Forms) -> Outcome {
+        let retrying = self.state.dynamic.ordered_retry.take().is_some();
+        if self.state.retiring {
+            return Outcome::default();
+        }
+        let mut outcome = Outcome::default();
+        while self.state.dynamic.ordered.front().is_some_and(|entry| entry.ready.is_some()) {
+            if self.execution_interrupted() {
+                self.state.dynamic.ordered_retry = Some(Instant::now());
+                return outcome;
+            }
+            let entry = self.state.dynamic.ordered.pop_front().unwrap();
+            let ready = entry.ready.unwrap();
+            let result = ready.result.unwrap_or_else(|| Err("Ordered script completion storage exhausted.".into()));
+            let next = self.run_dynamic_completion(doc, forms, &entry.request, result);
+            outcome.layout_changed |= next.layout_changed;
+            outcome.errors = outcome.errors.saturating_add(next.errors);
+        }
+        // A turn can be interrupted after consuming its last ready entry.
+        // The interrupted script is never replayed, but load still needs a fresh turn.
+        if self.state.dynamic.load_ready {
+            if self.execution_interrupted() {
+                self.state.dynamic.ordered_retry = Some(Instant::now());
+            } else if retrying {
+                let loading = self.finish_loading(doc, forms);
+                outcome.layout_changed |= loading.layout_changed;
+                outcome.errors = outcome.errors.saturating_add(loading.errors);
+            }
+        }
+        outcome
+    }
+
+    pub(crate) fn ordered_script_retry(&self) -> Option<Instant> {
+        self.state.dynamic.ordered_retry
+    }
+
+    fn run_dynamic_completion(
         &mut self,
         doc: &mut Document,
         forms: &mut Forms,
         request: &DynamicScript,
         result: Result<Script, String>,
     ) -> Outcome {
-        if !self.state.enabled || !doc.scripting_enabled {
-            return Outcome::default();
-        }
         self.begin_job();
         let before = self.state.errors;
         self.state.dynamic.in_flight = self.state.dynamic.in_flight.saturating_sub(1);
@@ -231,7 +320,7 @@ impl Page {
         };
         let outcome = self.dispatch(doc, forms, request.node, event, false);
         self.defer_backgrounds_for_layout(outcome.layout_changed || self.state.changed);
-        let loading = if self.state.dynamic.load_ready {
+        let loading = if self.state.dynamic.load_ready && !self.execution_interrupted() {
             self.finish_loading(doc, forms)
         } else {
             Outcome::default()
@@ -352,20 +441,57 @@ impl Bridge<'_> {
         let (queue,queue_storage)=self.state.dynamic.pending.prepare(limit)?;
         if queue.is_some(){self.state.copies(self.state.dynamic.pending.len()*size_of::<DynamicScript>())?;}
         let in_flight=self.state.dynamic.in_flight.checked_add(1).ok_or("Dynamic script in-flight counter overflow.")?;
+        let order = (kind == ScriptKind::Classic && self.doc.attr(node, "async").is_none()
+            && !self.state.dom.force_async.contains(&node)).then_some(self.state.dynamic.next_order);
+        let ordered_reservation = if order.is_some() { Some(self.prepare_ordered_script(limit)?) } else { None };
         #[cfg(test)]
         let source_limit=if self.state.limits.test_entry_arenas{self.state.limits.capacity.source_bytes.min(self.state.limits.capacity.retained_source.saturating_sub(self.state.dynamic.source_bytes))}else{self.state.limits.capacity.source_bytes};
         #[cfg(not(test))]
         let source_limit=self.state.limits.capacity.source_bytes;
-        let request=Arc::new(ScriptRequest{node,target,origin,nonce,policy:policy.clone(),same_origin_only,fallback_encoding,source_limit,error,
+        let request=Arc::new(ScriptRequest{node,target,origin,nonce,policy:policy.clone(),same_origin_only,fallback_encoding,source_limit,error,order,
             storage_limit:self.state.limits.capacity.script_storage_bytes,_storage:storage,_policy_storage:policy_storage.clone()});
         self.commit_dynamic_script_start(start);
         if let Some(mut next)=queue{next.append(&mut self.state.dynamic.pending.entries);self.state.dynamic.pending.entries=next;}
         self.state.dynamic.pending.storage.merge(queue_storage);
         self.state.dynamic.shared_policy=Some((policy,policy_storage));
+        if let Some(reservation) = ordered_reservation {
+            let dynamic = &mut self.state.dynamic;
+            dynamic.next_order += 1;
+            if let Some((mut queue, lease)) = reservation {
+                queue.append(&mut dynamic.ordered);
+                dynamic.ordered = queue;
+                if let Some(storage) = &mut dynamic.ordered_storage {
+                    storage.merge(lease);
+                } else {
+                    dynamic.ordered_storage = Some(lease);
+                }
+            }
+            dynamic.ordered.push_back(OrderedScript { request: request.clone(), ready: None });
+        }
         self.state.dynamic.pending.entries.push_back(request);
         self.state.dynamic.script_count=self.state.dynamic.script_count.saturating_add(1);
         self.state.dynamic.in_flight=in_flight;
         Ok(())
+    }
+
+    fn prepare_ordered_script(&mut self, limit: usize) -> Result<Option<(VecDeque<OrderedScript>, Lease)>, String> {
+        let dynamic = &self.state.dynamic;
+        dynamic.next_order.checked_add(1).ok_or("Ordered script index overflow.")?;
+        let capacity = dynamic.ordered.capacity();
+        if dynamic.ordered.len() < capacity {
+            return Ok(None);
+        }
+        let used = dynamic.pending.used.clone();
+        let slot = size_of::<OrderedScript>();
+        let available = limit.saturating_sub(used.load(Ordering::Acquire));
+        let extra = capacity.max(1).min(available / slot);
+        let needed = capacity.checked_add(extra).filter(|_| extra > 0)
+            .ok_or("Ordered script queue storage exhausted.")?;
+        let mut queue = VecDeque::new();
+        self.state.copies(capacity.saturating_mul(slot))?;
+        queue.try_reserve_exact(needed).map_err(|_| "Could not reserve ordered script queue.")?;
+        let lease = Lease::new(used, queue.capacity().saturating_sub(capacity).saturating_mul(slot), limit)?;
+        Ok(Some((queue, lease)))
     }
 
     fn prepare_dynamic_script_start(&mut self, node: usize, queue_bytes: usize) -> Result<PreparedScriptStart, String> {

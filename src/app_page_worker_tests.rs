@@ -151,6 +151,118 @@ fn page_worker_routes_a_dynamic_script_to_its_requesting_document() {
 }
 
 #[test]
+fn page_worker_runs_ordered_dynamic_classics_before_window_load() {
+    let (_session, tab, _) = session_tabs();
+    let (notify, wake) = channel();
+    let pool = PageWorkers::new(1).unwrap();
+    let mut worker = pool.spawn(tab, 2, Arc::new(move || { let _ = notify.send(()); }),
+        |(), page, _| {
+            let location = crate::navigation::address("https://example.test/start", &crate::navigation::Location::home())?;
+            page.set_location(&location);
+            page.set_resource_base(&location);
+            Ok(())
+        }, |doc, _| Ok(doc.document.title.clone())).unwrap();
+    let installed = submit(&mut worker, install(1, "Waiting", Some(r#"
+var trace='';
+for(var n=1;n<=2;n++){
+    var script=document.createElement('script');
+    script.async=false;
+    script.src='/ordered'+n+'.js';
+    script.addEventListener('load',function(){trace+=' element';});
+    document.body.appendChild(script);
+}
+window.addEventListener('load',function(){document.title=trace+' window';});
+"#)));
+    assert!(matches!(next(&mut worker, &wake).completion, Completion::Installed(Some(Outcome { errors: 0, .. }))));
+    submit(&mut worker, Command::CollectRequests(installed.origin));
+    let Completion::Requests(Some(requests)) = next(&mut worker, &wake).completion else { panic!("Expected a request batch") };
+    assert_eq!(requests.scripts.len(), 2);
+    submit(&mut worker, Command::FinishLoading(installed.origin));
+    next(&mut worker, &wake);
+
+    let delivery = |index: usize, source: &str| {
+        let request = requests.scripts[index].clone();
+        Command::DynamicScript {
+            origin: installed.origin,
+            result: Ok(Script { node: request.node, label: "Local ordered response".into(), source: source.into() }),
+            request, storage: None,
+        }
+    };
+    submit(&mut worker, delivery(1, "trace+=' second';"));
+    assert!(matches!(next(&mut worker, &wake).completion, Completion::DynamicScript(Some(Outcome { errors: 0, .. }))));
+    assert_eq!(worker.take_presentation().unwrap().value, "Waiting");
+    submit(&mut worker, delivery(0, "trace+=' first';queueMicrotask(function(){trace+=' checkpoint';});"));
+    assert!(matches!(next(&mut worker, &wake).completion, Completion::DynamicScript(Some(Outcome { errors: 0, .. }))));
+    assert_eq!(worker.take_presentation().unwrap().value, "first checkpoint element second element window");
+
+    submit(&mut worker, install(2, "Replacement", None));
+    next(&mut worker, &wake);
+    assert_eq!(refused(&mut worker, delivery(1, "document.title='Changed';")), Refusal::Stale);
+    assert_eq!(worker.take_presentation().unwrap().value, "Replacement");
+}
+
+#[test]
+fn navigation_interrupt_keeps_the_ready_ordered_dynamic_tail_after_refusal() {
+    let (_session, tab, _) = session_tabs();
+    let (notify, wake) = channel();
+    let pool = PageWorkers::new(1).unwrap();
+    let location = crate::navigation::address("https://example.test/start", &crate::navigation::Location::home()).unwrap();
+    let url = location.url.clone().unwrap();
+    let cookies = Arc::new(crate::cookies::Session::default());
+    let page_cookies = cookies.clone();
+    let mut worker = pool.spawn(tab, 3, Arc::new(move || { let _ = notify.send(()); }),
+        move |(), page, _| {
+            page.set_location(&location);
+            page.set_cookie_session(page_cookies.clone());
+            Ok(())
+        }, |doc, _| Ok(doc.document.title.clone())).unwrap();
+    let installed = submit(&mut worker, install(1, "Waiting", Some(r#"
+var trace='';
+for(var n=1;n<=2;n++){
+    var script=document.createElement('script');
+    script.async=false;
+    script.src='/pending'+n+'.js';
+    document.body.appendChild(script);
+}
+window.addEventListener('load',function(){document.title=trace+' window';});
+"#)));
+    assert!(matches!(next(&mut worker, &wake).completion, Completion::Installed(Some(Outcome { errors: 0, .. }))));
+    submit(&mut worker, Command::CollectRequests(installed.origin));
+    let Completion::Requests(Some(requests)) = next(&mut worker, &wake).completion else { panic!("Expected a request batch") };
+    assert_eq!(requests.scripts.len(), 2);
+    submit(&mut worker, Command::FinishLoading(installed.origin));
+    next(&mut worker, &wake);
+    let delivery = |index: usize, source: &str| {
+        let request = requests.scripts[index].clone();
+        Command::DynamicScript {
+            origin: installed.origin,
+            result: Ok(Script { node: request.node, label: "Local interrupted response".into(), source: source.into() }),
+            request, storage: None,
+        }
+    };
+    submit(&mut worker, delivery(1, "trace+=' second';"));
+    next(&mut worker, &wake);
+    let running = submit(&mut worker, delivery(0, "trace+=' first';document.cookie='ordered=entered';while(true){}"));
+    let deadline = Instant::now() + WATCHDOG;
+    while cookies.document(&url) != "ordered=entered" {
+        assert!(Instant::now() < deadline, "The first ordered script never started");
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert!(worker.interrupt_turn());
+    submit(&mut worker, Command::BeginNavigation(installed.origin, 1, Navigation::New));
+    let interrupted = next(&mut worker, &wake);
+    assert_eq!(interrupted.ticket, running);
+    assert!(interrupted.timer_update.flatten().is_some(), "The ready tail must request a fresh turn");
+    assert!(matches!(next(&mut worker, &wake).completion, Completion::Failed(_)));
+    assert_eq!(worker.active_origin(), Some(installed.origin));
+    assert_eq!(worker.take_presentation().unwrap().value, "Waiting");
+
+    submit(&mut worker, Command::Timer(installed.origin));
+    assert!(matches!(next(&mut worker, &wake).completion, Completion::Timer(Some(Outcome { errors: 0, .. }))));
+    assert_eq!(worker.take_presentation().unwrap().value, "first second window");
+}
+
+#[test]
 fn page_worker_stamps_real_startup_timer_and_keyboard_completions_and_never_retargets_stale_input() {
     let (_session, tab, second) = session_tabs();
     let pool = PageWorkers::new(2).unwrap();

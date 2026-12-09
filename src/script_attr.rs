@@ -773,7 +773,9 @@ impl Bridge<'_> {
         if self.resource_charset_attribute(node,&name) { return self.attribute_named_prepared(node,name,value,input); }
         if self.dom_script(node) && matches!(key, "src" | "type" | "charset" | "nonce" | "integrity" | "crossorigin" | "referrerpolicy" | "fetchpriority" | "async" | "defer" | "nomodule" | "language" | "for" | "event") {
             let queue = key == "src" && self.state.dom.connected[node];
+            let disable_force_async = key == "async" && value.is_some();
             self.attribute_named_prepared(node, name, value,input)?;
+            if disable_force_async { self.state.dom.force_async.remove(&node); }
             if queue { self.queue_dynamic_script(node)?; }
             return Ok(());
         }

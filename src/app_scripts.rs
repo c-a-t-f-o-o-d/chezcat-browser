@@ -205,6 +205,7 @@ mod completion_tests {
             policy:Arc::new(crate::csp::PolicySet::default()),same_origin_only:false,fallback_encoding:crate::text_codec::Encoding::UTF8,
             source_limit:crate::javascript::limits::BROWSER_CAPACITIES.source_bytes,error:None,
             storage_limit:crate::javascript::limits::BROWSER_CAPACITIES.script_storage_bytes,
+            order:None,
             _storage:Lease::default(),_policy_storage:Arc::new(Lease::default())})
     }
     fn completion(source:&str)->Completion {
@@ -525,7 +526,7 @@ impl App {
             match Worker::new(self.wake.clone(), self.trust.clone(), self.cookies.clone()) {
                 Ok(worker) => self.dynamic_scripts = Some(worker),
                 Err(error) => {
-                    self.finish_dynamic_script(&request, Err(error));
+                    self.finish_dynamic_script(&request, Err(error), None);
                     return;
                 }
             }
@@ -542,7 +543,7 @@ impl App {
         };
         match self.dynamic_scripts.as_ref().unwrap().submit(job) {
             Ok(()) => self.dynamic_pending += 1,
-            Err(error) => self.finish_dynamic_script(&request, Err(error)),
+            Err(error) => self.finish_dynamic_script(&request, Err(error), None),
         }
     }
 
@@ -565,9 +566,8 @@ impl App {
                 storage: completion._storage,
             });
         }
-        let _active_storage=completion._storage;
         self.events.extend(completion.events);
-        self.finish_dynamic_script(&completion.request,completion.result.map_err(ScriptFailure::into_message));
+        self.finish_dynamic_script(&completion.request,completion.result.map_err(ScriptFailure::into_message),completion._storage);
         true
     }
 
@@ -575,10 +575,11 @@ impl App {
         &mut self,
         request: &DynamicScript,
         result: Result<loader::Script, String>,
+        storage: Option<Lease>,
     ) {
         if let Some(origin) = self.native_page_origin() {
             self.queue_native_completion(page_worker::Command::DynamicScript {
-                origin, request: request.clone(), result, storage: None,
+                origin, request: request.clone(), result, storage,
             });
             return;
         }
@@ -586,7 +587,7 @@ impl App {
             return;
         };
         let outcome =
-            page.complete_dynamic_script(&mut self.document, &mut self.forms, request, result);
+            page.complete_dynamic_script(&mut self.document, &mut self.forms, request, result, storage);
         if outcome.layout_changed {
             self.reflow();
         }

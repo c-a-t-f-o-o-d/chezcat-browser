@@ -530,7 +530,17 @@ impl PageWorkers {
                     completion = Completion::Retired;
                     presentation_error = None;
                 }
-                if turn.is_cancelled() { timer_update = None; }
+                if turn.is_cancelled() {
+                    timer_update = None;
+                    // A navigation gesture may only interrupt this turn. If
+                    // it is refused, the same document still owns ready scripts.
+                    if !signal.is_cancelled() {
+                        timer_update = live.as_ref().filter(|(epoch, _)| *epoch == ticket.origin.document)
+                            .and_then(|(_, doc)| doc.scripting.as_ref())
+                            .and_then(Page::ordered_script_retry)
+                            .map(Some);
+                    }
+                }
                 // Admission reserves space for this exact event before sending a command.
                 active_turn.store(0, Ordering::Release);
                 if completed.send(Event { ticket, completion, presentation_error, timer_update }).is_err() { break }
@@ -1028,8 +1038,7 @@ fn run<C>(
         }
         Command::DynamicScript { request, result, storage, .. } => {
             let outcome = doc.scripting.as_mut().map(|page|
-                page.complete_dynamic_script(&mut doc.document, &mut doc.forms, &request, result));
-            drop(storage);
+                page.complete_dynamic_script(&mut doc.document, &mut doc.forms, &request, result, storage));
             Ok(Completion::DynamicScript(outcome))
         }
         Command::PasswordFill(source, fill, view) => {
