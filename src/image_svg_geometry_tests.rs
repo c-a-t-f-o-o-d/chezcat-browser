@@ -127,3 +127,32 @@ fn svg_geometry_context_uses_typed_values_without_rewriting_source_and_preserves
         "typed geometry cannot bypass local-paint policy"
     );
 }
+
+#[test]
+fn svg_geometry_zero_viewbox_preserves_size_and_disables_paint() {
+    let explicit = image(
+        r#"<svg width="24" height="16" viewBox="0 0 0 10"><rect width="24" height="16" fill="red"/></svg>"#,
+    );
+    assert_eq!((explicit.width, explicit.height), (24, 16));
+    assert!(explicit.pixels.iter().all(|pixel| *pixel == 0));
+
+    let source =
+        br#"<svg width="24" viewBox="0 0 10 0"><rect width="24" height="16" fill="red"/></svg>"#;
+    let intrinsic = super::decode(source, &|| Ok(())).unwrap();
+    assert_eq!((intrinsic.width, intrinsic.height), (24, 150));
+    assert!(intrinsic.pixels.iter().all(|pixel| *pixel == 0));
+
+    let used = decode_context(source, Some((12, 8)), None, &|| Ok(())).unwrap();
+    assert_eq!((used.width, used.height), (12, 8));
+    assert!(used.pixels.iter().all(|pixel| *pixel == 0));
+}
+
+#[test]
+fn svg_geometry_negative_viewbox_uses_the_untransformed_viewport() {
+    let img = image(
+        r#"<svg width="24" height="16" viewBox="12 12 -10 0"><rect width="8" height="8" fill="red"/></svg>"#,
+    );
+    assert_eq!((img.width, img.height), (24, 16));
+    assert_eq!(pixel(&img, 4, 4), 0xffff0000);
+    assert_eq!(pixel(&img, 12, 8), 0);
+}
