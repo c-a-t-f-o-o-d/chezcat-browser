@@ -2431,18 +2431,23 @@ impl Page {
         }
     }
 
-    pub(crate) fn reveal_hidden_ancestors(
-        &mut self, doc: &mut Document, forms: &mut Forms, ancestors: &[usize],
+    pub(crate) fn reveal_fragment_ancestors(
+        &mut self, doc: &mut Document, forms: &mut Forms, steps: &[crate::html::AncestorReveal],
         check: impl Fn() -> Result<(), String>,
     ) -> Result<bool, String> {
         if self.state.retiring { return Ok(false); }
         self.begin_job();
-        for &ancestor in ancestors {
+        for &step in steps {
             check()?;
             self.state.rebuild(doc)?;
-            if self.state.dom.connected.get(ancestor) != Some(&true) || !doc.is_hidden_until_found(ancestor) {
-                break;
+            let ancestor = step.node();
+            if self.state.dom.connected.get(ancestor) != Some(&true) { break; }
+            if matches!(step, crate::html::AncestorReveal::Details(_)) {
+                if !doc.is_closed_details(ancestor) { break; }
+                (Bridge { doc, forms, state: &mut self.state }).attribute(ancestor, "open", Some(String::new()))?;
+                continue;
             }
+            if !doc.is_hidden_until_found(ancestor) { break; }
             if self.state.enabled && doc.scripting_enabled {
                 let (_, completed) = self.dispatch_composed_status(
                     doc, forms, node_handle(ancestor), "beforematch", false, true, false, None, None, None,

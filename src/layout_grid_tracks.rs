@@ -30,7 +30,7 @@ struct Size {
 
 impl Engine<'_> {
     pub(super) fn grid_entries(&mut self, node: usize) -> Option<Vec<GridEntry>> {
-        let children = &self.doc.nodes[node].children;
+        let children = self.layout_children(node);
         if !self.grid_work(children.len())
             || !self.grid_budget.charge(0, children.len().checked_mul(std::mem::size_of::<GridEntry>())?) {
             return None;
@@ -74,7 +74,7 @@ impl Engine<'_> {
     }
 
     fn grid_contribution(&mut self, node: usize, entry: &GridEntry, maximum: Option<i32>, depth: usize) -> Option<Contribution> {
-        let children = &self.doc.nodes[node].children;
+        let children = self.layout_children(node);
         if !entry.element {
             let size = self.grid_anonymous_intrinsic(&children[entry.nodes.clone()], &self.styles[node].clone())?;
             let minimum = maximum.map_or(size.minimum, |maximum| size.minimum.min(maximum));

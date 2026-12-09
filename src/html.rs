@@ -180,6 +180,20 @@ pub struct Document {
     pub(crate) withheld_inline_styles: HashSet<usize>,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum AncestorReveal {
+    UntilFound(usize),
+    Details(usize),
+}
+
+impl AncestorReveal {
+    pub(crate) fn node(self) -> usize {
+        match self {
+            Self::UntilFound(node) | Self::Details(node) => node,
+        }
+    }
+}
+
 impl Document {
     /// HTML's body element is the first HTML body or frameset directly below
     /// the document's HTML root. Callers supply the known root element.
@@ -247,12 +261,64 @@ impl Document {
         Ok(named_anchor)
     }
 
-    pub(crate) fn hidden_until_found_ancestors(
+    pub(crate) fn fragment_reveal_steps(
         &self, target: usize, check: impl Fn() -> Result<(), String>,
-    ) -> Result<Vec<usize>, String> {
-        let Some(path) = self.fragment_parent_path(target, check)? else { return Ok(Vec::new()); };
-        Ok(std::iter::once(target).chain(path.iter().rev().map(|(ancestor, _)| *ancestor))
-            .filter(|&ancestor| ancestor != 0 && self.is_hidden_until_found(ancestor)).collect())
+    ) -> Result<Vec<AncestorReveal>, String> {
+        let Some(path) = self.fragment_parent_path(target, &check)? else { return Ok(Vec::new()); };
+        let mut steps = Vec::new();
+        let mut child = target;
+        for (parent, _) in path.into_iter().rev() {
+            check()?;
+            if self.is_hidden_until_found(child) {
+                steps.try_reserve(1).map_err(|_| "Cannot reserve fragment reveal step.")?;
+                steps.push(AncestorReveal::UntilFound(child));
+            }
+            if self.is_closed_details(parent)
+                && self.first_details_summary_slot(parent, &check)?
+                    .map(|slot| self.nodes[parent].children[slot]) != Some(child)
+            {
+                steps.try_reserve(1).map_err(|_| "Cannot reserve fragment reveal step.")?;
+                steps.push(AncestorReveal::Details(parent));
+            }
+            child = parent;
+        }
+        Ok(steps)
+    }
+
+    pub(crate) fn is_details(&self, node: usize) -> bool {
+        self.nodes.get(node).is_some_and(|entry| {
+            entry.namespace == Namespace::Html
+                && matches!(&entry.kind, NodeKind::Element { tag, .. } if tag == "details")
+        })
+    }
+
+    pub(crate) fn is_closed_details(&self, node: usize) -> bool {
+        self.is_details(node) && self.attr(node, "open").is_none()
+    }
+
+    pub(crate) fn first_details_summary_slot(
+        &self, node: usize, mut check: impl FnMut() -> Result<(), String>,
+    ) -> Result<Option<usize>, String> {
+        for (slot, &child) in self.nodes[node].children.iter().enumerate() {
+            check()?;
+            if self.nodes.get(child).is_some_and(|entry| {
+                entry.namespace == Namespace::Html
+                    && matches!(&entry.kind, NodeKind::Element { tag, .. } if tag == "summary")
+            }) {
+                return Ok(Some(slot));
+            }
+        }
+        Ok(None)
+    }
+
+    pub(crate) fn open_closed_details(&mut self, node: usize) -> Result<(), String> {
+        if self.is_closed_details(node) {
+            if let NodeKind::Element { attrs, .. } = &mut self.nodes[node].kind {
+                attrs.try_reserve(1).map_err(|_| "Cannot reserve details open attribute.")?;
+                attrs.push(Attribute::unqualified("open".into(), String::new()));
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn connected_fragment_element(

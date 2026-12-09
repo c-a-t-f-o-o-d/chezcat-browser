@@ -750,6 +750,7 @@ struct Engine<'a> {
     doc: &'a Document,
     styles: Vec<std::rc::Rc<Style>>,
     item_order: item_order::ItemOrder,
+    closed_details: HashMap<usize, Option<usize>>,
     canvas_background:Option<usize>,
     image_sizes: &'a HashMap<usize, (usize, usize)>,
     zoom: f32,
@@ -1087,7 +1088,20 @@ fn format_viewport(
     }
     let mut parents = vec![None; doc.nodes.len()];
     let mut canvas_sizes = HashMap::new();
+    let mut closed_details = HashMap::new();
     for (parent, node) in doc.nodes.iter().enumerate() {
+        if doc.is_closed_details(parent) {
+            let summary = doc.first_details_summary_slot(parent, || {
+                check()?;
+                if let Some(meter) = budget.as_deref_mut() { meter.work(1)?; }
+                Ok(())
+            })?;
+            if let Some(meter) = budget.as_deref_mut() {
+                meter.copies(3 * std::mem::size_of::<(usize, Option<usize>)>())?;
+            }
+            closed_details.try_reserve(1).map_err(|_| "Disclosure layout storage reservation failed.")?;
+            closed_details.insert(parent, summary);
+        }
         if doc.scripting_enabled && crate::html_canvas::element(doc, parent) {
             let NodeKind::Element { attrs, .. } = &node.kind else { unreachable!() };
             if let Some(meter) = budget.as_deref_mut() {
@@ -1123,6 +1137,7 @@ fn format_viewport(
         doc,
         styles: shared_styles,
         item_order,
+        closed_details,
         canvas_background:root_background.map(|(node,_)|node),
         image_sizes,
         zoom,
@@ -1294,10 +1309,13 @@ fn format_viewport(
 
 impl<'a> Engine<'a> {
     fn layout_children(&self, node: usize) -> &'a [usize] {
+        let children = &self.doc.nodes[node].children;
         if self.styles[node].skip_contents {
             &[]
+        } else if let Some(summary) = self.closed_details.get(&node) {
+            summary.map_or(&[], |slot| &children[slot..=slot])
         } else {
-            &self.doc.nodes[node].children
+            children
         }
     }
 
@@ -1418,15 +1436,19 @@ impl<'a> Engine<'a> {
         for node in 0..self.doc.nodes.len() {
             if self.layout.client_boxes[node].is_some() { continue; }
             let mut current=Some(node);
+            let mut child=None;
             for _ in 0..MAX_DEPTH {
                 let Some(parent)=current else {break;};
                 if self.styles[parent].display == Display::None
                     || forms::kind(self.doc, parent) == Some(Kind::Hidden)
-                    || parent != node && self.styles[parent].skip_contents
+                    || child.is_some() && (self.styles[parent].skip_contents
+                        || self.closed_details.contains_key(&parent)
+                            && self.layout_children(parent).first().copied() != child)
                 {
                     self.layout.offset_unavailable[node] = false;
                     break;
                 }
+                child=Some(parent);
                 current=self.parents[parent];
             }
         }
@@ -2631,7 +2653,7 @@ impl<'a> Engine<'a> {
             self.table(index, style, link, depth, width);
             None
         } else {
-            for &child in &self.doc.nodes[index].children {
+            for &child in self.layout_children(index) {
                 self.walk(child, link, depth + 1);
                 if self.finished() {
                     break;
@@ -3218,10 +3240,9 @@ impl<'a> Engine<'a> {
                             style.flex_direction,
                             FlexDirection::Row | FlexDirection::RowReverse
                         );
-                    let children = self.doc.nodes[node].children.clone();
                     let (mut line, mut preferred, mut minimum, mut count) =
                         (0i32, 0i32, 0i32, 0usize);
-                    for child in children {
+                    for &child in self.layout_children(node) {
                         if self.styles[child].display == Display::None
                             || forms::kind(self.doc, child) == Some(Kind::Hidden)
                             || (matches!(
@@ -3562,7 +3583,7 @@ impl<'a> Engine<'a> {
             items: Vec::new(),
             lines: Vec::new(),
         };
-        for &child in &self.doc.nodes[node].children {
+        for &child in self.layout_children(node) {
             if self.doc.nodes[child].kind.is_nonrendered_node() { continue; }
             if group.items.len() == MAX_FLEX_ITEMS {
                 break;
@@ -4341,7 +4362,7 @@ impl<'a> Engine<'a> {
         // Nested inline boxes require their own fragment and baseline metrics.
         if self.doc.scripting_enabled && start < self.atoms.len() && !self.finished()
             && self.doc.nodes[index].namespace == crate::html::Namespace::Html
-            && self.doc.nodes[index].children.iter().all(|&child| {
+            && self.layout_children(index).iter().all(|&child| {
                 self.doc.nodes.get(child).is_some_and(|child| {
                     matches!(child.kind, NodeKind::Text(_) | NodeKind::Cdata(_) | NodeKind::Comment(_) | NodeKind::ProcessingInstruction { .. })
                 })
@@ -5995,6 +6016,29 @@ mod tests {
             let page = layout(&doc, 200);
             let red = rectangle(&page, 0xff0000);
             assert_eq!((red.0, red.1), expected);
+        }
+    }
+
+    #[test]
+    fn closed_details_projects_only_its_first_summary_for_each_formatting_context() {
+        for display in ["block", "inline-block", "flex", "grid", "table"] {
+            let doc = parse(&format!(r#"<body style='margin:0'>
+                <details style='display:{display};width:300px'>
+                  <a id=missing href=before style='position:fixed;transform:translate(3px,4px);top:0;left:0'>secret</a>
+                  <summary><a href=allowed>visible</a></summary>
+                  <summary><button>secret</button></summary>
+                </details>
+                <details open=false><button>open</button></details>"#));
+            let node = (1..doc.nodes.len()).find(|&node| doc.attr(node, "id") == Some("missing")).unwrap();
+            let page = layout(&doc, 400);
+            assert!(page.border_rects[node].is_none(), "{display}");
+            assert!(!page.offset_unavailable[node], "{display}");
+            assert_eq!(page.controls.len(), 1, "{display}");
+            assert_eq!(page.targets, ["allowed"], "{display}");
+            let link_text: String = page.runs.iter().filter(|run| run.link == Some(0))
+                .map(|run| run.text.as_str()).collect();
+            assert_eq!(link_text, "visible", "{display}");
+            assert!(!page.runs.iter().any(|run| run.text.contains("secret")), "{display}");
         }
     }
 

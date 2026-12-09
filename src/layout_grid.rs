@@ -184,7 +184,7 @@ impl Engine<'_> {
 
     fn grid_column_width(&mut self, node: usize, width: i32, depth: usize) -> Option<i32> {
         let mut column = width;
-        for &child in &self.doc.nodes[node].children {
+        for &child in self.layout_children(node) {
             if !self.grid_work(1) {
                 return None;
             }
@@ -483,7 +483,7 @@ impl Engine<'_> {
         width: i32, height: Option<i32>,
     ) -> GridGroup {
         let mut group = GridGroup { rows: Vec::new(), row_heights: Vec::new(), natural_height: 0, track_end: 0, complete: true };
-        if depth >= MAX_DEPTH && !self.doc.nodes[node].children.is_empty() {
+        if depth >= MAX_DEPTH && !self.layout_children(node).is_empty() {
             group.complete = false; return group;
         }
         let Some(entries) = self.grid_entries(node) else { group.complete = false; return group; };
@@ -508,7 +508,7 @@ impl Engine<'_> {
         let gap = self.length(style.gap[0], height.unwrap_or(0), style).unwrap_or(0).max(0);
         for entry in entries {
             if self.finished() || !self.grid_work(1) { group.complete = false; break; }
-            let children = &self.doc.nodes[node].children;
+            let children = self.layout_children(node);
             let child = children[entry.nodes.start];
             if entry.positioned {
                 // The containing grid content box is the static-position area.
