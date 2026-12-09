@@ -166,6 +166,8 @@ pub struct Document {
     pub scripting_enabled: bool,
     /// Host-only results from the original loader, consumed once by startup.
     pub(crate) parser_script_failures: Vec<ParserScriptFailure>,
+    /// Host-only async requests captured by the original parser load.
+    pub(crate) parser_async_scripts: Option<crate::loader::ParserAsyncScripts>,
     /// CSP nonceability needs duplicate-attribute evidence even though normal
     /// HTML attribute lookup keeps only the first occurrence.
     pub nonce_unsafe_nodes: HashSet<usize>,
@@ -497,6 +499,7 @@ fn parse_internal_with_svg(
         nonce_unsafe_nodes: HashSet::new(),
         withheld_inline_styles: HashSet::new(),
         parser_script_failures: Vec::new(),
+        parser_async_scripts: None,
             native_focus: crate::html::NativeNode::default(),
             native_hover: crate::html::NativeNode::default(),
         nodes: vec![Node {

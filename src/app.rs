@@ -702,6 +702,7 @@ impl App {
             stylesheet_limits: self.stylesheet_limits,
             script_capacity: crate::javascript::limits::BROWSER_CAPACITIES,
             javascript: self.scripts_enabled,
+            parser_async_scripts: true,
             images: self.images_enabled,
             blocking: std::sync::Arc::new(crate::blocking::Policy::new(
                 &self.profile.data().settings.blocking,

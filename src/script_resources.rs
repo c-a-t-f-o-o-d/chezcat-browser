@@ -3,6 +3,7 @@
 //! succeeds merely because a script element was inserted into the DOM.
 
 use super::*;
+use crate::loader;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize,Ordering};
@@ -51,6 +52,7 @@ pub struct ScriptRequest {
     pub error: Option<String>,
     pub storage_limit:usize,
     pub(crate) order: Option<usize>,
+    pub(crate) parser_network: Option<Arc<loader::ParserAsyncNetwork>>,
     pub(crate) _storage:Lease,
     pub(crate) _policy_storage:Arc<Lease>,
 }
@@ -289,10 +291,8 @@ impl Page {
         self.state.dynamic.in_flight = self.state.dynamic.in_flight.saturating_sub(1);
         let event = match result {
             Ok(script) => {
-                #[cfg(test)]
-                let total_refused=self.state.limits.test_entry_arenas&&script.source.len()>self.state.limits.capacity.retained_source.saturating_sub(self.state.dynamic.source_bytes);
-                #[cfg(not(test))]
-                let total_refused=false;
+                let limited_total = request.parser_network.is_some() || cfg!(test) && self.state.limits.test_entry_arenas;
+                let total_refused = limited_total && script.source.len() > self.state.limits.capacity.retained_source.saturating_sub(self.state.dynamic.source_bytes);
                 if script.source.len()>self.state.limits.capacity.source_bytes||total_refused
                 {
                     let error=if total_refused{format!("Dynamic script document source budget is full ({} MiB).",self.state.limits.capacity.retained_source/(1024*1024))}
@@ -330,7 +330,7 @@ impl Page {
 
 impl Bridge<'_> {
     pub(super) fn queue_dynamic_script(&mut self, node: usize) -> Result<(), String> {
-        use crate::loader::{self, ScriptKind};
+        use crate::loader::ScriptKind;
         self.state.rebuild(self.doc)?;
         if tag(self.doc, node) != "script"
             || !self.state.dom.created.contains(&node)
@@ -354,6 +354,17 @@ impl Bridge<'_> {
             self.commit_dynamic_script_start(start);
             return Ok(());
         }
+        let ordered = kind == ScriptKind::Classic && self.doc.attr(node, "async").is_none()
+            && !self.state.dom.force_async.contains(&node);
+        self.queue_external_script(node, kind, ordered, None)
+    }
+
+    pub(super) fn queue_parser_async_script(&mut self, node: usize, network: Arc<loader::ParserAsyncNetwork>) -> Result<(), String> {
+        self.queue_external_script(node, crate::loader::ScriptKind::Classic, false, Some(network))
+    }
+
+    fn queue_external_script(&mut self, node: usize, kind: crate::loader::ScriptKind, ordered: bool, parser_network: Option<Arc<loader::ParserAsyncNetwork>>) -> Result<(), String> {
+        use crate::loader::ScriptKind;
         let source = self.doc.attr(node, "src").map(str::to_owned);
         #[cfg(test)]
         if self.state.limits.test_entry_arenas&&self.state.dynamic.script_count>=self.state.limits.capacity.programs {
@@ -434,15 +445,16 @@ impl Bridge<'_> {
         let (queue,queue_storage)=self.state.dynamic.pending.prepare(limit)?;
         if queue.is_some(){self.state.copies(self.state.dynamic.pending.len()*size_of::<DynamicScript>())?;}
         let in_flight=self.state.dynamic.in_flight.checked_add(1).ok_or("Dynamic script in-flight counter overflow.")?;
-        let order = (kind == ScriptKind::Classic && self.doc.attr(node, "async").is_none()
-            && !self.state.dom.force_async.contains(&node)).then_some(self.state.dynamic.next_order);
+        let order = ordered.then_some(self.state.dynamic.next_order);
         let ordered_reservation = if order.is_some() { Some(self.prepare_ordered_script(limit)?) } else { None };
-        #[cfg(test)]
-        let source_limit=if self.state.limits.test_entry_arenas{self.state.limits.capacity.source_bytes.min(self.state.limits.capacity.retained_source.saturating_sub(self.state.dynamic.source_bytes))}else{self.state.limits.capacity.source_bytes};
-        #[cfg(not(test))]
-        let source_limit=self.state.limits.capacity.source_bytes;
+        let limits = self.state.limits;
+        let source_limit = if parser_network.is_some() || cfg!(test) && limits.test_entry_arenas {
+            limits.capacity.source_bytes.min(limits.capacity.retained_source.saturating_sub(self.state.dynamic.source_bytes))
+        } else {
+            limits.capacity.source_bytes
+        };
         let request=Arc::new(ScriptRequest{node,target,origin,nonce,policy:policy.clone(),same_origin_only,fallback_encoding,source_limit,error,order,
-            storage_limit:self.state.limits.capacity.script_storage_bytes,_storage:storage,_policy_storage:policy_storage.clone()});
+            storage_limit:limits.capacity.script_storage_bytes,parser_network,_storage:storage,_policy_storage:policy_storage.clone()});
         self.commit_dynamic_script_start(start);
         if let Some(mut next)=queue{next.append(&mut self.state.dynamic.pending.entries);self.state.dynamic.pending.entries=next;}
         self.state.dynamic.pending.storage.merge(queue_storage);

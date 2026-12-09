@@ -205,7 +205,7 @@ mod completion_tests {
             policy:Arc::new(crate::csp::PolicySet::default()),same_origin_only:false,fallback_encoding:crate::text_codec::Encoding::UTF8,
             source_limit:crate::javascript::limits::BROWSER_CAPACITIES.source_bytes,error:None,
             storage_limit:crate::javascript::limits::BROWSER_CAPACITIES.script_storage_bytes,
-            order:None,
+            order:None,parser_network:None,
             _storage:Lease::default(),_policy_storage:Arc::new(Lease::default())})
     }
     fn completion(source:&str)->Completion {
@@ -326,16 +326,23 @@ fn fetch(
     let pool = crate::http::Pool::new(&job.cancel, trust)
         .with_cookie_session(cookies, Some(origin.clone()))
         .with_network_trace(job.network.clone());
-    let wire_limit = crate::javascript::limits::BROWSER_CAPACITIES.source_bytes;
+    let document_limit = crate::javascript::limits::BROWSER_CAPACITIES.source_bytes;
+    let mut reservation = job.request.parser_network.as_ref().map(|network| network.reserve(document_limit)).transpose()?;
+    let wire_limit = reservation.as_ref().map_or(document_limit, loader::NetworkReservation::limit);
+    let mode = job.request.parser_network.as_ref().map_or(crate::http::FetchMode::Normal, |network| network.mode);
     let response = pool.fetch_classic_script(
         url,
         wire_limit,
         wire_limit,
         origin,
-        crate::http::FetchMode::Normal,
+        mode,
         job.request.same_origin_only,
         &filter,
     )?;
+    if let Some(reservation) = &mut reservation {
+        reservation.charge(response.body.len());
+    }
+    drop(reservation);
     let content_type = response.header("content-type").unwrap_or("").to_owned();
     events.extend(response.events);
     if !(200..300).contains(&response.status) {
