@@ -133,8 +133,14 @@ impl DocumentTypeData {
 #[derive(Debug)]
 pub(crate) struct ParserScriptFailure {
     pub(crate) node: usize,
+    pub(crate) delivery: ParserScriptFailureDelivery,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum ParserScriptFailureDelivery {
     /// The number of executable startup sources already retained at failure.
-    pub(crate) before_source: usize,
+    Acquisition { before_source: usize },
+    PreparationTask,
 }
 
 #[derive(Debug)]

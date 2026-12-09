@@ -553,6 +553,19 @@ enum StartupStep {
     Interactive,
 }
 
+struct StartupBudget {
+    deadline: Instant,
+    steps: usize,
+    copies: usize,
+    regexp: usize,
+    host: usize,
+}
+
+struct ParserPreparationTasks {
+    errors: std::vec::IntoIter<crate::html::ParserScriptFailure>,
+    budget: StartupBudget,
+}
+
 struct State {
     background_pending: bool,
     background_tracking: bool,
@@ -655,6 +668,7 @@ struct State {
     ready: &'static str,
     startup_complete: bool,
     content_ready_due: Option<Instant>,
+    parser_preparation_tasks: Option<ParserPreparationTasks>,
     current_script: Option<usize>,
     // readyState becomes complete BEFORE the load callbacks/checkpoints.
     document_complete: bool,
@@ -768,6 +782,7 @@ impl State {
             ready: "loading",
             startup_complete: false,
             content_ready_due: None,
+            parser_preparation_tasks: None,
             current_script: None,
             background_pending: false,
             background_tracking: false,
@@ -1583,7 +1598,7 @@ impl Page {
         }
         let now = Instant::now();
         if self.state.content_ready_due.is_some_and(|due| due <= now) {
-            return Some(self.dispatch_content_ready(doc, forms));
+            return Some(self.dispatch_next_startup_event(doc, forms));
         }
         if self.state.ready == "interactive" && self.state.load_retry.is_some_and(|due| due <= now) {
             return Some(self.finish_loading(doc, forms));
@@ -1607,7 +1622,7 @@ impl Page {
             return None;
         }
         if self.state.content_ready_due.is_some_and(|due| due <= now) {
-            return Some(self.dispatch_content_ready(doc, forms));
+            return Some(self.dispatch_next_startup_event(doc, forms));
         }
         if self.state.dynamic.ordered_retry.is_some_and(|due| due <= now) {
             return Some(self.drain_ordered_scripts(doc, forms));
@@ -2058,53 +2073,36 @@ impl Page {
                 }
             }
         }
-        let started = Instant::now();
-        let mut startup_steps = 0usize;
-        let mut startup_copy = 0usize;
-        let mut startup_regexp = 0usize;
-        let mut startup_host = 0usize;
+        let limits = self.state.limits;
+        let mut budget = StartupBudget {
+            deadline: Instant::now() + Duration::from_secs(limits.startup_seconds),
+            steps: limits.startup_steps,
+            copies: limits.startup_copy,
+            regexp: limits.startup_regexp,
+            host: limits.startup_host_work,
+        };
         // Capture the loader-admitted order before any script can change the
         // DOM attributes of a later source.
-        let sequence = match self.startup_sequence(doc, sources) {
-            Ok(sequence) => sequence,
+        let (sequence, mut preparation_errors) = match self.startup_sequence(doc, sources) {
+            Ok(startup) => startup,
             Err(error) => {
                 self.state.error("JavaScript startup", &error);
                 return Outcome { errors: self.state.errors, ..Outcome::default() };
             }
         };
-        for step in sequence {
+        let inline_errors = if matches!(delivery, StartupDelivery::NativeWorker) {
+            Vec::new()
+        } else {
+            std::mem::take(&mut preparation_errors)
+        };
+        let inline_error_steps = inline_errors.into_iter().map(|failure| StartupStep::ExternalError(failure.node));
+        for step in sequence.into_iter().chain(inline_error_steps) {
             if self.execution_interrupted() {
                 return Outcome::default();
             }
-            if startup_steps >= self.state.limits.startup_steps
-                || startup_copy >= self.state.limits.startup_copy
-                || startup_regexp >= self.state.limits.startup_regexp
-                || startup_host >= self.state.limits.startup_host_work
-                || started.elapsed() >= Duration::from_secs(self.state.limits.startup_seconds)
-            {
-                self.state.error("JavaScript startup", "Aggregate startup work/time limit reached; remaining classic scripts were skipped.");
-                break;
-            }
             // Each startup entry has its own job within the shared allowance.
             // A failed entry cannot poison the next job or reset realm caps.
-            self.begin_job();
-            let remaining_copy = self.state.limits.startup_copy - startup_copy;
-            let runtime_copy = (remaining_copy / 2).min(self.state.limits.copy_bytes);
-            self.state.copy_work = (remaining_copy - runtime_copy).min(self.state.limits.copy_bytes);
-            self.state.host_work = (self.state.limits.startup_host_work - startup_host).min(self.state.limits.host_work);
-            let host_copy = self.state.copy_work;
-            let host_work = self.state.host_work;
-            self.runtime.constrain_job(
-                self.state.limits.startup_steps - startup_steps,
-                runtime_copy,
-                self.state.limits.startup_regexp - startup_regexp,
-                started + Duration::from_secs(self.state.limits.startup_seconds),
-            );
-            let deadline = self.runtime.execution_deadline();
-            self.state.execution_deadline = Some(deadline);
-            if let Some(geometry) = &mut self.state.geometry {
-                geometry.set_execution_deadline(deadline);
-            }
+            let Some((host_copy, host_work)) = self.begin_startup_job(&budget) else { break };
             // Result and readiness listeners share the startup allowance.
             match step {
                 StartupStep::Classic { index, notify_load } => {
@@ -2119,13 +2117,7 @@ impl Page {
                 }
                 StartupStep::Interactive => self.update_readiness(doc, forms, "interactive"),
             }
-            let (steps, copies, regexp) = self.runtime.job_usage();
-            startup_steps = startup_steps.saturating_add(steps);
-            startup_copy = startup_copy
-                .saturating_add(copies)
-                .saturating_add(host_copy - self.state.copy_work);
-            startup_regexp = startup_regexp.saturating_add(regexp);
-            startup_host = startup_host.saturating_add(host_work - self.state.host_work);
+            self.charge_startup_job(&mut budget, host_copy, host_work);
         }
         if self.execution_interrupted() {
             return Outcome::default();
@@ -2135,7 +2127,12 @@ impl Page {
             self.state.ready = "interactive";
         }
         match delivery {
-            StartupDelivery::NativeWorker => self.state.content_ready_due = Some(Instant::now()),
+            StartupDelivery::NativeWorker => {
+                if !preparation_errors.is_empty() {
+                    self.state.parser_preparation_tasks = Some(ParserPreparationTasks { errors: preparation_errors.into_iter(), budget });
+                }
+                self.state.content_ready_due = Some(Instant::now());
+            }
             StartupDelivery::AwaitResources | StartupDelivery::Immediate => {
                 self.begin_job();
                 self.dispatch_to(doc, forms, DOCUMENT, "DOMContentLoaded", false, true);
@@ -2157,19 +2154,62 @@ impl Page {
         }
     }
 
-    fn dispatch_content_ready(&mut self, doc: &mut Document, forms: &mut Forms) -> Outcome {
+    fn begin_startup_job(&mut self, budget: &StartupBudget) -> Option<(usize, usize)> {
+        if budget.steps == 0 || budget.copies == 0 || budget.regexp == 0 || budget.host == 0
+            || Instant::now() >= budget.deadline
+        {
+            self.state.error("JavaScript startup", "Aggregate startup work/time limit reached; remaining classic scripts or preparation errors were skipped.");
+            return None;
+        }
+        self.begin_job();
+        let runtime_copy = (budget.copies / 2).min(self.state.limits.copy_bytes);
+        self.state.copy_work = (budget.copies - runtime_copy).min(self.state.limits.copy_bytes);
+        self.state.host_work = budget.host.min(self.state.limits.host_work);
+        self.runtime.constrain_job(budget.steps, runtime_copy, budget.regexp, budget.deadline);
+        let deadline = self.runtime.execution_deadline();
+        self.state.execution_deadline = Some(deadline);
+        if let Some(geometry) = &mut self.state.geometry {
+            geometry.set_execution_deadline(deadline);
+        }
+        Some((self.state.copy_work, self.state.host_work))
+    }
+
+    fn charge_startup_job(&self, budget: &mut StartupBudget, host_copy: usize, host_work: usize) {
+        let (steps, copies, regexp) = self.runtime.job_usage();
+        budget.steps = budget.steps.saturating_sub(steps);
+        budget.copies = budget.copies.saturating_sub(copies).saturating_sub(host_copy - self.state.copy_work);
+        budget.regexp = budget.regexp.saturating_sub(regexp);
+        budget.host = budget.host.saturating_sub(host_work - self.state.host_work);
+    }
+
+    fn dispatch_parser_preparation_task(&mut self, doc: &mut Document, forms: &mut Forms) -> bool {
+        let Some(mut tasks) = self.state.parser_preparation_tasks.take() else { return false };
+        let Some((host_copy, host_work)) = self.begin_startup_job(&tasks.budget) else { return false };
+        // The owner was checked before admission. Retain only the unadmitted tail.
+        let failure = tasks.errors.next().expect("Queued parser preparation task");
+        self.dispatch_to(doc, forms, node_handle(failure.node), "error", false, false);
+        self.charge_startup_job(&mut tasks.budget, host_copy, host_work);
+        if tasks.errors.len() != 0 {
+            self.state.parser_preparation_tasks = Some(tasks);
+        }
+        true
+    }
+
+    fn dispatch_next_startup_event(&mut self, doc: &mut Document, forms: &mut Forms) -> Outcome {
         if self.state.retiring || self.execution_interrupted() {
             return Outcome::default();
         }
+        let before = self.state.errors;
         // Admit exactly once. If the turn is interrupted after admission,
         // subsequent work can finish loading without replaying this event.
-        self.state.content_ready_due = None;
-        self.state.startup_complete = true;
-        self.begin_job();
-        let before = self.state.errors;
-        self.dispatch_to(doc, forms, DOCUMENT, "DOMContentLoaded", false, true);
-        if self.state.dynamic.load_ready {
-            self.state.load_retry = Some(Instant::now());
+        if !self.dispatch_parser_preparation_task(doc, forms) {
+            self.state.content_ready_due = None;
+            self.state.startup_complete = true;
+            self.begin_job();
+            self.dispatch_to(doc, forms, DOCUMENT, "DOMContentLoaded", false, true);
+            if self.state.dynamic.load_ready {
+                self.state.load_retry = Some(Instant::now());
+            }
         }
         Outcome {
             prevented: false,
@@ -2182,13 +2222,14 @@ impl Page {
         self.state.execution_interrupt.as_ref().is_some_and(|signal| signal.is_cancelled())
     }
 
-    fn startup_sequence(&mut self, doc: &mut Document, sources: &[Script]) -> Result<Vec<StartupStep>, String> {
-        let failures = std::mem::take(&mut doc.parser_script_failures);
+    fn startup_sequence(&mut self, doc: &mut Document, sources: &[Script]) -> Result<(Vec<StartupStep>, Vec<crate::html::ParserScriptFailure>), String> {
+        use crate::html::ParserScriptFailureDelivery::{Acquisition, PreparationTask};
+        let mut failures = std::mem::take(&mut doc.parser_script_failures);
         let count = sources.len().checked_add(failures.len()).and_then(|count| count.checked_add(1))
             .ok_or("Classic startup sequence size overflow.")?;
         let bytes = count.checked_mul(std::mem::size_of::<StartupStep>())
             .ok_or("Classic startup sequence backing overflow.")?;
-        self.state.work(count.saturating_mul(2))?;
+        self.state.work(count.saturating_mul(2).saturating_add(failures.len()))?;
         self.state.copies(bytes)?;
         let mut sequence = Vec::new();
         sequence.try_reserve_exact(count).map_err(|_| "Could not reserve the classic startup sequence.")?;
@@ -2199,11 +2240,14 @@ impl Page {
                 && doc.attr(node, "async").is_none()
         };
         for after_parse in [false, true] {
-            let mut pending = failures.iter().peekable();
+            let mut pending = failures.iter().filter_map(|failure| match failure.delivery {
+                Acquisition { before_source } => Some((failure.node, before_source)),
+                PreparationTask => None,
+            }).peekable();
             for index in 0..=sources.len() {
-                while let Some(failure) = pending.next_if(|failure| failure.before_source == index) {
-                    if deferred(failure.node) == after_parse {
-                        sequence.push(StartupStep::ExternalError(failure.node));
+                while let Some((node, _)) = pending.next_if(|(_, before_source)| *before_source == index) {
+                    if deferred(node) == after_parse {
+                        sequence.push(StartupStep::ExternalError(node));
                     }
                 }
                 if let Some(source) = sources.get(index).filter(|source| deferred(source.node) == after_parse) {
@@ -2217,7 +2261,8 @@ impl Page {
                 sequence.push(StartupStep::Interactive);
             }
         }
-        Ok(sequence)
+        failures.retain(|failure| matches!(failure.delivery, PreparationTask));
+        Ok((sequence, failures))
     }
 
     fn update_readiness(&mut self, doc: &mut Document, forms: &mut Forms, ready: &'static str) {
@@ -10202,6 +10247,60 @@ mod tests {
             assert_eq!(doc.title, if stop { "Waiting" } else { "Waiting content" });
             assert_eq!(page.state.startup_complete, !stop);
             assert!(page.interrupted_task_deadline().is_none());
+        }
+    }
+
+    #[test]
+    fn native_parser_preparation_errors_keep_only_the_unadmitted_tail_on_interruption() {
+        use crate::html::{ParserScriptFailure, ParserScriptFailureDelivery};
+        use crate::javascript::ExecutionInterrupt;
+        use std::sync::{Arc, atomic::{AtomicU64, Ordering}};
+
+        for (stop, exhaust_budget) in [(false, false), (true, false), (false, true)] {
+            let mut doc = html::parse("<title>waiting</title><script id=a></script><script id=b></script>");
+            doc.scripting_enabled = true;
+            for id in ["a", "b"] {
+                let node = (0..doc.nodes.len()).find(|&node| doc.attr(node, "id") == Some(id)).unwrap();
+                doc.parser_script_failures.push(ParserScriptFailure {
+                    node,
+                    delivery: ParserScriptFailureDelivery::PreparationTask,
+                });
+            }
+            let mut forms = Forms::new(&doc);
+            let mut page = Page::new();
+            let lifetime = ExecutionInterrupt::new();
+            let interrupted = Arc::new(AtomicU64::new(0));
+            page.set_execution_interrupt(lifetime.for_turn(&interrupted, 1));
+            let source = Script { node: 0, label: "inline".into(), source: r#"
+                window.addEventListener('error',function(event){
+                    document.title+=' '+event.target.id;
+                    queueMicrotask(function(){document.title+=' micro';});
+                },true);
+                document.addEventListener('DOMContentLoaded',function(){document.title+=' content';});
+            "#.into() };
+            page.start_native_page(&mut doc, &mut forms, &[source], &crate::csp::PolicySet::default());
+            page.poll_native_startup(&mut doc, &mut forms).unwrap();
+            assert_eq!(doc.title, "waiting a micro");
+            assert!(page.native_startup_task_pending());
+
+            interrupted.store(1, Ordering::Release);
+            page.poll_native_startup(&mut doc, &mut forms).unwrap();
+            assert_eq!(doc.title, "waiting a micro");
+            if stop { page.clear_host_requests(); }
+            if exhaust_budget { page.state.parser_preparation_tasks.as_mut().unwrap().budget.steps = 0; }
+            page.set_execution_interrupt(lifetime.for_turn(&interrupted, 2));
+            if exhaust_budget {
+                page.poll_native_startup(&mut doc, &mut forms).unwrap();
+                assert_eq!(doc.title, "waiting a micro content");
+                assert!(page.state.logs.iter().any(|row| row.contains("Aggregate startup work/time limit reached")));
+            } else if !stop {
+                page.poll_native_startup(&mut doc, &mut forms).unwrap();
+                assert_eq!(doc.title, "waiting a micro b micro");
+                page.poll_native_startup(&mut doc, &mut forms).unwrap();
+            }
+            assert!(page.poll_native_startup(&mut doc, &mut forms).is_none());
+            if stop { assert_eq!(doc.title, "waiting a micro"); }
+            if !stop && !exhaust_budget { assert_eq!(doc.title, "waiting a micro b micro content"); }
         }
     }
 

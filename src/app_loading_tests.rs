@@ -174,6 +174,27 @@ window.onload=function(){document.title=results.join('|');};
 </script>
 <script id="failed" onerror="throw 'blocked content handler ran'" src="/parser-missing.js"></script>"#;
 
+const PARSER_BAD_SOURCES: &str = r#"<!doctype html><title>Waiting for preparation errors</title>
+<script>
+var results=[];
+function preparationError(event, element){
+  if(!event.isTrusted || event.bubbles || event.cancelable || event.target!==element ||
+     event.currentTarget!==element || event.eventPhase!==2 || document.currentScript!==null ||
+     document.readyState!=='interactive') throw 'bad preparation event';
+  results.push(element.id);
+  queueMicrotask(function(){results.push('micro-'+element.id);});
+}
+document.addEventListener('DOMContentLoaded',function(){results.push('content');});
+window.onload=function(){results.push('window');document.title=results.join('|');};
+</script>
+<script id="empty" src="" onerror="preparationError(event,this)">throw 'inline fallback ran';</script>
+<script id="invalid" src="http://[" defer onerror="preparationError(event,this)"></script>
+<script id="unsupported" src="javascript:document.title='wrong'" onerror="preparationError(event,this)"></script>
+<script src="/parser-ordinary.js"></script>
+<script src="/parser-deferred.js" defer></script>
+<script src="/parser-refused.js" nomodule onerror="throw 'nomodule error ran'"></script>
+<script src="" type="application/json" onerror="throw 'data block error ran'"></script>"#;
+
 struct Peer {
     address: SocketAddr,
     gate: Arc<(Mutex<bool>, Condvar)>,
@@ -250,6 +271,8 @@ impl Peer {
                         ("text/html", PARSER_RESULT_HANDLERS.as_bytes().to_vec())
                     } else if path == "/parser-result-handlers-csp" {
                         ("text/html", PARSER_RESULT_HANDLERS_CSP.as_bytes().to_vec())
+                    } else if path == "/parser-bad-sources" {
+                        ("text/html", PARSER_BAD_SOURCES.as_bytes().to_vec())
                     } else if path == "/parser-ordinary.js" {
                         ("text/javascript", b"results.push('ordinary');queueMicrotask(function(){results.push('ordinary-checkpoint');});".to_vec())
                     } else if path == "/parser-wrong-type.js" {
@@ -427,6 +450,28 @@ fn parser_classic_result_content_handler_obeys_csp_without_blocking_idl_registra
         assert_eq!(page.error_count(), 1, "{}", page.report());
         assert!(page.report().contains("Content Security Policy blocked an inline event handler."));
     });
+}
+
+#[test]
+fn parser_classic_preparation_error_tasks_run_before_content_ready_without_fetching() {
+    let peer = Peer::new();
+    let mut session = crate::app::session::Session::adopt(
+        Box::new(App::new()), crate::app::session::Limits::default(),
+    ).map_err(|(_, error)| error).unwrap();
+    let window = session.window_ids().next().unwrap();
+    let tab = session.active(window).unwrap().unwrap();
+    session.with_tab(tab, |app| {
+        app.open_address(&peer.url("/parser-bad-sources"));
+        until(app, |app| app.native_page_active() && !app.is_loading());
+        app.test_page_read(|doc, _, page| {
+            let page = page.unwrap();
+            assert_eq!(page.error_count(), 0, "{}", page.report());
+            assert_eq!(doc.title, "ordinary|ordinary-checkpoint|deferred|empty|micro-empty|invalid|micro-invalid|unsupported|micro-unsupported|content|window");
+        });
+    }).unwrap();
+    let requests = peer.requests.lock().unwrap();
+    let paths: Vec<_> = requests.iter().map(|(_, path)| path.as_str()).collect();
+    assert_eq!(paths, ["/parser-bad-sources", "/parser-ordinary.js", "/parser-deferred.js"]);
 }
 
 #[test]
