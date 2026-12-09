@@ -54,7 +54,7 @@ pub(crate) enum Command<C> {
     ScriptHistory(Origin, i32, i32),
     TraverseSameDocument(Origin, Traversal, i32),
     Fragment(Origin, TraversalView, crate::navigation::Location, bool, i32),
-    InitialFragment(Origin, String, ExecutionInterrupt),
+    InitialFragment(Origin, crate::navigation::Location, ExecutionInterrupt),
     BeginNavigation(Origin, u64, Navigation),
     CancelNavigation(PendingNavigation),
     AdmitNavigation {
@@ -187,6 +187,12 @@ pub(crate) struct HistoryCommit {
 }
 
 #[derive(Debug)]
+pub(crate) struct InitialFragmentCommit {
+    pub(crate) target: Result<IndicatedPart, String>,
+    pub(crate) history: HistoryPresentation,
+}
+
+#[derive(Debug)]
 pub(crate) enum ScriptHistoryResult {
     Noop,
     Reload(HistoryPresentation),
@@ -207,7 +213,7 @@ pub(crate) enum Completion {
     ScriptHistory(ScriptHistoryResult),
     HistoryTraversed(Option<HistoryCommit>),
     HistoryFragment(Option<HistoryCommit>),
-    InitialFragment(Option<Result<IndicatedPart, String>>),
+    InitialFragment(Option<InitialFragmentCommit>),
     NavigationPending(PendingNavigation, TraversalView),
     NavigationAdmitted(Option<crate::session_history::ScrollRestoration>),
     NavigationCancelled(bool, Option<TraversalView>),
@@ -1050,11 +1056,16 @@ fn run<C>(
                 commit_history_location(doc, history, origin, target, controls, changed, Some(signal))
             })))
         }
-        Command::InitialFragment(_, fragment, interest) => {
+        Command::InitialFragment(_, location, interest) => {
             // Explicit scrolling can withdraw a queued initial attempt. Once
             // admitted, only document Stop can interrupt the event itself.
-            let revealed = (!interest.is_cancelled()).then(|| reveal_fragment(doc, &fragment, signal));
-            Ok(Completion::InitialFragment(revealed))
+            let history = history.ok_or("This page worker has no session history authority.")?;
+            if interest.is_cancelled() || !history.matches_active_location(origin, &location) {
+                return Ok(Completion::InitialFragment(None));
+            }
+            let target = reveal_fragment(doc, &location.fragment, signal);
+            let commit = history.presentation(origin).map(|history| InitialFragmentCommit { target, history });
+            Ok(Completion::InitialFragment(commit))
         }
         Command::BeginNavigation(_, request, action) => {
             let history = history.ok_or("This page worker has no session history authority.")?;
