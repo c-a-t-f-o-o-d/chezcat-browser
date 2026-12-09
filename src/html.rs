@@ -344,11 +344,21 @@ impl Document {
         Ok(None)
     }
 
-    pub(crate) fn open_closed_details(&mut self, node: usize) -> Result<(), String> {
+    pub(crate) fn open_closed_details(
+        &mut self, node: usize, check: impl Fn() -> Result<(), String>,
+    ) -> Result<(), String> {
         if self.is_closed_details(node) {
-            if let NodeKind::Element { attrs, .. } = &mut self.nodes[node].kind {
-                attrs.try_reserve(1).map_err(|_| "Cannot reserve details open attribute.")?;
-                attrs.push(Attribute::unqualified("open".into(), String::new()));
+            let peer = self.first_active_details_peer(node, &check)?;
+            check()?;
+            let mut name = String::new();
+            name.try_reserve_exact("open".len()).map_err(|_| "Cannot reserve details open attribute name.")?;
+            name.push_str("open");
+            let NodeKind::Element { attrs, .. } = &mut self.nodes[node].kind else { unreachable!() };
+            attrs.try_reserve(1).map_err(|_| "Cannot reserve details open attribute.")?;
+            attrs.push(Attribute::unqualified(name, String::new()));
+            if let Some(peer) = peer {
+                let NodeKind::Element { attrs, .. } = &mut self.nodes[peer].kind else { unreachable!() };
+                attrs.retain(|attr| !attr.name.html_is("open"));
             }
         }
         Ok(())
@@ -397,7 +407,7 @@ impl Document {
 
     pub(crate) fn toggle_details_from_summary(&mut self, node: usize) -> Result<(), String> {
         if self.is_closed_details(node) {
-            self.open_closed_details(node)
+            self.open_closed_details(node, || Ok(()))
         } else {
             if self.is_details(node) {
                 if let NodeKind::Element { attrs, .. } = &mut self.nodes[node].kind {

@@ -2462,32 +2462,57 @@ impl Page {
     ) -> Result<bool, String> {
         if self.state.retiring { return Ok(false); }
         self.begin_job();
-        for &step in steps {
-            check()?;
-            self.state.rebuild(doc)?;
-            let ancestor = step.node();
-            if self.state.dom.connected.get(ancestor) != Some(&true) { break; }
-            if matches!(step, crate::html::AncestorReveal::Details(_)) {
-                if !doc.is_closed_details(ancestor) { break; }
-                (Bridge { doc, forms, state: &mut self.state }).attribute(ancestor, "open", Some(String::new()))?;
-                continue;
-            }
-            if !doc.is_hidden_until_found(ancestor) { break; }
-            if self.state.enabled && doc.scripting_enabled {
-                let (_, completed) = self.dispatch_composed_status(
-                    doc, forms, node_handle(ancestor), "beforematch", false, true, false, None, None, None,
-                );
-                if !completed { break; }
+        let mut opened_details = false;
+        let result: Result<(), String> = (|| {
+            for &step in steps {
                 check()?;
                 self.state.rebuild(doc)?;
-                // Author code may detach this ancestor or change its hidden state.
-                if self.state.dom.connected.get(ancestor) != Some(&true) || !doc.is_hidden_until_found(ancestor) {
-                    break;
+                let ancestor = step.node();
+                if self.state.dom.connected.get(ancestor) != Some(&true) { break; }
+                if matches!(step, crate::html::AncestorReveal::Details(_)) {
+                    if !doc.is_closed_details(ancestor) { break; }
+                    self.write_connected_details_open(doc, forms, ancestor, true)?;
+                    opened_details = true;
+                    continue;
                 }
+                if !doc.is_hidden_until_found(ancestor) { break; }
+                if self.state.enabled && doc.scripting_enabled {
+                    let (_, completed) = self.dispatch_composed_status(
+                        doc, forms, node_handle(ancestor), "beforematch", false, true, false, None, None, None,
+                    );
+                    if !completed { break; }
+                    check()?;
+                    self.state.rebuild(doc)?;
+                    // Author code may detach this ancestor or change its hidden state.
+                    if self.state.dom.connected.get(ancestor) != Some(&true) || !doc.is_hidden_until_found(ancestor) {
+                        break;
+                    }
+                }
+                (Bridge { doc, forms, state: &mut self.state }).attribute(ancestor, "hidden", None)?;
             }
-            (Bridge { doc, forms, state: &mut self.state }).attribute(ancestor, "hidden", None)?;
+            Ok(())
+        })();
+        // Earlier steps remain committed if a later ancestor refuses to open.
+        // Deliver their observer microtask before a subsequent toggle task.
+        if opened_details && self.state.enabled && doc.scripting_enabled && !self.execution_interrupted() {
+            self.microtask_checkpoint(doc, forms);
         }
+        result?;
         Ok(std::mem::take(&mut self.state.changed))
+    }
+
+    fn write_connected_details_open(
+        &mut self, doc: &mut Document, forms: &mut Forms, details: usize, opening: bool,
+    ) -> Result<(), String> {
+        let mut bridge = Bridge { doc, forms, state: &mut self.state };
+        let observation = if bridge.state.enabled && bridge.doc.scripting_enabled {
+            self.runtime.prepare_details_activation_observation(node_handle(details), opening, &mut bridge)?
+        } else {
+            None
+        };
+        let result = bridge.attribute(details, "open", opening.then(String::new));
+        self.runtime.finish_details_activation_observation(observation, &bridge)?;
+        result
     }
 
     pub(crate) fn activate_disclosure_summary(
@@ -2510,8 +2535,11 @@ impl Page {
             let Some((_, details)) = doc.disclosure_activation_target(summary, || {
                 if self.execution_interrupted() { Err("Summary activation was interrupted.".into()) } else { Ok(()) }
             })?.filter(|(node, _)| *node == summary) else { return Ok(false); };
-            let value = doc.is_closed_details(details).then(String::new);
-            (Bridge { doc, forms, state: &mut self.state }).attribute(details, "open", value)?;
+            let opening = doc.is_closed_details(details);
+            self.write_connected_details_open(doc, forms, details, opening)?;
+            if self.state.enabled && doc.scripting_enabled {
+                self.microtask_checkpoint(doc, forms);
+            }
             Ok(false)
         })();
         let prevented = result.unwrap_or_else(|error| {
@@ -3311,6 +3339,8 @@ impl Bridge<'_> {
             return Err("Changing parser-authored video source or native media attributes is not implemented; no attribute was changed.".into());
         }
         if name.namespace.is_empty() { self.frame_attribute_guard(node, &name.qualified)?; }
+        let group_closure = self.details_group_closure(node, &name, value.as_ref())?
+            .map(|member| self.prepare_details_group_closure(member)).transpose()?;
         let NodeKind::Element { attrs, .. } = &self.doc.nodes[node].kind else {
             return Err("Not an element.".into());
         };
@@ -3336,7 +3366,9 @@ impl Bridge<'_> {
         } else { None };
         let NodeKind::Element { attrs, .. } = &self.doc.nodes[node].kind else { unreachable!() };
         let old_id=if name.html_is("id"){let NodeKind::Element{id,..}=&self.doc.nodes[node].kind else{unreachable!()};id.as_ref().map_or(0,String::capacity)}else{0};
-        let old = slot.map_or(0, |slot| attrs[slot].owned_bytes()).checked_add(old_id).ok_or("Attribute old payload overflow.")?;
+        let old = slot.map_or(0, |slot| attrs[slot].owned_bytes()).checked_add(old_id)
+            .and_then(|bytes| bytes.checked_add(group_closure.as_ref().map_or(0, |member| member.old_bytes)))
+            .ok_or("Attribute old payload overflow.")?;
         // Existing expanded names retain the original QName/prefix and order.
         let new = value.as_ref().map_or(0, |value| value.capacity() + slot.map_or_else(|| name.owned_bytes(), |slot| attrs[slot].name.owned_bytes()));
         let detached_attr = if value.is_none() {
@@ -3354,20 +3386,22 @@ impl Bridge<'_> {
         let selection_scratch=option_default.as_ref().map_or(0,forms::OptionDefaultPlan::bytes).checked_add(select_name.as_ref().map_or(0,forms::ControlNamePlan::bytes).checked_add(textarea_name.as_ref().map_or(0,forms::ControlNamePlan::bytes)).ok_or("Native name scratch overflow.")?).ok_or("Native attribute scratch overflow.")?;
         if selection_scratch>self.state.retained_limit.saturating_sub(self.state.retained).saturating_sub(new){return Err("Native OPTION selection and attribute retained allowance exhausted.".into());}
         let new_bytes = new.checked_add(copied_id.as_ref().map_or(0,String::capacity)).and_then(|bytes|bytes.checked_add(retained_value)).and_then(|bytes|bytes.checked_add(native_bytes))
+            .and_then(|bytes| bytes.checked_add(group_closure.as_ref().map_or(0, |member| member.retained_bytes)))
             .ok_or("Attribute/native INPUT retained payload overflow.")?;
         let occupied=self.state.retained.saturating_sub(old).checked_add(new_bytes).ok_or("Attribute retained payload overflow.")?;
         let available=self.state.retained_limit.checked_sub(occupied).and_then(|n|n.checked_sub(selection_scratch)).ok_or("DOM retained attribute backing allowance exhausted.")?;
         let (replacement,backing)=if slot.is_none()&&value.is_some(){retained_storage::grow(attrs,1,available)?}else{(None,0)};
         if replacement.is_some(){self.state.copies(attrs.len()*size_of::<crate::html::Attribute>())?;}
-        let toggle = if name.html_is("open")
-            && slot.is_some() != value.is_some()
-            && self.doc.is_details(node)
-            && self.state.enabled && self.doc.scripting_enabled && !self.state.retiring
-            && self.state.dom.connected.get(node) == Some(&true)
+        let toggle = if self.doc.is_details(node) && self.state.enabled && self.doc.scripting_enabled
+            && !self.state.retiring && self.state.dom.connected.get(node) == Some(&true)
         {
-            Some(self.state.prepare_details_toggle(
-                node, slot.is_some(), value.is_some(), available.saturating_sub(backing),
-            )?)
+            let primary = (name.html_is("open") && slot.is_some() != value.is_some())
+                .then_some((node, slot.is_some(), value.is_some()));
+            let closure = group_closure.as_ref().map(|member| (member.node, true, false));
+            let changes = primary.map(|first| (first, closure)).or_else(|| closure.map(|first| (first, None)));
+            changes.map(|(first, second)| {
+                self.state.prepare_details_toggles(first, second, available.saturating_sub(backing))
+            }).transpose()?
         } else {
             None
         };
@@ -3376,7 +3410,9 @@ impl Bridge<'_> {
         let payload_work=value.as_ref().map_or(0,|value|value.used_bytes()+slot.map_or_else(||name.bytes(),|slot|attrs[slot].name.bytes()));
         let detached_work=if detached_attr.is_some(){slot.map_or(0,|slot|attrs[slot].value.used_bytes())}else{0};
         let record_work=if slot.is_none()&&value.is_some(){size_of::<crate::html::Attribute>()}else{0};
-        let work=payload_work.checked_add(copied_id.as_ref().map_or(0,String::len)).and_then(|bytes|bytes.checked_add(detached_work)).and_then(|bytes|bytes.checked_add(native_bytes)).and_then(|bytes|bytes.checked_add(record_work)).ok_or("Attribute payload work overflow.")?;
+        let work=payload_work.checked_add(copied_id.as_ref().map_or(0,String::len)).and_then(|bytes|bytes.checked_add(detached_work)).and_then(|bytes|bytes.checked_add(native_bytes)).and_then(|bytes|bytes.checked_add(record_work))
+            .and_then(|bytes| bytes.checked_add(group_closure.as_ref().map_or(0, |member| member.copy_work)))
+            .ok_or("Attribute payload work overflow.")?;
         let queue_backing = toggle.as_ref().map_or(0, |task| task.backing);
         let retained = new_bytes.checked_add(backing).and_then(|bytes| bytes.checked_add(queue_backing))
             .ok_or("Attribute retained backing overflow.")?;
@@ -3405,6 +3441,7 @@ impl Bridge<'_> {
         } else if let Some(value) = value {
             attrs.push(crate::html::Attribute { name, value });
         }
+        if let Some(plan) = group_closure { self.commit_details_group_closure(plan); }
         if let Some(plan) = toggle { self.state.commit_details_toggle(plan); }
         if disabled {
             self.forms.refresh_disabled(self.doc);
@@ -4331,6 +4368,13 @@ impl Host for Bridge<'_> {
         -> Result<Option<crate::javascript::NativeAttributeChange>, String>
     {
         self.attribute_observation_plan(target, method, args)
+    }
+
+    fn mutation_attribute_followup(
+        &mut self, target: u32, change: &crate::javascript::NativeAttributeChange,
+        input: crate::javascript::NativeAttributeInput<'_>,
+    ) -> Result<Option<(u32, crate::javascript::NativeAttributeChange)>, String> {
+        self.details_group_followup_observation(target, change, input)
     }
 
     fn observed_attribute_setter(&self, target: u32, property: &str) -> Option<&'static str> {
@@ -12835,6 +12879,8 @@ mod script_ol_reversed;
 mod script_details_open;
 #[path = "script_details_name.rs"]
 mod script_details_name;
+#[path = "script_details_group.rs"]
+mod script_details_group;
 #[path = "script_details_toggle.rs"]
 mod script_details_toggle;
 

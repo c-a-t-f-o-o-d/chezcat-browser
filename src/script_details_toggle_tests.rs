@@ -240,3 +240,166 @@ fn details_toggle_retained_refusal_is_atomic_then_retirement_discards_pending_ev
     assert!(page.poll_details_toggle(&mut doc, &mut forms).is_none());
     assert_eq!(doc.title, "ready");
 }
+
+
+#[test]
+fn details_group_live_attributes_preserve_native_identity_observers_and_queue_order() {
+    let (mut doc, mut forms, mut page) = fixture(
+        r#"<!doctype html><title>ready</title><div id=region><details id=a name=g open=legacy></details>
+           <details id=b name=g></details><details id=c open name=c></details>
+           <template><details id=quiet name=g open></details></template></div>"#,
+        "",
+    );
+    while page.poll_timer(&mut doc, &mut forms).is_some() {}
+    run(&mut doc, &mut forms, &mut page, r#"
+        var a=document.getElementById('a'), b=document.getElementById('b'), c=document.getElementById('c');
+        var aa=a.getAttributeNode('open'), ca=c.getAttributeNode('open'), oldName=c.getAttributeNode('name');
+        var watch=new MutationObserver(function(){});
+        watch.observe(document.getElementById('region'),{subtree:true,attributes:true,attributeOldValue:true});
+        document.addEventListener('toggle',function(e){
+            document.title+=':'+e.target.id+':'+e.oldState+'>'+e.newState;
+        },true);
+        function check(expected) {
+            var records=watch.takeRecords(), result=[];
+            for(var i=0;i<records.length;i++)
+                result.push(records[i].target.id+':'+records[i].attributeName+':'+records[i].oldValue);
+            if(result.join()!==expected)throw result.join();
+        }
+        var opening=document.createAttribute('open'); opening.value='new';
+        if(b.attributes.setNamedItem(opening)!==null || !b.open || a.open || aa.ownerElement!==null ||
+           aa.value!=='legacy' || b.getAttributeNode('open')!==opening)throw 'peer Attr admission';
+        check('b:open:null,a:open:legacy');
+        var incoming=document.createAttribute('name'); incoming.value='g';
+        if(c.setAttributeNode(incoming)!==oldName || c.open || !b.open ||
+           ca.ownerElement!==null || c.getAttributeNode('name')!==incoming || c.name!=='g' ||
+           oldName.value!=='c' || oldName.ownerElement!==null)throw 'name Attr admission';
+        check('c:name:c,c:open:');
+        a.setAttributeNS('urn:other','x:open','foreign');
+        if(a.open || !b.open)throw 'foreign namespace toggle';
+        check('a:open:null');
+    "#);
+    for expected in [
+        "ready:b:closed>open",
+        "ready:b:closed>open:a:open>closed",
+        "ready:b:closed>open:a:open>closed:c:open>closed",
+    ] {
+        let outcome = page.poll_timer(&mut doc, &mut forms).expect("queued group toggle");
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, expected);
+    }
+    assert!(page.poll_timer(&mut doc, &mut forms).is_none());
+    run(&mut doc, &mut forms, &mut page, r#"
+        a.name='X\ud800'; b.name='X\ud801'; a.open=true;
+        if(!a.open || !b.open)throw 'distinct raw names';
+        var name=b.getAttributeNode('name');
+        name.value='X\ud800';
+        if(b.open || !a.open || b.name!==a.name || name.ownerElement!==b)throw 'equal raw names';
+        a.name=''; b.name=''; b.open=true;
+        if(!a.open||!b.open)throw 'empty names do not group';
+    "#);
+}
+
+#[test]
+fn details_group_live_open_admission_refuses_both_tasks_and_attributes_then_recovers() {
+    let (mut doc, mut forms, mut page) = fixture(
+        "<!doctype html><details id=a name=g open></details><details id=b name=g class=spare></details>",
+        "",
+    );
+    page.clear_details_toggles();
+    run(&mut doc, &mut forms, &mut page, "document.getElementById('b').removeAttribute('class');");
+    let a = (0..doc.nodes.len()).find(|&node| doc.attr(node, "id") == Some("a")).unwrap();
+    let b = (0..doc.nodes.len()).find(|&node| doc.attr(node, "id") == Some("b")).unwrap();
+    let retained = page.state.retained;
+    let limit = page.state.retained_limit;
+    let generation = page.dom_commit_generation();
+    page.begin_job();
+    page.state.retained_limit = retained + size_of::<ToggleTask>();
+    let result = (Bridge { doc: &mut doc, forms: &mut forms, state: &mut page.state })
+        .attribute(b, "open", Some(String::new()));
+    let error = result.unwrap_err();
+    assert!(error.contains("Details toggle queue retained allowance"), "{error}");
+    assert!(!doc.is_closed_details(a));
+    assert!(doc.is_closed_details(b));
+    assert_eq!(page.state.retained, retained);
+    assert_eq!(page.dom_commit_generation(), generation);
+    assert!(page.state.details_toggles.0.is_empty());
+    page.state.retained_limit = limit;
+    run(&mut doc, &mut forms, &mut page, "document.getElementById('b').open=true;");
+    assert!(doc.is_closed_details(a) && !doc.is_closed_details(b));
+    let outcomes: Vec<_> = page.state.details_toggles.0.iter()
+        .map(|task| (task.node, task.old_open, task.new_open)).collect();
+    assert_eq!(outcomes, [(b, false, true), (a, true, false)]);
+}
+
+#[test]
+fn details_group_live_summary_delivers_observers_before_toggle_tasks() {
+    let (mut doc, mut forms, mut page) = fixture(
+        "<!doctype html><title>ready</title><div id=region><details id=a name=g open></details><details id=b name=g><summary id=s>Open</summary><p id=reveal>Content</p></details></div>",
+        "",
+    );
+    page.clear_details_toggles();
+    run(&mut doc, &mut forms, &mut page, r#"
+        var watch=new MutationObserver(function(records){
+            for(var i=0;i<records.length;i++)document.title+=':'+records[i].target.id;
+        });
+        watch.observe(document.getElementById('region'),{subtree:true,attributes:true,attributeFilter:['open']});
+        document.addEventListener('toggle',function(e){document.title+=':toggle:'+e.target.id;},true);
+    "#);
+    let summary = (0..doc.nodes.len()).find(|&node| doc.attr(node, "id") == Some("s")).unwrap();
+    page.begin_job();
+    let result = page.activate_disclosure_summary(
+        &mut doc, &mut forms, summary,
+        NativeMouseEvent { input: AnchorMouseInput::default(), detail: 1 },
+    );
+    assert_eq!(result.errors, 0, "{}", page.report());
+    assert!(!result.prevented && result.layout_changed);
+    assert_eq!(doc.title, "ready:b:a");
+    for expected in ["ready:b:a:toggle:b", "ready:b:a:toggle:b:toggle:a"] {
+        assert_eq!(page.poll_timer(&mut doc, &mut forms).unwrap().errors, 0, "{}", page.report());
+        assert_eq!(doc.title, expected);
+    }
+    assert!(page.poll_timer(&mut doc, &mut forms).is_none());
+
+    run(&mut doc, &mut forms, &mut page,
+        "document.getElementById('a').open=true;watch.takeRecords();document.title='reveal';");
+    let target = (0..doc.nodes.len()).find(|&node| doc.attr(node, "id") == Some("reveal")).unwrap();
+    let steps = doc.fragment_reveal_steps(target, || Ok(())).unwrap();
+    assert!(page.reveal_fragment_ancestors(&mut doc, &mut forms, &steps, || Ok(())).unwrap());
+    assert_eq!(doc.title, "reveal:b:a");
+    let expected = [(true, true), (false, false)];
+    for (task, states) in page.state.details_toggles.0.iter().zip(expected) {
+        assert_eq!((task.old_open, task.new_open), states);
+    }
+    assert_eq!(page.state.details_toggles.0.len(), 2);
+}
+
+
+#[test]
+fn details_group_live_fragment_refusal_delivers_already_committed_observation() {
+    let (mut doc, mut forms, mut page) = fixture(
+        "<!doctype html><title>ready</title><div id=region><details id=outer><summary>Outer</summary><details id=inner><summary>Inner</summary><p id=target>Content</p></details></details></div>",
+        r#"
+        var watch=new MutationObserver(function(records){
+            for(var i=0;i<records.length;i++) document.title+=':observed:'+records[i].target.id;
+        });
+        watch.observe(document.getElementById('region'),{subtree:true,attributes:true,attributeFilter:['open']});
+        document.addEventListener('toggle',function(e){document.title+=':toggle:'+e.target.id;},true);
+        "#,
+    );
+    let find = |id| (0..doc.nodes.len()).find(|&node| doc.attr(node, "id") == Some(id)).unwrap();
+    let (target, outer, inner) = (find("target"), find("outer"), find("inner"));
+    let steps = doc.fragment_reveal_steps(target, || Ok(())).unwrap();
+    assert_eq!(steps.len(), 2);
+    assert_eq!([steps[0].node(), steps[1].node()], [inner, outer]);
+    let checked = std::cell::Cell::new(0);
+    let error = page.reveal_fragment_ancestors(&mut doc, &mut forms, &steps, || {
+        checked.set(checked.get() + 1);
+        if checked.get() == 1 { Ok(()) } else { Err("Reveal refused at the second ancestor.".into()) }
+    }).unwrap_err();
+    assert!(error.contains("second ancestor"));
+    assert!(!doc.is_closed_details(inner) && doc.is_closed_details(outer));
+    assert_eq!(doc.title, "ready:observed:inner");
+    assert_eq!(page.poll_timer(&mut doc, &mut forms).unwrap().errors, 0, "{}", page.report());
+    assert_eq!(doc.title, "ready:observed:inner:toggle:inner");
+    assert!(page.poll_timer(&mut doc, &mut forms).is_none());
+}

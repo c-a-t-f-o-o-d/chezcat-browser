@@ -71,7 +71,7 @@ impl PageTurn<'_> {
                 check()?;
                 match step {
                     crate::html::AncestorReveal::UntilFound(node) => self.document.remove_hidden_until_found(node),
-                    crate::html::AncestorReveal::Details(node) => self.document.open_closed_details(node)?,
+                    crate::html::AncestorReveal::Details(node) => self.document.open_closed_details(node, &check)?,
                 }
             }
             true

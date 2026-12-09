@@ -99,7 +99,7 @@ impl Record {
     }
 }
 
-pub(super) struct PreparedChange {
+pub(crate) struct PreparedChange {
     target: u32,
     generation: u64,
     entries: Vec<(usize, Record)>,
@@ -122,6 +122,20 @@ impl Arena {
     pub(super) fn reachability_cost(&self) -> usize {
         self.observers.len() + usize::from(self.observer_prototype.is_some())
             + usize::from(self.record_prototype.is_some())
+    }
+}
+
+fn attribute_operation_input<'a>(method: &str, args: &'a [Value]) -> Option<NativeAttributeInput<'a>> {
+    match method {
+        "setAttribute" => args.get(1).map(NativeAttributeInput::Content),
+        "setAttributeNS" => args.get(2).map(NativeAttributeInput::Content),
+        "setAttributeNode" | "setAttributeNodeNS" | "\0NamedNodeMap.setNamedItem" | "\0NamedNodeMap.setNamedItemNS" => {
+            match args.first() {
+                Some(Value::Host(handle)) => Some(NativeAttributeInput::Attribute(*handle)),
+                _ => None,
+            }
+        }
+        _ => None,
     }
 }
 
@@ -469,10 +483,18 @@ impl Runtime {
     }
 
     pub(super) fn prepare_setter_observation(&mut self,handle:u32,name:&str,value:&Value,reflected:Option<&str>,host:&mut dyn Host)->Result<(Option<PreparedChange>,bool),Fault>{
-        if let Some(attribute)=reflected{return self.prepare_attribute_write(handle,"setAttributeNS",&[Value::Null,Value::String(attribute.into())],host).map(|pending|(pending,true));}
+        if let Some(attribute) = reflected {
+            let input = if attribute == "open" {
+                value.truthy().then_some(NativeAttributeInput::Presence)
+            } else {
+                Some(NativeAttributeInput::Content(value))
+            };
+            return self.prepare_attribute_write(handle, "setAttributeNS", &[Value::Null, Value::String(attribute.into())], input, host)
+                .map(|pending| (pending, true));
+        }
         if self.mutations.attribute_registrations!=0{
             if let Some(generation)=host.mutation_tree_generation(){
-                if let Some((target,change))=host.mutation_attribute_setter_change(handle,name).map_err(Fault::new)?{return self.prepare_attribute_change(target,generation,change,host).map(|pending|(pending,true));}
+                if let Some((target,change))=host.mutation_attribute_setter_change(handle,name).map_err(Fault::new)?{return self.prepare_attribute_change(target, generation, change, Some(NativeAttributeInput::Content(value)), host).map(|pending| (pending, true));}
             }
         }
         if self.mutations.observes_tree_mutations() || self.node_iterators.has_states(){
@@ -489,7 +511,10 @@ impl Runtime {
         self.prepare_character_data_write(handle,name,host).map(|pending|(pending,false))
     }
 
-    pub(super) fn prepare_attribute_write(&mut self, target: u32, method: &str, args: &[Value], host: &mut dyn Host)
+    fn prepare_attribute_write(
+        &mut self, target: u32, method: &str, args: &[Value],
+        input: Option<NativeAttributeInput<'_>>, host: &mut dyn Host,
+    )
         -> Result<Option<PreparedChange>, Fault>
     {
         if self.mutations.attribute_registrations == 0 { return Ok(None); }
@@ -497,21 +522,43 @@ impl Runtime {
         let Some(change) = host.mutation_attribute_change(target, method, args).map_err(Fault::new)? else {
             return Ok(None);
         };
-        self.prepare_attribute_change(target,generation,change,host)
+        self.prepare_attribute_change(target, generation, change, input, host)
     }
 
-    fn prepare_attribute_change(&mut self,target:u32,generation:u64,mut change:NativeAttributeChange,host:&mut dyn Host)->Result<Option<PreparedChange>,Fault>{
-        let observers = self.matching_observers(target, false, Some(&change), host)?;
-        if observers.is_empty() { return Ok(None); }
-        let old = change.old_value.take().unwrap_or(Value::Null);
-        let change = Rc::new(change);
+    pub(crate) fn prepare_details_activation_observation(
+        &mut self, target: u32, opening: bool, host: &mut dyn Host,
+    ) -> Result<Option<PreparedChange>, String> {
+        let args = [Value::String("open".into())];
+        let method = if opening { "setAttribute" } else { "removeAttribute" };
+        self.prepare_attribute_write(target, method, &args, opening.then_some(NativeAttributeInput::Presence), host)
+            .map_err(Fault::display)
+    }
+
+    pub(crate) fn finish_details_activation_observation(
+        &mut self, pending: Option<PreparedChange>, host: &dyn Host,
+    ) -> Result<(), String> {
+        self.finish_tree_observation(pending, host).map_err(Fault::display)
+    }
+
+    fn prepare_attribute_change(
+        &mut self, target: u32, generation: u64, change: NativeAttributeChange,
+        input: Option<NativeAttributeInput<'_>>, host: &mut dyn Host,
+    ) -> Result<Option<PreparedChange>, Fault> {
+        let followup = input.map(|input| host.mutation_attribute_followup(target, &change, input))
+            .transpose().map_err(Fault::new)?.flatten();
         let mut entries = Vec::new();
-        entries.try_reserve_exact(observers.len()).map_err(|_| Fault::new("Cannot reserve attribute records."))?;
-        for (observer, retain_old) in observers {
-            entries.push((observer, Record {
-                target, old_value: if retain_old { self.copy_value(&old)? } else { Value::Null },
-                child_list: None, attribute: Some(Rc::clone(&change)), added_nodes: None, removed_nodes: None,
-            }));
+        for (target, mut change) in std::iter::once((target, change)).chain(followup) {
+            let observers = self.matching_observers(target, false, Some(&change), host)?;
+            if observers.is_empty() { continue; }
+            let old = change.old_value.take().unwrap_or(Value::Null);
+            let change = Rc::new(change);
+            entries.try_reserve(observers.len()).map_err(|_| Fault::new("Cannot reserve attribute records."))?;
+            for (observer, retain_old) in observers {
+                entries.push((observer, Record {
+                    target, old_value: if retain_old { self.copy_value(&old)? } else { Value::Null },
+                    child_list: None, attribute: Some(Rc::clone(&change)), added_nodes: None, removed_nodes: None,
+                }));
+            }
         }
         self.prepare_mutation_records(target, generation, entries)
     }
@@ -519,10 +566,12 @@ impl Runtime {
     pub(super) fn prepare_operation_observation(&mut self,target:u32,method:&str,args:&[Value],host:&mut dyn Host)->Result<Option<PreparedChange>,Fault>{
         if self.mutations.attribute_registrations!=0{
             if let Some(generation)=host.mutation_tree_generation(){
-                if let Some((owner,change))=host.mutation_attribute_operation_change(target,method,args).map_err(Fault::new)?{return self.prepare_attribute_change(owner,generation,change,host);}
+                if let Some((owner, change)) = host.mutation_attribute_operation_change(target, method, args).map_err(Fault::new)? {
+                    return self.prepare_attribute_change(owner, generation, change, attribute_operation_input(method, args), host);
+                }
             }
         }
-        if matches!(method,"setAttribute"|"removeAttribute"|"setAttributeNS"|"removeAttributeNS"|"setAttributeNode"|"setAttributeNodeNS"|"removeAttributeNode"){self.prepare_attribute_write(target,method,args,host)}else{self.prepare_child_list_write(target,method,args,host)}
+        if matches!(method,"setAttribute"|"removeAttribute"|"setAttributeNS"|"removeAttributeNS"|"setAttributeNode"|"setAttributeNodeNS"|"removeAttributeNode"){self.prepare_attribute_write(target, method, args, attribute_operation_input(method, args), host)}else{self.prepare_child_list_write(target,method,args,host)}
     }
 
     fn prepare_mutation_records(&mut self, target: u32, generation: u64, entries: Vec<(usize, Record)>)
