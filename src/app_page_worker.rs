@@ -692,6 +692,11 @@ impl<C, P> PageWorker<C, P> {
     pub(crate) fn try_submit(&mut self, command: Command<C>) -> Result<Ticket, (Refusal, Command<C>)> {
         let admitting = matches!(&command, Command::AdmitNavigation { .. });
         let starting = matches!(&command, Command::StartAdmitted { .. });
+        // The install receipt tells the App whether parser readiness work
+        // still needs a turn before admission of the initial fragment.
+        if self.pending_install.is_some() && matches!(&command, Command::InitialFragment(..)) {
+            return Err((Refusal::Busy, command));
+        }
         if let Some(origin) = self.starting_admitted {
             if self.pending_install.is_some() || !matches!(&command, Command::StartAdmitted { origin: next, .. } if *next == origin) {
                 return Err((Refusal::Busy, command));

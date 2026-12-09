@@ -880,6 +880,9 @@ fn initial_fragment_withdrawal_prevents_queued_author_work() {
         sources: vec![Script { node: 0, label: "queued fragment".into(),
             source: "document.addEventListener('beforematch',function(){document.title+=' revealed';});".into() }],
         policy: PolicySet::default(), context: history_event_context(&start, 9) });
+    assert!(matches!(worker.try_submit(Command::InitialFragment(
+        installed.origin, start.clone(), ExecutionInterrupt::new(),
+    )), Err((Refusal::Busy, _))));
     assert!(matches!(next(&mut worker, &wake).completion, Completion::Installed(Some(Outcome { errors: 0, .. }))));
     deliver_content_ready(&mut worker, &wake, installed.origin);
 
