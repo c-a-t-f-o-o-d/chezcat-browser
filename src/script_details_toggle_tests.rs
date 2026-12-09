@@ -69,6 +69,66 @@ fn details_toggle_coalesces_at_the_queue_tail_and_allows_a_later_reentrant_task(
 }
 
 #[test]
+fn details_toggle_parser_initial_batch_coalesces_with_startup_scripts() {
+    let (mut doc, mut forms, mut page) = fixture(
+        r#"<!doctype html><title>ready</title><details id=a open></details>
+            <template><details id=quiet open></details></template>
+            <details id=b open ontoggle="document.title+=':inline';"></details>"#,
+        r#"
+        document.addEventListener('toggle',function (event) {
+            if (!(event instanceof ToggleEvent) || !event.isTrusted) throw 'initial native event';
+            document.title+=':'+event.target.id+':'+event.oldState+'>'+event.newState;
+        },true);
+        document.getElementById('a').open=false;
+        Promise.resolve().then(function(){document.title+=':startup';});
+        "#,
+    );
+    assert_eq!(doc.title, "ready:startup");
+    for expected in [
+        "ready:startup:b:closed>open:inline",
+        "ready:startup:b:closed>open:inline:a:closed>closed",
+    ] {
+        let event = page.poll_timer(&mut doc, &mut forms).expect("initial disclosure task");
+        assert_eq!(event.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, expected);
+    }
+    assert!(page.poll_timer(&mut doc, &mut forms).is_none());
+}
+
+#[test]
+fn details_toggle_parser_initial_batch_respects_script_disabled_document() {
+    let mut doc = crate::html::parse("<!doctype html><details open></details>");
+    let mut forms = Forms::new(&doc);
+    let mut page = Page::new();
+    assert!(!doc.scripting_enabled);
+    let outcome = page.start(&mut doc, &mut forms, &[]);
+    assert_eq!(outcome.errors, 0);
+    assert!(page.state.details_toggles.deadline().is_none());
+    assert!(page.poll_timer(&mut doc, &mut forms).is_none());
+}
+
+#[test]
+fn details_toggle_parser_initial_batch_refusal_keeps_all_tasks_unpublished() {
+    let (doc, _, mut page) = fixture(
+        "<!doctype html><details id=a open></details><details id=b open=legacy></details>", "",
+    );
+    page.clear_details_toggles();
+    let retained = page.state.retained;
+    let limit = page.state.retained_limit;
+    page.state.retained_limit = retained + size_of::<ToggleTask>();
+    page.begin_job();
+    let error = page.state.queue_initial_details_toggles(&doc).unwrap_err();
+    assert!(error.contains("Initial details toggle queue"), "{error}");
+    assert_eq!(page.state.retained, retained);
+    assert!(page.state.details_toggles.deadline().is_none());
+    page.state.retained_limit = limit;
+    page.begin_job();
+    page.state.queue_initial_details_toggles(&doc).unwrap();
+    assert_eq!(page.state.details_toggles.0.len(), 2);
+    assert_eq!(page.state.retained, retained + page.state.details_toggles.retained_bytes());
+}
+
+#[test]
 fn details_toggle_event_constructor_keeps_dom_strings_and_brands() {
     let (mut doc, mut forms, mut page) = fixture("<!doctype html><details id=d></details>", "");
     run(&mut doc, &mut forms, &mut page, r#"
@@ -97,9 +157,11 @@ fn details_toggle_event_constructor_keeps_dom_strings_and_brands() {
 #[test]
 fn details_toggle_retained_refusal_is_atomic_then_retirement_discards_pending_event() {
     let (mut doc, mut forms, mut page) = fixture(
-        "<!doctype html><title>ready</title><details id=d open=legacy></details>",
-        "document.getElementById('d').addEventListener('toggle',function(){document.title='toggle';});",
+        "<!doctype html><title>ready</title><details id=d open=legacy></details>", "",
     );
+    assert!(page.poll_timer(&mut doc, &mut forms).is_some());
+    run(&mut doc, &mut forms, &mut page,
+        "document.getElementById('d').addEventListener('toggle',function(){document.title='toggle';});");
     let node = (0..doc.nodes.len()).find(|&node| doc.is_details(node)).unwrap();
     let retained = page.state.retained;
     let limit = page.state.retained_limit;
