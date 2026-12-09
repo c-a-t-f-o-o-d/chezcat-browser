@@ -229,6 +229,60 @@ fn timer_remains_scheduled_when_frame_projection_fails() {
 }
 
 #[test]
+fn image_callback_microtasks_publish_timer_before_asset_projection() {
+    use super::super::page_resource_events::ResourceCommand;
+
+    let (_session, tab, _) = session_tabs();
+    let pool = PageWorkers::new(1).unwrap();
+    let (notify, wake) = channel();
+    let mut worker = pool.spawn(tab, 2, Arc::new(move || { let _ = notify.send(()); }),
+        |(), page, doc| {
+            let sources = (0..doc.nodes.len()).filter_map(|node|
+                doc.attr(node, "src").map(|source| (node, source.to_owned()))
+            ).collect();
+            page.set_initial_images(sources, &Default::default(), true, true);
+            Ok(())
+        }, |doc, _| Ok(doc.document.title.clone())).unwrap();
+    let mut command = install(11, "Original", Some(
+        r#"
+        document.getElementById('picture').onerror = function () {
+            Promise.resolve().then(function () {
+                setTimeout(function () { document.title = 'Resource timer ran'; }, 0);
+            });
+        };
+        "#,
+    ));
+    let Command::Install { document, .. } = &mut command else { unreachable!() };
+    **document = crate::html::parse_loaded_document_with_scripting(
+        "<!doctype html><title>Original</title><img id='picture' src='/image'>",
+        true, &|| Ok(()),
+    ).unwrap();
+    let node = (0..document.nodes.len()).find(|&node| document.attr(node, "id") == Some("picture")).unwrap();
+    let first = submit(&mut worker, command);
+    assert!(matches!(next(&mut worker, &wake).completion, Completion::Installed(Some(Outcome { errors: 0, .. }))));
+    assert_eq!(worker.take_presentation().unwrap().value, "Original");
+
+    let update = crate::loader::ImageUpdate {
+        images: Default::default(), animations: Default::default(), outcomes: vec![(node, false)],
+        events: Vec::new(), skipped: 0,
+    };
+    let command = ResourceCommand::Initial(update, App::new().image_budget_snapshot());
+    let delivery = submit(&mut worker, Command::Resource(first.origin, Box::new(command)));
+    let event = next(&mut worker, &wake);
+    assert_eq!(event.ticket, delivery);
+    assert!(matches!(event.completion, Completion::Resource(ResourceResult::Images { parser: true, .. })));
+    assert!(event.timer_update.flatten().is_some_and(|due| due <= Instant::now()));
+    assert!(worker.take_presentation().is_none());
+
+    let timer = submit(&mut worker, Command::Timer(first.origin));
+    let event = next(&mut worker, &wake);
+    assert_eq!(event.ticket, timer);
+    assert!(matches!(event.completion, Completion::Timer(Some(Outcome { errors: 0, .. }))));
+    assert_eq!(event.timer_update, Some(None));
+    assert_eq!(worker.take_presentation().unwrap().value, "Resource timer ran");
+}
+
+#[test]
 fn page_worker_stop_bypasses_exhausted_credits_and_resume_cannot_rebind_queued_input() {
     let (_session, tab, _) = session_tabs();
     let pool = PageWorkers::new(1).unwrap();

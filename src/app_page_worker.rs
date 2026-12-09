@@ -2,6 +2,7 @@
 //! originating tab, document, and work generation across asynchronous delivery.
 use super::page_document::PageDocument;
 use super::page_input::{InputResult, InputState, Request as InputRequest};
+use super::page_resource_events::ResourceResult;
 use super::page_startup::PageStartup;
 use super::page_worker_history::{Navigation, PendingNavigation, WorkerHistory};
 use crate::session_history::{HistoryPresentation, Shared, Stack, Traversal, TraversalTarget, TraversalView};
@@ -459,6 +460,14 @@ impl PageWorkers {
                             Err(_) => {}
                             Ok(_) => {}
                         }
+                    }
+                } else if matches!(&completion, Completion::Resource(
+                    ResourceResult::Stylesheet { .. } | ResourceResult::Images { .. }
+                )) {
+                    // Resource handlers and their microtasks may schedule or
+                    // cancel callbacks. The App projects their assets separately.
+                    if let Some((_, doc)) = live.as_ref().filter(|(epoch, _)| *epoch == ticket.origin.document) {
+                        timer_update = Some(doc.scripting.as_ref().and_then(Page::next_queued_timer_deadline));
                     }
                 }
                 if signal.is_cancelled() && !matches!(completion, Completion::NavigationRejected(_) | Completion::NavigationAdmitted) {
