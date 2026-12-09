@@ -339,7 +339,7 @@ impl Bridge<'_> {
             ("go", Some(Value::Number(value))) => webidl_long(*value),
             _ => return Err("History.go requires a converted delta.".into()),
         };
-        if self.state.navigation_requests >= page_navigation::NAVIGATION_REQUEST_ALLOWANCE {
+        if self.state.retiring || self.state.navigation_requests >= page_navigation::NAVIGATION_REQUEST_ALLOWANCE {
             return Ok(Value::Undefined);
         }
         self.state.work(1)?;
@@ -353,6 +353,10 @@ impl Bridge<'_> {
     pub(super) fn history_set_scroll_restoration(&mut self, value: &Value) -> Result<(), String> {
         let Some(mode) = scroll_restoration_mode(value) else { return Ok(()); };
         let shared = self.active_history().map_err(|(_, error)| error)?;
+        if let Some(terminal_mode) = &mut self.state.retirement_scroll_mode {
+            *terminal_mode = mode;
+            return Ok(());
+        }
         let mut history = shared.try_borrow_mut().map_err(|_| "History entry authority is busy.")?;
         let previous = history.current().unwrap().scroll_restoration;
         history.set_scroll_restoration(mode)?;
@@ -369,7 +373,8 @@ impl Bridge<'_> {
             return if property == "length" {
                 Ok(Value::Number(history.len() as f64))
             } else if property == "scrollRestoration" {
-                let mode = match history.current().unwrap().scroll_restoration {
+                let active_mode = history.current().unwrap().scroll_restoration;
+                let mode = match self.state.retirement_scroll_mode.unwrap_or(active_mode) {
                     ScrollRestoration::Auto => "auto",
                     ScrollRestoration::Manual => "manual",
                 };
@@ -397,6 +402,9 @@ impl Bridge<'_> {
         let shared = self.active_history().map_err(|(_, error)| error)?;
         let data=match args.first(){Some(Value::Null)=>HistoryData::Null,Some(Value::Undefined)=>HistoryData::Undefined,Some(Value::Bool(value))=>HistoryData::Bool(*value),Some(Value::Number(value))=>HistoryData::Number(*value),Some(Value::String(value))=>{self.state.copies(value.len())?;HistoryData::String(script_clone_node::copy_text(value)?)},Some(Value::StringUnits(units))=>{self.state.copies(units.len().saturating_mul(2))?;let mut next=Vec::new();next.try_reserve_exact(units.len()).map_err(|_|"Could not reserve History state code units.")?;next.extend_from_slice(units);HistoryData::StringUnits(next)},Some(Value::BigInt(text))=>{self.state.copies(text.len())?;HistoryData::BigInt(text.clone())},_=>return Err("History object/native state serialization is not implemented; no session entry was changed.".into())};
         let target = self.history_target(args).map_err(|(_, error)| error)?;
+        if self.state.retiring {
+            return Ok(Value::Undefined);
+        }
         self.state.work(1)?;
         self.state
             .copies(target.display().len().saturating_mul(8))?;

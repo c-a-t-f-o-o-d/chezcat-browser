@@ -60,6 +60,9 @@ impl Bridge<'_> {
         replace: bool,
         reload: bool,
     ) -> Result<(), String> {
+        if self.state.retiring {
+            return Ok(());
+        }
         let current = &self
             .state
             .location

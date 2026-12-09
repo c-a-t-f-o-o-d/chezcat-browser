@@ -3,7 +3,7 @@ use super::NavigationKind;
 use super::page_worker::Origin;
 use crate::http::Request;
 use crate::navigation::Location;
-use crate::session_history::{copy_request, Data, Entry, HistoryPresentation, Shared, Stack, Traversal, TraversalTarget, TraversalView};
+use crate::session_history::{copy_request, Change, Data, Entry, HistoryPresentation, ScrollRestoration, Shared, Stack, Traversal, TraversalTarget, TraversalView};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -158,13 +158,14 @@ impl WorkerHistory {
         request: &Request,
         redirected: bool,
         prior_scroll: i32,
-    ) -> Result<Option<u64>, String> {
+        retire: impl FnOnce(ScrollRestoration) -> ScrollRestoration,
+    ) -> Result<CommittedDocument, String> {
         let p = self.0.pending.get().filter(|p| p.token == token)
             .ok_or("The loader completion belongs to a retired navigation.")?;
         if token.origin.tab != next.tab || token.origin.document >= next.document {
             return Err("The new document does not belong to this tab's navigation.".into());
         }
-        let mut stack = self.0.shared.borrow_mut();
+        let stack = self.0.shared.borrow();
         if p.preimage != stack.traversal_view(token.origin.document, None, None) {
             return Err("Session history changed before document commit.".into());
         }
@@ -178,10 +179,17 @@ impl WorkerHistory {
                 return Err("The completed navigation does not match its history destination and request.".into());
             }
         }
-        let same = stack.current().is_some_and(|entry| &entry.location == location && &entry.request == request);
-        let previous = commit_document(&mut stack, p.kind, location, request, redirected, next.document, same, Some(prior_scroll))?;
+        let current = stack.current().ok_or("The retiring document has no active history entry.")?;
+        let mode = current.scroll_restoration;
+        let change = prepare_document(
+            &stack, p.kind, location, request, redirected, next.document,
+            &current.location == location && &current.request == request, Some(prior_scroll),
+        )?;
+        drop(stack);
+        let retired_mode = retire(mode);
+        let committed = change.commit(&mut self.0.shared.borrow_mut(), Some(retired_mode))?;
         self.0.pending.set(None);
-        Ok(previous)
+        Ok(committed)
     }
 
     pub(super) fn finish(&self, previous: u64, document: u64) -> Result<(), String> {
@@ -192,10 +200,35 @@ impl WorkerHistory {
     }
 }
 
-/// Return the previous document to retag after startup. Startup script may have
-/// changed the effective document URL before compatible sibling entries are retagged.
-pub(super) fn commit_document(
-    history: &mut Stack,
+pub(super) struct DocumentChange {
+    change: Change,
+    previous_document: Option<u64>,
+    reload: bool,
+}
+
+pub(super) struct CommittedDocument {
+    // Startup may change the document URL before compatible siblings retag.
+    pub(super) previous_document: Option<u64>,
+    pub(super) reload_mode: Option<ScrollRestoration>,
+}
+
+impl DocumentChange {
+    pub(super) fn commit(self, history: &mut Stack, mode: Option<ScrollRestoration>) -> Result<CommittedDocument, String> {
+        let change = match mode {
+            Some(mode) => self.change.preserve_retiring_mode(mode, self.reload),
+            None => self.change,
+        };
+        history.commit(change)?;
+        Ok(CommittedDocument {
+            previous_document: self.previous_document,
+            reload_mode: mode.filter(|_| self.reload),
+        })
+    }
+}
+
+/// Finish all fallible preparation while the outgoing realm remains active.
+pub(super) fn prepare_document(
+    history: &Stack,
     kind: NavigationKind,
     location: &Location,
     request: &Request,
@@ -203,7 +236,7 @@ pub(super) fn commit_document(
     document: u64,
     same: bool,
     prior_scroll: Option<i32>,
-) -> Result<Option<u64>, String> {
+) -> Result<DocumentChange, String> {
     let index = match kind {
         NavigationKind::History(index, _) => index,
         _ => history.index(),
@@ -226,6 +259,9 @@ pub(super) fn commit_document(
     };
     let mut change = history.prepare_at(entry, !append, index)?;
     if let Some(scroll) = prior_scroll { change = change.preserve_scroll(history.index(), scroll); }
-    history.commit(change)?;
-    Ok(previous)
+    Ok(DocumentChange {
+        change,
+        previous_document: previous,
+        reload: restored.is_some() && matches!(kind, NavigationKind::Reload { .. }),
+    })
 }

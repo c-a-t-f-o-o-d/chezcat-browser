@@ -893,12 +893,12 @@ impl Bridge<'_> {
         self.begin_trusted_window_event(event, false).map(Some)
     }
 
-    pub(super) fn begin_initial_page_show(&mut self) -> Result<Option<usize>, String> {
-        if !self.has_window_event_listeners("pageshow")? {
+    pub(super) fn begin_page_transition(&mut self, name: &'static str) -> Result<Option<usize>, String> {
+        if !self.has_window_event_listeners(name)? {
             return Ok(None);
         }
         let Value::Host(event) = self.construct_page_transition_event(
-            WINDOW, &[Value::String("pageshow".into())],
+            WINDOW, &[Value::String(name.into())],
             Some(&[("bubbles", Value::Bool(true)), ("cancelable", Value::Bool(true))]),
         )? else { unreachable!() };
         self.begin_trusted_window_event(event, true).map(Some)

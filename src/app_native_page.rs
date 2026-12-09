@@ -466,7 +466,7 @@ impl App {
                         self.observe_history_controls(pending.origin, controls);
                         self.accept_native_navigation_token(event.ticket, pending, controls);
                     }
-                    Completion::NavigationAdmitted => self.commit_admitted_native_page(event.ticket),
+                    Completion::NavigationAdmitted(mode) => self.commit_admitted_native_page(event.ticket, mode),
                     Completion::ScriptHistory(result) if script_history && self.native_page_origin() == Some(owner)
                         && owner.document == self.script_epoch && !self.native_page.stopped => {
                         match result {

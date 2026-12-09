@@ -82,7 +82,35 @@ impl Site {
                             let meta = if path == "/meta" { "<meta http-equiv='Content-Security-Policy' content=\"img-src 'none'\">" } else { "" };
                             if path == "/blocked" { headers = "Content-Security-Policy: script-src 'unsafe-inline'; img-src 'none'\r\n".into(); }
                             if path.starts_with("/history-blocked-base") { headers = "Content-Security-Policy: base-uri 'none'\r\n".into(); }
+                            let body_handler = if path == "/history-retire" { r#" onpagehide="retire(event)""# } else { "" };
                             let action = match path.as_str() {
+                                "/history-retire" => r#"
+                                    function retire(event) {
+                                        if (!(event instanceof PageTransitionEvent) || !event.isTrusted ||
+                                            event.target!==document || event.currentTarget!==window ||
+                                            event.persisted || document.readyState!=='complete' ||
+                                            history.state!==17 || history.scrollRestoration!=='auto' ||
+                                            document.cookie!=='') throw Error('wrong outgoing lifecycle');
+                                        history.scrollRestoration='manual';
+                                        if(history.scrollRestoration!=='manual') throw Error('outgoing mode');
+                                        history.pushState(18,'','#stale');
+                                        history.go(0);
+                                        location.href='/fresh';
+                                        if(history.state!==17 || location.hash) throw Error('retiring navigable changed');
+                                        document.cookie='retired=event; Path=/';
+                                        queueMicrotask(function(){
+                                            document.cookie='retired=ready; Path=/';
+                                        });
+                                        setTimeout(function(){document.cookie='late=bad; Path=/';},0);
+                                    }
+                                    if(document.cookie==='retired=ready'){
+                                        if(history.state!==17 || history.scrollRestoration!=='manual') throw Error('replacement lost state');
+                                        document.title='Retirement complete';
+                                    } else {
+                                        history.replaceState(17,'');
+                                        document.title='Original realm';
+                                    }
+                                "#,
                                 "/history-push-startup" => "var historyRuns=1,historyStart=history.length;history.pushState('first','','?p=1#first');history.replaceState('replaced','','?p=2#second');history.pushState('third','','?p=3#third');if(history.length!==historyStart+2||history.state!=='third'||location.search!=='?p=3'||document.URL!==location.href)throw Error('startup ordered pushes');",
                                 "/history-startup" => "if(history.state!==null)throw Error('initial entry');history.replaceState('startup','','/history-startup-clean?keep=2#ready');if(history.state!=='startup'||document.URL!==location.origin+'/history-startup-clean?keep=2#ready')throw Error('startup History');var startupMarker=61;",
                                 path if path.starts_with("/history-length") => "var startupHistoryLength=history.length;history.replaceState(null,'');if(history.length!==startupHistoryLength)throw Error('replacement count');Promise.resolve().then(function(){if(history.length!==startupHistoryLength)throw Error('microtask count');document.title='History count ready';});",
@@ -94,7 +122,7 @@ impl Site {
                             };
                             let denied = matches!(path.as_str(), "/blocked" | "/meta" | "/redirect" | "/disabled");
                             let window_check = if denied { "if(loads||errors!==1||windows!==1||!img.complete||img.naturalWidth)throw Error('resource denial');document.title+='-window-'+windows;" } else { "" };
-                            format!(r#"<html><head><title>Waiting</title>{base}</head><body><img id=picture src='{source}'>{meta}{history_content}<script>
+                            format!(r#"<html><head><title>Waiting</title>{base}</head><body{body_handler}><img id=picture src='{source}'>{meta}{history_content}<script>
 var img=document.getElementById('picture'),loads=0,errors=0,windows=0,order='';
 img.onload=function(event){{if(!(this instanceof HTMLImageElement)||!(this instanceof Image)||this!==img||event.target!==img||event.type!=='load'||!img.complete||!img.naturalWidth)throw Error('image completion');loads++;order+='L';document.title='loaded-'+loads;}};
 img.onerror=function(event){{if(!(event.target instanceof HTMLImageElement)||this!==img||event.target!==img||!img.complete||img.naturalWidth!==0)throw Error('broken image');errors++;order+='E';document.title='error-'+errors;}};
@@ -950,6 +978,52 @@ fn native_history_reload_reconciles_stale_viewport_mode_before_and_after_loader_
         assert_eq!(app.history_controls().scroll_restoration(), mode);
         assert_eq!(app.scroll, expected);
         assert_eq!(app.native_page_frame().unwrap().scroll, expected);
+    }
+}
+
+#[test]
+fn history_replacement_retires_only_the_admitted_outgoing_realm() {
+    use crate::app::page_worker::PageWorkers;
+    use crate::app::session::{Limits, Session};
+
+    for native in [false, true] {
+        let site = Site::new();
+        let mut app = App::new();
+        if native {
+            let mut session = Session::adopt(Box::new(App::new()), Limits::default()).map_err(|(_, err)| err).unwrap();
+            let window = session.window_ids().next().unwrap();
+            let tab = session.active(window).unwrap().unwrap();
+            app.attach_native_page_owner(tab, PageWorkers::new(1).unwrap());
+        }
+        let location = site.location("/history-retire");
+        let url = location.url.as_ref().unwrap();
+        app.resize(640, 480);
+        app.navigate_location(location.clone(), true);
+        let settled = |app: &App| !app.is_loading() && !app.native_page_busy();
+        wait(&mut app, |app| settled(app) && app.document.title == "Original realm");
+        let original = app.script_epoch;
+        app.navigate_location(site.location("/history-length-failure"), false);
+        wait(&mut app, |app| settled(app) && app.failed);
+        assert_eq!(app.script_epoch, original);
+        assert_eq!(app.document.title, "Original realm");
+        assert_eq!(app.cookies.document(url), "", "refused loader retired the old realm");
+
+        app.set_scroll(175);
+        if native {
+            wait(&mut app, |app| settled(app) && app.native_page_frame().is_some_and(|frame| frame.scroll == 175));
+        }
+        app.reload();
+        wait(&mut app, |app| settled(app) && app.script_epoch != original);
+        assert_eq!(app.document.title, "Retirement complete");
+        assert_eq!(app.location, location);
+        assert_eq!(app.scroll, 0, "retiring handler's manual mode did not reach reload");
+        assert_eq!(app.cookies.document(url), "retired=ready");
+        for _ in 0..4 {
+            app.poll_script_timer();
+            app.poll_load();
+        }
+        assert_eq!(app.cookies.document(url), "retired=ready");
+        assert!(!site.requested("/fresh"));
     }
 }
 

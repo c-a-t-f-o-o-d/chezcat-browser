@@ -2,7 +2,7 @@ use super::{App, Command, Refusal, Ticket};
 use crate::app::page_worker_history::{Navigation, PendingNavigation};
 use crate::app::NavigationKind;
 use crate::loader::{Loaded, Poll};
-use crate::session_history::TraversalView;
+use crate::session_history::{ScrollRestoration, TraversalView};
 
 #[derive(Clone, Copy)]
 enum Stage { Begin, Starting(Ticket), Selected(PendingNavigation), Admitting(Ticket) }
@@ -190,10 +190,13 @@ impl App {
         self.error(error);
     }
 
-    pub(super) fn commit_admitted_native_page(&mut self, ticket: Ticket) {
+    pub(super) fn commit_admitted_native_page(&mut self, ticket: Ticket, reload_mode: Option<ScrollRestoration>) {
         if !self.native_navigation_ticket(ticket) { return }
         self.clear_native_recovery();
         let mut next = self.native_page.navigation.take().unwrap();
+        if let (NavigationKind::Reload { mode, .. }, Some(terminal_mode)) = (&mut next.kind, reload_mode) {
+            *mode = terminal_mode;
+        }
         let successor=next.successor.take();
         let newer_address=self.pending.as_ref().filter(|p|Some(p.id)!=next.network_request)
             .map(|p|p.location.display());

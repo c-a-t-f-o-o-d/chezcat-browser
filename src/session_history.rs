@@ -299,11 +299,20 @@ pub(crate) struct Change {
     payload: usize,
     movement: usize,
     prior_scroll: Option<(usize, i32)>,
+    prior_mode: Option<ScrollRestoration>,
 }
 impl Change {
     pub(crate) fn movement_bytes(&self) -> usize {
         self.movement
     }
+    pub(crate) fn preserve_retiring_mode(mut self, mode: ScrollRestoration, reload: bool) -> Self {
+        self.prior_mode = Some(mode);
+        if reload {
+            self.entry.scroll_restoration = mode;
+        }
+        self
+    }
+
     pub(crate) fn preserve_scroll(mut self, index: usize, scroll: i32) -> Self {
         self.prior_scroll = Some((index, scroll));
         self
@@ -497,6 +506,7 @@ impl Stack {
             payload,
             movement,
             prior_scroll: None,
+            prior_mode: None,
         })
     }
     pub(crate) fn commit(&mut self, mut change: Change) -> Result<(), String> {
@@ -511,6 +521,9 @@ impl Stack {
             if let Some(entry) = self.entries.get_mut(index) {
                 entry.scroll = scroll;
             }
+        }
+        if let Some(mode) = change.prior_mode {
+            self.entries[self.index].scroll_restoration = mode;
         }
         self.entries.truncate(change.keep);
         if change.replace {
