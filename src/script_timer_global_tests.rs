@@ -606,7 +606,7 @@ fn window_timer_ownership_and_conversion_failures_precede_queue_mutation() {
 var effects=0, caught=0, callback=function(){document.title='original ran';};
 var saved=setTimeout(callback,0);
 var value={valueOf:function(){effects++;return saved;}};
-var iframe=document.createElement('iframe');document.body.appendChild(iframe);
+var iframe=document.createElement('iframe');iframe.hidden=true;document.body.appendChild(iframe);
 var child=iframe.contentWindow;
 for(var receiver of [{},1,document,child]){
     for(var method of [setTimeout,setInterval,clearTimeout,clearInterval]){
