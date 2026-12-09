@@ -236,13 +236,13 @@ fn page_worker_routes_a_dynamic_script_to_its_requesting_document() {
     )));
     assert!(matches!(next(&mut worker, &wake).completion, Completion::Installed(Some(Outcome { errors: 0, .. }))));
     submit(&mut worker, Command::CollectRequests(installed.origin));
-    let Completion::Requests(Some(mut requests)) = next(&mut worker, &wake).completion else { panic!("Expected a request batch") };
+    let Completion::Requests(Some(mut requests), _) = next(&mut worker, &wake).completion else { panic!("Expected a request batch") };
     assert_eq!(requests.scripts.len(), 1);
     let request = requests.scripts.pop_front().unwrap();
     assert_eq!(request.target.display(), "https://example.test/later.js");
     assert!(request.error.is_none());
     submit(&mut worker, Command::CollectRequests(installed.origin));
-    assert!(matches!(next(&mut worker, &wake).completion, Completion::Requests(Some(batch)) if batch.scripts.is_empty()));
+    assert!(matches!(next(&mut worker, &wake).completion, Completion::Requests(Some(batch), _) if batch.scripts.is_empty()));
     let delivery = || Command::DynamicScript {
         origin: installed.origin,
         request: request.clone(),
@@ -283,7 +283,7 @@ window.addEventListener('load',function(){document.title=trace+' window';});
 "#)));
     assert!(matches!(next(&mut worker, &wake).completion, Completion::Installed(Some(Outcome { errors: 0, .. }))));
     submit(&mut worker, Command::CollectRequests(installed.origin));
-    let Completion::Requests(Some(requests)) = next(&mut worker, &wake).completion else { panic!("Expected a request batch") };
+    let Completion::Requests(Some(requests), _) = next(&mut worker, &wake).completion else { panic!("Expected a request batch") };
     assert_eq!(requests.scripts.len(), 2);
     deliver_content_ready(&mut worker, &wake, installed.origin);
     submit(&mut worker, Command::FinishLoading(installed.origin));
@@ -337,7 +337,7 @@ window.addEventListener('load',function(){document.title=trace+' window';});
 "#)));
     assert!(matches!(next(&mut worker, &wake).completion, Completion::Installed(Some(Outcome { errors: 0, .. }))));
     submit(&mut worker, Command::CollectRequests(installed.origin));
-    let Completion::Requests(Some(requests)) = next(&mut worker, &wake).completion else { panic!("Expected a request batch") };
+    let Completion::Requests(Some(requests), _) = next(&mut worker, &wake).completion else { panic!("Expected a request batch") };
     assert_eq!(requests.scripts.len(), 2);
     deliver_content_ready(&mut worker, &wake, installed.origin);
     submit(&mut worker, Command::FinishLoading(installed.origin));
@@ -451,7 +451,7 @@ window.addEventListener('pageshow',function(event){
             InspectorCommand::Evaluate("location.assign('/after-stop');".into())));
         next(&mut worker, &wake);
         submit(&mut worker, Command::CollectRequests(resume.origin));
-        let Completion::Requests(Some(requests)) = next(&mut worker, &wake).completion else { panic!("Expected a request batch") };
+        let Completion::Requests(Some(requests), _) = next(&mut worker, &wake).completion else { panic!("Expected a request batch") };
         let navigation = requests.navigation.expect("Expected unactivated navigation after Stop");
         assert_eq!(navigation.target.display(), "https://example.test/after-stop");
         assert!(!navigation.replace);
