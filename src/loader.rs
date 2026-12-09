@@ -138,7 +138,7 @@ fn script_storage_after_parser_failures(doc: &Document, limit: usize) -> usize {
     limit.saturating_sub(doc.parser_script_failures.capacity().saturating_mul(PARSER_SCRIPT_FAILURE_SLOT))
 }
 
-fn retain_parser_script_failure(loaded: &mut Loaded, node: usize, script_payload: usize, limit: usize) -> Result<(), String> {
+fn retain_parser_script_failure(loaded: &mut Loaded, failure: html::ParserScriptFailure, script_payload: usize, limit: usize) -> Result<(), String> {
     let failures = &mut loaded.document.parser_script_failures;
     let before = failures.capacity();
     if failures.len() == before {
@@ -157,7 +157,7 @@ fn retain_parser_script_failure(loaded: &mut Loaded, node: usize, script_payload
         next.append(failures);
         *failures = next;
     }
-    failures.push(html::ParserScriptFailure { node, before_source: loaded.scripts.len() });
+    failures.push(failure);
     Ok(())
 }
 
@@ -1403,7 +1403,7 @@ fn load_critical_resources(
         let mut attempted_key = None;
         let mut stylesheet_hops = Vec::new();
         let mut was_reused = false;
-        let mut external_script_attempt = false;
+        let mut parser_script_failure = None;
         let trace_address = reference
             .and_then(|target| navigation::resolve(target, &loaded.base).ok())
             .and_then(|location| location.url)
@@ -1437,6 +1437,9 @@ fn load_critical_resources(
                 check_classic_script_event(&loaded.document, node)?;
             }
             if target.trim().is_empty() {
+                if kind == "SCRIPT" && target.is_empty() {
+                    parser_script_failure = Some(html::ParserScriptFailureDelivery::PreparationTask);
+                }
                 return Err("Empty resource reference.".to_owned());
             }
             if kind == "CSS" {
@@ -1463,7 +1466,17 @@ fn load_critical_resources(
                     return Err("Stylesheet document byte allowance is full.".to_owned());
                 }
             }
-            let resolved = navigation::resolve(target, &loaded.base)?;
+            let resolved = match navigation::resolve(target, &loaded.base) {
+                Ok(resolved) => resolved,
+                Err(error) => {
+                    // A network base uses URL parsing only. The local resolver
+                    // also checks filesystem authority and existence.
+                    if kind == "SCRIPT" && loaded.base.url.is_some() {
+                        parser_script_failure = Some(html::ParserScriptFailureDelivery::PreparationTask);
+                    }
+                    return Err(error);
+                }
+            };
             let same_origin_only = loaded.document.attr(node, "crossorigin").is_some();
             if kind == "SCRIPT" && same_origin_only {
                 let origin = loaded.location.url.as_ref()
@@ -1572,7 +1585,9 @@ fn load_critical_resources(
                     }
                 };
                 let response = if kind == "SCRIPT" {
-                    external_script_attempt = true;
+                    parser_script_failure = Some(html::ParserScriptFailureDelivery::Acquisition {
+                        before_source: loaded.scripts.len(),
+                    });
                     let wire_limit = limit.min(remaining);
                     pool.fetch_classic_script(url, wire_limit, wire_limit,
                         origin, mode, same_origin_only, &guard)?
@@ -1644,7 +1659,11 @@ fn load_critical_resources(
                 } else {
                     capacity.source_bytes
                 };
-                external_script_attempt = kind == "SCRIPT";
+                if kind == "SCRIPT" {
+                    parser_script_failure = Some(html::ParserScriptFailureDelivery::Acquisition {
+                        before_source: loaded.scripts.len(),
+                    });
+                }
                 (
                     navigation::read_limited(path, limit)?,
                     String::new(),
@@ -1671,10 +1690,11 @@ fn load_critical_resources(
                 ))
             }
         })();
-        if external_script_attempt && loaded.document.nodes[node].namespace == html::Namespace::Html {
-            if let Err(reason) = &mut result {
+        if loaded.document.nodes[node].namespace == html::Namespace::Html {
+            if let (Some(delivery), Err(reason)) = (parser_script_failure, &mut result) {
                 check_cancel(cancel)?;
-                if let Err(error) = retain_parser_script_failure(loaded, node, script_payload, capacity.script_storage_bytes) {
+                let failure = html::ParserScriptFailure { node, delivery };
+                if let Err(error) = retain_parser_script_failure(loaded, failure, script_payload, capacity.script_storage_bytes) {
                     reason.push(' ');
                     reason.push_str(&error);
                 }
@@ -3216,6 +3236,20 @@ mod tests {
         assert_eq!(loaded.skipped, 160);
         assert_eq!(loaded.events.iter().filter(|event| event.starts_with("SCRIPT ")).count(), 128);
         assert!(loaded.events.iter().any(|event| event.contains("Parser script result storage exhausted.")));
+    }
+
+    #[test]
+    fn classic_script_empty_local_reference_is_separate_from_local_resolution_refusal() {
+        let folder = Folder::new();
+        let page = folder.page(r#"<script id="empty" src=""></script><script src="missing.js"></script>"#);
+        let loaded = local_with_options(&page, LoadOptions::default()).unwrap();
+        let [failure] = loaded.document.parser_script_failures.as_slice() else {
+            panic!("Only the empty reference can produce a local preparation task");
+        };
+        assert_eq!(loaded.document.attr(failure.node, "id"), Some("empty"));
+        assert!(matches!(failure.delivery, html::ParserScriptFailureDelivery::PreparationTask));
+        assert!(loaded.scripts.is_empty());
+        assert_eq!(loaded.skipped, 2);
     }
 
     #[test]

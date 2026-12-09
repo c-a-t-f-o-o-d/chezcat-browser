@@ -655,6 +655,7 @@ struct State {
     ready: &'static str,
     startup_complete: bool,
     content_ready_due: Option<Instant>,
+    parser_preparation_errors: std::vec::IntoIter<crate::html::ParserScriptFailure>,
     current_script: Option<usize>,
     // readyState becomes complete BEFORE the load callbacks/checkpoints.
     document_complete: bool,
@@ -768,6 +769,7 @@ impl State {
             ready: "loading",
             startup_complete: false,
             content_ready_due: None,
+            parser_preparation_errors: Default::default(),
             current_script: None,
             background_pending: false,
             background_tracking: false,
@@ -1583,7 +1585,7 @@ impl Page {
         }
         let now = Instant::now();
         if self.state.content_ready_due.is_some_and(|due| due <= now) {
-            return Some(self.dispatch_content_ready(doc, forms));
+            return Some(self.dispatch_next_startup_event(doc, forms));
         }
         if self.state.ready == "interactive" && self.state.load_retry.is_some_and(|due| due <= now) {
             return Some(self.finish_loading(doc, forms));
@@ -1607,7 +1609,7 @@ impl Page {
             return None;
         }
         if self.state.content_ready_due.is_some_and(|due| due <= now) {
-            return Some(self.dispatch_content_ready(doc, forms));
+            return Some(self.dispatch_next_startup_event(doc, forms));
         }
         if self.state.dynamic.ordered_retry.is_some_and(|due| due <= now) {
             return Some(self.drain_ordered_scripts(doc, forms));
@@ -2065,14 +2067,20 @@ impl Page {
         let mut startup_host = 0usize;
         // Capture the loader-admitted order before any script can change the
         // DOM attributes of a later source.
-        let sequence = match self.startup_sequence(doc, sources) {
-            Ok(sequence) => sequence,
+        let (sequence, mut preparation_errors) = match self.startup_sequence(doc, sources) {
+            Ok(startup) => startup,
             Err(error) => {
                 self.state.error("JavaScript startup", &error);
                 return Outcome { errors: self.state.errors, ..Outcome::default() };
             }
         };
-        for step in sequence {
+        let inline_errors = if matches!(delivery, StartupDelivery::NativeWorker) {
+            Vec::new()
+        } else {
+            std::mem::take(&mut preparation_errors)
+        };
+        let inline_error_steps = inline_errors.into_iter().map(|failure| StartupStep::ExternalError(failure.node));
+        for step in sequence.into_iter().chain(inline_error_steps) {
             if self.execution_interrupted() {
                 return Outcome::default();
             }
@@ -2135,7 +2143,10 @@ impl Page {
             self.state.ready = "interactive";
         }
         match delivery {
-            StartupDelivery::NativeWorker => self.state.content_ready_due = Some(Instant::now()),
+            StartupDelivery::NativeWorker => {
+                self.state.parser_preparation_errors = preparation_errors.into_iter();
+                self.state.content_ready_due = Some(Instant::now());
+            }
             StartupDelivery::AwaitResources | StartupDelivery::Immediate => {
                 self.begin_job();
                 self.dispatch_to(doc, forms, DOCUMENT, "DOMContentLoaded", false, true);
@@ -2157,19 +2168,29 @@ impl Page {
         }
     }
 
-    fn dispatch_content_ready(&mut self, doc: &mut Document, forms: &mut Forms) -> Outcome {
+    fn dispatch_parser_preparation_error(&mut self, doc: &mut Document, forms: &mut Forms, node: usize) {
+        self.begin_job();
+        self.dispatch_to(doc, forms, node_handle(node), "error", false, false);
+    }
+
+    fn dispatch_next_startup_event(&mut self, doc: &mut Document, forms: &mut Forms) -> Outcome {
         if self.state.retiring || self.execution_interrupted() {
             return Outcome::default();
         }
+        let before = self.state.errors;
         // Admit exactly once. If the turn is interrupted after admission,
         // subsequent work can finish loading without replaying this event.
-        self.state.content_ready_due = None;
-        self.state.startup_complete = true;
-        self.begin_job();
-        let before = self.state.errors;
-        self.dispatch_to(doc, forms, DOCUMENT, "DOMContentLoaded", false, true);
-        if self.state.dynamic.load_ready {
-            self.state.load_retry = Some(Instant::now());
+        if let Some(failure) = self.state.parser_preparation_errors.next() {
+            self.dispatch_parser_preparation_error(doc, forms, failure.node);
+        } else {
+            self.state.parser_preparation_errors = Default::default();
+            self.state.content_ready_due = None;
+            self.state.startup_complete = true;
+            self.begin_job();
+            self.dispatch_to(doc, forms, DOCUMENT, "DOMContentLoaded", false, true);
+            if self.state.dynamic.load_ready {
+                self.state.load_retry = Some(Instant::now());
+            }
         }
         Outcome {
             prevented: false,
@@ -2182,13 +2203,14 @@ impl Page {
         self.state.execution_interrupt.as_ref().is_some_and(|signal| signal.is_cancelled())
     }
 
-    fn startup_sequence(&mut self, doc: &mut Document, sources: &[Script]) -> Result<Vec<StartupStep>, String> {
-        let failures = std::mem::take(&mut doc.parser_script_failures);
+    fn startup_sequence(&mut self, doc: &mut Document, sources: &[Script]) -> Result<(Vec<StartupStep>, Vec<crate::html::ParserScriptFailure>), String> {
+        use crate::html::ParserScriptFailureDelivery::{Acquisition, PreparationTask};
+        let mut failures = std::mem::take(&mut doc.parser_script_failures);
         let count = sources.len().checked_add(failures.len()).and_then(|count| count.checked_add(1))
             .ok_or("Classic startup sequence size overflow.")?;
         let bytes = count.checked_mul(std::mem::size_of::<StartupStep>())
             .ok_or("Classic startup sequence backing overflow.")?;
-        self.state.work(count.saturating_mul(2))?;
+        self.state.work(count.saturating_mul(2).saturating_add(failures.len()))?;
         self.state.copies(bytes)?;
         let mut sequence = Vec::new();
         sequence.try_reserve_exact(count).map_err(|_| "Could not reserve the classic startup sequence.")?;
@@ -2199,11 +2221,14 @@ impl Page {
                 && doc.attr(node, "async").is_none()
         };
         for after_parse in [false, true] {
-            let mut pending = failures.iter().peekable();
+            let mut pending = failures.iter().filter_map(|failure| match failure.delivery {
+                Acquisition { before_source } => Some((failure.node, before_source)),
+                PreparationTask => None,
+            }).peekable();
             for index in 0..=sources.len() {
-                while let Some(failure) = pending.next_if(|failure| failure.before_source == index) {
-                    if deferred(failure.node) == after_parse {
-                        sequence.push(StartupStep::ExternalError(failure.node));
+                while let Some((node, _)) = pending.next_if(|(_, before_source)| *before_source == index) {
+                    if deferred(node) == after_parse {
+                        sequence.push(StartupStep::ExternalError(node));
                     }
                 }
                 if let Some(source) = sources.get(index).filter(|source| deferred(source.node) == after_parse) {
@@ -2217,7 +2242,8 @@ impl Page {
                 sequence.push(StartupStep::Interactive);
             }
         }
-        Ok(sequence)
+        failures.retain(|failure| matches!(failure.delivery, PreparationTask));
+        Ok((sequence, failures))
     }
 
     fn update_readiness(&mut self, doc: &mut Document, forms: &mut Forms, ready: &'static str) {
@@ -10202,6 +10228,54 @@ mod tests {
             assert_eq!(doc.title, if stop { "Waiting" } else { "Waiting content" });
             assert_eq!(page.state.startup_complete, !stop);
             assert!(page.interrupted_task_deadline().is_none());
+        }
+    }
+
+    #[test]
+    fn native_parser_preparation_errors_keep_only_the_unadmitted_tail_on_interruption() {
+        use crate::html::{ParserScriptFailure, ParserScriptFailureDelivery};
+        use crate::javascript::ExecutionInterrupt;
+        use std::sync::{Arc, atomic::{AtomicU64, Ordering}};
+
+        for stop in [false, true] {
+            let mut doc = html::parse("<title>waiting</title><script id=a></script><script id=b></script>");
+            doc.scripting_enabled = true;
+            for id in ["a", "b"] {
+                let node = (0..doc.nodes.len()).find(|&node| doc.attr(node, "id") == Some(id)).unwrap();
+                doc.parser_script_failures.push(ParserScriptFailure {
+                    node,
+                    delivery: ParserScriptFailureDelivery::PreparationTask,
+                });
+            }
+            let mut forms = Forms::new(&doc);
+            let mut page = Page::new();
+            let lifetime = ExecutionInterrupt::new();
+            let interrupted = Arc::new(AtomicU64::new(0));
+            page.set_execution_interrupt(lifetime.for_turn(&interrupted, 1));
+            let source = Script { node: 0, label: "inline".into(), source: r#"
+                window.addEventListener('error',function(event){
+                    document.title+=' '+event.target.id;
+                    queueMicrotask(function(){document.title+=' micro';});
+                },true);
+                document.addEventListener('DOMContentLoaded',function(){document.title+=' content';});
+            "#.into() };
+            page.start_native_page(&mut doc, &mut forms, &[source], &crate::csp::PolicySet::default());
+            page.poll_native_startup(&mut doc, &mut forms).unwrap();
+            assert_eq!(doc.title, "waiting a micro");
+            assert!(page.native_startup_task_pending());
+
+            interrupted.store(1, Ordering::Release);
+            page.poll_native_startup(&mut doc, &mut forms).unwrap();
+            assert_eq!(doc.title, "waiting a micro");
+            if stop { page.clear_host_requests(); }
+            page.set_execution_interrupt(lifetime.for_turn(&interrupted, 2));
+            if !stop {
+                page.poll_native_startup(&mut doc, &mut forms).unwrap();
+                assert_eq!(doc.title, "waiting a micro b micro");
+                page.poll_native_startup(&mut doc, &mut forms).unwrap();
+            }
+            assert!(page.poll_native_startup(&mut doc, &mut forms).is_none());
+            assert_eq!(doc.title, if stop { "waiting a micro" } else { "waiting a micro b micro content" });
         }
     }
 
