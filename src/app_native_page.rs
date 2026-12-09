@@ -374,7 +374,6 @@ impl App {
         if let Some(view) = view {
             if view.ticket.origin.document == self.script_epoch && view.value.page.revision == self.native_page.revision {
                 if let Some(history) = view.value.history { self.observe_worker_history(view.ticket.origin, history); }
-                self.native_page.next_timer = view.next_timer.map(|deadline| (view.ticket.origin, deadline));
                 self.document.title.clone_from(&view.value.page.title);
                 self.native_page.display_area = Some((self.view, self.content_top(), self.content_bottom()));
                 self.native_page.frame = Some((view.ticket, view.value.page));
@@ -395,6 +394,12 @@ impl App {
                 changed = true;
                 if self.native_page.collection == Some(event.ticket) { self.native_page.collection = None; }
                 if self.native_page.timer == Some(event.ticket) { self.native_page.timer = None; }
+                let owner = event.ticket.origin;
+                if owner.document == self.script_epoch && self.native_page_origin() == Some(owner) {
+                    if let Some(deadline) = event.timer_update {
+                        self.native_page.next_timer = deadline.map(|deadline| (owner, deadline));
+                    }
+                }
                 if let Some(error) = event.presentation_error { self.error(error); }
                 match event.completion {
                     Completion::Media(result) => {
