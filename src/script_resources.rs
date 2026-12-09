@@ -124,9 +124,9 @@ impl Page {
     pub(crate) fn take_browser_requests(&mut self) -> BrowserRequests {
         let navigation = self.take_navigation();
         let history_delta = if navigation.is_none() { self.take_history_traversal() } else { None };
-        // An inline traversal can pause on confirmation while its Page stays
-        // alive. Keep unsubmitted script leases with that Page until it resumes.
-        let scripts = if history_delta.is_some() {
+        // Navigation may be declined or fail while this Page remains alive.
+        // Keep unsubmitted script leases with it until navigation resolves.
+        let scripts = if navigation.is_some() || history_delta.is_some() {
             ScriptBatch::empty(self.state.dynamic.pending.used.clone())
         } else {
             self.take_dynamic_scripts()

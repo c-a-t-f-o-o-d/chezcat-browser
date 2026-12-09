@@ -290,6 +290,8 @@ impl Peer {
                         ("text/html", PARSER_BAD_SOURCES.as_bytes().to_vec())
                     } else if path == "/parser-async" {
                         ("text/html", PARSER_ASYNC.as_bytes().to_vec())
+                    } else if path == "/parser-async-refusal" {
+                        ("text/html", PARSER_ASYNC.replace("var log=", "location.href='/unfetched-navigation';var log=").into_bytes())
                     } else if path == "/async-deferred.js" {
                         ("text/javascript", b"record('defer-'+document.readyState);".to_vec())
                     } else if path == "/async-held.js" {
@@ -547,6 +549,29 @@ fn parser_async_completion_is_retired_with_the_stopped_native_document() {
     let requests = peer.requests.lock().unwrap();
     let paths: Vec<_> = requests.iter().map(|(_, path)| path.as_str()).collect();
     assert_eq!(paths, ["/parser-async", "/async-deferred.js", "/async-held.js", "/fresh"]);
+}
+
+#[test]
+fn parser_async_requests_stay_with_the_document_when_startup_navigation_is_refused() {
+    let peer = Peer::new();
+    let mut session = crate::app::session::Session::adopt(
+        Box::new(App::new()), crate::app::session::Limits::default(),
+    ).map_err(|(_, error)| error).unwrap();
+    let window = session.window_ids().next().unwrap();
+    let tab = session.active(window).unwrap().unwrap();
+    session.with_tab(tab, |app| {
+        app.script_navigation_count = 8;
+        app.script_navigation_since = Instant::now();
+        peer.release();
+        app.open_address(&peer.url("/parser-async-refusal"));
+        until(app, |app| !app.is_loading());
+        assert_eq!(app.script_navigation_count, 8);
+        assert!(app.title().contains("window-complete|"));
+        assert!(app.title().contains("micro-load|error|micro-error|"));
+    }).unwrap();
+    let requests = peer.requests.lock().unwrap();
+    let paths: Vec<_> = requests.iter().map(|(_, path)| path.as_str()).collect();
+    assert_eq!(paths, ["/parser-async-refusal", "/async-deferred.js", "/async-held.js", "/parser-missing.js"]);
 }
 
 #[test]

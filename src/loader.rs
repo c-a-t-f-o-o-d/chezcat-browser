@@ -147,52 +147,74 @@ pub(crate) struct ParserAsyncScripts {
 pub(crate) struct ParserAsyncNetwork {
     pub(crate) mode: http::FetchMode,
     pub(crate) started: Instant,
-    remaining: Arc<std::sync::atomic::AtomicUsize>,
+    allowance: Arc<NetworkAllowance>,
 }
 
 impl ParserAsyncNetwork {
-    pub(crate) fn reserve(&self, limit: usize) -> Result<NetworkReservation, String> {
-        if self.started.elapsed() > Duration::from_secs(45) {
-            return Err("Page resource time budget reached (45 seconds).".into());
+    pub(crate) fn reserve(&self, limit: usize, cancel: &AtomicBool) -> Result<NetworkReservation, String> {
+        self.allowance.reserve(limit, self.started, cancel)
+    }
+}
+
+#[derive(Debug, Default)]
+struct NetworkAllowance {
+    state: std::sync::Mutex<NetworkBalance>,
+    released: std::sync::Condvar,
+}
+
+#[derive(Debug, Default)]
+struct NetworkBalance {
+    unspent: usize,
+    reserved: usize,
+}
+
+impl NetworkAllowance {
+    fn reserve(self: &Arc<Self>, requested: usize, started: Instant, cancel: &AtomicBool) -> Result<NetworkReservation, String> {
+        let mut balance = self.state.lock().unwrap();
+        loop {
+            check_cancel(cancel)?;
+            let time_left = Duration::from_secs(45).saturating_sub(started.elapsed());
+            if time_left.is_zero() {
+                return Err("Page resource time budget reached (45 seconds).".into());
+            }
+            let limit = requested.min(balance.unspent);
+            if limit == 0 {
+                return Err("Page resource download budget is full (256 MiB).".into());
+            }
+            if limit <= balance.unspent - balance.reserved {
+                balance.reserved += limit;
+                return Ok(NetworkReservation { allowance: Some(self.clone()), limit, charged: 0 });
+            }
+            // The other background worker may still refund its unused bytes.
+            // Wake on release and still observe this request's independent stop.
+            balance = self.released.wait_timeout(balance, time_left.min(Duration::from_millis(100))).unwrap().0;
         }
-        NetworkReservation::new(Some(&self.remaining), limit)
     }
 }
 
 /// Reserve before each transfer so the image and async script workers cannot
 /// both spend the same remaining page allowance.
 pub(crate) struct NetworkReservation {
-    remaining: Option<Arc<std::sync::atomic::AtomicUsize>>,
+    allowance: Option<Arc<NetworkAllowance>>,
     limit: usize,
-    unused: usize,
+    charged: usize,
 }
 
 impl NetworkReservation {
-    fn new(remaining: Option<&Arc<std::sync::atomic::AtomicUsize>>, requested: usize) -> Result<Self, String> {
-        use std::sync::atomic::Ordering::Relaxed;
-        let limit = match remaining {
-            Some(remaining) => {
-                let before = remaining.fetch_update(Relaxed, Relaxed, |available| {
-                    (available > 0).then(|| available - available.min(requested))
-                }).map_err(|_| "Page resource download budget is full (256 MiB).")?;
-                before.min(requested)
-            }
-            None => requested,
-        };
-        Ok(Self { remaining: remaining.cloned(), limit, unused: limit })
-    }
-
     pub(crate) fn limit(&self) -> usize { self.limit }
 
     pub(crate) fn charge(&mut self, bytes: usize) {
-        self.unused = self.unused.saturating_sub(bytes);
+        self.charged = self.charged.saturating_add(bytes).min(self.limit);
     }
 }
 
 impl Drop for NetworkReservation {
     fn drop(&mut self) {
-        if let Some(remaining) = &self.remaining {
-            remaining.fetch_add(self.unused, std::sync::atomic::Ordering::Relaxed);
+        if let Some(allowance) = &self.allowance {
+            let mut balance = allowance.state.lock().unwrap();
+            balance.unspent -= self.charged;
+            balance.reserved -= self.limit;
+            allowance.released.notify_all();
         }
     }
 }
@@ -210,13 +232,12 @@ fn script_storage_after_parser_records(doc: &Document, limit: usize) -> usize {
 }
 
 fn retain_parser_async_node(loaded: &mut Loaded, node: usize, script_payload: usize, limit: usize, mode: http::FetchMode, started: Instant) -> Result<(), String> {
-    use std::sync::atomic::AtomicUsize;
     let used = limit - script_storage_after_parser_records(&loaded.document, limit);
     let used = used.saturating_add(script_payload)
         .saturating_add(loaded.scripts.capacity().saturating_mul(std::mem::size_of::<Script>()));
     let scripts = loaded.document.parser_async_scripts.get_or_insert_with(|| ParserAsyncScripts {
         nodes: Vec::new(),
-        network: Arc::new(ParserAsyncNetwork { mode, started, remaining: Arc::new(AtomicUsize::new(0)) }),
+        network: Arc::new(ParserAsyncNetwork { mode, started, allowance: Arc::new(NetworkAllowance::default()) }),
     });
     if scripts.nodes.len() == scripts.nodes.capacity() {
         let available = limit.saturating_sub(used);
@@ -1348,8 +1369,8 @@ fn load_request_progressively(
     let image_policy = loaded.csp.clone();
     let notice = loaded.notice.clone();
     if let Some(scripts) = loaded.document.parser_async_scripts.as_ref().filter(|scripts| !scripts.nodes.is_empty()) {
-        scripts.network.remaining.store(stats.remaining_bytes(), std::sync::atomic::Ordering::Relaxed);
-        stats.shared_network_remaining = Some(scripts.network.remaining.clone());
+        scripts.network.allowance.state.lock().unwrap().unspent = stats.remaining_bytes();
+        stats.shared_network_remaining = Some(scripts.network.allowance.clone());
     }
     loaded.skipped = stats.skipped;
     deliver(Delivery::Document(Box::new(loaded)))?;
@@ -1395,7 +1416,7 @@ struct LoadStats {
     resource_messages: usize,
     omitted_messages: usize,
     network_bytes: usize,
-    shared_network_remaining: Option<Arc<std::sync::atomic::AtomicUsize>>,
+    shared_network_remaining: Option<Arc<NetworkAllowance>>,
     attempts: usize,
     skipped: usize,
 }
@@ -1423,7 +1444,7 @@ impl LoadStats {
     }
     fn remaining_bytes(&self) -> usize {
         if let Some(remaining) = &self.shared_network_remaining {
-            return remaining.load(std::sync::atomic::Ordering::Relaxed);
+            return remaining.state.lock().unwrap().unspent;
         }
         (256 * 1024 * 1024usize).saturating_sub(self.network_bytes)
     }
@@ -2352,7 +2373,11 @@ fn load_images(
                         policy,
                     );
                     let per_image = (8 * 1024 * 1024).min(remaining);
-                    let mut reservation = NetworkReservation::new(stats.shared_network_remaining.as_ref(), urls.len() * per_image)?;
+                    let requested = urls.len() * per_image;
+                    let mut reservation = match &stats.shared_network_remaining {
+                        Some(allowance) => allowance.reserve(requested, stats.started, cancel)?,
+                        None => NetworkReservation { allowance: None, limit: requested, charged: 0 },
+                    };
                     let admitted = (reservation.limit() / per_image).max(1);
                     urls.truncate(admitted);
                     let per_image = per_image.min(reservation.limit());
@@ -3381,27 +3406,32 @@ mod tests {
 
     #[test]
     fn parser_async_and_image_transfers_share_a_bounded_resource_allowance() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        let remaining = Arc::new(AtomicUsize::new(20));
+        let allowance = Arc::new(NetworkAllowance::default());
+        allowance.state.lock().unwrap().unspent = 20;
         let network = ParserAsyncNetwork {
-            mode: http::FetchMode::FullReload, started: Instant::now(), remaining: remaining.clone(),
+            mode: http::FetchMode::FullReload, started: Instant::now(), allowance: allowance.clone(),
         };
-        let mut script = network.reserve(12).unwrap();
+        let cancel = AtomicBool::new(false);
+        let mut script = network.reserve(12, &cancel).unwrap();
         assert_eq!(script.limit(), 12);
-        {
-            let mut images = NetworkReservation::new(Some(&remaining), 16).unwrap();
-            assert_eq!(images.limit(), 8);
-            assert!(network.reserve(1).is_err());
-            images.charge(5);
-        }
-        assert_eq!(remaining.load(Ordering::Relaxed), 3);
-        script.charge(2);
-        drop(script);
-        assert_eq!(remaining.load(Ordering::Relaxed), 13);
+        let (ready, observed) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let mut images = allowance.reserve(16, network.started, &cancel).unwrap();
+                ready.send(images.limit()).unwrap();
+                images.charge(5);
+            });
+            assert!(observed.recv_timeout(Duration::from_millis(50)).is_err());
+            script.charge(2);
+            drop(script);
+            assert_eq!(observed.recv_timeout(Duration::from_secs(2)).unwrap(), 16);
+        });
+        assert_eq!(allowance.state.lock().unwrap().unspent, 13);
         let expired = ParserAsyncNetwork {
-            mode: network.mode, started: Instant::now() - Duration::from_secs(46), remaining,
+            mode: network.mode, started: Instant::now() - Duration::from_secs(46), allowance,
         };
-        assert!(expired.reserve(1).is_err());
+        assert!(expired.reserve(1, &cancel).is_err());
+        assert!(network.reserve(1, &AtomicBool::new(true)).is_err());
     }
 
     #[test]

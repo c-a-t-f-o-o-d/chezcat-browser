@@ -327,7 +327,7 @@ fn fetch(
         .with_cookie_session(cookies, Some(origin.clone()))
         .with_network_trace(job.network.clone());
     let document_limit = crate::javascript::limits::BROWSER_CAPACITIES.source_bytes;
-    let mut reservation = job.request.parser_network.as_ref().map(|network| network.reserve(document_limit)).transpose()?;
+    let mut reservation = job.request.parser_network.as_ref().map(|network| network.reserve(document_limit, &job.cancel)).transpose()?;
     let wire_limit = reservation.as_ref().map_or(document_limit, loader::NetworkReservation::limit);
     let mode = job.request.parser_network.as_ref().map_or(crate::http::FetchMode::Normal, |network| network.mode);
     let response = pool.fetch_classic_script(
@@ -468,6 +468,9 @@ impl App {
         }
         if let Some(report)=validation_report{self.apply_validation_report(report);}
         if let Some(request) = navigation {
+            // The current document kept its queued scripts when it published
+            // navigation. Collect them again if that document remains active.
+            self.collect_native_page_effects();
             if self.admit_script_navigation() {
                 let fragment_only = !request.reload
                     && request.form_policy.is_none()
