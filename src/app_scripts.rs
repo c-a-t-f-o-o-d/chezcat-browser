@@ -1,6 +1,6 @@
 //! App-owned execution of document requests. JavaScript never holds a network
-//! socket or destroys its own realm. One cancelable worker fetches bounded
-//! external classic scripts; completions return to the normal App thread.
+//! socket or destroys its own realm. Background workers fetch bounded classic
+//! scripts; the App returns results to the issuing document.
 
 use super::*;
 use crate::scripting::DynamicScript;
@@ -31,7 +31,7 @@ struct Shared {
     queue: VecDeque<Job>,
     completed: VecDeque<Completion>,
     payload_used:Arc<AtomicUsize>,
-    active: Option<Arc<AtomicBool>>,
+    active: [Option<Arc<AtomicBool>>; loader::BACKGROUND_FETCH_PARALLELISM],
     stopping: bool,
     wake: loader::Wake,
 }
@@ -87,54 +87,88 @@ impl Worker {
                 queue: VecDeque::new(),
                 completed: VecDeque::new(),
                 payload_used:Arc::new(AtomicUsize::new(0)),
-                active: None,
+                active: Default::default(),
                 stopping: false,
                 wake,
             }),
             Condvar::new(),
         ));
-        let shared = state.clone();
-        std::thread::Builder::new()
-            .name("script-loader".into())
-            .spawn(move || loop {
-                let (job, source_limit) = {
-                    let mut guard = shared.0.lock().unwrap();
-                    while guard.queue.is_empty() && !guard.stopping {
-                        guard = shared.1.wait(guard).unwrap();
-                    }
-                    if guard.stopping {
-                        return;
-                    }
-                    let job = guard.queue.pop_front().unwrap();
-                    guard.active = Some(job.cancel.clone());
-                    let remaining=job.request.storage_limit.saturating_sub(worker_storage(&guard));
-                    let source_limit = job.request.source_limit.min(remaining);
-                    (job, source_limit)
-                };
-                let mut events = Vec::new();
-                let result = fetch(&job, source_limit, &trust, cookies.clone(), &mut events);
-                let wake = {
-                    let mut guard = shared.0.lock().unwrap();
-                    guard.active = None;
-                    if guard.stopping {
-                        return;
-                    }
-                    if !job.cancel.load(Ordering::Relaxed) {
-                        let limit=job.request.storage_limit;
-                        guard.complete(Completion {
-                            epoch: job.epoch,
-                            request: job.request,
-                            result:result.map_err(ScriptFailure::Message),
-                            events,
-                            _storage:None,
-                        }, limit);
-                    }
-                    guard.wake.clone()
-                };
-                wake();
-            })
-            .map_err(|error| format!("Cannot start script loader: {error}"))?;
+        for slot in 0..loader::BACKGROUND_FETCH_PARALLELISM {
+            let shared = state.clone();
+            let trust = trust.clone();
+            let cookies = cookies.clone();
+            let worker = std::thread::Builder::new()
+                .name(format!("script-loader-{slot}"))
+                .spawn(move || Self::load(shared, slot, &trust, &cookies));
+            if let Err(error) = worker {
+                if slot == 0 {
+                    return Err(format!("Cannot start script loader: {error}"));
+                }
+                // A previously spawned worker can still service this queue.
+                break;
+            }
+        }
         Ok(Self { state })
+    }
+
+    fn load(
+        shared: Arc<(Mutex<Shared>, Condvar)>,
+        slot: usize,
+        trust: &crate::trust::Store,
+        cookies: &Arc<crate::cookies::Session>,
+    ) {
+        loop {
+            let (job, source_limit, reservation) = {
+                let mut guard = shared.0.lock().unwrap();
+                loop {
+                    if guard.stopping { return; }
+                    if let Some(next) = guard.queue.front() {
+                        let storage_limit = next.request.storage_limit;
+                        let desired = next.request.source_limit;
+                        let available = storage_limit.saturating_sub(worker_storage(&guard));
+                        // Let another active decode release its reservation before
+                        // reducing the allowance of an already queued script.
+                        if available >= desired || guard.active.iter().all(Option::is_none) {
+                            let limit = available.min(desired);
+                            let metadata = guard.queue.capacity() * std::mem::size_of::<Job>()
+                                + guard.completed.capacity() * std::mem::size_of::<Completion>();
+                            let used = guard.payload_used.clone();
+                            let reservation = if limit == 0 {
+                                Lease::empty(used)
+                            } else {
+                                Lease::new(used, limit, storage_limit - metadata)
+                                    .expect("Active script source allowance is available under the worker lock")
+                            };
+                            let job = guard.queue.pop_front().unwrap();
+                            guard.active[slot] = Some(job.cancel.clone());
+                            break (job, limit, reservation);
+                        }
+                    }
+                    guard = shared.1.wait(guard).unwrap();
+                }
+            };
+            let mut events = Vec::new();
+            let result = fetch(&job, source_limit, trust, cookies.clone(), &mut events);
+            let wake = {
+                let mut guard = shared.0.lock().unwrap();
+                guard.active[slot] = None;
+                drop(reservation);
+                if guard.stopping { return; }
+                if !job.cancel.load(Ordering::Relaxed) {
+                    let limit = job.request.storage_limit;
+                    guard.complete(Completion {
+                        epoch: job.epoch,
+                        request: job.request,
+                        result: result.map_err(ScriptFailure::Message),
+                        events,
+                        _storage: None,
+                    }, limit);
+                }
+                shared.1.notify_all();
+                guard.wake.clone()
+            };
+            wake();
+        }
     }
 
     fn submit(&self,mut job:Job)->Result<(),String> {
@@ -144,7 +178,8 @@ impl Worker {
         let metadata=state.queue.capacity()*std::mem::size_of::<Job>()+state.completed.capacity()*std::mem::size_of::<Completion>();
         let payload=job.blocking.owned_bytes().saturating_add(4*std::mem::size_of::<usize>()+std::mem::size_of::<AtomicBool>());
         job._storage=Some(Lease::new(state.payload_used.clone(),payload,limit.saturating_sub(metadata))?);
-        let completions=state.completed.len().checked_add(state.queue.len()).and_then(|count|count.checked_add(usize::from(state.active.is_some()))).and_then(|count|count.checked_add(1)).ok_or("Dynamic script completion size overflow.")?;
+        let active = state.active.iter().flatten().filter(|cancel| !cancel.load(Ordering::Relaxed)).count();
+        let completions=state.completed.len().checked_add(state.queue.len()).and_then(|count|count.checked_add(active)).and_then(|count|count.checked_add(1)).ok_or("Dynamic script completion size overflow.")?;
         let minimum=completions.saturating_sub(state.completed.capacity()).checked_mul(std::mem::size_of::<Completion>()).ok_or("Dynamic script completion storage overflow.")?;
         let available=limit.saturating_sub(worker_storage(&state)).checked_sub(minimum).ok_or("Dynamic script completion backing exhausted.")?;
         let needed=state.queue.len().checked_add(1).ok_or("Dynamic script queue size overflow.")?;
@@ -175,7 +210,7 @@ impl Worker {
 
     fn cancel(&self) {
         let mut state = self.state.0.lock().unwrap();
-        if let Some(cancel)=state.active.take(){cancel.store(true,Ordering::Relaxed);}
+        for cancel in state.active.iter().flatten() { cancel.store(true, Ordering::Relaxed); }
         state.queue=VecDeque::new();
         state.completed=VecDeque::new();
     }
@@ -193,7 +228,7 @@ impl Drop for Worker {
     fn drop(&mut self) {
         self.cancel();
         self.state.0.lock().unwrap().stopping = true;
-        self.state.1.notify_one();
+        self.state.1.notify_all();
     }
 }
 
@@ -213,7 +248,7 @@ mod completion_tests {
     }
     #[test]
     fn completed_script_payload_is_bounded_and_stays_charged_across_ui_poll_and_cancel() {
-        let worker=Worker{state:Arc::new((Mutex::new(Shared{queue:VecDeque::new(),completed:VecDeque::with_capacity(4),payload_used:Arc::new(AtomicUsize::new(0)),active:None,stopping:false,wake:Arc::new(||{})}),Condvar::new()))};
+        let worker=Worker{state:Arc::new((Mutex::new(Shared{queue:VecDeque::new(),completed:VecDeque::with_capacity(4),payload_used:Arc::new(AtomicUsize::new(0)),active:Default::default(),stopping:false,wake:Arc::new(||{})}),Condvar::new()))};
         let first=completion("abc");let first_bytes=completion_payload(&first);let second=completion("12345");let second_bytes=completion_payload(&second);
         let limit={let mut state=worker.state.0.lock().unwrap();let limit=worker_storage(&state)+first_bytes+second_bytes;
             state.complete(first,limit);state.complete(second,limit);state.complete(completion("overflow"),limit);
@@ -227,7 +262,7 @@ mod completion_tests {
         state.complete(completion("recovered"),limit);assert!(state.completed[0].result.is_ok());
     }
     fn worker()->Worker {
-        Worker{state:Arc::new((Mutex::new(Shared{queue:VecDeque::new(),completed:VecDeque::new(),payload_used:Arc::new(AtomicUsize::new(0)),active:None,stopping:false,wake:Arc::new(||{})}),Condvar::new()))}
+        Worker{state:Arc::new((Mutex::new(Shared{queue:VecDeque::new(),completed:VecDeque::new(),payload_used:Arc::new(AtomicUsize::new(0)),active:Default::default(),stopping:false,wake:Arc::new(||{})}),Condvar::new()))}
     }
     fn job(request:DynamicScript,epoch:u64)->Job {
         Job{epoch,request,blocking:Arc::new(crate::blocking::Policy::default()),network:crate::network_trace::Trace::default(),cancel:Arc::new(AtomicBool::new(false)),_storage:None}
