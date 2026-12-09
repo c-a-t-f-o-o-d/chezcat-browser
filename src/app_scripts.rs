@@ -407,19 +407,38 @@ fn fetch(
 
 impl App {
     pub(super) fn cancel_script_requests(&mut self) {
+        self.cancel_script_requests_with_classics(true);
+    }
+
+    pub(super) fn cancel_provisional_script_requests(&mut self) {
+        // Native completions are suspended while navigation is provisional.
+        // The old owner can still survive, so leave its classic acquisitions
+        // intact until a replacement commits or Stop retires that owner.
+        let owns_classics = self.native_page_origin().is_some_and(|owner| owner.document == self.script_epoch);
+        self.cancel_script_requests_with_classics(!owns_classics);
+    }
+
+    fn cancel_script_requests_with_classics(&mut self, cancel_classics: bool) {
         self.apply_history_replacement();
         self.cancel_stylesheet_requests();
         self.cancel_image_requests();
         self.cancel_background_requests();
-        if let Some(worker) = &self.dynamic_scripts {
-            worker.cancel();
+        if cancel_classics {
+            self.cancel_classic_script_requests();
         }
         self.script_requests=None;
-        self.dynamic_pending = 0;
         if let Some(page) = &mut self.scripting {
             page.cancel_media_selection();
             page.clear_host_requests();
         }
+    }
+
+    pub(super) fn cancel_classic_script_requests(&mut self) {
+        self.retire_pending_native_classic();
+        if let Some(worker) = &self.dynamic_scripts {
+            worker.cancel();
+        }
+        self.dynamic_pending = 0;
     }
 
     pub(super) fn script_jobs_paused(&self) -> bool {
@@ -592,7 +611,7 @@ impl App {
 
     pub(super) fn poll_dynamic_scripts(&mut self) -> bool {
         if self.native_page_completion_pending() { return false; }
-        if self.script_jobs_paused() {
+        if self.script_jobs_paused() || self.native_page_stopped() {
             return false;
         }
         let Some(completion) = self.dynamic_scripts.as_ref().and_then(Worker::poll) else {

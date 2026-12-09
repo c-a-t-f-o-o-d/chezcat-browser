@@ -381,6 +381,22 @@ impl App {
         }
     }
 
+    pub(super) fn retire_pending_native_classic(&mut self) {
+        if matches!(&self.native_page.pending_command, Some(Command::DynamicScript { .. })) {
+            self.native_page.pending_command = None;
+        }
+    }
+
+    fn retry_pending_native_completion(&mut self) {
+        // A result parked before first admission still belongs to the old
+        // document. Let navigation drain admitted work without sending it.
+        if matches!(&self.native_page.pending_command, Some(Command::DynamicScript { .. }))
+            && (self.script_jobs_paused() || self.native_page.stopped) {
+            return;
+        }
+        if let Some(command) = self.native_page.pending_command.take() { self.queue_native_completion(command); }
+    }
+
     pub(super) fn admit_native_scripts(&mut self, batch: crate::scripting::ScriptBatch) {
         debug_assert!(self.native_page.scripts.is_none());
         if !batch.is_empty() { self.native_page.scripts = Some(batch.into_iter()); }
@@ -558,7 +574,7 @@ impl App {
         }
         self.refresh_native_inspection();
         if self.native_page_origin().is_none() { return changed; }
-        if let Some(command) = self.native_page.pending_command.take() { self.queue_native_completion(command); }
+        self.retry_pending_native_completion();
         changed |= self.advance_native_navigation();
         changed |= self.poll_native_recovery();
         changed |= self.pump_beforeunload();

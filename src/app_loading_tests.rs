@@ -184,6 +184,15 @@ document.head.appendChild(script);
 location.href='NAVIGATION_TARGET';
 </script>"#;
 
+const ACTIVE_CLASSIC_DURING_NAVIGATION: &str = r#"<!doctype html><title>Classic pending</title>
+<script>
+var trace='active';
+window.onload=function(){document.title=trace+'-load';};
+var script=document.createElement('script');
+script.src='/classic-fetch-held.js';
+document.head.appendChild(script);
+</script>"#;
+
 const CLASSIC_SCRIPT_CLONES: &str = r#"<!doctype html><title>Waiting for classic copies</title>
 <body><script>
 var results=[];
@@ -286,6 +295,7 @@ document.head.appendChild(first);document.head.appendChild(second);
 struct Peer {
     address: SocketAddr,
     gate: Arc<(Mutex<bool>, Condvar)>,
+    classic_gate: Arc<(Mutex<bool>, Condvar)>,
     stopped: Arc<AtomicBool>,
     requests: Arc<Mutex<Vec<(String, String)>>>,
     worker: Option<std::thread::JoinHandle<()>>,
@@ -296,10 +306,12 @@ impl Peer {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let classic_gate = Arc::new((Mutex::new(false), Condvar::new()));
         let stopped = Arc::new(AtomicBool::new(false));
         let requests = Arc::new(Mutex::new(Vec::new()));
         let (server_gate, server_stopped, server_requests) =
             (gate.clone(), stopped.clone(), requests.clone());
+        let server_classic_gate = classic_gate.clone();
         let worker = std::thread::spawn(move || {
             let mut workers = Vec::new();
             for stream in listener.incoming() {
@@ -308,6 +320,7 @@ impl Peer {
                     break;
                 }
                 let gate = server_gate.clone();
+                let classic_gate = server_classic_gate.clone();
                 let requests = server_requests.clone();
                 workers.push(std::thread::spawn(move || {
                     stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
@@ -383,6 +396,12 @@ impl Peer {
                         ("text/html", b"<!doctype html><title>Replacement</title>".to_vec())
                     } else if path == "/navigation-owned-classic.js" {
                         ("text/javascript", b"trace+='-script';".to_vec())
+                    } else if path == "/active-classic-page" {
+                        ("text/html", ACTIVE_CLASSIC_DURING_NAVIGATION.as_bytes().to_vec())
+                    } else if path == "/classic-fetch-held.js" {
+                        let open = classic_gate.0.lock().unwrap();
+                        let _ = classic_gate.1.wait_timeout_while(open, Duration::from_secs(5), |open| !*open).unwrap();
+                        ("text/javascript", b"trace+='-script';".to_vec())
                     } else if matches!(path.as_str(), "/started-original.js" | "/fresh-clone.js") {
                         ("text/javascript", b"results.push(document.currentScript.id);".to_vec())
                     } else if path == "/parser-async" {
@@ -436,6 +455,7 @@ impl Peer {
         Self {
             address,
             gate,
+            classic_gate,
             stopped,
             requests,
             worker: Some(worker),
@@ -448,10 +468,15 @@ impl Peer {
         *self.gate.0.lock().unwrap() = true;
         self.gate.1.notify_all();
     }
+    fn release_classic(&self) {
+        *self.classic_gate.0.lock().unwrap() = true;
+        self.classic_gate.1.notify_all();
+    }
 }
 impl Drop for Peer {
     fn drop(&mut self) {
         self.release();
+        self.release_classic();
         self.stopped.store(true, Ordering::Relaxed);
         let _ = TcpStream::connect(self.address);
         self.worker.take().unwrap().join().unwrap();
@@ -607,6 +632,48 @@ fn parser_classic_preparation_error_tasks_run_before_content_ready_without_fetch
     let requests = peer.requests.lock().unwrap();
     let paths: Vec<_> = requests.iter().map(|(_, path)| path.as_str()).collect();
     assert_eq!(paths, ["/parser-bad-sources", "/parser-ordinary.js", "/parser-deferred.js"]);
+}
+
+#[test]
+fn native_active_classic_survives_failed_navigation_and_retires_on_replacement_or_stop() {
+    for (target, title, remains, stop) in [
+        ("/classic-navigation-fails", "active-script-load", true, false),
+        ("/classic-navigation-replaces", "Replacement", false, false),
+        ("/classic-navigation-replaces", "Classic pending", true, true),
+    ] {
+        let peer = Peer::new();
+        let mut session = crate::app::session::Session::adopt(
+            Box::new(App::new()), crate::app::session::Limits::default(),
+        ).map_err(|(_, error)| error).unwrap();
+        let window = session.window_ids().next().unwrap();
+        let tab = session.active(window).unwrap().unwrap();
+        session.with_tab(tab, |app| {
+            app.open_address(&peer.url("/active-classic-page"));
+            until(app, |app| app.dynamic_pending == 1 && peer.requests.lock().unwrap().iter()
+                .any(|(_, path)| path == "/classic-fetch-held.js"));
+            app.open_address(&peer.url(target));
+            until(app, |_| peer.requests.lock().unwrap().iter().any(|(_, path)| path == target));
+            assert_eq!(app.dynamic_pending, 1);
+            assert!(app.script_jobs_paused());
+            if stop {
+                app.stop_loading();
+                assert_eq!(app.dynamic_pending, 0);
+            }
+            if remains {
+                peer.release_classic();
+            }
+            peer.release();
+            until(app, |app| !app.is_loading());
+            if !remains {
+                peer.release_classic();
+            }
+            assert_eq!(app.dynamic_pending, 0);
+            assert_eq!(app.native_page_frame().unwrap().title, title);
+            assert_eq!(app.location.display(), peer.url(if remains { "/active-classic-page" } else { target }));
+        }).unwrap();
+        assert_eq!(peer.requests.lock().unwrap().iter()
+            .filter(|(_, path)| path == "/classic-fetch-held.js").count(), 1);
+    }
 }
 
 #[test]
