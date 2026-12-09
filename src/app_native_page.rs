@@ -417,10 +417,17 @@ impl App {
         }
     }
 
+    pub(super) fn cancel_native_network_requests(&mut self) {
+        if matches!(&self.native_page.pending_command, Some(Command::NetworkResult(..))) {
+            self.native_page.pending_command = None;
+        }
+        self.script_requests = None;
+    }
+
     fn retry_pending_native_completion(&mut self) {
         // A result parked before first admission still belongs to the old
         // document. Let navigation drain admitted work without sending it.
-        if matches!(&self.native_page.pending_command, Some(Command::DynamicScript { .. }))
+        if matches!(&self.native_page.pending_command, Some(Command::DynamicScript { .. } | Command::NetworkResult(..)))
             && (self.script_jobs_paused() || self.native_page.stopped) {
             return;
         }
