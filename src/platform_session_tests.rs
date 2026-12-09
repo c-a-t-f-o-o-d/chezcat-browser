@@ -302,6 +302,52 @@ fn posted_desktop_startup_keeps_local_parser_images_ready_and_waits_without_bloc
     });
 }
 #[test]
+fn hidden_native_final_close_pumps_messages_until_the_page_owner_retires() {
+    ui_thread(|| unsafe {
+        use crate::app::page_worker::Command;
+        use std::{sync::mpsc::channel, time::Duration};
+
+        let fixture = Fixture::new();
+        let page = fixture.root.join("closing.html");
+        fs::write(&page, "<title>Waiting to close</title><script>window.onunload=function(){};</script>").unwrap();
+        let shell = Shell::new(App::new());
+        let owner = shell.origin();
+        let (entered, running) = channel();
+        let (release, blocked) = channel();
+        edit(|b| b.session.with_tab(owner.tab, |app| {
+            app.open(&page);
+            app.test_wait_for_native_page();
+            let origin = app.native_page_origin().unwrap();
+            app.try_native_page_command(Command::ObserveDocument(origin, Box::new(move |_| {
+                entered.send(()).unwrap();
+                blocked.recv_timeout(Duration::from_secs(5)).unwrap();
+            }))).map_err(|(reason, _)| format!("Observation refused: {reason:?}"))
+        })).unwrap().unwrap();
+        running.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        SendMessageW(shell.hwnd, 0x0010, 0, 0);
+        assert_eq!(IsWindow(shell.hwnd), 1);
+        assert!(binding(shell.hwnd).is_none());
+        assert!(!has_quit(false));
+        assert!(edit(|b| Ok(!b.session.shutdown_complete() && b.session.poll_closed_pages())).unwrap());
+        assert!(observe_tab(owner, |_| ()).is_err());
+        release.send(()).unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while IsWindow(shell.hwnd) != 0 {
+            let mut timer: Message = zeroed();
+            if PeekMessageW(&mut timer, shell.hwnd, 0x0113, 0x0113, 1) != 0 {
+                dispatch_native(&timer);
+            }
+            assert!(Instant::now() < deadline, "The closing timer did not finish finalization");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(has_quit(true));
+        assert!(edit(|b| Ok(b.session.shutdown_complete())).unwrap());
+    });
+}
+
+#[test]
 fn hidden_native_final_history_failure_keeps_retry_host_and_posts_quit_only_after_success() {
     ui_thread(|| unsafe {
         let mut fixture = Fixture::new();
