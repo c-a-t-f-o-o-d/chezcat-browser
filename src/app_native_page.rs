@@ -55,6 +55,9 @@ pub(super) struct NativePage {
     navigation: Option<navigation::Replacement>,
     loader_tail: Option<crate::loader::Poll>,
     timer: Option<Ticket>,
+    fragment_commit: Option<Ticket>,
+    fragment_projection: Option<(Ticket, u64)>,
+    fragment_scroll_sync: Option<Origin>,
     visibility: Option<Ticket>,
     resuming: bool,
     recovery: recovery::Recovery,
@@ -101,8 +104,18 @@ impl App {
     }
 
     pub(crate) fn try_native_page_command(&mut self, command: PageCommand) -> Result<Ticket,(Refusal,PageCommand)> {
+        let fragment = if let Command::Fragment(owner, ..) = &command {
+            if self.native_page.fragment_commit.is_some_and(|ticket| ticket.origin == *owner) {
+                return Err((Refusal::Busy, command));
+            }
+            true
+        } else {
+            false
+        };
         let Some(worker) = &mut self.native_page.worker else { return Err((Refusal::Closed, command)) };
-        worker.try_submit(command)
+        let ticket = worker.try_submit(command)?;
+        if fragment { self.native_page.fragment_commit = Some(ticket); }
+        Ok(ticket)
     }
 
     pub(super) fn native_page_busy(&self) -> bool {
@@ -122,6 +135,16 @@ impl App {
             return None;
         }
         let (owner, deadline) = self.native_page.next_timer?;
+        // Hashchange shares the author timer queue. A fragment command may
+        // already have queued it before App receives the history commitment.
+        // Wait through target selection and installation of any new scroll.
+        if self.native_page.startup_task != Some(owner)
+            && (self.native_page.fragment_commit.is_some_and(|ticket| ticket.origin == owner)
+                || self.native_scroll_fragment().is_some()
+                || self.native_page.fragment_scroll_sync == Some(owner))
+        {
+            return None;
+        }
         // A resumed document keeps its realm but takes a new generation.
         // Its scheduler must publish a fresh wake before Chrome can use it.
         (owner.document == self.script_epoch && self.native_page_origin() == Some(owner))
@@ -148,6 +171,7 @@ impl App {
         let Some(origin) = self.native_page_origin() else { return false };
         if !self.native_page.worker.as_ref().is_some_and(|w| w.stop(origin)) { return false }
         self.clear_native_recovery();
+        self.discard_deferred_native_scroll();
         self.invalidate_native_input_view();
         self.native_page.stopped = true;
         self.native_page.paused_requests = None;
@@ -160,6 +184,9 @@ impl App {
         self.native_page.startup_task = None;
         self.native_page.finish = false;
         self.native_page.timer = None;
+        self.native_page.fragment_commit = None;
+        self.native_page.fragment_projection = None;
+        self.native_page.fragment_scroll_sync = None;
         if self.native_page.visibility.take().is_some() {
             self.visibility.resynchronize();
         }
@@ -444,9 +471,12 @@ impl App {
                 if let Some(history) = view.value.history { self.observe_worker_history(view.ticket.origin, history); }
                 self.document.title.clone_from(&view.value.page.title);
                 self.native_page.display_area = Some((self.view, self.content_top(), self.content_bottom()));
+                let projected_revision = view.value.page.revision;
                 self.native_page.frame = Some((view.ticket, view.value.page));
                 self.adopt_native_find();
-                self.accept_native_frame_scroll();
+                let moved = self.accept_native_frame_scroll();
+                self.native_page.fragment_scroll_sync =
+                    (moved && self.native_page.revision != projected_revision).then_some(view.ticket.origin);
                 self.accept_native_backgrounds(view.ticket);
                 self.inspector.invalidate();
                 changed = true;
@@ -464,6 +494,19 @@ impl App {
                 let collected = self.native_page.collection == Some(event.ticket);
                 if collected { self.native_page.collection = None; }
                 if self.native_page.timer == Some(event.ticket) { self.native_page.timer = None; }
+                let fragment_commit = self.native_page.fragment_commit == Some(event.ticket);
+                if fragment_commit { self.native_page.fragment_commit = None; }
+                if let Some((ticket, revision)) = self.native_page.fragment_projection.filter(|(ticket, _)| *ticket == event.ticket) {
+                    self.native_page.fragment_projection = None;
+                    if revision == self.native_page.revision && self.native_page_origin() == Some(ticket.origin)
+                        && !matches!(&event.completion, Completion::Presented { projected: true })
+                    {
+                        // A terminal failure cannot hold the document's author
+                        // queue indefinitely. A newer viewport still owns its work.
+                        self.discard_deferred_native_scroll();
+                        self.native_page.fragment_scroll_sync = None;
+                    }
+                }
                 if self.native_page.visibility == Some(event.ticket) { self.native_page.visibility = None; }
                 let script_history = self.native_page.script_history == Some(ScriptHistoryWork::InFlight(event.ticket));
                 if script_history { self.native_page.script_history = None; }
@@ -542,7 +585,7 @@ impl App {
                         self.native_page.requests = true;
                         self.accept_native_history_traversal(event.ticket.origin, commit);
                     }
-                    Completion::HistoryFragment(Some(commit)) => {
+                    Completion::HistoryFragment(Some(commit)) if fragment_commit => {
                         self.native_page.requests = true;
                         self.accept_native_fragment(event.ticket.origin, commit);
                     }
@@ -633,9 +676,13 @@ impl App {
                 }
             }
         }
-        if self.native_page.present && !self.native_navigation_pending() && self.pending.as_ref().is_none_or(|p| p.committed)
-            && self.try_native_page_command(Command::Present(origin)).is_ok() {
-            self.native_page.present = false;
+        if self.native_page.present && !self.native_navigation_pending() && self.pending.as_ref().is_none_or(|p| p.committed) {
+            if let Ok(ticket) = self.try_native_page_command(Command::Present(origin)) {
+                if self.native_scroll_fragment().is_some() || self.native_page.fragment_scroll_sync == Some(origin) {
+                    self.native_page.fragment_projection = Some((ticket, self.native_page.revision));
+                }
+                self.native_page.present = false;
+            }
         }
         changed
     }

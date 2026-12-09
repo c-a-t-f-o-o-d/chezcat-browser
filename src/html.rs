@@ -208,6 +208,40 @@ impl Document {
             | NodeKind::DocumentFragment | NodeKind::DocumentType(_) => None,
         }
     }
+
+    /// The indicated element is selected in document tree order, including
+    /// elements that currently have no layout box. An ID wins over a legacy
+    /// HTML anchor name anywhere in that tree.
+    pub(crate) fn indicated_fragment_element(
+        &self, fragment: &str, check: impl Fn() -> Result<(), String>,
+    ) -> Result<Option<usize>, String> {
+        let Some(root) = self.nodes.first() else { return Ok(None) };
+        let mut children = vec![root.children.iter().copied()];
+        let mut remaining = self.nodes.len() - 1;
+        let mut named_anchor = None;
+        while let Some(siblings) = children.last_mut() {
+            let Some(node) = siblings.next() else {
+                children.pop();
+                continue;
+            };
+            check()?;
+            remaining = remaining.checked_sub(1).ok_or("Invalid document tree during fragment selection.")?;
+            let element = self.nodes.get(node).ok_or("Invalid fragment selection node.")?;
+            let NodeKind::Element { tag, .. } = &element.kind else { continue };
+            if self.dom_attr(node, "id").and_then(|value| value.scalar().ok()) == Some(fragment) {
+                return Ok(Some(node));
+            }
+            if element.namespace == Namespace::Html {
+                if tag == "a" && named_anchor.is_none()
+                    && self.dom_attr(node, "name").and_then(|value| value.scalar().ok()) == Some(fragment) {
+                    named_anchor = Some(node);
+                }
+                if tag == "template" { continue; }
+            }
+            if !element.children.is_empty() { children.push(element.children.iter().copied()); }
+        }
+        Ok(named_anchor)
+    }
 }
 
 #[derive(Debug)]

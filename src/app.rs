@@ -1859,6 +1859,7 @@ impl App {
                 return false;
             }
             self.remember_visit();
+            if !self.location.fragment.is_empty() { self.jump_fragment(); }
             if self.profile.data().settings.visited_color.is_some() || self.profile.data().settings.link_color.is_some() {
                 self.request_native_presentation();
             }
@@ -1917,18 +1918,18 @@ impl App {
     }
 
     fn jump_to_fragment(&mut self, fragment: &str) {
-        let layout = if self.view == View::Page {
-            self.native_page_frame().map(|frame| &frame.viewport).unwrap_or(&self.page)
-        } else { &self.page };
-        if fragment.is_empty() || layout.anchor_is_fixed(fragment) {
-            return;
+        match self.page.fragment_scroll(&self.document, fragment, || Ok(())) {
+            Ok(result) => self.apply_fragment_scroll(fragment, result),
+            Err(error) => self.error(error),
         }
-        if let Some((_, y)) = layout.anchors.iter().find(|(id, _)| id == fragment) {
-            self.set_scroll((*y - 12).clamp(0, self.max_scroll()));
-        } else if fragment.eq_ignore_ascii_case("top") {
-            self.set_scroll(0);
-        } else {
-            self.status = format!("No anchor named {}", fragment);
+    }
+
+    fn apply_fragment_scroll(&mut self, fragment: &str, target: layout::FragmentScroll) {
+        match target {
+            layout::FragmentScroll::Top => self.set_scroll(0),
+            layout::FragmentScroll::Position(y) => self.set_scroll(y.saturating_sub(12)),
+            layout::FragmentScroll::Stay => {}
+            layout::FragmentScroll::Missing => self.status = format!("No anchor named {}", fragment),
         }
     }
     fn reflow(&mut self) {
@@ -2109,13 +2110,12 @@ impl App {
         if moved{self.refresh_native_hover();}
         if moved && self.native_page_active() { self.request_native_presentation(); }
     }
-    pub fn scroll_by(&mut self, delta: i32) {
+    fn scroll_for_user(&mut self, position: i32) {
         self.user_changed_loading_position();
-        self.set_scroll(
-            self.scroll
-                .saturating_add(delta)
-                .clamp(0, self.max_scroll()),
-        );
+        self.set_scroll(position);
+    }
+    pub fn scroll_by(&mut self, delta: i32) {
+        self.scroll_for_user(self.scroll.saturating_add(delta));
     }
     pub fn wheel(&mut self, delta: i32, ctrl: bool) {
         if self.downloads_wheel(delta) || self.bookmark_bar_wheel(delta) {
@@ -3617,7 +3617,7 @@ impl App {
                 let offset = *offset;
                 let (_, thumb, track) = self.scrollbar();
                 let position = (y - offset - self.content_top()).clamp(0, (track - thumb).max(0));
-                self.set_scroll(
+                self.scroll_for_user(
                     ((i64::from(position) * i64::from(self.max_scroll()))
                         / i64::from((track - thumb).max(1))) as i32,
                 );

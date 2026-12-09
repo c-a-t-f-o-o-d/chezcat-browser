@@ -1642,8 +1642,8 @@ impl App {
                 0x21 => self.scroll_by(24 - self.viewport_height()),
                 0x22 => self.scroll_by(self.viewport_height() - 24),
                 0x20 => self.scroll_by((self.viewport_height() - 24) * if shift { -1 } else { 1 }),
-                0x24 => self.set_scroll(0),
-                0x23 => self.set_scroll(self.max_scroll()),
+                0x24 => self.scroll_for_user(0),
+                0x23 => self.scroll_for_user(self.max_scroll()),
                 _ => {}
             },
             None => {}

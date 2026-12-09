@@ -125,7 +125,7 @@ impl Completion {
             Visibility => "recv Visibility",
             BeforeUnload(_) => "recv BeforeUnload",
             BeforeUnloadHistory(_) => "recv BeforeUnloadHistory",
-            ScriptHistory(_) => "recv ScriptHistory", Presented => "recv Presented", HistorySelection(_) => "recv Selection",
+            ScriptHistory(_) => "recv ScriptHistory", Presented { .. } => "recv Presented", HistorySelection(_) => "recv Selection",
             HistoryTraversed(_) => "recv Traverse", HistoryFragment(_) => "recv Fragment",
             NavigationPending(..) => "recv NavigationPending", NavigationAdmitted(_) => "recv NavigationAdmitted",
             NavigationCancelled(..) => "recv NavigationCancelled", NavigationRejected(_) => "recv NavigationRejected",
@@ -197,7 +197,7 @@ pub(crate) enum Completion {
     Visibility,
     BeforeUnload(Result<bool, String>),
     BeforeUnloadHistory(Option<TraversalTarget>),
-    Presented,
+    Presented { projected: bool },
     HistorySelection(Option<TraversalTarget>),
     ScriptHistory(ScriptHistoryResult),
     HistoryTraversed(Option<HistoryCommit>),
@@ -531,6 +531,9 @@ impl PageWorkers {
                 if signal.is_cancelled() && !matches!(completion, Completion::NavigationRejected(_) | Completion::NavigationAdmitted(_)) {
                     completion = Completion::Retired;
                     presentation_error = None;
+                }
+                if let Completion::Presented { projected } = &mut completion {
+                    *projected = last_frame == Some(ticket);
                 }
                 if turn.is_cancelled() {
                     timer_update = None;
@@ -980,11 +983,11 @@ fn run<C>(
                 page.dispatch_beforeunload(&mut doc.document, &mut doc.forms));
             Ok(if preflight.is_cancelled() { Completion::Retired } else { Completion::BeforeUnload(result) })
         }
-        Command::Present(_) => Ok(Completion::Presented),
+        Command::Present(_) => Ok(Completion::Presented { projected: false }),
         #[cfg(test)]
         Command::ObserveDocument(_, read) => {
             read(doc);
-            Ok(Completion::Presented)
+            Ok(Completion::Presented { projected: false })
         }
         Command::ScriptHistory(_, delta, scroll) => {
             let history = history.ok_or("This page worker has no session history authority.")?;

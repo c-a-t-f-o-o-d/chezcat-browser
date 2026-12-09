@@ -447,6 +447,7 @@ pub struct ViewportLayout {
     pub(crate) opacity_draw_refused: std::cell::Cell<bool>,
     pub(crate) opacity_root_background_unsupported: bool,
     pub anchors: Vec<(String, i32)>,
+    anchor_nodes: Vec<usize>,
     pub controls: Vec<ControlBox>,
     targets: Vec<String>,
     target_nodes: Vec<usize>,
@@ -478,7 +479,29 @@ pub struct ViewportLayout {
     scroll: i32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FragmentScroll {
+    Top,
+    Position(i32),
+    Stay,
+    Missing,
+}
+
 impl ViewportLayout {
+    pub(crate) fn fragment_scroll(
+        &self, doc: &Document, fragment: &str, check: impl Fn() -> Result<(), String>,
+    ) -> Result<FragmentScroll, String> {
+        if fragment.is_empty() { return Ok(FragmentScroll::Top); }
+        let Some(node) = doc.indicated_fragment_element(fragment, check)? else {
+            return Ok(if fragment.eq_ignore_ascii_case("top") { FragmentScroll::Top } else { FragmentScroll::Missing });
+        };
+        let Some(position) = self.anchor_nodes.iter().position(|&anchor| anchor == node) else {
+            return Ok(FragmentScroll::Stay);
+        };
+        if self.fixed_anchors[position] { return Ok(FragmentScroll::Stay); }
+        Ok(FragmentScroll::Position(self.anchors[position].1))
+    }
+
     pub fn link_targets(&self) -> impl Iterator<Item = &str> {
         self.targets.iter().map(String::as_str)
     }
@@ -571,6 +594,7 @@ impl ViewportLayout {
             .any(|(control, fixed)| control.node == node_id && *fixed)
     }
 
+    #[cfg(test)]
     pub fn anchor_is_fixed(&self, id: &str) -> bool {
         self.anchors
             .iter()
@@ -751,7 +775,6 @@ struct Engine<'a> {
     relative_cursor: usize,
     current_node: usize,
     run_nodes: Vec<usize>,
-    anchor_nodes: Vec<usize>,
     decoration_cursor: usize,
     decoration_items: usize,
     inline_context: Option<usize>,
@@ -996,6 +1019,7 @@ fn format_viewport(
         opacity_draw_refused: std::cell::Cell::new(false),
         opacity_root_background_unsupported: false,
         anchors: Vec::new(),
+        anchor_nodes: Vec::new(),
         controls: Vec::new(),
         targets: Vec::new(),
         target_nodes: Vec::new(),
@@ -1129,7 +1153,6 @@ fn format_viewport(
         relative_cursor: 0,
         current_node: 0,
         run_nodes: Vec::new(),
-        anchor_nodes: Vec::new(),
         decoration_cursor: 0,
         decoration_items: 0,
         inline_context: None,
@@ -1899,10 +1922,12 @@ impl<'a> Engine<'a> {
             .into_iter()
             .enumerate()
             .collect();
-        anchors.sort_by_key(|(index, _)| (self.item_order.source_rank(self.anchor_nodes[*index]), *index));
+        let old_nodes = std::mem::take(&mut self.layout.anchor_nodes);
+        anchors.sort_by_key(|(index, _)| (self.item_order.source_rank(old_nodes[*index]), *index));
         let old_fixed = std::mem::take(&mut self.layout.fixed_anchors);
         for (old, anchor) in anchors {
             self.layout.fixed_anchors.push(old_fixed[old]);
+            self.layout.anchor_nodes.push(old_nodes[old]);
             self.layout.anchors.push(anchor);
         }
         for item in &mut self.layout.items {
@@ -2246,15 +2271,23 @@ impl<'a> Engine<'a> {
         }
     }
 
-    fn anchor_id(&self,node:usize)->Option<&'a str>{
+    fn anchor_label(&self, node: usize) -> Option<&'a str> {
         // URL fragments are scalar strings. An unmatched surrogate ID cannot
         // equal one and must not publish a replacement-character alias.
-        self.doc.dom_attr(node,"id").and_then(|value|value.scalar().ok())
+        self.doc.dom_attr(node, "id").and_then(|value| value.scalar().ok()).or_else(|| {
+            let element = &self.doc.nodes[node];
+            if element.namespace == crate::html::Namespace::Html
+                && matches!(&element.kind, NodeKind::Element { tag, .. } if tag == "a") {
+                self.doc.dom_attr(node, "name").and_then(|value| value.scalar().ok()).filter(|value| !value.is_empty())
+            } else {
+                None
+            }
+        })
     }
 
     fn anchor(&mut self, node: usize, id: &str, y: i32) {
         self.layout.anchors.push((id.to_owned(), y));
-        self.anchor_nodes.push(node);
+        self.layout.anchor_nodes.push(node);
     }
 
     fn walk_node(&mut self, index: usize, mut link: Option<usize>, depth: usize) {
@@ -2312,7 +2345,7 @@ impl<'a> Engine<'a> {
                 }
                 if tag == "br" {
                     self.inline_boxes[index] = true;
-                    if let Some(id) = self.anchor_id(index) {
+                    if let Some(id) = self.anchor_label(index) {
                         self.anchor(index, id, self.flow.y);
                     }
                     self.finish_line(true, self.line_height(&style));
@@ -2324,7 +2357,7 @@ impl<'a> Engine<'a> {
                         self.finish_line(false, 0);
                         self.separate("\n");
                     }
-                    if let Some(id) = self.anchor_id(index) {
+                    if let Some(id) = self.anchor_label(index) {
                         self.anchor(index, id, self.flow.y);
                     }
                     self.image(index, &style, link, depth);
@@ -2342,7 +2375,7 @@ impl<'a> Engine<'a> {
                         self.finish_line(false, 0);
                         self.separate("\n");
                     }
-                    if let Some(id) = self.anchor_id(index) {
+                    if let Some(id) = self.anchor_label(index) {
                         self.anchor(index, id, self.flow.y);
                     }
                     if self.loaded_image_control(index) {
@@ -2361,7 +2394,7 @@ impl<'a> Engine<'a> {
                 } else if style.display.atomic_inline() {
                     self.inline_block(index, &style, link, depth);
                 } else {
-                    if let Some(id) = self.anchor_id(index) {
+                    if let Some(id) = self.anchor_label(index) {
                         self.anchor(index, id, self.flow.y);
                     }
                     self.inline(index, &style, link, depth);
@@ -2497,7 +2530,7 @@ impl<'a> Engine<'a> {
         };
         let tag = match &self.doc.nodes[index].kind {
             NodeKind::Element { tag, .. } => {
-                if let Some(id) = self.anchor_id(index) {
+                if let Some(id) = self.anchor_label(index) {
                     self.anchor(index, id, y);
                 }
                 tag.clone()
@@ -2744,7 +2777,7 @@ impl<'a> Engine<'a> {
                 })
             });
             if let Some(node) = row.node {
-                if let Some(id) = self.anchor_id(node) {
+                if let Some(id) = self.anchor_label(node) {
                     self.anchor(node, id, top);
                 }
             }
@@ -2828,7 +2861,7 @@ impl<'a> Engine<'a> {
                             + usize::from(record.hit_box.is_some());
                         content.end.boxes =
                             content.end.boxes.saturating_sub(1).max(content.start.boxes);
-                        if self.anchor_id(node).is_some() {
+                        if self.anchor_label(node).is_some() {
                             content.start.anchors += 1;
                         }
                         self.move_span(content, 0, offset);

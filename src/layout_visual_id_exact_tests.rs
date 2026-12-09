@@ -1,5 +1,22 @@
 //! Native ID consumers preserve exact attribute identity.
 use super::*;
+
+#[test]
+fn fragment_selection_distinguishes_tree_order_and_unavailable_geometry() {
+    let doc = crate::html::parse(
+        "<!doctype html><template><p id='legacy'></p></template><a name='legacy'></a>+         <a name='chosen'></a><div style='height:500px'></div><p id='chosen'>First ID</p>+         <div style='height:500px'></div><p id='chosen'>Second ID</p>+         <p id='blocked' hidden></p><a name='blocked'></a><div id='pin' style='position:fixed'>Fixed</div>"
+    );
+    let page = layout(&doc, 640);
+    let selected = |name| page.fragment_scroll(&doc, name, || Ok(())).unwrap();
+    assert!(matches!(selected("legacy"), FragmentScroll::Position(_)));
+    assert!(matches!(selected("chosen"), FragmentScroll::Position(y) if (450..700).contains(&y)));
+    assert_eq!(selected("blocked"), FragmentScroll::Stay);
+    assert_eq!(selected("pin"), FragmentScroll::Stay);
+    assert_eq!(selected("CHOSEN"), FragmentScroll::Missing);
+    assert_eq!(selected("ToP"), FragmentScroll::Top);
+    assert_eq!(page.fragment_scroll(&doc, "chosen", || Err("interrupted".into())), Err("interrupted".into()));
+    assert!(matches!(selected("chosen"), FragmentScroll::Position(y) if y > 450));
+}
 fn node(doc:&Document,id:&str)->usize{(0..doc.nodes.len()).find(|&n|doc.attr(n,"id")==Some(id)).unwrap()}
 fn record(doc:&mut Document,n:usize,name:&str,units:&[u16]){let NodeKind::Element{attrs,..}=&mut doc.nodes[n].kind else{unreachable!()};attrs.iter_mut().find(|a|a.name.html_is(name)).unwrap().value=crate::dom_string::DomString::from_units(units,4096).unwrap();}
 #[test]
