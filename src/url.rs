@@ -24,8 +24,8 @@ pub struct HttpUrl {
     pub query: Option<String>,
 }
 
-/// Parse an explicit HTTP(S) URL. The fragment is UTF-8 decoded separately and
-/// never appears in an HTTP request target. A literal '+' is not a space.
+/// Parse an explicit HTTP(S) URL. The fragment is validated as escaped UTF-8
+/// and returned in its serialized form, separate from the request target.
 pub fn parse(input: &str) -> Result<(HttpUrl, String), String> {
     let input = checked_input(input)?;
     let (scheme, rest) = input
@@ -149,12 +149,7 @@ fn checked_input(input: &str) -> Result<&str, String> {
 }
 
 fn check_serialized_size(url: &HttpUrl, fragment: &str) -> Result<(), String> {
-    // A fragment can expand to at most three ASCII bytes per UTF-8 byte.
-    // Bound the actual encoded size without allocating an extra full string.
-    let fragment_size = fragment.bytes().fold(0usize, |total, byte| {
-        total + if unreserved(byte) { 1 } else { 3 }
-    });
-    if url.display().len() + usize::from(!fragment.is_empty()) + fragment_size > MAX_URL_BYTES {
+    if url.display().len() + usize::from(!fragment.is_empty()) + fragment.len() > MAX_URL_BYTES {
         return Err(format!(
             "Web addresses are limited to {MAX_URL_BYTES} encoded bytes."
         ));
@@ -263,7 +258,10 @@ fn reference_parts(input: &str) -> Result<(&str, Option<&str>, String), String> 
         Some((path, query)) => (path, Some(query)),
         None => (before_fragment, None),
     };
-    Ok((path, query, decode_fragment(fragment)?))
+    validate_fragment(fragment)?;
+    let serialized = serialize_fragment(fragment, MAX_URL_BYTES)
+        .ok_or_else(|| format!("Web addresses are limited to {MAX_URL_BYTES} encoded bytes."))?;
+    Ok((path, query, serialized))
 }
 
 fn hex(byte: u8) -> Option<u8> {
@@ -343,7 +341,22 @@ fn append_escape(output: &mut String, byte: u8) {
     output.push(char::from(HEX[usize::from(byte & 15)]));
 }
 
-fn decode_fragment(input: &str) -> Result<String, String> {
+pub(crate) fn serialize_fragment(input: &str, max: usize) -> Option<String> {
+    let needs_escape = |byte| !(0x21..=0x7e).contains(&byte) || matches!(byte, b'"' | b'<' | b'>' | b'`');
+    let len: usize = input.bytes().map(|byte| if needs_escape(byte) { 3 } else { 1 }).sum();
+    if len > max { return None; }
+    let mut serialized = String::with_capacity(len);
+    for byte in input.bytes() {
+        if needs_escape(byte) {
+            append_escape(&mut serialized, byte);
+        } else {
+            serialized.push(char::from(byte));
+        }
+    }
+    Some(serialized)
+}
+
+fn validate_fragment(input: &str) -> Result<(), String> {
     let bytes = input.as_bytes();
     let mut decoded = Vec::with_capacity(bytes.len());
     let mut index = 0;
@@ -361,7 +374,7 @@ fn decode_fragment(input: &str) -> Result<String, String> {
     if fragment.chars().any(char::is_control) {
         return Err("A URL fragment cannot contain control characters.".to_owned());
     }
-    Ok(fragment)
+    Ok(())
 }
 
 fn normalize_path(input: &str) -> String {
@@ -408,7 +421,8 @@ mod tests {
         assert_eq!(value.query.as_deref(), Some("q=%E9%9B%AA+x&v=%2F"));
         assert_eq!(value.host_header(), "example.com");
         assert_eq!(value.request_target(), "/caf%C3%A9%20a?q=%E9%9B%AA+x&v=%2F");
-        assert_eq!(fragment, "chap two+三");
+        assert_eq!(fragment, "chap%20two+%E4%B8%89");
+        assert_eq!(value.resolve("#%6a%2B#tail").unwrap().1, "%6a%2B#tail");
         assert_eq!(parse(&value.display()).unwrap().0, value);
         assert_eq!(url("https://example.com").display(), "https://example.com/");
         assert_eq!(url("http://example.com?").request_target(), "/?");
@@ -440,7 +454,7 @@ mod tests {
         let base = url("http://example.com/a/b/page?old=1");
         for (reference, expected, fragment) in [
             ("", "http://example.com/a/b/page?old=1", ""),
-            ("#one%20two", "http://example.com/a/b/page?old=1", "one two"),
+            ("#one%20two", "http://example.com/a/b/page?old=1", "one%20two"),
             ("?new=2#x", "http://example.com/a/b/page?new=2", "x"),
             ("?", "http://example.com/a/b/page?", ""),
             ("child", "http://example.com/a/b/child", ""),

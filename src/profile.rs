@@ -1116,7 +1116,7 @@ mod tests {
         let location = navigation::Location {
             path: Some(nonexistent),
             url: None,
-            fragment: "old section".into(),
+            fragment: "old%20section".into(),
             root: None,
         };
         let mut next = store.data().clone();

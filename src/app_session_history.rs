@@ -677,7 +677,7 @@ mod native_history_tests {
         let raw = "<!doctype html><title>Fragments</title><a name='choice'>Early name</a>
             <div style='height:800px'></div><a name='legacy' id='other'>Legacy</a>
             <div style='height:800px'></div><p id='choice'>Later ID</p><p id='blocked' hidden>Hidden ID</p>
-            <div style='height:1000px'></div><a name='blocked'>Visible name</a>
+            <div style='height:1000px'></div><a name='blocked'>Visible name</a><p id='%63hoice'>Literal ID</p>
             <div style='height:1200px'></div>";
         let mut loaded = loader::local_with_options(&Location::home(), app.load_options()).unwrap();
         loaded.location = navigation::resolve("#legacy", &base).unwrap();
@@ -708,6 +708,13 @@ mod native_history_tests {
         assert!(app.scroll > 1400);
         assert_eq!(app.document.title, format!("scroll {}", app.scroll));
         let id_scroll = app.scroll;
+
+        app.navigate_location(navigation::resolve("#%63hoice", &base).unwrap(), true);
+        settle(&mut app, &wake, |app| app.location.fragment == "%63hoice" && app.scroll > id_scroll + 500);
+        assert!(app.address.text().ends_with("#%63hoice"));
+        app.navigate_location(navigation::resolve("#%63%68oice", &base).unwrap(), true);
+        settle(&mut app, &wake, |app| app.location.fragment == "%63%68oice" && app.scroll == id_scroll);
+
         app.navigate_location(navigation::resolve("#blocked", &base).unwrap(), true);
         settle(&mut app, &wake, |app| app.location.fragment == "blocked");
         assert_eq!(app.scroll, id_scroll, "A selected hidden ID cannot fall back to a visible anchor name");

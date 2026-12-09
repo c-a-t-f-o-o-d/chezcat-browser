@@ -231,9 +231,14 @@ enum Encode {
     User,
     Path,
     Query,
-    Fragment,
     Form,
 }
+
+fn serialize_fragment(input: &str) -> Result<String, ParseError> {
+    crate::url::serialize_fragment(input, MAX_URL_BYTES)
+        .ok_or(ParseError::Limit("URL length limit reached (16 KiB)."))
+}
+
 fn encode_byte(b: u8, set: Encode) -> bool {
     if matches!(set, Encode::Form) {
         return !(b.is_ascii_alphanumeric() || matches!(b, b'*' | b'-' | b'.' | b'_'));
@@ -242,7 +247,6 @@ fn encode_byte(b: u8, set: Encode) -> bool {
         return true;
     }
     match set {
-        Encode::Fragment => b == b'`',
         Encode::Query => matches!(b, b'#' | b'\''),
         Encode::Path => matches!(b, b'#' | b'?' | b'^' | b'`' | b'{' | b'}'),
         Encode::User => matches!(
@@ -661,7 +665,7 @@ fn parse_url(input: &str, base: Option<&Url>) -> Result<Url, ParseError> {
         url.query = Some(encode(q, Encode::Query, MAX_URL_BYTES)?);
     }
     if let Some(f) = fragment {
-        url.fragment = Some(encode(f, Encode::Fragment, MAX_URL_BYTES)?);
+        url.fragment = Some(serialize_fragment(f)?);
     }
     url.check()?;
     Ok(url)
@@ -690,7 +694,7 @@ fn mutate_component(value: &mut Url, name: &str, text: &str) -> Result<bool, Par
         }
         "hash" => {
             value.fragment = if text.is_empty() { None } else {
-                Some(encode(text.strip_prefix('#').unwrap_or(&text), Encode::Fragment, MAX_URL_BYTES)?)
+                Some(serialize_fragment(text.strip_prefix('#').unwrap_or(&text))?)
             };
         }
         "protocol" => {

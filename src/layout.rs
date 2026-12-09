@@ -492,8 +492,15 @@ impl ViewportLayout {
         &self, doc: &Document, fragment: &str, check: impl Fn() -> Result<(), String>,
     ) -> Result<FragmentScroll, String> {
         if fragment.is_empty() { return Ok(FragmentScroll::Top); }
-        let Some(node) = doc.indicated_fragment_element(fragment, check)? else {
-            return Ok(if fragment.eq_ignore_ascii_case("top") { FragmentScroll::Top } else { FragmentScroll::Missing });
+        let mut target = doc.indicated_fragment_element(fragment, &check)?;
+        let mut top = fragment.eq_ignore_ascii_case("top");
+        if target.is_none() && fragment.contains('%') {
+            let decoded = crate::navigation::decode_fragment(fragment)?;
+            target = doc.indicated_fragment_element(&decoded, &check)?;
+            top = decoded.eq_ignore_ascii_case("top");
+        }
+        let Some(node) = target else {
+            return Ok(if top { FragmentScroll::Top } else { FragmentScroll::Missing });
         };
         let Some(position) = self.anchor_nodes.iter().position(|&anchor| anchor == node) else {
             return Ok(FragmentScroll::Stay);
