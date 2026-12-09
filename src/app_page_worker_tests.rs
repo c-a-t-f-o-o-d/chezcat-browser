@@ -860,6 +860,45 @@ fn worker_commits_later_traversal_restores_script_state_and_retags_same_document
 }
 
 #[test]
+fn initial_fragment_withdrawal_prevents_queued_author_work() {
+    let (_session, tab, _) = session_tabs();
+    let pool = PageWorkers::new(1).unwrap();
+    let (notify, wake) = channel();
+    let mut worker = pool.spawn(tab, 3, Arc::new(move || { let _ = notify.send(()); }),
+        |(), _, _| Ok(()), |doc, _| Ok(doc.document.title.clone())).unwrap();
+    let document = crate::html::parse_loaded_document_with_scripting(
+        "<title>ready</title><p id=target hidden=until-found>Target</p>", true, &|| Ok(()),
+    ).unwrap();
+    let installed = submit(&mut worker, Command::Install { document_epoch: 9, document: Box::new(document),
+        sources: vec![Script { node: 0, label: "queued fragment".into(),
+            source: "document.addEventListener('beforematch',function(){document.title+=' revealed';});".into() }],
+        policy: PolicySet::default(), context: () });
+    assert!(matches!(next(&mut worker, &wake).completion, Completion::Installed(Some(Outcome { errors: 0, .. }))));
+    deliver_content_ready(&mut worker, &wake, installed.origin);
+
+    let (entered, observing) = channel();
+    let (release, observation_release) = channel();
+    let observed = submit(&mut worker, Command::ObserveDocument(installed.origin, Box::new(move |_| {
+        entered.send(()).unwrap();
+        observation_release.recv_timeout(WATCHDOG).unwrap();
+    })));
+    observing.recv_timeout(WATCHDOG).unwrap();
+    let interest = ExecutionInterrupt::new();
+    let initial = submit(&mut worker, Command::InitialFragment(installed.origin, "target".into(), interest.clone()));
+    interest.cancel();
+    release.send(()).unwrap();
+    assert_eq!(next(&mut worker, &wake).ticket, observed);
+    let skipped = next(&mut worker, &wake);
+    assert_eq!(skipped.ticket, initial);
+    assert!(matches!(skipped.completion, Completion::InitialFragment(None)));
+    assert_eq!(worker.take_presentation().unwrap().value, "ready");
+
+    submit(&mut worker, Command::InitialFragment(installed.origin, "target".into(), ExecutionInterrupt::new()));
+    assert!(matches!(next(&mut worker, &wake).completion, Completion::InitialFragment(Some(Ok(IndicatedPart::Element(_))))));
+    assert_eq!(worker.take_presentation().unwrap().value, "ready revealed");
+}
+
+#[test]
 fn fragment_revealing_survives_interrupted_projection_and_refused_navigation() {
     use crate::http::Request;
     use crate::navigation::{self, Location};

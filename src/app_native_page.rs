@@ -124,6 +124,7 @@ impl App {
             || self.native_page.pending_command.is_some() || self.native_page.finish || self.native_page.requests
             || self.native_page.script_history.is_some() || self.native_page.scripts.is_some() || self.native_resources_pending() || self.native_input_pending()
             || self.native_page.present
+            || !self.native_page.stopped && self.initial_fragment_pending()
             || self.scripts_enabled && self.document.scripting_enabled && !self.native_page.stopped
                 && self.native_page.startup_task.is_some_and(|owner| self.native_page_origin() == Some(owner))
             || self.native_navigation_pending() || self.native_page.loader_tail.is_some()
@@ -141,6 +142,7 @@ impl App {
         if self.native_page.startup_task != Some(owner)
             && (self.native_page.fragment_commit.is_some_and(|ticket| ticket.origin == owner)
                 || self.native_scroll_fragment().is_some()
+                || self.initial_fragment_pending()
                 || self.native_page.fragment_scroll_sync == Some(owner))
         {
             return None;
@@ -589,6 +591,11 @@ impl App {
                         self.native_page.requests = true;
                         self.accept_native_fragment(event.ticket.origin, commit);
                     }
+                    Completion::InitialFragment(result) if self.native_page_origin() == Some(owner)
+                        && owner.document == self.script_epoch && !self.native_page.stopped => {
+                        self.native_page.requests |= result.is_some();
+                        self.complete_native_initial_fragment(event.ticket, result);
+                    }
                     Completion::Failed(error) | Completion::NavigationRejected(error) => {
                         if !self.complete_beforeunload(event.ticket, Some(Err(error.clone()))) {
                             self.complete_native_history_selection(event.ticket, None);
@@ -634,6 +641,11 @@ impl App {
         let Some(origin) = self.native_page_origin().filter(|o| o.document == self.script_epoch) else { return changed };
         if self.native_page.startup_task == Some(origin) {
             changed |= self.dispatch_native_timer();
+        }
+        if self.native_page.startup_task != Some(origin) && self.resubmission.is_none()
+            && self.pending.as_ref().is_none_or(|pending| pending.committed)
+        {
+            changed |= self.pump_native_initial_fragment(origin);
         }
         if self.native_page.finish && !self.native_resources_pending() && self.try_native_page_command(Command::FinishLoading(origin)).is_ok() {
             self.native_page.finish = false;

@@ -20,9 +20,17 @@ pub(super) struct RemoteHistory {
     selection: Option<(Ticket, bool)>,
     destination: Option<(Origin, usize, Traversal, bool)>,
     scroll_when_laid_out: Option<(u64, DeferredScroll)>,
+    initial_fragment: Option<InitialFragment>,
 }
 
 enum DeferredScroll { Offset(i32), Fragment(String, Option<IndicatedPart>) }
+
+enum InitialFragment {
+    Waiting(String),
+    Submitted { ticket: Ticket, name: String, interest: crate::javascript::ExecutionInterrupt },
+    Selected(String, IndicatedPart),
+    Retired,
+}
 
 #[derive(Clone)]
 enum HistoryAction { Select(Traversal, bool), Traverse(Traversal, i32), Fragment(TraversalView, Location, bool, i32) }
@@ -56,7 +64,7 @@ impl App {
             .ok_or("The installed document does not own the current session entry.")?;
         let controls = state.traversal_view(current.document, None, None);
         let remote = RemoteHistory { tab, identity: state.identity(), origin: None, controls, action: None,
-            selection: None, destination: None, scroll_when_laid_out: None };
+            selection: None, destination: None, scroll_when_laid_out: None, initial_fragment: None };
         drop(state);
         let HistorySlot::Local(local) = std::mem::replace(&mut self.history, HistorySlot::Worker(remote)) else {
             unreachable!("local history was checked");
@@ -94,11 +102,15 @@ impl App {
             remote.origin.is_some_and(|old| old != origin && old.generation >= origin.generation) {
             return false;
         }
-        if remote.origin.is_some_and(|old| old.document != origin.document) {
+        if remote.origin.is_none_or(|old| old.document != origin.document) {
+            Self::retire_initial_fragment(remote);
             remote.action = None;
             remote.selection = None;
             remote.destination = None;
             remote.scroll_when_laid_out = None;
+            remote.initial_fragment = None;
+        } else if remote.origin != Some(origin) && matches!(remote.initial_fragment, Some(InitialFragment::Submitted { .. })) {
+            Self::retire_initial_fragment(remote);
         }
         remote.origin = Some(origin);
         true
@@ -217,6 +229,8 @@ impl App {
     pub(super) fn route_native_fragment(&mut self, location: &Location, replace: bool) -> bool {
         let HistorySlot::Worker(remote) = &mut self.history else { return false };
         if remote.action.is_some() { self.status = "A browser history action is pending.".into(); return true; }
+        Self::retire_initial_fragment(remote);
+        remote.scroll_when_laid_out = None;
         remote.action = Some(HistoryAction::Fragment(remote.controls, location.clone(), replace, self.scroll));
         self.poll_native_history_input();
         true
@@ -251,17 +265,81 @@ impl App {
 
     pub(super) fn defer_native_scroll(&mut self, target: &LoadingScroll) -> bool {
         if self.view != View::Page { return false; }
+        let has_frame = matches!(target, LoadingScroll::Offset(_)) && self.native_page_frame().is_some();
+        let HistorySlot::Worker(remote) = &mut self.history else { return false };
         let target = match target {
-            LoadingScroll::Fragment => DeferredScroll::Fragment(self.location.fragment.clone(), None),
+            LoadingScroll::Fragment => match &remote.initial_fragment {
+                None | Some(InitialFragment::Selected(_, IndicatedPart::Missing)) => {
+                    remote.initial_fragment = Some(InitialFragment::Waiting(self.location.fragment.clone()));
+                    return true;
+                }
+                Some(InitialFragment::Selected(name, part)) if name == &self.location.fragment => {
+                    DeferredScroll::Fragment(name.clone(), Some(*part))
+                }
+                _ => return true,
+            },
             LoadingScroll::NamedFragment(name, part) => DeferredScroll::Fragment(name.clone(), *part),
-            LoadingScroll::Offset(_) if self.native_page_frame().is_some() => return false,
-            LoadingScroll::Offset(offset) => DeferredScroll::Offset(*offset),
+            LoadingScroll::Offset(offset) => {
+                Self::retire_initial_fragment(remote);
+                if has_frame {
+                    remote.scroll_when_laid_out = None;
+                    return false;
+                }
+                DeferredScroll::Offset(*offset)
+            }
         };
         let fragment = matches!(&target, DeferredScroll::Fragment(..));
-        let HistorySlot::Worker(remote) = &mut self.history else { return false };
         remote.scroll_when_laid_out = Some((self.script_epoch, target));
         if fragment && !self.request_native_presentation() { self.discard_deferred_native_scroll(); }
         true
+    }
+
+    pub(super) fn initial_fragment_pending(&self) -> bool {
+        self.view == View::Page && matches!(&self.history, HistorySlot::Worker(RemoteHistory {
+            initial_fragment: Some(InitialFragment::Waiting(_) | InitialFragment::Submitted { .. }), ..
+        }))
+    }
+
+    pub(super) fn pump_native_initial_fragment(&mut self, origin: Origin) -> bool {
+        if self.view != View::Page { return false; }
+        let HistorySlot::Worker(remote) = &self.history else { return false; };
+        let Some(InitialFragment::Waiting(name)) = &remote.initial_fragment else { return false };
+        if remote.origin != Some(origin) { return false; }
+        if self.location.fragment != *name {
+            if let HistorySlot::Worker(remote) = &mut self.history { Self::retire_initial_fragment(remote); }
+            return true;
+        }
+        let name = name.clone();
+        let interest = crate::javascript::ExecutionInterrupt::new();
+        let Ok(ticket) = self.try_native_page_command(Command::InitialFragment(origin, name.clone(), interest.clone())) else {
+            return false;
+        };
+        if let HistorySlot::Worker(remote) = &mut self.history {
+            remote.initial_fragment = Some(InitialFragment::Submitted { ticket, name, interest });
+        }
+        true
+    }
+
+    pub(super) fn complete_native_initial_fragment(&mut self, ticket: Ticket, result: Option<Result<IndicatedPart, String>>) {
+        let HistorySlot::Worker(remote) = &mut self.history else { return };
+        if remote.origin != Some(ticket.origin) || ticket.origin.document != self.script_epoch
+            || !matches!(&remote.initial_fragment, Some(InitialFragment::Submitted { ticket: sent, .. }) if *sent == ticket)
+        {
+            return;
+        }
+        let Some(InitialFragment::Submitted { name, .. }) = remote.initial_fragment.replace(InitialFragment::Retired) else {
+            return;
+        };
+        match result {
+            Some(Ok(part)) => {
+                remote.initial_fragment = Some(InitialFragment::Selected(name.clone(), part));
+                if self.view == View::Page {
+                    self.apply_loading_scroll(Some(LoadingScroll::NamedFragment(name, Some(part))));
+                }
+            }
+            Some(Err(error)) => self.error(error),
+            None => {}
+        }
     }
 
     pub(super) fn native_scroll_fragment(&self) -> Option<(&str, Option<IndicatedPart>)> {
@@ -271,7 +349,16 @@ impl App {
     }
 
     pub(super) fn discard_deferred_native_scroll(&mut self) {
-        if let HistorySlot::Worker(remote) = &mut self.history { remote.scroll_when_laid_out = None; }
+        if let HistorySlot::Worker(remote) = &mut self.history {
+            remote.scroll_when_laid_out = None;
+            Self::retire_initial_fragment(remote);
+        }
+    }
+
+    fn retire_initial_fragment(remote: &mut RemoteHistory) {
+        if let Some(InitialFragment::Submitted { interest, .. }) = remote.initial_fragment.replace(InitialFragment::Retired) {
+            interest.cancel();
+        }
     }
 
     pub(super) fn accept_native_frame_scroll(&mut self) -> bool {
@@ -690,6 +777,56 @@ mod native_history_tests {
         assert_eq!(app.document.attr(node(&app, "parent"), "hidden"), None);
         assert!(app.document.attr(node(&app, "always-hidden"), "hidden").is_some());
         assert!(app.scroll > 1200);
+    }
+
+    #[test]
+    fn native_initial_fragment_reveals_after_content_ready_once_and_respects_manual_scroll() {
+        for (scripting, withdraw, title) in [
+            (true, false, "Initial ready reveal"),
+            (true, true, "Initial ready"),
+            (false, false, "Initial"),
+        ] {
+            let (tab, _) = tabs();
+            let mut app = App::new();
+            let (send, wake) = channel();
+            app.set_load_wake(Arc::new(move || { let _ = send.send(()); }));
+            app.attach_native_page_owner(tab, page_worker::PageWorkers::new(1).unwrap());
+            let base = navigation::address("https://history.test/initial#target", &Location::home()).unwrap();
+            let raw = "<!doctype html><title>Initial</title><div style='height:1500px'></div>
+                <div id='target' hidden='until-found'>Reveal this</div><div style='height:1000px'></div>";
+            let mut loaded = loader::local_with_options(&Location::home(), app.load_options()).unwrap();
+            loaded.location = base.clone();
+            loaded.base = base;
+            loaded.base_is_document_url = true;
+            loaded.document = html::parse_loaded_document_with_scripting(raw, scripting, &|| Ok(())).unwrap();
+            loaded.raw = raw.into();
+            loaded.scripts = vec![loader::Script {
+                node: 0,
+                label: "initial fragment ordering".into(),
+                source: r#"
+document.addEventListener('DOMContentLoaded',function(){document.title+=' ready';});
+document.addEventListener('beforematch',function(e){
+    if (e.isTrusted && e.target.id==='target' && e.target.hasAttribute('hidden')) document.title+=' reveal';
+});
+"#.into(),
+            }];
+            loaded.initial_viewport = None;
+            assert!(app.finish_navigation(NavigationKind::New, loaded, false));
+            if withdraw { app.scroll_by(50); }
+            settle(&mut app, &wake, |app| app.document.title == title && !app.initial_fragment_pending());
+            if withdraw {
+                assert!(app.scroll < 1200);
+            } else {
+                assert!(app.scroll > 1200);
+            }
+
+            // Progressive loading can request the initial scroll again. The
+            // accepted target can be projected again without another event.
+            app.apply_loading_scroll(Some(LoadingScroll::Fragment));
+            settle(&mut app, &wake, |app| !app.initial_fragment_pending());
+            assert_eq!(app.document.title, title);
+            assert_eq!(app.scroll > 1200, !withdraw);
+        }
     }
 
     #[test]
