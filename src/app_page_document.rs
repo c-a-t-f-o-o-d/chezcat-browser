@@ -56,8 +56,23 @@ impl PageTurn<'_> {
         self.scripting.as_mut().map(|page| page.finish_loading(self.document, self.forms))
     }
 
+    pub(crate) fn start_native_page(
+        self,
+        mut page: Page,
+        sources: &[Script],
+        policy: &PolicySet,
+    ) -> Outcome {
+        let outcome = page.start_native_page(self.document, self.forms, sources, policy);
+        *self.scripting = Some(page);
+        outcome
+    }
+
     pub(crate) fn poll_timer(self) -> Option<Outcome> {
         self.scripting.as_mut()?.poll_timer(self.document, self.forms)
+    }
+
+    pub(crate) fn poll_native_startup(self) -> Option<Outcome> {
+        self.scripting.as_mut()?.poll_native_startup(self.document, self.forms)
     }
 }
 

@@ -44,6 +44,7 @@ pub(crate) enum Command<C> {
     },
     FinishLoading(Origin),
     Timer(Origin),
+    Startup(Origin),
     Visibility(Origin, bool),
     BeforeUnload(Origin, ExecutionInterrupt),
     ValidateBeforeUnloadHistory(Origin, Traversal),
@@ -99,7 +100,7 @@ impl<C> Command<C> {
         use Command::*;
         match self {
             Install { .. } => "send Install", FinishLoading(_) => "send FinishLoading",
-            Timer(_) => "send Timer", Visibility(..) => "send Visibility", Present(_) => "send Present",
+            Timer(_) => "send Timer", Startup(_) => "send Startup", Visibility(..) => "send Visibility", Present(_) => "send Present",
             BeforeUnload(..) => "send BeforeUnload",
             ValidateBeforeUnloadHistory(..) => "send ValidateBeforeUnloadHistory",
             ScriptHistory(..) => "send ScriptHistory", SelectHistory(..) => "send SelectHistory", TraverseSameDocument(..) => "send Traverse",
@@ -227,6 +228,7 @@ pub(crate) struct Event {
     pub(crate) presentation_error: Option<String>,
     // The outer option distinguishes no scheduling observation from an empty queue.
     pub(crate) timer_update: Option<Option<Instant>>,
+    pub(crate) startup_task_pending: bool,
 }
 
 pub(crate) struct Presentation<P> {
@@ -543,7 +545,11 @@ impl PageWorkers {
                 }
                 // Admission reserves space for this exact event before sending a command.
                 active_turn.store(0, Ordering::Release);
-                if completed.send(Event { ticket, completion, presentation_error, timer_update }).is_err() { break }
+                let startup_task_pending = !signal.is_cancelled() && live.as_ref()
+                    .filter(|(epoch, _)| *epoch == ticket.origin.document)
+                    .and_then(|(_, doc)| doc.scripting.as_ref())
+                    .is_some_and(Page::native_startup_task_pending);
+                if completed.send(Event { ticket, completion, presentation_error, timer_update, startup_task_pending }).is_err() { break }
                 wake();
             }
             if let Some(request) = closing.or_else(|| close_requested.try_recv().ok()) {
@@ -703,7 +709,8 @@ impl<C, P> PageWorker<C, P> {
                 if self.pending_install.is_some() { return Err((Refusal::Busy, command)) }
                 *document_epoch
             }
-            Command::FinishLoading(origin) | Command::Timer(origin) | Command::Visibility(origin, _) | Command::CollectRequests(origin)
+            Command::FinishLoading(origin) | Command::Timer(origin) | Command::Startup(origin)
+            | Command::Visibility(origin, _) | Command::CollectRequests(origin)
             | Command::Present(origin) | Command::BeforeUnload(origin, _)
             | Command::ValidateBeforeUnloadHistory(origin, _)
             | Command::NetworkResult(origin, _)
@@ -810,6 +817,7 @@ impl<C, P> PageWorker<C, P> {
                     event.completion = Completion::Retired;
                     event.presentation_error = None;
                     event.timer_update = None;
+                    event.startup_task_pending = false;
                 }
                 return Ok(Some(event));
             }
@@ -927,7 +935,7 @@ fn run<C>(
                 next.scripting = Some(page);
                 None
             } else {
-                Some(next.turn().start_before_load(page, &sources, &policy))
+                Some(next.turn().start_native_page(page, &sources, &policy))
             }
         } else { None };
         *live = Some((origin.document, next));
@@ -957,6 +965,7 @@ fn run<C>(
         }
         Command::FinishLoading(_) => Ok(Completion::Finished(doc.turn().finish_loading())),
         Command::Timer(_) => Ok(Completion::Timer(doc.turn().poll_timer())),
+        Command::Startup(_) => Ok(Completion::Timer(doc.turn().poll_native_startup())),
         Command::Visibility(_, visible) => {
             if let Some(page) = &mut doc.scripting {
                 page.update_document_visibility(&mut doc.document, &mut doc.forms, visible);
