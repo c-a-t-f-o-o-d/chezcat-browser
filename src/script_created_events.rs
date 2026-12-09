@@ -790,15 +790,13 @@ impl Bridge<'_> {
     }
     pub(super) fn error_event_receiver(&self,handle:u32)->bool{self.created_event_index(handle).is_some_and(|id|self.state.created_events[id].data.error_event().is_some())}
     pub(super) fn begin_main_window_error(
-        &mut self, error: &Value, message: &str, line: u32, column: u32,
+        &mut self, error: &Value, message: &str, filename: &str, line: u32, column: u32,
     ) -> Result<Option<usize>, String> {
         if !self.state.enabled || !self.doc.scripting_enabled || self.state.retiring {
             return Ok(None);
         }
         let message = self.string(message)?;
-        // Report for the owning main document. Positions, when reported, are
-        // relative to the executed source. Do not guess a filename.
-        let filename = Value::String(String::new());
+        let filename = self.string(filename)?;
         let fields = [("cancelable", Value::Bool(true))];
         let args = [Value::String("error".into())];
         let init = ErrorEventInit { message: &message, filename: &filename, error, line, column };

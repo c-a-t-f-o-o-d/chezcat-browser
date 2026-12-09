@@ -452,7 +452,7 @@ impl Runtime {
             Ok(current)
         })();
         self.eval_depth -= 1;
-        result.map_err(|error: Fault| error.at(&program.source, program.exprs[id].at))
+        result.map_err(|error: Fault| error.at_program(&program, program.exprs[id].at))
     }
 
     pub(super) fn prepare_chain_call(

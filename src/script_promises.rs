@@ -150,7 +150,7 @@ mod tests {
     ) {
         page.begin_job();
         page.runtime.execute_owned_classic(
-            source, visibility, &mut Bridge { doc, forms, state: &mut page.state },
+            source, visibility, None, &mut Bridge { doc, forms, state: &mut page.state },
         ).unwrap();
         assert!(page.microtask_checkpoint(doc, forms), "{}", page.report());
     }

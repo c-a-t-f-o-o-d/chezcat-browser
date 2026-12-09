@@ -59,12 +59,12 @@ impl Runtime {
                 let resolved = self.lookup(env, name)?;
                 debug_assert_eq!(resolved, Some(scope));
                 Ok::<_, Fault>(())
-            })().map_err(|error| error.at(&program.source, program.exprs[base].at))?;
+            })().map_err(|error| error.at_program(&program, program.exprs[base].at))?;
             self.step()?;
             let key_value = (|| {
                 let ExprKind::Literal(value) = &program.exprs[key].kind else { unreachable!() };
                 self.copy_value(value)
-            })().map_err(|error| error.at(&program.source, program.exprs[key].at))?;
+            })().map_err(|error| error.at_program(&program, program.exprs[key].at))?;
             // The descriptor above is an own native data method. Its lookup
             // cannot observe this empty receiver: accessors/overrides fall back
             // before entering this path. Keep the actual property-read charges.
@@ -73,7 +73,7 @@ impl Runtime {
             let index = (|| {
                 let scope = self.lookup(env, index_name)?.expect("eligible index binding");
                 self.binding_value(scope, index_name)
-            })().map_err(|error| error.at(&program.source, program.exprs[argument].at))?;
+            })().map_err(|error| error.at_program(&program, program.exprs[argument].at))?;
             self.step()?; // call_value
             if bytes > self.limits.capacity.string_bytes { return Err(Fault::new(format!("String limit reached ({} KiB).", self.limits.capacity.string_bytes / 1024))); }
             self.check_native_call_stack("Function call")?;
@@ -246,7 +246,7 @@ mod tests {
                         let (receiver, property, function) = runtime.prepare_member_call(&program, base, key, 0, &Value::Undefined, &mut NoHost)?;
                         let args = runtime.eval_argument_list(&program, arguments, 0, &Value::Undefined, &mut NoHost)?;
                         runtime.invoke_member_call(receiver, property, function, &args, &mut NoHost)
-                    })().map_err(|error: Fault| error.at(&program.source, program.exprs[id].at)))
+                    })().map_err(|error: Fault| error.at_program(&program, program.exprs[id].at)))
                 } else {
                     runtime.eval(&program, id, 0, &Value::Undefined, &mut NoHost)
                 }.map(|value| value.to_text()).map_err(Fault::display);

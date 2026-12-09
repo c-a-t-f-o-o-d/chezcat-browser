@@ -70,7 +70,7 @@ impl Runtime {
         })();
         self.eval_depth -= 1;
         let receiver =
-            receiver.map_err(|error| error.at(&program.source, program.exprs[object].at))?;
+            receiver.map_err(|error| error.at_program(&program, program.exprs[object].at))?;
         let property = self.eval(program, property, env, this, host)?;
         match receiver {
             Receiver::Owned(value) => {
@@ -151,7 +151,7 @@ mod tests {
             runtime.read_reference(&reference, host)
         })();
         runtime.eval_depth -= 1;
-        result.map_err(|error| error.at(&program.source, program.exprs[id].at))
+        result.map_err(|error| error.at_program(&program, program.exprs[id].at))
     }
 
     fn member(

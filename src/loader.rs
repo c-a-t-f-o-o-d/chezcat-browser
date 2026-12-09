@@ -125,17 +125,23 @@ pub struct Script {
 pub struct ScriptLabel {
     text: String,
     error_visibility: crate::javascript::ClassicErrorVisibility,
+    network: bool,
 }
 
 impl ScriptLabel {
     fn parser_inline(text: String) -> Self {
-        Self { text, error_visibility: crate::javascript::ClassicErrorVisibility::Report }
+        Self { text, error_visibility: crate::javascript::ClassicErrorVisibility::Report, network: false }
     }
 
-    pub(crate) fn network(text: String, muted_errors: bool) -> Self {
+    pub(crate) fn network(url: &crate::url::HttpUrl, muted_errors: bool) -> Self {
         use crate::javascript::ClassicErrorVisibility::{Muted, Report};
         let error_visibility = if muted_errors { Muted } else { Report };
-        Self { text, error_visibility }
+        Self { text: url.display(), error_visibility, network: true }
+    }
+
+    pub(crate) fn error_filename(&self) -> Option<&str> {
+        (self.network && self.error_visibility == crate::javascript::ClassicErrorVisibility::Report)
+            .then_some(self.text.as_str())
     }
 
     pub(crate) fn error_visibility(&self) -> crate::javascript::ClassicErrorVisibility {
@@ -149,7 +155,7 @@ impl ScriptLabel {
 
 impl From<String> for ScriptLabel {
     fn from(text: String) -> Self {
-        Self { text, error_visibility: crate::javascript::ClassicErrorVisibility::DiagnosticOnly }
+        Self { text, error_visibility: crate::javascript::ClassicErrorVisibility::DiagnosticOnly, network: false }
     }
 }
 
@@ -1881,9 +1887,9 @@ fn load_critical_resources(
                 let source = decode_script(&bytes, &encoding, script_fallback(&loaded.document, node), script_limit, &|| check_cancel(cancel))?;
                 let bytes=source.len();
                 let limit = script_storage_after_parser_records(&loaded.document, capacity.script_storage_bytes);
-                let label = match muted_errors {
-                    Some(muted) => ScriptLabel::network(resolved_name.clone(), muted),
-                    None => resolved_name.clone().into(),
+                let label = match (muted_errors, resolved_location.url.as_ref()) {
+                    (Some(muted), Some(url)) => ScriptLabel::network(url, muted),
+                    _ => resolved_name.clone().into(),
                 };
                 retain_script(&mut loaded.scripts,&mut script_payload,Script{node,source,label},limit)?;
                 script_bytes+=bytes;
@@ -3679,14 +3685,21 @@ mod tests {
                         "/classic-exception-page" => r#"
 <script>
 var marker = new TypeError('same-origin detail'), trace = '';
+var inlineMarker = new Error('inline detail');
+var expected = location.origin + '/classic-exception.js';
+function failInline() { throw inlineMarker; }
 window.addEventListener('error', function(e) {
     if (!e.isTrusted || !e.cancelable) throw 'untrusted classic report';
-    if (e.error === marker && e.message === 'TypeError: same-origin detail' && e.lineno > 0) trace += 'E';
+    if (e.error === marker && e.message === 'TypeError: same-origin detail' && e.filename === expected && e.lineno > 0) trace += 'E';
+    else if (e.error instanceof TypeError && e.error !== marker && e.filename === expected && e.lineno > 0) trace += 'X';
+    else if (e.error === inlineMarker && e.filename === '' && e.lineno > 0) trace += 'I';
     else if (e.error === null && e.message === 'Script error.' && e.filename === '' && e.lineno === 0 && e.colno === 0) trace += 'M';
     else throw 'incorrect error event detail';
 });
 window.onerror = function(message, filename, line, column, error) {
-    if (error === marker && message === 'TypeError: same-origin detail' && line > 0) trace += 'L';
+    if (error === marker && message === 'TypeError: same-origin detail' && filename === expected && line > 0) trace += 'L';
+    else if (error instanceof TypeError && error !== marker && filename === expected && line > 0) trace += 'Y';
+    else if (error === inlineMarker && filename === '' && line > 0) trace += 'J';
     else if (error === null && message === 'Script error.' && filename === '' && line === 0 && column === 0) trace += 'N';
     else throw 'incorrect legacy detail';
     return true;
@@ -3694,11 +3707,22 @@ window.onerror = function(message, filename, line, column, error) {
 </script>
 <script src=/classic-exception-redirect.js></script>
 <script src=/classic-muted-fixture.js></script>
-<script>document.title = trace;</script>
+<script>
+queueMicrotask(failExternal);
+queueMicrotask(failNative);
+queueMicrotask(callInline);
+queueMicrotask(function() { document.title = trace; });
+</script>
 "#.into(),
                         "/classic-exception-redirect.js" => { status=302; extra="Location: /classic-exception.js\r\n".into(); String::new() },
-                        "/classic-exception.js" => { mime="text/javascript"; "trace += 'V'; throw marker;".into() },
-                        "/classic-muted-fixture.js" => { mime="text/javascript"; "trace += 'H'; throw new Error('hidden detail');".into() },
+                        "/classic-exception.js" => { mime="text/javascript"; "function failExternal(){ throw marker; } function failNative(){ var missing = null; return missing.property; } function callInline(){ failInline(); } trace += 'V'; failExternal();".into() },
+                        "/classic-muted-fixture.js" => { mime="text/javascript"; r#"
+trace += 'H';
+var nested = document.createElement('script');
+nested.textContent = 'failExternal();';
+document.head.appendChild(nested);
+throw new Error('hidden detail');
+"#.into() },
                         "/page" => format!("<script>var a=1;</script><script src=/ok.js></script><script src=/redirect.js></script><script src=/bad.js></script><script src=/no-type.js></script><script src='http://localhost:{port}/foreign.js'></script><script src=/foreign-redirect.js></script><script integrity=declared src=/unfetched.js></script><script async src=/async.js></script><script type=module src=/module.js></script>"),
                         "/ok.js" | "/last.js" => { mime = "text/javascript;charset=UTF-8"; "var external=2;".to_owned() },
                         "/redirect.js" => { status=302; extra="Location: /last.js\r\n".into(); String::new() },
@@ -4856,7 +4880,7 @@ queueMicrotask(function(){ document.title = trace + 'T'; });
         assert_eq!(loaded.scripts.len(), 5, "{:?}", loaded.events);
         // The secure hop classifier is covered separately. Inject a trusted
         // loader outcome here to exercise the exact Page path.
-        loaded.scripts[1].label = ScriptLabel::network("original-classic".into(), true);
+        loaded.scripts[1].label.error_visibility = crate::javascript::ClassicErrorVisibility::Muted;
         let mut doc = loaded.document;
         let mut forms = crate::forms::Forms::new(&doc);
         let mut page = crate::scripting::Page::new();
@@ -4997,7 +5021,7 @@ queueMicrotask(function() { reportError(visible); });
 "#);
         let mut loaded = local(&location).unwrap();
         assert_eq!(loaded.scripts.len(), 4, "{:?}", loaded.events);
-        loaded.scripts[1].label = ScriptLabel::network("muted-report-error".into(), true);
+        loaded.scripts[1].label.error_visibility = crate::javascript::ClassicErrorVisibility::Muted;
         let mut doc = loaded.document;
         let mut forms = crate::forms::Forms::new(&doc);
         let mut page = crate::scripting::Page::new();
@@ -5094,7 +5118,7 @@ throw marker;
         assert_eq!(muted.label.error_visibility(), Report);
         // This local HTTP fixture exercises the exact renderer redaction path
         // with an injected admission outcome. HTTP rejects foreign origin hops.
-        muted.label = ScriptLabel::network(muted.label.as_str().to_owned(), true);
+        muted.label.error_visibility = Muted;
         assert_eq!(muted.label.error_visibility(), Muted);
 
         let mut doc = loaded.document;
@@ -5102,7 +5126,7 @@ throw marker;
         let mut page = crate::scripting::Page::new();
         page.set_location(&loaded.location);
         let outcome = page.start_with_policy(&mut doc, &mut forms, &loaded.scripts, &loaded.csp);
-        assert_eq!(doc.title, "VELHMN", "{}", page.report());
+        assert_eq!(doc.title, "VELHMNMNELXYIJ", "{}", page.report());
         assert_eq!(outcome.errors, 0, "{}", page.report());
     }
 

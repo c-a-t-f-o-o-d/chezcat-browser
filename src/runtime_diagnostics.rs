@@ -127,7 +127,10 @@ impl Runtime {
     ) -> Result<Value, Fault> {
         let detail = location.as_ref().map(|_| bounded(&message));
         let value = self.error_object(kind, Some(message))?;
-        if let (Value::Object(identity), Some(location), Some(message)) = (&value, location, detail) {
+        if let (Value::Object(identity), Some(mut location), Some(message)) = (&value, location, detail) {
+            // Developer diagnostics can outlive the Program that owns the URL.
+            // Keep only the existing bounded location excerpt in that cache.
+            location.report_url = None;
             let origins = &mut self.diagnostics.origins;
             if origins.len() == MAX_ERROR_ORIGINS { origins.pop_front(); }
             if origins.try_reserve(1).is_ok() {

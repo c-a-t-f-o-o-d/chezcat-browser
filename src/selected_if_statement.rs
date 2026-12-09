@@ -36,7 +36,7 @@ impl Runtime {
                     let at = program.stmts[current].at;
                     let selected = self
                         .eval(program, condition, env, this, host)
-                        .map_err(|error| error.at(&program.source, at))?
+                        .map_err(|error| error.at_program(&program, at))?
                         .truthy();
                     let branch = if selected { Some(yes) } else { no };
                     let Some(branch) = branch else {
@@ -46,17 +46,17 @@ impl Runtime {
                     if let Some(limit) = self.limits.test_evaluation_frames {
                         if if_parents.len() >= limit {
                             return Err(Fault::new(format!("Pending if-branch limit reached ({limit})."))
-                                .at(&program.source, at));
+                                .at_program(&program, at));
                         }
                     }
                     // Unlike a retained native child frame, this ID is a
                     // real heap copy and pays the finite copy allowance.
                     self.work_as(std::mem::size_of::<StmtId>(), WorkKind::ConditionalTarget)
-                        .map_err(|error| error.at(&program.source, at))?;
+                        .map_err(|error| error.at_program(&program, at))?;
                     if if_parents.len() == if_parents.capacity() {
                         let spare = self.limits.heap.retained_values.saturating_sub(self.value_bytes);
                         let added = limits::grow_suspension_stack(if_parents, spare)
-                            .map_err(|error| error.at(&program.source, at))?;
+                            .map_err(|error| error.at_program(&program, at))?;
                         self.value_bytes += added;
                     }
                     if_parents.push(current);
@@ -71,7 +71,7 @@ impl Runtime {
                         at
                     };
                     self.step()
-                        .map_err(|error| error.at(&program.source, entry_at))?;
+                        .map_err(|error| error.at_program(&program, entry_at))?;
                     current = branch;
                     continue;
                 }
@@ -95,7 +95,7 @@ impl Runtime {
                     #[cfg(not(test))]
                     let value = self.eval_heap(program, expression, env, this, host);
                     value
-                        .map_err(|error| error.at(&program.source, program.exprs[expression].at))
+                        .map_err(|error| error.at_program(&program, program.exprs[expression].at))
                         .map(|value| {
                             if returning {
                                 Control::Return(value)
@@ -111,7 +111,7 @@ impl Runtime {
                 Control::Break(target, value) if target == current => Control::Normal(value),
                 other => other,
             })
-            .map_err(|error| error.at(&program.source, program.stmts[current].at));
+            .map_err(|error| error.at_program(&program, program.stmts[current].at));
             return result.map(|control| {
                 if if_parents.is_empty() {
                     return control;
