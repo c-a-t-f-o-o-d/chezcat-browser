@@ -70,6 +70,22 @@ var read=F('node','return node.toString;'),invoke=F('method','node','return meth
 fn fixture()->(Document,Forms,Page){fixture_with_profile(false)}
 
 #[test]
+fn promise_rejection_event_uses_the_constructor_window_realm() {
+    let (mut doc, mut forms, mut page) = fixture();
+    run(&mut doc, &mut forms, &mut page, r#"
+        var main = PromiseRejectionEvent, child = w.PromiseRejectionEvent;
+        var marker = {}, reason = {};
+        var event = new child('custom', {promise: marker, reason: reason});
+        if (main === child || child.length !== 2 || event instanceof main
+            || !(event instanceof w.Event) || !(event instanceof child)
+            || Object.getPrototypeOf(event) !== child.prototype || event.isTrusted
+            || event.promise !== marker || event.reason !== reason) throw 'wrong constructor realm';
+        var getter = Object.getOwnPropertyDescriptor(main.prototype, 'promise').get;
+        if (getter.call(event) !== marker) throw 'genuine cross-realm receiver';
+    "#);
+}
+
+#[test]
 fn dom_class_heritage_links_real_interface_objects_without_creating_elements() {
     let (mut doc, mut forms, mut page) = fixture();
     let neighbor = id(&doc, "neighbor");

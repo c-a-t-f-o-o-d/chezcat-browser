@@ -1478,6 +1478,7 @@ impl Page {
         runtime.define_toggle_event_interface(WINDOW).expect("fixed toggle event interface");
         runtime.define_animation_event_interface(WINDOW).expect("fixed AnimationEvent interface");
         runtime.define_error_event_interface(WINDOW).expect("fixed ErrorEvent interface");
+        runtime.define_promise_rejection_event_interface(WINDOW).expect("fixed PromiseRejectionEvent interface");
         runtime.define_xhr_interfaces(WINDOW).expect("fixed XMLHttpRequest interfaces");
         runtime.define_node_interfaces(WINDOW,dom_tree::NODE_CONSTANTS,Some((IMAGE_FACTORY,"Image"))).expect("fixed Node interfaces");
         runtime.define_range_interfaces(WINDOW).expect("fixed range interfaces");
@@ -4649,6 +4650,7 @@ impl Host for Bridge<'_> {
                 else if self.focus_receiver(object) {"FocusEvent"}
                 else if self.submit_event_receiver(object) {"SubmitEvent"}
                 else if self.error_event_receiver(object) {"ErrorEvent"}
+                else if self.promise_rejection_event_receiver(object) {"PromiseRejectionEvent"}
                 else if self.animation_receiver(object) {"AnimationEvent"}
                 else if self.progress_receiver(object) {"ProgressEvent"}
                 else if self.page_transition_receiver(object) {"PageTransitionEvent"}
@@ -5488,7 +5490,7 @@ impl Host for Bridge<'_> {
         if method==crate::javascript::range_interface::CONTEXTUAL_FRAGMENT {return index==0;}
         if processing_instruction_interface::operation(method).is_some(){return processing_instruction_interface::conversions(method).iter().any(|(i,string)|*i==index&&*string);}
         if index==0&&(self.listener_receiver(object)&&matches!(method,"addEventListener"|"removeEventListener")
-            ||self.event_target_interface(object)&&matches!(method,"Event"|"CustomEvent"|"UIEvent"|"MouseEvent"|"WheelEvent"|"KeyboardEvent"|"FocusEvent"|"SubmitEvent"|"ProgressEvent"|"PageTransitionEvent"|"PopStateEvent"|"HashChangeEvent"|"ToggleEvent"|"AnimationEvent"|"ErrorEvent")
+            ||self.event_target_interface(object)&&matches!(method,"Event"|"CustomEvent"|"UIEvent"|"MouseEvent"|"WheelEvent"|"KeyboardEvent"|"FocusEvent"|"SubmitEvent"|"ProgressEvent"|"PageTransitionEvent"|"PopStateEvent"|"HashChangeEvent"|"ToggleEvent"|"AnimationEvent"|"ErrorEvent"|"PromiseRejectionEvent")
             ||self.event_receiver(object)&&matches!(method,"initEvent"|"initCustomEvent"|"initUIEvent"|"initMouseEvent")){return true;}
         if index==0&&(crate::javascript::control_custom_validity_interface(method).is_some()||matches!(method,script_output_validity_state::SET|script_output_validity_state::FIELD_SET)){return true;}
         if index==0&&method==crate::javascript::DOCUMENT_GET_ELEMENTS_NAME{return true;}
@@ -5732,7 +5734,7 @@ impl Host for Bridge<'_> {
         if script_element_selectors::operation(method).is_some() && self.selector_operation_receiver(object,method) {
             return if self.is_frame_handle(object) {&[]} else {&[(0,true)]};
         }
-        if matches!(method,"Event"|"UIEvent"|"MouseEvent"|"WheelEvent"|"KeyboardEvent"|"FocusEvent"|"SubmitEvent"|"ProgressEvent"|"PageTransitionEvent"|"PopStateEvent"|"HashChangeEvent"|"ToggleEvent"|"AnimationEvent"|"ErrorEvent"|"CustomEvent")&&self.event_target_interface(object) {return &[(0,true)];}
+        if matches!(method,"Event"|"UIEvent"|"MouseEvent"|"WheelEvent"|"KeyboardEvent"|"FocusEvent"|"SubmitEvent"|"ProgressEvent"|"PageTransitionEvent"|"PopStateEvent"|"HashChangeEvent"|"ToggleEvent"|"AnimationEvent"|"ErrorEvent"|"PromiseRejectionEvent"|"CustomEvent")&&self.event_target_interface(object) {return &[(0,true)];}
         if method=="getModifierState"&&self.mouse_receiver(object) || method=="\0KeyboardEvent.getModifierState"&&self.keyboard_receiver(object) {return &[(0,true)];}
         if object==WINDOW && method=="cancelAnimationFrame" {return &[(0,false)];}
         if object == HISTORY && method == "go" { return &[(0, false)]; }
@@ -6073,6 +6075,7 @@ impl Host for Bridge<'_> {
         if self.event_target_interface(object)&&method.starts_with("\0SubmitEvent.") {return Some(object);}
         if self.event_target_interface(object)&&method.starts_with("\0WheelEvent.") {return Some(object);}
         if self.event_target_interface(object)&&method.starts_with("\0ErrorEvent.") {return Some(object);}
+        if self.event_target_interface(object)&&method.starts_with("\0PromiseRejectionEvent.") {return Some(object);}
         if self.event_target_interface(object)&&method.starts_with("\0AnimationEvent.") {return Some(object);}
         if self.event_target_interface(object)&&method.starts_with("\0ProgressEvent.") {return Some(object);}
         if self.event_target_interface(object)&&method.starts_with("\0BeforeUnloadEvent.") {return Some(object);}
@@ -6085,7 +6088,7 @@ impl Host for Bridge<'_> {
     }
 
     fn unpublished_base_event_owner(&self,object:u32,method:&str,result:u32)->Option<u32> {
-        if !(object==DOCUMENT&&method=="createEvent"||self.event_target_interface(object)&&matches!(method,"Event"|"UIEvent"|"MouseEvent"|"WheelEvent"|"KeyboardEvent"|"FocusEvent"|"SubmitEvent"|"ProgressEvent"|"PageTransitionEvent"|"PopStateEvent"|"HashChangeEvent"|"ToggleEvent"|"AnimationEvent"|"ErrorEvent"|"CustomEvent")) {
+        if !(object==DOCUMENT&&method=="createEvent"||self.event_target_interface(object)&&matches!(method,"Event"|"UIEvent"|"MouseEvent"|"WheelEvent"|"KeyboardEvent"|"FocusEvent"|"SubmitEvent"|"ProgressEvent"|"PageTransitionEvent"|"PopStateEvent"|"HashChangeEvent"|"ToggleEvent"|"AnimationEvent"|"ErrorEvent"|"PromiseRejectionEvent"|"CustomEvent")) {
             return None;
         }
         if self.state.created_events.last().is_none_or(|event|event.handle!=result) {return None;}
@@ -6223,6 +6226,7 @@ impl Host for Bridge<'_> {
             return match method { "setProperty" => 2, "getPropertyValue" | "removeProperty" => 1, _ => 0 };
         }
         if script_element_selectors::operation(method).is_some() && self.selector_operation_receiver(object,method) {return 1;}
+        if method=="PromiseRejectionEvent"&&self.event_target_interface(object) {return 2;}
         if matches!(method,"Event"|"UIEvent"|"MouseEvent"|"WheelEvent"|"KeyboardEvent"|"FocusEvent"|"SubmitEvent"|"ProgressEvent"|"PageTransitionEvent"|"PopStateEvent"|"HashChangeEvent"|"ToggleEvent"|"AnimationEvent"|"ErrorEvent"|"CustomEvent")&&self.event_target_interface(object) {return 1;}
         if method=="getModifierState"&&self.mouse_receiver(object) || method=="\0KeyboardEvent.getModifierState"&&self.keyboard_receiver(object) {return 1;}
         if object==WINDOW && matches!(method,"requestAnimationFrame"|"cancelAnimationFrame") {return 1;}
@@ -6612,7 +6616,7 @@ impl Host for Bridge<'_> {
         if matches!(method,"load"|"pause")&&self.media_interface_receiver(object)&&!self.media_element_receiver(object) {
             return Err(("NotSupportedError","This media element has no implemented player binding.".into()));
         }
-        if matches!(method,"Event"|"UIEvent"|"MouseEvent"|"WheelEvent"|"KeyboardEvent"|"FocusEvent"|"SubmitEvent"|"ProgressEvent"|"PageTransitionEvent"|"PopStateEvent"|"HashChangeEvent"|"ToggleEvent"|"AnimationEvent"|"ErrorEvent"|"CustomEvent")&&self.event_target_interface(object) {
+        if matches!(method,"Event"|"UIEvent"|"MouseEvent"|"WheelEvent"|"KeyboardEvent"|"FocusEvent"|"SubmitEvent"|"ProgressEvent"|"PageTransitionEvent"|"PopStateEvent"|"HashChangeEvent"|"ToggleEvent"|"AnimationEvent"|"ErrorEvent"|"PromiseRejectionEvent"|"CustomEvent")&&self.event_target_interface(object) {
             if !self.state.enabled||!self.doc.scripting_enabled {return Err(("InvalidStateError","Event construction is disabled.".into()));}
             if args.get(1).is_some_and(|value|!matches!(value,Value::Undefined|Value::Null|Value::Object(_)|Value::Function(_)|Value::Host(_))) {
                 return Err(("TypeError",format!("{method}Init requires an object, null or undefined.")));
@@ -6630,6 +6634,9 @@ impl Host for Bridge<'_> {
         }
         if method.starts_with("\0WheelEvent.")&&!self.wheel_receiver(object) {return Err(("TypeError","WheelEvent operation requires a genuine WheelEvent.".into()));}
         if method.starts_with("\0ErrorEvent.")&&!self.error_event_receiver(object) {return Err(("TypeError","ErrorEvent operation requires a genuine ErrorEvent.".into()));}
+        if method.starts_with("\0PromiseRejectionEvent.") && !self.promise_rejection_event_receiver(object) {
+            return Err(("TypeError", "PromiseRejectionEvent getter requires a genuine event.".into()));
+        }
         if method.starts_with("\0AnimationEvent.")&&!self.animation_receiver(object) {return Err(("TypeError","AnimationEvent operation requires a genuine AnimationEvent.".into()));}
         if script_details_toggle::event_getter(method).is_some() && !self.toggle_event_receiver(object) {
             return Err(("TypeError", "ToggleEvent getter requires a genuine receiver.".into()));
@@ -7357,6 +7364,7 @@ impl Host for Bridge<'_> {
         if self.event_target_interface(object)&&method.starts_with("\0SubmitEvent.") {return self.submit_event_receiver(receiver);}
         if self.event_target_interface(object)&&method.starts_with("\0WheelEvent.") {return self.wheel_receiver(receiver);}
         if self.event_target_interface(object)&&method.starts_with("\0ErrorEvent.") {return self.error_event_receiver(receiver);}
+        if self.event_target_interface(object)&&method.starts_with("\0PromiseRejectionEvent.") {return self.promise_rejection_event_receiver(receiver);}
         if self.event_target_interface(object)&&method.starts_with("\0AnimationEvent.") {return self.animation_receiver(receiver);}
         if self.event_target_interface(object)&&method.starts_with("\0ProgressEvent.") {return self.progress_receiver(receiver);}
         if self.event_target_interface(object)&&method.starts_with("\0BeforeUnloadEvent.") {return self.beforeunload_receiver(receiver);}
@@ -7739,6 +7747,9 @@ impl Host for Bridge<'_> {
         if method=="FocusEvent"&&self.event_target_interface(object) {return Some((1,&["bubbles","cancelable","composed","detail","view","relatedTarget"]));}
         if method=="SubmitEvent"&&self.event_target_interface(object) {return Some((1,&["bubbles","cancelable","composed","submitter"]));}
         if method=="ErrorEvent"&&self.event_target_interface(object) {return Some((1,&["bubbles","cancelable","composed","colno","error","filename","lineno","message"]));}
+        if method == "PromiseRejectionEvent" && self.event_target_interface(object) {
+            return Some((1, &["bubbles", "cancelable", "composed", "promise", "reason"]));
+        }
         if method=="AnimationEvent"&&self.event_target_interface(object) {return Some((1,&["bubbles","cancelable","composed","animationName","elapsedTime","pseudoElement"]));}
         if method=="PageTransitionEvent"&&self.event_target_interface(object) {return Some((1,&["bubbles","cancelable","composed","persisted"]));}
         if method=="PopStateEvent"&&self.event_target_interface(object) {return Some((1,&["bubbles","cancelable","composed","hasUAVisualTransition","state"]));}
@@ -7797,6 +7808,9 @@ impl Host for Bridge<'_> {
             if !matches!(value,Value::Host(signal) if self.abort_signal_owner(*signal).is_some()) {return Err(("TypeError","Listener signal requires a genuine AbortSignal.".into()));}
         }
         if method==crate::javascript::range_interface::STATIC {return self.validate_static_range_member(member,value);}
+        if method == "PromiseRejectionEvent" && self.event_target_interface(object) && member == "promise" {
+            return promise_rejection_object(Some(value)).map(|_| ());
+        }
         if method=="WheelEvent"&&self.event_target_interface(object)&&matches!(member,"deltaX"|"deltaY"|"deltaZ")&&!matches!(value,Value::Undefined)&&!matches!(value,Value::Number(n) if n.is_finite()){return Err(("TypeError","WheelEvent deltas require finite doubles.".into()));}
         if method=="AnimationEvent"&&self.event_target_interface(object)&&member=="elapsedTime"&&!matches!(value,Value::Undefined)&&!matches!(value,Value::Number(number) if number.is_finite()) {
             return Err(("TypeError","AnimationEvent elapsedTime requires a finite double.".into()));
@@ -7826,7 +7840,11 @@ impl Host for Bridge<'_> {
         }
         Ok(())
     }
-    fn validate_dictionary_call(&mut self,object:u32,method:&str,args:&[Value],fields:Option<&[(&str,Value)]>)->Result<(),(&'static str,String)>{if method==crate::javascript::range_interface::STATIC{return self.validate_static_range_fields(fields);}if method==DOCUMENT_IMPORT_NODE{self.validate_import_node_kind(args)?;}if method==DOCUMENT_IMPORT_NODE&&object!=DOCUMENT{let Some(Value::Host(source))=args.first()else{return Err(("TypeError","importNode requires a genuine Node.".into()));};return self.validate_inert_document_import(object,*source,script_clone_node::import_subtree(args,fields)).map(|_|());}Ok(())}
+    fn validate_dictionary_call(&mut self,object:u32,method:&str,args:&[Value],fields:Option<&[(&str,Value)]>)->Result<(),(&'static str,String)>{
+        if method == "PromiseRejectionEvent" && self.event_target_interface(object) && fields.is_none() {
+            return promise_rejection_object(None).map(|_| ());
+        }
+        if method==crate::javascript::range_interface::STATIC{return self.validate_static_range_fields(fields);}if method==DOCUMENT_IMPORT_NODE{self.validate_import_node_kind(args)?;}if method==DOCUMENT_IMPORT_NODE&&object!=DOCUMENT{let Some(Value::Host(source))=args.first()else{return Err(("TypeError","importNode requires a genuine Node.".into()));};return self.validate_inert_document_import(object,*source,script_clone_node::import_subtree(args,fields)).map(|_|());}Ok(())}
     fn call_with_dictionary(
         &mut self,
         object: u32,
@@ -7849,6 +7867,9 @@ impl Host for Bridge<'_> {
         if method=="FocusEvent"&&self.event_target_interface(object) {return self.construct_focus_event(object,args,fields);}
         if method=="SubmitEvent"&&self.event_target_interface(object) {return self.construct_submit_event(object,args,fields);}
         if method=="ErrorEvent"&&self.event_target_interface(object) {return self.construct_error_event(object,args,fields);}
+        if method == "PromiseRejectionEvent" && self.event_target_interface(object) {
+            return self.construct_promise_rejection_event(object, args, fields);
+        }
         if method=="AnimationEvent"&&self.event_target_interface(object) {return self.construct_animation_event(object,args,fields);}
         if method=="PageTransitionEvent"&&self.event_target_interface(object) {return self.construct_page_transition_event(object,args,fields);}
         if method=="PopStateEvent"&&self.event_target_interface(object) {return self.construct_pop_state_event(object,args,fields);}
@@ -9694,6 +9715,7 @@ impl Host for Bridge<'_> {
         if method=="\0SubmitEvent.get.submitter" {return self.submit_event_value(object);}
         if let Some(property)=method.strip_prefix("\0WheelEvent.get.") {return self.get(object,property);}
         if let Some(property)=method.strip_prefix("\0ErrorEvent.get.") {return self.get(object,property);}
+        if let Some(property)=method.strip_prefix("\0PromiseRejectionEvent.get.") {return self.get(object,property);}
         if let Some(property)=method.strip_prefix("\0AnimationEvent.get.") {return self.get(object,property);}
         if let Some(property)=method.strip_prefix("\0ProgressEvent.get.") {return self.get(object,property);}
         if method=="\0PageTransitionEvent.get.persisted" {return self.get(object,"persisted");}
@@ -10056,6 +10078,13 @@ fn html_script_element(doc: &Document, node: usize) -> bool {
         entry.namespace == crate::html::Namespace::Html
             && matches!(&entry.kind, NodeKind::Element { tag, .. } if tag == "script")
     })
+}
+
+fn promise_rejection_object(value: Option<&Value>) -> Result<&Value, (&'static str, String)> {
+    match value {
+        Some(object @ (Value::Object(_) | Value::Function(_) | Value::Host(_))) => Ok(object),
+        _ => Err(("TypeError", "PromiseRejectionEventInit.promise requires an object.".into())),
+    }
 }
 
 fn html_window_error_element(doc: &Document, node: usize) -> bool {

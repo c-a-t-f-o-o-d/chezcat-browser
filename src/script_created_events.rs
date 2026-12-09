@@ -446,6 +446,11 @@ struct AnimationData {name:Value,elapsed:f64,pseudo:Value}
 impl AnimationData {fn payload_bytes(&self)->usize{retained_storage::value_bytes(&self.name)+retained_storage::value_bytes(&self.pseudo)}}
 struct ErrorEventData {message:Value,filename:Value,error:Value,line:u32,column:u32}
 
+struct PromiseRejectionData {
+    promise: Value,
+    reason: Value,
+}
+
 struct ErrorEventInit<'a> {
     message: &'a Value,
     filename: &'a Value,
@@ -485,6 +490,7 @@ enum UiRecord {
     Toggle(ToggleData),
     Animation(AnimationData),
     Error(Vec<ErrorEventData>),
+    PromiseRejection(PromiseRejectionData),
 }
 struct ToggleData {
     old_state: Value,
@@ -519,6 +525,9 @@ impl UiRecord {
     fn wheel_bytes(&self)->usize{if let Self::Wheel(_,data)=self{data.capacity()*std::mem::size_of::<WheelData>()}else{0}}
     fn error_event(&self)->Option<&ErrorEventData>{if let Self::Error(data)=self{data.first()}else{None}}
     fn error_bytes(&self)->usize{if let Self::Error(data)=self{data.capacity()*std::mem::size_of::<ErrorEventData>()+data[0].payload_bytes()}else{0}}
+    fn promise_rejection(&self) -> Option<&PromiseRejectionData> {
+        if let Self::PromiseRejection(data) = self { Some(data) } else { None }
+    }
     fn hash_change(&self) -> Option<&HashChangeData> {
         if let Self::HashChange(data) = self { Some(data) } else { None }
     }
@@ -557,7 +566,8 @@ pub(super) struct CreatedEvent {
 mod storage_tests;
 
 impl CreatedEvent {
-    fn payload_bytes(&self)->usize {self.data.error_bytes()+self.data.wheel_bytes()+self.data.hash_change().map_or(0,HashChangeData::retained_bytes)+self.data.toggle().map_or(0,ToggleData::retained_bytes)+self.name.capacity()+owned_custom_bytes(self.custom.as_ref())+self.data.keyboard().map_or(0,KeyboardData::payload_bytes)+self.data.animation().map_or(0,AnimationData::payload_bytes)+owned_custom_bytes(self.data.beforeunload_value())}
+    fn payload_bytes(&self)->usize {self.data.error_bytes()+self.data.wheel_bytes()+self.data.hash_change().map_or(0,HashChangeData::retained_bytes)+self.data.toggle().map_or(0,ToggleData::retained_bytes)+self.name.capacity()+owned_custom_bytes(self.custom.as_ref())+self.data.keyboard().map_or(0,KeyboardData::payload_bytes)+self.data.animation().map_or(0,AnimationData::payload_bytes)+owned_custom_bytes(self.data.beforeunload_value())
+        + self.data.promise_rejection().map_or(0, |data| retained_storage::value_bytes(&data.reason))}
 }
 fn owned_custom_bytes(value:Option<&Value>)->usize {value.map_or(0,retained_storage::value_bytes)}
 
@@ -798,6 +808,47 @@ impl Bridge<'_> {
         self.begin_trusted_window_event(event, false).map(Some)
     }
     pub(super) fn error_event_property(&self,object:u32,name:&str)->bool{self.error_event_receiver(object)&&matches!(name,"message"|"filename"|"lineno"|"colno"|"error")}
+    pub(super) fn construct_promise_rejection_event(
+        &mut self, owner: u32, args: &[Value], fields: Option<&[(&str, Value)]>,
+    ) -> Result<Value, String> {
+        let promise = super::promise_rejection_object(event_dictionary_member(fields, "promise"))
+            .map_err(|(_, message)| message)?;
+        let reason = event_dictionary_member(fields, "reason").unwrap_or(&Value::Undefined);
+        if reason.bytes() > self.state.limits.host.string_bytes {
+            return Err("PromiseRejectionEvent reason exceeds the host value allowance.".into());
+        }
+        self.state.copies(reason.bytes())?;
+        let reason = copy_custom_value(reason)?;
+        let payload = retained_storage::value_bytes(&reason);
+        if payload > self.state.retained_limit.saturating_sub(self.state.retained) {
+            return Err("PromiseRejectionEvent retained payload refused.".into());
+        }
+        let data = PromiseRejectionData { promise: promise.clone(), reason };
+        // Commit the base record and retained payload together. The runtime
+        // roots the two values after the constructor's publication succeeds.
+        self.state.retained += payload;
+        let result = match self.construct_base_event(owner, args, fields) {
+            Ok(result) => result,
+            Err(error) => {
+                self.state.retained -= payload;
+                return Err(error);
+            }
+        };
+        let Value::Host(handle) = result else { unreachable!() };
+        let index = self.created_event_index(handle).unwrap();
+        self.state.created_events[index].data = UiRecord::PromiseRejection(data);
+        Ok(result)
+    }
+
+    pub(super) fn promise_rejection_event_receiver(&self, object: u32) -> bool {
+        self.created_event_index(object)
+            .is_some_and(|index| self.state.created_events[index].data.promise_rejection().is_some())
+    }
+
+    fn promise_rejection_event_property(&self, object: u32, name: &str) -> bool {
+        matches!(name, "promise" | "reason") && self.promise_rejection_event_receiver(object)
+    }
+
     pub(super) fn construct_animation_event(&mut self,owner:u32,args:&[Value],fields:Option<&[(&str,Value)]>)->Result<Value,String> {
         let field=|key|fields.and_then(|fields|fields.iter().find(|(name,_)|*name==key).map(|(_,value)|value));
         let empty=Value::String(String::new());
@@ -1250,7 +1301,7 @@ impl Bridge<'_> {
         Ok(())
     }
     pub(super) fn event_native_member(&self,object:u32,name:&str)->bool {
-        base_property(name) || self.page_transition_property(object,name) || self.history_event_property(object,name) || self.toggle_event_property(object,name) || self.progress_property(object,name) || self.animation_property(object,name) || self.error_event_property(object,name) || self.wheel_property(object,name) || matches!(name,"constructor"|"__proto__"|"srcElement"|"returnValue"|"composedPath"|"initEvent"|"preventDefault"|"stopPropagation"|"stopImmediatePropagation")
+        base_property(name) || self.page_transition_property(object,name) || self.history_event_property(object,name) || self.toggle_event_property(object,name) || self.progress_property(object,name) || self.animation_property(object,name) || self.error_event_property(object,name) || self.promise_rejection_event_property(object,name) || self.wheel_property(object,name) || matches!(name,"constructor"|"__proto__"|"srcElement"|"returnValue"|"composedPath"|"initEvent"|"preventDefault"|"stopPropagation"|"stopImmediatePropagation")
             || self.keyboard_receiver(object) && (keyboard_property(name)||name=="getModifierState")
             || self.custom_receiver(object) && matches!(name,"detail"|"initCustomEvent")
             || self.focus_receiver(object) && name=="relatedTarget"
@@ -1329,7 +1380,7 @@ impl Bridge<'_> {
     }
 
     pub(super) fn created_event_readonly(&self, object: u32, name: &str) -> bool {
-        !matches!(name,"cancelBubble"|"returnValue") && (self.page_transition_property(object,name) || self.history_event_property(object,name) || self.toggle_event_property(object,name) || self.progress_property(object,name) || self.animation_property(object,name) || self.error_event_property(object,name) || self.wheel_property(object,name) || (self.focus_receiver(object)&&name=="relatedTarget"||self.submit_event_receiver(object)&&name=="submitter") || self.keyboard_receiver(object)&&keyboard_property(name) || self.created_event_index(object).is_some_and(|id| base_property(name)
+        !matches!(name,"cancelBubble"|"returnValue") && (self.page_transition_property(object,name) || self.history_event_property(object,name) || self.toggle_event_property(object,name) || self.progress_property(object,name) || self.animation_property(object,name) || self.error_event_property(object,name) || self.promise_rejection_event_property(object,name) || self.wheel_property(object,name) || (self.focus_receiver(object)&&name=="relatedTarget"||self.submit_event_receiver(object)&&name=="submitter") || self.keyboard_receiver(object)&&keyboard_property(name) || self.created_event_index(object).is_some_and(|id| base_property(name)
             || self.state.created_events[id].data.mouse().is_some() && mouse_property(name)
             || self.custom_receiver(object) && name == "detail")
             || self.ui_receiver(object) && ui_property(name)
@@ -1339,7 +1390,7 @@ impl Bridge<'_> {
     pub(super) fn created_event_has(&mut self, object: u32, name: &str) -> Option<Result<bool, String>> {
         let id = self.created_event_index(object)?;
         Some(self.state.work(self.state.event_lookup_work(8)).map(|()| {
-            base_property(name) || self.page_transition_property(object,name) || self.history_event_property(object,name) || self.toggle_event_property(object,name) || self.progress_property(object,name) || self.animation_property(object,name) || self.error_event_property(object,name) || self.wheel_property(object,name) || (self.focus_receiver(object)&&name=="relatedTarget"||self.submit_event_receiver(object)&&name=="submitter") || self.keyboard_receiver(object)&&keyboard_property(name) || self.state.created_events[id].data.mouse().is_some() && mouse_property(name)
+            base_property(name) || self.page_transition_property(object,name) || self.history_event_property(object,name) || self.toggle_event_property(object,name) || self.progress_property(object,name) || self.animation_property(object,name) || self.error_event_property(object,name) || self.promise_rejection_event_property(object,name) || self.wheel_property(object,name) || (self.focus_receiver(object)&&name=="relatedTarget"||self.submit_event_receiver(object)&&name=="submitter") || self.keyboard_receiver(object)&&keyboard_property(name) || self.state.created_events[id].data.mouse().is_some() && mouse_property(name)
                 || self.custom_receiver(object) && name == "detail"
                 || self.state.created_events[id].data.ui().is_some() && ui_property(name)
                 || self.created_event_method(object, name).is_some()
@@ -1365,6 +1416,14 @@ impl Bridge<'_> {
             if matches!(name,"message"|"filename"|"error")&&self.error_event_receiver(object){
                 let data=self.state.created_events[id].data.error_event().unwrap();let value=match name{"message"=>&data.message,"filename"=>&data.filename,_=>&data.error};self.state.copies(value.bytes())?;
                 let data=self.state.created_events[id].data.error_event().unwrap();return copy_custom_value(match name{"message"=>&data.message,"filename"=>&data.filename,_=>&data.error});
+            }
+            if self.promise_rejection_event_property(object, name) {
+                let values = |data: &PromiseRejectionData| {
+                    if name == "promise" { data.promise.bytes() } else { data.reason.bytes() }
+                };
+                self.state.copies(values(self.state.created_events[id].data.promise_rejection().unwrap()))?;
+                let data = self.state.created_events[id].data.promise_rejection().unwrap();
+                return copy_custom_value(if name == "promise" { &data.promise } else { &data.reason });
             }
             if matches!(name,"animationName"|"pseudoElement")&&self.animation_receiver(object) {
                 let data=self.state.created_events[id].data.animation().unwrap();let value=if name=="animationName"{&data.name}else{&data.pseudo};

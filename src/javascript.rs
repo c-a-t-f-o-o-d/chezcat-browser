@@ -10726,7 +10726,7 @@ impl Runtime {
         };
         // Readback consumes converted arguments inside this transient call. Its
         // native pixel source receives no script object or function handles.
-        if method != canvas_readback::METHOD {
+        if !matches!(method, canvas_readback::METHOD | "PromiseRejectionEvent") {
             for value in args { self.pin_exported_value(value); }
         }
         for &index in host.native_reference_arguments(object,method) {
@@ -10983,7 +10983,9 @@ impl Runtime {
             if method==DOCUMENT_IMPORT_NODE&&kind=="NotSupportedError" || method==range_interface::STATIC&&kind!="TypeError" {return Err(Fault::thrown(self.native_dom_exception(kind,&message)?));}
             return Err(Fault::exception(kind,message));
         }
-        if let Some(fields) = &fields { for (_, value) in fields { self.pin_exported_value(value); } }
+        if method != "PromiseRejectionEvent" {
+            if let Some(fields) = &fields { for (_, value) in fields { self.pin_exported_value(value); } }
+        }
         if method==range_interface::SURROUND_CONTENTS{return self.surround_native_range(object,args,host);}
         if method==range_interface::INSERT_NODE{return self.insert_native_range(object,args,host);}
         if method==range_interface::EXTRACT_CONTENTS{return self.extract_native_range(object,host);}
@@ -11005,7 +11007,18 @@ impl Runtime {
             result
         };
         self.finish_tree_observation(observation, host)?;
-        if let Ok(value)=&result {self.finish_new_event_result(object,method,value,host)?;}
+        if let Ok(value)=&result {
+            self.finish_new_event_result(object,method,value,host)?;
+            // The call inhibits transient collection during dictionary access.
+            // Only a successfully retained event exports these payload values.
+            if method == "PromiseRejectionEvent" {
+                for (name, field) in fields.iter().flatten() {
+                    if matches!(*name, "promise" | "reason") {
+                        self.pin_exported_value(field);
+                    }
+                }
+            }
+        }
         if self.drain_native_promise_effects(host)?!=0 {
             self.defer_host_microtask_after_effects(ticket)?;
         }
