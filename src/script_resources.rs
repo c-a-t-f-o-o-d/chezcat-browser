@@ -299,7 +299,9 @@ impl Page {
         self.state.dynamic.in_flight = self.state.dynamic.in_flight.saturating_sub(1);
         let event = match result {
             Ok(script) => {
-                let limited_total = request.parser_network.is_some() || cfg!(test) && self.state.limits.test_entry_arenas;
+                let limited_total = request.parser_network.is_some();
+                #[cfg(test)]
+                let limited_total = limited_total || self.state.limits.test_entry_arenas;
                 let total_refused = limited_total && script.source.len() > self.state.limits.capacity.retained_source.saturating_sub(self.state.dynamic.source_bytes);
                 if script.source.len()>self.state.limits.capacity.source_bytes||total_refused
                 {
@@ -471,7 +473,10 @@ impl Bridge<'_> {
         let order = ordered.then_some(self.state.dynamic.next_order);
         let ordered_reservation = if order.is_some() { Some(self.prepare_ordered_script(limit)?) } else { None };
         let limits = self.state.limits;
-        let source_limit = if parser_network.is_some() || cfg!(test) && limits.test_entry_arenas {
+        let limited_total = parser_network.is_some();
+        #[cfg(test)]
+        let limited_total = limited_total || limits.test_entry_arenas;
+        let source_limit = if limited_total {
             limits.capacity.source_bytes.min(limits.capacity.retained_source.saturating_sub(self.state.dynamic.source_bytes))
         } else {
             limits.capacity.source_bytes
