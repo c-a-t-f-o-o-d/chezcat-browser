@@ -113,6 +113,7 @@ impl Bridge<'_> {
             parser_async_scripts: None,
             native_focus: crate::html::NativeNode::default(),
             native_hover: crate::html::NativeNode::default(),
+            fragment_target: crate::html::NativeNode::default(),
         };
         self.state.retained += temporary;
         let result = (|| {

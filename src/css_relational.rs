@@ -130,7 +130,7 @@ fn virtual_list(selectors: &[Selector],node: usize,context: &MatchContext<'_>,bu
 fn virtual_compound(part: &Compound,node: usize,context: &MatchContext<'_>,budget: &mut usize) -> Option<bool> {
     if !charge(budget) || part.universal || part.tag.is_some() || !part.ids.is_empty()
         || !part.classes.is_empty() || !part.attributes.is_empty() || part.root
-        || part.checked || part.disabled || part.focus || part.focus_within || part.hover
+        || part.checked || part.disabled || part.focus || part.focus_within || part.hover || part.target
         || !part.structural.is_empty() { return None; }
     let mut allowed = part.scope;
     let mut matched = !part.scope || context.scope == Some(node);

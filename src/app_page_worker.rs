@@ -865,19 +865,27 @@ impl<C, P> Drop for PageWorker<C, P> {
 
 fn commit_history_location(
     doc: &mut PageDocument, history: &WorkerHistory, origin: Origin, mut target: TraversalTarget,
-    controls: TraversalView, changed: bool, fragment_signal: Option<&ExecutionInterrupt>,
+    controls: TraversalView, changed: bool, fragment_navigation: bool, signal: &ExecutionInterrupt,
 ) -> HistoryCommit {
     if let Some(page) = &mut doc.scripting {
         page.commit_same_document_location(
             &mut doc.document, &mut doc.forms, &target.location, changed,
         );
-        if fragment_signal.is_none() {
+        if !fragment_navigation {
             target.restored_scroll = history.scroll_after_popstate(&target);
             if let Some(scroll) = target.restored_scroll { page.set_geometry_scroll(scroll); }
         }
     }
-    let fragment_target = fragment_signal.zip(target.location.fragment.as_deref())
-        .map(|(signal, fragment)| reveal_fragment(doc, fragment, signal)).transpose();
+    let fragment = target.location.fragment.as_deref();
+    let fragment_target = if fragment_navigation {
+        reveal_fragment(doc, fragment, signal).map(Some)
+    } else if changed {
+        // Traversal uses its persisted scroll policy. Refresh selector state
+        // without re-running the scroll or ancestor-revealing operation.
+        doc.turn().select_fragment_target(fragment, || check_fragment_interest(signal)).map(|_| None)
+    } else {
+        Ok(None)
+    };
     // A handler can mutate the active entry before App sees this completion,
     // even when the separate viewport projection fails.
     let updated = history.presentation(origin)
@@ -885,10 +893,12 @@ fn commit_history_location(
     HistoryCommit { target, controls, updated, fragment_target }
 }
 
-fn reveal_fragment(doc: &mut PageDocument, fragment: &str, signal: &ExecutionInterrupt) -> Result<IndicatedPart, String> {
-    doc.turn().reveal_fragment(fragment, || {
-        if signal.is_cancelled() { Err("Document fragment revealing cancelled.".into()) } else { Ok(()) }
-    }).map(|(part, _)| part)
+fn reveal_fragment(doc: &mut PageDocument, fragment: Option<&str>, signal: &ExecutionInterrupt) -> Result<IndicatedPart, String> {
+    doc.turn().reveal_fragment(fragment, || check_fragment_interest(signal)).map(|(part, _)| part)
+}
+
+fn check_fragment_interest(signal: &ExecutionInterrupt) -> Result<(), String> {
+    if signal.is_cancelled() { Err("Document fragment targeting cancelled.".into()) } else { Ok(()) }
 }
 
 fn retire_replaced_document(
@@ -1029,7 +1039,7 @@ fn run<C>(
                     Some((target, _, true)) => {
                         let commit = history.traverse_same_document(origin, target.selection, scroll)?
                             .map(|(target, controls, changed)| {
-                                commit_history_location(doc, history, origin, target, controls, changed, None)
+                                commit_history_location(doc, history, origin, target, controls, changed, false, signal)
                             });
                         commit.map_or(ScriptHistoryResult::Noop, ScriptHistoryResult::SameDocument)
                     }
@@ -1052,14 +1062,14 @@ fn run<C>(
             let history = history.ok_or("This page worker has no session history authority.")?;
             let target = history.traverse_same_document(origin, selection, scroll)?;
             Ok(Completion::HistoryTraversed(target.map(|(target, controls, changed)| {
-                commit_history_location(doc, history, origin, target, controls, changed, None)
+                commit_history_location(doc, history, origin, target, controls, changed, false, signal)
             })))
         }
         Command::Fragment(_, observed, location, replace, scroll) => {
             let history = history.ok_or("This page worker has no session history authority.")?;
             let target = history.fragment(origin, observed, location, replace, scroll)?;
             Ok(Completion::HistoryFragment(target.map(|(target, controls, changed)| {
-                commit_history_location(doc, history, origin, target, controls, changed, Some(signal))
+                commit_history_location(doc, history, origin, target, controls, changed, true, signal)
             })))
         }
         Command::InitialFragment(_, location, interest) => {
@@ -1070,7 +1080,7 @@ fn run<C>(
             if interest.is_cancelled() || !history.matches_active_location(origin, &location) {
                 return Ok(Completion::InitialFragment(None));
             }
-            let target = reveal_fragment(doc, fragment, signal);
+            let target = reveal_fragment(doc, Some(fragment), signal);
             let commit = history.presentation(origin).map(|history| InitialFragmentCommit { target, history });
             Ok(Completion::InitialFragment(commit))
         }

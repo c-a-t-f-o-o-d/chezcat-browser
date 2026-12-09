@@ -1660,7 +1660,12 @@ impl App {
         self.menu = false;
         self.status.clear();
         self.failed = false;
-        let Some(fragment) = fragment else { return; };
+        let Some(fragment) = fragment else {
+            if !self.native_page_active() && self.page_document_turn().set_fragment_target(None) {
+                self.reflow();
+            }
+            return;
+        };
         match part {
             Ok(part) => self.apply_loading_scroll(Some(LoadingScroll::NamedFragment(fragment, part))),
             Err(error) => {
@@ -1732,7 +1737,10 @@ impl App {
                 self.reflow();
             }
             self.history_index = index;
-            if outcome.is_some_and(|outcome| outcome.layout_changed) { self.reflow(); }
+            let target_changed = changed && self.page_document_turn()
+                .select_fragment_target(target.location.fragment.as_deref(), || Ok(()))
+                .is_ok_and(|(_, changed)| changed);
+            if target_changed || outcome.is_some_and(|outcome| outcome.layout_changed) { self.reflow(); }
             self.apply_loading_scroll(restored_scroll.map(LoadingScroll::Offset));
             self.selection = None;
             self.focus = Focus::Page;
@@ -1926,7 +1934,7 @@ impl App {
             let result = self.page.scroll_to_indicated_part(part);
             self.apply_fragment_scroll(fragment, result);
         } else if !self.native_page_active() {
-            match self.page_document_turn().reveal_fragment(fragment, || Ok(())) {
+            match self.page_document_turn().reveal_fragment(Some(fragment), || Ok(())) {
                 Ok((part, changed)) => {
                     if changed { self.reflow(); }
                     let result = self.page.scroll_to_indicated_part(part);
