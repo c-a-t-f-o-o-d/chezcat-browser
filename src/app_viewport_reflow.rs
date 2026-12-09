@@ -25,7 +25,7 @@ struct Storage(usize);
 
 impl Storage {
     fn charge(&mut self, bytes: usize) -> Result<(), ()> {
-        SNAPSHOT_BYTES.fetch_update(Ordering::AcqRel, Ordering::Relaxed, |used| {
+        SNAPSHOT_BYTES.try_update(Ordering::AcqRel, Ordering::Relaxed, |used| {
             used.checked_add(bytes).filter(|n| *n <= javascript::limits::BROWSER.host.retained_bytes)
         }).map_err(|_| ())?;
         self.0 += bytes;

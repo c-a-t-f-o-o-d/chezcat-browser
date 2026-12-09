@@ -315,7 +315,7 @@ struct Pool {
 
 impl Pool {
     fn next_generation(&self) -> Result<u64, Refusal> {
-        self.generation.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+        self.generation.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
             .map(|previous| previous + 1).map_err(|_| Refusal::Exhausted)
     }
 }
