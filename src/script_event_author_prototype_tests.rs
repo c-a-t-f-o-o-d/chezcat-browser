@@ -1,12 +1,16 @@
 //! Author Event chains preserve concrete native interfaces and dispatch state.
 use super::*;
 fn fixture()->(Document,Forms,Page) {
+    fixture_with_startup(&[])
+}
+fn fixture_with_startup(scripts: &[Script]) -> (Document, Forms, Page) {
     let mut doc=crate::html::parse("<html><body><input id=field><button id=button type=button>Run</button></body></html>");
     doc.scripting_enabled=true;
     let mut forms=Forms::new(&doc);
     let mut page=Page::with_limits(crate::javascript::limits::BROWSER);
     page.set_location(&crate::navigation::address("https://event-prototype.test/source",&crate::navigation::Location::home()).unwrap());
-    assert_eq!(page.start(&mut doc,&mut forms,&[]).errors,0);
+    let outcome = page.start(&mut doc, &mut forms, scripts);
+    assert_eq!(outcome.errors, 0, "{}", page.report());
     (doc,forms,page)
 }
 fn run(doc:&mut Document,forms:&mut Forms,page:&mut Page,source:&str) {
@@ -46,7 +50,6 @@ if(refused!==3)throw 'transition refusal';
 #[test]
 fn native_pageshow_exposure_cannot_mutate_the_pending_global_constructor() {
     for mutation in ["delete P.constructor;", "P.constructor=replacement;"] {
-        let (mut doc, mut forms, mut page) = fixture();
         let source = format!(r#"
 var seen=false, replacement=function(){{}};
 window.addEventListener('pageshow',function(e){{
@@ -61,8 +64,8 @@ window.addEventListener('pageshow',function(e){{
   seen=true;
 }});
 "#);
-        run(&mut doc, &mut forms, &mut page, &source);
-        assert_eq!(page.finish_loading(&mut doc, &mut forms).errors, 0, "{}", page.report());
+        let scripts = [Script { node: 0, label: "native pageshow prototype mutation".into(), source }];
+        let (mut doc, mut forms, mut page) = fixture_with_startup(&scripts);
         run(&mut doc, &mut forms, &mut page, "if(!seen)throw 'native pageshow did not run';");
     }
 }
