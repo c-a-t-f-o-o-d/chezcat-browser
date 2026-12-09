@@ -1051,6 +1051,12 @@ impl Runtime {
         self.global_attributes.insert("Window".into(), (false, true, true));
         self.native_constructor_prototypes.insert((window, "Window"), prototype);
         self.objects[global_properties].prototype = Some(Ordinary::Object(prototype));
+        if self.active_realm.is_none() {
+            let report_error = self.native_function(super::Builtin::WindowReportError, "reportError")?;
+            self.put_binding(self.global_environment, "reportError".into(), Some(report_error),
+                super::Declaration::Var, false)?;
+            self.global_attributes.insert("reportError".into(), (true, true, true));
+        }
         Ok(())
     }
 
