@@ -1291,6 +1291,105 @@ fn beforeunload_denying_back_preserves_the_preexisting_native_stop() {
     assert_eq!(site.requests.lock().unwrap().iter().filter(|path| path.as_str() == "/fresh").count(), 1);
 }
 
+fn wait_for_session_close(
+    session: &mut crate::app::session::Session,
+    window: crate::app::session::WindowId,
+) -> crate::app::session::CloseProgress {
+    use crate::app::session::CloseProgress;
+    let deadline = Instant::now() + Duration::from_secs(6);
+    loop {
+        session.poll(4).unwrap();
+        let progress = session.poll_requested_close(window, true).unwrap();
+        if !matches!(progress, CloseProgress::Pending) { return progress; }
+        assert!(Instant::now() < deadline, "Tab close preflight did not finish.");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn beforeunload_window_close_waits_for_every_tab_and_denial_preserves_them_all() {
+    use crate::app::session::{CloseProgress, Limits, Session};
+    let site = Site::new();
+    let source = site.location("/beforeunload-start");
+    let mut session = Session::adopt(Box::new(App::new()), Limits::default()).map_err(|(_, error)| error).unwrap();
+    let window = session.window_ids().next().unwrap();
+    let first = session.active(window).unwrap().unwrap();
+    let second = session.new_tab(window).unwrap();
+    for tab in [first, second] {
+        session.switch_tab(window, tab).unwrap();
+        session.with_tab(tab, |app| {
+            app.navigate_location(source.clone(), false);
+            wait(app, |app| !app.is_loading() && app.document.title == "Beforeunload ready");
+            activate_beforeunload_app(app, true);
+        }).unwrap();
+    }
+    session.request_close(window, None).unwrap();
+    let CloseProgress::Prompt(foreground) = wait_for_session_close(&mut session, window) else { panic!("Missing active tab close prompt") };
+    assert_eq!(foreground.tab, second);
+    session.answer_close(window, foreground, true).unwrap();
+    let CloseProgress::Prompt(background) = wait_for_session_close(&mut session, window) else { panic!("Missing background tab close prompt") };
+    assert_eq!(background.tab, first);
+    assert_eq!(session.tab_count(), 2);
+    session.answer_close(window, background, false).unwrap();
+    assert!(matches!(wait_for_session_close(&mut session, window), CloseProgress::Idle));
+    assert_eq!(session.tab_count(), 2);
+    assert_eq!(session.active(window).unwrap(), Some(second));
+    assert!(!session.observe_tab(second, |app| app.cookies.document(source.url.as_ref().unwrap())).unwrap().contains("retired=yes"));
+
+    session.request_close(window, None).unwrap();
+    let CloseProgress::Prompt(stale_membership) = wait_for_session_close(&mut session, window) else { panic!("Missing close prompt before tab addition") };
+    let added = session.new_tab(window).unwrap();
+    session.answer_close(window, stale_membership, true).unwrap();
+    assert!(matches!(wait_for_session_close(&mut session, window), CloseProgress::Idle));
+    assert_eq!(session.tab_count(), 3);
+    session.close_tab(added).unwrap();
+
+    session.request_close(window, Some(first)).unwrap();
+    let CloseProgress::Prompt(old_tab) = wait_for_session_close(&mut session, window) else { panic!("Missing initial tab close prompt") };
+    session.request_close(window, Some(second)).unwrap();
+    session.answer_close(window, old_tab, true).unwrap();
+    let CloseProgress::Prompt(foreground) = wait_for_session_close(&mut session, window) else { panic!("Distinct tab request was lost") };
+    assert_eq!(foreground.tab, second);
+    session.request_close(window, Some(second)).unwrap();
+    session.request_close(window, None).unwrap();
+    assert!(session.close_question_current(window, foreground));
+    session.answer_close(window, background, true).unwrap();
+    session.answer_close(window, foreground, true).unwrap();
+    assert_eq!(session.tab_count(), 2, "Accepting the tab check cannot complete the newer window request");
+    let CloseProgress::Prompt(background) = wait_for_session_close(&mut session, window) else { panic!("Missing retried background tab close prompt") };
+    session.answer_close(window, background, true).unwrap();
+    assert!(matches!(wait_for_session_close(&mut session, window), CloseProgress::ClosedWindow));
+    assert_eq!(session.tab_count(), 0);
+    assert_eq!(session.window_count(), 0);
+}
+
+#[test]
+fn beforeunload_tab_close_keeps_its_window_and_retires_only_the_confirmed_tab() {
+    use crate::app::session::{CloseProgress, Limits, Session};
+    let site = Site::new();
+    let mut session = Session::adopt(Box::new(App::new()), Limits::default()).map_err(|(_, error)| error).unwrap();
+    let window = session.window_ids().next().unwrap();
+    let active = session.active(window).unwrap().unwrap();
+    let survivor = session.new_tab(window).unwrap();
+    session.with_tab(active, |app| {
+        app.navigate_location(site.location("/beforeunload-start"), false);
+        wait(app, |app| !app.is_loading() && app.document.title == "Beforeunload ready");
+        activate_beforeunload_app(app, true);
+    }).unwrap();
+    session.request_close(window, Some(active)).unwrap();
+    let CloseProgress::Prompt(old_question) = wait_for_session_close(&mut session, window) else { panic!("Missing initial tab close prompt") };
+    session.answer_close(window, old_question, false).unwrap();
+    session.request_close(window, Some(active)).unwrap();
+    let CloseProgress::Prompt(question) = wait_for_session_close(&mut session, window) else { panic!("Missing tab close prompt") };
+    session.answer_close(window, old_question, true).unwrap();
+    assert!(session.close_question_current(window, question));
+    session.answer_close(window, question, true).unwrap();
+    assert!(matches!(wait_for_session_close(&mut session, window), CloseProgress::ClosedTab));
+    assert_eq!(session.window_tabs(window).unwrap(), &[survivor]);
+    assert_eq!(session.active(window).unwrap(), Some(survivor));
+    assert!(session.observe_tab(active, |_| ()).is_err());
+}
+
 #[test]
 fn history_push_state_roundtrips_serializable_primitives_without_reusing_realm_identities(){
     let site=Site::new();let mut app=open(&site,"/history");wait(&mut app,|app|!app.is_loading());let requests=site.requests.lock().unwrap().len();

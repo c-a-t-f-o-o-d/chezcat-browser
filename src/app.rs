@@ -952,7 +952,7 @@ impl App {
             || self.network_needs_tick();
         changed |= self.flush_embedded_video();
         self.last_network_revision = revision;
-        if self.native_navigation_pending() || self.native_resources_pending() || self.waiting_for_native_history() { return changed; }
+        if self.holding_close_preflight() || self.native_navigation_pending() || self.native_resources_pending() || self.waiting_for_native_history() { return changed; }
         if let Some(tail) = self.take_native_loader_tail() { return self.apply_loader_poll(tail) || changed; }
         let Some(worker) = &self.worker else {
             return changed;

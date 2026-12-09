@@ -1,6 +1,6 @@
 //! Original real-App strip/input controls. These are draft source, not native acceptance.
 use super::*;
-use super::super::Limits;
+use super::super::{CloseProgress, Limits};
 use crate::app::{App,Focus,PlatformCompletion};
 use std::fs;
 use std::path::PathBuf;
@@ -45,6 +45,25 @@ fn editor_value(app: &mut App) -> String {
     })
 }
 fn tap(ui:&mut SessionUi,session:&mut Session,window:WindowId,point:(i32,i32))->Outcome{ui.pointer_down(session,window,point.0,point.1,false).unwrap();ui.pointer_up(session,window,point.0,point.1).unwrap()}
+fn settle_close(ui: &mut SessionUi, session: &mut Session, window: WindowId, initial: Outcome) -> Outcome {
+    if !session.has_requested_close(window) {
+        return initial;
+    }
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        session.poll(4).unwrap();
+        let progress = session.poll_requested_close(window, true).unwrap();
+        match progress {
+            CloseProgress::ClosedTab | CloseProgress::ClosedWindow => {
+                return ui.finish_requested_close(session, window, progress).unwrap();
+            }
+            CloseProgress::Pending => {}
+            CloseProgress::Prompt(_) | CloseProgress::Idle => panic!("Unprompted close did not complete"),
+        }
+        assert!(Instant::now() < deadline, "Close preflight did not settle");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
 fn edit(ui:&mut SessionUi,session:&mut Session,window:WindowId,tab:TabId,text:&str){
     let p=point(session,tab,"q");
     tap(ui,session,window,p);
@@ -204,7 +223,7 @@ fn session_ui_controls_preserve_original_page_forms_vm_scroll_and_back_history()
     }).unwrap();
     let p=control(&ui,&session,window,Hit::Select(two));tap(&mut ui,&mut session,window,p);assert_eq!(session.active(window).unwrap(),Some(two));
     session.with_tab(two,|app|{app.test_wait_for_native_page();assert_eq!(app.document.title,"Two 1");assert_eq!(editor_value(app),"edited two");let accepted=app.location.clone();open(app,&later,"Later");app.mouse_navigation(false);app.test_wait_for_native_page();assert_eq!(app.location.path,accepted.path);assert_eq!(app.history_controls().len(),3);}).unwrap();
-    let p=control(&ui,&session,window,Hit::Close(two));tap(&mut ui,&mut session,window,p);assert_eq!(session.active(window).unwrap(),Some(one));assert!(session.observe_tab(two,|_|()).is_err());assert_eq!(session.tab_count(),1);
+    let p=control(&ui,&session,window,Hit::Close(two));let outcome=tap(&mut ui,&mut session,window,p);settle_close(&mut ui,&mut session,window,outcome);assert_eq!(session.active(window).unwrap(),Some(one));assert!(session.observe_tab(two,|_|()).is_err());assert_eq!(session.tab_count(),1);
     session.observe_active(window,|app|{assert_eq!(app.document.title,"One 1");assert_eq!((app.width,app.height),(900,668));assert_eq!(app.raw,before.0);}).unwrap();
 }
 
@@ -273,8 +292,8 @@ fn session_core_direct_switch_invalidates_platform_request_even_after_switching_
 #[test]
 fn session_ui_last_close_reports_typed_window_and_defers_history_to_final_shutdown(){
     let temp=Temp::new();let page=temp.page("history.html","History UI");let file=temp.0.join("history.txt");let mut store=crate::history::Store::open(file.clone()).unwrap();store.configure(crate::history::Policy{enabled:true,retention_days:None,clear_on_exit:true},crate::history::now()).unwrap();let mut app=App::new();app.attach_browsing_history(store);open(&mut app,&page,"History UI");let(mut session,mut ui,window,one)=setup(app);
-    ui.new_tab(&mut session,window).unwrap();let two=session.active(window).unwrap().unwrap();session.with_tab(two,|app|open(app,&page,"History UI")).unwrap();let before=fs::read(&file).unwrap();let outcome=ui.close_tab(&mut session,window,one).unwrap();assert_eq!(outcome.closed,None);assert_eq!(fs::read(&file).unwrap(),before);
-    let outcome=ui.key_event(&mut session,window,key(0x57,true,false,true)).unwrap();assert_eq!(outcome.closed,Some(window));assert_eq!(session.window_count(),0);assert_eq!(session.tab_count(),0);assert!(ui.windows.is_empty());assert_eq!(fs::read(&file).unwrap(),before);assert!(session.observe_tab(two,|_|()).is_err());
+    ui.new_tab(&mut session,window).unwrap();let two=session.active(window).unwrap().unwrap();session.with_tab(two,|app|open(app,&page,"History UI")).unwrap();let before=fs::read(&file).unwrap();let outcome=ui.close_tab(&mut session,window,one).unwrap();let outcome=settle_close(&mut ui,&mut session,window,outcome);assert_eq!(outcome.closed,None);assert_eq!(fs::read(&file).unwrap(),before);
+    let outcome=ui.key_event(&mut session,window,key(0x57,true,false,true)).unwrap();let outcome=settle_close(&mut ui,&mut session,window,outcome);assert_eq!(outcome.closed,Some(window));assert_eq!(session.window_count(),0);assert_eq!(session.tab_count(),0);assert!(ui.windows.is_empty());assert_eq!(fs::read(&file).unwrap(),before);assert!(session.observe_tab(two,|_|()).is_err());
     let done=session.shutdown(crate::history::now()).unwrap();assert_eq!(done.history_removed,2);assert!(crate::history::Store::open(file).unwrap().data().entries.is_empty());assert_eq!(session.shutdown(crate::history::now()).unwrap().history_removed,0);
 }
 
@@ -310,7 +329,7 @@ fn session_ui_close_control_consumes_held_page_and_stale_wake_without_changing_s
     ui.new_tab(&mut session,window).unwrap();let closing=session.active(window).unwrap().unwrap();let site=HeldSite::new();session.with_tab(closing,|app|app.open_address(&format!("http://{}/owner",site.address))).unwrap();
     let deadline=Instant::now()+Duration::from_secs(8);while !site.seen("/late.js"){assert!(Instant::now()<deadline,"Held UI fixture never requested its external script");session.poll(4).unwrap();std::thread::sleep(Duration::from_millis(2));}
     session.observe_tab(closing,|app|assert_eq!(app.document.title,"Held UI owner")).unwrap();assert!(!site.state.0.lock().unwrap().finished,"Fixture was released before close");
-    let before=session.observe_tab(alive,|app|(app.raw.clone(),app.script_epoch,app.document.nodes.as_ptr(),app.history.len())).unwrap();let wake=session.tab_wake(closing).unwrap();let p=control(&ui,&session,window,Hit::Close(closing));tap(&mut ui,&mut session,window,p);assert!(session.observe_tab(closing,|_|()).is_err());assert_eq!(session.active(window).unwrap(),Some(alive));site.release();wake();
+    let before=session.observe_tab(alive,|app|(app.raw.clone(),app.script_epoch,app.document.nodes.as_ptr(),app.history.len())).unwrap();let wake=session.tab_wake(closing).unwrap();let p=control(&ui,&session,window,Hit::Close(closing));let outcome=tap(&mut ui,&mut session,window,p);settle_close(&mut ui,&mut session,window,outcome);assert!(session.observe_tab(closing,|_|()).is_err());assert_eq!(session.active(window).unwrap(),Some(alive));site.release();wake();
     let deadline=Instant::now()+Duration::from_secs(8);while !site.state.0.lock().unwrap().finished{assert!(Instant::now()<deadline,"Released response did not reach terminal write attempt");session.poll(4).unwrap();std::thread::sleep(Duration::from_millis(2));}idle(&mut session);assert!(!site.seen("/escaped"),"Consumed UI page performed late navigation");
     session.observe_tab(alive,|app|{assert_eq!(app.document.title,"UI survivor 1");assert_eq!(app.forms.controls[&node(app,"q")].value.text(),"surviving editor");assert_eq!(app.raw,before.0);assert_eq!(app.script_epoch,before.1);assert_eq!(app.document.nodes.as_ptr(),before.2);assert_eq!(app.history.len(),before.3);}).unwrap();
     ui.new_tab(&mut session,window).unwrap();let replacement=session.active(window).unwrap().unwrap();assert_ne!(replacement,closing);assert_ne!(session.observe_tab(replacement,|app|app.document.title.clone()).unwrap(),"LATE");

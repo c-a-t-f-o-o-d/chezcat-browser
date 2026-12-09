@@ -325,7 +325,9 @@ fn hidden_native_final_close_pumps_messages_until_the_page_owner_retires() {
         })).unwrap().unwrap();
         running.recv_timeout(Duration::from_secs(5)).unwrap();
 
-        SendMessageW(shell.hwnd, 0x0010, 0, 0);
+        // Exercise finalization after admission with the old worker still busy.
+        mutate(|b| b.session.close_window(shell.initial)).unwrap();
+        close_native(shell.initial, true);
         assert_eq!(IsWindow(shell.hwnd), 1);
         assert!(binding(shell.hwnd).is_none());
         assert!(!has_quit(false));
@@ -344,6 +346,52 @@ fn hidden_native_final_close_pumps_messages_until_the_page_owner_retires() {
         }
         assert!(has_quit(true));
         assert!(edit(|b| Ok(b.session.shutdown_complete())).unwrap());
+    });
+}
+
+unsafe fn close_answer<const ACCEPTED: bool>(route: Binding, question: CloseQuestion) -> bool {
+    assert!(attached(route));
+    assert!(edit(|b| Ok(b.session.close_question_current(route.owner.window(), question))).unwrap());
+    assert!(registry(|_| ()).is_some());
+    ACCEPTED
+}
+
+#[test]
+fn hidden_native_explicit_close_keeps_routes_until_beforeunload_is_accepted() {
+    ui_thread(|| unsafe {
+        let fixture = Fixture::new();
+        let page = fixture.root.join("confirm-close.html");
+        fs::write(&page, "<title>Close confirmation</title><script>window.onbeforeunload=function(){return 'confirm';};</script>").unwrap();
+        let shell = Shell::new(App::new());
+        let owner = shell.origin();
+        with_tab(owner, |app| {
+            app.open(&page);
+            app.test_wait_for_native_page();
+            app.key(0x41, false, false, false);
+            app.test_wait_for_native_page();
+        }).unwrap();
+        TEST_CLOSE_CHOICE.with(|slot| slot.set(Some(close_answer::<false>)));
+        SendMessageW(shell.hwnd, 0x0010, 0, 0);
+        assert!(binding(shell.hwnd).is_some());
+        let deadline = Instant::now() + std::time::Duration::from_secs(6);
+        while edit(|b| Ok(b.session.has_requested_close(shell.initial))).unwrap() {
+            SendMessageW(shell.hwnd, 0x0113, TIMER, 0);
+            assert!(Instant::now() < deadline, "Close denial did not release the request.");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(TEST_CLOSE_CHOICE.with(|slot| slot.get().is_none()));
+        assert!(observe_tab(owner, |app| app.title()).unwrap().contains("Close confirmation"));
+
+        TEST_CLOSE_CHOICE.with(|slot| slot.set(Some(close_answer::<true>)));
+        SendMessageW(shell.hwnd, 0x0010, 0, 0);
+        let deadline = Instant::now() + std::time::Duration::from_secs(6);
+        while IsWindow(shell.hwnd) != 0 {
+            SendMessageW(shell.hwnd, 0x0113, TIMER, 0);
+            assert!(Instant::now() < deadline, "Accepted close did not retire the native host.");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(TEST_CLOSE_CHOICE.with(|slot| slot.get().is_none()));
+        assert!(observe_tab(owner, |_| ()).is_err());
     });
 }
 

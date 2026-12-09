@@ -244,10 +244,29 @@ impl SessionUi {
     }
     pub fn close_tab(&mut self,session:&mut Session,id:WindowId,tab:TabId)->Result<Outcome,String>{
         self.invalidate_link_context(id);let index=self.index(id)?;self.windows[index].preflight()?;if !session.window_tabs(id)?.contains(&tab){return Err("This tab is not in the requested browser window.".into());}
-        session.close_tab(tab)?;if session.window_tabs(id)?.is_empty(){return self.close_window(session,id);}
-        self.refresh(session,id)?;Ok(Outcome{repaint:true,..Outcome::default()})
+        session.request_close(id,Some(tab))?;
+        let progress=session.poll_requested_close(id,false)?;
+        self.finish_requested_close(session,id,progress)
     }
-    pub fn close_window(&mut self,session:&mut Session,id:WindowId)->Result<Outcome,String>{session.close_window(id)?;self.forget(id);Ok(Outcome{closed:Some(id),repaint:true,..Outcome::default()})}
+    pub fn close_window(&mut self,session:&mut Session,id:WindowId)->Result<Outcome,String>{
+        self.invalidate_link_context(id);
+        session.request_close(id,None)?;
+        let progress=session.poll_requested_close(id,false)?;
+        self.finish_requested_close(session,id,progress)
+    }
+    pub(crate) fn finish_requested_close(&mut self,session:&mut Session,id:WindowId,
+        progress:super::session::CloseProgress)->Result<Outcome,String>{
+        use super::session::CloseProgress;
+        match progress {
+            CloseProgress::ClosedTab => self.refresh(session,id)?,
+            CloseProgress::ClosedWindow => {
+                self.forget(id);
+                return Ok(Outcome{closed:Some(id),repaint:true,..Outcome::default()});
+            }
+            _ => {}
+        }
+        Ok(Outcome{repaint:true,..Outcome::default()})
+    }
     pub fn key_event(&mut self,session:&mut Session,id:WindowId,input:KeyboardInput)->Result<Outcome,String>{
         self.invalidate_link_context(id);self.activate_window(session,id)?;let index=self.index(id)?;let bit=match input.key_code{0x54=>1,0x57=>2,0x09=>4,0x4e=>8,_=>0};
         if !input.down&&bit!=0&&self.windows[index].swallowed&bit!=0{self.windows[index].swallowed&=!bit;return Ok(Outcome{suppress_text:true,..Outcome::default()});}
