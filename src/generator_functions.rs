@@ -390,6 +390,7 @@ impl Runtime {
         self.step()?;
         self.check_native_call_stack("Function call")?;
         self.with_intrinsic_realm(frame.realm, |runtime| runtime.run_generator_body(frame, operation, input, host))
+            .map_err(|fault| fault.through_classic_source(frame.program.classic_visibility.get()))
     }
 
     fn with_generator_roots<T>(

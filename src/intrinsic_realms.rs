@@ -408,7 +408,9 @@ impl Runtime {
         }
         self.switch_intrinsic_realm(previous).expect("restore known caller realm");
         self.restore_transient_marker(marker);
-        result
+        // An outer classic script cannot assign its own visibility to a
+        // fault from another realm. Keep any existing muted classification.
+        result.map_err(|error| error.through_classic_source(ClassicErrorVisibility::DiagnosticOnly))
     }
 
     #[inline(always)]
