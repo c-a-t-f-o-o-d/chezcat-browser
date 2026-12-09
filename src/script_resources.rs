@@ -123,12 +123,16 @@ impl Page {
     /// Move the requests from this turn together, retaining each script's original
     /// origin, policy and storage leases until the browser consumes the batch.
     pub(crate) fn take_browser_requests(&mut self) -> BrowserRequests {
+        self.collect_browser_requests(false)
+    }
+
+    fn collect_browser_requests(&mut self, native_owner: bool) -> BrowserRequests {
         let navigation = self.take_navigation();
         let history_delta = if navigation.is_none() { self.take_history_traversal() } else { None };
-        // Parser requests are queued before author jobs and lead this batch.
-        // Keep them on their Page until a concurrent navigation resolves.
+        // Let the App handle navigation before collecting the native owner's
+        // scripts. The Page URL can be ahead of the App after a failed projection.
         let recollect_scripts = navigation.is_some() && self.state.dynamic.pending.entries.front()
-            .is_some_and(|request| request.parser_network.is_some());
+            .is_some_and(|request| native_owner || request.parser_network.is_some());
         let scripts = if recollect_scripts || history_delta.is_some() {
             ScriptBatch::empty(self.state.dynamic.pending.used.clone())
         } else {
@@ -149,7 +153,7 @@ impl Page {
     }
 
     pub(crate) fn take_worker_browser_requests(&mut self) -> BrowserRequests {
-        let mut requests = self.take_browser_requests();
+        let mut requests = self.collect_browser_requests(true);
         if requests.history_delta.is_some() {
             requests.scripts = self.take_dynamic_scripts();
         }
