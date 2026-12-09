@@ -3392,8 +3392,8 @@ impl Bridge<'_> {
         let available=self.state.retained_limit.checked_sub(occupied).and_then(|n|n.checked_sub(selection_scratch)).ok_or("DOM retained attribute backing allowance exhausted.")?;
         let (replacement,backing)=if slot.is_none()&&value.is_some(){retained_storage::grow(attrs,1,available)?}else{(None,0)};
         if replacement.is_some(){self.state.copies(attrs.len()*size_of::<crate::html::Attribute>())?;}
-        let toggle = if self.doc.is_details(node) && self.state.enabled && self.doc.scripting_enabled
-            && !self.state.retiring && self.state.dom.connected.get(node) == Some(&true)
+        let toggle = if self.native_details_target(node) && self.state.enabled && self.doc.scripting_enabled
+            && !self.state.retiring
         {
             let primary = (name.html_is("open") && slot.is_some() != value.is_some())
                 .then_some((node, slot.is_some(), value.is_some()));

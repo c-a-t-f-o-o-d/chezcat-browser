@@ -113,18 +113,25 @@ impl Bridge<'_> {
 
         // Rebuild after dictionary conversion: its getter may have moved the
         // node. Detached ordinary subtrees retain their real physical parents.
-        let mut node = self.dom_node(object)?;
-        for _ in 0..self.doc.nodes.len() {
-            self.state.work(1)?;
-            let parent = *self.state.tree.parents.get(node).ok_or("Invalid Node root index.")?;
+        let node = self.dom_node(object)?;
+        let root = self.state.native_dom_tree_root(self.doc, node)?;
+        Ok(Value::Host(if root == 0 { DOCUMENT } else { node_handle(root) }))
+    }
+}
+
+impl State {
+    pub(super) fn native_dom_tree_root(&mut self, doc: &Document, mut node: usize) -> Result<usize, String> {
+        for _ in 0..doc.nodes.len() {
+            self.work(1)?;
+            let parent = *self.tree.parents.get(node).ok_or("Invalid Node root index.")?;
             let Some(parent) = parent else {
-                return Ok(Value::Host(if node == 0 { DOCUMENT } else { node_handle(node) }));
+                return Ok(node);
             };
             if node == 0 {
                 return Err("Main Document cannot have a parent.".into());
             }
-            let children = &self.doc.nodes.get(parent).ok_or("Invalid Node root parent.")?.children;
-            self.state.work(children.len())?;
+            let children = &doc.nodes.get(parent).ok_or("Invalid Node root parent.")?.children;
+            self.work(children.len())?;
             if children.iter().filter(|&&child| child == node).count() != 1 {
                 return Err("Node root parent/child identity mismatch.".into());
             }

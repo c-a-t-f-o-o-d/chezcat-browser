@@ -458,12 +458,13 @@ fn details_insertion_preserves_open_attr_identity_and_projected_observer_order()
 }
 
 #[test]
-fn details_insertion_batches_visit_each_root_before_linking_the_next() {
+fn details_insertion_batch_keeps_outgoing_peer_out_of_projected_groups() {
     let (mut doc, mut forms, mut page) = fixture(
-        "<!doctype html><div id=dest><details id=out name=old open></details></div>",
+        "<!doctype html><details id=outside></details><div id=dest><details id=out name=old open></details></div>",
         r#"
         var dest=document.getElementById('dest'), out=document.getElementById('out');
-        var raw='\uD800', different='\uD801';
+        var raw='\uD800', different='\uD801', outside=document.getElementById('outside');
+        outside.name=raw; outside.open=true;
         function openDetails(id,name) {
             var element=document.createElement('details'); element.id=id;
             element.name=name; element.open=true; return element;
@@ -481,7 +482,7 @@ fn details_insertion_batches_visit_each_root_before_linking_the_next() {
     page.clear_details_toggles();
     run(&mut doc, &mut forms, &mut page, r#"
         if (dest.replaceChild(donor,out)!==out || donor.firstChild!==null || out.parentNode!==null ||
-            first.open || !last.open || subsequent.open || !distinct.open || !replacement.open)
+            first.open || last.open || subsequent.open || !distinct.open || !replacement.open || !outside.open)
             throw 'projected membership and replacement';
     "#);
     run(&mut doc, &mut forms, &mut page, r#"
@@ -490,10 +491,10 @@ fn details_insertion_batches_visit_each_root_before_linking_the_next() {
             var record=records[index];
             changes.push(record.type==='attributes' ? record.target.id : record.addedNodes.length);
         }
-        if(changes.join(',')!=='first,subsequent,4')throw changes.join(',');
+        if(changes.join(',')!=='first,4')throw changes.join(',');
     "#);
     let ids: Vec<_> = page.state.details_toggles.0.iter().map(|task| doc.attr(task.node, "id").unwrap()).collect();
-    assert_eq!(ids, ["first", "subsequent"]);
+    assert_eq!(ids, ["first"]);
 }
 
 #[test]
@@ -543,4 +544,106 @@ fn details_insertion_refusal_keeps_tree_attributes_and_toggle_queue_before_recov
             throw 'insertion recovery';
     "#);
     assert_eq!(page.state.details_toggles.0.len(), 1);
+}
+
+#[test]
+fn details_detached_groups_isolate_roots_and_order_real_attribute_records() {
+    let (mut doc, mut forms, mut page) = fixture(
+        "<!doctype html><details id=living name=shared open></details>",
+        r#"
+        var living=document.getElementById('living'), one=new DocumentFragment(), two=new DocumentFragment();
+        function create(id, group) {
+            var element=document.createElement('details'); element.id=id; element.name=group; return element;
+        }
+        var a=create('a','shared'), b=create('b','shared'), c=create('c','Shared');
+        one.appendChild(a); one.appendChild(b); two.appendChild(c);
+        a.setAttribute('open','prior'); c.open=true;
+        var attr=a.getAttributeNode('open'), watch=new MutationObserver(function(){});
+        watch.observe(one,{attributes:true,childList:true,subtree:true,attributeOldValue:true});
+        "#,
+    );
+    page.clear_details_toggles();
+    run(&mut doc, &mut forms, &mut page, r#"
+        b.open=true;
+        if (!living.open || a.open || !b.open || !c.open || attr.ownerElement!==null || attr.value!=='prior')
+            throw 'detached open composition';
+        var events=watch.takeRecords();
+        if(events.length!==2 || events[0].target!==b || events[0].oldValue!==null ||
+            events[1].target!==a || events[1].oldValue!=='prior') throw 'detached dependent attr order';
+        c.name='shared';
+        if (!c.open || c.getRootNode()!==two || b.getRootNode()!==one) throw 'independent root change';
+        one.insertBefore(c,a);
+        var insertion=watch.takeRecords();
+        if (c.open || !b.open || !living.open || c.getRootNode()!==one || two.firstChild!==null ||
+            insertion.length!==2 || insertion[0].type!=='attributes' || insertion[0].target!==c ||
+            insertion[1].type!=='childList' || insertion[1].addedNodes[0]!==c) throw 'detached insertion group';
+        a.name='other'; a.open=true;
+        var aName=a.getAttributeNode('name');
+        aName.value='shared';
+        if(a.open || !b.open || aName.ownerElement!==a || a.name!=='shared')throw 'detached rename closure';
+        a.remove(); a.open=true;
+        if(!a.open || !b.open || !living.open || a.getRootNode()!==a)throw 'independent standalone root';
+    "#);
+}
+
+#[test]
+fn details_detached_toggle_uses_current_detached_ancestry_and_retires_with_the_document() {
+    let (mut doc, mut forms, mut page) = fixture(
+        "<!doctype html><title>ready</title>",
+        r#"
+        var first=new DocumentFragment(), current=new DocumentFragment(), node=document.createElement('details');
+        first.appendChild(node);
+        document.addEventListener('toggle',function(){throw 'connected ancestor leak';},true);
+        window.addEventListener('toggle',function(){throw 'outer window leak';},true);
+        first.addEventListener('toggle',function(){throw 'stale fragment ancestor';},true);
+        current.addEventListener('toggle',function(e){
+            if(e.target!==node || e.currentTarget!==current || e.eventPhase!==1)throw 'detached capture';
+            document.title+=':capture';
+        },true);
+        node.addEventListener('toggle',function(e) {
+            if (!e.isTrusted || e.target!==node || e.currentTarget!==node || e.bubbles ||
+                e.oldState!=='closed' || e.newState!=='closed') throw 'detached toggle coalescing';
+            document.title+=':target';
+        });
+        node.open=true;
+        current.appendChild(node);
+        node.open=false;
+        "#,
+    );
+    assert_eq!(doc.title, "ready");
+    let event = page.poll_timer(&mut doc, &mut forms).expect("detached toggle");
+    assert_eq!(event.errors, 0, "{}", page.report());
+    assert_eq!(doc.title, "ready:capture:target");
+    assert!(page.poll_timer(&mut doc, &mut forms).is_none());
+    run(&mut doc, &mut forms, &mut page, "node.open=true;");
+    assert!(page.state.details_toggles.deadline().is_some());
+    page.stop_timers("retire detached document toggle");
+    assert!(page.poll_timer(&mut doc, &mut forms).is_none());
+    assert_eq!(doc.title, "ready:capture:target");
+}
+
+#[test]
+fn details_detached_toggle_rebuilds_the_destination_after_fragment_transfer() {
+    let (mut doc, mut forms, mut page) = fixture(
+        "<!doctype html><title>ready</title><details name=shared open></details><div id=dest></div>",
+        r#"
+        var dest=document.getElementById('dest'), batch=new DocumentFragment();
+        var free=document.createElement('details'), closed=document.createElement('details');
+        free.id='free'; closed.id='closed'; closed.name='shared';
+        function log(e) { document.title+=':'+this.id+':'+e.oldState+'>'+e.newState; }
+        free.addEventListener('toggle',log); closed.addEventListener('toggle',log);
+        batch.appendChild(free); batch.appendChild(closed);
+        "#,
+    );
+    page.clear_details_toggles();
+    run(&mut doc, &mut forms, &mut page, "free.open=true; closed.open=true; dest.appendChild(batch);");
+    let first = page.state.details_toggles.0.front().unwrap().node;
+    assert!(page.state.dirty && page.state.dom.connected[first] && !page.state.tree.active[first]);
+    assert_eq!(doc.title, "ready");
+    for title in ["ready:free:closed>open", "ready:free:closed>open:closed:closed>closed"] {
+        let event = page.poll_timer(&mut doc, &mut forms).expect("transferred toggle");
+        assert_eq!(event.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, title);
+    }
+    assert!(page.poll_timer(&mut doc, &mut forms).is_none());
 }

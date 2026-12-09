@@ -948,7 +948,8 @@ impl Bridge<'_> {
     pub(super) fn begin_trusted_details_toggle(
         &mut self, task: script_details_toggle::ToggleTask,
     ) -> Result<Option<usize>, String> {
-        if !self.doc.is_details(task.node) || self.state.dom.connected.get(task.node) != Some(&true) {
+        self.state.rebuild(self.doc)?;
+        if !self.native_details_target(task.node) {
             return Ok(None);
         }
         self.state.work(self.state.listeners.len())?;
