@@ -101,6 +101,13 @@ impl Page {
     pub(crate) fn take_browser_requests(&mut self) -> BrowserRequests {
         let navigation = self.take_navigation();
         let history_delta = if navigation.is_none() { self.take_history_traversal() } else { None };
+        // An inline traversal can pause on confirmation while its Page stays
+        // alive. Keep unsubmitted script leases with that Page until it resumes.
+        let scripts = if history_delta.is_some() {
+            ScriptBatch::empty(self.state.dynamic.pending.used.clone())
+        } else {
+            self.take_dynamic_scripts()
+        };
         BrowserRequests {
             stylesheets: None, images: None,
             native: None,
@@ -110,12 +117,15 @@ impl Page {
             navigation,
             history_delta,
             more_history: self.has_history_traversals(),
-            scripts: self.take_dynamic_scripts(),
+            scripts,
         }
     }
 
     pub(crate) fn take_worker_browser_requests(&mut self) -> BrowserRequests {
         let mut requests = self.take_browser_requests();
+        if requests.history_delta.is_some() {
+            requests.scripts = self.take_dynamic_scripts();
+        }
         requests.stylesheets = Some((self.take_stylesheet_removals(), self.take_dynamic_stylesheets()));
         requests.images = Some(self.take_image_changes());
         if let Some(request) = self.take_native_request() {

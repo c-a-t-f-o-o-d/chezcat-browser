@@ -68,6 +68,10 @@ impl Site {
                                     let script = if path == "/prevent" { "<script>document.getElementById('f').onsubmit=function(event){event.preventDefault();document.title='Stayed here';};</script>" } else { "" };
                                     format!("<title>POST form</title><link rel=stylesheet href='/style.css'><form id=f action='{action}' method=post><input id=q name=q value=seed><input type=hidden name=token value=fixture><button id=send name=action value=proceed>Send</button></form>{script}")
                                 }
+                                ("GET", "/history-survivor.js") => {
+                                    mime = "text/javascript";
+                                    "document.title='Surviving script';".into()
+                                }
                                 ("GET", "/style.css") => { mime = "text/css"; "body{margin:20px} input{width:250px}".into() }
                                 ("GET", "/image-get" | "/image-post" | "/image-scroll" | "/image-fixed" | "/image-tall" | "/image-fallback" | "/image-required" | "/image-cancel-click" | "/image-cancel-submit" | "/image-disabled" | "/image-disable-click") => image_form(&path),
                                 ("GET", "/control.ppm") => { mime = "image/x-portable-pixmap"; "P3\n2 1\n255\n255 0 0 0 255 0\n".into() }
@@ -172,6 +176,43 @@ fn loaded_post(site: &Site) -> App {
     assert!(!app.failed, "{}", app.status);
     site.take();
     app
+}
+
+#[test]
+fn inline_history_post_refusal_keeps_same_document_dynamic_script_leases() {
+    for (go, open_next) in [("history.go()", false), ("history.back()", true)] {
+        let site = Site::new();
+        let mut app = loaded_post(&site);
+        let post = app.location.display();
+        if open_next { site.open(&mut app, "/next"); }
+        let position = app.history_index;
+        let epoch = app.script_epoch;
+        let source = format!(
+            "var s=document.createElement('script');s.src='/history-survivor.js';document.body.appendChild(s);{go};",
+        );
+        let page = app.scripting.as_mut().unwrap();
+        assert_eq!(page.console_eval(&mut app.document, &mut app.forms, &source).errors, 0, "{}", page.report());
+        assert!(app.process_script_requests());
+        let (token, destination) = app.take_resubmission_prompt().unwrap();
+        assert_eq!(destination, post);
+        assert_eq!(app.dynamic_pending, 0);
+        assert_ne!(app.document.title, "Surviving script");
+        assert!(site.take().iter().all(|request| request.path != "/history-survivor.js"));
+
+        app.confirm_resubmission(token, false);
+        let start = Instant::now();
+        while app.document.title != "Surviving script" {
+            app.poll_load();
+            app.poll_page_timer();
+            assert!(start.elapsed() < Duration::from_secs(8), "Retained script did not finish: {}", app.status);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(app.dynamic_pending, 0);
+        assert_eq!((app.script_epoch, app.history_index), (epoch, position));
+        let requests = site.take();
+        assert_eq!(requests.len(), 1);
+        assert_eq!((&*requests[0].method, &*requests[0].path), ("GET", "/history-survivor.js"));
+    }
 }
 
 fn image_form(path: &str) -> String {

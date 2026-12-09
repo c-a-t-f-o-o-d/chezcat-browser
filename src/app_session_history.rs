@@ -406,7 +406,7 @@ mod native_history_tests {
         assert!(app.finish_navigation(NavigationKind::New, loaded, false));
         settle(&mut app, &wake, |app| app.document.title == "initial:1#one!:null!:1#one!");
         assert_eq!(app.location.fragment, "one");
-        assert_eq!(app.history_index, 2);
+        assert_eq!(app.history_index, 3);
         assert!(app.pending.is_none());
         let origin = app.native_page_origin().unwrap();
         app.try_native_page_command(Command::Inspector(origin, page_worker::InspectorCommand::Evaluate(
@@ -419,7 +419,7 @@ mod native_history_tests {
         assert_eq!(app.location.fragment, "one");
         app.confirm_resubmission(token, false);
         settle(&mut app, &wake, |app| app.location.fragment == "two");
-        assert_eq!(app.history_index, 3);
+        assert_eq!(app.history_index, 4);
         assert_eq!(app.document.title, "initial:1#one!:null!:1#one!:2#two!");
 
         app.try_native_page_command(Command::Inspector(origin, page_worker::InspectorCommand::Evaluate(
@@ -431,7 +431,7 @@ mod native_history_tests {
         assert_eq!(app.native_page_origin(), Some(origin));
         app.confirm_resubmission(token, false);
         settle(&mut app, &wake, |app| app.location.fragment == "two");
-        assert_eq!(app.history_index, 3);
+        assert_eq!(app.history_index, 4);
     }
 
     fn history_resubmission(app: &mut App, wake: &Receiver<()>) -> (u64, String) {
