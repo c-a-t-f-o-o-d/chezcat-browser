@@ -476,8 +476,79 @@ fn timer_wrapping_does_not_make_unrelated_native_properties_replaceable() {
         assert_eq!(doc.title,"waiting");
         assert!(page.state.timers.is_empty());
     }
-    let (_,_,page,start)=page(&["if(typeof setInterval!=='undefined'||typeof clearInterval!=='undefined')throw 'fake API';"]);
-    assert_eq!(start.errors,0,"{}",page.report());
+}
+
+#[test]
+fn intervals_share_ids_and_preserve_arguments_until_self_cancelled() {
+    let (mut doc, mut forms, mut page, start) = page(&[r#"
+var count=0, argument={}, cancelled=setTimeout(function(){throw 'timeout ran';},0);
+var discarded=setInterval(function(){throw 'discarded interval ran';},0);
+var id=window.setInterval(function(value,text){
+    'use strict';
+    if(this!==window||value!==argument||text!=='preserve this string')throw 'callback binding';
+    if(++count===2)clearTimeout(id);
+},15,argument,'preserve this string');
+if(id===cancelled||id===discarded||cancelled===discarded||id<=0)throw 'timer id pool';
+if(setInterval!==window.setInterval||clearInterval!==self.clearInterval)throw 'timer aliases';
+clearInterval(cancelled);
+clearTimeout(discarded);
+"#]);
+    assert_eq!(start.errors, 0, "{}", page.report());
+    let id = page.state.timers[0].id;
+    let bytes = page.state.timer_bytes;
+    assert!(bytes > 0);
+    let due = page.next_timer_deadline().unwrap();
+    let first = page.poll_timer_at(&mut doc, &mut forms, due).unwrap();
+    assert_eq!(first.errors, 0, "{}", page.report());
+    assert_eq!(page.state.timers[0].id, id);
+    assert_eq!(page.state.timer_bytes, bytes);
+    let next = page.next_timer_deadline().unwrap();
+    assert!(next >= due + Duration::from_millis(15));
+    assert!(page.poll_timer_at(&mut doc, &mut forms, due).is_none());
+    let second = page.poll_timer_at(&mut doc, &mut forms, next).unwrap();
+    assert_eq!(second.errors, 0, "{}", page.report());
+    assert_eq!(execute(&mut page, &mut doc, &mut forms, "count;").unwrap().to_number(), 2.0);
+    assert!(page.next_timer_deadline().is_none());
+    assert_eq!(page.state.timer_bytes, 0);
+}
+
+#[test]
+fn interval_checkpoint_can_cancel_next_occurrence_after_ordinary_error() {
+    let (mut doc, mut forms, mut page, start) = page(&[r#"
+var order='', id=setInterval(function(){
+    order+='i';
+    Promise.resolve().then(function(){order+='m';clearInterval(id);});
+    throw Error('expected interval error');
+},0,'payload');
+setTimeout(function(){order+='t';},0);
+"#]);
+    assert_eq!(start.errors, 0, "{}", page.report());
+    let due = page.next_timer_deadline().unwrap();
+    assert_eq!(page.poll_timer_at(&mut doc, &mut forms, due).unwrap().errors, 1);
+    assert!(page.report().contains("expected interval error"));
+    assert_eq!(page.state.timers.len(), 1);
+    assert_eq!(page.state.timer_bytes, 0);
+    poll(&mut page, &mut doc, &mut forms);
+    assert_eq!(execute(&mut page, &mut doc, &mut forms, "order;").unwrap().to_text(), "imt");
+    assert!(page.next_timer_deadline().is_none());
+}
+
+#[test]
+fn interval_fatal_callback_and_retirement_release_payload() {
+    let mut limits = crate::javascript::limits::BROWSER;
+    limits.steps = 50_000;
+    let (mut doc, mut forms, mut page, start) = page_with_policy(
+        &["setInterval(function(){while(true){}},0,'payload');"], limits);
+    assert_eq!(start.errors, 0, "{}", page.report());
+    let due = page.next_timer_deadline().unwrap();
+    assert_eq!(page.poll_timer_at(&mut doc, &mut forms, due).unwrap().errors, 1);
+    assert!(page.next_timer_deadline().is_none());
+    assert_eq!(page.state.timer_bytes, 0);
+    execute(&mut page, &mut doc, &mut forms, "setInterval(function(){},0,'new payload');").unwrap();
+    assert!(page.state.timer_bytes > 0);
+    page.stop_timers("document retired");
+    assert!(page.next_timer_deadline().is_none());
+    assert_eq!(page.state.timer_bytes, 0);
 }
 
 #[test]
