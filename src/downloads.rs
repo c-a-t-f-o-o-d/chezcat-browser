@@ -422,7 +422,7 @@ fn web_location(url: crate::url::HttpUrl) -> Location {
     Location {
         path: None,
         url: Some(url),
-        fragment: String::new(),
+        fragment: None,
         root: None,
     }
 }

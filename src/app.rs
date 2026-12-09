@@ -1014,7 +1014,7 @@ impl App {
                     NavigationKind::New
                     | NavigationKind::ScriptNew
                     | NavigationKind::ScriptReplace(None)
-                        if !loaded.location.fragment.is_empty() =>
+                        if loaded.location.fragment.is_some() =>
                     {
                         Some(LoadingScroll::Fragment)
                     }
@@ -1602,11 +1602,7 @@ impl App {
         self.cancel_provisional_navigation();
         if let Some(pending) = &mut self.pending {
             pending.location = location.clone();
-            pending.scroll_target = if location.fragment.is_empty() {
-                None
-            } else {
-                Some(LoadingScroll::Fragment)
-            };
+            pending.scroll_target = location.fragment.as_ref().map(|_| LoadingScroll::Fragment);
         }
         self.last_failed_navigation = None;
         if self.route_native_fragment(&location, replace) { return; }
@@ -1646,7 +1642,7 @@ impl App {
         self.apply_history_replacement();
     }
 
-    fn show_fragment(&mut self, fragment: String, layout_changed: bool, part: Result<Option<IndicatedPart>, String>) {
+    fn show_fragment(&mut self, fragment: Option<String>, layout_changed: bool, part: Result<Option<IndicatedPart>, String>) {
         self.address.set(&self.location.display());
         if self.view != View::Page {
             self.view = View::Page;
@@ -1654,7 +1650,7 @@ impl App {
             self.reflow();
         }
         if layout_changed { self.reflow(); }
-        if fragment.is_empty() {
+        if fragment.as_deref() == Some("") {
             self.set_scroll(0);
         }
         self.focus = Focus::Page;
@@ -1664,6 +1660,7 @@ impl App {
         self.menu = false;
         self.status.clear();
         self.failed = false;
+        let Some(fragment) = fragment else { return; };
         match part {
             Ok(part) => self.apply_loading_scroll(Some(LoadingScroll::NamedFragment(fragment, part))),
             Err(error) => {
@@ -1865,7 +1862,7 @@ impl App {
                 return false;
             }
             self.remember_visit();
-            if !self.location.fragment.is_empty() { self.jump_fragment(); }
+            if self.location.fragment.is_some() { self.jump_fragment(); }
             if self.profile.data().settings.visited_color.is_some() || self.profile.data().settings.link_color.is_some() {
                 self.request_native_presentation();
             }
@@ -1919,8 +1916,9 @@ impl App {
         }
     }
     fn jump_fragment(&mut self) {
-        if !self.location.fragment.is_empty() && self.defer_native_scroll(&LoadingScroll::Fragment) { return; }
-        self.jump_to_fragment(&self.location.fragment.clone(), None);
+        let Some(fragment) = self.location.fragment.clone() else { return; };
+        if self.defer_native_scroll(&LoadingScroll::Fragment) { return; }
+        self.jump_to_fragment(&fragment, None);
     }
 
     fn jump_to_fragment(&mut self, fragment: &str, part: Option<IndicatedPart>) {
@@ -4946,7 +4944,7 @@ mod tests {
         assert!(!app.failed, "{}", app.status);
         assert_eq!(app.history.len(), 2);
         assert_eq!(app.history_index, 1);
-        assert_eq!(app.location.fragment, "target");
+        assert_eq!(app.location.fragment.as_deref(), Some("target"));
         let headers = site.headers.lock().unwrap();
         let full_paths: Vec<_> = headers
             .iter()
@@ -5186,7 +5184,7 @@ mod tests {
         assert!(!app.failed, "{}", app.status);
         assert_eq!(app.document.title, "Network page");
         assert_eq!(app.location.url.as_ref().unwrap().path, "/doc");
-        assert_eq!(app.location.fragment, "target");
+        assert_eq!(app.location.fragment.as_deref(), Some("target"));
         assert_eq!(app.base_location.url.as_ref().unwrap().path, "/assets/");
         assert_eq!(app.styles.len(), 1);
         assert_eq!(app.images.len(), 1);
@@ -5197,7 +5195,7 @@ mod tests {
         let request_count = site.requests.lock().unwrap().len();
         app.history_move(-1);
         assert!(!app.is_loading());
-        assert_eq!(app.location.fragment, "target");
+        assert_eq!(app.location.fragment.as_deref(), Some("target"));
         assert!(app.scroll > 0);
         assert_eq!(site.requests.lock().unwrap().len(), request_count);
         app.follow("../next");

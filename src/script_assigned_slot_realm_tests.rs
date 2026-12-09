@@ -7,7 +7,7 @@ fn location(source: &str) -> crate::navigation::Location {
         url: Some(crate::url::parse(source).unwrap().0),
         path: None,
         root: None,
-        fragment: String::new(),
+        fragment: None,
     }
 }
 fn fixture() -> (Document, Forms, Page) {

@@ -123,7 +123,7 @@ fn named_reference_decoded_urls_retain_actual_scheme_authority() {
     assert!(url.secure);
     assert_eq!(url.host, "example.com");
     assert_eq!(url.query.as_deref(), Some("a=1&b=2"));
-    assert!(fragment.is_empty());
+    assert!(fragment.is_none());
 }
 
 fn cancel_single_token(source: &str) {

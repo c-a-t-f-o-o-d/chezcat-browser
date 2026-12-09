@@ -103,7 +103,7 @@ root.addEventListener('component-connected',function(event){if(event.isTrusted||
     let y = app.content_top() + 170 - app.scroll;
     app.pointer_down(40, y, false);
     app.pointer_up(40, y);
-    assert_eq!(app.location.fragment, "destination");
+    assert_eq!(app.location.fragment.as_deref(), Some("destination"));
     assert_eq!(
         app.scripting.as_ref().unwrap().error_count(),
         0,

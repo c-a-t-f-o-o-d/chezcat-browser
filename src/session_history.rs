@@ -217,7 +217,7 @@ pub(crate) struct HistoryPresentation {
     pub(crate) address: String,
     pub(crate) controls: TraversalView,
     url: Option<crate::url::HttpUrl>,
-    fragment: String,
+    fragment: Option<String>,
 }
 
 impl HistoryPresentation {

@@ -225,7 +225,7 @@ fn bookmark_mouse_scrolling_keyboard_delete_and_small_window_menu() {
     assert_eq!(app.browser_panel.as_ref().unwrap().selected, Some(18));
     click(&mut app, Action::Open);
     assert!(app.browser_panel.is_none());
-    assert_eq!(app.location.fragment, "page18");
+    assert_eq!(app.location.fragment.as_deref(), Some("page18"));
     app.show_bookmarks();
     while !app.profile.data().bookmarks.is_empty() {
         key(&mut app, 0x2e);

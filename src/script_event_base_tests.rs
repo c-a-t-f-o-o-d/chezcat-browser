@@ -27,13 +27,13 @@ var getSaved=ChildFunction('e','g','return g.call(e);'),initSaved=ChildFunction(
 var conversions=0,type={toString:function(){conversions++;return 'changed';}};
 if(read(main)!==init||getSaved(main,get)!=='kept')throw 'real same-origin cached getter and method';
 "#);
-    page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://other.test/").unwrap().0),path:None,root:None,fragment:String::new()});
+    page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://other.test/").unwrap().0),path:None,root:None,fragment:None});
     for source in ["read(main);","getSaved(main,get);","initSaved(main,init,type);"] {
         let outcome=page.console_eval(&mut doc,&mut forms,source);
         assert_eq!(outcome.errors,1,"Foreign fresh/cached reads and saved invocation must decline.");
         evaluate(&mut page,&mut doc,&mut forms,"if(conversions!==0||main.type!=='kept')throw 'foreign native access preceded type conversion and mutation';");
     }
-    page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://example.test/page").unwrap().0),path:None,root:None,fragment:String::new()});
+    page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://example.test/page").unwrap().0),path:None,root:None,fragment:None});
     evaluate(&mut page,&mut doc,&mut forms,"initSaved(main,init,type);if(conversions!==1||getSaved(main,get)!=='changed'||read(main)!==init)throw 'same-origin native recovery';");
 }
 
@@ -134,7 +134,7 @@ fn fixture(source: &str) -> (Document, Forms, Page) {
     let mut page=Page::for_test();
     page.set_location(&crate::navigation::Location {
         url:Some(crate::url::parse("https://example.test/page").unwrap().0),
-        path:None,root:None,fragment:String::new(),
+        path:None,root:None,fragment:None,
     });
     let outcome=page.start(&mut doc,&mut forms,&[Script {
         node:0,label:"Original genuine base Event control".into(),source:source.into(),
@@ -247,14 +247,14 @@ var frame=document.createElement('iframe');frame.hidden=true;document.body.appen
 var converted=0,type={toString:function(){converted++;return 'blocked';}},init={get bubbles(){converted++;return true;},get cancelable(){converted++;return true;},get composed(){converted++;return true;}};
 "#);
     let count=page.state.created_events.len();
-    page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://other.test/").unwrap().0),path:None,root:None,fragment:String::new()});
+    page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://other.test/").unwrap().0),path:None,root:None,fragment:None});
     for source in ["new w.Event(type,init);","new ChildEvent(type,init);"] {
         let outcome=page.console_eval(&mut doc,&mut forms,source);
         assert_eq!(outcome.errors,1,"{}",page.report());
         assert_eq!(page.state.created_events.len(),count);
         evaluate(&mut page,&mut doc,&mut forms,"if(converted!==0)throw 'foreign constructor coerced arguments';");
     }
-    page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://example.test/page").unwrap().0),path:None,root:None,fragment:String::new()});
+    page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://example.test/page").unwrap().0),path:None,root:None,fragment:None});
     evaluate(&mut page,&mut doc,&mut forms,"var recovered=new ChildEvent(type,init);if(converted!==4||recovered.type!=='blocked'||!recovered.bubbles||!recovered.composed||Object.getPrototypeOf(recovered)!==ChildPrototype)throw 'same-origin constructor recovery';");
 }
 

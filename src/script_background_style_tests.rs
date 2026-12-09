@@ -14,7 +14,7 @@ fn page(markup: &str, source: &str) -> (Document, Forms, Page) {
         ),
         path: None,
         root: None,
-        fragment: String::new(),
+        fragment: None,
     };
     page.set_location(&location);
     page.set_resource_base(&location);

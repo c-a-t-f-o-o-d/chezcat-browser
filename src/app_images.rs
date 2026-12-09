@@ -161,7 +161,7 @@ fn fetch(job: &Job, trust: &crate::trust::Store, cookies: Arc<crate::cookies::Se
             let filter = |url: &crate::url::HttpUrl| {
                 check()?;
                 job.blocking.check(url)?;
-                job.request.policy.allows_image(usize::MAX, &Location { url: Some(url.clone()), path: None, root: None, fragment: String::new() })
+                job.request.policy.allows_image(usize::MAX, &Location { url: Some(url.clone()), path: None, root: None, fragment: None })
             };
             let pool = crate::http::Pool::new(&job.cancel, trust).with_cookie_session(cookies, Some(origin.clone())).with_network_trace(job.network.clone()).with_resource_filter(&filter);
             let response = pool.fetch_kind(url, 8 * 1024 * 1024, Some(origin), crate::http::FetchMode::Normal, if job.slot == Slot::Background { "BACKGROUND IMAGE" } else { "IMAGE" })?;

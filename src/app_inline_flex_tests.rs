@@ -97,5 +97,5 @@ document.getElementById('run').onclick=function(e){if(!e.isTrusted)throw 'native
     let y = app.content_top() + link_y - app.scroll;
     app.pointer_down(115, y, false);
     app.pointer_up(115, y);
-    assert_eq!(app.location.fragment, "destination");
+    assert_eq!(app.location.fragment.as_deref(), Some("destination"));
 }

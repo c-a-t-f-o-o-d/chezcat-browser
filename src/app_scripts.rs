@@ -283,7 +283,7 @@ mod completion_tests {
             }
         });
         let mut request=request();
-        let location=Location{url:Some(url),path:None,root:None,fragment:String::new()};
+        let location=Location{url:Some(url),path:None,root:None,fragment:None};
         {let request=Arc::get_mut(&mut request).unwrap();request.target=location.clone();request.origin=location.clone();}
         let job=job(request,1);let trust=crate::trust::Store::unconfigured();
         let cookies=Arc::new(crate::cookies::Session::default());
@@ -354,7 +354,7 @@ fn fetch(
                 url: Some(target.clone()),
                 path: None,
                 root: None,
-                fragment: String::new(),
+                fragment: None,
             },
         )
     };

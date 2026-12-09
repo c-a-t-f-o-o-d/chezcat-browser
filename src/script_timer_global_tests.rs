@@ -606,7 +606,7 @@ fn window_timer_ownership_and_conversion_failures_precede_queue_mutation() {
     assert_eq!(start.errors, 0, "{}", page.report());
     page.set_location(&crate::navigation::Location {
         url: Some(crate::url::parse("https://example.test/timer-owner").unwrap().0),
-        path: None, fragment: String::new(), root: None,
+        path: None, fragment: None, root: None,
     });
     let result = execute(&mut page, &mut doc, &mut forms, r#"
 var effects=0, caught=0, callback=function(){document.title='original ran';};

@@ -39,7 +39,7 @@ fn source(path: &Path) -> Location {
     Location {
         path: Some(path.to_owned()),
         url: None,
-        fragment: String::new(),
+        fragment: None,
         root: Some(path.parent().unwrap().to_owned()),
     }
 }

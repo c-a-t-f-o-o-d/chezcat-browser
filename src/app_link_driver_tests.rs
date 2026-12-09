@@ -182,7 +182,7 @@ fn link_driver_primary_default_navigates_current_after_author_callback_and_href_
     let log = String::from_utf8(log).unwrap();
     assert!(log.contains("Primary link outcome=current"), "{log}");
     assert_eq!(app.document.title, "Link target");
-    assert_eq!(app.location.fragment, "destination");
+    assert_eq!(app.location.fragment.as_deref(), Some("destination"));
     assert_eq!(app.location.root, source_root);
     assert!(app
         .location

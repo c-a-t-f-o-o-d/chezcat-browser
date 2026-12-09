@@ -48,7 +48,7 @@ fn fragment_formatting_actual_app_replacement_keeps_editor_and_hits_adopted_link
     let(_,hit)=app.primary_anchor_down(140,y,false);
     let(_,action)=app.release_anchor_pointer(hit,140,y,false,crate::scripting::AnchorMouseInput::default());
     let Some(crate::app::anchor::AnchorDefault::Link(target,_))=action else{panic!("missing native link default")};
-    app.open_link_target(target);assert_eq!(app.location.fragment,"end");clean(&app);
+    app.open_link_target(target);assert_eq!(app.location.fragment.as_deref(), Some("end"));clean(&app);
 }
 fn output_pixels(app:&App,expected:&str)->Vec<u32> {
     let rect=app.page.border_rects[id(app,"out")].unwrap();

@@ -70,7 +70,7 @@ mod tests {
         doc.scripting_enabled = true;
         let mut forms = Forms::new(&doc);
         let mut page = Page::for_test();
-        let location = crate::navigation::Location { url: Some(crate::url::parse("https://example.test/page").unwrap().0), path: None, fragment: String::new(), root: None };
+        let location = crate::navigation::Location { url: Some(crate::url::parse("https://example.test/page").unwrap().0), path: None, fragment: None, root: None };
         page.set_location(&location);
         let outcome = page.start(&mut doc, &mut forms, &[Script { node: 0, label: "Original constructed-event fixture".into(), source: source.into() }]);
         (doc, forms, page, outcome)
@@ -193,7 +193,7 @@ e.initUIEvent('child',false,false,w,5);if(e.view!==w||e.detail!==5)throw 'real c
 var conversions=0;var detail={valueOf:function(){conversions++;return 6;}};
 "#);
         assert_eq!(outcome.errors,0,"{}",page.report());
-        page.set_location(&crate::navigation::Location{url:Some(crate::url::parse("https://other.test/").unwrap().0),path:None,fragment:String::new(),root:None});
+        page.set_location(&crate::navigation::Location{url:Some(crate::url::parse("https://other.test/").unwrap().0),path:None,fragment:None,root:None});
         let outcome=page.console_eval(&mut doc,&mut forms,"var denied=false;try{e.initUIEvent('forbidden',true,true,w,detail);}catch(x){denied=x.name==='SecurityError';}if(!denied||conversions!==0||e.type!=='child'||e.detail!==5)throw 'origin denial';");
         assert_eq!(outcome.errors,0,"{}",page.report());
     }
@@ -408,7 +408,7 @@ var prefix=0;document.title='created-interfaces-ok';
 "#);
         assert_eq!(outcome.errors, 0, "{}", page.report());
         assert_eq!(doc.title, "created-interfaces-ok");
-        let location = crate::navigation::Location { url: Some(crate::url::parse("https://other.test/").unwrap().0), path: None, fragment: String::new(), root: None };
+        let location = crate::navigation::Location { url: Some(crate::url::parse("https://other.test/").unwrap().0), path: None, fragment: None, root: None };
         page.set_location(&location);
         let outcome = page.console_eval(&mut doc, &mut forms, "var denied=false;try{e.initMouseEvent('denied',false,false,child,{valueOf:function(){prefix++;return 0;}});}catch(x){denied=x.name==='SecurityError';}if(!denied||prefix!==0||e.type!=='nullish')throw 'origin before numeric';");
         assert_eq!(outcome.errors, 0, "{}", page.report());

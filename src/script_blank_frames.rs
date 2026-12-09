@@ -594,7 +594,7 @@ mod tests {
         doc.scripting_enabled = true;
         let mut forms = Forms::new(&doc);
         let origin = crate::navigation::Location { url: Some(crate::url::parse("https://example.test/parent/page").unwrap().0),
-            path: None, fragment: String::new(), root: None };
+            path: None, fragment: None, root: None };
         let base = crate::navigation::Location { url: Some(crate::url::parse("https://example.test/assets/").unwrap().0),
             ..origin.clone() };
         page.set_location(&origin);
@@ -642,7 +642,7 @@ var read=w.Function('n','return n.hidden;');root.hidden=true;if(read(root)!==tru
 "#);
         let (mut doc,mut forms,mut page,outcome)=start(&source,&crate::csp::PolicySet::default());
         assert_eq!(outcome.errors,0,"{}",page.report());
-        page.set_location(&crate::navigation::Location{url:Some(crate::url::parse("https://other.test/").unwrap().0),path:None,fragment:String::new(),root:None});
+        page.set_location(&crate::navigation::Location{url:Some(crate::url::parse("https://other.test/").unwrap().0),path:None,fragment:None,root:None});
         for denied in ["read(root);","childGet.call(root);","get.call(childRoot);","set.call(childRoot,{toString:function(){calls++;return '';}});"] {
             assert_eq!(page.console_eval(&mut doc,&mut forms,denied).errors,1,"{denied}: {}",page.report());
         }
@@ -678,7 +678,7 @@ if(isFinite!==main||Number.isFinite('7')||!isFinite('7'))throw 'restored ordinar
         assert_eq!(outcome.errors, 0, "{}", page.report());
         page.set_location(&crate::navigation::Location {
             url: Some(crate::url::parse("https://other.test/").unwrap().0),
-            path: None, fragment: String::new(), root: None,
+            path: None, fragment: None, root: None,
         });
         let denied = page.console_eval(&mut doc, &mut forms, "w.isFinite;");
         assert_eq!(denied.errors, 1, "{}", page.report());
@@ -701,7 +701,7 @@ var boundForeign=foreign.bind(null,cancel);effects=0;
         let(mut doc,mut forms,mut page,outcome)=start(&source,&crate::csp::PolicySet::default());
         assert_eq!(outcome.errors,0,"{}",page.report());assert_eq!(page.state.animation_frames.len(),1);
         let pending=page.state.animation_frames.front().unwrap().id;let next=page.state.next_animation_frame;
-        page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://other.test/").unwrap().0),path:None,root:None,fragment:String::new()});
+        page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://other.test/").unwrap().0),path:None,root:None,fragment:None});
         for action in ["foreign(cancel,argument);","foreign.apply(null,[cancel,argument]);","boundForeign(argument);"] {
             let outcome=page.console_eval(&mut doc,&mut forms,action);assert_eq!(outcome.errors,1,"{action}: {}",page.report());
             let outcome=page.console_eval(&mut doc,&mut forms,"if(effects!==0)throw 'forbidden conversion';");assert_eq!(outcome.errors,0,"{}",page.report());
@@ -722,7 +722,7 @@ var argument={toString:function(){effects++;return 'unused';}};
 document.title='node-interface-owners-ok';
 "#);
         let(mut doc,mut forms,mut page,outcome)=start(&source,&crate::csp::PolicySet::default());assert_eq!(outcome.errors,0,"{}",page.report());assert_eq!(doc.title,"node-interface-owners-ok");
-        page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://other.test/").unwrap().0),path:None,root:None,fragment:String::new()});let allocations=page.runtime.window_allocation_state_for_test();
+        page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://other.test/").unwrap().0),path:None,root:None,fragment:None});let allocations=page.runtime.window_allocation_state_for_test();
         for operation in ["read(root);","isNode(text,RootNode);","hasBase(RootNode.prototype,attr);","ChildNode.prototype.isPrototypeOf(childBody);","childBody instanceof ChildElement;","construct(RootElement,argument);"] {
             let out=page.console_eval(&mut doc,&mut forms,operation);assert_eq!(out.errors,1,"{operation}: {}",page.report());assert!(page.report().contains("same-origin"),"{operation}: {}",page.report());assert_eq!(page.runtime.window_allocation_state_for_test(),allocations,"{operation}");
         }
@@ -766,7 +766,7 @@ document.title = 'verified-window-interface';
         assert_eq!(doc.title, "verified-window-interface");
         page.set_location(&crate::navigation::Location {
             url: Some(crate::url::parse("https://other.test/").unwrap().0),
-            path: None, root: None, fragment: String::new(),
+            path: None, root: None, fragment: None,
         });
         let allocations = page.runtime.window_allocation_state_for_test();
         for operation in ["Object.getPrototypeOf(w);", "w.Window;", "w instanceof Child;", "CP.isPrototypeOf(w);"] {
@@ -795,7 +795,7 @@ var mouse=document.createEvent('MouseEvent');mouse.initMouseEvent('before',false
 document.title='event-target-realms-ok';
 "#);
         let(mut doc,mut forms,mut page,outcome)=start(&source,&crate::csp::PolicySet::default());assert_eq!(outcome.errors,0,"{}",page.report());assert_eq!(doc.title,"event-target-realms-ok");
-        page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://other.test/").unwrap().0),path:None,root:None,fragment:String::new()});
+        page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://other.test/").unwrap().0),path:None,root:None,fragment:None});
         let allocations=page.runtime.window_allocation_state_for_test();let targets=page.state.standalone_targets.len();let listeners=page.state.listeners.len();let retained=page.state.retained;
         for operation in ["new ChildTarget();","new bound();","construct(RootTarget,arg);","constructBound(rootBound);","read(root);","inspect(root);","inherit(RootTarget.prototype,root);","instance(root,RootTarget);","Object.getPrototypeOf(child);","ChildTarget.prototype.isPrototypeOf(child);","invoke();","callRoot(addRoot,rootDiv,arg,callback,options);","applyRoot(addRoot,rootDiv,rootArgs);","invokeBoundRoot(boundRoot,rootArgs);","mouse.initMouseEvent('after',false,false,null,0,0,0,0,0,false,false,false,false,0,child);"] {
             let out=page.console_eval(&mut doc,&mut forms,operation);assert_eq!(out.errors,1,"{operation}: {}",page.report());assert!(page.report().contains("same-origin"),"{operation}: {}",page.report());assert_eq!(page.runtime.window_allocation_state_for_test(),allocations,"{operation}");assert_eq!(page.state.standalone_targets.len(),targets);assert_eq!(page.state.listeners.len(),listeners);assert_eq!(page.state.retained,retained);
@@ -816,9 +816,9 @@ var childRead=w.Function('t','return t.responseStart;'),childPerformance=w.Funct
 if(childRead(savedTiming)!==stamp||childPerformance(savedPerformance)!==stamp)throw 'same-origin timing';
 "#);
         let outcome=page.console_eval(&mut doc,&mut forms,&source);assert_eq!(outcome.errors,0,"{}",page.report());
-        page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://example.test/same-document#hash").unwrap().0),path:None,root:None,fragment:String::new()});
+        page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://example.test/same-document#hash").unwrap().0),path:None,root:None,fragment:None});
         let outcome=page.console_eval(&mut doc,&mut forms,"if(performance.timing!==savedTiming||savedTiming.responseStart!==stamp)throw 'history replaced timing';");assert_eq!(outcome.errors,0,"{}",page.report());
-        page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://other.test/").unwrap().0),path:None,root:None,fragment:String::new()});let allocations=page.runtime.window_allocation_state_for_test();
+        page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://other.test/").unwrap().0),path:None,root:None,fragment:None});let allocations=page.runtime.window_allocation_state_for_test();
         for operation in ["childRead(savedTiming);","childPerformance(savedPerformance);"] {let outcome=page.console_eval(&mut doc,&mut forms,operation);assert_eq!(outcome.errors,1,"{}",page.report());assert!(page.report().contains("same-origin"));assert_eq!(page.runtime.window_allocation_state_for_test(),allocations);}
         let outcome=page.console_eval(&mut doc,&mut forms,"if(savedTiming.responseStart!==stamp)throw 'foreign read mutated timing';");assert_eq!(outcome.errors,0,"{}",page.report());
     }
@@ -847,7 +847,7 @@ var invokeBound=w.Function('bound','args','return bound.apply(null,args);');
 if(call(factory,rootDocument,argumentsList).ownerDocument!==document||apply(factory,rootDocument,argumentsList).ownerDocument!==document||invokeBound(bound,argumentsList).ownerDocument!==document||effects!==3)throw 'same-origin creation';
 "#);
         let(mut doc,mut forms,mut page,result)=start(&source,&crate::csp::PolicySet::default());assert_eq!(result.errors,0,"{}",page.report());let nodes=doc.nodes.len();
-        page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://other.test/").unwrap().0),path:None,root:None,fragment:String::new()});let allocations=page.runtime.window_allocation_state_for_test();
+        page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://other.test/").unwrap().0),path:None,root:None,fragment:None});let allocations=page.runtime.window_allocation_state_for_test();
         for operation in ["call(factory,rootDocument,argumentsList);","apply(factory,rootDocument,argumentsList);","invokeBound(bound,argumentsList);"] {
             let result=page.console_eval(&mut doc,&mut forms,operation);assert_eq!(result.errors,1,"{}",page.report());assert!(page.report().contains("same-origin"));assert_eq!(doc.nodes.len(),nodes);assert_eq!(page.runtime.window_allocation_state_for_test(),allocations);
         }
@@ -909,7 +909,7 @@ w.eval("Object.defineProperty(Object.prototype,'prototype',{get:function(){throw
 "#);
         let(mut doc,mut forms,mut page,outcome)=start(&source,&crate::csp::PolicySet::default());
         assert_eq!(outcome.errors,0,"{}",page.report());
-        page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://other.test/").unwrap().0),path:None,fragment:String::new(),root:None});
+        page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://other.test/").unwrap().0),path:None,fragment:None,root:None});
         let before=page.runtime.window_allocation_state_for_test();
         for operation in ["savedChildLocation.prototype;","'prototype' in savedChildLocation;","readLocation(savedRootLocation);","hasLocation(savedRootLocation);"] {
             let outcome=page.console_eval(&mut doc,&mut forms,operation);
@@ -924,7 +924,7 @@ w.eval("Object.defineProperty(Object.prototype,'prototype',{get:function(){throw
         // A never-initialized child must also deny before allocating its roots.
         let(mut doc,mut forms,mut page,outcome)=start(&format!("{CREATE}var saved=w.location;"),&crate::csp::PolicySet::default());
         assert_eq!(outcome.errors,0,"{}",page.report());
-        page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://other.test/").unwrap().0),path:None,fragment:String::new(),root:None});
+        page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://other.test/").unwrap().0),path:None,fragment:None,root:None});
         let before=page.runtime.window_allocation_state_for_test();
         for operation in ["saved.prototype;","'prototype' in saved;"] {
             let outcome=page.console_eval(&mut doc,&mut forms,operation);
@@ -961,7 +961,7 @@ w.eval("Object.defineProperty(Object.prototype,'prototype',{get:function(){throw
     fn animation_absence_checks_keep_saved_foreign_element_readers_guarded() {
         let source=format!("{CREATE}var element=document.documentElement,read=w.Function('element','return element.animate;'),has=w.Function('element','return \"animate\" in element;');if(read(element)!==undefined||has(element))throw 'same origin absence';");
         let (mut doc,mut forms,mut page,outcome)=start(&source,&crate::csp::PolicySet::default());assert_eq!(outcome.errors,0,"{}",page.report());
-        page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://other.test/").unwrap().0),path:None,fragment:String::new(),root:None});
+        page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://other.test/").unwrap().0),path:None,fragment:None,root:None});
         let nodes=doc.nodes.len();let frames=page.state.blank_frames.len();let commits=page.state.dom_commits;
         for operation in ["read(element);","has(element);"] {
             let outcome=page.console_eval(&mut doc,&mut forms,operation);assert_eq!(outcome.errors,1,"{operation}: {}",page.report());assert_eq!(doc.nodes.len(),nodes);assert_eq!(page.state.blank_frames.len(),frames);assert_eq!(page.state.dom_commits,commits);
@@ -988,7 +988,7 @@ document.title='history-owner-ready';
             assert_eq!(outcome.errors, 1, "{}", page.report());
             assert_eq!(page.state.history.active.as_ref().unwrap().borrow().current().unwrap().location, pending);
         }
-        page.set_location(&crate::navigation::Location { url: Some(crate::url::parse("https://other.test/").unwrap().0), path: None, fragment: String::new(), root: None });
+        page.set_location(&crate::navigation::Location { url: Some(crate::url::parse("https://other.test/").unwrap().0), path: None, fragment: None, root: None });
         for source in ["historyRead(history);", "lengthRead(history);", "methodRead(history);", "forward(method,history,url);"] {
             let outcome = page.console_eval(&mut doc, &mut forms, source);
             assert_eq!(outcome.errors, 1, "{}", page.report());
@@ -1013,7 +1013,7 @@ document.title='domrect-owner-ok';
         let (mut doc, mut forms, mut page, outcome) = start(&source, &crate::csp::PolicySet::default());
         assert_eq!(outcome.errors, 0, "{}", page.report());
         assert_eq!(doc.title, "domrect-owner-ok");
-        page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://other.test/").unwrap().0),path:None,fragment:String::new(),root:None});
+        page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://other.test/").unwrap().0),path:None,fragment:None,root:None});
         for source in ["read(p);", "forward(native,p);"] {
             let outcome = page.console_eval(&mut doc, &mut forms, source);
             assert_eq!(outcome.errors, 1, "{}", page.report());
@@ -1039,7 +1039,7 @@ document.title='named-map-owner-ok';
         assert_eq!(outcome.errors, 0, "{}", page.report());
         assert_eq!(doc.title, "named-map-owner-ok");
         let before = page.state.attributes.len();
-        page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://other.test/").unwrap().0),path:None,fragment:String::new(),root:None});
+        page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://other.test/").unwrap().0),path:None,fragment:None,root:None});
         for source in ["read(map);", "indexRead(map);", "present(map);", "own(map);", "use(map,arg);", "forward(saved,map);", "boundRead(bound);", "applyRead(saved,map);"] {
             let outcome = page.console_eval(&mut doc, &mut forms, source);
             assert_eq!(outcome.errors, 1, "{source}: {}", page.report());
@@ -1070,7 +1070,7 @@ if(!caught||reads!==1)throw 'child node cannot alias the main native declaration
         assert_eq!(outcome.errors, 0, "{}", page.report());
         page.set_location(&crate::navigation::Location {
             url: Some(crate::url::parse("https://other.test/").unwrap().0),
-            path: None, fragment: String::new(), root: None,
+            path: None, fragment: None, root: None,
         });
         for denied in ["read(root);", "childGet.call(root);", "get.call(childRoot);"] {
             let outcome = page.console_eval(&mut doc, &mut forms, denied);
@@ -1094,7 +1094,7 @@ document.title='expando-realm-ok';
         let (mut doc,mut forms,mut page,outcome)=start(&source,&crate::csp::PolicySet::default());
         assert_eq!(outcome.errors,0,"{}",page.report());
         assert_eq!(doc.title,"expando-realm-ok");
-        page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://other.test/").unwrap().0),path:None,fragment:String::new(),root:None});
+        page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://other.test/").unwrap().0),path:None,fragment:None,root:None});
         let outcome=page.console_eval(&mut doc,&mut forms,"read(p);");
         assert_eq!(outcome.errors,1,"{}",page.report());
     }
@@ -1149,7 +1149,7 @@ if(setFromChild(element,wrap)!==element||readFromChild(element)!==wrap||element.
         assert_eq!(result.errors,0,"{}",page.report());
         page.set_location(&crate::navigation::Location {
             url:Some(crate::url::parse("https://other.test/").unwrap().0),
-            path:None,fragment:String::new(),root:None,
+            path:None,fragment:None,root:None,
         });
         for source in ["setFromChild(element,canonical);", "readFromChild(element);"] {
             let result=page.console_eval(&mut doc,&mut forms,source);
@@ -1180,7 +1180,7 @@ document.title='native-child-instanceof-ok';
                 assert!(bridge.instance_ancestry(handle).is_none());
             }
         }
-        page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://other.test/").unwrap().0),path:None,fragment:String::new(),root:None});
+        page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://other.test/").unwrap().0),path:None,fragment:None,root:None});
         let result=page.console_eval(&mut doc,&mut forms,"foreignDocument instanceof childObject;");
         assert_eq!(result.errors,1,"{}",page.report());
         assert!(page.report().contains("same-origin"));
@@ -1207,7 +1207,7 @@ var saved=d.compareDocumentPosition;document.title='child-position-ok';
             assert!(bridge.method(handle, "compareDocumentPosition").is_none());
             assert!(bridge.call(handle, "compareDocumentPosition", &[Value::Host(DOCUMENT)]).is_err());
         }
-        page.set_location(&crate::navigation::Location { url: Some(crate::url::parse("https://other.test/").unwrap().0), path: None, fragment: String::new(), root: None });
+        page.set_location(&crate::navigation::Location { url: Some(crate::url::parse("https://other.test/").unwrap().0), path: None, fragment: None, root: None });
         let outcome = page.console_eval(&mut doc, &mut forms, "saved.call(d,body);");
         assert_eq!(outcome.errors, 1, "{}", page.report());
     }
@@ -1235,7 +1235,7 @@ if(parentSecret!==17||typeof child_z!=='undefined')throw 'realm leakage';documen
         assert!(bridge.window_properties(window(0)+1).is_err());
         bridge.state.host_work = 0;
         assert!(bridge.window_properties(window(0)).is_err());
-        page.set_location(&crate::navigation::Location { url: Some(crate::url::parse("https://other.test/").unwrap().0), path: None, fragment: String::new(), root: None });
+        page.set_location(&crate::navigation::Location { url: Some(crate::url::parse("https://other.test/").unwrap().0), path: None, fragment: None, root: None });
         let outcome = page.console_eval(&mut doc, &mut forms, "w.Object.keys(w);");
         assert_eq!(outcome.errors, 1, "{}", page.report());
     }
@@ -1246,7 +1246,7 @@ if(parentSecret!==17||typeof child_z!=='undefined')throw 'realm leakage';documen
         let (mut doc, mut forms, mut page, outcome) = start(&source, &crate::csp::PolicySet::default());
         assert_eq!(outcome.errors, 0, "{}", page.report());
         let before = page.runtime.window_allocation_state_for_test();
-        page.set_location(&crate::navigation::Location { url: Some(crate::url::parse("https://other.test/").unwrap().0), path: None, fragment: String::new(), root: None });
+        page.set_location(&crate::navigation::Location { url: Some(crate::url::parse("https://other.test/").unwrap().0), path: None, fragment: None, root: None });
         for source in ["savedKeys(w);", "savedHasOwn(w,'Uint8Array');"] {
             let outcome = page.console_eval(&mut doc, &mut forms, source);
             assert_eq!(outcome.errors, 1, "{}", page.report());
@@ -1263,7 +1263,7 @@ if(parentSecret!==17||typeof child_z!=='undefined')throw 'realm leakage';documen
         for handle in [window(0)+3, window(0)+7, window(MAX_BLANK_FRAMES-1)+6] {
             assert!(bridge.get(handle, "tabIndex").is_err());
         }
-        let location = crate::navigation::Location { url: Some(crate::url::parse("https://other.test/").unwrap().0), path: None, fragment: String::new(), root: None };
+        let location = crate::navigation::Location { url: Some(crate::url::parse("https://other.test/").unwrap().0), path: None, fragment: None, root: None };
         page.set_location(&location);
         let outcome = page.console_eval(&mut doc, &mut forms, "saved.tabIndex;");
         assert_eq!(outcome.errors, 1, "{}", page.report());
@@ -1289,7 +1289,7 @@ if(!bad||calls!==0)throw 'Window brand';document.title='child-namespace-ok';
                 assert!(bridge.call(handle, "isDefaultNamespace", &[Value::Null]).is_err());
             }
         }
-        let location = crate::navigation::Location { url: Some(crate::url::parse("https://other.test/").unwrap().0), path: None, fragment: String::new(), root: None };
+        let location = crate::navigation::Location { url: Some(crate::url::parse("https://other.test/").unwrap().0), path: None, fragment: None, root: None };
         page.set_location(&location);
         for source in ["saved.isDefaultNamespace(null);", "'isDefaultNamespace' in saved;", "method.call(saved,null);"] {
             let result = page.console_eval(&mut doc, &mut forms, source);
@@ -1336,7 +1336,7 @@ var saved=w.document;document.title='child-node-constants-ok';
         let (mut doc, mut forms, mut page, outcome) = start(&source, &crate::csp::PolicySet::default());
         assert_eq!(outcome.errors, 0, "{}", page.report());
         assert_eq!(doc.title, "child-node-constants-ok");
-        let location = crate::navigation::Location { url: Some(crate::url::parse("https://other.test/").unwrap().0), path: None, fragment: String::new(), root: None };
+        let location = crate::navigation::Location { url: Some(crate::url::parse("https://other.test/").unwrap().0), path: None, fragment: None, root: None };
         page.set_location(&location);
         for operation in ["saved.DOCUMENT_TYPE_NODE;", "'DOCUMENT_TYPE_NODE' in saved;", "saved.DOCUMENT_TYPE_NODE=0;"] {
             let outcome = page.console_eval(&mut doc, &mut forms, operation);
@@ -1716,7 +1716,7 @@ document.title='disjoint-ok';
         let (mut doc, mut forms, mut page, result) = start(&format!("{CREATE}var saved=f.contentDocument;"), &crate::csp::PolicySet::default());
         assert_eq!(result.errors, 0, "{}", page.report());
         let location = crate::navigation::Location { url: Some(crate::url::parse("https://other.test/").unwrap().0),
-            path: None, fragment: String::new(), root: None };
+            path: None, fragment: None, root: None };
         page.set_location(&location);
         let result = page.console_eval(&mut doc, &mut forms, "if(f.contentDocument!==null)throw 'foreign document';");
         assert_eq!(result.errors, 0, "{}", page.report());

@@ -123,7 +123,7 @@ fn shared_profile_app_still_valid_bookmark_index_cannot_edit_or_open_peer_reorde
     first.show_bookmarks();
     first.browser_activate(Action::Row(1));
     click(&mut first, Action::Open);
-    assert_eq!(first.location.fragment, "two");
+    assert_eq!(first.location.fragment.as_deref(), Some("two"));
 }
 
 #[test]

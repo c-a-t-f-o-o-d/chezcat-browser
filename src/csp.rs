@@ -616,7 +616,7 @@ fn parse_source(value: &str) -> Option<Source> {
     let (parsed, fragment) = url::parse(value).ok()?;
     if parsed.path != "/"
         || parsed.query.is_some()
-        || !fragment.is_empty()
+        || fragment.is_some()
         || parsed.host.parse::<std::net::IpAddr>().is_ok()
     {
         return None;
@@ -769,7 +769,7 @@ mod tests {
             url: Some(url::parse(value).unwrap().0),
             path: None,
             root: None,
-            fragment: String::new(),
+            fragment: None,
         }
     }
     fn policy(text: &str) -> PolicySet {

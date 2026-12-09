@@ -17,7 +17,7 @@ fn start_with(source:&str,limits:crate::javascript::limits::Limits)->(Document,F
 }
 
 fn location(source:&str)->crate::navigation::Location {
-    crate::navigation::Location {url:Some(crate::url::parse(source).unwrap().0),path:None,root:None,fragment:String::new()}
+    crate::navigation::Location {url:Some(crate::url::parse(source).unwrap().0),path:None,root:None,fragment:None}
 }
 
 fn evaluate(page:&mut Page,doc:&mut Document,forms:&mut Forms,source:&str) {

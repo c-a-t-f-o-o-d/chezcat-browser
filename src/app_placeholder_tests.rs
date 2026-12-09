@@ -128,5 +128,5 @@ document.getElementById('run').onclick=function(e){if(!e.isTrusted)throw 'native
     let y = app.content_top() + 235 - app.scroll;
     app.pointer_down(40, y, false);
     app.pointer_up(40, y);
-    assert_eq!(app.location.fragment, "destination");
+    assert_eq!(app.location.fragment.as_deref(), Some("destination"));
 }

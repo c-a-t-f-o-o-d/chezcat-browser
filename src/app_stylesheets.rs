@@ -241,7 +241,7 @@ fn fetch(
                 url: Some(target.clone()),
                 path: None,
                 root: None,
-                fragment: String::new(),
+                fragment: None,
             },
         )
     };
@@ -275,7 +275,7 @@ fn fetch(
         response.url.display()
     ));
     Ok(FetchedStylesheet { bytes: response.body, content_type, base: Location {
-        url: Some(response.url), path: None, root: None, fragment: String::new(),
+        url: Some(response.url), path: None, root: None, fragment: None,
     }})
 }
 
@@ -967,7 +967,7 @@ document.head.appendChild(sheet);
     }
     fn assert_base(app:&App,node:usize,expected:&Location) {
         let base=app.style_bases.get(&node).expect("accepted stylesheet base");
-        assert_eq!(base.url,expected.url);assert!(base.path.is_none()&&base.root.is_none()&&base.fragment.is_empty());
+        assert_eq!(base.url,expected.url);assert!(base.path.is_none()&&base.root.is_none()&&base.fragment.is_none());
         assert!(app.styles.contains_key(&node));
     }
     #[test]

@@ -69,7 +69,7 @@ var t=document.createElement('template');t.innerHTML='<div id="shell"><input id=
     let y = app.content_top() + 100 - app.scroll;
     app.pointer_down(30, y, false);
     app.pointer_up(30, y);
-    assert_eq!(app.location.fragment, "destination");
+    assert_eq!(app.location.fragment.as_deref(), Some("destination"));
     assert_eq!(
         app.scripting.as_ref().unwrap().error_count(),
         0,

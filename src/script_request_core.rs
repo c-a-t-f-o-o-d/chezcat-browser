@@ -369,7 +369,7 @@ mod tests {
         let mut policy = crate::csp::PolicySet::new(&crate::navigation::Location {
             url: Some(url.clone()),
             path: None,
-            fragment: String::new(),
+            fragment: None,
             root: None,
         });
         policy.add_header("connect-src 'self'");
@@ -550,7 +550,7 @@ mod tests {
         let mut policy = crate::csp::PolicySet::new(&crate::navigation::Location {
             url: Some(url.clone()),
             path: None,
-            fragment: String::new(),
+            fragment: None,
             root: None,
         });
         policy.add_header("connect-src 'none'");

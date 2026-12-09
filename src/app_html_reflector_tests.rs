@@ -63,7 +63,7 @@ document.getElementById('toggle').onclick=function(){menu.hidden=!menu.hidden;me
     let y = app.content_top() + 85 - app.scroll;
     app.pointer_down(25, y, false);
     app.pointer_up(25, y);
-    assert_eq!(app.location.fragment, "destination");
+    assert_eq!(app.location.fragment.as_deref(), Some("destination"));
     assert_eq!(
         app.scripting.as_ref().unwrap().error_count(),
         0,

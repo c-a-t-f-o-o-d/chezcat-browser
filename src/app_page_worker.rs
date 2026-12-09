@@ -876,7 +876,8 @@ fn commit_history_location(
             if let Some(scroll) = target.restored_scroll { page.set_geometry_scroll(scroll); }
         }
     }
-    let fragment_target = fragment_signal.map(|signal| reveal_fragment(doc, &target.location.fragment, signal)).transpose();
+    let fragment_target = fragment_signal.zip(target.location.fragment.as_deref())
+        .map(|(signal, fragment)| reveal_fragment(doc, fragment, signal)).transpose();
     // A handler can mutate the active entry before App sees this completion,
     // even when the separate viewport projection fails.
     let updated = history.presentation(origin)
@@ -1065,10 +1066,11 @@ fn run<C>(
             // Explicit scrolling can withdraw a queued initial attempt. Once
             // admitted, only document Stop can interrupt the event itself.
             let history = history.ok_or("This page worker has no session history authority.")?;
+            let Some(fragment) = location.fragment.as_deref() else { return Ok(Completion::InitialFragment(None)); };
             if interest.is_cancelled() || !history.matches_active_location(origin, &location) {
                 return Ok(Completion::InitialFragment(None));
             }
-            let target = reveal_fragment(doc, &location.fragment, signal);
+            let target = reveal_fragment(doc, fragment, signal);
             let commit = history.presentation(origin).map(|history| InitialFragmentCommit { target, history });
             Ok(Completion::InitialFragment(commit))
         }

@@ -177,7 +177,7 @@ if(coercions!==0||synchronous!==1||!video.paused)throw 'coercion/synchronous bra
 #[test]
 fn native_media_play_first_child_lookup_preserves_owner_intrinsics_after_replacement() {
     let(mut doc,mut forms,mut p,_)=page(false);
-    let origin=crate::navigation::Location {url:Some(crate::url::parse("https://example.test/media/page").unwrap().0),path:None,root:None,fragment:String::new()};
+    let origin=crate::navigation::Location {url:Some(crate::url::parse("https://example.test/media/page").unwrap().0),path:None,root:None,fragment:None};
     p.set_location(&origin);p.set_resource_base(&origin);
     eval(&mut p,&mut doc,&mut forms,r#"
 var f=document.createElement('iframe');f.hidden=true;document.body.appendChild(f);var w=f.contentWindow;

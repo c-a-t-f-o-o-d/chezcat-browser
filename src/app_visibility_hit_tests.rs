@@ -106,7 +106,7 @@ fn visibility_hit_actual_app_pointer_none_paints_but_native_hits_and_keyboard_fo
     let y = app.content_top() + 130 - app.scroll;
     app.pointer_down(135, y, false);
     app.pointer_up(135, y);
-    assert_eq!(app.location.fragment, "destination");
+    assert_eq!(app.location.fragment.as_deref(), Some("destination"));
 }
 
 #[test]

@@ -463,7 +463,8 @@ impl LocationView {
         // Location::display encodes literal '#' characters in path/query data
         // and appends the separately stored serialized fragment.
         let fragment_start = href.find('#').unwrap_or(href.len());
-        let hash = href[fragment_start..].to_owned();
+        let hash = location.fragment.as_ref().filter(|fragment| !fragment.is_empty())
+            .map_or_else(String::new, |fragment| format!("#{fragment}"));
         let (protocol, host, hostname, port, pathname, search, origin) =
             if let Some(url) = &location.url {
                 let protocol = if url.secure { "https:" } else { "http:" }.to_owned();
@@ -10834,7 +10835,7 @@ document.title=[l.href,l.protocol,l.host,l.hostname,l.port,l.pathname,l.search,l
             ),
             (
                 "https://[::1]:443/?#",
-                "https://[::1]/?|https:|[::1]|[::1]||/|||https://[::1]",
+                "https://[::1]/?#|https:|[::1]|[::1]||/|||https://[::1]",
             ),
             (
                 "about:home#section%20two",
@@ -10852,7 +10853,7 @@ document.title=[l.href,l.protocol,l.host,l.hostname,l.port,l.pathname,l.search,l
         ] {
             let location = crate::navigation::Location {
                 path: Some(std::path::PathBuf::from(path)),
-                fragment: "part%20%23one".into(),
+                fragment: Some("part%20%23one".into()),
                 root: Some(std::path::PathBuf::from("/private/content-root")),
                 url: None,
             };

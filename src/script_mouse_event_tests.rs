@@ -11,7 +11,7 @@ fn fixture_with_limits(source:&str,limits:crate::javascript::limits::Limits)->(D
     let mut page = Page::with_limits(limits);
     page.set_location(&crate::navigation::Location {
         url: Some(crate::url::parse("https://example.test/page").unwrap().0),
-        path: None, root: None, fragment: String::new(),
+        path: None, root: None, fragment: None,
     });
     let outcome = page.start(&mut doc, &mut forms, &[Script {
         node: 0, label: "Original genuine MouseEvent control".into(), source: source.into(),
@@ -103,7 +103,7 @@ try{new MouseEvent('duck',{get relatedTarget(){reads+='R';return duck;},get scre
 "#);
     let count = page.state.created_events.len();
     page.set_location(&crate::navigation::Location {
-        url: Some(crate::url::parse("https://other.test/").unwrap().0), path: None, root: None, fragment: String::new(),
+        url: Some(crate::url::parse("https://other.test/").unwrap().0), path: None, root: None, fragment: None,
     });
     evaluate(&mut page, &mut doc, &mut forms, r#"
 var reads='',denied=false;try{new MouseEvent('foreign-target',{get relatedTarget(){reads+='R';return w;},get screenX(){reads+='X';return 1;}});}catch(x){denied=x.name==='SecurityError';}if(!denied||reads!=='R')throw 'foreign target refusal before later screen Get';
@@ -111,7 +111,7 @@ reads='';denied=false;try{new MouseEvent('foreign-view',{get detail(){reads+='D'
 "#);
     assert_eq!(page.state.created_events.len(), count);
     page.set_location(&crate::navigation::Location {
-        url: Some(crate::url::parse("https://example.test/page").unwrap().0), path: None, root: None, fragment: String::new(),
+        url: Some(crate::url::parse("https://example.test/page").unwrap().0), path: None, root: None, fragment: None,
     });
     evaluate(&mut page, &mut doc, &mut forms, "var recovered=new MouseEvent('recovered',{view:w,relatedTarget:w.document,screenX:2.5});if(recovered.view!==w||recovered.relatedTarget!==w.document||recovered.screenX!==2.5)throw 'same-origin target recovery';");
 }
@@ -134,7 +134,7 @@ var conversions=0,type={toString:function(){conversions++;return 'changed';}},op
 "#);
     let count = page.state.created_events.len();
     page.set_location(&crate::navigation::Location {
-        url: Some(crate::url::parse("https://other.test/").unwrap().0), path: None, root: None, fragment: String::new(),
+        url: Some(crate::url::parse("https://other.test/").unwrap().0), path: None, root: None, fragment: None,
     });
     for source in ["new w.MouseEvent(type,options);", "new ChildC(type,options);", "read(main);", "savedGet(main,get);", "savedInit(main,init,type);"] {
         let outcome = page.console_eval(&mut doc, &mut forms, source);
@@ -145,7 +145,7 @@ var conversions=0,type={toString:function(){conversions++;return 'changed';}},op
     evaluate(&mut page, &mut doc, &mut forms, "if(main.clientX!==11.5||!childOwn(w)||conversions)throw 'captured child owner governs its own Window arguments';");
     assert_eq!(page.state.created_events.len(), count + 1);
     page.set_location(&crate::navigation::Location {
-        url: Some(crate::url::parse("https://example.test/page").unwrap().0), path: None, root: None, fragment: String::new(),
+        url: Some(crate::url::parse("https://example.test/page").unwrap().0), path: None, root: None, fragment: None,
     });
     evaluate(&mut page, &mut doc, &mut forms, r#"
 var recovered=new ChildC(type,options);if(conversions!==2||recovered.clientX!==19.5||Object.getPrototypeOf(recovered)!==ChildP||read(main)!==init||savedGet(main,get)!==11.5)throw 'same-origin saved operation recovery';

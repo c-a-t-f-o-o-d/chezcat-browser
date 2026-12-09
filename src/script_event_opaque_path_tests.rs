@@ -6,7 +6,7 @@ fn page(source:&str)->(Document,Forms,Page) {
     doc.scripting_enabled=true;
     let mut forms=Forms::new(&doc);
     let mut page=Page::for_test();
-    page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://example.test/page").unwrap().0),path:None,root:None,fragment:String::new()});
+    page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://example.test/page").unwrap().0),path:None,root:None,fragment:None});
     let outcome=page.start(&mut doc,&mut forms,&[Script {node:0,label:"Original opaque Event path and owner fixture".into(),source:source.into()}]);
     assert_eq!(outcome.errors,0,"{}",page.report());
     (doc,forms,page)
@@ -90,12 +90,12 @@ if(read(ui)!==canonicalPath||savedRead(ui,canonicalPath).length)throw 'same-orig
     evaluate(&mut page,&mut doc,&mut forms,"if(Object.getPrototypeOf(ui)!==UIEvent.prototype||!(ui instanceof UIEvent))throw 'genuine UIEvent factory interface';");
     evaluate(&mut page,&mut doc,&mut forms,"if(Object.getPrototypeOf(mouse)!==MouseEvent.prototype||!(mouse instanceof MouseEvent))throw 'genuine MouseEvent factory interface';");
     evaluate(&mut page,&mut doc,&mut forms,"if(Object.getPrototypeOf(custom)!==CustomEvent.prototype||!(custom instanceof CustomEvent))throw 'genuine CustomEvent factory prototype';");
-    page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://other.test/").unwrap().0),path:None,root:None,fragment:String::new()});
+    page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://other.test/").unwrap().0),path:None,root:None,fragment:None});
     for source in ["read(ui);","savedRead(ui,canonicalPath);","callInit(ui,savedInit,type);"] {
         let outcome=page.console_eval(&mut doc,&mut forms,source);
         assert_eq!(outcome.errors,1,"A cached canonical method grants no foreign access.");
         evaluate(&mut page,&mut doc,&mut forms,"if(converted!==0||ui.type!=='opaque')throw 'foreign native access before coercion or mutation';");
     }
-    page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://example.test/page").unwrap().0),path:None,root:None,fragment:String::new()});
+    page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://example.test/page").unwrap().0),path:None,root:None,fragment:None});
     evaluate(&mut page,&mut doc,&mut forms,"callInit(ui,savedInit,type);if(converted!==1||ui.type!=='changed'||read(ui)!==canonicalPath||ui.composedPath().length||custom.detail!==payload)throw 'actual same-origin path/method recovery';");
 }

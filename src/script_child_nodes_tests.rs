@@ -8,7 +8,7 @@ fn fixture(markup: &str, source: &str) -> (Document, Forms, Page) {
     let mut page = Page::for_test();
     page.set_location(&crate::navigation::Location {
         url: Some(crate::url::parse("https://example.test/original").unwrap().0),
-        path: None, root: None, fragment: String::new(),
+        path: None, root: None, fragment: None,
     });
     let outcome = page.start(&mut doc, &mut forms, &[Script {
         node: 0, source: source.into(), label: "Original real childNodes control".into(),
@@ -228,12 +228,12 @@ var converted=0,index={valueOf:function(){converted++;return 0;}};
 if(read(list)!==method||Object.getPrototypeOf(method)!==RootFunction.prototype||invoke(method,list,index)!==null||converted!==1)throw 'same-origin owner method';
 converted=0;
 "#);
-    page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://other.test/").unwrap().0),path:None,root:None,fragment:String::new()});
+    page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://other.test/").unwrap().0),path:None,root:None,fragment:None});
     for source in ["read(list);","readLength(list);","invoke(method,list,index);"] {
         let out=page.console_eval(&mut doc,&mut forms,source);assert_eq!(out.errors,1,"{source}: {}",page.report());
         evaluate(&mut page,&mut doc,&mut forms,"if(converted||list.length!==0)throw 'foreign before conversion';");
     }
-    page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://example.test/original").unwrap().0),path:None,root:None,fragment:String::new()});
+    page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://example.test/original").unwrap().0),path:None,root:None,fragment:None});
     evaluate(&mut page,&mut doc,&mut forms,"if(read(list)!==method||invoke(method,list,index)!==null||converted!==1)throw 'same-origin recovery';");
 }
 
@@ -337,12 +337,12 @@ if(read(old,entered)!=='old'||entered.entered!==1)throw 'same-origin actual read
     // a cached list yield a new connected Text before owner metadata existed.
     evaluate(&mut page,&mut doc,&mut forms,"p.textContent='replacement';var fresh=list[0];");
     let commits=page.state.dom_commits;
-    page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://other.test/").unwrap().0),path:None,root:None,fragment:String::new()});
+    page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://other.test/").unwrap().0),path:None,root:None,fragment:None});
     let out=page.console_eval(&mut doc,&mut forms,"read(fresh,entered);");
     assert_eq!(out.errors,1,"Foreign first read must not obtain new Text before its owner is known: {}",page.report());
     assert_eq!(page.state.dom_commits,commits);
     evaluate(&mut page,&mut doc,&mut forms,"if(entered.entered!==2||fresh.data!=='replacement'||old.data!=='old'||old.parentNode!==null||fresh===old)throw 'reader entered but guarded before data leak';");
-    page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://example.test/original").unwrap().0),path:None,root:None,fragment:String::new()});
+    page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://example.test/original").unwrap().0),path:None,root:None,fragment:None});
     evaluate(&mut page,&mut doc,&mut forms,"if(read(fresh,entered)!=='replacement'||entered.entered!==3||list[0]!==fresh||fresh.parentNode!==p)throw 'same-origin recovery keeps actual replacement identity';");
 }
 
@@ -369,9 +369,9 @@ var w=frame.contentWindow,invoke=w.Function('target','nodes','marker','marker.en
 function target(text){called++;return text;}
 if(invoke(target,list,marker)!==list[0]||called!==1||marker.entered!==1)throw 'same-origin host apply control';
 "#);
-    page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://other.test/").unwrap().0),path:None,root:None,fragment:String::new()});
+    page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://other.test/").unwrap().0),path:None,root:None,fragment:None});
     let out=page.console_eval(&mut doc,&mut forms,"invoke(target,list,marker);");assert_eq!(out.errors,1,"{}",page.report());
     evaluate(&mut page,&mut doc,&mut forms,"if(called!==1||marker.entered!==2||list.length!==1)throw 'foreign apply entered but target untouched';");
-    page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://example.test/original").unwrap().0),path:None,root:None,fragment:String::new()});
+    page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://example.test/original").unwrap().0),path:None,root:None,fragment:None});
     evaluate(&mut page,&mut doc,&mut forms,"if(invoke(target,list,marker)!==list[0]||called!==2||marker.entered!==3)throw 'same-origin apply recovery';");
 }

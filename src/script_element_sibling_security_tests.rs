@@ -2,7 +2,7 @@
 use super::*;
 
 fn location(source:&str)->crate::navigation::Location {
-    crate::navigation::Location {url:Some(crate::url::parse(source).unwrap().0),path:None,root:None,fragment:String::new()}
+    crate::navigation::Location {url:Some(crate::url::parse(source).unwrap().0),path:None,root:None,fragment:None}
 }
 fn fixture(markup:&str)->(Document,Forms,Page) {fixture_with_page(markup,Page::for_test())}
 fn fixture_with_page(markup:&str,mut page:Page)->(Document,Forms,Page) {

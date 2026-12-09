@@ -3,7 +3,7 @@ use super::*;
 fn fixture(source:&str)->(Document,Forms,Page,usize) {
     let mut doc=crate::html::parse("<!doctype html><html><body><div id=parent><a id=link href='/next'>Actual anchor</a></div><p id=other>Other</p></body></html>");
     doc.scripting_enabled=true;let mut forms=Forms::new(&doc);let mut page=Page::for_test();
-    page.set_location(&crate::navigation::Location{url:Some(crate::url::parse("https://example.test/start").unwrap().0),path:None,root:None,fragment:String::new()});
+    page.set_location(&crate::navigation::Location{url:Some(crate::url::parse("https://example.test/start").unwrap().0),path:None,root:None,fragment:None});
     let outcome=page.start(&mut doc,&mut forms,&[Script{node:0,label:"Original native anchor fixture".into(),source:source.into()}]);
     assert_eq!(outcome.errors,0,"{}",page.report());
     let node=(0..doc.nodes.len()).find(|&node|doc.attr(node,"id")==Some("link")).unwrap();(doc,forms,page,node)

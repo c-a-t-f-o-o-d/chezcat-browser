@@ -20,7 +20,7 @@ impl SearchEngine {
 /// Only the local TSV driver accepts this override, never settings or documents.
 pub fn local_fixture(value: &str) -> Result<String,String> {
     let (url,fragment)=crate::url::parse(value)?;
-    if url.secure || !matches!(url.host.as_str(),"127.0.0.1"|"::1") || url.query.is_some() || !fragment.is_empty() {
+    if url.secure || !matches!(url.host.as_str(),"127.0.0.1"|"::1") || url.query.is_some() || fragment.is_some() {
         return Err("Development search fixture requires an HTTP literal loopback URL without query or fragment.".into());
     }
     Ok(url.display())

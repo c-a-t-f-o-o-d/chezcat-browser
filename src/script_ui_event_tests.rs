@@ -28,7 +28,7 @@ fn fixture_with_limits(source:&str,limits:crate::javascript::limits::Limits)->(D
     doc.scripting_enabled=true;
     let mut forms=Forms::new(&doc);
     let mut page=Page::with_limits(limits);
-    page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://example.test/page").unwrap().0),path:None,root:None,fragment:String::new()});
+    page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://example.test/page").unwrap().0),path:None,root:None,fragment:None});
     let outcome=page.start(&mut doc,&mut forms,&[Script {node:0,label:"Original genuine UIEvent control".into(),source:source.into()}]);
     assert_eq!(outcome.errors,0,"{}",page.report());
     (doc,forms,page)
@@ -126,7 +126,7 @@ composed.initUIEvent('preserved',false,false,null,4);if(!composed.composed||comp
 var converted=0,foreignInit={get detail(){converted++;return {valueOf:function(){converted++;return 5;}};},get view(){converted++;return w;}};
 "#);
     let count=page.state.created_events.len();
-    page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://other.test/").unwrap().0),path:None,root:None,fragment:String::new()});
+    page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://other.test/").unwrap().0),path:None,root:None,fragment:None});
     evaluate(&mut page,&mut doc,&mut forms,"var denied=false;try{new UIEvent('foreign-view',foreignInit);}catch(x){denied=x.name==='SecurityError';}if(!denied||converted!==3)throw 'retained view origin policy after ordered earlier member conversions';");
     assert_eq!(page.state.created_events.len(),count);
 }
@@ -165,7 +165,7 @@ if(read(main)!==init||getSaved(main,get)!==29)throw 'same-origin real cached acc
 var converted=0,type={toString:function(){converted++;return 'converted';}},options={get detail(){return {valueOf:function(){converted++;return 31;}};},get view(){converted++;return window;}};
 "#,crate::javascript::limits::BROWSER);
     let count=page.state.created_events.len();
-    page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://other.test/").unwrap().0),path:None,root:None,fragment:String::new()});
+    page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://other.test/").unwrap().0),path:None,root:None,fragment:None});
     for source in ["new w.UIEvent(type,options);","new ChildC(type,options);","read(main);","getSaved(main,get);","initSaved(main,init,type);"] {
         let outcome=page.console_eval(&mut doc,&mut forms,source);
         assert_eq!(outcome.errors,1,"{}",page.report());
@@ -179,7 +179,7 @@ var converted=0,type={toString:function(){converted++;return 'converted';}},opti
     // existing frame_get limitation, outside this UI constructor assertion.
     evaluate(&mut page,&mut doc,&mut forms,"if(main.detail!==29||!childOwn(w)||converted)throw 'child constructor owner must govern its view policy';");
     assert_eq!(page.state.created_events.len(),count+1);
-    page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://example.test/page").unwrap().0),path:None,root:None,fragment:String::new()});
+    page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://example.test/page").unwrap().0),path:None,root:None,fragment:None});
     evaluate(&mut page,&mut doc,&mut forms,"var recovered=new ChildC(type,options);if(converted!==3||recovered.detail!==31||recovered.view!==window||Object.getPrototypeOf(recovered)!==ChildP||read(main)!==init||getSaved(main,get)!==29)throw 'actual same-origin recovery and saved canonical identity';");
 }
 

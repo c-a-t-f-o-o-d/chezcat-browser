@@ -627,7 +627,7 @@ var out=document.getElementById('out');out.style.cssText='position:absolute;left
     assert_eq!(app.page.link_node_at(25,110),Some(stable));let canvas=app.draw();let top=(app.content_top()+10-app.scroll) as usize;
     assert!((top..top+30).any(|y|canvas.pixels[y*canvas.width+10..y*canvas.width+210].contains(&0x123456)));
     assert_eq!(canvas.pixels[(app.content_top()+110-app.scroll) as usize*canvas.width+25]&0xffffff,0x2040e0);
-    let y=app.content_top()+110-app.scroll;app.pointer_down(25,y,false);app.pointer_up(25,y);assert_eq!(app.location.fragment,"destination");
+    let y=app.content_top()+110-app.scroll;app.pointer_down(25,y,false);app.pointer_up(25,y);assert_eq!(app.location.fragment.as_deref(), Some("destination"));
 }
 
 #[test]

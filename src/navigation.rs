@@ -12,8 +12,8 @@ use std::path::{Path, PathBuf};
 pub struct Location {
     pub path: Option<PathBuf>,
     pub url: Option<HttpUrl>,
-    /// Serialized fragment without its separator. Navigation matching decodes it only as a fallback.
-    pub fragment: String,
+    /// Serialized fragment without its separator. An empty string represents a trailing '#'.
+    pub fragment: Option<String>,
     pub root: Option<PathBuf>,
 }
 
@@ -21,7 +21,7 @@ impl Location {
     pub(crate) fn payload_bytes(&self) -> usize {
         self.path.as_ref().map_or(0, |path| path.capacity())
             .saturating_add(self.root.as_ref().map_or(0, |path| path.capacity()))
-            .saturating_add(self.fragment.capacity())
+            .saturating_add(self.fragment.as_ref().map_or(0, String::capacity))
             .saturating_add(self.url.as_ref().map_or(0, |url|
                 url.host.capacity().saturating_add(url.path.capacity())
                     .saturating_add(url.query.as_ref().map_or(0, String::capacity))))
@@ -31,7 +31,7 @@ impl Location {
         Self {
             path: None,
             url: None,
-            fragment: String::new(),
+            fragment: None,
             root: None,
         }
     }
@@ -53,9 +53,9 @@ impl Location {
                 }
             }
         };
-        if !self.fragment.is_empty() {
+        if let Some(fragment) = &self.fragment {
             value.push('#');
-            value.push_str(&self.fragment);
+            value.push_str(fragment);
         }
         value
     }
@@ -71,7 +71,7 @@ pub fn explicit(path: &Path) -> Result<Location, String> {
     Ok(Location {
         path: Some(path),
         url: None,
-        fragment: String::new(),
+        fragment: None,
         root: Some(root),
     })
 }
@@ -326,7 +326,7 @@ pub fn resolve(input: &str, current: &Location) -> Result<Location, String> {
     })
 }
 
-fn web_location((url, fragment): (HttpUrl, String)) -> Location {
+fn web_location((url, fragment): (HttpUrl, Option<String>)) -> Location {
     Location {
         path: None,
         url: Some(url),
@@ -397,14 +397,17 @@ fn quoted_path(input: &str) -> Option<&str> {
     None
 }
 
-fn split_reference(input: &str) -> Result<(&str, String), String> {
-    let (path, fragment) = input.split_once('#').unwrap_or((input, ""));
+fn split_reference(input: &str) -> Result<(&str, Option<String>), String> {
+    let (path, fragment) = input.split_once('#')
+        .map_or((input, None), |(path, fragment)| (path, Some(fragment)));
     if path.contains('?') {
         return Err("Queries are not supported for local files in this build.".to_owned());
     }
-    percent_decode(fragment)?;
-    let serialized = url::serialize_fragment(fragment, fragment.len().saturating_mul(3))
-        .ok_or_else(|| "The local fragment is too large to serialize.".to_owned())?;
+    let serialized = fragment.map(|fragment| {
+        percent_decode(fragment)?;
+        url::serialize_fragment(fragment, fragment.len().saturating_mul(3))
+            .ok_or_else(|| "The local fragment is too large to serialize.".to_owned())
+    }).transpose()?;
     Ok((path, serialized))
 }
 
@@ -733,7 +736,7 @@ mod tests {
         let folder = Folder::new();
         let path = folder.file("space # 100% café 😀.html", b"page");
         let mut location = explicit(&path).unwrap();
-        location.fragment = "heading%20%23%2050%25%20/%20%CE%B1".to_owned();
+        location.fragment = Some("heading%20%23%2050%25%20/%20%CE%B1".to_owned());
         assert_eq!(
             address(&location.display(), &Location::home()).unwrap(),
             location
@@ -781,12 +784,17 @@ mod tests {
     fn local_fragments_work_but_queries_unsupported_schemes_and_network_files_do_not() {
         let folder = Folder::new();
         let start = explicit(&folder.file("index.html", b"index")).unwrap();
+        let empty = resolve("#", &start).unwrap();
+        assert_eq!(empty.path, start.path);
+        assert_eq!(empty.fragment.as_deref(), Some(""));
+        assert_eq!(empty.display(), format!("{}#", start.display()));
+        assert_eq!(address(&empty.display(), &start).unwrap(), empty);
         let fragment = resolve("#chapter%20two", &start).unwrap();
         assert_eq!(fragment.path, start.path);
         assert_eq!(fragment.root, start.root);
-        assert_eq!(fragment.fragment, "chapter%20two");
-        assert_eq!(decode_fragment(&fragment.fragment).unwrap(), "chapter two");
-        assert_eq!(address("about:home#top", &start).unwrap().fragment, "top");
+        assert_eq!(fragment.fragment.as_deref(), Some("chapter%20two"));
+        assert_eq!(decode_fragment(fragment.fragment.as_deref().unwrap()).unwrap(), "chapter two");
+        assert_eq!(address("about:home#top", &start).unwrap().fragment.as_deref(), Some("top"));
         for invalid in [
             "javascript:alert(1)",
             "data:text/html,hello",
@@ -881,8 +889,8 @@ mod tests {
             domain_file
         );
         assert_eq!(
-            address("index.html#heading", &current).unwrap().fragment,
-            "heading"
+            address("index.html#heading", &current).unwrap().fragment.as_deref(),
+            Some("heading")
         );
         assert!(address("index.html?query=unsupported", &current).is_err());
         assert!(address("./missing.example", &current)
@@ -907,8 +915,8 @@ mod tests {
         assert_eq!(linked.display(), "http://example.com/image.bmp?new=2#part");
         assert!(linked.path.is_none());
         assert!(linked.root.is_none());
-        assert_eq!(resolve("#new", &web).unwrap().fragment, "new");
-        assert_eq!(address("#next", &web).unwrap().fragment, "next");
+        assert_eq!(resolve("#new", &web).unwrap().fragment.as_deref(), Some("new"));
+        assert_eq!(address("#next", &web).unwrap().fragment.as_deref(), Some("next"));
         assert!(address("#next\r\n", &web).is_err());
         assert_eq!(
             resolve("/etc/passwd", &web).unwrap().url.unwrap().path,
@@ -956,7 +964,7 @@ mod tests {
         let location = Location {
             path: Some(missing.clone()),
             url: None,
-            fragment: "part%202".into(),
+            fragment: Some("part%202".into()),
             root: Some(folder.0.clone()),
         };
         let address = location.display();

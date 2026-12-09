@@ -49,7 +49,7 @@ impl Context {
             }
             self.blocking.check(target)?;
             self.policy.allows_media(self.policy_scope, &Location {
-                url: Some(target.clone()), path: None, root: None, fragment: String::new(),
+                url: Some(target.clone()), path: None, root: None, fragment: None,
             })
         };
         let pool = http::Pool::new(cancel, &self.trust)
@@ -153,7 +153,7 @@ mod tests {
         }
         fn url(&self,path:&str)->HttpUrl {self.origin.resolve(path).unwrap().0}
         fn context(&self)->Context {
-            let location=Location {url:Some(self.origin.clone()),path:None,root:None,fragment:String::new()};
+            let location=Location {url:Some(self.origin.clone()),path:None,root:None,fragment:None};
             let mut policy=csp::PolicySet::new(&location);policy.add_header("media-src 'self'");
             Context {origin:self.origin.clone(),credentials:None,trust:Arc::new(trust::Store::unconfigured()),cookies:Arc::new(cookies::Session::default()),
                 blocking:Arc::new(blocking::Policy::default()),policy,policy_scope:usize::MAX,network:network_trace::Trace::default(),retired:Arc::new(AtomicBool::new(false))}

@@ -767,7 +767,7 @@ fn worker_commits_later_traversal_restores_script_state_and_retags_same_document
 
     let previous = navigation::address("https://history.example.test/earlier", &Location::home()).unwrap();
     let mut target = previous.clone();
-    target.fragment = "target".into();
+    target.fragment = Some("target".into());
     let current = navigation::address("https://history.example.test/current", &Location::home()).unwrap();
     let post = Request::FormPost { body: b"kept=once".to_vec(), origin: current.url.clone() };
     let mut stack = Stack::new(BYTE_ALLOWANCE);

@@ -519,7 +519,7 @@ fn script_realm_survives_view_changes_but_reload_and_toggle_replace_it() {
     app.set_zoom(1.25);
     app.follow("#preview");
     assert_eq!(text(&app, "count"), "11");
-    assert_eq!(app.location.fragment, "preview");
+    assert_eq!(app.location.fragment.as_deref(), Some("preview"));
     click(&mut app, "more");
     assert_eq!(text(&app, "count"), "12");
 

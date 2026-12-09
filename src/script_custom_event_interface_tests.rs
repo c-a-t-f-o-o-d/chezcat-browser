@@ -9,7 +9,7 @@ fn fixture_with_limits(source:&str,limits:crate::javascript::limits::Limits)->(D
     doc.scripting_enabled=true;
     let mut forms=Forms::new(&doc);
     let mut page=Page::with_limits(limits);
-    page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://example.test/page").unwrap().0),path:None,root:None,fragment:String::new()});
+    page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://example.test/page").unwrap().0),path:None,root:None,fragment:None});
     let outcome=page.start(&mut doc,&mut forms,&[Script {node:0,label:"Original real CustomEvent interface".into(),source:source.into()}]);
     assert_eq!(outcome.errors,0,"{}",page.report());
     (doc,forms,page)
@@ -123,7 +123,7 @@ if(typeof CustomEvent!=='undefined'||Object.getPrototypeOf(new RootC('saved-main
 var converted=0,type={toString:function(){converted++;return 'forbidden';}},dictionary={get detail(){converted++;return null;}};
 "#,crate::javascript::limits::BROWSER);
     let count=page.state.created_events.len();let next=page.state.next_event;
-    page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://other.test/parent").unwrap().0),path:None,root:None,fragment:String::new()});
+    page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://other.test/parent").unwrap().0),path:None,root:None,fragment:None});
     for source in ["new w.CustomEvent(type,dictionary);","new ChildC(type,dictionary);","read(main);","getterRead(main);","call(get,main,type);","call(init,main,type);","childGet.call(main);","childInit.call(main,type);"] {
         let outcome=page.console_eval(&mut doc,&mut forms,source);assert_eq!(outcome.errors,1,"{source}: {}",page.report());
         assert!(page.report().contains("same-origin"),"{}",page.report());

@@ -992,7 +992,7 @@ fn load_request_progressively(
                 url: Some(url.clone()),
                 path: None,
                 root: None,
-                fragment: String::new(),
+                fragment: None,
             })
         } else {
             Ok(())
@@ -1116,8 +1116,8 @@ fn load_request_progressively(
         };
         events.extend(response.events);
         location.url = Some(response.url);
-        if let Some(fragment) = response.fragment {
-            location.fragment = fragment;
+        if response.fragment.is_some() {
+            location.fragment = response.fragment;
         }
         events.push(format!(
             "DOCUMENT: HTTP {}, {} bytes, {}",
@@ -1667,7 +1667,7 @@ fn load_critical_resources(
                         http::check_stylesheet_request(origin, target, same_origin_only)?;
                         pool.check_resource(target)?;
                         loaded.csp.allows_external_style(node, csp::nonce(&loaded.document, node), &Location {
-                            url: Some(target.clone()), path: None, root: None, fragment: String::new(),
+                            url: Some(target.clone()), path: None, root: None, fragment: None,
                         })?;
                     }
                 }
@@ -1730,7 +1730,7 @@ fn load_critical_resources(
                         url: Some(target.clone()),
                         path: None,
                         root: None,
-                        fragment: String::new(),
+                        fragment: None,
                     };
                     let nonce = csp::nonce(&loaded.document, node);
                     if kind == "SCRIPT" {
@@ -1767,7 +1767,7 @@ fn load_critical_resources(
                     url: Some(response.url.clone()),
                     path: None,
                     root: None,
-                    fragment: String::new(),
+                    fragment: None,
                 };
                 if kind == "SCRIPT" {
                     loaded.csp.allows_external(
@@ -2090,7 +2090,7 @@ fn load_fonts(
                                         url: Some(response.url.clone()),
                                         path: None,
                                         root: None,
-                                        fragment: String::new(),
+                                        fragment: None,
                                     };
                                     loaded.csp.allows_font(usize::MAX, &final_location)?;
                                     if !(200..300).contains(&response.status) {
@@ -2645,7 +2645,7 @@ fn fetch_image_batch(
 ) -> Vec<Result<http::Response, String>> {
     let fetch = |url: &crate::url::HttpUrl, node: usize| {
         let guard = |target: &crate::url::HttpUrl| policy.allows_image(node, &Location {
-            url: Some(target.clone()), path: None, root: None, fragment: String::new(),
+            url: Some(target.clone()), path: None, root: None, fragment: None,
         });
         pool.fetch_kind_checked(url, limit, origin, mode, "image", &guard)
     };
@@ -3650,6 +3650,8 @@ mod tests {
                         "/post-style.css" => { mime="text/css"; "p{color:#123456}".into() },
                         "/staged" => "<title>Staged page</title><img src=/held.ppm><link rel=stylesheet href=/post-style.css><script src=/ok.js></script><p>Visible before its image</p>".into(),
                         "/fresh" => "<title>Fresh page</title><p>Replacement</p>".into(),
+                        "/empty-fragment-start" => { status=302; extra="Location: /empty-fragment-next#\r\n".into(); String::new() },
+                        "/empty-fragment-next" => { status=302; extra="Location: /fresh\r\n".into(); String::new() },
                         "/script-nav-redirect" => { status=302; extra="Location: /fresh\r\n".into(); String::new() },
                         "/script-nav-cross" => { status=302; extra=format!("Location: http://localhost:{port}/fresh\r\n"); String::new() },
                         "/repeat-resources" => format!("<link rel=stylesheet href=/post-style.css><style>p{{color:#abcdef}}</style><link rel=stylesheet href='./post-style.css#again'><p id=result>Repeat</p>{}{}<img src='/post-image.ppm#after-many-references'><script src=/ok.js></script><script src=/ok.js></script>", "<img src=/post-image.ppm>".repeat(40), "<img src=/unsupported.gif>".repeat(60)),
@@ -4264,6 +4266,26 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_redirect_fragment_replaces_and_then_inherits_without_reaching_the_wire() {
+        let site = Site::new();
+        let initial = navigation::resolve("/empty-fragment-start#original", &site.location).unwrap();
+        let loaded = load(
+            &initial,
+            &AtomicBool::new(false),
+            &|_| {},
+            &trust::Store::unconfigured(),
+            http::FetchMode::FullReload,
+            true,
+        ).unwrap();
+        assert_eq!(loaded.location, navigation::resolve("/fresh#", &site.location).unwrap());
+        assert_eq!(loaded.location.fragment.as_deref(), Some(""));
+        assert!(loaded.location.display().ends_with("/fresh#"));
+        let requests = site.requests.lock().unwrap();
+        let targets: Vec<_> = requests.iter().map(|request| request.lines().next().unwrap()).collect();
+        assert_eq!(targets, ["GET /empty-fragment-start HTTP/1.1", "GET /empty-fragment-next HTTP/1.1", "GET /fresh HTTP/1.1"]);
+    }
+
+    #[test]
     fn post_document_metadata_tracks_redirects_while_assets_always_use_get() {
         let site = Site::new();
         let request = http::Request::FormPost {
@@ -4318,7 +4340,7 @@ mod tests {
                 } else {
                     assert!(requests[1].starts_with("GET /post-result HTTP/1.1\r\n"));
                     assert!(requests[1].ends_with("\r\n\r\n"));
-                    assert_eq!(loaded.location.fragment, "%66inished");
+                    assert_eq!(loaded.location.fragment.as_deref(), Some("%66inished"));
                     assert!(loaded.location.display().ends_with("/post-result#%66inished"));
                 }
             }
