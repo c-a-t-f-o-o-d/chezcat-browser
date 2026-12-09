@@ -394,6 +394,7 @@ struct Timer {
     arguments: Vec<Value>,
     bytes: usize,
     nesting: u32,
+    repeat_delay_ms: Option<u64>,
 }
 
 #[derive(Clone,Copy)]
@@ -596,6 +597,7 @@ struct State {
     next_timer: u32,
     timer_ids_reused: bool,
     active_timer: Option<u32>,
+    active_timer_cancelled: bool,
     timer_bytes: usize,
     timer_callbacks: usize,
     timer_nesting: u32,
@@ -700,6 +702,7 @@ impl State {
             next_timer: 0,
             timer_ids_reused: false,
             active_timer: None,
+            active_timer_cancelled: false,
             timer_bytes: 0,
             timer_callbacks: 0,
             timer_nesting: 0,
@@ -842,15 +845,15 @@ impl State {
     }
 
     fn set_timeout(&mut self, arguments: &[Value]) -> Result<Value, String> {
+        self.schedule_timer(arguments, false)
+    }
+
+    fn schedule_timer(&mut self, arguments: &[Value], repeat: bool) -> Result<Value, String> {
         let Some(callback @ Value::Function(_)) = arguments.first() else {
-            return Err(
-                "setTimeout requires a function; string/eval timers are not supported.".into(),
-            );
+            let method = if repeat { "setInterval" } else { "setTimeout" };
+            return Err(format!("{method} requires a function; string/eval timers are not supported."));
         };
-        #[cfg(test)]
-        if self.limits.test_entry_arenas && self.timers.len() >= self.limits.host.timers {
-            return Err("Timer limit reached (64 pending callbacks per document).".into());
-        }
+        self.check_pending_timer_capacity()?;
         #[cfg(test)]
         if self.limits.test_entry_arenas && self.timer_callbacks >= self.limits.host.timer_callbacks {
             return Err(
@@ -881,14 +884,7 @@ impl State {
             self.copies(text.len().saturating_mul(3))?;
         }
         let delay = timer_integer(delay_value)?.max(0) as u64;
-        let delay = if self.timer_nesting > 5 {
-            delay.max(4)
-        } else {
-            delay
-        };
-        let due = Instant::now()
-            .checked_add(Duration::from_millis(delay))
-            .ok_or("Timer deadline overflow.")?;
+        let due = timer_deadline(Instant::now(), delay, self.timer_nesting)?;
         let (id,reused_id) = self.prepare_callback_id(CallbackQueue::Timer)?;
         let mut copied = Vec::new();
         copied.try_reserve_exact(extra.len()).map_err(|_| "Could not reserve timer argument slots.")?;
@@ -922,18 +918,11 @@ impl State {
         }
         let available=self.retained_limit.saturating_sub(self.retained).checked_sub(actual)
             .ok_or("DOM retained timer payload allowance exhausted.")?;
-        let (growth,added)=self.timers.prepare_growth(available)?;
-        self.work(self.timers.maintenance_work().saturating_add(self.timers.order_work()))?;
-        if self.timers.order_work()>0 {self.copies(self.timers.len()*std::mem::size_of::<usize>())?;}
-        if growth.is_some(){self.copies(self.timers.len()*std::mem::size_of::<Timer>())?;}
-        self.copies(actual.saturating_sub(bytes))?;
-        let order=self.timers.prepare_order(available-added)?;
-        self.timers.commit_order(order);
-        self.timers.commit_growth(growth);
+        self.reserve_timer_slot(available, actual.saturating_sub(bytes))?;
         self.next_timer = id;
         self.timer_ids_reused = reused_id;
         self.timer_bytes = retained;
-        self.retained += added+actual;
+        self.retained += actual;
         self.timers.push_reserved(Timer {
             id,
             order: 0,
@@ -942,8 +931,49 @@ impl State {
             arguments: copied,
             bytes: actual,
             nesting: self.timer_nesting.saturating_add(1),
+            repeat_delay_ms: repeat.then_some(delay),
         });
         Ok(Value::Number(f64::from(id)))
+    }
+
+    fn reserve_timer_slot(&mut self, available: usize, additional_copy: usize) -> Result<(), String> {
+        let (growth, added) = self.timers.prepare_growth(available)?;
+        let order_work = self.timers.order_work();
+        self.work(self.timers.maintenance_work().saturating_add(order_work))?;
+        if order_work > 0 {
+            self.copies(self.timers.len() * std::mem::size_of::<usize>())?;
+        }
+        if growth.is_some() {
+            self.copies(self.timers.len() * std::mem::size_of::<Timer>())?;
+        }
+        self.copies(additional_copy)?;
+        let order = self.timers.prepare_order(available - added)?;
+        self.timers.commit_order(order);
+        self.timers.commit_growth(growth);
+        self.retained += added;
+        Ok(())
+    }
+
+    fn check_pending_timer_capacity(&self) -> Result<(), String> {
+        #[cfg(test)]
+        if self.limits.test_entry_arenas && self.timers.len() >= self.limits.host.timers {
+            return Err(format!(
+                "Timer limit reached ({} pending callbacks per document).",
+                self.limits.host.timers
+            ));
+        }
+        Ok(())
+    }
+
+    fn repeat_timer(&mut self, mut timer: Timer, delay: u64, now: Instant) -> Result<(), String> {
+        self.check_pending_timer_capacity()?;
+        timer.due = timer_deadline(now, delay, timer.nesting)?;
+        timer.nesting = timer.nesting.saturating_add(1);
+        // The executing timer still owns its charged payload. Reuse it as-is.
+        let available = self.retained_limit.saturating_sub(self.retained);
+        self.reserve_timer_slot(available, 0)?;
+        self.timers.push_reserved(timer);
+        Ok(())
     }
 
     fn clear_timeout(&mut self, arguments: &[Value]) -> Result<Value, String> {
@@ -953,6 +983,10 @@ impl State {
         }
         let id = timer_integer(id_value)?;
         self.work(self.timers.len().saturating_add(self.timers.maintenance_work()))?;
+        if id > 0 && self.active_timer == Some(id as u32) {
+            self.active_timer_cancelled = true;
+            return Ok(Value::Undefined);
+        }
         if let Some(index) = self
             .timers
             .iter()
@@ -1281,6 +1315,8 @@ impl Page {
         for name in [
             "setTimeout",
             "clearTimeout",
+            "setInterval",
+            "clearInterval",
             "requestAnimationFrame",
             "cancelAnimationFrame",
             "getComputedStyle",
@@ -1289,13 +1325,13 @@ impl Page {
             "removeEventListener",
             "dispatchEvent",
         ] {
-            if matches!(name, "setTimeout" | "clearTimeout" | "requestAnimationFrame" | "cancelAnimationFrame" | "getComputedStyle" | "matchMedia") {
+            if matches!(name, "setTimeout" | "clearTimeout" | "setInterval" | "clearInterval" | "requestAnimationFrame" | "cancelAnimationFrame" | "getComputedStyle" | "matchMedia") {
                 runtime
                     .define_global_operation(
                         name,
                         WINDOW,
                         name,
-                        usize::from(name != "clearTimeout"),
+                        usize::from(!matches!(name, "clearTimeout" | "clearInterval")),
                     )
                     .expect("fixed replaceable browser operation");
             } else {
@@ -1542,11 +1578,17 @@ impl Page {
         }
         let timer = self.state.timers.remove(0);
         self.state.active_timer = Some(timer.id);
+        self.state.active_timer_cancelled = false;
         self.state.timer_nesting = timer.nesting;
         self.state.timer_callbacks = self.state.timer_callbacks.saturating_add(1);
         let before = self.state.errors;
+        let method = if timer.repeat_delay_ms.is_some() {
+            "setInterval"
+        } else {
+            "setTimeout"
+        };
         if let Err(error) = self.runtime.invoke(
-            timer.callback,
+            timer.callback.clone(),
             &timer.arguments,
             Value::Host(WINDOW),
             &mut Bridge {
@@ -1555,13 +1597,30 @@ impl Page {
                 state: &mut self.state,
             },
         ) {
-            self.state
-                .error(&format!("setTimeout callback {}", timer.id), &error);
+            self.state.error(&format!("{method} callback {}", timer.id), &error);
         }
-        drop(timer.arguments);
+        let may_repeat = !self.state.active_timer_cancelled
+            && !self.runtime.invocation_failed_fatally()
+            && !self.state.execution_interrupt.as_ref().is_some_and(|signal| signal.is_cancelled());
         self.state.active_timer = None;
-        self.state.retained -= timer.bytes;
-        self.state.timer_bytes -= timer.bytes;
+        self.state.active_timer_cancelled = false;
+        let bytes = timer.bytes;
+        let rescheduled = if let Some(delay) = timer.repeat_delay_ms.filter(|_| may_repeat) {
+            match self.state.repeat_timer(timer, delay, now.max(Instant::now())) {
+                Ok(()) => true,
+                Err(error) => {
+                    self.state.error(method, &error);
+                    false
+                }
+            }
+        } else {
+            drop(timer);
+            false
+        };
+        if !rescheduled {
+            self.state.retained -= bytes;
+            self.state.timer_bytes -= bytes;
+        }
         self.state.timer_nesting = 0;
         self.microtask_checkpoint(doc, forms);
         Some(Outcome {
@@ -2441,6 +2500,12 @@ struct Bridge<'a> {
 
 // Web IDL long conversion used by timer delays/identifiers. Object coercion is
 // deliberately outside this bridge; primitive conversion matches the runtime.
+fn timer_deadline(now: Instant, delay: u64, nesting: u32) -> Result<Instant, String> {
+    let delay = if nesting > 5 { delay.max(4) } else { delay };
+    now.checked_add(Duration::from_millis(delay))
+        .ok_or_else(|| "Timer deadline overflow.".into())
+}
+
 fn timer_integer(value: &Value) -> Result<i32, String> {
     if matches!(value, Value::Symbol(_)) {
         return Err("Cannot convert a Symbol value to a timer delay or identifier.".into());
@@ -5893,11 +5958,11 @@ impl Host for Bridge<'_> {
         // arguments and boolean listener options are deliberately untouched.
         let symbols_rejected = if object == WINDOW {
             match method {
-                "setTimeout" => args
+                "setTimeout" | "setInterval" => args
                     .iter()
                     .take(2)
                     .any(|value| matches!(value, Value::Symbol(_))),
-                "clearTimeout" | "requestAnimationFrame" | "cancelAnimationFrame" => {
+                "clearTimeout" | "clearInterval" | "requestAnimationFrame" | "cancelAnimationFrame" => {
                     matches!(args.first(), Some(Value::Symbol(_)))
                 }
                 _ => false,
@@ -8958,14 +9023,15 @@ impl Host for Bridge<'_> {
             };
         }
         if object == WINDOW {
-            if matches!(method, "setTimeout" | "clearTimeout" | "requestAnimationFrame" | "cancelAnimationFrame")
+            if matches!(method, "setTimeout" | "clearTimeout" | "setInterval" | "clearInterval" | "requestAnimationFrame" | "cancelAnimationFrame")
                 && (!self.state.enabled || !self.doc.scripting_enabled)
             {
                 return Err("Timer capability is unavailable while scripting is disabled.".into());
             }
             match method {
                 "setTimeout" => return self.state.set_timeout(args),
-                "clearTimeout" => return self.state.clear_timeout(args),
+                "setInterval" => return self.state.schedule_timer(args, true),
+                "clearTimeout" | "clearInterval" => return self.state.clear_timeout(args),
                 "requestAnimationFrame" => return self.state.request_animation_frame(args),
                 "cancelAnimationFrame" => return self.state.cancel_animation_frame(args),
                 _ => {}

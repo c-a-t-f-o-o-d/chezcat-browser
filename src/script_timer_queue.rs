@@ -101,7 +101,7 @@ mod tests {
         for id in 1..=2048u32 {
             let due=base+std::time::Duration::from_millis((id*37%127) as u64);
             let (growth,_)=queue.prepare_growth(usize::MAX).unwrap();queue.commit_growth(growth);
-            queue.push_reserved(Timer{id,due,order:0,callback:crate::javascript::Value::Undefined,arguments:Vec::new(),bytes:0,nesting:0});
+            queue.push_reserved(Timer{id,due,order:0,callback:crate::javascript::Value::Undefined,arguments:Vec::new(),bytes:0,nesting:0,repeat_delay_ms:None});
             reference.push((due,id));
         }
         for id in [3,16,2048,1025] {
@@ -128,14 +128,14 @@ mod order_tests {
         let mut queue=Queue::default();
         for id in [8,3,12] {
             let (growth,_)=queue.prepare_growth(usize::MAX).unwrap();queue.commit_growth(growth);
-            queue.push_reserved(Timer{id,due,order:0,callback:crate::javascript::Value::Undefined,arguments:Vec::new(),bytes:0,nesting:0});
+            queue.push_reserved(Timer{id,due,order:0,callback:crate::javascript::Value::Undefined,arguments:Vec::new(),bytes:0,nesting:0,repeat_delay_ms:None});
         }
         queue.next_order=usize::MAX;
         assert!(queue.order_work()>queue.len());
         assert!(queue.prepare_order(0).is_err());
         assert_eq!(queue.next_order,usize::MAX);
         let order=queue.prepare_order(usize::MAX).unwrap();queue.commit_order(order);
-        queue.push_reserved(Timer{id:2,due,order:0,callback:crate::javascript::Value::Undefined,arguments:Vec::new(),bytes:0,nesting:0});
+        queue.push_reserved(Timer{id:2,due,order:0,callback:crate::javascript::Value::Undefined,arguments:Vec::new(),bytes:0,nesting:0,repeat_delay_ms:None});
         for expected in [8,3,12,2] {assert_eq!(queue.remove(0).id,expected);}
         assert!(queue.is_empty());
     }
