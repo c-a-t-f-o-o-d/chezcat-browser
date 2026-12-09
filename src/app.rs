@@ -3714,14 +3714,21 @@ impl App {
         changed || !matches!(self.drag, Drag::None)
     }
     fn pointer_up_impl(&mut self, x: i32, y: i32) -> PlatformAction {
-        self.pointer_up_mode(x, y, true)
+        let mouse = crate::scripting::AnchorMouseInput {
+            screen_x: f64::from(x), screen_y: f64::from(y), ..Default::default()
+        };
+        self.pointer_up_mode(x, y, true, Some(mouse))
     }
     /// Native link activation owns its guarded author/default path separately.
     /// Keep every other existing release behavior, without a hidden link fallback.
+    #[cfg(test)]
     pub(crate) fn pointer_up_without_link_default(&mut self, x: i32, y: i32) -> PlatformAction {
-        self.pointer_up_mode(x, y, false)
+        self.pointer_up_mode(x, y, false, None)
     }
-    fn pointer_up_mode(&mut self, x: i32, y: i32, allow_link_default: bool) -> PlatformAction {
+    fn pointer_up_mode(
+        &mut self, x: i32, y: i32, allow_link_default: bool,
+        mouse: Option<crate::scripting::AnchorMouseInput>,
+    ) -> PlatformAction {
         self.invalidate_platform_requests();
         if let Some(action) = self.downloads_pointer_up(x, y) {
             return action;
@@ -3739,7 +3746,7 @@ impl App {
             return self.browser_pointer_up(x, y);
         }
         if self.media_pointer_up(x,y) {return PlatformAction::None;}
-        if self.native_content_release(x,y,allow_link_default) { return PlatformAction::None; }
+        if self.native_content_release(x,y,mouse) { return PlatformAction::None; }
         let drag = std::mem::replace(&mut self.drag, Drag::None);
         if let Drag::SelectOption { node, index } = drag {
             if self.select_popup.is_some_and(|popup| popup.node == node)

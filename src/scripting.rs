@@ -154,6 +154,7 @@ mod script_focus_events;
 #[path = "script_anchor_url.rs"]
 mod script_anchor_url;
 pub use script_anchor_mouse::AnchorMouseInput;
+pub(crate) use script_anchor_mouse::NativeMouseEvent;
 #[path = "script_dispatch.rs"]
 mod script_dispatch;
 #[path = "script_ranges.rs"]
@@ -422,7 +423,7 @@ struct Event {
     phase: u8,
     passive: bool,
     keyboard: Option<KeyboardInput>,
-    mouse: Option<AnchorMouseInput>,
+    mouse: Option<NativeMouseEvent>,
     focus: Option<Option<u32>>,
     submitter: Option<Option<u32>>,
     timestamp: f64,
@@ -2466,7 +2467,7 @@ impl Page {
     }
 
     pub(crate) fn activate_disclosure_summary(
-        &mut self, doc: &mut Document, forms: &mut Forms, target: usize,
+        &mut self, doc: &mut Document, forms: &mut Forms, target: usize, mouse: NativeMouseEvent,
     ) -> Outcome {
         if self.state.retiring || self.has_navigation_request() || self.runtime.invocation_failed_fatally() {
             return Outcome::default();
@@ -2478,7 +2479,7 @@ impl Page {
             })? else { return Ok(false); };
             if self.state.enabled && doc.scripting_enabled {
                 let (prevented, complete) = self.dispatch_composed_status(
-                    doc, forms, node_handle(target), "click", true, true, true, None, None, None,
+                    doc, forms, node_handle(target), "click", true, true, true, Some(mouse), None, None,
                 );
                 if prevented || !complete || self.has_navigation_request() { return Ok(true); }
             }
@@ -2753,7 +2754,7 @@ impl Page {
     fn dispatch_composed_status(
         &mut self, doc: &mut Document, forms: &mut Forms, target: u32,
         event: &str, cancelable: bool, bubbles: bool, composed: bool,
-        mouse: Option<AnchorMouseInput>,
+        mouse: Option<NativeMouseEvent>,
         focus: Option<Option<u32>>,
         submitter: Option<u32>,
     ) -> (bool, bool) {

@@ -4,7 +4,7 @@ use super::page_worker::{Command, Origin, Refusal, Ticket};
 use super::{App, Drag, Focus, PlatformAction, View};
 use crate::forms::Kind;
 use crate::layout::ControlBox;
-use crate::scripting::{AnchorMouseInput, KeyboardInput, Outcome};
+use crate::scripting::{AnchorMouseInput, KeyboardInput, NativeMouseEvent, Outcome};
 use std::collections::VecDeque;
 #[path="app_page_clipboard.rs"]
 mod clipboard;
@@ -241,6 +241,7 @@ pub(crate) enum PageInput {
         target: Target,
         form: Option<Box<FormContext>>,
         image_point: Option<(i32, i32)>,
+        disclosure_mouse: Option<NativeMouseEvent>,
     },
     Anchor {
         generation: Option<u64>,
@@ -316,6 +317,7 @@ pub(crate) struct InputState {
     press: Option<(InputId, Target)>,
     anchor: Option<(u8, String, Option<String>)>,
     summary_space: Option<usize>,
+    summary_press: Option<(usize, Option<u64>)>,
     text: VecDeque<(InputId, VecDeque<char>, bool)>,
 }
 
@@ -348,9 +350,9 @@ fn event(doc: &mut PageDocument, node: usize, name: &str, cancelable: bool) -> O
         })
 }
 
-fn activate_summary(doc: &mut PageDocument, target: usize) -> Outcome {
+fn activate_summary(doc: &mut PageDocument, target: usize, mouse: NativeMouseEvent) -> Outcome {
     if let Some(page) = &mut doc.scripting {
-        return page.activate_disclosure_summary(&mut doc.document, &mut doc.forms, target);
+        return page.activate_disclosure_summary(&mut doc.document, &mut doc.forms, target, mouse);
     }
     let result = doc.document.disclosure_activation_target(target, || Ok(())).and_then(|action| {
         if let Some((_, details)) = action {
@@ -616,6 +618,7 @@ impl InputState {
             self.anchor = None;
             self.text.clear();
             self.summary_space = None;
+            self.summary_press = None;
         }
         let mut result = InputResult {
             id: Some(ticket),
@@ -682,11 +685,15 @@ impl InputState {
                 };
                 if let Some(summary) = summary.filter(|_| summary_key) {
                     if !result.outcome.prevented && doc.document.native_focus.get() == Some(summary) {
+                        let mouse = NativeMouseEvent {
+                            input: AnchorMouseInput { shift, ..Default::default() },
+                            detail: 0,
+                        };
                         match (key, down) {
-                            (0x0d, true) => merge(&mut result.outcome, activate_summary(doc, summary)),
+                            (0x0d, true) => merge(&mut result.outcome, activate_summary(doc, summary, mouse)),
                             (0x20, true) if !repeat => self.summary_space = Some(summary),
                             (0x20, false) if held_summary == Some(summary) => {
-                                merge(&mut result.outcome, activate_summary(doc, summary));
+                                merge(&mut result.outcome, activate_summary(doc, summary, mouse));
                             }
                             _ => {}
                         }
@@ -890,6 +897,7 @@ impl InputState {
             } => {
                 self.press = None;
                 self.anchor = None;
+                self.summary_press = None;
                 if !current(doc, generation) {
                     return result;
                 }
@@ -941,6 +949,9 @@ impl InputState {
                     Target::Link(_) | Target::Background => None,
                 };
                 self.press = Some((ticket, target));
+                if matches!(target, Target::Content(_)) {
+                    self.summary_press = next.map(|summary| (summary, generation));
+                }
                 self.summary_space = None;
                 if let Some(page) = &mut doc.scripting {
                     page.begin_job();
@@ -957,7 +968,9 @@ impl InputState {
                 target,
                 form,
                 image_point,
+                disclosure_mouse,
             } => {
+                let summary_press = self.summary_press.take();
                 if self.press.take() != Some((press, target)) || !current(doc, generation) {
                     return result;
                 }
@@ -966,10 +979,16 @@ impl InputState {
                         result.outcome = activate(doc, node, form.as_deref(), image_point, &mut result.effect);
                     }
                     Target::Content(node) => {
+                        let Some((summary, press_generation)) = summary_press else { return result; };
+                        let Some(mouse) = disclosure_mouse.filter(|_| generation == press_generation)
+                            else { return result; };
+                        let current_summary = doc.document.disclosure_activation_target(node, || Ok(()))
+                            .ok().flatten().map(|(summary, _)| summary);
+                        if current_summary != Some(summary) { return result; }
                         if let Some(page) = &mut doc.scripting {
                             page.begin_job();
                         }
-                        result.outcome = activate_summary(doc, node);
+                        result.outcome = activate_summary(doc, node, mouse);
                     }
                     Target::Link(_) | Target::Background => {}
                 }
@@ -1438,7 +1457,9 @@ impl App {
         true
     }
 
-    pub(super) fn native_content_release(&mut self, x: i32, y: i32, _allow_link: bool) -> bool {
+    pub(super) fn native_content_release(
+        &mut self, x: i32, y: i32, mouse: Option<AnchorMouseInput>,
+    ) -> bool {
         let Some((press, start_x, start_y, _, revision, _)) = self.native_input.press.take() else {
             return false;
         };
@@ -1453,11 +1474,15 @@ impl App {
             return true;
         }
         if let Some((generation, target, page_y)) = self.displayed_input_target(x, y) {
-            if matches!(target, Target::Content(_))
-                && (x.abs_diff(start_x) > 4 || y.abs_diff(start_y) > 4)
-            {
-                return true;
-            }
+            let disclosure_mouse = if matches!(target, Target::Content(_)) {
+                let Some(mut input) = mouse.filter(|input| {
+                    input.button == 0 && input.screen_x.is_finite() && input.screen_y.is_finite()
+                        && x.abs_diff(start_x) <= 4 && y.abs_diff(start_y) <= 4
+                }) else { return true; };
+                input.client_x = f64::from(x) / f64::from(self.zoom);
+                input.client_y = f64::from(y - self.content_top()) / f64::from(self.zoom);
+                Some(NativeMouseEvent { input, detail: 1 })
+            } else { None };
             let form = if matches!(target, Target::Control(_)) {
                 self.native_form_context()
             } else {
@@ -1489,6 +1514,7 @@ impl App {
                 target,
                 form,
                 image_point,
+                disclosure_mouse,
             };
             self.enqueue_input(press.origin, release);
         }
@@ -2040,6 +2066,50 @@ mod tests {
     }
 
     #[test]
+    fn native_disclosure_release_refuses_same_node_after_dom_generation_changes() {
+        let html = "<!doctype html><details id=d><summary id=s>Summary</summary>Extra</details>";
+        let document = crate::html::parse_loaded_document_with_scripting(html, true, &|| Ok(())).unwrap();
+        let mut doc = PageDocument::new(document);
+        let details = (0..doc.document.nodes.len()).find(|&node| doc.document.is_details(node)).unwrap();
+        let summary = (0..doc.document.nodes.len()).find(|&node| doc.document.is_summary(node)).unwrap();
+        let script = crate::loader::Script {
+            node: 0, label: "Same node changed generation".into(), source: r#"
+                var s=document.getElementById('s');
+                s.addEventListener('keydown',function() {s.setAttribute('data-changed','yes');});
+            "#.into(),
+        };
+        assert_eq!(doc.turn().start_before_load(
+            crate::scripting::Page::new(), &[script], &crate::csp::PolicySet::default(),
+        ).errors, 0);
+        let origin = owner();
+        let id = |sequence| InputId { origin, sequence };
+        let mut state = InputState::default();
+        let press = |generation| PageInput::Press {
+            generation, target: Target::Content(summary), rect: None, x: 0, y: 0, shift: false, button: 0,
+        };
+        let release = |generation, sequence| PageInput::Release {
+            generation, press: id(sequence), target: Target::Content(summary), form: None, image_point: None,
+            disclosure_mouse: Some(NativeMouseEvent { input: AnchorMouseInput::default(), detail: 1 }),
+        };
+        let generation = doc.scripting.as_ref().unwrap().dom_commit_generation();
+        state.execute(&mut doc, id(1), press(generation));
+        let result = state.execute(&mut doc, id(2), PageInput::Key(KeyboardInput {
+            down: true, key: "x".into(), code: "KeyX".into(), key_code: 0x58, ..Default::default()
+        }, None, None));
+        assert_eq!(result.outcome.errors, 0);
+        assert_eq!(doc.document.attr(summary, "data-changed"), Some("yes"));
+        let changed = doc.scripting.as_ref().unwrap().dom_commit_generation();
+        assert_ne!(generation, changed);
+        state.execute(&mut doc, id(3), release(changed, 1));
+        assert!(doc.document.is_closed_details(details));
+
+        state.execute(&mut doc, id(4), press(changed));
+        let result = state.execute(&mut doc, id(5), release(changed, 4));
+        assert_eq!(result.outcome.errors, 0);
+        assert!(!doc.document.is_closed_details(details));
+    }
+
+    #[test]
     fn native_disclosure_summary_input_obeys_click_and_keyboard_cancellation() {
         use std::time::{Duration, Instant};
         let mut session = Session::adopt(Box::new(App::new()), Limits::default())
@@ -2059,6 +2129,17 @@ mod tests {
                     var s=document.getElementById('s'), d=document.getElementById('d'), clicks=0;
                     s.addEventListener('click',function(event){
                         clicks++;
+                        if (!(event instanceof MouseEvent) || !event.isTrusted ||
+                            event.button!==0 || event.buttons!==0) {
+                            document.title='wrong native mouse event'; return;
+                        }
+                        if (clicks<=2 && (event.detail!==1 || event.screenX!==81 ||
+                            event.screenY!==109 || !event.shiftKey || event.clientX<=0)) {
+                            document.title='wrong pointer data'; return;
+                        }
+                        if (clicks===3 && (event.detail!==0 || event.screenX!==0 || event.clientX!==0)) {
+                            document.title='wrong keyboard data'; return;
+                        }
                         document.title='click '+clicks+' '+d.open;
                         if(clicks===1) event.preventDefault();
                     });
@@ -2096,7 +2177,9 @@ mod tests {
                 let x = bounds.x + 3;
                 let y = app.content_top() + bounds.y + bounds.height / 2 - frame.scroll;
                 assert!(app.native_content_press(x, y, false));
-                assert!(app.native_content_release(x, y, false));
+                let input = AnchorMouseInput { screen_x: 81.0, screen_y: 109.0, shift: true, ..Default::default() };
+                let (_, anchor) = app.release_anchor_pointer(None, x, y, false, input);
+                assert!(anchor.is_none());
                 drive(app, title);
                 assert_eq!(visible(app), shown);
             }
@@ -2147,7 +2230,7 @@ mod tests {
             let x=field.x+field.width/2;
             let y=app.content_top()+field.y+field.height/2-frame.scroll;
             assert!(app.native_content_press(x,y,false));
-            assert!(app.native_content_release(x,y,true));
+            assert!(app.native_content_release(x,y,None));
             let expected="abcdefghijklmnopqrst";
             for ch in expected.chars(){
                 let key=KeyboardInput{down:true,key:ch.to_string(),key_code:ch.to_ascii_uppercase() as u32,..Default::default()};
