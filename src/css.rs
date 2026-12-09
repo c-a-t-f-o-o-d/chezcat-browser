@@ -1101,6 +1101,9 @@ fn compute_cascade(
         style.root_font_size = root_font_size;
         let hidden_until_found = tag != "embed" && doc.is_hidden_until_found(index);
         user_agent(&mut style, tag, doc.attr(index, "href").is_some());
+        if node.namespace == crate::html::Namespace::Html && matches!(tag.as_str(), "details" | "summary") {
+            style.display = Display::Block;
+        }
         if !hidden_until_found && doc.attr(index, "hidden").is_some() {
             style.display = Display::None;
         }

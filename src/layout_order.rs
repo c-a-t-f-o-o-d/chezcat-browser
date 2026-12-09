@@ -127,6 +127,10 @@ impl ItemOrder {
 
 impl Engine<'_> {
     pub(super) fn visual_children(&self, node: usize) -> &[usize] {
-        self.item_order.children(self.doc, node)
+        if self.styles[node].skip_contents || self.closed_details.contains_key(&node) {
+            self.layout_children(node)
+        } else {
+            self.item_order.children(self.doc, node)
+        }
     }
 }

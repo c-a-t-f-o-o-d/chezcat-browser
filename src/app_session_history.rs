@@ -954,6 +954,87 @@ document.addEventListener('beforematch',function(e){
     }
 
     #[test]
+    fn native_fragment_reveals_closed_details_in_ancestor_order() {
+        let (tab, _) = tabs();
+        let mut app = App::new();
+        let (send, wake) = channel();
+        app.set_load_wake(Arc::new(move || { let _ = send.send(()); }));
+        app.attach_native_page_owner(tab, page_worker::PageWorkers::new(1).unwrap());
+        let base = navigation::address("https://history.test/disclosure", &Location::home()).unwrap();
+        let raw = "<!doctype html><title>Details</title><div style='height:1500px'></div>
+            <section id='outer' hidden='until-found'><details id='main' style='display:grid'>
+            <summary>Outer summary</summary><details id='nested' style='display:flex'>
+            <summary>Inner summary</summary><div id='inner' hidden='until-found'>
+            <button id='target' style='transform:translate(3px,4px)'>Reveal</button></div>
+            </details></details></section>
+            <details id='kept'><summary><button id='summaryTarget'>First summary</button></summary>
+            <summary><button id='laterSummary'>Second summary</button></summary></details>
+            <section id='stop' hidden='until-found'><details id='opened'><summary>Already open</summary>
+            <div id='trigger' hidden='until-found'><div id='blocked'>Stop here</div></div>
+            </details></section><div style='height:1000px'></div>";
+        let mut loaded = loader::local_with_options(&Location::home(), app.load_options()).unwrap();
+        loaded.location = base.clone();
+        loaded.base = base.clone();
+        loaded.base_is_document_url = true;
+        loaded.document = html::parse_loaded_document_with_scripting(raw, true, &|| Ok(())).unwrap();
+        loaded.raw = raw.into();
+        loaded.scripts = vec![loader::Script {
+            node: 0,
+            label: "disclosure fragment order".into(),
+            source: r#"
+const byId = id => document.getElementById(id);
+const target=byId('target'), later=byId('laterSummary');
+if (later.offsetHeight===0 && later.offsetParent===null &&
+    later.getBoundingClientRect().height===0 && byId('summaryTarget').offsetHeight>0) {
+    document.title+=' closed';
+}
+document.addEventListener('beforematch',function(e){
+    const bothOpen=byId('main').hasAttribute('open') && byId('nested').hasAttribute('open');
+    const bothClosed=!byId('main').hasAttribute('open') && !byId('nested').hasAttribute('open');
+    if (e.target===byId('inner') && bothClosed && target.offsetHeight===0) document.title+=' inner';
+    else if (e.target===byId('outer') && bothOpen && !byId('inner').hasAttribute('hidden')) document.title+=' outer';
+    else if (e.target===byId('trigger')) {
+        byId('opened').setAttribute('open','');
+        document.title+=' stopped';
+    } else document.title+=' unexpected';
+});
+"#.into(),
+        }];
+        loaded.initial_viewport = None;
+        assert!(app.finish_navigation(NavigationKind::New, loaded, false));
+        settle(&mut app, &wake, |app| app.document.title == "Details closed");
+        assert_eq!(app.native_page_frame().unwrap().viewport.controls.len(), 1);
+
+        app.navigate_location(navigation::resolve("#summaryTarget", &base).unwrap(), true);
+        settle(&mut app, &wake, |app| app.location.fragment.as_deref() == Some("summaryTarget") && app.native_scroll_fragment().is_none());
+        assert_eq!(app.document.title, "Details closed");
+        assert_eq!(app.native_page_frame().unwrap().viewport.controls.len(), 1);
+
+        app.navigate_location(navigation::resolve("#target", &base).unwrap(), true);
+        settle(&mut app, &wake, |app| app.location.fragment.as_deref() == Some("target") && app.native_scroll_fragment().is_none());
+        assert_eq!(app.document.title, "Details closed inner outer");
+        assert_eq!(app.native_page_frame().unwrap().viewport.controls.len(), 2);
+        assert!(app.scroll > 1200);
+
+        app.navigate_location(navigation::resolve("#blocked", &base).unwrap(), true);
+        settle(&mut app, &wake, |app| app.location.fragment.as_deref() == Some("blocked") && app.native_scroll_fragment().is_none());
+        assert_eq!(app.document.title, "Details closed inner outer stopped", "{}", app.status);
+        let inspect = page_worker::InspectorCommand::Evaluate(r#"
+const openedDetails = byId('opened');
+const stillHidden = byId('stop').hasAttribute('hidden');
+const triggerRevealed = !byId('trigger').hasAttribute('hidden');
+const wasOpened = openedDetails.hasAttribute('open');
+openedDetails.removeAttribute('open');
+if (stillHidden && triggerRevealed && wasOpened && !openedDetails.hasAttribute('open')) {
+    document.title+=' checked';
+}
+"#.into());
+        let owner = app.native_page_origin().unwrap();
+        app.try_native_page_command(Command::Inspector(owner, inspect)).map_err(|(reason, _)| reason).unwrap();
+        settle(&mut app, &wake, |app| app.document.title.ends_with(" checked"));
+    }
+
+    #[test]
     fn native_fragment_reveals_ancestors_before_scroll_and_rechecks_after_author_code() {
         let (tab, _) = tabs();
         let mut app = App::new();

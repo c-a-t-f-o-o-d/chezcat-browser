@@ -242,10 +242,9 @@ impl Engine<'_> {
         self.layout.visual_border_rects = vec![None; count];
         self.layout.visual_unavailable = vec![true; count];
         for node in 1..count {
-            if matches!(
-                self.layout.computed_properties.read_transform(node),
-                Ok(None)
-            ) {
+            if !self.layout.offset_unavailable[node]
+                || matches!(self.layout.computed_properties.read_transform(node), Ok(None))
+            {
                 self.layout.visual_unavailable[node] = false;
             }
         }

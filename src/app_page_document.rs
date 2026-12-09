@@ -62,14 +62,17 @@ impl PageTurn<'_> {
     ) -> Result<(IndicatedPart, bool), String> {
         let (target, target_changed) = self.select_fragment_target(fragment, &check)?;
         let IndicatedPart::Element(node) = target else { return Ok((target, target_changed)) };
-        let ancestors = self.document.hidden_until_found_ancestors(node, &check)?;
-        if ancestors.is_empty() { return Ok((target, target_changed)); }
+        let steps = self.document.fragment_reveal_steps(node, &check)?;
+        if steps.is_empty() { return Ok((target, target_changed)); }
         let changed = if let Some(page) = self.scripting {
-            page.reveal_hidden_ancestors(self.document, self.forms, &ancestors, &check)?
+            page.reveal_fragment_ancestors(self.document, self.forms, &steps, &check)?
         } else {
-            for ancestor in ancestors {
+            for step in steps {
                 check()?;
-                self.document.remove_hidden_until_found(ancestor);
+                match step {
+                    crate::html::AncestorReveal::UntilFound(node) => self.document.remove_hidden_until_found(node),
+                    crate::html::AncestorReveal::Details(node) => self.document.open_closed_details(node)?,
+                }
             }
             true
         };
