@@ -10588,7 +10588,7 @@ mod tests {
             .map(|(node, source)| Script {
                 node,
                 source: (*source).into(),
-                label: format!("test script {node}"),
+                label: format!("test script {node}").into(),
             })
             .collect();
         let mut page = Page::with_limits(limits);

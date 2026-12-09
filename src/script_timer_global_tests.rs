@@ -263,7 +263,7 @@ fn page_with_policy(sources: &[&str], limits: crate::javascript::limits::Limits)
     doc.scripting_enabled = true;
     let mut forms = Forms::new(&doc);
     let scripts: Vec<_> = sources.iter().enumerate().map(|(node, source)| Script {
-        node, label: format!("original timer-global fixture {node}"), source: (*source).into(),
+        node, label: format!("original timer-global fixture {node}").into(), source: (*source).into(),
     }).collect();
     let mut page = Page::with_limits(limits);
     let outcome = page.start(&mut doc, &mut forms, &scripts);

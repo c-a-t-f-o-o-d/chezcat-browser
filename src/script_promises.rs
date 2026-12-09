@@ -61,7 +61,7 @@ mod tests {
             .map(|(node, source)| Script {
                 node,
                 source: (*source).into(),
-                label: format!("promise fixture {node}"),
+                label: format!("promise fixture {node}").into(),
             })
             .collect();
         let mut page = Page::for_test();

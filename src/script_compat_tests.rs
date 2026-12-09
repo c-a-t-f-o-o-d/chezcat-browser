@@ -2947,7 +2947,7 @@ fn page_with_limits(markup: &str, scripts: &[&str], limits:crate::javascript::li
         .map(|(node, source)| Script {
             node,
             source: (*source).into(),
-            label: format!("compat script {node}"),
+            label: format!("compat script {node}").into(),
         })
         .collect();
     let mut page = Page::with_limits(limits);
@@ -3717,7 +3717,7 @@ fn current_script_is_the_genuine_element_through_classic_evaluation_and_checkpoi
     let script = |id, source: &str| Script {
         node: (0..doc.nodes.len()).find(|&node| doc.attr(node, "id") == Some(id)).unwrap(),
         source: source.into(),
-        label: format!("original script {id}"),
+        label: format!("original script {id}").into(),
     };
     let sources = [
         script("one", r#"

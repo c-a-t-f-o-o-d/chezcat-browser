@@ -5757,9 +5757,27 @@ impl Runtime {
     }
 
     pub fn execute(&mut self, source: &str, host: &mut dyn Host) -> Result<Value, String> {
+        self.execute_classic_entry(source, host, false)
+    }
+
+    pub(crate) fn execute_parser_inline_classic(&mut self, source: &str, host: &mut dyn Host) -> Result<Value, String> {
+        self.execute_classic_entry(source, host, true)
+    }
+
+    fn execute_classic_entry(&mut self, source: &str, host: &mut dyn Host, report_inline: bool) -> Result<Value, String> {
         self.flush_native_microtask_cancellations(host);
         let result = self.execute_classic_body(source, host);
         self.record_entry_result(false, &result);
+        let result = match result {
+            Err(error) if report_inline && error.exception.is_some() => {
+                match self.with_intrinsic_realm(None, |runtime| runtime.report_inline_classic_exception(&error, host)) {
+                    Ok(true) => Err(error),
+                    Ok(false) => Ok(Value::Undefined),
+                    Err(fatal) => Err(fatal),
+                }
+            }
+            result => result,
+        };
         if result.as_ref().is_err_and(|error| error.exception.is_none()) {
             self.job_failed_fatally = true;
             self.cancel_microtasks();
@@ -5807,9 +5825,10 @@ impl Runtime {
                 Ok(_) => host.finish_inline_classic(node, script.previous, None),
                 Err(error) if error.exception.is_some() => {
                     let report = self.with_intrinsic_realm(None, |runtime| {
-                        runtime.report_inline_classic_exception(error, host)
+                        runtime.report_inline_classic_exception(&error, host)
                     });
-                    host.finish_inline_classic(node, script.previous, report.as_ref().ok().and_then(|message| message.as_deref()));
+                    let diagnostic = matches!(report, Ok(true)).then(|| self.display_fault(error));
+                    host.finish_inline_classic(node, script.previous, diagnostic.as_deref());
                     report?;
                 }
                 Err(error) => {
@@ -5822,10 +5841,10 @@ impl Runtime {
     }
 
     #[inline(never)]
-    fn report_inline_classic_exception(&mut self, fault: Fault, host: &mut dyn Host) -> Result<Option<String>, Fault> {
+    fn report_inline_classic_exception(&mut self, fault: &Fault, host: &mut dyn Host) -> Result<bool, Fault> {
         self.check_execution_time()?;
         if self.reporting_main_script_error || self.check_native_call_stack("Script exception reporting").is_err() {
-            return Ok(Some(self.display_fault(fault)));
+            return Ok(true);
         }
         let (line, column) = fault.location.as_ref().map_or((0, 0), |location| (
             u32::try_from(location.line).unwrap_or(u32::MAX),
@@ -5844,14 +5863,13 @@ impl Runtime {
             Exception::Error(kind) => {
                 let Ok(error) = self.error_object(kind, Some(fault.message.clone())) else {
                     self.check_execution_time()?;
-                    return Ok(Some(self.display_fault(fault)));
+                    return Ok(true);
                 };
                 materialized = error;
                 (&materialized, std::borrow::Cow::Borrowed(fault.message.as_str()))
             }
         };
-        let not_canceled = self.dispatch_main_script_error(exception, &message, line, column, host)?;
-        Ok(not_canceled.then(|| self.display_fault(fault)))
+        self.dispatch_main_script_error(exception, &message, line, column, host)
     }
 
     #[inline(never)]

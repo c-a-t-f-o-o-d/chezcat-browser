@@ -301,7 +301,7 @@ impl Inspector {
             }
             bytes += script.source.len();
             self.scripts
-                .push((truncate(&script.label, 512), script.source.clone()));
+                .push((truncate(script.label.as_str(), 512), script.source.clone()));
         }
         self.selected = None;
         self.network_selected = None;

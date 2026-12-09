@@ -182,11 +182,15 @@ impl Page {
                 && matches!(bridge.doc.nodes[node].namespace, crate::html::Namespace::Html | crate::html::Namespace::Svg)
                 && tag(bridge.doc, node) == "script";
             previous = std::mem::replace(&mut bridge.state.current_script, is_script_element.then_some(node));
-            self.runtime.execute(&script.source, &mut bridge)
+            if dynamic_node.is_none() && is_script_element && script.label.is_parser_inline() {
+                self.runtime.execute_parser_inline_classic(&script.source, &mut bridge)
+            } else {
+                self.runtime.execute(&script.source, &mut bridge)
+            }
         };
         if let Err(error) = result {
             let kind = if dynamic_node.is_some() { "dynamic script" } else { "script" };
-            self.state.error(&format!("{} ({kind} node {})", script.label, script.node), &error);
+            self.state.error(&format!("{} ({kind} node {})", script.label.as_str(), script.node), &error);
         }
         // The classic-script checkpoint is part of execution. Restore the
         // prior slot before later script jobs and resource/lifecycle events.

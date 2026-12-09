@@ -116,11 +116,46 @@ pub(crate) const MAX_DECODED_IMAGE_BYTES: usize = 64 * 1024 * 1024;
 pub struct Script {
     pub node: usize,
     pub source: String,
-    pub label: String,
+    pub label: ScriptLabel,
+}
+
+// The label's text is diagnostic only. Only the parser-inline loader admission
+// path can attach provenance that permits Window error disclosure.
+#[derive(Debug)]
+pub struct ScriptLabel {
+    text: String,
+    parser_inline: bool,
+}
+
+impl ScriptLabel {
+    fn parser_inline(text: String) -> Self {
+        Self { text, parser_inline: true }
+    }
+
+    pub(crate) fn is_parser_inline(&self) -> bool {
+        self.parser_inline
+    }
+
+    pub(crate) fn as_str(&self) -> &str {
+        &self.text
+    }
+}
+
+impl From<String> for ScriptLabel {
+    fn from(text: String) -> Self {
+        Self { text, parser_inline: false }
+    }
+}
+
+#[cfg(test)]
+impl From<&str> for ScriptLabel {
+    fn from(text: &str) -> Self {
+        text.to_owned().into()
+    }
 }
 
 impl Script {
-    pub(crate) fn payload_bytes(&self)->usize{self.source.capacity().saturating_add(self.label.capacity())}
+    pub(crate) fn payload_bytes(&self)->usize{self.source.capacity().saturating_add(self.label.text.capacity())}
 }
 fn retain_script(scripts:&mut Vec<Script>,payload:&mut usize,script:Script,limit:usize)->Result<(),String> {
     let owned=script.payload_bytes();
@@ -1574,7 +1609,7 @@ fn load_critical_resources(
                     check_classic_script_event(&loaded.document, node)?;
                     let bytes=source.len();
                     let limit = script_storage_after_parser_records(&loaded.document, capacity.script_storage_bytes);
-                    retain_script(&mut loaded.scripts,&mut script_payload,Script{node,source,label:label.clone()},limit)?;
+                    retain_script(&mut loaded.scripts,&mut script_payload,Script{node,source,label:ScriptLabel::parser_inline(label.clone())},limit)?;
                     script_bytes+=bytes;
                     return Ok("queued classic script after document parsing".to_owned());
                 }
@@ -1838,7 +1873,7 @@ fn load_critical_resources(
                 let source = decode_script(&bytes, &encoding, script_fallback(&loaded.document, node), script_limit, &|| check_cancel(cancel))?;
                 let bytes=source.len();
                 let limit = script_storage_after_parser_records(&loaded.document, capacity.script_storage_bytes);
-                retain_script(&mut loaded.scripts,&mut script_payload,Script{node,source,label:resolved_name.clone()},limit)?;
+                retain_script(&mut loaded.scripts,&mut script_payload,Script{node,source,label:resolved_name.clone().into()},limit)?;
                 script_bytes+=bytes;
                 Ok(format!(
                     "queued classic script after document parsing: {resolved_name}"
@@ -4701,6 +4736,53 @@ mod tests {
         let mut doc=loaded.document;let mut forms=crate::forms::Forms::new(&doc);let mut page=crate::scripting::Page::new();
         let result=page.start(&mut doc,&mut forms,&loaded.scripts);assert_eq!(result.errors,0,"{}",page.report());assert_eq!(doc.title,"6000");
     }
+
+    #[test]
+    fn parser_inline_script_exception_reports_before_its_microtasks_and_keeps_external_details_private() {
+        let folder = Folder::new();
+        folder.file("external.js", "trace += 'X'; throw new Error('external failure');");
+        let location = folder.page(r#"
+<script>
+var marker = new TypeError('inline failure'), trace = '', reports = 0;
+window.addEventListener('error', function(event) {
+    reports++;
+    if (!event.isTrusted || event.error !== marker || event.message !== 'TypeError: inline failure'
+        || document.currentScript !== document.getElementById('failing')) throw 'wrong report';
+    trace += 'E';
+    event.preventDefault();
+});
+</script>
+<script id=failing>
+trace += 'S';
+queueMicrotask(function() { trace += 'M'; });
+throw marker;
+</script>
+<script src=external.js></script>
+<script>document.title = trace + ' ' + reports;</script>
+"#);
+        let mut loaded = local(&location).unwrap();
+        assert_eq!(loaded.scripts.len(), 4, "{:?}", loaded.events);
+        let [setup, failing, external, tail] = loaded.scripts.as_mut_slice() else {
+            panic!("expected all four classic sources");
+        };
+        assert!(setup.label.is_parser_inline() && failing.label.is_parser_inline() && tail.label.is_parser_inline());
+        assert!(!external.label.is_parser_inline());
+        // Reusing an inline diagnostic label must not confer its provenance.
+        external.label = failing.label.as_str().to_owned().into();
+
+        let mut doc = loaded.document;
+        let mut forms = crate::forms::Forms::new(&doc);
+        let mut page = crate::scripting::Page::new();
+        page.set_location(&location);
+        let outcome = page.start_with_policy(&mut doc, &mut forms, &loaded.scripts, &loaded.csp);
+        assert_eq!(doc.title, "SEMX 1", "{}", page.report());
+        assert_eq!(outcome.errors, 1, "{}", page.report());
+        assert!(page.report().contains("Error: external failure"), "{}", page.report());
+        assert!(!page.report().contains("TypeError: inline failure"), "{}", page.report());
+        let outcome = page.console_eval(&mut doc, &mut forms, "if (document.currentScript !== null) throw 'stale script';");
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+    }
+
     #[test]
     fn retained_script_list_exact_capacity_and_payload_refusal_keep_prior_records() {
         let slot=std::mem::size_of::<Script>();let mut scripts=Vec::new();let mut payload=0;
