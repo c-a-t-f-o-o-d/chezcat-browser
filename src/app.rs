@@ -2455,7 +2455,7 @@ impl App {
     fn tab_focus(&mut self, previous: bool) {
         let current = match self.focus { Focus::Control(node) => Some(node), _ => None };
         let next = (self.view == View::Page).then(|| {
-            page_input::FocusOrder::capture(&self.forms, &self.page).next_node_for_document(&self.document, current, previous)
+            page_input::FocusOrder::capture(&self.forms, &self.page, None).next_node_for_document(&self.document, current, previous)
         }).flatten();
         if let Some(node) = next {
             self.focus_control(node);

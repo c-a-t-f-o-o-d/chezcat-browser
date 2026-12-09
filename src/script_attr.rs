@@ -189,6 +189,7 @@ pub(super) fn materializable_value(attr:&crate::html::Attribute,namespace:crate:
         ||html_ol_compact_attribute(namespace,tag,&attr.name)
         ||html_hr_no_shade_attribute(namespace,tag,&attr.name)
         ||html_ol_reversed_attribute(namespace,tag,&attr.name)
+        ||namespace==crate::html::Namespace::Html&&tag=="details"&&attr.name.html_is("open")
         ||(html_area_no_href_attribute(namespace,tag,&attr.name)||(((html_option_disabled_attribute(namespace,tag,&attr.name)||((((html_select_disabled_attribute(namespace,tag,&attr.name)||html_button_disabled_attribute(namespace,tag,&attr.name))||html_input_disabled_attribute(namespace,tag,&attr.name))||(html_textarea_disabled_attribute(namespace,tag,&attr.name)||((html_textarea_required_attribute(namespace,tag,&attr.name)||(html_input_required_attribute(namespace,tag,&attr.name)||html_input_multiple_attribute(namespace,tag,&attr.name)))||(html_textarea_read_only_attribute(namespace,tag,&attr.name)||html_input_read_only_attribute(namespace,tag,&attr.name)))))||html_select_required_attribute(namespace,tag,&attr.name)))||html_option_default_selected_attribute(namespace,tag,&attr.name))||html_optgroup_disabled_attribute(namespace,tag,&attr.name)))
         ||html_dl_compact_attribute(namespace,tag,&attr.name)
         ||html_paragraph_align_attribute(namespace,tag,&attr.name)

@@ -870,7 +870,7 @@ impl ViewportRequest {
             script_report,
             document_epoch: self.epoch,
             revision: self.revision,
-            input_focus: super::page_input::FocusOrder::capture(&page.forms,&viewport),
+            input_focus: super::page_input::FocusOrder::capture(&page.forms,&viewport,Some(&page.document)),
             native_focus: page.document.native_focus.get(),
             input_control:page.document.native_focus.get().filter(|n|viewport.controls.iter().any(|r|r.node==*n)),
             hand_controls: viewport.controls.iter().filter_map(|rect| page.forms.controls.get(&rect.node)

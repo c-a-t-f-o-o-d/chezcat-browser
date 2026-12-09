@@ -704,6 +704,10 @@ impl Runtime {
             if name == "HTMLMenuElement" {self.define_host_attribute(prototype,window,"compact","\0HTMLMenuElement.get.compact",Some("\0HTMLMenuElement.set.compact"))?;}
             if name == "HTMLOListElement" {self.define_host_attribute(prototype,window,"compact","\0HTMLOListElement.get.compact",Some("\0HTMLOListElement.set.compact"))?;}
             if name == "HTMLHRElement" {self.define_host_attribute(prototype,window,"noShade","\0HTMLHRElement.get.noShade",Some("\0HTMLHRElement.set.noShade"))?;}
+            if name == "HTMLDetailsElement" {
+                self.define_host_attribute(prototype, window, "open",
+                    "\0HTMLDetailsElement.get.open", Some("\0HTMLDetailsElement.set.open"))?;
+            }
             if name == "HTMLOListElement" {self.define_host_attribute(prototype,window,"reversed","\0HTMLOListElement.get.reversed",Some("\0HTMLOListElement.set.reversed"))?;}
             if name == "HTMLAreaElement" {self.define_host_attribute(prototype,window,"noHref","\0HTMLAreaElement.get.noHref",Some("\0HTMLAreaElement.set.noHref"))?;}
             if name == "HTMLOptionElement" {self.define_host_attribute(prototype,window,"disabled","\0HTMLOptionElement.get.disabled",Some("\0HTMLOptionElement.set.disabled"))?;}

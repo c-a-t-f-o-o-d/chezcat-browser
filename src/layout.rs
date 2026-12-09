@@ -449,6 +449,7 @@ pub struct ViewportLayout {
     pub anchors: Vec<(String, i32)>,
     anchor_nodes: Vec<usize>,
     pub controls: Vec<ControlBox>,
+    pub(crate) rendered_summaries: Vec<usize>,
     targets: Vec<String>,
     target_nodes: Vec<usize>,
     hits: Vec<HitRegion>,
@@ -1030,6 +1031,7 @@ fn format_viewport(
         anchors: Vec::new(),
         anchor_nodes: Vec::new(),
         controls: Vec::new(),
+        rendered_summaries: Vec::new(),
         targets: Vec::new(),
         target_nodes: Vec::new(),
         hits: Vec::new(),
@@ -1089,18 +1091,26 @@ fn format_viewport(
     let mut parents = vec![None; doc.nodes.len()];
     let mut canvas_sizes = HashMap::new();
     let mut closed_details = HashMap::new();
+    let mut disclosure_summaries = Vec::new();
     for (parent, node) in doc.nodes.iter().enumerate() {
-        if doc.is_closed_details(parent) {
+        if doc.is_details(parent) {
             let summary = doc.first_details_summary_slot(parent, || {
                 check()?;
                 if let Some(meter) = budget.as_deref_mut() { meter.work(1)?; }
                 Ok(())
             })?;
-            if let Some(meter) = budget.as_deref_mut() {
-                meter.copies(3 * std::mem::size_of::<(usize, Option<usize>)>())?;
+            if let Some(slot) = summary {
+                if let Some(meter) = budget.as_deref_mut() { meter.copies(2 * std::mem::size_of::<usize>())?; }
+                disclosure_summaries.try_reserve(1).map_err(|_| "Summary layout storage reservation failed.")?;
+                disclosure_summaries.push(node.children[slot]);
             }
-            closed_details.try_reserve(1).map_err(|_| "Disclosure layout storage reservation failed.")?;
-            closed_details.insert(parent, summary);
+            if doc.attr(parent, "open").is_none() {
+                if let Some(meter) = budget.as_deref_mut() {
+                    meter.copies(3 * std::mem::size_of::<(usize, Option<usize>)>())?;
+                }
+                closed_details.try_reserve(1).map_err(|_| "Disclosure layout storage reservation failed.")?;
+                closed_details.insert(parent, summary);
+            }
         }
         if doc.scripting_enabled && crate::html_canvas::element(doc, parent) {
             let NodeKind::Element { attrs, .. } = &node.kind else { unreachable!() };
@@ -1212,6 +1222,11 @@ fn format_viewport(
     for (node, rect) in inline_rects {
         engine.layout.border_rects[node].get_or_insert(rect);
     }
+    disclosure_summaries.retain(|&node| {
+        engine.styles[node].visible
+            && engine.layout.border_rects[node].is_some_and(|rect| rect.width > 0 && rect.height > 0)
+    });
+    engine.layout.rendered_summaries = disclosure_summaries;
     engine.prepare_opacity(budget.as_deref_mut())?;
     check()?;
     let atom_clips = engine.clip_overflow();
