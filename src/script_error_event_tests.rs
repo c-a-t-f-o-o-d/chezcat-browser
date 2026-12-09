@@ -21,6 +21,154 @@ fn run(doc: &mut Document, forms: &mut Forms, page: &mut Page, source: &str) {
     let out = page.console_eval(doc, forms, source);
     assert_eq!(out.errors, 0, "{source}\n{}", page.report());
 }
+
+#[test]
+fn native_inline_exception_reports_a_trusted_window_error_and_preserves_the_value() {
+    let (mut doc, mut forms, mut page) = fixture();
+    run(&mut doc, &mut forms, &mut page, r#"
+var marker = new TypeError('original error');
+var script = document.createElement('script');
+var seen, trace = '';
+addEventListener('error', function(event) {
+    if (!(event instanceof ErrorEvent) || !event.isTrusted || !event.cancelable || event.bubbles)
+        throw 'trusted error event';
+    if (event.error !== marker || event.target !== window || event.currentTarget !== window)
+        throw 'error identity or target';
+    if (event.message !== 'TypeError: original error') throw 'original error message';
+    if (event.lineno !== 2 || event.colno < 1 || document.currentScript !== script)
+        throw 'attribution';
+    event.preventDefault();
+    seen = event;
+    trace += 'E';
+});
+script.text = "trace += 'B';\nthrow marker;";
+document.body.appendChild(script);
+trace += 'A';
+if (trace !== 'BEA' || seen.currentTarget !== null || seen.error !== marker || !seen.defaultPrevented)
+    throw 'event survival or synchrony';
+if (document.currentScript !== null) throw 'currentScript restoration';
+"#);
+}
+
+#[test]
+fn native_window_onerror_uses_five_arguments_and_only_true_cancels() {
+    let (mut doc, mut forms, mut page) = fixture();
+    run(&mut doc, &mut forms, &mut page, r#"
+var marker = new Error('legacy failure');
+var count = 0, nested = 0, shouldCancel = true;
+function appendThrowingScript(source) {
+    var script = document.createElement('script');
+    script.text = source;
+    document.body.appendChild(script);
+}
+window.onerror = function(message, filename, line, column, error) {
+    if (this !== window || arguments.length !== 5 || message !== 'Error: legacy failure'
+        || typeof filename !== 'string' || line !== 1 || column < 1 || error !== marker)
+        throw 'legacy error arguments';
+    count++;
+    return shouldCancel;
+};
+appendThrowingScript('throw marker;');
+if (count !== 1) throw 'window handler did not run';
+window.onerror = 0;
+if (window.onerror !== null) throw 'primitive did not clear the callback';
+window.onerror = function(message, filename, line, column, error) {
+    if (arguments.length !== 5 || error !== marker) throw 'reinstalled handler';
+    count++;
+    return shouldCancel;
+};
+"#);
+    let outcome = page.console_eval(&mut doc, &mut forms, r#"
+shouldCancel = false;
+appendThrowingScript('throw marker;');
+if (count !== 2) throw 'uncanceled error aborted caller';
+"#);
+    assert_eq!(outcome.errors, 1, "{}", page.report());
+    assert!(page.report().contains("Uncaught exception:"), "{}", page.report());
+    run(&mut doc, &mut forms, &mut page, r#"
+window.onerror = function(message, filename, line, column, error) {
+    if (error !== marker) throw 'nested report is recursive';
+    count++;
+    appendThrowingScript('nested++; throw 77;');
+    return true;
+};
+"#);
+    let outcome = page.console_eval(&mut doc, &mut forms, r#"
+appendThrowingScript('throw marker;');
+if (count !== 3 || nested !== 1) throw 'nested error dispatch';
+window.onerror = function() { count++; return true; };
+appendThrowingScript('throw marker;');
+if (count !== 4 || document.currentScript !== null) throw 'reporting guard did not reset';
+"#);
+    assert_eq!(outcome.errors, 1, "{}", page.report());
+    assert!(page.report().contains("Uncaught exception: 77"), "{}", page.report());
+}
+
+#[test]
+fn native_inline_error_report_refusal_preserves_the_caller_and_later_candidates() {
+    let (mut doc, mut forms, mut page) = fixture();
+    run(&mut doc, &mut forms, &mut page, r#"
+var trace = '', reports = 0;
+function appendScripts() {
+    var container = document.createElement('div');
+    var failing = document.createElement('script');
+    var later = document.createElement('script');
+    failing.text = "trace += 'F'; throw new Error('original failure');";
+    later.text = "trace += 'L';";
+    container.appendChild(failing);
+    container.appendChild(later);
+    document.body.appendChild(container);
+    trace += 'A';
+}
+
+window.onerror = function() { reports++; return true; };
+"#);
+    let previous = page.state.limits;
+    let count = page.state.created_events.len();
+    page.state.limits.test_entry_arenas = true;
+    page.state.limits.host.created_events = count;
+    let outcome = page.console_eval(&mut doc, &mut forms, r#"
+appendScripts();
+if (trace !== 'FLA' || reports !== 0 || document.currentScript !== null) throw 'refusal interrupted insertion';
+"#);
+    assert_eq!(outcome.errors, 1, "{}", page.report());
+    assert!(page.report().contains("Uncaught exception: Error: original failure"), "{}", page.report());
+    assert_eq!(page.state.created_events.len(), count);
+    assert!(page.state.synthetic_dispatches.is_empty());
+    page.state.limits = previous;
+    run(&mut doc, &mut forms, &mut page, r#"
+appendScripts();
+if (trace !== 'FLAFLA' || reports !== 1 || document.currentScript !== null) throw 'reporting did not recover';
+"#);
+}
+
+#[test]
+fn native_inline_error_snapshot_refusal_discards_the_unobserved_event() {
+    let (mut doc, mut forms, mut page) = fixture();
+    run(&mut doc, &mut forms, &mut page, r#"
+var captures = 0;
+addEventListener('error', function(event) { captures++; event.preventDefault(); }, true);
+"#);
+    let limit = page.state.retained_limit;
+    let count = page.state.created_events.len();
+    page.begin_job();
+    let mut bridge = Bridge { doc: &mut doc, forms: &mut forms, state: &mut page.state };
+    let token = bridge.begin_main_window_error(&Value::Null, "test refusal", 1, 1).unwrap().unwrap();
+    assert_eq!(bridge.state.created_events.len(), count + 1);
+    bridge.state.retained_limit = bridge.state.retained;
+    assert!(bridge.next_synthetic_callback(token).is_err());
+    assert!(bridge.finish_window_error_dispatch(token, false).unwrap());
+    assert_eq!(bridge.state.created_events.len(), count);
+    assert!(bridge.state.synthetic_dispatches.is_empty());
+    bridge.state.retained_limit = limit;
+    run(&mut doc, &mut forms, &mut page, r#"
+var script = document.createElement('script');
+script.text = 'throw null;';
+document.body.appendChild(script);
+if (captures !== 1) throw 'capture did not recover';
+"#);
+}
+
 #[test]
 fn error_event_fields_defaults_brands_usv_filename_and_saved_roots() {
     let (mut doc, mut forms, mut page) = fixture();
