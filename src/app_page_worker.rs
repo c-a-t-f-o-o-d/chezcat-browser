@@ -54,6 +54,7 @@ pub(crate) enum Command<C> {
     ScriptHistory(Origin, i32, i32),
     TraverseSameDocument(Origin, Traversal, i32),
     Fragment(Origin, TraversalView, crate::navigation::Location, bool, i32),
+    InitialFragment(Origin, crate::navigation::Location, ExecutionInterrupt),
     BeginNavigation(Origin, u64, Navigation),
     CancelNavigation(PendingNavigation),
     AdmitNavigation {
@@ -105,7 +106,8 @@ impl<C> Command<C> {
             BeforeUnload(..) => "send BeforeUnload",
             ValidateBeforeUnloadHistory(..) => "send ValidateBeforeUnloadHistory",
             ScriptHistory(..) => "send ScriptHistory", SelectHistory(..) => "send SelectHistory", TraverseSameDocument(..) => "send Traverse",
-            Fragment(..) => "send Fragment", BeginNavigation(..) => "send BeginNavigation",
+            Fragment(..) => "send Fragment", InitialFragment(..) => "send InitialFragment",
+            BeginNavigation(..) => "send BeginNavigation",
             CancelNavigation(_) => "send CancelNavigation", AdmitNavigation { .. } => "send AdmitNavigation",
             StartAdmitted { .. } => "send StartAdmitted", InstallNavigation(_) => "send InstallNavigation",
             CollectRequests(_) => "send CollectRequests", Background(..) => "send Background",
@@ -128,6 +130,7 @@ impl Completion {
             BeforeUnloadHistory(_) => "recv BeforeUnloadHistory",
             ScriptHistory(_) => "recv ScriptHistory", Presented { .. } => "recv Presented", HistorySelection(_) => "recv Selection",
             HistoryTraversed(_) => "recv Traverse", HistoryFragment(_) => "recv Fragment",
+            InitialFragment(_) => "recv InitialFragment",
             NavigationPending(..) => "recv NavigationPending", NavigationAdmitted(_) => "recv NavigationAdmitted",
             NavigationCancelled(..) => "recv NavigationCancelled", NavigationRejected(_) => "recv NavigationRejected",
             Requests(..) => "recv Requests", Resource(_) => "recv Resource", Media(_) => "recv Media",
@@ -184,6 +187,12 @@ pub(crate) struct HistoryCommit {
 }
 
 #[derive(Debug)]
+pub(crate) struct InitialFragmentCommit {
+    pub(crate) target: Result<IndicatedPart, String>,
+    pub(crate) history: HistoryPresentation,
+}
+
+#[derive(Debug)]
 pub(crate) enum ScriptHistoryResult {
     Noop,
     Reload(HistoryPresentation),
@@ -204,6 +213,7 @@ pub(crate) enum Completion {
     ScriptHistory(ScriptHistoryResult),
     HistoryTraversed(Option<HistoryCommit>),
     HistoryFragment(Option<HistoryCommit>),
+    InitialFragment(Option<InitialFragmentCommit>),
     NavigationPending(PendingNavigation, TraversalView),
     NavigationAdmitted(Option<crate::session_history::ScrollRestoration>),
     NavigationCancelled(bool, Option<TraversalView>),
@@ -455,7 +465,8 @@ impl PageWorkers {
                 }
                 // A provisional navigation may fail. It cannot interrupt
                 // author notification after visibility or a fragment commits.
-                let committed_event = matches!(&command, Command::Visibility(..) | Command::Fragment(..));
+                let committed_event = matches!(&command,
+                    Command::Visibility(..) | Command::Fragment(..) | Command::InitialFragment(..));
                 if !committed_event {
                     active_turn.store(ticket.sequence, Ordering::Release);
                 }
@@ -681,6 +692,11 @@ impl<C, P> PageWorker<C, P> {
     pub(crate) fn try_submit(&mut self, command: Command<C>) -> Result<Ticket, (Refusal, Command<C>)> {
         let admitting = matches!(&command, Command::AdmitNavigation { .. });
         let starting = matches!(&command, Command::StartAdmitted { .. });
+        // The install receipt tells the App whether parser readiness work
+        // still needs a turn before admission of the initial fragment.
+        if self.pending_install.is_some() && matches!(&command, Command::InitialFragment(..)) {
+            return Err((Refusal::Busy, command));
+        }
         if let Some(origin) = self.starting_admitted {
             if self.pending_install.is_some() || !matches!(&command, Command::StartAdmitted { origin: next, .. } if *next == origin) {
                 return Err((Refusal::Busy, command));
@@ -727,7 +743,7 @@ impl<C, P> PageWorker<C, P> {
             | Command::DynamicScript { origin, .. } | Command::SelectHistory(origin, _)
             | Command::Background(Ticket { origin, .. }, _) | Command::Resource(origin, _) | Command::Media(origin, _)
             | Command::ScriptHistory(origin, _, _) | Command::TraverseSameDocument(origin, _, _)
-            | Command::Fragment(origin, ..)
+            | Command::Fragment(origin, ..) | Command::InitialFragment(origin, ..)
             | Command::BeginNavigation(origin, _, _) | Command::CancelNavigation(PendingNavigation { origin, .. })
             | Command::Keyboard(origin, _) | Command::Inspector(origin, _) | Command::NativeInput(origin, _) | Command::PasswordFill(origin, _, _)
             | Command::Resume(origin) | Command::ResumeCommitted(origin) => {
@@ -860,16 +876,18 @@ fn commit_history_location(
             if let Some(scroll) = target.restored_scroll { page.set_geometry_scroll(scroll); }
         }
     }
-    let fragment_target = fragment_signal.map(|signal| {
-        doc.turn().reveal_fragment(&target.location.fragment, || {
-            if signal.is_cancelled() { Err("Document fragment revealing cancelled.".into()) } else { Ok(()) }
-        }).map(|(part, _)| part)
-    }).transpose();
+    let fragment_target = fragment_signal.map(|signal| reveal_fragment(doc, &target.location.fragment, signal)).transpose();
     // A handler can mutate the active entry before App sees this completion,
     // even when the separate viewport projection fails.
     let updated = history.presentation(origin)
         .filter(|view| view.controls.revision() > controls.revision());
     HistoryCommit { target, controls, updated, fragment_target }
+}
+
+fn reveal_fragment(doc: &mut PageDocument, fragment: &str, signal: &ExecutionInterrupt) -> Result<IndicatedPart, String> {
+    doc.turn().reveal_fragment(fragment, || {
+        if signal.is_cancelled() { Err("Document fragment revealing cancelled.".into()) } else { Ok(()) }
+    }).map(|(part, _)| part)
 }
 
 fn retire_replaced_document(
@@ -1042,6 +1060,17 @@ fn run<C>(
             Ok(Completion::HistoryFragment(target.map(|(target, controls, changed)| {
                 commit_history_location(doc, history, origin, target, controls, changed, Some(signal))
             })))
+        }
+        Command::InitialFragment(_, location, interest) => {
+            // Explicit scrolling can withdraw a queued initial attempt. Once
+            // admitted, only document Stop can interrupt the event itself.
+            let history = history.ok_or("This page worker has no session history authority.")?;
+            if interest.is_cancelled() || !history.matches_active_location(origin, &location) {
+                return Ok(Completion::InitialFragment(None));
+            }
+            let target = reveal_fragment(doc, &location.fragment, signal);
+            let commit = history.presentation(origin).map(|history| InitialFragmentCommit { target, history });
+            Ok(Completion::InitialFragment(commit))
         }
         Command::BeginNavigation(_, request, action) => {
             let history = history.ok_or("This page worker has no session history authority.")?;
