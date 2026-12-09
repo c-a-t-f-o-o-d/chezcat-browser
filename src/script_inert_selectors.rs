@@ -318,6 +318,7 @@ impl Bridge<'_> {
             nonce_unsafe_nodes: HashSet::new(),
             withheld_inline_styles: HashSet::new(),
             parser_script_failures: Vec::new(),
+            parser_async_scripts: None,
             native_focus: crate::html::NativeNode::default(),
             native_hover: crate::html::NativeNode::default(),
         };

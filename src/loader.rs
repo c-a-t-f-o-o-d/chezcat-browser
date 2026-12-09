@@ -62,6 +62,8 @@ pub struct LoadOptions {
     pub stylesheet_limits: css::StylesheetLimits,
     pub script_capacity: crate::javascript::limits::Capacities,
     pub javascript: bool,
+    /// The host can accept parser script requests after the document handoff.
+    pub(crate) parser_async_scripts: bool,
     pub images: bool,
     pub blocking: Arc<crate::blocking::Policy>,
     /// Captured CSS viewport and device/page-zoom density for image selection.
@@ -87,6 +89,7 @@ impl Default for LoadOptions {
             stylesheet_limits: css::StylesheetLimits::default(),
             script_capacity: crate::javascript::limits::BROWSER_CAPACITIES,
             javascript: true,
+            parser_async_scripts: false,
             images: true,
             blocking: Arc::new(crate::blocking::Policy::default()),
             viewport_width: 1068,
@@ -134,11 +137,129 @@ fn retain_script(scripts:&mut Vec<Script>,payload:&mut usize,script:Script,limit
 
 const PARSER_SCRIPT_FAILURE_SLOT: usize = std::mem::size_of::<html::ParserScriptFailure>();
 
-fn script_storage_after_parser_failures(doc: &Document, limit: usize) -> usize {
-    limit.saturating_sub(doc.parser_script_failures.capacity().saturating_mul(PARSER_SCRIPT_FAILURE_SLOT))
+#[derive(Debug)]
+pub(crate) struct ParserAsyncScripts {
+    pub(crate) nodes: Vec<usize>,
+    pub(crate) network: Arc<ParserAsyncNetwork>,
+}
+
+#[derive(Debug)]
+pub(crate) struct ParserAsyncNetwork {
+    pub(crate) mode: http::FetchMode,
+    pub(crate) started: Instant,
+    allowance: Arc<NetworkAllowance>,
+}
+
+impl ParserAsyncNetwork {
+    pub(crate) fn reserve(&self, limit: usize, cancel: &AtomicBool) -> Result<NetworkReservation, String> {
+        self.allowance.reserve(limit, self.started, cancel)
+    }
+}
+
+#[derive(Debug, Default)]
+struct NetworkAllowance {
+    state: std::sync::Mutex<NetworkBalance>,
+    released: std::sync::Condvar,
+}
+
+#[derive(Debug, Default)]
+struct NetworkBalance {
+    unspent: usize,
+    reserved: usize,
+}
+
+impl NetworkAllowance {
+    fn reserve(self: &Arc<Self>, requested: usize, started: Instant, cancel: &AtomicBool) -> Result<NetworkReservation, String> {
+        let mut balance = self.state.lock().unwrap();
+        loop {
+            check_cancel(cancel)?;
+            let time_left = Duration::from_secs(45).saturating_sub(started.elapsed());
+            if time_left.is_zero() {
+                return Err("Page resource time budget reached (45 seconds).".into());
+            }
+            let limit = requested.min(balance.unspent);
+            if limit == 0 {
+                return Err("Page resource download budget is full (256 MiB).".into());
+            }
+            if limit <= balance.unspent - balance.reserved {
+                balance.reserved += limit;
+                return Ok(NetworkReservation { allowance: Some(self.clone()), limit, charged: 0 });
+            }
+            // The other background worker may still refund its unused bytes.
+            // Wake on release and still observe this request's independent stop.
+            balance = self.released.wait_timeout(balance, time_left.min(Duration::from_millis(100))).unwrap().0;
+        }
+    }
+}
+
+/// Reserve before each transfer so the image and async script workers cannot
+/// both spend the same remaining page allowance.
+pub(crate) struct NetworkReservation {
+    allowance: Option<Arc<NetworkAllowance>>,
+    limit: usize,
+    charged: usize,
+}
+
+impl NetworkReservation {
+    pub(crate) fn limit(&self) -> usize { self.limit }
+
+    pub(crate) fn charge(&mut self, bytes: usize) {
+        self.charged = self.charged.saturating_add(bytes).min(self.limit);
+    }
+}
+
+impl Drop for NetworkReservation {
+    fn drop(&mut self) {
+        if let Some(allowance) = &self.allowance {
+            let mut balance = allowance.state.lock().unwrap();
+            balance.unspent -= self.charged;
+            balance.reserved -= self.limit;
+            allowance.released.notify_all();
+        }
+    }
+}
+
+fn parser_async_slot_bytes(doc: &Document) -> usize {
+    doc.parser_async_scripts.as_ref().map_or(0, |scripts| {
+        scripts.nodes.capacity().saturating_mul(std::mem::size_of::<usize>())
+    })
+}
+
+fn script_storage_after_parser_records(doc: &Document, limit: usize) -> usize {
+    limit
+        .saturating_sub(doc.parser_script_failures.capacity().saturating_mul(PARSER_SCRIPT_FAILURE_SLOT))
+        .saturating_sub(parser_async_slot_bytes(doc))
+}
+
+fn retain_parser_async_node(loaded: &mut Loaded, node: usize, script_payload: usize, limit: usize, mode: http::FetchMode, started: Instant) -> Result<(), String> {
+    let used = limit - script_storage_after_parser_records(&loaded.document, limit);
+    let used = used.saturating_add(script_payload)
+        .saturating_add(loaded.scripts.capacity().saturating_mul(std::mem::size_of::<Script>()));
+    let scripts = loaded.document.parser_async_scripts.get_or_insert_with(|| ParserAsyncScripts {
+        nodes: Vec::new(),
+        network: Arc::new(ParserAsyncNetwork { mode, started, allowance: Arc::new(NetworkAllowance::default()) }),
+    });
+    if scripts.nodes.len() == scripts.nodes.capacity() {
+        let available = limit.saturating_sub(used);
+        let before = scripts.nodes.capacity();
+        let slot = std::mem::size_of::<usize>();
+        let growth = before.max(1).min(available / slot);
+        let next_capacity = before.checked_add(growth).filter(|_| growth > 0)
+            .ok_or("Parser async script record storage exhausted.")?;
+        let mut next = Vec::new();
+        next.try_reserve_exact(next_capacity).map_err(|_| "Could not reserve parser async script records.")?;
+        if next.capacity().saturating_sub(before).saturating_mul(slot) > available {
+            return Err("Allocated parser async script records exceed their storage allowance.".into());
+        }
+        next.append(&mut scripts.nodes);
+        scripts.nodes = next;
+    }
+    scripts.nodes.push(node);
+    Ok(())
 }
 
 fn retain_parser_script_failure(loaded: &mut Loaded, failure: html::ParserScriptFailure, script_payload: usize, limit: usize) -> Result<(), String> {
+    let limit = limit.saturating_sub(parser_async_slot_bytes(&loaded.document));
     let failures = &mut loaded.document.parser_script_failures;
     let before = failures.capacity();
     if failures.len() == before {
@@ -1237,7 +1358,7 @@ fn load_request_progressively(
         ));
         image_plan.clear();
     }
-    load_critical_resources(&mut loaded, &mut stats, cancel, progress, &pool, mode, options.script_capacity, options.stylesheet_limits)?;
+    load_critical_resources(&mut loaded, &mut stats, cancel, progress, &pool, mode, options.script_capacity, options.stylesheet_limits, options.parser_async_scripts)?;
     check_cancel(cancel)?;
     loaded.events.push(format!(
         "DISPLAY READY: {} ms after document request; CSS, fonts and classic script sources ready; images load afterward.",
@@ -1247,6 +1368,10 @@ fn load_request_progressively(
     let origin = loaded.location.url.clone();
     let image_policy = loaded.csp.clone();
     let notice = loaded.notice.clone();
+    if let Some(scripts) = loaded.document.parser_async_scripts.as_ref().filter(|scripts| !scripts.nodes.is_empty()) {
+        scripts.network.allowance.state.lock().unwrap().unspent = stats.remaining_bytes();
+        stats.shared_network_remaining = Some(scripts.network.allowance.clone());
+    }
     loaded.skipped = stats.skipped;
     deliver(Delivery::Document(Box::new(loaded)))?;
     load_images(
@@ -1291,6 +1416,7 @@ struct LoadStats {
     resource_messages: usize,
     omitted_messages: usize,
     network_bytes: usize,
+    shared_network_remaining: Option<Arc<NetworkAllowance>>,
     attempts: usize,
     skipped: usize,
 }
@@ -1304,6 +1430,7 @@ impl LoadStats {
             resource_messages: 0,
             omitted_messages: 0,
             network_bytes: 0,
+            shared_network_remaining: None,
             attempts: 0,
             skipped: 0,
         }
@@ -1316,6 +1443,9 @@ impl LoadStats {
         Ok(())
     }
     fn remaining_bytes(&self) -> usize {
+        if let Some(remaining) = &self.shared_network_remaining {
+            return remaining.state.lock().unwrap().unspent;
+        }
         (256 * 1024 * 1024usize).saturating_sub(self.network_bytes)
     }
     fn record(
@@ -1352,6 +1482,7 @@ fn load_critical_resources(
     mode: http::FetchMode,
     capacity: crate::javascript::limits::Capacities,
     stylesheet_limits: css::StylesheetLimits,
+    allow_parser_async: bool,
 ) -> Result<(), String> {
     loaded.document.stylesheet_limits=stylesheet_limits;
     loaded.document.scripting_enabled=loaded.scripting_blocked.is_none();
@@ -1395,6 +1526,8 @@ fn load_critical_resources(
             continue;
         }
         let target = reference.unwrap_or("");
+        let parser_async = kind == "SCRIPT" && reference.is_some() && loaded.document.attr(node, "async").is_some();
+        let allow_async = allow_parser_async && item.namespace == html::Namespace::Html && loaded.location.url.is_some();
         let label: String = if kind == "SCRIPT" && reference.is_none() {
             format!("inline node {node}")
         } else {
@@ -1416,6 +1549,9 @@ fn load_critical_resources(
                     return Err(reason.clone());
                 }
                 check_script(&loaded.document, node)?;
+                if parser_async && !allow_async {
+                    return Err("Async external scripts require a browser network document.".to_owned());
+                }
                 #[cfg(test)]
                 if capacity.test_loader_program_count.is_some_and(|limit|loaded.scripts.len()>=limit){return Err(format!("Script count limit reached ({}).",capacity.test_loader_program_count.unwrap()));}
                 if script_bytes >= capacity.retained_source {
@@ -1429,7 +1565,7 @@ fn load_critical_resources(
                         .allows_inline(node, csp::nonce(&loaded.document, node), &source)?;
                     check_classic_script_event(&loaded.document, node)?;
                     let bytes=source.len();
-                    let limit = script_storage_after_parser_failures(&loaded.document, capacity.script_storage_bytes);
+                    let limit = script_storage_after_parser_records(&loaded.document, capacity.script_storage_bytes);
                     retain_script(&mut loaded.scripts,&mut script_payload,Script{node,source,label:label.clone()},limit)?;
                     script_bytes+=bytes;
                     return Ok("queued classic script after document parsing".to_owned());
@@ -1563,6 +1699,9 @@ fn load_critical_resources(
                 if remaining == 0 {
                     return Err("Page resource download budget is full (256 MiB).".to_owned());
                 }
+                if parser_async {
+                    return Ok("scheduled parser async classic script".to_owned());
+                }
                 progress(format!("Loading {kind} {label}"));
                 let limit = if kind == "CSS" {
                     stylesheet_limits.sheet_bytes
@@ -1682,7 +1821,7 @@ fn load_critical_resources(
             } else {
                 let source = decode_script(&bytes, &encoding, script_fallback(&loaded.document, node), script_limit, &|| check_cancel(cancel))?;
                 let bytes=source.len();
-                let limit = script_storage_after_parser_failures(&loaded.document, capacity.script_storage_bytes);
+                let limit = script_storage_after_parser_records(&loaded.document, capacity.script_storage_bytes);
                 retain_script(&mut loaded.scripts,&mut script_payload,Script{node,source,label:resolved_name.clone()},limit)?;
                 script_bytes+=bytes;
                 Ok(format!(
@@ -1690,6 +1829,12 @@ fn load_critical_resources(
                 ))
             }
         })();
+        if parser_async && result.is_ok() {
+            check_cancel(cancel)?;
+            if let Err(error) = retain_parser_async_node(loaded, node, script_payload, capacity.script_storage_bytes, mode, stats.started) {
+                result = Err(error);
+            }
+        }
         if loaded.document.nodes[node].namespace == html::Namespace::Html {
             if let (Some(delivery), Err(reason)) = (parser_script_failure, &mut result) {
                 check_cancel(cancel)?;
@@ -2215,7 +2360,7 @@ fn load_images(
                         .saturating_sub(prefetched.len())
                         .max(1)
                         .min((remaining / (8 * 1024 * 1024)).max(1));
-                    let urls = image_batch_urls(
+                    let mut urls = image_batch_urls(
                         plan,
                         index,
                         base,
@@ -2227,11 +2372,20 @@ fn load_images(
                         pool,
                         policy,
                     );
+                    let per_image = (8 * 1024 * 1024).min(remaining);
+                    let requested = urls.len() * per_image;
+                    let mut reservation = match &stats.shared_network_remaining {
+                        Some(allowance) => allowance.reserve(requested, stats.started, cancel)?,
+                        None => NetworkReservation { allowance: None, limit: requested, charged: 0 },
+                    };
+                    let admitted = (reservation.limit() / per_image).max(1);
+                    urls.truncate(admitted);
+                    let per_image = per_image.min(reservation.limit());
                     stats.attempts = stats.attempts.checked_add(urls.len() - 1)
                         .ok_or("Resource attempt counter overflow.")?;
                     let responses = fetch_image_batch(
                         &urls,
-                        (8 * 1024 * 1024).min(remaining),
+                        per_image,
                         origin,
                         pool,
                         mode,
@@ -2242,6 +2396,7 @@ fn load_images(
                     {
                         if let Ok(response) = &response {
                             stats.network_bytes += response.body.len();
+                            reservation.charge(response.body.len());
                         }
                         if index == 0 {
                             current = Some(response);
@@ -2576,9 +2731,6 @@ fn check_script(doc: &Document, node: usize) -> Result<(), String> {
         return Err("Classic script with nomodule is inert.".into());
     }
     if doc.attr(node, "src").is_some() {
-        if doc.attr(node, "async").is_some() {
-            return Err("Async external scripts are not implemented.".to_owned());
-        }
         if doc
             .attr(node, "integrity")
             .is_some_and(|value| !value.trim().is_empty())
@@ -3253,6 +3405,36 @@ mod tests {
     }
 
     #[test]
+    fn parser_async_and_image_transfers_share_a_bounded_resource_allowance() {
+        let allowance = Arc::new(NetworkAllowance::default());
+        allowance.state.lock().unwrap().unspent = 20;
+        let network = ParserAsyncNetwork {
+            mode: http::FetchMode::FullReload, started: Instant::now(), allowance: allowance.clone(),
+        };
+        let cancel = AtomicBool::new(false);
+        let mut script = network.reserve(12, &cancel).unwrap();
+        assert_eq!(script.limit(), 12);
+        let (ready, observed) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let mut images = allowance.reserve(16, network.started, &cancel).unwrap();
+                ready.send(images.limit()).unwrap();
+                images.charge(5);
+            });
+            assert!(observed.recv_timeout(Duration::from_millis(50)).is_err());
+            script.charge(2);
+            drop(script);
+            assert_eq!(observed.recv_timeout(Duration::from_secs(2)).unwrap(), 16);
+        });
+        assert_eq!(allowance.state.lock().unwrap().unspent, 13);
+        let expired = ParserAsyncNetwork {
+            mode: network.mode, started: Instant::now() - Duration::from_secs(46), allowance,
+        };
+        assert!(expired.reserve(1, &cancel).is_err());
+        assert!(network.reserve(1, &AtomicBool::new(true)).is_err());
+    }
+
+    #[test]
     fn script_source_count_and_byte_budgets_are_independent() {
         let folder = Folder::new();
         let mut capacity = crate::javascript::limits::REGRESSION_CAPACITIES;
@@ -3572,7 +3754,7 @@ mod tests {
         let cancel=AtomicBool::new(false);let trust=trust::Store::unconfigured();let pool=http::Pool::new(&cancel,&trust);
         let mut stats=LoadStats::new(Instant::now());let normal_budget=stats.remaining_bytes();stats.network_bytes=normal_budget-120;
         let options=LoadOptions::default();
-        load_critical_resources(&mut loaded,&mut stats,&cancel,&|_|{},&pool,http::FetchMode::Normal,options.script_capacity,options.stylesheet_limits).unwrap();
+        load_critical_resources(&mut loaded,&mut stats,&cancel,&|_|{},&pool,http::FetchMode::Normal,options.script_capacity,options.stylesheet_limits,options.parser_async_scripts).unwrap();
         assert_eq!(stats.network_bytes,normal_budget);assert_eq!(stats.remaining_bytes(),0);assert!(loaded.styles.is_empty());
         let paths=|site:&Site|site.requests.lock().unwrap().iter().map(|request|request.split_ascii_whitespace().nth(1).unwrap().to_owned()).collect::<Vec<_>>();
         assert_eq!(paths(&own),["/stylesheet-budget-mime"]);assert_eq!(paths(&foreign),["/stylesheet-budget-corp"]);

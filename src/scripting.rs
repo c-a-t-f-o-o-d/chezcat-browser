@@ -4,7 +4,8 @@
 //! Its document-owned timer queue is pumped by the App;
 //! callbacks never execute on a background thread.
 //!
-//! Classic scripts run once, in source order, after parsing. Event jobs share
+//! Ordinary and deferred parser classics run once in their source order.
+//! Async classics run on request completion. Event jobs share
 //! both interpreter and host-work limits; dispatch never resets those limits.
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -1987,6 +1988,18 @@ impl Page {
                 errors: 1,
                 ..Outcome::default()
             };
+        }
+        if let Some(scripts) = doc.parser_async_scripts.take() {
+            let mut bridge = Bridge { doc, forms, state: &mut self.state };
+            for node in scripts.nodes {
+                if bridge.state.execution_interrupt.as_ref().is_some_and(|signal| signal.is_cancelled()) {
+                    return Outcome::default();
+                }
+                if let Err(error) = bridge.queue_parser_async_script(node, scripts.network.clone()) {
+                    bridge.state.error("Parser async script", &error);
+                    break;
+                }
+            }
         }
         // Compile each attribute as an ordinary function in this small global
         // environment. Legacy implicit form/element name scope is unsupported.
