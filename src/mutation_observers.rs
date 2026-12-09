@@ -768,11 +768,28 @@ impl Runtime {
             let observer = &self.mutations.observers[&id];
             if observer.pending.is_empty() { continue; }
             let callback = observer.callback.clone();
+            let main_window = self.browser_global.is_some()
+                && self.active_realm.is_none()
+                && self.objects[id].realm.is_none()
+                && matches!(&callback, Value::Function(index)
+                    if self.function_realms.get(*index) == Some(&None));
             let records = self.build_mutation_records(id)?;
             let observer = Value::Object(id);
             if let Err(error) = self.call_value(callback, &[records, observer.clone()], observer, host) {
-                if error.exception.is_none() { return Err(error); }
-                host.mutation_callback_error(&error.display());
+                if error.exception.is_none() {
+                    return Err(error);
+                }
+                let visibility = error.classic_visibility.unwrap_or(ClassicErrorVisibility::DiagnosticOnly);
+                if main_window && visibility != ClassicErrorVisibility::DiagnosticOnly
+                    && !self.report_classic_exception(&error, visibility, host)?
+                {
+                    continue;
+                }
+                if visibility == ClassicErrorVisibility::Muted {
+                    host.mutation_callback_error("Script error.");
+                } else {
+                    host.mutation_callback_error(&error.display());
+                }
             }
         }
         Ok(())
