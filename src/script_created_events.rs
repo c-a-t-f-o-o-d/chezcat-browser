@@ -445,6 +445,14 @@ var prefix=0;document.title='created-interfaces-ok';
 struct AnimationData {name:Value,elapsed:f64,pseudo:Value}
 impl AnimationData {fn payload_bytes(&self)->usize{retained_storage::value_bytes(&self.name)+retained_storage::value_bytes(&self.pseudo)}}
 struct ErrorEventData {message:Value,filename:Value,error:Value,line:u32,column:u32}
+
+struct ErrorEventInit<'a> {
+    message: &'a Value,
+    filename: &'a Value,
+    error: &'a Value,
+    line: u32,
+    column: u32,
+}
 impl ErrorEventData {fn payload_bytes(&self)->usize{retained_storage::value_bytes(&self.message)+retained_storage::value_bytes(&self.filename)+retained_storage::value_bytes(&self.error)}}
 struct HashChangeData {
     old_url: String,
@@ -745,8 +753,15 @@ impl Bridge<'_> {
         let field=|key|fields.and_then(|fields|fields.iter().find(|(name,_)|*name==key).map(|(_,value)|value)).filter(|value|!matches!(value,Value::Undefined));
         let empty=Value::String(String::new());let undefined=Value::Undefined;
         let message=field("message").unwrap_or(&empty);let filename=field("filename").unwrap_or(&empty);let error=field("error").unwrap_or(&undefined);
-        if !matches!(message,Value::String(_)|Value::StringUnits(_))||!matches!(filename,Value::String(_)|Value::StringUnits(_)){return Err("ErrorEvent text fields require converted strings.".into());}
         let line=field("lineno").map(timer_integer).transpose()?.unwrap_or(0) as u32;let column=field("colno").map(timer_integer).transpose()?.unwrap_or(0) as u32;
+        self.create_error_event(owner, args, fields, ErrorEventInit { message, filename, error, line, column })
+    }
+
+    fn create_error_event(
+        &mut self, owner: u32, args: &[Value], fields: Option<&[(&str, Value)]>, init: ErrorEventInit<'_>,
+    ) -> Result<Value, String> {
+        let ErrorEventInit { message, filename, error, line, column } = init;
+        if !matches!(message,Value::String(_)|Value::StringUnits(_))||!matches!(filename,Value::String(_)|Value::StringUnits(_)){return Err("ErrorEvent text fields require converted strings.".into());}
         let filename_bytes=match filename{Value::String(text)=>text.len(),Value::StringUnits(units)=>{self.state.work(units.len().saturating_mul(2))?;std::char::decode_utf16(units.iter().copied()).try_fold(0usize,|bytes,ch|bytes.checked_add(ch.unwrap_or(char::REPLACEMENT_CHARACTER).len_utf8())).ok_or("ErrorEvent filename size overflow.")?},_=>unreachable!()};
         if message.bytes()>self.state.limits.host.string_bytes||filename_bytes>self.state.limits.host.string_bytes||error.bytes()>self.state.limits.host.string_bytes{return Err("ErrorEvent text allowance exceeded.".into());}
         let copies=message.bytes().checked_add(filename_bytes).and_then(|bytes|bytes.checked_add(error.bytes())).ok_or("ErrorEvent payload size overflow.")?;
@@ -764,6 +779,24 @@ impl Bridge<'_> {
         let Value::Host(handle)=value else{unreachable!()};let id=self.created_event_index(handle).unwrap();self.state.created_events[id].data=UiRecord::Error(data);Ok(value)
     }
     pub(super) fn error_event_receiver(&self,handle:u32)->bool{self.created_event_index(handle).is_some_and(|id|self.state.created_events[id].data.error_event().is_some())}
+    pub(super) fn begin_main_window_error(
+        &mut self, error: &Value, message: &str, line: u32, column: u32,
+    ) -> Result<Option<usize>, String> {
+        if !self.state.enabled || !self.doc.scripting_enabled || self.state.retiring {
+            return Ok(None);
+        }
+        let message = self.string(message)?;
+        // Only report exceptions from the owning main document. The exception
+        // location is relative to its inline source, without guessed attribution.
+        let filename = Value::String(String::new());
+        let fields = [("cancelable", Value::Bool(true))];
+        let args = [Value::String("error".into())];
+        let init = ErrorEventInit { message: &message, filename: &filename, error, line, column };
+        let Value::Host(event) = self.create_error_event(WINDOW, &args, Some(&fields), init)? else {
+            return Err("Could not construct the native Window error event.".into());
+        };
+        self.begin_trusted_window_event(event, false).map(Some)
+    }
     pub(super) fn error_event_property(&self,object:u32,name:&str)->bool{self.error_event_receiver(object)&&matches!(name,"message"|"filename"|"lineno"|"colno"|"error")}
     pub(super) fn construct_animation_event(&mut self,owner:u32,args:&[Value],fields:Option<&[(&str,Value)]>)->Result<Value,String> {
         let field=|key|fields.and_then(|fields|fields.iter().find(|(name,_)|*name==key).map(|(_,value)|value));

@@ -3721,7 +3721,7 @@ impl Bridge<'_> {
             "click" | "auxclick" | "input" | "change" | "submit" | "reset" | "invalid" | "keydown" | "keyup" | "focus" | "blur" | "focusin" | "focusout" | "toggle"
         ) || event == "DOMContentLoaded" && matches!(handle, DOCUMENT | WINDOW)
             || event == "visibilitychange" && handle == DOCUMENT
-            || matches!(event, "load" | "pageshow" | "pagehide" | "beforeunload" | "unload" | "popstate" | "hashchange") && handle == WINDOW
+            || matches!(event, "load" | "error" | "pageshow" | "pagehide" | "beforeunload" | "unload" | "popstate" | "hashchange") && handle == WINDOW
             || matches!(event, "load" | "error") && self.element_result_handler_target(handle);
         if !allowed {
             return Err(format!("Event {event:?} is not supported on this target."));
@@ -3755,6 +3755,13 @@ impl Bridge<'_> {
         };
         let object = self.handler_target(object, event);
         self.handler_event_target(object, event)?;
+        let value = if object == WINDOW && event == "error"
+            && !matches!(value, Value::Object(_) | Value::Function(_) | Value::Host(_))
+        {
+            Value::Null
+        } else {
+            value
+        };
         match value {
             Value::Function(_) => {
                 self.state
@@ -4228,6 +4235,10 @@ impl Host for Bridge<'_> {
         if let Some(error) = error {
             self.state.error(&format!("Dynamic inline script node {node}"), error);
         }
+    }
+
+    fn begin_main_script_error(&mut self, error: &Value, message: &str, line: u32, column: u32) -> Result<Option<usize>, String> {
+        self.begin_main_window_error(error, message, line, column)
     }
     fn named_own_keys(&mut self,object:u32)->Result<Option<Vec<crate::javascript::NativeNamedKey>>,String>{
         if self.named_units_prototype_first(object){return self.collection_named_key_snapshot(object).map(Some);}
@@ -7679,7 +7690,18 @@ impl Host for Bridge<'_> {
     fn prepare_event_dispatch(&mut self)->Result<(),String>{self.state.work(self.state.event_lookup_work(5))}
     fn begin_event_dispatch(&mut self,object:u32,args:&[Value])->Result<usize,String>{self.begin_synthetic_dispatch(object,args)}
     fn next_event_callback(&mut self,token:usize)->Result<Option<crate::javascript::EventCallback>,String>{self.next_synthetic_callback(token)}
-    fn event_callback_result(&mut self,token:usize,returned_false:bool){self.synthetic_callback_result(token,returned_false);}
+    fn event_callback_result(&mut self,token:usize,cancel:bool){self.synthetic_callback_result(token,cancel);}
+    fn legacy_window_error_handler(&self, token: usize) -> Option<u32> {
+        self.synthetic_window_error_handler(token)
+    }
+    fn finish_main_script_error(&mut self, token: usize, observed: bool) -> Result<bool, String> {
+        self.finish_window_error_dispatch(token, observed)
+    }
+    fn window_error_handler_arguments(&mut self, event: u32) -> Result<[Value; 5], String> {
+        let mut field = |name| self.created_event_get(event, name)
+            .unwrap_or_else(|| Err("Unknown ErrorEvent field.".into()));
+        Ok([field("message")?, field("filename")?, field("lineno")?, field("colno")?, field("error")?])
+    }
     fn legacy_beforeunload_handler(&self, token: usize) -> bool { self.synthetic_beforeunload_handler(token) }
     fn beforeunload_handler_result(&mut self, token: usize, value: Value) -> Result<(), String> {
         self.synthetic_beforeunload_return(token, value)
@@ -7894,7 +7916,7 @@ impl Host for Bridge<'_> {
                 | "removeEventListener"
                 | "performance"
                 | "Image"
-        ) || handler_event(property).is_some_and(|event| event != "error")
+        ) || handler_event(property).is_some()
     }
 
     fn window_properties(&mut self, window: u32) -> Result<&'static [(&'static str, bool)], String> {
@@ -7905,7 +7927,7 @@ impl Host for Bridge<'_> {
                 ("clientInformation", true), ("location", true), ("performance", true),
                 ("onclick", true), ("onauxclick", true), ("oninput", true), ("onchange", true), ("onsubmit", true),
                 ("onreset", true), ("oninvalid", true), ("onload", true), ("onpageshow", true), ("onpagehide", true), ("onunload", true), ("onbeforeunload", true), ("onpopstate", true), ("onhashchange", true), ("onkeydown", true), ("onkeyup", true),
-                ("onfocus",true),("onblur",true),("ontoggle",true)]);
+                ("onfocus",true),("onblur",true),("ontoggle",true),("onerror",true)]);
         }
         if self.frame_context(window).is_none() { return Err("Unknown Window key receiver.".into()); }
         self.frame_window_access(Some(WINDOW), window)?;

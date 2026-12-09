@@ -535,12 +535,24 @@ impl Bridge<'_> {
             self.state.retained+=added;
         }
     }
-    pub(super) fn synthetic_callback_result(&mut self, token: usize, returned_false: bool) {
+    pub(super) fn synthetic_callback_result(&mut self, token: usize, cancel: bool) {
         if let Some(frame) = self.state.synthetic_dispatches.get(token) {
             let event = &mut self.state.created_events[frame.event];
-            if returned_false && frame.property && event.cancelable && !event.passive {
+            if cancel && frame.property && event.cancelable && !event.passive {
                 event.prevented = true;
             }
+        }
+    }
+
+    pub(super) fn synthetic_window_error_handler(&self, token: usize) -> Option<u32> {
+        let frame = self.state.synthetic_dispatches.get(token)?;
+        let event = &self.state.created_events[frame.event];
+        if frame.property && frame.name == "error" && event.current == Some(WINDOW)
+            && self.error_event_receiver(event.handle)
+        {
+            Some(event.handle)
+        } else {
+            None
         }
     }
 
@@ -574,5 +586,20 @@ impl Bridge<'_> {
         event.stopped = false;
         event.immediate = false;
         !event.prevented
+    }
+
+    pub(super) fn finish_window_error_dispatch(&mut self, token: usize, observed: bool) -> Result<bool, String> {
+        if token.checked_add(1) != Some(self.state.synthetic_dispatches.len()) {
+            return Err("Window error dispatch stack mismatch.".into());
+        }
+        let event = self.state.synthetic_dispatches[token].event;
+        let accepted = self.finish_synthetic_dispatch(token);
+        if !observed {
+            let record = &mut self.state.created_events[event];
+            record.target = None;
+            let handle = record.handle;
+            self.rollback_base_event(handle)?;
+        }
+        Ok(accepted)
     }
 }

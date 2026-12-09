@@ -1076,6 +1076,11 @@ pub trait Host {
     fn take_dynamic_script_candidates(&mut self) -> DynamicScriptCandidates { DynamicScriptCandidates::default() }
     fn prepare_dynamic_script_candidate(&mut self, _node: usize) -> Result<Option<PreparedInlineClassic>, String> { Ok(None) }
     fn finish_inline_classic(&mut self, _node: usize, _previous: Option<usize>, _error: Option<&str>) {}
+    fn begin_main_script_error(&mut self, _error: &Value, _message: &str, _line: u32, _column: u32)
+        -> Result<Option<usize>, String> { Ok(None) }
+    fn finish_main_script_error(&mut self, token: usize, _observed: bool) -> Result<bool, String> {
+        Ok(self.finish_event_dispatch(token))
+    }
     fn genuine_node_argument(&self,_object:u32)->bool{false}
     fn parent_insertion_validity(&self,_parent:u32,_node:u32)->Result<(),(&'static str,String)>{Ok(())}
     fn prepare_pi_operation(&mut self,_object:u32,_method:&str,_args:&[Value])->Result<processing_instruction_interface::Prepared,String>{Err("Native PI operations are unavailable.".into())}
@@ -1187,6 +1192,10 @@ pub trait Host {
     fn begin_event_dispatch(&mut self,_object:u32,_args:&[Value])->Result<usize,String> {Err("Synchronous event dispatch is not authorized by this host.".into())}
     fn next_event_callback(&mut self,_token:usize)->Result<Option<EventCallback>,String> {Err("Synchronous event dispatch is not authorized by this host.".into())}
     fn event_callback_result(&mut self,_token:usize,_returned_false:bool) {}
+    fn legacy_window_error_handler(&self, _token: usize) -> Option<u32> { None }
+    fn window_error_handler_arguments(&mut self, _event: u32) -> Result<[Value; 5], String> {
+        Err("Legacy Window error handler arguments are unavailable.".into())
+    }
     fn legacy_beforeunload_handler(&self, _token: usize) -> bool { false }
     fn beforeunload_handler_result(&mut self, _token: usize, _value: Value) -> Result<(), String> { Ok(()) }
     fn event_callback_error(&mut self,_token:usize,_message:&str) {}
@@ -5253,6 +5262,7 @@ pub struct Runtime {
     #[cfg(test)]
     legacy_array_join_preflight: bool,
     call_depth: usize,
+    reporting_main_script_error: bool,
     invocation: Option<InvocationContext>,
     strict: bool,
     intrinsic_realms: Vec<intrinsic_realms::IntrinsicRealm>,
@@ -5427,6 +5437,7 @@ impl Runtime {
             #[cfg(test)]
             legacy_array_join_preflight: false,
             call_depth: 0,
+            reporting_main_script_error: false,
             invocation: None,
             strict: false,
             intrinsic_realms: Vec::new(),
@@ -5795,8 +5806,11 @@ impl Runtime {
             match result {
                 Ok(_) => host.finish_inline_classic(node, script.previous, None),
                 Err(error) if error.exception.is_some() => {
-                    let message = self.display_fault(error);
-                    host.finish_inline_classic(node, script.previous, Some(&message));
+                    let report = self.with_intrinsic_realm(None, |runtime| {
+                        runtime.report_inline_classic_exception(error, host)
+                    });
+                    host.finish_inline_classic(node, script.previous, report.as_ref().ok().and_then(|message| message.as_deref()));
+                    report?;
                 }
                 Err(error) => {
                     host.finish_inline_classic(node, script.previous, None);
@@ -5805,6 +5819,55 @@ impl Runtime {
             }
         }
         Ok(())
+    }
+
+    #[inline(never)]
+    fn report_inline_classic_exception(&mut self, fault: Fault, host: &mut dyn Host) -> Result<Option<String>, Fault> {
+        self.check_execution_time()?;
+        if self.reporting_main_script_error || self.check_native_call_stack("Script exception reporting").is_err() {
+            return Ok(Some(self.display_fault(fault)));
+        }
+        let (line, column) = fault.location.as_ref().map_or((0, 0), |location| (
+            u32::try_from(location.line).unwrap_or(u32::MAX),
+            u32::try_from(location.column).unwrap_or(u32::MAX),
+        ));
+        let materialized;
+        let (exception, message) = match fault.exception.as_deref().expect("ordinary script exception") {
+            Exception::Value(value) => {
+                let message = if matches!(value, Value::Object(id) if self.objects.get(*id).is_some_and(|object| object.error_name.is_some())) {
+                    std::borrow::Cow::Owned(self.diagnostic_value(value))
+                } else {
+                    std::borrow::Cow::Borrowed(fault.message.as_str())
+                };
+                (value, message)
+            }
+            Exception::Error(kind) => {
+                let Ok(error) = self.error_object(kind, Some(fault.message.clone())) else {
+                    self.check_execution_time()?;
+                    return Ok(Some(self.display_fault(fault)));
+                };
+                materialized = error;
+                (&materialized, std::borrow::Cow::Borrowed(fault.message.as_str()))
+            }
+        };
+        let not_canceled = self.dispatch_main_script_error(exception, &message, line, column, host)?;
+        Ok(not_canceled.then(|| self.display_fault(fault)))
+    }
+
+    #[inline(never)]
+    fn dispatch_main_script_error(
+        &mut self, error: &Value, message: &str, line: u32, column: u32, host: &mut dyn Host,
+    ) -> Result<bool, Fault> {
+        // Admission can refuse the optional report. The inline script and its
+        // insertion are already committed, and the original error still applies.
+        let Ok(Some(token)) = host.begin_main_script_error(error, message, line, column) else {
+            self.check_execution_time()?;
+            return Ok(true);
+        };
+        self.reporting_main_script_error = true;
+        let result = self.dispatch_event_callbacks(token, host, Some(error));
+        self.reporting_main_script_error = false;
+        result
     }
 
     fn is_eval(&self, value: &Value) -> bool {
@@ -6161,16 +6224,20 @@ impl Runtime {
             return Err(Fault::new(format!("Execution step limit reached ({} per job).", self.limits.steps)));
         }
         if self.steps & 255 == 0 {
-            check_interrupt(self.execution_interrupt.as_ref())?;
-            if Instant::now() >= self.job_deadline {
-                self.steps = 0;
-                return Err(Fault::new(format!(
-                    "Execution time limit reached ({} second{} per job).",
-                    self.limits.job_seconds, if self.limits.job_seconds == 1 { "" } else { "s" },
-                )));
-            }
+            self.check_execution_time()?;
         }
         self.steps -= 1;
+        Ok(())
+    }
+    fn check_execution_time(&mut self) -> Result<(), Fault> {
+        check_interrupt(self.execution_interrupt.as_ref())?;
+        if Instant::now() >= self.job_deadline {
+            self.steps = 0;
+            return Err(Fault::new(format!(
+                "Execution time limit reached ({} second{} per job).",
+                self.limits.job_seconds, if self.limits.job_seconds == 1 { "" } else { "s" },
+            )));
+        }
         Ok(())
     }
     fn work(&mut self, bytes: usize) -> Result<(), Fault> {
@@ -10356,14 +10423,36 @@ impl Runtime {
         self.inherits_from(object, prototype, host).map(Value::Bool)
     }
 
-    #[inline(never)]
+    #[inline]
     fn dispatch_native_event(&mut self, token: usize, host: &mut dyn Host) -> Result<bool, Fault> {
+        self.dispatch_event_callbacks(token, host, None)
+    }
+
+    #[inline(never)]
+    fn dispatch_event_callbacks(&mut self, token: usize, host: &mut dyn Host, reported_error: Option<&Value>) -> Result<bool, Fault> {
+        let mut observed = false;
         let result = (|| {
             loop {
                 self.step()?;
-                let Some(callback) = host.next_event_callback(token).map_err(Fault::new)? else { return Ok(()); };
+                let callback = match host.next_event_callback(token) {
+                    Ok(Some(callback)) => callback,
+                    Ok(None) => return Ok(()),
+                    // A listener snapshot may be unavailable even after event
+                    // admission. The optional report finishes without replay.
+                    Err(_) if reported_error.is_some() => return self.check_execution_time(),
+                    Err(error) => return Err(Fault::new(error)),
+                };
                 // This is nested within the author's current job and realm.
-                match self.call_event_listener(callback.callback, &[Value::Host(callback.event)], Value::Host(callback.target), host) {
+                let result = match host.legacy_window_error_handler(token) {
+                    Some(event) => self.call_legacy_window_error_handler(callback, event, reported_error, &mut observed, host),
+                    None => {
+                        self.mark_script_error_observed(reported_error, &mut observed);
+                        self.call_event_listener(
+                            callback.callback, &[Value::Host(callback.event)], Value::Host(callback.target), host,
+                        )
+                    }
+                };
+                match result {
                     Ok(value) => match self.apply_event_callback_result(token, value, host) {
                         Ok(()) => {}
                         Err(fault) if fault.exception.is_some() => host.event_callback_error(token, &fault.display()),
@@ -10374,11 +10463,39 @@ impl Runtime {
                 }
             }
         })();
-        let accepted = host.finish_event_dispatch(token);
+        let accepted = if reported_error.is_some() {
+            host.finish_main_script_error(token, observed).map_err(Fault::new)?
+        } else {
+            host.finish_event_dispatch(token)
+        };
         result.map(|()| accepted)
     }
 
+    #[inline(never)]
+    fn call_legacy_window_error_handler(
+        &mut self, callback: EventCallback, event: u32, reported_error: Option<&Value>,
+        observed: &mut bool, host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
+        let Ok(args) = host.window_error_handler_arguments(event) else {
+            self.check_execution_time()?;
+            return Ok(Value::Undefined);
+        };
+        self.mark_script_error_observed(reported_error, observed);
+        self.call_event_listener(callback.callback, &args, Value::Host(callback.target), host)
+    }
+
+    fn mark_script_error_observed(&mut self, error: Option<&Value>, observed: &mut bool) {
+        if let Some(error) = error.filter(|_| !*observed) {
+            self.pin_exported_value(error);
+            *observed = true;
+        }
+    }
+
     fn apply_event_callback_result(&mut self, token: usize, value: Value, host: &mut dyn Host) -> Result<(), Fault> {
+        if host.legacy_window_error_handler(token).is_some() {
+            host.event_callback_result(token, matches!(value, Value::Bool(true)));
+            return Ok(());
+        }
         if !host.legacy_beforeunload_handler(token) {
             host.event_callback_result(token, matches!(value, Value::Bool(false)));
             return Ok(());
