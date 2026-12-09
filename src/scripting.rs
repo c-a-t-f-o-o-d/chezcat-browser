@@ -4209,6 +4209,26 @@ impl Bridge<'_> {
 }
 
 impl Host for Bridge<'_> {
+    fn begin_dynamic_script_candidates(&mut self) {
+        if self.state.navigation_incumbent == Some(WINDOW) && !self.state.retiring {
+            self.state.dynamic.mutation_candidates = Some(crate::javascript::DynamicScriptCandidates::default());
+        }
+    }
+
+    fn take_dynamic_script_candidates(&mut self) -> crate::javascript::DynamicScriptCandidates {
+        self.state.dynamic.mutation_candidates.take().unwrap_or_default()
+    }
+
+    fn prepare_dynamic_script_candidate(&mut self, node: usize) -> Result<Option<crate::javascript::PreparedInlineClassic>, String> {
+        self.prepare_connected_dynamic_script(node)
+    }
+
+    fn finish_inline_classic(&mut self, node: usize, previous: Option<usize>, error: Option<&str>) {
+        self.state.current_script = previous;
+        if let Some(error) = error {
+            self.state.error(&format!("Dynamic inline script node {node}"), error);
+        }
+    }
     fn named_own_keys(&mut self,object:u32)->Result<Option<Vec<crate::javascript::NativeNamedKey>>,String>{
         if self.named_units_prototype_first(object){return self.collection_named_key_snapshot(object).map(Some);}
         if !(DATASET_BASE..EVENT_BASE).contains(&object){return Ok(None);}

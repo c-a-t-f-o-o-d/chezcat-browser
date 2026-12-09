@@ -1567,7 +1567,7 @@ fn load_critical_resources(
                 }
                 if reference.is_none() {
                     stats.begin_attempt(loaded.location.url.is_some())?;
-                    let source = script_text(&loaded.document, node, script_bytes, capacity)?;
+                    let source = script_text(&loaded.document, node, script_bytes, capacity, String::new())?;
                     loaded
                         .csp
                         .allows_inline(node, csp::nonce(&loaded.document, node), &source)?;
@@ -2768,8 +2768,7 @@ fn check_script(doc: &Document, node: usize) -> Result<(), String> {
     Ok(())
 }
 
-fn script_text(doc: &Document, node: usize, previous: usize, capacity: crate::javascript::limits::Capacities) -> Result<String, String> {
-    let mut source = String::new();
+pub(crate) fn script_text(doc: &Document, node: usize, previous: usize, capacity: crate::javascript::limits::Capacities, mut source: String) -> Result<String, String> {
     for &child in &doc.nodes[node].children {
         if let NodeKind::Text(text) | NodeKind::Cdata(text) = &doc.nodes[child].kind {
             check_script_size(source.len().saturating_add(text.len()), previous, capacity)?;
@@ -2779,7 +2778,7 @@ fn script_text(doc: &Document, node: usize, previous: usize, capacity: crate::ja
     Ok(source)
 }
 
-fn check_script_size(bytes: usize, total: usize, capacity: crate::javascript::limits::Capacities) -> Result<(), String> {
+pub(crate) fn check_script_size(bytes: usize, total: usize, capacity: crate::javascript::limits::Capacities) -> Result<(), String> {
     if bytes > capacity.source_bytes {
         return Err(format!("A script source exceeds the {} KiB limit.", capacity.source_bytes / 1024));
     }
