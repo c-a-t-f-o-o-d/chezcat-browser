@@ -859,6 +859,101 @@ if(caught!==4||location.href!==before||history.length!==count||history.state!=='
 }
 
 #[test]
+fn inline_history_scroll_restoration_respects_manual_traversal_and_reload() {
+    let site = Site::new();
+    let mut app = open(&site, "/history");
+    wait(&mut app, |app| !app.is_loading());
+    app.set_scroll(120);
+    eval(&mut app, "history.pushState('second','','#second');history.scrollRestoration='manual';");
+    app.set_scroll(300);
+
+    app.history_move(-1);
+    assert_eq!(app.scroll, 120);
+    app.set_scroll(210);
+    app.history_move(1);
+    assert_eq!(app.scroll, 210, "manual entry restored a saved offset");
+    eval(&mut app, r#"
+        if(history.scrollRestoration!=='manual'||history.state!=='second')throw 'forward entry';
+        window.onpopstate=function(e){
+            if(!e.isTrusted||e.state!==null)throw 'wrong traversal';
+            history.scrollRestoration='manual';
+            history.replaceState('rewritten','','#updated');
+            document.title='Stopped automatic scroll';
+        };
+    "#);
+    app.history_move(-1);
+    assert_eq!(app.document.title, "Stopped automatic scroll");
+    assert_eq!(app.scroll, 210, "listener's manual mode applied too late");
+    assert_eq!(app.location.fragment, "updated");
+
+    app.set_scroll(420);
+    app.navigate_location(site.location("/fresh"), false);
+    wait(&mut app, |app| !app.is_loading());
+    let fresh = app.script_epoch;
+    app.history_move(-1);
+    wait(&mut app, |app| app.script_epoch != fresh && !app.is_loading());
+    assert_eq!(app.scroll, 0, "manual mode restored scroll across documents");
+    eval(&mut app, "if(history.scrollRestoration!=='manual')throw 'cross-document history lost mode';");
+    app.set_scroll(250);
+    let epoch = app.script_epoch;
+    eval(&mut app, "history.replaceState('kept','');history.go();");
+    wait(&mut app, |app| app.script_epoch != epoch && !app.is_loading());
+    assert_eq!(app.scroll, 0, "manual mode restored scroll on reload");
+    eval(&mut app, r#"
+        if(history.scrollRestoration!=='manual'||history.state!=='kept')throw 'reload lost entry metadata';
+        history.scrollRestoration='auto';
+    "#);
+    app.set_scroll(170);
+    let epoch = app.script_epoch;
+    eval(&mut app, "location.reload();");
+    wait(&mut app, |app| app.script_epoch != epoch && !app.is_loading());
+    assert_eq!(app.scroll, 170);
+    eval(&mut app, "if(history.scrollRestoration!=='auto'||history.state!=='kept')throw 'Location reload lost entry metadata';");
+}
+
+#[test]
+fn native_history_reload_reconciles_stale_viewport_mode_before_and_after_loader_tail() {
+    use crate::app::page_worker::{Command, InspectorCommand, PageWorkers};
+    use crate::app::session::{Limits, Session};
+    use crate::session_history::ScrollRestoration::{Auto, Manual};
+
+    let site = Site::new();
+    let mut session = Session::adopt(Box::new(App::new()), Limits::default()).map_err(|(_, err)| err).unwrap();
+    let window = session.window_ids().next().unwrap();
+    let tab = session.active(window).unwrap().unwrap();
+    let mut app = App::new();
+    let location = site.location("/history");
+    app.resize(640, 480);
+    app.attach_native_page_owner(tab, PageWorkers::new(1).unwrap());
+    app.navigate_location(location.clone(), true);
+    let settled = |app: &App| !app.is_loading() && !app.native_page_busy() && app.native_page_frame().is_some();
+    wait(&mut app, settled);
+    for (source, mode, stale, expected) in [("manual", Manual, Auto, 0), ("auto", Auto, Manual, 175)] {
+        app.set_scroll(175);
+        wait(&mut app, |app| settled(app) && app.native_page_frame().unwrap().scroll == 175);
+        let origin = app.native_page_origin().unwrap();
+        let command = InspectorCommand::Evaluate(format!("history.scrollRestoration='{source}';"));
+        app.try_native_page_command(Command::Inspector(origin, command)).map_err(|(err, _)| err).unwrap();
+        wait(&mut app, |app| settled(app) && app.history_controls().scroll_restoration() == mode);
+
+        // Supply the stale mode collected before this worker turn, through the
+        // same streaming reload path used by Location.reload().
+        app.start_network(
+            location.clone(),
+            NavigationKind::Reload { viewport: 175, mode: stale },
+            crate::http::FetchMode::FullReload,
+        );
+        wait(&mut app, |app| {
+            settled(app) && app.native_page_origin().is_some_and(|next| next.document != origin.document)
+        });
+        assert!(!app.failed, "{}", app.status);
+        assert_eq!(app.history_controls().scroll_restoration(), mode);
+        assert_eq!(app.scroll, expected);
+        assert_eq!(app.native_page_frame().unwrap().scroll, expected);
+    }
+}
+
+#[test]
 fn history_push_state_roundtrips_serializable_primitives_without_reusing_realm_identities(){
     let site=Site::new();let mut app=open(&site,"/history");wait(&mut app,|app|!app.is_loading());let requests=site.requests.lock().unwrap().len();
     eval(&mut app,r#"

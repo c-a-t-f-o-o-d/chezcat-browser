@@ -155,7 +155,7 @@ impl App {
         Some(match kind {
             NavigationKind::New | NavigationKind::ScriptNew => Navigation::New,
             NavigationKind::ScriptReplace(_) => Navigation::Replace,
-            NavigationKind::Reload(_) => Navigation::Reload,
+            NavigationKind::Reload { .. } => Navigation::Reload,
             NavigationKind::History(index, _) => {
                 let (origin, selected, selection) = remote.destination?;
                 if remote.origin != Some(origin) || origin.document != self.script_epoch || selected != index { return None; }
@@ -230,7 +230,7 @@ impl App {
             remote.destination = Some((origin, target.index, target.selection));
             self.invalidate_platform_requests();
             self.cancel_pending();
-            self.open_history_destination(target.index, target.location, target.request, target.scroll);
+            self.open_history_destination(target.index, target.location, target.request, target.restored_scroll);
         }
     }
 
@@ -239,7 +239,7 @@ impl App {
         self.invalidate_platform_requests();
         if let Some(pending) = self.pending.as_mut().filter(|p| p.committed) {
             pending.location = self.location.clone();
-            pending.scroll_target = Some(LoadingScroll::Offset(target.scroll));
+            pending.scroll_target = target.restored_scroll.map(LoadingScroll::Offset);
         } else { self.cancel_pending(); }
         self.address.set(&self.location.display());
         self.view = View::Page;
@@ -248,7 +248,8 @@ impl App {
         self.focus = Focus::Page;
         self.status.clear();
         self.failed = false;
-        self.apply_loading_scroll(Some(LoadingScroll::Offset(target.scroll)));
+        self.discard_deferred_native_scroll();
+        self.apply_loading_scroll(target.restored_scroll.map(LoadingScroll::Offset));
     }
 
     pub(crate) fn history_controls(&self) -> crate::session_history::TraversalView {
@@ -339,8 +340,8 @@ mod native_history_tests {
         let current = navigation::address("https://history.test/now", &Location::home()).unwrap();
         let post = Request::FormPost { body: b"form=retained".to_vec(), origin: saved.url.clone() };
         let mut stack = Stack::new(BYTE_ALLOWANCE);
-        stack.update(Entry { location: saved.clone(), request: post.clone(), document: 2, scroll: 9, data: Data::Null }, false).unwrap();
-        stack.update(Entry { location: current.clone(), request: Request::Get, document: 3, scroll: 18, data: Data::Null }, false).unwrap();
+        stack.update(Entry { scroll_restoration: Default::default(), location: saved.clone(), request: post.clone(), document: 2, scroll: 9, data: Data::Null }, false).unwrap();
+        stack.update(Entry { scroll_restoration: Default::default(), location: current.clone(), request: Request::Get, document: 3, scroll: 18, data: Data::Null }, false).unwrap();
         app.history = HistorySlot::Local(Shared::from_stack(stack));
         app.location = current.clone();
         app.script_epoch = 3;
@@ -382,6 +383,7 @@ mod native_history_tests {
         let location = navigation::address("https://history.test/page", &Location::home()).unwrap();
         let post = Request::FormPost { body: b"history=retained".to_vec(), origin: previous.url.clone() };
         app.history.local().unwrap().borrow_mut().update(Entry {
+            scroll_restoration: Default::default(),
             location: previous.clone(), request: post, document: 1, scroll: 0, data: Data::Null,
         }, false).unwrap();
         app.script_epoch = 1;
@@ -443,6 +445,70 @@ mod native_history_tests {
             assert!(!remaining.is_zero(), "Missing History.go POST confirmation: {}", app.status);
             if !changed { wake.recv_timeout(remaining).unwrap(); }
         }
+    }
+
+    #[test]
+    fn native_history_scroll_restoration_uses_destination_mode_after_popstate() {
+        let (tab, _) = tabs();
+        let mut app = App::new();
+        let (send, wake) = channel();
+        app.set_load_wake(Arc::new(move || { let _ = send.send(()); }));
+        app.attach_native_page_owner(tab, page_worker::PageWorkers::new(1).unwrap());
+        let location = navigation::address("https://history.test/scroll", &Location::home()).unwrap();
+        let mut loaded = loader::local_with_options(&Location::home(), app.load_options()).unwrap();
+        loaded.location = location.clone();
+        loaded.base = location.clone();
+        loaded.base_is_document_url = true;
+        let raw = "<title>Scroll History</title><div style='height:2000px'>Long page</div>";
+        loaded.document = html::parse_loaded_document_with_scripting(raw, true, &|| Ok(())).unwrap();
+        loaded.raw = raw.into();
+        assert!(app.finish_navigation(NavigationKind::New, loaded, false));
+        settle(&mut app, &wake, |app| app.document.title == "Scroll History");
+        let origin = app.native_page_origin().unwrap();
+        let inspect = |app: &mut App, source: &str| {
+            let command = page_worker::InspectorCommand::Evaluate(source.into());
+            app.try_native_page_command(Command::Inspector(origin, command)).map_err(|(reason, _)| reason).unwrap();
+        };
+        app.set_scroll(120);
+        settle(&mut app, &wake, |app| app.native_page_frame().is_some_and(|frame| frame.scroll == 120));
+        inspect(&mut app, "history.pushState(1,'','#second');history.scrollRestoration='manual';");
+        settle(&mut app, &wake, |app| app.location.fragment == "second");
+        app.set_scroll(310);
+        settle(&mut app, &wake, |app| app.native_page_frame().is_some_and(|frame| frame.scroll == 310));
+        inspect(&mut app, "history.back();");
+        settle(&mut app, &wake, |app| app.location.fragment.is_empty() && app.scroll == 120);
+
+        app.set_scroll(240);
+        settle(&mut app, &wake, |app| app.native_page_frame().is_some_and(|frame| frame.scroll == 240));
+        inspect(&mut app, "history.forward();");
+        settle(&mut app, &wake, |app| app.location.fragment == "second");
+        assert_eq!(app.scroll, 240);
+        inspect(&mut app, r#"
+            window.onpopstate=function(e){
+                history.scrollRestoration='manual';
+                history.replaceState('rewritten','','#updated');
+                document.title=(e.isTrusted && e.state===null) ? 'Manual during event' : 'Wrong event';
+            };
+            history.back();
+        "#);
+        settle(&mut app, &wake, |app| app.document.title == "Manual during event");
+        assert_eq!(app.scroll, 240);
+        assert_eq!(app.location.fragment, "updated");
+        assert_eq!(app.native_page_origin(), Some(origin));
+
+        inspect(&mut app, "window.onpopstate=null;history.scrollRestoration='auto';history.forward();");
+        settle(&mut app, &wake, |app| app.location.fragment == "second");
+        app.set_scroll(360);
+        settle(&mut app, &wake, |app| app.native_page_frame().is_some_and(|frame| frame.scroll == 360));
+        inspect(&mut app, r#"
+            window.onpopstate=function(){
+                history.pushState(null,'','#branch');
+                history.scrollRestoration='manual';
+            };
+            history.back();
+        "#);
+        settle(&mut app, &wake, |app| app.location.fragment == "branch");
+        assert_eq!(app.scroll, 240, "the pushed entry controlled the traversal's restoration");
     }
 
     #[test]

@@ -470,13 +470,15 @@ impl App {
                     self.ask_resubmission(
                         request.target,
                         self.current_request.clone(),
-                        NavigationKind::ScriptReplace(Some(self.scroll)),
+                        NavigationKind::Reload { viewport: self.scroll, mode: self.history_controls().scroll_restoration() },
                         crate::http::FetchMode::Normal,
                     );
                     return true;
                 } else {
-                    let kind = if request.replace {
-                        NavigationKind::ScriptReplace(request.reload.then_some(self.scroll))
+                    let kind = if request.reload {
+                        NavigationKind::Reload { viewport: self.scroll, mode: self.history_controls().scroll_restoration() }
+                    } else if request.replace {
+                        NavigationKind::ScriptReplace(None)
                     } else {
                         NavigationKind::ScriptNew
                     };

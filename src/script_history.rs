@@ -2,7 +2,7 @@
 use super::*;
 use crate::{
     navigation::Location,
-    session_history::{self, Entry},
+    session_history::{self, Entry, ScrollRestoration},
 };
 pub use session_history::Data as HistoryData;
 use std::{collections::VecDeque, mem::size_of};
@@ -63,6 +63,14 @@ pub(super) struct HistoryState {
     pub pending: bool,
     traversals: VecDeque<i32>,
 }
+pub(super) fn scroll_restoration_mode(value: &Value) -> Option<ScrollRestoration> {
+    match value {
+        Value::String(mode) if mode == "auto" => Some(ScrollRestoration::Auto),
+        Value::String(mode) if mode == "manual" => Some(ScrollRestoration::Manual),
+        _ => None,
+    }
+}
+
 pub(super) fn is_history_traversal(method: &str) -> bool {
     matches!(method, "go" | "back" | "forward")
 }
@@ -119,12 +127,14 @@ impl Page {
 
     pub(crate) fn commit_same_document_location(
         &mut self, doc: &mut Document, forms: &mut Forms, location: &Location,
-        entry_changed: bool, restored_scroll: Option<i32>,
+        entry_changed: bool,
     ) -> Outcome {
         let next = LocationView::new(location);
         let previous = self.state.location.replace(next);
         if self.state.history.document_base { self.set_resource_base(location); }
-        if restored_scroll.is_some() { self.state.history.pending = false; }
+        // The owner has committed this location. Any reentrant change during
+        // the event below will publish a new pending update.
+        self.state.history.pending = false;
 
         let before = self.state.errors;
         if entry_changed && self.state.enabled && doc.scripting_enabled {
@@ -137,9 +147,6 @@ impl Page {
                 }
             }
             self.dispatch_retained_window_event(doc, forms, "popstate", |bridge| bridge.begin_native_pop_state());
-        }
-        if let Some(scroll) = restored_scroll {
-            self.set_geometry_scroll(scroll);
         }
         Outcome {
             layout_changed: std::mem::take(&mut self.state.changed),
@@ -231,6 +238,7 @@ impl Page {
             history
                 .update(
                     Entry {
+                        scroll_restoration: Default::default(),
                         location: location.clone(),
                         scroll: 0,
                         request: crate::http::Request::Get,
@@ -342,14 +350,30 @@ impl Bridge<'_> {
         Ok(Value::Undefined)
     }
 
+    pub(super) fn history_set_scroll_restoration(&mut self, value: &Value) -> Result<(), String> {
+        let Some(mode) = scroll_restoration_mode(value) else { return Ok(()); };
+        let shared = self.active_history().map_err(|(_, error)| error)?;
+        let mut history = shared.try_borrow_mut().map_err(|_| "History entry authority is busy.")?;
+        let previous = history.current().unwrap().scroll_restoration;
+        history.set_scroll_restoration(mode)?;
+        self.state.history.pending |= previous != mode;
+        Ok(())
+    }
+
     pub(super) fn history_get(&mut self, property: &str) -> Result<Value, String> {
-        if matches!(property, "length" | "state") {
+        if matches!(property, "length" | "state" | "scrollRestoration") {
             let shared = self.active_history().map_err(|(_, error)| error)?;
             let history = shared
                 .try_borrow()
                 .map_err(|_| "History entry authority is busy.")?;
             return if property == "length" {
                 Ok(Value::Number(history.len() as f64))
+            } else if property == "scrollRestoration" {
+                let mode = match history.current().unwrap().scroll_restoration {
+                    ScrollRestoration::Auto => "auto",
+                    ScrollRestoration::Manual => "manual",
+                };
+                Ok(Value::String(mode.into()))
             } else {
                 let data = &history.current().unwrap().data;
                 self.state.copies(data.bytes())?;
@@ -357,7 +381,7 @@ impl Bridge<'_> {
             };
         }
         match property {
-            "constructor" | "__proto__" | "scrollRestoration" => {
+            "constructor" | "__proto__" => {
                 Err(format!("History property {property:?} is not implemented."))
             }
             _ => Ok(Value::Undefined),
@@ -391,6 +415,7 @@ impl Bridge<'_> {
         self.state
             .copies(session_history::request_copy_work(&old.request)?)?;
         let entry = Entry {
+            scroll_restoration: old.scroll_restoration,
             location: target.clone(),
             scroll,
             request: session_history::copy_request(&old.request)?,
@@ -434,13 +459,13 @@ mod tests {
         page.set_execution_interrupt(generation.for_turn(&through, 1));
         let before = page.state.retained;
         let limit = std::mem::replace(&mut page.state.retained_limit, before);
-        let outcome = page.commit_same_document_location(&mut doc, &mut forms, &new, true, None);
+        let outcome = page.commit_same_document_location(&mut doc, &mut forms, &new, true);
         assert_eq!(outcome.errors, 1);
         assert!(page.state.history_events.deadline().is_none());
         assert_eq!(page.state.retained, before);
         page.state.retained_limit = limit;
 
-        page.commit_same_document_location(&mut doc, &mut forms, &old, true, None);
+        page.commit_same_document_location(&mut doc, &mut forms, &old, true);
         let due = page.state.history_events.deadline().unwrap();
         let retained = page.state.retained;
         assert!(retained > before);
@@ -453,7 +478,7 @@ mod tests {
         assert!(page.state.history_events.deadline().is_none());
         assert_eq!(page.state.retained, before);
 
-        page.commit_same_document_location(&mut doc, &mut forms, &new, true, None);
+        page.commit_same_document_location(&mut doc, &mut forms, &new, true);
         let due = page.state.history_events.deadline().unwrap();
         assert_eq!(page.poll_timer_at(&mut doc, &mut forms, due).unwrap().errors, 0, "{}", page.report());
         assert_eq!(doc.title, format!("{} {}", old.display(), new.display()));
@@ -462,10 +487,60 @@ mod tests {
     }
 
     #[test]
+    fn history_scroll_restoration_enum_tracks_the_active_entry() {
+        let location = crate::navigation::address("https://history.test/start", &Location::home()).unwrap();
+        let mut stack = session_history::Stack::new(session_history::BYTE_ALLOWANCE);
+        stack.update(Entry {
+            scroll_restoration: Default::default(), location: location.clone(), scroll: 0,
+            request: crate::http::Request::Get, document: 7, data: HistoryData::Null,
+        }, false).unwrap();
+        let shared = session_history::Shared::from_stack(stack);
+        let mut doc = crate::html::parse("<title>History</title>");
+        doc.scripting_enabled = true;
+        let mut forms = Forms::new(&doc);
+        let mut page = Page::with_limits(crate::javascript::limits::BROWSER);
+        page.set_location(&location);
+        page.attach_session_history(shared.clone(), 7, true);
+        assert_eq!(page.start(&mut doc, &mut forms, &[Script {
+            node: 0, label: "history mode".into(), source: r#"
+                if(!('scrollRestoration' in history)||history.scrollRestoration!=='auto')throw 'initial mode';
+                var calls=0;
+                history.scrollRestoration={toString:function(){calls++;return 'manual';},valueOf:function(){throw 'wrong hint';}};
+                if(calls!==1||history.scrollRestoration!=='manual')throw 'conversion';
+                history.scrollRestoration='MANUAL';
+                history.scrollRestoration='\uD800';
+                history.scrollRestoration={toString:function(){return '\uDFFF';}};
+                history.scrollRestoration=null;
+                if(history.scrollRestoration!=='manual')throw 'unknown enum changed mode';
+                try{history.scrollRestoration=Symbol();throw 'missing TypeError';}catch(e){if(e.name!=='TypeError')throw e;}
+                history.pushState(4,'','#copy');
+                if(history.scrollRestoration!=='manual')throw 'push lost mode';
+                history.scrollRestoration='auto';
+                history.replaceState(6,'','#new');
+                if(history.scrollRestoration!=='auto'||history.state!==6||location.hash!=='#new')throw 'replace lost mode';
+            "#.into(),
+        }]).errors, 0, "{}", page.report());
+        assert_eq!(shared.borrow().entry(0).unwrap().scroll_restoration, ScrollRestoration::Manual);
+        assert_eq!(shared.borrow().entry(1).unwrap().scroll_restoration, ScrollRestoration::Auto);
+        shared.borrow_mut().update(Entry {
+            scroll_restoration: Default::default(), location, scroll: 0, request: crate::http::Request::Get,
+            document: 8, data: HistoryData::Null,
+        }, false).unwrap();
+        let outcome = page.console_eval(&mut doc, &mut forms, r#"
+            history.scrollRestoration='unknown';
+            try{history.scrollRestoration;throw 'missing read guard';}catch(e){if(!(e instanceof DOMException)||e.name!=='SecurityError')throw e;}
+            try{history.scrollRestoration='manual';throw 'missing write guard';}catch(e){if(!(e instanceof DOMException)||e.name!=='SecurityError')throw e;}
+        "#);
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        assert_eq!(shared.borrow().current().unwrap().scroll_restoration, ScrollRestoration::Auto);
+    }
+
+    #[test]
     fn history_go_converts_signed_delta_and_retires_queued_work() {
         let location = crate::navigation::address("https://history.test/page", &Location::home()).unwrap();
         let mut stack = session_history::Stack::new(session_history::BYTE_ALLOWANCE);
         stack.update(Entry {
+            scroll_restoration: Default::default(),
             location: location.clone(), scroll: 0, request: crate::http::Request::Get,
             document: 7, data: HistoryData::Null,
         }, false).unwrap();
@@ -511,6 +586,7 @@ mod tests {
         page.clear_host_requests();
         assert!(!page.has_navigation_request());
         shared.borrow_mut().update(Entry {
+            scroll_restoration: Default::default(),
             location, scroll: 0, request: crate::http::Request::Get, document: 8, data: HistoryData::Null,
         }, false).unwrap();
         eval(&mut page, &mut doc, &mut forms, r#"
@@ -527,6 +603,7 @@ mod tests {
         let location = crate::navigation::address("https://history.test/initial", &Location::home()).unwrap();
         let mut stack = session_history::Stack::new(session_history::BYTE_ALLOWANCE);
         stack.update(Entry {
+            scroll_restoration: Default::default(),
             location: location.clone(), scroll: 14, request: crate::http::Request::Get,
             document: 7, data: HistoryData::Null,
         }, false).unwrap();

@@ -745,13 +745,17 @@ impl<C, P> Drop for PageWorker<C, P> {
 }
 
 fn commit_history_location(
-    doc: &mut PageDocument, history: &WorkerHistory, origin: Origin, target: TraversalTarget,
+    doc: &mut PageDocument, history: &WorkerHistory, origin: Origin, mut target: TraversalTarget,
     controls: TraversalView, changed: bool, traversal: bool,
 ) -> HistoryCommit {
     if let Some(page) = &mut doc.scripting {
         page.commit_same_document_location(
-            &mut doc.document, &mut doc.forms, &target.location, changed, traversal.then_some(target.scroll),
+            &mut doc.document, &mut doc.forms, &target.location, changed,
         );
+        if traversal {
+            target.restored_scroll = history.scroll_after_popstate(&target);
+            if let Some(scroll) = target.restored_scroll { page.set_geometry_scroll(scroll); }
+        }
     }
     // A handler can mutate the active entry before App sees this completion,
     // even when the separate viewport projection fails.

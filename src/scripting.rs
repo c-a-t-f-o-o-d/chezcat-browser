@@ -4578,6 +4578,7 @@ impl Host for Bridge<'_> {
     fn nullable_scalar_setter(&self,object:u32,property:&str)->bool{property=="hidden"&&self.html_reflection_receiver(object)}
     fn nullable_string_setter(&self,object:u32,property:&str)->bool{self.aria_reflection_attribute(object,property)}
     fn string_setter(&self, object: u32, property: &str) -> bool {
+        if object == HISTORY && property == "scrollRestoration" { return true; }
         if property == "text" && self.attr_element_receiver(object) && node_index(object).is_some_and(|node| self.dom_script(node)) { return true; }
         if self.html_label_for_member(object,property){return true;}
         if self.time_datetime_member(object,property){return true;}
@@ -4937,6 +4938,7 @@ impl Host for Bridge<'_> {
     fn preserves_dom_string_setter(&self,object:u32,property:&str)->bool{
         // Preserve DOMString units through conversion; the actual setter keeps
         // context, owner and native lifecycle admission after author code.
+        if object == HISTORY && property == "scrollRestoration" { return true; }
         if property=="innerHTML"&&self.attr_element_receiver(object){return true;}
         if (DATASET_BASE..EVENT_BASE).contains(&object){return true;}
         if self.html_label_for_member(object,property){return true;}
@@ -6164,12 +6166,23 @@ impl Host for Bridge<'_> {
         Ok(())
     }
 
+    fn validate_get(&self, object: u32, property: &str) -> Result<(), (&'static str, String)> {
+        if object == HISTORY && property == "scrollRestoration" { self.validate_history_active()?; }
+        Ok(())
+    }
+
     fn validate_set(
         &self,
         object: u32,
         property: &str,
         value: &Value,
     ) -> Result<(), (&'static str, String)> {
+        if object == HISTORY && property == "scrollRestoration" {
+            // Enum setters skip their platform steps for unsupported strings.
+            return if script_history::scroll_restoration_mode(value).is_some() {
+                self.validate_history_active()
+            } else { Ok(()) };
+        }
         if (DATASET_BASE..EVENT_BASE).contains(&object){
             // Web IDL value conversion has completed before the named setter.
             if property.as_bytes().windows(2).any(|p|p[0]==b'-'&&p[1].is_ascii_lowercase()){
@@ -6353,6 +6366,7 @@ impl Host for Bridge<'_> {
     }
 
     fn setter_dom_exception(&self,object:u32,property:&str,kind:&str)->bool {
+        if object == HISTORY && property == "scrollRestoration" { return true; }
         if (DATASET_BASE..EVENT_BASE).contains(&object)&&matches!(kind,"SyntaxError"|"InvalidCharacterError"){return true;}
         if self.textarea_min_length_member(object,property)&&kind=="IndexSizeError"{return true;}
         if self.input_min_length_member(object,property)&&kind=="IndexSizeError"{return true;}
@@ -7367,9 +7381,9 @@ impl Host for Bridge<'_> {
         if object==PERFORMANCE_TIMING {return Ok(self.state.navigation_timing.is_some_and(|t|t.value(property).is_some()));}
         if object == HISTORY {
             return match property {
-                "state" | "length" => Ok(true),
+                "state" | "length" | "scrollRestoration" => Ok(true),
                 method if script_history::history_method_length(method).is_some() => Ok(true),
-                "constructor" | "__proto__" | "scrollRestoration" => Err(format!("History property {property:?} is not implemented.")),
+                "constructor" | "__proto__" => Err(format!("History property {property:?} is not implemented.")),
                 _ => Ok(false),
             };
         }
@@ -8155,6 +8169,9 @@ impl Host for Bridge<'_> {
     fn prepare_character_data_edit(&mut self,target:u32,method:&str,args:&[Value])->Result<crate::javascript::NativeCharacterDataEdit,String>{self.native_character_edit(target,method,args)}
     fn set_character_data_splice(&mut self,target:u32,value:Value,offset:usize,removed:usize,inserted:usize)->Result<(),String>{self.write_character_splice(target,value,offset,removed,inserted)}
     fn set(&mut self, object: u32, property: &str, value: Value) -> Result<(), String> {
+        if object == HISTORY && property == "scrollRestoration" {
+            return self.history_set_scroll_restoration(&value);
+        }
         if property == "nodeValue" && self.text_content_receiver(object) {
             self.native_node_access(object).map_err(|(_, message)| message)?;
             if !self.attr_receiver(object) && !self.character_data_receiver(object) { return Ok(()); }

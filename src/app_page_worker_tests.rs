@@ -403,7 +403,7 @@ fn worker_commits_later_traversal_restores_script_state_and_retags_same_document
         (target.clone(), 10, post.clone(), Data::Number(77.0)),
         (current.clone(), 11, Request::Get, Data::Null),
     ] {
-        stack.update(Entry { location, scroll: 5, request, document: epoch, data }, false).unwrap();
+        stack.update(Entry { scroll_restoration: Default::default(), location, scroll: 5, request, document: epoch, data }, false).unwrap();
     }
     let (_session, tab, _) = session_tabs();
     let pool = PageWorkers::new(1).unwrap();
@@ -470,7 +470,7 @@ fn worker_commits_later_traversal_restores_script_state_and_retags_same_document
     assert!(matches!(next(&mut worker, &wake).completion, Completion::HistoryTraversed(None)));
     submit(&mut worker, Command::TraverseSameDocument(installed.origin, moved.select(1).unwrap(), 17));
     let Completion::HistoryTraversed(Some(HistoryCommit { target: committed, .. })) = next(&mut worker, &wake).completion else { panic!("same-document Forward did not commit") };
-    assert_eq!(committed.scroll, 26);
+    assert_eq!(committed.restored_scroll, Some(26));
     assert!(committed.location.display().ends_with("#landed"));
     drop(worker);
     let deadline = Instant::now() + WATCHDOG;
@@ -493,7 +493,7 @@ fn history_event_worker_uses_commit_state_and_captured_urls_on_separate_turns() 
     let start = navigation::address("https://history.example.test/page", &Location::home()).unwrap();
     let fragment = navigation::address("#next", &start).unwrap();
     let mut stack = Stack::new(BYTE_ALLOWANCE);
-    stack.update(Entry { location: start.clone(), document: 9, scroll: 0, request: Request::Get,
+    stack.update(Entry { scroll_restoration: Default::default(), location: start.clone(), document: 9, scroll: 0, request: Request::Get,
         data: Data::Number(7.0) }, false).unwrap();
     let (_session, tab, _) = session_tabs();
     let pool = PageWorkers::new(1).unwrap();
@@ -583,9 +583,11 @@ fn page_worker_selects_a_history_target_without_scripting_or_replaying_a_post() 
     let mut stack = Stack::new(BYTE_ALLOWANCE);
     let post = Request::FormPost { body: b"original=post".to_vec(), origin: address.url.clone() };
     stack.update(Entry {
+        scroll_restoration: Default::default(),
         location: previous.clone(), request: post.clone(), scroll: 12, document: 8, data: Data::Null,
     }, false).unwrap();
     stack.update(Entry {
+        scroll_restoration: Default::default(),
         location: address.clone(), request: Request::Get, scroll: 0, document: 9, data: Data::Null,
     }, false).unwrap();
     let pool = PageWorkers::new(1).unwrap();
@@ -607,7 +609,7 @@ fn page_worker_selects_a_history_target_without_scripting_or_replaying_a_post() 
     assert_eq!(event.ticket, ticket);
     let Completion::HistorySelection(Some(target)) = event.completion else { panic!("history target lost") };
     assert!(!target.is_same_document(9, &address));
-    assert_eq!((target.location, target.request, target.scroll), (previous, post, 12));
+    assert_eq!((target.location, target.request, target.restored_scroll), (previous, post, Some(12)));
     assert!(worker.take_presentation().is_none(), "selecting a target should not repaint the page");
     drop(worker);
     let deadline = Instant::now() + WATCHDOG;
@@ -637,6 +639,7 @@ fn page_worker_restores_the_same_history_mutated_by_startup_and_preserves_it_on_
 
     let mut stack = Stack::new(BYTE_ALLOWANCE);
     stack.update(Entry {
+        scroll_restoration: Default::default(),
         location: address.clone(), scroll: 0, request: Request::Get, document: 17, data: Data::Number(19.0),
     }, false).unwrap();
     let (mut worker, returned) = pool.spawn_with_history(tab, 2, Arc::new(move || { let _ = notify.send(()); }),

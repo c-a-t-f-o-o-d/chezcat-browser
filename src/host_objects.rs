@@ -1369,6 +1369,9 @@ impl Runtime {
     pub(super) fn host_get_checked(&mut self, handle:u32, name:&str, host:&mut dyn Host)->Result<Value,Fault> {
         let caller=self.native_access_caller.unwrap_or_else(||self.browser_global.map(|(window,_)|window));
         self.validate_native_access(handle,host)?;
+        if let Err((kind, message)) = host.validate_get(handle, name) {
+            return Err(Fault::thrown(self.native_dom_exception(kind, &message)?));
+        }
         host.get_with_caller(caller,handle,name).map_err(Fault::new)
     }
     pub(super) fn host_lookup_tail(&mut self,handle:u32,name:&str,host:&mut dyn Host)->Result<Option<Ordinary>,Fault> {
