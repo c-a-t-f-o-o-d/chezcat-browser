@@ -520,6 +520,7 @@ mod tests {
             drive(app, |a| !a.native_page_busy() && a.native_timer_deadline().is_some()
                 && a.native_page_frame().is_some_and(|f| f.title == "original" && f.script_errors == 0));
             let source = app.native_page_origin().unwrap();
+            let retired_wake = app.native_page.next_timer.unwrap();
             let history = app.history_controls();
             let location = app.location.clone();
 
@@ -552,6 +553,11 @@ mod tests {
                 assert_eq!((recovered.tab, recovered.document), (source.tab, source.document));
                 assert_ne!(recovered.generation, source.generation);
                 assert_eq!(app.history_controls(), history);
+                let fresh_wake = app.native_page.next_timer.replace(retired_wake).unwrap();
+                assert_eq!(fresh_wake.0, recovered);
+                assert!(app.native_timer_deadline().is_none());
+                assert!(!app.dispatch_native_timer());
+                app.native_page.next_timer = Some(fresh_wake);
                 assert!(app.poll_page_timer());
                 drive(app, |a| a.native_page_frame().is_some_and(|f| f.title == "original 1" && f.script_errors == 0));
             }
