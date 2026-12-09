@@ -13,17 +13,24 @@ const MARKUP: &str = r##"<!doctype html><html><head><title>Before startup</title
 <p id="state">not ready</p><p id="timer">not run</p><p id="loaded">not loaded</p><p id="shown">not shown</p>
 <a href="#tail">Tail</a><img id="image" src="/held.ppm"><p id="tail">Tail anchor</p>
 <script>
-var count=1; var loads=0; var completed=0; var completionCheckpoint=false; var loadCheckpoint=false; var shows=0; var inlineShows=0; var showCheckpoint=false; var savedShow;
+var count=1; var loads=0; var interactive=0; var interactiveCheckpoint=false; var completed=0; var completionCheckpoint=false; var loadCheckpoint=false; var shows=0; var inlineShows=0; var showCheckpoint=false; var savedShow;
 document.title='Interactive page';
 document.getElementById('change').onclick=function(){count+=5;};
 document.addEventListener('DOMContentLoaded',function(){
+  if(interactive!==1||!interactiveCheckpoint)throw 'interactive readiness must precede DOMContentLoaded';
   document.getElementById('state').textContent=document.readyState;
 });
 setTimeout(function(){document.getElementById('timer').textContent='timer-'+count;},0);
 document.addEventListener('readystatechange',function(event){
-  if(document.readyState!=='complete'||this!==document||event.target!==document||
+  if(this!==document||event.target!==document||
      event.currentTarget!==document||event.bubbles||event.cancelable||!event.isTrusted)
      throw 'native document readiness identity';
+  if(document.readyState==='interactive'){
+    interactive+=1;
+    queueMicrotask(function(){interactiveCheckpoint=document.readyState==='interactive';});
+    return;
+  }
+  if(document.readyState!=='complete')throw 'unexpected readiness';
   completed+=1;
   queueMicrotask(function(){completionCheckpoint=document.readyState==='complete';});
 });
@@ -63,6 +70,33 @@ window.addEventListener('pageshow',function(event){
   },0);
 }, {capture:true});
 </script></body></html>"##;
+
+const DEFERRED_MARKUP: &str = r#"<!doctype html><title>Deferred pending</title>
+<script defer src="/deferred-first.js"></script>
+<script>
+if(document.readyState!=='loading')throw 'ordinary readiness';
+var order='ordinary';
+queueMicrotask(function(){order+='-ordinaryMicro';});
+document.addEventListener('readystatechange',function(event){
+  if(event.target!==document||!event.isTrusted)throw 'readiness event';
+  order+='-'+document.readyState;
+  if(document.readyState==='interactive')queueMicrotask(function(){order+='-interactiveMicro';});
+});
+document.addEventListener('DOMContentLoaded',function(){
+  if(document.readyState!=='interactive'||order!=='ordinary-ordinaryMicro-inline-interactive-interactiveMicro-first-firstMicro-second')throw order;
+  order+='-dom';
+  queueMicrotask(function(){order+='-domMicro';});
+});
+window.addEventListener('load',function(){
+  if(document.readyState!=='complete'||order!=='ordinary-ordinaryMicro-inline-interactive-interactiveMicro-first-firstMicro-second-dom-domMicro-complete')throw order;
+  document.title='Deferred order passed';
+});
+</script>
+<script defer src="/deferred-second.js"></script>
+<script defer>
+if(document.readyState!=='loading')throw 'inline defer must not delay';
+order+='-inline';
+</script>"#;
 
 struct Peer {
     address: SocketAddr,
@@ -122,6 +156,14 @@ impl Peer {
                         ("image/x-portable-pixmap", image)
                     } else if path == "/style.css" {
                         ("text/css", b"body { background:#eafbee; } h1 { color:#123456; }".to_vec())
+                    } else if path == "/deferred" {
+                        ("text/html", DEFERRED_MARKUP.as_bytes().to_vec())
+                    } else if path == "/deferred-first.js" {
+                        let open = gate.0.lock().unwrap();
+                        let _ = gate.1.wait_timeout_while(open, Duration::from_secs(5), |open| !*open).unwrap();
+                        ("text/javascript", b"if(document.readyState!=='interactive')throw 'deferred readiness';order+='-first';queueMicrotask(function(){order+='-firstMicro';});".to_vec())
+                    } else if path == "/deferred-second.js" {
+                        ("text/javascript", b"if(document.readyState!=='interactive')throw 'deferred readiness';order+='-second';".to_vec())
                     } else if path == "/fresh" {
                         ("text/html", b"<title>Fresh document</title><p id='fresh'>Replacement</p>".to_vec())
                     } else if path == "/hide" {
@@ -197,6 +239,37 @@ fn displayed(app: &App) -> bool {
     app.pending
         .as_ref()
         .is_some_and(|pending| pending.committed)
+}
+
+#[test]
+fn deferred_classic_scripts_run_in_order_between_interactive_readiness_and_dom_content_loaded() {
+    check_deferred_classic_order(&mut App::new());
+
+    let mut session = crate::app::session::Session::adopt(
+        Box::new(App::new()),
+        crate::app::session::Limits::default(),
+    ).map_err(|(_, error)| error).unwrap();
+    let window = session.window_ids().next().unwrap();
+    let tab = session.active(window).unwrap().unwrap();
+    session.with_tab(tab, |app| {
+        check_deferred_classic_order(app);
+        assert!(app.native_page_active());
+    }).unwrap();
+}
+
+fn check_deferred_classic_order(app: &mut App) {
+    let peer = Peer::new();
+    app.open_address(&peer.url("/deferred"));
+    until(app, |_| peer.requests.lock().unwrap().iter().any(|(_, path)| path == "/deferred-first.js"));
+    assert!(app.is_loading());
+    assert_ne!(app.document.title, "Deferred order passed");
+    peer.release();
+    app.test_wait_for_native_page();
+    app.test_page_read(|doc, _, page| {
+        let page = page.unwrap();
+        assert_eq!(doc.title, "Deferred order passed", "{}", page.report());
+        assert_eq!(page.error_count(), 0, "{}", page.report());
+    });
 }
 
 #[test]
