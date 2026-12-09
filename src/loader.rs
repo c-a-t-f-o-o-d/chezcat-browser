@@ -105,6 +105,7 @@ impl Default for LoadOptions {
 }
 
 const MAX_LOCAL_HTML_BYTES: usize = 32 * 1024 * 1024;
+pub(crate) const BACKGROUND_FETCH_PARALLELISM: usize = 3;
 const MAX_LOCAL_PLAIN_TEXT_BYTES: usize = 1024 * 1024;
 // HTTP applies this document-body cap after distinguishing attachments. Text
 // decoding retains the same bound for its resulting UTF-8 source.
@@ -2356,7 +2357,7 @@ fn load_images(
                 {
                     response?
                 } else {
-                    let slots = 3usize
+                    let slots = BACKGROUND_FETCH_PARALLELISM
                         .saturating_sub(prefetched.len())
                         .max(1)
                         .min((remaining / (8 * 1024 * 1024)).max(1));

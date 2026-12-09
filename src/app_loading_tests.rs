@@ -206,9 +206,20 @@ document.addEventListener('DOMContentLoaded',function(){record('content-'+docume
 window.addEventListener('load',function(){record('window-'+document.readyState);});
 </script>
 <script id=held async defer src="/async-held.js" onload="result(event,'load')"></script>
+<script async src="/async-fast.js" onload="result(event,'fast-load')"></script>
 <script async src="/parser-missing.js" onerror="result(event,'error')"></script>
 <script async src="/unfetched.js" integrity="until-supported" onerror="throw 'refused script ran'"></script>
 <script defer src="/async-deferred.js"></script>"#;
+
+const ORDERED_CLASSIC: &str = r#"<title>Ready</title><script>
+function record(value){document.title+='|'+value;}
+document.addEventListener('DOMContentLoaded',function(){record('content');});
+window.addEventListener('load',function(){record('window');});
+var first=document.createElement('script'),second=document.createElement('script');
+first.async=false;second.async=false;
+first.src='/ordered-held.js';second.src='/ordered-fast.js';
+document.head.appendChild(first);document.head.appendChild(second);
+</script>"#;
 
 struct Peer {
     address: SocketAddr,
@@ -290,6 +301,8 @@ impl Peer {
                         ("text/html", PARSER_BAD_SOURCES.as_bytes().to_vec())
                     } else if path == "/parser-async" {
                         ("text/html", PARSER_ASYNC.as_bytes().to_vec())
+                    } else if path == "/parser-async-stop" {
+                        ("text/html", PARSER_ASYNC.replace("/async-fast.js", "/async-held-extra.js").into_bytes())
                     } else if path == "/parser-async-refusal" {
                         ("text/html", PARSER_ASYNC.replace("var log=", "location.href='/unfetched-navigation';var log=").into_bytes())
                     } else if path == "/async-deferred.js" {
@@ -298,6 +311,17 @@ impl Peer {
                         let open = gate.0.lock().unwrap();
                         let _ = gate.1.wait_timeout_while(open, Duration::from_secs(5), |open| !*open).unwrap();
                         ("text/javascript", b"if(document.currentScript.id!=='held')throw 'wrong script';record('async-'+document.readyState);queueMicrotask(function(){record('micro-async');});".to_vec())
+                    } else if path == "/async-fast.js" {
+                        ("text/javascript", b"record('fast');".to_vec())
+                    } else if path == "/async-held-extra.js" || path == "/ordered-held.js" {
+                        let open = gate.0.lock().unwrap();
+                        let _ = gate.1.wait_timeout_while(open, Duration::from_secs(5), |open| !*open).unwrap();
+                        let source = if path == "/ordered-held.js" { "record('first');" } else { "record('late');" };
+                        ("text/javascript", source.as_bytes().to_vec())
+                    } else if path == "/ordered-classic" {
+                        ("text/html", ORDERED_CLASSIC.as_bytes().to_vec())
+                    } else if path == "/ordered-fast.js" {
+                        ("text/javascript", b"record('second');".to_vec())
                     } else if path == "/parser-ordinary.js" {
                         ("text/javascript", b"results.push('ordinary');queueMicrotask(function(){results.push('ordinary-checkpoint');});".to_vec())
                     } else if path == "/parser-wrong-type.js" {
@@ -509,20 +533,27 @@ fn parser_async_classics_leave_content_ready_unblocked_and_delay_window_load() {
     let tab = session.active(window).unwrap().unwrap();
     session.with_tab(tab, |app| {
         app.open_address(&peer.url("/parser-async"));
-        until(app, |app| app.native_page_frame().is_some_and(|frame| frame.title == "defer-interactive|content-interactive|")
+        until(app, |app| app.native_page_frame().is_some_and(|frame| {
+            frame.title.contains("content-interactive|") && frame.title.contains("fast|fast-load|micro-fast-load|")
+                && frame.title.contains("error|micro-error|")
+        })
             && peer.requests.lock().unwrap().iter().any(|(_, path)| path == "/async-held.js"));
         assert!(app.is_loading());
+        assert!(!app.title().contains("window-complete|"));
         peer.release();
         until(app, |app| !app.is_loading());
         app.test_page_read(|doc, _, page| {
             let page = page.unwrap();
             assert_eq!(page.error_count(), 1, "{}", page.report());
-            assert_eq!(doc.title, "defer-interactive|content-interactive|async-interactive|micro-async|load|micro-load|error|micro-error|window-complete|");
+            assert!(doc.title.starts_with("defer-interactive|"), "{}", doc.title);
+            assert!(doc.title.ends_with("async-interactive|micro-async|load|micro-load|window-complete|"), "{}", doc.title);
         });
     }).unwrap();
     let requests = peer.requests.lock().unwrap();
-    let paths: Vec<_> = requests.iter().map(|(_, path)| path.as_str()).collect();
-    assert_eq!(paths, ["/parser-async", "/async-deferred.js", "/async-held.js", "/parser-missing.js"]);
+    let mut paths: Vec<_> = requests.iter().map(|(_, path)| path.as_str()).collect();
+    assert_eq!(&paths[..2], ["/parser-async", "/async-deferred.js"]);
+    paths[2..].sort_unstable();
+    assert_eq!(&paths[2..], ["/async-fast.js", "/async-held.js", "/parser-missing.js"]);
 }
 
 #[test]
@@ -534,21 +565,26 @@ fn parser_async_completion_is_retired_with_the_stopped_native_document() {
     let window = session.window_ids().next().unwrap();
     let tab = session.active(window).unwrap().unwrap();
     session.with_tab(tab, |app| {
-        app.open_address(&peer.url("/parser-async"));
-        until(app, |app| app.native_page_frame().is_some_and(|frame| frame.title == "defer-interactive|content-interactive|")
-            && peer.requests.lock().unwrap().iter().any(|(_, path)| path == "/async-held.js"));
+        app.open_address(&peer.url("/parser-async-stop"));
+        until(app, |app| app.native_page_frame().is_some_and(|frame| {
+            frame.title.contains("content-interactive|") && frame.title.contains("error|micro-error|")
+        }) && peer.requests.lock().unwrap().iter().filter(|(_, path)| path.starts_with("/async-held")).count() == 2);
+        let displayed = app.native_page_frame().unwrap().title.clone();
         app.stop_loading();
         peer.release();
         until(app, |app| !app.is_loading());
-        assert_eq!(app.native_page_frame().unwrap().title, "defer-interactive|content-interactive|");
+        assert_eq!(app.native_page_frame().unwrap().title, displayed);
         app.open_address(&peer.url("/fresh"));
         until(app, |app| !app.is_loading());
         app.poll_load();
         assert_eq!(app.native_page_frame().unwrap().title, "Fresh document");
     }).unwrap();
     let requests = peer.requests.lock().unwrap();
-    let paths: Vec<_> = requests.iter().map(|(_, path)| path.as_str()).collect();
-    assert_eq!(paths, ["/parser-async", "/async-deferred.js", "/async-held.js", "/fresh"]);
+    let mut paths: Vec<_> = requests.iter().map(|(_, path)| path.as_str()).collect();
+    assert_eq!(&paths[..2], ["/parser-async-stop", "/async-deferred.js"]);
+    assert_eq!(paths.pop(), Some("/fresh"));
+    paths[2..].sort_unstable();
+    assert_eq!(&paths[2..], ["/async-held-extra.js", "/async-held.js", "/parser-missing.js"]);
 }
 
 #[test]
@@ -567,11 +603,38 @@ fn parser_async_requests_stay_with_the_document_when_startup_navigation_is_refus
         until(app, |app| !app.is_loading());
         assert_eq!(app.script_navigation_count, 8);
         assert!(app.title().contains("window-complete|"));
-        assert!(app.title().contains("micro-load|error|micro-error|"));
+        assert!(app.title().contains("micro-load|"));
+        assert!(app.title().contains("error|micro-error|"));
+        assert!(app.title().contains("fast|fast-load|micro-fast-load|"));
     }).unwrap();
     let requests = peer.requests.lock().unwrap();
-    let paths: Vec<_> = requests.iter().map(|(_, path)| path.as_str()).collect();
-    assert_eq!(paths, ["/parser-async-refusal", "/async-deferred.js", "/async-held.js", "/parser-missing.js"]);
+    let mut paths: Vec<_> = requests.iter().map(|(_, path)| path.as_str()).collect();
+    assert_eq!(&paths[..2], ["/parser-async-refusal", "/async-deferred.js"]);
+    paths[2..].sort_unstable();
+    assert_eq!(&paths[2..], ["/async-fast.js", "/async-held.js", "/parser-missing.js"]);
+}
+
+#[test]
+fn script_created_ordered_classics_execute_in_order_after_out_of_order_acquisition() {
+    let peer = Peer::new();
+    let mut session = crate::app::session::Session::adopt(
+        Box::new(App::new()), crate::app::session::Limits::default(),
+    ).map_err(|(_, error)| error).unwrap();
+    let window = session.window_ids().next().unwrap();
+    let tab = session.active(window).unwrap().unwrap();
+    session.with_tab(tab, |app| {
+        app.open_address(&peer.url("/ordered-classic"));
+        until(app, |app| app.dynamic_pending == 1 && app.native_page_frame().is_some_and(|frame| frame.title == "Ready|content")
+            && peer.requests.lock().unwrap().iter().filter(|(_, path)| path.starts_with("/ordered-") && path.ends_with(".js")).count() == 2);
+        assert!(app.is_loading());
+        peer.release();
+        until(app, |app| !app.is_loading());
+        app.test_page_read(|doc, _, page| {
+            let page = page.unwrap();
+            assert_eq!(page.error_count(), 0, "{}", page.report());
+            assert_eq!(doc.title, "Ready|content|first|second|window");
+        });
+    }).unwrap();
 }
 
 #[test]
