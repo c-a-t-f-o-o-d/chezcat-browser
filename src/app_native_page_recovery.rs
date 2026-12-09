@@ -163,8 +163,13 @@ mod tests {
     }
 
     fn install_committed_page(app: &mut App) -> Location {
-        app.scripts_enabled = true;
         let base = crate::navigation::address("https://recovery.example.test/page", &Location::home()).unwrap();
+        install_committed_page_at(app, &base);
+        base
+    }
+
+    fn install_committed_page_at(app: &mut App, base: &Location) {
+        app.scripts_enabled = true;
         let mut loaded = crate::loader::local_with_scripts(&Location::home(), true).unwrap();
         let html = "<!doctype html><title>Committed</title><body>Original document";
         loaded.document = crate::html::parse_loaded_document_with_scripting(html, true, &|| Ok(())).unwrap();
@@ -175,7 +180,59 @@ mod tests {
         loaded.base = base.clone();
         assert!(app.finish_navigation(NavigationKind::New, loaded, false));
         app.test_wait_for_native_page();
-        base
+    }
+
+    #[test]
+    fn author_fragment_uses_committed_history_without_a_new_frame() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = crate::navigation::address(&format!("http://{}/page", listener.local_addr().unwrap()), &Location::home()).unwrap();
+        let renamed = crate::navigation::resolve("/renamed", &base).unwrap();
+        for same_document in [true, false] {
+            let mut session = Session::adopt(Box::new(App::new()), Limits::default()).map_err(|(_, e)| e).unwrap();
+            let window = session.window_ids().next().unwrap();
+            session.with_active(window, |app| {
+                install_committed_page_at(app, &base);
+                let owner = app.native_page_origin().unwrap();
+                let initial_controls = app.history_controls();
+                let script = if same_document {
+                    "addEventListener('hashchange',()=>document.title='Hash changed');history.replaceState(17,'','/renamed');location.hash='target';"
+                } else {
+                    "history.replaceState(17,'','/renamed');location.assign('/page#target');"
+                };
+                let evaluate = app.try_native_page_command(Command::Inspector(owner, InspectorCommand::Evaluate(script.into())))
+                    .map_err(|(reason, _)| reason).unwrap();
+                assert!(matches!(receive(app, evaluate).completion, Completion::Inspector { evaluated: true, available: true }));
+                let unpublished = app.native_page.worker.as_ref().unwrap().take_presentation().unwrap();
+                assert_eq!(unpublished.ticket, evaluate);
+                assert_eq!(app.location, base);
+                assert_eq!(app.history_controls(), initial_controls);
+
+                app.collect_native_page_effects();
+                if same_document {
+                    app.test_wait_for_native_page();
+                    let target = crate::navigation::resolve("#target", &renamed).unwrap();
+                    assert!(app.pending.is_none());
+                    assert_eq!(app.native_page_origin(), Some(owner));
+                    assert_eq!(app.location, target);
+                    assert_eq!(app.address.text(), target.display());
+                    assert_eq!(app.history_controls().index(), initial_controls.index() + 1);
+                    assert_eq!(app.test_page_read(|document, _, _| document.title.clone()), "Hash changed");
+                } else {
+                    let deadline = Instant::now() + Duration::from_secs(12);
+                    while app.pending.is_none() {
+                        app.poll_native_page();
+                        assert!(Instant::now() < deadline, "The cross-document request was not started: {}", app.status);
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    let pending = app.pending.as_ref().unwrap();
+                    assert!(!pending.committed);
+                    assert_eq!(pending.location, crate::navigation::resolve("#target", &base).unwrap());
+                    assert_eq!(app.location, renamed);
+                    assert_eq!(app.native_page_origin(), Some(owner));
+                    app.stop_loading();
+                }
+            }).unwrap();
+        }
     }
 
     #[test]
@@ -271,7 +328,7 @@ mod tests {
             ))).map_err(|(reason, _)| reason).unwrap();
             assert!(matches!(receive(app, evaluate).completion, Completion::Inspector { evaluated: true, available: true }));
             let collect = app.try_native_page_command(Command::CollectRequests(origin)).map_err(|(reason, _)| reason).unwrap();
-            let Completion::Requests(Some(batch)) = receive(app, collect).completion else { panic!("No lease") };
+            let Completion::Requests(Some(batch), _) = receive(app, collect).completion else { panic!("No lease") };
             let request = batch.scripts[0].clone();
 
             let mut observations = Vec::new();
@@ -317,7 +374,7 @@ mod tests {
             ))).map_err(|(reason, _)| reason).unwrap();
             assert!(matches!(receive(app, evaluate).completion, Completion::Inspector { evaluated: true, available: true }));
             let collect = app.try_native_page_command(Command::CollectRequests(source)).map_err(|(reason, _)| reason).unwrap();
-            let Completion::Requests(Some(original)) = receive(app, collect).completion else { panic!("No lease") };
+            let Completion::Requests(Some(original), _) = receive(app, collect).completion else { panic!("No lease") };
             assert_eq!(original.scripts.len(), 1);
             assert_eq!(original.history_delta, Some(-1));
             assert!(original.more_history);

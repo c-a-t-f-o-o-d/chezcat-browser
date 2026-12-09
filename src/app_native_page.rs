@@ -461,7 +461,8 @@ impl App {
             }
             Ok(Some(event)) => {
                 changed = true;
-                if self.native_page.collection == Some(event.ticket) { self.native_page.collection = None; }
+                let collected = self.native_page.collection == Some(event.ticket);
+                if collected { self.native_page.collection = None; }
                 if self.native_page.timer == Some(event.ticket) { self.native_page.timer = None; }
                 if self.native_page.visibility == Some(event.ticket) { self.native_page.visibility = None; }
                 let script_history = self.native_page.script_history == Some(ScriptHistoryWork::InFlight(event.ticket));
@@ -502,13 +503,14 @@ impl App {
                         self.inspector_command_finished(evaluated, available);
                         if evaluated && available { self.native_page.requests = true; }
                     }
-                    Completion::Requests(Some(requests)) => {
+                    Completion::Requests(Some(requests), history) if collected && owner.document == self.script_epoch
+                        && self.native_page_origin() == Some(owner) && !self.native_page.stopped => {
+                        if let Some(history) = history { self.observe_worker_history(owner, history); }
                         if self.script_jobs_paused() || self.native_navigation_pending() {
                             // A replacement can fail. Keep the old document's leased requests
                             // until its ownership is either restored or definitively retired.
                             self.native_page.paused_requests = Some((owner, requests));
-                        } else if owner.document == self.script_epoch && self.native_page_origin() == Some(owner)
-                            && !self.native_page.stopped {
+                        } else {
                             self.apply_browser_requests(requests);
                         }
                     }

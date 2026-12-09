@@ -129,7 +129,7 @@ impl Completion {
             HistoryTraversed(_) => "recv Traverse", HistoryFragment(_) => "recv Fragment",
             NavigationPending(..) => "recv NavigationPending", NavigationAdmitted(_) => "recv NavigationAdmitted",
             NavigationCancelled(..) => "recv NavigationCancelled", NavigationRejected(_) => "recv NavigationRejected",
-            Requests(_) => "recv Requests", Resource(_) => "recv Resource", Media(_) => "recv Media",
+            Requests(..) => "recv Requests", Resource(_) => "recv Resource", Media(_) => "recv Media",
             DynamicScript(_) => "recv DynamicScript", NetworkResult(_) => "recv NetworkResult",
             Keyboard(_) => "recv Keyboard", Inspector { .. } => "recv Inspector",
             NativeInput(_) => "recv NativeInput", PasswordFilled(_) => "recv PasswordFilled", Hover => "recv Hover", Resumed => "recv Resumed",
@@ -206,7 +206,7 @@ pub(crate) enum Completion {
     NavigationAdmitted(Option<crate::session_history::ScrollRestoration>),
     NavigationCancelled(bool, Option<TraversalView>),
     NavigationRejected(String),
-    Requests(Option<crate::scripting::BrowserRequests>),
+    Requests(Option<crate::scripting::BrowserRequests>, Option<HistoryPresentation>),
     Resource(super::page_resource_events::ResourceResult),
     Media(super::media_ui::PageMediaResult),
     DynamicScript(Option<Outcome>),
@@ -1040,7 +1040,14 @@ fn run<C>(
             let cancelled = history.cancel(token);
             Ok(Completion::NavigationCancelled(cancelled, history.presentation(origin).map(|view| view.controls)))
         }
-        Command::CollectRequests(_) => Ok(Completion::Requests(doc.scripting.as_mut().map(Page::take_worker_browser_requests))),
+        Command::CollectRequests(_) => {
+            let requests = doc.scripting.as_mut().map(Page::take_worker_browser_requests);
+            // Author navigation can follow a synchronous history mutation even
+            // when the viewport cannot publish a new frame.
+            let committed = requests.as_ref().filter(|batch| batch.navigation.is_some())
+                .and_then(|_| history.and_then(|owner| owner.presentation(origin)));
+            Ok(Completion::Requests(requests, committed))
+        }
         Command::NetworkResult(_, result) => {
             let outcome = doc.scripting.as_mut().map(|page| page.complete_native_request(&mut doc.document, &mut doc.forms, result));
             Ok(Completion::NetworkResult(outcome))
