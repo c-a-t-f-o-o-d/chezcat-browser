@@ -132,6 +132,35 @@ fn retain_script(scripts:&mut Vec<Script>,payload:&mut usize,script:Script,limit
     *payload+=owned;scripts.push(script);Ok(())
 }
 
+const PARSER_SCRIPT_FAILURE_SLOT: usize = std::mem::size_of::<html::ParserScriptFailure>();
+
+fn script_storage_after_parser_failures(doc: &Document, limit: usize) -> usize {
+    limit.saturating_sub(doc.parser_script_failures.capacity().saturating_mul(PARSER_SCRIPT_FAILURE_SLOT))
+}
+
+fn retain_parser_script_failure(loaded: &mut Loaded, node: usize, script_payload: usize, limit: usize) -> Result<(), String> {
+    let failures = &mut loaded.document.parser_script_failures;
+    let before = failures.capacity();
+    if failures.len() == before {
+        let slot = PARSER_SCRIPT_FAILURE_SLOT;
+        let used = script_payload.saturating_add(loaded.scripts.capacity().saturating_mul(std::mem::size_of::<Script>()))
+            .saturating_add(before.saturating_mul(slot));
+        let available = limit.saturating_sub(used);
+        let growth = before.max(1).min(available / slot);
+        let next_capacity = before.checked_add(growth).filter(|_| growth > 0)
+            .ok_or("Parser script result storage exhausted.")?;
+        let mut next = Vec::new();
+        next.try_reserve_exact(next_capacity).map_err(|_| "Could not reserve parser script result storage.")?;
+        if next.capacity().saturating_sub(before).saturating_mul(slot) > available {
+            return Err("Allocated parser script results exceed their storage allowance.".into());
+        }
+        next.append(failures);
+        *failures = next;
+    }
+    failures.push(html::ParserScriptFailure { node, before_source: loaded.scripts.len() });
+    Ok(())
+}
+
 pub struct Loaded {
     /// A local desktop navigation retains parser images before document startup.
     pub(crate) assembled_local: bool,
@@ -1374,12 +1403,13 @@ fn load_critical_resources(
         let mut attempted_key = None;
         let mut stylesheet_hops = Vec::new();
         let mut was_reused = false;
+        let mut external_script_attempt = false;
         let trace_address = reference
             .and_then(|target| navigation::resolve(target, &loaded.base).ok())
             .and_then(|location| location.url)
             .map(|url| url.display());
         let mut trace_attempted = false;
-        let result = (|| -> Result<String, String> {
+        let mut result = (|| -> Result<String, String> {
             let script_limit = capacity.source_bytes.min(capacity.retained_source.saturating_sub(script_bytes));
             if kind == "SCRIPT" {
                 if let Some(reason) = &loaded.scripting_blocked {
@@ -1399,7 +1429,8 @@ fn load_critical_resources(
                         .allows_inline(node, csp::nonce(&loaded.document, node), &source)?;
                     check_classic_script_event(&loaded.document, node)?;
                     let bytes=source.len();
-                    retain_script(&mut loaded.scripts,&mut script_payload,Script{node,source,label:label.clone()},capacity.script_storage_bytes)?;
+                    let limit = script_storage_after_parser_failures(&loaded.document, capacity.script_storage_bytes);
+                    retain_script(&mut loaded.scripts,&mut script_payload,Script{node,source,label:label.clone()},limit)?;
                     script_bytes+=bytes;
                     return Ok("queued classic script after document parsing".to_owned());
                 }
@@ -1541,6 +1572,7 @@ fn load_critical_resources(
                     }
                 };
                 let response = if kind == "SCRIPT" {
+                    external_script_attempt = true;
                     let wire_limit = limit.min(remaining);
                     pool.fetch_classic_script(url, wire_limit, wire_limit,
                         origin, mode, same_origin_only, &guard)?
@@ -1612,6 +1644,7 @@ fn load_critical_resources(
                 } else {
                     capacity.source_bytes
                 };
+                external_script_attempt = kind == "SCRIPT";
                 (
                     navigation::read_limited(path, limit)?,
                     String::new(),
@@ -1630,13 +1663,23 @@ fn load_critical_resources(
             } else {
                 let source = decode_script(&bytes, &encoding, script_fallback(&loaded.document, node), script_limit, &|| check_cancel(cancel))?;
                 let bytes=source.len();
-                retain_script(&mut loaded.scripts,&mut script_payload,Script{node,source,label:resolved_name.clone()},capacity.script_storage_bytes)?;
+                let limit = script_storage_after_parser_failures(&loaded.document, capacity.script_storage_bytes);
+                retain_script(&mut loaded.scripts,&mut script_payload,Script{node,source,label:resolved_name.clone()},limit)?;
                 script_bytes+=bytes;
                 Ok(format!(
                     "queued classic script after document parsing: {resolved_name}"
                 ))
             }
         })();
+        if external_script_attempt && loaded.document.nodes[node].namespace == html::Namespace::Html {
+            if let Err(reason) = &mut result {
+                check_cancel(cancel)?;
+                if let Err(error) = retain_parser_script_failure(loaded, node, script_payload, capacity.script_storage_bytes) {
+                    reason.push(' ');
+                    reason.push_str(&error);
+                }
+            }
+        }
         if !trace_attempted && !was_reused {
             if let (Some(address), Err(error)) = (&trace_address, &result) {
                 pool.network_trace().blocked(address, kind, error);
@@ -3155,6 +3198,24 @@ mod tests {
         assert_eq!(loaded.scripts.len(), 141);
         assert_eq!(loaded.scripts[0].source, source);
         assert_eq!(loaded.skipped, 0, "{:?}", loaded.events);
+    }
+
+    #[test]
+    fn classic_script_result_storage_refusal_keeps_the_resource_diagnostic_bound() {
+        let folder = Folder::new();
+        folder.file("external.js", "42;");
+        let page = folder.page(&"<script src=external.js></script>".repeat(160));
+        let mut capacity = crate::javascript::limits::BROWSER_CAPACITIES;
+        capacity.source_bytes = 1;
+        capacity.script_storage_bytes = 2 * PARSER_SCRIPT_FAILURE_SLOT;
+        let loaded = local_with_options(&page, LoadOptions {
+            script_capacity: capacity, ..LoadOptions::default()
+        }).unwrap();
+        assert_eq!(loaded.document.parser_script_failures.len(), 2);
+        assert!(loaded.scripts.is_empty());
+        assert_eq!(loaded.skipped, 160);
+        assert_eq!(loaded.events.iter().filter(|event| event.starts_with("SCRIPT ")).count(), 128);
+        assert!(loaded.events.iter().any(|event| event.contains("Parser script result storage exhausted.")));
     }
 
     #[test]

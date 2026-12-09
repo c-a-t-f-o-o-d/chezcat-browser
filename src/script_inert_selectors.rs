@@ -317,6 +317,7 @@ impl Bridge<'_> {
             scripting_enabled: false,
             nonce_unsafe_nodes: HashSet::new(),
             withheld_inline_styles: HashSet::new(),
+            parser_script_failures: Vec::new(),
             native_focus: crate::html::NativeNode::default(),
             native_hover: crate::html::NativeNode::default(),
         };

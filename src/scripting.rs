@@ -547,6 +547,12 @@ enum LoadEvent {
     PageShow,
 }
 
+enum StartupStep {
+    Classic { index: usize, notify_load: bool },
+    ExternalError(usize),
+    Interactive,
+}
+
 struct State {
     background_pending: bool,
     background_tracking: bool,
@@ -2014,19 +2020,13 @@ impl Page {
         let mut startup_host = 0usize;
         // Capture the loader-admitted order before any script can change the
         // DOM attributes of a later source.
-        let deferred = match self.deferred_startup_indices(doc, sources) {
-            Ok(indices) => indices,
+        let sequence = match self.startup_sequence(doc, sources) {
+            Ok(sequence) => sequence,
             Err(error) => {
                 self.state.error("JavaScript startup", &error);
                 return Outcome { errors: self.state.errors, ..Outcome::default() };
             }
         };
-        let mut remaining_deferred = deferred.iter().copied().peekable();
-        let ordinary = sources.iter().enumerate().filter_map(|(index, source)| {
-            if remaining_deferred.next_if_eq(&index).is_some() { None } else { Some(source) }
-        });
-        let after_parse = deferred.iter().map(|&index| &sources[index]);
-        let sequence = ordinary.map(Some).chain([None]).chain(after_parse.map(Some));
         for step in sequence {
             if self.execution_interrupted() {
                 return Outcome::default();
@@ -2060,12 +2060,19 @@ impl Page {
             if let Some(geometry) = &mut self.state.geometry {
                 geometry.set_execution_deadline(deadline);
             }
-            // Readiness listeners and their reactions share the allowance
-            // with the classic scripts on both sides of the transition.
-            if let Some(source) = step {
-                self.run_classic_script(doc, forms, source, None);
-            } else {
-                self.update_readiness(doc, forms, "interactive");
+            // Result and readiness listeners share the startup allowance.
+            match step {
+                StartupStep::Classic { index, notify_load } => {
+                    let source = &sources[index];
+                    self.run_classic_script(doc, forms, source, None);
+                    if notify_load && !self.execution_interrupted() {
+                        self.dispatch_to(doc, forms, node_handle(source.node), "load", false, false);
+                    }
+                }
+                StartupStep::ExternalError(node) => {
+                    self.dispatch_to(doc, forms, node_handle(node), "error", false, false);
+                }
+                StartupStep::Interactive => self.update_readiness(doc, forms, "interactive"),
             }
             let (steps, copies, regexp) = self.runtime.job_usage();
             startup_steps = startup_steps.saturating_add(steps);
@@ -2105,25 +2112,42 @@ impl Page {
         self.state.execution_interrupt.as_ref().is_some_and(|signal| signal.is_cancelled())
     }
 
-    fn deferred_startup_indices(&mut self, doc: &Document, sources: &[Script]) -> Result<Vec<usize>, String> {
-        self.state.work(sources.len())?;
-        let deferred = |source: &Script| {
-            tag(doc, source.node) == "script"
-                && doc.attr(source.node, "src").is_some()
-                && doc.attr(source.node, "defer").is_some()
-                && doc.attr(source.node, "async").is_none()
+    fn startup_sequence(&mut self, doc: &mut Document, sources: &[Script]) -> Result<Vec<StartupStep>, String> {
+        let failures = std::mem::take(&mut doc.parser_script_failures);
+        let count = sources.len().checked_add(failures.len()).and_then(|count| count.checked_add(1))
+            .ok_or("Classic startup sequence size overflow.")?;
+        let bytes = count.checked_mul(std::mem::size_of::<StartupStep>())
+            .ok_or("Classic startup sequence backing overflow.")?;
+        self.state.work(count.saturating_mul(2))?;
+        self.state.copies(bytes)?;
+        let mut sequence = Vec::new();
+        sequence.try_reserve_exact(count).map_err(|_| "Could not reserve the classic startup sequence.")?;
+        let deferred = |node| {
+            tag(doc, node) == "script"
+                && doc.attr(node, "src").is_some()
+                && doc.attr(node, "defer").is_some()
+                && doc.attr(node, "async").is_none()
         };
-        let count = sources.iter().filter(|source| deferred(source)).count();
-        let mut indices = Vec::new();
-        if count != 0 {
-            self.state.work(sources.len())?;
-            let bytes = count.checked_mul(std::mem::size_of::<usize>())
-                .ok_or("Deferred script sequence size overflow.")?;
-            self.state.copies(bytes)?;
-            indices.try_reserve_exact(count).map_err(|_| "Could not reserve the deferred script sequence.")?;
-            indices.extend(sources.iter().enumerate().filter(|(_, source)| deferred(source)).map(|(index, _)| index));
+        for after_parse in [false, true] {
+            let mut pending = failures.iter().peekable();
+            for index in 0..=sources.len() {
+                while let Some(failure) = pending.next_if(|failure| failure.before_source == index) {
+                    if deferred(failure.node) == after_parse {
+                        sequence.push(StartupStep::ExternalError(failure.node));
+                    }
+                }
+                if let Some(source) = sources.get(index).filter(|source| deferred(source.node) == after_parse) {
+                    let node = source.node;
+                    let notify_load = doc.nodes.get(node).is_some_and(|node| node.namespace == crate::html::Namespace::Html)
+                        && tag(doc, node) == "script" && doc.attr(node, "src").is_some();
+                    sequence.push(StartupStep::Classic { index, notify_load });
+                }
+            }
+            if !after_parse {
+                sequence.push(StartupStep::Interactive);
+            }
         }
-        Ok(indices)
+        Ok(sequence)
     }
 
     fn update_readiness(&mut self, doc: &mut Document, forms: &mut Forms, ready: &'static str) {
