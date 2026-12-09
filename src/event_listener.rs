@@ -17,8 +17,53 @@ impl Runtime {
         for value in args {
             self.pin_exported_value(value);
         }
+        let main_listener = self.event_listener_in_main_window(&callback);
         let result = self.call_event_listener(callback, args, current_target, host);
+        if let Err(fault) = &result {
+            if fault.exception.is_some() {
+                match self.event_listener_error_should_log(fault, main_listener, host) {
+                    Ok(false) => {
+                        self.complete_invocation(&result, host);
+                        return Ok(Value::Undefined);
+                    }
+                    Ok(true) if self.event_listener_error_is_muted(fault) => {
+                        self.complete_invocation(&result, host);
+                        return Err("Script error.".into());
+                    }
+                    Ok(true) => {}
+                    Err(fatal) => return self.finish_invocation(Err(fatal), host),
+                }
+            }
+        }
         self.finish_invocation(result, host)
+    }
+
+    pub(super) fn event_listener_in_main_window(&self, callback: &Value) -> bool {
+        self.browser_global.is_some()
+            && self.active_realm.is_none()
+            && match callback {
+                Value::Function(index) => self.function_realms.get(*index) == Some(&None),
+                Value::Object(id) => self.objects.get(*id).is_some_and(|object| object.realm.is_none()),
+                _ => false,
+            }
+    }
+
+    pub(super) fn event_listener_error_should_log(
+        &mut self, fault: &Fault, main_listener: bool, host: &mut dyn Host,
+    ) -> Result<bool, Fault> {
+        let visibility = fault.classic_visibility.unwrap_or(ClassicErrorVisibility::DiagnosticOnly);
+        if main_listener && visibility != ClassicErrorVisibility::DiagnosticOnly
+            && !self.reporting_main_script_error
+        {
+            self.report_classic_exception(fault, visibility, host)
+        } else {
+            Ok(true)
+        }
+    }
+
+    pub(super) fn event_listener_error_is_muted(&self, fault: &Fault) -> bool {
+        fault.classic_visibility == Some(ClassicErrorVisibility::Muted)
+            || self.active_classic_source == Some(ClassicErrorVisibility::Muted)
     }
 
     /// Synchronous dispatchEvent uses this operation within its current job.
