@@ -209,6 +209,7 @@ impl Page {
 
     pub fn clear_host_requests(&mut self) {
         self.state.xhr.cancel();
+        self.runtime.clear_rejection_notifications();
         self.clear_message_tasks();
         self.clear_history_tasks();
         self.clear_history_traversals();

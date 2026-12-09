@@ -814,6 +814,13 @@ impl Bridge<'_> {
         let promise = super::promise_rejection_object(event_dictionary_member(fields, "promise"))
             .map_err(|(_, message)| message)?;
         let reason = event_dictionary_member(fields, "reason").unwrap_or(&Value::Undefined);
+        self.create_promise_rejection_event(owner, args, fields, promise, reason)
+    }
+
+    fn create_promise_rejection_event(
+        &mut self, owner: u32, args: &[Value], fields: Option<&[(&str, Value)]>,
+        promise: &Value, reason: &Value,
+    ) -> Result<Value, String> {
         if reason.bytes() > self.state.limits.host.string_bytes {
             return Err("PromiseRejectionEvent reason exceeds the host value allowance.".into());
         }
@@ -838,6 +845,22 @@ impl Bridge<'_> {
         let index = self.created_event_index(handle).unwrap();
         self.state.created_events[index].data = UiRecord::PromiseRejection(data);
         Ok(result)
+    }
+
+    pub(super) fn begin_main_window_rejection_event(
+        &mut self, name: &'static str, cancelable: bool, promise: usize, reason: &Value,
+    ) -> Result<Option<usize>, String> {
+        if !self.state.enabled || !self.doc.scripting_enabled || self.state.retiring {
+            return Ok(None);
+        }
+        let args = [Value::String(name.into())];
+        let fields = [("cancelable", Value::Bool(cancelable))];
+        let Value::Host(event) = self.create_promise_rejection_event(
+            WINDOW, &args, Some(&fields), &Value::Object(promise), reason,
+        )? else {
+            return Err("Could not construct the native Promise rejection event.".into());
+        };
+        self.begin_trusted_window_event(event, false).map(Some)
     }
 
     pub(super) fn promise_rejection_event_receiver(&self, object: u32) -> bool {

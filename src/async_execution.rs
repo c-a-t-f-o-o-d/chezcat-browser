@@ -427,6 +427,7 @@ impl Runtime {
         mut frame: Box<Activation>,
         value: Value,
         reject: bool,
+        muted: bool,
         host: &mut dyn Host,
     ) -> Result<(), Fault> {
         self.step()?;
@@ -452,7 +453,7 @@ impl Runtime {
         frame.classic_visibility = self.active_classic_source.unwrap_or(frame.classic_visibility);
         self.call_depth += 1;
         self.transient_roots.owned_call_depth += 1;
-        let result = self.drive_await_body(frame, Some((value, reject)), host);
+        let result = self.drive_await_body(frame, Some((value, reject, muted)), host);
         self.transient_roots.owned_call_depth -= 1;
         self.call_depth -= 1;
         self.strict = previous_strict;
@@ -519,7 +520,7 @@ impl Runtime {
     fn drive_await_body(
         &mut self,
         frame: Box<Activation>,
-        resumed: Option<(Value, bool)>,
+        resumed: Option<(Value, bool, bool)>,
         host: &mut dyn Host,
     ) -> Result<(), Fault> {
         self.check_await_storage(frame.retained_bytes(), self.value_bytes)?;
@@ -534,7 +535,7 @@ impl Runtime {
     fn drive_active_await_body(
         &mut self,
         mut frame: Box<Activation>,
-        mut resumed: Option<(Value, bool)>,
+        mut resumed: Option<(Value, bool, bool)>,
         host: &mut dyn Host,
     ) -> Result<(), Fault> {
         loop {
@@ -611,16 +612,16 @@ impl Runtime {
     fn await_instruction(
         &mut self,
         frame: &mut Activation,
-        resumed: Option<(Value, bool)>,
+        resumed: Option<(Value, bool, bool)>,
         host: &mut dyn Host,
     ) -> Result<Progress, Fault> {
         self.step()?;
         let marker = self.publish_await_activation(frame)?;
         let result = (|| {
-            if let Some((value, reject)) = resumed {
+            if let Some((value, reject, muted)) = resumed {
                 self.push_transient_value(&value)?;
                 if let Some(wait) = frame.iterator_wait.take() {
-                    return self.resume_iterator_wait(frame, wait, value, reject, host);
+                    return self.resume_iterator_wait(frame, wait, value, reject, muted, host);
                 }
                 let PendingAwait {
                     statement, action, call, argument_call, method, followup_call, member_key, chain, literal, negations, assignment,
@@ -630,7 +631,7 @@ impl Runtime {
                     .ok_or_else(|| Fault::new("Async activation has no pending await."))?;
                 let result = if reject {
                     self.work(value.bytes())?;
-                    Err(Fault::thrown(value))
+                    Err(super::promises::rejection_fault(value, muted))
                 } else {
                     (|| {
                         let value = if let Some(call) = call {
@@ -1475,12 +1476,12 @@ impl Runtime {
     }
 
     fn resume_iterator_wait(
-        &mut self, frame: &mut Activation, wait: IteratorWait, value: Value, rejected: bool, host: &mut dyn Host,
+        &mut self, frame: &mut Activation, wait: IteratorWait, value: Value, rejected: bool, muted: bool, host: &mut dyn Host,
     ) -> Result<Progress, Fault> {
         match wait {
             IteratorWait::Next(statement) => {
                 let next = (|| {
-                    if rejected { return Err(Fault::thrown(value)); }
+                    if rejected { return Err(super::promises::rejection_fault(value, muted)); }
                     let Some(ExitScope::ForOf(iterator)) = frame.exit_scopes.last_mut() else {
                         return Err(Fault::new("No iterator for the resumed step."));
                     };
@@ -1498,7 +1499,7 @@ impl Runtime {
                 if let FinallyCompletion::Throw(error) = *completion {
                     return Err(error);
                 }
-                if rejected { return Err(Fault::thrown(value)); }
+                if rejected { return Err(super::promises::rejection_fault(value, muted)); }
                 if !matches!(value, Value::Object(_) | Value::Function(_) | Value::Host(_)) {
                     return Err(Fault::exception("TypeError", "Async iterator return must resolve to an object."));
                 }

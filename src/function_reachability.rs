@@ -334,7 +334,7 @@ impl Runtime {
     // Raw public Value IDs can be retained by an embedder after a call returns.
     // Pins are permanent until document/runtime teardown. ID-only sets are bounded
     // by the existing object/function arenas and never copy script payloads.
-    pub(super) fn pin_exported_value(&mut self, value: &Value) {
+    pub(crate) fn pin_exported_value(&mut self, value: &Value) {
         match value {
             Value::Function(id) if self.function_is_occupied(*id) => { self.exported_function_roots.insert(*id); }
             Value::Object(id) if *id < self.objects.len() => { self.exported_object_roots.insert(*id); }

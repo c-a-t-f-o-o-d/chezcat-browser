@@ -162,6 +162,11 @@ impl Runtime {
 
     #[inline(never)]
     pub(super) fn record_caught_error(&mut self, fault: &Fault, stage: &str) {
+        if self.active_classic_source == Some(super::ClassicErrorVisibility::Muted)
+            || fault.classic_visibility == Some(super::ClassicErrorVisibility::Muted)
+        {
+            return;
+        }
         let Some(exception) = &fault.exception else { return; };
         let native = match &**exception {
             Exception::Error(_) => true,
