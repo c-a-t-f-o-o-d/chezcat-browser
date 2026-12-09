@@ -528,7 +528,6 @@ impl PageWorkers {
                         // Close consumes the old command generation. Its terminal
                         // job runs once on the owning thread with fresh bounded
                         // work and without an App to collect requests or paint.
-                        page.set_execution_interrupt(ExecutionInterrupt::new());
                         page.retire_closed_document(&mut doc.document, &mut doc.forms);
                     }
                 }
@@ -827,13 +826,11 @@ fn commit_history_location(
 
 fn retire_replaced_document(
     (_, doc): &mut (u64, PageDocument),
-    signal: &ExecutionInterrupt,
     mode: crate::session_history::ScrollRestoration,
 ) -> crate::session_history::ScrollRestoration {
     doc.scripting.as_mut().map_or(mode, |page| {
         // This terminal turn addresses the outgoing realm after its ordinary
         // generation has been retired. It never collects its browser effects.
-        page.set_execution_interrupt(signal.clone());
         page.begin_document_retirement(&mut doc.document, &mut doc.forms, mode)
     })
 }
@@ -856,7 +853,7 @@ fn run<C>(
             }
             let Some(history) = history else { return Ok(Completion::NavigationRejected("This tab has no worker-owned session history.".into())); };
             let committed = match history.commit(pending, origin, &location, &request, redirected, prior_scroll, |mode| {
-                retire_replaced_document(live.as_mut().unwrap(), signal, mode)
+                retire_replaced_document(live.as_mut().unwrap(), mode)
             }) {
                 Ok(committed) => committed,
                 Err(error) => return Ok(Completion::NavigationRejected(error)),
@@ -880,7 +877,7 @@ fn run<C>(
                 return Ok(Completion::NavigationRejected("This tab has no worker-owned session history.".into()));
             };
             let committed = match history.commit(next.pending, origin, &next.location, &next.request, next.redirected, next.prior_scroll, |mode| {
-                retire_replaced_document(live.as_mut().unwrap(), signal, mode)
+                retire_replaced_document(live.as_mut().unwrap(), mode)
             }) {
                 Ok(committed) => committed,
                 Err(error) => return Ok(Completion::NavigationRejected(error)),

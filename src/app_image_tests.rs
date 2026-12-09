@@ -1078,6 +1078,9 @@ fn history_closing_tabs_and_windows_retires_only_the_removed_document() {
         if !native {
             app.navigate_location(location.clone(), false);
             wait(&mut app, displayed);
+            let cancelled = crate::javascript::ExecutionInterrupt::new();
+            cancelled.cancel();
+            app.scripting.as_mut().unwrap().set_execution_interrupt(cancelled);
         }
         let cookies = app.cookies.clone();
         let mut session = Session::adopt(Box::new(app), Limits::default()).map_err(|(_, err)| err).unwrap();

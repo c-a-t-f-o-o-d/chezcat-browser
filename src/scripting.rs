@@ -2107,6 +2107,9 @@ impl Page {
         if self.state.retiring {
             return self.state.retirement_scroll_mode.unwrap_or(mode);
         }
+        // The terminal sequence belongs to the outgoing document. Closing the
+        // tab or stopping the successor cannot cancel it after admission.
+        self.set_execution_interrupt(crate::javascript::ExecutionInterrupt::new());
         self.state.retiring = true;
         // Keep the old entry active throughout the callbacks. A scroll mode
         // assignment joins the prepared history commit after the old turn.
