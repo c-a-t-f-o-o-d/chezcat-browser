@@ -641,6 +641,7 @@ struct State {
     executed: usize,
     enabled: bool,
     ready: &'static str,
+    startup_complete: bool,
     current_script: Option<usize>,
     // readyState becomes complete BEFORE the load callbacks/checkpoints.
     document_complete: bool,
@@ -750,6 +751,7 @@ impl State {
             executed: 0,
             enabled: false,
             ready: "loading",
+            startup_complete: false,
             current_script: None,
             background_pending: false,
             background_tracking: false,
@@ -1885,7 +1887,6 @@ impl Page {
             self.state.error("Stylesheet source ownership", &error);
             return Outcome { errors: 1, ..Outcome::default() };
         }
-        self.state.ready = "interactive";
         self.state.node_limit = doc.nodes.len().saturating_add(self.state.limits.host.extra_nodes);
         if let Err(error) = self.state.work(doc.nodes.len()) {
             self.state.error("JavaScript startup", &error);
@@ -1990,7 +1991,25 @@ impl Page {
         let mut startup_copy = 0usize;
         let mut startup_regexp = 0usize;
         let mut startup_host = 0usize;
-        for source in sources {
+        // Capture the loader-admitted order before any script can change the
+        // DOM attributes of a later source.
+        let deferred = match self.deferred_startup_indices(doc, sources) {
+            Ok(indices) => indices,
+            Err(error) => {
+                self.state.error("JavaScript startup", &error);
+                return Outcome { errors: self.state.errors, ..Outcome::default() };
+            }
+        };
+        let mut remaining_deferred = deferred.iter().copied().peekable();
+        let ordinary = sources.iter().enumerate().filter_map(|(index, source)| {
+            if remaining_deferred.next_if_eq(&index).is_some() { None } else { Some(source) }
+        });
+        let after_parse = deferred.iter().map(|&index| &sources[index]);
+        let sequence = ordinary.map(Some).chain([None]).chain(after_parse.map(Some));
+        for step in sequence {
+            if self.startup_interrupted() {
+                return Outcome::default();
+            }
             if startup_steps >= self.state.limits.startup_steps
                 || startup_copy >= self.state.limits.startup_copy
                 || startup_regexp >= self.state.limits.startup_regexp
@@ -2000,9 +2019,8 @@ impl Page {
                 self.state.error("JavaScript startup", "Aggregate startup work/time limit reached; remaining classic scripts were skipped.");
                 break;
             }
-            // Each classic script is an independent execution job. An earlier
-            // exception or exhausted allowance must not poison the next one.
-            // Retained AST/object/binding caps still cover the entire realm.
+            // Each startup entry has its own job within the shared allowance.
+            // A failed entry cannot poison the next job or reset realm caps.
             self.begin_job();
             let remaining_copy = self.state.limits.startup_copy - startup_copy;
             let runtime_copy = (remaining_copy / 2).min(self.state.limits.copy_bytes);
@@ -2021,9 +2039,13 @@ impl Page {
             if let Some(geometry) = &mut self.state.geometry {
                 geometry.set_execution_deadline(deadline);
             }
-            // Reactions run before the next classic script and consume this
-            // script's allowance, including the aggregate startup budget.
-            self.run_classic_script(doc, forms, source, None);
+            // Readiness listeners and their reactions share the allowance
+            // with the classic scripts on both sides of the transition.
+            if let Some(source) = step {
+                self.run_classic_script(doc, forms, source, None);
+            } else {
+                self.update_readiness(doc, forms, "interactive");
+            }
             let (steps, copies, regexp) = self.runtime.job_usage();
             startup_steps = startup_steps.saturating_add(steps);
             startup_copy = startup_copy
@@ -2032,8 +2054,19 @@ impl Page {
             startup_regexp = startup_regexp.saturating_add(regexp);
             startup_host = startup_host.saturating_add(host_work - self.state.host_work);
         }
+        if self.startup_interrupted() {
+            return Outcome::default();
+        }
+        if self.state.ready == "loading" {
+            // Startup hit its hard budget before the readiness notification.
+            self.state.ready = "interactive";
+        }
         self.begin_job();
         self.dispatch_to(doc, forms, DOCUMENT, "DOMContentLoaded", false, true);
+        if self.startup_interrupted() {
+            return Outcome::default();
+        }
+        self.state.startup_complete = true;
         let loaded = if defer_load {
             Outcome::default()
         } else {
@@ -2045,6 +2078,36 @@ impl Page {
             layout_changed: changed,
             errors: self.state.errors,
         }
+    }
+
+    fn startup_interrupted(&self) -> bool {
+        self.state.execution_interrupt.as_ref().is_some_and(|signal| signal.is_cancelled())
+    }
+
+    fn deferred_startup_indices(&mut self, doc: &Document, sources: &[Script]) -> Result<Vec<usize>, String> {
+        self.state.work(sources.len())?;
+        let deferred = |source: &Script| {
+            tag(doc, source.node) == "script"
+                && doc.attr(source.node, "src").is_some()
+                && doc.attr(source.node, "defer").is_some()
+                && doc.attr(source.node, "async").is_none()
+        };
+        let count = sources.iter().filter(|source| deferred(source)).count();
+        let mut indices = Vec::new();
+        if count != 0 {
+            self.state.work(sources.len())?;
+            let bytes = count.checked_mul(std::mem::size_of::<usize>())
+                .ok_or("Deferred script sequence size overflow.")?;
+            self.state.copies(bytes)?;
+            indices.try_reserve_exact(count).map_err(|_| "Could not reserve the deferred script sequence.")?;
+            indices.extend(sources.iter().enumerate().filter(|(_, source)| deferred(source)).map(|(index, _)| index));
+        }
+        Ok(indices)
+    }
+
+    fn update_readiness(&mut self, doc: &mut Document, forms: &mut Forms, ready: &'static str) {
+        self.state.ready = ready;
+        self.dispatch_to(doc, forms, DOCUMENT, "readystatechange", false, false);
     }
 
     pub(crate) fn set_background_pending(&mut self, pending: bool) {
@@ -2073,7 +2136,9 @@ impl Page {
     /// The later resource-completion task fires load at most once. Stopping or
     /// replacing a load does not call this method for the abandoned document.
     pub fn finish_loading(&mut self, doc: &mut Document, forms: &mut Forms) -> Outcome {
-        if !self.state.enabled || !doc.scripting_enabled || self.state.ready != "interactive" || self.state.retiring {
+        if !self.state.enabled || !doc.scripting_enabled || !self.state.startup_complete
+            || self.state.ready != "interactive" || self.state.retiring
+        {
             return Outcome::default();
         }
         self.state.dynamic.load_ready = true;
@@ -2084,8 +2149,7 @@ impl Page {
         }
         self.begin_job();
         let before = self.state.errors;
-        self.state.ready = "complete";
-        self.dispatch_to(doc, forms, DOCUMENT, "readystatechange", false, false);
+        self.update_readiness(doc, forms, "complete");
         let (_, load_completed) = self.dispatch_composed_status(
             doc, forms, WINDOW, "load", false, false, false, None, None, None,
         );
@@ -9925,6 +9989,35 @@ mod background_style_tests;
 mod tests {
     use super::*;
     use crate::html;
+
+    #[test]
+    fn readiness_load_refuses_incomplete_startup_on_a_fresh_turn() {
+        use crate::javascript::ExecutionInterrupt;
+        use std::sync::{Arc, atomic::{AtomicU64, Ordering}};
+
+        let mut doc = html::parse("<title>Waiting</title>");
+        doc.scripting_enabled = true;
+        let mut forms = Forms::new(&doc);
+        let mut page = Page::default();
+        let lifetime = ExecutionInterrupt::new();
+        let interrupted = Arc::new(AtomicU64::new(0));
+        let startup = lifetime.for_turn(&interrupted, 1);
+        page.set_execution_interrupt(startup.clone());
+
+        // Stage startup at the interactive boundary, before deferred scripts and DCL.
+        page.state.enabled = true;
+        page.state.ready = "interactive";
+        interrupted.store(1, Ordering::Release);
+        let finish = lifetime.for_turn(&interrupted, 2);
+        assert!(startup.is_cancelled());
+        assert!(!finish.is_cancelled());
+        page.set_execution_interrupt(finish);
+        page.finish_loading(&mut doc, &mut forms);
+        assert_eq!(page.state.ready, "interactive");
+        assert!(!page.state.document_complete);
+        assert!(!page.state.page_showing);
+        assert!(!page.state.dynamic.load_ready);
+    }
 
     fn setup(source: &str, scripts: &[&str]) -> (Document, Forms, Page, Outcome) {
         setup_at(source, scripts, None)
