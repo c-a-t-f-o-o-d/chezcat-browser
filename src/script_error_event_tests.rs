@@ -170,6 +170,73 @@ if (captures !== 1) throw 'capture did not recover';
 }
 
 #[test]
+fn synchronous_listener_errors_report_in_order_without_canceling_dispatch() {
+    use crate::javascript::ClassicErrorVisibility::{Muted, Report};
+
+    let (mut doc, mut forms, mut page) = fixture();
+    run(&mut doc, &mut forms, &mut page, r#"
+var target = document.getElementById('target'), trace = '', reports = 0;
+var reason = new Error('visible listener failure');
+window.addEventListener('error', function(event) {
+    reports++;
+    if (!event.isTrusted || !event.cancelable || event.currentTarget !== window)
+        throw 'error event shape';
+    if (event.error === reason && event.message === 'Error: visible listener failure') {
+        trace += 'E';
+        target.dispatchEvent(new Event('nested'));
+    } else if (event.error === null && event.message === 'Script error.'
+        && event.filename === '' && event.lineno === 0 && event.colno === 0) {
+        trace += 'R';
+    } else {
+        throw 'unexpected listener exception';
+    }
+    event.preventDefault();
+});
+"#);
+    for (source, visibility) in [
+        (r#"
+target.addEventListener('sample', function() {
+    trace += 'A';
+    throw reason;
+});
+target.addEventListener('nested', function() {
+    trace += 'N';
+    throw 'recursive listener diagnostic';
+});
+"#, Report),
+        (r#"
+var listener = { handleEvent: function(event) {
+    if (this !== listener || event.currentTarget !== target) throw 'incorrect object invocation';
+    trace += 'M';
+    throw new Error('hidden listener detail');
+}};
+target.addEventListener('sample', listener);
+"#, Muted),
+    ] {
+        page.begin_job();
+        page.runtime.execute_owned_classic(
+            source, visibility, None,
+            &mut Bridge { doc: &mut doc, forms: &mut forms, state: &mut page.state },
+        ).unwrap();
+    }
+    let result = page.console_eval(&mut doc, &mut forms, r#"
+target.addEventListener('sample', function(event) {
+    if (event.currentTarget !== target || event.defaultPrevented) throw 'outer dispatch state';
+    trace += 'B';
+});
+var event = new Event('sample', {cancelable: true});
+if (!target.dispatchEvent(event) || event.defaultPrevented || event.currentTarget !== null)
+    throw 'dispatch completion';
+if (reports !== 2) throw 'wrong number of error reports';
+document.title = trace;
+"#);
+    assert_eq!(result.errors, 1, "{}", page.report());
+    assert_eq!(doc.title, "AENMRB", "{}", page.report());
+    assert!(page.report().contains("recursive listener diagnostic"));
+    assert!(!page.report().contains("hidden listener detail"));
+}
+
+#[test]
 fn native_mutation_callback_errors_report_at_the_owning_checkpoint() {
     use crate::javascript::ClassicErrorVisibility::{Muted, Report};
 

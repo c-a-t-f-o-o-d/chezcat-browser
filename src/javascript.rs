@@ -10613,6 +10613,13 @@ impl Runtime {
                     Err(_) if reported_error.is_some() => return self.check_execution_time(),
                     Err(error) => return Err(Fault::new(error)),
                 };
+                let main_listener = self.browser_global.is_some()
+                    && self.active_realm.is_none()
+                    && match &callback.callback {
+                        Value::Function(index) => self.function_realms.get(*index) == Some(&None),
+                        Value::Object(id) => self.objects.get(*id).is_some_and(|object| object.realm.is_none()),
+                        _ => false,
+                    };
                 // This is nested within the author's current job and realm.
                 let result = match host.legacy_window_error_handler(token) {
                     Some(event) => self.call_legacy_window_error_handler(callback, event, reported_error, &mut observed, host),
@@ -10629,7 +10636,9 @@ impl Runtime {
                         Err(fault) if fault.exception.is_some() => host.event_callback_error(token, &fault.display()),
                         Err(fault) => return Err(fault),
                     },
-                    Err(fault) if fault.exception.is_some() => host.event_callback_error(token, &fault.display()),
+                    Err(fault) if fault.exception.is_some() => {
+                        self.report_event_listener_failure(token, fault, main_listener, host)?;
+                    }
                     Err(fault) => return Err(fault),
                 }
             }
@@ -10640,6 +10649,27 @@ impl Runtime {
             host.finish_event_dispatch(token)
         };
         result.map(|()| accepted)
+    }
+
+    #[inline(never)]
+    fn report_event_listener_failure(
+        &mut self, token: usize, fault: Fault, main_listener: bool, host: &mut dyn Host,
+    ) -> Result<(), Fault> {
+        let visibility = fault.classic_visibility.unwrap_or(ClassicErrorVisibility::DiagnosticOnly);
+        if main_listener && visibility != ClassicErrorVisibility::DiagnosticOnly
+            && !self.reporting_main_script_error
+            && !self.report_classic_exception(&fault, visibility, host)?
+        {
+            return Ok(());
+        }
+        if visibility == ClassicErrorVisibility::Muted
+            || self.active_classic_source == Some(ClassicErrorVisibility::Muted)
+        {
+            host.event_callback_error(token, "Script error.");
+        } else {
+            host.event_callback_error(token, &fault.display());
+        }
+        Ok(())
     }
 
     #[inline(never)]
