@@ -19,7 +19,7 @@ pub use bookmark_tree::BookmarkItem;
 
 #[path = "profile_shared.rs"]
 mod shared;
-pub use shared::{Shared, Snapshot, View};
+pub use shared::{Shared, View};
 
 pub fn parse_color(value: &str) -> Result<Option<u32>, String> {
     let value = value.trim();

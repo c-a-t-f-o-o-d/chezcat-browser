@@ -393,7 +393,7 @@ impl App {
 
 #[path="app_session_link.rs"]
 mod link_admission;
-pub(crate) use link_admission::{LinkAdmission,LinkDisposition};
+pub(crate) use link_admission::LinkDisposition;
 
 #[path="app_session_ui.rs"]
 pub(crate) mod window_ui;

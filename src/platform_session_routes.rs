@@ -43,7 +43,7 @@ impl Registry {
             return Err("The native browser window limit was reached.".into());
         }
         let key = NEXT_NATIVE
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |old| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |old| {
                 old.checked_add(1).filter(|key| *key <= isize::MAX as usize)
             })
             .map_err(|_| "Native browser identity exhausted.")?
