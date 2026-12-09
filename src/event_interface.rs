@@ -5,6 +5,32 @@ use super::{Accessors, Fault, Function, Host, Ordinary, PropertyKey, Runtime, Va
 pub(super) const TRUSTED_GETTER_KEY: &str = "\0Event.isTrusted.getter";
 pub(super) const PATH_METHOD: &str = "\0Event.composedPath";
 
+impl Runtime {
+    pub(crate) fn define_page_transition_event_interface(&mut self, window: u32) -> Result<(), String> {
+        let marker = self.inhibit_transient_collection();
+        let result = (|| {
+            let interface = "PageTransitionEvent";
+            let parent = *self.native_constructor_prototypes.get(&(window, "Event"))
+                .ok_or_else(|| Fault::new("PageTransitionEvent requires the canonical Event interface."))?;
+            let Value::Function(base) = *self.objects[parent].properties["constructor"].value.as_value()? else {
+                return Err(Fault::new("Canonical Event constructor is invalid."));
+            };
+            let prototype = self.new_object(None)?;
+            self.objects[prototype].prototype = Some(Ordinary::Object(parent));
+            self.defer_event_constructor(window, prototype, base, interface)?;
+            self.define_host_attribute(prototype, window, "persisted", "\0PageTransitionEvent.get.persisted", None)?;
+            self.store_symbol_property(
+                prototype, self.symbol_to_string_tag.unwrap(), Value::String(interface.into()), Some((false, false, true)),
+            )?;
+            self.native_constructor_prototypes.insert((window, interface), prototype);
+            self.global_attributes.insert(interface.into(), (false, true, true));
+            Ok(())
+        })();
+        self.restore_transient_marker(marker);
+        result.map_err(Fault::display)
+    }
+}
+
 const FIELDS: &[(&str, &str)] = &[
     ("type", "\0Event.get.type"),
     ("target", "\0Event.get.target"),

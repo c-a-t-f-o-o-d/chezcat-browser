@@ -5,7 +5,7 @@ fn fixture()->(Document,Forms,Page){let mut d=crate::html::parse_loaded_document
 #[test]
 fn event_type_units_native_constructors_preserve_code_units_and_detail_identity(){
  let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
-var type='a\ud800\u0000\udfff\ud83d\udc31',detail={actual:true};for(var C of [Event,CustomEvent,UIEvent,MouseEvent,KeyboardEvent,FocusEvent,WheelEvent,AnimationEvent,ProgressEvent,ErrorEvent,SubmitEvent]){var e=new C(type,{});if(e.type!==type||e.type.length!==6||e.type.charCodeAt(1)!==0xd800||e.type.charCodeAt(3)!==0xdfff||e.isTrusted)throw 'exact constructor type';}var custom=new CustomEvent(type,{detail:detail});if(custom.detail!==detail)throw 'detail native identity';var conversions=0,e=new Event({toString:function(){conversions++;return type;}});if(conversions!==1||e.type!==type)throw 'converted raw type';
+var type='a\ud800\u0000\udfff\ud83d\udc31',detail={actual:true};for(var C of [Event,CustomEvent,UIEvent,MouseEvent,KeyboardEvent,FocusEvent,WheelEvent,AnimationEvent,ProgressEvent,ErrorEvent,SubmitEvent,PageTransitionEvent]){var e=new C(type,{});if(e.type!==type||e.type.length!==6||e.type.charCodeAt(1)!==0xd800||e.type.charCodeAt(3)!==0xdfff||e.isTrusted)throw 'exact constructor type';}var custom=new CustomEvent(type,{detail:detail});if(custom.detail!==detail)throw 'detail native identity';var conversions=0,e=new Event({toString:function(){conversions++;return type;}});if(conversions!==1||e.type!==type)throw 'converted raw type';
 "#);assert!(p.state.created_events.iter().all(|e|!e.dispatching));}
 #[test]
 fn event_type_units_legacy_initializers_preserve_native_state_and_conversion(){

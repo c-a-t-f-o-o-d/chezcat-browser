@@ -9,7 +9,7 @@ impl Runtime {
         (self.functions.len(), self.objects.len(), self.bindings, self.transient_registration_is_empty())
     }
 
-    pub(super) fn reserve_deferred_global_orders(&mut self, names: &'static [&'static str]) -> Result<(), Fault> {
+    pub(super) fn reserve_deferred_global_orders(&mut self, names: &[&'static str]) -> Result<(), Fault> {
         let next = self.environment(self.global_environment).next_order;
         let end = next.checked_add(names.len()).ok_or_else(|| Fault::new("Deferred global creation order overflow."))?;
         self.work_as(names.iter().map(|name| name.len()).sum(), WorkKind::PropertyEnumeration)?;
@@ -68,7 +68,8 @@ impl Runtime {
         self.ensure_datalist_constructor()?;
         self.ensure_option_constructor()?;
         self.ensure_optgroup_constructor()?;
-        self.ensure_submit_event_constructor()?;
+        self.ensure_event_constructor("SubmitEvent")?;
+        self.ensure_event_constructor("PageTransitionEvent")?;
         let environment = self.environment(self.global_environment);
         let raw_count = environment.bindings.len().checked_add(self.objects[properties].properties.len())
             .and_then(|n| n.checked_add(native.len())).ok_or_else(|| Fault::new("Window key accounting overflow."))?;

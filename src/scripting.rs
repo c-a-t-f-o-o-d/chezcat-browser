@@ -1403,6 +1403,7 @@ impl Page {
         runtime.define_focus_event_interface(WINDOW).expect("fixed FocusEvent interface");
         runtime.define_submit_event_interface(WINDOW).expect("fixed SubmitEvent interface");
         runtime.define_progress_event_interface(WINDOW).expect("fixed ProgressEvent interface");
+        runtime.define_page_transition_event_interface(WINDOW).expect("fixed PageTransitionEvent interface");
         runtime.define_animation_event_interface(WINDOW).expect("fixed AnimationEvent interface");
         runtime.define_error_event_interface(WINDOW).expect("fixed ErrorEvent interface");
         runtime.define_xhr_interfaces(WINDOW).expect("fixed XMLHttpRequest interfaces");
@@ -1890,23 +1891,24 @@ impl Page {
                 "onreset",
                 "oninvalid",
                 "onload",
+                "onpageshow",
                 "onkeydown",
                 "onkeyup",
                 "onfocus", "onblur",
                 "onerror","onloadstart","onabort","onemptied","ondurationchange","onloadedmetadata","onloadeddata",
                 "oncanplay","oncanplaythrough","onplay","onplaying","onwaiting","onpause","onseeking","onseeked","ontimeupdate","onended",
             ] {
-                if !matches!(name,"onclick"|"onauxclick"|"oninput"|"onchange"|"onsubmit"|"onreset"|"oninvalid"|"onload"|"onkeydown"|"onkeyup"|"onfocus"|"onblur")
+                if !matches!(name,"onclick"|"onauxclick"|"oninput"|"onchange"|"onsubmit"|"onreset"|"oninvalid"|"onload"|"onpageshow"|"onkeydown"|"onkeyup"|"onfocus"|"onblur")
                     && !self.state.embedded_video.as_ref().is_some_and(|video|video.node==node) {continue;}
                 let Some(source) = doc.attr(node, name) else {
                     continue;
                 };
-                let target = if name == "onload" && tag(doc, node) == "body" {
+                let target = if matches!(name, "onload" | "onpageshow") && tag(doc, node) == "body" {
                     WINDOW
                 } else {
                     node_handle(node)
                 };
-                if name == "onload" && target != WINDOW {
+                if matches!(name, "onload" | "onpageshow") && target != WINDOW {
                     continue;
                 }
                 let label = format!("inline {name} on node {node}");
@@ -2045,15 +2047,57 @@ impl Page {
         let before = self.state.errors;
         self.state.ready = "complete";
         self.dispatch_to(doc, forms, DOCUMENT, "readystatechange", false, false);
-        self.dispatch_to(doc, forms, WINDOW, "load", false, false);
-        // dispatch_to includes each callback's microtask checkpoint. A queued
-        // Location request already captured its history handling before this.
+        let (_, load_completed) = self.dispatch_composed_status(
+            doc, forms, WINDOW, "load", false, false, false, None, None, None,
+        );
+        if load_completed {
+            self.dispatch_initial_page_show(doc, forms);
+        }
+        // A queued Location request already captured its history handling.
         self.state.document_complete = true;
         Outcome {
             prevented: false,
             layout_changed: std::mem::take(&mut self.state.changed),
             errors: self.state.errors - before,
         }
+    }
+
+    fn dispatch_initial_page_show(&mut self, doc: &mut Document, forms: &mut Forms) {
+        let dispatch = Bridge { doc, forms, state: &mut self.state }.begin_initial_page_show();
+        let token = match dispatch {
+            Ok(Some(token)) => token,
+            Ok(None) => return,
+            Err(error) => {
+                self.state.error("pageshow", &error);
+                return;
+            }
+        };
+        loop {
+            let mut bridge = Bridge { doc, forms, state: &mut self.state };
+            let callback = match bridge.next_synthetic_callback(token) {
+                Ok(Some(callback)) => callback,
+                Ok(None) => break,
+                Err(error) => {
+                    self.state.error("pageshow", &error);
+                    self.runtime.cancel_microtasks();
+                    self.cancel_media_selection();
+                    break;
+                }
+            };
+            let result = self.runtime.invoke_event_listener(
+                callback.callback, &[Value::Host(callback.event)], Value::Host(callback.target), &mut bridge,
+            );
+            match result {
+                Ok(value) => bridge.synthetic_callback_result(token, matches!(value, Value::Bool(false))),
+                Err(error) => bridge.synthetic_callback_error(token, &error),
+            }
+            if self.runtime.invocation_failed_fatally() || !self.microtask_checkpoint(doc, forms) {
+                self.runtime.cancel_microtasks();
+                self.cancel_media_selection();
+                break;
+            }
+        }
+        Bridge { doc, forms, state: &mut self.state }.finish_synthetic_dispatch(token);
     }
 
     /// Native document input only; browser chrome and JS dispatch never call it.
@@ -3117,7 +3161,7 @@ impl Bridge<'_> {
             event,
             "click" | "auxclick" | "input" | "change" | "submit" | "reset" | "invalid" | "keydown" | "keyup" | "focus" | "blur" | "focusin" | "focusout"
         ) || event == "DOMContentLoaded" && matches!(handle, DOCUMENT | WINDOW)
-            || event == "load" && handle == WINDOW
+            || matches!(event, "load" | "pageshow") && handle == WINDOW
             || matches!(event, "load" | "error")
                 && node_index(handle).is_some_and(|node| {
                     tag(self.doc, node) == "img"
@@ -3167,7 +3211,7 @@ impl Bridge<'_> {
     }
 
     fn handler_target(&self, object: u32, event: &str) -> u32 {
-        if event == "load" && node_index(object).is_some_and(|node| tag(self.doc, node) == "body") {
+        if matches!(event, "load" | "pageshow") && node_index(object).is_some_and(|node| tag(self.doc, node) == "body") {
             WINDOW
         } else {
             object
@@ -3993,6 +4037,7 @@ impl Host for Bridge<'_> {
                 else if self.error_event_receiver(object) {"ErrorEvent"}
                 else if self.animation_receiver(object) {"AnimationEvent"}
                 else if self.progress_receiver(object) {"ProgressEvent"}
+                else if self.page_transition_receiver(object) {"PageTransitionEvent"}
                 else if self.ui_receiver(object) {"UIEvent"}
                 else {"Event"};
             return Some(crate::javascript::NativeAncestry {window,constructor:Some((window,interface))});
@@ -4815,7 +4860,7 @@ impl Host for Bridge<'_> {
         if method==crate::javascript::range_interface::CONTEXTUAL_FRAGMENT {return index==0;}
         if processing_instruction_interface::operation(method).is_some(){return processing_instruction_interface::conversions(method).iter().any(|(i,string)|*i==index&&*string);}
         if index==0&&(self.listener_receiver(object)&&matches!(method,"addEventListener"|"removeEventListener")
-            ||self.event_target_interface(object)&&matches!(method,"Event"|"CustomEvent"|"UIEvent"|"MouseEvent"|"WheelEvent"|"KeyboardEvent"|"FocusEvent"|"SubmitEvent"|"ProgressEvent"|"AnimationEvent"|"ErrorEvent")
+            ||self.event_target_interface(object)&&matches!(method,"Event"|"CustomEvent"|"UIEvent"|"MouseEvent"|"WheelEvent"|"KeyboardEvent"|"FocusEvent"|"SubmitEvent"|"ProgressEvent"|"PageTransitionEvent"|"AnimationEvent"|"ErrorEvent")
             ||self.event_receiver(object)&&matches!(method,"initEvent"|"initCustomEvent"|"initUIEvent"|"initMouseEvent")){return true;}
         if index==0&&(crate::javascript::control_custom_validity_interface(method).is_some()||matches!(method,script_output_validity_state::SET|script_output_validity_state::FIELD_SET)){return true;}
         if index==0&&method==crate::javascript::DOCUMENT_GET_ELEMENTS_NAME{return true;}
@@ -5055,7 +5100,7 @@ impl Host for Bridge<'_> {
         if script_element_selectors::operation(method).is_some() && self.selector_operation_receiver(object,method) {
             return if self.is_frame_handle(object) {&[]} else {&[(0,true)]};
         }
-        if matches!(method,"Event"|"UIEvent"|"MouseEvent"|"WheelEvent"|"KeyboardEvent"|"FocusEvent"|"SubmitEvent"|"ProgressEvent"|"AnimationEvent"|"ErrorEvent"|"CustomEvent")&&self.event_target_interface(object) {return &[(0,true)];}
+        if matches!(method,"Event"|"UIEvent"|"MouseEvent"|"WheelEvent"|"KeyboardEvent"|"FocusEvent"|"SubmitEvent"|"ProgressEvent"|"PageTransitionEvent"|"AnimationEvent"|"ErrorEvent"|"CustomEvent")&&self.event_target_interface(object) {return &[(0,true)];}
         if method=="getModifierState"&&self.mouse_receiver(object) || method=="\0KeyboardEvent.getModifierState"&&self.keyboard_receiver(object) {return &[(0,true)];}
         if object==WINDOW && method=="cancelAnimationFrame" {return &[(0,false)];}
         if object == HISTORY && matches!(method,"replaceState"|"pushState") { return &[(1, true), (2, true)]; }
@@ -5395,6 +5440,7 @@ impl Host for Bridge<'_> {
         if self.event_target_interface(object)&&method.starts_with("\0ErrorEvent.") {return Some(object);}
         if self.event_target_interface(object)&&method.starts_with("\0AnimationEvent.") {return Some(object);}
         if self.event_target_interface(object)&&method.starts_with("\0ProgressEvent.") {return Some(object);}
+        if self.event_target_interface(object)&&method=="\0PageTransitionEvent.get.persisted" {return Some(object);}
         if self.event_target_interface(object)&&method.starts_with("\0Media.")
             || self.event_target_interface(object)&&method.starts_with("\0Video.") {return Some(object);}
         if self.media_element_receiver(object)&&matches!(method,"load"|"pause"|"play") {return Some(WINDOW);}
@@ -5402,7 +5448,7 @@ impl Host for Bridge<'_> {
     }
 
     fn unpublished_base_event_owner(&self,object:u32,method:&str,result:u32)->Option<u32> {
-        if !(object==DOCUMENT&&method=="createEvent"||self.event_target_interface(object)&&matches!(method,"Event"|"UIEvent"|"MouseEvent"|"WheelEvent"|"KeyboardEvent"|"FocusEvent"|"SubmitEvent"|"ProgressEvent"|"AnimationEvent"|"ErrorEvent"|"CustomEvent")) {
+        if !(object==DOCUMENT&&method=="createEvent"||self.event_target_interface(object)&&matches!(method,"Event"|"UIEvent"|"MouseEvent"|"WheelEvent"|"KeyboardEvent"|"FocusEvent"|"SubmitEvent"|"ProgressEvent"|"PageTransitionEvent"|"AnimationEvent"|"ErrorEvent"|"CustomEvent")) {
             return None;
         }
         if self.state.created_events.last().is_none_or(|event|event.handle!=result) {return None;}
@@ -5540,7 +5586,7 @@ impl Host for Bridge<'_> {
             return match method { "setProperty" => 2, "getPropertyValue" | "removeProperty" => 1, _ => 0 };
         }
         if script_element_selectors::operation(method).is_some() && self.selector_operation_receiver(object,method) {return 1;}
-        if matches!(method,"Event"|"UIEvent"|"MouseEvent"|"WheelEvent"|"KeyboardEvent"|"FocusEvent"|"SubmitEvent"|"ProgressEvent"|"AnimationEvent"|"ErrorEvent"|"CustomEvent")&&self.event_target_interface(object) {return 1;}
+        if matches!(method,"Event"|"UIEvent"|"MouseEvent"|"WheelEvent"|"KeyboardEvent"|"FocusEvent"|"SubmitEvent"|"ProgressEvent"|"PageTransitionEvent"|"AnimationEvent"|"ErrorEvent"|"CustomEvent")&&self.event_target_interface(object) {return 1;}
         if method=="getModifierState"&&self.mouse_receiver(object) || method=="\0KeyboardEvent.getModifierState"&&self.keyboard_receiver(object) {return 1;}
         if object==WINDOW && matches!(method,"requestAnimationFrame"|"cancelAnimationFrame") {return 1;}
         if method=="dispatchEvent"&&self.dispatch_receiver(object){return 1;}
@@ -5927,7 +5973,7 @@ impl Host for Bridge<'_> {
         if matches!(method,"load"|"pause")&&self.media_interface_receiver(object)&&!self.media_element_receiver(object) {
             return Err(("NotSupportedError","This media element has no implemented player binding.".into()));
         }
-        if matches!(method,"Event"|"UIEvent"|"MouseEvent"|"WheelEvent"|"KeyboardEvent"|"FocusEvent"|"SubmitEvent"|"ProgressEvent"|"AnimationEvent"|"ErrorEvent"|"CustomEvent")&&self.event_target_interface(object) {
+        if matches!(method,"Event"|"UIEvent"|"MouseEvent"|"WheelEvent"|"KeyboardEvent"|"FocusEvent"|"SubmitEvent"|"ProgressEvent"|"PageTransitionEvent"|"AnimationEvent"|"ErrorEvent"|"CustomEvent")&&self.event_target_interface(object) {
             if !self.state.enabled||!self.doc.scripting_enabled {return Err(("InvalidStateError","Event construction is disabled.".into()));}
             if args.get(1).is_some_and(|value|!matches!(value,Value::Undefined|Value::Null|Value::Object(_)|Value::Function(_)|Value::Host(_))) {
                 return Err(("TypeError",format!("{method}Init requires an object, null or undefined.")));
@@ -5946,6 +5992,9 @@ impl Host for Bridge<'_> {
         if method.starts_with("\0WheelEvent.")&&!self.wheel_receiver(object) {return Err(("TypeError","WheelEvent operation requires a genuine WheelEvent.".into()));}
         if method.starts_with("\0ErrorEvent.")&&!self.error_event_receiver(object) {return Err(("TypeError","ErrorEvent operation requires a genuine ErrorEvent.".into()));}
         if method.starts_with("\0AnimationEvent.")&&!self.animation_receiver(object) {return Err(("TypeError","AnimationEvent operation requires a genuine AnimationEvent.".into()));}
+        if method=="\0PageTransitionEvent.get.persisted"&&!self.page_transition_receiver(object) {
+            return Err(("TypeError","PageTransitionEvent operation requires a genuine PageTransitionEvent.".into()));
+        }
         if method.starts_with("\0ProgressEvent.")&&!self.progress_receiver(object) {return Err(("TypeError","ProgressEvent operation requires a genuine ProgressEvent.".into()));}
         if method.starts_with("\0FocusEvent.")&&!self.focus_receiver(object) {return Err(("TypeError","FocusEvent operation requires a genuine FocusEvent.".into()));}
         if method.starts_with("\0SubmitEvent.")&&!self.submit_event_receiver(object) {return Err(("TypeError","SubmitEvent operation requires a genuine SubmitEvent.".into()));}
@@ -6643,6 +6692,7 @@ impl Host for Bridge<'_> {
         if self.event_target_interface(object)&&method.starts_with("\0ErrorEvent.") {return self.error_event_receiver(receiver);}
         if self.event_target_interface(object)&&method.starts_with("\0AnimationEvent.") {return self.animation_receiver(receiver);}
         if self.event_target_interface(object)&&method.starts_with("\0ProgressEvent.") {return self.progress_receiver(receiver);}
+        if self.event_target_interface(object)&&method=="\0PageTransitionEvent.get.persisted" {return self.page_transition_receiver(receiver);}
         if self.event_target_interface(object)&&(method.starts_with("\0MouseEvent.")||matches!(method,"initMouseEvent"|"getModifierState")) {
             return self.mouse_receiver(receiver);
         }
@@ -7001,6 +7051,7 @@ impl Host for Bridge<'_> {
         if method=="SubmitEvent"&&self.event_target_interface(object) {return Some((1,&["bubbles","cancelable","composed","submitter"]));}
         if method=="ErrorEvent"&&self.event_target_interface(object) {return Some((1,&["bubbles","cancelable","composed","colno","error","filename","lineno","message"]));}
         if method=="AnimationEvent"&&self.event_target_interface(object) {return Some((1,&["bubbles","cancelable","composed","animationName","elapsedTime","pseudoElement"]));}
+        if method=="PageTransitionEvent"&&self.event_target_interface(object) {return Some((1,&["bubbles","cancelable","composed","persisted"]));}
         if method=="ProgressEvent"&&self.event_target_interface(object) {return Some((1,&["bubbles","cancelable","composed","lengthComputable","loaded","total"]));}
         if method=="KeyboardEvent"&&self.event_target_interface(object) {return Some((1,&[
             "bubbles","cancelable","composed","detail","view",
@@ -7102,6 +7153,7 @@ impl Host for Bridge<'_> {
         if method=="SubmitEvent"&&self.event_target_interface(object) {return self.construct_submit_event(object,args,fields);}
         if method=="ErrorEvent"&&self.event_target_interface(object) {return self.construct_error_event(object,args,fields);}
         if method=="AnimationEvent"&&self.event_target_interface(object) {return self.construct_animation_event(object,args,fields);}
+        if method=="PageTransitionEvent"&&self.event_target_interface(object) {return self.construct_page_transition_event(object,args,fields);}
         if method=="ProgressEvent"&&self.event_target_interface(object) {return self.construct_progress_event(object,args,fields);}
         if matches!(method, "addEventListener" | "removeEventListener") {
             self.state.work(1)?;
@@ -7184,7 +7236,7 @@ impl Host for Bridge<'_> {
                 ("document", true), ("console", true), ("navigator", true),
                 ("clientInformation", true), ("location", true), ("performance", true),
                 ("onclick", true), ("onauxclick", true), ("oninput", true), ("onchange", true), ("onsubmit", true),
-                ("onreset", true), ("oninvalid", true), ("onload", true), ("onkeydown", true), ("onkeyup", true),
+                ("onreset", true), ("oninvalid", true), ("onload", true), ("onpageshow", true), ("onkeydown", true), ("onkeyup", true),
                 ("onfocus",true),("onblur",true)]);
         }
         if self.frame_context(window).is_none() { return Err("Unknown Window key receiver.".into()); }
@@ -8931,6 +8983,7 @@ impl Host for Bridge<'_> {
         if let Some(property)=method.strip_prefix("\0ErrorEvent.get.") {return self.get(object,property);}
         if let Some(property)=method.strip_prefix("\0AnimationEvent.get.") {return self.get(object,property);}
         if let Some(property)=method.strip_prefix("\0ProgressEvent.get.") {return self.get(object,property);}
+        if method=="\0PageTransitionEvent.get.persisted" {return self.get(object,"persisted");}
         if let Some(property)=method.strip_prefix("\0MouseEvent.get.") {return self.get(object,property);}
         if let Some(property)=method.strip_prefix("\0CustomEvent.get.") {return self.get(object,property);}
         if let Some(property)=method.strip_prefix("\0UIEvent.get.") {return self.get(object,property);}
@@ -9302,7 +9355,7 @@ fn keyboard_property(property: &str) -> bool {
 fn handler_event(property: &str) -> Option<&str> {
     match property {
         "onclick" | "onauxclick" | "oninput" | "onchange" | "onsubmit" | "onreset" | "oninvalid" | "onload" | "onkeydown"
-        | "onkeyup" | "onerror" | "onfocus" | "onblur" => Some(&property[2..]),
+        | "onkeyup" | "onerror" | "onfocus" | "onblur" | "onpageshow" => Some(&property[2..]),
         _ => None,
     }
 }

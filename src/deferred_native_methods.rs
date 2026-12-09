@@ -7,7 +7,7 @@ use super::*;
 enum State { Pending, Ready(usize), Failed }
 
 #[derive(Clone, Copy)]
-enum Definition { SubmitConstructor { window:u32, prototype:usize, parent:usize }, Native(Builtin), Host { window:u32, operation:&'static str, length:usize }, ParamConstructor { window:u32, prototype:usize, parent:usize }, DataListConstructor { window:u32, prototype:usize, parent:usize }, OptionConstructor { window:u32, prototype:usize, parent:usize }, OptGroupConstructor { window:u32, prototype:usize, parent:usize } }
+enum Definition { EventConstructor { window:u32, prototype:usize, parent:usize, interface:&'static str }, Native(Builtin), Host { window:u32, operation:&'static str, length:usize }, ParamConstructor { window:u32, prototype:usize, parent:usize }, DataListConstructor { window:u32, prototype:usize, parent:usize }, OptionConstructor { window:u32, prototype:usize, parent:usize }, OptGroupConstructor { window:u32, prototype:usize, parent:usize } }
 
 pub(super) struct NativeMethod {
     definition: Definition,
@@ -32,17 +32,25 @@ impl Runtime {
         self.defer_method(owner,name,Definition::Host{window,operation,length},true)
     }
 
-    pub(super) fn defer_submit_event_constructor(&mut self,window:u32,prototype:usize,parent:usize)->Result<(),Fault>{
-        self.defer_method(prototype,"constructor",Definition::SubmitConstructor{window,prototype,parent},false)?;
-        self.reserve_deferred_global_orders(&["SubmitEvent"])
+    pub(super) fn defer_event_constructor(
+        &mut self, window: u32, prototype: usize, parent: usize, interface: &'static str,
+    ) -> Result<(), Fault> {
+        self.defer_method(prototype, "constructor", Definition::EventConstructor { window, prototype, parent, interface }, false)?;
+        let StoredValue::DeferredNative(index) = self.objects[prototype].properties["constructor"].value else {
+            unreachable!()
+        };
+        self.reserve_deferred_global_orders(&[interface])?;
+        // A native instance can expose this prototype before author code reads
+        // the global. The mutable prototype property cannot own that global.
+        self.deferred_event_constructors.insert(interface, index);
+        Ok(())
     }
-    pub(super) fn ensure_submit_event_constructor(&mut self)->Result<(),Fault>{
-        if !self.deferred_global_orders.contains_key("SubmitEvent"){return Ok(());}
-        let(window,_)=self.browser_global.ok_or_else(||Fault::new("SubmitEvent requires a Window realm."))?;
-        let prototype=*self.native_constructor_prototypes.get(&(window,"SubmitEvent")).ok_or_else(||Fault::new("SubmitEvent prototype is unavailable."))?;
-        self.materialize_native_property(prototype,"constructor")?;
-        let value=self.objects[prototype].properties["constructor"].value.as_value()?.clone();
-        self.put_binding(self.global_environment,"SubmitEvent".into(),Some(value),Declaration::Var,false)?;
+
+    pub(super) fn ensure_event_constructor(&mut self, interface: &'static str) -> Result<(), Fault> {
+        let Some(&index) = self.deferred_event_constructors.get(interface) else { return Ok(()) };
+        let function = self.materialize_native_identity(index)?;
+        self.put_binding(self.global_environment, interface.into(), Some(Value::Function(function)), Declaration::Var, false)?;
+        self.deferred_event_constructors.remove(interface);
         Ok(())
     }
 
@@ -118,7 +126,7 @@ impl Runtime {
         Ok(())
     }
 
-    pub(super) fn deferred_param_constructor_edge(&self,index:usize)->Option<usize>{
+    pub(super) fn deferred_constructor_edge(&self,index:usize)->Option<usize>{
         match self.deferred_native_methods[index].state{State::Ready(function)=>Some(function),_=>None}
     }
 
@@ -182,8 +190,8 @@ impl Runtime {
                 let name = self.deferred_native_methods[index].name.clone();
                 let result = self.with_intrinsic_realm(realm, |runtime| match definition {
                     Definition::Native(builtin)=>runtime.native_function(builtin,&name),
-                    Definition::SubmitConstructor{window,prototype,parent}=>{
-                        let allocation=runtime.allocate_host_function_with_length(window,"SubmitEvent",1).map_err(Fault::new)?;
+                    Definition::EventConstructor{window,prototype,parent,interface}=>{
+                        let allocation=runtime.allocate_host_function_with_length(window,interface,1).map_err(Fault::new)?;
                         if let Some(Function::Host{constructible,..})=runtime.functions.get_mut(allocation.id){*constructible=true;}
                         runtime.objects[runtime.function_properties[allocation.id]].prototype=Some(Ordinary::Function(parent));
                         runtime.store_property(runtime.function_properties[allocation.id],"prototype".into(),Value::Object(prototype),Some((false,false,false)))?;

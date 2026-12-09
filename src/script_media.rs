@@ -804,6 +804,9 @@ impl Bridge<'_> {
         object: u32,
         property: &'a str,
     ) -> Option<&'a str> {
+        if property == "onpageshow" {
+            return (self.handler_target(object, "pageshow") == WINDOW).then_some("pageshow");
+        }
         handler_event(property).or_else(|| {
             self.media_element_receiver(object)
                 .then(|| property.strip_prefix("on").filter(|name| event_name(name)))
