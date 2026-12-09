@@ -14,7 +14,16 @@ impl Bridge<'_> {
         }
         self.document_interface_receiver(object) && matches!(name, "createTreeWalker" | "createNodeIterator")
             || object==DOCUMENT && name=="implementation" || self.document_interface_receiver(object)
-            && (matches!(name, "documentElement" | "currentScript" | "activeElement" | "characterSet" | "charset" | "inputEncoding") || script_element_properties::ordinary_interface_member(name))
+            && (matches!(name, "documentElement" | "currentScript" | "activeElement" | "characterSet" | "charset" | "inputEncoding" | "hidden" | "visibilityState") || script_element_properties::ordinary_interface_member(name))
+    }
+
+    pub(super) fn document_visibility_value(&self, object: u32, hidden: bool) -> Value {
+        let visible = !self.inert_document(object) && self.state.document_visible;
+        if hidden {
+            Value::Bool(!visible)
+        } else {
+            Value::String(if visible { "visible" } else { "hidden" }.into())
+        }
     }
 
     pub(super) fn frame_document_prototype_lookup(&self, object:u32, name:&str)->bool {
@@ -38,7 +47,7 @@ impl Bridge<'_> {
             || matches!(name,
                 "location" | "cookie" | "URL" | "documentURI" | "contentType" | "title"
                 | "body" | "head" | "documentElement" | "currentScript" | "activeElement" | "readyState" | "referrer"
-                | "compatMode" | "prerendering" | "images" | "defaultView"
+                | "compatMode" | "prerendering" | "images" | "defaultView" | "hidden" | "visibilityState" | "onvisibilitychange"
                 | "localName" | "prefix" | "namespaceURI")
     }
 }

@@ -79,6 +79,69 @@ fn until(session:&mut Session,mut ready:impl FnMut(&mut Session)->bool){let dead
 fn received()->crate::http::Response{crate::http::Response{document_timing:None,redirected:false,url:crate::url::parse("https://download.invalid/session.bin").unwrap().0,fragment:None,status:200,status_text:"OK".into(),encoded_body_bytes:b"browser download".len(),protocol:Some("TLS 1.3"),request_is_post:true,cookie_same_site:false,headers:vec![("content-disposition".into(),"attachment; filename=session.bin".into())],body:b"browser download".to_vec(),events:Vec::new()}}
 
 #[test]
+fn session_core_document_visibility_routes_ordered_tasks_to_inline_and_native_owners() {
+    let temp = Temp::new();
+    let fixture = temp.0.join("visibility.html");
+    fs::write(&fixture, r#"<!doctype html><title>Fixture</title><body><script>
+        var trace = document.visibilityState;
+        var descriptor = Object.getOwnPropertyDescriptor(Document.prototype, 'visibilityState');
+        var hidden = Object.getOwnPropertyDescriptor(Document.prototype, 'hidden');
+        if (descriptor.set !== undefined || hidden.set !== undefined ||
+            descriptor.get.call(document) !== trace || hidden.get.call(document) !== (trace === 'hidden'))
+            throw Error('visibility accessors');
+        var inert = document.implementation.createHTMLDocument('inert');
+        if (!inert.hidden || inert.visibilityState !== 'hidden') throw Error('inert visibility');
+        try { descriptor.get.call(document.body); throw Error('receiver accepted'); }
+        catch (error) { if (!(error instanceof TypeError)) throw error; }
+        document.title = trace;
+        document.onvisibilitychange = function(event) {
+            if (!event.isTrusted || !event.bubbles || event.cancelable || event.target !== document ||
+                this !== document || event.currentTarget !== document ||
+                document.hidden !== (document.visibilityState === 'hidden'))
+                throw Error('wrong visibility event');
+            trace += '|' + document.visibilityState;
+            queueMicrotask(function() { trace += '*'; });
+        };
+        window.addEventListener('visibilitychange', function(event) {
+            if (event.target !== document || event.currentTarget !== window)
+                throw Error('wrong propagation');
+            queueMicrotask(function() { document.title = trace; });
+        });
+    </script></body>"#).unwrap();
+    let mut app = App::new();
+    app.open(&fixture);
+    assert_eq!(app.document.title, "visible");
+    let mut session = adopt(app, Limits::default());
+    let (window, inline) = first(&session);
+    let native = session.new_tab(window).unwrap();
+    session.set_window_minimized(window, true).unwrap();
+    session.with_tab(native, |app| app.open(&fixture)).unwrap();
+    let title_is = |session: &Session, tab, title| {
+        session.observe_tab(tab, |app| app.document.title == title).unwrap()
+    };
+    until(&mut session, |session| {
+        title_is(session, inline, "visible|hidden*") && title_is(session, native, "hidden")
+    });
+
+    // The worker must deliver both edges even when native notifications arrive
+    // before a single poll. Repeated host observations add no task.
+    session.set_window_minimized(window, false).unwrap();
+    session.set_window_minimized(window, true).unwrap();
+    session.set_window_minimized(window, true).unwrap();
+    let (other, other_tab) = session.new_window(600, 400).unwrap();
+    assert!(session.switch_tab(window, other_tab).is_err());
+    assert_eq!(session.active(other).unwrap(), Some(other_tab));
+    until(&mut session, |session| title_is(session, native, "hidden|visible*|hidden*"));
+
+    session.switch_tab(window, inline).unwrap();
+    session.set_window_minimized(window, false).unwrap();
+    until(&mut session, |session| title_is(session, inline, "visible|hidden*|visible*"));
+    assert!(title_is(&session, native, "hidden|visible*|hidden*"));
+    session.close_tab(inline).unwrap();
+    until(&mut session, |session| title_is(session, native, "hidden|visible*|hidden*|visible*"));
+}
+
+#[test]
 fn session_core_real_tabs_keep_independent_forms_vm_source_scroll_and_back_history(){
     let temp=Temp::new();let a=temp.page("a.html","A");let b=temp.page("b.html","B");let later=temp.page("later.html","Later");
     let mut initial=App::new();initial.open(&a);edit(&mut initial,"edited A");tap(&mut initial,"change");initial.scroll_by(170);

@@ -1382,6 +1382,14 @@ unsafe extern "system" fn procedure(
             DefWindowProcW(hwnd, message, wparam, lparam)
         }
         0x0005 => {
+            if attached(route) && matches!(wparam, 0..=2) {
+                // WM_SIZE already supplies SIZE_RESTORED, SIZE_MINIMIZED and
+                // SIZE_MAXIMIZED. No separate native visibility query is needed.
+                if let Err(error) = edit(|b| b.session.set_window_minimized(window, wparam == 1)) {
+                    report(route, &error);
+                }
+                arm_scheduler();
+            }
             let mut rect: Rect = zeroed();
             GetClientRect(hwnd, &mut rect);
             if rect.right > 0 && rect.bottom > 0 && attached(route) {

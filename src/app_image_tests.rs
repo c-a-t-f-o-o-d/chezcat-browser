@@ -90,7 +90,7 @@ impl Site {
                                             event.target!==document || event.currentTarget!==window ||
                                             event.persisted || document.readyState!=='complete' ||
                                             history.state!==17 || history.scrollRestoration!=='auto' ||
-                                            document.cookie!=='') throw Error('wrong outgoing lifecycle');
+                                            document.cookie!=='' || document.hidden) throw Error('wrong outgoing lifecycle');
                                         history.scrollRestoration='manual';
                                         if(history.scrollRestoration!=='manual') throw Error('outgoing mode');
                                         history.pushState(18,'','#stale');
@@ -103,8 +103,14 @@ impl Site {
                                         });
                                         setTimeout(function(){document.cookie='late=bad; Path=/';},0);
                                     }
-                                    if(document.cookie==='retired=ready'){
-                                        if(history.state!==17 || history.scrollRestoration!=='manual') throw Error('replacement lost state');
+                                    document.addEventListener('visibilitychange',function(event) {
+                                        if (!event.isTrusted || !document.hidden || document.cookie!=='retired=ready') {
+                                            throw Error('retirement visibility order');
+                                        }
+                                        document.cookie='retired=hidden; Path=/';
+                                    });
+                                    if(document.cookie==='retired=hidden'){
+                                        if(history.state!==17 || history.scrollRestoration!=='manual' || document.hidden) throw Error('replacement lost state');
                                         document.title='Retirement complete';
                                     } else {
                                         history.replaceState(17,'');
@@ -1017,12 +1023,12 @@ fn history_replacement_retires_only_the_admitted_outgoing_realm() {
         assert_eq!(app.document.title, "Retirement complete");
         assert_eq!(app.location, location);
         assert_eq!(app.scroll, 0, "retiring handler's manual mode did not reach reload");
-        assert_eq!(app.cookies.document(url), "retired=ready");
+        assert_eq!(app.cookies.document(url), "retired=hidden");
         for _ in 0..4 {
             app.poll_script_timer();
             app.poll_load();
         }
-        assert_eq!(app.cookies.document(url), "retired=ready");
+        assert_eq!(app.cookies.document(url), "retired=hidden");
         assert!(!site.requested("/fresh"));
     }
 }

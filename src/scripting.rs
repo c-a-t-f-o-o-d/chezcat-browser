@@ -645,6 +645,7 @@ struct State {
     // readyState becomes complete BEFORE the load callbacks/checkpoints.
     document_complete: bool,
     page_showing: bool,
+    document_visible: bool,
     retiring: bool,
     retirement_scroll_mode: Option<crate::session_history::ScrollRestoration>,
     last_activation: Option<Instant>,
@@ -754,6 +755,7 @@ impl State {
             initial_background_scan: None,
             document_complete: false,
             page_showing: false,
+            document_visible: false,
             retiring: false,
             retirement_scroll_mode: None,
             last_activation: None,
@@ -1834,11 +1836,13 @@ impl Page {
         self.clear_history_traversals();
         let history = std::mem::take(&mut self.state.history);
         let navigation_timing=self.state.navigation_timing;
+        let document_visible = self.state.document_visible;
         let embedded_video=self.state.embedded_video.take();
         let initial_background_scan = self.state.initial_background_scan.take();
         let limits = self.state.limits;
         let interrupt = self.state.execution_interrupt.take();
         *self = Self::with_limits(limits);
+        self.set_initial_document_visibility(document_visible);
         if let Some(pending) = initial_background_scan { self.set_background_pending(pending); }
         if let Some(interrupt) = interrupt {
             self.set_execution_interrupt(interrupt);
@@ -2109,8 +2113,35 @@ impl Page {
         if std::mem::take(&mut self.state.page_showing) {
             self.begin_job();
             self.dispatch_page_transition(doc, forms, "pagehide");
+            self.set_document_visibility(doc, forms, false);
         }
         self.state.retirement_scroll_mode.unwrap_or(mode)
+    }
+
+    pub(crate) fn set_initial_document_visibility(&mut self, visible: bool) {
+        self.state.document_visible = visible;
+    }
+
+    pub(crate) fn update_document_visibility(
+        &mut self, doc: &mut Document, forms: &mut Forms, visible: bool,
+    ) -> Outcome {
+        if self.state.retiring || self.state.document_visible == visible {
+            return Outcome::default();
+        }
+        self.begin_job();
+        let before = self.state.errors;
+        self.set_document_visibility(doc, forms, visible);
+        Outcome {
+            prevented: false,
+            layout_changed: std::mem::take(&mut self.state.changed),
+            errors: self.state.errors - before,
+        }
+    }
+
+    fn set_document_visibility(&mut self, doc: &mut Document, forms: &mut Forms, visible: bool) {
+        if std::mem::replace(&mut self.state.document_visible, visible) != visible {
+            self.dispatch_to(doc, forms, DOCUMENT, "visibilitychange", false, true);
+        }
     }
 
     fn dispatch_page_transition(&mut self, doc: &mut Document, forms: &mut Forms, name: &'static str) {
@@ -3228,6 +3259,7 @@ impl Bridge<'_> {
             event,
             "click" | "auxclick" | "input" | "change" | "submit" | "reset" | "invalid" | "keydown" | "keyup" | "focus" | "blur" | "focusin" | "focusout"
         ) || event == "DOMContentLoaded" && matches!(handle, DOCUMENT | WINDOW)
+            || event == "visibilitychange" && handle == DOCUMENT
             || matches!(event, "load" | "pageshow" | "pagehide" | "popstate" | "hashchange") && handle == WINDOW
             || matches!(event, "load" | "error")
                 && node_index(handle).is_some_and(|node| {
@@ -5491,7 +5523,7 @@ impl Host for Bridge<'_> {
         if self.event_target_interface(object)&&matches!(method,"\0NodeList.get.length"|"\0NodeList.item") {return Some(object);}
         if self.event_target_interface(object)&&script_element_selectors::operation(method).is_some() {return Some(object);}
         if self.event_target_interface(object)&&script_element_siblings::operation(method).is_some() {return Some(object);}
-        if self.event_target_interface(object) && (matches!(method, "Document" | "\0Document.get.documentElement" | crate::javascript::DOCUMENT_DOCTYPE_GET | DOCUMENT_CURRENT_SCRIPT_GET | DOCUMENT_ACTIVE_ELEMENT_GET | "DocumentFragment" | "Text" | "Comment") || Slottable::getter(method).is_some() || crate::javascript::document_encoding_getter(method)) {return Some(object);}
+        if self.event_target_interface(object) && (matches!(method, "Document" | "\0Document.get.documentElement" | crate::javascript::DOCUMENT_DOCTYPE_GET | DOCUMENT_CURRENT_SCRIPT_GET | DOCUMENT_ACTIVE_ELEMENT_GET | "DocumentFragment" | "Text" | "Comment") || Slottable::getter(method).is_some() || crate::javascript::document_encoding_getter(method) || crate::javascript::document_visibility_getter(method)) {return Some(object);}
         if self.event_target_interface(object)&&processing_instruction_interface::operation(method).is_some(){return Some(object);}
         if self.event_target_interface(object)&&(parent_node_interface::operation(method)||method==parent_node_interface::MOVE||child_node_interface::operation(method)){return Some(object);}
         if self.event_target_interface(object) && (matches!(method, script_node_root::ROOT_METHOD | script_node_contains::CONTAINS_METHOD | script_clone_node::CLONE_METHOD)||element_names::namespace_method(method)||method==character_substring::METHOD||character_data_interface::operation(method).is_some()||method==text_whole::GETTER||method==text_split_interface::METHOD||method==node_normalize_interface::METHOD) {return Some(object);}
@@ -6723,7 +6755,8 @@ impl Host for Bridge<'_> {
         if let Some(operation) = CanvasOperation::parse(method) {
             return self.event_target_interface(object) && operation.accepts(self, receiver);
         }
-        if (matches!(method, "\0Document.get.documentElement" | crate::javascript::DOCUMENT_DOCTYPE_GET | DOCUMENT_CURRENT_SCRIPT_GET | DOCUMENT_ACTIVE_ELEMENT_GET) || crate::javascript::document_encoding_getter(method))
+        if (matches!(method, "\0Document.get.documentElement" | crate::javascript::DOCUMENT_DOCTYPE_GET | DOCUMENT_CURRENT_SCRIPT_GET | DOCUMENT_ACTIVE_ELEMENT_GET)
+            || crate::javascript::document_encoding_getter(method) || crate::javascript::document_visibility_getter(method))
             && self.event_target_interface(object)
         {
             return self.document_interface_receiver(receiver);
@@ -7999,6 +8032,7 @@ impl Host for Bridge<'_> {
                 }
                 "activeElement"=>self.document_active_element(object),
                 "readyState" => Ok(Value::String(self.state.ready.into())),
+                "hidden" | "visibilityState" => Ok(self.document_visibility_value(object, property == "hidden")),
                 "defaultView" => Ok(Value::Host(WINDOW)),
                 // This browser does not send Referer or populate a document
                 // referrer. Expose the actual empty value of that policy.
@@ -9057,6 +9091,9 @@ impl Host for Bridge<'_> {
             return self.string(encoding.document_name());
         }
         if method==DOCUMENT_ACTIVE_ELEMENT_GET {return self.document_active_element(object);}
+        if crate::javascript::document_visibility_getter(method) {
+            return Ok(self.document_visibility_value(object, method == crate::javascript::DOCUMENT_HIDDEN_GET));
+        }
         if method == DOCUMENT_CURRENT_SCRIPT_GET {
             self.state.work(1)?;
             return Ok(if object == DOCUMENT {

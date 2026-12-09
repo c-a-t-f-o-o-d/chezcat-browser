@@ -80,6 +80,11 @@ impl App {
         }
         self.native_page.resuming = false;
         self.native_page.stopped = !succeeded;
+        if succeeded && self.visibility.front().is_some() {
+            // Canceled generation work cannot dispatch in the resumed realm.
+            // Reconcile the underlying host bit against its live document.
+            self.visibility.resynchronize();
+        }
         if !succeeded {
             self.native_page.recovery.input_basis = None;
         }

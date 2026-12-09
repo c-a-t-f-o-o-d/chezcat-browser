@@ -44,6 +44,7 @@ pub(crate) enum Command<C> {
     },
     FinishLoading(Origin),
     Timer(Origin),
+    Visibility(Origin, bool),
     Present(Origin),
     SelectHistory(Origin, Traversal),
     ScriptHistory(Origin, i32, i32),
@@ -96,7 +97,7 @@ impl<C> Command<C> {
         use Command::*;
         match self {
             Install { .. } => "send Install", FinishLoading(_) => "send FinishLoading",
-            Timer(_) => "send Timer", Present(_) => "send Present",
+            Timer(_) => "send Timer", Visibility(..) => "send Visibility", Present(_) => "send Present",
             ScriptHistory(..) => "send ScriptHistory", SelectHistory(..) => "send SelectHistory", TraverseSameDocument(..) => "send Traverse",
             Fragment(..) => "send Fragment", BeginNavigation(..) => "send BeginNavigation",
             CancelNavigation(_) => "send CancelNavigation", AdmitNavigation { .. } => "send AdmitNavigation",
@@ -116,6 +117,7 @@ impl Completion {
         use Completion::*;
         match self {
             Installed(_) => "recv Installed", Finished(_) => "recv Finished", Timer(_) => "recv Timer",
+            Visibility => "recv Visibility",
             ScriptHistory(_) => "recv ScriptHistory", Presented => "recv Presented", HistorySelection(_) => "recv Selection",
             HistoryTraversed(_) => "recv Traverse", HistoryFragment(_) => "recv Fragment",
             NavigationPending(..) => "recv NavigationPending", NavigationAdmitted(_) => "recv NavigationAdmitted",
@@ -185,6 +187,7 @@ pub(crate) enum Completion {
     Installed(Option<Outcome>),
     Finished(Option<Outcome>),
     Timer(Option<Outcome>),
+    Visibility,
     Presented,
     HistorySelection(Option<TraversalTarget>),
     ScriptHistory(ScriptHistoryResult),
@@ -621,7 +624,7 @@ impl<C, P> PageWorker<C, P> {
                 if self.pending_install.is_some() { return Err((Refusal::Busy, command)) }
                 *document_epoch
             }
-            Command::FinishLoading(origin) | Command::Timer(origin) | Command::CollectRequests(origin)
+            Command::FinishLoading(origin) | Command::Timer(origin) | Command::Visibility(origin, _) | Command::CollectRequests(origin)
             | Command::Present(origin)
             | Command::NetworkResult(origin, _)
             | Command::DynamicScript { origin, .. } | Command::SelectHistory(origin, _)
@@ -876,6 +879,12 @@ fn run<C>(
         }
         Command::FinishLoading(_) => Ok(Completion::Finished(doc.turn().finish_loading())),
         Command::Timer(_) => Ok(Completion::Timer(doc.turn().poll_timer())),
+        Command::Visibility(_, visible) => {
+            if let Some(page) = &mut doc.scripting {
+                page.update_document_visibility(&mut doc.document, &mut doc.forms, visible);
+            }
+            Ok(Completion::Visibility)
+        }
         Command::Present(_) => Ok(Completion::Presented),
         #[cfg(test)]
         Command::ObserveDocument(_, read) => {
