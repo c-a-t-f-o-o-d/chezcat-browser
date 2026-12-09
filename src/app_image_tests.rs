@@ -82,7 +82,9 @@ impl Site {
                             let meta = if path == "/meta" { "<meta http-equiv='Content-Security-Policy' content=\"img-src 'none'\">" } else { "" };
                             if path == "/blocked" { headers = "Content-Security-Policy: script-src 'unsafe-inline'; img-src 'none'\r\n".into(); }
                             if path.starts_with("/history-blocked-base") { headers = "Content-Security-Policy: base-uri 'none'\r\n".into(); }
-                            let body_handler = if path == "/history-retire" { r#" onpagehide="retire(event)""# } else { "" };
+                            let body_handler = if path == "/history-retire" {
+                                r#" onpagehide="retire(event)" onunload="retireUnload(event)""#
+                            } else { "" };
                             let action = match path.as_str() {
                                 "/history-retire" => r#"
                                     function retire(event) {
@@ -109,13 +111,44 @@ impl Site {
                                         }
                                         document.cookie='retired=hidden; Path=/';
                                     });
-                                    if(document.cookie==='retired=hidden'){
+                                    function retireUnload(event) {
+                                        if (!(event instanceof Event) || event instanceof PageTransitionEvent ||
+                                            !event.isTrusted || event.bubbles || event.cancelable ||
+                                            event.target!==document || event.currentTarget!==window ||
+                                            document.cookie!=='retired=hidden' || history.state!==17)
+                                            throw Error('wrong unload lifecycle');
+                                        queueMicrotask(function(){
+                                            document.cookie='retired=unload; Path=/';
+                                        });
+                                    }
+                                    if(document.cookie==='retired=unload'){
                                         if(history.state!==17 || history.scrollRestoration!=='manual' || document.hidden) throw Error('replacement lost state');
                                         document.title='Retirement complete';
                                     } else {
                                         history.replaceState(17,'');
                                         document.title='Original realm';
                                     }
+                                "#,
+                                "/history-close" => r#"
+                                    history.replaceState(31,'');
+                                    window.addEventListener('pagehide',function(e) {
+                                        if (!e.isTrusted || e.persisted || document.hidden) throw Error('wrong close pagehide');
+                                        document.cookie='closing=pagehide; Path=/';
+                                    });
+                                    document.addEventListener('visibilitychange',function(e) {
+                                        if (!e.isTrusted || !document.hidden || document.cookie!=='closing=pagehide')
+                                            throw Error('wrong close visibility');
+                                        document.cookie='closing=hidden; Path=/';
+                                    });
+                                    window.onunload=function(e) {
+                                        if (!e.isTrusted || e.target!==document || e.currentTarget!==window ||
+                                            this!==window || !document.hidden || document.cookie!=='closing=hidden' ||
+                                            history.state!==31) throw Error('wrong close unload');
+                                        queueMicrotask(function(){document.cookie='closing=done; Path=/';});
+                                        setTimeout(function(){document.cookie='closing=timer; Path=/';},0);
+                                        location.assign('/fresh');
+                                    };
+                                    document.title='Close fixture';
                                 "#,
                                 "/history-push-startup" => "var historyRuns=1,historyStart=history.length;history.pushState('first','','?p=1#first');history.replaceState('replaced','','?p=2#second');history.pushState('third','','?p=3#third');if(history.length!==historyStart+2||history.state!=='third'||location.search!=='?p=3'||document.URL!==location.href)throw Error('startup ordered pushes');",
                                 "/history-startup" => "if(history.state!==null)throw Error('initial entry');history.replaceState('startup','','/history-startup-clean?keep=2#ready');if(history.state!=='startup'||document.URL!==location.origin+'/history-startup-clean?keep=2#ready')throw Error('startup History');var startupMarker=61;",
@@ -1023,12 +1056,55 @@ fn history_replacement_retires_only_the_admitted_outgoing_realm() {
         assert_eq!(app.document.title, "Retirement complete");
         assert_eq!(app.location, location);
         assert_eq!(app.scroll, 0, "retiring handler's manual mode did not reach reload");
-        assert_eq!(app.cookies.document(url), "retired=hidden");
+        assert_eq!(app.cookies.document(url), "retired=unload");
         for _ in 0..4 {
             app.poll_script_timer();
             app.poll_load();
         }
-        assert_eq!(app.cookies.document(url), "retired=hidden");
+        assert_eq!(app.cookies.document(url), "retired=unload");
+        assert!(!site.requested("/fresh"));
+    }
+}
+
+#[test]
+fn history_closing_tabs_and_windows_retires_only_the_removed_document() {
+    use crate::app::session::{Limits, Session};
+
+    for native in [false, true] {
+        let site = Site::new();
+        let location = site.location("/history-close");
+        let mut app = App::new();
+        let displayed = |app: &App| !app.is_loading() && app.document.title == "Close fixture";
+        if !native {
+            app.navigate_location(location.clone(), false);
+            wait(&mut app, displayed);
+        }
+        let cookies = app.cookies.clone();
+        let mut session = Session::adopt(Box::new(app), Limits::default()).map_err(|(_, err)| err).unwrap();
+        let window = session.window_ids().next().unwrap();
+        let tab = session.active(window).unwrap().unwrap();
+        if native {
+            session.with_tab(tab, |app| {
+                app.navigate_location(location.clone(), false);
+                wait(app, displayed);
+                assert!(app.native_page_active());
+            }).unwrap();
+        }
+
+        let (survivor_window, survivor) = session.new_window(640, 480).unwrap();
+        if native {
+            session.close_window(window).unwrap();
+        } else {
+            session.close_tab(tab).unwrap();
+        }
+        assert!(session.observe_tab(tab, |_| ()).is_err());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while session.poll_closed_pages() {
+            assert!(Instant::now() < deadline, "The closed worker did not retire.");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(session.active(survivor_window).unwrap(), Some(survivor));
+        assert_eq!(cookies.document(location.url.as_ref().unwrap()), "closing=done");
         assert!(!site.requested("/fresh"));
     }
 }

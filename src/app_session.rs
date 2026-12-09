@@ -4,6 +4,7 @@ use super::*;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Instant, Duration};
 
 // A checked process generation prevents retained IDs from an old/parallel
@@ -83,6 +84,7 @@ pub struct Session {
     cursor:usize,sweep:usize,limits:Limits,phase:Phase,mailbox:Mailbox,
     profile:crate::profile::Shared,downloads:Option<crate::downloads::Shared>,history:crate::history::Shared,
     page_workers:page_worker::PageWorkers,
+    closing_pages: Vec<Receiver<()>>,
     cookies:Arc<crate::cookies::Session>,trust:Arc<crate::trust::Store>,
     base_fonts:crate::fonts::Book,home:Location,
 }
@@ -100,7 +102,9 @@ impl Session {
             Ok(workers)=>workers, Err(error)=>return Err((app,error.to_string())),
         };
         let (mut tabs,mut windows,mut window_tabs)=(Vec::new(),Vec::new(),Vec::new());
+        let mut closing_pages = Vec::new();
         if tabs.try_reserve_exact(limits.tabs).is_err()||windows.try_reserve_exact(limits.windows).is_err()
+            || closing_pages.try_reserve_exact(limits.tabs).is_err()
             ||window_tabs.try_reserve_exact(limits.tabs).is_err(){return Err((app,"Cannot reserve browser owner storage.".into()));}
         let generation=match NEXT_SESSION.try_update(Ordering::Relaxed,Ordering::Relaxed,|current|current.checked_add(1)) {
             Ok(previous)=>previous+1,Err(_)=>return Err((app,"Browser session identity exhausted.".into())),
@@ -119,10 +123,11 @@ impl Session {
         window_tabs.push(tab);windows.push(Window{id:window,tabs:window_tabs,active:Some(tab),width:app.width,height:app.height,minimized:false});
         tabs.push(Tab{id:tab,window,app});
         Ok(Self{tabs,windows,generation,next_tab:1,next_window:1,cursor:0,sweep:0,limits,phase:Phase::Running,mailbox,
-            profile,downloads:Some(downloads),history,cookies,trust,base_fonts,home,page_workers})
+            profile,downloads:Some(downloads),history,cookies,trust,base_fonts,home,page_workers,closing_pages})
     }
     pub fn tab_count(&self)->usize{self.tabs.len()}
     pub fn window_count(&self)->usize{self.windows.len()}
+    pub(crate) fn shutdown_complete(&self) -> bool { self.phase == Phase::Closed }
     pub fn window_ids(&self)->impl Iterator<Item=WindowId>+'_ {self.windows.iter().map(|window|window.id)}
     fn window_index(&self,id:WindowId)->Result<usize,String>{self.windows.iter().position(|window|window.id==id).ok_or_else(||"This browser window has closed.".into())}
     fn tab_index(&self,id:TabId)->Result<usize,String>{self.tabs.iter().position(|tab|tab.id==id).ok_or_else(||"This browser tab has closed.".into())}
@@ -257,21 +262,56 @@ impl Session {
             self.update_active_visibility(wi)?;
         }
         self.cursor%=self.tabs.len().max(1);self.sweep=self.sweep.min(self.tabs.len());
-        tab.app.retire_from_session();Ok(())
+        self.retire_closed_page(tab.app);
+        Ok(())
     }
     pub fn close_window(&mut self,id:WindowId)->Result<(),String>{
+        for tab in self.remove_window(id)? {
+            self.retire_closed_page(tab.app);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn discard_window(&mut self, id: WindowId) -> Result<(), String> {
+        for tab in self.remove_window(id)? {
+            tab.app.retire_from_session();
+        }
+        Ok(())
+    }
+
+    fn remove_window(&mut self, id: WindowId) -> Result<Vec<Tab>, String> {
         self.running()?;let wi=self.window_index(id)?;let mut closing=Vec::new();
         closing.try_reserve_exact(self.windows[wi].tabs.len()).map_err(|_|"Cannot retain closing window owners.")?;
         self.windows.remove(wi);
         let mut index=0;while index<self.tabs.len(){if self.tabs[index].window==id{closing.push(self.tabs.remove(index));}else{index+=1;}}
         // Every window/tab route is gone before the first page is consumed.
         self.cursor%=self.tabs.len().max(1);self.sweep=self.sweep.min(self.tabs.len());
-        for tab in closing{tab.app.retire_from_session();}Ok(())
+        Ok(closing)
+    }
+
+    fn retire_closed_page(&mut self, mut app: Box<App>) {
+        if app.native_page_active() {
+            self.poll_closed_pages();
+            if let Some(completion) = app.detach_native_page_for_close() {
+                // One outstanding receipt per page worker. A worker drops
+                // its receipt before returning the corresponding pool slot.
+                self.closing_pages.push(completion);
+            }
+        } else if let Some(page) = &mut app.scripting {
+            page.retire_closed_document(&mut app.document, &mut app.forms);
+        }
+        app.retire_from_session();
+    }
+
+    pub(crate) fn poll_closed_pages(&mut self) -> bool {
+        self.closing_pages.retain(|completion| matches!(completion.try_recv(), Err(TryRecvError::Empty)));
+        !self.closing_pages.is_empty()
     }
     /// Round-robin visits bound owner work per call. Unserved typed wakes remain
     /// queued; overflow requests a finite sweep, never unbounded mailbox growth.
     pub fn poll(&mut self,budget:usize)->Result<Poll,String>{
         self.running()?;if budget==0{return Err("Browser poll budget must be positive.".into());}
+        self.poll_closed_pages();
         let (events,overflow)=self.mailbox.drain()?;if overflow{self.sweep=self.tabs.len();}
         let mut report=Poll::default();let mut pending=Vec::new();pending.try_reserve_exact(events.len()).map_err(|_|"Cannot retain routed browser wakes.")?;
         for event in events {match event {
@@ -300,6 +340,7 @@ impl Session {
         let page=self.tabs.iter().flat_map(|tab|[tab.app.next_page_timer(),tab.app.next_history_maintenance(),tab.app.password_deadline()]).flatten().min();
         let pending=self.mailbox.pending()||self.sweep!=0;
         let loading=self.tabs.iter().any(|tab|tab.app.is_loading() || tab.app.viewport_reflow_pending())
+            || !self.closing_pages.is_empty()
             ||self.downloads.as_ref().is_some_and(|downloads|downloads.active_count().map_or(true,|count|count!=0));
         let host=if pending{Some(Instant::now())}else if loading{Some(Instant::now()+Duration::from_millis(20))}else{None};
         page.into_iter().chain(host).min()

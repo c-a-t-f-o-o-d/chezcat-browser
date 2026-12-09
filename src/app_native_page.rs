@@ -72,6 +72,10 @@ impl App {
 
     pub(crate) fn native_page_active(&self) -> bool { self.native_page.worker.is_some() }
 
+    pub(super) fn detach_native_page_for_close(&mut self) -> Option<std::sync::mpsc::Receiver<()>> {
+        self.native_page.worker.take()?.retire_on_close(self.script_epoch)
+    }
+
     pub(crate) fn native_page_origin(&self) -> Option<Origin> {
         self.native_page.worker.as_ref()?.active_origin()
     }

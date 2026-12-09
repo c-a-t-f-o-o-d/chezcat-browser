@@ -1924,6 +1924,7 @@ impl Page {
                 "onload",
                 "onpageshow",
                 "onpagehide",
+                "onunload",
                 "onpopstate",
                 "onhashchange",
                 "onkeydown",
@@ -1932,17 +1933,17 @@ impl Page {
                 "onerror","onloadstart","onabort","onemptied","ondurationchange","onloadedmetadata","onloadeddata",
                 "oncanplay","oncanplaythrough","onplay","onplaying","onwaiting","onpause","onseeking","onseeked","ontimeupdate","onended",
             ] {
-                if !matches!(name,"onclick"|"onauxclick"|"oninput"|"onchange"|"onsubmit"|"onreset"|"oninvalid"|"onload"|"onpageshow"|"onpagehide"|"onpopstate"|"onhashchange"|"onkeydown"|"onkeyup"|"onfocus"|"onblur")
+                if !matches!(name,"onclick"|"onauxclick"|"oninput"|"onchange"|"onsubmit"|"onreset"|"oninvalid"|"onload"|"onpageshow"|"onpagehide"|"onunload"|"onpopstate"|"onhashchange"|"onkeydown"|"onkeyup"|"onfocus"|"onblur")
                     && !self.state.embedded_video.as_ref().is_some_and(|video|video.node==node) {continue;}
                 let Some(source) = doc.attr(node, name) else {
                     continue;
                 };
-                let target = if matches!(name, "onload" | "onpageshow" | "onpagehide" | "onpopstate" | "onhashchange") && tag(doc, node) == "body" {
+                let target = if matches!(name, "onload" | "onpageshow" | "onpagehide" | "onunload" | "onpopstate" | "onhashchange") && tag(doc, node) == "body" {
                     WINDOW
                 } else {
                     node_handle(node)
                 };
-                if matches!(name, "onload" | "onpageshow" | "onpagehide" | "onpopstate" | "onhashchange") && target != WINDOW {
+                if matches!(name, "onload" | "onpageshow" | "onpagehide" | "onunload" | "onpopstate" | "onhashchange") && target != WINDOW {
                     continue;
                 }
                 let label = format!("inline {name} on node {node}");
@@ -2097,7 +2098,7 @@ impl Page {
         }
     }
 
-    pub(crate) fn begin_replacement_retirement(
+    pub(crate) fn begin_document_retirement(
         &mut self,
         doc: &mut Document,
         forms: &mut Forms,
@@ -2110,12 +2111,21 @@ impl Page {
         // Keep the old entry active throughout the callbacks. A scroll mode
         // assignment joins the prepared history commit after the old turn.
         self.state.retirement_scroll_mode = Some(mode);
+        self.begin_job();
         if std::mem::take(&mut self.state.page_showing) {
-            self.begin_job();
             self.dispatch_page_transition(doc, forms, "pagehide");
             self.set_document_visibility(doc, forms, false);
         }
+        self.dispatch_retained_window_event(doc, forms, "unload", |bridge| bridge.begin_unload());
         self.state.retirement_scroll_mode.unwrap_or(mode)
+    }
+
+    pub(crate) fn retire_closed_document(&mut self, doc: &mut Document, forms: &mut Forms) {
+        let mode = self.state.history.active.as_ref().and_then(|history| {
+            let history = history.try_borrow().ok()?;
+            history.current().map(|entry| entry.scroll_restoration)
+        }).unwrap_or_default();
+        self.begin_document_retirement(doc, forms, mode);
     }
 
     pub(crate) fn set_initial_document_visibility(&mut self, visible: bool) {
@@ -3260,7 +3270,7 @@ impl Bridge<'_> {
             "click" | "auxclick" | "input" | "change" | "submit" | "reset" | "invalid" | "keydown" | "keyup" | "focus" | "blur" | "focusin" | "focusout"
         ) || event == "DOMContentLoaded" && matches!(handle, DOCUMENT | WINDOW)
             || event == "visibilitychange" && handle == DOCUMENT
-            || matches!(event, "load" | "pageshow" | "pagehide" | "popstate" | "hashchange") && handle == WINDOW
+            || matches!(event, "load" | "pageshow" | "pagehide" | "unload" | "popstate" | "hashchange") && handle == WINDOW
             || matches!(event, "load" | "error")
                 && node_index(handle).is_some_and(|node| {
                     tag(self.doc, node) == "img"
@@ -3310,7 +3320,7 @@ impl Bridge<'_> {
     }
 
     fn handler_target(&self, object: u32, event: &str) -> u32 {
-        if matches!(event, "load" | "pageshow" | "pagehide" | "popstate" | "hashchange") && node_index(object).is_some_and(|node| tag(self.doc, node) == "body") {
+        if matches!(event, "load" | "pageshow" | "pagehide" | "unload" | "popstate" | "hashchange") && node_index(object).is_some_and(|node| tag(self.doc, node) == "body") {
             WINDOW
         } else {
             object
@@ -7369,7 +7379,7 @@ impl Host for Bridge<'_> {
                 ("document", true), ("console", true), ("navigator", true),
                 ("clientInformation", true), ("location", true), ("performance", true),
                 ("onclick", true), ("onauxclick", true), ("oninput", true), ("onchange", true), ("onsubmit", true),
-                ("onreset", true), ("oninvalid", true), ("onload", true), ("onpageshow", true), ("onpagehide", true), ("onpopstate", true), ("onhashchange", true), ("onkeydown", true), ("onkeyup", true),
+                ("onreset", true), ("oninvalid", true), ("onload", true), ("onpageshow", true), ("onpagehide", true), ("onunload", true), ("onpopstate", true), ("onhashchange", true), ("onkeydown", true), ("onkeyup", true),
                 ("onfocus",true),("onblur",true)]);
         }
         if self.frame_context(window).is_none() { return Err("Unknown Window key receiver.".into()); }
@@ -9508,7 +9518,7 @@ fn history_event_getter(method: &str) -> Option<(bool, &'static str)> {
 fn handler_event(property: &str) -> Option<&str> {
     match property {
         "onclick" | "onauxclick" | "oninput" | "onchange" | "onsubmit" | "onreset" | "oninvalid" | "onload" | "onkeydown"
-        | "onkeyup" | "onerror" | "onfocus" | "onblur" | "onpageshow" | "onpagehide" | "onpopstate" | "onhashchange" => Some(&property[2..]),
+        | "onkeyup" | "onerror" | "onfocus" | "onblur" | "onpageshow" | "onpagehide" | "onunload" | "onpopstate" | "onhashchange" => Some(&property[2..]),
         _ => None,
     }
 }

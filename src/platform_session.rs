@@ -453,7 +453,7 @@ unsafe fn outcome(route: Binding, result: Result<Outcome, String>) {
             if let Some((window, _)) = outcome.opened {
                 if let Err(error) = create_admitted_main(window) {
                     let _ = mutate(|b| {
-                        b.session.close_window(window)?;
+                        b.session.discard_window(window)?;
                         b.ui.forget(window);
                         Ok(())
                     });
@@ -830,6 +830,20 @@ unsafe fn finalize(host: Binding) {
     }
     let routes = registry(|r| r.close_all()).unwrap_or_default();
     retire_native(routes);
+    let pages_pending = edit(|b| {
+        b.finalizing = true;
+        Ok(b.session.poll_closed_pages())
+    }).unwrap_or(false);
+    if pages_pending {
+        // A closing route admits no input. Keep the existing UI message pump
+        // running until native owners finish their bounded terminal tasks.
+        if native_matches(host) && SetTimer(host.hwnd as Handle, TIMER, 20, None) == 0 {
+            let title = wide("ChezCat - finishing closed pages; close this window to retry");
+            SetWindowTextW(host.hwnd as Handle, title.as_ptr());
+        }
+        CLOSE_PROMPT.with(|s| s.set(false));
+        return;
+    }
     loop {
         match shutdown_attempt() {
             Ok(()) => {
@@ -1181,13 +1195,13 @@ pub(super) fn run(app: App, address: Option<std::ffi::OsString>, views: crate::d
                 }
                 if code == 0 {
                     // An unrelated WM_QUIT cannot silently skip final history I/O.
-                    if !edit(|b| Ok(b.finalizing && b.final_error.is_none())).unwrap_or(false) {
+                    if !edit(|b| Ok(b.session.shutdown_complete())).unwrap_or(false) {
                         if let Some(host) = records()
                             .into_iter()
                             .find(|r| matches!(r.owner, Owner::Main(_)))
                         {
                             finalize(host);
-                            if edit(|b| Ok(b.final_error.is_some())).unwrap_or(false) {
+                            if !edit(|b| Ok(b.session.shutdown_complete())).unwrap_or(false) {
                                 continue;
                             }
                         }
@@ -1294,11 +1308,12 @@ unsafe extern "system" fn procedure(
         }
         _ => {}
     }
-    // A failed final-history transaction retains only a closing retry host.
+    // Final page retirement or a failed final-history transaction retains
+    // only a closing host, with no route to an App.
     let raw_key = GetWindowLongPtrW(hwnd, -21) as usize;
     if let Some(raw) = registry(|r| r.get(raw_key)).flatten() {
         if raw.closing {
-            if message == 0x0010 {
+            if message == 0x0010 || (message == 0x0113 && wparam == TIMER && matches!(raw.owner, Owner::Main(_))) {
                 finalize(raw);
                 return 0;
             }

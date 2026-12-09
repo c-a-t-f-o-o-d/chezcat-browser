@@ -421,6 +421,7 @@ impl PageWorkers {
         let permit = Permit { pool: self.0.clone(), tab, wake: wake.clone() };
         let (commands, incoming) = mpsc::sync_channel::<Envelope<C>>(queue_capacity);
         let (completed, events) = mpsc::sync_channel(queue_capacity);
+        let (close, close_requested) = mpsc::sync_channel::<CloseDocument>(1);
         let published = Arc::new(Mutex::new(None));
         let outgoing = published.clone();
         let executing = Arc::new(AtomicU64::new(0));
@@ -434,7 +435,12 @@ impl PageWorkers {
             let mut admitted = None;
             let mut input_state = InputState::default();
             let mut last_frame = None;
+            let mut closing = None;
             while let Ok(Envelope { ticket, signal, command }) = incoming.recv() {
+                if let Ok(request) = close_requested.try_recv() {
+                    closing = Some(request);
+                    break;
+                }
                 let visibility = matches!(&command, Command::Visibility(..));
                 if !visibility {
                     active_turn.store(ticket.sequence, Ordering::Release);
@@ -516,12 +522,25 @@ impl PageWorkers {
                 if completed.send(Event { ticket, completion, presentation_error, timer_update }).is_err() { break }
                 wake();
             }
+            if let Some(request) = closing.or_else(|| close_requested.try_recv().ok()) {
+                if let Some((_, mut doc)) = live.take().filter(|(epoch, _)| *epoch == request.document) {
+                    if let Some(page) = &mut doc.scripting {
+                        // Close consumes the old command generation. Its terminal
+                        // job runs once on the owning thread with fresh bounded
+                        // work and without an App to collect requests or paint.
+                        page.set_execution_interrupt(ExecutionInterrupt::new());
+                        page.retire_closed_document(&mut doc.document, &mut doc.forms);
+                    }
+                }
+                drop(history);
+                drop(request);
+            }
         })?;
         Ok(PageWorker {
             #[cfg(test)]
             recent: [(0, ""); 12],
             executing, interrupted,
-            tab, pool: self.0.clone(), commands, events, published, capacity: queue_capacity,
+            tab, pool: self.0.clone(), commands, events, close, published, capacity: queue_capacity,
             outstanding: 0, deferred_resume: None, pending_install: None, prior_document: None, starting_admitted: None, sequence: 0, active: None,
             initial_generation: None,
         })
@@ -534,6 +553,12 @@ struct Envelope<C> {
     command: Command<C>,
 }
 
+struct CloseDocument {
+    document: u64,
+    // Its disconnect acknowledges that the terminal job and document drop ended.
+    _done: SyncSender<()>,
+}
+
 pub(crate) struct PageWorker<C, P> {
     #[cfg(test)]
     recent: [(u64, &'static str); 12],
@@ -543,6 +568,7 @@ pub(crate) struct PageWorker<C, P> {
     pool: Arc<Pool>,
     commands: SyncSender<Envelope<C>>,
     events: Receiver<Event>,
+    close: SyncSender<CloseDocument>,
     published: Arc<Mutex<Option<Presentation<P>>>>,
     capacity: usize,
     outstanding: usize,
@@ -558,6 +584,22 @@ pub(crate) struct PageWorker<C, P> {
 }
 
 impl<C, P> PageWorker<C, P> {
+    pub(super) fn retire_on_close(self, document: u64) -> Option<Receiver<()>> {
+        let owns_document = self.active_origin().is_some_and(|origin| origin.document == document)
+            || self.prior_document.as_ref().is_some_and(|(origin, _)| origin.document == document);
+        if !owns_document {
+            return None;
+        }
+        let (done, completion) = mpsc::sync_channel(1);
+        // Signal the exact committed document outside the ordinary work
+        // credits. Consuming this sender prevents further commands and wakes
+        // an idle receiver so it can run the terminal job on that document.
+        self.close.try_send(CloseDocument { document, _done: done }).ok()?;
+        if let Some((_, signal)) = &self.prior_document {
+            signal.cancel();
+        }
+        Some(completion)
+    }
     pub(super) fn reserve_initial_generation(&mut self) -> Result<(), Refusal> {
         if self.active.is_some() || self.sequence != 0 || self.initial_generation.is_some() {
             return Err(Refusal::AlreadyRunning);
@@ -792,7 +834,7 @@ fn retire_replaced_document(
         // This terminal turn addresses the outgoing realm after its ordinary
         // generation has been retired. It never collects its browser effects.
         page.set_execution_interrupt(signal.clone());
-        page.begin_replacement_retirement(&mut doc.document, &mut doc.forms, mode)
+        page.begin_document_retirement(&mut doc.document, &mut doc.forms, mode)
     })
 }
 

@@ -1321,7 +1321,7 @@ impl App {
         };
         let mode = mode.map(|mode| {
             self.scripting.as_mut().map_or(mode, |page| {
-                page.begin_replacement_retirement(&mut self.document, &mut self.forms, mode)
+                page.begin_document_retirement(&mut self.document, &mut self.forms, mode)
             })
         });
         let result = prepared.commit(&mut local.borrow_mut(), mode);

@@ -904,6 +904,15 @@ impl Bridge<'_> {
         self.begin_trusted_window_event(event, true).map(Some)
     }
 
+    pub(super) fn begin_unload(&mut self) -> Result<Option<usize>, String> {
+        if !self.has_window_event_listeners("unload")? {
+            return Ok(None);
+        }
+        let Value::Host(event) = self.construct_base_event(WINDOW, &[Value::String("unload".into())], None)?
+            else { unreachable!() };
+        self.begin_trusted_window_event(event, true).map(Some)
+    }
+
     pub(super) fn begin_trusted_window_event(&mut self, event: u32, legacy_target: bool) -> Result<usize, String> {
         let token = match self.begin_synthetic_dispatch(WINDOW, &[Value::Host(event)]) {
             Ok(token) => token,
