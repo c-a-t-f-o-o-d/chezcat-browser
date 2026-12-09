@@ -6,7 +6,7 @@ use crate::layout::{self, Layout, PaintItem};
 #[path = "app_viewport_reflow.rs"]
 mod viewport_reflow;
 use crate::loader::{self, Loaded};
-use crate::navigation::{self, Location};
+use crate::navigation::{self, IndicatedPart, Location};
 use crate::paint::{Canvas, GLYPH_ADVANCE, GLYPH_HEIGHT};
 use crate::ui;
 use std::collections::HashMap;
@@ -232,7 +232,7 @@ impl NavigationKind {
 enum LoadingScroll {
     Offset(i32),
     Fragment,
-    NamedFragment(String),
+    NamedFragment(String, Option<IndicatedPart>),
 }
 struct Pending {
     id: u64,
@@ -1166,7 +1166,7 @@ impl App {
                 self.set_scroll(scroll.clamp(0, self.max_scroll()));
             }
             Some(LoadingScroll::Fragment) => self.jump_fragment(),
-            Some(LoadingScroll::NamedFragment(fragment)) => self.jump_to_fragment(&fragment),
+            Some(LoadingScroll::NamedFragment(fragment, part)) => self.jump_to_fragment(&fragment, part),
             None => {}
         }
     }
@@ -1642,11 +1642,11 @@ impl App {
         if self.base_is_document_url {
             self.base_location = self.location.clone();
         }
-        self.show_fragment(self.location.fragment.clone(), outcome.is_some_and(|outcome| outcome.layout_changed));
+        self.show_fragment(self.location.fragment.clone(), outcome.is_some_and(|outcome| outcome.layout_changed), Ok(None));
         self.apply_history_replacement();
     }
 
-    fn show_fragment(&mut self, fragment: String, layout_changed: bool) {
+    fn show_fragment(&mut self, fragment: String, layout_changed: bool, part: Result<Option<IndicatedPart>, String>) {
         self.address.set(&self.location.display());
         if self.view != View::Page {
             self.view = View::Page;
@@ -1664,7 +1664,13 @@ impl App {
         self.menu = false;
         self.status.clear();
         self.failed = false;
-        self.apply_loading_scroll(Some(LoadingScroll::NamedFragment(fragment)));
+        match part {
+            Ok(part) => self.apply_loading_scroll(Some(LoadingScroll::NamedFragment(fragment, part))),
+            Err(error) => {
+                self.reflow();
+                self.error(error);
+            }
+        }
     }
 
     fn history_move(&mut self, delta: isize) {
@@ -1914,13 +1920,25 @@ impl App {
     }
     fn jump_fragment(&mut self) {
         if !self.location.fragment.is_empty() && self.defer_native_scroll(&LoadingScroll::Fragment) { return; }
-        self.jump_to_fragment(&self.location.fragment.clone());
+        self.jump_to_fragment(&self.location.fragment.clone(), None);
     }
 
-    fn jump_to_fragment(&mut self, fragment: &str) {
-        match self.page.fragment_scroll(&self.document, fragment, || Ok(())) {
-            Ok(result) => self.apply_fragment_scroll(fragment, result),
-            Err(error) => self.error(error),
+    fn jump_to_fragment(&mut self, fragment: &str, part: Option<IndicatedPart>) {
+        if let Some(part) = part {
+            let result = self.page.scroll_to_indicated_part(part);
+            self.apply_fragment_scroll(fragment, result);
+        } else if !self.native_page_active() {
+            match self.page_document_turn().reveal_fragment(fragment, || Ok(())) {
+                Ok((part, changed)) => {
+                    if changed { self.reflow(); }
+                    let result = self.page.scroll_to_indicated_part(part);
+                    self.apply_fragment_scroll(fragment, result);
+                }
+                Err(error) => {
+                    self.reflow();
+                    self.error(error);
+                }
+            }
         }
     }
 

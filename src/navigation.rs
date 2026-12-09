@@ -412,6 +412,35 @@ pub(crate) fn decode_fragment(fragment: &str) -> Result<String, String> {
     percent_decode(fragment)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum IndicatedPart {
+    Top,
+    Element(usize),
+    Missing,
+}
+
+pub(crate) fn indicated_part(
+    document: &crate::html::Document,
+    fragment: &str,
+    check: impl Fn() -> Result<(), String>,
+) -> Result<IndicatedPart, String> {
+    if fragment.is_empty() { return Ok(IndicatedPart::Top); }
+    if let Some(node) = document.indicated_fragment_element(fragment, &check)? {
+        return Ok(IndicatedPart::Element(node));
+    }
+    let decoded;
+    let candidate = if fragment.contains('%') {
+        decoded = decode_fragment(fragment)?;
+        if let Some(node) = document.indicated_fragment_element(&decoded, &check)? {
+            return Ok(IndicatedPart::Element(node));
+        }
+        decoded.as_str()
+    } else {
+        fragment
+    };
+    Ok(if candidate.eq_ignore_ascii_case("top") { IndicatedPart::Top } else { IndicatedPart::Missing })
+}
+
 fn starts_file_uri(input: &str) -> bool {
     input
         .get(..7)

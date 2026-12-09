@@ -11,6 +11,7 @@ use crate::csp::PolicySet;
 use crate::html::Document;
 use crate::javascript::ExecutionInterrupt;
 use crate::loader::{Script, Wake};
+use crate::navigation::IndicatedPart;
 use crate::scripting::{KeyboardInput, Outcome, Page};
 use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -179,6 +180,7 @@ pub(crate) struct HistoryCommit {
     pub(crate) target: TraversalTarget,
     pub(crate) controls: TraversalView,
     pub(crate) updated: Option<HistoryPresentation>,
+    pub(crate) fragment_target: Result<Option<IndicatedPart>, String>,
 }
 
 #[derive(Debug)]
@@ -842,22 +844,27 @@ impl<C, P> Drop for PageWorker<C, P> {
 
 fn commit_history_location(
     doc: &mut PageDocument, history: &WorkerHistory, origin: Origin, mut target: TraversalTarget,
-    controls: TraversalView, changed: bool, traversal: bool,
+    controls: TraversalView, changed: bool, fragment_signal: Option<&ExecutionInterrupt>,
 ) -> HistoryCommit {
     if let Some(page) = &mut doc.scripting {
         page.commit_same_document_location(
             &mut doc.document, &mut doc.forms, &target.location, changed,
         );
-        if traversal {
+        if fragment_signal.is_none() {
             target.restored_scroll = history.scroll_after_popstate(&target);
             if let Some(scroll) = target.restored_scroll { page.set_geometry_scroll(scroll); }
         }
     }
+    let fragment_target = fragment_signal.map(|signal| {
+        doc.turn().reveal_fragment(&target.location.fragment, || {
+            if signal.is_cancelled() { Err("Document fragment revealing cancelled.".into()) } else { Ok(()) }
+        }).map(|(part, _)| part)
+    }).transpose();
     // A handler can mutate the active entry before App sees this completion,
     // even when the separate viewport projection fails.
-    let updated = changed.then(|| history.presentation(origin)).flatten()
+    let updated = history.presentation(origin)
         .filter(|view| view.controls.revision() > controls.revision());
-    HistoryCommit { target, controls, updated }
+    HistoryCommit { target, controls, updated, fragment_target }
 }
 
 fn retire_replaced_document(
@@ -998,7 +1005,7 @@ fn run<C>(
                     Some((target, _, true)) => {
                         let commit = history.traverse_same_document(origin, target.selection, scroll)?
                             .map(|(target, controls, changed)| {
-                                commit_history_location(doc, history, origin, target, controls, changed, true)
+                                commit_history_location(doc, history, origin, target, controls, changed, None)
                             });
                         commit.map_or(ScriptHistoryResult::Noop, ScriptHistoryResult::SameDocument)
                     }
@@ -1021,14 +1028,14 @@ fn run<C>(
             let history = history.ok_or("This page worker has no session history authority.")?;
             let target = history.traverse_same_document(origin, selection, scroll)?;
             Ok(Completion::HistoryTraversed(target.map(|(target, controls, changed)| {
-                commit_history_location(doc, history, origin, target, controls, changed, true)
+                commit_history_location(doc, history, origin, target, controls, changed, None)
             })))
         }
         Command::Fragment(_, observed, location, replace, scroll) => {
             let history = history.ok_or("This page worker has no session history authority.")?;
             let target = history.fragment(origin, observed, location, replace, scroll)?;
             Ok(Completion::HistoryFragment(target.map(|(target, controls, changed)| {
-                commit_history_location(doc, history, origin, target, controls, changed, false)
+                commit_history_location(doc, history, origin, target, controls, changed, Some(signal))
             })))
         }
         Command::BeginNavigation(_, request, action) => {

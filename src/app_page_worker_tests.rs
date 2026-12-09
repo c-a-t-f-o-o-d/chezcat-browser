@@ -906,7 +906,7 @@ document.title='ready';
 
     submit(&mut worker, Command::Fragment(installed.origin, controls, fragment.clone(), false, 11));
     let event = next(&mut worker, &wake);
-    let Completion::HistoryFragment(Some(HistoryCommit { target: committed, controls: pre_handler, updated })) = event.completion else {
+    let Completion::HistoryFragment(Some(HistoryCommit { target: committed, controls: pre_handler, updated, .. })) = event.completion else {
         panic!("fragment navigation did not commit");
     };
     assert_eq!(committed.location, fragment);

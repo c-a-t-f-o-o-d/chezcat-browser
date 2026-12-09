@@ -242,6 +242,47 @@ impl Document {
         }
         Ok(named_anchor)
     }
+
+    pub(crate) fn hidden_until_found_ancestors(
+        &self, target: usize, check: impl Fn() -> Result<(), String>,
+    ) -> Result<Vec<usize>, String> {
+        let Some(root) = self.nodes.first() else { return Ok(Vec::new()) };
+        let mut path = vec![(0, root.children.iter())];
+        let mut remaining = self.nodes.len() - 1;
+        while let Some((_, children)) = path.last_mut() {
+            let Some(&node) = children.next() else {
+                path.pop();
+                continue;
+            };
+            check()?;
+            remaining = remaining.checked_sub(1).ok_or("Invalid document tree during fragment revealing.")?;
+            let entry = self.nodes.get(node).ok_or("Invalid fragment revealing node.")?;
+            if node == target {
+                return Ok(std::iter::once(node).chain(path.iter().rev().map(|(ancestor, _)| *ancestor))
+                    .filter(|&ancestor| ancestor != 0 && self.is_hidden_until_found(ancestor)).collect());
+            }
+            if entry.namespace == Namespace::Html
+                && matches!(&entry.kind, NodeKind::Element { tag, .. } if tag == "template") {
+                continue;
+            }
+            if !entry.children.is_empty() { path.push((node, entry.children.iter())); }
+        }
+        Ok(Vec::new())
+    }
+
+    pub(crate) fn is_hidden_until_found(&self, node: usize) -> bool {
+        self.nodes.get(node).is_some_and(|entry| entry.namespace == Namespace::Html)
+            && self.dom_attr(node, "hidden").and_then(|value| value.scalar().ok())
+                .is_some_and(|value| value.eq_ignore_ascii_case("until-found"))
+    }
+
+    pub(crate) fn remove_hidden_until_found(&mut self, node: usize) {
+        if self.is_hidden_until_found(node) {
+            if let NodeKind::Element { attrs, .. } = &mut self.nodes[node].kind {
+                attrs.retain(|attr| !attr.name.html_is("hidden"));
+            }
+        }
+    }
 }
 
 #[derive(Debug)]
