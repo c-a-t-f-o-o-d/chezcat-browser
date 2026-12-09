@@ -453,8 +453,10 @@ impl PageWorkers {
                     closing = Some(request);
                     break;
                 }
-                let visibility = matches!(&command, Command::Visibility(..));
-                if !visibility {
+                // A provisional navigation may fail. It cannot interrupt
+                // author notification after visibility or a fragment commits.
+                let committed_event = matches!(&command, Command::Visibility(..) | Command::Fragment(..));
+                if !committed_event {
                     active_turn.store(ticket.sequence, Ordering::Release);
                 }
                 let turn = signal.for_turn(&interrupted_turn, ticket.sequence);
@@ -465,10 +467,8 @@ impl PageWorkers {
                 };
                 if let Some(page) = live.as_mut().filter(|(epoch, _)| *epoch == ticket.origin.document)
                     .and_then(|(_, doc)| doc.scripting.as_mut()) {
-                    // Visibility publishes its state before notifying listeners.
-                    // A navigation attempt that may fail cannot split those
-                    // steps. The bounded callback still observes generation Stop.
-                    page.set_execution_interrupt(if visibility { signal.clone() } else { turn.clone() });
+                    // A committed event still observes generation Stop.
+                    page.set_execution_interrupt(if committed_event { signal.clone() } else { turn.clone() });
                 }
                 let mut bind = |context, page: &mut Page, document: &Document, origin| {
                     configure(context, page, document, origin)?;
@@ -492,7 +492,7 @@ impl PageWorkers {
                     run(&mut live, &mut admitted, ticket, execution, command, &mut bind, history.as_ref(), &mut input_state)
                 } else { Ok(Completion::Retired) };
                 let mut completion = result.unwrap_or_else(Completion::Failed);
-                if visibility {
+                if committed_event {
                     // Navigation can still preempt this task's frame projection.
                     active_turn.store(ticket.sequence, Ordering::Release);
                     if let Some(page) = live.as_mut().filter(|(epoch, _)| *epoch == ticket.origin.document)
@@ -544,8 +544,13 @@ impl PageWorkers {
                     if !signal.is_cancelled() {
                         timer_update = live.as_ref().filter(|(epoch, _)| *epoch == ticket.origin.document)
                             .and_then(|(_, doc)| doc.scripting.as_ref())
-                            .and_then(Page::interrupted_task_deadline)
-                            .map(Some);
+                            .and_then(|page| {
+                                if committed_event {
+                                    Some(page.next_queued_timer_deadline())
+                                } else {
+                                    page.interrupted_task_deadline().map(Some)
+                                }
+                            });
                     }
                 }
                 // Admission reserves space for this exact event before sending a command.

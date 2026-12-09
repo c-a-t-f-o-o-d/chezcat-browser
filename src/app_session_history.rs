@@ -667,6 +667,32 @@ mod native_history_tests {
     }
 
     #[test]
+    fn standalone_fragment_reveals_only_until_found_ancestors_without_scripting() {
+        let mut app = App::new();
+        let base = navigation::address("https://history.test/reveal", &Location::home()).unwrap();
+        let raw = "<!doctype html><title>Reveal</title><div style='height:1500px'></div>
+            <section id='parent' hidden='until-found'><p id='target' hidden='until-found'>Target</p></section>
+            <p id='always-hidden' hidden>Ordinary hidden</p><div style='height:1000px'></div>";
+        let mut loaded = loader::local_with_options(&Location::home(), app.load_options()).unwrap();
+        loaded.location = base.clone();
+        loaded.base = base.clone();
+        loaded.base_is_document_url = true;
+        loaded.document = html::parse_loaded_document_with_scripting(raw, false, &|| Ok(())).unwrap();
+        loaded.raw = raw.into();
+        loaded.initial_viewport = None;
+        assert!(app.finish_navigation(NavigationKind::New, loaded, false));
+        let document = app.script_epoch;
+        let node = |app: &App, id| app.document.indicated_fragment_element(id, || Ok(())).unwrap().unwrap();
+        assert_eq!(app.document.attr(node(&app, "target"), "hidden"), Some("until-found"));
+        app.navigate_location(navigation::resolve("#target", &base).unwrap(), true);
+        assert_eq!(app.script_epoch, document);
+        assert_eq!(app.document.attr(node(&app, "target"), "hidden"), None);
+        assert_eq!(app.document.attr(node(&app, "parent"), "hidden"), None);
+        assert!(app.document.attr(node(&app, "always-hidden"), "hidden").is_some());
+        assert!(app.scroll > 1200);
+    }
+
+    #[test]
     fn native_fragment_reveals_ancestors_before_scroll_and_rechecks_after_author_code() {
         let (tab, _) = tabs();
         let mut app = App::new();
