@@ -71,26 +71,28 @@ impl WorkerHistory {
 
     pub(super) fn traverse_same_document(
         &self, origin: Origin, selection: Traversal, leaving_scroll: i32,
-    ) -> Result<Option<TraversalTarget>, String> {
+    ) -> Result<Option<(TraversalTarget, TraversalView, bool)>, String> {
         let mut stack = self.0.shared.borrow_mut();
         let Some(current) = stack.current().filter(|entry| entry.document == origin.document) else { return Ok(None) };
         let Some(target) = stack.traversal_target(selection, self.controls(&stack, origin))? else { return Ok(None) };
         if !target.is_same_document(origin.document, &current.location) { return Ok(None); }
+        let changed = stack.index() != target.index;
         stack.traverse_with_scroll(target.index, Some(leaving_scroll))?;
         self.0.pending.set(None);
-        Ok(Some(target))
+        Ok(Some((target, self.controls(&stack, origin), changed)))
     }
 
     pub(super) fn fragment(
         &self, origin: Origin, observed: TraversalView, location: Location, replace: bool, scroll: i32,
-    ) -> Result<Option<(TraversalTarget, TraversalView)>, String> {
+    ) -> Result<Option<(TraversalTarget, TraversalView, bool)>, String> {
         let mut stack = self.0.shared.borrow_mut();
         if self.controls(&stack, origin) != observed { return Ok(None); }
         let Some(entry) = stack.current().filter(|entry| entry.document == origin.document) else { return Ok(None) };
         if entry.location.url != location.url || entry.location.path != location.path || entry.location.root != location.root {
             return Ok(None);
         }
-        if entry.location == location {
+        let changed = entry.location != location;
+        if !changed {
             stack.set_scroll(scroll)?;
         } else {
             let entry = Entry { location, scroll, document: origin.document, request: copy_request(&entry.request)?, data: Data::Null };
@@ -100,7 +102,7 @@ impl WorkerHistory {
         self.0.pending.set(None);
         let controls = self.controls(&stack, origin);
         let selected = controls.select(0).ok_or("The current history entry has closed.")?;
-        Ok(stack.traversal_target(selected, controls)?.map(|target| (target, controls)))
+        Ok(stack.traversal_target(selected, controls)?.map(|target| (target, controls, changed)))
     }
 
     pub(super) fn begin(&self, origin: Origin, request: u64, action: Navigation) -> Result<(PendingNavigation, TraversalView), String> {

@@ -193,6 +193,7 @@ pub(crate) struct TraversalView {
     len: usize,
 }
 
+#[derive(Debug)]
 pub(crate) struct HistoryPresentation {
     pub(crate) address: String,
     pub(crate) controls: TraversalView,
@@ -251,6 +252,7 @@ impl TraversalView {
     #[cfg(test)]
     pub(crate) fn len(self) -> usize { self.len }
     pub(crate) fn revision(self) -> u64 { self.revision }
+    pub(crate) fn index(self) -> usize { self.index }
     pub(crate) fn select(self, delta: isize) -> Option<Traversal> {
         let target = self.index.checked_add_signed(delta)?;
         (target < self.len).then_some(Traversal { observed: self, target })

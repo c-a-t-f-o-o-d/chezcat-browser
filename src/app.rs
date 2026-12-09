@@ -211,10 +211,11 @@ enum NavigationKind {
     ScriptReplace(Option<i32>),
     History(usize, i32),
 }
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum LoadingScroll {
     Offset(i32),
     Fragment,
+    NamedFragment(String),
 }
 struct Pending {
     id: u64,
@@ -1051,7 +1052,7 @@ impl App {
                         if outcome.is_some_and(|outcome| outcome.layout_changed) {
                             self.reflow();
                             if self.view == View::Page {
-                                self.apply_loading_scroll(pending.scroll_target);
+                                self.apply_loading_scroll(pending.scroll_target.clone());
                             }
                         }
                         self.validate_control_focus();
@@ -1088,17 +1089,18 @@ impl App {
         let target = self
             .pending
             .as_ref()
-            .and_then(|pending| pending.scroll_target);
+            .and_then(|pending| pending.scroll_target.clone());
         self.apply_loading_scroll(target);
     }
 
     fn apply_loading_scroll(&mut self, target: Option<LoadingScroll>) {
-        if target.is_some_and(|target| self.defer_native_scroll(target)) { return; }
+        if target.as_ref().is_some_and(|target| self.defer_native_scroll(target)) { return; }
         match target {
             Some(LoadingScroll::Offset(scroll)) => {
                 self.set_scroll(scroll.clamp(0, self.max_scroll()));
             }
             Some(LoadingScroll::Fragment) => self.jump_fragment(),
+            Some(LoadingScroll::NamedFragment(fragment)) => self.jump_to_fragment(&fragment),
             None => {}
         }
     }
@@ -1558,16 +1560,26 @@ impl App {
     }
     fn display_fragment(&mut self, location: Location) {
         self.location = location;
-        if let Some(page) = &mut self.scripting {
-            page.set_location(&self.location);
+        let outcome = self.scripting.as_mut().map(|page| {
+            let changed = !page.same_committed_location(&self.location);
+            page.commit_same_document_location(&mut self.document, &mut self.forms, &self.location, changed, None)
+        });
+        if self.base_is_document_url {
+            self.base_location = self.location.clone();
         }
+        self.show_fragment(self.location.fragment.clone(), outcome.is_some_and(|outcome| outcome.layout_changed));
+        self.apply_history_replacement();
+    }
+
+    fn show_fragment(&mut self, fragment: String, layout_changed: bool) {
         self.address.set(&self.location.display());
         if self.view != View::Page {
             self.view = View::Page;
             self.alternate = None;
             self.reflow();
         }
-        if self.location.fragment.is_empty() {
+        if layout_changed { self.reflow(); }
+        if fragment.is_empty() {
             self.set_scroll(0);
         }
         self.focus = Focus::Page;
@@ -1577,9 +1589,9 @@ impl App {
         self.menu = false;
         self.status.clear();
         self.failed = false;
-        self.jump_fragment();
-        self.apply_history_replacement();
+        self.apply_loading_scroll(Some(LoadingScroll::NamedFragment(fragment)));
     }
+
     fn history_move(&mut self, delta: isize) {
         if let Some(selection) = self.history_controls().select(delta) {
             self.apply_history_traversal(selection);
@@ -1621,20 +1633,20 @@ impl App {
         if same_document {
             self.save_scroll();
             let Some(local) = self.history.local() else { return; };
+            let changed = local.borrow().index() != index;
             let result = local.borrow_mut().traverse(index);
             if let Err(error) = result {
                 self.error(error);
                 return;
             }
             self.location = location;
-            if let Some(page) = &mut self.scripting {
-                page.set_location(&self.location);
-            }
+            let outcome = self.scripting.as_mut().map(|page| {
+                page.commit_same_document_location(
+                    &mut self.document, &mut self.forms, &self.location, changed, Some(scroll),
+                )
+            });
             if self.base_is_document_url {
                 self.base_location = self.location.clone();
-            }
-            if let Some(page) = &mut self.scripting {
-                page.set_resource_base(&self.base_location);
             }
             self.address.set(&self.location.display());
             if self.view != View::Page {
@@ -1643,11 +1655,13 @@ impl App {
                 self.reflow();
             }
             self.history_index = index;
+            if outcome.is_some_and(|outcome| outcome.layout_changed) { self.reflow(); }
             self.set_scroll(scroll.clamp(0, self.max_scroll()));
             self.selection = None;
             self.focus = Focus::Page;
             self.status.clear();
             self.failed = false;
+            self.apply_history_replacement();
             return;
         }
         self.open_history_destination(index, location, request, scroll);
@@ -1828,8 +1842,11 @@ impl App {
         }
     }
     fn jump_fragment(&mut self) {
-        if !self.location.fragment.is_empty() && self.defer_native_scroll(LoadingScroll::Fragment) { return; }
-        let fragment = &self.location.fragment;
+        if !self.location.fragment.is_empty() && self.defer_native_scroll(&LoadingScroll::Fragment) { return; }
+        self.jump_to_fragment(&self.location.fragment.clone());
+    }
+
+    fn jump_to_fragment(&mut self, fragment: &str) {
         let layout = if self.view == View::Page {
             self.native_page_frame().map(|frame| &frame.viewport).unwrap_or(&self.page)
         } else { &self.page };

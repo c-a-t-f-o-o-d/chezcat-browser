@@ -174,6 +174,8 @@ impl Runtime {
         match name {
             "SubmitEvent" => self.ensure_event_constructor("SubmitEvent")?,
             "PageTransitionEvent" => self.ensure_event_constructor("PageTransitionEvent")?,
+            "PopStateEvent" => self.ensure_event_constructor("PopStateEvent")?,
+            "HashChangeEvent" => self.ensure_event_constructor("HashChangeEvent")?,
             _ => {}
         }
         if name=="HTMLParamElement" {self.ensure_param_constructor()?;}
@@ -272,6 +274,7 @@ impl Runtime {
                 if host.event_target_interface(handle) {runtime.define_custom_event_interface(handle).map_err(Fault::new)?;}
                 if host.event_target_interface(handle) {runtime.define_submit_event_interface(handle).map_err(Fault::new)?;}
                 if host.event_target_interface(handle) {runtime.define_page_transition_event_interface(handle).map_err(Fault::new)?;}
+                if host.event_target_interface(handle) {runtime.define_history_event_interfaces(handle).map_err(Fault::new)?;}
                 if host.event_target_interface(handle) {runtime.define_ui_event_interface(handle).map_err(Fault::new)?;}
                 if host.event_target_interface(handle) {runtime.define_mouse_event_interface(handle).map_err(Fault::new)?;}
                 if host.event_target_interface(handle) {runtime.define_wheel_event_interface(handle).map_err(Fault::new)?;}

@@ -804,8 +804,9 @@ impl Bridge<'_> {
         object: u32,
         property: &'a str,
     ) -> Option<&'a str> {
-        if property == "onpageshow" {
-            return (self.handler_target(object, "pageshow") == WINDOW).then_some("pageshow");
+        if matches!(property, "onpageshow" | "onpopstate" | "onhashchange") {
+            let event = &property[2..];
+            return (self.handler_target(object, event) == WINDOW).then_some(event);
         }
         handler_event(property).or_else(|| {
             self.media_element_receiver(object)

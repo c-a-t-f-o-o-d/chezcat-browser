@@ -48,6 +48,38 @@ if(refused!==3)throw 'transition refusal';
 }
 
 #[test]
+fn history_event_interfaces_preserve_brand_and_argument_conversion() {
+    let (mut doc, mut forms, mut page) = fixture();
+    run(&mut doc, &mut forms, &mut page, r#"
+var type='x\ud800', state={value:7}, pop=new PopStateEvent(type,{
+    state:state, hasUAVisualTransition:1, bubbles:true, cancelable:true, composed:true
+});
+var order='', hash=new HashChangeEvent(type,{
+    get newURL(){order+='n';return '\ud800#new';},
+    get oldURL(){order+='o';return {toString:function(){order+='s';return '\udc00#old';}};}
+});
+if(pop.type!==type||hash.type!==type||pop.state!==state||!pop.hasUAVisualTransition||
+   !pop.bubbles||!pop.cancelable||!pop.composed||pop.isTrusted||hash.isTrusted||
+   order!=='nos'||hash.oldURL!=='\ufffd#old'||hash.newURL!=='\ufffd#new')throw 'history event values';
+var d=Object.getOwnPropertyDescriptor(PopStateEvent.prototype,'state');
+var h=Object.getOwnPropertyDescriptor(HashChangeEvent.prototype,'oldURL');
+if(d.set!==undefined||h.set!==undefined||!d.enumerable||!h.configurable||
+   Object.hasOwn(pop,'state')||d.get.call(pop)!==state||h.get.call(hash)!=='\ufffd#old'||
+   new PopStateEvent('x').state!==null||new PopStateEvent('x').hasUAVisualTransition||
+   new HashChangeEvent('x').newURL!==''||new HashChangeEvent('x').oldURL!=='')throw 'defaults or descriptors';
+if(!(pop instanceof Event)||!(hash instanceof Event)||PopStateEvent.length!==1||HashChangeEvent.length!==1||
+   Object.prototype.toString.call(pop)!=='[object PopStateEvent]'||
+   Object.prototype.toString.call(hash)!=='[object HashChangeEvent]')throw 'event ancestry';
+var refused=0;
+try{d.get.call(hash);}catch(e){if(e instanceof TypeError)refused++;}
+try{h.get.call(pop);}catch(e){if(e instanceof TypeError)refused++;}
+try{HashChangeEvent('x');}catch(e){if(e instanceof TypeError)refused++;}
+try{new PopStateEvent();}catch(e){if(e instanceof TypeError)refused++;}
+if(refused!==4)throw 'history event refusal';
+"#);
+}
+
+#[test]
 fn native_pageshow_exposure_cannot_mutate_the_pending_global_constructor() {
     for mutation in ["delete P.constructor;", "P.constructor=replacement;"] {
         let source = format!(r#"

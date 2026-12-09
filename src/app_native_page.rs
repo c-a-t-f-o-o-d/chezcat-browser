@@ -436,11 +436,13 @@ impl App {
                     }
                     Completion::NavigationAdmitted => self.commit_admitted_native_page(event.ticket),
                     Completion::HistorySelection(Some(target)) => { self.apply_native_history_target(event.ticket.origin, target); }
-                    Completion::HistoryTraversed(Some((target, controls))) => {
-                        self.accept_native_history_traversal(event.ticket.origin, target, controls);
+                    Completion::HistoryTraversed(Some(commit)) => {
+                        self.native_page.requests = true;
+                        self.accept_native_history_traversal(event.ticket.origin, commit);
                     }
-                    Completion::HistoryFragment(Some((target, controls))) => {
-                        self.accept_native_fragment(event.ticket.origin, target, controls);
+                    Completion::HistoryFragment(Some(commit)) => {
+                        self.native_page.requests = true;
+                        self.accept_native_fragment(event.ticket.origin, commit);
                     }
                     Completion::Failed(error) | Completion::NavigationRejected(error) => {
                         self.finish_native_resume(event.ticket, false);

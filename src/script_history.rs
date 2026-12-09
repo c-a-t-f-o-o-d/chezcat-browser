@@ -5,6 +5,28 @@ use crate::{
     session_history::{self, Entry},
 };
 pub use session_history::Data as HistoryData;
+use std::{collections::VecDeque, mem::size_of};
+
+struct HashChangeTask {
+    queued: Instant,
+    old_url: String,
+    new_url: String,
+}
+
+impl HashChangeTask {
+    fn retained_bytes(&self) -> usize {
+        self.old_url.capacity() + self.new_url.capacity()
+    }
+}
+
+#[derive(Default)]
+pub(super) struct HistoryEvents(VecDeque<HashChangeTask>);
+
+impl HistoryEvents {
+    pub(super) fn deadline(&self) -> Option<Instant> {
+        self.0.front().map(|task| task.queued)
+    }
+}
 
 impl HistoryData {
     fn value(&self) -> Result<Value, String> {
@@ -66,11 +88,100 @@ impl Page {
         std::mem::take(&mut self.state.history.pending)
     }
 
-    pub(crate) fn apply_traversed_location(&mut self, location: &crate::navigation::Location, scroll: i32) {
-        self.set_location(location);
+    pub(crate) fn same_committed_location(&self, location: &Location) -> bool {
+        self.state.location.as_ref().is_some_and(|view| view.source == *location)
+    }
+
+    pub(crate) fn commit_same_document_location(
+        &mut self, doc: &mut Document, forms: &mut Forms, location: &Location,
+        entry_changed: bool, restored_scroll: Option<i32>,
+    ) -> Outcome {
+        let next = LocationView::new(location);
+        let previous = self.state.location.replace(next);
         if self.state.history.document_base { self.set_resource_base(location); }
-        self.set_geometry_scroll(scroll);
-        self.state.history.pending = false;
+        if restored_scroll.is_some() { self.state.history.pending = false; }
+
+        let before = self.state.errors;
+        if entry_changed && self.state.enabled && doc.scripting_enabled {
+            self.begin_job();
+            let next = self.state.location.as_ref().unwrap();
+            let hash_changed = previous.filter(|old| old.hash != next.hash);
+            if let Some(old) = hash_changed {
+                if let Err(error) = self.queue_hash_change(old.href) {
+                    self.state.error("hashchange", &error);
+                }
+            }
+            self.dispatch_retained_window_event(doc, forms, "popstate", |bridge| bridge.begin_native_pop_state());
+        }
+        if let Some(scroll) = restored_scroll {
+            self.set_geometry_scroll(scroll);
+        }
+        Outcome {
+            layout_changed: std::mem::take(&mut self.state.changed),
+            errors: self.state.errors.saturating_sub(before),
+            ..Outcome::default()
+        }
+    }
+
+    fn queue_hash_change(&mut self, old_url: String) -> Result<(), String> {
+        let new_url = &self.state.location.as_ref().unwrap().href;
+        let bound = self.state.limits.host.string_bytes;
+        let available = self.state.retained_limit.saturating_sub(self.state.retained);
+        if old_url.len() > bound || new_url.len() > bound
+            || old_url.capacity().saturating_add(new_url.len()) > available
+        {
+            return Err("Queued hashchange URL allowance exceeded.".into());
+        }
+        self.state.copies(new_url.len())?;
+        let new_url = script_clone_node::copy_text(&self.state.location.as_ref().unwrap().href)?;
+        let task = HashChangeTask { queued: Instant::now(), old_url, new_url };
+        let bytes = task.retained_bytes();
+        let queue = &self.state.history_events.0;
+        let remaining = available.checked_sub(bytes).ok_or("Queued hashchange URL allowance exceeded.")?;
+        let mut added = 0;
+        if queue.len() == queue.capacity() {
+            let slot = size_of::<HashChangeTask>();
+            let growth = queue.capacity().max(4).min(remaining / slot);
+            if growth == 0 { return Err("Retained hashchange queue allowance exhausted.".into()); }
+            let mut next = VecDeque::new();
+            next.try_reserve_exact(queue.capacity() + growth)
+                .map_err(|_| "Could not reserve hashchange queue storage.")?;
+            added = (next.capacity() - queue.capacity()) * slot;
+            if added > remaining { return Err("Retained hashchange queue allowance exhausted.".into()); }
+            self.state.copies(queue.len() * slot)?;
+            next.append(&mut self.state.history_events.0);
+            self.state.history_events.0 = next;
+        }
+        self.state.history_events.0.push_back(task);
+        self.state.retained += bytes + added;
+        Ok(())
+    }
+
+    pub(super) fn clear_history_tasks(&mut self) {
+        let queue = std::mem::take(&mut self.state.history_events.0);
+        self.state.retained -= queue.capacity() * size_of::<HashChangeTask>()
+            + queue.iter().map(HashChangeTask::retained_bytes).sum::<usize>();
+    }
+
+    pub(super) fn poll_history_task(&mut self, doc: &mut Document, forms: &mut Forms) -> Option<Outcome> {
+        if self.state.execution_interrupt.as_ref().is_some_and(|signal| signal.is_cancelled()) {
+            return None;
+        }
+        let task = self.state.history_events.0.pop_front()?;
+        if self.state.history_events.0.is_empty() {
+            self.clear_history_tasks();
+        }
+        self.begin_job();
+        let before = self.state.errors;
+        self.dispatch_retained_window_event(doc, forms, "hashchange", |bridge| {
+            bridge.begin_native_hash_change(&task.old_url, &task.new_url)
+        });
+        self.state.retained -= task.retained_bytes();
+        Some(Outcome {
+            layout_changed: std::mem::take(&mut self.state.changed),
+            errors: self.state.errors.saturating_sub(before),
+            ..Outcome::default()
+        })
     }
 
     pub(crate) fn history_presentation(
@@ -252,6 +363,51 @@ impl Bridge<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_event_task_retires_by_generation_and_recovers_after_admission_refusal() {
+        let old = crate::navigation::address("https://history.test/page#old", &Location::home()).unwrap();
+        let new = crate::navigation::address("https://history.test/page#new", &Location::home()).unwrap();
+        let mut doc = crate::html::parse("<html><body></body></html>");
+        doc.scripting_enabled = true;
+        let mut forms = Forms::new(&doc);
+        let mut page = Page::with_limits(crate::javascript::limits::BROWSER);
+        page.set_location(&old);
+        page.set_history_context(HistoryData::Null, true, 1);
+        let source = Script { node: 0, label: "history task".into(), source:
+            "var events=0;window.onhashchange=function(e){events++;document.title=e.oldURL+' '+e.newURL;};".into() };
+        assert_eq!(page.start(&mut doc, &mut forms, &[source]).errors, 0, "{}", page.report());
+        let generation = crate::javascript::ExecutionInterrupt::new();
+        let through = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        page.set_execution_interrupt(generation.for_turn(&through, 1));
+        let before = page.state.retained;
+        let limit = std::mem::replace(&mut page.state.retained_limit, before);
+        let outcome = page.commit_same_document_location(&mut doc, &mut forms, &new, true, None);
+        assert_eq!(outcome.errors, 1);
+        assert!(page.state.history_events.deadline().is_none());
+        assert_eq!(page.state.retained, before);
+        page.state.retained_limit = limit;
+
+        page.commit_same_document_location(&mut doc, &mut forms, &old, true, None);
+        let due = page.state.history_events.deadline().unwrap();
+        let retained = page.state.retained;
+        assert!(retained > before);
+        page.set_execution_interrupt(generation.for_turn(&through, 2));
+        assert_eq!(page.state.history_events.deadline(), Some(due));
+        assert_eq!(page.state.retained, retained);
+        generation.cancel();
+        assert!(page.poll_timer_at(&mut doc, &mut forms, due).is_none());
+        page.set_execution_interrupt(crate::javascript::ExecutionInterrupt::new());
+        assert!(page.state.history_events.deadline().is_none());
+        assert_eq!(page.state.retained, before);
+
+        page.commit_same_document_location(&mut doc, &mut forms, &new, true, None);
+        let due = page.state.history_events.deadline().unwrap();
+        assert_eq!(page.poll_timer_at(&mut doc, &mut forms, due).unwrap().errors, 0, "{}", page.report());
+        assert_eq!(doc.title, format!("{} {}", old.display(), new.display()));
+        assert!(page.state.history_events.deadline().is_none());
+        assert_eq!(page.console_eval(&mut doc, &mut forms, "if(events!==1)throw 'stale history event';").errors, 0);
+    }
 
     #[test]
     fn transferred_stack_retains_synchronous_script_history_and_returns_after_the_last_realm() {

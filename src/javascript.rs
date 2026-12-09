@@ -52,6 +52,10 @@ impl ExecutionInterrupt {
         Self { document: self.document.clone(), turn: Some((interrupted.clone(), sequence)) }
     }
 
+    pub(crate) fn same_document_generation(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.document, &other.document)
+    }
+
     pub(crate) fn cancel(&self) {
         self.document.store(true, Ordering::Release);
     }
@@ -10670,9 +10674,16 @@ impl Runtime {
                     if let Some(string_hint)=host.dictionary_member_conversion(object,method,name).filter(|_|!matches!(member,Value::Undefined)) {
                         let primitive=self.primitive_with_hint(member,string_hint,host)?;
                         self.work(primitive.bytes())?;
-                        member=self.checked_value(if string_hint {
-                            if primitive.is_string(){primitive}else{Value::String(primitive.script_text()?)}
-                        } else {Value::Number(primitive.script_number()?)})?;
+                        let converted = if string_hint {
+                            match primitive {
+                                Value::StringUnits(units) if method == "HashChangeEvent" => {
+                                    Value::String(self.usv_string_units(&units)?)
+                                }
+                                primitive if primitive.is_string() => primitive,
+                                primitive => Value::String(primitive.script_text()?),
+                            }
+                        } else {Value::Number(primitive.script_number()?)};
+                        member = self.checked_value(converted)?;
                     }
                     host.validate_dictionary_member(object,method,name,&member)
                         .map_err(|(kind,message)|Fault::exception(kind,message))?;
