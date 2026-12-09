@@ -290,7 +290,7 @@ mod completion_tests {
         for limit in [2,1,2] {
             let result=fetch(&job,limit,&trust,cookies.clone(),&mut Vec::new());
             if limit==1 { assert!(result.err().unwrap().contains("Decoded text exceeds")); }
-            else {let script=result.unwrap();assert_eq!(script.source,"1;");assert_eq!(script.label,location.display());}
+            else {let script=result.unwrap();assert_eq!(script.source,"1;");assert_eq!(script.label.as_str(),location.display());}
         }
         server.join().unwrap();
     }
@@ -299,7 +299,7 @@ mod completion_tests {
         let worker=worker();let request=request();let limit=request.storage_limit;
         for epoch in 0..6000{worker.submit(job(request.clone(),epoch)).unwrap();}
         {let mut state=worker.state.0.lock().unwrap();assert_eq!(state.queue.len(),6000);assert!(state.completed.capacity()>=6000);
-            while let Some(job)=state.queue.pop_front(){let source=job.epoch.to_string();state.complete(Completion{epoch:job.epoch,request:job.request,result:Ok(loader::Script{node:1,source,label:String::new()}),events:Vec::new(),_storage:None},limit);}
+            while let Some(job)=state.queue.pop_front(){let source=job.epoch.to_string();state.complete(Completion{epoch:job.epoch,request:job.request,result:Ok(loader::Script{node:1,source,label:String::new().into()}),events:Vec::new(),_storage:None},limit);}
             assert!(worker_storage(&state)<=limit);}
         for epoch in 0..6000{let completion=worker.poll().unwrap();assert_eq!(completion.epoch,epoch);assert_eq!(completion.result.as_ref().unwrap().source,epoch.to_string());}
         assert_eq!(worker.state.0.lock().unwrap().payload_used.load(Ordering::Acquire),0);
@@ -401,7 +401,7 @@ fn fetch(
     Ok(loader::Script {
         node: job.request.node,
         source,
-        label: response.url.display(),
+        label: response.url.display().into(),
     })
 }
 
