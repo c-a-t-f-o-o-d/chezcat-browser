@@ -1715,7 +1715,9 @@ impl Runtime {
         };
         host.native_operation_caller(self.native_access_caller
             .unwrap_or_else(|| self.browser_global.map(|(window, _)| window)));
+        host.begin_dynamic_script_candidates();
         let result=if let Some((offset,removed,inserted))=splice{host.set_character_data_splice(handle,value,offset,removed,inserted)}else{host.set(handle,name,value)}.map_err(Fault::new);
+        let script_candidates = host.take_dynamic_script_candidates();
         if tree_observation {
             self.finish_tree_observation(observation, host)?;
         } else {
@@ -1725,6 +1727,7 @@ impl Runtime {
             self.defer_host_microtask_after_effects(ticket)?;
         }
         self.finish_host_microtask(host,ticket)?;
+        if result.is_ok() { self.run_dynamic_script_candidates(script_candidates, host)?; }
         result
     }
 

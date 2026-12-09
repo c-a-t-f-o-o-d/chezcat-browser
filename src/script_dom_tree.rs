@@ -1587,6 +1587,7 @@ impl Bridge<'_> {
             self.details_insertion_closures(parent, &[child], &descendants, &[])?
         } else { Vec::new() };
         let details = self.prepare_details_insertions(closed, 0, bytes)?;
+        let scripts_staged = connected && self.stage_inserted_dynamic_scripts(&descendants, parent)?;
         details.admit(self.state, 0, bytes, copied)?;
         if let (Some(source),Some(index))=(old_parent,source_position) {self.state.ranges_remove(source,index,1,&descendants);}
         if let Some(mut children) = child_growth {
@@ -1650,7 +1651,7 @@ impl Bridge<'_> {
                 self.queue_dynamic_stylesheet(node)?;
             }
         }
-        if connected {
+        if connected && !scripts_staged {
             for node in descendants {
                 if self.dom_script(node) {
                     self.queue_dynamic_script(node)?;

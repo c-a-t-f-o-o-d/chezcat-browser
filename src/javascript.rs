@@ -1058,7 +1058,24 @@ pub enum NativeAttributeInput<'a> {
 }
 
 pub enum NativeControlValidation{Message(Value),Dispatch(usize)}
+#[derive(Default)]
+pub struct DynamicScriptCandidates {
+    pub(crate) first: Option<usize>,
+    pub(crate) remaining: Vec<usize>,
+    pub(crate) _storage: Option<crate::script_storage::Lease>,
+}
+
+pub struct PreparedInlineClassic {
+    pub(crate) source: String,
+    pub(crate) previous: Option<usize>,
+    pub(crate) _storage: crate::script_storage::Lease,
+}
+
 pub trait Host {
+    fn begin_dynamic_script_candidates(&mut self) {}
+    fn take_dynamic_script_candidates(&mut self) -> DynamicScriptCandidates { DynamicScriptCandidates::default() }
+    fn prepare_dynamic_script_candidate(&mut self, _node: usize) -> Result<Option<PreparedInlineClassic>, String> { Ok(None) }
+    fn finish_inline_classic(&mut self, _node: usize, _previous: Option<usize>, _error: Option<&str>) {}
     fn genuine_node_argument(&self,_object:u32)->bool{false}
     fn parent_insertion_validity(&self,_parent:u32,_node:u32)->Result<(),(&'static str,String)>{Ok(())}
     fn prepare_pi_operation(&mut self,_object:u32,_method:&str,_args:&[Value])->Result<processing_instruction_interface::Prepared,String>{Err("Native PI operations are unavailable.".into())}
@@ -5730,8 +5747,22 @@ impl Runtime {
 
     pub fn execute(&mut self, source: &str, host: &mut dyn Host) -> Result<Value, String> {
         self.flush_native_microtask_cancellations(host);
+        let result = self.execute_classic_body(source, host);
+        self.record_entry_result(false, &result);
+        if result.as_ref().is_err_and(|error| error.exception.is_none()) {
+            self.job_failed_fatally = true;
+            self.cancel_microtasks();
+            self.flush_native_microtask_cancellations(host);
+        }
+        if let Ok(value) = &result { self.pin_exported_value(value); }
+        self.collect_environments();
+        result.map_err(|error| self.display_fault(error))
+    }
+
+    fn execute_classic_body(&mut self, source: &str, host: &mut dyn Host) -> Result<Value, Fault> {
         let previous_strict = self.strict;
-        let previous_invocation = self.invocation.take();
+        let previous_invocation = self.invocation;
+        self.invocation = None;
         let result = (|| {
             let program = self.register_program(source, false)?;
             self.strict = program.strict;
@@ -5746,18 +5777,34 @@ impl Runtime {
         })();
         self.strict = previous_strict;
         self.invocation = previous_invocation;
-        self.record_entry_result(false, &result);
-        if result
-            .as_ref()
-            .is_err_and(|error| error.exception.is_none())
-        {
-            self.job_failed_fatally = true;
-            self.cancel_microtasks();
-            self.flush_native_microtask_cancellations(host);
+        result
+    }
+
+    fn run_dynamic_script_candidates(&mut self, candidates: DynamicScriptCandidates, host: &mut dyn Host) -> Result<(), Fault> {
+        for node in candidates.first.into_iter().chain(candidates.remaining.iter().copied()) {
+            let Some(script) = host.prepare_dynamic_script_candidate(node).map_err(Fault::new)? else { continue; };
+            if let Err(error) = self.check_native_call_stack("Inline classic script") {
+                host.finish_inline_classic(node, script.previous, None);
+                return Err(error);
+            }
+            self.call_depth += 1;
+            self.transient_roots.owned_call_depth += 1;
+            let result = self.with_intrinsic_realm(None, |runtime| runtime.execute_classic_body(&script.source, host));
+            self.transient_roots.owned_call_depth -= 1;
+            self.call_depth -= 1;
+            match result {
+                Ok(_) => host.finish_inline_classic(node, script.previous, None),
+                Err(error) if error.exception.is_some() => {
+                    let message = self.display_fault(error);
+                    host.finish_inline_classic(node, script.previous, Some(&message));
+                }
+                Err(error) => {
+                    host.finish_inline_classic(node, script.previous, None);
+                    return Err(error);
+                }
+            }
         }
-        if let Ok(value) = &result { self.pin_exported_value(value); }
-        self.collect_environments();
-        result.map_err(|error| self.display_fault(error))
+        Ok(())
     }
 
     fn is_eval(&self, value: &Value) -> bool {
@@ -10787,15 +10834,22 @@ impl Runtime {
         host.native_operation_caller(self.native_access_caller
             .unwrap_or_else(|| self.browser_global.map(|(window, _)| window)));
         let observation = self.prepare_operation_observation(object,method,args,host)?;
+        let mut script_candidates = DynamicScriptCandidates::default();
         let result=if let Some(limit)=host.console_message_limit(object,method) {
             self.console_message(args,limit,host).and_then(|message|host.print_console(object,method,&message).map_err(Fault::new))
-        } else if xhr_interface::operation(method).is_some(){self.call_request_operation(object,method,args,host)}else if xhr_interface::getter(method)==Some("response"){self.get_request_response(object,host)}else{host.call_with_dictionary(object, method, args, fields.as_deref()).map_err(Fault::new)};
+        } else if xhr_interface::operation(method).is_some(){self.call_request_operation(object,method,args,host)}else if xhr_interface::getter(method)==Some("response"){self.get_request_response(object,host)}else{
+            host.begin_dynamic_script_candidates();
+            let result = host.call_with_dictionary(object, method, args, fields.as_deref()).map_err(Fault::new);
+            script_candidates = host.take_dynamic_script_candidates();
+            result
+        };
         self.finish_tree_observation(observation, host)?;
         if let Ok(value)=&result {self.finish_new_event_result(object,method,value,host)?;}
         if self.drain_native_promise_effects(host)?!=0 {
             self.defer_host_microtask_after_effects(ticket)?;
         }
         self.finish_host_microtask(host,ticket)?;
+        if result.is_ok() { self.run_dynamic_script_candidates(script_candidates, host)?; }
         result
     }
 

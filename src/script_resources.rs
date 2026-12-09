@@ -1,8 +1,8 @@
-//! Bounded dynamic external classic-script requests. Preparation happens on
-//! the document thread; fetching belongs to App's cancelable worker. No request
-//! succeeds merely because a script element was inserted into the DOM.
+//! Dynamic classic-script preparation on the document thread. Inline execution
+//! belongs to the current DOM operation. External requests go to the cancelable worker.
 
 use super::*;
+use crate::javascript::{DynamicScriptCandidates, PreparedInlineClassic};
 use crate::loader;
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -113,6 +113,7 @@ pub(super) struct DynamicState {
     started:Vec<u64>,
     started_storage:Option<Lease>,
     shared_policy:Option<(Arc<crate::csp::PolicySet>,Arc<Lease>)>,
+    pub(super) mutation_candidates: Option<DynamicScriptCandidates>,
     pub script_count: usize,
     pub source_bytes: usize,
     pub in_flight: usize,
@@ -351,6 +352,52 @@ impl Bridge<'_> {
     }
 
     pub(super) fn queue_dynamic_script(&mut self, node: usize) -> Result<(), String> {
+        if let Some(candidates) = &mut self.state.dynamic.mutation_candidates {
+            // Attribute and character-data edits can only request one script.
+            if candidates.first.is_some_and(|first| first != node) {
+                return Err("A script mutation tried to publish more than one unstaged candidate.".into());
+            }
+            candidates.first = Some(node);
+            return Ok(());
+        }
+        self.prepare_dynamic_script(node, false).map(|_| ())
+    }
+
+    pub(super) fn stage_inserted_dynamic_scripts(&mut self, descendants: &[usize], parent: usize) -> Result<bool, String> {
+        if self.state.dynamic.mutation_candidates.is_none() {
+            return Ok(false);
+        }
+        // Reserve before the tree changes. The runtime keeps the charge
+        // through the entire candidate list, including reentrant operations.
+        self.state.work(descendants.len().saturating_add(1).saturating_mul(2))?;
+        let nodes = || descendants.iter().copied().chain(std::iter::once(parent)).filter(|&node|
+            self.dom_script(node) && !self.dynamic_script_started(node) && !self.state.dom.fragment_scripts.contains(&node));
+        let count = nodes().count().saturating_sub(1);
+        let mut remaining = Vec::new();
+        let mut storage = None;
+        if count != 0 {
+            let limit = self.state.limits.host.retained_bytes;
+            let bytes = count.checked_mul(size_of::<usize>()).ok_or("Dynamic script candidate storage overflow.")?;
+            let mut lease = Lease::new(self.state.dynamic.pending.used.clone(), bytes, limit)?;
+            remaining.try_reserve_exact(count).map_err(|_| "Could not reserve dynamic script candidates.")?;
+            lease.replace(bytes, remaining.capacity().saturating_mul(size_of::<usize>()), limit)?;
+            storage = Some(lease);
+        }
+        let mut candidates = nodes();
+        let first = candidates.next();
+        remaining.extend(candidates);
+        self.state.dynamic.mutation_candidates = Some(DynamicScriptCandidates { first, remaining, _storage: storage });
+        Ok(true)
+    }
+
+    pub(super) fn prepare_connected_dynamic_script(&mut self, node: usize) -> Result<Option<PreparedInlineClassic>, String> {
+        if !self.state.enabled || !self.doc.scripting_enabled || self.state.retiring {
+            return Ok(None);
+        }
+        self.prepare_dynamic_script(node, true)
+    }
+
+    fn prepare_dynamic_script(&mut self, node: usize, can_execute_inline: bool) -> Result<Option<PreparedInlineClassic>, String> {
         use crate::loader::ScriptKind;
         self.state.rebuild(self.doc)?;
         if tag(self.doc, node) != "script"
@@ -359,25 +406,75 @@ impl Bridge<'_> {
             || self.dynamic_script_started(node)
             || self.state.dom.fragment_scripts.contains(&node)
         {
-            return Ok(());
+            return Ok(None);
         }
         if self.doc.attr(node, "src").is_none() && !loader::has_script_text(self.doc, node) {
-            return Ok(()); // An empty script can acquire src/text later.
+            return Ok(None); // An empty script can acquire src/text later.
         }
         let kind = loader::script_kind(self.doc, node);
         if kind == ScriptKind::Inert {
-            return Ok(()); // Non-JavaScript data blocks are inert.
+            return Ok(None); // Non-JavaScript data blocks are inert.
         }
         if kind == ScriptKind::Classic && (self.doc.attr(node, "nomodule").is_some()
             || loader::check_classic_script_event(self.doc, node).is_err())
         {
             let start = self.prepare_dynamic_script_start(node, 0)?;
             self.commit_dynamic_script_start(start);
-            return Ok(());
+            return Ok(None);
+        }
+        if can_execute_inline && kind == ScriptKind::Classic && self.doc.attr(node, "src").is_none() {
+            return Ok(self.prepare_connected_inline_classic(node));
         }
         let ordered = kind == ScriptKind::Classic && self.doc.attr(node, "async").is_none()
             && !self.state.dom.force_async.contains(&node);
-        self.queue_external_script(node, kind, ordered, None, false)
+        self.queue_external_script(node, kind, ordered, None, false)?;
+        Ok(None)
+    }
+
+    fn prepare_connected_inline_classic(&mut self, node: usize) -> Option<PreparedInlineClassic> {
+        let (source, storage) = match self.prepare_connected_inline_source(node) {
+            Ok(assembled) => assembled,
+            Err(error) => {
+                self.state.error("Dynamic inline script", &error);
+                return None;
+            }
+        };
+        self.state.dynamic.source_bytes = self.state.dynamic.source_bytes.saturating_add(source.len());
+        self.state.executed = self.state.executed.saturating_add(1);
+        let previous = self.state.current_script.replace(node);
+        Some(PreparedInlineClassic { source, previous, _storage: storage })
+    }
+
+    fn prepare_connected_inline_source(&mut self, node: usize) -> Result<(String, Lease), String> {
+        #[cfg(test)]
+        if self.state.limits.test_entry_arenas && self.state.dynamic.script_count >= self.state.limits.capacity.programs {
+            return Err("Document script attempt limit reached.".into());
+        }
+        let start = self.prepare_dynamic_script_start(node, 0)?;
+        self.commit_dynamic_script_start(start);
+        self.state.dynamic.script_count = self.state.dynamic.script_count.saturating_add(1);
+        self.state.work(self.doc.nodes[node].children.len())?;
+        let mut bytes = 0usize;
+        for &child in &self.doc.nodes[node].children {
+            if let NodeKind::Text(text) | NodeKind::Cdata(text) = &self.doc.nodes[child].kind {
+                bytes = bytes.saturating_add(text.scalar()?.len());
+            }
+        }
+        self.state.copies(bytes)?;
+        let previous_bytes = 0;
+        #[cfg(test)]
+        let previous_bytes = if self.state.limits.test_entry_arenas { self.state.dynamic.source_bytes } else { previous_bytes };
+        let capacity = self.state.limits.capacity;
+        loader::check_script_size(bytes, previous_bytes, capacity)?;
+        let limit = self.state.limits.host.retained_bytes;
+        let mut storage = Lease::new(self.state.dynamic.pending.used.clone(), bytes, limit)?;
+        let mut source = String::new();
+        source.try_reserve_exact(bytes).map_err(|_| "Could not reserve inline script source.")?;
+        storage.replace(bytes, source.capacity(), limit)?;
+        let source = loader::script_text(self.doc, node, previous_bytes, capacity, source)?;
+        // This script was created after the parser's initial policy collection.
+        self.state.dynamic.policy.allows_inline(usize::MAX, crate::csp::nonce(self.doc, node), &source)?;
+        Ok((source, storage))
     }
 
     pub(super) fn queue_parser_async_script(&mut self, entry: loader::ParserAsyncScript, network: Arc<loader::ParserAsyncNetwork>) -> Result<(), String> {
@@ -413,7 +510,7 @@ impl Bridge<'_> {
                 return Err("JavaScript modules are not implemented.".to_owned());
             }
             let reference = source.as_deref().ok_or(
-                "Dynamic inline-script execution is not implemented; no source was executed.",
+                "Inline classic execution is unavailable in this native operation.",
             )?;
             if reference.trim().is_empty() {
                 return Err("Dynamic script src is empty.".into());

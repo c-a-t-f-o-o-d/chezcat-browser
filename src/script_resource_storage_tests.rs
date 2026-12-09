@@ -9,6 +9,191 @@ fn page()->(Document,Forms,Page) {
 fn execute(page:&mut Page,doc:&mut Document,forms:&mut Forms,source:&str) {
     let result=page.console_eval(doc,forms,source);assert_eq!(result.errors,0,"{}",page.report());
 }
+
+#[test]
+fn connected_inline_classic_runs_synchronously_with_nested_identity_and_microtask_order() {
+    let (mut doc, mut forms, mut page) = page();
+    execute(&mut page, &mut doc, &mut forms, r#"
+var trace = '';
+var outer = document.createElement('script');
+var deferred = document.createElement('script');
+var inner = document.createElement('script');
+var sibling = document.createElement('script');
+var external = document.createElement('script');
+var batch = document.createElement('div');
+var observer = new MutationObserver(function(records) {
+    if (records.length !== 2 || records[0].addedNodes[0] !== batch || records[1].addedNodes[0] !== inner)
+        throw 'insertion observation order';
+    trace += 'O';
+});
+outer.defer = true;
+outer.onload = function() { throw 'unexpected inline load'; };
+outer.text = "if (document.currentScript !== outer || sibling.parentNode !== batch) throw 'outer identity';"
+    + "trace += 'A'; document.body.appendChild(inner);"
+    + "if (document.currentScript !== outer) throw 'restored outer identity';"
+    + "batch.removeChild(sibling); batch.removeChild(external); trace += 'C';";
+inner.text = "if (document.currentScript !== inner) throw 'inner identity';"
+    + "trace += 'B'; queueMicrotask(function() {"
+    + "if (document.currentScript !== null) throw 'microtask identity'; trace += 'M'; });";
+sibling.text = "trace += 'S';";
+batch.appendChild(outer);
+batch.appendChild(sibling);
+external.src = '/removed-before-preparation.js';
+batch.appendChild(external);
+if (trace !== '') throw 'detached execution';
+observer.observe(document.body, { childList: true });
+document.body.appendChild(batch);
+if (document.currentScript !== null || trace !== 'ABC') throw 'synchronous: ' + trace;
+document.head.appendChild(deferred);
+deferred.textContent = "if (document.currentScript !== deferred) throw 'late text identity'; trace += 'D';";
+document.head.removeChild(deferred);
+document.head.appendChild(deferred);
+deferred.text = "trace += 'repeat';";
+if (trace !== 'ABCD') throw 'prepared twice';
+"#);
+    execute(&mut page, &mut doc, &mut forms, "if (trace !== 'ABCDOM') throw trace;");
+    assert!(page.take_dynamic_scripts().is_empty());
+    assert!(page.state.dynamic.mutation_candidates.is_none());
+}
+
+#[test]
+fn connected_inline_classic_uses_inline_csp_and_keeps_refused_scripts_started() {
+    let (mut doc, mut forms, mut page) = page();
+    let mut policy = crate::csp::PolicySet::default();
+    policy.add_header("script-src 'nonce-allowed' 'unsafe-eval'");
+    page.state.dynamic.policy = policy;
+    let outcome = page.console_eval(&mut doc, &mut forms, r#"
+var inlineHits = 0;
+var blocked = document.createElement('script');
+blocked.text = "inlineHits += 100;";
+document.head.appendChild(blocked);
+blocked.setAttribute('nonce', 'allowed');
+document.head.removeChild(blocked);
+document.head.appendChild(blocked);
+var allowed = document.createElement('script');
+allowed.setAttribute('nonce', 'allowed');
+allowed.text = "inlineHits += 1;";
+document.head.appendChild(allowed);
+var inert = document.createElement('script');
+inert.type = "application/json";
+inert.text = "inlineHits += 1000;";
+document.head.appendChild(inert);
+if (inlineHits !== 1) throw 'incorrect inline CSP or inert execution';
+"#);
+    assert_eq!(outcome.errors, 1, "{}", page.report());
+    assert!(page.report().contains("Content Security Policy blocked an inline script"));
+    assert!(page.take_dynamic_scripts().is_empty());
+    execute(&mut page, &mut doc, &mut forms, "if (inlineHits !== 1) throw inlineHits;");
+}
+
+#[test]
+fn connected_inline_classic_restores_the_outer_identity_after_a_script_exception() {
+    let (mut doc, mut forms, mut page) = page();
+    let outcome = page.console_eval(&mut doc, &mut forms, r#"
+var result = '';
+var script = document.createElement('script');
+var text = document.createTextNode('');
+script.appendChild(text);
+document.body.appendChild(script);
+text.data = "result += 'start'; document.body.removeChild(script);"
+    + "if (document.currentScript !== script) throw 'removed identity';"
+    + "throw 'inline exception';";
+if (document.currentScript !== null || result !== 'start') throw 'outer caller aborted';
+document.body.appendChild(script);
+if (result !== 'start') throw 'duplicate attempt';
+"#);
+    assert_eq!(outcome.errors, 1, "{}", page.report());
+    assert!(page.report().contains("Uncaught exception: inline exception"), "{}", page.report());
+    assert_eq!(page.state.current_script, None);
+    assert!(page.take_dynamic_scripts().is_empty());
+    execute(&mut page, &mut doc, &mut forms, "if (result !== 'start') throw result;");
+}
+
+#[test]
+fn removing_script_src_leaves_inline_preparation_to_a_qualifying_mutation() {
+    let (mut doc, mut forms, mut page) = page();
+    execute(&mut page, &mut doc, &mut forms, r#"
+var hits = 0;
+var script = document.createElement('script');
+script.type = 'application/json';
+script.src = '/inert.js';
+script.text = 'hits += 100;';
+document.head.appendChild(script);
+script.type = 'text/javascript';
+script.removeAttribute('src');
+if (hits !== 0) throw 'type change or src removal prepared a script';
+script.text = 'hits += 1;';
+if (hits !== 1) throw hits;
+"#);
+    assert!(page.take_dynamic_scripts().is_empty());
+}
+
+#[test]
+fn connected_script_batch_storage_refusal_precedes_insertion_and_recovers() {
+    let (mut doc, mut forms, mut page) = page();
+    execute(&mut page, &mut doc, &mut forms, r#"
+var hits = '';
+var batch = document.createElement('div');
+batch.id = 'script-batch';
+var first = document.createElement('script'), second = document.createElement('script');
+first.text = "hits += 'A';";
+second.text = "hits += 'B';";
+batch.appendChild(first);
+batch.appendChild(second);
+"#);
+    let used = page.state.dynamic.pending.used.clone();
+    let limit = page.state.limits.host.retained_bytes;
+    page.state.limits.host.retained_bytes = used.load(Ordering::Acquire);
+    let outcome = page.console_eval(&mut doc, &mut forms, "document.body.appendChild(batch);");
+    assert_eq!(outcome.errors, 1, "{}", page.report());
+    assert!(page.report().contains("Script retained storage allowance exhausted."), "{}", page.report());
+    assert!(page.state.dynamic.mutation_candidates.is_none());
+    assert!(page.state.dynamic.started.is_empty());
+    assert_eq!(used.load(Ordering::Acquire), 0);
+    page.state.limits.host.retained_bytes = limit;
+    execute(&mut page, &mut doc, &mut forms, r#"
+if (batch.parentNode !== null || hits !== '') throw 'failed insertion changed the tree';
+document.body.appendChild(batch);
+if (hits !== 'AB') throw hits;
+"#);
+    assert_eq!(used.load(Ordering::Acquire), page.state.dynamic.started.capacity() * size_of::<u64>());
+    assert!(page.take_dynamic_scripts().is_empty());
+}
+
+#[test]
+fn connected_inline_source_storage_refusal_keeps_committed_tree_and_restores_current_script() {
+    let (mut doc, mut forms, mut page) = page();
+    execute(&mut page, &mut doc, &mut forms, r#"
+var hits = 0;
+var warm = document.createElement('script'), denied = document.createElement('script');
+warm.text = "hits += 1;";
+denied.text = "hits += 100;";
+document.head.appendChild(warm);
+"#);
+    assert!(doc.nodes.len() <= 64, "fixture must reuse the already charged started bitmap");
+    let used = page.state.dynamic.pending.used.clone();
+    let before = used.load(Ordering::Acquire);
+    let limit = page.state.limits.host.retained_bytes;
+    page.state.limits.host.retained_bytes = before;
+    let outcome = page.console_eval(&mut doc, &mut forms, r#"
+document.head.appendChild(denied);
+if (denied.parentNode !== document.head || hits !== 1 || document.currentScript !== null)
+    throw 'source refusal changed committed state';
+"#);
+    assert_eq!(outcome.errors, 1, "{}", page.report());
+    assert!(page.report().contains("Script retained storage allowance exhausted."), "{}", page.report());
+    assert_eq!(used.load(Ordering::Acquire), before);
+    page.state.limits.host.retained_bytes = limit;
+    execute(&mut page, &mut doc, &mut forms, r#"
+document.head.removeChild(denied);
+document.head.appendChild(denied);
+var retry = document.createElement('script');
+retry.text = "hits += 1;";
+document.head.appendChild(retry);
+if (hits !== 2) throw hits;
+"#);
+    assert_eq!(used.load(Ordering::Acquire), before);
+}
 #[test]
 fn browser_dynamic_scripts_exceed_former_count_and_lifetime_bytes_with_real_execution_and_transferred_ownership() {
     let(mut doc,mut forms,mut page)=page();page.state.dynamic.script_count=usize::MAX;page.state.dynamic.source_bytes=usize::MAX;
