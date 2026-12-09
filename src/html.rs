@@ -84,6 +84,8 @@ mod doctype;
 mod document_structure;
 #[path = "html_template_initial.rs"]
 mod template_initial;
+#[path = "html_details_groups.rs"]
+mod details_groups;
 #[path="html_table_construction.rs"]
 mod table_construction;
 #[path="html_active_formatting.rs"]
@@ -172,6 +174,9 @@ pub struct Document {
     pub(crate) parser_script_failures: Vec<ParserScriptFailure>,
     /// Host-only async requests captured by the original parser load.
     pub(crate) parser_async_scripts: Option<crate::loader::ParserAsyncScripts>,
+    // Parser-open details that became closed on admission to a name group.
+    // Stored in arena order until the main document's initial task batch.
+    pub(crate) initial_details_closed: Vec<usize>,
     /// CSP nonceability needs duplicate-attribute evidence even though normal
     /// HTML attribute lookup keeps only the first occurrence.
     pub nonce_unsafe_nodes: HashSet<usize>,
@@ -192,6 +197,11 @@ impl AncestorReveal {
             Self::UntilFound(node) | Self::Details(node) => node,
         }
     }
+}
+
+pub(crate) fn inert_dom_tag(name: &str, scripting: bool) -> bool {
+    matches!(name, "script" | "style" | "template" | "iframe" | "object")
+        || name == "noscript" && scripting
 }
 
 impl Document {
@@ -662,6 +672,8 @@ fn parse_internal_with_svg(
 )->Result<Document,String>{
     let checked = context.is_some();
     let template_svg = context == Some("template");
+    let track_details_groups = !checked && inert_doctype.is_none();
+    let mut has_open_named_details = false;
     let checked_svg = template_svg || contextual_svg;
     let mut initial=context.is_none();
     if let Some(loaded) = loaded { (loaded.check_cancel)()?; }
@@ -697,6 +709,7 @@ fn parse_internal_with_svg(
         withheld_inline_styles: HashSet::new(),
         parser_script_failures: Vec::new(),
         parser_async_scripts: None,
+        initial_details_closed: Vec::new(),
             native_focus: crate::html::NativeNode::default(),
             native_hover: crate::html::NativeNode::default(),
             fragment_target: crate::html::NativeNode::default(),
@@ -1138,6 +1151,10 @@ fn parse_internal_with_svg(
             children: Vec::new(),
         });
 
+        if track_details_groups && !has_open_named_details && document.is_details(node) {
+            has_open_named_details = document.dom_attr(node, "open").is_some()
+                && document.dom_attr(node, "name").is_some_and(|name| !name.is_empty());
+        }
         formatting.topology.linked(node,parent)?;
         if raw {
             let check = loaded.map(|tree| tree.check_cancel);
@@ -1220,6 +1237,9 @@ fn parse_internal_with_svg(
     if fragment_table.is_some() { return Err(fragment_table_error()); }
     if let Some(start)=&mut structure {tables.flush(&mut document,&mut stack,&mut formatting,node_limit)?;start.finish(&mut document,&mut stack,node_limit)?;}
     formatting.topology.finish(&mut document,checked,formatting_limits.check_cancel)?;
+    if has_open_named_details {
+        document.enforce_initial_details_groups(scripting, formatting_limits.check_cancel)?;
+    }
     if checked_svg && svg.root.is_some() { return Err("Template SVG requires an explicit close.".into()); }
     if checked { document.scripting_enabled = scripting; }
     if let Some(loaded) = loaded { (loaded.check_cancel)()?; }

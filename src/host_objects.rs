@@ -707,6 +707,8 @@ impl Runtime {
             if name == "HTMLDetailsElement" {
                 self.define_host_attribute(prototype, window, "open",
                     "\0HTMLDetailsElement.get.open", Some("\0HTMLDetailsElement.set.open"))?;
+                self.define_host_attribute(prototype, window, "name",
+                    "\0HTMLDetailsElement.get.name", Some("\0HTMLDetailsElement.set.name"))?;
             }
             if name == "HTMLOListElement" {self.define_host_attribute(prototype,window,"reversed","\0HTMLOListElement.get.reversed",Some("\0HTMLOListElement.set.reversed"))?;}
             if name == "HTMLAreaElement" {self.define_host_attribute(prototype,window,"noHref","\0HTMLAreaElement.get.noHref",Some("\0HTMLAreaElement.set.noHref"))?;}

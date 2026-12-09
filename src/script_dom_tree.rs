@@ -42,10 +42,7 @@ pub(super) struct DomState {
     pub(super) force_async: node_sets::NodeSet,
 }
 
-pub(super) fn inert_dom_tag(name: &str, scripting: bool) -> bool {
-    matches!(name, "script" | "style" | "template" | "iframe" | "object")
-        || name == "noscript" && scripting
-}
+pub(super) use crate::html::inert_dom_tag;
 
 // Keep the host element visible to queries while excluding its inert children.
 pub(super) fn exposes_inert_host(name: &str, namespace: crate::html::Namespace) -> bool {
