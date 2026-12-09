@@ -3791,6 +3791,7 @@ if(data.text!=='never executed'||data.textContent!=='never executed'||data.first
             source: "if(document.currentScript!==first)throw 'dynamic currentScript';window.loadedValue=17;".into(),
             label: "original local fixture".into(),
         }),
+        None,
     );
     assert_eq!(loaded.errors, 0, "{}", page.report());
     assert_eq!(doc.title, "capture,target");
@@ -3799,6 +3800,7 @@ if(data.text!=='never executed'||data.textContent!=='never executed'||data.first
         &mut forms,
         &second,
         Err("fixture fetch failure".into()),
+        None,
     );
     assert_eq!(failed.errors, 1, "{}", page.report());
     assert_eq!(doc.title, "capture,target + error");

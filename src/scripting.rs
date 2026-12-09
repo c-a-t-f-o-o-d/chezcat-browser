@@ -1539,6 +1539,7 @@ impl Page {
             .chain(self.state.message_channels.next_deadline())
             .chain(self.state.abort_timeout_deadline)
             .chain(self.state.history_events.deadline())
+            .chain(self.state.dynamic.ordered_retry)
             .min()
     }
 
@@ -1556,6 +1557,9 @@ impl Page {
     ) -> Option<Outcome> {
         if !self.state.enabled || !doc.scripting_enabled {
             return None;
+        }
+        if self.state.dynamic.ordered_retry.is_some_and(|due| due <= now) {
+            return Some(self.drain_ordered_scripts(doc, forms));
         }
         if self.state.history_events.deadline().is_some_and(|due| {
             due <= now && self.next_queued_timer_deadline() == Some(due)
@@ -2007,7 +2011,7 @@ impl Page {
         let after_parse = deferred.iter().map(|&index| &sources[index]);
         let sequence = ordinary.map(Some).chain([None]).chain(after_parse.map(Some));
         for step in sequence {
-            if self.startup_interrupted() {
+            if self.execution_interrupted() {
                 return Outcome::default();
             }
             if startup_steps >= self.state.limits.startup_steps
@@ -2054,7 +2058,7 @@ impl Page {
             startup_regexp = startup_regexp.saturating_add(regexp);
             startup_host = startup_host.saturating_add(host_work - self.state.host_work);
         }
-        if self.startup_interrupted() {
+        if self.execution_interrupted() {
             return Outcome::default();
         }
         if self.state.ready == "loading" {
@@ -2063,7 +2067,7 @@ impl Page {
         }
         self.begin_job();
         self.dispatch_to(doc, forms, DOCUMENT, "DOMContentLoaded", false, true);
-        if self.startup_interrupted() {
+        if self.execution_interrupted() {
             return Outcome::default();
         }
         self.state.startup_complete = true;
@@ -2080,7 +2084,7 @@ impl Page {
         }
     }
 
-    fn startup_interrupted(&self) -> bool {
+    fn execution_interrupted(&self) -> bool {
         self.state.execution_interrupt.as_ref().is_some_and(|signal| signal.is_cancelled())
     }
 
