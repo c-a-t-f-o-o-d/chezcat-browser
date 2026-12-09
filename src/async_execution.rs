@@ -76,6 +76,10 @@ impl FinallyCompletion {
             if let Some(location) = &fault.location {
                 bytes = bytes.saturating_add(std::mem::size_of::<FaultLocation>())
                     .saturating_add(location.context.len());
+                // The originating Program can retire before this finally resumes.
+                if let Some(url) = &location.report_url {
+                    bytes = bytes.saturating_add(super::classic_report_url_bytes(url));
+                }
             }
         }
         bytes
@@ -703,7 +707,7 @@ impl Runtime {
                     })()
                 };
                 return result.map_err(|error| {
-                    error.at(&frame.program.source, frame.program.stmts[statement].at)
+                    error.at_program(&frame.program, frame.program.stmts[statement].at)
                 });
             }
             let code = &frame.program.templates[frame.template].resumption_plan;
@@ -730,7 +734,7 @@ impl Runtime {
                         self.await_resume_action(frame, action, value, host)
                     })();
                     result.map_err(|error: Fault| {
-                        error.at(&frame.program.source, frame.program.stmts[statement].at)
+                        error.at_program(&frame.program, frame.program.stmts[statement].at)
                     })
                 }
                 Instruction::CaptureAssignment { statement, target } => {
@@ -741,7 +745,7 @@ impl Runtime {
                         Ok(Progress::Continue)
                     })();
                     result.map_err(|error: Fault| {
-                        error.at(&frame.program.source, frame.program.stmts[statement].at)
+                        error.at_program(&frame.program, frame.program.stmts[statement].at)
                     })
                 }
                 Instruction::CapturePlainCall { statement, site } => {
@@ -751,7 +755,7 @@ impl Runtime {
                         frame.plain_calls.push(call);
                         Ok(Progress::Continue)
                     })();
-                    result.map_err(|error: Fault| error.at(&frame.program.source, frame.program.stmts[statement].at))
+                    result.map_err(|error: Fault| error.at_program(&frame.program, frame.program.stmts[statement].at))
                 }
                 Instruction::CaptureOptionalPlainCall { statement, site, skip, action } => {
                     let result = (|| {
@@ -763,7 +767,7 @@ impl Runtime {
                             self.await_resume_action(frame, action, Value::Undefined, host)
                         }
                     })();
-                    result.map_err(|error: Fault| error.at(&frame.program.source, frame.program.stmts[statement].at))
+                    result.map_err(|error: Fault| error.at_program(&frame.program, frame.program.stmts[statement].at))
                 }
                 Instruction::InvokePlainCall { statement, action } => {
                     let result = (|| {
@@ -773,7 +777,7 @@ impl Runtime {
                         self.push_transient_value(&value)?;
                         self.await_resume_action(frame, action, value, host)
                     })();
-                    result.map_err(|error: Fault| error.at(&frame.program.source, frame.program.stmts[statement].at))
+                    result.map_err(|error: Fault| error.at_program(&frame.program, frame.program.stmts[statement].at))
                 }
                 Instruction::WriteAssignment { statement, action } => {
                     let result = (|| {
@@ -784,7 +788,7 @@ impl Runtime {
                         self.await_resume_action(frame, action, value, host)
                     })();
                     result.map_err(|error: Fault| {
-                        error.at(&frame.program.source, frame.program.stmts[statement].at)
+                        error.at_program(&frame.program, frame.program.stmts[statement].at)
                     })
                 }
                 Instruction::EnterBlock(statement) => {
@@ -808,7 +812,7 @@ impl Runtime {
                 }
                 Instruction::EnterSwitch { statement, leave } => {
                     self.enter_await_switch(frame, statement, leave, environment, host)
-                        .map_err(|error| error.at(&frame.program.source, frame.program.stmts[statement].at))
+                        .map_err(|error| error.at_program(&frame.program, frame.program.stmts[statement].at))
                 }
                 Instruction::LeaveSwitch => {
                     let Some(ExitScope::Switch { environments, .. }) = frame.exit_scopes.pop() else {
@@ -819,7 +823,7 @@ impl Runtime {
                 }
                 Instruction::EnterFor { statement, advance, after } => {
                     self.enter_await_classic_for(frame, statement, advance, after, host)
-                        .map_err(|error| error.at(&frame.program.source, frame.program.stmts[statement].at))
+                        .map_err(|error| error.at_program(&frame.program, frame.program.stmts[statement].at))
                 }
                 Instruction::RefreshForBindings => {
                     self.refresh_await_for_bindings(frame)?;
@@ -834,11 +838,11 @@ impl Runtime {
                 }
                 Instruction::EnterForOf { statement, after } => {
                     self.enter_await_for_of(frame, statement, after, environment, host)
-                        .map_err(|error| error.at(&frame.program.source, frame.program.stmts[statement].at))
+                        .map_err(|error| error.at_program(&frame.program, frame.program.stmts[statement].at))
                 }
                 Instruction::NextForOf(statement) => {
                     self.next_await_for_of(frame, statement, environment, host)
-                        .map_err(|error| error.at(&frame.program.source, frame.program.stmts[statement].at))
+                        .map_err(|error| error.at_program(&frame.program, frame.program.stmts[statement].at))
                 }
                 Instruction::BranchFalse {
                     statement,
@@ -848,7 +852,7 @@ impl Runtime {
                     let value = self
                         .eval(&frame.program, condition, environment, &frame.this, host)
                         .map_err(|error| {
-                            error.at(&frame.program.source, frame.program.stmts[statement].at)
+                            error.at_program(&frame.program, frame.program.stmts[statement].at)
                         })?;
                     if !value.truthy() {
                         frame.next = target;
@@ -887,7 +891,7 @@ impl Runtime {
                         self.await_resume_action(frame, action, value, host)
                     })();
                     result.map_err(|error: Fault| {
-                        error.at(&frame.program.source, frame.program.stmts[statement].at)
+                        error.at_program(&frame.program, frame.program.stmts[statement].at)
                     })
                 }
                 Instruction::BeginLogicalNot(negations) => {
@@ -899,11 +903,11 @@ impl Runtime {
                 Instruction::FinishLogicalNot { statement, negations, action } => {
                     let value = apply_logical_not(frame.take_expression_value()?, negations);
                     self.await_resume_action(frame, action, value, host)
-                        .map_err(|error| error.at(&frame.program.source, frame.program.stmts[statement].at))
+                        .map_err(|error| error.at_program(&frame.program, frame.program.stmts[statement].at))
                 }
                 Instruction::CaptureComparison(statement) => {
                     self.capture_await_comparison(frame)
-                        .map_err(|error| error.at(&frame.program.source, frame.program.stmts[statement].at))
+                        .map_err(|error| error.at_program(&frame.program, frame.program.stmts[statement].at))
                 }
                 Instruction::Comparison { statement, operator, action } => {
                     let result = (|| {
@@ -914,7 +918,7 @@ impl Runtime {
                         self.await_resume_action(frame, action, value, host)
                     })();
                     result.map_err(|error: Fault| {
-                        error.at(&frame.program.source, frame.program.stmts[statement].at)
+                        error.at_program(&frame.program, frame.program.stmts[statement].at)
                     })
                 }
                 Instruction::ReadAccess { statement, expression, action } => {
@@ -927,7 +931,7 @@ impl Runtime {
                         self.await_resume_action(frame, action, value, host)
                     })();
                     result.map_err(|error: Fault| {
-                        error.at(&frame.program.source, frame.program.stmts[statement].at)
+                        error.at_program(&frame.program, frame.program.stmts[statement].at)
                     })
                 }
                 Instruction::AwaitComputed { statement, action } => {
@@ -942,7 +946,7 @@ impl Runtime {
                         });
                         Ok(Progress::Suspend(promise))
                     })();
-                    result.map_err(|error: Fault| error.at(&frame.program.source, frame.program.stmts[statement].at))
+                    result.map_err(|error: Fault| error.at_program(&frame.program, frame.program.stmts[statement].at))
                 }
                 Instruction::Await {
                     statement,
@@ -1026,7 +1030,7 @@ impl Runtime {
                         Ok(Progress::Suspend(promise))
                     })();
                     result.map_err(|error: Fault| {
-                        error.at(&frame.program.source, frame.program.stmts[statement].at)
+                        error.at_program(&frame.program, frame.program.stmts[statement].at)
                     })
                 }
             }
@@ -1495,7 +1499,7 @@ impl Runtime {
                     iterator.record.done = false;
                     self.bind_await_iteration(frame, statement, frame.environment()?, value, host)
                 })();
-                next.map_err(|error| error.at(&frame.program.source, frame.program.stmts[statement].at))
+                next.map_err(|error| error.at_program(&frame.program, frame.program.stmts[statement].at))
             }
             IteratorWait::Close { completion, after_break } => {
                 if let FinallyCompletion::Throw(error) = *completion {

@@ -425,7 +425,7 @@ impl Runtime {
             }
         })();
         self.eval_depth -= 1;
-        result.map_err(|error| error.at(&program.source, program.patterns[pattern].at))
+        result.map_err(|error| error.at_program(&program, program.patterns[pattern].at))
     }
 
     #[allow(clippy::too_many_arguments)]

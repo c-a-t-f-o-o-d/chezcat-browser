@@ -618,7 +618,7 @@ impl Runtime {
                     .map(|parent| program.exprs[parent.id].at)
             };
             let located = |error: Fault| match error_at {
-                Some(position) => error.at(&program.source, position),
+                Some(position) => error.at_program(&program, position),
                 None => error,
             };
             let inhibited = self.inhibit_transient_collection_for("evaluator-dispatch");
@@ -683,7 +683,7 @@ impl Runtime {
                     completed = Some(result);
                 }
                 Transition::Tail(next) => {
-                    self.step().map_err(|error| error.at(&program.source, program.exprs[next].at))?;
+                    self.step().map_err(|error| error.at_program(&program, program.exprs[next].at))?;
                     frame.id = next;
                     frame.state = State::Begin(Mode::Value);
                     frame.annotate = true;

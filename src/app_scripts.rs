@@ -402,7 +402,7 @@ fn fetch(
     Ok(loader::Script {
         node: job.request.node,
         source,
-        label: loader::ScriptLabel::network(response.url.display(), fetched.muted_errors),
+        label: loader::ScriptLabel::network(&response.url, fetched.muted_errors),
     })
 }
 

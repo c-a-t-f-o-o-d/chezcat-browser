@@ -14,6 +14,9 @@ fn literal(value:&Value)->usize {
 impl Program {
     pub(super) fn retained_payload_bytes(&self,mut tick:impl FnMut()->Result<(),Fault>)->Result<usize,Fault> {
         let mut bytes=std::mem::size_of::<Self>()+2*std::mem::size_of::<usize>()+self.source.capacity();
+        if let Some(url) = &self.classic_report_url {
+            bytes = bytes.saturating_add(classic_report_url_bytes(url));
+        }
         for backing in [arena(&self.exprs),arena(&self.stmts),arena(&self.templates),arena(&self.classes),arena(&self.patterns),arena(&self.body)]{bytes=bytes.saturating_add(backing);}
         for expression in &self.exprs {
             tick()?;

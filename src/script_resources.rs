@@ -183,7 +183,9 @@ impl Page {
                 && tag(bridge.doc, node) == "script";
             previous = std::mem::replace(&mut bridge.state.current_script, is_script_element.then_some(node));
             if is_script_element {
-                self.runtime.execute_owned_classic(&script.source, script.label.error_visibility(), &mut bridge)
+                self.runtime.execute_owned_classic(
+                    &script.source, script.label.error_visibility(), script.label.error_filename(), &mut bridge,
+                )
             } else {
                 self.runtime.execute(&script.source, &mut bridge)
             }

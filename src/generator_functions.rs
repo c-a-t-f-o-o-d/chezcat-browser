@@ -519,7 +519,7 @@ impl Runtime {
                 self.step()?;
                 frame.return_after_yield = true;
                 return self.yield_generator_operand(frame, operand, delegate, host)
-                    .map_err(|error| error.at(&frame.program.source, frame.program.stmts[statement].at));
+                    .map_err(|error| error.at_program(&frame.program, frame.program.stmts[statement].at));
             }
             Instruction::Evaluate { statement, expression, action } => {
                 self.evaluate_generator_expression(frame, statement, expression, action, host)?
@@ -566,7 +566,7 @@ impl Runtime {
             }
             Instruction::EnterFor { statement, .. } => {
                 self.enter_generator_classic_for(frame, statement, host)
-                    .map_err(|error| error.at(&frame.program.source, frame.program.stmts[statement].at))?;
+                    .map_err(|error| error.at_program(&frame.program, frame.program.stmts[statement].at))?;
                 return Ok(None);
             }
             Instruction::RefreshForBindings => {
@@ -613,12 +613,12 @@ impl Runtime {
     ) -> Result<Control, Fault> {
         self.step()?;
         let value = self.eval(&frame.program, expression, frame.environment(), &frame.this, host)
-            .map_err(|error| error.at(&frame.program.source, frame.program.stmts[statement].at))?;
+            .map_err(|error| error.at_program(&frame.program, frame.program.stmts[statement].at))?;
         match action {
             Resume::Return => return Ok(Control::Return(value)),
             Resume::Initialize { kind, pattern } => {
                 self.initialize_generator_declaration(frame, kind, pattern, value, host)
-                    .map_err(|error| error.at(&frame.program.source, frame.program.stmts[statement].at))?;
+                    .map_err(|error| error.at_program(&frame.program, frame.program.stmts[statement].at))?;
             }
             _ => Self::apply_generator_expression_action(frame, action, LogicalOperand::classify(&value)),
         }
@@ -658,7 +658,7 @@ impl Runtime {
             self.yield_generator_operand(frame, operand, delegate, host)
         })();
         self.restore_root_marker(marker);
-        result.map_err(|error: Fault| error.at(&frame.program.source, frame.program.stmts[statement].at))
+        result.map_err(|error: Fault| error.at_program(&frame.program, frame.program.stmts[statement].at))
     }
 
     fn yield_generator_operand(

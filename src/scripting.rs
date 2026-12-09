@@ -4276,8 +4276,10 @@ impl Host for Bridge<'_> {
         }
     }
 
-    fn begin_main_script_error(&mut self, error: &Value, message: &str, line: u32, column: u32) -> Result<Option<usize>, String> {
-        self.begin_main_window_error(error, message, line, column)
+    fn begin_main_script_error(
+        &mut self, error: &Value, message: &str, filename: &str, line: u32, column: u32,
+    ) -> Result<Option<usize>, String> {
+        self.begin_main_window_error(error, message, filename, line, column)
     }
     fn log_reported_script_error(&mut self, message: &str) {
         self.state.error("reportError", message);

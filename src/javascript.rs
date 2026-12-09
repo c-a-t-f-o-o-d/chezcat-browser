@@ -1076,7 +1076,7 @@ pub trait Host {
     fn take_dynamic_script_candidates(&mut self) -> DynamicScriptCandidates { DynamicScriptCandidates::default() }
     fn prepare_dynamic_script_candidate(&mut self, _node: usize) -> Result<Option<PreparedInlineClassic>, String> { Ok(None) }
     fn finish_inline_classic(&mut self, _node: usize, _previous: Option<usize>, _error: Option<&str>) {}
-    fn begin_main_script_error(&mut self, _error: &Value, _message: &str, _line: u32, _column: u32)
+    fn begin_main_script_error(&mut self, _error: &Value, _message: &str, _filename: &str, _line: u32, _column: u32)
         -> Result<Option<usize>, String> { Ok(None) }
     fn log_reported_script_error(&mut self, _message: &str) {}
     fn finish_main_script_error(&mut self, token: usize, _observed: bool) -> Result<bool, String> {
@@ -1691,6 +1691,14 @@ impl Fault {
         }
         self
     }
+    fn at_program(mut self, program: &Program, position: usize) -> Self {
+        if self.location.is_none() {
+            let mut location = FaultLocation::new(&program.source, position);
+            location.report_url = program.classic_report_url.clone();
+            self.location = Some(location);
+        }
+        self
+    }
     fn through_classic_source(mut self, visibility: ClassicErrorVisibility) -> Self {
         if self.exception.is_some() {
             // A propagated exception keeps the strictest classification on
@@ -1711,8 +1719,13 @@ impl Fault {
     }
 }
 
+fn classic_report_url_bytes(url: &String) -> usize {
+    url.capacity() + std::mem::size_of::<String>() + 2 * std::mem::size_of::<usize>()
+}
+
 #[derive(Debug)]
 struct FaultLocation {
+    report_url: Option<Rc<String>>,
     line: usize,
     column: usize,
     context: Box<str>,
@@ -1754,6 +1767,7 @@ impl FaultLocation {
         let before = source[start..position].escape_debug().to_string();
         let after = source[position..end].escape_debug().to_string();
         Box::new(Self {
+            report_url: None,
             line,
             column,
             context: format!(
@@ -3121,6 +3135,7 @@ struct Program {
     // Publication writes the same snapshot without changing executable state.
     retained_bytes:std::cell::Cell<usize>,
     classic_visibility: std::cell::Cell<ClassicErrorVisibility>,
+    classic_report_url: Option<Rc<String>>,
     source: String,
     strict: bool,
     exprs: Vec<Expr>,
@@ -3271,6 +3286,7 @@ impl Parser {
             program: Program {
                 retained_bytes:std::cell::Cell::new(0),
                 classic_visibility: std::cell::Cell::new(ClassicErrorVisibility::DiagnosticOnly),
+                classic_report_url: None,
                 source: owned_source,
                 strict,
                 exprs: Vec::new(),
@@ -4748,7 +4764,7 @@ fn validate_program(program: &Program) -> Result<(), Fault> {
                                 "SyntaxError",
                                 format!("Duplicate lexical declaration {name:?}."),
                             )
-                            .at(&program.source, program.stmts[statement].at));
+                            .at_program(&program, program.stmts[statement].at));
                         }
                     }
                 }
@@ -4760,7 +4776,7 @@ fn validate_program(program: &Program) -> Result<(), Fault> {
                             "SyntaxError",
                             format!("Conflicting function declaration {name:?}."),
                         )
-                        .at(&program.source, program.stmts[statement].at));
+                        .at_program(&program, program.stmts[statement].at));
                     }
                     functions.insert(name.clone());
                 }
@@ -4799,7 +4815,7 @@ fn validate_program(program: &Program) -> Result<(), Fault> {
                         "eval and arguments cannot be bound or assigned in strict code."
                     },
                 )
-                .at(&program.source, statement.at));
+                .at_program(&program, statement.at));
             }
             StmtKind::Block(body) | StmtKind::Switch { body, .. } => {
                 scope(program, body, &[], false)?
@@ -4827,7 +4843,7 @@ fn validate_program(program: &Program) -> Result<(), Fault> {
                     || (!matches!(program.patterns[*pattern].kind, binding_patterns::Kind::Name(_))
                         && collect_var_names(program, body).iter().any(|name| names.contains(name))) {
                     return Err(Fault::exception("SyntaxError", "Catch parameter conflicts with declaration.")
-                        .at(&program.source, statement.at));
+                        .at_program(&program, statement.at));
                 }
             }
             _ => {}
@@ -4851,7 +4867,7 @@ fn validate_program(program: &Program) -> Result<(), Fault> {
                             "SyntaxError",
                             format!("Conflicting loop declaration {name:?}."),
                         )
-                        .at(&program.source, statement.at));
+                        .at_program(&program, statement.at));
                     }
                 }
             }
@@ -4867,7 +4883,7 @@ fn validate_body(program: &Program, body: StmtId) -> Result<(), Fault> {
     ) {
         Err(
             Fault::new("Use a block around a lexical or function declaration in a branch or loop.")
-                .at(&program.source, program.stmts[body].at),
+                .at_program(&program, program.stmts[body].at),
         )
     } else {
         Ok(())
@@ -5793,14 +5809,14 @@ impl Runtime {
     }
 
     pub fn execute(&mut self, source: &str, host: &mut dyn Host) -> Result<Value, String> {
-        self.execute_owned_classic(source, ClassicErrorVisibility::DiagnosticOnly, host)
+        self.execute_owned_classic(source, ClassicErrorVisibility::DiagnosticOnly, None, host)
     }
 
     pub(crate) fn execute_owned_classic(
-        &mut self, source: &str, visibility: ClassicErrorVisibility, host: &mut dyn Host,
+        &mut self, source: &str, visibility: ClassicErrorVisibility, filename: Option<&str>, host: &mut dyn Host,
     ) -> Result<Value, String> {
         self.flush_native_microtask_cancellations(host);
-        let result = self.execute_classic_body(source, visibility, host);
+        let result = self.execute_classic_body(source, visibility, filename, host);
         self.record_entry_result(false, &result);
         let result = match result {
             Err(error) if visibility != ClassicErrorVisibility::DiagnosticOnly && error.exception.is_some() => {
@@ -5827,13 +5843,28 @@ impl Runtime {
         self.active_classic_source.replace(active)
     }
 
-    fn execute_classic_body(&mut self, source: &str, visibility: ClassicErrorVisibility, host: &mut dyn Host) -> Result<Value, Fault> {
+    fn execute_classic_body(
+        &mut self, source: &str, visibility: ClassicErrorVisibility, filename: Option<&str>, host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
         let previous_strict = self.strict;
         let previous_invocation = self.invocation;
         let previous_source = self.enter_classic_source(visibility);
         self.invocation = None;
         let result = (|| {
-            let program = self.register_program(source, false)?;
+            let report_url = match filename.filter(|_| self.active_classic_source == Some(ClassicErrorVisibility::Report)) {
+                Some(filename) => {
+                    self.work_as(filename.len(), WorkKind::ProgramCompilation)?;
+                    let mut url = String::new();
+                    url.try_reserve_exact(filename.len())
+                        .map_err(|_| Fault::new("Could not reserve classic script URL storage."))?;
+                    url.push_str(filename);
+                    Some(Rc::new(url))
+                }
+                None => None,
+            };
+            let program = self.register_program_invocation(
+                source, None, false, false, false, false, report_url,
+            )?;
             program.classic_visibility.set(visibility);
             self.strict = program.strict;
             self.prepare(&program, &program.body, self.global_environment, true, host)?;
@@ -5861,7 +5892,7 @@ impl Runtime {
             self.call_depth += 1;
             self.transient_roots.owned_call_depth += 1;
             let result = self.with_intrinsic_realm(None, |runtime| {
-                runtime.execute_classic_body(&script.source, ClassicErrorVisibility::Report, host)
+                runtime.execute_classic_body(&script.source, ClassicErrorVisibility::Report, None, host)
             });
             self.transient_roots.owned_call_depth -= 1;
             self.call_depth -= 1;
@@ -5889,13 +5920,14 @@ impl Runtime {
         &mut self, fault: &Fault, visibility: ClassicErrorVisibility, host: &mut dyn Host,
     ) -> Result<bool, Fault> {
         self.check_execution_time()?;
+        let visibility = self.active_classic_source.map_or(visibility, |active| visibility.restrict(active));
         if self.reporting_main_script_error || self.check_native_call_stack("Script exception reporting").is_err() {
             return Ok(true);
         }
         if visibility == ClassicErrorVisibility::Muted || fault.classic_visibility == Some(ClassicErrorVisibility::Muted) {
             // HTML's muted error tuple contains no data derived from the
             // original exception, source URL, or source position.
-            return self.dispatch_main_script_error(&Value::Null, "Script error.", 0, 0, host);
+            return self.dispatch_main_script_error(&Value::Null, "Script error.", "", 0, 0, host);
         }
         let (line, column) = fault.location.as_ref().map_or((0, 0), |location| (
             u32::try_from(location.line).unwrap_or(u32::MAX),
@@ -5920,16 +5952,25 @@ impl Runtime {
                 (&materialized, std::borrow::Cow::Borrowed(fault.message.as_str()))
             }
         };
-        self.dispatch_main_script_error(exception, &message, line, column, host)
+        let filename = if visibility == ClassicErrorVisibility::Report
+            && fault.classic_visibility != Some(ClassicErrorVisibility::DiagnosticOnly)
+        {
+            fault.location.as_ref()
+                .and_then(|location| location.report_url.as_ref())
+                .map_or("", |url| url.as_str())
+        } else {
+            ""
+        };
+        self.dispatch_main_script_error(exception, &message, filename, line, column, host)
     }
 
     #[inline(never)]
     fn dispatch_main_script_error(
-        &mut self, error: &Value, message: &str, line: u32, column: u32, host: &mut dyn Host,
+        &mut self, error: &Value, message: &str, filename: &str, line: u32, column: u32, host: &mut dyn Host,
     ) -> Result<bool, Fault> {
         // Admission can refuse the optional report. The script ran and the
         // original error still applies.
-        let Ok(Some(token)) = host.begin_main_script_error(error, message, line, column) else {
+        let Ok(Some(token)) = host.begin_main_script_error(error, message, filename, line, column) else {
             self.check_execution_time()?;
             return Ok(true);
         };
@@ -5964,7 +6005,7 @@ impl Runtime {
         };
         if self.reporting_main_script_error
             || self.check_native_call_stack("Script exception reporting").is_err()
-            || self.dispatch_main_script_error(error, text, 0, 0, host)?
+            || self.dispatch_main_script_error(error, text, "", 0, 0, host)?
         {
             host.log_reported_script_error(text);
         }
@@ -6057,7 +6098,7 @@ impl Runtime {
                 self.register_program_invocation(source, None, direct.is_some() && self.strict,
                     direct.is_some() && self.invocation.is_some(),
                     direct.is_some() && super_property_allowed,
-                    direct.is_some() && super_call_allowed)?;
+                    direct.is_some() && super_call_allowed, None)?;
             self.strict = program.strict;
             let outer = direct.map_or(self.global_environment, |(environment, _)| environment);
             let this = if let Some((_, this)) = direct {
@@ -6161,7 +6202,7 @@ impl Runtime {
             }
             let wrapped = format!("(function({}) {{\n{source}\n}})", parameters.join(", "));
             let program = self.register_program_invocation(
-                &wrapped, Some(parameters), false, false, false, false,
+                &wrapped, Some(parameters), false, false, false, false, None,
             )?;
             let StmtKind::Expr(expression) = program.stmts[program.body[0]].kind else {
                 unreachable!()
@@ -6222,9 +6263,11 @@ impl Runtime {
     /// exceptions do not set it, and error formatting cannot change it.
     pub(crate) fn invocation_failed_fatally(&self) -> bool { self.job_failed_fatally }
 
+    #[cfg(test)]
     fn register_program(&mut self, source: &str, handler: bool) -> Result<Rc<Program>, Fault> {
         self.register_program_context(source, handler, false)
     }
+    #[cfg(test)]
     fn register_program_context(
         &mut self,
         source: &str,
@@ -6232,13 +6275,13 @@ impl Runtime {
         strict: bool,
     ) -> Result<Rc<Program>, Fault> {
         self.register_program_invocation(
-            source, handler.then_some(&["event"]), strict, false, false, false,
+            source, handler.then_some(&["event"]), strict, false, false, false, None,
         )
     }
 
     fn register_program_invocation(
         &mut self, source: &str, handler_parameters: Option<&[&str]>, strict: bool, new_target_allowed: bool,
-        super_property_allowed: bool, super_call_allowed: bool,
+        super_property_allowed: bool, super_call_allowed: bool, classic_report_url: Option<Rc<String>>,
     ) -> Result<Rc<Program>, Fault> {
         check_interrupt(self.execution_interrupt.as_ref())?;
         self.step()?;
@@ -6249,8 +6292,14 @@ impl Runtime {
             return Err(self.program_limit_fault(source, None, if handler_parameters.is_some() { "handler" } else { "ordinary" }, Some(strict), false));
         }
         self.work_as(source.len(), WorkKind::ProgramCompilation)?;
-        let program = Rc::new(Parser::parse_invocation_context(source, &mut self.regexp_work,
-            strict, self.eval_depth, self.limits.capacity, self.limits.heap, Some(self.job_deadline),
+        let mut capacity = self.limits.capacity;
+        if let Some(url) = &classic_report_url {
+            capacity.compilation_bytes = capacity.compilation_bytes
+                .checked_sub(classic_report_url_bytes(url))
+                .ok_or_else(|| compilation_storage_limit(self.limits.capacity))?;
+        }
+        let mut program = Parser::parse_invocation_context(source, &mut self.regexp_work,
+            strict, self.eval_depth, capacity, self.limits.heap, Some(self.job_deadline),
             self.execution_interrupt.clone(), new_target_allowed,
             super_property_allowed, super_call_allowed).map_err(|mut fault| {
             if self.eval_depth != 0 && (fault.message.contains("Parser nesting limit")
@@ -6259,8 +6308,13 @@ impl Runtime {
                     self.eval_depth, self.call_depth, self.evaluation_frames));
                 fault.message.push_str(&format!(" {}.", self.inhibition_diagnostic()));
             }
+            if let Some(location) = fault.location.as_mut() {
+                location.report_url = classic_report_url.clone();
+            }
             fault
-        })?);
+        })?;
+        program.classic_report_url = classic_report_url;
+        let program = Rc::new(program);
         if let Some(parameters) = handler_parameters {
             let valid = match program.body.as_slice() {
                 [statement] => match program.stmts[*statement].kind {
@@ -6840,7 +6894,7 @@ impl Runtime {
                                 return Err(Fault::new(format!(
                                     "Duplicate lexical binding {name:?}."
                                 ))
-                                .at(&program.source, program.stmts[statement].at));
+                                .at_program(&program, program.stmts[statement].at));
                             }
                         }
                     }
@@ -8388,7 +8442,7 @@ impl Runtime {
                 };
                 #[cfg(not(test))]
                 let value = self.eval_heap(program, expression, env, this, host);
-                value.map_err(|error| error.at(&program.source, program.exprs[expression].at))
+                value.map_err(|error| error.at_program(&program, program.exprs[expression].at))
                     .map(|value| if returning { Control::Return(value) } else { Control::Normal(Some(value)) })
             })
         } else {
@@ -8401,7 +8455,7 @@ impl Runtime {
         self.eval_depth -= 1;
         self.transient_roots.owned_eval_depth -= 1;
         self.restore_root_marker(marker);
-        result.map_err(|error| error.at(&program.source, program.stmts[id].at))
+        result.map_err(|error| error.at_program(&program, program.stmts[id].at))
     }
 
     fn statement_inner(
@@ -8480,7 +8534,7 @@ impl Runtime {
             };
             let selected = self
                 .eval(program, *condition, env, this, host)
-                .map_err(|error| error.at(&program.source, at))?
+                .map_err(|error| error.at_program(&program, at))?
                 .truthy();
             if !selected {
                 if let Some(next) = no {
@@ -8489,11 +8543,11 @@ impl Runtime {
                         // Each visited if keeps its execution and copy charges;
                         // only native-stack growth is removed.
                         self.work_as(std::mem::size_of::<StmtId>(), WorkKind::ConditionalTarget)
-                            .map_err(|error| error.at(&program.source, at))?;
+                            .map_err(|error| error.at_program(&program, at))?;
                         ancestors.push(current);
                         current = *next;
                         self.step().map_err(|error| {
-                            error.at(&program.source, program.stmts[current].at)
+                            error.at_program(&program, program.stmts[current].at)
                         })?;
                         continue;
                     }
@@ -8517,7 +8571,7 @@ impl Runtime {
                     }
                     other => other,
                 })
-                .map_err(|error| error.at(&program.source, at));
+                .map_err(|error| error.at_program(&program, at));
         }
     }
 
@@ -8560,7 +8614,7 @@ impl Runtime {
             let mode = self.declaration_mode(*kind, env)?;
             self.evaluate_declarator(program, declarations[index], *kind, mode, env, this, host)
         })();
-        result.map_err(|error: Fault| error.at(&program.source, program.stmts[statement].at))
+        result.map_err(|error: Fault| error.at_program(&program, program.stmts[statement].at))
     }
 
     fn evaluate_declarator(
@@ -8721,7 +8775,7 @@ impl Runtime {
         loop {
             if condition_phase {
                 self.check_pending_evaluation()
-                    .map_err(|error| error.at(&program.source, program.exprs[condition].at))?;
+                    .map_err(|error| error.at_program(&program, program.exprs[condition].at))?;
                 self.work_as(0, WorkKind::ValueCopy)?;
             }
             condition_phase = !condition_phase;
@@ -9257,7 +9311,7 @@ impl Runtime {
         self.eval_depth -= 1;
         self.transient_roots.owned_eval_depth -= 1;
         self.restore_root_marker(marker);
-        result.map_err(|error| error.at(&program.source, program.exprs[id].at))
+        result.map_err(|error| error.at_program(&program, program.exprs[id].at))
     }
 
     // Retain the old recursive expression implementation only as a shallow
@@ -9280,7 +9334,7 @@ impl Runtime {
                 *no
             };
             self.step()
-                .map_err(|error| error.at(&program.source, program.exprs[id].at))?;
+                .map_err(|error| error.at_program(&program, program.exprs[id].at))?;
         }
         match &program.exprs[id].kind {
             ExprKind::Literal(value) => self.copy_value(value),
@@ -9338,7 +9392,7 @@ impl Runtime {
             ExprKind::Construct(_, _) => self.eval_construct(program, id, env, this, host),
             ExprKind::Pattern(_) => Err(Fault::new("A destructuring target is not an expression.")),
         }
-        .map_err(|error| error.at(&program.source, program.exprs[id].at))
+        .map_err(|error| error.at_program(&program, program.exprs[id].at))
     }
 
     #[cfg(test)]

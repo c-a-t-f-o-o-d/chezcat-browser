@@ -35,7 +35,7 @@ addEventListener('error', function(event) {
     if (event.error !== marker || event.target !== window || event.currentTarget !== window)
         throw 'error identity or target';
     if (event.message !== 'TypeError: original error') throw 'original error message';
-    if (event.lineno !== 2 || event.colno < 1 || document.currentScript !== script)
+    if (event.filename !== '' || event.lineno !== 2 || event.colno < 1 || document.currentScript !== script)
         throw 'attribution';
     event.preventDefault();
     seen = event;
@@ -153,7 +153,7 @@ addEventListener('error', function(event) { captures++; event.preventDefault(); 
     let count = page.state.created_events.len();
     page.begin_job();
     let mut bridge = Bridge { doc: &mut doc, forms: &mut forms, state: &mut page.state };
-    let token = bridge.begin_main_window_error(&Value::Null, "test refusal", 1, 1).unwrap().unwrap();
+    let token = bridge.begin_main_window_error(&Value::Null, "test refusal", "", 1, 1).unwrap().unwrap();
     assert_eq!(bridge.state.created_events.len(), count + 1);
     bridge.state.retained_limit = bridge.state.retained;
     assert!(bridge.next_synthetic_callback(token).is_err());
