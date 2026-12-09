@@ -7,7 +7,7 @@ impl App {
     pub(crate) fn configure_desktop_home(&mut self, path: PathBuf) {
         if !path.is_file() { return; }
         let Ok(location) = navigation::explicit(&path) else { return };
-        let entry = HistoryEntry { location: location.clone(), scroll: 0, request: crate::http::Request::Get,
+        let entry = HistoryEntry { scroll_restoration: Default::default(), location: location.clone(), scroll: 0, request: crate::http::Request::Get,
             document: self.script_epoch, data: Default::default() };
         let Ok(history) = SessionHistory::shared(entry) else { return };
         self.history = session_history::HistorySlot::Local(history);

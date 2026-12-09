@@ -91,8 +91,22 @@ impl Data {
         }
     }
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ScrollRestoration {
+    #[default]
+    Auto,
+    Manual,
+}
+
+impl ScrollRestoration {
+    pub(crate) fn restore_viewport(self, scroll: i32) -> Option<i32> {
+        (self == Self::Auto).then_some(scroll)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Entry {
+    pub scroll_restoration: ScrollRestoration,
     pub location: Location,
     pub scroll: i32,
     pub request: Request,
@@ -100,6 +114,10 @@ pub(crate) struct Entry {
     pub data: Data,
 }
 impl Entry {
+    pub(crate) fn restored_scroll(&self) -> Option<i32> {
+        self.scroll_restoration.restore_viewport(self.scroll)
+    }
+
     pub(crate) fn payload_bytes(&self) -> Result<usize, String> {
         let request = match &self.request {
             Request::Get => 0,
@@ -186,6 +204,7 @@ pub(crate) struct Stack {
 /// Per-tab chrome state. POST bytes, script state and locations stay in the stack.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct TraversalView {
+    scroll_restoration: ScrollRestoration,
     document: u64,
     revision: u64,
     pending: Option<u64>,
@@ -225,7 +244,8 @@ pub(crate) struct TraversalTarget {
     pub(crate) index: usize,
     pub(crate) location: Location,
     pub(crate) request: Request,
-    pub(crate) scroll: i32,
+    pub(crate) restored_scroll: Option<i32>,
+    scroll: i32,
     document: u64,
 }
 
@@ -253,6 +273,9 @@ impl TraversalView {
     pub(crate) fn len(self) -> usize { self.len }
     pub(crate) fn revision(self) -> u64 { self.revision }
     pub(crate) fn index(self) -> usize { self.index }
+    pub(crate) fn scroll_restoration(self) -> ScrollRestoration {
+        self.scroll_restoration
+    }
     pub(crate) fn select(self, delta: isize) -> Option<Traversal> {
         let target = self.index.checked_add_signed(delta)?;
         (target < self.len).then_some(Traversal { observed: self, target })
@@ -336,9 +359,19 @@ impl Stack {
             index,
             location: entry.location.clone(),
             request: copy_request(&entry.request)?,
+            restored_scroll: entry.restored_scroll(),
             scroll: entry.scroll,
             document: entry.document,
         }))
+    }
+
+    pub(crate) fn scroll_after_popstate(&self, target: &TraversalTarget) -> Option<i32> {
+        // replaceState can rewrite the visited slot in place. A synchronous
+        // push only appends after that slot, so use the traversal destination
+        // even if the listener has made its new entry active.
+        self.entry(target.index)
+            .filter(|entry| entry.document == target.document)
+            .and_then(|entry| entry.scroll_restoration.restore_viewport(target.scroll))
     }
 
     pub(crate) fn traversal_view(
@@ -348,6 +381,7 @@ impl Stack {
         pending_index: Option<usize>,
     ) -> TraversalView {
         TraversalView {
+            scroll_restoration: self.current().map(|entry| entry.scroll_restoration).unwrap_or_default(),
             document,
             revision: self.revision,
             pending,
@@ -494,6 +528,17 @@ impl Stack {
         stack.update(entry, false)?;
         Ok(Shared::from_stack(stack))
     }
+    pub(crate) fn set_scroll_restoration(&mut self, mode: ScrollRestoration) -> Result<(), String> {
+        let current = self.current().ok_or("History has no active session entry.")?;
+        if current.scroll_restoration == mode {
+            return Ok(());
+        }
+        let next = self.revision.checked_add(1).ok_or("Session revision identity exhausted.")?;
+        self.entries[self.index].scroll_restoration = mode;
+        self.revision = next;
+        Ok(())
+    }
+
     pub(crate) fn set_scroll(&mut self, scroll: i32) -> Result<(), String> {
         if self.current().is_none_or(|entry| entry.scroll == scroll) {
             return Ok(());
@@ -564,6 +609,7 @@ mod tests {
         )
         .unwrap();
         Entry {
+            scroll_restoration: Default::default(),
             location,
             scroll: index as i32,
             request: Request::Get,

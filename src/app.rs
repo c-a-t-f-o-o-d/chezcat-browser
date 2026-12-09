@@ -207,10 +207,21 @@ use crate::session_history::{Entry as HistoryEntry,Stack as SessionHistory};
 enum NavigationKind {
     New,
     ScriptNew,
-    Reload(i32),
+    Reload { viewport: i32, mode: crate::session_history::ScrollRestoration },
     ScriptReplace(Option<i32>),
-    History(usize, i32),
+    History(usize, Option<i32>),
 }
+
+impl NavigationKind {
+    fn restored_scroll(self) -> Option<i32> {
+        match self {
+            Self::Reload { viewport, mode } => mode.restore_viewport(viewport),
+            Self::History(_, scroll) | Self::ScriptReplace(scroll) => scroll,
+            Self::New | Self::ScriptNew => None,
+        }
+    }
+}
+
 #[derive(Clone)]
 enum LoadingScroll {
     Offset(i32),
@@ -467,6 +478,7 @@ impl App {
             script_navigation_count: 0,
             script_navigation_since: std::time::Instant::now(),
             history: session_history::HistorySlot::Local(SessionHistory::shared(HistoryEntry {
+                scroll_restoration: Default::default(),
                 location,
                 scroll: 0,
                 request: crate::http::Request::Get,
@@ -530,6 +542,7 @@ impl App {
                 };
                 self.home_location = location.clone();
                 let entry = HistoryEntry {
+                    scroll_restoration: Default::default(),
                     location: location.clone(),
                     scroll: 0,
                     request: crate::http::Request::Get,
@@ -780,7 +793,7 @@ impl App {
         link_origin: Option<Option<crate::url::HttpUrl>>,
     ) {
         // Complete only an already-finished owned document before replacement
-        if matches!(kind, NavigationKind::New | NavigationKind::History(..) | NavigationKind::Reload(_)) {
+        if matches!(kind, NavigationKind::New | NavigationKind::History(..) | NavigationKind::Reload { .. }) {
             self.preempt_native_navigation();
         }
         // clears its worker slot and retires the old script/resource queues.
@@ -834,7 +847,7 @@ impl App {
         // chain. It never copies a reload SameSite bit or script/form authority.
         if let Some(origin) = link_origin { options.cookie_origin = origin; }
         options.form_policy = form_policy.map(std::sync::Arc::new);
-        if matches!(kind, NavigationKind::Reload(_)) {
+        if matches!(kind, NavigationKind::Reload { .. }) {
             // A UI reload preserves how the committed document was reached;
             // it cannot upgrade a cross-site POST into a same-site request.
             options.cookie_same_site = Some(self.cookie_same_site);
@@ -940,11 +953,6 @@ impl App {
                 pending.request = loaded.request.clone();
                 let kind = pending.kind;
                 pending.scroll_target = match kind {
-                    NavigationKind::Reload(scroll)
-                    | NavigationKind::History(_, scroll)
-                    | NavigationKind::ScriptReplace(Some(scroll)) => {
-                        Some(LoadingScroll::Offset(scroll))
-                    }
                     NavigationKind::New
                     | NavigationKind::ScriptNew
                     | NavigationKind::ScriptReplace(None)
@@ -952,7 +960,7 @@ impl App {
                     {
                         Some(LoadingScroll::Fragment)
                     }
-                    _ => None,
+                    _ => kind.restored_scroll().map(LoadingScroll::Offset),
                 };
                 let destination = pending.location.display();
                 let images_pending = !loaded.assembled_local;
@@ -1306,15 +1314,7 @@ impl App {
         self.history_index = local.borrow().index();
         if !self.commit_with_worker(location, loaded, images_pending, initial) { return false; }
         if let Some(local) = self.history.local() { self.history_index = local.borrow().index(); }
-        match kind {
-            NavigationKind::Reload(scroll) | NavigationKind::History(_, scroll) => {
-                self.apply_loading_scroll(Some(LoadingScroll::Offset(scroll)))
-            }
-            NavigationKind::ScriptReplace(Some(scroll)) => {
-                self.apply_loading_scroll(Some(LoadingScroll::Offset(scroll)))
-            }
-            _ => {}
-        }
+        self.apply_loading_scroll(kind.restored_scroll().map(LoadingScroll::Offset));
         if let (Some(previous), Some(local)) = (previous_document, self.history.local()) {
             let result = local.borrow_mut().retag_document(
                 previous,
@@ -1367,21 +1367,22 @@ impl App {
         } else {
             self.page_scroll
         };
+        let kind = NavigationKind::Reload { viewport: old, mode: self.history_controls().scroll_restoration() };
         if self.native_page.enabled() || self.location.url.is_some() || crate::media::is_local_media(&self.location) {
             if self.current_request.is_post() {
                 self.ask_resubmission(
                     self.location.clone(),
                     self.current_request.clone(),
-                    NavigationKind::Reload(old),
+                    kind,
                     mode,
                 );
             } else {
-                self.start_network(self.location.clone(), NavigationKind::Reload(old), mode);
+                self.start_network(self.location.clone(), kind, mode);
             }
             return;
         }
         match loader::local_with_options(&self.location, self.load_options()) {
-            Ok(loaded) => {self.finish_navigation(NavigationKind::Reload(old), loaded, false);},
+            Ok(loaded) => {self.finish_navigation(kind, loaded, false);},
             Err(e) => self.error(e),
         }
     }
@@ -1541,20 +1542,23 @@ impl App {
         self.save_scroll();
         let same = self.location == location;
         if !same {
+            let Some(local) = self.history.local() else { return; };
+            let mut history = local.borrow_mut();
             let entry = HistoryEntry {
+                scroll_restoration: history.current().map(|entry| entry.scroll_restoration).unwrap_or_default(),
                 location: location.clone(),
                 scroll: self.scroll,
                 request: self.current_request.clone(),
                 document: self.script_epoch,
                 data: Default::default(),
             };
-            let Some(local) = self.history.local() else { return; };
-            let result = local.borrow_mut().update(entry, replace);
+            let result = history.update(entry, replace);
             if let Err(error) = result {
+                drop(history);
                 self.error(error);
                 return;
             }
-            self.history_index = local.borrow().index();
+            self.history_index = history.index();
         }
         self.display_fragment(location);
     }
@@ -1562,7 +1566,7 @@ impl App {
         self.location = location;
         let outcome = self.scripting.as_mut().map(|page| {
             let changed = !page.same_committed_location(&self.location);
-            page.commit_same_document_location(&mut self.document, &mut self.forms, &self.location, changed, None)
+            page.commit_same_document_location(&mut self.document, &mut self.forms, &self.location, changed)
         });
         if self.base_is_document_url {
             self.base_location = self.location.clone();
@@ -1618,7 +1622,7 @@ impl App {
             }
         };
         let same_document = target.is_same_document(self.script_epoch, &self.location);
-        let crate::session_history::TraversalTarget { index, location, request, scroll, .. } = target;
+        let index = target.index;
         let keep_images = same_document
             && self
                 .pending
@@ -1627,8 +1631,7 @@ impl App {
         if !keep_images {
             self.cancel_pending();
         } else if let Some(pending) = &mut self.pending {
-            pending.location = location.clone();
-            pending.scroll_target = Some(LoadingScroll::Offset(scroll));
+            pending.location.clone_from(&target.location);
         }
         if same_document {
             self.save_scroll();
@@ -1639,12 +1642,16 @@ impl App {
                 self.error(error);
                 return;
             }
-            self.location = location;
+            self.location.clone_from(&target.location);
             let outcome = self.scripting.as_mut().map(|page| {
                 page.commit_same_document_location(
-                    &mut self.document, &mut self.forms, &self.location, changed, Some(scroll),
+                    &mut self.document, &mut self.forms, &self.location, changed,
                 )
             });
+            let restored_scroll = self.history.local().unwrap().borrow().scroll_after_popstate(&target);
+            if let Some(pending) = &mut self.pending {
+                pending.scroll_target = restored_scroll.map(LoadingScroll::Offset);
+            }
             if self.base_is_document_url {
                 self.base_location = self.location.clone();
             }
@@ -1656,7 +1663,7 @@ impl App {
             }
             self.history_index = index;
             if outcome.is_some_and(|outcome| outcome.layout_changed) { self.reflow(); }
-            self.set_scroll(scroll.clamp(0, self.max_scroll()));
+            self.apply_loading_scroll(restored_scroll.map(LoadingScroll::Offset));
             self.selection = None;
             self.focus = Focus::Page;
             self.status.clear();
@@ -1664,10 +1671,10 @@ impl App {
             self.apply_history_replacement();
             return;
         }
-        self.open_history_destination(index, location, request, scroll);
+        self.open_history_destination(index, target.location, target.request, target.restored_scroll);
     }
 
-    fn open_history_destination(&mut self, index: usize, location: Location, request: crate::http::Request, scroll: i32) {
+    fn open_history_destination(&mut self, index: usize, location: Location, request: crate::http::Request, scroll: Option<i32>) {
         if self.native_page.enabled() || location.url.is_some() || crate::media::is_local_media(&location) {
             if request.is_post() {
                 self.ask_resubmission(

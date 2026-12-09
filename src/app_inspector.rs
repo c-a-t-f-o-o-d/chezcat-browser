@@ -2827,7 +2827,7 @@ mod native_document_tests {
             });
             let source = app.native_page_origin().unwrap();
 
-            assert!(app.finish_navigation(NavigationKind::Reload(0), home(), false));
+            assert!(app.finish_navigation(NavigationKind::Reload { viewport: 0, mode: Default::default() }, home(), false));
             assert!(app.native_navigation_pending());
             let command = "document.title='explicit console retry'";
             app.inspector.command.set(command);

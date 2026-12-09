@@ -1225,6 +1225,10 @@ pub trait Host {
     fn string_setter(&self, _object: u32, _property: &str) -> bool {
         false
     }
+    /// A native getter may reject with a DOMException after receiver access checks.
+    fn validate_get(&self, _object: u32, _property: &str) -> Result<(), (&'static str, String)> {
+        Ok(())
+    }
     fn validate_set(
         &self,
         _object: u32,

@@ -2,6 +2,7 @@ use super::{App, Command, Refusal, Ticket};
 use crate::app::page_worker_history::{Navigation, PendingNavigation};
 use crate::app::NavigationKind;
 use crate::loader::{Loaded, Poll};
+use crate::session_history::TraversalView;
 
 #[derive(Clone, Copy)]
 enum Stage { Begin, Starting(Ticket), Selected(PendingNavigation), Admitting(Ticket) }
@@ -147,10 +148,17 @@ impl App {
         }
     }
 
-    pub(super) fn accept_native_navigation_token(&mut self, ticket: Ticket, pending: PendingNavigation) {
+    pub(super) fn accept_native_navigation_token(
+        &mut self, ticket: Ticket, pending: PendingNavigation, controls: TraversalView,
+    ) {
         if let Some(next)=self.native_page.navigation.as_mut().filter(|next|
             matches!(next.stage, Stage::Starting(expected) if expected == ticket)
             && pending.origin == ticket.origin && pending.request() == next.request) {
+            // The exact worker selection can see mode changes that have not
+            // reached the projected App view. Keep the initiating viewport.
+            if let NavigationKind::Reload { ref mut mode, .. } = next.kind {
+                *mode = controls.scroll_restoration();
+            }
             next.stage = Stage::Selected(pending);
         }else{self.cancel_selected_navigation(pending);}
     }
@@ -206,6 +214,10 @@ impl App {
         if let Some(id) = next.network_request {
             if let Some(pending) = self.pending.as_mut().filter(|p| p.id == id) {
                 pending.committed = true;
+                if matches!(next.kind, NavigationKind::Reload { .. }) {
+                    pending.kind = next.kind;
+                    pending.scroll_target = next.kind.restored_scroll().map(crate::app::LoadingScroll::Offset);
+                }
                 self.committed_request = Some(id);
             }
         }
@@ -220,12 +232,7 @@ impl App {
         }
         self.native_page.navigation=successor.map(|later|*later);
         if next.retired{return;}
-        let scroll = match next.kind {
-            NavigationKind::Reload(scroll) | NavigationKind::History(_, scroll)
-            | NavigationKind::ScriptReplace(Some(scroll)) => Some(scroll),
-            _ => None,
-        };
-        if let Some(scroll) = scroll { self.apply_loading_scroll(Some(crate::app::LoadingScroll::Offset(scroll))); }
+        self.apply_loading_scroll(next.kind.restored_scroll().map(crate::app::LoadingScroll::Offset));
     }
 }
 
@@ -527,7 +534,7 @@ mod tests {
             let wrong = loaded("wrong-reload-destination");
             assert_ne!(wrong.location, location);
             assert!(!wrong.document_redirected);
-            assert!(app.finish_navigation(NavigationKind::Reload(0), wrong, false));
+            assert!(app.finish_navigation(NavigationKind::Reload { viewport: 0, mode: Default::default() }, wrong, false));
             drive(app, |a| a.native_page.navigation.as_ref().is_some_and(|n| matches!(n.stage, Stage::Admitting(_))));
             assert_ne!(app.native_page_origin().unwrap().document, source.document);
             if stop {
@@ -605,7 +612,7 @@ fn rejected_reload_drains_admitted_resource_and_collect_then_restores_only_unsen
         let first = "First resource delivered exactly once";
         let second = "Parked resource delivered exactly once";
         let seen = |a:&App,label:&str| a.events.iter().filter(|e| e.as_str()==label).count();
-        assert!(app.finish_navigation(NavigationKind::Reload(0),loaded("wrong-resource-reload"),false));
+        assert!(app.finish_navigation(NavigationKind::Reload { viewport: 0, mode: Default::default() },loaded("wrong-resource-reload"),false));
         assert!(app.advance_native_navigation()); // BeginNavigation is enqueued first.
         app.enqueue_native_resource(delivery(first));
         assert!(app.poll_native_resources());     // A real assigned broker credit.

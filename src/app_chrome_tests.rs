@@ -94,7 +94,7 @@ fn toolbar_icons_navigate_and_refresh_the_displayed_local_document() {
     app.pending = Some(Pending {
         id: app.next_request,
         location: app.history.borrow().entry(previous).unwrap().location.clone(),
-        kind: NavigationKind::History(previous, 0),
+        kind: NavigationKind::History(previous, Some(0)),
         mode: crate::http::FetchMode::Normal,
         request: app.history.borrow().entry(previous).unwrap().request.clone(),
         committed: false,

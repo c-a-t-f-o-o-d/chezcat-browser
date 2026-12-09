@@ -63,6 +63,10 @@ impl WorkerHistory {
         Some(view)
     }
 
+    pub(super) fn scroll_after_popstate(&self, target: &TraversalTarget) -> Option<i32> {
+        self.0.shared.borrow().scroll_after_popstate(target)
+    }
+
     pub(super) fn select_delta(
         &self, origin: Origin, delta: i32,
     ) -> Result<Option<(TraversalTarget, TraversalView, bool)>, String> {
@@ -108,7 +112,7 @@ impl WorkerHistory {
         if !changed {
             stack.set_scroll(scroll)?;
         } else {
-            let entry = Entry { location, scroll, document: origin.document, request: copy_request(&entry.request)?, data: Data::Null };
+            let entry = Entry { scroll_restoration: entry.scroll_restoration, location, scroll, document: origin.document, request: copy_request(&entry.request)?, data: Data::Null };
             let change = stack.prepare(entry, replace)?.preserve_scroll(stack.index(), scroll);
             stack.commit(change)?;
         }
@@ -126,11 +130,11 @@ impl WorkerHistory {
         let kind = match action {
             Navigation::New => NavigationKind::New,
             Navigation::Replace => NavigationKind::ScriptReplace(None),
-            Navigation::Reload => NavigationKind::Reload(current.scroll),
+            Navigation::Reload => NavigationKind::Reload { viewport: current.scroll, mode: current.scroll_restoration },
             Navigation::Traverse(selection) => {
                 let index = selection.resolve(self.controls(&stack, origin)).ok_or("The history selection is stale.")?;
                 let entry = stack.entry(index).ok_or("The history destination has closed.")?;
-                NavigationKind::History(index, entry.scroll)
+                NavigationKind::History(index, entry.restored_scroll())
             }
         };
         let token = PendingNavigation { origin, request };
@@ -167,7 +171,7 @@ impl WorkerHistory {
         if !redirected {
             let selected = match p.kind {
                 NavigationKind::History(index, _) => stack.entry(index),
-                NavigationKind::Reload(_) => stack.current(),
+                NavigationKind::Reload { .. } => stack.current(),
                 _ => None,
             };
             if selected.is_some_and(|entry| &entry.location != location || &entry.request != request) {
@@ -204,7 +208,7 @@ pub(super) fn commit_document(
         NavigationKind::History(index, _) => index,
         _ => history.index(),
     };
-    let restored = if !redirected && matches!(kind, NavigationKind::History(..) | NavigationKind::Reload(_)) {
+    let restored = if !redirected && matches!(kind, NavigationKind::History(..) | NavigationKind::Reload { .. }) {
         history.entry(index)
     } else {
         None
@@ -213,6 +217,7 @@ pub(super) fn commit_document(
     let data = restored.map(|entry| entry.data.try_copy()).transpose()?.unwrap_or(Data::Null);
     let append = !same && matches!(kind, NavigationKind::New | NavigationKind::ScriptNew);
     let entry = Entry {
+        scroll_restoration: restored.map(|entry| entry.scroll_restoration).unwrap_or_default(),
         location: location.clone(),
         scroll: 0,
         request: copy_request(request)?,
