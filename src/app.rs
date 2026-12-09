@@ -65,6 +65,9 @@ pub(crate) mod page_worker;
 #[path = "app_document_visibility.rs"]
 mod document_visibility;
 use document_visibility::DocumentVisibility;
+#[path = "app_beforeunload.rs"]
+mod beforeunload;
+use beforeunload::{BeforeUnload, NavigationRequest};
 #[path = "app_native_page.rs"]
 mod native_page;
 #[path = "app_desktop_startup.rs"]
@@ -371,6 +374,7 @@ pub struct App {
     committed_request: Option<u64>,
     observations: observations::Data,
     resubmission: Option<Resubmission>,
+    beforeunload: Option<BeforeUnload>,
     next_confirmation: u64,
 }
 
@@ -523,6 +527,7 @@ impl App {
             committed_request: None,
             observations: observations::Data::new(),
             resubmission: None,
+            beforeunload: None,
             next_confirmation: 0,
         }
     }
@@ -714,7 +719,7 @@ impl App {
         self.set_javascript_enabled(!self.scripts_enabled);
     }
     pub fn is_loading(&self) -> bool {
-        self.native_page_busy() || self.pending.is_some()
+        self.native_page_busy() || self.pending.is_some() || self.beforeunload.is_some()
             || self.embedded_video_loading()
             || self.dynamic_pending != 0
             || self.pending_stylesheets != 0
@@ -727,6 +732,7 @@ impl App {
                 .is_some_and(|page| page.has_host_tasks())
     }
     fn cancel_pending(&mut self) {
+        self.cancel_beforeunload();
         self.retire_staged_navigation();
         self.password_offer = None;
         self.suspend_media();
@@ -797,6 +803,31 @@ impl App {
         form_policy: Option<crate::csp::PolicySet>,
         link_origin: Option<Option<crate::url::HttpUrl>>,
     ) {
+        self.start_checked_navigation(NavigationRequest {
+            location, kind, mode, request, form_policy, link_origin, local: false,
+        });
+    }
+
+    fn start_local_navigation(&mut self, location: Location, kind: NavigationKind) {
+        self.start_checked_navigation(NavigationRequest {
+            location, kind, mode: crate::http::FetchMode::Normal, request: crate::http::Request::Get,
+            form_policy: None, link_origin: None, local: true,
+        });
+    }
+
+    fn start_checked_request(&mut self, navigation: NavigationRequest) {
+        let NavigationRequest { location, kind, mode, request, form_policy, link_origin, local } = navigation;
+        if local {
+            if !matches!(kind, NavigationKind::Reload { .. }) {
+                self.cancel_pending();
+            }
+            match loader::local_with_options(&location, self.load_options()) {
+                Ok(loaded) => { self.finish_navigation(kind, loaded, false); }
+                Err(error) if matches!(kind, NavigationKind::Reload { .. } | NavigationKind::History(..)) => self.error(error),
+                Err(error) => self.navigation_error(&location.display(), error),
+            }
+            return;
+        }
         // Complete only an already-finished owned document before replacement
         if matches!(kind, NavigationKind::New | NavigationKind::History(..) | NavigationKind::Reload { .. }) {
             self.preempt_native_navigation();
@@ -1371,6 +1402,7 @@ impl App {
         self.reload_with_mode(crate::http::FetchMode::Normal);
     }
     fn reload_with_mode(&mut self, mode: crate::http::FetchMode) {
+        self.cancel_beforeunload();
         self.apply_history_replacement();
         if let Some(pending) = self.pending.as_ref().filter(|pending| !pending.committed) {
             let (location, kind) = (pending.location.clone(), pending.kind);
@@ -1406,10 +1438,7 @@ impl App {
             }
             return;
         }
-        match loader::local_with_options(&self.location, self.load_options()) {
-            Ok(loaded) => {self.finish_navigation(kind, loaded, false);},
-            Err(e) => self.error(e),
-        }
+        self.start_local_navigation(self.location.clone(), kind);
     }
     fn save_scroll(&mut self) {
         let scroll = if self.view == View::Page {
@@ -1498,6 +1527,7 @@ impl App {
         replace: bool,
         link_origin: Option<Option<crate::url::HttpUrl>>,
     ) {
+        self.cancel_beforeunload();
         self.invalidate_platform_requests();
         self.apply_history_replacement();
         let location = if location.url.is_none()
@@ -1515,20 +1545,9 @@ impl App {
             && location.path == self.location.path
             && location.root == self.location.root
             && (!self.current_request.is_post() || fragment_navigation);
-        let keep_images = same_document
-            && self
-                .pending
-                .as_ref()
-                .is_some_and(|pending| pending.committed);
-        if !keep_images {
+        let committed_load = self.pending.as_ref().is_some_and(|pending| pending.committed);
+        if !committed_load {
             self.cancel_pending();
-        } else if let Some(pending) = &mut self.pending {
-            pending.location = location.clone();
-            pending.scroll_target = if location.fragment.is_empty() {
-                None
-            } else {
-                Some(LoadingScroll::Fragment)
-            };
         }
         if !same_document && (self.native_page.enabled() || location.url.is_some() || crate::media::is_local_media(&location)) {
             self.start_network_request_with_link_origin(
@@ -1546,21 +1565,17 @@ impl App {
             return;
         }
         if !same_document {
-            match loader::local_with_options(&location, self.load_options()) {
-                Ok(loaded) => {
-                    self.finish_navigation(
-                        if replace {
-                            NavigationKind::ScriptReplace(None)
-                        } else {
-                            NavigationKind::New
-                        },
-                        loaded,
-                        false,
-                    );
-                }
-                Err(error) => self.navigation_error(&location.display(), error),
-            }
+            let kind = if replace { NavigationKind::ScriptReplace(None) } else { NavigationKind::New };
+            self.start_local_navigation(location, kind);
             return;
+        }
+        if let Some(pending) = &mut self.pending {
+            pending.location = location.clone();
+            pending.scroll_target = if location.fragment.is_empty() {
+                None
+            } else {
+                Some(LoadingScroll::Fragment)
+            };
         }
         self.last_failed_navigation = None;
         if self.route_native_fragment(&location, replace) { return; }
@@ -1631,6 +1646,7 @@ impl App {
     }
 
     fn apply_history_traversal(&mut self, selection: crate::session_history::Traversal) {
+        self.cancel_beforeunload();
         if self.route_worker_history_selection(selection) { return; }
         let view = self.history_controls();
         let Some(local) = self.history.local() else { return; };
@@ -1648,15 +1664,13 @@ impl App {
         };
         let same_document = target.is_same_document(self.script_epoch, &self.location);
         let index = target.index;
-        let keep_images = same_document
-            && self
-                .pending
-                .as_ref()
-                .is_some_and(|pending| pending.committed);
-        if !keep_images {
+        let committed_load = self.pending.as_ref().is_some_and(|pending| pending.committed);
+        if !committed_load {
             self.cancel_pending();
-        } else if let Some(pending) = &mut self.pending {
-            pending.location.clone_from(&target.location);
+        } else if same_document {
+            if let Some(pending) = &mut self.pending {
+                pending.location.clone_from(&target.location);
+            }
         }
         if same_document {
             self.save_scroll();
@@ -1717,12 +1731,7 @@ impl App {
             }
             return;
         }
-        match loader::local_with_options(&location, self.load_options()) {
-            Ok(loaded) => {
-                self.finish_navigation(NavigationKind::History(index, scroll), loaded, false);
-            }
-            Err(e) => self.error(e),
-        }
+        self.start_local_navigation(location, NavigationKind::History(index, scroll));
     }
     fn follow(&mut self, href: &str) {
         self.apply_history_replacement();

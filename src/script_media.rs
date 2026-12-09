@@ -807,7 +807,7 @@ impl Bridge<'_> {
         if property == "onvisibilitychange" {
             return (object == DOCUMENT).then_some("visibilitychange");
         }
-        if matches!(property, "onpageshow" | "onpagehide" | "onunload" | "onpopstate" | "onhashchange") {
+        if matches!(property, "onpageshow" | "onpagehide" | "onunload" | "onbeforeunload" | "onpopstate" | "onhashchange") {
             let event = &property[2..];
             return (self.handler_target(object, event) == WINDOW).then_some(event);
         }

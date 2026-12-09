@@ -174,6 +174,7 @@ impl Runtime {
         match name {
             "SubmitEvent" => self.ensure_event_constructor("SubmitEvent")?,
             "PageTransitionEvent" => self.ensure_event_constructor("PageTransitionEvent")?,
+            "BeforeUnloadEvent" => self.ensure_event_constructor("BeforeUnloadEvent")?,
             "PopStateEvent" => self.ensure_event_constructor("PopStateEvent")?,
             "HashChangeEvent" => self.ensure_event_constructor("HashChangeEvent")?,
             _ => {}

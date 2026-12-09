@@ -191,8 +191,12 @@ impl Runtime {
                 let result = self.with_intrinsic_realm(realm, |runtime| match definition {
                     Definition::Native(builtin)=>runtime.native_function(builtin,&name),
                     Definition::EventConstructor{window,prototype,parent,interface}=>{
-                        let allocation=runtime.allocate_host_function_with_length(window,interface,1).map_err(Fault::new)?;
-                        if let Some(Function::Host{constructible,..})=runtime.functions.get_mut(allocation.id){*constructible=true;}
+                        let illegal = interface == "BeforeUnloadEvent";
+                        let allocation=runtime.allocate_host_function_with_length(window,interface,usize::from(!illegal)).map_err(Fault::new)?;
+                        if let Some(Function::Host{constructible,illegal_interface_constructor,..})=runtime.functions.get_mut(allocation.id){
+                            *constructible=true;
+                            *illegal_interface_constructor=illegal;
+                        }
                         runtime.objects[runtime.function_properties[allocation.id]].prototype=Some(Ordinary::Function(parent));
                         runtime.store_property(runtime.function_properties[allocation.id],"prototype".into(),Value::Object(prototype),Some((false,false,false)))?;
                         Ok(Value::Function(allocation.id))

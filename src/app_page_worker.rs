@@ -45,6 +45,7 @@ pub(crate) enum Command<C> {
     FinishLoading(Origin),
     Timer(Origin),
     Visibility(Origin, bool),
+    BeforeUnload(Origin, ExecutionInterrupt),
     Present(Origin),
     SelectHistory(Origin, Traversal),
     ScriptHistory(Origin, i32, i32),
@@ -98,6 +99,7 @@ impl<C> Command<C> {
         match self {
             Install { .. } => "send Install", FinishLoading(_) => "send FinishLoading",
             Timer(_) => "send Timer", Visibility(..) => "send Visibility", Present(_) => "send Present",
+            BeforeUnload(..) => "send BeforeUnload",
             ScriptHistory(..) => "send ScriptHistory", SelectHistory(..) => "send SelectHistory", TraverseSameDocument(..) => "send Traverse",
             Fragment(..) => "send Fragment", BeginNavigation(..) => "send BeginNavigation",
             CancelNavigation(_) => "send CancelNavigation", AdmitNavigation { .. } => "send AdmitNavigation",
@@ -118,6 +120,7 @@ impl Completion {
         match self {
             Installed(_) => "recv Installed", Finished(_) => "recv Finished", Timer(_) => "recv Timer",
             Visibility => "recv Visibility",
+            BeforeUnload(_) => "recv BeforeUnload",
             ScriptHistory(_) => "recv ScriptHistory", Presented => "recv Presented", HistorySelection(_) => "recv Selection",
             HistoryTraversed(_) => "recv Traverse", HistoryFragment(_) => "recv Fragment",
             NavigationPending(..) => "recv NavigationPending", NavigationAdmitted(_) => "recv NavigationAdmitted",
@@ -188,6 +191,7 @@ pub(crate) enum Completion {
     Finished(Option<Outcome>),
     Timer(Option<Outcome>),
     Visibility,
+    BeforeUnload(Result<bool, String>),
     Presented,
     HistorySelection(Option<TraversalTarget>),
     ScriptHistory(ScriptHistoryResult),
@@ -446,6 +450,11 @@ impl PageWorkers {
                     active_turn.store(ticket.sequence, Ordering::Release);
                 }
                 let turn = signal.for_turn(&interrupted_turn, ticket.sequence);
+                let turn = if let Command::BeforeUnload(_, request) = &command {
+                    turn.with_request(request)
+                } else {
+                    turn
+                };
                 if let Some(page) = live.as_mut().filter(|(epoch, _)| *epoch == ticket.origin.document)
                     .and_then(|(_, doc)| doc.scripting.as_mut()) {
                     // Visibility publishes its state before notifying listeners.
@@ -468,7 +477,7 @@ impl PageWorkers {
                 let result = if matches!(&command, Command::PasswordFill(_, fill, _) if Some(fill.basis()) != last_frame) {
                     Ok(Completion::PasswordFilled(Err("The sign-in page changed. Choose the saved password again.".into())))
                 } else if valid_basis {
-                    let execution = if matches!(&command, Command::PasswordFill(..) | Command::AdmitNavigation { .. } | Command::InstallNavigation(_)) {
+                    let execution = if matches!(&command, Command::BeforeUnload(..) | Command::PasswordFill(..) | Command::AdmitNavigation { .. } | Command::InstallNavigation(_)) {
                         &turn
                     } else { &signal };
                     run(&mut live, &mut admitted, ticket, execution, command, &mut bind, history.as_ref(), &mut input_state)
@@ -680,7 +689,7 @@ impl<C, P> PageWorker<C, P> {
                 *document_epoch
             }
             Command::FinishLoading(origin) | Command::Timer(origin) | Command::Visibility(origin, _) | Command::CollectRequests(origin)
-            | Command::Present(origin)
+            | Command::Present(origin) | Command::BeforeUnload(origin, _)
             | Command::NetworkResult(origin, _)
             | Command::DynamicScript { origin, .. } | Command::SelectHistory(origin, _)
             | Command::Background(Ticket { origin, .. }, _) | Command::Resource(origin, _) | Command::Media(origin, _)
@@ -937,6 +946,14 @@ fn run<C>(
                 page.update_document_visibility(&mut doc.document, &mut doc.forms, visible);
             }
             Ok(Completion::Visibility)
+        }
+        Command::BeforeUnload(_, preflight) => {
+            if signal.is_cancelled() {
+                return Ok(Completion::Retired);
+            }
+            let result = doc.scripting.as_mut().map_or(Ok(false), |page|
+                page.dispatch_beforeunload(&mut doc.document, &mut doc.forms));
+            Ok(if preflight.is_cancelled() { Completion::Retired } else { Completion::BeforeUnload(result) })
         }
         Command::Present(_) => Ok(Completion::Presented),
         #[cfg(test)]

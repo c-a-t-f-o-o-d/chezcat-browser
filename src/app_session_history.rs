@@ -229,7 +229,9 @@ impl App {
         } else {
             remote.destination = Some((origin, target.index, target.selection));
             self.invalidate_platform_requests();
-            self.cancel_pending();
+            if !self.pending.as_ref().is_some_and(|pending| pending.committed) {
+                self.cancel_pending();
+            }
             self.open_history_destination(target.index, target.location, target.request, target.restored_scroll);
         }
     }

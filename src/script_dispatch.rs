@@ -543,6 +543,17 @@ impl Bridge<'_> {
             }
         }
     }
+
+    pub(super) fn synthetic_beforeunload_handler(&self, token: usize) -> bool {
+        self.state.synthetic_dispatches.get(token).is_some_and(|frame| {
+            frame.property && self.legacy_beforeunload_handler(self.state.created_events[frame.event].handle)
+        })
+    }
+
+    pub(super) fn synthetic_beforeunload_return(&mut self, token: usize, value: Value) -> Result<(), String> {
+        let frame = self.state.synthetic_dispatches.get(token).ok_or("BeforeUnloadEvent dispatch ended.")?;
+        self.apply_beforeunload_handler_return(self.state.created_events[frame.event].handle, value)
+    }
     pub(super) fn synthetic_callback_error(&mut self, token: usize, message: &str) {
         if let Some(frame)=self.state.synthetic_dispatches.get(token) {
             let trusted=self.state.created_events[frame.event].trusted;

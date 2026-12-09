@@ -150,6 +150,21 @@ impl Site {
                                     };
                                     document.title='Close fixture';
                                 "#,
+                                "/beforeunload-start" => r#"
+                                    var checks=0;
+                                    window.addEventListener('beforeunload',function(e){
+                                        if(!e.isTrusted || !(e instanceof BeforeUnloadEvent) || e.target!==window)
+                                            throw Error('wrong preflight owner');
+                                        document.cookie='checked='+(++checks)+'; Path=/';
+                                        e.returnValue='page text must stay private';
+                                        location.assign('/reentrant');
+                                    });
+                                    window.addEventListener('pagehide',function(){
+                                        document.cookie='retired=yes; Path=/';
+                                    });
+                                    window.addEventListener('keydown',function(){document.title='Input recorded';});
+                                    document.title='Beforeunload ready';
+                                "#,
                                 "/history-push-startup" => "var historyRuns=1,historyStart=history.length;history.pushState('first','','?p=1#first');history.replaceState('replaced','','?p=2#second');history.pushState('third','','?p=3#third');if(history.length!==historyStart+2||history.state!=='third'||location.search!=='?p=3'||document.URL!==location.href)throw Error('startup ordered pushes');",
                                 "/history-startup" => "if(history.state!==null)throw Error('initial entry');history.replaceState('startup','','/history-startup-clean?keep=2#ready');if(history.state!=='startup'||document.URL!==location.origin+'/history-startup-clean?keep=2#ready')throw Error('startup History');var startupMarker=61;",
                                 path if path.starts_with("/history-length") => "var startupHistoryLength=history.length;history.replaceState(null,'');if(history.length!==startupHistoryLength)throw Error('replacement count');Promise.resolve().then(function(){if(history.length!==startupHistoryLength)throw Error('microtask count');document.title='History count ready';});",
@@ -1109,6 +1124,71 @@ fn history_closing_tabs_and_windows_retires_only_the_removed_document() {
         assert_eq!(session.active(survivor_window).unwrap(), Some(survivor));
         assert_eq!(cookies.document(location.url.as_ref().unwrap()), "closing=done");
         assert!(!site.requested("/fresh"));
+    }
+}
+
+#[test]
+fn beforeunload_navigation_checks_before_fetch_and_refuses_stale_answers() {
+    use crate::app::page_worker::PageWorkers;
+    use crate::app::session::{Limits, Session};
+    for native in [false, true] {
+        let site = Site::new();
+        let source = site.location("/beforeunload-start");
+        let mut app = App::new();
+        if native {
+            let session = Session::adopt(Box::new(App::new()), Limits::default()).map_err(|(_, error)| error).unwrap();
+            let window = session.window_ids().next().unwrap();
+            let tab = session.active(window).unwrap().unwrap();
+            app.attach_native_page_owner(tab, PageWorkers::new(1).unwrap());
+        }
+        app.resize(640, 480);
+        app.navigate_location(source.clone(), false);
+        wait(&mut app, |app| !app.is_loading() && app.document.title == "Beforeunload ready");
+        if native {
+            app.native_key_event(crate::scripting::KeyboardInput {
+                key_code: 0x41, key: "a".into(), code: "KeyA".into(), down: true, ..Default::default()
+            });
+            wait(&mut app, |app| !app.is_loading() && app.document.title == "Input recorded");
+        } else {
+            app.scripting.as_mut().unwrap().notify_user_activation();
+        }
+        let original = app.script_epoch;
+        let original_index = app.history_index;
+        let url = source.url.as_ref().unwrap();
+        app.navigate_location(site.location("/beforeunload-denied"), false);
+        wait(&mut app, |app| app.cookies.document(url) == "checked=1");
+        let deadline = Instant::now() + Duration::from_secs(6);
+        let denied = loop {
+            if let Some(id) = app.take_beforeunload_prompt() { break id; }
+            assert!(Instant::now() < deadline, "The live navigation prompt did not arrive.");
+            app.poll_load();
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        assert!(!site.requested("/beforeunload-denied"));
+        assert!(app.take_beforeunload_prompt().is_none());
+        app.confirm_beforeunload(denied, false);
+        assert_eq!(app.script_epoch, original);
+        assert_eq!(app.history_index, original_index);
+        assert_eq!(app.location, source);
+
+        app.navigate_location(site.location("/fresh"), false);
+        app.confirm_beforeunload(denied, true);
+        let deadline = Instant::now() + Duration::from_secs(6);
+        let accepted = loop {
+            if let Some(id) = app.take_beforeunload_prompt() { break id; }
+            assert!(Instant::now() < deadline, "The replacement navigation prompt did not arrive.");
+            app.poll_load();
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        assert_ne!(accepted, denied);
+        assert_eq!(app.cookies.document(url), "checked=2");
+        assert!(!site.requested("/fresh"));
+        app.confirm_beforeunload(accepted, true);
+        wait(&mut app, |app| !app.is_loading() && app.document.title == "Fresh document");
+        assert_ne!(app.script_epoch, original);
+        assert!(app.cookies.document(url).contains("retired=yes"));
+        assert!(!site.requested("/beforeunload-denied"));
+        assert!(!site.requested("/reentrant"));
     }
 }
 

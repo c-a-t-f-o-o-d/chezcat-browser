@@ -383,6 +383,7 @@ impl App {
         !self.scripts_enabled
             || !self.document.scripting_enabled
             || self.resubmission.is_some()
+            || self.beforeunload.is_some()
             || self.native_navigation_pending()
             || self
                 .pending

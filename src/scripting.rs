@@ -647,6 +647,7 @@ struct State {
     page_showing: bool,
     document_visible: bool,
     retiring: bool,
+    beforeunload_dispatching: bool,
     retirement_scroll_mode: Option<crate::session_history::ScrollRestoration>,
     last_activation: Option<Instant>,
     navigation_incumbent: Option<u32>,
@@ -757,6 +758,7 @@ impl State {
             page_showing: false,
             document_visible: false,
             retiring: false,
+            beforeunload_dispatching: false,
             retirement_scroll_mode: None,
             last_activation: None,
             navigation_incumbent: Some(WINDOW),
@@ -1423,6 +1425,7 @@ impl Page {
         runtime.define_submit_event_interface(WINDOW).expect("fixed SubmitEvent interface");
         runtime.define_progress_event_interface(WINDOW).expect("fixed ProgressEvent interface");
         runtime.define_page_transition_event_interface(WINDOW).expect("fixed PageTransitionEvent interface");
+        runtime.define_beforeunload_event_interface(WINDOW).expect("fixed BeforeUnloadEvent interface");
         runtime.define_history_event_interfaces(WINDOW).expect("fixed history event interfaces");
         runtime.define_animation_event_interface(WINDOW).expect("fixed AnimationEvent interface");
         runtime.define_error_event_interface(WINDOW).expect("fixed ErrorEvent interface");
@@ -1925,6 +1928,7 @@ impl Page {
                 "onpageshow",
                 "onpagehide",
                 "onunload",
+                "onbeforeunload",
                 "onpopstate",
                 "onhashchange",
                 "onkeydown",
@@ -1933,17 +1937,17 @@ impl Page {
                 "onerror","onloadstart","onabort","onemptied","ondurationchange","onloadedmetadata","onloadeddata",
                 "oncanplay","oncanplaythrough","onplay","onplaying","onwaiting","onpause","onseeking","onseeked","ontimeupdate","onended",
             ] {
-                if !matches!(name,"onclick"|"onauxclick"|"oninput"|"onchange"|"onsubmit"|"onreset"|"oninvalid"|"onload"|"onpageshow"|"onpagehide"|"onunload"|"onpopstate"|"onhashchange"|"onkeydown"|"onkeyup"|"onfocus"|"onblur")
+                if !matches!(name,"onclick"|"onauxclick"|"oninput"|"onchange"|"onsubmit"|"onreset"|"oninvalid"|"onload"|"onpageshow"|"onpagehide"|"onunload"|"onbeforeunload"|"onpopstate"|"onhashchange"|"onkeydown"|"onkeyup"|"onfocus"|"onblur")
                     && !self.state.embedded_video.as_ref().is_some_and(|video|video.node==node) {continue;}
                 let Some(source) = doc.attr(node, name) else {
                     continue;
                 };
-                let target = if matches!(name, "onload" | "onpageshow" | "onpagehide" | "onunload" | "onpopstate" | "onhashchange") && tag(doc, node) == "body" {
+                let target = if matches!(name, "onload" | "onpageshow" | "onpagehide" | "onunload" | "onbeforeunload" | "onpopstate" | "onhashchange") && tag(doc, node) == "body" {
                     WINDOW
                 } else {
                     node_handle(node)
                 };
-                if matches!(name, "onload" | "onpageshow" | "onpagehide" | "onunload" | "onpopstate" | "onhashchange") && target != WINDOW {
+                if matches!(name, "onload" | "onpageshow" | "onpagehide" | "onunload" | "onbeforeunload" | "onpopstate" | "onhashchange") && target != WINDOW {
                     continue;
                 }
                 let label = format!("inline {name} on node {node}");
@@ -2176,6 +2180,10 @@ impl Page {
                 return;
             }
         };
+        self.run_retained_window_event(doc, forms, name, token);
+    }
+
+    fn run_retained_window_event(&mut self, doc: &mut Document, forms: &mut Forms, name: &str, token: usize) {
         loop {
             let mut bridge = Bridge { doc, forms, state: &mut self.state };
             let callback = match bridge.next_synthetic_callback(token) {
@@ -2191,9 +2199,8 @@ impl Page {
             let result = self.runtime.invoke_event_listener(
                 callback.callback, &[Value::Host(callback.event)], Value::Host(callback.target), &mut bridge,
             );
-            match result {
-                Ok(value) => bridge.synthetic_callback_result(token, matches!(value, Value::Bool(false))),
-                Err(error) => bridge.synthetic_callback_error(token, &error),
+            if let Err(error) = result.and_then(|value| self.runtime.apply_retained_event_callback_result(token, value, &mut bridge)) {
+                bridge.synthetic_callback_error(token, &error);
             }
             if self.runtime.invocation_failed_fatally() || !self.microtask_checkpoint(doc, forms) {
                 self.runtime.cancel_microtasks();
@@ -2202,6 +2209,23 @@ impl Page {
             }
         }
         Bridge { doc, forms, state: &mut self.state }.finish_synthetic_dispatch(token);
+    }
+
+    /// Only the browser owner can turn the live realm's preflight result into
+    /// a prompt or continue the pending navigation.
+    pub(crate) fn dispatch_beforeunload(&mut self, doc: &mut Document, forms: &mut Forms) -> Result<bool, String> {
+        if !self.state.enabled || !doc.scripting_enabled || self.state.retiring {
+            return Ok(false);
+        }
+        self.begin_job();
+        let Some((token, event)) = (Bridge { doc, forms, state: &mut self.state }).begin_beforeunload()? else {
+            return Ok(false);
+        };
+        self.state.beforeunload_dispatching = true;
+        self.run_retained_window_event(doc, forms, "beforeunload", token);
+        self.state.beforeunload_dispatching = false;
+        Ok(self.state.last_activation.is_some()
+            && (Bridge { doc, forms, state: &mut self.state }).beforeunload_prompt_requested(event))
     }
 
     /// Native document input only; browser chrome and JS dispatch never call it.
@@ -3273,7 +3297,7 @@ impl Bridge<'_> {
             "click" | "auxclick" | "input" | "change" | "submit" | "reset" | "invalid" | "keydown" | "keyup" | "focus" | "blur" | "focusin" | "focusout"
         ) || event == "DOMContentLoaded" && matches!(handle, DOCUMENT | WINDOW)
             || event == "visibilitychange" && handle == DOCUMENT
-            || matches!(event, "load" | "pageshow" | "pagehide" | "unload" | "popstate" | "hashchange") && handle == WINDOW
+            || matches!(event, "load" | "pageshow" | "pagehide" | "beforeunload" | "unload" | "popstate" | "hashchange") && handle == WINDOW
             || matches!(event, "load" | "error")
                 && node_index(handle).is_some_and(|node| {
                     tag(self.doc, node) == "img"
@@ -3323,7 +3347,7 @@ impl Bridge<'_> {
     }
 
     fn handler_target(&self, object: u32, event: &str) -> u32 {
-        if matches!(event, "load" | "pageshow" | "pagehide" | "unload" | "popstate" | "hashchange") && node_index(object).is_some_and(|node| tag(self.doc, node) == "body") {
+        if matches!(event, "load" | "pageshow" | "pagehide" | "beforeunload" | "unload" | "popstate" | "hashchange") && node_index(object).is_some_and(|node| tag(self.doc, node) == "body") {
             WINDOW
         } else {
             object
@@ -4150,6 +4174,7 @@ impl Host for Bridge<'_> {
                 else if self.animation_receiver(object) {"AnimationEvent"}
                 else if self.progress_receiver(object) {"ProgressEvent"}
                 else if self.page_transition_receiver(object) {"PageTransitionEvent"}
+                else if self.beforeunload_receiver(object) {"BeforeUnloadEvent"}
                 else if self.pop_state_receiver(object) {"PopStateEvent"}
                 else if self.hash_change_receiver(object) {"HashChangeEvent"}
                 else if self.ui_receiver(object) {"UIEvent"}
@@ -4972,6 +4997,7 @@ impl Host for Bridge<'_> {
     }
 
     fn preserves_dom_string_argument(&self,object:u32,method:&str,index:usize)->bool{
+        if method == "\0BeforeUnloadEvent.set.returnValue" { return index == 0; }
         if method==crate::javascript::range_interface::CONTEXTUAL_FRAGMENT {return index==0;}
         if processing_instruction_interface::operation(method).is_some(){return processing_instruction_interface::conversions(method).iter().any(|(i,string)|*i==index&&*string);}
         if index==0&&(self.listener_receiver(object)&&matches!(method,"addEventListener"|"removeEventListener")
@@ -5198,6 +5224,7 @@ impl Host for Bridge<'_> {
             return if operation.accepts(self, object) { operation.conversions() } else { &[] };
         }
         if matches!(method, "addEventListener" | "removeEventListener") { return &[(0, true)]; }
+        if method == "\0BeforeUnloadEvent.set.returnValue" { return &[(0, true)]; }
         if object == WINDOW && matches!(method, "Text" | "Comment") {
             return if matches!(args.first(), None | Some(Value::Undefined)) { &[] } else { &[(0, true)] };
         }
@@ -5557,6 +5584,7 @@ impl Host for Bridge<'_> {
         if self.event_target_interface(object)&&method.starts_with("\0ErrorEvent.") {return Some(object);}
         if self.event_target_interface(object)&&method.starts_with("\0AnimationEvent.") {return Some(object);}
         if self.event_target_interface(object)&&method.starts_with("\0ProgressEvent.") {return Some(object);}
+        if self.event_target_interface(object)&&method.starts_with("\0BeforeUnloadEvent.") {return Some(object);}
         if self.event_target_interface(object)&&(method=="\0PageTransitionEvent.get.persisted" || history_event_getter(method).is_some()) {return Some(object);}
         if self.event_target_interface(object)&&method.starts_with("\0Media.")
             || self.event_target_interface(object)&&method.starts_with("\0Video.") {return Some(object);}
@@ -6129,7 +6157,7 @@ impl Host for Bridge<'_> {
         if method=="pause" && self.media_element_receiver(object) && (!self.state.enabled || !self.doc.scripting_enabled) {return Err(("InvalidStateError","Scripting is disabled.".into()));}
         if object==WINDOW && method=="requestAnimationFrame" && !matches!(args.first(),Some(Value::Function(_))) {return Err(("TypeError","requestAnimationFrame requires a callable callback.".into()));}
         if self.event_target_interface(object)
-            && (matches!(method,"Window"|"Node"|"Attr"|"Element"|"HTMLElement"|"SVGElement"|"CharacterData"|"CDATASection"|"HTMLMediaElement"|"HTMLVideoElement")
+            && (matches!(method,"Window"|"Node"|"Attr"|"Element"|"HTMLElement"|"SVGElement"|"CharacterData"|"CDATASection"|"HTMLMediaElement"|"HTMLVideoElement"|"BeforeUnloadEvent")
                 || crate::javascript::ORDINARY_HTML_SUBCLASSES.iter().any(|&(_, name)| name == method))
         {
             return Err(("TypeError","Illegal constructor for this native interface.".into()));
@@ -6830,6 +6858,7 @@ impl Host for Bridge<'_> {
         if self.event_target_interface(object)&&method.starts_with("\0ErrorEvent.") {return self.error_event_receiver(receiver);}
         if self.event_target_interface(object)&&method.starts_with("\0AnimationEvent.") {return self.animation_receiver(receiver);}
         if self.event_target_interface(object)&&method.starts_with("\0ProgressEvent.") {return self.progress_receiver(receiver);}
+        if self.event_target_interface(object)&&method.starts_with("\0BeforeUnloadEvent.") {return self.beforeunload_receiver(receiver);}
         if self.event_target_interface(object)&&method=="\0PageTransitionEvent.get.persisted" {return self.page_transition_receiver(receiver);}
         if let Some((hash, _)) = history_event_getter(method).filter(|_| self.event_target_interface(object)) {
             return self.history_event_getter_receiver(receiver, hash);
@@ -7168,6 +7197,10 @@ impl Host for Bridge<'_> {
     fn begin_event_dispatch(&mut self,object:u32,args:&[Value])->Result<usize,String>{self.begin_synthetic_dispatch(object,args)}
     fn next_event_callback(&mut self,token:usize)->Result<Option<crate::javascript::EventCallback>,String>{self.next_synthetic_callback(token)}
     fn event_callback_result(&mut self,token:usize,returned_false:bool){self.synthetic_callback_result(token,returned_false);}
+    fn legacy_beforeunload_handler(&self, token: usize) -> bool { self.synthetic_beforeunload_handler(token) }
+    fn beforeunload_handler_result(&mut self, token: usize, value: Value) -> Result<(), String> {
+        self.synthetic_beforeunload_return(token, value)
+    }
     fn event_callback_error(&mut self,token:usize,message:&str){self.synthetic_callback_error(token,message);}
     fn finish_event_dispatch(&mut self,token:usize)->bool{self.finish_synthetic_dispatch(token)}
     fn dictionary_argument(
@@ -7382,7 +7415,7 @@ impl Host for Bridge<'_> {
                 ("document", true), ("console", true), ("navigator", true),
                 ("clientInformation", true), ("location", true), ("performance", true),
                 ("onclick", true), ("onauxclick", true), ("oninput", true), ("onchange", true), ("onsubmit", true),
-                ("onreset", true), ("oninvalid", true), ("onload", true), ("onpageshow", true), ("onpagehide", true), ("onunload", true), ("onpopstate", true), ("onhashchange", true), ("onkeydown", true), ("onkeyup", true),
+                ("onreset", true), ("oninvalid", true), ("onload", true), ("onpageshow", true), ("onpagehide", true), ("onunload", true), ("onbeforeunload", true), ("onpopstate", true), ("onhashchange", true), ("onkeydown", true), ("onkeyup", true),
                 ("onfocus",true),("onblur",true)]);
         }
         if self.frame_context(window).is_none() { return Err("Unknown Window key receiver.".into()); }
@@ -9138,6 +9171,13 @@ impl Host for Bridge<'_> {
         if let Some(property)=method.strip_prefix("\0AnimationEvent.get.") {return self.get(object,property);}
         if let Some(property)=method.strip_prefix("\0ProgressEvent.get.") {return self.get(object,property);}
         if method=="\0PageTransitionEvent.get.persisted" {return self.get(object,"persisted");}
+        if method == "\0BeforeUnloadEvent.get.returnValue" { return self.beforeunload_value(object); }
+        if method == "\0BeforeUnloadEvent.set.returnValue" {
+            let value = args.first().map(retained_storage::copy_value).transpose()?
+                .unwrap_or_else(|| Value::String("undefined".into()));
+            self.set_beforeunload_value(object, value)?;
+            return Ok(Value::Undefined);
+        }
         if let Some((_, name)) = history_event_getter(method) { return self.get(object, name); }
         if let Some(property)=method.strip_prefix("\0MouseEvent.get.") {return self.get(object,property);}
         if let Some(property)=method.strip_prefix("\0CustomEvent.get.") {return self.get(object,property);}
@@ -9521,7 +9561,7 @@ fn history_event_getter(method: &str) -> Option<(bool, &'static str)> {
 fn handler_event(property: &str) -> Option<&str> {
     match property {
         "onclick" | "onauxclick" | "oninput" | "onchange" | "onsubmit" | "onreset" | "oninvalid" | "onload" | "onkeydown"
-        | "onkeyup" | "onerror" | "onfocus" | "onblur" | "onpageshow" | "onpagehide" | "onunload" | "onpopstate" | "onhashchange" => Some(&property[2..]),
+        | "onkeyup" | "onerror" | "onfocus" | "onblur" | "onpageshow" | "onpagehide" | "onunload" | "onbeforeunload" | "onpopstate" | "onhashchange" => Some(&property[2..]),
         _ => None,
     }
 }

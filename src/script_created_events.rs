@@ -471,6 +471,7 @@ enum UiRecord {
     Submit(Option<u32>),
     Progress(crate::javascript::xhr_interface::Progress),
     PageTransition(bool),
+    BeforeUnload(Value),
     PopState(bool),
     HashChange(HashChangeData),
     Animation(AnimationData),
@@ -485,8 +486,8 @@ impl UiRecord {
             _=>return Err("Event UI family data is inconsistent.".into()),
         })
     }
-    fn ui(&self)->Option<&UiData>{match self {Self::Ui(ui)|Self::Mouse(ui,_)|Self::Wheel(ui,_)|Self::Keyboard(ui,_)|Self::Focus(ui,_)=>Some(ui),Self::Base|Self::Submit(_)|Self::Progress(_)|Self::PageTransition(_)|Self::PopState(_)|Self::HashChange(_)|Self::Animation(_)|Self::Error(_)=>None}}
-    fn ui_mut(&mut self)->Option<&mut UiData>{match self {Self::Ui(ui)|Self::Mouse(ui,_)|Self::Wheel(ui,_)|Self::Keyboard(ui,_)|Self::Focus(ui,_)=>Some(ui),Self::Base|Self::Submit(_)|Self::Progress(_)|Self::PageTransition(_)|Self::PopState(_)|Self::HashChange(_)|Self::Animation(_)|Self::Error(_)=>None}}
+    fn ui(&self)->Option<&UiData>{match self {Self::Ui(ui)|Self::Mouse(ui,_)|Self::Wheel(ui,_)|Self::Keyboard(ui,_)|Self::Focus(ui,_)=>Some(ui),_=>None}}
+    fn ui_mut(&mut self)->Option<&mut UiData>{match self {Self::Ui(ui)|Self::Mouse(ui,_)|Self::Wheel(ui,_)|Self::Keyboard(ui,_)|Self::Focus(ui,_)=>Some(ui),_=>None}}
     fn mouse(&self)->Option<&MouseData>{match self {Self::Mouse(_,mouse)=>Some(mouse),Self::Wheel(_,data)=>Some(&data[0].mouse),_=>None}}
     fn mouse_mut(&mut self)->Option<&mut MouseData>{match self {Self::Mouse(_,mouse)=>Some(mouse),Self::Wheel(_,data)=>Some(&mut data[0].mouse),_=>None}}
     fn wheel(&self)->Option<&WheelData>{if let Self::Wheel(_,data)=self{data.first()}else{None}}
@@ -495,6 +496,9 @@ impl UiRecord {
     fn error_bytes(&self)->usize{if let Self::Error(data)=self{data.capacity()*std::mem::size_of::<ErrorEventData>()+data[0].payload_bytes()}else{0}}
     fn hash_change(&self) -> Option<&HashChangeData> {
         if let Self::HashChange(data) = self { Some(data) } else { None }
+    }
+    fn beforeunload_value(&self) -> Option<&Value> {
+        if let Self::BeforeUnload(value) = self { Some(value) } else { None }
     }
     fn animation(&self)->Option<&AnimationData>{if let Self::Animation(data)=self{Some(data)}else{None}}
     fn keyboard(&self)->Option<&KeyboardData>{if let Self::Keyboard(_,key)=self{Some(key)}else{None}}
@@ -528,7 +532,7 @@ pub(super) struct CreatedEvent {
 mod storage_tests;
 
 impl CreatedEvent {
-    fn payload_bytes(&self)->usize {self.data.error_bytes()+self.data.wheel_bytes()+self.data.hash_change().map_or(0,HashChangeData::retained_bytes)+self.name.capacity()+owned_custom_bytes(self.custom.as_ref())+self.data.keyboard().map_or(0,KeyboardData::payload_bytes)+self.data.animation().map_or(0,AnimationData::payload_bytes)}
+    fn payload_bytes(&self)->usize {self.data.error_bytes()+self.data.wheel_bytes()+self.data.hash_change().map_or(0,HashChangeData::retained_bytes)+self.name.capacity()+owned_custom_bytes(self.custom.as_ref())+self.data.keyboard().map_or(0,KeyboardData::payload_bytes)+self.data.animation().map_or(0,AnimationData::payload_bytes)+owned_custom_bytes(self.data.beforeunload_value())}
 }
 fn owned_custom_bytes(value:Option<&Value>)->usize {value.map_or(0,retained_storage::value_bytes)}
 
@@ -911,6 +915,76 @@ impl Bridge<'_> {
         let Value::Host(event) = self.construct_base_event(WINDOW, &[Value::String("unload".into())], None)?
             else { unreachable!() };
         self.begin_trusted_window_event(event, true).map(Some)
+    }
+
+    pub(super) fn begin_beforeunload(&mut self) -> Result<Option<(usize, u32)>, String> {
+        if !self.has_window_event_listeners("beforeunload")? {
+            return Ok(None);
+        }
+        let fields = [("cancelable", Value::Bool(true))];
+        let Value::Host(event) = self.construct_base_event(
+            WINDOW, &[Value::String("beforeunload".into())], Some(&fields),
+        )? else { unreachable!() };
+        let index = self.created_event_index(event).unwrap();
+        self.state.created_events[index].data = UiRecord::BeforeUnload(Value::String(String::new()));
+        self.begin_trusted_window_event(event, false).map(|token| Some((token, event)))
+    }
+
+    pub(super) fn beforeunload_receiver(&self, object: u32) -> bool {
+        self.created_event_index(object)
+            .is_some_and(|index| self.state.created_events[index].data.beforeunload_value().is_some())
+    }
+
+    pub(super) fn beforeunload_prompt_requested(&self, object: u32) -> bool {
+        self.created_event_index(object).is_some_and(|index| {
+            let event = &self.state.created_events[index];
+            event.prevented || event.data.beforeunload_value().is_some_and(Value::truthy)
+        })
+    }
+
+    pub(super) fn legacy_beforeunload_handler(&self, object: u32) -> bool {
+        self.created_event_index(object).is_some_and(|index| {
+            let event = &self.state.created_events[index];
+            event.data.beforeunload_value().is_some() && event.name.view().equals("beforeunload")
+        })
+    }
+
+    pub(super) fn apply_beforeunload_handler_return(&mut self, object: u32, value: Value) -> Result<(), String> {
+        let index = self.created_event_index(object).ok_or("Invalid BeforeUnloadEvent receiver.")?;
+        let event = &mut self.state.created_events[index];
+        event.prevented = true;
+        if event.data.beforeunload_value().is_some_and(|old| !old.truthy()) {
+            self.set_beforeunload_value(object, value)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn beforeunload_value(&mut self, object: u32) -> Result<Value, String> {
+        let index = self.created_event_index(object).ok_or("Invalid BeforeUnloadEvent receiver.")?;
+        let value = self.state.created_events[index].data.beforeunload_value()
+            .ok_or("Invalid BeforeUnloadEvent receiver.")?;
+        self.state.copies(value.bytes())?;
+        let value = self.state.created_events[index].data.beforeunload_value().unwrap();
+        copy_custom_value(value)
+    }
+
+    pub(super) fn set_beforeunload_value(&mut self, object: u32, value: Value) -> Result<(), String> {
+        let index = self.created_event_index(object).ok_or("Invalid BeforeUnloadEvent receiver.")?;
+        let old = self.state.created_events[index].data.beforeunload_value()
+            .ok_or("Invalid BeforeUnloadEvent receiver.")?;
+        if !matches!(value, Value::String(_) | Value::StringUnits(_))
+            || value.bytes() > self.state.limits.host.string_bytes
+        {
+            return Err("BeforeUnloadEvent returnValue exceeds the string allowance.".into());
+        }
+        let retained = self.state.retained - owned_custom_bytes(Some(old));
+        let bytes = retained.saturating_add(owned_custom_bytes(Some(&value)));
+        if bytes > self.state.retained_limit {
+            return Err("BeforeUnloadEvent returnValue exceeds the retained allowance.".into());
+        }
+        self.state.created_events[index].data = UiRecord::BeforeUnload(value);
+        self.state.retained = bytes;
+        Ok(())
     }
 
     pub(super) fn begin_trusted_window_event(&mut self, event: u32, legacy_target: bool) -> Result<usize, String> {

@@ -16,6 +16,40 @@ fn fixture_with_startup(scripts: &[Script]) -> (Document, Forms, Page) {
 fn run(doc:&mut Document,forms:&mut Forms,page:&mut Page,source:&str) {
     assert_eq!(page.console_eval(doc,forms,source).errors,0,"{source}\n{}",page.report());
 }
+
+#[test]
+fn beforeunload_event_keeps_brand_exact_return_value_and_activation_separate() {
+    let (mut doc, mut forms, mut page) = fixture();
+    run(&mut doc, &mut forms, &mut page, r#"
+var C=BeforeUnloadEvent, P=C.prototype, saved, calls=0, coerce=0;
+var field=Object.getOwnPropertyDescriptor(P,'returnValue');
+var base=Object.getOwnPropertyDescriptor(Event.prototype,'returnValue').get;
+if(C.length!==0 || P.constructor!==C || Object.getPrototypeOf(P)!==Event.prototype ||
+   typeof field.get!=='function' || typeof field.set!=='function')throw 'interface';
+try{new C();throw 'constructor exists';}catch(e){if(!(e instanceof TypeError))throw e;}
+try{field.set.call(new Event('beforeunload'),{toString:function(){coerce++;return 'wrong';}});
+    throw 'setter accepted base event';}catch(e){if(!(e instanceof TypeError))throw e;}
+window.onbeforeunload=function(e){
+  if(this!==window || e.target!==window || e.currentTarget!==window || e.bubbles || !e.cancelable ||
+     !e.isTrusted || !(e instanceof C) || !(e instanceof Event) || e.returnValue!=='' || !base.call(e))
+    throw 'wrong native event';
+  calls++;
+  saved=e;
+  return {toString:function(){coerce++;return '\ud800';}};
+};
+"#);
+    assert!(!page.dispatch_beforeunload(&mut doc, &mut forms).unwrap());
+    run(&mut doc, &mut forms, &mut page, r#"
+if(calls!==1 || coerce!==1 || saved.returnValue.charCodeAt(0)!==0xd800 ||
+   !saved.defaultPrevented || base.call(saved) || saved.currentTarget!==null)throw 'legacy return';
+saved.returnValue={toString:function(){coerce++;return '\udfff';}};
+if(saved.returnValue.charCodeAt(0)!==0xdfff || coerce!==2)throw 'exact setter';
+window.onbeforeunload=null;
+window.addEventListener('beforeunload',function(e){e.returnValue='leave';return false;});
+"#);
+    page.notify_user_activation();
+    assert!(page.dispatch_beforeunload(&mut doc, &mut forms).unwrap());
+}
 #[test]
 fn event_author_prototype_concrete_families_keep_native_brand_trust_dispatch_and_overrides() {
     let (mut doc,mut forms,mut page)=fixture();

@@ -422,6 +422,7 @@ mod tests {
             app.test_wait_for_native_page();
             let visits = app.browsing_history.data().entries.len();
             app.start_network(Location::home(), NavigationKind::New, crate::http::FetchMode::Normal);
+            drive(app, |app| app.pending.is_some());
             let id = app.pending.as_ref().unwrap().id;
             let mut next = loaded("failed-install");
             next.styles.insert(0, "p { color: red }".into());
@@ -467,6 +468,11 @@ mod tests {
             app.test_wait_for_native_page();
             let source = app.native_page_origin().unwrap();
             let history = app.history_controls();
+            app.start_network(Location::home(), NavigationKind::New, crate::http::FetchMode::Normal);
+            // Hold the worker after preflight so the injected loader result
+            // exercises disconnect during replacement admission.
+            drive(app, |app| app.pending.is_some());
+            let id = app.pending.as_ref().unwrap().id;
             let (entered, running) = mpsc::channel();
             let (release, gate) = mpsc::channel();
             app.try_native_page_command(Command::ObserveDocument(source, Box::new(move |_| {
@@ -476,8 +482,6 @@ mod tests {
             }))).map_err(|(reason, _)| reason).unwrap();
             running.recv_timeout(Duration::from_secs(10)).unwrap();
 
-            app.start_network(Location::home(), NavigationKind::New, crate::http::FetchMode::Normal);
-            let id = app.pending.as_ref().unwrap().id;
             assert!(app.apply_loader_poll(crate::loader::Poll {
                 document: Some((id, loaded("abandoned"))), download: None, progress: None,
                 images: None, completed: None,

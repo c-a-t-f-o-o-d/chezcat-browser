@@ -247,6 +247,10 @@ impl App {
             &self.location, &self.base_location, owner, submitter, submission, true)
     }
     pub(in crate::app) fn queue_password_offer(&mut self, candidate: Option<crate::password_forms::Candidate>) {
+        if let Some(check) = &mut self.beforeunload {
+            check.password_candidate = candidate;
+            return;
+        }
         self.password_offer = candidate.filter(|_| self.pending.is_some()).map(|candidate| PasswordOffer {
             candidate, request: self.next_request, expires: Instant::now() + OFFER_TIME,
         });

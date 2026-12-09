@@ -7,22 +7,29 @@ pub(super) const PATH_METHOD: &str = "\0Event.composedPath";
 
 impl Runtime {
     pub(crate) fn define_page_transition_event_interface(&mut self, window: u32) -> Result<(), String> {
-        self.define_deferred_event_subclass(window, "PageTransitionEvent", &[("persisted", "\0PageTransitionEvent.get.persisted")])
+        self.define_deferred_event_subclass(window, "PageTransitionEvent", &[("persisted", "\0PageTransitionEvent.get.persisted", None)])
+    }
+
+    pub(crate) fn define_beforeunload_event_interface(&mut self, window: u32) -> Result<(), String> {
+        self.define_deferred_event_subclass(window, "BeforeUnloadEvent", &[
+            ("returnValue", "\0BeforeUnloadEvent.get.returnValue", Some("\0BeforeUnloadEvent.set.returnValue")),
+        ])
     }
 
     pub(crate) fn define_history_event_interfaces(&mut self, window: u32) -> Result<(), String> {
         self.define_deferred_event_subclass(window, "PopStateEvent", &[
-            ("state", "\0PopStateEvent.get.state"),
-            ("hasUAVisualTransition", "\0PopStateEvent.get.hasUAVisualTransition"),
+            ("state", "\0PopStateEvent.get.state", None),
+            ("hasUAVisualTransition", "\0PopStateEvent.get.hasUAVisualTransition", None),
         ])?;
         self.define_deferred_event_subclass(window, "HashChangeEvent", &[
-            ("oldURL", "\0HashChangeEvent.get.oldURL"),
-            ("newURL", "\0HashChangeEvent.get.newURL"),
+            ("oldURL", "\0HashChangeEvent.get.oldURL", None),
+            ("newURL", "\0HashChangeEvent.get.newURL", None),
         ])
     }
 
     fn define_deferred_event_subclass(
-        &mut self, window: u32, interface: &'static str, fields: &[(&'static str, &'static str)],
+        &mut self, window: u32, interface: &'static str,
+        fields: &[(&'static str, &'static str, Option<&'static str>)],
     ) -> Result<(), String> {
         let marker = self.inhibit_transient_collection();
         let result = (|| {
@@ -34,8 +41,8 @@ impl Runtime {
             let prototype = self.new_object(None)?;
             self.objects[prototype].prototype = Some(Ordinary::Object(parent));
             self.defer_event_constructor(window, prototype, base, interface)?;
-            for &(name, operation) in fields {
-                self.define_host_attribute(prototype, window, name, operation, None)?;
+            for &(name, getter, setter) in fields {
+                self.define_host_attribute(prototype, window, name, getter, setter)?;
             }
             self.store_symbol_property(
                 prototype, self.symbol_to_string_tag.unwrap(), Value::String(interface.into()), Some((false, false, true)),
