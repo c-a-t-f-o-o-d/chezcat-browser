@@ -446,6 +446,19 @@ struct AnimationData {name:Value,elapsed:f64,pseudo:Value}
 impl AnimationData {fn payload_bytes(&self)->usize{retained_storage::value_bytes(&self.name)+retained_storage::value_bytes(&self.pseudo)}}
 struct ErrorEventData {message:Value,filename:Value,error:Value,line:u32,column:u32}
 impl ErrorEventData {fn payload_bytes(&self)->usize{retained_storage::value_bytes(&self.message)+retained_storage::value_bytes(&self.filename)+retained_storage::value_bytes(&self.error)}}
+struct HashChangeData {
+    old_url: String,
+    new_url: String,
+}
+impl HashChangeData {
+    fn url(&self, name: &str) -> &str {
+        if name == "oldURL" { &self.old_url } else { &self.new_url }
+    }
+
+    fn retained_bytes(&self) -> usize {
+        self.old_url.capacity().saturating_add(self.new_url.capacity())
+    }
+}
 struct WheelData {mouse:MouseData,x:f64,y:f64,z:f64,mode:u32,momentum:bool}
 
 enum UiRecord {
@@ -458,6 +471,8 @@ enum UiRecord {
     Submit(Option<u32>),
     Progress(crate::javascript::xhr_interface::Progress),
     PageTransition(bool),
+    PopState(bool),
+    HashChange(HashChangeData),
     Animation(AnimationData),
     Error(Vec<ErrorEventData>),
 }
@@ -470,14 +485,17 @@ impl UiRecord {
             _=>return Err("Event UI family data is inconsistent.".into()),
         })
     }
-    fn ui(&self)->Option<&UiData>{match self {Self::Ui(ui)|Self::Mouse(ui,_)|Self::Wheel(ui,_)|Self::Keyboard(ui,_)|Self::Focus(ui,_)=>Some(ui),Self::Base|Self::Submit(_)|Self::Progress(_)|Self::PageTransition(_)|Self::Animation(_)|Self::Error(_)=>None}}
-    fn ui_mut(&mut self)->Option<&mut UiData>{match self {Self::Ui(ui)|Self::Mouse(ui,_)|Self::Wheel(ui,_)|Self::Keyboard(ui,_)|Self::Focus(ui,_)=>Some(ui),Self::Base|Self::Submit(_)|Self::Progress(_)|Self::PageTransition(_)|Self::Animation(_)|Self::Error(_)=>None}}
+    fn ui(&self)->Option<&UiData>{match self {Self::Ui(ui)|Self::Mouse(ui,_)|Self::Wheel(ui,_)|Self::Keyboard(ui,_)|Self::Focus(ui,_)=>Some(ui),Self::Base|Self::Submit(_)|Self::Progress(_)|Self::PageTransition(_)|Self::PopState(_)|Self::HashChange(_)|Self::Animation(_)|Self::Error(_)=>None}}
+    fn ui_mut(&mut self)->Option<&mut UiData>{match self {Self::Ui(ui)|Self::Mouse(ui,_)|Self::Wheel(ui,_)|Self::Keyboard(ui,_)|Self::Focus(ui,_)=>Some(ui),Self::Base|Self::Submit(_)|Self::Progress(_)|Self::PageTransition(_)|Self::PopState(_)|Self::HashChange(_)|Self::Animation(_)|Self::Error(_)=>None}}
     fn mouse(&self)->Option<&MouseData>{match self {Self::Mouse(_,mouse)=>Some(mouse),Self::Wheel(_,data)=>Some(&data[0].mouse),_=>None}}
     fn mouse_mut(&mut self)->Option<&mut MouseData>{match self {Self::Mouse(_,mouse)=>Some(mouse),Self::Wheel(_,data)=>Some(&mut data[0].mouse),_=>None}}
     fn wheel(&self)->Option<&WheelData>{if let Self::Wheel(_,data)=self{data.first()}else{None}}
     fn wheel_bytes(&self)->usize{if let Self::Wheel(_,data)=self{data.capacity()*std::mem::size_of::<WheelData>()}else{0}}
     fn error_event(&self)->Option<&ErrorEventData>{if let Self::Error(data)=self{data.first()}else{None}}
     fn error_bytes(&self)->usize{if let Self::Error(data)=self{data.capacity()*std::mem::size_of::<ErrorEventData>()+data[0].payload_bytes()}else{0}}
+    fn hash_change(&self) -> Option<&HashChangeData> {
+        if let Self::HashChange(data) = self { Some(data) } else { None }
+    }
     fn animation(&self)->Option<&AnimationData>{if let Self::Animation(data)=self{Some(data)}else{None}}
     fn keyboard(&self)->Option<&KeyboardData>{if let Self::Keyboard(_,key)=self{Some(key)}else{None}}
 }
@@ -510,7 +528,7 @@ pub(super) struct CreatedEvent {
 mod storage_tests;
 
 impl CreatedEvent {
-    fn payload_bytes(&self)->usize {self.data.error_bytes()+self.data.wheel_bytes()+self.name.capacity()+owned_custom_bytes(self.custom.as_ref())+self.data.keyboard().map_or(0,KeyboardData::payload_bytes)+self.data.animation().map_or(0,AnimationData::payload_bytes)}
+    fn payload_bytes(&self)->usize {self.data.error_bytes()+self.data.wheel_bytes()+self.data.hash_change().map_or(0,HashChangeData::retained_bytes)+self.name.capacity()+owned_custom_bytes(self.custom.as_ref())+self.data.keyboard().map_or(0,KeyboardData::payload_bytes)+self.data.animation().map_or(0,AnimationData::payload_bytes)}
 }
 fn owned_custom_bytes(value:Option<&Value>)->usize {value.map_or(0,retained_storage::value_bytes)}
 
@@ -532,6 +550,10 @@ fn custom_bytes(value: Option<&Value>) -> Result<usize, &'static str> {
     // Shared primitive payload accounting. A valid Vec<u16> cannot have more
     // than usize::MAX / 2 live units; saturation also exceeds the finite cap.
     Ok(value.map_or(0, Value::bytes))
+}
+
+fn event_dictionary_member<'a>(fields: Option<&'a [(&str, Value)]>, name: &str) -> Option<&'a Value> {
+    fields?.iter().find(|(key, value)| *key == name && !matches!(value, Value::Undefined)).map(|(_, value)| value)
 }
 
 fn copy_custom_value(value:&Value)->Result<Value,String> {retained_storage::copy_value(value)}
@@ -768,15 +790,121 @@ impl Bridge<'_> {
         Ok(value)
     }
 
-    pub(super) fn begin_initial_page_show(&mut self) -> Result<Option<usize>, String> {
+    pub(super) fn construct_pop_state_event(
+        &mut self, owner: u32, args: &[Value], fields: Option<&[(&str, Value)]>,
+    ) -> Result<Value, String> {
+        let state = event_dictionary_member(fields, "state").unwrap_or(&Value::Null);
+        let visual = event_dictionary_member(fields, "hasUAVisualTransition").is_some_and(Value::truthy);
+        self.create_pop_state_event(owner, args, fields, state, visual)
+    }
+
+    fn create_pop_state_event(
+        &mut self, owner: u32, args: &[Value], fields: Option<&[(&str, Value)]>, state: &Value, visual: bool,
+    ) -> Result<Value, String> {
+        let value = self.construct_event_record(owner, args, fields, None, None, None, Some(state))?;
+        let Value::Host(handle) = value else { unreachable!() };
+        let index = self.created_event_index(handle).unwrap();
+        self.state.created_events[index].data = UiRecord::PopState(visual);
+        Ok(value)
+    }
+
+    pub(super) fn construct_hash_change_event(
+        &mut self, owner: u32, args: &[Value], fields: Option<&[(&str, Value)]>,
+    ) -> Result<Value, String> {
+        let url = |name| match event_dictionary_member(fields, name) {
+            Some(Value::String(text)) => Ok(text.as_str()),
+            None => Ok(""),
+            _ => Err("HashChangeEvent URLs require converted scalar strings."),
+        };
+        self.create_hash_change_event(owner, args, fields, url("oldURL")?, url("newURL")?)
+    }
+
+    fn create_hash_change_event(
+        &mut self, owner: u32, args: &[Value], fields: Option<&[(&str, Value)]>, old_url: &str, new_url: &str,
+    ) -> Result<Value, String> {
+        let bound = self.state.limits.host.string_bytes;
+        let bytes = old_url.len().saturating_add(new_url.len());
+        let available = self.state.retained_limit.saturating_sub(self.state.retained);
+        if old_url.len() > bound || new_url.len() > bound || bytes > available {
+            return Err("HashChangeEvent URL allowance exceeded.".into());
+        }
+        self.state.copies(bytes)?;
+        let data = HashChangeData {
+            old_url: script_clone_node::copy_text(old_url)?,
+            new_url: script_clone_node::copy_text(new_url)?,
+        };
+        let payload = data.retained_bytes();
+        if payload > available { return Err("HashChangeEvent retained URL allowance exceeded.".into()); }
+        self.state.copies(payload.saturating_sub(bytes))?;
+        self.state.retained += payload;
+        let value = match self.construct_base_event(owner, args, fields) {
+            Ok(value) => value,
+            Err(error) => {
+                self.state.retained -= payload;
+                return Err(error);
+            }
+        };
+        let Value::Host(handle) = value else { unreachable!() };
+        let index = self.created_event_index(handle).unwrap();
+        self.state.created_events[index].data = UiRecord::HashChange(data);
+        Ok(value)
+    }
+
+    pub(super) fn pop_state_receiver(&self, handle: u32) -> bool {
+        self.created_event_index(handle)
+            .is_some_and(|id| matches!(self.state.created_events[id].data, UiRecord::PopState(_)))
+    }
+
+    pub(super) fn hash_change_receiver(&self, handle: u32) -> bool {
+        self.created_event_index(handle)
+            .is_some_and(|id| self.state.created_events[id].data.hash_change().is_some())
+    }
+
+    fn history_event_property(&self, object: u32, name: &str) -> bool {
+        matches!(name, "state" | "hasUAVisualTransition") && self.pop_state_receiver(object)
+            || matches!(name, "oldURL" | "newURL") && self.hash_change_receiver(object)
+    }
+
+    pub(super) fn has_window_event_listeners(&mut self, name: &str) -> Result<bool, String> {
         self.state.work(self.state.listeners.len())?;
-        if !self.state.listeners.iter().any(|listener| listener.target == WINDOW && listener.event == "pageshow") {
+        Ok(self.state.listeners.iter().any(|listener| listener.target == WINDOW && listener.event == name))
+    }
+
+    pub(super) fn begin_native_pop_state(&mut self) -> Result<Option<usize>, String> {
+        if !self.has_window_event_listeners("popstate")? {
+            return Ok(None);
+        }
+        let state = self.history_get("state")?;
+        let Value::Host(event) = self.create_pop_state_event(
+            WINDOW, &[Value::String("popstate".into())], None, &state, false,
+        )? else { unreachable!() };
+        self.begin_trusted_window_event(event, false).map(Some)
+    }
+
+    pub(super) fn begin_native_hash_change(
+        &mut self, old_url: &str, new_url: &str,
+    ) -> Result<Option<usize>, String> {
+        if !self.has_window_event_listeners("hashchange")? {
+            return Ok(None);
+        }
+        let Value::Host(event) = self.create_hash_change_event(
+            WINDOW, &[Value::String("hashchange".into())], None, old_url, new_url,
+        )? else { unreachable!() };
+        self.begin_trusted_window_event(event, false).map(Some)
+    }
+
+    pub(super) fn begin_initial_page_show(&mut self) -> Result<Option<usize>, String> {
+        if !self.has_window_event_listeners("pageshow")? {
             return Ok(None);
         }
         let Value::Host(event) = self.construct_page_transition_event(
             WINDOW, &[Value::String("pageshow".into())],
             Some(&[("bubbles", Value::Bool(true)), ("cancelable", Value::Bool(true))]),
         )? else { unreachable!() };
+        self.begin_trusted_window_event(event, true).map(Some)
+    }
+
+    pub(super) fn begin_trusted_window_event(&mut self, event: u32, legacy_target: bool) -> Result<usize, String> {
         let token = match self.begin_synthetic_dispatch(WINDOW, &[Value::Host(event)]) {
             Ok(token) => token,
             Err(error) => {
@@ -789,8 +917,10 @@ impl Bridge<'_> {
         event.trusted = true;
         // The legacy target override changes the visible target, while the
         // dispatch path and the listeners' receiver remain the Window.
-        event.target = Some(DOCUMENT);
-        Ok(Some(token))
+        if legacy_target {
+            event.target = Some(DOCUMENT);
+        }
+        Ok(token)
     }
 
     pub(super) fn page_transition_receiver(&self, handle: u32) -> bool {
@@ -890,7 +1020,7 @@ impl Bridge<'_> {
         Ok(())
     }
     pub(super) fn event_native_member(&self,object:u32,name:&str)->bool {
-        base_property(name) || self.page_transition_property(object,name) || self.progress_property(object,name) || self.animation_property(object,name) || self.error_event_property(object,name) || self.wheel_property(object,name) || matches!(name,"constructor"|"__proto__"|"srcElement"|"returnValue"|"composedPath"|"initEvent"|"preventDefault"|"stopPropagation"|"stopImmediatePropagation")
+        base_property(name) || self.page_transition_property(object,name) || self.history_event_property(object,name) || self.progress_property(object,name) || self.animation_property(object,name) || self.error_event_property(object,name) || self.wheel_property(object,name) || matches!(name,"constructor"|"__proto__"|"srcElement"|"returnValue"|"composedPath"|"initEvent"|"preventDefault"|"stopPropagation"|"stopImmediatePropagation")
             || self.keyboard_receiver(object) && (keyboard_property(name)||name=="getModifierState")
             || self.custom_receiver(object) && matches!(name,"detail"|"initCustomEvent")
             || self.focus_receiver(object) && name=="relatedTarget"
@@ -929,7 +1059,7 @@ impl Bridge<'_> {
     pub(super) fn custom_receiver(&self, handle:u32) -> bool {
         self.created_event_index(handle).is_some_and(|id| {
             let event = &self.state.created_events[id];
-            event.custom.is_some() && !event.message
+            event.custom.is_some() && !event.message && !matches!(event.data, UiRecord::PopState(_))
         })
     }
 
@@ -969,7 +1099,7 @@ impl Bridge<'_> {
     }
 
     pub(super) fn created_event_readonly(&self, object: u32, name: &str) -> bool {
-        !matches!(name,"cancelBubble"|"returnValue") && (self.page_transition_property(object,name) || self.progress_property(object,name) || self.animation_property(object,name) || self.error_event_property(object,name) || self.wheel_property(object,name) || (self.focus_receiver(object)&&name=="relatedTarget"||self.submit_event_receiver(object)&&name=="submitter") || self.keyboard_receiver(object)&&keyboard_property(name) || self.created_event_index(object).is_some_and(|id| base_property(name)
+        !matches!(name,"cancelBubble"|"returnValue") && (self.page_transition_property(object,name) || self.history_event_property(object,name) || self.progress_property(object,name) || self.animation_property(object,name) || self.error_event_property(object,name) || self.wheel_property(object,name) || (self.focus_receiver(object)&&name=="relatedTarget"||self.submit_event_receiver(object)&&name=="submitter") || self.keyboard_receiver(object)&&keyboard_property(name) || self.created_event_index(object).is_some_and(|id| base_property(name)
             || self.state.created_events[id].data.mouse().is_some() && mouse_property(name)
             || self.custom_receiver(object) && name == "detail")
             || self.ui_receiver(object) && ui_property(name)
@@ -979,7 +1109,7 @@ impl Bridge<'_> {
     pub(super) fn created_event_has(&mut self, object: u32, name: &str) -> Option<Result<bool, String>> {
         let id = self.created_event_index(object)?;
         Some(self.state.work(self.state.event_lookup_work(8)).map(|()| {
-            base_property(name) || self.page_transition_property(object,name) || self.progress_property(object,name) || self.animation_property(object,name) || self.error_event_property(object,name) || self.wheel_property(object,name) || (self.focus_receiver(object)&&name=="relatedTarget"||self.submit_event_receiver(object)&&name=="submitter") || self.keyboard_receiver(object)&&keyboard_property(name) || self.state.created_events[id].data.mouse().is_some() && mouse_property(name)
+            base_property(name) || self.page_transition_property(object,name) || self.history_event_property(object,name) || self.progress_property(object,name) || self.animation_property(object,name) || self.error_event_property(object,name) || self.wheel_property(object,name) || (self.focus_receiver(object)&&name=="relatedTarget"||self.submit_event_receiver(object)&&name=="submitter") || self.keyboard_receiver(object)&&keyboard_property(name) || self.state.created_events[id].data.mouse().is_some() && mouse_property(name)
                 || self.custom_receiver(object) && name == "detail"
                 || self.state.created_events[id].data.ui().is_some() && ui_property(name)
                 || self.created_event_method(object, name).is_some()
@@ -1011,6 +1141,17 @@ impl Bridge<'_> {
                 self.state.copies(value.bytes())?;
                 let data=self.state.created_events[id].data.animation().unwrap();return copy_custom_value(if name=="animationName"{&data.name}else{&data.pseudo});
             }
+            if name == "state" && self.pop_state_receiver(object) {
+                let value = self.state.created_events[id].custom.as_ref().unwrap();
+                self.state.copies(value.bytes())?;
+                return copy_custom_value(self.state.created_events[id].custom.as_ref().unwrap());
+            }
+            if matches!(name, "oldURL" | "newURL") && self.hash_change_receiver(object) {
+                let data = self.state.created_events[id].data.hash_change().unwrap();
+                self.state.copies(data.url(name).len())?;
+                let data = self.state.created_events[id].data.hash_change().unwrap();
+                return script_clone_node::copy_text(data.url(name)).map(Value::String);
+            }
             if name == "detail" && self.custom_receiver(object) {
                 let bytes = custom_bytes(self.state.created_events[id].custom.as_ref())?;
                 if bytes > self.state.limits.host.string_bytes {return Err("CustomEvent detail exceeds the host string bound.".into());}
@@ -1024,6 +1165,10 @@ impl Bridge<'_> {
                 "momentum" if event.data.wheel().is_some()=>Value::Bool(event.data.wheel().unwrap().momentum),
                 "lineno"|"colno" if event.data.error_event().is_some()=>{let data=event.data.error_event().unwrap();Value::Number(f64::from(if name=="lineno"{data.line}else{data.column}))},
                 "elapsedTime" if event.data.animation().is_some()=>Value::Number(event.data.animation().unwrap().elapsed),
+                "hasUAVisualTransition" if matches!(event.data, UiRecord::PopState(_)) => {
+                    let UiRecord::PopState(visual) = event.data else { unreachable!() };
+                    Value::Bool(visual)
+                }
                 "persisted" if matches!(event.data, UiRecord::PageTransition(_)) => {
                     let UiRecord::PageTransition(persisted) = event.data else { unreachable!() };
                     Value::Bool(persisted)

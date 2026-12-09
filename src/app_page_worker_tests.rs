@@ -374,23 +374,23 @@ fn page_worker_drop_returns_before_running_startup_retires_its_tab_slot() {
     assert!(pool.spawn(tab, 1, Arc::new(|| {}), |(): (), _, _| Ok(()), |_, _| Ok(())).is_ok());
 }
 
+fn history_event_context(location: &crate::navigation::Location, epoch: u64) -> PageStartup<'static> {
+    let mut app = App::new();
+    app.location = location.clone();
+    app.base_location = location.clone();
+    app.base_is_document_url = true;
+    app.script_epoch = epoch;
+    app.page_startup(None, Default::default(), false).into_owned()
+}
+fn history_event_document(script: bool) -> Box<Document> {
+    Box::new(crate::html::parse_loaded_document_with_scripting("<title>History</title>", script, &|| Ok(())).unwrap())
+}
+
 #[test]
 fn worker_commits_later_traversal_restores_script_state_and_retags_same_document_siblings() {
     use crate::http::Request;
     use crate::navigation::{self, Location};
     use crate::session_history::{BYTE_ALLOWANCE, Data, Entry};
-
-    fn context(location: &Location, epoch: u64) -> PageStartup<'static> {
-        let mut app = App::new();
-        app.location = location.clone();
-        app.base_location = location.clone();
-        app.base_is_document_url = true;
-        app.script_epoch = epoch;
-        app.page_startup(None, Default::default(), false).into_owned()
-    }
-    fn document(script: bool) -> Box<Document> {
-        Box::new(crate::html::parse_loaded_document_with_scripting("<title>History</title>", script, &|| Ok(())).unwrap())
-    }
 
     let previous = navigation::address("https://history.example.test/earlier", &Location::home()).unwrap();
     let mut target = previous.clone();
@@ -410,10 +410,10 @@ fn worker_commits_later_traversal_restores_script_state_and_retags_same_document
     let (notify, wake) = channel();
     let (mut worker, returned) = pool.spawn_with_history(tab, 2, Arc::new(move || { let _ = notify.send(()); }),
         stack, |doc, _| Ok(doc.document.title.clone())).map_err(|(error, _)| error).unwrap();
-    let initial = submit(&mut worker, Command::Install { document_epoch: 11, document: document(true),
+    let initial = submit(&mut worker, Command::Install { document_epoch: 11, document: history_event_document(true),
         sources: vec![Script { node: 0, label: "Current".into(), source:
             "var count=10;setTimeout(function(){document.title='original '+(++count);},0);".into() }],
-        policy: PolicySet::default(), context: context(&current, 11) });
+        policy: PolicySet::default(), context: history_event_context(&current, 11) });
     assert!(matches!(next(&mut worker, &wake).completion, Completion::Installed(Some(Outcome { errors: 0, .. }))));
     let back = worker.take_presentation().unwrap().value.history.unwrap().controls.select(-1).unwrap();
 
@@ -429,7 +429,7 @@ fn worker_commits_later_traversal_restores_script_state_and_retags_same_document
     let Completion::NavigationPending(approved, _) = next(&mut worker, &wake).completion else { panic!("fresh Back not admitted") };
 
     // An unredirected history completion cannot silently exchange the original POST for a GET.
-    submit(&mut worker, Command::install_navigation(approved, context(&target, 12), document(false),
+    submit(&mut worker, Command::install_navigation(approved, history_event_context(&target, 12), history_event_document(false),
         vec![], PolicySet::default(), Request::Get, false, 88));
     assert!(matches!(next(&mut worker, &wake).completion, Completion::NavigationRejected(_)));
     assert_eq!(worker.active_origin(), Some(initial.origin));
@@ -450,8 +450,8 @@ fn worker_commits_later_traversal_restores_script_state_and_retags_same_document
     assert!(matches!(next(&mut worker, &wake).completion, Completion::NavigationAdmitted));
     assert!(matches!(worker.try_submit(Command::Timer(admitted.origin)), Err((Refusal::Busy, _))));
     assert!(worker.take_presentation().is_none());
-    let installed = submit(&mut worker, Command::StartAdmitted { origin: admitted.origin, document: document(true),
-        sources, policy: PolicySet::default(), context: context(&target, 12) });
+    let installed = submit(&mut worker, Command::StartAdmitted { origin: admitted.origin, document: history_event_document(true),
+        sources, policy: PolicySet::default(), context: history_event_context(&target, 12) });
     assert_eq!(installed.origin, admitted.origin);
     assert!(matches!(next(&mut worker, &wake).completion, Completion::Installed(Some(Outcome { errors: 0, .. }))));
     let view = worker.take_presentation().unwrap();
@@ -483,6 +483,86 @@ fn worker_commits_later_traversal_restores_script_state_and_retags_same_document
     assert_eq!(selected.request, post);
     assert!(matches!(selected.data, Data::Number(42.0)));
     assert_eq!(stack.entry(2).unwrap().scroll, 88);
+}
+
+#[test]
+fn history_event_worker_uses_commit_state_and_captured_urls_on_separate_turns() {
+    use crate::http::Request;
+    use crate::navigation::{self, Location};
+    use crate::session_history::{Data, Entry, Stack, BYTE_ALLOWANCE};
+    let start = navigation::address("https://history.example.test/page", &Location::home()).unwrap();
+    let fragment = navigation::address("#next", &start).unwrap();
+    let mut stack = Stack::new(BYTE_ALLOWANCE);
+    stack.update(Entry { location: start.clone(), document: 9, scroll: 0, request: Request::Get,
+        data: Data::Number(7.0) }, false).unwrap();
+    let (_session, tab, _) = session_tabs();
+    let pool = PageWorkers::new(1).unwrap();
+    let (notify, wake) = channel();
+    let (mut worker, _) = pool.spawn_with_history(tab, 2, Arc::new(move || { let _ = notify.send(()); }),
+        stack, |doc, _| Ok(doc.document.title.clone())).map_err(|(error, _)| error).unwrap();
+    let source = r#"
+var log='', nativePop;
+document.body.onpopstate=function(e){
+    if(!(e instanceof PopStateEvent)||!e.isTrusted||e.target!==window||e.currentTarget!==window||
+       e.state!==history.state||e.hasUAVisualTransition||e.bubbles||e.cancelable)throw 'committed popstate';
+    nativePop=e;
+    log+='P'+e.state+location.hash;
+    if(e.state===null)history.replaceState(8,'','#updated');
+    Promise.resolve().then(function(){log+='m';document.title=log;});
+};
+var hashHandler=function(e){
+    if(!(e instanceof HashChangeEvent)||!e.isTrusted||e.target!==window||e.currentTarget!==window||
+       e.bubbles||e.cancelable||nativePop.currentTarget!==null)throw 'queued trusted hashchange';
+    log+='H'+e.oldURL.slice('https://history.example.test/page'.length)+'>'+e.newURL.slice('https://history.example.test/page'.length);
+    document.title=log;
+};
+window.onhashchange=hashHandler;
+if(window.onpopstate!==document.body.onpopstate||document.body.onhashchange!==hashHandler)throw 'body aliases';
+history.replaceState(7,'','');
+document.title='ready';
+"#;
+    let installed = submit(&mut worker, Command::Install { document_epoch: 9, document: history_event_document(true),
+        sources: vec![Script { node: 0, label: "history event test".into(), source: source.into() }],
+        policy: PolicySet::default(), context: history_event_context(&start, 9) });
+    assert!(matches!(next(&mut worker, &wake).completion, Completion::Installed(Some(Outcome { errors: 0, .. }))));
+    let view = worker.take_presentation().unwrap().value;
+    assert_eq!(view.page, "ready");
+    let controls = view.history.unwrap().controls;
+
+    submit(&mut worker, Command::Fragment(installed.origin, controls, fragment.clone(), false, 11));
+    let event = next(&mut worker, &wake);
+    let Completion::HistoryFragment(Some((committed, pre_handler))) = event.completion else {
+        panic!("fragment navigation did not commit");
+    };
+    assert_eq!(committed.location, fragment);
+    assert!(event.timer_update.flatten().is_some());
+    let view = worker.take_presentation().unwrap().value;
+    assert_eq!(view.page, "Pnull#nextm");
+    let history = view.history.unwrap();
+    assert!(history.address.ends_with("#updated"));
+    assert!(history.controls.revision() > pre_handler.revision());
+
+    submit(&mut worker, Command::Timer(installed.origin));
+    assert!(matches!(next(&mut worker, &wake).completion, Completion::Timer(Some(Outcome { errors: 0, .. }))));
+    let view = worker.take_presentation().unwrap().value;
+    assert_eq!(view.page, "Pnull#nextmH>#next");
+
+    submit(&mut worker, Command::TraverseSameDocument(installed.origin, history.controls.select(-1).unwrap(), 21));
+    let event = next(&mut worker, &wake);
+    let Completion::HistoryTraversed(Some((target, controls))) = event.completion else { panic!("Back did not commit") };
+    assert_eq!(target.location, start);
+    assert!(event.timer_update.flatten().is_some());
+    assert_eq!(worker.take_presentation().unwrap().value.page, "Pnull#nextmH>#nextP7m");
+    submit(&mut worker, Command::Timer(installed.origin));
+    assert!(matches!(next(&mut worker, &wake).completion, Completion::Timer(Some(Outcome { errors: 0, .. }))));
+    let view = worker.take_presentation().unwrap().value;
+    assert_eq!(view.page, "Pnull#nextmH>#nextP7mH#updated>");
+
+    submit(&mut worker, Command::TraverseSameDocument(installed.origin, controls.select(0).unwrap(), 21));
+    let event = next(&mut worker, &wake);
+    assert!(matches!(event.completion, Completion::HistoryTraversed(Some(_))));
+    assert_eq!(event.timer_update, Some(None));
+    assert_eq!(worker.take_presentation().unwrap().value.page, view.page);
 }
 
 #[test]

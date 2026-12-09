@@ -81,13 +81,13 @@ fn usv_conversion_charges_input_scan_and_expanded_output_before_allocation() {
     for budget in [units.len() * 2 - 1, conversion_work - 1] {
         runtime.begin_job();
         runtime.copy_bytes = budget;
-        fatal(runtime.url_usv_units(&units).unwrap_err(), "String/copy work limit");
+        fatal(runtime.usv_string_units(&units).unwrap_err(), "String/copy work limit");
         assert_eq!(runtime.copy_bytes, 0);
         assert_eq!((runtime.value_bytes, runtime.objects.len(), runtime.properties), before);
     }
     runtime.begin_job();
     runtime.copy_bytes = conversion_work;
-    assert_eq!(runtime.url_usv_units(&units).unwrap(), expected);
+    assert_eq!(runtime.usv_string_units(&units).unwrap(), expected);
     assert_eq!(runtime.copy_bytes, 0);
 
     runtime.begin_job();
@@ -107,15 +107,15 @@ fn usv_conversion_applies_string_cap_to_scalar_output_not_raw_unit_storage() {
     runtime.begin_job();
     runtime.limits.capacity.string_bytes = 3;
     assert_eq!(runtime.url_string(&Value::StringUnits(vec![0xd800]), &mut NoHost).unwrap(), "\u{fffd}");
-    fatal(runtime.url_usv_units(&[0xd83d, 0xde00]).unwrap_err(), "String limit");
+    fatal(runtime.usv_string_units(&[0xd83d, 0xde00]).unwrap_err(), "String limit");
     runtime.begin_job();
     runtime.limits.capacity.string_bytes = 4;
-    assert_eq!(runtime.url_usv_units(&[0xd83d, 0xde00]).unwrap(), "\u{1f600}");
+    assert_eq!(runtime.usv_string_units(&[0xd83d, 0xde00]).unwrap(), "\u{1f600}");
     // Valid raw units can occupy more internal bytes than their scalar output.
-    assert_eq!(runtime.url_usv_units(&[b'a' as u16; 4]).unwrap(), "aaaa");
+    assert_eq!(runtime.usv_string_units(&[b'a' as u16; 4]).unwrap(), "aaaa");
     runtime.limits.capacity.string_bytes = original_limit;
     runtime.begin_job();
-    assert_eq!(runtime.url_usv_units(&[0xdc00]).unwrap(), "\u{fffd}");
+    assert_eq!(runtime.usv_string_units(&[0xdc00]).unwrap(), "\u{fffd}");
     assert!(runtime.transient_registration_is_empty());
 }
 

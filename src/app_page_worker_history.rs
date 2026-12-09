@@ -71,14 +71,15 @@ impl WorkerHistory {
 
     pub(super) fn traverse_same_document(
         &self, origin: Origin, selection: Traversal, leaving_scroll: i32,
-    ) -> Result<Option<TraversalTarget>, String> {
+    ) -> Result<Option<(TraversalTarget, TraversalView, bool)>, String> {
         let mut stack = self.0.shared.borrow_mut();
         let Some(current) = stack.current().filter(|entry| entry.document == origin.document) else { return Ok(None) };
         let Some(target) = stack.traversal_target(selection, self.controls(&stack, origin))? else { return Ok(None) };
         if !target.is_same_document(origin.document, &current.location) { return Ok(None); }
+        let changed = stack.index() != target.index;
         stack.traverse_with_scroll(target.index, Some(leaving_scroll))?;
         self.0.pending.set(None);
-        Ok(Some(target))
+        Ok(Some((target, self.controls(&stack, origin), changed)))
     }
 
     pub(super) fn fragment(

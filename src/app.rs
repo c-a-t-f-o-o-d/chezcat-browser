@@ -1558,8 +1558,12 @@ impl App {
     }
     fn display_fragment(&mut self, location: Location) {
         self.location = location;
-        if let Some(page) = &mut self.scripting {
-            page.set_location(&self.location);
+        let outcome = self.scripting.as_mut().map(|page| {
+            let changed = !page.same_committed_location(&self.location);
+            page.commit_same_document_location(&mut self.document, &mut self.forms, &self.location, changed, None)
+        });
+        if self.base_is_document_url {
+            self.base_location = self.location.clone();
         }
         self.address.set(&self.location.display());
         if self.view != View::Page {
@@ -1577,6 +1581,7 @@ impl App {
         self.menu = false;
         self.status.clear();
         self.failed = false;
+        if outcome.is_some_and(|outcome| outcome.layout_changed) { self.reflow(); }
         self.jump_fragment();
         self.apply_history_replacement();
     }
@@ -1621,20 +1626,20 @@ impl App {
         if same_document {
             self.save_scroll();
             let Some(local) = self.history.local() else { return; };
+            let changed = local.borrow().index() != index;
             let result = local.borrow_mut().traverse(index);
             if let Err(error) = result {
                 self.error(error);
                 return;
             }
             self.location = location;
-            if let Some(page) = &mut self.scripting {
-                page.set_location(&self.location);
-            }
+            let outcome = self.scripting.as_mut().map(|page| {
+                page.commit_same_document_location(
+                    &mut self.document, &mut self.forms, &self.location, changed, Some(scroll),
+                )
+            });
             if self.base_is_document_url {
                 self.base_location = self.location.clone();
-            }
-            if let Some(page) = &mut self.scripting {
-                page.set_resource_base(&self.base_location);
             }
             self.address.set(&self.location.display());
             if self.view != View::Page {
@@ -1643,11 +1648,13 @@ impl App {
                 self.reflow();
             }
             self.history_index = index;
+            if outcome.is_some_and(|outcome| outcome.layout_changed) { self.reflow(); }
             self.set_scroll(scroll.clamp(0, self.max_scroll()));
             self.selection = None;
             self.focus = Focus::Page;
             self.status.clear();
             self.failed = false;
+            self.apply_history_replacement();
             return;
         }
         self.open_history_destination(index, location, request, scroll);

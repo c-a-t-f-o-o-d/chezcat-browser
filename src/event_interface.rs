@@ -7,18 +7,36 @@ pub(super) const PATH_METHOD: &str = "\0Event.composedPath";
 
 impl Runtime {
     pub(crate) fn define_page_transition_event_interface(&mut self, window: u32) -> Result<(), String> {
+        self.define_deferred_event_subclass(window, "PageTransitionEvent", &[("persisted", "\0PageTransitionEvent.get.persisted")])
+    }
+
+    pub(crate) fn define_history_event_interfaces(&mut self, window: u32) -> Result<(), String> {
+        self.define_deferred_event_subclass(window, "PopStateEvent", &[
+            ("state", "\0PopStateEvent.get.state"),
+            ("hasUAVisualTransition", "\0PopStateEvent.get.hasUAVisualTransition"),
+        ])?;
+        self.define_deferred_event_subclass(window, "HashChangeEvent", &[
+            ("oldURL", "\0HashChangeEvent.get.oldURL"),
+            ("newURL", "\0HashChangeEvent.get.newURL"),
+        ])
+    }
+
+    fn define_deferred_event_subclass(
+        &mut self, window: u32, interface: &'static str, fields: &[(&'static str, &'static str)],
+    ) -> Result<(), String> {
         let marker = self.inhibit_transient_collection();
         let result = (|| {
-            let interface = "PageTransitionEvent";
             let parent = *self.native_constructor_prototypes.get(&(window, "Event"))
-                .ok_or_else(|| Fault::new("PageTransitionEvent requires the canonical Event interface."))?;
+                .ok_or_else(|| Fault::new(format!("{interface} requires the canonical Event interface.")))?;
             let Value::Function(base) = *self.objects[parent].properties["constructor"].value.as_value()? else {
                 return Err(Fault::new("Canonical Event constructor is invalid."));
             };
             let prototype = self.new_object(None)?;
             self.objects[prototype].prototype = Some(Ordinary::Object(parent));
             self.defer_event_constructor(window, prototype, base, interface)?;
-            self.define_host_attribute(prototype, window, "persisted", "\0PageTransitionEvent.get.persisted", None)?;
+            for &(name, operation) in fields {
+                self.define_host_attribute(prototype, window, name, operation, None)?;
+            }
             self.store_symbol_property(
                 prototype, self.symbol_to_string_tag.unwrap(), Value::String(interface.into()), Some((false, false, true)),
             )?;

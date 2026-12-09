@@ -973,7 +973,7 @@ impl Runtime {
         let input = self.copy_value(value)?;
         let primitive = self.primitive_with_hint(input, true, host)?;
         let text = match primitive {
-            Value::StringUnits(units) => return self.url_usv_units(&units),
+            Value::StringUnits(units) => return self.usv_string_units(&units),
             Value::String(text) => text,
             other => other.script_text()?,
         };
@@ -990,10 +990,10 @@ impl Runtime {
         }
         Ok(())
     }
-    // URL's IDL strings contain scalar values. Keep replacement at this API
-    // boundary; ordinary property names and DOMString values retain exact units.
+    // USVString boundaries repair isolated surrogate code units. Ordinary
+    // property names and DOMString values retain their exact units.
     // https://webidl.spec.whatwg.org/#es-USVString
-    fn url_usv_units(&mut self, units: &[u16]) -> Result<String, Fault> {
+    pub(super) fn usv_string_units(&mut self, units: &[u16]) -> Result<String, Fault> {
         self.work(units.len().saturating_mul(2))?;
         let bytes = char::decode_utf16(units.iter().copied()).try_fold(
             0usize,
@@ -1013,7 +1013,7 @@ impl Runtime {
     }
     fn url_record_name(&mut self, key: &StringKey) -> Result<String, Fault> {
         match key {
-            StringKey::Units(units) => self.url_usv_units(units),
+            StringKey::Units(units) => self.usv_string_units(units),
             StringKey::Scalar(name) => {
                 self.url_string_size(name.len())?;
                 self.work(name.len())?;

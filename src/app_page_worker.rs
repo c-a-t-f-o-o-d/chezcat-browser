@@ -834,17 +834,21 @@ fn run<C>(
         Command::TraverseSameDocument(_, selection, scroll) => {
             let history = history.ok_or("This page worker has no session history authority.")?;
             let target = history.traverse_same_document(origin, selection, scroll)?;
-            if let (Some(page), Some(target)) = (&mut doc.scripting, &target) {
-                page.apply_traversed_location(&target.location, target.scroll);
+            if let (Some(page), Some((target, _, changed))) = (&mut doc.scripting, &target) {
+                page.commit_same_document_location(
+                    &mut doc.document, &mut doc.forms, &target.location, *changed, Some(target.scroll),
+                );
             }
-            Ok(Completion::HistoryTraversed(target.and_then(|target|
-                history.presentation(origin).map(|p| (target, p.controls)))))
+            Ok(Completion::HistoryTraversed(target.map(|(target, controls, _)| (target, controls))))
         }
         Command::Fragment(_, observed, location, replace, scroll) => {
             let history = history.ok_or("This page worker has no session history authority.")?;
             let target = history.fragment(origin, observed, location, replace, scroll)?;
             if let (Some(page), Some((target, _))) = (&mut doc.scripting, &target) {
-                page.set_location(&target.location);
+                let changed = !page.same_committed_location(&target.location);
+                page.commit_same_document_location(
+                    &mut doc.document, &mut doc.forms, &target.location, changed, None,
+                );
             }
             Ok(Completion::HistoryFragment(target))
         }
