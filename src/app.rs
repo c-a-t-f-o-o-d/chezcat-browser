@@ -246,6 +246,7 @@ struct Pending {
 struct Resubmission {
     token: u64,
     history_revision: Option<u64>,
+    restore_stop: bool,
     location: Location,
     request: crate::http::Request,
     kind: NavigationKind,
@@ -825,14 +826,14 @@ impl App {
     ) {
         self.start_checked_navigation(NavigationRequest {
             location, kind, mode, request, form_policy, link_origin, local: false,
-        });
+        }, false);
     }
 
     fn start_local_navigation(&mut self, location: Location, kind: NavigationKind) {
         self.start_checked_navigation(NavigationRequest {
             location, kind, mode: crate::http::FetchMode::Normal, request: crate::http::Request::Get,
             form_policy: None, link_origin: None, local: true,
-        });
+        }, false);
     }
 
     fn start_checked_request(&mut self, navigation: NavigationRequest) {
@@ -1422,7 +1423,6 @@ impl App {
         self.reload_with_mode(crate::http::FetchMode::Normal);
     }
     fn reload_with_mode(&mut self, mode: crate::http::FetchMode) {
-        self.cancel_beforeunload();
         self.apply_history_replacement();
         if let Some(pending) = self.pending.as_ref().filter(|pending| !pending.committed) {
             let (location, kind) = (pending.location.clone(), pending.kind);
@@ -1479,6 +1479,7 @@ impl App {
         kind: NavigationKind,
         mode: crate::http::FetchMode,
     ) {
+        let restore_stop = self.navigation_restores_stop() || self.history_traversal_restores_stop(kind);
         self.cancel_provisional_navigation();
         self.address.set(&self.location.display());
         let Some(token) = self.next_confirmation.checked_add(1) else {
@@ -1489,6 +1490,7 @@ impl App {
         self.resubmission = Some(Resubmission {
             token,
             history_revision: self.inline_traversal_revision(kind),
+            restore_stop,
             location,
             request,
             kind,
@@ -1526,14 +1528,12 @@ impl App {
                 self.status.clear();
                 return;
             }
-            self.start_network_request(
-                question.location,
-                question.kind,
-                question.mode,
-                question.request,
-            );
+            self.start_checked_navigation(NavigationRequest {
+                location: question.location, kind: question.kind, mode: question.mode, request: question.request,
+                form_policy: None, link_origin: None, local: false,
+            }, question.restore_stop);
         } else {
-            if self.history_traversal_restores_stop(question.kind) {
+            if question.restore_stop {
                 self.stop_native_page();
             }
             self.status = "Form data was not resent.".into();
@@ -1561,7 +1561,6 @@ impl App {
         replace: bool,
         link_origin: Option<Option<crate::url::HttpUrl>>,
     ) {
-        self.cancel_beforeunload();
         self.invalidate_platform_requests();
         self.apply_history_replacement();
         let location = if location.url.is_none()
@@ -1677,7 +1676,6 @@ impl App {
     }
 
     fn apply_history_traversal(&mut self, selection: crate::session_history::Traversal) {
-        self.cancel_beforeunload();
         if self.route_worker_history_selection(selection) { return; }
         let view = self.history_controls();
         let Some(local) = self.history.local() else { return; };

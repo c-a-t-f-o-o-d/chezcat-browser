@@ -1241,20 +1241,33 @@ fn beforeunload_history_revalidates_the_selected_destination_before_fetch() {
 
 #[test]
 fn beforeunload_newer_address_supersedes_a_queued_back_selection() {
-    let site = Site::new();
-    let mut app = beforeunload_app(true);
-    let older = site.location("/older-entry");
-    app.navigate_location(older.clone(), false);
-    wait(&mut app, |app| !app.is_loading() && app.location == older);
-    app.navigate_location(site.location("/beforeunload-start"), false);
-    wait(&mut app, |app| !app.is_loading() && app.document.title == "Beforeunload ready");
-    activate_beforeunload_app(&mut app, true);
-    app.history_move(-1);
-    app.open_address(&site.location("/fresh").display());
-    let id = wait_beforeunload_prompt(&mut app);
-    app.confirm_beforeunload(id, true);
-    wait(&mut app, |app| !app.is_loading() && app.document.title == "Fresh document");
-    assert_eq!(site.requests.lock().unwrap().iter().filter(|path| path.as_str() == "/older-entry").count(), 1);
+    for stopped in [false, true] {
+        let site = Site::new();
+        let mut app = beforeunload_app(true);
+        let older = site.location("/older-entry");
+        app.navigate_location(older.clone(), false);
+        wait(&mut app, |app| !app.is_loading() && app.location == older);
+        let source = site.location("/beforeunload-start");
+        app.navigate_location(source.clone(), false);
+        wait(&mut app, |app| !app.is_loading() && app.document.title == "Beforeunload ready");
+        activate_beforeunload_app(&mut app, true);
+        if stopped { app.stop_loading(); }
+        app.history_move(-1);
+        if stopped {
+            wait(&mut app, |app| !app.native_page_stopped() && app.history_selection_restores_stop());
+        }
+        app.open_address(&site.location("/fresh").display());
+        let id = wait_beforeunload_prompt(&mut app);
+        app.confirm_beforeunload(id, !stopped);
+        if stopped {
+            assert!(app.native_page_stopped());
+            assert_eq!(app.location, source);
+            assert!(!site.requested("/fresh"));
+        } else {
+            wait(&mut app, |app| !app.is_loading() && app.document.title == "Fresh document");
+        }
+        assert_eq!(site.requests.lock().unwrap().iter().filter(|path| path.as_str() == "/older-entry").count(), 1);
+    }
 }
 
 #[test]

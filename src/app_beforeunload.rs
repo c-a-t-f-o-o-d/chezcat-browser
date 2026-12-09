@@ -36,6 +36,13 @@ pub(super) struct BeforeUnload {
 }
 
 impl App {
+    pub(super) fn navigation_restores_stop(&self) -> bool {
+        self.native_page_stopped()
+            || self.beforeunload.as_ref().is_some_and(|check| check.document == self.script_epoch && check.restore_stop)
+            || self.resubmission.as_ref().is_some_and(|question| question.restore_stop)
+            || self.history_selection_restores_stop()
+    }
+
     pub(super) fn cancel_beforeunload(&mut self) {
         if let Some(check) = self.beforeunload.take() {
             check.signal.cancel();
@@ -78,7 +85,8 @@ impl App {
         }
     }
 
-    pub(super) fn start_checked_navigation(&mut self, request: NavigationRequest) {
+    pub(super) fn start_checked_navigation(&mut self, request: NavigationRequest, restore_stop: bool) {
+        let restore_stop = restore_stop || self.navigation_restores_stop() || self.history_traversal_restores_stop(request.kind);
         self.cancel_provisional_navigation();
         if !self.scripts_enabled || !self.document.scripting_enabled {
             self.start_checked_request(request);
@@ -91,7 +99,6 @@ impl App {
             _ => None,
         };
         let history_revision = self.inline_traversal_revision(request.kind);
-        let restore_stop = self.native_page_stopped() || self.history_traversal_restores_stop(request.kind);
         let result = if native {
             Ok(true)
         } else if let Some(page) = &mut self.scripting {

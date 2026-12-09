@@ -166,15 +166,23 @@ impl App {
         }
     }
 
+    pub(super) fn history_selection_restores_stop(&self) -> bool {
+        matches!(&self.history, HistorySlot::Worker(remote) if
+            remote.origin.is_some_and(|origin| origin.document == self.script_epoch)
+                && (remote.selection.is_some_and(|(ticket, stopped)| stopped && Some(ticket.origin) == remote.origin)
+                    || matches!(remote.action, Some(HistoryAction::Select(_, true)))))
+    }
+
     pub(super) fn route_worker_history_selection(&mut self, selection: Traversal) -> bool {
-        let stopped = self.native_page_stopped();
+        let restore_stop = self.navigation_restores_stop();
         let HistorySlot::Worker(remote) = &mut self.history else { return false; };
         if let Some(origin) = remote.origin {
             if selection.resolve(remote.controls).is_some() && origin.document == self.script_epoch {
                 if remote.action.is_none() {
-                    let restore_stop = stopped || remote.selection.is_some_and(|(_, stopped)| stopped);
                     remote.selection = None;
                     remote.action = Some(HistoryAction::Select(selection, restore_stop));
+                    self.cancel_beforeunload();
+                    self.resubmission = None;
                 }
                 else { self.status = "A browser history action is pending.".into(); }
             }
