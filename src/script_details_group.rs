@@ -11,6 +11,11 @@ pub(super) struct PreparedClosure {
 }
 
 impl Bridge<'_> {
+    pub(super) fn native_details_target(&self, node: usize) -> bool {
+        self.doc.is_details(node) && self.dom_accessible(node)
+            && (self.state.tree.active.get(node) == Some(&true) || self.state.detached_nodes.contains(&node))
+    }
+
     pub(super) fn details_group_followup_observation(
         &mut self, target: u32, change: &crate::javascript::NativeAttributeChange,
         input: crate::javascript::NativeAttributeInput<'_>,
@@ -59,11 +64,11 @@ impl Bridge<'_> {
     pub(super) fn details_group_closure(
         &mut self, node: usize, name: &crate::html::AttributeName, value: Option<&DomString>,
     ) -> Result<Option<usize>, String> {
-        if !self.doc.is_details(node) || value.is_none() || !(name.html_is("open") || name.html_is("name")) {
+        if !self.doc.is_details(node) || !(name.html_is("open") || name.html_is("name")) {
             return Ok(None);
         }
         self.state.rebuild(self.doc)?;
-        if self.state.tree.active.get(node) != Some(&true) {
+        if value.is_none() || !self.native_details_target(node) {
             return Ok(None);
         }
         let NodeKind::Element { attrs, .. } = &self.doc.nodes[node].kind else { unreachable!() };
@@ -75,6 +80,11 @@ impl Bridge<'_> {
         }
         let group = if adding_open { self.doc.dom_attr(node, "name") } else { value };
         let Some(group) = group.filter(|name| !name.is_empty()) else { return Ok(None) };
+        if self.state.tree.active.get(node) != Some(&true) {
+            let root = self.state.native_dom_tree_root(self.doc, node)?;
+            let member = script_details_insert::first_detached_details_peer(self.doc, self.state, root, node, group)?;
+            return Ok(member.map(|peer| if adding_open { peer } else { node }));
+        }
         for index in 0..self.state.tree.order.len() {
             self.state.work(1)?;
             let candidate = self.state.tree.order[index];

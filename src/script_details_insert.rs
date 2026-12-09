@@ -70,6 +70,22 @@ fn insertion_candidates<'a>(
     Ok(candidates)
 }
 
+pub(super) fn first_detached_details_peer(
+    doc: &Document, state: &mut State, root: usize, node: usize, group: &DomString,
+) -> Result<Option<usize>, String> {
+    if root == node && doc.nodes[root].children.is_empty() {
+        return Ok(None);
+    }
+    for candidate in insertion_candidates(doc, state, &[root], 0)? {
+        if doc.details_open_group_member(candidate.node, node, group, |work| state.work(work))? {
+            script_text_content::deadline(state)?;
+            return Ok(Some(candidate.node));
+        }
+    }
+    script_text_content::deadline(state)?;
+    Ok(None)
+}
+
 #[derive(Default)]
 pub(super) struct PreparedInsertions {
     attrs: Vec<script_details_group::PreparedClosure>,
@@ -140,7 +156,7 @@ impl Bridge<'_> {
         let Some(parent) = node_index(destination.target).filter(|&node| self.dom_accessible(node)) else {
             return Ok(Vec::new());
         };
-        if !self.state.tree.active[parent] || dom_tree::inert_dom_tag(tag(self.doc, parent), self.doc.scripting_enabled) {
+        if !self.details_insertion_destination(parent) {
             return Ok(Vec::new());
         }
         let mut roots = Vec::new();
@@ -179,8 +195,9 @@ impl Bridge<'_> {
             live_bytes + removed_roots.capacity() * size_of::<usize>())?;
         drop(removed_roots);
         let other = root_bytes + leaving.capacity() * size_of::<InsertedDetails<'_>>();
+        let detached = self.state.detached_details_tree(self.doc, parent)?;
         let closures = project_insertion_closures(self.doc, self.state, &roots, candidates,
-            leaving.iter().map(|member| member.node), other)?;
+            leaving.iter().map(|member| member.node), other, detached)?;
         drop((roots, leaving));
         let mut attributes = Vec::new();
         let closure_bytes = closures.capacity() * size_of::<InsertionClosure>();
@@ -202,26 +219,41 @@ impl Bridge<'_> {
         Ok(attributes)
     }
 
+    fn details_insertion_destination(&self, parent: usize) -> bool {
+        (self.state.tree.active.get(parent) == Some(&true)
+            || self.state.detached_nodes.contains(&parent) && self.dom_accessible(parent))
+            && !dom_tree::inert_dom_tag(tag(self.doc, parent), self.doc.scripting_enabled)
+    }
+
     pub(super) fn details_insertion_closures(
         &mut self, parent: usize, roots: &[usize], incoming: &[usize], leaving: &[usize],
     ) -> Result<Vec<InsertionClosure>, String> {
-        if roots.is_empty() || self.state.tree.active.get(parent) != Some(&true)
-            || dom_tree::inert_dom_tag(tag(self.doc, parent), self.doc.scripting_enabled)
-        {
+        if roots.is_empty() || !self.details_insertion_destination(parent) {
             return Ok(Vec::new());
         }
         self.state.work(incoming.len())?;
         if !incoming.iter().any(|&node| self.doc.is_details(node)) {
             return Ok(Vec::new());
         }
+        let detached = self.state.detached_details_tree(self.doc, parent)?;
         let candidates = insertion_candidates(self.doc, self.state, roots, 0)?;
-        project_insertion_closures(self.doc, self.state, roots, candidates, leaving.iter().copied(), 0)
+        project_insertion_closures(self.doc, self.state, roots, candidates, leaving.iter().copied(), 0, detached)
     }
 }
 
-fn project_insertion_closures(
-    doc: &Document, state: &mut State, roots: &[usize], candidates: Vec<InsertedDetails<'_>>,
-    leaving: impl ExactSizeIterator<Item = usize>, other: usize,
+impl State {
+    fn detached_details_tree(&mut self, doc: &Document, parent: usize) -> Result<Option<usize>, String> {
+        if self.tree.active.get(parent) == Some(&true) {
+            Ok(None)
+        } else {
+            self.native_dom_tree_root(doc, parent).map(Some)
+        }
+    }
+}
+
+fn project_insertion_closures<'a>(
+    doc: &'a Document, state: &mut State, roots: &[usize], candidates: Vec<InsertedDetails<'a>>,
+    leaving: impl ExactSizeIterator<Item = usize>, other: usize, detached: Option<usize>,
 ) -> Result<Vec<InsertionClosure>, String> {
     if candidates.is_empty() {
         return Ok(Vec::new());
@@ -255,14 +287,25 @@ fn project_insertion_closures(
         state.work(candidate.name.0.logical_bytes().saturating_add(1))?;
         groups.insert(candidate.name, 0usize);
     }
-    for index in 0..state.tree.order.len() {
-        state.work(1)?;
-        let node = state.tree.order[index];
-        let Some(name) = named_open_details(doc, state, node)? else { continue };
+    let mut seed = |state: &mut State, node, name: GroupName<'a>| -> Result<(), String> {
         state.work(name.0.logical_bytes().saturating_add(search_work))?;
         if excluded.binary_search(&node).is_err() {
             if let Some(count) = groups.get_mut(&name) {
                 *count += 1;
+            }
+        }
+        Ok(())
+    };
+    if let Some(root) = detached {
+        for member in insertion_candidates(doc, state, &[root], group_bytes + input_bytes)? {
+            seed(state, member.node, member.name)?;
+        }
+    } else {
+        for index in 0..state.tree.order.len() {
+            state.work(1)?;
+            let node = state.tree.order[index];
+            if let Some(name) = named_open_details(doc, state, node)? {
+                seed(state, node, name)?;
             }
         }
     }
