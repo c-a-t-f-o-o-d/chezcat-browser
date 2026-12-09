@@ -2430,6 +2430,35 @@ impl Page {
         }
     }
 
+    pub(crate) fn reveal_hidden_ancestors(
+        &mut self, doc: &mut Document, forms: &mut Forms, ancestors: &[usize],
+        check: impl Fn() -> Result<(), String>,
+    ) -> Result<bool, String> {
+        if self.state.retiring { return Ok(false); }
+        self.begin_job();
+        for &ancestor in ancestors {
+            check()?;
+            self.state.rebuild(doc)?;
+            if self.state.dom.connected.get(ancestor) != Some(&true) || !doc.is_hidden_until_found(ancestor) {
+                break;
+            }
+            if self.state.enabled && doc.scripting_enabled {
+                let (_, completed) = self.dispatch_composed_status(
+                    doc, forms, node_handle(ancestor), "beforematch", false, true, false, None, None, None,
+                );
+                if !completed { break; }
+                check()?;
+                self.state.rebuild(doc)?;
+                // Author code may detach this ancestor or change its hidden state.
+                if self.state.dom.connected.get(ancestor) != Some(&true) || !doc.is_hidden_until_found(ancestor) {
+                    break;
+                }
+            }
+            (Bridge { doc, forms, state: &mut self.state }).attribute(ancestor, "hidden", None)?;
+        }
+        Ok(std::mem::take(&mut self.state.changed))
+    }
+
     fn dispatch_page_transition(&mut self, doc: &mut Document, forms: &mut Forms, name: &'static str) {
         self.dispatch_retained_window_event(doc, forms, name, |bridge| bridge.begin_page_transition(name));
     }

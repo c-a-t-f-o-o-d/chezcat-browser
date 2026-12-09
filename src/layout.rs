@@ -491,22 +491,23 @@ impl ViewportLayout {
     pub(crate) fn fragment_scroll(
         &self, doc: &Document, fragment: &str, check: impl Fn() -> Result<(), String>,
     ) -> Result<FragmentScroll, String> {
-        if fragment.is_empty() { return Ok(FragmentScroll::Top); }
-        let mut target = doc.indicated_fragment_element(fragment, &check)?;
-        let mut top = fragment.eq_ignore_ascii_case("top");
-        if target.is_none() && fragment.contains('%') {
-            let decoded = crate::navigation::decode_fragment(fragment)?;
-            target = doc.indicated_fragment_element(&decoded, &check)?;
-            top = decoded.eq_ignore_ascii_case("top");
-        }
-        let Some(node) = target else {
-            return Ok(if top { FragmentScroll::Top } else { FragmentScroll::Missing });
+        Ok(self.scroll_to_indicated_part(crate::navigation::indicated_part(doc, fragment, check)?))
+    }
+
+    pub(crate) fn scroll_to_indicated_part(&self, target: crate::navigation::IndicatedPart) -> FragmentScroll {
+        use crate::navigation::IndicatedPart;
+        let node = match target {
+            IndicatedPart::Top => return FragmentScroll::Top,
+            IndicatedPart::Missing => return FragmentScroll::Missing,
+            IndicatedPart::Element(node) => node,
         };
         let Some(position) = self.anchor_nodes.iter().position(|&anchor| anchor == node) else {
-            return Ok(FragmentScroll::Stay);
+            // A beforematch listener can remove the selected element's label.
+            return self.border_rects.get(node).and_then(Option::as_ref)
+                .filter(|rect| !rect.fixed).map_or(FragmentScroll::Stay, |rect| FragmentScroll::Position(rect.y));
         };
-        if self.fixed_anchors[position] { return Ok(FragmentScroll::Stay); }
-        Ok(FragmentScroll::Position(self.anchors[position].1))
+        if self.fixed_anchors[position] { return FragmentScroll::Stay; }
+        FragmentScroll::Position(self.anchors[position].1)
     }
 
     pub fn link_targets(&self) -> impl Iterator<Item = &str> {

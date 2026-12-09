@@ -860,6 +860,66 @@ fn worker_commits_later_traversal_restores_script_state_and_retags_same_document
 }
 
 #[test]
+fn fragment_revealing_survives_interrupted_projection_and_refused_navigation() {
+    use crate::http::Request;
+    use crate::navigation::{self, Location};
+    use crate::session_history::{Entry, Stack, BYTE_ALLOWANCE};
+    let start = navigation::address("https://history.example.test/reveal", &Location::home()).unwrap();
+    let fragment = navigation::resolve("#target", &start).unwrap();
+    let mut stack = Stack::new(BYTE_ALLOWANCE);
+    stack.update(Entry { scroll_restoration: Default::default(), location: start.clone(), document: 9, scroll: 0,
+        request: Request::Get, data: Default::default() }, false).unwrap();
+    let (_session, tab, _) = session_tabs();
+    let pool = PageWorkers::new(1).unwrap();
+    let (notify, wake) = channel();
+    let (projected, projecting) = channel();
+    let (release, projection_release) = channel();
+    let mut blocked = false;
+    let (mut worker, _) = pool.spawn_with_history(tab, 3, Arc::new(move || { let _ = notify.send(()); }),
+        stack, move |doc, signal| {
+            if doc.document.title == "ready revealed" && !blocked {
+                let target = doc.document.indicated_fragment_element("target", || Ok(())).unwrap().unwrap();
+                assert_eq!(doc.document.attr(target, "hidden"), None);
+                blocked = true;
+                projected.send(()).unwrap();
+                projection_release.recv_timeout(WATCHDOG).unwrap();
+                assert!(signal.is_cancelled(), "The frame projection must remain preemptible");
+            }
+            Ok(doc.document.title.clone())
+        }).map_err(|(error, _)| error).unwrap();
+    let document = crate::html::parse_loaded_document_with_scripting(
+        "<title>ready</title><p id=target hidden=until-found>Target</p>", true, &|| Ok(()),
+    ).unwrap();
+    let installed = submit(&mut worker, Command::Install { document_epoch: 9, document: Box::new(document),
+        sources: vec![Script { node: 0, label: "fragment notification".into(), source: r#"
+document.addEventListener('beforematch',function(){
+    queueMicrotask(function(){document.title+=' revealed';});
+});
+window.onhashchange=function(){document.title+=' hashchange';};
+"#.into() }], policy: PolicySet::default(), context: history_event_context(&start, 9) });
+    assert!(matches!(next(&mut worker, &wake).completion, Completion::Installed(Some(Outcome { errors: 0, .. }))));
+    let controls = worker.take_presentation().unwrap().value.history.unwrap().controls;
+    deliver_content_ready(&mut worker, &wake, installed.origin);
+    let reveal = submit(&mut worker, Command::Fragment(installed.origin, controls, fragment.clone(), false, 0));
+    projecting.recv_timeout(WATCHDOG).unwrap();
+    assert!(worker.interrupt_turn());
+    release.send(()).unwrap();
+    let refused = submit(&mut worker, Command::BeginNavigation(installed.origin, 0, Navigation::New));
+    let delivered = next(&mut worker, &wake);
+    assert_eq!(delivered.ticket, reveal);
+    let Completion::HistoryFragment(Some(commit)) = delivered.completion else { panic!("The fragment must stay committed") };
+    assert_eq!(commit.target.location, fragment);
+    assert!(delivered.timer_update.flatten().is_some(), "An interrupted frame must leave the later hashchange runnable");
+    let rejected = next(&mut worker, &wake);
+    assert_eq!(rejected.ticket, refused);
+    assert!(matches!(rejected.completion, Completion::Failed(_)));
+    assert_eq!(worker.active_origin(), Some(installed.origin));
+    let timer = submit(&mut worker, Command::Timer(installed.origin));
+    assert_eq!(next(&mut worker, &wake).ticket, timer);
+    assert_eq!(worker.take_presentation().unwrap().value.page, "ready revealed hashchange");
+}
+
+#[test]
 fn history_event_worker_uses_commit_state_and_captured_urls_on_separate_turns() {
     use crate::http::Request;
     use crate::navigation::{self, Location};
@@ -906,7 +966,7 @@ document.title='ready';
 
     submit(&mut worker, Command::Fragment(installed.origin, controls, fragment.clone(), false, 11));
     let event = next(&mut worker, &wake);
-    let Completion::HistoryFragment(Some(HistoryCommit { target: committed, controls: pre_handler, updated })) = event.completion else {
+    let Completion::HistoryFragment(Some(HistoryCommit { target: committed, controls: pre_handler, updated, .. })) = event.completion else {
         panic!("fragment navigation did not commit");
     };
     assert_eq!(committed.location, fragment);

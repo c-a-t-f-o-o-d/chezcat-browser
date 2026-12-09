@@ -5,6 +5,7 @@ use crate::csp::PolicySet;
 use crate::forms::Forms;
 use crate::html::Document;
 use crate::loader::Script;
+use crate::navigation::{self, IndicatedPart};
 use crate::scripting::{Outcome, Page};
 
 pub(crate) struct PageDocument {
@@ -35,6 +36,25 @@ pub(crate) struct PageTurn<'a> {
 }
 
 impl PageTurn<'_> {
+    pub(crate) fn reveal_fragment(
+        self, fragment: &str, check: impl Fn() -> Result<(), String>,
+    ) -> Result<(IndicatedPart, bool), String> {
+        let target = navigation::indicated_part(self.document, fragment, &check)?;
+        let IndicatedPart::Element(node) = target else { return Ok((target, false)) };
+        let ancestors = self.document.hidden_until_found_ancestors(node, &check)?;
+        if ancestors.is_empty() { return Ok((target, false)); }
+        let changed = if let Some(page) = self.scripting {
+            page.reveal_hidden_ancestors(self.document, self.forms, &ancestors, &check)?
+        } else {
+            for ancestor in ancestors {
+                check()?;
+                self.document.remove_hidden_until_found(ancestor);
+            }
+            true
+        };
+        Ok((target, changed))
+    }
+
     pub(super) fn install(self, next: PageDocument) {
         *self.scripting = next.scripting;
         *self.document = next.document;
