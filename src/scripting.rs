@@ -553,6 +553,19 @@ enum StartupStep {
     Interactive,
 }
 
+struct StartupBudget {
+    deadline: Instant,
+    steps: usize,
+    copies: usize,
+    regexp: usize,
+    host: usize,
+}
+
+struct ParserPreparationTasks {
+    errors: std::vec::IntoIter<crate::html::ParserScriptFailure>,
+    budget: StartupBudget,
+}
+
 struct State {
     background_pending: bool,
     background_tracking: bool,
@@ -655,7 +668,7 @@ struct State {
     ready: &'static str,
     startup_complete: bool,
     content_ready_due: Option<Instant>,
-    parser_preparation_errors: std::vec::IntoIter<crate::html::ParserScriptFailure>,
+    parser_preparation_tasks: Option<ParserPreparationTasks>,
     current_script: Option<usize>,
     // readyState becomes complete BEFORE the load callbacks/checkpoints.
     document_complete: bool,
@@ -769,7 +782,7 @@ impl State {
             ready: "loading",
             startup_complete: false,
             content_ready_due: None,
-            parser_preparation_errors: Default::default(),
+            parser_preparation_tasks: None,
             current_script: None,
             background_pending: false,
             background_tracking: false,
@@ -2060,11 +2073,14 @@ impl Page {
                 }
             }
         }
-        let started = Instant::now();
-        let mut startup_steps = 0usize;
-        let mut startup_copy = 0usize;
-        let mut startup_regexp = 0usize;
-        let mut startup_host = 0usize;
+        let limits = self.state.limits;
+        let mut budget = StartupBudget {
+            deadline: Instant::now() + Duration::from_secs(limits.startup_seconds),
+            steps: limits.startup_steps,
+            copies: limits.startup_copy,
+            regexp: limits.startup_regexp,
+            host: limits.startup_host_work,
+        };
         // Capture the loader-admitted order before any script can change the
         // DOM attributes of a later source.
         let (sequence, mut preparation_errors) = match self.startup_sequence(doc, sources) {
@@ -2084,35 +2100,9 @@ impl Page {
             if self.execution_interrupted() {
                 return Outcome::default();
             }
-            if startup_steps >= self.state.limits.startup_steps
-                || startup_copy >= self.state.limits.startup_copy
-                || startup_regexp >= self.state.limits.startup_regexp
-                || startup_host >= self.state.limits.startup_host_work
-                || started.elapsed() >= Duration::from_secs(self.state.limits.startup_seconds)
-            {
-                self.state.error("JavaScript startup", "Aggregate startup work/time limit reached; remaining classic scripts were skipped.");
-                break;
-            }
             // Each startup entry has its own job within the shared allowance.
             // A failed entry cannot poison the next job or reset realm caps.
-            self.begin_job();
-            let remaining_copy = self.state.limits.startup_copy - startup_copy;
-            let runtime_copy = (remaining_copy / 2).min(self.state.limits.copy_bytes);
-            self.state.copy_work = (remaining_copy - runtime_copy).min(self.state.limits.copy_bytes);
-            self.state.host_work = (self.state.limits.startup_host_work - startup_host).min(self.state.limits.host_work);
-            let host_copy = self.state.copy_work;
-            let host_work = self.state.host_work;
-            self.runtime.constrain_job(
-                self.state.limits.startup_steps - startup_steps,
-                runtime_copy,
-                self.state.limits.startup_regexp - startup_regexp,
-                started + Duration::from_secs(self.state.limits.startup_seconds),
-            );
-            let deadline = self.runtime.execution_deadline();
-            self.state.execution_deadline = Some(deadline);
-            if let Some(geometry) = &mut self.state.geometry {
-                geometry.set_execution_deadline(deadline);
-            }
+            let Some((host_copy, host_work)) = self.begin_startup_job(&budget) else { break };
             // Result and readiness listeners share the startup allowance.
             match step {
                 StartupStep::Classic { index, notify_load } => {
@@ -2127,13 +2117,7 @@ impl Page {
                 }
                 StartupStep::Interactive => self.update_readiness(doc, forms, "interactive"),
             }
-            let (steps, copies, regexp) = self.runtime.job_usage();
-            startup_steps = startup_steps.saturating_add(steps);
-            startup_copy = startup_copy
-                .saturating_add(copies)
-                .saturating_add(host_copy - self.state.copy_work);
-            startup_regexp = startup_regexp.saturating_add(regexp);
-            startup_host = startup_host.saturating_add(host_work - self.state.host_work);
+            self.charge_startup_job(&mut budget, host_copy, host_work);
         }
         if self.execution_interrupted() {
             return Outcome::default();
@@ -2144,7 +2128,9 @@ impl Page {
         }
         match delivery {
             StartupDelivery::NativeWorker => {
-                self.state.parser_preparation_errors = preparation_errors.into_iter();
+                if !preparation_errors.is_empty() {
+                    self.state.parser_preparation_tasks = Some(ParserPreparationTasks { errors: preparation_errors.into_iter(), budget });
+                }
                 self.state.content_ready_due = Some(Instant::now());
             }
             StartupDelivery::AwaitResources | StartupDelivery::Immediate => {
@@ -2168,9 +2154,45 @@ impl Page {
         }
     }
 
-    fn dispatch_parser_preparation_error(&mut self, doc: &mut Document, forms: &mut Forms, node: usize) {
+    fn begin_startup_job(&mut self, budget: &StartupBudget) -> Option<(usize, usize)> {
+        if budget.steps == 0 || budget.copies == 0 || budget.regexp == 0 || budget.host == 0
+            || Instant::now() >= budget.deadline
+        {
+            self.state.error("JavaScript startup", "Aggregate startup work/time limit reached; remaining classic scripts or preparation errors were skipped.");
+            return None;
+        }
         self.begin_job();
-        self.dispatch_to(doc, forms, node_handle(node), "error", false, false);
+        let runtime_copy = (budget.copies / 2).min(self.state.limits.copy_bytes);
+        self.state.copy_work = (budget.copies - runtime_copy).min(self.state.limits.copy_bytes);
+        self.state.host_work = budget.host.min(self.state.limits.host_work);
+        self.runtime.constrain_job(budget.steps, runtime_copy, budget.regexp, budget.deadline);
+        let deadline = self.runtime.execution_deadline();
+        self.state.execution_deadline = Some(deadline);
+        if let Some(geometry) = &mut self.state.geometry {
+            geometry.set_execution_deadline(deadline);
+        }
+        Some((self.state.copy_work, self.state.host_work))
+    }
+
+    fn charge_startup_job(&self, budget: &mut StartupBudget, host_copy: usize, host_work: usize) {
+        let (steps, copies, regexp) = self.runtime.job_usage();
+        budget.steps = budget.steps.saturating_sub(steps);
+        budget.copies = budget.copies.saturating_sub(copies).saturating_sub(host_copy - self.state.copy_work);
+        budget.regexp = budget.regexp.saturating_sub(regexp);
+        budget.host = budget.host.saturating_sub(host_work - self.state.host_work);
+    }
+
+    fn dispatch_parser_preparation_task(&mut self, doc: &mut Document, forms: &mut Forms) -> bool {
+        let Some(mut tasks) = self.state.parser_preparation_tasks.take() else { return false };
+        let Some((host_copy, host_work)) = self.begin_startup_job(&tasks.budget) else { return false };
+        // The owner was checked before admission. Retain only the unadmitted tail.
+        let failure = tasks.errors.next().expect("Queued parser preparation task");
+        self.dispatch_to(doc, forms, node_handle(failure.node), "error", false, false);
+        self.charge_startup_job(&mut tasks.budget, host_copy, host_work);
+        if tasks.errors.len() != 0 {
+            self.state.parser_preparation_tasks = Some(tasks);
+        }
+        true
     }
 
     fn dispatch_next_startup_event(&mut self, doc: &mut Document, forms: &mut Forms) -> Outcome {
@@ -2180,10 +2202,7 @@ impl Page {
         let before = self.state.errors;
         // Admit exactly once. If the turn is interrupted after admission,
         // subsequent work can finish loading without replaying this event.
-        if let Some(failure) = self.state.parser_preparation_errors.next() {
-            self.dispatch_parser_preparation_error(doc, forms, failure.node);
-        } else {
-            self.state.parser_preparation_errors = Default::default();
+        if !self.dispatch_parser_preparation_task(doc, forms) {
             self.state.content_ready_due = None;
             self.state.startup_complete = true;
             self.begin_job();
@@ -10237,7 +10256,7 @@ mod tests {
         use crate::javascript::ExecutionInterrupt;
         use std::sync::{Arc, atomic::{AtomicU64, Ordering}};
 
-        for stop in [false, true] {
+        for (stop, exhaust_budget) in [(false, false), (true, false), (false, true)] {
             let mut doc = html::parse("<title>waiting</title><script id=a></script><script id=b></script>");
             doc.scripting_enabled = true;
             for id in ["a", "b"] {
@@ -10268,14 +10287,20 @@ mod tests {
             page.poll_native_startup(&mut doc, &mut forms).unwrap();
             assert_eq!(doc.title, "waiting a micro");
             if stop { page.clear_host_requests(); }
+            if exhaust_budget { page.state.parser_preparation_tasks.as_mut().unwrap().budget.steps = 0; }
             page.set_execution_interrupt(lifetime.for_turn(&interrupted, 2));
-            if !stop {
+            if exhaust_budget {
+                page.poll_native_startup(&mut doc, &mut forms).unwrap();
+                assert_eq!(doc.title, "waiting a micro content");
+                assert!(page.state.logs.iter().any(|row| row.contains("Aggregate startup work/time limit reached")));
+            } else if !stop {
                 page.poll_native_startup(&mut doc, &mut forms).unwrap();
                 assert_eq!(doc.title, "waiting a micro b micro");
                 page.poll_native_startup(&mut doc, &mut forms).unwrap();
             }
             assert!(page.poll_native_startup(&mut doc, &mut forms).is_none());
-            assert_eq!(doc.title, if stop { "waiting a micro" } else { "waiting a micro b micro content" });
+            if stop { assert_eq!(doc.title, "waiting a micro"); }
+            if !stop && !exhaust_budget { assert_eq!(doc.title, "waiting a micro b micro content"); }
         }
     }
 

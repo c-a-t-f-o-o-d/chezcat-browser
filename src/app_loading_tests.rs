@@ -189,6 +189,7 @@ window.onload=function(){results.push('window');document.title=results.join('|')
 </script>
 <script id="empty" src="" onerror="preparationError(event,this)">throw 'inline fallback ran';</script>
 <script id="invalid" src="http://[" defer onerror="preparationError(event,this)"></script>
+<script id="unsupported" src="javascript:document.title='wrong'" onerror="preparationError(event,this)"></script>
 <script src="/parser-ordinary.js"></script>
 <script src="/parser-deferred.js" defer></script>
 <script src="/parser-refused.js" nomodule onerror="throw 'nomodule error ran'"></script>
@@ -465,7 +466,7 @@ fn parser_classic_preparation_error_tasks_run_before_content_ready_without_fetch
         app.test_page_read(|doc, _, page| {
             let page = page.unwrap();
             assert_eq!(page.error_count(), 0, "{}", page.report());
-            assert_eq!(doc.title, "ordinary|ordinary-checkpoint|deferred|empty|micro-empty|invalid|micro-invalid|content|window");
+            assert_eq!(doc.title, "ordinary|ordinary-checkpoint|deferred|empty|micro-empty|invalid|micro-invalid|unsupported|micro-unsupported|content|window");
         });
     }).unwrap();
     let requests = peer.requests.lock().unwrap();

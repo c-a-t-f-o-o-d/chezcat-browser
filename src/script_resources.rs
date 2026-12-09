@@ -204,7 +204,7 @@ impl Page {
         self.state.dynamic.ordered_storage = None;
         self.state.dynamic.ordered_retry = None;
         self.state.content_ready_due = None;
-        self.state.parser_preparation_errors = Default::default();
+        self.state.parser_preparation_tasks = None;
         if self.state.pending_load_event.take().is_some() {
             // Stop abandons the remaining notifications after readiness became
             // complete. Later Location requests use ordinary completed-load history.
