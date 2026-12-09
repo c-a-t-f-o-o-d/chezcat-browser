@@ -143,7 +143,7 @@ mod tests {
         doc.scripting_enabled = true;
         let mut forms = Forms::new(&doc);
         let mut page = if browser {Page::new()}else{Page::for_test()};
-        page.set_location(&crate::navigation::Location { url: Some(crate::url::parse("https://example.test/root").unwrap().0), path: None, root: None, fragment: String::new() });
+        page.set_location(&crate::navigation::Location { url: Some(crate::url::parse("https://example.test/root").unwrap().0), path: None, root: None, fragment: None });
         let outcome = page.start(&mut doc, &mut forms, &[Script { node: 0, label: "Original Node root fixture".into(), source: source.into() }]);
         assert_eq!(outcome.errors, 0, "{}", page.report());
         (doc, forms, page)
@@ -312,7 +312,7 @@ if(childDoc.getRootNode()!==childDoc)throw 'child Document is its own root';
 if(childRoot.call(document)!==document||root.call(childDoc)!==childDoc||root.call(childBody,{composed:true})!==childDoc)throw 'same-origin borrowed roots do not cross frame';
 "#,true);
         let commits = page.state.dom_commits;
-        page.set_location(&crate::navigation::Location { url: Some(crate::url::parse("https://other.test/").unwrap().0), path: None, root: None, fragment: String::new() });
+        page.set_location(&crate::navigation::Location { url: Some(crate::url::parse("https://other.test/").unwrap().0), path: None, root: None, fragment: None });
         for source in [
             "childRoot.call(document,{get composed(){hits++;return false;}});",
             "root.call(childDoc,{get composed(){hits++;return true;}});",
@@ -323,7 +323,7 @@ if(childRoot.call(document)!==document||root.call(childDoc)!==childDoc||root.cal
         }
         let outcome = page.console_eval(&mut doc, &mut forms, "if(hits!==0||root.call(document)!==document)throw 'owner refusal leaked dictionary Get or main root';");
         assert_eq!(outcome.errors, 0, "{}", page.report());
-        page.set_location(&crate::navigation::Location { url: Some(crate::url::parse("https://example.test/root").unwrap().0), path: None, root: None, fragment: String::new() });
+        page.set_location(&crate::navigation::Location { url: Some(crate::url::parse("https://example.test/root").unwrap().0), path: None, root: None, fragment: None });
         let outcome = page.console_eval(&mut doc, &mut forms, "if(childRoot.call(document)!==document||root.call(childBody)!==childDoc)throw 'origin recovery';");
         assert_eq!(outcome.errors, 0, "{}", page.report());
     }

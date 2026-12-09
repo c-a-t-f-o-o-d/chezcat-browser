@@ -3,7 +3,7 @@ use super::*;
 fn page()->(Document,Forms,Page) {
     let mut doc=crate::html::parse("<html><head></head><body>Original script storage</body></html>");doc.scripting_enabled=true;
     let mut forms=Forms::new(&doc);let mut page=Page::with_limits(crate::javascript::limits::BROWSER);
-    page.set_location(&crate::navigation::Location{url:Some(crate::url::parse("https://example.test/page").unwrap().0),path:None,root:None,fragment:String::new()});
+    page.set_location(&crate::navigation::Location{url:Some(crate::url::parse("https://example.test/page").unwrap().0),path:None,root:None,fragment:None});
     let result=page.start(&mut doc,&mut forms,&[]);assert_eq!(result.errors,0,"{}",page.report());(doc,forms,page)
 }
 fn execute(page:&mut Page,doc:&mut Document,forms:&mut Forms,source:&str) {

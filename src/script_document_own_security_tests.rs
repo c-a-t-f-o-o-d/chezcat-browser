@@ -3,7 +3,7 @@ use super::*;
 
 fn location(source: &str) -> crate::navigation::Location {
     crate::navigation::Location { url: Some(crate::url::parse(source).unwrap().0),
-        path: None, root: None, fragment: String::new() }
+        path: None, root: None, fragment: None }
 }
 
 fn start(source: &str, child: bool, limits: crate::javascript::limits::Limits)

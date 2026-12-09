@@ -9,7 +9,7 @@ fn fixture()->(Document,Forms,Page,usize) {
     let mut forms=Forms::new(&doc);
     let limits=crate::javascript::limits::BROWSER;
     let mut page=Page::with_limits(limits);
-    let source=crate::navigation::Location {url:Some(crate::url::parse("https://example.test/media/page").unwrap().0),path:None,root:None,fragment:String::new()};
+    let source=crate::navigation::Location {url:Some(crate::url::parse("https://example.test/media/page").unwrap().0),path:None,root:None,fragment:None};
     page.set_location(&source);page.set_resource_base(&source);
     page.set_embedded_video(Some(crate::embedded_video::Snapshot {
         tasks:crate::media_tasks::shared(limits.host.media_tasks),node,
@@ -152,7 +152,7 @@ if(Object.getPrototypeOf(video)!==VP||video.play!==rootPlay||!(video instanceof 
     evaluate(&mut page,&mut doc,&mut forms,"if(childRejected!==1||unsupportedPlay!==1||converted)throw 'actual child rejections';");
     let token=page.state.embedded_video.as_ref().unwrap().retired.clone();let next=page.state.media_changes.next;
     let raw=doc.attr(node,"src").unwrap().to_owned();
-    page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://other.test/parent").unwrap().0),path:None,root:None,fragment:String::new()});
+    page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://other.test/parent").unwrap().0),path:None,root:None,fragment:None});
     for source in ["read(video);","invoke(rootLoad,video);","invoke(get,video);","childPlay.call(video,arg);","childPause.call(video,arg);","childGet.call(video);","childSetter.call(video,arg);"] {
         let outcome=page.console_eval(&mut doc,&mut forms,source);assert_eq!(outcome.errors,1,"{source}: {}",page.report());
         assert!(page.report().contains("same-origin"),"{}",page.report());

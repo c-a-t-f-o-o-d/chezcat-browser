@@ -850,7 +850,7 @@ mod tests {
         first.refresh_profile().unwrap();
         let fresh = bar_rect(&first, BookmarkItem::Link(1));
         click(&mut first, fresh);
-        assert_eq!(first.location.fragment, "one");
+        assert_eq!(first.location.fragment.as_deref(), Some("one"));
     }
 
     #[test]

@@ -4,7 +4,7 @@ use super::*;
 fn fixture_with_profile(source:&str,browser:bool)->(Document,Forms,Page) {
     let mut doc=crate::html::parse("<html><head></head><body><p id=p>old</p><form id=nodeType name=nodeType></form></body></html>");doc.scripting_enabled=true;
     let mut forms=Forms::new(&doc);let mut page=if browser{Page::new()}else{Page::for_test()};
-    page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://example.test/original").unwrap().0),path:None,root:None,fragment:String::new()});
+    page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://example.test/original").unwrap().0),path:None,root:None,fragment:None});
     let out=page.start(&mut doc,&mut forms,&[Script {node:0,label:"Original main Document Node identity".into(),source:source.into()}]);
     assert_eq!(out.errors,0,"{}",page.report());(doc,forms,page)
 }
@@ -64,14 +64,14 @@ var invoke=ChildFunction('getter','node','marker','marker.entered++;return gette
 if(Object.getPrototypeOf(childGetter)!==ChildFunction.prototype||childGetter===typeGetter||childGetter.call(document)!==9||invoke(nameGetter,document,marker)!=='#document'||marker.entered!==1)throw 'genuine child owner and same-origin borrowing';
 "#,true);
     let commits=page.state.dom_commits;
-    page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://other.test/").unwrap().0),path:None,root:None,fragment:String::new()});
+    page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://other.test/").unwrap().0),path:None,root:None,fragment:None});
     for source in ["childGetter.call(document);","invoke(typeGetter,document,marker);","invoke(nameGetter,document,marker);"] {
         let out=page.console_eval(&mut doc,&mut forms,source);assert_eq!(out.errors,1,"{source}: {}",page.report());
         assert_eq!(page.state.dom_commits,commits);
         evaluate(&mut page,&mut doc,&mut forms,"if(document.nodeType!==9||document.nodeName!=='#document')throw 'owner refusal changed Document';");
     }
     evaluate(&mut page,&mut doc,&mut forms,"if(marker.entered!==3)throw 'saved child reader must actually enter before guarded native call';");
-    page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://example.test/original").unwrap().0),path:None,root:None,fragment:String::new()});
+    page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://example.test/original").unwrap().0),path:None,root:None,fragment:None});
     evaluate(&mut page,&mut doc,&mut forms,"if(childGetter.call(document)!==9||invoke(nameGetter,document,marker)!=='#document'||marker.entered!==4)throw 'same-origin recovery';");
 }
 

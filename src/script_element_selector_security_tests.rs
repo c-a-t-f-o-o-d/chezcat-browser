@@ -2,7 +2,7 @@
 use super::*;
 
 fn location(source:&str)->crate::navigation::Location {
-    crate::navigation::Location {url:Some(crate::url::parse(source).unwrap().0),path:None,root:None,fragment:String::new()}
+    crate::navigation::Location {url:Some(crate::url::parse(source).unwrap().0),path:None,root:None,fragment:None}
 }
 fn fixture_with_profile(browser:bool)->(Document,Forms,Page) {
     let mut doc=crate::html::parse("<!doctype html><title>Selector security</title><body><div id=root><span id=a class=item>A</span><span id=b class=item>B</span></div><form id=f><input id=neighbor name=keep value=original></form>");

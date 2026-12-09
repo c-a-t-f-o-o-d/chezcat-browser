@@ -317,7 +317,7 @@ impl Pool<'_> {
             policy.allows_connect(&crate::navigation::Location {
                 url: Some(target.clone()),
                 path: None,
-                fragment: String::new(),
+                fragment: None,
                 root: None,
             })?;
             request.check_cors_request(origin, target)?;

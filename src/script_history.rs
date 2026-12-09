@@ -140,7 +140,7 @@ impl Page {
         if entry_changed && self.state.enabled && doc.scripting_enabled {
             self.begin_job();
             let next = self.state.location.as_ref().unwrap();
-            let hash_changed = previous.filter(|old| old.hash != next.hash);
+            let hash_changed = previous.filter(|old| old.source.fragment != next.source.fragment);
             if let Some(old) = hash_changed {
                 if let Err(error) = self.queue_hash_change(old.href) {
                     self.state.error("hashchange", &error);

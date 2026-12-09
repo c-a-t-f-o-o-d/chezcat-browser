@@ -42,7 +42,7 @@ document.getElementById('run').onclick=function(event){if(!event.isTrusted)throw
         for &node in &doctypes{assert!(app.page.client_boxes[node].is_none()&&app.page.border_rects[node].is_none());}
         assert_eq!(app.page.link_node_at(280,20),Some(go));let y=app.content_top()+20-app.scroll;let(_,hit)=app.primary_anchor_down(280,y,false);
         let(_,default)=app.release_anchor_pointer(hit,280,y,false,crate::scripting::AnchorMouseInput::default());
-        let Some(crate::app::anchor::AnchorDefault::Link(target,_))=default else{panic!("real link")};app.open_link_target(target);assert_eq!(app.location.fragment,"end");
+        let Some(crate::app::anchor::AnchorDefault::Link(target,_))=default else{panic!("real link")};app.open_link_target(target);assert_eq!(app.location.fragment.as_deref(), Some("end"));
         assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",app.scripting.as_ref().unwrap().report());
     }
 }

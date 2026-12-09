@@ -28,7 +28,7 @@ impl Temp {
 impl Drop for Temp {fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
 fn trust()->Arc<trust::Store> {Arc::new(trust::Store::unconfigured())}
 fn source(path:&Path)->Location {
-    Location {path:Some(path.to_owned()),url:None,fragment:String::new(),root:Some(path.parent().unwrap().to_owned())}
+    Location {path:Some(path.to_owned()),url:None,fragment:None,root:Some(path.parent().unwrap().to_owned())}
 }
 fn complete(shared:&Shared) {
     let deadline=Instant::now()+Duration::from_secs(5);

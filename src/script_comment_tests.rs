@@ -7,7 +7,7 @@ fn fixture(markup:&str,source:&str)->(Document,Forms,Page) {
 fn fixture_page(markup:&str,source:&str,mut page:Page)->(Document,Forms,Page) {
     let mut doc=crate::html::parse(markup);doc.scripting_enabled=true;
     let mut forms=Forms::new(&doc);
-    page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://example.test/comments").unwrap().0),path:None,root:None,fragment:String::new()});
+    page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://example.test/comments").unwrap().0),path:None,root:None,fragment:None});
     let out=page.start(&mut doc,&mut forms,&[Script {node:0,source:source.into(),label:"Original genuine Comment factory".into()}]);
     assert_eq!(out.errors,0,"{}",page.report());(doc,forms,page)
 }
@@ -229,11 +229,11 @@ var maker=document.createComment,converted=0,value={toString:function(){converte
 var invoke=frame.contentWindow.Function('maker','doc','value','return maker.call(doc,value);');
 if(invoke(maker,document,value).nodeType!==8||converted!==1)throw 'same-origin real factory';converted=0;
 "#,Page::with_limits(crate::javascript::limits::BROWSER));
-    page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://other.test/").unwrap().0),path:None,root:None,fragment:String::new()});
+    page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://other.test/").unwrap().0),path:None,root:None,fragment:None});
     let nodes=doc.nodes.len();let retained=page.state.retained;
     let out=page.console_eval(&mut doc,&mut forms,"invoke(maker,document,value);");assert_eq!(out.errors,1);assert_eq!(doc.nodes.len(),nodes);assert_eq!(page.state.retained,retained);
     evaluate(&mut page,&mut doc,&mut forms,"if(converted)throw 'foreign before factory conversion';");
-    page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://example.test/comments").unwrap().0),path:None,root:None,fragment:String::new()});
+    page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://example.test/comments").unwrap().0),path:None,root:None,fragment:None});
     let limit=page.state.node_limit;page.state.node_limit=nodes;
     let out=page.console_eval(&mut doc,&mut forms,"maker.call(document,'rejected');");assert_eq!(out.errors,1);assert!(page.report().contains("DOM appended-node limit reached"),"{}",page.report());assert_eq!(doc.nodes.len(),nodes);assert_eq!(page.state.retained,retained);
     page.state.node_limit=limit;page.state.retained_limit=retained;

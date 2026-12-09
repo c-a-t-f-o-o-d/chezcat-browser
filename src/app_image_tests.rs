@@ -776,7 +776,7 @@ fn node_base_uri_actual_app_admitted_csp_base_history_resources_editor_pixels_an
         let link=(0..app.document.nodes.len()).find(|&n|app.document.attr(n,"id")==Some("uri-link")).unwrap();
         assert_eq!(app.page.link_node_at(280,20),Some(link));
         let y=app.content_top()+20-app.scroll;app.pointer_down(280,y,false);app.pointer_up(280,y);
-        assert_eq!(app.location.fragment,"destination");
+        assert_eq!(app.location.fragment.as_deref(), Some("destination"));
         let v=&app.forms.controls[&entry].value;assert_eq!((v.text(),v.cursor,v.anchor,v.offset),editor);
         assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",app.scripting.as_ref().unwrap().report());
     }
@@ -977,7 +977,7 @@ fn inline_history_scroll_restoration_respects_manual_traversal_and_reload() {
     app.history_move(-1);
     assert_eq!(app.document.title, "Stopped automatic scroll");
     assert_eq!(app.scroll, 210, "listener's manual mode applied too late");
-    assert_eq!(app.location.fragment, "updated");
+    assert_eq!(app.location.fragment.as_deref(), Some("updated"));
 
     app.set_scroll(420);
     app.navigate_location(site.location("/fresh"), false);
@@ -1438,5 +1438,5 @@ if(first.complete||second.complete||first.naturalWidth||second.naturalWidth)thro
  wait(&mut app,|app|app.document.title=="imported-images-2");let one=id(&app,"import-first");let two=id(&app,"import-second");assert_eq!(app.images[&one].pixels,[0xffff0000;2]);assert_eq!(app.images[&two].pixels,[0xff00ff00;3]);
  eval(&mut app,"var cloned=first.cloneNode(true),cloneLoads=0;cloned.id='cloned';if(cloned.complete||cloned.naturalWidth||cloned.currentSrc!=='')throw 'loaded data aliased into clone';cloned.onload=function(e){if(e.target!==cloned||cloned.naturalWidth!==2||!cloned.complete)throw 'real clone decode';cloneLoads++;document.title='imported-image-cloned';};document.body.appendChild(cloned);");
  wait(&mut app,|app|app.document.title=="imported-image-cloned");let clone=id(&app,"cloned");assert_eq!(app.images[&clone].pixels,[0xffff0000;2]);let value=&app.forms.controls[&neighbor].value;assert_eq!((value.text(),value.cursor,value.anchor,value.offset),saved);
- let canvas=app.draw();let pixel=|x:usize,y:i32|canvas.pixels[(app.content_top()+y-app.scroll) as usize*canvas.width+x]&0xffffff;assert_eq!(pixel(30,100),0xff0000);assert_eq!(pixel(90,100),0x00ff00);let link=id(&app,"safe");assert_eq!(app.page.link_node_at(40,255),Some(link));assert_eq!(app.page.link_at(40,255),Some("#destination"));let y=app.content_top()+255-app.scroll;app.pointer_down(40,y,false);app.pointer_up(40,y);assert_eq!(app.location.fragment,"destination");assert_eq!(app.scripting.as_ref().unwrap().error_count(),0);
+ let canvas=app.draw();let pixel=|x:usize,y:i32|canvas.pixels[(app.content_top()+y-app.scroll) as usize*canvas.width+x]&0xffffff;assert_eq!(pixel(30,100),0xff0000);assert_eq!(pixel(90,100),0x00ff00);let link=id(&app,"safe");assert_eq!(app.page.link_node_at(40,255),Some(link));assert_eq!(app.page.link_at(40,255),Some("#destination"));let y=app.content_top()+255-app.scroll;app.pointer_down(40,y,false);app.pointer_up(40,y);assert_eq!(app.location.fragment.as_deref(), Some("destination"));assert_eq!(app.scripting.as_ref().unwrap().error_count(),0);
 }

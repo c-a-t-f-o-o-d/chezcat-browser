@@ -10,7 +10,7 @@ fn fixture_with(limits:crate::javascript::limits::Limits)->(Document,Forms,Page)
 }
 fn fixture()->(Document,Forms,Page) {fixture_with(crate::javascript::limits::CAPACITY_REGRESSION)}
 fn location(source:&str)->crate::navigation::Location {
-    crate::navigation::Location {url:Some(crate::url::parse(source).unwrap().0),path:None,root:None,fragment:String::new()}
+    crate::navigation::Location {url:Some(crate::url::parse(source).unwrap().0),path:None,root:None,fragment:None}
 }
 fn no_resources(page:&mut Page) {
     assert!(!page.has_navigation_request());assert!(page.take_dynamic_scripts().is_empty());assert!(page.take_dynamic_stylesheets().is_empty());

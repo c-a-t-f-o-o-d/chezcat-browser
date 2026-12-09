@@ -86,7 +86,7 @@ fn aria_reflection_child_accessors_keep_owner_origin_checks_and_unsupported_writ
     let origin = crate::navigation::Location {
         url: Some(crate::url::parse("https://example.test/root").unwrap().0),
         path: None,
-        fragment: String::new(),
+        fragment: None,
         root: None,
     };
     p.set_location(&origin);
@@ -105,7 +105,7 @@ var caught=false;try{set.call(childRoot,{toString:function(){calls++;return 'bad
     p.set_location(&crate::navigation::Location {
         url: Some(crate::url::parse("https://other.test/").unwrap().0),
         path: None,
-        fragment: String::new(),
+        fragment: None,
         root: None,
     });
     for denied in [
@@ -142,7 +142,7 @@ fn aria_reflection_small_adversarial_function_profile_refuses_intrinsic_bootstra
                 .0,
         ),
         path: None,
-        fragment: String::new(),
+        fragment: None,
         root: None,
     };
     page.set_location(&origin);

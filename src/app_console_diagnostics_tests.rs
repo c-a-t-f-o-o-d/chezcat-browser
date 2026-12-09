@@ -55,5 +55,5 @@ var held,hits=0;document.getElementById('run').onclick=function(event){if(!event
     let y = app.content_top() + 195 - app.scroll;
     app.pointer_down(40, y, false);
     app.pointer_up(40, y);
-    assert_eq!(app.location.fragment, "destination");
+    assert_eq!(app.location.fragment.as_deref(), Some("destination"));
 }

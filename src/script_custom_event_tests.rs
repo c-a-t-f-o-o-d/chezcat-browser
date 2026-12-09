@@ -13,7 +13,7 @@ fn page_with_limits(source:&str,limits:crate::javascript::limits::Limits)->(Docu
         url: Some(crate::url::parse("https://example.test/page").unwrap().0),
         path: None,
         root: None,
-        fragment: String::new(),
+        fragment: None,
     };
     page.set_location(&location);
     let outcome = page.start(
@@ -159,7 +159,7 @@ var probe={entered:0,escaped:0};
         url: Some(crate::url::parse("https://other.test/").unwrap().0),
         path: None,
         root: None,
-        fragment: String::new(),
+        fragment: None,
     });
     let mut entered = 0;
     for family in 0..4 {
@@ -182,7 +182,7 @@ var probe={entered:0,escaped:0};
         url: Some(crate::url::parse("https://example.test/page").unwrap().0),
         path: None,
         root: None,
-        fragment: String::new(),
+        fragment: None,
     });
     evaluate(&mut page,&mut doc,&mut forms,"for(var index=0;index<cases.length;index++){if(read(probe,cases[index][1],cases[index][2])!==saved[index])throw 'same-origin cached identity recovery';}if(probe.entered!==12||probe.escaped!==4)throw 'restored actual child reads';");
 }

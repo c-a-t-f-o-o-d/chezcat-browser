@@ -59,6 +59,7 @@ impl Bridge<'_> {
         reference: &str,
         replace: bool,
         reload: bool,
+        hash_setter: bool,
     ) -> Result<(), String> {
         if self.state.retiring || self.state.beforeunload_dispatching {
             return Ok(());
@@ -74,6 +75,9 @@ impl Bridge<'_> {
             .as_ref()
             .ok_or("Script navigation currently requires an HTTP or HTTPS document.")?;
         let target = crate::navigation::resolve(reference, current)?;
+        if hash_setter && current.fragment.as_deref().unwrap_or("") == target.fragment.as_deref().unwrap_or("") {
+            return Ok(());
+        }
         if target
             .url
             .as_ref()
@@ -112,7 +116,8 @@ impl Bridge<'_> {
         value: &Value,
     ) -> Result<(), String> {
         let text = self.text(value)?;
-        let reference = if object == LOCATION && property == "hash" {
+        let hash_setter = object == LOCATION && property == "hash";
+        let reference = if hash_setter {
             format!("#{}", text.strip_prefix('#').unwrap_or(&text))
         } else if object == LOCATION && property == "search" {
             let location = self
@@ -124,14 +129,17 @@ impl Bridge<'_> {
             let mut reference = location.pathname.clone();
             if !text.is_empty() {
                 reference.push('?');
-                reference.push_str(query);
+                reference.push_str(&query.replace('#', "%23"));
             }
-            reference.push_str(&location.hash);
+            if let Some(fragment) = &location.source.fragment {
+                reference.push('#');
+                reference.push_str(fragment);
+            }
             reference
         } else {
             text
         };
-        self.queue_navigation(&reference, false, false)
+        self.queue_navigation(&reference, false, false, hash_setter)
     }
 
     pub(super) fn location_call(&mut self, method: &str, args: &[Value]) -> Result<Value, String> {
@@ -140,7 +148,7 @@ impl Bridge<'_> {
             "assign" | "replace" => {
                 let value = args.first().ok_or("Location navigation needs a URL.")?;
                 let reference = self.text(value)?;
-                self.queue_navigation(&reference, method == "replace", false)?;
+                self.queue_navigation(&reference, method == "replace", false, false)?;
             }
             "reload" => {
                 let reference = self
@@ -150,7 +158,7 @@ impl Bridge<'_> {
                     .ok_or("Location is unavailable.")?
                     .href
                     .clone();
-                self.queue_navigation(&reference, true, true)?;
+                self.queue_navigation(&reference, true, true, false)?;
             }
             _ => return Err(format!("Location method {method:?} is not supported.")),
         }
@@ -196,13 +204,17 @@ mod tests {
     use super::*;
 
     fn run(source: &str) -> Page {
+        run_from("https://www.example.test/find?q=old#start", source)
+    }
+
+    fn run_from(address: &str, source: &str) -> Page {
         let mut doc = crate::html::parse("<html><head></head><body></body></html>");
         doc.scripting_enabled = true;
         let mut forms = Forms::new(&doc);
         let mut page = Page::for_test();
         page.set_location(
             &crate::navigation::address(
-                "https://www.example.test/find?q=old#start",
+                address,
                 &Location::home(),
             )
             .unwrap(),
@@ -251,6 +263,14 @@ mod tests {
             page.take_navigation().unwrap().target.display(),
             "https://www.example.test/find?q=old#end"
         );
+        let mut page = run("location.hash='#start';");
+        assert!(page.take_navigation().is_none());
+        let mut page = run("location.hash='';");
+        let empty = page.take_navigation().unwrap().target;
+        assert_eq!(empty.display(), "https://www.example.test/find?q=old#");
+        let mut page = run_from(&empty.display(), "location.search='?next=#value';");
+        assert_eq!(page.take_navigation().unwrap().target.display(), "https://www.example.test/find?next=%23value#");
+        assert!(run_from("https://www.example.test/find", "location.hash='#';").take_navigation().is_none());
         let mut page = run("location.reload();");
         let request = page.take_navigation().unwrap();
         assert!(request.reload && request.replace);

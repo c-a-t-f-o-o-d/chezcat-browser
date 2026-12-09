@@ -65,7 +65,7 @@ var signed=BigInt.asIntN,unsigned=BigInt.asUintN;document.getElementById('mount'
     let y = app.content_top() + 20 - app.scroll;
     app.pointer_down(280, y, false);
     app.pointer_up(280, y);
-    assert_eq!(app.location.fragment, "destination");
+    assert_eq!(app.location.fragment.as_deref(), Some("destination"));
     assert_eq!(
         app.scripting.as_ref().unwrap().error_count(),
         0,

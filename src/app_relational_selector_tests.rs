@@ -21,6 +21,6 @@ document.getElementById('run').onclick=function(e){if(!e.isTrusted)throw 'native
  app.pointer_move(500,app.content_top()+180,false);assert_eq!(app.page.border_rects[panel].unwrap().height,100);
  let run=id(&app,"run");let c=app.page.controls.iter().find(|c|c.node==run).unwrap();let(x,y)=(c.x+8,app.content_top()+c.y+8-app.scroll);app.pointer_down(x,y,false);app.pointer_up(x,y);
  assert_eq!(app.document.title,"Changed","{}",app.scripting.as_ref().unwrap().report());assert_eq!(pixel(&app),0x2040e0);
- let link=id(&app,"link");assert_eq!(app.page.link_node_at(210,80),Some(link));let y=app.content_top()+80-app.scroll;app.pointer_down(210,y,false);app.pointer_up(210,y);assert_eq!(app.location.fragment,"destination");
+ let link=id(&app,"link");assert_eq!(app.page.link_node_at(210,80),Some(link));let y=app.content_top()+80-app.scroll;app.pointer_down(210,y,false);app.pointer_up(210,y);assert_eq!(app.location.fragment.as_deref(), Some("destination"));
  assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",app.scripting.as_ref().unwrap().report());
 }

@@ -11,7 +11,7 @@ fn fixture_with_limits(source: &str, limits: crate::javascript::limits::Limits) 
     let mut page = Page::with_limits(limits);
     page.set_location(&crate::navigation::Location {
         url: Some(crate::url::parse("https://example.test/page").unwrap().0),
-        path: None, root: None, fragment: String::new(),
+        path: None, root: None, fragment: None,
     });
     let outcome = page.start(&mut doc, &mut forms, &[Script {
         node: 0, label: "Original dispatched Event properties".into(), source: source.into(),
@@ -126,7 +126,7 @@ fn dispatched_base_event_fresh_and_cached_foreign_reads_deny_before_author_gette
         let (mut doc, mut forms, mut page) = fixture_with_limits(&source,crate::javascript::limits::BROWSER);
         page.set_location(&crate::navigation::Location {
             url: Some(crate::url::parse("https://other.test/").unwrap().0),
-            path: None, root: None, fragment: String::new(),
+            path: None, root: None, fragment: None,
         });
         let outcome = dispatch(&mut page, &mut doc, &mut forms);
         assert_eq!(outcome.errors, 1, "{}", page.report());

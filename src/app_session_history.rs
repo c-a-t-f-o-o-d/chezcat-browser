@@ -259,11 +259,11 @@ impl App {
 
     pub(crate) fn accept_native_fragment(&mut self, origin: Origin, commit: HistoryCommit) {
         if let Some((target, part)) = self.accept_history_commit(origin, commit) {
-            if let Ok(Some(selected)) = &part {
+            if let (Some(fragment), Ok(Some(selected))) = (&target.location.fragment, &part) {
                 if let Some(pending) = self.pending.as_mut().filter(|pending| pending.committed
                     && pending.location == target.location && matches!(pending.scroll_target, Some(LoadingScroll::Fragment)))
                 {
-                    pending.scroll_target = Some(LoadingScroll::NamedFragment(target.location.fragment.clone(), Some(*selected)));
+                    pending.scroll_target = Some(LoadingScroll::NamedFragment(fragment.clone(), Some(*selected)));
                 }
             }
             self.show_fragment(target.location.fragment, false, part);
@@ -285,7 +285,7 @@ impl App {
                     remote.initial_fragment = Some(InitialFragment::Waiting(self.location.clone()));
                     return true;
                 }
-                Some(InitialFragment::Selected(name, part)) if name == &self.location.fragment => {
+                Some(InitialFragment::Selected(name, part)) if self.location.fragment.as_ref() == Some(name) => {
                     DeferredScroll::Fragment(name.clone(), Some(*part))
                 }
                 _ => return true,
@@ -322,7 +322,7 @@ impl App {
             return true;
         }
         let location = location.clone();
-        let name = location.fragment.clone();
+        let Some(name) = location.fragment.clone() else { return false; };
         let interest = crate::javascript::ExecutionInterrupt::new();
         let Ok(ticket) = self.try_native_page_command(Command::InitialFragment(origin, location, interest.clone())) else {
             return false;
@@ -611,7 +611,7 @@ mod native_history_tests {
         "#.into() }];
         assert!(app.finish_navigation(NavigationKind::New, loaded, false));
         settle(&mut app, &wake, |app| app.document.title == "initial:1#one!:null!:1#one!");
-        assert_eq!(app.location.fragment, "one");
+        assert_eq!(app.location.fragment.as_deref(), Some("one"));
         assert_eq!(app.history_index, 3);
         assert!(app.pending.is_none());
         let origin = app.native_page_origin().unwrap();
@@ -622,9 +622,9 @@ mod native_history_tests {
         assert_eq!(destination, previous.display());
         assert!(app.pending.is_none());
         assert_eq!(app.native_page_origin(), Some(origin));
-        assert_eq!(app.location.fragment, "one");
+        assert_eq!(app.location.fragment.as_deref(), Some("one"));
         app.confirm_resubmission(token, false);
-        settle(&mut app, &wake, |app| app.location.fragment == "two");
+        settle(&mut app, &wake, |app| app.location.fragment.as_deref() == Some("two"));
         assert_eq!(app.history_index, 4);
         assert_eq!(app.document.title, "initial:1#one!:null!:1#one!:2#two!");
 
@@ -636,7 +636,7 @@ mod native_history_tests {
         assert!(app.pending.is_none());
         assert_eq!(app.native_page_origin(), Some(origin));
         app.confirm_resubmission(token, false);
-        settle(&mut app, &wake, |app| app.location.fragment == "two");
+        settle(&mut app, &wake, |app| app.location.fragment.as_deref() == Some("two"));
         assert_eq!(app.history_index, 4);
     }
 
@@ -676,16 +676,16 @@ mod native_history_tests {
         app.set_scroll(120);
         settle(&mut app, &wake, |app| app.native_page_frame().is_some_and(|frame| frame.scroll == 120));
         inspect(&mut app, "history.pushState(1,'','#second');history.scrollRestoration='manual';");
-        settle(&mut app, &wake, |app| app.location.fragment == "second");
+        settle(&mut app, &wake, |app| app.location.fragment.as_deref() == Some("second"));
         app.set_scroll(310);
         settle(&mut app, &wake, |app| app.native_page_frame().is_some_and(|frame| frame.scroll == 310));
         inspect(&mut app, "history.back();");
-        settle(&mut app, &wake, |app| app.location.fragment.is_empty() && app.scroll == 120);
+        settle(&mut app, &wake, |app| app.location.fragment.is_none() && app.scroll == 120);
 
         app.set_scroll(240);
         settle(&mut app, &wake, |app| app.native_page_frame().is_some_and(|frame| frame.scroll == 240));
         inspect(&mut app, "history.forward();");
-        settle(&mut app, &wake, |app| app.location.fragment == "second");
+        settle(&mut app, &wake, |app| app.location.fragment.as_deref() == Some("second"));
         assert_eq!(app.scroll, 240);
         inspect(&mut app, r#"
             window.onpopstate=function(e){
@@ -697,11 +697,11 @@ mod native_history_tests {
         "#);
         settle(&mut app, &wake, |app| app.document.title == "Manual during event");
         assert_eq!(app.scroll, 240);
-        assert_eq!(app.location.fragment, "updated");
+        assert_eq!(app.location.fragment.as_deref(), Some("updated"));
         assert_eq!(app.native_page_origin(), Some(origin));
 
         inspect(&mut app, "window.onpopstate=null;history.scrollRestoration='auto';history.forward();");
-        settle(&mut app, &wake, |app| app.location.fragment == "second");
+        settle(&mut app, &wake, |app| app.location.fragment.as_deref() == Some("second"));
         app.set_scroll(360);
         settle(&mut app, &wake, |app| app.native_page_frame().is_some_and(|frame| frame.scroll == 360));
         inspect(&mut app, r#"
@@ -711,7 +711,7 @@ mod native_history_tests {
             };
             history.back();
         "#);
-        settle(&mut app, &wake, |app| app.location.fragment == "branch");
+        settle(&mut app, &wake, |app| app.location.fragment.as_deref() == Some("branch"));
         assert_eq!(app.scroll, 240, "the pushed entry controlled the traversal's restoration");
     }
 
@@ -741,19 +741,19 @@ mod native_history_tests {
                 };
             "#.into() }];
         assert!(app.finish_navigation(NavigationKind::New, loaded, false));
-        settle(&mut app, &wake, |app| app.location.fragment == "two");
+        settle(&mut app, &wake, |app| app.location.fragment.as_deref() == Some("two"));
         let first = app.native_page_origin().unwrap();
         let epoch = app.script_epoch;
         app.stop_loading();
         app.history_move(-1);
-        settle(&mut app, &wake, |app| app.location.fragment == "one");
+        settle(&mut app, &wake, |app| app.location.fragment.as_deref() == Some("one"));
         assert_ne!(app.native_page_origin().unwrap().generation, first.generation);
         app.history_move(1);
-        settle(&mut app, &wake, |app| app.location.fragment == "two");
+        settle(&mut app, &wake, |app| app.location.fragment.as_deref() == Some("two"));
         let mut target = location;
-        target.fragment = "tail".into();
+        target.fragment = Some("tail".into());
         app.navigate_location(target, true);
-        settle(&mut app, &wake, |app| app.location.fragment == "renamed" && app.scroll > 0);
+        settle(&mut app, &wake, |app| app.location.fragment.as_deref() == Some("renamed") && app.scroll > 0);
         assert_eq!(app.history_index, app.history_controls().index());
         assert!(app.address.text().ends_with("#renamed"));
         let deadline = Instant::now() + Duration::from_secs(12);
@@ -901,16 +901,67 @@ document.addEventListener('beforematch',function(e){
         let owner = app.native_page_origin().unwrap();
 
         app.navigate_location(navigation::resolve("#target", &base).unwrap(), true);
-        settle(&mut app, &wake, |app| app.location.fragment == "target" && app.native_scroll_fragment().is_none());
+        settle(&mut app, &wake, |app| app.location.fragment.as_deref() == Some("target") && app.native_scroll_fragment().is_none());
         assert_eq!(app.document.title, "Reveal inner outer");
         assert!(app.scroll > 1200, "Scroll must use the original target instead of the new matching ID");
         let scroll = app.scroll;
 
         app.navigate_location(navigation::resolve("#blocked", &base).unwrap(), true);
-        settle(&mut app, &wake, |app| app.location.fragment == "blocked" && app.native_scroll_fragment().is_none());
+        settle(&mut app, &wake, |app| app.location.fragment.as_deref() == Some("blocked") && app.native_scroll_fragment().is_none());
         assert_eq!(app.document.title, "Reveal inner outer blocked");
         assert_eq!(app.scroll, scroll);
         assert_eq!(app.native_page_origin(), Some(owner));
+    }
+
+    #[test]
+    fn native_empty_fragment_has_a_url_and_hashchange_and_scrolls_to_top() {
+        let (tab, _) = tabs();
+        let mut app = App::new();
+        let (send, wake) = channel();
+        app.set_load_wake(Arc::new(move || { let _ = send.send(()); }));
+        app.attach_native_page_owner(tab, page_worker::PageWorkers::new(1).unwrap());
+        let base = navigation::address("https://history.test/empty", &Location::home()).unwrap();
+        let empty = navigation::resolve("#", &base).unwrap();
+        let raw = "<!doctype html><title>Fragments</title><div style='height:2000px'></div>";
+        let mut loaded = loader::local_with_options(&Location::home(), app.load_options()).unwrap();
+        loaded.location = base.clone();
+        loaded.base = base.clone();
+        loaded.base_is_document_url = true;
+        loaded.document = html::parse_loaded_document_with_scripting(raw, true, &|| Ok(())).unwrap();
+        loaded.raw = raw.into();
+        loaded.scripts = vec![loader::Script {
+            node: 0,
+            label: "empty fragment observation".into(),
+            source: r#"
+window.onhashchange=function(e) {
+    var empty=location.hash==='' && new URL(location.href).hash==='';
+    document.title=e.oldURL+'>'+e.newURL+' '+empty+' '+document.documentElement.scrollTop;
+};
+"#.into(),
+        }];
+        assert!(app.finish_navigation(NavigationKind::New, loaded, false));
+        settle(&mut app, &wake, |app| app.location == base);
+        let owner = app.native_page_origin();
+
+        for (location, scroll) in [(empty.clone(), 0), (base.clone(), 400)] {
+            app.scroll_by(400 - app.scroll);
+            settle(&mut app, &wake, |app| app.scroll == 400);
+            let expected = format!("{}>{} true {scroll}", app.location.display(), location.display());
+            app.navigate_location(location.clone(), true);
+            let deadline = Instant::now() + Duration::from_secs(12);
+            while app.document.title != expected {
+                let progressed = app.poll_native_page() | app.poll_script_timer();
+                assert!(Instant::now() < deadline, "hashchange did not reach {expected:?}: {:?}", app.document.title);
+                if !progressed {
+                    wake.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                        .unwrap_or_else(|error| panic!("Expected {expected:?}; got {:?}: {error}", app.document.title));
+                }
+            }
+            assert_eq!(app.location, location);
+            assert_eq!(app.address.text(), location.display());
+            assert_eq!(app.scroll, scroll);
+            assert_eq!(app.native_page_origin(), owner);
+        }
     }
 
     #[test]
@@ -939,7 +990,7 @@ document.addEventListener('beforematch',function(e){
         }];
         loaded.initial_viewport = None;
         assert!(app.finish_navigation(NavigationKind::New, loaded, false));
-        settle(&mut app, &wake, |app| app.location.fragment == "legacy" && (700..1000).contains(&app.scroll));
+        settle(&mut app, &wake, |app| app.location.fragment.as_deref() == Some("legacy") && (700..1000).contains(&app.scroll));
         let owner = app.native_page_origin().unwrap();
 
         app.navigate_location(navigation::resolve("#choice", &base).unwrap(), true);
@@ -951,24 +1002,24 @@ document.addEventListener('beforematch',function(e){
                 wake.recv_timeout(deadline.saturating_duration_since(Instant::now())).unwrap();
             }
         }
-        assert_eq!(app.location.fragment, "choice");
+        assert_eq!(app.location.fragment.as_deref(), Some("choice"));
         assert!(app.scroll > 1400);
         assert_eq!(app.document.title, format!("scroll {}", app.scroll));
         let id_scroll = app.scroll;
 
         app.navigate_location(navigation::resolve("#%63hoice", &base).unwrap(), true);
-        settle(&mut app, &wake, |app| app.location.fragment == "%63hoice" && app.scroll > id_scroll + 500);
+        settle(&mut app, &wake, |app| app.location.fragment.as_deref() == Some("%63hoice") && app.scroll > id_scroll + 500);
         assert!(app.address.text().ends_with("#%63hoice"));
         app.navigate_location(navigation::resolve("#%63%68oice", &base).unwrap(), true);
-        settle(&mut app, &wake, |app| app.location.fragment == "%63%68oice" && app.scroll == id_scroll);
+        settle(&mut app, &wake, |app| app.location.fragment.as_deref() == Some("%63%68oice") && app.scroll == id_scroll);
 
         app.navigate_location(navigation::resolve("#blocked", &base).unwrap(), true);
-        settle(&mut app, &wake, |app| app.location.fragment == "blocked");
+        settle(&mut app, &wake, |app| app.location.fragment.as_deref() == Some("blocked"));
         assert_eq!(app.scroll, id_scroll, "A selected hidden ID cannot fall back to a visible anchor name");
         assert_eq!(app.native_page_origin(), Some(owner));
 
         app.navigate_location(navigation::resolve("#ToP", &base).unwrap(), true);
-        settle(&mut app, &wake, |app| app.location.fragment == "ToP" && app.scroll == 0);
+        settle(&mut app, &wake, |app| app.location.fragment.as_deref() == Some("ToP") && app.scroll == 0);
         app.apply_loading_scroll(Some(LoadingScroll::NamedFragment("choice".into(), None)));
         assert_eq!(app.native_scroll_fragment(), Some(("choice", None)));
         let mut home = crate::app::page_input::InputResult::default();

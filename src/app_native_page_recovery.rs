@@ -282,7 +282,7 @@ mod tests {
             loop {
                 app.poll_load();
                 app.poll_page_timer();
-                projection_arrived |= app.location.fragment == "saved"
+                projection_arrived |= app.location.fragment.as_deref() == Some("saved")
                     && app.address.text() == format!("{}#saved", base.display())
                     && app.history_controls().select(-2).is_some();
                 if !app.is_loading() { break; }
@@ -308,7 +308,7 @@ mod tests {
             assert_eq!(restored.document, source.document);
             assert_ne!(restored.generation, source.generation);
             assert_eq!(app.address.text(), format!("{}#saved", base.display()));
-            assert_eq!(app.location.fragment, "saved");
+            assert_eq!(app.location.fragment.as_deref(), Some("saved"));
             assert!(app.history_controls().select(-2).is_some());
             assert!(app.next_page_timer().is_none());
         }).unwrap();

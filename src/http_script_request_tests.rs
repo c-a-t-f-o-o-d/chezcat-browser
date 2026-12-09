@@ -120,7 +120,7 @@ fn policy(origin: &HttpUrl, text: &str) -> crate::csp::PolicySet {
     let mut policy = crate::csp::PolicySet::new(&crate::navigation::Location {
         url: Some(origin.clone()),
         path: None,
-        fragment: String::new(),
+        fragment: None,
         root: None,
     });
     policy.add_header(text);

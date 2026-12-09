@@ -123,5 +123,5 @@ var ns='http://www.w3.org/2000/svg',icon=document.createElementNS(ns,'svg'),shap
     let y = app.content_top() + 20 - app.scroll;
     app.pointer_down(220, y, false);
     app.pointer_up(220, y);
-    assert_eq!(app.location.fragment, "destination");
+    assert_eq!(app.location.fragment.as_deref(), Some("destination"));
 }

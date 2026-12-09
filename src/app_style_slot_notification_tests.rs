@@ -89,5 +89,5 @@ var trace='';document.getElementById('run').onclick=function(e){if(!e.isTrusted)
     let y = app.content_top() + 185 - app.scroll;
     app.pointer_down(220, y, false);
     app.pointer_up(220, y);
-    assert_eq!(app.location.fragment, "destination");
+    assert_eq!(app.location.fragment.as_deref(), Some("destination"));
 }

@@ -996,12 +996,12 @@ fn fragment_and_history_navigation_keep_the_loading_document_and_restore_the_tar
     let request = app.pending.as_ref().unwrap().id;
     app.open_address(&peer.url("/page#tail"));
     assert_eq!(app.pending.as_ref().unwrap().id, request);
-    assert_eq!(app.location.fragment, "tail");
+    assert_eq!(app.location.fragment.as_deref(), Some("tail"));
     app.history_move(-1);
-    assert!(app.location.fragment.is_empty());
+    assert!(app.location.fragment.is_none());
     assert_eq!(app.pending.as_ref().unwrap().id, request);
     app.history_move(1);
-    assert_eq!(app.location.fragment, "tail");
+    assert_eq!(app.location.fragment.as_deref(), Some("tail"));
     app.follow("#tail");
     peer.release();
     until(&mut app, |app| !app.is_loading());

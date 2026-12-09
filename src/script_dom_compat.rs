@@ -90,7 +90,7 @@ pub(super) fn url_copy_cost(
     let mut bytes = raw.len();
     if let Some(base) = base {
         for count in [
-            base.fragment.len(),
+            base.fragment.as_ref().map_or(0, String::len),
             base.path.as_ref().map_or(0, |p| p.as_os_str().len()),
             base.url.as_ref().map_or(0, |u| u.host.len()),
             base.url.as_ref().map_or(0, |u| u.path.len()),

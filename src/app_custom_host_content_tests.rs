@@ -69,7 +69,7 @@ function wrapNativeEvent(e){var P=Object.create(Object.getPrototypeOf(e),{bindin
     let (_,default)=app.release_anchor_pointer(hit,280,y,false,crate::scripting::AnchorMouseInput::default());
     let Some(crate::app::anchor::AnchorDefault::Link(target,_))=default else {panic!("actual native link default")};
     app.open_link_target(target);
-    assert_eq!(app.location.fragment, "destination");
+    assert_eq!(app.location.fragment.as_deref(), Some("destination"));
     assert_eq!(app.document.title,"Custom link wrapped","{}",app.scripting.as_ref().unwrap().report());
     assert_eq!(
         app.scripting.as_ref().unwrap().error_count(),

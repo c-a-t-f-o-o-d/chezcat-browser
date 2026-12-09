@@ -2354,7 +2354,7 @@ mod tests {
             target.url.unwrap().display(),
             "http://example.test/search?q=caf%C3%A9+%2B%7E&x=a%0D%0Ab&c=on&go=yes&outside=ok"
         );
-        assert_eq!(target.fragment, "done");
+        assert_eq!(target.fragment.as_deref(), Some("done"));
     }
     #[test]
     fn disabled_fieldset_first_legend_inert_controls_and_radio_reset() {

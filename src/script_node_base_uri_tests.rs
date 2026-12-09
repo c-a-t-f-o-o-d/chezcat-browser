@@ -146,7 +146,7 @@ fn node_base_uri_local_serialization_copy_work_size_refusal_and_fresh_job_recove
         root: path.parent().map(|p| p.to_path_buf()),
         path: Some(path),
         url: None,
-        fragment: "section%20with%20space".into(),
+        fragment: Some("section%20with%20space".into()),
     };
     page.set_location(&local);
     page.set_resource_base(&local);

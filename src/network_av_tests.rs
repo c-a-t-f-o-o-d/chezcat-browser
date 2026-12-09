@@ -4,7 +4,7 @@ const MKV: &[u8] = include_bytes!("../tools/fixtures/scene-inter-av.mkv");
 const INTER_IVF: &[u8] = include_bytes!("../tools/fixtures/scene-inter.ivf");
 
 fn decode(context: Context, target: &HttpUrl, muted: bool, audio: Option<crate::audio::Limits>) -> Result<crate::embedded_video::Asset, String> {
-    let location = Location { url: Some(context.origin.clone()), path: None, root: None, fragment: String::new() };
+    let location = Location { url: Some(context.origin.clone()), path: None, root: None, fragment: None };
     let crossorigin = match context.credentials { None => "", Some(http::MediaCredentials::SameOrigin) => "crossorigin=anonymous", Some(http::MediaCredentials::Include) => "crossorigin=use-credentials" };
     let doc = crate::html::parse(&format!("<video src='{}' controls {crossorigin} {}></video>",target.display(),if muted {"muted"}else{""}));
     let mut plan = crate::embedded_video::Plan::new(crate::embedded_video::authored_node(&doc).unwrap(), &doc,
@@ -129,7 +129,7 @@ fn network_muxed_cors_credentials_and_denial_preserve_existing_cookie_ordering()
         let headers=format!("Content-Type: video/x-matroska\r\nAccess-Control-Allow-Origin: {allow}\r\n{}Set-Cookie: av_response=stored; Path=/; SameSite=Strict; HttpOnly\r\n",if credentialed {"Access-Control-Allow-Credentials: true\r\n"}else{""});
         let media=Server::new(vec![("/clip",response(200,&headers,MKV))]);
         let mut context=document.context();
-        context.policy=csp::PolicySet::new(&Location {url:Some(context.origin.clone()),path:None,root:None,fragment:String::new()});
+        context.policy=csp::PolicySet::new(&Location {url:Some(context.origin.clone()),path:None,root:None,fragment:None});
         context.policy.add_header("media-src *");
         context.cookies.set_document(&context.origin,"av_seed=sent; Path=/; SameSite=Strict").unwrap();
         // Missing crossorigin still refuses before contacting the foreign port.

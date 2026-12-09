@@ -71,7 +71,7 @@ fn native_app_hover_styled_links_navigate_to_fragment_and_document(){
         eval(&mut app,"if(calls!==1)throw 'trusted click count';");
         app.open_link_target(target);app.wait_for_load();
         assert!(!app.failed,"{}",app.status);
-        if fragment{assert_eq!(app.location.fragment,"destination");assert!(app.scroll>0);}
+        if fragment{assert_eq!(app.location.fragment.as_deref(), Some("destination"));assert!(app.scroll>0);}
         else{assert_eq!(app.document.title,"Hover target");}
     }
 }

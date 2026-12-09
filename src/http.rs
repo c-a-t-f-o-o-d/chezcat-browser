@@ -479,8 +479,8 @@ fn fetch_in_pool(
                     let (next, next_fragment) = current.resolve(location)?;
                     let was_post = outgoing.is_post();
                     outgoing.redirect(message.status, &current, &next)?;
-                    if location.contains('#') {
-                        fragment = Some(next_fragment);
+                    if next_fragment.is_some() {
+                        fragment = next_fragment;
                     }
                     events.push(format!(
                         "HTTP {} redirect to {}",

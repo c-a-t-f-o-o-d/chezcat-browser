@@ -1112,7 +1112,7 @@ mod tests {
         let file = navigation::Location {
             path: Some(missing),
             url: None,
-            fragment: String::new(),
+            fragment: None,
             root: None,
         }
         .display();

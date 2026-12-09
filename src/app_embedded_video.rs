@@ -907,7 +907,7 @@ mod tests {
             .set_location(&crate::navigation::Location {
                 url: Some(crate::url::parse("https://source.test/").unwrap().0),
                 path: None,
-                fragment: String::new(),
+                fragment: None,
                 root: None,
             });
         eval(&mut app,"var f=document.createElement('iframe');f.hidden=true;document.body.appendChild(f);var w=f.contentWindow,read=w.Function('v','return v.duration;'),present=w.Function('v','return \"duration\" in v;'),writeOwned=w.Function('v','x','v.src=x;'),reloadOwned=w.Function('v','v.load();'),savedLoad=video.load,borrowLoad=w.Function('fn','v','fn.call(v);'),sourceConversions=0;if(read(video)!==3||!present(video))throw 'same origin native owner';");
@@ -915,7 +915,7 @@ mod tests {
         p.set_location(&crate::navigation::Location {
             url: Some(crate::url::parse("https://other.test/").unwrap().0),
             path: None,
-            fragment: String::new(),
+            fragment: None,
             root: None,
         });
         let count = app.document.nodes.len();

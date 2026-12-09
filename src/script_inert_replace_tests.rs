@@ -12,7 +12,7 @@ fn page() -> (Document, Forms, Page) {
                 .0,
         ),
         path: None,
-        fragment: String::new(),
+        fragment: None,
         root: None,
     };
     page.set_location(&location);
@@ -273,7 +273,7 @@ var caught=false;try{Node.prototype.replaceChild.call(w.document.body,next,w.doc
     p.set_location(&crate::navigation::Location {
         url: Some(crate::url::parse("https://other.test/").unwrap().0),
         path: None,
-        fragment: String::new(),
+        fragment: None,
         root: None,
     });
     assert_eq!(

@@ -60,7 +60,7 @@ fn stacking_actual_app_changes_context_levels_and_native_link_order_without_losi
     let y = app.content_top() + 165 - app.scroll;
     app.pointer_down(160, y, false);
     app.pointer_up(160, y);
-    assert_eq!(app.location.fragment, "destination");
+    assert_eq!(app.location.fragment.as_deref(), Some("destination"));
 }
 
 #[test]

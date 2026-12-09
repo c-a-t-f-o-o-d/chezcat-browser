@@ -91,7 +91,7 @@ fn tab_index_reflection_mutation_drives_real_app_keyboard_order_without_editor_r
     let y=app.content_top()+20-app.scroll;let (_,hit)=app.primary_anchor_down(280,y,false);
     let (_,default)=app.release_anchor_pointer(hit,280,y,false,crate::scripting::AnchorMouseInput::default());
     let Some(crate::app::anchor::AnchorDefault::Link(target,_))=default else {panic!("real native link")};
-    app.open_link_target(target);assert_eq!(app.location.fragment,"end");
+    app.open_link_target(target);assert_eq!(app.location.fragment.as_deref(), Some("end"));
     assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",app.scripting.as_ref().unwrap().report());
 }
 

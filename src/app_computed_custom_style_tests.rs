@@ -294,6 +294,6 @@ button.onclick=function(e){if(!e.isTrusted)throw 'real click required';this.styl
     let after=app.draw();assert_eq!(pixel(&app,&after,22,182),0x204060);assert!(app.page.runs.iter().any(|text|text.text.contains("Actual")));
     assert!((100..140).any(|y|(20..420).any(|x|pixel(&app,&after,x,y)==0x123456)),"Actual changed response glyphs must paint");
     let y=app.content_top()+195-app.scroll;app.pointer_down(40,y,false);app.pointer_up(40,y);
-    assert_eq!(app.location.fragment,"destination");
+    assert_eq!(app.location.fragment.as_deref(), Some("destination"));
 
 }

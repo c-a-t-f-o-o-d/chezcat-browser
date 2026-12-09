@@ -26,7 +26,7 @@ pub struct HttpUrl {
 
 /// Parse an explicit HTTP(S) URL. The fragment is validated as escaped UTF-8
 /// and returned in its serialized form, separate from the request target.
-pub fn parse(input: &str) -> Result<(HttpUrl, String), String> {
+pub fn parse(input: &str) -> Result<(HttpUrl, Option<String>), String> {
     let input = checked_input(input)?;
     let (scheme, rest) = input
         .split_once("://")
@@ -55,7 +55,7 @@ pub fn parse(input: &str) -> Result<(HttpUrl, String), String> {
             .map(|query| encode_component(query, true))
             .transpose()?,
     };
-    check_serialized_size(&url, &fragment)?;
+    check_serialized_size(&url, fragment.as_deref())?;
     Ok((url, fragment))
 }
 
@@ -70,9 +70,8 @@ impl HttpUrl {
     }
 
     /// Resolve a web reference without ever interpreting it as a local path.
-    /// An omitted fragment returns an empty fragment; a redirect caller may
-    /// separately implement HTTP fragment inheritance when Location lacks '#'.
-    pub fn resolve(&self, input: &str) -> Result<(HttpUrl, String), String> {
+    /// A missing separator leaves the fragment absent for redirect callers.
+    pub fn resolve(&self, input: &str) -> Result<(HttpUrl, Option<String>), String> {
         let input = checked_input(input)?;
         if input.starts_with("//") {
             return parse(&format!(
@@ -105,7 +104,7 @@ impl HttpUrl {
                 .map(|query| encode_component(query, true))
                 .transpose()?;
         }
-        check_serialized_size(&url, &fragment)?;
+        check_serialized_size(&url, fragment.as_deref())?;
         Ok((url, fragment))
     }
 
@@ -148,8 +147,8 @@ fn checked_input(input: &str) -> Result<&str, String> {
     Ok(input.trim_matches(' '))
 }
 
-fn check_serialized_size(url: &HttpUrl, fragment: &str) -> Result<(), String> {
-    if url.display().len() + usize::from(!fragment.is_empty()) + fragment.len() > MAX_URL_BYTES {
+fn check_serialized_size(url: &HttpUrl, fragment: Option<&str>) -> Result<(), String> {
+    if url.display().len() + fragment.map_or(0, |value| 1 + value.len()) > MAX_URL_BYTES {
         return Err(format!(
             "Web addresses are limited to {MAX_URL_BYTES} encoded bytes."
         ));
@@ -252,15 +251,18 @@ fn dns_or_ipv4(input: &str) -> Result<String, String> {
     Ok(input.to_ascii_lowercase())
 }
 
-fn reference_parts(input: &str) -> Result<(&str, Option<&str>, String), String> {
-    let (before_fragment, fragment) = input.split_once('#').unwrap_or((input, ""));
+fn reference_parts(input: &str) -> Result<(&str, Option<&str>, Option<String>), String> {
+    let (before_fragment, fragment) = input.split_once('#')
+        .map_or((input, None), |(prefix, fragment)| (prefix, Some(fragment)));
     let (path, query) = match before_fragment.split_once('?') {
         Some((path, query)) => (path, Some(query)),
         None => (before_fragment, None),
     };
-    validate_fragment(fragment)?;
-    let serialized = serialize_fragment(fragment, MAX_URL_BYTES)
-        .ok_or_else(|| format!("Web addresses are limited to {MAX_URL_BYTES} encoded bytes."))?;
+    let serialized = fragment.map(|fragment| {
+        validate_fragment(fragment)?;
+        serialize_fragment(fragment, MAX_URL_BYTES)
+            .ok_or_else(|| format!("Web addresses are limited to {MAX_URL_BYTES} encoded bytes."))
+    }).transpose()?;
     Ok((path, query, serialized))
 }
 
@@ -421,8 +423,8 @@ mod tests {
         assert_eq!(value.query.as_deref(), Some("q=%E9%9B%AA+x&v=%2F"));
         assert_eq!(value.host_header(), "example.com");
         assert_eq!(value.request_target(), "/caf%C3%A9%20a?q=%E9%9B%AA+x&v=%2F");
-        assert_eq!(fragment, "chap%20two+%E4%B8%89");
-        assert_eq!(value.resolve("#%6a%2B#tail").unwrap().1, "%6a%2B#tail");
+        assert_eq!(fragment.as_deref(), Some("chap%20two+%E4%B8%89"));
+        assert_eq!(value.resolve("#%6a%2B#tail").unwrap().1.as_deref(), Some("%6a%2B#tail"));
         assert_eq!(parse(&value.display()).unwrap().0, value);
         assert_eq!(url("https://example.com").display(), "https://example.com/");
         assert_eq!(url("http://example.com?").request_target(), "/?");
@@ -453,20 +455,21 @@ mod tests {
     fn relative_resolution_merges_queries_fragments_and_directories() {
         let base = url("http://example.com/a/b/page?old=1");
         for (reference, expected, fragment) in [
-            ("", "http://example.com/a/b/page?old=1", ""),
-            ("#one%20two", "http://example.com/a/b/page?old=1", "one%20two"),
-            ("?new=2#x", "http://example.com/a/b/page?new=2", "x"),
-            ("?", "http://example.com/a/b/page?", ""),
-            ("child", "http://example.com/a/b/child", ""),
-            ("../other?x=1", "http://example.com/a/other?x=1", ""),
-            ("/root", "http://example.com/root", ""),
-            ("//OTHER.test:8080/path", "http://other.test:8080/path", ""),
-            ("https://other.test/a", "https://other.test/a", ""),
-            ("./item:part", "http://example.com/a/b/item:part", ""),
+            ("", "http://example.com/a/b/page?old=1", None),
+            ("#", "http://example.com/a/b/page?old=1", Some("")),
+            ("#one%20two", "http://example.com/a/b/page?old=1", Some("one%20two")),
+            ("?new=2#x", "http://example.com/a/b/page?new=2", Some("x")),
+            ("?", "http://example.com/a/b/page?", None),
+            ("child", "http://example.com/a/b/child", None),
+            ("../other?x=1", "http://example.com/a/other?x=1", None),
+            ("/root", "http://example.com/root", None),
+            ("//OTHER.test:8080/path", "http://other.test:8080/path", None),
+            ("https://other.test/a", "https://other.test/a", None),
+            ("./item:part", "http://example.com/a/b/item:part", None),
         ] {
             let (resolved, actual_fragment) = base.resolve(reference).unwrap();
             assert_eq!(resolved.display(), expected, "{reference}");
-            assert_eq!(actual_fragment, fragment, "{reference}");
+            assert_eq!(actual_fragment.as_deref(), fragment, "{reference}");
         }
     }
 
