@@ -174,6 +174,29 @@ window.onload=function(){document.title=results.join('|');};
 </script>
 <script id="failed" onerror="throw 'blocked content handler ran'" src="/parser-missing.js"></script>"#;
 
+const PARSER_POLICY_REFUSALS: &str = r#"<!doctype html><title>Waiting for policy results</title>
+<meta http-equiv="Content-Security-Policy" content="script-src 'nonce-Script'">
+<script nonce="Script">
+var results=[];
+function result(event) {
+  var element=event.currentTarget;
+  if(!event.isTrusted || event.type!=='error' || event.target!==element || event.bubbles ||
+     event.cancelable || event.eventPhase!==2 || event.message!==undefined ||
+     document.currentScript!==null) throw 'invalid policy refusal event';
+  results.push(element.id+'-'+document.readyState);
+  queueMicrotask(function(){results.push('micro-'+element.id);});
+}
+for (var id of ['ordinary','cors','deferred','async','unsupported'])
+  document.getElementById(id).addEventListener('error',result);
+document.addEventListener('DOMContentLoaded',function(){results.push('dom');});
+window.addEventListener('load',function(){document.title=results.join('|');});
+</script>
+<script id="ordinary" src="/csp-ordinary.js"></script>
+<script id="cors" nonce="Script" crossorigin src="http://localhost:1/cors-refused.js"></script>
+<script id="deferred" defer src="/csp-deferred.js"></script>
+<script id="async" async src="/csp-async.js"></script>
+<script id="unsupported" nomodule src="/nomodule-refused.js"></script>"#;
+
 const PARSER_BAD_SOURCES: &str = r#"<!doctype html><title>Waiting for preparation errors</title>
 <script>
 var results=[];
@@ -299,6 +322,8 @@ impl Peer {
                         ("text/html", PARSER_RESULT_HANDLERS_CSP.as_bytes().to_vec())
                     } else if path == "/parser-bad-sources" {
                         ("text/html", PARSER_BAD_SOURCES.as_bytes().to_vec())
+                    } else if path == "/parser-policy-refusals" {
+                        ("text/html", PARSER_POLICY_REFUSALS.as_bytes().to_vec())
                     } else if path == "/parser-async" {
                         ("text/html", PARSER_ASYNC.as_bytes().to_vec())
                     } else if path == "/parser-async-stop" {
@@ -521,6 +546,30 @@ fn parser_classic_preparation_error_tasks_run_before_content_ready_without_fetch
     let requests = peer.requests.lock().unwrap();
     let paths: Vec<_> = requests.iter().map(|(_, path)| path.as_str()).collect();
     assert_eq!(paths, ["/parser-bad-sources", "/parser-ordinary.js", "/parser-deferred.js"]);
+}
+
+#[test]
+fn parser_classic_policy_refusals_use_selected_execution_order_without_network_requests() {
+    let peer = Peer::new();
+    let mut session = crate::app::session::Session::adopt(
+        Box::new(App::new()), crate::app::session::Limits::default(),
+    ).map_err(|(_, error)| error).unwrap();
+    let window = session.window_ids().next().unwrap();
+    let tab = session.active(window).unwrap().unwrap();
+    session.with_tab(tab, |app| {
+        app.open_address(&peer.url("/parser-policy-refusals"));
+        until(app, |app| app.native_page_active() && !app.is_loading());
+        app.test_page_read(|doc, _, page| {
+            let page = page.unwrap();
+            assert_eq!(doc.title, concat!(
+                "ordinary-loading|micro-ordinary|cors-loading|micro-cors|",
+                "deferred-interactive|micro-deferred|dom|async-interactive|micro-async"
+            ), "{}", page.report());
+        });
+    }).unwrap();
+    let requests = peer.requests.lock().unwrap();
+    let paths: Vec<_> = requests.iter().map(|(_, path)| path.as_str()).collect();
+    assert_eq!(paths, ["/parser-policy-refusals"]);
 }
 
 #[test]

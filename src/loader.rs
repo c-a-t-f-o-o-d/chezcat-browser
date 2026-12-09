@@ -140,8 +140,14 @@ const PARSER_SCRIPT_FAILURE_SLOT: usize = std::mem::size_of::<html::ParserScript
 
 #[derive(Debug)]
 pub(crate) struct ParserAsyncScripts {
-    pub(crate) nodes: Vec<usize>,
+    pub(crate) entries: Vec<ParserAsyncScript>,
     pub(crate) network: Arc<ParserAsyncNetwork>,
+}
+
+#[derive(Debug)]
+pub(crate) struct ParserAsyncScript {
+    pub(crate) node: usize,
+    pub(crate) policy_refused: bool,
 }
 
 #[derive(Debug)]
@@ -222,7 +228,7 @@ impl Drop for NetworkReservation {
 
 fn parser_async_slot_bytes(doc: &Document) -> usize {
     doc.parser_async_scripts.as_ref().map_or(0, |scripts| {
-        scripts.nodes.capacity().saturating_mul(std::mem::size_of::<usize>())
+        scripts.entries.capacity().saturating_mul(std::mem::size_of::<ParserAsyncScript>())
     })
 }
 
@@ -232,18 +238,18 @@ fn script_storage_after_parser_records(doc: &Document, limit: usize) -> usize {
         .saturating_sub(parser_async_slot_bytes(doc))
 }
 
-fn retain_parser_async_node(loaded: &mut Loaded, node: usize, script_payload: usize, limit: usize, mode: http::FetchMode, started: Instant) -> Result<(), String> {
+fn retain_parser_async_script(loaded: &mut Loaded, entry: ParserAsyncScript, script_payload: usize, limit: usize, mode: http::FetchMode, started: Instant) -> Result<(), String> {
     let used = limit - script_storage_after_parser_records(&loaded.document, limit);
     let used = used.saturating_add(script_payload)
         .saturating_add(loaded.scripts.capacity().saturating_mul(std::mem::size_of::<Script>()));
     let scripts = loaded.document.parser_async_scripts.get_or_insert_with(|| ParserAsyncScripts {
-        nodes: Vec::new(),
+        entries: Vec::new(),
         network: Arc::new(ParserAsyncNetwork { mode, started, allowance: Arc::new(NetworkAllowance::default()) }),
     });
-    if scripts.nodes.len() == scripts.nodes.capacity() {
+    if scripts.entries.len() == scripts.entries.capacity() {
         let available = limit.saturating_sub(used);
-        let before = scripts.nodes.capacity();
-        let slot = std::mem::size_of::<usize>();
+        let before = scripts.entries.capacity();
+        let slot = std::mem::size_of::<ParserAsyncScript>();
         let growth = before.max(1).min(available / slot);
         let next_capacity = before.checked_add(growth).filter(|_| growth > 0)
             .ok_or("Parser async script record storage exhausted.")?;
@@ -252,10 +258,10 @@ fn retain_parser_async_node(loaded: &mut Loaded, node: usize, script_payload: us
         if next.capacity().saturating_sub(before).saturating_mul(slot) > available {
             return Err("Allocated parser async script records exceed their storage allowance.".into());
         }
-        next.append(&mut scripts.nodes);
-        scripts.nodes = next;
+        next.append(&mut scripts.entries);
+        scripts.entries = next;
     }
-    scripts.nodes.push(node);
+    scripts.entries.push(entry);
     Ok(())
 }
 
@@ -1369,7 +1375,7 @@ fn load_request_progressively(
     let origin = loaded.location.url.clone();
     let image_policy = loaded.csp.clone();
     let notice = loaded.notice.clone();
-    if let Some(scripts) = loaded.document.parser_async_scripts.as_ref().filter(|scripts| !scripts.nodes.is_empty()) {
+    if let Some(scripts) = loaded.document.parser_async_scripts.as_ref().filter(|scripts| !scripts.entries.is_empty()) {
         scripts.network.allowance.state.lock().unwrap().unspent = stats.remaining_bytes();
         stats.shared_network_remaining = Some(scripts.network.allowance.clone());
     }
@@ -1538,6 +1544,7 @@ fn load_critical_resources(
         let mut stylesheet_hops = Vec::new();
         let mut was_reused = false;
         let mut parser_script_failure = None;
+        let mut policy_refused = false;
         let trace_address = reference
             .and_then(|target| navigation::resolve(target, &loaded.base).ok())
             .and_then(|location| location.url)
@@ -1615,12 +1622,19 @@ fn load_critical_resources(
                 }
             };
             let same_origin_only = loaded.document.attr(node, "crossorigin").is_some();
+            let network_classic = kind == "SCRIPT"
+                && item.namespace == html::Namespace::Html
+                && loaded.location.url.is_some()
+                && resolved.url.is_some();
+            let mut record_policy_refusal = |_: &String| {
+                policy_refused = network_classic;
+            };
             if kind == "SCRIPT" && same_origin_only {
                 let origin = loaded.location.url.as_ref()
                     .ok_or("CORS-mode scripts require an HTTP(S) document origin.")?;
                 let target = resolved.url.as_ref()
                     .ok_or("CORS-mode scripts require an HTTP(S) resource URL.")?;
-                http::check_classic_script_mode(origin, target, true)?;
+                http::check_classic_script_mode(origin, target, true).inspect_err(&mut record_policy_refusal)?;
             }
             // Per-element CSP must precede reuse too: a previous nonce does
             // not authorize another LINK node referencing the same URL.
@@ -1632,7 +1646,7 @@ fn load_critical_resources(
                 )?;
             }
             if let Some(url) = &resolved.url {
-                pool.check_resource(url)?;
+                pool.check_resource(url).inspect_err(&mut record_policy_refusal)?;
                 if kind == "CSS" {
                     let origin = loaded.location.url.as_ref().ok_or("Local pages do not automatically fetch network resources. Follow a web link explicitly first.")?;
                     http::check_stylesheet_request(origin, url, same_origin_only)?;
@@ -1687,12 +1701,13 @@ fn load_critical_resources(
             if kind == "SCRIPT" {
                 loaded
                     .csp
-                    .allows_external(node, csp::nonce(&loaded.document, node), &resolved)?;
+                    .allows_external(node, csp::nonce(&loaded.document, node), &resolved)
+                    .inspect_err(&mut record_policy_refusal)?;
             }
             let (bytes, encoding, resolved_location) = if let Some(url) = &resolved.url {
                 let origin = loaded.location.url.as_ref().ok_or("Local pages do not automatically fetch network resources. Follow a web link explicitly first.")?;
                 if kind == "SCRIPT" {
-                    http::check_classic_script_origin(origin, url)?;
+                    http::check_classic_script_origin(origin, url).inspect_err(&mut record_policy_refusal)?;
                 } else {
                     http::check_stylesheet_request(origin, url, same_origin_only)?;
                 }
@@ -1830,11 +1845,22 @@ fn load_critical_resources(
                 ))
             }
         })();
-        if parser_async && result.is_ok() {
+        if parser_async && (result.is_ok() || policy_refused) {
             check_cancel(cancel)?;
-            if let Err(error) = retain_parser_async_node(loaded, node, script_payload, capacity.script_storage_bytes, mode, stats.started) {
-                result = Err(error);
+            let entry = ParserAsyncScript { node, policy_refused };
+            if let Err(error) = retain_parser_async_script(loaded, entry, script_payload, capacity.script_storage_bytes, mode, stats.started) {
+                match &mut result {
+                    Ok(_) => result = Err(error),
+                    Err(reason) => {
+                        reason.push(' ');
+                        reason.push_str(&error);
+                    }
+                }
             }
+        } else if policy_refused {
+            parser_script_failure = Some(html::ParserScriptFailureDelivery::Acquisition {
+                before_source: loaded.scripts.len(),
+            });
         }
         if loaded.document.nodes[node].namespace == html::Namespace::Html {
             if let (Some(delivery), Err(reason)) = (parser_script_failure, &mut result) {

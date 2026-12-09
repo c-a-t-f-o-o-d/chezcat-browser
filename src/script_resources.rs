@@ -367,14 +367,14 @@ impl Bridge<'_> {
         }
         let ordered = kind == ScriptKind::Classic && self.doc.attr(node, "async").is_none()
             && !self.state.dom.force_async.contains(&node);
-        self.queue_external_script(node, kind, ordered, None)
+        self.queue_external_script(node, kind, ordered, None, false)
     }
 
-    pub(super) fn queue_parser_async_script(&mut self, node: usize, network: Arc<loader::ParserAsyncNetwork>) -> Result<(), String> {
-        self.queue_external_script(node, crate::loader::ScriptKind::Classic, false, Some(network))
+    pub(super) fn queue_parser_async_script(&mut self, entry: loader::ParserAsyncScript, network: Arc<loader::ParserAsyncNetwork>) -> Result<(), String> {
+        self.queue_external_script(entry.node, crate::loader::ScriptKind::Classic, false, Some(network), entry.policy_refused)
     }
 
-    fn queue_external_script(&mut self, node: usize, kind: crate::loader::ScriptKind, ordered: bool, parser_network: Option<Arc<loader::ParserAsyncNetwork>>) -> Result<(), String> {
+    fn queue_external_script(&mut self, node: usize, kind: crate::loader::ScriptKind, ordered: bool, parser_network: Option<Arc<loader::ParserAsyncNetwork>>, parser_policy_refused: bool) -> Result<(), String> {
         use crate::loader::ScriptKind;
         let source = self.doc.attr(node, "src").map(str::to_owned);
         #[cfg(test)]
@@ -395,6 +395,10 @@ impl Bridge<'_> {
         let same_origin_only = self.doc.attr(node, "crossorigin").is_some();
         let fallback_encoding = crate::loader::script_fallback(self.doc, node);
         let prepare = (|| {
+            if parser_policy_refused {
+                // A refusal captured by the loader cannot be reopened by the async worker.
+                return Err("Parser classic script request was refused by document network policy.".to_owned());
+            }
             if kind == ScriptKind::Module {
                 return Err("JavaScript modules are not implemented.".to_owned());
             }

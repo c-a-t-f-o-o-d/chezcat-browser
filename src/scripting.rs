@@ -1991,11 +1991,11 @@ impl Page {
         }
         if let Some(scripts) = doc.parser_async_scripts.take() {
             let mut bridge = Bridge { doc, forms, state: &mut self.state };
-            for node in scripts.nodes {
+            for entry in scripts.entries {
                 if bridge.state.execution_interrupt.as_ref().is_some_and(|signal| signal.is_cancelled()) {
                     return Outcome::default();
                 }
-                if let Err(error) = bridge.queue_parser_async_script(node, scripts.network.clone()) {
+                if let Err(error) = bridge.queue_parser_async_script(entry, scripts.network.clone()) {
                     bridge.state.error("Parser async script", &error);
                     break;
                 }
