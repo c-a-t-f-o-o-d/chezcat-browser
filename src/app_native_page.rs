@@ -71,6 +71,7 @@ impl App {
     }
 
     pub(crate) fn native_page_active(&self) -> bool { self.native_page.worker.is_some() }
+    pub(super) fn native_page_stopped(&self) -> bool { self.native_page.stopped }
 
     pub(super) fn detach_native_page_for_close(&mut self) -> Option<std::sync::mpsc::Receiver<()>> {
         self.native_page.worker.take()?.retire_on_close(self.script_epoch)
@@ -424,6 +425,7 @@ impl App {
         let event = self.native_page.worker.as_mut().unwrap().try_event();
         match event {
             Err(_) => {
+                self.cancel_beforeunload();
                 self.retire_failed_native_page("The document worker stopped unexpectedly.".into());
                 return true;
             }
@@ -454,6 +456,13 @@ impl App {
                     Completion::Installed(_) | Completion::Finished(_) | Completion::Timer(_) |
                     Completion::Visibility | Completion::Keyboard(_) |
                     Completion::DynamicScript(_) | Completion::NetworkResult(_) => self.native_page.requests = true,
+                    Completion::BeforeUnload(result) => {
+                        self.native_page.requests = true;
+                        self.complete_beforeunload(event.ticket, Some(result));
+                    }
+                    Completion::BeforeUnloadHistory(target) => {
+                        self.complete_beforeunload_history(event.ticket, target);
+                    }
                     Completion::NativeInput(result) => {
                         self.native_page.requests = true;
                         self.apply_native_input_result(event.ticket, result);
@@ -495,7 +504,7 @@ impl App {
                             }
                         }
                     }
-                    Completion::HistorySelection(Some(target)) => { self.apply_native_history_target(event.ticket.origin, target); }
+                    Completion::HistorySelection(target) => self.complete_native_history_selection(event.ticket, target),
                     Completion::HistoryTraversed(Some(commit)) => {
                         self.native_page.requests = true;
                         self.accept_native_history_traversal(event.ticket.origin, commit);
@@ -505,9 +514,12 @@ impl App {
                         self.accept_native_fragment(event.ticket.origin, commit);
                     }
                     Completion::Failed(error) | Completion::NavigationRejected(error) => {
-                        self.finish_native_resume(event.ticket, false);
-                        if self.native_navigation_ticket(event.ticket) { self.refuse_native_navigation(error); }
-                        else { self.error(error); }
+                        if !self.complete_beforeunload(event.ticket, Some(Err(error.clone()))) {
+                            self.complete_native_history_selection(event.ticket, None);
+                            self.finish_native_resume(event.ticket, false);
+                            if self.native_navigation_ticket(event.ticket) { self.refuse_native_navigation(error); }
+                            else { self.error(error); }
+                        }
                     }
                     Completion::Resumed => {
                         if self.finish_native_resume(event.ticket, true) {
@@ -519,7 +531,11 @@ impl App {
                             self.native_page.requests = true;
                         }
                     }
-                    Completion::Retired => { self.finish_native_resume(event.ticket, false); }
+                    Completion::Retired => {
+                        self.complete_beforeunload(event.ticket, None);
+                        self.complete_native_history_selection(event.ticket, None);
+                        self.finish_native_resume(event.ticket, false);
+                    }
                     _ => {}
                 }
             }
@@ -530,9 +546,11 @@ impl App {
         if let Some(command) = self.native_page.pending_command.take() { self.queue_native_completion(command); }
         changed |= self.advance_native_navigation();
         changed |= self.poll_native_recovery();
+        changed |= self.pump_beforeunload();
         // A replacement drains existing source tickets before admission. Keep
         // unsent source work parked instead of extending that drain indefinitely.
         if self.native_navigation_pending() { return changed; }
+        if self.beforeunload.is_some() { return changed; }
         changed |= self.pump_native_input();
         changed |= self.poll_native_resources();
         changed |= self.poll_native_history_input();

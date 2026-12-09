@@ -1,6 +1,6 @@
 //! Synchronize displayed App metadata after already committed same-document history changes.
 use super::*;
-use super::page_worker::{Command, HistoryCommit, HistoryReturn, Origin, Refusal};
+use super::page_worker::{Command, HistoryCommit, HistoryReturn, Origin, Refusal, Ticket};
 use super::page_worker_history::Navigation;
 use super::session::TabId;
 use crate::session_history::{HistoryPresentation, Shared, Stack, Traversal, TraversalTarget, TraversalView};
@@ -17,12 +17,13 @@ pub(super) struct RemoteHistory {
     origin: Option<Origin>,
     controls: TraversalView,
     action: Option<HistoryAction>,
-    destination: Option<(Origin, usize, Traversal)>,
+    selection: Option<(Ticket, bool)>,
+    destination: Option<(Origin, usize, Traversal, bool)>,
     scroll_when_laid_out: Option<(u64, LoadingScroll)>,
 }
 
 #[derive(Clone)]
-enum HistoryAction { Select(Traversal), Traverse(Traversal, i32), Fragment(TraversalView, Location, bool, i32) }
+enum HistoryAction { Select(Traversal, bool), Traverse(Traversal, i32), Fragment(TraversalView, Location, bool, i32) }
 
 impl HistorySlot {
     pub(super) fn local(&self) -> Option<&Shared> {
@@ -38,6 +39,14 @@ impl std::ops::Deref for HistorySlot {
 }
 
 impl App {
+    pub(super) fn inline_traversal_revision(&self, kind: NavigationKind) -> Option<u64> {
+        if matches!(kind, NavigationKind::History(..)) && self.history.local().is_some() {
+            Some(self.history_controls().revision())
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn take_history_for_worker(&mut self, tab: TabId) -> Result<Stack, String> {
         let history = self.history.local().ok_or("Session history already belongs to a page worker.")?;
         let state = history.borrow();
@@ -45,7 +54,7 @@ impl App {
             .ok_or("The installed document does not own the current session entry.")?;
         let controls = state.traversal_view(current.document, None, None);
         let remote = RemoteHistory { tab, identity: state.identity(), origin: None, controls, action: None,
-            destination: None, scroll_when_laid_out: None };
+            selection: None, destination: None, scroll_when_laid_out: None };
         drop(state);
         let HistorySlot::Local(local) = std::mem::replace(&mut self.history, HistorySlot::Worker(remote)) else {
             unreachable!("local history was checked");
@@ -85,6 +94,7 @@ impl App {
         }
         if remote.origin.is_some_and(|old| old.document != origin.document) {
             remote.action = None;
+            remote.selection = None;
             remote.destination = None;
             remote.scroll_when_laid_out = None;
         }
@@ -119,29 +129,60 @@ impl App {
         let HistorySlot::Worker(remote) = &self.history else { return false };
         let (Some(origin), Some(action)) = (remote.origin, &remote.action) else { return false };
         if self.native_page_origin() != Some(origin) { return false; }
+        let restore_stop = match action {
+            HistoryAction::Select(_, stopped) => Some(*stopped),
+            _ => None,
+        };
         let command = match action {
-            HistoryAction::Select(selection) => Command::SelectHistory(origin, *selection),
+            HistoryAction::Select(selection, _) => Command::SelectHistory(origin, *selection),
             HistoryAction::Traverse(selection, scroll) => Command::TraverseSameDocument(origin, *selection, *scroll),
             HistoryAction::Fragment(observed, location, replace, scroll) =>
                 Command::Fragment(origin, *observed, location.clone(), *replace, *scroll),
         };
-        match self.try_native_page_command(command) {
-            Ok(_) => {},
+        let accepted = match self.try_native_page_command(command) {
+            Ok(ticket) => Some(ticket),
             Err((Refusal::Busy, _)) => return false,
             Err((Refusal::Stopped, _)) => return self.resume_for_native_input().is_some(),
-            Err((reason, _)) => self.error(format!("Cannot send the history action: {reason:?}")),
+            Err((reason, _)) => {
+                self.error(format!("Cannot send the history action: {reason:?}"));
+                None
+            }
+        };
+        if let HistorySlot::Worker(remote) = &mut self.history {
+            remote.action = None;
+            if let Some(stopped) = restore_stop {
+                remote.selection = accepted.map(|ticket| (ticket, stopped));
+            }
         }
-        if let HistorySlot::Worker(remote) = &mut self.history { remote.action = None; }
         true
     }
 
+    pub(super) fn retire_history_selection(&mut self) {
+        if let HistorySlot::Worker(remote) = &mut self.history {
+            remote.selection = None;
+            if matches!(remote.action, Some(HistoryAction::Select(..))) {
+                remote.action = None;
+            }
+        }
+    }
+
+    pub(super) fn history_selection_restores_stop(&self) -> bool {
+        matches!(&self.history, HistorySlot::Worker(remote) if
+            remote.origin.is_some_and(|origin| origin.document == self.script_epoch)
+                && (remote.selection.is_some_and(|(ticket, stopped)| stopped && Some(ticket.origin) == remote.origin)
+                    || matches!(remote.action, Some(HistoryAction::Select(_, true)))))
+    }
+
     pub(super) fn route_worker_history_selection(&mut self, selection: Traversal) -> bool {
+        let restore_stop = self.navigation_restores_stop();
         let HistorySlot::Worker(remote) = &mut self.history else { return false; };
         if let Some(origin) = remote.origin {
             if selection.resolve(remote.controls).is_some() && origin.document == self.script_epoch {
                 if remote.action.is_none() {
-                    remote.action = Some(HistoryAction::Select(selection));
-                    self.preempt_native_navigation();
+                    remote.selection = None;
+                    remote.action = Some(HistoryAction::Select(selection, restore_stop));
+                    self.cancel_beforeunload();
+                    self.resubmission = None;
                 }
                 else { self.status = "A browser history action is pending.".into(); }
             }
@@ -157,11 +198,18 @@ impl App {
             NavigationKind::ScriptReplace(_) => Navigation::Replace,
             NavigationKind::Reload { .. } => Navigation::Reload,
             NavigationKind::History(index, _) => {
-                let (origin, selected, selection) = remote.destination?;
+                let (origin, selected, selection, _) = remote.destination?;
                 if remote.origin != Some(origin) || origin.document != self.script_epoch || selected != index { return None; }
                 Navigation::Traverse(selection)
             }
         })
+    }
+
+    pub(super) fn history_traversal_restores_stop(&self, kind: NavigationKind) -> bool {
+        matches!((&self.history, kind),
+            (HistorySlot::Worker(remote), NavigationKind::History(index, _))
+            if remote.destination.is_some_and(|(origin, selected, _, restore_stop)|
+                restore_stop && selected == index && remote.origin == Some(origin) && origin.document == self.script_epoch))
     }
 
     pub(super) fn route_native_fragment(&mut self, location: &Location, replace: bool) -> bool {
@@ -219,7 +267,23 @@ impl App {
         if let Some((_, target)) = pending { self.apply_loading_scroll(Some(target)); }
     }
 
+    pub(super) fn complete_native_history_selection(&mut self, ticket: Ticket, target: Option<TraversalTarget>) {
+        let HistorySlot::Worker(remote) = &mut self.history else { return; };
+        let Some((expected, restore_stop)) = remote.selection else { return; };
+        if expected != ticket { return; }
+        remote.selection = None;
+        if let Some(target) = target {
+            self.apply_native_history_selection(ticket.origin, target, restore_stop);
+        } else if restore_stop && self.native_page_origin() == Some(ticket.origin) {
+            self.stop_native_page();
+        }
+    }
+
     pub(crate) fn apply_native_history_target(&mut self, origin: Origin, target: TraversalTarget) {
+        self.apply_native_history_selection(origin, target, false);
+    }
+
+    fn apply_native_history_selection(&mut self, origin: Origin, target: TraversalTarget, restore_stop: bool) {
         let HistorySlot::Worker(remote) = &mut self.history else { return };
         if remote.origin != Some(origin) || self.script_epoch != origin.document
             || target.selection.resolve(remote.controls) != Some(target.index) { return; }
@@ -227,9 +291,8 @@ impl App {
             remote.action = Some(HistoryAction::Traverse(target.selection, self.scroll));
             self.poll_native_history_input();
         } else {
-            remote.destination = Some((origin, target.index, target.selection));
+            remote.destination = Some((origin, target.index, target.selection, restore_stop));
             self.invalidate_platform_requests();
-            self.cancel_pending();
             self.open_history_destination(target.index, target.location, target.request, target.restored_scroll);
         }
     }

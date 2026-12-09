@@ -49,6 +49,9 @@ impl App {
     pub(super) fn set_host_document_visibility(&mut self, visible: bool) {
         if self.visibility.visible != visible {
             self.visibility.visible = visible;
+            if !visible {
+                self.retire_hidden_beforeunload_prompt();
+            }
             self.visibility.push(visible);
             (self.wake)();
         }

@@ -35,11 +35,12 @@ mod interrupt_tests;
 pub(crate) struct ExecutionInterrupt {
     document: Arc<AtomicBool>,
     turn: Option<(Arc<AtomicU64>, u64)>,
+    request: Option<Arc<AtomicBool>>,
 }
 
 impl ExecutionInterrupt {
     pub(crate) fn from_flag(flag: Arc<AtomicBool>) -> Self {
-        Self { document: flag, turn: None }
+        Self { document: flag, turn: None, request: None }
     }
 
     pub(crate) fn new() -> Self {
@@ -49,7 +50,11 @@ impl ExecutionInterrupt {
     /// A navigation gesture may interrupt the turn which was actually running.
     /// Later turns of this same document continue on its original lifetime.
     pub(crate) fn for_turn(&self, interrupted: &Arc<AtomicU64>, sequence: u64) -> Self {
-        Self { document: self.document.clone(), turn: Some((interrupted.clone(), sequence)) }
+        Self { turn: Some((interrupted.clone(), sequence)), ..self.clone() }
+    }
+
+    pub(crate) fn with_request(&self, request: &Self) -> Self {
+        Self { request: Some(request.document.clone()), ..self.clone() }
     }
 
     pub(crate) fn same_document_generation(&self, other: &Self) -> bool {
@@ -62,6 +67,7 @@ impl ExecutionInterrupt {
 
     pub(crate) fn is_cancelled(&self) -> bool {
         self.document.load(Ordering::Acquire) ||
+            self.request.as_ref().is_some_and(|flag| flag.load(Ordering::Acquire)) ||
             self.turn.as_ref().is_some_and(|(through, sequence)| through.load(Ordering::Acquire) >= *sequence)
     }
 }
@@ -1140,6 +1146,8 @@ pub trait Host {
     fn begin_event_dispatch(&mut self,_object:u32,_args:&[Value])->Result<usize,String> {Err("Synchronous event dispatch is not authorized by this host.".into())}
     fn next_event_callback(&mut self,_token:usize)->Result<Option<EventCallback>,String> {Err("Synchronous event dispatch is not authorized by this host.".into())}
     fn event_callback_result(&mut self,_token:usize,_returned_false:bool) {}
+    fn legacy_beforeunload_handler(&self, _token: usize) -> bool { false }
+    fn beforeunload_handler_result(&mut self, _token: usize, _value: Value) -> Result<(), String> { Ok(()) }
     fn event_callback_error(&mut self,_token:usize,_message:&str) {}
     /// Always called after successful begin, including a fatal interpreter fault.
     /// Cleanup must not depend on an unexhausted work/allocation allowance.
@@ -10285,7 +10293,11 @@ impl Runtime {
                 let Some(callback) = host.next_event_callback(token).map_err(Fault::new)? else { return Ok(()); };
                 // This is nested within the author's current job and realm.
                 match self.call_event_listener(callback.callback, &[Value::Host(callback.event)], Value::Host(callback.target), host) {
-                    Ok(value) => host.event_callback_result(token, matches!(value, Value::Bool(false))),
+                    Ok(value) => match self.apply_event_callback_result(token, value, host) {
+                        Ok(()) => {}
+                        Err(fault) if fault.exception.is_some() => host.event_callback_error(token, &fault.display()),
+                        Err(fault) => return Err(fault),
+                    },
                     Err(fault) if fault.exception.is_some() => host.event_callback_error(token, &fault.display()),
                     Err(fault) => return Err(fault),
                 }
@@ -10293,6 +10305,30 @@ impl Runtime {
         })();
         let accepted = host.finish_event_dispatch(token);
         result.map(|()| accepted)
+    }
+
+    fn apply_event_callback_result(&mut self, token: usize, value: Value, host: &mut dyn Host) -> Result<(), Fault> {
+        if !host.legacy_beforeunload_handler(token) {
+            host.event_callback_result(token, matches!(value, Value::Bool(false)));
+            return Ok(());
+        }
+        if matches!(value, Value::Null | Value::Undefined) {
+            return Ok(());
+        }
+        let primitive = self.primitive_with_hint(value, true, host)?;
+        self.work(primitive.bytes())?;
+        let text = if primitive.is_string() { primitive } else { Value::String(primitive.script_text()?) };
+        let text = self.checked_value(text)?;
+        host.beforeunload_handler_result(token, text).map_err(Fault::new)
+    }
+
+    pub(crate) fn apply_retained_event_callback_result(
+        &mut self, token: usize, value: Value, host: &mut dyn Host,
+    ) -> Result<(), String> {
+        self.apply_event_callback_result(token, value, host).map_err(|fault| {
+            self.job_failed_fatally |= fault.exception.is_none();
+            fault.display()
+        })
     }
 
     fn drive_form_validation(&mut self,token:usize,caller:Option<u32>,host:&mut dyn Host)->Result<bool,Fault>{

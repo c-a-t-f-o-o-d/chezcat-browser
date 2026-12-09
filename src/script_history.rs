@@ -339,7 +339,9 @@ impl Bridge<'_> {
             ("go", Some(Value::Number(value))) => webidl_long(*value),
             _ => return Err("History.go requires a converted delta.".into()),
         };
-        if self.state.retiring || self.state.navigation_requests >= page_navigation::NAVIGATION_REQUEST_ALLOWANCE {
+        if self.state.retiring || self.state.beforeunload_dispatching
+            || self.state.navigation_requests >= page_navigation::NAVIGATION_REQUEST_ALLOWANCE
+        {
             return Ok(Value::Undefined);
         }
         self.state.work(1)?;

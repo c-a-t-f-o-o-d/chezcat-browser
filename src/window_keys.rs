@@ -70,6 +70,7 @@ impl Runtime {
         self.ensure_optgroup_constructor()?;
         self.ensure_event_constructor("SubmitEvent")?;
         self.ensure_event_constructor("PageTransitionEvent")?;
+        self.ensure_event_constructor("BeforeUnloadEvent")?;
         self.ensure_event_constructor("PopStateEvent")?;
         self.ensure_event_constructor("HashChangeEvent")?;
         let environment = self.environment(self.global_environment);

@@ -60,7 +60,7 @@ impl Bridge<'_> {
         replace: bool,
         reload: bool,
     ) -> Result<(), String> {
-        if self.state.retiring {
+        if self.state.retiring || self.state.beforeunload_dispatching {
             return Ok(());
         }
         let current = &self

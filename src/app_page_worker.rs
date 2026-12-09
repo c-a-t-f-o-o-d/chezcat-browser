@@ -45,6 +45,8 @@ pub(crate) enum Command<C> {
     FinishLoading(Origin),
     Timer(Origin),
     Visibility(Origin, bool),
+    BeforeUnload(Origin, ExecutionInterrupt),
+    ValidateBeforeUnloadHistory(Origin, Traversal),
     Present(Origin),
     SelectHistory(Origin, Traversal),
     ScriptHistory(Origin, i32, i32),
@@ -98,6 +100,8 @@ impl<C> Command<C> {
         match self {
             Install { .. } => "send Install", FinishLoading(_) => "send FinishLoading",
             Timer(_) => "send Timer", Visibility(..) => "send Visibility", Present(_) => "send Present",
+            BeforeUnload(..) => "send BeforeUnload",
+            ValidateBeforeUnloadHistory(..) => "send ValidateBeforeUnloadHistory",
             ScriptHistory(..) => "send ScriptHistory", SelectHistory(..) => "send SelectHistory", TraverseSameDocument(..) => "send Traverse",
             Fragment(..) => "send Fragment", BeginNavigation(..) => "send BeginNavigation",
             CancelNavigation(_) => "send CancelNavigation", AdmitNavigation { .. } => "send AdmitNavigation",
@@ -118,6 +122,8 @@ impl Completion {
         match self {
             Installed(_) => "recv Installed", Finished(_) => "recv Finished", Timer(_) => "recv Timer",
             Visibility => "recv Visibility",
+            BeforeUnload(_) => "recv BeforeUnload",
+            BeforeUnloadHistory(_) => "recv BeforeUnloadHistory",
             ScriptHistory(_) => "recv ScriptHistory", Presented => "recv Presented", HistorySelection(_) => "recv Selection",
             HistoryTraversed(_) => "recv Traverse", HistoryFragment(_) => "recv Fragment",
             NavigationPending(..) => "recv NavigationPending", NavigationAdmitted(_) => "recv NavigationAdmitted",
@@ -188,6 +194,8 @@ pub(crate) enum Completion {
     Finished(Option<Outcome>),
     Timer(Option<Outcome>),
     Visibility,
+    BeforeUnload(Result<bool, String>),
+    BeforeUnloadHistory(Option<TraversalTarget>),
     Presented,
     HistorySelection(Option<TraversalTarget>),
     ScriptHistory(ScriptHistoryResult),
@@ -446,6 +454,11 @@ impl PageWorkers {
                     active_turn.store(ticket.sequence, Ordering::Release);
                 }
                 let turn = signal.for_turn(&interrupted_turn, ticket.sequence);
+                let turn = if let Command::BeforeUnload(_, request) = &command {
+                    turn.with_request(request)
+                } else {
+                    turn
+                };
                 if let Some(page) = live.as_mut().filter(|(epoch, _)| *epoch == ticket.origin.document)
                     .and_then(|(_, doc)| doc.scripting.as_mut()) {
                     // Visibility publishes its state before notifying listeners.
@@ -464,11 +477,12 @@ impl PageWorkers {
                 #[cfg(not(test))]
                 let observation = false;
                 let needs_presentation = !observation && valid_basis && !matches!(&command,
-                    Command::Resource(..) | Command::CollectRequests(_) | Command::SelectHistory(..) | Command::BeginNavigation(..) | Command::CancelNavigation(_));
+                    Command::Resource(..) | Command::CollectRequests(_) | Command::SelectHistory(..)
+                    | Command::ValidateBeforeUnloadHistory(..) | Command::BeginNavigation(..) | Command::CancelNavigation(_));
                 let result = if matches!(&command, Command::PasswordFill(_, fill, _) if Some(fill.basis()) != last_frame) {
                     Ok(Completion::PasswordFilled(Err("The sign-in page changed. Choose the saved password again.".into())))
                 } else if valid_basis {
-                    let execution = if matches!(&command, Command::PasswordFill(..) | Command::AdmitNavigation { .. } | Command::InstallNavigation(_)) {
+                    let execution = if matches!(&command, Command::BeforeUnload(..) | Command::PasswordFill(..) | Command::AdmitNavigation { .. } | Command::InstallNavigation(_)) {
                         &turn
                     } else { &signal };
                     run(&mut live, &mut admitted, ticket, execution, command, &mut bind, history.as_ref(), &mut input_state)
@@ -680,7 +694,8 @@ impl<C, P> PageWorker<C, P> {
                 *document_epoch
             }
             Command::FinishLoading(origin) | Command::Timer(origin) | Command::Visibility(origin, _) | Command::CollectRequests(origin)
-            | Command::Present(origin)
+            | Command::Present(origin) | Command::BeforeUnload(origin, _)
+            | Command::ValidateBeforeUnloadHistory(origin, _)
             | Command::NetworkResult(origin, _)
             | Command::DynamicScript { origin, .. } | Command::SelectHistory(origin, _)
             | Command::Background(Ticket { origin, .. }, _) | Command::Resource(origin, _) | Command::Media(origin, _)
@@ -938,6 +953,14 @@ fn run<C>(
             }
             Ok(Completion::Visibility)
         }
+        Command::BeforeUnload(_, preflight) => {
+            if signal.is_cancelled() {
+                return Ok(Completion::Retired);
+            }
+            let result = doc.scripting.as_mut().map_or(Ok(false), |page|
+                page.dispatch_beforeunload(&mut doc.document, &mut doc.forms));
+            Ok(if preflight.is_cancelled() { Completion::Retired } else { Completion::BeforeUnload(result) })
+        }
         Command::Present(_) => Ok(Completion::Presented),
         #[cfg(test)]
         Command::ObserveDocument(_, read) => {
@@ -967,6 +990,10 @@ fn run<C>(
             let history = history.ok_or("This page worker has no session history authority.")?;
             let target = history.select(origin, selection)?;
             Ok(Completion::HistorySelection(target))
+        }
+        Command::ValidateBeforeUnloadHistory(_, selection) => {
+            let history = history.ok_or("This page worker has no session history authority.")?;
+            Ok(Completion::BeforeUnloadHistory(history.select(origin, selection)?))
         }
         Command::TraverseSameDocument(_, selection, scroll) => {
             let history = history.ok_or("This page worker has no session history authority.")?;

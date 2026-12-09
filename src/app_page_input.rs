@@ -990,7 +990,7 @@ impl App {
         !self.native_input.pending.is_empty()
     }
     pub(super) fn pump_native_input(&mut self) -> bool {
-        if self.native_navigation_pending() { return false; }
+        if self.native_navigation_pending() || self.beforeunload.is_some() { return false; }
         let Some(request) = self.native_input.pending.pop_front() else {
             return false;
         };

@@ -495,15 +495,36 @@ pub(super) unsafe fn refresh_window(window: WindowId) {
             .ok_or("This window has no active tab.")?;
         let title = b.ui.title(&b.session, window)?;
         let colors = b.session.observe_tab(tab, |app| app.title_bar_colors())?;
-        let prompt = b
-            .session
-            .with_tab(tab, |app| app.take_resubmission_prompt())?;
-        Ok((tab, title, colors, prompt))
+        let (beforeunload, resubmission) = b.session.with_tab(tab, |app| {
+            let beforeunload = app.take_beforeunload_prompt();
+            let resubmission = if beforeunload.is_none() { app.take_resubmission_prompt() } else { None };
+            (beforeunload, resubmission)
+        })?;
+        Ok((tab, title, colors, beforeunload, resubmission))
     });
-    let Ok((tab, title, colors, prompt)) = data else {
+    let Ok((tab, title, colors, beforeunload, resubmission)) = data else {
         return;
     };
-    if let Some((token, address)) = prompt {
+    if let Some(token) = beforeunload {
+        let origin = InputOwner { window, tab, inspector: false };
+        retire_capture_for(route, Some(origin));
+        if !attached(route) {
+            return;
+        }
+        if !edit(|b| Ok(b.session.active(window)? == Some(tab))).unwrap_or(false) {
+            let _ = with_tab(origin, |app| app.confirm_beforeunload(token, false));
+            return;
+        }
+        let text = wide("Leave this page? Changes you made may not be saved.");
+        let caption = wide("ChezCat");
+        let accepted = MessageBoxW(route.hwnd as Handle, text.as_ptr(), caption.as_ptr(), 0x124) == 6;
+        if attached(route) {
+            let _ = with_tab(origin, |app| app.confirm_beforeunload(token, accepted));
+            refresh_window_without_prompt(window);
+        }
+        return;
+    }
+    if let Some((token, address)) = resubmission {
         let hwnd = route.hwnd as Handle;
         retire_capture_for(route, Some(InputOwner { window, tab, inspector: false }));
         if !attached(route) {

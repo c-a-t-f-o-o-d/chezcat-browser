@@ -65,6 +65,9 @@ pub(crate) mod page_worker;
 #[path = "app_document_visibility.rs"]
 mod document_visibility;
 use document_visibility::DocumentVisibility;
+#[path = "app_beforeunload.rs"]
+mod beforeunload;
+use beforeunload::{BeforeUnload, NavigationRequest};
 #[path = "app_native_page.rs"]
 mod native_page;
 #[path = "app_desktop_startup.rs"]
@@ -242,6 +245,8 @@ struct Pending {
 }
 struct Resubmission {
     token: u64,
+    history_revision: Option<u64>,
+    restore_stop: bool,
     location: Location,
     request: crate::http::Request,
     kind: NavigationKind,
@@ -371,6 +376,7 @@ pub struct App {
     committed_request: Option<u64>,
     observations: observations::Data,
     resubmission: Option<Resubmission>,
+    beforeunload: Option<BeforeUnload>,
     next_confirmation: u64,
 }
 
@@ -523,6 +529,7 @@ impl App {
             committed_request: None,
             observations: observations::Data::new(),
             resubmission: None,
+            beforeunload: None,
             next_confirmation: 0,
         }
     }
@@ -582,10 +589,12 @@ impl App {
     }
     pub fn open(&mut self, path: &Path) {
         self.invalidate_platform_requests();
-        self.cancel_pending();
         match navigation::explicit(path) {
             Ok(location) => self.navigate(location),
-            Err(e) => self.navigation_error(&path.to_string_lossy(), e),
+            Err(e) => {
+                self.cancel_provisional_navigation();
+                self.navigation_error(&path.to_string_lossy(), e);
+            }
         }
     }
     fn submit_address_bar(&mut self, input: &str) {
@@ -611,7 +620,6 @@ impl App {
     /// Command-line relative paths start in the process working directory,
     /// while address-bar paths start beside the current local document.
     pub fn open_argument(&mut self, address: &std::ffi::OsStr) {
-        self.cancel_pending();
         // Preserve literal '#'/'%' filename characters from the shell or a
         // file association. `explicit` rejects network/device paths before I/O.
         match navigation::explicit(Path::new(address)) {
@@ -620,9 +628,13 @@ impl App {
                 if let Some(text) = address.to_str() {
                     match navigation::address(text, &Location::home()) {
                         Ok(location) => self.navigate(location),
-                        Err(error) => self.navigation_error(text, error),
+                        Err(error) => {
+                            self.cancel_provisional_navigation();
+                            self.navigation_error(text, error);
+                        }
                     }
                 } else {
+                    self.cancel_provisional_navigation();
                     self.navigation_error(&address.to_string_lossy(), file_error);
                 }
             }
@@ -714,7 +726,7 @@ impl App {
         self.set_javascript_enabled(!self.scripts_enabled);
     }
     pub fn is_loading(&self) -> bool {
-        self.native_page_busy() || self.pending.is_some()
+        self.native_page_busy() || self.pending.is_some() || self.beforeunload.is_some()
             || self.embedded_video_loading()
             || self.dynamic_pending != 0
             || self.pending_stylesheets != 0
@@ -727,6 +739,8 @@ impl App {
                 .is_some_and(|page| page.has_host_tasks())
     }
     fn cancel_pending(&mut self) {
+        self.cancel_beforeunload();
+        self.retire_history_selection();
         self.retire_staged_navigation();
         self.password_offer = None;
         self.suspend_media();
@@ -735,6 +749,19 @@ impl App {
         }
         self.pending = None;
         self.resubmission = None;
+    }
+    fn cancel_provisional_navigation(&mut self) {
+        self.cancel_beforeunload();
+        self.retire_history_selection();
+        self.resubmission = None;
+        self.retire_staged_navigation();
+        if self.pending.as_ref().is_some_and(|pending| !pending.committed) {
+            if let Some(worker) = &self.worker {
+                worker.cancel();
+            }
+            self.pending = None;
+            self.password_offer = None;
+        }
     }
     pub fn stop_loading(&mut self) {
         let was_loading=self.is_loading();
@@ -797,6 +824,31 @@ impl App {
         form_policy: Option<crate::csp::PolicySet>,
         link_origin: Option<Option<crate::url::HttpUrl>>,
     ) {
+        self.start_checked_navigation(NavigationRequest {
+            location, kind, mode, request, form_policy, link_origin, local: false,
+        }, false);
+    }
+
+    fn start_local_navigation(&mut self, location: Location, kind: NavigationKind) {
+        self.start_checked_navigation(NavigationRequest {
+            location, kind, mode: crate::http::FetchMode::Normal, request: crate::http::Request::Get,
+            form_policy: None, link_origin: None, local: true,
+        }, false);
+    }
+
+    fn start_checked_request(&mut self, navigation: NavigationRequest) {
+        let NavigationRequest { location, kind, mode, request, form_policy, link_origin, local } = navigation;
+        if local {
+            if !matches!(kind, NavigationKind::Reload { .. }) {
+                self.cancel_pending();
+            }
+            match loader::local_with_options(&location, self.load_options()) {
+                Ok(loaded) => { self.finish_navigation(kind, loaded, false); }
+                Err(error) if matches!(kind, NavigationKind::Reload { .. } | NavigationKind::History(..)) => self.error(error),
+                Err(error) => self.navigation_error(&location.display(), error),
+            }
+            return;
+        }
         // Complete only an already-finished owned document before replacement
         if matches!(kind, NavigationKind::New | NavigationKind::History(..) | NavigationKind::Reload { .. }) {
             self.preempt_native_navigation();
@@ -1406,10 +1458,7 @@ impl App {
             }
             return;
         }
-        match loader::local_with_options(&self.location, self.load_options()) {
-            Ok(loaded) => {self.finish_navigation(kind, loaded, false);},
-            Err(e) => self.error(e),
-        }
+        self.start_local_navigation(self.location.clone(), kind);
     }
     fn save_scroll(&mut self) {
         let scroll = if self.view == View::Page {
@@ -1430,11 +1479,18 @@ impl App {
         kind: NavigationKind,
         mode: crate::http::FetchMode,
     ) {
-        self.cancel_pending();
+        let restore_stop = self.navigation_restores_stop() || self.history_traversal_restores_stop(kind);
+        self.cancel_provisional_navigation();
         self.address.set(&self.location.display());
-        self.next_confirmation = self.next_confirmation.wrapping_add(1);
+        let Some(token) = self.next_confirmation.checked_add(1) else {
+            self.error("Navigation confirmation identity exhausted.".into());
+            return;
+        };
+        self.next_confirmation = token;
         self.resubmission = Some(Resubmission {
-            token: self.next_confirmation,
+            token,
+            history_revision: self.inline_traversal_revision(kind),
+            restore_stop,
             location,
             request,
             kind,
@@ -1466,13 +1522,20 @@ impl App {
         }
         let question = self.resubmission.take().unwrap();
         if accepted {
-            self.start_network_request(
-                question.location,
-                question.kind,
-                question.mode,
-                question.request,
-            );
+            if question.history_revision != self.inline_traversal_revision(question.kind) {
+                self.apply_history_replacement();
+                self.address.set(&self.location.display());
+                self.status.clear();
+                return;
+            }
+            self.start_checked_navigation(NavigationRequest {
+                location: question.location, kind: question.kind, mode: question.mode, request: question.request,
+                form_policy: None, link_origin: None, local: false,
+            }, question.restore_stop);
         } else {
+            if question.restore_stop {
+                self.stop_native_page();
+            }
             self.status = "Form data was not resent.".into();
             self.failed = false;
         }
@@ -1515,21 +1578,6 @@ impl App {
             && location.path == self.location.path
             && location.root == self.location.root
             && (!self.current_request.is_post() || fragment_navigation);
-        let keep_images = same_document
-            && self
-                .pending
-                .as_ref()
-                .is_some_and(|pending| pending.committed);
-        if !keep_images {
-            self.cancel_pending();
-        } else if let Some(pending) = &mut self.pending {
-            pending.location = location.clone();
-            pending.scroll_target = if location.fragment.is_empty() {
-                None
-            } else {
-                Some(LoadingScroll::Fragment)
-            };
-        }
         if !same_document && (self.native_page.enabled() || location.url.is_some() || crate::media::is_local_media(&location)) {
             self.start_network_request_with_link_origin(
                 location,
@@ -1546,21 +1594,18 @@ impl App {
             return;
         }
         if !same_document {
-            match loader::local_with_options(&location, self.load_options()) {
-                Ok(loaded) => {
-                    self.finish_navigation(
-                        if replace {
-                            NavigationKind::ScriptReplace(None)
-                        } else {
-                            NavigationKind::New
-                        },
-                        loaded,
-                        false,
-                    );
-                }
-                Err(error) => self.navigation_error(&location.display(), error),
-            }
+            let kind = if replace { NavigationKind::ScriptReplace(None) } else { NavigationKind::New };
+            self.start_local_navigation(location, kind);
             return;
+        }
+        self.cancel_provisional_navigation();
+        if let Some(pending) = &mut self.pending {
+            pending.location = location.clone();
+            pending.scroll_target = if location.fragment.is_empty() {
+                None
+            } else {
+                Some(LoadingScroll::Fragment)
+            };
         }
         self.last_failed_navigation = None;
         if self.route_native_fragment(&location, replace) { return; }
@@ -1648,15 +1693,11 @@ impl App {
         };
         let same_document = target.is_same_document(self.script_epoch, &self.location);
         let index = target.index;
-        let keep_images = same_document
-            && self
-                .pending
-                .as_ref()
-                .is_some_and(|pending| pending.committed);
-        if !keep_images {
-            self.cancel_pending();
-        } else if let Some(pending) = &mut self.pending {
-            pending.location.clone_from(&target.location);
+        if same_document {
+            self.cancel_provisional_navigation();
+            if let Some(pending) = &mut self.pending {
+                pending.location.clone_from(&target.location);
+            }
         }
         if same_document {
             self.save_scroll();
@@ -1717,12 +1758,7 @@ impl App {
             }
             return;
         }
-        match loader::local_with_options(&location, self.load_options()) {
-            Ok(loaded) => {
-                self.finish_navigation(NavigationKind::History(index, scroll), loaded, false);
-            }
-            Err(e) => self.error(e),
-        }
+        self.start_local_navigation(location, NavigationKind::History(index, scroll));
     }
     fn follow(&mut self, href: &str) {
         self.apply_history_replacement();
