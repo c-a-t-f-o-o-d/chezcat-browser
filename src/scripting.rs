@@ -1462,6 +1462,13 @@ impl Page {
         if self.has_host_tasks() {
             return Some(Instant::now());
         }
+        self.next_queued_timer_deadline()
+    }
+
+    pub(crate) fn next_queued_timer_deadline(&self) -> Option<Instant> {
+        if !self.state.enabled {
+            return None;
+        }
         self.state
             .timers
             .deadline()

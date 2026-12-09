@@ -196,11 +196,12 @@ pub(crate) struct Event {
     pub(crate) ticket: Ticket,
     pub(crate) completion: Completion,
     pub(crate) presentation_error: Option<String>,
+    // The outer option distinguishes no scheduling observation from an empty queue.
+    pub(crate) timer_update: Option<Option<Instant>>,
 }
 
 pub(crate) struct Presentation<P> {
     pub(crate) ticket: Ticket,
-    pub(crate) next_timer: Option<Instant>,
     pub(crate) value: P,
 }
 
@@ -439,16 +440,22 @@ impl PageWorkers {
                 } else { Ok(Completion::Retired) };
                 let mut completion = result.unwrap_or_else(Completion::Failed);
                 let mut presentation_error = None;
+                let mut timer_update = None;
                 if needs_presentation && !turn.is_cancelled() {
                     if let Some((_, doc)) = live.as_mut().filter(|(epoch, _)| *epoch == ticket.origin.document) {
                         match present(doc, &turn, ticket.origin) {
                             Ok(value) if !turn.is_cancelled() => {
-                                let next_timer = doc.scripting.as_ref().and_then(Page::next_timer_deadline);
-                                let view = Presentation { ticket, next_timer, value };
+                                timer_update = Some(doc.scripting.as_ref().and_then(Page::next_timer_deadline));
+                                let view = Presentation { ticket, value };
                                 *outgoing.lock().unwrap() = Some(view);
                                 last_frame = Some(ticket);
                             }
-                            Err(error) if !turn.is_cancelled() => presentation_error = Some(error),
+                            Err(error) if !turn.is_cancelled() => {
+                                presentation_error = Some(error);
+                                // Host-change flags can require a successful projection
+                                // to clear. Only scheduled callbacks should wake here.
+                                timer_update = Some(doc.scripting.as_ref().and_then(Page::next_queued_timer_deadline));
+                            }
                             Err(_) => {}
                             Ok(_) => {}
                         }
@@ -458,9 +465,10 @@ impl PageWorkers {
                     completion = Completion::Retired;
                     presentation_error = None;
                 }
+                if turn.is_cancelled() { timer_update = None; }
                 // Admission reserves space for this exact event before sending a command.
                 active_turn.store(0, Ordering::Release);
-                if completed.send(Event { ticket, completion, presentation_error }).is_err() { break }
+                if completed.send(Event { ticket, completion, presentation_error, timer_update }).is_err() { break }
                 wake();
             }
         })?;
@@ -690,6 +698,7 @@ impl<C, P> PageWorker<C, P> {
                 if signal.is_cancelled() && !matches!(&event.completion, Completion::NavigationAdmitted) {
                     event.completion = Completion::Retired;
                     event.presentation_error = None;
+                    event.timer_update = None;
                 }
                 return Ok(Some(event));
             }

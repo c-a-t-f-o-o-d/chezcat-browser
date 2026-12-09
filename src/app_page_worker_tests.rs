@@ -170,7 +170,7 @@ fn page_worker_stamps_real_startup_timer_and_keyboard_completions_and_never_reta
     let snapshot = worker.take_presentation().unwrap();
     assert_eq!(snapshot.ticket, first);
     assert_eq!(snapshot.value, "Started");
-    assert!(snapshot.next_timer.is_some());
+    assert!(arrived.timer_update.flatten().is_some());
 
     let finished = submit(&mut worker, Command::FinishLoading(first.origin));
     let timer = submit(&mut worker, Command::Timer(first.origin));
@@ -196,6 +196,36 @@ fn page_worker_stamps_real_startup_timer_and_keyboard_completions_and_never_reta
     assert_eq!(refused(&mut worker, Command::FinishLoading(foreign)), Refusal::Stale);
     assert_eq!(next(&mut worker, &wake).ticket, replacement);
     assert_eq!(worker.take_presentation().unwrap().value, "Replacement");
+}
+
+#[test]
+fn timer_remains_scheduled_when_frame_projection_fails() {
+    let (_session, tab, _) = session_tabs();
+    let pool = PageWorkers::new(1).unwrap();
+    let (notify, wake) = channel();
+    let mut worker = pool.spawn(tab, 2, Arc::new(move || { let _ = notify.send(()); }),
+        |(), _, _| Ok(()), |doc, _| {
+            let title = &doc.document.title;
+            if title == "Original" {
+                return Err("Fixture refused frame projection".into());
+            }
+            Ok(title.clone())
+        }).unwrap();
+    let first = submit(&mut worker, install(11, "Original", Some(
+        "setTimeout(function(){document.title='Timer ran';},0);",
+    )));
+    let event = next(&mut worker, &wake);
+    assert_eq!(event.ticket, first);
+    assert!(event.presentation_error.is_some());
+    assert!(event.timer_update.flatten().is_some_and(|due| due <= Instant::now()));
+    assert!(worker.take_presentation().is_none());
+
+    let timer = submit(&mut worker, Command::Timer(first.origin));
+    let event = next(&mut worker, &wake);
+    assert_eq!(event.ticket, timer);
+    assert!(matches!(event.completion, Completion::Timer(Some(Outcome { errors: 0, .. }))));
+    assert_eq!(event.timer_update, Some(None));
+    assert_eq!(worker.take_presentation().unwrap().value, "Timer ran");
 }
 
 #[test]
