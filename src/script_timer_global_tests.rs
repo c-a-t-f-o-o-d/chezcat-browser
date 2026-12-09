@@ -610,7 +610,8 @@ var iframe=document.createElement('iframe');iframe.hidden=true;document.body.app
 var child=iframe.contentWindow;
 for(var receiver of [{},1,document,child]){
     for(var method of [setTimeout,setInterval,clearTimeout,clearInterval]){
-        try{method.call(receiver,value,value);}
+        var args=method===setTimeout||method===setInterval?[callback,value]:[value];
+        try{method.apply(receiver,args);}
         catch(e){if(e.name!=='TypeError'&&e.name!=='NotSupportedError')throw e;caught++;}
     }
 }
