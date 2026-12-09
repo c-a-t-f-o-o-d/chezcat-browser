@@ -1,6 +1,6 @@
 //! Synchronize displayed App metadata after already committed same-document history changes.
 use super::*;
-use super::page_worker::{Command, HistoryCommit, HistoryReturn, InitialFragmentCommit, Origin, Refusal, Ticket};
+use super::page_worker::{Command, FragmentFocusRequest, HistoryCommit, HistoryReturn, InitialFragmentCommit, Origin, Refusal, Ticket};
 use super::page_worker_history::Navigation;
 use super::session::TabId;
 use crate::session_history::{HistoryPresentation, Shared, Stack, Traversal, TraversalTarget, TraversalView};
@@ -21,13 +21,29 @@ pub(super) struct RemoteHistory {
     destination: Option<(Origin, usize, Traversal, bool)>,
     scroll_when_laid_out: Option<(u64, DeferredScroll)>,
     initial_fragment: Option<InitialFragment>,
+    fragment_focus: Option<FragmentFocus>,
 }
 
 enum DeferredScroll { Offset(i32), Fragment(String, Option<IndicatedPart>) }
 
+struct FragmentFocus {
+    origin: Origin,
+    location: Location,
+    entry_revision: u64,
+    node: usize,
+    interest: crate::javascript::ExecutionInterrupt,
+    stage: FocusStage,
+}
+
+enum FocusStage {
+    AwaitingScroll,
+    Ready { focusable: bool, previous_focus: Option<usize>, dom_generation: Option<u64> },
+    Submitted(Ticket),
+}
+
 enum InitialFragment {
     Waiting(Location),
-    Submitted { ticket: Ticket, name: String, interest: crate::javascript::ExecutionInterrupt },
+    Submitted { ticket: Ticket, location: Location, interest: crate::javascript::ExecutionInterrupt },
     Selected(String, IndicatedPart),
     Retired,
 }
@@ -64,7 +80,7 @@ impl App {
             .ok_or("The installed document does not own the current session entry.")?;
         let controls = state.traversal_view(current.document, None, None);
         let remote = RemoteHistory { tab, identity: state.identity(), origin: None, controls, action: None,
-            selection: None, destination: None, scroll_when_laid_out: None, initial_fragment: None };
+            selection: None, destination: None, scroll_when_laid_out: None, initial_fragment: None, fragment_focus: None };
         drop(state);
         let HistorySlot::Local(local) = std::mem::replace(&mut self.history, HistorySlot::Worker(remote)) else {
             unreachable!("local history was checked");
@@ -112,6 +128,7 @@ impl App {
         } else if remote.origin != Some(origin) && matches!(remote.initial_fragment, Some(InitialFragment::Submitted { .. })) {
             Self::retire_initial_fragment(remote);
         }
+        if remote.origin != Some(origin) { Self::retire_fragment_focus(remote); }
         remote.origin = Some(origin);
         true
     }
@@ -230,6 +247,7 @@ impl App {
         let HistorySlot::Worker(remote) = &mut self.history else { return false };
         if remote.action.is_some() { self.status = "A browser history action is pending.".into(); return true; }
         Self::retire_initial_fragment(remote);
+        Self::retire_fragment_focus(remote);
         remote.scroll_when_laid_out = None;
         remote.action = Some(HistoryAction::Fragment(remote.controls, location.clone(), replace, self.scroll));
         self.poll_native_history_input();
@@ -258,6 +276,7 @@ impl App {
     }
 
     pub(crate) fn accept_native_fragment(&mut self, origin: Origin, commit: HistoryCommit) {
+        let entry_revision = commit.controls.active_entry_revision();
         if let Some((target, part)) = self.accept_history_commit(origin, commit) {
             if let (Some(fragment), Ok(Some(selected))) = (&target.location.fragment, &part) {
                 if let Some(pending) = self.pending.as_mut().filter(|pending| pending.committed
@@ -265,6 +284,9 @@ impl App {
                 {
                     pending.scroll_target = Some(LoadingScroll::NamedFragment(fragment.clone(), Some(*selected)));
                 }
+            }
+            if let Ok(Some(IndicatedPart::Element(node))) = &part {
+                self.arm_native_fragment_focus(origin, &target.location, entry_revision, *node);
             }
             self.show_fragment(target.location.fragment, false, part);
         }
@@ -293,6 +315,7 @@ impl App {
             LoadingScroll::NamedFragment(name, part) => DeferredScroll::Fragment(name.clone(), *part),
             LoadingScroll::Offset(offset) => {
                 Self::retire_initial_fragment(remote);
+                Self::retire_fragment_focus(remote);
                 if has_frame {
                     remote.scroll_when_laid_out = None;
                     return false;
@@ -322,13 +345,13 @@ impl App {
             return true;
         }
         let location = location.clone();
-        let Some(name) = location.fragment.clone() else { return false; };
+        if location.fragment.is_none() { return false; }
         let interest = crate::javascript::ExecutionInterrupt::new();
-        let Ok(ticket) = self.try_native_page_command(Command::InitialFragment(origin, location, interest.clone())) else {
+        let Ok(ticket) = self.try_native_page_command(Command::InitialFragment(origin, location.clone(), interest.clone())) else {
             return false;
         };
         if let HistorySlot::Worker(remote) = &mut self.history {
-            remote.initial_fragment = Some(InitialFragment::Submitted { ticket, name, interest });
+            remote.initial_fragment = Some(InitialFragment::Submitted { ticket, location, interest });
         }
         true
     }
@@ -340,10 +363,11 @@ impl App {
         {
             return;
         }
-        let Some(InitialFragment::Submitted { name, .. }) = remote.initial_fragment.replace(InitialFragment::Retired) else {
+        let Some(InitialFragment::Submitted { location, .. }) = remote.initial_fragment.replace(InitialFragment::Retired) else {
             return;
         };
-        let Some(InitialFragmentCommit { target, history }) = result else { return; };
+        let Some(InitialFragmentCommit { target, history, selection_entry_revision }) = result else { return; };
+        let Some(name) = location.fragment.clone() else { return; };
         if !self.observe_worker_history(ticket.origin, history) { return; }
         match target {
             Ok(part) => {
@@ -351,11 +375,71 @@ impl App {
                     remote.initial_fragment = Some(InitialFragment::Selected(name.clone(), part));
                 }
                 if self.view == View::Page {
+                    if let IndicatedPart::Element(node) = part {
+                        self.arm_native_fragment_focus(ticket.origin, &location, selection_entry_revision, node);
+                    }
                     self.apply_loading_scroll(Some(LoadingScroll::NamedFragment(name, Some(part))));
                 }
             }
             Err(error) => self.error(error),
         }
+    }
+
+    fn arm_native_fragment_focus(&mut self, origin: Origin, location: &Location, entry_revision: u64, node: usize) {
+        if self.location != *location { return; }
+        let HistorySlot::Worker(remote) = &mut self.history else { return; };
+        if remote.origin != Some(origin) || remote.controls.active_entry_revision() != entry_revision { return; }
+        Self::retire_fragment_focus(remote);
+        remote.fragment_focus = Some(FragmentFocus {
+            origin, location: location.clone(), entry_revision, node,
+            interest: crate::javascript::ExecutionInterrupt::new(), stage: FocusStage::AwaitingScroll,
+        });
+    }
+
+    fn retire_fragment_focus(remote: &mut RemoteHistory) {
+        if let Some(focus) = remote.fragment_focus.take() { focus.interest.cancel(); }
+    }
+
+    pub(super) fn native_fragment_focus_pending(&self) -> bool {
+        matches!(&self.history, HistorySlot::Worker(remote) if remote.fragment_focus.is_some())
+    }
+
+    pub(super) fn pump_native_fragment_focus(&mut self, origin: Origin) -> bool {
+        let HistorySlot::Worker(remote) = &mut self.history else { return false; };
+        let Some(focus) = &remote.fragment_focus else { return false; };
+        if self.view != View::Page || self.location != focus.location || focus.origin != origin
+            || remote.controls.active_entry_revision() != focus.entry_revision
+        {
+            Self::retire_fragment_focus(remote);
+            return true;
+        }
+        let FocusStage::Ready { focusable, previous_focus, dom_generation } = focus.stage else { return false; };
+        let request = FragmentFocusRequest {
+            location: focus.location.clone(), entry_revision: focus.entry_revision,
+            node: focus.node, interest: focus.interest.clone(),
+            focusable, previous_focus, dom_generation,
+        };
+        let result = self.try_native_page_command(Command::FocusFragment(origin, request));
+        let HistorySlot::Worker(remote) = &mut self.history else { return false; };
+        match result {
+            Ok(ticket) => {
+                if let Some(focus) = &mut remote.fragment_focus { focus.stage = FocusStage::Submitted(ticket); }
+                true
+            }
+            Err((Refusal::Busy, _)) => false,
+            Err(_) => { Self::retire_fragment_focus(remote); true }
+        }
+    }
+
+    pub(super) fn complete_native_fragment_focus(&mut self, ticket: Ticket) -> bool {
+        let HistorySlot::Worker(remote) = &mut self.history else { return false; };
+        if remote.fragment_focus.as_ref().is_some_and(|focus| {
+            matches!(focus.stage, FocusStage::Submitted(expected) if expected == ticket)
+        }) {
+            Self::retire_fragment_focus(remote);
+            return true;
+        }
+        false
     }
 
     pub(super) fn native_scroll_fragment(&self) -> Option<(&str, Option<IndicatedPart>)> {
@@ -368,6 +452,7 @@ impl App {
         if let HistorySlot::Worker(remote) = &mut self.history {
             remote.scroll_when_laid_out = None;
             Self::retire_initial_fragment(remote);
+            Self::retire_fragment_focus(remote);
         }
     }
 
@@ -381,6 +466,12 @@ impl App {
         if self.view != View::Page || self.native_page_stopped() { return false; }
         let Some(frame) = self.native_page_frame() else { return false };
         let rendered_scroll = frame.scroll;
+        let dom_generation = frame.dom_generation;
+        let previous_focus = frame.native_focus;
+        let focusable = frame.fragment_scroll.as_ref().and_then(|(_, part, _)| match part {
+            Some(IndicatedPart::Element(node)) => Some((*node, frame.viewport.controls.iter().any(|rect| rect.node == *node))),
+            _ => None,
+        });
         let targeted = frame.fragment_scroll.as_ref().and_then(|(fragment, part, result)|
             (self.native_scroll_fragment() == Some((fragment.as_str(), *part))).then_some(*result));
         let HistorySlot::Worker(remote) = &mut self.history else { return false };
@@ -400,6 +491,13 @@ impl App {
                 let Some(result) = targeted else { return false };
                 let fragment = fragment.clone();
                 remote.scroll_when_laid_out = None;
+                if let Some((node, focusable)) = focusable {
+                    if let Some(focus) = &mut remote.fragment_focus {
+                        if focus.node == node && matches!(focus.stage, FocusStage::AwaitingScroll) {
+                            focus.stage = FocusStage::Ready { focusable, previous_focus, dom_generation };
+                        }
+                    }
+                }
                 self.apply_fragment_scroll(&fragment, result);
                 if self.scroll != rendered_scroll { return true; }
                 self.request_native_presentation();
@@ -965,6 +1063,86 @@ document.addEventListener('beforematch',function(e){
           document.title='Traversal target verified';
         "#);
         settle(&mut app, &wake, |app| app.document.title == "Traversal target verified");
+    }
+
+    #[test]
+    fn native_fragment_focus_follows_scroll_and_tab_starts_at_an_unfocusable_anchor() {
+        let (tab, _) = tabs();
+        let mut app = App::new();
+        let (send, wake) = channel();
+        app.set_load_wake(Arc::new(move || { let _ = send.send(()); }));
+        app.attach_native_page_owner(tab, page_worker::PageWorkers::new(1).unwrap());
+        let base = navigation::address("https://history.test/fragment-focus", &Location::home()).unwrap();
+        let raw = "<!doctype html><title>Focus sequence</title><button id=earlier>Earlier</button>
+            <div style='height:1400px'></div><h2 id=anchor>Anchor</h2><button id=later>Later</button>
+            <button id=direct>Direct</button><button id=detached hidden=until-found>Detached</button>
+            <button id=hidePrior hidden=until-found>Hide prior focus</button><div style='height:1200px'></div>";
+        let mut loaded = loader::local_with_options(&Location::home(), app.load_options()).unwrap();
+        loaded.location = base.clone();
+        loaded.base = base.clone();
+        loaded.base_is_document_url = true;
+        loaded.document = html::parse_loaded_document_with_scripting(raw, true, &|| Ok(())).unwrap();
+        loaded.raw = raw.into();
+        loaded.scripts = vec![loader::Script {
+            node: 0,
+            label: "fragment focus order".into(),
+            source: r#"
+var focus=document.getElementById('direct');
+var focusCount=0;
+focus.addEventListener('focus',function(e) {
+  if(e.isTrusted && document.documentElement.scrollTop>1200) focusCount++;
+});
+window.addEventListener('hashchange',function() {
+  var active=document.activeElement;
+  document.title='Settled '+(active===document.body?'body':active.id)+' '+focusCount+(location.hash==='#detached'?' detached':'');
+});
+document.getElementById('later').addEventListener('focus',function(){document.title='Tab found later';});
+document.getElementById('earlier').addEventListener('focus',function(){document.title='Tab found earlier';});
+var detached=document.getElementById('detached');
+detached.addEventListener('beforematch',function(){detached.parentNode.removeChild(detached);});
+document.getElementById('hidePrior').addEventListener('beforematch',function(){
+  focus.setAttribute('style','display:none');
+  history.scrollRestoration='manual';
+});
+"#.into(),
+        }];
+        assert!(app.finish_navigation(NavigationKind::New, loaded, false));
+        settle(&mut app, &wake, |app| app.location == base);
+        let owner = app.native_page_origin().unwrap();
+        let settle_timers = |app: &mut App, expected: &str| {
+            let deadline = Instant::now() + Duration::from_secs(12);
+            while app.document.title != expected || app.native_page_busy() {
+                let progressed = app.poll_native_page() | app.poll_script_timer();
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                assert!(!remaining.is_zero(), "Expected {expected:?}, got {:?}", app.document.title);
+                if !progressed && (app.document.title != expected || app.native_page_busy()) {
+                    wake.recv_timeout(remaining)
+                        .unwrap_or_else(|error| panic!("Expected {expected:?}, got {:?}: {error}", app.document.title));
+                }
+            }
+        };
+        app.navigate_location(navigation::resolve("#direct", &base).unwrap(), true);
+        settle_timers(&mut app, "Settled direct 1");
+        assert!(!app.native_fragment_focus_pending());
+
+        for (count, shift) in [(1, false), (2, true)] {
+            app.navigate_location(navigation::resolve("#anchor", &base).unwrap(), true);
+            settle_timers(&mut app, &format!("Settled body {count}"));
+            app.key_event(crate::scripting::KeyboardInput {
+                down: true, key: "Tab".into(), code: "Tab".into(), key_code: 0x09, shift,
+                ..Default::default()
+            });
+            let expected = if shift { "Tab found earlier" } else { "Tab found later" };
+            settle(&mut app, &wake, |app| app.document.title == expected);
+            app.navigate_location(navigation::resolve("#direct", &base).unwrap(), true);
+            settle_timers(&mut app, &format!("Settled direct {}", count + 1));
+        }
+        app.navigate_location(navigation::resolve("#detached", &base).unwrap(), true);
+        settle_timers(&mut app, "Settled direct 3 detached");
+        assert!(!app.native_fragment_focus_pending());
+        app.navigate_location(navigation::resolve("#hidePrior", &base).unwrap(), true);
+        settle_timers(&mut app, "Settled hidePrior 3");
+        assert_eq!(app.native_page_origin(), Some(owner));
     }
 
     #[test]

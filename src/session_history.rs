@@ -199,6 +199,9 @@ pub(crate) struct Stack {
     payload: usize,
     limit: usize,
     revision: u64,
+    // The last structural revision that selected or rewrote the active slot.
+    // Scroll updates still invalidate prepared operations through `revision`.
+    active_entry_revision: u64,
 }
 
 /// Per-tab chrome state. POST bytes, script state and locations stay in the stack.
@@ -207,6 +210,7 @@ pub(crate) struct TraversalView {
     scroll_restoration: ScrollRestoration,
     document: u64,
     revision: u64,
+    active_entry_revision: u64,
     pending: Option<u64>,
     index: usize,
     len: usize,
@@ -272,6 +276,7 @@ impl TraversalView {
     #[cfg(test)]
     pub(crate) fn len(self) -> usize { self.len }
     pub(crate) fn revision(self) -> u64 { self.revision }
+    pub(crate) fn active_entry_revision(self) -> u64 { self.active_entry_revision }
     pub(crate) fn index(self) -> usize { self.index }
     pub(crate) fn scroll_restoration(self) -> ScrollRestoration {
         self.scroll_restoration
@@ -327,6 +332,7 @@ impl Stack {
             payload: 0,
             limit,
             revision: 0,
+            active_entry_revision: 0,
         }
     }
     pub(crate) fn len(&self) -> usize {
@@ -393,6 +399,7 @@ impl Stack {
             scroll_restoration: self.current().map(|entry| entry.scroll_restoration).unwrap_or_default(),
             document,
             revision: self.revision,
+            active_entry_revision: self.active_entry_revision,
             pending,
             index: pending_index.unwrap_or(self.index),
             len: self.len(),
@@ -534,6 +541,7 @@ impl Stack {
         self.index = change.index;
         self.payload = change.payload;
         self.revision = change.next_revision;
+        self.active_entry_revision = self.revision;
         Ok(())
     }
     pub(crate) fn shared(entry: Entry) -> Result<Shared, String> {
@@ -606,6 +614,7 @@ impl Stack {
             .checked_add(1)
             .ok_or("Session revision identity exhausted.")?;
         if let Some(scroll) = leaving { self.entries[self.index].scroll = scroll; }
+        if self.index != index { self.active_entry_revision = next; }
         self.index = index;
         self.revision = next;
         Ok(())
@@ -650,6 +659,12 @@ mod tests {
         let changed = history.traversal_view(7, None, None);
         assert!(back.resolve(changed).is_none());
         assert_eq!(changed.select(-1).unwrap().resolve(changed), Some(1));
+        assert!(changed.active_entry_revision() > shown.active_entry_revision());
+        history.traverse(1).unwrap();
+        let visited = history.traversal_view(7, None, None);
+        assert!(visited.active_entry_revision() > changed.active_entry_revision());
+        history.traverse(2).unwrap();
+        assert!(history.traversal_view(7, None, None).active_entry_revision() > visited.active_entry_revision());
     }
 
     #[test]
@@ -773,7 +788,9 @@ mod tests {
         assert_eq!(stack.entries.capacity(), 6);
         assert_eq!(stack.storage_bytes(), total);
         let stale = stack.prepare(entry(5), true).unwrap();
+        let active_entry = stack.traversal_view(7, None, None).active_entry_revision();
         stack.set_scroll(123).unwrap();
+        assert_eq!(stack.traversal_view(7, None, None).active_entry_revision(), active_entry);
         assert!(stack.commit(stale).is_err());
         assert_eq!(stack.current().unwrap().scroll, 123);
         let stale = stack.prepare(entry(5), true).unwrap();

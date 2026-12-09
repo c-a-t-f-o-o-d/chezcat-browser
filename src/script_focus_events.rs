@@ -12,6 +12,7 @@ impl Page {
     ) -> Outcome {
         let before = self.state.errors;
         self.state.dom.native_focus_removed=false;
+        doc.fragment_focus_start.set(None);
         if doc.native_focus.get()!=next{doc.native_focus.set(next);self.state.layout_changed();}
         if previous == next || !self.state.enabled || !doc.scripting_enabled {
             return Outcome::default();

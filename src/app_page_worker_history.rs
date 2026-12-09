@@ -63,8 +63,10 @@ impl WorkerHistory {
         Some(view)
     }
 
-    pub(super) fn matches_active_location(&self, origin: Origin, location: &crate::navigation::Location) -> bool {
-        self.0.shared.borrow().current().is_some_and(|entry| entry.document == origin.document && &entry.location == location)
+    pub(super) fn active_entry_revision(&self, origin: Origin, location: &Location) -> Option<u64> {
+        let stack = self.0.shared.borrow();
+        stack.current().filter(|entry| entry.document == origin.document && &entry.location == location)
+            .map(|_| self.controls(&stack, origin).active_entry_revision())
     }
 
     pub(super) fn scroll_after_popstate(&self, target: &TraversalTarget) -> Option<i32> {

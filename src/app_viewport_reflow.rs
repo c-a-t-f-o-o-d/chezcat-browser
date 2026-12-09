@@ -96,6 +96,7 @@ impl Capture {
             kind: src.kind, mode: src.mode, stylesheet_limits: src.stylesheet_limits,
             media_environment: src.media_environment, native_focus: Default::default(), native_hover: Default::default(),
             fragment_target: Default::default(),
+            fragment_focus_start: Default::default(),
             title: copy_string(&src.title, &mut storage)?, content_type: copy_string(&src.content_type, &mut storage)?,
             encoding: src.encoding, nodes, scripting_enabled: src.scripting_enabled,
             nonce_unsafe_nodes: copy_set(&src.nonce_unsafe_nodes, &mut storage)?,

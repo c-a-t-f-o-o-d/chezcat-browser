@@ -539,6 +539,7 @@ pub(crate) struct NativePageFrame {
     pub(crate) revision: u64,
     pub(crate) dom_generation: Option<u64>,
     pub(super) input_focus: super::page_input::FocusOrder,
+    pub(super) native_focus: Option<usize>,
     pub(super) input_control:Option<usize>,
     pub(super) hand_controls: HashSet<usize>,
     pub(super) picker: Option<super::page_input::Picker>,
@@ -870,6 +871,7 @@ impl ViewportRequest {
             document_epoch: self.epoch,
             revision: self.revision,
             input_focus: super::page_input::FocusOrder::capture(&page.forms,&viewport),
+            native_focus: page.document.native_focus.get(),
             input_control:page.document.native_focus.get().filter(|n|viewport.controls.iter().any(|r|r.node==*n)),
             hand_controls: viewport.controls.iter().filter_map(|rect| page.forms.controls.get(&rect.node)
                 .filter(|control| super::native_hover::control_wants_hand(control)).map(|_| rect.node)).collect(),

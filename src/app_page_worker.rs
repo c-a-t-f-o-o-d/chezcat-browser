@@ -55,6 +55,7 @@ pub(crate) enum Command<C> {
     TraverseSameDocument(Origin, Traversal, i32),
     Fragment(Origin, TraversalView, crate::navigation::Location, bool, i32),
     InitialFragment(Origin, crate::navigation::Location, ExecutionInterrupt),
+    FocusFragment(Origin, FragmentFocusRequest),
     BeginNavigation(Origin, u64, Navigation),
     CancelNavigation(PendingNavigation),
     AdmitNavigation {
@@ -94,6 +95,16 @@ pub(crate) enum Command<C> {
     ObserveDocument(Origin, Box<dyn FnOnce(&PageDocument) + Send>),
 }
 
+pub(crate) struct FragmentFocusRequest {
+    pub(super) location: crate::navigation::Location,
+    pub(super) entry_revision: u64,
+    pub(super) node: usize,
+    pub(super) focusable: bool,
+    pub(super) previous_focus: Option<usize>,
+    pub(super) dom_generation: Option<u64>,
+    pub(super) interest: ExecutionInterrupt,
+}
+
 pub(crate) enum InspectorCommand { Evaluate(String), Clear }
 
 #[cfg(test)]
@@ -107,6 +118,7 @@ impl<C> Command<C> {
             ValidateBeforeUnloadHistory(..) => "send ValidateBeforeUnloadHistory",
             ScriptHistory(..) => "send ScriptHistory", SelectHistory(..) => "send SelectHistory", TraverseSameDocument(..) => "send Traverse",
             Fragment(..) => "send Fragment", InitialFragment(..) => "send InitialFragment",
+            FocusFragment(..) => "send FocusFragment",
             BeginNavigation(..) => "send BeginNavigation",
             CancelNavigation(_) => "send CancelNavigation", AdmitNavigation { .. } => "send AdmitNavigation",
             StartAdmitted { .. } => "send StartAdmitted", InstallNavigation(_) => "send InstallNavigation",
@@ -130,7 +142,7 @@ impl Completion {
             BeforeUnloadHistory(_) => "recv BeforeUnloadHistory",
             ScriptHistory(_) => "recv ScriptHistory", Presented { .. } => "recv Presented", HistorySelection(_) => "recv Selection",
             HistoryTraversed(_) => "recv Traverse", HistoryFragment(_) => "recv Fragment",
-            InitialFragment(_) => "recv InitialFragment",
+            InitialFragment(_) => "recv InitialFragment", FocusedFragment(_) => "recv FocusFragment",
             NavigationPending(..) => "recv NavigationPending", NavigationAdmitted(_) => "recv NavigationAdmitted",
             NavigationCancelled(..) => "recv NavigationCancelled", NavigationRejected(_) => "recv NavigationRejected",
             Requests(..) => "recv Requests", Resource(_) => "recv Resource", Media(_) => "recv Media",
@@ -190,6 +202,7 @@ pub(crate) struct HistoryCommit {
 pub(crate) struct InitialFragmentCommit {
     pub(crate) target: Result<IndicatedPart, String>,
     pub(crate) history: HistoryPresentation,
+    pub(crate) selection_entry_revision: u64,
 }
 
 #[derive(Debug)]
@@ -214,6 +227,7 @@ pub(crate) enum Completion {
     HistoryTraversed(Option<HistoryCommit>),
     HistoryFragment(Option<HistoryCommit>),
     InitialFragment(Option<InitialFragmentCommit>),
+    FocusedFragment(bool),
     NavigationPending(PendingNavigation, TraversalView),
     NavigationAdmitted(Option<crate::session_history::ScrollRestoration>),
     NavigationCancelled(bool, Option<TraversalView>),
@@ -466,7 +480,7 @@ impl PageWorkers {
                 // A provisional navigation may fail. It cannot interrupt
                 // author notification after visibility or a fragment commits.
                 let committed_event = matches!(&command,
-                    Command::Visibility(..) | Command::Fragment(..) | Command::InitialFragment(..));
+                    Command::Visibility(..) | Command::Fragment(..) | Command::InitialFragment(..) | Command::FocusFragment(..));
                 if !committed_event {
                     active_turn.store(ticket.sequence, Ordering::Release);
                 }
@@ -743,7 +757,7 @@ impl<C, P> PageWorker<C, P> {
             | Command::DynamicScript { origin, .. } | Command::SelectHistory(origin, _)
             | Command::Background(Ticket { origin, .. }, _) | Command::Resource(origin, _) | Command::Media(origin, _)
             | Command::ScriptHistory(origin, _, _) | Command::TraverseSameDocument(origin, _, _)
-            | Command::Fragment(origin, ..) | Command::InitialFragment(origin, ..)
+            | Command::Fragment(origin, ..) | Command::InitialFragment(origin, ..) | Command::FocusFragment(origin, ..)
             | Command::BeginNavigation(origin, _, _) | Command::CancelNavigation(PendingNavigation { origin, .. })
             | Command::Keyboard(origin, _) | Command::Inspector(origin, _) | Command::NativeInput(origin, _) | Command::PasswordFill(origin, _, _)
             | Command::Resume(origin) | Command::ResumeCommitted(origin) => {
@@ -876,6 +890,7 @@ fn commit_history_location(
             if let Some(scroll) = target.restored_scroll { page.set_geometry_scroll(scroll); }
         }
     }
+    doc.document.fragment_focus_start.set(None);
     let fragment = target.location.fragment.as_deref();
     let fragment_target = if fragment_navigation {
         reveal_fragment(doc, fragment, signal).map(Some)
@@ -1072,16 +1087,45 @@ fn run<C>(
                 commit_history_location(doc, history, origin, target, controls, changed, true, signal)
             })))
         }
+        Command::FocusFragment(_, request) => {
+            let history = history.ok_or("This page worker has no session history authority.")?;
+            if signal.is_cancelled() || request.interest.is_cancelled()
+                || history.active_entry_revision(origin, &request.location) != Some(request.entry_revision)
+                || doc.document.fragment_target.get() != Some(request.node)
+                || doc.document.native_focus.get() != request.previous_focus
+                || doc.scripting.as_ref().and_then(Page::dom_commit_generation) != request.dom_generation
+            {
+                return Ok(Completion::FocusedFragment(false));
+            }
+            if !doc.document.connected_fragment_element(request.node, || {
+                check_fragment_interest(signal)?;
+                check_fragment_interest(&request.interest)
+            }).unwrap_or(false) || signal.is_cancelled() || request.interest.is_cancelled() {
+                return Ok(Completion::FocusedFragment(false));
+            }
+            let previous = doc.document.native_focus.get();
+            let next = (request.focusable && doc.forms.controls.get(&request.node).is_some_and(|control| control.focusable()))
+                .then_some(request.node);
+            if let Some(page) = &mut doc.scripting {
+                page.begin_job();
+                page.focus_transition(&mut doc.document, &mut doc.forms, previous, next);
+            } else {
+                doc.document.native_focus.set(next);
+            }
+            doc.document.fragment_focus_start.set(Some(request.node));
+            Ok(Completion::FocusedFragment(true))
+        }
         Command::InitialFragment(_, location, interest) => {
             // Explicit scrolling can withdraw a queued initial attempt. Once
             // admitted, only document Stop can interrupt the event itself.
             let history = history.ok_or("This page worker has no session history authority.")?;
             let Some(fragment) = location.fragment.as_deref() else { return Ok(Completion::InitialFragment(None)); };
-            if interest.is_cancelled() || !history.matches_active_location(origin, &location) {
+            if interest.is_cancelled() { return Ok(Completion::InitialFragment(None)); }
+            let Some(selection_entry_revision) = history.active_entry_revision(origin, &location) else {
                 return Ok(Completion::InitialFragment(None));
-            }
+            };
             let target = reveal_fragment(doc, Some(fragment), signal);
-            let commit = history.presentation(origin).map(|history| InitialFragmentCommit { target, history });
+            let commit = history.presentation(origin).map(|history| InitialFragmentCommit { target, history, selection_entry_revision });
             Ok(Completion::InitialFragment(commit))
         }
         Command::BeginNavigation(_, request, action) => {

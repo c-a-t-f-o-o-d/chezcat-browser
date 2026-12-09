@@ -878,7 +878,7 @@ fn initial_fragment_withdrawal_prevents_queued_author_work() {
     ).unwrap();
     let installed = submit(&mut worker, Command::Install { document_epoch: 9, document: Box::new(document),
         sources: vec![Script { node: 0, label: "queued fragment".into(),
-            source: "document.addEventListener('beforematch',function(){document.title+=' revealed';});".into() }],
+            source: "document.addEventListener('beforematch',function(){history.scrollRestoration='manual';document.title+=' revealed';});".into() }],
         policy: PolicySet::default(), context: history_event_context(&start, 9) });
     assert!(matches!(worker.try_submit(Command::InitialFragment(
         installed.origin, start.clone(), ExecutionInterrupt::new(),
@@ -914,11 +914,47 @@ fn initial_fragment_withdrawal_prevents_queued_author_work() {
     assert!(matches!(next(&mut worker, &wake).completion, Completion::InitialFragment(None)));
     assert_eq!(worker.take_presentation().unwrap().value.page, "ready");
     replace(&mut worker, "target");
-    submit(&mut worker, Command::InitialFragment(installed.origin, start, ExecutionInterrupt::new()));
-    assert!(matches!(next(&mut worker, &wake).completion, Completion::InitialFragment(Some(
-        InitialFragmentCommit { target: Ok(IndicatedPart::Element(_)), .. },
-    ))));
+    submit(&mut worker, Command::InitialFragment(installed.origin, start.clone(), ExecutionInterrupt::new()));
+    let Completion::InitialFragment(Some(InitialFragmentCommit { target: Ok(IndicatedPart::Element(node)), history, selection_entry_revision: revision })) =
+        next(&mut worker, &wake).completion else { panic!("Expected selected fragment") };
     assert_eq!(worker.take_presentation().unwrap().value.page, "ready revealed");
+    assert!(history.controls.revision() > revision);
+    assert_eq!(history.controls.active_entry_revision(), revision);
+
+    let (entered, observing) = channel();
+    let (release, observation_release) = channel();
+    let observed = submit(&mut worker, Command::ObserveDocument(installed.origin, Box::new(move |doc| {
+        entered.send(doc.scripting.as_ref().and_then(Page::dom_commit_generation)).unwrap();
+        observation_release.recv_timeout(WATCHDOG).unwrap();
+    })));
+    let dom_generation = observing.recv_timeout(WATCHDOG).unwrap();
+    let request = |interest, previous_focus, entry_revision| Command::FocusFragment(installed.origin, FragmentFocusRequest {
+        location: start.clone(), entry_revision, node, interest, previous_focus, dom_generation, focusable: false,
+    });
+    let interest = ExecutionInterrupt::new();
+    let cancelled = submit(&mut worker, request(interest.clone(), None, revision));
+    interest.cancel();
+    release.send(()).unwrap();
+    assert_eq!(next(&mut worker, &wake).ticket, observed);
+    let result = next(&mut worker, &wake);
+    assert_eq!(result.ticket, cancelled);
+    assert!(matches!(result.completion, Completion::FocusedFragment(false)));
+
+    submit(&mut worker, request(ExecutionInterrupt::new(), Some(node), revision));
+    assert!(matches!(next(&mut worker, &wake).completion, Completion::FocusedFragment(false)));
+    submit(&mut worker, request(ExecutionInterrupt::new(), None, revision));
+    assert!(matches!(next(&mut worker, &wake).completion, Completion::FocusedFragment(true)));
+    submit(&mut worker, Command::Inspector(installed.origin, InspectorCommand::Evaluate(
+        "history.pushState(1,'','#target');".into(),
+    )));
+    assert!(matches!(next(&mut worker, &wake).completion, Completion::Inspector { evaluated: true, .. }));
+    let history = worker.take_presentation().unwrap().value.history.unwrap();
+    assert!(history.controls.active_entry_revision() > revision);
+    let mut current = start.clone();
+    assert!(history.update_location(&mut current));
+    assert_eq!(current, start);
+    submit(&mut worker, request(ExecutionInterrupt::new(), None, revision));
+    assert!(matches!(next(&mut worker, &wake).completion, Completion::FocusedFragment(false)));
 }
 
 #[test]

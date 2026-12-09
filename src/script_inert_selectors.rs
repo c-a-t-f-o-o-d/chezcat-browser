@@ -322,6 +322,7 @@ impl Bridge<'_> {
             native_focus: crate::html::NativeNode::default(),
             native_hover: crate::html::NativeNode::default(),
             fragment_target: crate::html::NativeNode::default(),
+            fragment_focus_start: crate::html::NativeNode::default(),
         };
         let found = crate::css::query_scoped_with_topology(
             &document,
