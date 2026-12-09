@@ -297,6 +297,143 @@ nativeForwarded.catch(record);
     }
 
     #[test]
+    fn main_window_rejection_notifications_use_the_derived_rejection_source() {
+        use crate::javascript::ClassicErrorVisibility::{DiagnosticOnly, Report};
+        let (mut doc, mut forms, mut page, _) = make_page("<p></p>", &[]);
+        run_classified_promise_script(&mut page, &mut doc, &mut forms, r#"
+var rejectOutside, outsideReason = new Error('unclassified');
+var outside = new Promise(function(resolve, reject) { rejectOutside = reject; });
+function outsideThrow() { throw outsideReason; }
+"#, DiagnosticOnly);
+        run_classified_promise_script(&mut page, &mut doc, &mut forms, r#"
+var original = new Error('classified'), seen = '';
+window.addEventListener('unhandledrejection', function(event) {
+    if (event.reason !== original || !event.isTrusted) throw 'rejection gained or lost source authority';
+    if (event.promise === callback) seen += 'C';
+    else if (event.promise === forwarded) seen += 'F';
+    else if (event.promise === awaited) seen += 'A';
+    else if (event.promise === thenable) seen += 'T';
+    else throw 'unexpected Promise identity';
+    event.preventDefault();
+    document.title = seen;
+});
+var callback = Promise.resolve().then(function() { throw original; });
+var forwarded = Promise.reject(original).then().finally(function() {});
+var awaited = (async function() { await Promise.reject(original); })();
+var thenable = Promise.resolve({then: function() { throw original; }});
+var classifiedConsumer = (async function() { await outside; })();
+var unclassifiedCallback = Promise.resolve().then(outsideThrow);
+var unclassifiedDefault = outside.then();
+"#, Report);
+        run_classified_promise_script(&mut page, &mut doc, &mut forms, "rejectOutside(outsideReason);", DiagnosticOnly);
+        assert!(page.next_queued_timer_deadline().is_some());
+        for _ in 0..4 {
+            if page.next_queued_timer_deadline().is_none() {
+                break;
+            }
+            let outcome = poll_next_promise_task(&mut page, &mut doc, &mut forms);
+            assert_eq!(outcome.errors, 0, "{}", page.report());
+        }
+        let mut observed: Vec<_> = doc.title.chars().collect();
+        observed.sort_unstable();
+        assert_eq!(observed, ['A', 'C', 'F', 'T'], "{}", page.report());
+        assert!(page.next_queued_timer_deadline().is_none());
+    }
+
+    #[test]
+    fn promise_any_rejection_uses_the_most_restrictive_input_source() {
+        use crate::javascript::ClassicErrorVisibility::{DiagnosticOnly, Muted, Report};
+        let (mut doc, mut forms, mut page, _) = make_page("<p></p>", &[]);
+        run_classified_promise_script(&mut page, &mut doc, &mut forms, r#"
+var mutedReason = new Error('muted');
+var muted = Promise.reject(mutedReason);
+"#, Muted);
+        run_classified_promise_script(&mut page, &mut doc, &mut forms, r#"
+var unknownReason = new Error('unknown');
+var unknown = Promise.reject(unknownReason);
+"#, DiagnosticOnly);
+        run_classified_promise_script(&mut page, &mut doc, &mut forms, r#"
+var lastReject, visible = new Error('visible');
+var last = new Promise(function(resolve, reject) { lastReject = reject; });
+var mixed = Promise.any([muted, unknown, last]);
+window.addEventListener('unhandledrejection', function(event) {
+    if (event.promise !== classified || event.reason.name !== 'AggregateError'
+        || event.reason.errors[0] !== visible || event.reason.errors[1] !== visible)
+        throw 'aggregate source or reasons';
+    event.preventDefault();
+    document.title = 'visible';
+});
+lastReject(visible);
+"#, Report);
+        assert!(page.next_queued_timer_deadline().is_none());
+        run_classified_promise_script(&mut page, &mut doc, &mut forms, r#"
+mixed.catch(function(error) {
+    if (error.name === 'AggregateError' && error.errors[0] === mutedReason
+        && error.errors[1] === unknownReason && error.errors[2] === visible)
+        document.title = 'originals';
+});
+var classified = Promise.any([Promise.reject(visible), Promise.reject(visible)]);
+"#, Report);
+        assert_eq!(doc.title, "originals", "{}", page.report());
+        let outcome = poll_next_promise_task(&mut page, &mut doc, &mut forms);
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "visible", "{}", page.report());
+        assert!(page.next_queued_timer_deadline().is_none());
+    }
+
+    #[test]
+    fn native_thenable_resolution_retains_the_initiating_source_restriction() {
+        use crate::javascript::ClassicErrorVisibility::{DiagnosticOnly, Muted, Report};
+        let (mut doc, mut forms, mut page, _) = make_page("<p></p>", &[]);
+        run_classified_promise_script(&mut page, &mut doc, &mut forms, r#"
+var original = new Error('from a trusted helper'), delayedReject, nativeReject;
+var throwing = {then: function() { throw original; }};
+var delayed = {then: function(resolve, reject) { delayedReject = reject; }};
+var pending = new Promise(function(resolve, reject) { nativeReject = reject; });
+window.addEventListener('unhandledrejection', function(event) {
+    if (event.promise !== positive || event.reason !== original) throw 'assimilation source';
+    event.preventDefault();
+    document.title = 'visible';
+});
+"#, Report);
+        run_classified_promise_script(&mut page, &mut doc, &mut forms, r#"
+var immediate = Promise.resolve(throwing);
+var adopted = new Promise(function(resolve) { resolve(pending); });
+"#, Muted);
+        run_classified_promise_script(&mut page, &mut doc, &mut forms, r#"
+var later = Promise.resolve(delayed);
+var savedUnclassified, savedBound;
+function unknownThen(resolve, reject) { savedUnclassified = reject; }
+function unknownBoundThen(resolve, reject) { savedBound = reject; }
+"#, DiagnosticOnly);
+        run_classified_promise_script(&mut page, &mut doc, &mut forms, r#"
+var unknown = Promise.resolve({then: unknownThen});
+var bound = Promise.resolve({then: unknownBoundThen.bind(null)});
+delayedReject(original);
+nativeReject(original);
+"#, Report);
+        run_classified_promise_script(&mut page, &mut doc, &mut forms, r#"
+savedUnclassified(original);
+savedBound(original);
+"#, Report);
+        assert!(page.next_queued_timer_deadline().is_none());
+        run_classified_promise_script(&mut page, &mut doc, &mut forms, r#"
+var caught = '';
+immediate.catch(function(error) { if (error === original) { caught += 'I'; document.title = caught; } });
+later.catch(function(error) { if (error === original) { caught += 'L'; document.title = caught; } });
+adopted.catch(function(error) { if (error === original) { caught += 'A'; document.title = caught; } });
+unknown.catch(function(error) { if (error === original) { caught += 'U'; document.title = caught; } });
+bound.catch(function(error) { if (error === original) { caught += 'B'; document.title = caught; } });
+var positive = Promise.resolve({then: throwing.then.bind(null)});
+"#, Report);
+        assert_eq!(doc.title, "ILAUB", "{}", page.report());
+        let outcome = poll_next_promise_task(&mut page, &mut doc, &mut forms);
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "visible", "{}", page.report());
+        assert!(page.next_queued_timer_deadline().is_none());
+    }
+
+    #[test]
     fn promise_jobs_drain_before_the_next_classic_script_and_lifecycle_event() {
         let (doc, _, page, outcome) = make_page(
             "<p id=out></p>",

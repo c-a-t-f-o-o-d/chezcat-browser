@@ -18,13 +18,8 @@ use super::async_execution::Activation;
 
 const MAX_DIAGNOSTICS: usize = 32;
 
-pub(super) fn rejection_fault(value: Value, muted: bool) -> Fault {
-    let fault = Fault::thrown(value);
-    if muted {
-        fault.through_classic_source(ClassicErrorVisibility::Muted)
-    } else {
-        fault
-    }
+pub(super) fn rejection_fault(value: Value, source: ClassicErrorVisibility) -> Fault {
+    Fault::thrown(value).through_classic_source(source)
 }
 
 #[derive(Clone, Copy)]
@@ -61,7 +56,7 @@ pub(super) struct Data {
     reactions: Vec<Reaction>,
     handled: bool,
     reported: bool,
-    muted_rejection: bool,
+    rejection_source: ClassicErrorVisibility,
     outstanding_rejection: bool,
 }
 
@@ -109,6 +104,7 @@ struct Capability {
 struct ResolvingPair {
     promise: usize,
     used: bool,
+    source_floor: Option<ClassicErrorVisibility>,
 }
 
 struct CapabilitySlot {
@@ -128,6 +124,7 @@ struct Group {
     kind: GroupKind,
     values: usize,
     remaining: usize,
+    rejection_source: ClassicErrorVisibility,
 }
 struct Element {
     group: usize,
@@ -151,8 +148,7 @@ pub(super) enum Closure {
     },
     FinallyValue {
         value: Value,
-        reject: bool,
-        muted: bool,
+        rejection: Option<ClassicErrorVisibility>,
     },
     Element {
         element: usize,
@@ -182,16 +178,16 @@ enum Job {
         promise: usize,
         receiver: Value,
         then: Value,
+        source_floor: Option<ClassicErrorVisibility>,
     },
     Reaction {
         capability: Capability,
         handler: Option<usize>,
         value: Value,
-        reject: bool,
-        muted: bool,
+        rejection: Option<ClassicErrorVisibility>,
     },
     Callback(usize),
-    Await { frame: Box<Activation>, value: Value, reject: bool, muted: bool },
+    Await { frame: Box<Activation>, value: Value, rejection: Option<ClassicErrorVisibility> },
     /// A native stable-state procedure owns no ECMAScript references. It runs
     /// in the host document, sharing FIFO order and all normal job allowances.
     Host(u64),
@@ -343,7 +339,7 @@ impl Arena {
                     frame.reachability_edges(add);
                     Edge::value(value, add);
                 }
-                Job::Thenable { promise, receiver, then } => {
+                Job::Thenable { promise, receiver, then, .. } => {
                     add(Edge::Object(*promise)); Edge::value(receiver, add); Edge::value(then, add);
                 }
                 Job::Reaction { capability, handler, value, .. } => {
@@ -491,7 +487,7 @@ impl Runtime {
             reactions: Vec::new(),
             handled: false,
             reported: false,
-            muted_rejection: false,
+            rejection_source: ClassicErrorVisibility::DiagnosticOnly,
             outstanding_rejection: false,
         });
         self.promises.count = count;
@@ -609,7 +605,11 @@ impl Runtime {
         })
     }
 
-    fn resolving_pair(&mut self, promise: usize) -> Result<(Value, Value), Fault> {
+    fn resolving_pair(
+        &mut self,
+        promise: usize,
+        source_floor: Option<ClassicErrorVisibility>,
+    ) -> Result<(Value, Value), Fault> {
         #[cfg(test)]
         if self.limits.test_entry_arenas && self.promises.pairs.len() >= self.limits.capacity.functions {
             return Err(Fault::new(format!("Promise resolving-pair limit reached ({}).", self.limits.capacity.promises)));
@@ -623,6 +623,7 @@ impl Runtime {
         self.promises.pairs.push(ResolvingPair {
             promise,
             used: false,
+            source_floor,
         });
         let resolve = self.promise_function(Closure::Resolve {
             pair,
@@ -640,11 +641,13 @@ impl Runtime {
         }
         // The producing script may already have unwound before a constructor,
         // reaction, or async function converts its exception into a rejection.
-        // Carry restrictive provenance without promoting an unclassified job.
+        // A tagged exception carries the actual source of its producing script.
+        // An absent tag leaves the current classification in force.
         let previous = match fault.classic_visibility {
-            Some(source @ (ClassicErrorVisibility::Muted | ClassicErrorVisibility::DiagnosticOnly)) =>
-                self.enter_classic_source(source),
-            _ => self.active_classic_source,
+            Some(source) if self.active_realm.is_some() =>
+                self.enter_classic_source(source.restrict(ClassicErrorVisibility::DiagnosticOnly)),
+            Some(source) => self.enter_classic_source(source),
+            None => self.active_classic_source,
         };
         self.record_caught_error(&fault, "Promise");
         let reason = match *fault.exception.unwrap() {
@@ -678,7 +681,7 @@ impl Runtime {
                 ));
             }
             let promise = self.new_promise()?;
-            let (resolve, reject) = self.resolving_pair(promise)?;
+            let (resolve, reject) = self.resolving_pair(promise, None)?;
             if let Err(error) = self.call_value(
                 executor.clone(),
                 &[resolve, reject.clone()],
@@ -707,7 +710,7 @@ impl Runtime {
         if matches!(constructor, Value::Function(index) if Some(index) == self.promises.constructor)
         {
             let promise = self.new_promise()?;
-            let (resolve, reject) = self.resolving_pair(promise)?;
+            let (resolve, reject) = self.resolving_pair(promise, None)?;
             return Ok(Capability {
                 promise: Value::Object(promise),
                 resolve,
@@ -841,12 +844,19 @@ impl Runtime {
             return Err(Fault::new(format!("String limit reached ({} KiB).", self.limits.capacity.string_bytes / 1024)));
         }
         self.promise_retain(value.bytes())?;
+        let rejection = reject.then(|| {
+            let source = self.active_classic_source.unwrap_or(ClassicErrorVisibility::DiagnosticOnly);
+            if self.active_realm.is_some() || self.objects[promise].realm.is_some() {
+                source.restrict(ClassicErrorVisibility::DiagnosticOnly)
+            } else {
+                source
+            }
+        });
         let data = self.objects[promise].promise.as_mut().unwrap();
         let reactions = std::mem::take(&mut data.reactions);
-        let muted = reject && self.active_classic_source == Some(ClassicErrorVisibility::Muted);
-        data.muted_rejection = muted;
-        data.reported |= muted;
-        data.state = if reject {
+        data.state = if let Some(source) = rejection {
+            data.rejection_source = source;
+            data.reported |= source == ClassicErrorVisibility::Muted;
             State::Rejected(value.clone())
         } else {
             State::Fulfilled(value.clone())
@@ -862,13 +872,13 @@ impl Runtime {
                 let payload = reaction.payload_bytes();
                 self.value_bytes -= payload;
                 remaining -= payload;
-                self.promise_enqueue(reaction.into_job(value.clone(), reject, muted))?;
+                self.promise_enqueue(reaction.into_job(value.clone(), rejection))?;
             }
             Ok(())
         })();
         self.value_bytes -= backing + remaining;
         result?;
-        if reject {
+        if rejection.is_some() {
             self.track_promise_rejection(promise)?;
         }
         Ok(())
@@ -883,7 +893,9 @@ impl Runtime {
     fn track_promise_rejection(&mut self, promise: usize) -> Result<(), Fault> {
         let object = &self.objects[promise];
         let data = object.promise.as_ref().unwrap();
-        if data.handled || object.realm.is_some() || !self.can_notify_main_window_rejection() {
+        if data.handled || data.rejection_source != ClassicErrorVisibility::Report
+            || !self.can_notify_main_window_rejection()
+        {
             return Ok(());
         }
         let pending = &self.promises.pending_rejections;
@@ -1024,6 +1036,35 @@ impl Runtime {
         format!("Unhandled Promise rejection: {}", self.diagnostic_value(reason))
     }
 
+    fn thenable_callable_source(
+        &mut self,
+        mut function: usize,
+        receiver: &Value,
+    ) -> Result<ClassicErrorVisibility, Fault> {
+        // The genuine native then takes its authority from the adopted
+        // Promise's rejection. Other native callables cannot confer that trust.
+        if matches!(self.functions.get(function), Some(Function::Native(Builtin::Promise(Op::Then))))
+            && self.function_realms[function].is_none()
+            && matches!(receiver, Value::Object(id) if self.objects[*id].promise.is_some()
+                && self.objects[*id].realm.is_none())
+        {
+            return Ok(ClassicErrorVisibility::Report);
+        }
+        loop {
+            if self.function_realms.get(function).is_none_or(Option::is_some) {
+                return Ok(ClassicErrorVisibility::DiagnosticOnly);
+            }
+            match self.functions.get(function) {
+                Some(Function::Script { program, .. }) => return Ok(program.classic_visibility.get()),
+                Some(Function::Bound(bound)) => {
+                    function = bound.target;
+                    self.step()?;
+                }
+                _ => return Ok(ClassicErrorVisibility::DiagnosticOnly),
+            }
+        }
+    }
+
     fn resolve_promise(
         &mut self,
         promise: usize,
@@ -1065,6 +1106,8 @@ impl Runtime {
                     promise,
                     receiver: value,
                     then,
+                    source_floor: self.active_classic_source
+                        .filter(|source| *source != ClassicErrorVisibility::Report),
                 });
             }
         }
@@ -1356,6 +1399,8 @@ impl Runtime {
                 kind,
                 values,
                 remaining: 1,
+                rejection_source: self.active_classic_source
+                    .unwrap_or(ClassicErrorVisibility::DiagnosticOnly),
             });
             Some(group)
         };
@@ -1461,6 +1506,12 @@ impl Runtime {
         }
         let values = self.promises.groups[group].values;
         self.store_property(values, index.to_string(), value, Some((true, true, true)))?;
+        let state = &mut self.promises.groups[group];
+        if matches!(state.kind, GroupKind::Any) {
+            // The aggregate exposes every accepted reason in input order.
+            let source = self.active_classic_source.unwrap_or(ClassicErrorVisibility::DiagnosticOnly);
+            state.rejection_source = state.rejection_source.restrict(source);
+        }
         self.promise_group_complete_one(group, host)
     }
 
@@ -1481,18 +1532,22 @@ impl Runtime {
         } else {
             group.capability.resolve.clone()
         };
-        let value = if reject {
+        if !reject {
+            return self.call_value(callback, &[value], Value::Undefined, host);
+        }
+        let source = group.rejection_source;
+        let previous = self.enter_classic_source(source);
+        let result = (|| {
             let error =
                 self.error_object("AggregateError", Some("All promises were rejected".into()))?;
             let Value::Object(id) = error else {
                 unreachable!()
             };
             self.store_property(id, "errors".into(), value, Some((false, true, true)))?;
-            error
-        } else {
-            value
-        };
-        self.call_value(callback, &[value], Value::Undefined, host)
+            self.call_value(callback, &[error], Value::Undefined, host)
+        })();
+        self.active_classic_source = previous;
+        result
     }
 
     pub(super) fn promise_builtin(
@@ -1603,13 +1658,19 @@ impl Runtime {
                         return Ok(Value::Undefined);
                     }
                     self.promises.pairs[pair].used = true;
-                    let promise = self.promises.pairs[pair].promise;
-                    if reject {
-                        self.promise_settle(promise, value.clone(), true)?;
+                    let data = &self.promises.pairs[pair];
+                    let promise = data.promise;
+                    let previous = match data.source_floor {
+                        Some(source) => self.enter_classic_source(source),
+                        None => self.active_classic_source,
+                    };
+                    let result = if reject {
+                        self.promise_settle(promise, value.clone(), true)
                     } else {
-                        self.resolve_promise(promise, value.clone(), host)?;
-                    }
-                    Ok(Value::Undefined)
+                        self.resolve_promise(promise, value.clone(), host)
+                    };
+                    self.active_classic_source = previous;
+                    result.map(|_| Value::Undefined)
                 }
                 Closure::Capture { slot } => {
                     let data = &self.promises.capabilities[slot];
@@ -1647,18 +1708,19 @@ impl Runtime {
                         self.promise_resolve(Value::Function(constructor), result, host)?;
                     let callback = self.promise_function(Closure::FinallyValue {
                         value: value.clone(),
-                        reject,
-                        muted: reject && self.active_classic_source == Some(ClassicErrorVisibility::Muted),
+                        rejection: reject.then_some(
+                            self.active_classic_source.unwrap_or(ClassicErrorVisibility::DiagnosticOnly),
+                        ),
                     })?;
                     self.promise_invoke_then(promise, &[callback], host)
                 }
                 Closure::Element { element, reject } => {
                     self.promise_element(element, reject, value.clone(), host)
                 }
-                Closure::FinallyValue { value, reject, muted } => {
+                Closure::FinallyValue { value, rejection } => {
                     self.work(value.bytes())?;
-                    if reject {
-                        Err(rejection_fault(value, muted))
+                    if let Some(source) = rejection {
+                        Err(rejection_fault(value, source))
                     } else {
                         Ok(value)
                     }
@@ -1688,7 +1750,7 @@ impl Runtime {
                     registered?;
                     self.push_transient_value(value)?;
                 }
-                Job::Thenable { promise, receiver, then } => {
+                Job::Thenable { promise, receiver, then, .. } => {
                     self.push_transient_root(Edge::Object(*promise))?;
                     self.push_transient_value(receiver)?;
                     self.push_transient_value(then)?;
@@ -1727,7 +1789,7 @@ impl Runtime {
             Job::Host(ticket)=>{host.run_native_microtask(ticket).map_err(Fault::new)?;}
             Job::CancelledHost(_) => return Err(Fault::new("Cancelled native microtask reached execution.")),
             Job::MutationObservers => self.notify_mutation_observers(host)?,
-            Job::Await { frame, value, reject, muted } => self.resume_await_body(frame, value, reject, muted, host)?,
+            Job::Await { frame, value, rejection } => self.resume_await_body(frame, value, rejection, host)?,
             Job::Callback(function) => {
                 if let Err(fault) = self.call_value(Value::Function(function), &[], Value::Undefined, host) {
                     let visibility = fault.classic_visibility.unwrap_or(ClassicErrorVisibility::DiagnosticOnly);
@@ -1743,32 +1805,51 @@ impl Runtime {
                 promise,
                 receiver,
                 then,
+                source_floor,
             } => {
-                let (resolve, reject) = self.resolving_pair(promise)?;
-                if let Err(error) =
-                    self.call_value(then, &[resolve, reject.clone()], receiver, host)
-                {
-                    self.reject_promise_exception(reject, error, host)?;
-                }
+                let Value::Function(callable) = then else {
+                    unreachable!("thenable jobs require a callable");
+                };
+                let callable_source = self.thenable_callable_source(callable, &receiver)?;
+                let source = source_floor.map_or(callable_source, |origin| origin.restrict(callable_source));
+                let source_floor = (source != ClassicErrorVisibility::Report).then_some(source);
+                // Preserve both sources when a thenable saves its resolving
+                // functions and calls them after the callback has unwound.
+                let previous = match source_floor {
+                    Some(source) => self.enter_classic_source(source),
+                    None => self.active_classic_source,
+                };
+                let result = (|| {
+                    let (resolve, reject) = self.resolving_pair(promise, source_floor)?;
+                    if let Err(error) =
+                        self.call_value(Value::Function(callable), &[resolve, reject.clone()], receiver, host)
+                    {
+                        self.reject_promise_exception(reject, error, host)?;
+                    }
+                    Ok(())
+                })();
+                self.active_classic_source = previous;
+                result?;
             }
             Job::Reaction {
                 capability,
                 handler,
                 value,
-                reject,
-                muted,
+                rejection,
             } => {
                 let completion = if let Some(handler) = handler {
                     // Internal Promise handlers can forward the value without
                     // an author observing it, for example Promise combinators.
-                    let source = if muted && matches!(self.functions.get(handler), Some(Function::Promise(_))) {
-                        self.enter_classic_source(ClassicErrorVisibility::Muted)
-                    } else { self.active_classic_source };
+                    let source = match rejection {
+                        Some(source) if matches!(self.functions.get(handler), Some(Function::Promise(_))) =>
+                            self.enter_classic_source(source),
+                        _ => self.active_classic_source,
+                    };
                     let result = self.call_value(Value::Function(handler), &[value], Value::Undefined, host);
                     self.active_classic_source = source;
                     result
-                } else if reject {
-                    Err(rejection_fault(value, muted))
+                } else if let Some(source) = rejection {
+                    Err(rejection_fault(value, source))
                 } else {
                     Ok(value)
                 };
@@ -1937,7 +2018,11 @@ impl Runtime {
                     reported += usize::from(data.reported);
                     if rejected_samples < 4 {
                         rejected_samples += 1;
-                        let preview = if data.muted_rejection { "[muted]".into() } else { self.diagnostic_value(reason) };
+                        let preview = if data.rejection_source == ClassicErrorVisibility::Muted {
+                            "[muted]".into()
+                        } else {
+                            self.diagnostic_value(reason)
+                        };
                         samples.push_str(&format!("Promise snapshot object={id} rejected; handled={}; reported={}; reason={preview}.\n",data.handled,data.reported));
                     }
                 }
@@ -2023,7 +2108,7 @@ Promise.resolve(4).then(function(){return 5;});queueMicrotask(function(){jobHits
         let id = *runtime.object_assigned_closures.iter().next().unwrap();
         runtime.retire_proven_inactive_candidate(id).unwrap();
         let before = (runtime.functions.len(), runtime.function_arena.script_created);
-        let closure = runtime.promise_function(Closure::FinallyValue { value: Value::Number(17.0), reject: false, muted: false }).unwrap();
+        let closure = runtime.promise_function(Closure::FinallyValue { value: Value::Number(17.0), rejection: None }).unwrap();
         assert!(matches!(closure, Value::Function(found) if found == id));
         assert!(!runtime.object_assigned_closures.contains(&id));
         assert_eq!((runtime.functions.len(), runtime.function_arena.script_created), before);
@@ -2183,7 +2268,7 @@ Promise.resolve(4).then(function(){return 5;});queueMicrotask(function(){jobHits
         runtime.execute("var held=null;function observer(value){held=candidate;}observer(null);held=null;",&mut NoHost).unwrap();
         let Value::Function(handler)=runtime.binding_value(0,"observer").unwrap() else {panic!("handler")};
         let capability=runtime.new_promise_capability(Value::Function(runtime.promises.constructor.unwrap()),&mut NoHost).unwrap();
-        runtime.promise_enqueue(Job::Reaction{capability,handler:Some(handler),value:Value::String("p".repeat(16000)),reject:false,muted:false}).unwrap();
+        runtime.promise_enqueue(Job::Reaction{capability,handler:Some(handler),value:Value::String("p".repeat(16000)),rejection:None}).unwrap();
         let payload=runtime.promises.jobs.front().unwrap().1.payload_bytes();
         let backing=runtime.promises.jobs.capacity()*std::mem::size_of::<(Option<usize>,Job)>();
         let before=runtime.value_bytes;
@@ -2377,12 +2462,12 @@ Promise.resolve(4).then(function(){return 5;});queueMicrotask(function(){jobHits
         let before=(runtime.value_bytes,runtime.objects.len(),runtime.functions.len());
         let limit=runtime.limits.heap.retained_values;
         runtime.limits.heap.retained_values=runtime.value_bytes;
-        assert!(runtime.resolving_pair(promise).is_err());
+        assert!(runtime.resolving_pair(promise, None).is_err());
         assert_eq!((runtime.value_bytes,runtime.objects.len(),runtime.functions.len()),before);
         assert!(runtime.promises.pairs.is_empty());
         assert_eq!(runtime.promises.pairs.capacity(),0);
         runtime.limits.heap.retained_values=limit;
-        let (resolve,reject)=runtime.resolving_pair(promise).unwrap();
+        let (resolve,reject)=runtime.resolving_pair(promise, None).unwrap();
         runtime.call_value(resolve,&[Value::Number(17.0)],Value::Undefined,&mut NoHost).unwrap();
         runtime.call_value(reject,&[Value::Number(99.0)],Value::Undefined,&mut NoHost).unwrap();
         assert!(matches!(&runtime.objects[promise].promise.as_ref().unwrap().state,State::Fulfilled(Value::Number(value)) if *value==17.0));
@@ -2409,7 +2494,7 @@ Promise.resolve(4).then(function(){return 5;});queueMicrotask(function(){jobHits
                 runtime.retire_proven_inactive_candidate(id).unwrap();
             }
             let before = (runtime.functions.len(), runtime.function_arena.occupied, runtime.value_bytes, runtime.function_arena.script_created);
-            let closure = Closure::FinallyValue { value: Value::String("retained".into()), reject: false, muted: false };
+            let closure = Closure::FinallyValue { value: Value::String("retained".into()), rejection: None };
             runtime.limits.heap.objects = runtime.objects.len();
             assert!(runtime.promise_function(closure).is_err());
             assert_eq!((runtime.functions.len(), runtime.function_arena.occupied, runtime.function_arena.script_created), (before.0, before.1, before.3));
