@@ -4909,6 +4909,146 @@ queueMicrotask(function(){ document.title += 'tail ' + reports; });
     }
 
     #[test]
+    fn document_report_error_delivers_synchronous_native_error_and_checks_web_idl_inputs() {
+        let folder = Folder::new();
+        let location = folder.page(r#"
+<script>
+var thrown = new Error('original'), integer = BigInt('1'.repeat(600)), trace = '', refusals = 0;
+var object = {toString: function() { throw 'must not convert'; }};
+var descriptor = Object.getOwnPropertyDescriptor(window, 'reportError');
+if (window.reportError !== reportError || reportError.length !== 1 || reportError.name !== 'reportError'
+    || !descriptor.enumerable || !descriptor.writable || !descriptor.configurable) throw 'incorrect binding';
+window.addEventListener('error', function(event) {
+    if (!(event instanceof ErrorEvent) || event.target !== window || !event.isTrusted || !event.cancelable
+        || event.filename !== '' || event.lineno !== 0 || event.colno !== 0) throw 'incorrect event';
+    if (event.error === thrown && event.message === 'Error: original') trace += 'E';
+    else if (event.error === object) trace += 'O';
+    else if (event.error === integer && event.message === '1'.repeat(512)) trace += 'B';
+    else if (event.error === undefined) trace += 'U';
+    else throw 'incorrect error identity';
+    event.preventDefault();
+});
+if (reportError(thrown) !== undefined || trace !== 'E') throw 'report is synchronous and returns undefined';
+window.reportError(object);
+reportError(integer);
+reportError.call(null, undefined);
+try { reportError(); } catch (error) { if (error instanceof TypeError) refusals++; }
+try { reportError.call({}, thrown); } catch (error) { if (error instanceof TypeError) refusals++; }
+try { new reportError(thrown); } catch (error) { if (error instanceof TypeError) refusals++; }
+document.title = trace + refusals;
+</script>
+"#);
+        let loaded = local(&location).unwrap();
+        let mut doc = loaded.document;
+        let mut forms = crate::forms::Forms::new(&doc);
+        let mut page = crate::scripting::Page::new();
+        page.set_location(&location);
+        let outcome = page.start_with_policy(&mut doc, &mut forms, &loaded.scripts, &loaded.csp);
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "EOBU3", "{}", page.report());
+    }
+
+    #[test]
+    fn document_report_error_tracks_muted_resumptions_and_restores_outer_context() {
+        let folder = Folder::new();
+        let location = folder.page(r#"
+<script>
+var visible = new Error('visible'), secret = new Error('secret'), trace = '', carried;
+function visibleHelper(value) { reportError(value); }
+function* publicGenerator(value) { yield 0; visibleHelper(value); }
+async function publicAsync(value) { await 0; visibleHelper(value); }
+window.onerror = function(message, filename, line, column, error) {
+    if (message === 'Script error.' && filename === '' && line === 0 && column === 0 && error === null)
+        trace += 'M';
+    else if (error === visible && message === 'Error: visible') trace += 'V';
+    else throw 'exposed original fault';
+    return true;
+};
+</script>
+<script>
+function concealed() {
+    visibleHelper(secret);
+    carried = publicGenerator(secret);
+    publicAsync(secret);
+}
+function mutedAdvance(generator) { generator.next(); }
+function* suspended() { yield 0; visibleHelper(secret); }
+async function resumed() { await 0; visibleHelper(secret); }
+</script>
+<script>
+reportError(visible);
+concealed();
+var generator = suspended();
+generator.next();
+generator.next();
+carried.next();
+carried.next();
+var advanced = publicGenerator(secret);
+mutedAdvance(advanced);
+advanced.next();
+try { eval("reportError(secret); throw 'opaque';"); } catch (error) {
+    if (error !== 'opaque') throw error;
+}
+reportError(visible);
+resumed();
+queueMicrotask(function() { reportError(visible); });
+</script>
+<script>document.title = trace;</script>
+"#);
+        let mut loaded = local(&location).unwrap();
+        assert_eq!(loaded.scripts.len(), 4, "{:?}", loaded.events);
+        loaded.scripts[1].label = ScriptLabel::network("muted-report-error".into(), true);
+        let mut doc = loaded.document;
+        let mut forms = crate::forms::Forms::new(&doc);
+        let mut page = crate::scripting::Page::new();
+        page.set_location(&location);
+        let outcome = page.start_with_policy(&mut doc, &mut forms, &loaded.scripts, &loaded.csp);
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "VMMMMMVMMV", "{}", page.report());
+    }
+
+    #[test]
+    fn document_report_error_stays_conservative_across_a_child_realm_and_guards_recursion() {
+        let folder = Folder::new();
+        let location = folder.page(r#"
+<body>
+<script>
+var trace = '', before = new Error('before'), nested = new Error('nested'), last = new Error('last');
+var child = document.createElement('iframe');
+child.hidden = true;
+document.body.appendChild(child);
+var invoke = child.contentWindow.Function('callback', 'value', 'callback(value);');
+window.addEventListener('error', function(event) {
+    if (event.error === before) {
+        trace += 'first ';
+        reportError(nested);
+        event.preventDefault();
+    } else if (event.error === null && event.message === 'Script error.') {
+        trace += 'redacted ';
+        event.preventDefault();
+    } else if (event.error === last) trace += 'last ';
+    else throw 'incorrect recursive or cross-realm delivery';
+});
+reportError(before);
+invoke(reportError, nested);
+reportError(last);
+document.title = trace + 'done';
+</script>
+"#);
+        let loaded = local(&location).unwrap();
+        let mut doc = loaded.document;
+        let mut forms = crate::forms::Forms::new(&doc);
+        let mut page = crate::scripting::Page::new();
+        let committed = crate::navigation::address("https://report-error.test/", &location).unwrap();
+        page.set_location(&committed);
+        let outcome = page.start_with_policy(&mut doc, &mut forms, &loaded.scripts, &loaded.csp);
+        assert_eq!(outcome.errors, 2, "{}", page.report());
+        assert_eq!(doc.title, "first redacted last done", "{}", page.report());
+        assert!(page.report().contains("reportError: Error: nested"), "{}", page.report());
+        assert!(page.report().contains("reportError: Error: last"), "{}", page.report());
+    }
+
+    #[test]
     fn parser_body_and_frameset_content_handlers_receive_legacy_window_error_arguments() {
         for tag in ["body", "frameset"] {
             let folder = Folder::new();

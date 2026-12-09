@@ -393,6 +393,7 @@ impl Runtime {
         if realm == self.active_realm { return action(self); }
         let previous = self.active_realm;
         self.switch_intrinsic_realm(realm)?;
+        let previous_source = self.enter_classic_source(ClassicErrorVisibility::DiagnosticOnly);
         let mut result = action(self);
         let marker = self.inhibit_transient_collection();
         // Materialize only a lazy native Error that crosses a realm boundary,
@@ -407,6 +408,7 @@ impl Runtime {
             }
         }
         self.switch_intrinsic_realm(previous).expect("restore known caller realm");
+        self.active_classic_source = previous_source;
         self.restore_transient_marker(marker);
         // An outer classic script cannot assign its own visibility to a
         // fault from another realm. Keep any existing muted classification.

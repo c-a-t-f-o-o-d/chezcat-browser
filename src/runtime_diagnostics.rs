@@ -213,6 +213,7 @@ impl Runtime {
         }
         match value {
             Value::String(text) => bounded(text),
+            Value::BigInt(text) => bounded(text),
             _ => value.to_text(),
         }
     }

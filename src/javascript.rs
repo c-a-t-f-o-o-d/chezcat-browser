@@ -1078,6 +1078,7 @@ pub trait Host {
     fn finish_inline_classic(&mut self, _node: usize, _previous: Option<usize>, _error: Option<&str>) {}
     fn begin_main_script_error(&mut self, _error: &Value, _message: &str, _line: u32, _column: u32)
         -> Result<Option<usize>, String> { Ok(None) }
+    fn log_reported_script_error(&mut self, _message: &str) {}
     fn finish_main_script_error(&mut self, token: usize, _observed: bool) -> Result<bool, String> {
         Ok(self.finish_event_dispatch(token))
     }
@@ -1632,6 +1633,16 @@ pub(crate) enum ClassicErrorVisibility {
     Muted,
 }
 
+impl ClassicErrorVisibility {
+    fn restrict(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Muted, _) | (_, Self::Muted) => Self::Muted,
+            (Self::DiagnosticOnly, _) | (_, Self::DiagnosticOnly) => Self::DiagnosticOnly,
+            (Self::Report, Self::Report) => Self::Report,
+        }
+    }
+}
+
 enum InstanceOfStep {
     Complete(bool),
     NativeDefault { receiver: Value, function: usize, realm: Option<usize>, caller: Option<Option<u32>> },
@@ -1681,15 +1692,11 @@ impl Fault {
         self
     }
     fn through_classic_source(mut self, visibility: ClassicErrorVisibility) -> Self {
-        use ClassicErrorVisibility::{DiagnosticOnly, Muted};
         if self.exception.is_some() {
             // A propagated exception keeps the strictest classification on
             // its path. An outer script cannot unmute an inner script's error.
-            self.classic_visibility = Some(match (self.classic_visibility, visibility) {
-                (Some(Muted), _) | (_, Muted) => Muted,
-                (Some(DiagnosticOnly), _) => DiagnosticOnly,
-                (_, visibility) => visibility,
-            });
+            self.classic_visibility = Some(self.classic_visibility.map_or(
+                visibility, |previous| previous.restrict(visibility)));
         }
         self
     }
@@ -4919,6 +4926,7 @@ enum Builtin {
     Iterable(iterable_builtins::Op),
     TextEncoding(text_encoding::Op),
     Promise(promises::Op),
+    WindowReportError,
     Date(date::Op),
     Url(url_api::Op),
     Headers(headers_api::Op),
@@ -5289,6 +5297,7 @@ pub struct Runtime {
     legacy_array_join_preflight: bool,
     call_depth: usize,
     reporting_main_script_error: bool,
+    active_classic_source: Option<ClassicErrorVisibility>,
     invocation: Option<InvocationContext>,
     strict: bool,
     intrinsic_realms: Vec<intrinsic_realms::IntrinsicRealm>,
@@ -5464,6 +5473,7 @@ impl Runtime {
             legacy_array_join_preflight: false,
             call_depth: 0,
             reporting_main_script_error: false,
+            active_classic_source: None,
             invocation: None,
             strict: false,
             intrinsic_realms: Vec::new(),
@@ -5812,11 +5822,15 @@ impl Runtime {
         result.map_err(|error| self.display_fault(error))
     }
 
-    fn execute_classic_body(
-        &mut self, source: &str, visibility: ClassicErrorVisibility, host: &mut dyn Host,
-    ) -> Result<Value, Fault> {
+    fn enter_classic_source(&mut self, visibility: ClassicErrorVisibility) -> Option<ClassicErrorVisibility> {
+        let active = self.active_classic_source.map_or(visibility, |outer| outer.restrict(visibility));
+        self.active_classic_source.replace(active)
+    }
+
+    fn execute_classic_body(&mut self, source: &str, visibility: ClassicErrorVisibility, host: &mut dyn Host) -> Result<Value, Fault> {
         let previous_strict = self.strict;
         let previous_invocation = self.invocation;
+        let previous_source = self.enter_classic_source(visibility);
         self.invocation = None;
         let result = (|| {
             let program = self.register_program(source, false)?;
@@ -5833,6 +5847,7 @@ impl Runtime {
         })();
         self.strict = previous_strict;
         self.invocation = previous_invocation;
+        self.active_classic_source = previous_source;
         result
     }
 
@@ -5924,6 +5939,38 @@ impl Runtime {
         result
     }
 
+    fn window_report_error(&mut self, args: &[Value], receiver: Value, host: &mut dyn Host) -> Result<Value, Fault> {
+        let Some((window, _)) = self.browser_global.filter(|_| self.active_realm.is_none()) else {
+            return Err(Fault::exception("TypeError", "reportError requires the main Window."));
+        };
+        if !matches!(receiver, Value::Undefined | Value::Null)
+            && !matches!(receiver, Value::Host(handle) if handle == window)
+        {
+            return Err(Fault::exception("TypeError", "reportError requires the main Window."));
+        }
+        self.validate_native_access(window, host)?;
+        let Some(error) = args.first() else {
+            return Err(Fault::exception("TypeError", "reportError requires one argument."));
+        };
+        self.check_execution_time()?;
+        let message;
+        let (error, text) = if self.active_classic_source == Some(ClassicErrorVisibility::Report) {
+            message = self.diagnostic_value(error);
+            (error, message.as_str())
+        } else {
+            // Unsupported or muted source contexts never expose the original
+            // value to author listeners, including via nested callbacks.
+            (&Value::Null, "Script error.")
+        };
+        if self.reporting_main_script_error
+            || self.check_native_call_stack("Script exception reporting").is_err()
+            || self.dispatch_main_script_error(error, text, 0, 0, host)?
+        {
+            host.log_reported_script_error(text);
+        }
+        Ok(Value::Undefined)
+    }
+
     fn is_eval(&self, value: &Value) -> bool {
         matches!(value, Value::Function(id) if matches!(self.functions.get(*id), Some(Function::Native(Builtin::Eval)))
             && self.function_realms.get(*id).copied().flatten() == self.active_realm)
@@ -5997,6 +6044,7 @@ impl Runtime {
         self.check_native_call_stack("Function call")?;
         let previous_strict = self.strict;
         let previous_invocation = self.invocation;
+        let previous_source = self.enter_classic_source(ClassicErrorVisibility::DiagnosticOnly);
         if direct.is_none() { self.invocation = None; }
         self.call_depth += 1;
         self.transient_roots.owned_call_depth += 1;
@@ -6050,6 +6098,7 @@ impl Runtime {
         self.transient_roots.owned_call_depth -= 1;
         self.strict = previous_strict;
         self.invocation = previous_invocation;
+        self.active_classic_source = previous_source;
         result.map_err(|fault| fault.through_classic_source(ClassicErrorVisibility::DiagnosticOnly))
     }
 
@@ -11481,6 +11530,9 @@ impl Runtime {
             Some(Function::Native(Builtin::Eval)) => {
                 return self.string_eval(args.first().unwrap_or(&Value::Undefined), None, host);
             }
+            Some(Function::Native(Builtin::WindowReportError)) => {
+                return self.window_report_error(args, this, host);
+            }
             Some(Function::Native(Builtin::Math("random"))) => {
                 let value = host.random().map_err(Fault::new)?;
                 if !(0.0..1.0).contains(&value) {
@@ -11685,6 +11737,7 @@ impl Runtime {
         let previous_strict = self.strict;
         self.transient_roots.owned_call_depth += 1;
         self.strict = program.templates[template].strict;
+        let previous_source = self.enter_classic_source(program.classic_visibility.get());
         let result = match program.templates[template].kind {
             FunctionKind::Ordinary => {
                 self.script_parameters_and_body(&program, template, index, parent, args, &this, host)
@@ -11700,6 +11753,7 @@ impl Runtime {
         self.transient_roots.owned_call_depth -= 1;
         self.strict = previous_strict;
         self.invocation = previous_invocation;
+        self.active_classic_source = previous_source;
         self.restore_transient_marker(marker);
         result.map_err(|fault| fault.through_classic_source(program.classic_visibility.get()))
     }
@@ -11739,11 +11793,13 @@ impl Runtime {
         let previous_strict = self.strict;
         self.transient_roots.owned_call_depth += 1;
         self.strict = program.templates[template].strict;
+        let previous_source = self.enter_classic_source(program.classic_visibility.get());
         let result = self.derived_script_parameters_and_body(&program, template, index, parent, args, &this, host);
         self.call_depth -= 1;
         self.transient_roots.owned_call_depth -= 1;
         self.strict = previous_strict;
         self.invocation = previous_invocation;
+        self.active_classic_source = previous_source;
         self.restore_transient_marker(marker);
         result.map_err(|fault| fault.through_classic_source(program.classic_visibility.get()))
     }
@@ -12069,6 +12125,7 @@ impl Runtime {
             }
             Builtin::Math(name) => self.math_builtin(name, args, host),
             Builtin::Eval => Err(Fault::new("Intrinsic eval needs an execution context.")),
+            Builtin::WindowReportError => Err(Fault::new("reportError needs a Window call context.")),
             Builtin::JsonParse => self.json_parse_builtin(args, host),
             Builtin::JsonStringify => self.json_stringify(args, host),
             Builtin::RegExp => self.regexp_call(args, host),

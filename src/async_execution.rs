@@ -160,6 +160,7 @@ fn apply_logical_not(value: Value, negations: usize) -> Value {
 
 pub(super) struct Activation {
     program: Rc<Program>,
+    classic_visibility: ClassicErrorVisibility,
     template: usize,
     callee: usize,
     outer: usize,
@@ -399,6 +400,7 @@ impl Runtime {
         environments.push(environment);
         let frame = Box::new(Activation {
             program: Rc::clone(program),
+            classic_visibility: self.active_classic_source.unwrap_or(program.classic_visibility.get()),
             template,
             callee,
             outer,
@@ -422,7 +424,7 @@ impl Runtime {
 
     pub(super) fn resume_await_body(
         &mut self,
-        frame: Box<Activation>,
+        mut frame: Box<Activation>,
         value: Value,
         reject: bool,
         host: &mut dyn Host,
@@ -446,6 +448,8 @@ impl Runtime {
         self.invocation = frame.invocation;
         self.native_access_caller = frame.native_caller;
         self.strict = frame.strict;
+        let previous_source = self.enter_classic_source(frame.classic_visibility);
+        frame.classic_visibility = self.active_classic_source.unwrap_or(frame.classic_visibility);
         self.call_depth += 1;
         self.transient_roots.owned_call_depth += 1;
         let result = self.drive_await_body(frame, Some((value, reject)), host);
@@ -454,6 +458,7 @@ impl Runtime {
         self.strict = previous_strict;
         self.native_access_caller = previous_caller;
         self.invocation = previous_invocation;
+        self.active_classic_source = previous_source;
         result
     }
 
@@ -1759,6 +1764,7 @@ mod tests {
         .unwrap();
         let mut frame = Activation {
             program: Rc::new(program),
+            classic_visibility: ClassicErrorVisibility::DiagnosticOnly,
             template: 0,
             callee: 11,
             outer: 12,

@@ -22,6 +22,7 @@ pub(super) enum State {
 
 pub(super) struct Activation {
     program: Rc<Program>,
+    classic_visibility: ClassicErrorVisibility,
     template: usize,
     callee: usize,
     environment: usize,
@@ -271,6 +272,7 @@ impl Runtime {
         let result = prepared.and_then(|environment| {
             let frame = Activation {
                 program: Rc::clone(program), template, callee, environment, next: 0, delegate: None, scopes,
+                classic_visibility: self.active_classic_source.unwrap_or(program.classic_visibility.get()),
                 pending_call: None, expression_operand: None, return_after_yield: false,
                 lexical_scopes: Vec::new(), exit_scopes: Vec::new(),
                 this: self.copy_value(this)?,
@@ -390,7 +392,7 @@ impl Runtime {
         self.step()?;
         self.check_native_call_stack("Function call")?;
         self.with_intrinsic_realm(frame.realm, |runtime| runtime.run_generator_body(frame, operation, input, host))
-            .map_err(|fault| fault.through_classic_source(frame.program.classic_visibility.get()))
+            .map_err(|fault| fault.through_classic_source(frame.classic_visibility))
     }
 
     fn with_generator_roots<T>(
@@ -418,6 +420,8 @@ impl Runtime {
         self.invocation = frame.invocation;
         self.native_access_caller = frame.native_caller;
         self.strict = frame.program.templates[frame.template].strict;
+        let previous_source = self.enter_classic_source(frame.classic_visibility);
+        frame.classic_visibility = self.active_classic_source.unwrap_or(frame.classic_visibility);
         self.call_depth += 1;
         self.transient_roots.owned_call_depth += 1;
         let incoming = self.with_generator_roots(frame, |runtime, frame| {
@@ -439,6 +443,7 @@ impl Runtime {
         self.invocation = previous_invocation;
         self.native_access_caller = previous_native_caller;
         self.strict = previous_strict;
+        self.active_classic_source = previous_source;
         result
     }
 

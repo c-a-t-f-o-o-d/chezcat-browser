@@ -4251,6 +4251,9 @@ impl Host for Bridge<'_> {
     fn begin_main_script_error(&mut self, error: &Value, message: &str, line: u32, column: u32) -> Result<Option<usize>, String> {
         self.begin_main_window_error(error, message, line, column)
     }
+    fn log_reported_script_error(&mut self, message: &str) {
+        self.state.error("reportError", message);
+    }
     fn named_own_keys(&mut self,object:u32)->Result<Option<Vec<crate::javascript::NativeNamedKey>>,String>{
         if self.named_units_prototype_first(object){return self.collection_named_key_snapshot(object).map(Some);}
         if !(DATASET_BASE..EVENT_BASE).contains(&object){return Ok(None);}
