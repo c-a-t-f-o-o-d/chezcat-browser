@@ -122,8 +122,10 @@ mod tests {
         app.scripts_enabled = true;
         app.document.scripting_enabled = true;
         let mut page = crate::scripting::Page::new();
+        page.set_location(&app.location);
+        assert_eq!(page.start(&mut app.document, &mut app.forms, &[]).errors, 0, "{}", page.report());
         let outcome = page.console_eval(&mut app.document, &mut app.forms, "window.onbeforeunload=function(){return 'leave';};");
-        assert_eq!(outcome.errors, 0);
+        assert_eq!(outcome.errors, 0, "{}", page.report());
         page.notify_user_activation();
         app.scripting = Some(page);
         app.input_media_action("Play").unwrap();

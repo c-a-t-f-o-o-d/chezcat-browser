@@ -504,7 +504,7 @@ impl App {
                             }
                         }
                     }
-                    Completion::HistorySelection(Some(target)) => { self.apply_native_history_target(event.ticket.origin, target); }
+                    Completion::HistorySelection(target) => self.complete_native_history_selection(event.ticket, target),
                     Completion::HistoryTraversed(Some(commit)) => {
                         self.native_page.requests = true;
                         self.accept_native_history_traversal(event.ticket.origin, commit);
@@ -515,6 +515,7 @@ impl App {
                     }
                     Completion::Failed(error) | Completion::NavigationRejected(error) => {
                         if !self.complete_beforeunload(event.ticket, Some(Err(error.clone()))) {
+                            self.complete_native_history_selection(event.ticket, None);
                             self.finish_native_resume(event.ticket, false);
                             if self.native_navigation_ticket(event.ticket) { self.refuse_native_navigation(error); }
                             else { self.error(error); }
@@ -532,6 +533,7 @@ impl App {
                     }
                     Completion::Retired => {
                         self.complete_beforeunload(event.ticket, None);
+                        self.complete_native_history_selection(event.ticket, None);
                         self.finish_native_resume(event.ticket, false);
                     }
                     _ => {}

@@ -739,6 +739,7 @@ impl App {
     }
     fn cancel_pending(&mut self) {
         self.cancel_beforeunload();
+        self.retire_history_selection();
         self.retire_staged_navigation();
         self.password_offer = None;
         self.suspend_media();
@@ -750,6 +751,7 @@ impl App {
     }
     fn cancel_provisional_navigation(&mut self) {
         self.cancel_beforeunload();
+        self.retire_history_selection();
         self.resubmission = None;
         self.retire_staged_navigation();
         if self.pending.as_ref().is_some_and(|pending| !pending.committed) {
@@ -1531,6 +1533,9 @@ impl App {
                 question.request,
             );
         } else {
+            if self.history_traversal_restores_stop(question.kind) {
+                self.stop_native_page();
+            }
             self.status = "Form data was not resent.".into();
             self.failed = false;
         }

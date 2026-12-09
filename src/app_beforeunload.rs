@@ -91,6 +91,7 @@ impl App {
             _ => None,
         };
         let history_revision = self.inline_traversal_revision(request.kind);
+        let restore_stop = self.native_page_stopped() || self.history_traversal_restores_stop(request.kind);
         let result = if native {
             Ok(true)
         } else if let Some(page) = &mut self.scripting {
@@ -127,7 +128,7 @@ impl App {
             signal: ExecutionInterrupt::new(),
             history,
             history_revision,
-            restore_stop: self.native_page_stopped(),
+            restore_stop,
             password_candidate: None,
         });
         if native { self.pump_beforeunload(); }
