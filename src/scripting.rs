@@ -1944,6 +1944,7 @@ impl Page {
             if doc.nodes[node].namespace != crate::html::Namespace::Html {
                 continue;
             }
+            let script_element = html_script_element(doc, node);
             for name in [
                 "onclick",
                 "onauxclick",
@@ -1966,6 +1967,7 @@ impl Page {
                 "oncanplay","oncanplaythrough","onplay","onplaying","onwaiting","onpause","onseeking","onseeked","ontimeupdate","onended",
             ] {
                 if !matches!(name,"onclick"|"onauxclick"|"oninput"|"onchange"|"onsubmit"|"onreset"|"oninvalid"|"onload"|"onpageshow"|"onpagehide"|"onunload"|"onbeforeunload"|"onpopstate"|"onhashchange"|"onkeydown"|"onkeyup"|"onfocus"|"onblur")
+                    && !(script_element && name == "onerror")
                     && !self.state.embedded_video.as_ref().is_some_and(|video|video.node==node) {continue;}
                 let Some(source) = doc.attr(node, name) else {
                     continue;
@@ -1976,7 +1978,9 @@ impl Page {
                     node_handle(node)
                 };
                 if matches!(name, "onload" | "onpageshow" | "onpagehide" | "onunload" | "onbeforeunload" | "onpopstate" | "onhashchange") && target != WINDOW {
-                    continue;
+                    if !(script_element && name == "onload") {
+                        continue;
+                    }
                 }
                 let label = format!("inline {name} on node {node}");
                 if source.len() > MAX_HANDLER_BYTES {
@@ -3422,9 +3426,16 @@ impl Bridge<'_> {
         if hash { self.hash_change_receiver(object) } else { self.pop_state_receiver(object) }
     }
 
+    fn element_result_handler_target(&self, handle: u32) -> bool {
+        node_index(handle).is_some_and(|node| {
+            tag(self.doc, node) == "img"
+                || html_script_element(self.doc, node)
+                || self.dom_stylesheet(node)
+        })
+    }
+
     fn handler_event_target(&mut self, handle: u32, event: &str) -> Result<(), String> {
-        // Keep native on* property availability unchanged. Custom names are
-        // accepted through add/removeEventListener on existing EventTargets.
+        // Custom names are available through add/removeEventListener.
         let allowed = self.xhr_index(handle).is_some() && matches!(event,"readystatechange"|"loadstart"|"progress"|"abort"|"error"|"load"|"timeout"|"loadend") || event == "abort" && self.abort_signal_owner(handle).is_some()
             || event == "message" && self.message_port_owner(handle).is_some()
             || self.media_element_receiver(handle) && script_media::event_name(event) || matches!(
@@ -3433,11 +3444,7 @@ impl Bridge<'_> {
         ) || event == "DOMContentLoaded" && matches!(handle, DOCUMENT | WINDOW)
             || event == "visibilitychange" && handle == DOCUMENT
             || matches!(event, "load" | "pageshow" | "pagehide" | "beforeunload" | "unload" | "popstate" | "hashchange") && handle == WINDOW
-            || matches!(event, "load" | "error")
-                && node_index(handle).is_some_and(|node| {
-                    tag(self.doc, node) == "img"
-                        || self.dom_script(node) || self.dom_stylesheet(node)
-                });
+            || matches!(event, "load" | "error") && self.element_result_handler_target(handle);
         if !allowed {
             return Err(format!("Event {event:?} is not supported on this target."));
         }
@@ -7708,10 +7715,7 @@ impl Host for Bridge<'_> {
             if self.media_element_receiver(object)&&script_media::event_name(event){return Ok(true);}
             return if matches!(event, "load" | "error") {
                 Ok(self.handler_target(object, event) == WINDOW
-                    || node_index(object).is_some_and(|node| {
-                        tag(self.doc, node) == "img"
-                            || self.dom_script(node) || self.dom_stylesheet(node)
-                    }))
+                    || self.element_result_handler_target(object))
             } else {
                 self.handler_event_target(object, event)?;
                 Ok(true)
@@ -9657,6 +9661,13 @@ fn tag(doc: &Document, node: usize) -> &str {
         Some(NodeKind::Element { tag, .. }) => tag,
         _ => "",
     }
+}
+
+fn html_script_element(doc: &Document, node: usize) -> bool {
+    doc.nodes.get(node).is_some_and(|entry| {
+        entry.namespace == crate::html::Namespace::Html
+            && matches!(&entry.kind, NodeKind::Element { tag, .. } if tag == "script")
+    })
 }
 fn same_event_listener(a: &Value, b: &Value) -> bool {
     match (a, b) {

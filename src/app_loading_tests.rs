@@ -127,6 +127,53 @@ window.addEventListener('load',function(){
 <script id="deferred" defer src="/parser-deferred.js"></script>
 <script id="refused" nomodule src="/parser-refused.js"></script>"#;
 
+const PARSER_RESULT_HANDLERS: &str = r#"<!doctype html><title>Parser handlers pending</title>
+<body onload="document.title=results.join('|')">
+<script>
+var results=[];
+function record(event, element, expected) {
+  if (!event.isTrusted || event.target!==element || event.currentTarget!==element ||
+      event.eventPhase!==2 || document.currentScript!==null || event.type!==expected)
+    throw 'invalid script handler event';
+  results.push('handler-'+element.id+'-'+document.readyState);
+  queueMicrotask(function(){results.push('micro-'+element.id);});
+}
+var ordinary=document.getElementById('ordinary');
+var deferred=document.getElementById('deferred');
+var cleared=document.getElementById('cleared');
+var failed=document.getElementById('failed');
+if (!('onload' in ordinary) || !('onerror' in ordinary) || typeof ordinary.onload!=='function' ||
+    ordinary.onerror!==null || typeof cleared.onerror!=='function' || typeof failed.onerror!=='function')
+  throw 'incorrect script handler property';
+ordinary.addEventListener('load',function(){results.push('listener-ordinary');});
+function replacement(event){record(event,this,'load');}
+ordinary.onload=replacement;
+if (ordinary.onload!==replacement) throw 'incorrect replacement identity';
+cleared.onerror=null;
+if (cleared.onerror!==null) throw 'cleared handler remains';
+cleared.addEventListener('error',function(){results.push('listener-cleared');});
+deferred.onload=function(event){record(event,this,'load');};
+document.addEventListener('DOMContentLoaded',function(){results.push('dom');});
+</script>
+<script id="failed" onerror="record(event,this,'error')" src="/parser-missing.js"></script>
+<script id="ordinary" onload="throw 'old load handler ran'" src="/parser-ordinary.js"></script>
+<script id="cleared" onerror="throw 'cleared error handler ran'" defer src="/parser-wrong-type.js"></script>
+<script id="deferred" defer src="/parser-deferred.js"></script>"#;
+
+const PARSER_RESULT_HANDLERS_CSP: &str = r#"<!doctype html><title>Parser handler CSP pending</title>
+<meta http-equiv="Content-Security-Policy" content="script-src-attr 'none'">
+<script>
+var results=[];
+var target=document.getElementById('failed');
+if (target.onerror!==null) throw 'blocked content handler is active';
+target.onerror=function(event){
+  if (!event.isTrusted || event.target!==target || this!==target) throw 'wrong CSP test event';
+  results.push('idl-error');
+};
+window.onload=function(){document.title=results.join('|');};
+</script>
+<script id="failed" onerror="throw 'blocked content handler ran'" src="/parser-missing.js"></script>"#;
+
 struct Peer {
     address: SocketAddr,
     gate: Arc<(Mutex<bool>, Condvar)>,
@@ -199,6 +246,10 @@ impl Peer {
                         ("text/javascript", b"if(document.readyState!=='interactive')throw 'deferred readiness';order+='-second';".to_vec())
                     } else if path == "/parser-results" {
                         ("text/html", PARSER_RESULTS_MARKUP.as_bytes().to_vec())
+                    } else if path == "/parser-result-handlers" {
+                        ("text/html", PARSER_RESULT_HANDLERS.as_bytes().to_vec())
+                    } else if path == "/parser-result-handlers-csp" {
+                        ("text/html", PARSER_RESULT_HANDLERS_CSP.as_bytes().to_vec())
                     } else if path == "/parser-ordinary.js" {
                         ("text/javascript", b"results.push('ordinary');queueMicrotask(function(){results.push('ordinary-checkpoint');});".to_vec())
                     } else if path == "/parser-wrong-type.js" {
@@ -339,6 +390,43 @@ fn parser_classic_results_keep_execution_checkpoints_and_readiness_order() {
     assert!(requests.iter().any(|(_, path)| path == "/parser-missing.js"));
     assert!(requests.iter().any(|(_, path)| path == "/parser-wrong-type.js"));
     assert!(!requests.iter().any(|(_, path)| path == "/parser-refused.js"));
+}
+
+#[test]
+fn parser_classic_result_handlers_share_one_property_slot_and_keep_listener_order() {
+    let peer = Peer::new();
+    let mut session = crate::app::session::Session::adopt(
+        Box::new(App::new()), crate::app::session::Limits::default(),
+    ).map_err(|(_, error)| error).unwrap();
+    let window = session.window_ids().next().unwrap();
+    let tab = session.active(window).unwrap().unwrap();
+    session.with_tab(tab, |app| {
+        app.open_address(&peer.url("/parser-result-handlers"));
+        app.test_wait_for_native_page();
+        app.test_page_read(|doc, _, page| {
+            let page = page.unwrap();
+            assert_eq!(page.error_count(), 0, "{}", page.report());
+            assert_eq!(doc.title, concat!(
+                "handler-failed-loading|micro-failed|ordinary|ordinary-checkpoint|",
+                "handler-ordinary-loading|micro-ordinary|listener-ordinary|listener-cleared|",
+                "deferred|handler-deferred-interactive|micro-deferred|dom"
+            ));
+        });
+    }).unwrap();
+}
+
+#[test]
+fn parser_classic_result_content_handler_obeys_csp_without_blocking_idl_registration() {
+    let peer = Peer::new();
+    let mut app = App::new();
+    app.open_address(&peer.url("/parser-result-handlers-csp"));
+    app.test_wait_for_native_page();
+    app.test_page_read(|doc, _, page| {
+        let page = page.unwrap();
+        assert_eq!(doc.title, "idl-error", "{}", page.report());
+        assert_eq!(page.error_count(), 1, "{}", page.report());
+        assert!(page.report().contains("Content Security Policy blocked an inline event handler."));
+    });
 }
 
 #[test]
