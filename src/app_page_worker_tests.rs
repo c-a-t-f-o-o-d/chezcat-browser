@@ -122,6 +122,72 @@ window.addEventListener('load',function(){document.title+=' load';});
     }
 }
 
+fn verify_native_details_toggle_handback(committed: bool) {
+    let (_session, tab, _) = session_tabs();
+    let (notify, wake) = channel();
+    let pool = PageWorkers::new(1).unwrap();
+    let mut worker = pool.spawn(tab, 1, Arc::new(move || { let _ = notify.send(()); }),
+        |(), _, _| Ok(()), |doc, _| Ok(doc.document.title.clone())).unwrap();
+    let document = crate::html::parse_loaded_document_with_scripting(
+        "<!doctype html><title>ready</title><details id=d></details>", true, &|| Ok(()),
+    ).unwrap();
+    let sources = vec![Script {
+        node: 0,
+        label: "Local disclosure handback".into(),
+        source: r#"
+var details=document.getElementById('d');
+details.ontoggle=function(e){
+    if (!(e instanceof ToggleEvent) || !e.isTrusted || details.open) throw 'wrong toggle';
+    document.title+=' '+e.oldState+'>'+e.newState;
+};
+details.open=true;
+document.addEventListener('DOMContentLoaded',function(){
+    if (!details.open) throw 'committed change lost';
+    details.open=false;
+    document.title+=' content';
+});
+"#.into(),
+    }];
+    let installed = submit(&mut worker, Command::Install {
+        document_epoch: 1, document: Box::new(document), sources,
+        policy: PolicySet::default(), context: (),
+    });
+    assert!(matches!(next(&mut worker, &wake).completion, Completion::Installed(Some(Outcome { errors: 0, .. }))));
+    assert_eq!(worker.take_presentation().unwrap().value, "ready");
+    assert!(worker.stop(installed.origin));
+    let command = if committed { Command::ResumeCommitted(installed.origin) } else { Command::Resume(installed.origin) };
+    let resumed = submit(&mut worker, command);
+    assert_ne!(resumed.origin, installed.origin);
+    let event = next(&mut worker, &wake);
+    assert!(matches!(event.completion, Completion::Resumed));
+    assert_eq!(event.timer_update.flatten().is_some(), committed);
+    assert_eq!(refused(&mut worker, Command::Timer(installed.origin)), Refusal::Stale);
+    if !committed {
+        submit(&mut worker, Command::Timer(resumed.origin));
+        let event = next(&mut worker, &wake);
+        assert!(matches!(event.completion, Completion::Timer(None)));
+        assert_eq!(worker.take_presentation().unwrap().value, "ready");
+        return;
+    }
+    deliver_content_ready(&mut worker, &wake, resumed.origin);
+    assert_eq!(worker.take_presentation().unwrap().value, "ready content");
+    submit(&mut worker, Command::Timer(resumed.origin));
+    let event = next(&mut worker, &wake);
+    assert!(matches!(event.completion, Completion::Timer(Some(Outcome { errors: 0, .. }))));
+    assert_eq!(event.timer_update, Some(None));
+    assert_eq!(worker.take_presentation().unwrap().value, "ready content closed>closed");
+}
+
+#[test]
+fn native_details_toggle_survives_committed_document_handback() {
+    verify_native_details_toggle_handback(true);
+}
+
+#[test]
+fn native_details_toggle_is_discarded_after_explicit_stop() {
+    verify_native_details_toggle_handback(false);
+}
+
 #[test]
 fn stopped_install_receipt_cannot_republish_pending_content_ready() {
     let (_session, tab, _) = session_tabs();

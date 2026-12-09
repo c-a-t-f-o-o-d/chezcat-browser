@@ -474,10 +474,27 @@ enum UiRecord {
     BeforeUnload(Value),
     PopState(bool),
     HashChange(HashChangeData),
+    Toggle(ToggleData),
     Animation(AnimationData),
     Error(Vec<ErrorEventData>),
 }
+struct ToggleData {
+    old_state: Value,
+    new_state: Value,
+    source: Option<u32>,
+}
+
+impl ToggleData {
+    fn retained_bytes(&self) -> usize {
+        retained_storage::value_bytes(&self.old_state) + retained_storage::value_bytes(&self.new_state)
+    }
+}
+
 impl UiRecord {
+    fn toggle(&self) -> Option<&ToggleData> {
+        if let Self::Toggle(data) = self { Some(data) } else { None }
+    }
+
     fn prepare(ui:Option<UiData>,mouse:Option<MouseData>,keyboard:Option<KeyboardData>)->Result<Self,String>{
         Ok(match (ui,mouse,keyboard) {
             (None,None,None)=>Self::Base,(Some(ui),None,None)=>Self::Ui(ui),
@@ -532,7 +549,7 @@ pub(super) struct CreatedEvent {
 mod storage_tests;
 
 impl CreatedEvent {
-    fn payload_bytes(&self)->usize {self.data.error_bytes()+self.data.wheel_bytes()+self.data.hash_change().map_or(0,HashChangeData::retained_bytes)+self.name.capacity()+owned_custom_bytes(self.custom.as_ref())+self.data.keyboard().map_or(0,KeyboardData::payload_bytes)+self.data.animation().map_or(0,AnimationData::payload_bytes)+owned_custom_bytes(self.data.beforeunload_value())}
+    fn payload_bytes(&self)->usize {self.data.error_bytes()+self.data.wheel_bytes()+self.data.hash_change().map_or(0,HashChangeData::retained_bytes)+self.data.toggle().map_or(0,ToggleData::retained_bytes)+self.name.capacity()+owned_custom_bytes(self.custom.as_ref())+self.data.keyboard().map_or(0,KeyboardData::payload_bytes)+self.data.animation().map_or(0,AnimationData::payload_bytes)+owned_custom_bytes(self.data.beforeunload_value())}
 }
 fn owned_custom_bytes(value:Option<&Value>)->usize {value.map_or(0,retained_storage::value_bytes)}
 
@@ -854,6 +871,97 @@ impl Bridge<'_> {
         Ok(value)
     }
 
+    pub(super) fn toggle_event_source(
+        &self, owner: u32, value: Option<&Value>,
+    ) -> Result<Option<u32>, (&'static str, String)> {
+        if value.is_none_or(|value| matches!(value, Value::Null | Value::Undefined)) {
+            return Ok(None);
+        }
+        let Some(Value::Host(target)) = value else {
+            return Err(("TypeError", "ToggleEvent source requires an Element or null.".into()));
+        };
+        self.native_node_access(*target)?;
+        if self.tree_walker_node_type(*target) != Some(1) {
+            return Err(("TypeError", "ToggleEvent source requires an Element or null.".into()));
+        }
+        self.mouse_target_argument(owner, value)
+    }
+
+    pub(super) fn construct_toggle_event(
+        &mut self, owner: u32, args: &[Value], fields: Option<&[(&str, Value)]>,
+    ) -> Result<Value, String> {
+        let empty = Value::String(String::new());
+        let old = event_dictionary_member(fields, "oldState").unwrap_or(&empty);
+        let new = event_dictionary_member(fields, "newState").unwrap_or(&empty);
+        let source = self.toggle_event_source(owner, event_dictionary_member(fields, "source"))
+            .map_err(|(_, message)| message)?;
+        self.create_toggle_event(owner, args, fields, old, new, source)
+    }
+
+    fn create_toggle_event(
+        &mut self, owner: u32, args: &[Value], fields: Option<&[(&str, Value)]>,
+        old: &Value, new: &Value, source: Option<u32>,
+    ) -> Result<Value, String> {
+        let bound = self.state.limits.host.string_bytes;
+        let bytes = old.bytes().saturating_add(new.bytes());
+        let available = self.state.retained_limit.saturating_sub(self.state.retained);
+        if !matches!(old, Value::String(_) | Value::StringUnits(_))
+            || !matches!(new, Value::String(_) | Value::StringUnits(_))
+            || old.bytes() > bound || new.bytes() > bound || bytes > available
+        {
+            return Err("ToggleEvent state exceeds its DOMString allowance.".into());
+        }
+        self.state.copies(bytes)?;
+        let data = ToggleData {
+            old_state: copy_custom_value(old)?,
+            new_state: copy_custom_value(new)?,
+            source,
+        };
+        let payload = data.retained_bytes();
+        if payload > available {
+            return Err("ToggleEvent state exceeds its retained allowance.".into());
+        }
+        self.state.copies(payload.saturating_sub(bytes))?;
+        self.state.retained += payload;
+        let value = match self.construct_base_event(owner, args, fields) {
+            Ok(value) => value,
+            Err(error) => {
+                self.state.retained -= payload;
+                return Err(error);
+            }
+        };
+        let Value::Host(handle) = value else { unreachable!() };
+        let index = self.created_event_index(handle).unwrap();
+        self.state.created_events[index].data = UiRecord::Toggle(data);
+        Ok(value)
+    }
+
+    pub(super) fn toggle_event_receiver(&self, handle: u32) -> bool {
+        self.created_event_index(handle)
+            .is_some_and(|index| self.state.created_events[index].data.toggle().is_some())
+    }
+
+    fn toggle_event_property(&self, handle: u32, name: &str) -> bool {
+        matches!(name, "oldState" | "newState" | "source") && self.toggle_event_receiver(handle)
+    }
+
+    pub(super) fn begin_trusted_details_toggle(
+        &mut self, task: script_details_toggle::ToggleTask,
+    ) -> Result<Option<usize>, String> {
+        if !self.doc.is_details(task.node) || self.state.dom.connected.get(task.node) != Some(&true) {
+            return Ok(None);
+        }
+        self.state.work(self.state.listeners.len())?;
+        if !self.state.listeners.iter().any(|listener| listener.event == "toggle") {
+            return Ok(None);
+        }
+        let state = |open| Value::String(if open { "open" } else { "closed" }.into());
+        let Value::Host(event) = self.create_toggle_event(
+            WINDOW, &[Value::String("toggle".into())], None, &state(task.old_open), &state(task.new_open), None,
+        )? else { unreachable!() };
+        self.begin_trusted_event(node_handle(task.node), event).map(Some)
+    }
+
     pub(super) fn pop_state_receiver(&self, handle: u32) -> bool {
         self.created_event_index(handle)
             .is_some_and(|id| matches!(self.state.created_events[id].data, UiRecord::PopState(_)))
@@ -987,8 +1095,8 @@ impl Bridge<'_> {
         Ok(())
     }
 
-    pub(super) fn begin_trusted_window_event(&mut self, event: u32, legacy_target: bool) -> Result<usize, String> {
-        let token = match self.begin_synthetic_dispatch(WINDOW, &[Value::Host(event)]) {
+    fn begin_trusted_event(&mut self, target: u32, event: u32) -> Result<usize, String> {
+        let token = match self.begin_synthetic_dispatch(target, &[Value::Host(event)]) {
             Ok(token) => token,
             Err(error) => {
                 self.rollback_base_event(event)?;
@@ -996,12 +1104,17 @@ impl Bridge<'_> {
             }
         };
         let index = self.created_event_index(event).unwrap();
-        let event = &mut self.state.created_events[index];
-        event.trusted = true;
-        // The legacy target override changes the visible target, while the
+        self.state.created_events[index].trusted = true;
+        Ok(token)
+    }
+
+    pub(super) fn begin_trusted_window_event(&mut self, event: u32, legacy_target: bool) -> Result<usize, String> {
+        let token = self.begin_trusted_event(WINDOW, event)?;
+        // The legacy target override changes the visible target while the
         // dispatch path and the listeners' receiver remain the Window.
         if legacy_target {
-            event.target = Some(DOCUMENT);
+            let index = self.created_event_index(event).unwrap();
+            self.state.created_events[index].target = Some(DOCUMENT);
         }
         Ok(token)
     }
@@ -1103,7 +1216,7 @@ impl Bridge<'_> {
         Ok(())
     }
     pub(super) fn event_native_member(&self,object:u32,name:&str)->bool {
-        base_property(name) || self.page_transition_property(object,name) || self.history_event_property(object,name) || self.progress_property(object,name) || self.animation_property(object,name) || self.error_event_property(object,name) || self.wheel_property(object,name) || matches!(name,"constructor"|"__proto__"|"srcElement"|"returnValue"|"composedPath"|"initEvent"|"preventDefault"|"stopPropagation"|"stopImmediatePropagation")
+        base_property(name) || self.page_transition_property(object,name) || self.history_event_property(object,name) || self.toggle_event_property(object,name) || self.progress_property(object,name) || self.animation_property(object,name) || self.error_event_property(object,name) || self.wheel_property(object,name) || matches!(name,"constructor"|"__proto__"|"srcElement"|"returnValue"|"composedPath"|"initEvent"|"preventDefault"|"stopPropagation"|"stopImmediatePropagation")
             || self.keyboard_receiver(object) && (keyboard_property(name)||name=="getModifierState")
             || self.custom_receiver(object) && matches!(name,"detail"|"initCustomEvent")
             || self.focus_receiver(object) && name=="relatedTarget"
@@ -1182,7 +1295,7 @@ impl Bridge<'_> {
     }
 
     pub(super) fn created_event_readonly(&self, object: u32, name: &str) -> bool {
-        !matches!(name,"cancelBubble"|"returnValue") && (self.page_transition_property(object,name) || self.history_event_property(object,name) || self.progress_property(object,name) || self.animation_property(object,name) || self.error_event_property(object,name) || self.wheel_property(object,name) || (self.focus_receiver(object)&&name=="relatedTarget"||self.submit_event_receiver(object)&&name=="submitter") || self.keyboard_receiver(object)&&keyboard_property(name) || self.created_event_index(object).is_some_and(|id| base_property(name)
+        !matches!(name,"cancelBubble"|"returnValue") && (self.page_transition_property(object,name) || self.history_event_property(object,name) || self.toggle_event_property(object,name) || self.progress_property(object,name) || self.animation_property(object,name) || self.error_event_property(object,name) || self.wheel_property(object,name) || (self.focus_receiver(object)&&name=="relatedTarget"||self.submit_event_receiver(object)&&name=="submitter") || self.keyboard_receiver(object)&&keyboard_property(name) || self.created_event_index(object).is_some_and(|id| base_property(name)
             || self.state.created_events[id].data.mouse().is_some() && mouse_property(name)
             || self.custom_receiver(object) && name == "detail")
             || self.ui_receiver(object) && ui_property(name)
@@ -1192,7 +1305,7 @@ impl Bridge<'_> {
     pub(super) fn created_event_has(&mut self, object: u32, name: &str) -> Option<Result<bool, String>> {
         let id = self.created_event_index(object)?;
         Some(self.state.work(self.state.event_lookup_work(8)).map(|()| {
-            base_property(name) || self.page_transition_property(object,name) || self.history_event_property(object,name) || self.progress_property(object,name) || self.animation_property(object,name) || self.error_event_property(object,name) || self.wheel_property(object,name) || (self.focus_receiver(object)&&name=="relatedTarget"||self.submit_event_receiver(object)&&name=="submitter") || self.keyboard_receiver(object)&&keyboard_property(name) || self.state.created_events[id].data.mouse().is_some() && mouse_property(name)
+            base_property(name) || self.page_transition_property(object,name) || self.history_event_property(object,name) || self.toggle_event_property(object,name) || self.progress_property(object,name) || self.animation_property(object,name) || self.error_event_property(object,name) || self.wheel_property(object,name) || (self.focus_receiver(object)&&name=="relatedTarget"||self.submit_event_receiver(object)&&name=="submitter") || self.keyboard_receiver(object)&&keyboard_property(name) || self.state.created_events[id].data.mouse().is_some() && mouse_property(name)
                 || self.custom_receiver(object) && name == "detail"
                 || self.state.created_events[id].data.ui().is_some() && ui_property(name)
                 || self.created_event_method(object, name).is_some()
@@ -1234,6 +1347,20 @@ impl Bridge<'_> {
                 self.state.copies(data.url(name).len())?;
                 let data = self.state.created_events[id].data.hash_change().unwrap();
                 return script_clone_node::copy_text(data.url(name)).map(Value::String);
+            }
+            if self.toggle_event_property(object, name) {
+                let toggle = self.state.created_events[id].data.toggle().unwrap();
+                if name == "source" {
+                    if let Some(source) = toggle.source {
+                        self.native_node_access(source).map_err(|(_, message)| message)?;
+                        return Ok(Value::Host(source));
+                    }
+                    return Ok(Value::Null);
+                }
+                let state = if name == "oldState" { &toggle.old_state } else { &toggle.new_state };
+                self.state.copies(state.bytes())?;
+                let toggle = self.state.created_events[id].data.toggle().unwrap();
+                return copy_custom_value(if name == "oldState" { &toggle.old_state } else { &toggle.new_state });
             }
             if name == "detail" && self.custom_receiver(object) {
                 let bytes = custom_bytes(self.state.created_events[id].custom.as_ref())?;

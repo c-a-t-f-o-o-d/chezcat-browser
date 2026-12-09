@@ -1009,6 +1009,7 @@ fn run<C>(
             if let Some(page) = &mut doc.scripting {
                 if matches!(command, Command::Resume(_)) {
                     page.clear_host_requests();
+                    page.clear_details_toggles();
                     page.cancel_media_selection();
                 }
                 page.set_execution_interrupt(signal.clone());
