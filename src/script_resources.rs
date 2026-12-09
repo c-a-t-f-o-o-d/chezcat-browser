@@ -203,6 +203,12 @@ impl Page {
         self.state.dynamic.ordered = VecDeque::new();
         self.state.dynamic.ordered_storage = None;
         self.state.dynamic.ordered_retry = None;
+        if self.state.pending_load_event.take().is_some() {
+            // Stop abandons the remaining notifications after readiness became
+            // complete. Later Location requests use ordinary completed-load history.
+            self.state.document_complete = true;
+        }
+        self.state.load_retry = None;
         self.state.dynamic.in_flight = 0;
         // Explicit host cancellation abandons the deferred document load.
         self.state.dynamic.load_ready = false;
@@ -249,7 +255,7 @@ impl Page {
     }
 
     pub(super) fn drain_ordered_scripts(&mut self, doc: &mut Document, forms: &mut Forms) -> Outcome {
-        let retrying = self.state.dynamic.ordered_retry.take().is_some();
+        self.state.dynamic.ordered_retry = None;
         if self.state.retiring {
             return Outcome::default();
         }
@@ -266,22 +272,7 @@ impl Page {
             outcome.layout_changed |= next.layout_changed;
             outcome.errors = outcome.errors.saturating_add(next.errors);
         }
-        // A turn can be interrupted after consuming its last ready entry.
-        // The interrupted script is never replayed, but load still needs a fresh turn.
-        if self.state.dynamic.load_ready {
-            if self.execution_interrupted() {
-                self.state.dynamic.ordered_retry = Some(Instant::now());
-            } else if retrying {
-                let loading = self.finish_loading(doc, forms);
-                outcome.layout_changed |= loading.layout_changed;
-                outcome.errors = outcome.errors.saturating_add(loading.errors);
-            }
-        }
         outcome
-    }
-
-    pub(crate) fn ordered_script_retry(&self) -> Option<Instant> {
-        self.state.dynamic.ordered_retry
     }
 
     fn run_dynamic_completion(
@@ -320,7 +311,7 @@ impl Page {
         };
         let outcome = self.dispatch(doc, forms, request.node, event, false);
         self.defer_backgrounds_for_layout(outcome.layout_changed || self.state.changed);
-        let loading = if self.state.dynamic.load_ready && !self.execution_interrupted() {
+        let loading = if self.state.dynamic.load_ready {
             self.finish_loading(doc, forms)
         } else {
             Outcome::default()

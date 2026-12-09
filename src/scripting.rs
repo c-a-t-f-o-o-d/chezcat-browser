@@ -541,6 +541,12 @@ impl LocationView {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LoadEvent {
+    WindowLoad,
+    PageShow,
+}
+
 struct State {
     background_pending: bool,
     background_tracking: bool,
@@ -645,6 +651,8 @@ struct State {
     current_script: Option<usize>,
     // readyState becomes complete BEFORE the load callbacks/checkpoints.
     document_complete: bool,
+    pending_load_event: Option<LoadEvent>,
+    load_retry: Option<Instant>,
     page_showing: bool,
     document_visible: bool,
     retiring: bool,
@@ -757,6 +765,8 @@ impl State {
             background_tracking: false,
             initial_background_scan: None,
             document_complete: false,
+            pending_load_event: None,
+            load_retry: None,
             page_showing: false,
             document_visible: false,
             retiring: false,
@@ -1539,8 +1549,12 @@ impl Page {
             .chain(self.state.message_channels.next_deadline())
             .chain(self.state.abort_timeout_deadline)
             .chain(self.state.history_events.deadline())
-            .chain(self.state.dynamic.ordered_retry)
+            .chain(self.interrupted_task_deadline())
             .min()
+    }
+
+    pub(crate) fn interrupted_task_deadline(&self) -> Option<Instant> {
+        self.state.dynamic.ordered_retry.into_iter().chain(self.state.load_retry).min()
     }
 
     /// Executes one due timer task or one bounded animation-frame batch.
@@ -1560,6 +1574,9 @@ impl Page {
         }
         if self.state.dynamic.ordered_retry.is_some_and(|due| due <= now) {
             return Some(self.drain_ordered_scripts(doc, forms));
+        }
+        if self.state.load_retry.is_some_and(|due| due <= now) {
+            return Some(self.finish_loading(doc, forms));
         }
         if self.state.history_events.deadline().is_some_and(|due| {
             due <= now && self.next_queued_timer_deadline() == Some(due)
@@ -2140,29 +2157,55 @@ impl Page {
     /// The later resource-completion task fires load at most once. Stopping or
     /// replacing a load does not call this method for the abandoned document.
     pub fn finish_loading(&mut self, doc: &mut Document, forms: &mut Forms) -> Outcome {
-        if !self.state.enabled || !doc.scripting_enabled || !self.state.startup_complete
-            || self.state.ready != "interactive" || self.state.retiring
-        {
+        self.state.load_retry = None;
+        if !self.state.enabled || !doc.scripting_enabled || !self.state.startup_complete || self.state.retiring {
             return Outcome::default();
         }
-        self.state.dynamic.load_ready = true;
-        if self.state.background_pending || self.state.dynamic.in_flight != 0 || self.state.stylesheets.in_flight != 0
-            || self.state.embedded_video.as_ref().is_some_and(|video|video.load_pending)
-            || self.state.images.entries.values().any(|entry| entry.pending) {
+        if self.state.pending_load_event.is_none() {
+            if self.state.ready != "interactive" {
+                return Outcome::default();
+            }
+            self.state.dynamic.load_ready = true;
+            if self.state.background_pending || self.state.dynamic.in_flight != 0 || self.state.stylesheets.in_flight != 0
+                || self.state.embedded_video.as_ref().is_some_and(|video| video.load_pending)
+                || self.state.images.entries.values().any(|entry| entry.pending)
+            {
+                return Outcome::default();
+            }
+        }
+        if self.execution_interrupted() {
+            self.state.load_retry = Some(Instant::now());
             return Outcome::default();
         }
         self.begin_job();
         let before = self.state.errors;
-        self.update_readiness(doc, forms, "complete");
-        let (_, load_completed) = self.dispatch_composed_status(
-            doc, forms, WINDOW, "load", false, false, false, None, None, None,
-        );
-        if load_completed {
+        if self.state.pending_load_event.is_none() {
+            self.state.pending_load_event = Some(LoadEvent::WindowLoad);
+            self.update_readiness(doc, forms, "complete");
+        }
+        // The live-turn check below admits the next event. Once admitted, its
+        // dispatch still polls interruption, including before its first listener.
+        // A fresh turn only takes events that have not passed this boundary.
+        if self.state.pending_load_event == Some(LoadEvent::WindowLoad) && !self.execution_interrupted() {
+            self.state.pending_load_event = Some(LoadEvent::PageShow);
+            let (_, load_completed) = self.dispatch_composed_status(
+                doc, forms, WINDOW, "load", false, false, false, None, None, None,
+            );
+            if !load_completed && !self.execution_interrupted() {
+                self.state.pending_load_event = None;
+            }
+        }
+        if self.state.pending_load_event == Some(LoadEvent::PageShow) && !self.execution_interrupted() {
+            self.state.pending_load_event = None;
             self.state.page_showing = true;
             self.dispatch_page_transition(doc, forms, "pageshow");
         }
-        // A queued Location request already captured its history handling.
-        self.state.document_complete = true;
+        if self.state.pending_load_event.is_some() {
+            self.state.load_retry = Some(Instant::now());
+        } else {
+            // A queued Location request already captured its history handling.
+            self.state.document_complete = true;
+        }
         Outcome {
             prevented: false,
             layout_changed: std::mem::take(&mut self.state.changed),
