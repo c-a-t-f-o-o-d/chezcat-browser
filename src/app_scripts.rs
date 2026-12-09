@@ -428,30 +428,38 @@ impl App {
         self.apply_browser_requests(requests) || scrolled || history_changed
     }
 
+    fn admit_script_navigation(&mut self) -> bool {
+        if self.script_navigation_since.elapsed() >= Duration::from_secs(10) {
+            self.script_navigation_since = Instant::now();
+            self.script_navigation_count = 0;
+        }
+        if self.script_navigation_count >= 8 {
+            if let Some(page) = &mut self.scripting {
+                page.host_error(
+                    "Script navigation",
+                    "Automatic navigation limit reached (8 within 10 seconds).",
+                );
+            }
+            self.show_script_errors();
+            return false;
+        }
+        self.script_navigation_count += 1;
+        true
+    }
+
     pub(super) fn apply_browser_requests(&mut self, batch: crate::scripting::BrowserRequests) -> bool {
         let crate::scripting::BrowserRequests {
-            focus, validation: validation_report, navigation, scripts: requests, native, more_native, stylesheets, images,
+            focus, validation: validation_report, navigation, history_delta, more_history,
+            scripts: requests, native, more_native, stylesheets, images,
         } = batch;
-        let changed = focus.is_some() || validation_report.is_some() || navigation.is_some() || !requests.is_empty() || native.is_some();
+        let mut changed = focus.is_some() || validation_report.is_some() || navigation.is_some() || !requests.is_empty() || native.is_some();
+        if more_history { self.collect_native_page_effects(); }
         if let Some(node) = focus {
             self.focus_control(node);
         }
         if let Some(report)=validation_report{self.apply_validation_report(report);}
         if let Some(request) = navigation {
-            if self.script_navigation_since.elapsed() >= Duration::from_secs(10) {
-                self.script_navigation_since = Instant::now();
-                self.script_navigation_count = 0;
-            }
-            if self.script_navigation_count >= 8 {
-                if let Some(page) = &mut self.scripting {
-                    page.host_error(
-                        "Script navigation",
-                        "Automatic navigation limit reached (8 within 10 seconds).",
-                    );
-                }
-                self.show_script_errors();
-            } else {
-                self.script_navigation_count += 1;
+            if self.admit_script_navigation() {
                 let fragment_only = !request.reload
                     && request.form_policy.is_none()
                     && request.target.url == self.location.url
@@ -480,6 +488,20 @@ impl App {
                         request.form_policy,
                     );
                     return true;
+                }
+            }
+        }
+        if let Some(delta) = history_delta {
+            if self.admit_script_navigation() {
+                if self.native_page_active() {
+                    self.queue_native_script_history(delta);
+                } else if delta == 0 {
+                    self.reload();
+                    return true;
+                } else if let Some(selection) = self.history_controls().select(delta as isize) {
+                    self.apply_history_traversal(selection);
+                    if self.script_jobs_paused() { return true; }
+                    changed = true;
                 }
             }
         }

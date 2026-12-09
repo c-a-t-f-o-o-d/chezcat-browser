@@ -1258,6 +1258,7 @@ impl Page {
     pub(crate) fn set_execution_interrupt(&mut self, signal: crate::javascript::ExecutionInterrupt) {
         if self.state.execution_interrupt.as_ref().is_some_and(|old| !old.same_document_generation(&signal)) {
             self.clear_history_tasks();
+            self.clear_history_traversals();
         }
         if let Some(geometry) = &mut self.state.geometry {
             geometry.set_execution_interrupt(Some(signal.clone()));
@@ -1362,6 +1363,9 @@ impl Page {
             (LOCATION, "reload"),
             (HISTORY, "replaceState"),
             (HISTORY, "pushState"),
+            (HISTORY, "go"),
+            (HISTORY, "back"),
+            (HISTORY, "forward"),
             (PERFORMANCE, "now"),
             (DOCUMENT, "getElementsByTagName"),
             (DOCUMENT, "querySelector"),
@@ -1375,7 +1379,9 @@ impl Page {
             (DOCUMENT, "removeEventListener"),
             (DOCUMENT, "dispatchEvent"),
         ] {
-            let function = if object == HISTORY || object==DOCUMENT&&method=="createElementNS" { runtime.host_method_with_length(object, method, 2) }
+            let function = if object == HISTORY {
+                runtime.host_method_with_length(object, method, script_history::history_method_length(method).unwrap())
+            } else if object==DOCUMENT&&method=="createElementNS" { runtime.host_method_with_length(object, method, 2) }
                 else if object==DOCUMENT&&method=="createComment" {runtime.host_method_with_length(object,method,1)}
                 else if object==DOCUMENT&&method=="createDocumentFragment" {runtime.host_method_with_length(object,method,0)}
                 else { runtime.host_method(object, method) }.expect("fixed native method");
@@ -1648,6 +1654,7 @@ impl Page {
         self.cancel_media_selection();
         self.clear_message_tasks();
         self.clear_history_tasks();
+        self.clear_history_traversals();
         self.state.clear_timers();
         self.state.clear_abort_timeouts();
         self.state.clear_animation_frames();
@@ -1818,6 +1825,7 @@ impl Page {
         let stylesheet_sources_prepared = self.state.stylesheets.sources_prepared;
         let stylesheet_source_error = self.state.stylesheets.source_setup_error.take();
         let images = std::mem::take(&mut self.state.images);
+        self.clear_history_traversals();
         let history = std::mem::take(&mut self.state.history);
         let navigation_timing=self.state.navigation_timing;
         let embedded_video=self.state.embedded_video.take();
@@ -2597,11 +2605,14 @@ fn timer_integer(value: &Value) -> Result<i32, String> {
     ) {
         return Err("Native integer conversion requires a primitive value.".into());
     }
-    let number = value.to_number();
+    Ok(webidl_long(value.to_number()))
+}
+
+fn webidl_long(number: f64) -> i32 {
     if !number.is_finite() || number == 0.0 {
-        return Ok(0);
+        return 0;
     }
-    Ok(number.trunc().rem_euclid(4_294_967_296.0) as u32 as i32)
+    number.trunc().rem_euclid(4_294_967_296.0) as u32 as i32
 }
 
 fn navigator_platform() -> String {
@@ -5133,6 +5144,7 @@ impl Host for Bridge<'_> {
         if matches!(method,"Event"|"UIEvent"|"MouseEvent"|"WheelEvent"|"KeyboardEvent"|"FocusEvent"|"SubmitEvent"|"ProgressEvent"|"PageTransitionEvent"|"PopStateEvent"|"HashChangeEvent"|"AnimationEvent"|"ErrorEvent"|"CustomEvent")&&self.event_target_interface(object) {return &[(0,true)];}
         if method=="getModifierState"&&self.mouse_receiver(object) || method=="\0KeyboardEvent.getModifierState"&&self.keyboard_receiver(object) {return &[(0,true)];}
         if object==WINDOW && method=="cancelAnimationFrame" {return &[(0,false)];}
+        if object == HISTORY && method == "go" { return &[(0, false)]; }
         if object == HISTORY && matches!(method,"replaceState"|"pushState") { return &[(1, true), (2, true)]; }
         if self.named_map_receiver(object) {
             let method=script_named_map::operation(method).unwrap_or(method);
@@ -5235,7 +5247,7 @@ impl Host for Bridge<'_> {
         if object==DOCUMENT && matches!(method,"createAttributeNS"|"createElementNS") {return Some(2);}
         if object==DOCUMENT && method=="createAttribute" || self.attr_element_receiver(object)&&matches!(method,"setAttributeNode"|"setAttributeNodeNS") {return Some(1);}
         if node_index(object).is_some() && method == "replaceChild" { return Some(2); }
-        if object == HISTORY && matches!(method,"replaceState"|"pushState") { return Some(2); }
+        if object == HISTORY { return script_history::history_method_length(method); }
         if method == "getBoundingClientRect" && self.class_list_element_receiver(object) { return Some(0); }
         if self.named_map_receiver(object) { return match method { "item" | "getNamedItem" | "setNamedItem" | "setNamedItemNS" | "removeNamedItem" => Some(1), "getNamedItemNS" | "removeNamedItemNS" => Some(2), _ => None }; }
         if self.attribute_names_receiver(object) && method == "setAttributeNS" { return Some(3); }
@@ -6056,6 +6068,9 @@ impl Host for Bridge<'_> {
                 return Err(("TypeError", "An EventListener callback must be an object or null.".into()));
             }
         }
+        if object == HISTORY && script_history::is_history_traversal(method) {
+            return self.validate_history_traversal();
+        }
         if object == HISTORY && matches!(method,"replaceState"|"pushState") {
             self.validate_history_active()?;
             if matches!(args.first(), Some(Value::Function(_) | Value::Symbol(_))) { return Err(("DataCloneError", "This History value cannot be serialized for storage.".into())); }
@@ -6762,7 +6777,7 @@ impl Host for Bridge<'_> {
             return (self.event_target_interface(object)||self.dispatch_receiver(object))&&self.dispatch_receiver(receiver);
         }
         if object==DOCUMENT && matches!(method,"createAttribute"|"createAttributeNS"|"createElementNS") {return receiver==DOCUMENT;}
-        if object == HISTORY { return receiver == HISTORY && matches!(method,"replaceState"|"pushState"); }
+        if object == HISTORY { return receiver == HISTORY && script_history::history_method_length(method).is_some(); }
         if method == "getBoundingClientRect" { return self.class_list_element_receiver(object) && self.class_list_element_receiver(receiver); }
         if script_named_map::element(object).is_some() { return self.named_map_receiver(object) && self.named_map_receiver(receiver); }
         if method=="normalize" {return !self.is_frame_handle(object) && !self.is_frame_handle(receiver)
@@ -7352,8 +7367,9 @@ impl Host for Bridge<'_> {
         if object==PERFORMANCE_TIMING {return Ok(self.state.navigation_timing.is_some_and(|t|t.value(property).is_some()));}
         if object == HISTORY {
             return match property {
-                "state" | "length" | "replaceState" | "pushState" => Ok(true),
-                "constructor" | "__proto__" | "scrollRestoration" | "go" | "back" | "forward" => Err(format!("History property {property:?} is not implemented.")),
+                "state" | "length" => Ok(true),
+                method if script_history::history_method_length(method).is_some() => Ok(true),
+                "constructor" | "__proto__" | "scrollRestoration" => Err(format!("History property {property:?} is not implemented.")),
                 _ => Ok(false),
             };
         }
@@ -9108,6 +9124,7 @@ impl Host for Bridge<'_> {
         if object == LOCATION {
             return self.location_call(method, args);
         }
+        if object == HISTORY && script_history::is_history_traversal(method) { return self.history_traverse(method, args); }
         if object == HISTORY && matches!(method,"replaceState"|"pushState") { return if method=="pushState"{self.history_push(args)}else{self.history_replace(args)}; }
         if object == DOCUMENT_IMAGES {
             if args.is_empty() {

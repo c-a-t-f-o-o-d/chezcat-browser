@@ -61,8 +61,33 @@ pub(super) struct HistoryState {
     pub document: u64,
     pub document_base: bool,
     pub pending: bool,
+    traversals: VecDeque<i32>,
 }
+pub(super) fn is_history_traversal(method: &str) -> bool {
+    matches!(method, "go" | "back" | "forward")
+}
+
+pub(super) fn history_method_length(method: &str) -> Option<usize> {
+    match method {
+        "go" | "back" | "forward" => Some(0),
+        "replaceState" | "pushState" => Some(2),
+        _ => None,
+    }
+}
+
 impl Page {
+    pub(super) fn has_history_traversals(&self) -> bool {
+        !self.state.history.traversals.is_empty()
+    }
+
+    pub(super) fn take_history_traversal(&mut self) -> Option<i32> {
+        self.state.history.traversals.pop_front()
+    }
+
+    pub(super) fn clear_history_traversals(&mut self) {
+        self.state.history.traversals.clear();
+    }
+
     pub(crate) fn bound_session_history(&self) -> Option<&session_history::Shared> {
         self.state.history.active.as_ref()
     }
@@ -290,6 +315,33 @@ impl Bridge<'_> {
         }
         Ok(target)
     }
+    pub(super) fn validate_history_traversal(&self) -> Result<(), (&'static str, String)> {
+        if !self.state.enabled || !self.doc.scripting_enabled {
+            return Err(("SecurityError", "History traversal is unavailable while scripting is disabled.".into()));
+        }
+        self.validate_history_active()
+    }
+
+    pub(super) fn history_traverse(&mut self, method: &str, args: &[Value]) -> Result<Value, String> {
+        self.validate_history_traversal().map_err(|(_, error)| error)?;
+        let delta = match (method, args.first()) {
+            ("back", _) => -1,
+            ("forward", _) => 1,
+            ("go", None) => 0,
+            ("go", Some(Value::Number(value))) => webidl_long(*value),
+            _ => return Err("History.go requires a converted delta.".into()),
+        };
+        if self.state.navigation_requests >= page_navigation::NAVIGATION_REQUEST_ALLOWANCE {
+            return Ok(Value::Undefined);
+        }
+        self.state.work(1)?;
+        self.state.history.traversals.try_reserve(1)
+            .map_err(|_| "Could not reserve a pending history traversal.")?;
+        self.state.history.traversals.push_back(delta);
+        self.state.navigation_requests += 1;
+        Ok(Value::Undefined)
+    }
+
     pub(super) fn history_get(&mut self, property: &str) -> Result<Value, String> {
         if matches!(property, "length" | "state") {
             let shared = self.active_history().map_err(|(_, error)| error)?;
@@ -305,7 +357,7 @@ impl Bridge<'_> {
             };
         }
         match property {
-            "constructor" | "__proto__" | "scrollRestoration" | "go" | "back" | "forward" => {
+            "constructor" | "__proto__" | "scrollRestoration" => {
                 Err(format!("History property {property:?} is not implemented."))
             }
             _ => Ok(Value::Undefined),
@@ -407,6 +459,64 @@ mod tests {
         assert_eq!(doc.title, format!("{} {}", old.display(), new.display()));
         assert!(page.state.history_events.deadline().is_none());
         assert_eq!(page.console_eval(&mut doc, &mut forms, "if(events!==1)throw 'stale history event';").errors, 0);
+    }
+
+    #[test]
+    fn history_go_converts_signed_delta_and_retires_queued_work() {
+        let location = crate::navigation::address("https://history.test/page", &Location::home()).unwrap();
+        let mut stack = session_history::Stack::new(session_history::BYTE_ALLOWANCE);
+        stack.update(Entry {
+            location: location.clone(), scroll: 0, request: crate::http::Request::Get,
+            document: 7, data: HistoryData::Null,
+        }, false).unwrap();
+        let shared = session_history::Shared::from_stack(stack);
+        let mut doc = crate::html::parse("<title>History</title>");
+        doc.scripting_enabled = true;
+        let mut forms = Forms::new(&doc);
+        let mut page = Page::with_limits(crate::javascript::limits::BROWSER);
+        page.set_location(&location);
+        page.attach_session_history(shared.clone(), 7, true);
+        let source = Script { node: 0, label: "history traversal".into(), source: r#"
+            var touches=0, delta={valueOf:function(){touches++;return '-4294967297.9';}};
+            if(history.go.length!==0||history.back.length!==0||history.forward.length!==0)throw 'IDL arity';
+            try{history.go.call({},delta);throw 'missing receiver error';}catch(e){if(e.name!=='TypeError')throw e;}
+            if(touches!==0)throw 'wrong receiver coerced delta';
+            try{history.go(Symbol());throw 'missing Symbol error';}catch(e){if(e.name!=='TypeError')throw e;}
+            try{history.go(1n);throw 'missing BigInt error';}catch(e){if(e.name!=='TypeError')throw e;}
+            if(history.go(delta)!==undefined||touches!==1)throw 'delta conversion';
+            history.go(4294967298);history.back();history.forward();
+            history.go();history.go(Infinity);history.go(undefined);
+            if(location.href!=='https://history.test/page')throw 'traversal was synchronous';
+        "#.into() };
+        assert_eq!(page.start(&mut doc, &mut forms, &[source]).errors, 0, "{}", page.report());
+        assert_eq!((0..7).map(|_| page.take_browser_requests().history_delta).collect::<Vec<_>>(),
+            [Some(-1), Some(2), Some(-1), Some(1), Some(0), Some(0), Some(0)]);
+        assert_eq!(page.take_browser_requests().history_delta, None);
+
+        let generation = crate::javascript::ExecutionInterrupt::new();
+        let through = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        page.set_execution_interrupt(generation.for_turn(&through, 1));
+        let eval = |page: &mut Page, doc: &mut Document, forms: &mut Forms, code| {
+            assert_eq!(page.console_eval(doc, forms, code).errors, 0, "{}", page.report());
+        };
+        eval(&mut page, &mut doc, &mut forms, "history.back();history.forward();");
+        page.set_execution_interrupt(generation.for_turn(&through, 2));
+        assert_eq!(page.take_browser_requests().history_delta, Some(-1));
+        generation.cancel();
+        page.set_execution_interrupt(crate::javascript::ExecutionInterrupt::new());
+        assert!(!page.has_navigation_request());
+        eval(&mut page, &mut doc, &mut forms, "history.forward();");
+        assert_eq!(page.take_browser_requests().history_delta, Some(1));
+        eval(&mut page, &mut doc, &mut forms, "history.back();");
+        page.clear_host_requests();
+        assert!(!page.has_navigation_request());
+        shared.borrow_mut().update(Entry {
+            location, scroll: 0, request: crate::http::Request::Get, document: 8, data: HistoryData::Null,
+        }, false).unwrap();
+        eval(&mut page, &mut doc, &mut forms, r#"
+            try{history.back();throw 'inactive request accepted';}catch(e){if(e.name!=='SecurityError')throw e;}
+        "#);
+        assert!(!page.has_navigation_request());
     }
 
     #[test]
