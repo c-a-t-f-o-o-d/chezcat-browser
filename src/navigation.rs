@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 pub struct Location {
     pub path: Option<PathBuf>,
     pub url: Option<HttpUrl>,
+    /// Serialized fragment without its separator. Navigation matching decodes it only as a fallback.
     pub fragment: String,
     pub root: Option<PathBuf>,
 }
@@ -46,15 +47,15 @@ impl Location {
                 #[cfg(windows)]
                 let value = value.replace('\\', "/");
                 if value.starts_with('/') {
-                    format!("file://{}", percent_encode(&value, true))
+                    format!("file://{}", percent_encode_path(&value))
                 } else {
-                    format!("file:///{}", percent_encode(&value, true))
+                    format!("file:///{}", percent_encode_path(&value))
                 }
             }
         };
         if !self.fragment.is_empty() {
             value.push('#');
-            value.push_str(&percent_encode(&self.fragment, false));
+            value.push_str(&self.fragment);
         }
         value
     }
@@ -401,7 +402,14 @@ fn split_reference(input: &str) -> Result<(&str, String), String> {
     if path.contains('?') {
         return Err("Queries are not supported for local files in this build.".to_owned());
     }
-    Ok((path, percent_decode(fragment)?))
+    percent_decode(fragment)?;
+    let serialized = url::serialize_fragment(fragment, fragment.len().saturating_mul(3))
+        .ok_or_else(|| "The local fragment is too large to serialize.".to_owned())?;
+    Ok((path, serialized))
+}
+
+pub(crate) fn decode_fragment(fragment: &str) -> Result<String, String> {
+    percent_decode(fragment)
 }
 
 fn starts_file_uri(input: &str) -> bool {
@@ -599,13 +607,12 @@ fn hex_value(byte: u8) -> Option<u8> {
     }
 }
 
-fn percent_encode(input: &str, path: bool) -> String {
+fn percent_encode_path(input: &str) -> String {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
     let mut encoded = String::with_capacity(input.len());
     for byte in input.bytes() {
         if byte.is_ascii_alphanumeric()
-            || matches!(byte, b'-' | b'.' | b'_' | b'~')
-            || path && matches!(byte, b'/' | b':')
+            || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'/' | b':')
         {
             encoded.push(char::from(byte));
         } else {
@@ -697,7 +704,7 @@ mod tests {
         let folder = Folder::new();
         let path = folder.file("space # 100% café 😀.html", b"page");
         let mut location = explicit(&path).unwrap();
-        location.fragment = "heading # 50% / α".to_owned();
+        location.fragment = "heading%20%23%2050%25%20/%20%CE%B1".to_owned();
         assert_eq!(
             address(&location.display(), &Location::home()).unwrap(),
             location
@@ -748,7 +755,8 @@ mod tests {
         let fragment = resolve("#chapter%20two", &start).unwrap();
         assert_eq!(fragment.path, start.path);
         assert_eq!(fragment.root, start.root);
-        assert_eq!(fragment.fragment, "chapter two");
+        assert_eq!(fragment.fragment, "chapter%20two");
+        assert_eq!(decode_fragment(&fragment.fragment).unwrap(), "chapter two");
         assert_eq!(address("about:home#top", &start).unwrap().fragment, "top");
         for invalid in [
             "javascript:alert(1)",
@@ -919,7 +927,7 @@ mod tests {
         let location = Location {
             path: Some(missing.clone()),
             url: None,
-            fragment: "part 2".into(),
+            fragment: "part%202".into(),
             root: Some(folder.0.clone()),
         };
         let address = location.display();

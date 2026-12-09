@@ -4,16 +4,22 @@ use super::*;
 #[test]
 fn fragment_selection_distinguishes_tree_order_and_unavailable_geometry() {
     let doc = crate::html::parse(
-        "<!doctype html><template><p id='legacy'></p></template><a name='legacy'></a>+         <a name='chosen'></a><div style='height:500px'></div><p id='chosen'>First ID</p>+         <div style='height:500px'></div><p id='chosen'>Second ID</p>+         <p id='blocked' hidden></p><a name='blocked'></a><div id='pin' style='position:fixed'>Fixed</div>"
+        "<!doctype html><template><p id='legacy'></p></template><a name='legacy'></a>
+         <a name='chosen'></a><a name='%63hosen'></a><div style='height:500px'></div><p id='chosen'>First ID</p>
+         <div style='height:500px'></div><p id='chosen'>Second ID</p>
+         <p id='blocked' hidden></p><a name='blocked'></a><div id='pin' style='position:fixed'>Fixed</div>"
     );
     let page = layout(&doc, 640);
     let selected = |name| page.fragment_scroll(&doc, name, || Ok(())).unwrap();
     assert!(matches!(selected("legacy"), FragmentScroll::Position(_)));
     assert!(matches!(selected("chosen"), FragmentScroll::Position(y) if (450..700).contains(&y)));
+    assert!(matches!(selected("%63hosen"), FragmentScroll::Position(y) if y < 100));
+    assert_eq!(selected("%63%68osen"), selected("chosen"));
     assert_eq!(selected("blocked"), FragmentScroll::Stay);
     assert_eq!(selected("pin"), FragmentScroll::Stay);
     assert_eq!(selected("CHOSEN"), FragmentScroll::Missing);
     assert_eq!(selected("ToP"), FragmentScroll::Top);
+    assert_eq!(selected("%54oP"), FragmentScroll::Top);
     assert_eq!(page.fragment_scroll(&doc, "chosen", || Err("interrupted".into())), Err("interrupted".into()));
     assert!(matches!(selected("chosen"), FragmentScroll::Position(y) if y > 450));
 }

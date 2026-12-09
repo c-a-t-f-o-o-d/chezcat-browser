@@ -146,11 +146,11 @@ fn node_base_uri_local_serialization_copy_work_size_refusal_and_fresh_job_recove
         root: path.parent().map(|p| p.to_path_buf()),
         path: Some(path),
         url: None,
-        fragment: "section with space".into(),
+        fragment: "section%20with%20space".into(),
     };
     page.set_location(&local);
     page.set_resource_base(&local);
-    run(&mut doc,&mut forms,&mut page,"if(document.baseURI!==location.href||document.body.baseURI!==document.baseURI||document.baseURI.indexOf('file:')!==0||document.baseURI.indexOf('%20')<0||document.baseURI.indexOf('%23')<0||document.baseURI.indexOf('%25')<0)throw 'native file URI serialization';");
+    run(&mut doc,&mut forms,&mut page,"if(document.baseURI!==location.href||document.body.baseURI!==document.baseURI||document.baseURI.indexOf('file:')!==0||document.baseURI.indexOf('%20')<0||document.baseURI.indexOf('%23')<0||document.baseURI.indexOf('%25')<0||!document.baseURI.endsWith('#section%20with%20space'))throw 'native file URI serialization';");
     assert!(page.take_dynamic_scripts().is_empty());
     assert!(page.take_dynamic_stylesheets().is_empty());
 }

@@ -172,7 +172,7 @@ pub struct Response {
     /// Actual followed redirect provenance, including chains returning to the
     /// original URL. Never infer document identity from a final URL comparison.
     pub redirected: bool,
-    /// None preserves the caller's fragment; Some("") explicitly clears it.
+    /// Serialized redirect fragment. None preserves the caller's fragment; Some("") clears it.
     pub fragment: Option<String>,
     pub status: u16,
     /// Received HTTP reason phrase with bytes represented as Latin-1 code points.

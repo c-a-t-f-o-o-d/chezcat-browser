@@ -461,7 +461,7 @@ impl LocationView {
     fn new(location: &crate::navigation::Location) -> Self {
         let href = location.display();
         // Location::display encodes literal '#' characters in path/query data
-        // and serializes the separately stored, decoded fragment exactly once.
+        // and appends the separately stored serialized fragment.
         let fragment_start = href.find('#').unwrap_or(href.len());
         let hash = href[fragment_start..].to_owned();
         let (protocol, host, hostname, port, pathname, search, origin) =
@@ -10823,7 +10823,7 @@ document.title=[l.href,l.protocol,l.host,l.hostname,l.port,l.pathname,l.search,l
         ] {
             let location = crate::navigation::Location {
                 path: Some(std::path::PathBuf::from(path)),
-                fragment: "part #one".into(),
+                fragment: "part%20%23one".into(),
                 root: Some(std::path::PathBuf::from("/private/content-root")),
                 url: None,
             };

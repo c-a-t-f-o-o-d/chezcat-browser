@@ -3645,7 +3645,7 @@ mod tests {
                         "/report" => { extra="Content-Security-Policy-Report-Only: script-src 'none'\r\n".into(); "<script src=/ok.js></script>".into() },
                         "/post?kept=1" | "/post-result" => "<title>Form result</title><link rel=stylesheet href=/post-style.css><img src=/post-image.ppm><script src=/ok.js></script><p>Result</p>".into(),
                         "/settings" => "<title>Load settings</title><link rel=stylesheet href=/post-style.css><img src=/post-image.ppm><input type=image src=/post-image.ppm><script src=/ok.js></script><noscript><img src=/post-image.ppm></noscript>".into(),
-                        "/post-303" => { status=303; extra="Location: /post-result#finished\r\n".into(); String::new() },
+                        "/post-303" => { status=303; extra="Location: /post-result#%66inished\r\n".into(); String::new() },
                         "/post-307" => { status=307; extra="Location: /post?kept=1\r\n".into(); String::new() },
                         "/post-style.css" => { mime="text/css"; "p{color:#123456}".into() },
                         "/staged" => "<title>Staged page</title><img src=/held.ppm><link rel=stylesheet href=/post-style.css><script src=/ok.js></script><p>Visible before its image</p>".into(),
@@ -4318,7 +4318,8 @@ mod tests {
                 } else {
                     assert!(requests[1].starts_with("GET /post-result HTTP/1.1\r\n"));
                     assert!(requests[1].ends_with("\r\n\r\n"));
-                    assert_eq!(loaded.location.fragment, "finished");
+                    assert_eq!(loaded.location.fragment, "%66inished");
+                    assert!(loaded.location.display().ends_with("/post-result#%66inished"));
                 }
             }
             for asset in &requests[expected_document_count..] {
