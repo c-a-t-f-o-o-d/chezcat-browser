@@ -567,7 +567,7 @@ impl Bridge<'_> {
     }
 
     pub(super) fn dom_script(&self, node: usize) -> bool {
-        self.doc.nodes[node].namespace==crate::html::Namespace::Html && tag(self.doc, node) == "script" && self.state.dom.created.contains(&node)
+        html_script_element(self.doc, node) && self.state.dom.created.contains(&node)
     }
 
     pub(super) fn dom_method(&self, object: u32, property: &str) -> Option<&'static str> {
