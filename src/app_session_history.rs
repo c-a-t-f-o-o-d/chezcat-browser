@@ -19,8 +19,10 @@ pub(super) struct RemoteHistory {
     action: Option<HistoryAction>,
     selection: Option<(Ticket, bool)>,
     destination: Option<(Origin, usize, Traversal, bool)>,
-    scroll_when_laid_out: Option<(u64, LoadingScroll)>,
+    scroll_when_laid_out: Option<(u64, DeferredScroll)>,
 }
+
+enum DeferredScroll { Offset(i32), Fragment(String) }
 
 #[derive(Clone)]
 enum HistoryAction { Select(Traversal, bool), Traverse(Traversal, i32), Fragment(TraversalView, Location, bool, i32) }
@@ -248,23 +250,59 @@ impl App {
     }
 
     pub(super) fn defer_native_scroll(&mut self, target: &LoadingScroll) -> bool {
-        if self.view != View::Page || self.native_page_frame().is_some() { return false; }
+        if self.view != View::Page { return false; }
+        let target = match target {
+            LoadingScroll::Fragment => DeferredScroll::Fragment(self.location.fragment.clone()),
+            LoadingScroll::NamedFragment(name) => DeferredScroll::Fragment(name.clone()),
+            LoadingScroll::Offset(_) if self.native_page_frame().is_some() => return false,
+            LoadingScroll::Offset(offset) => DeferredScroll::Offset(*offset),
+        };
+        let fragment = matches!(&target, DeferredScroll::Fragment(_));
         let HistorySlot::Worker(remote) = &mut self.history else { return false };
-        remote.scroll_when_laid_out = Some((self.script_epoch, target.clone()));
+        remote.scroll_when_laid_out = Some((self.script_epoch, target));
+        if fragment && !self.request_native_presentation() { self.discard_deferred_native_scroll(); }
         true
+    }
+
+    pub(super) fn native_scroll_fragment(&self) -> Option<&str> {
+        let HistorySlot::Worker(remote) = &self.history else { return None; };
+        let (document, DeferredScroll::Fragment(fragment)) = remote.scroll_when_laid_out.as_ref()? else { return None; };
+        (self.view == View::Page && *document == self.script_epoch).then_some(fragment.as_str())
     }
 
     pub(super) fn discard_deferred_native_scroll(&mut self) {
         if let HistorySlot::Worker(remote) = &mut self.history { remote.scroll_when_laid_out = None; }
     }
 
-    pub(super) fn accept_native_frame_scroll(&mut self) {
-        let Some(rendered_scroll) = self.native_page_frame().map(|frame| frame.scroll) else { return };
-        if self.view != View::Page { return; }
-        let HistorySlot::Worker(remote) = &mut self.history else { return };
-        let pending = remote.scroll_when_laid_out.take().filter(|(doc, _)| *doc == self.script_epoch);
+    pub(super) fn accept_native_frame_scroll(&mut self) -> bool {
+        if self.view != View::Page || self.native_page_stopped() { return false; }
+        let Some(frame) = self.native_page_frame() else { return false };
+        let rendered_scroll = frame.scroll;
+        let targeted = frame.fragment_scroll.as_ref().and_then(|(fragment, result)|
+            (self.native_scroll_fragment() == Some(fragment.as_str())).then_some(*result));
+        let HistorySlot::Worker(remote) = &mut self.history else { return false };
         self.scroll = rendered_scroll;
-        if let Some((_, target)) = pending { self.apply_loading_scroll(Some(target)); }
+        let Some((document, target)) = remote.scroll_when_laid_out.as_ref() else { return false; };
+        if *document != self.script_epoch {
+            remote.scroll_when_laid_out = None;
+            return false;
+        }
+        match target {
+            DeferredScroll::Offset(offset) => {
+                let offset = *offset;
+                remote.scroll_when_laid_out = None;
+                self.set_scroll(offset);
+            }
+            DeferredScroll::Fragment(fragment) => {
+                let Some(result) = targeted else { return false };
+                let fragment = fragment.clone();
+                remote.scroll_when_laid_out = None;
+                self.apply_fragment_scroll(&fragment, result);
+                if self.scroll != rendered_scroll { return true; }
+                self.request_native_presentation();
+            }
+        }
+        false
     }
 
     pub(super) fn complete_native_history_selection(&mut self, ticket: Ticket, target: Option<TraversalTarget>) {
@@ -626,5 +664,69 @@ mod native_history_tests {
         assert_eq!(app.script_epoch, epoch);
         assert_eq!(app.scroll, app.native_page_frame().unwrap().scroll);
         assert!(app.max_scroll() > 0);
+    }
+
+    #[test]
+    fn native_fragment_scroll_selects_document_targets_before_layout() {
+        let (tab, _) = tabs();
+        let mut app = App::new();
+        let (send, wake) = channel();
+        app.set_load_wake(Arc::new(move || { let _ = send.send(()); }));
+        app.attach_native_page_owner(tab, page_worker::PageWorkers::new(1).unwrap());
+        let base = navigation::address("https://history.test/page", &Location::home()).unwrap();
+        let raw = "<!doctype html><title>Fragments</title><a name='choice'>Early name</a>
+            <div style='height:800px'></div><a name='legacy' id='other'>Legacy</a>
+            <div style='height:800px'></div><p id='choice'>Later ID</p><p id='blocked' hidden>Hidden ID</p>
+            <div style='height:1000px'></div><a name='blocked'>Visible name</a>
+            <div style='height:1200px'></div>";
+        let mut loaded = loader::local_with_options(&Location::home(), app.load_options()).unwrap();
+        loaded.location = navigation::resolve("#legacy", &base).unwrap();
+        loaded.base = loaded.location.clone();
+        loaded.base_is_document_url = true;
+        loaded.document = html::parse_loaded_document_with_scripting(raw, true, &|| Ok(())).unwrap();
+        loaded.raw = raw.into();
+        loaded.scripts = vec![loader::Script {
+            node: 0,
+            label: "fragment scroll ordering".into(),
+            source: "window.onhashchange=function(){document.title='scroll '+document.documentElement.scrollTop;};".into(),
+        }];
+        loaded.initial_viewport = None;
+        assert!(app.finish_navigation(NavigationKind::New, loaded, false));
+        settle(&mut app, &wake, |app| app.location.fragment == "legacy" && (700..1000).contains(&app.scroll));
+        let owner = app.native_page_origin().unwrap();
+
+        app.navigate_location(navigation::resolve("#choice", &base).unwrap(), true);
+        let deadline = Instant::now() + Duration::from_secs(12);
+        while !app.document.title.starts_with("scroll ") {
+            let progressed = app.poll_native_page() | app.poll_script_timer();
+            assert!(Instant::now() < deadline, "missing hashchange: {}", app.status);
+            if !progressed {
+                wake.recv_timeout(deadline.saturating_duration_since(Instant::now())).unwrap();
+            }
+        }
+        assert_eq!(app.location.fragment, "choice");
+        assert!(app.scroll > 1400);
+        assert_eq!(app.document.title, format!("scroll {}", app.scroll));
+        let id_scroll = app.scroll;
+        app.navigate_location(navigation::resolve("#blocked", &base).unwrap(), true);
+        settle(&mut app, &wake, |app| app.location.fragment == "blocked");
+        assert_eq!(app.scroll, id_scroll, "A selected hidden ID cannot fall back to a visible anchor name");
+        assert_eq!(app.native_page_origin(), Some(owner));
+
+        app.navigate_location(navigation::resolve("#ToP", &base).unwrap(), true);
+        settle(&mut app, &wake, |app| app.location.fragment == "ToP" && app.scroll == 0);
+        app.apply_loading_scroll(Some(LoadingScroll::NamedFragment("choice".into())));
+        assert_eq!(app.native_scroll_fragment(), Some("choice"));
+        let mut home = crate::app::page_input::InputResult::default();
+        home.effect = Some(crate::app::page_input::Effect::Scroll { key: 0x24, shift: false });
+        app.apply_native_input_result(Ticket { origin: owner, sequence: 0 }, home);
+        assert_eq!(app.native_scroll_fragment(), None);
+        settle(&mut app, &wake, |app| app.scroll == 0);
+
+        app.apply_loading_scroll(Some(LoadingScroll::NamedFragment("choice".into())));
+        app.scroll_by(50);
+        settle(&mut app, &wake, |app| app.scroll == 50);
+        assert_eq!(app.native_scroll_fragment(), None);
+        assert_eq!(app.native_page_origin(), Some(owner));
     }
 }

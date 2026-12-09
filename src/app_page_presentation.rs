@@ -495,6 +495,7 @@ pub(crate) struct ViewportRequest {
     resolved_scroll: std::cell::Cell<Option<i32>>,
     document_scroll: std::cell::Cell<i32>,
     find: find::FindRequest,
+    scroll_fragment: Option<String>,
     media_node: Option<usize>,
     svg: std::cell::RefCell<inline_svg::WorkerSvg>,
     previous_svg: std::collections::HashSet<usize>,
@@ -523,6 +524,7 @@ struct LinkPreferences {
 
 pub(crate) struct NativePageFrame {
     pub(super) alternate_document_scroll: Option<i32>,
+    pub(super) fragment_scroll: Option<(String, layout::FragmentScroll)>,
     pub(super) find_matches: Vec<Selection>,
     pub(super) find_index: usize,
     pub(super) media_controls: Option<usize>,
@@ -635,6 +637,7 @@ impl App {
             resolved_scroll: std::cell::Cell::new(None),
             document_scroll: std::cell::Cell::new(self.page_scroll),
             find: find::FindRequest::from_app(self),
+            scroll_fragment: self.native_scroll_fragment().map(str::to_owned),
             media_node: self.media_owner_node(),
             svg: std::cell::RefCell::default(),
             previous_svg: self.native_page.background.inline_nodes.clone(),
@@ -760,6 +763,13 @@ impl ViewportRequest {
             }
         }
         let (mut viewport, _) = layout.into_parts();
+        let fragment_scroll = self.scroll_fragment.as_ref().filter(|_| alternate.is_none())
+            .map(|fragment| {
+                let result = viewport.fragment_scroll(document, fragment, || {
+                    if interrupt.is_cancelled() { Err("Document fragment selection cancelled.".into()) } else { Ok(()) }
+                })?;
+                Ok::<_, String>((fragment.clone(), result))
+            }).transpose()?;
         let inline_images = svg.as_mut().map(|turn| self.svg.borrow_mut().finish(turn, &viewport, interrupt)).unwrap_or_default();
         let eligible_backgrounds = self.background_bindings.eligible(&viewport, &raster.backgrounds);
         let requested = scroll_request.or(self.resolved_scroll.get()).unwrap_or(raster.scroll);
@@ -840,6 +850,7 @@ impl ViewportRequest {
         } else { None };
         Ok(NativePageFrame {
             alternate_document_scroll: alternate.as_ref().map(|_| self.document_scroll.get()),
+            fragment_scroll,
             picker,
             find_matches,
             find_index,

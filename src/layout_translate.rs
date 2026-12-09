@@ -418,7 +418,7 @@ impl Engine<'_> {
             atom.y = atom.y.saturating_add(delta[1]);
         }
         for (index, (_, y)) in self.layout.anchors.iter_mut().enumerate() {
-            *y = y.saturating_add(rounded[self.anchor_nodes[index]][1]);
+            *y = y.saturating_add(rounded[self.layout.anchor_nodes[index]][1]);
         }
         for (node, record) in self.boxes.iter_mut().enumerate() {
             if let Some(record) = record {
