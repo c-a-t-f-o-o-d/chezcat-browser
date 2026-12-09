@@ -552,6 +552,26 @@ fn interval_fatal_callback_and_retirement_release_payload() {
 }
 
 #[test]
+fn interval_rearm_cannot_exceed_pending_timer_capacity() {
+    let mut limits = crate::javascript::limits::CAPACITY_REGRESSION;
+    limits.host.timers = 1;
+    let (mut doc, mut forms, mut page, start) = page_with_policy(&[r#"
+setInterval(function(){
+    setTimeout(function(){document.title='timeout survived';},0);
+},0,'payload');
+"#], limits);
+    assert_eq!(start.errors, 0, "{}", page.report());
+    let due = page.next_timer_deadline().unwrap();
+    assert_eq!(page.poll_timer_at(&mut doc, &mut forms, due).unwrap().errors, 1);
+    assert!(page.report().contains("Timer limit reached (1 pending"), "{}", page.report());
+    assert_eq!(page.state.timers.len(), 1);
+    assert_eq!(page.state.timer_bytes, 0);
+    poll(&mut page, &mut doc, &mut forms);
+    assert_eq!(doc.title, "timeout survived");
+    assert!(page.next_timer_deadline().is_none());
+}
+
+#[test]
 fn timer_wrappers_cannot_bypass_scheduler_limits_or_enable_string_timers() {
     let (_,_,page,start)=page_with_policy(&[r#"
 var original=setTimeout;

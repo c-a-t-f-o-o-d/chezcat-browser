@@ -853,10 +853,7 @@ impl State {
             let method = if repeat { "setInterval" } else { "setTimeout" };
             return Err(format!("{method} requires a function; string/eval timers are not supported."));
         };
-        #[cfg(test)]
-        if self.limits.test_entry_arenas && self.timers.len() >= self.limits.host.timers {
-            return Err("Timer limit reached (64 pending callbacks per document).".into());
-        }
+        self.check_pending_timer_capacity()?;
         #[cfg(test)]
         if self.limits.test_entry_arenas && self.timer_callbacks >= self.limits.host.timer_callbacks {
             return Err(
@@ -957,7 +954,19 @@ impl State {
         Ok(())
     }
 
+    fn check_pending_timer_capacity(&self) -> Result<(), String> {
+        #[cfg(test)]
+        if self.limits.test_entry_arenas && self.timers.len() >= self.limits.host.timers {
+            return Err(format!(
+                "Timer limit reached ({} pending callbacks per document).",
+                self.limits.host.timers
+            ));
+        }
+        Ok(())
+    }
+
     fn repeat_timer(&mut self, mut timer: Timer, delay: u64, now: Instant) -> Result<(), String> {
+        self.check_pending_timer_capacity()?;
         timer.due = timer_deadline(now, delay, timer.nesting)?;
         timer.nesting = timer.nesting.saturating_add(1);
         // The executing timer still owns its charged payload. Reuse it as-is.
@@ -1573,6 +1582,11 @@ impl Page {
         self.state.timer_nesting = timer.nesting;
         self.state.timer_callbacks = self.state.timer_callbacks.saturating_add(1);
         let before = self.state.errors;
+        let method = if timer.repeat_delay_ms.is_some() {
+            "setInterval"
+        } else {
+            "setTimeout"
+        };
         if let Err(error) = self.runtime.invoke(
             timer.callback.clone(),
             &timer.arguments,
@@ -1583,8 +1597,7 @@ impl Page {
                 state: &mut self.state,
             },
         ) {
-            self.state
-                .error(&format!("{} callback {}", if timer.repeat_delay_ms.is_some() { "setInterval" } else { "setTimeout" }, timer.id), &error);
+            self.state.error(&format!("{method} callback {}", timer.id), &error);
         }
         let may_repeat = !self.state.active_timer_cancelled
             && !self.runtime.invocation_failed_fatally()
@@ -1595,7 +1608,10 @@ impl Page {
         let rescheduled = if let Some(delay) = timer.repeat_delay_ms.filter(|_| may_repeat) {
             match self.state.repeat_timer(timer, delay, now.max(Instant::now())) {
                 Ok(()) => true,
-                Err(error) => { self.state.error("setInterval", &error); false }
+                Err(error) => {
+                    self.state.error(method, &error);
+                    false
+                }
             }
         } else {
             drop(timer);
@@ -2486,7 +2502,8 @@ struct Bridge<'a> {
 // deliberately outside this bridge; primitive conversion matches the runtime.
 fn timer_deadline(now: Instant, delay: u64, nesting: u32) -> Result<Instant, String> {
     let delay = if nesting > 5 { delay.max(4) } else { delay };
-    now.checked_add(Duration::from_millis(delay)).ok_or_else(|| "Timer deadline overflow.".into())
+    now.checked_add(Duration::from_millis(delay))
+        .ok_or_else(|| "Timer deadline overflow.".into())
 }
 
 fn timer_integer(value: &Value) -> Result<i32, String> {
