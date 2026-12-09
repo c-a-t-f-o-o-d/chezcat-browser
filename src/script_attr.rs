@@ -389,6 +389,14 @@ impl Bridge<'_> {
         let total_added=added.checked_add(public_new).ok_or("Attribute accounting overflow.")?;
         let retained_after=if total_added>=total_removed {retained_before.checked_add(total_added-total_removed)}else{retained_before.checked_sub(total_removed-total_added)}.ok_or("Attribute retained accounting overflow/underflow.")?;
         if retained_after>self.state.retained_limit {return Err("DOM retained attribute growth allowance reached.".into());}
+        let can_close_group = self.doc.is_details(node)
+            && (element_name.html_is("name") || element_name.html_is("open"));
+        if can_close_group {
+            self.state.attribute_lookup_work()?;
+            if let NodeKind::Element { attrs, .. } = &self.doc.nodes[node].kind {
+                self.state.work(attrs.len().saturating_add(1))?;
+            }
+        }
         let input=self.prepare_input_attribute(node,&element_name,Some(&value))?;
         let native_bytes=input.as_ref().map_or(0,forms::InputPlan::retained_bytes);
         let dom_backing=if slot.is_none(){let NodeKind::Element{attrs,..}=&self.doc.nodes[node].kind else{unreachable!()};if attrs.len()==attrs.capacity(){size_of::<crate::html::Attribute>()}else{0}}else{0};
@@ -404,8 +412,24 @@ impl Bridge<'_> {
         self.state.retained=if added+backing>=removed {retained_before.checked_add(added+backing-removed)}else{retained_before.checked_sub(removed-added-backing)}
             .ok_or("Attribute retained transfer overflow/underflow.")?;
         if let Err(error)=self.public_dom_attribute(node,write_name,Some(value),InputPreparation::Ready(input)) {self.state.retained=retained_before;return Err(error);}
-        if let Some(slot)=slot {let NodeKind::Element{attrs,..}=&mut self.doc.nodes[node].kind else {unreachable!()};attrs[slot].name=element_name;}
+        if let Some(slot) = slot {
+            let NodeKind::Element { attrs, .. } = &mut self.doc.nodes[node].kind else { unreachable!() };
+            // Closing this disclosure can shift the slot of its newly set name.
+            let slot = if can_close_group {
+                attrs.iter().position(|attr| attr.name.same_expanded_name(&element_name))
+                    .expect("The committed attribute remains on its owner")
+            } else {
+                slot
+            };
+            attrs[slot].name = element_name;
+        }
         self.commit_attribute_storage(reservation);
+        // A peer closure can remove a preceding entry from the sorted index.
+        let position = if can_close_group {
+            self.state.attribute_position(node, &self.state.attributes[incoming].name)
+        } else {
+            position
+        };
         let insert=match position{Ok(position)=>{self.state.attached_attributes.remove(position);position},Err(position)=>position};
         let result=if let Some(old_id)=old_id {
             self.state.attributes[old_id].owner=None;self.state.attributes[old_id].value=old_value;

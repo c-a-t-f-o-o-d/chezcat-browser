@@ -23,9 +23,13 @@ impl ToggleTasks {
     }
 }
 
-pub(super) struct PreparedToggle {
+struct ToggleUpdate {
     task: ToggleTask,
     previous: Option<usize>,
+}
+
+pub(super) struct PreparedToggle {
+    updates: [Option<ToggleUpdate>; 2],
     replacement: Option<VecDeque<ToggleTask>>,
     pub(super) backing: usize,
 }
@@ -80,37 +84,50 @@ impl State {
         Ok(())
     }
 
-    pub(super) fn prepare_details_toggle(
-        &mut self, node: usize, old_open: bool, new_open: bool, available: usize,
+    pub(super) fn prepare_details_toggles(
+        &mut self, first: (usize, bool, bool), second: Option<(usize, bool, bool)>, available: usize,
     ) -> Result<PreparedToggle, String> {
+        debug_assert!(second.is_none_or(|(node, _, _)| node != first.0));
         let len = self.details_toggles.0.len();
-        self.work(len.saturating_add(1))?;
-        let previous = self.details_toggles.0.iter().position(|task| task.node == node);
-        let old_open = previous.map_or(old_open, |index| self.details_toggles.0[index].old_open);
-        let task = ToggleTask { node, old_open, new_open, queued: Instant::now() };
+        let slot = size_of::<ToggleTask>();
+        let mut count = len;
+        let mut first_previous = None;
+        let mut updates = [None, None];
+        let queued = Instant::now();
+        for (index, change) in [Some(first), second].into_iter().enumerate() {
+            let Some((node, old_open, new_open)) = change else { break };
+            self.work(len.saturating_add(1))?;
+            let existing = self.details_toggles.0.iter().position(|task| task.node == node);
+            let old_open = existing.map_or(old_open, |at| self.details_toggles.0[at].old_open);
+            let previous = existing.map(|at| at - usize::from(first_previous.is_some_and(|first| first < at)));
+            if let Some(at) = previous {
+                self.copies(at.min(count - at - 1) * slot)?;
+            } else {
+                count = count.checked_add(1).ok_or("Details toggle queue size overflow.")?;
+            }
+            self.copies(slot)?;
+            updates[index] = Some(ToggleUpdate { task: ToggleTask { node, old_open, new_open, queued }, previous });
+            first_previous = existing;
+        }
         let mut replacement = None;
         let mut backing = 0;
-        if let Some(index) = previous {
-            self.copies(index.min(len - index - 1) * size_of::<ToggleTask>())?;
-        } else if len == self.details_toggles.0.capacity() {
-            let count = len.checked_add(1).ok_or("Details toggle queue size overflow.")?;
-            let slot = size_of::<ToggleTask>();
-            let retained = self.details_toggles.retained_bytes();
+        let capacity = self.details_toggles.0.capacity();
+        if count > capacity {
             let slots = available / slot;
-            if slots == 0 {
+            if count - capacity > slots {
                 return Err("Details toggle queue retained allowance exhausted.".into());
             }
             self.copies(len.saturating_mul(slot))?;
-            let desired = len.saturating_mul(2).min(len.saturating_add(slots)).max(count);
+            let desired = capacity.saturating_mul(2).min(capacity.saturating_add(slots)).max(count);
             let mut queue = VecDeque::new();
             queue.try_reserve_exact(desired).map_err(|_| "Could not reserve details toggle tasks.")?;
-            backing = queue.capacity().checked_mul(slot).and_then(|bytes| bytes.checked_sub(retained))
+            backing = queue.capacity().checked_mul(slot)
+                .and_then(|bytes| bytes.checked_sub(self.details_toggles.retained_bytes()))
                 .filter(|bytes| *bytes <= available)
                 .ok_or("Details toggle queue allocation exceeds the retained allowance.")?;
             replacement = Some(queue);
         }
-        self.copies(size_of::<ToggleTask>())?;
-        Ok(PreparedToggle { task, previous, replacement, backing })
+        Ok(PreparedToggle { updates, replacement, backing })
     }
 
     pub(super) fn commit_details_toggle(&mut self, plan: PreparedToggle) {
@@ -118,12 +135,13 @@ impl State {
             queue.append(&mut self.details_toggles.0);
             self.details_toggles.0 = queue;
         }
-        if let Some(index) = plan.previous {
-            self.details_toggles.0.remove(index);
+        for update in plan.updates.into_iter().flatten() {
+            if let Some(index) = update.previous {
+                self.details_toggles.0.remove(index);
+            }
+            // Replacements go to the tail with their original old states.
+            self.details_toggles.0.push_back(update.task);
         }
-        // A replacement goes to the tail, even when its final and initial
-        // states agree. The original old state is preserved during preparation.
-        self.details_toggles.0.push_back(plan.task);
     }
 }
 

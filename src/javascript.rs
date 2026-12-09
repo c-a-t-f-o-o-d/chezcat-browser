@@ -1039,6 +1039,12 @@ pub struct NativeAttributeChange {
     pub old_value: Option<Value>,
 }
 
+pub enum NativeAttributeInput<'a> {
+    Presence,
+    Content(&'a Value),
+    Attribute(u32),
+}
+
 pub enum NativeControlValidation{Message(Value),Dispatch(usize)}
 pub trait Host {
     fn genuine_node_argument(&self,_object:u32)->bool{false}
@@ -1096,6 +1102,9 @@ pub trait Host {
     fn mutation_attribute_operation_change(&mut self,_target:u32,_method:&str,_args:&[Value])->Result<Option<(u32,NativeAttributeChange)>,String>{Ok(None)}
     fn mutation_attribute_change(&mut self, _target: u32, _method: &str, _args: &[Value])
         -> Result<Option<NativeAttributeChange>, String> { Ok(None) }
+    fn mutation_attribute_followup(
+        &mut self, _target: u32, _change: &NativeAttributeChange, _input: NativeAttributeInput<'_>,
+    ) -> Result<Option<(u32, NativeAttributeChange)>, String> { Ok(None) }
     fn mutation_node_list(&mut self, _nodes: &[u32]) -> Result<u32, String> {
         Err("MutationRecord nodes are unavailable.".into())
     }
