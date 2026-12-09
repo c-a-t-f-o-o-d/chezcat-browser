@@ -31,6 +31,47 @@ pub(super) struct PreparedToggle {
 }
 
 impl State {
+    pub(super) fn queue_initial_details_toggles(&mut self, doc: &Document) -> Result<(), String> {
+        debug_assert!(self.details_toggles.0.capacity() == 0);
+        // The loaded HTML arena retains parser insertion order even when
+        // recovery moves a node in the final tree. Only active details in
+        // this document participate; template and fallback content do not.
+        self.work(doc.nodes.len().saturating_mul(2))?;
+        let mut count = 0;
+        for (node, entry) in doc.nodes.iter().enumerate() {
+            if !doc.is_details(node) || !self.tree.active[node] {
+                continue;
+            }
+            let NodeKind::Element { attrs, .. } = &entry.kind else { unreachable!() };
+            self.work(attrs.len().saturating_mul(2))?;
+            count += usize::from(doc.dom_attr(node, "open").is_some());
+        }
+        if count == 0 {
+            return Ok(());
+        }
+        let slot = size_of::<ToggleTask>();
+        let available = self.retained_limit.saturating_sub(self.retained);
+        let needed = count.checked_mul(slot).filter(|bytes| *bytes <= available)
+            .ok_or("Initial details toggle queue exceeds its retained allowance.")?;
+        self.copies(needed)?;
+        let mut tasks = ToggleTasks::default();
+        tasks.0.try_reserve_exact(count).map_err(|_| "Could not reserve initial details toggle tasks.")?;
+        let retained = tasks.retained_bytes();
+        if retained > available {
+            return Err("Initial details toggle queue allocation exceeds its retained allowance.".into());
+        }
+        let queued = Instant::now();
+        for node in 0..doc.nodes.len() {
+            if self.tree.active[node] && doc.is_details(node) && doc.dom_attr(node, "open").is_some() {
+                tasks.0.push_back(ToggleTask { node, old_open: false, new_open: true, queued });
+            }
+        }
+        script_text_content::deadline(self)?;
+        self.retained += retained;
+        self.details_toggles = tasks;
+        Ok(())
+    }
+
     pub(super) fn prepare_details_toggle(
         &mut self, node: usize, old_open: bool, new_open: bool, available: usize,
     ) -> Result<PreparedToggle, String> {

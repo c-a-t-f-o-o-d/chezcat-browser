@@ -2003,6 +2003,12 @@ impl Page {
                 ..Outcome::default()
             };
         }
+        if let Err(error) = self.state.queue_initial_details_toggles(doc) {
+            if self.execution_interrupted() {
+                return Outcome::default();
+            }
+            self.state.error("Initial details toggle", &error);
+        }
         if let Some(scripts) = doc.parser_async_scripts.take() {
             let mut bridge = Bridge { doc, forms, state: &mut self.state };
             for entry in scripts.entries {

@@ -122,6 +122,45 @@ window.addEventListener('load',function(){document.title+=' load';});
     }
 }
 
+#[test]
+fn native_details_toggle_from_parsed_markup_waits_for_document_startup() {
+    let (_session, tab, _) = session_tabs();
+    let pool = PageWorkers::new(1).unwrap();
+    let (notify, wake) = channel();
+    let mut worker = pool.spawn(tab, 1, Arc::new(move || { let _ = notify.send(()); }),
+        |(), _, _| Ok(()), |doc, _| Ok(doc.document.title.clone())).unwrap();
+    let document = crate::html::parse_loaded_document_with_scripting(
+        "<!doctype html><title>ready</title><details id=d open></details>", true, &|| Ok(()),
+    ).unwrap();
+    let sources = vec![Script {
+        node: 0,
+        label: "Local parsed disclosure".into(),
+        source: r#"
+document.addEventListener('DOMContentLoaded',function(){document.title+=' content';});
+document.getElementById('d').ontoggle=function(e){
+    if (!e.isTrusted || e.oldState!=='closed' || e.newState!=='open') throw 'initial toggle';
+    document.title+=' toggle';
+    queueMicrotask(function(){document.title+=' checkpoint';});
+};
+"#.into(),
+    }];
+    let installed = submit(&mut worker, Command::Install {
+        document_epoch: 1, document: Box::new(document), sources,
+        policy: PolicySet::default(), context: (),
+    });
+    let event = next(&mut worker, &wake);
+    assert!(matches!(event.completion, Completion::Installed(Some(Outcome { errors: 0, .. }))));
+    assert!(event.timer_update.flatten().is_some());
+    assert_eq!(worker.take_presentation().unwrap().value, "ready");
+    deliver_content_ready(&mut worker, &wake, installed.origin);
+    assert_eq!(worker.take_presentation().unwrap().value, "ready content");
+    submit(&mut worker, Command::Timer(installed.origin));
+    let event = next(&mut worker, &wake);
+    assert!(matches!(event.completion, Completion::Timer(Some(Outcome { errors: 0, .. }))));
+    assert_eq!(event.timer_update, Some(None));
+    assert_eq!(worker.take_presentation().unwrap().value, "ready content toggle checkpoint");
+}
+
 fn verify_native_details_toggle_handback(committed: bool) {
     let (_session, tab, _) = session_tabs();
     let (notify, wake) = channel();
