@@ -1289,7 +1289,7 @@ impl App {
         self.finish_reserved_navigation(kind, loaded, images_pending, initial)
     }
 
-    fn finish_reserved_navigation(&mut self, kind: NavigationKind, loaded: Loaded, images_pending: bool,
+    fn finish_reserved_navigation(&mut self, mut kind: NavigationKind, loaded: Loaded, images_pending: bool,
         initial: Option<native_page::InitialPageWorker>) -> bool {
         if self.native_page_active() { return self.stage_native_navigation(kind, loaded, images_pending); }
         self.apply_history_replacement();
@@ -1300,22 +1300,42 @@ impl App {
             self.error("The loaded document requires its page worker navigation commit.".into());
             return false;
         };
-        let result = page_worker_history::commit_document(
-            &mut local.borrow_mut(), kind, &location, &loaded.request,
-            loaded.document_redirected, self.script_epoch.wrapping_add(1), same, None,
-        );
-        let previous_document = match result {
-            Ok(previous) => previous,
-            Err(error) => {
-                self.error(error);
-                return false;
-            }
+        let (mode, prepared) = {
+            let stack = local.borrow();
+            let mode = stack.current().filter(|entry| entry.document == self.script_epoch)
+                .map(|entry| entry.scroll_restoration);
+            let prepared = page_worker_history::prepare_document(
+                &stack, kind, &location, &loaded.request, loaded.document_redirected,
+                self.script_epoch.wrapping_add(1), same, None,
+            );
+            (mode, prepared)
         };
+        let prepared = match prepared {
+            Ok(prepared) => prepared,
+            Err(error) => { self.error(error); return false; }
+        };
+        let mode = mode.map(|mode| {
+            self.scripting.as_mut().map_or(mode, |page| {
+                page.begin_replacement_retirement(&mut self.document, &mut self.forms, mode)
+            })
+        });
+        let result = prepared.commit(&mut local.borrow_mut(), mode);
+        let committed = match result {
+            Ok(committed) => committed,
+            Err(error) => { self.error(error); return false; }
+        };
+        if let (NavigationKind::Reload { mode, .. }, Some(terminal_mode)) = (&mut kind, committed.reload_mode) {
+            *mode = terminal_mode;
+            if let Some(pending) = self.pending.as_mut().filter(|pending| pending.committed) {
+                pending.kind = kind;
+                pending.scroll_target = kind.restored_scroll().map(LoadingScroll::Offset);
+            }
+        }
         self.history_index = local.borrow().index();
         if !self.commit_with_worker(location, loaded, images_pending, initial) { return false; }
         if let Some(local) = self.history.local() { self.history_index = local.borrow().index(); }
         self.apply_loading_scroll(kind.restored_scroll().map(LoadingScroll::Offset));
-        if let (Some(previous), Some(local)) = (previous_document, self.history.local()) {
+        if let (Some(previous), Some(local)) = (committed.previous_document, self.history.local()) {
             let result = local.borrow_mut().retag_document(
                 previous,
                 self.script_epoch,

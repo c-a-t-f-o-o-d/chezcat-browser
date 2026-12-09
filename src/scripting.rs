@@ -644,6 +644,9 @@ struct State {
     current_script: Option<usize>,
     // readyState becomes complete BEFORE the load callbacks/checkpoints.
     document_complete: bool,
+    page_showing: bool,
+    retiring: bool,
+    retirement_scroll_mode: Option<crate::session_history::ScrollRestoration>,
     last_activation: Option<Instant>,
     navigation_incumbent: Option<u32>,
 }
@@ -750,6 +753,9 @@ impl State {
             background_tracking: false,
             initial_background_scan: None,
             document_complete: false,
+            page_showing: false,
+            retiring: false,
+            retirement_scroll_mode: None,
             last_activation: None,
             navigation_incumbent: Some(WINDOW),
         }
@@ -1913,6 +1919,7 @@ impl Page {
                 "oninvalid",
                 "onload",
                 "onpageshow",
+                "onpagehide",
                 "onpopstate",
                 "onhashchange",
                 "onkeydown",
@@ -1921,17 +1928,17 @@ impl Page {
                 "onerror","onloadstart","onabort","onemptied","ondurationchange","onloadedmetadata","onloadeddata",
                 "oncanplay","oncanplaythrough","onplay","onplaying","onwaiting","onpause","onseeking","onseeked","ontimeupdate","onended",
             ] {
-                if !matches!(name,"onclick"|"onauxclick"|"oninput"|"onchange"|"onsubmit"|"onreset"|"oninvalid"|"onload"|"onpageshow"|"onpopstate"|"onhashchange"|"onkeydown"|"onkeyup"|"onfocus"|"onblur")
+                if !matches!(name,"onclick"|"onauxclick"|"oninput"|"onchange"|"onsubmit"|"onreset"|"oninvalid"|"onload"|"onpageshow"|"onpagehide"|"onpopstate"|"onhashchange"|"onkeydown"|"onkeyup"|"onfocus"|"onblur")
                     && !self.state.embedded_video.as_ref().is_some_and(|video|video.node==node) {continue;}
                 let Some(source) = doc.attr(node, name) else {
                     continue;
                 };
-                let target = if matches!(name, "onload" | "onpageshow" | "onpopstate" | "onhashchange") && tag(doc, node) == "body" {
+                let target = if matches!(name, "onload" | "onpageshow" | "onpagehide" | "onpopstate" | "onhashchange") && tag(doc, node) == "body" {
                     WINDOW
                 } else {
                     node_handle(node)
                 };
-                if matches!(name, "onload" | "onpageshow" | "onpopstate" | "onhashchange") && target != WINDOW {
+                if matches!(name, "onload" | "onpageshow" | "onpagehide" | "onpopstate" | "onhashchange") && target != WINDOW {
                     continue;
                 }
                 let label = format!("inline {name} on node {node}");
@@ -2057,7 +2064,7 @@ impl Page {
     /// The later resource-completion task fires load at most once. Stopping or
     /// replacing a load does not call this method for the abandoned document.
     pub fn finish_loading(&mut self, doc: &mut Document, forms: &mut Forms) -> Outcome {
-        if !self.state.enabled || !doc.scripting_enabled || self.state.ready != "interactive" {
+        if !self.state.enabled || !doc.scripting_enabled || self.state.ready != "interactive" || self.state.retiring {
             return Outcome::default();
         }
         self.state.dynamic.load_ready = true;
@@ -2074,7 +2081,8 @@ impl Page {
             doc, forms, WINDOW, "load", false, false, false, None, None, None,
         );
         if load_completed {
-            self.dispatch_initial_page_show(doc, forms);
+            self.state.page_showing = true;
+            self.dispatch_page_transition(doc, forms, "pageshow");
         }
         // A queued Location request already captured its history handling.
         self.state.document_complete = true;
@@ -2085,8 +2093,28 @@ impl Page {
         }
     }
 
-    fn dispatch_initial_page_show(&mut self, doc: &mut Document, forms: &mut Forms) {
-        self.dispatch_retained_window_event(doc, forms, "pageshow", |bridge| bridge.begin_initial_page_show());
+    pub(crate) fn begin_replacement_retirement(
+        &mut self,
+        doc: &mut Document,
+        forms: &mut Forms,
+        mode: crate::session_history::ScrollRestoration,
+    ) -> crate::session_history::ScrollRestoration {
+        if self.state.retiring {
+            return self.state.retirement_scroll_mode.unwrap_or(mode);
+        }
+        self.state.retiring = true;
+        // Keep the old entry active throughout the callbacks. A scroll mode
+        // assignment joins the prepared history commit after the old turn.
+        self.state.retirement_scroll_mode = Some(mode);
+        if std::mem::take(&mut self.state.page_showing) {
+            self.begin_job();
+            self.dispatch_page_transition(doc, forms, "pagehide");
+        }
+        self.state.retirement_scroll_mode.unwrap_or(mode)
+    }
+
+    fn dispatch_page_transition(&mut self, doc: &mut Document, forms: &mut Forms, name: &'static str) {
+        self.dispatch_retained_window_event(doc, forms, name, |bridge| bridge.begin_page_transition(name));
     }
 
     fn dispatch_retained_window_event(
@@ -3200,7 +3228,7 @@ impl Bridge<'_> {
             event,
             "click" | "auxclick" | "input" | "change" | "submit" | "reset" | "invalid" | "keydown" | "keyup" | "focus" | "blur" | "focusin" | "focusout"
         ) || event == "DOMContentLoaded" && matches!(handle, DOCUMENT | WINDOW)
-            || matches!(event, "load" | "pageshow" | "popstate" | "hashchange") && handle == WINDOW
+            || matches!(event, "load" | "pageshow" | "pagehide" | "popstate" | "hashchange") && handle == WINDOW
             || matches!(event, "load" | "error")
                 && node_index(handle).is_some_and(|node| {
                     tag(self.doc, node) == "img"
@@ -3250,7 +3278,7 @@ impl Bridge<'_> {
     }
 
     fn handler_target(&self, object: u32, event: &str) -> u32 {
-        if matches!(event, "load" | "pageshow" | "popstate" | "hashchange") && node_index(object).is_some_and(|node| tag(self.doc, node) == "body") {
+        if matches!(event, "load" | "pageshow" | "pagehide" | "popstate" | "hashchange") && node_index(object).is_some_and(|node| tag(self.doc, node) == "body") {
             WINDOW
         } else {
             object
@@ -7308,7 +7336,7 @@ impl Host for Bridge<'_> {
                 ("document", true), ("console", true), ("navigator", true),
                 ("clientInformation", true), ("location", true), ("performance", true),
                 ("onclick", true), ("onauxclick", true), ("oninput", true), ("onchange", true), ("onsubmit", true),
-                ("onreset", true), ("oninvalid", true), ("onload", true), ("onpageshow", true), ("onpopstate", true), ("onhashchange", true), ("onkeydown", true), ("onkeyup", true),
+                ("onreset", true), ("oninvalid", true), ("onload", true), ("onpageshow", true), ("onpagehide", true), ("onpopstate", true), ("onhashchange", true), ("onkeydown", true), ("onkeyup", true),
                 ("onfocus",true),("onblur",true)]);
         }
         if self.frame_context(window).is_none() { return Err("Unknown Window key receiver.".into()); }
@@ -9443,7 +9471,7 @@ fn history_event_getter(method: &str) -> Option<(bool, &'static str)> {
 fn handler_event(property: &str) -> Option<&str> {
     match property {
         "onclick" | "onauxclick" | "oninput" | "onchange" | "onsubmit" | "onreset" | "oninvalid" | "onload" | "onkeydown"
-        | "onkeyup" | "onerror" | "onfocus" | "onblur" | "onpageshow" | "onpopstate" | "onhashchange" => Some(&property[2..]),
+        | "onkeyup" | "onerror" | "onfocus" | "onblur" | "onpageshow" | "onpagehide" | "onpopstate" | "onhashchange" => Some(&property[2..]),
         _ => None,
     }
 }

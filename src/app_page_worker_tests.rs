@@ -447,7 +447,7 @@ fn worker_commits_later_traversal_restores_script_state_and_retags_same_document
         "if(history.state!==77)throw 'restore';history.replaceState(42,'','#landed');document.title='restored';".into() }];
     let admitted = submit(&mut worker, Command::AdmitNavigation { pending: approved, document_epoch: 12,
         location: target.clone(), request: post.clone(), redirected: false, prior_scroll: 88 });
-    assert!(matches!(next(&mut worker, &wake).completion, Completion::NavigationAdmitted));
+    assert!(matches!(next(&mut worker, &wake).completion, Completion::NavigationAdmitted(_)));
     assert!(matches!(worker.try_submit(Command::Timer(admitted.origin)), Err((Refusal::Busy, _))));
     assert!(worker.take_presentation().is_none());
     let installed = submit(&mut worker, Command::StartAdmitted { origin: admitted.origin, document: history_event_document(true),

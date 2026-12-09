@@ -804,7 +804,7 @@ impl Bridge<'_> {
         object: u32,
         property: &'a str,
     ) -> Option<&'a str> {
-        if matches!(property, "onpageshow" | "onpopstate" | "onhashchange") {
+        if matches!(property, "onpageshow" | "onpagehide" | "onpopstate" | "onhashchange") {
             let event = &property[2..];
             return (self.handler_target(object, event) == WINDOW).then_some(event);
         }

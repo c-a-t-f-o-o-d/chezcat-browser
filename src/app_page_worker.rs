@@ -118,7 +118,7 @@ impl Completion {
             Installed(_) => "recv Installed", Finished(_) => "recv Finished", Timer(_) => "recv Timer",
             ScriptHistory(_) => "recv ScriptHistory", Presented => "recv Presented", HistorySelection(_) => "recv Selection",
             HistoryTraversed(_) => "recv Traverse", HistoryFragment(_) => "recv Fragment",
-            NavigationPending(..) => "recv NavigationPending", NavigationAdmitted => "recv NavigationAdmitted",
+            NavigationPending(..) => "recv NavigationPending", NavigationAdmitted(_) => "recv NavigationAdmitted",
             NavigationCancelled(..) => "recv NavigationCancelled", NavigationRejected(_) => "recv NavigationRejected",
             Requests(_) => "recv Requests", Resource(_) => "recv Resource", Media(_) => "recv Media",
             DynamicScript(_) => "recv DynamicScript", NetworkResult(_) => "recv NetworkResult",
@@ -191,7 +191,7 @@ pub(crate) enum Completion {
     HistoryTraversed(Option<HistoryCommit>),
     HistoryFragment(Option<HistoryCommit>),
     NavigationPending(PendingNavigation, TraversalView),
-    NavigationAdmitted,
+    NavigationAdmitted(Option<crate::session_history::ScrollRestoration>),
     NavigationCancelled(bool, Option<TraversalView>),
     NavigationRejected(String),
     Requests(Option<crate::scripting::BrowserRequests>),
@@ -453,7 +453,9 @@ impl PageWorkers {
                 let result = if matches!(&command, Command::PasswordFill(_, fill, _) if Some(fill.basis()) != last_frame) {
                     Ok(Completion::PasswordFilled(Err("The sign-in page changed. Choose the saved password again.".into())))
                 } else if valid_basis {
-                    let execution = if matches!(&command, Command::PasswordFill(..)) { &turn } else { &signal };
+                    let execution = if matches!(&command, Command::PasswordFill(..) | Command::AdmitNavigation { .. } | Command::InstallNavigation(_)) {
+                        &turn
+                    } else { &signal };
                     run(&mut live, &mut admitted, ticket, execution, command, &mut bind, history.as_ref(), &mut input_state)
                 } else { Ok(Completion::Retired) };
                 let mut completion = result.unwrap_or_else(Completion::Failed);
@@ -487,7 +489,7 @@ impl PageWorkers {
                         timer_update = Some(doc.scripting.as_ref().and_then(Page::next_queued_timer_deadline));
                     }
                 }
-                if signal.is_cancelled() && !matches!(completion, Completion::NavigationRejected(_) | Completion::NavigationAdmitted) {
+                if signal.is_cancelled() && !matches!(completion, Completion::NavigationRejected(_) | Completion::NavigationAdmitted(_)) {
                     completion = Completion::Retired;
                     presentation_error = None;
                 }
@@ -721,7 +723,7 @@ impl<C, P> PageWorker<C, P> {
                 }
             }
             if let Some((_, signal)) = self.active.as_ref().filter(|(origin, _)| *origin == event.ticket.origin) {
-                if signal.is_cancelled() && !matches!(&event.completion, Completion::NavigationAdmitted) {
+                if signal.is_cancelled() && !matches!(&event.completion, Completion::NavigationAdmitted(_)) {
                     event.completion = Completion::Retired;
                     event.presentation_error = None;
                     event.timer_update = None;
@@ -764,6 +766,19 @@ fn commit_history_location(
     HistoryCommit { target, controls, updated }
 }
 
+fn retire_replaced_document(
+    (_, doc): &mut (u64, PageDocument),
+    signal: &ExecutionInterrupt,
+    mode: crate::session_history::ScrollRestoration,
+) -> crate::session_history::ScrollRestoration {
+    doc.scripting.as_mut().map_or(mode, |page| {
+        // This terminal turn addresses the outgoing realm after its ordinary
+        // generation has been retired. It never collects its browser effects.
+        page.set_execution_interrupt(signal.clone());
+        page.begin_replacement_retirement(&mut doc.document, &mut doc.forms, mode)
+    })
+}
+
 fn run<C>(
     live: &mut Option<(u64, PageDocument)>,
     admitted: &mut Option<(Origin, Option<u64>)>,
@@ -781,13 +796,15 @@ fn run<C>(
                 return Ok(Completion::NavigationRejected("The source document retired before navigation admission.".into()));
             }
             let Some(history) = history else { return Ok(Completion::NavigationRejected("This tab has no worker-owned session history.".into())); };
-            let previous = match history.commit(pending, origin, &location, &request, redirected, prior_scroll) {
-                Ok(previous) => previous,
+            let committed = match history.commit(pending, origin, &location, &request, redirected, prior_scroll, |mode| {
+                retire_replaced_document(live.as_mut().unwrap(), signal, mode)
+            }) {
+                Ok(committed) => committed,
                 Err(error) => return Ok(Completion::NavigationRejected(error)),
             };
             *live = None;
-            *admitted = Some((origin, previous));
-            return Ok(Completion::NavigationAdmitted);
+            *admitted = Some((origin, committed.previous_document));
+            return Ok(Completion::NavigationAdmitted(committed.reload_mode));
         }
         Command::StartAdmitted { origin: expected, document, sources, policy, context } => {
             if !admitted.as_ref().is_some_and(|(identity, _)| *identity == expected && expected == origin) {
@@ -803,12 +820,14 @@ fn run<C>(
             let Some(history) = history else {
                 return Ok(Completion::NavigationRejected("This tab has no worker-owned session history.".into()));
             };
-            let previous = match history.commit(next.pending, origin, &next.location, &next.request, next.redirected, next.prior_scroll) {
-                Ok(previous) => previous,
+            let committed = match history.commit(next.pending, origin, &next.location, &next.request, next.redirected, next.prior_scroll, |mode| {
+                retire_replaced_document(live.as_mut().unwrap(), signal, mode)
+            }) {
+                Ok(committed) => committed,
                 Err(error) => return Ok(Completion::NavigationRejected(error)),
             };
             (Command::Install { document_epoch: next.epoch, document: next.document, sources: next.sources,
-                policy: next.policy, context: next.context }, previous, true)
+                policy: next.policy, context: next.context }, committed.previous_document, true)
         }
         command => (command, None, false),
     };
