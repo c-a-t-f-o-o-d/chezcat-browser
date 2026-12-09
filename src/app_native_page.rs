@@ -34,7 +34,7 @@ pub(super) struct NativePage {
     pub(super) find_reveal: bool,
     display_area: Option<(super::View, i32, i32)>,
     pub(super) media: super::media_ui::NativeMedia,
-    next_timer: Option<Instant>,
+    next_timer: Option<(Origin, Instant)>,
     finish: bool,
     requests: bool,
     present: bool,
@@ -102,8 +102,13 @@ impl App {
     pub(super) fn native_timer_deadline(&self) -> Option<Instant> {
         if self.native_page.stopped || self.native_page.timer.is_some() || self.script_jobs_paused()
             || self.native_navigation_pending() {
-            None
-        } else { self.native_page.next_timer }
+            return None;
+        }
+        let (owner, deadline) = self.native_page.next_timer?;
+        // A resumed document keeps its realm but takes a new generation.
+        // Its scheduler must publish a fresh wake before Chrome can use it.
+        (owner.document == self.script_epoch && self.native_page_origin() == Some(owner))
+            .then_some(deadline)
     }
 
     pub(super) fn dispatch_native_timer(&mut self) -> bool {
@@ -369,7 +374,7 @@ impl App {
         if let Some(view) = view {
             if view.ticket.origin.document == self.script_epoch && view.value.page.revision == self.native_page.revision {
                 if let Some(history) = view.value.history { self.observe_worker_history(view.ticket.origin, history); }
-                self.native_page.next_timer = view.next_timer;
+                self.native_page.next_timer = view.next_timer.map(|deadline| (view.ticket.origin, deadline));
                 self.document.title.clone_from(&view.value.page.title);
                 self.native_page.display_area = Some((self.view, self.content_top(), self.content_bottom()));
                 self.native_page.frame = Some((view.ticket, view.value.page));
