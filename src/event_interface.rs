@@ -24,6 +24,13 @@ impl Runtime {
         ])
     }
 
+    pub(crate) fn define_promise_rejection_event_interface(&mut self, window: u32) -> Result<(), String> {
+        self.define_deferred_event_subclass(window, "PromiseRejectionEvent", &[
+            ("promise", "\0PromiseRejectionEvent.get.promise", None),
+            ("reason", "\0PromiseRejectionEvent.get.reason", None),
+        ])
+    }
+
     pub(crate) fn define_history_event_interfaces(&mut self, window: u32) -> Result<(), String> {
         self.define_deferred_event_subclass(window, "PopStateEvent", &[
             ("state", "\0PopStateEvent.get.state", None),

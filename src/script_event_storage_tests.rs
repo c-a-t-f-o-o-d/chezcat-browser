@@ -14,6 +14,71 @@ fn execute(page:&mut Page,doc:&mut Document,forms:&mut Forms,source:&str)->Value
     page.begin_job();
     page.runtime.execute(source,&mut Bridge{doc,forms,state:&mut page.state}).unwrap()
 }
+
+#[test]
+fn promise_rejection_event_keeps_object_identity_and_validates_dictionary_members_in_order() {
+    let (mut doc, mut forms, mut page, _) = page();
+    let result = execute(&mut page, &mut doc, &mut forms, r#"
+        var C = PromiseRejectionEvent, log = '', promise = Promise.resolve(9);
+        var event = new C({toString:function(){ log += 'T'; return 'synthetic'; }}, {
+            get bubbles(){ log += 'B'; return true; },
+            get cancelable(){ log += 'C'; return true; },
+            get composed(){ log += 'D'; return true; },
+            get promise(){ log += 'P'; return promise; },
+            get reason(){ log += 'R'; return function(){ return 27; }; }
+        });
+        if (log !== 'TBCDPR' || C.length !== 2 || !(event instanceof C) || !(event instanceof Event)
+            || Object.getPrototypeOf(event) !== C.prototype || event.promise !== promise || event.reason() !== 27
+            || event.isTrusted || !event.bubbles || !event.cancelable || !event.composed) throw 'constructor or payload';
+        var getReason = Object.getOwnPropertyDescriptor(C.prototype, 'reason').get;
+        function typeError(f) {
+            try { f(); } catch (e) { if (e instanceof TypeError) return; throw e; }
+            throw 'expected TypeError';
+        }
+        typeError(function(){ getReason.call(new Event('other')); });
+        typeError(function(){ new C('missing'); });
+        typeError(function(){ new C('missing', null); });
+        typeError(function(){ new C('invalid', {promise: 7, get reason(){ throw 'too late'; }}); });
+        typeError(function(){ new C('invalid', {get reason(){ throw 'too late'; }}); });
+        var object = {}, other = new C('x', {promise: object});
+        if (other.promise !== object || other.reason !== undefined) throw 'IDL object identity';
+        b.addEventListener('synthetic', function(value){
+            if (value !== event || value.target !== b || value.reason() !== 27) throw 'dispatch identity';
+            value.preventDefault();
+        });
+        b.dispatchEvent(event) === false && event.defaultPrevented;
+    "#);
+    assert!(matches!(result, Value::Bool(true)));
+}
+
+#[test]
+fn promise_rejection_event_payload_refusal_and_rollback_recover_exact_storage() {
+    let mut doc = crate::html::parse("<body></body>");
+    doc.scripting_enabled = true;
+    let mut forms = Forms::new(&doc);
+    let mut page = Page::new();
+    page.state.enabled = true;
+    let before = page.state.retained;
+    let next = page.state.next_event;
+    let fields = [("promise", Value::Host(WINDOW)), ("reason", Value::StringUnits(vec![0xd800]))];
+    let args = [Value::String("x".into())];
+    let slot = std::mem::size_of::<CreatedEvent>();
+    page.state.retained_limit = before + slot + 1;
+    let mut bridge = Bridge { doc: &mut doc, forms: &mut forms, state: &mut page.state };
+    assert!(bridge.construct_promise_rejection_event(WINDOW, &args, Some(&fields)).is_err());
+    assert_eq!(bridge.state.retained, before);
+    assert_eq!(bridge.state.next_event, next);
+    assert!(bridge.state.created_events.is_empty());
+    bridge.state.retained_limit = before + slot + 3;
+    let Value::Host(event) = bridge.construct_promise_rejection_event(WINDOW, &args, Some(&fields)).unwrap()
+        else { panic!("expected a native Event") };
+    assert_eq!(bridge.state.retained, before + slot + 3);
+    assert!(matches!(bridge.created_event_get(event, "reason").unwrap().unwrap(),
+        Value::StringUnits(units) if units == [0xd800]));
+    bridge.rollback_base_event(event).unwrap();
+    assert_eq!(bridge.state.retained, before);
+    assert!(bridge.state.created_events.is_empty());
+}
 #[test]
 fn browser_event_constructor_and_legacy_factory_exceed_former_count_and_dispatch_the_last_identity() {
     let(mut doc,mut forms,mut page,_)=page();

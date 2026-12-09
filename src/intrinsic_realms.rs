@@ -178,6 +178,7 @@ impl Runtime {
             "PopStateEvent" => self.ensure_event_constructor("PopStateEvent")?,
             "HashChangeEvent" => self.ensure_event_constructor("HashChangeEvent")?,
             "ToggleEvent" => self.ensure_event_constructor("ToggleEvent")?,
+            "PromiseRejectionEvent" => self.ensure_event_constructor("PromiseRejectionEvent")?,
             _ => {}
         }
         if name=="HTMLParamElement" {self.ensure_param_constructor()?;}
@@ -286,6 +287,7 @@ impl Runtime {
                 if host.event_target_interface(handle) {runtime.define_progress_event_interface(handle).map_err(Fault::new)?;}
                 if host.event_target_interface(handle) {runtime.define_animation_event_interface(handle).map_err(Fault::new)?;}
                 if host.event_target_interface(handle) {runtime.define_error_event_interface(handle).map_err(Fault::new)?;}
+                if host.event_target_interface(handle) {runtime.define_promise_rejection_event_interface(handle).map_err(Fault::new)?;}
                 if host.event_target_interface(handle) {runtime.define_xhr_interfaces(handle).map_err(Fault::new)?;}
                 if let Some(constants)=host.node_interface_constants(handle) {
                     runtime.define_node_interfaces(handle,constants,None).map_err(Fault::new)?;

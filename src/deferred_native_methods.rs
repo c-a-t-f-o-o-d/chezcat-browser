@@ -192,7 +192,12 @@ impl Runtime {
                     Definition::Native(builtin)=>runtime.native_function(builtin,&name),
                     Definition::EventConstructor{window,prototype,parent,interface}=>{
                         let illegal = interface == "BeforeUnloadEvent";
-                        let allocation=runtime.allocate_host_function_with_length(window,interface,usize::from(!illegal)).map_err(Fault::new)?;
+                        let length = match interface {
+                            "BeforeUnloadEvent" => 0,
+                            "PromiseRejectionEvent" => 2,
+                            _ => 1,
+                        };
+                        let allocation=runtime.allocate_host_function_with_length(window,interface,length).map_err(Fault::new)?;
                         if let Some(Function::Host{constructible,illegal_interface_constructor,..})=runtime.functions.get_mut(allocation.id){
                             *constructible=true;
                             *illegal_interface_constructor=illegal;
