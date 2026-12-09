@@ -533,11 +533,11 @@ impl PageWorkers {
                 if turn.is_cancelled() {
                     timer_update = None;
                     // A navigation gesture may only interrupt this turn. If
-                    // it is refused, the same document still owns ready scripts.
+                    // it is refused, the same owner can resume unstarted work.
                     if !signal.is_cancelled() {
                         timer_update = live.as_ref().filter(|(epoch, _)| *epoch == ticket.origin.document)
                             .and_then(|(_, doc)| doc.scripting.as_ref())
-                            .and_then(Page::ordered_script_retry)
+                            .and_then(Page::interrupted_task_deadline)
                             .map(Some);
                     }
                 }
