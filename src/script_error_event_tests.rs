@@ -170,6 +170,78 @@ if (captures !== 1) throw 'capture did not recover';
 }
 
 #[test]
+fn native_mutation_callback_errors_report_at_the_owning_checkpoint() {
+    use crate::javascript::ClassicErrorVisibility::{Muted, Report};
+
+    let (mut doc, mut forms, mut page) = fixture();
+    run(&mut doc, &mut forms, &mut page, r#"
+var target = document.getElementById('target'), further = document.getElementById('outer');
+var visibleReason = new Error('visible observer failure'), trace = '';
+window.addEventListener('error', function(event) {
+    if (!event.isTrusted || !event.cancelable || event.target !== window) throw 'error shape';
+    if (event.error === visibleReason) {
+        if (event.message !== 'Error: visible observer failure' || event.lineno < 1 || event.filename !== '')
+            throw 'visible observer detail';
+        trace += 'E';
+        further.setAttribute('data-report', 'queued');
+    } else if (event.error === null && event.message === 'Script error.'
+        && event.filename === '' && event.lineno === 0 && event.colno === 0) {
+        trace += 'R';
+    } else {
+        throw 'unexpected observer exception';
+    }
+    event.preventDefault();
+});
+"#);
+    for (source, visibility) in [
+        (r#"
+var first = new MutationObserver(function(records) {
+    if (records.length !== 1 || records[0].target !== target) throw 'first batch';
+    trace += 'A';
+    throw visibleReason;
+});
+first.observe(target, {attributes: true});
+"#, Report),
+        (r#"
+var hidden = new MutationObserver(function() {
+    trace += 'M';
+    throw new Error('hidden observer detail');
+});
+hidden.observe(target, {attributes: true});
+"#, Muted),
+    ] {
+        page.begin_job();
+        page.runtime.execute_owned_classic(
+            source, visibility, None,
+            &mut Bridge { doc: &mut doc, forms: &mut forms, state: &mut page.state },
+        ).unwrap();
+    }
+    run(&mut doc, &mut forms, &mut page, r#"
+var tail = new MutationObserver(function() { trace += 'B'; });
+tail.observe(target, {attributes: true});
+var later = new MutationObserver(function(records) {
+    if (records.length !== 1 || records[0].attributeName !== 'data-report') throw 'next batch';
+    trace += 'C';
+    document.title = trace;
+});
+later.observe(further, {attributes: true});
+target.setAttribute('data-main', 'one');
+if (trace !== '') throw 'observer ran inside the mutation';
+"#);
+    assert_eq!(doc.title, "AEMRBC", "{}", page.report());
+    assert!(!page.report().contains("hidden observer detail"));
+
+    let unclassified = page.console_eval(&mut doc, &mut forms, r#"
+var diagnostic = new MutationObserver(function() { throw 'unclassified observer failure'; });
+diagnostic.observe(document.body, {attributes: true});
+document.body.setAttribute('data-diagnostic', 'one');
+"#);
+    assert_eq!(unclassified.errors, 1, "{}", page.report());
+    assert_eq!(doc.title, "AEMRBC", "{}", page.report());
+    assert!(page.report().contains("unclassified observer failure"));
+}
+
+#[test]
 fn error_event_fields_defaults_brands_usv_filename_and_saved_roots() {
     let (mut doc, mut forms, mut page) = fixture();
     run(
