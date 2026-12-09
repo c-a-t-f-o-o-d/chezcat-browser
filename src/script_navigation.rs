@@ -33,6 +33,9 @@ impl Page {
     }
 
     pub fn has_host_tasks(&self) -> bool {
+        if self.state.retiring {
+            return false;
+        }
         self.has_media_promise_effects() || self.has_media_tasks() || self.has_media_selection() || self.has_navigation_request()
             || self.state.history.pending
             || !self.state.dynamic.pending.is_empty()

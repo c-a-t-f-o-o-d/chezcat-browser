@@ -2,6 +2,71 @@
 use super::*;
 
 #[test]
+fn retired_document_discards_task_queues_after_terminal_checkpoints() {
+    use crate::session_history::ScrollRestoration::{Auto, Manual};
+
+    let (mut doc, mut forms, mut outgoing, start) = page(&[r#"
+function stale() { document.title += ':stale'; }
+var channel = new MessageChannel();
+channel.port2.onmessage = stale;
+function queueTasks() {
+    setTimeout(stale, 0);
+    setInterval(stale, 1);
+    requestAnimationFrame(stale);
+    AbortSignal.timeout(0).addEventListener('abort', stale);
+    channel.port1.postMessage('queued');
+}
+function mark(text) { document.title += text; }
+window.addEventListener('pagehide', function() {
+    mark(':hide');
+    queueMicrotask(function() { mark(':hide-microtask'); });
+});
+window.addEventListener('unload', function() {
+    mark(':unload');
+    queueTasks();
+    queueMicrotask(function() {
+        mark(':unload-microtask');
+        queueTasks();
+    });
+});
+queueTasks();
+"#]);
+    assert_eq!(start.errors, 0, "{}", outgoing.report());
+    assert_eq!(outgoing.finish_loading(&mut doc, &mut forms).errors, 0);
+    assert!(outgoing.state.page_showing);
+    assert_eq!(outgoing.state.timers.len(), 2);
+    assert_eq!(outgoing.state.animation_frames.len(), 1);
+    assert!(outgoing.state.abort_timeout_deadline.is_some());
+    assert!(outgoing.state.message_channels.next_deadline().is_some());
+    let delayed_wakeup = outgoing.next_timer_deadline().unwrap() + Duration::from_secs(1);
+
+    assert_eq!(outgoing.begin_document_retirement(&mut doc, &mut forms, Manual), Manual);
+    assert_eq!(outgoing.error_count(), 0, "{}", outgoing.report());
+    assert_eq!(doc.title, "waiting:hide:hide-microtask:unload:unload-microtask");
+    assert!(outgoing.state.timers.is_empty());
+    assert_eq!(outgoing.state.timer_bytes, 0);
+    assert!(outgoing.state.animation_frames.is_empty());
+    assert!(outgoing.state.animation_due.is_none());
+    assert!(outgoing.state.abort_timeout_deadline.is_none());
+    assert!(outgoing.state.message_channels.next_deadline().is_none());
+    assert!(!outgoing.runtime.has_microtasks());
+    assert!(outgoing.next_timer_deadline().is_none());
+    assert!(outgoing.poll_timer_at(&mut doc, &mut forms, delayed_wakeup).is_none());
+
+    let retained = outgoing.state.retained;
+    assert_eq!(outgoing.begin_document_retirement(&mut doc, &mut forms, Auto), Manual);
+    assert_eq!(outgoing.state.retained, retained);
+    assert_eq!(doc.title, "waiting:hide:hide-microtask:unload:unload-microtask");
+
+    let (mut next_doc, mut next_forms, mut successor, start) = page(&[
+        "setTimeout(function(){document.title='successor';},0);",
+    ]);
+    assert_eq!(start.errors, 0, "{}", successor.report());
+    poll(&mut successor, &mut next_doc, &mut next_forms);
+    assert_eq!(next_doc.title, "successor");
+}
+
+#[test]
 fn animation_operation_aliases_descriptors_inheritance_and_readonly_errors() {
     let(mut doc,mut forms,mut page,start)=page(&[]);
     assert_eq!(start.errors,0);
