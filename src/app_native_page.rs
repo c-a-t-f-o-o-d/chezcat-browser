@@ -41,6 +41,7 @@ pub(super) struct NativePage {
     display_area: Option<(super::View, i32, i32)>,
     pub(super) media: super::media_ui::NativeMedia,
     next_timer: Option<(Origin, Instant)>,
+    startup_task: Option<Origin>,
     finish: bool,
     requests: bool,
     present: bool,
@@ -109,7 +110,10 @@ impl App {
             || self.waiting_for_native_history()
             || self.native_page.pending_command.is_some() || self.native_page.finish || self.native_page.requests
             || self.native_page.script_history.is_some() || self.native_page.scripts.is_some() || self.native_resources_pending() || self.native_input_pending()
-            || self.native_page.present || self.native_navigation_pending() || self.native_page.loader_tail.is_some()
+            || self.native_page.present
+            || self.scripts_enabled && self.document.scripting_enabled && !self.native_page.stopped
+                && self.native_page.startup_task.is_some_and(|owner| self.native_page_origin() == Some(owner))
+            || self.native_navigation_pending() || self.native_page.loader_tail.is_some()
     }
 
     pub(super) fn native_timer_deadline(&self) -> Option<Instant> {
@@ -127,7 +131,14 @@ impl App {
     pub(super) fn dispatch_native_timer(&mut self) -> bool {
         let Some(origin) = self.native_page_origin() else { return false };
         if self.native_timer_deadline().is_none_or(|time| time > Instant::now()) { return false }
-        let Ok(ticket) = self.try_native_page_command(Command::Timer(origin)) else { return false };
+        // A queued completion can clear the startup work before this ticket
+        // runs. Such a wake must not fall through to an author timer.
+        let command = if self.native_page.startup_task == Some(origin) {
+            Command::Startup(origin)
+        } else {
+            Command::Timer(origin)
+        };
+        let Ok(ticket) = self.try_native_page_command(command) else { return false };
         self.native_page.timer = Some(ticket);
         self.native_page.next_timer = None;
         true
@@ -146,6 +157,7 @@ impl App {
         self.native_page.collection = None;
         self.retire_native_resources();
         self.native_page.next_timer = None;
+        self.native_page.startup_task = None;
         self.native_page.finish = false;
         self.native_page.timer = None;
         if self.native_page.visibility.take().is_some() {
@@ -301,6 +313,7 @@ impl App {
             self.native_page.frame = None;
             self.native_page.revision = revision;
             self.native_page.next_timer = None;
+            self.native_page.startup_task = None;
             self.native_page.timer = None;
             self.native_page.finish = !images_pending;
             let document = self.take_native_document();
@@ -326,6 +339,7 @@ impl App {
         self.native_page.revision = revision;
         self.native_page.stopped = false;
         self.native_page.next_timer = None;
+        self.native_page.startup_task = None;
         self.native_page.finish = !images_pending;
         // Before the first presentation chrome has only the committed title and MIME type.
         // No page command executes against this display record. The full parsed tree is moved.
@@ -438,6 +452,7 @@ impl App {
                 if script_history { self.native_page.script_history = None; }
                 let owner = event.ticket.origin;
                 if owner.document == self.script_epoch && self.native_page_origin() == Some(owner) {
+                    self.native_page.startup_task = event.startup_task_pending.then_some(owner);
                     if let Some(deadline) = event.timer_update {
                         self.native_page.next_timer = deadline.map(|deadline| (owner, deadline));
                     }
@@ -556,6 +571,9 @@ impl App {
         changed |= self.poll_native_history_input();
         if self.native_page.stopped { return changed }
         let Some(origin) = self.native_page_origin().filter(|o| o.document == self.script_epoch) else { return changed };
+        if self.native_page.startup_task == Some(origin) {
+            changed |= self.dispatch_native_timer();
+        }
         if self.native_page.finish && !self.native_resources_pending() && self.try_native_page_command(Command::FinishLoading(origin)).is_ok() {
             self.native_page.finish = false;
         }

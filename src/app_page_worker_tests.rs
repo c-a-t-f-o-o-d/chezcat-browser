@@ -40,6 +40,114 @@ fn refused<P>(worker: &mut PageWorker<(), P>, command: Command<()>) -> Refusal {
     worker.try_submit(command).expect_err("Refused command was accepted").0
 }
 
+fn deliver_content_ready<C, P>(worker: &mut PageWorker<C, P>, wake: &Receiver<()>, origin: Origin) {
+    let ticket = submit(worker, Command::Startup(origin));
+    let event = next(worker, wake);
+    assert_eq!(event.ticket, ticket);
+    assert!(matches!(event.completion, Completion::Timer(Some(Outcome { errors: 0, .. }))));
+    assert!(!event.startup_task_pending);
+}
+
+#[test]
+fn native_content_ready_runs_after_install_and_before_latched_window_load() {
+    let (_session, tab, _) = session_tabs();
+    let (notify, wake) = channel();
+    let pool = PageWorkers::new(1).unwrap();
+    let mut worker = pool.spawn(tab, 1, Arc::new(move || { let _ = notify.send(()); }),
+        |(), _, _| Ok(()), |doc, _| Ok(doc.document.title.clone())).unwrap();
+    let installed = submit(&mut worker, install(1, "Before", Some(r#"
+document.title='script';
+queueMicrotask(function(){document.title+=' checkpoint';});
+document.addEventListener('DOMContentLoaded',function(e){
+    if (!e.isTrusted || !e.bubbles || e.target!==document || document.readyState!=='interactive')
+        throw 'wrong document content readiness';
+    document.title+=' content';
+    queueMicrotask(function(){document.title+=' content-checkpoint';});
+});
+window.addEventListener('load',function(){document.title+=' load';});
+setTimeout(function(){document.title+=' timer';},0);
+"#)));
+    assert!(next(&mut worker, &wake).timer_update.flatten().is_some());
+    assert_eq!(worker.take_presentation().unwrap().value, "script checkpoint");
+
+    submit(&mut worker, Command::FinishLoading(installed.origin));
+    assert!(next(&mut worker, &wake).timer_update.flatten().is_some());
+    assert_eq!(worker.take_presentation().unwrap().value, "script checkpoint");
+
+    submit(&mut worker, Command::Startup(installed.origin));
+    let content = next(&mut worker, &wake);
+    assert!(matches!(content.completion, Completion::Timer(Some(Outcome { errors: 0, .. }))));
+    assert!(content.timer_update.flatten().is_some());
+    assert_eq!(worker.take_presentation().unwrap().value, "script checkpoint content content-checkpoint");
+
+    submit(&mut worker, Command::Startup(installed.origin));
+    assert!(!next(&mut worker, &wake).startup_task_pending);
+    assert_eq!(worker.take_presentation().unwrap().value, "script checkpoint content content-checkpoint load");
+    submit(&mut worker, Command::Startup(installed.origin));
+    assert!(matches!(next(&mut worker, &wake).completion, Completion::Timer(None)));
+    assert_eq!(worker.take_presentation().unwrap().value, "script checkpoint content content-checkpoint load");
+    submit(&mut worker, Command::Timer(installed.origin));
+    assert_eq!(next(&mut worker, &wake).timer_update, Some(None));
+    assert_eq!(worker.take_presentation().unwrap().value, "script checkpoint content content-checkpoint load timer");
+}
+
+#[test]
+fn native_content_ready_survives_committed_document_handback() {
+    let (_session, tab, _) = session_tabs();
+    let (notify, wake) = channel();
+    let pool = PageWorkers::new(1).unwrap();
+    let mut worker = pool.spawn(tab, 1, Arc::new(move || { let _ = notify.send(()); }),
+        |(), _, _| Ok(()), |doc, _| Ok(doc.document.title.clone())).unwrap();
+    let installed = submit(&mut worker, install(1, "Before", Some(r#"
+document.addEventListener('DOMContentLoaded',function(){document.title+=' content';});
+window.addEventListener('load',function(){document.title+=' load';});
+"#)));
+    assert!(next(&mut worker, &wake).startup_task_pending);
+    submit(&mut worker, Command::FinishLoading(installed.origin));
+    assert!(next(&mut worker, &wake).startup_task_pending);
+    assert_eq!(worker.take_presentation().unwrap().value, "Before");
+
+    // Exercise the same-document handback used after an unsuccessful admission.
+    assert!(worker.stop(installed.origin));
+    let resumed = submit(&mut worker, Command::ResumeCommitted(installed.origin));
+    let event = next(&mut worker, &wake);
+    assert!(matches!(event.completion, Completion::Resumed));
+    assert!(event.startup_task_pending && event.timer_update.flatten().is_some());
+    assert_ne!(resumed.origin, installed.origin);
+    assert_eq!(refused(&mut worker, Command::Startup(installed.origin)), Refusal::Stale);
+    for title in ["Before content", "Before content load"] {
+        submit(&mut worker, Command::Startup(resumed.origin));
+        assert!(matches!(next(&mut worker, &wake).completion, Completion::Timer(Some(Outcome { errors: 0, .. }))));
+        assert_eq!(worker.take_presentation().unwrap().value, title);
+    }
+}
+
+#[test]
+fn stopped_install_receipt_cannot_republish_pending_content_ready() {
+    let (_session, tab, _) = session_tabs();
+    let (notify, wake) = channel();
+    let pool = PageWorkers::new(1).unwrap();
+    let mut worker = pool.spawn(tab, 1, Arc::new(move || { let _ = notify.send(()); }),
+        |(), _, _| Ok(()), |doc, _| Ok(doc.document.title.clone())).unwrap();
+    let installed = submit(&mut worker, install(1, "Before", Some(
+        "document.addEventListener('DOMContentLoaded',function(){document.title='Too late';});"
+    )));
+    // Wait for the completed install to enter the mailbox, without reading it.
+    wake.recv_timeout(WATCHDOG).unwrap();
+    assert!(worker.stop(installed.origin));
+    let retired = next(&mut worker, &wake);
+    assert_eq!(retired.ticket, installed);
+    assert!(matches!(retired.completion, Completion::Retired));
+    assert_eq!(retired.timer_update, None);
+    assert!(!retired.startup_task_pending);
+
+    let resumed = submit(&mut worker, Command::Resume(installed.origin));
+    let event = next(&mut worker, &wake);
+    assert_eq!(event.ticket, resumed);
+    assert!(!event.startup_task_pending);
+    assert_eq!(worker.take_presentation().unwrap().value, "Before");
+}
+
 #[test]
 fn exhausted_credits_reserve_one_resume_before_the_first_new_gesture() {
     let (_session, tab, _) = session_tabs();
@@ -177,6 +285,7 @@ window.addEventListener('load',function(){document.title=trace+' window';});
     submit(&mut worker, Command::CollectRequests(installed.origin));
     let Completion::Requests(Some(requests)) = next(&mut worker, &wake).completion else { panic!("Expected a request batch") };
     assert_eq!(requests.scripts.len(), 2);
+    deliver_content_ready(&mut worker, &wake, installed.origin);
     submit(&mut worker, Command::FinishLoading(installed.origin));
     next(&mut worker, &wake);
 
@@ -230,6 +339,7 @@ window.addEventListener('load',function(){document.title=trace+' window';});
     submit(&mut worker, Command::CollectRequests(installed.origin));
     let Completion::Requests(Some(requests)) = next(&mut worker, &wake).completion else { panic!("Expected a request batch") };
     assert_eq!(requests.scripts.len(), 2);
+    deliver_content_ready(&mut worker, &wake, installed.origin);
     submit(&mut worker, Command::FinishLoading(installed.origin));
     next(&mut worker, &wake);
     let delivery = |index: usize, source: &str| {
@@ -308,6 +418,7 @@ window.addEventListener('pageshow',function(event){
 "#.replace("interrupt-here", phase);
     let installed = submit(&mut worker, install(1, "Waiting", Some(&source)));
     assert!(matches!(next(&mut worker, &wake).completion, Completion::Installed(Some(Outcome { errors: 0, .. }))));
+    deliver_content_ready(&mut worker, &wake, installed.origin);
     if phase == "unadmitted" {
         // Stage interruption before the owner admits the terminal event task.
         worker.interrupted.store(worker.sequence + 1, Ordering::Release);
@@ -384,6 +495,7 @@ fn page_worker_stamps_real_startup_timer_and_keyboard_completions_and_never_reta
     assert_eq!(snapshot.ticket, first);
     assert_eq!(snapshot.value, "Started");
     assert!(arrived.timer_update.flatten().is_some());
+    deliver_content_ready(&mut worker, &wake, first.origin);
 
     let finished = submit(&mut worker, Command::FinishLoading(first.origin));
     let timer = submit(&mut worker, Command::Timer(first.origin));
@@ -432,6 +544,7 @@ fn timer_remains_scheduled_when_frame_projection_fails() {
     assert!(event.presentation_error.is_some());
     assert!(event.timer_update.flatten().is_some_and(|due| due <= Instant::now()));
     assert!(worker.take_presentation().is_none());
+    deliver_content_ready(&mut worker, &wake, first.origin);
 
     let timer = submit(&mut worker, Command::Timer(first.origin));
     let event = next(&mut worker, &wake);
@@ -473,6 +586,8 @@ fn image_callback_microtasks_publish_timer_before_asset_projection() {
     let node = (0..document.nodes.len()).find(|&node| document.attr(node, "id") == Some("picture")).unwrap();
     let first = submit(&mut worker, command);
     assert!(matches!(next(&mut worker, &wake).completion, Completion::Installed(Some(Outcome { errors: 0, .. }))));
+    assert_eq!(worker.take_presentation().unwrap().value, "Original");
+    deliver_content_ready(&mut worker, &wake, first.origin);
     assert_eq!(worker.take_presentation().unwrap().value, "Original");
 
     let update = crate::loader::ImageUpdate {
@@ -543,6 +658,7 @@ fn navigation_interrupt_keeps_the_committed_document_and_its_next_timer_after_re
         "var calls=0;setTimeout(function(){calls++;document.cookie='entered=yes';while(true){}},0);
          setTimeout(function(){document.title='retained '+calls;},0);")));
     assert!(matches!(next(&mut worker, &wake).completion, Completion::Installed(Some(Outcome { errors: 0, .. }))));
+    deliver_content_ready(&mut worker, &wake, installed.origin);
     let timer = submit(&mut worker, Command::Timer(installed.origin));
     let deadline = Instant::now() + WATCHDOG;
     while cookies.document(&url) != "entered=yes" {
@@ -694,6 +810,7 @@ fn worker_commits_later_traversal_restores_script_state_and_retags_same_document
     assert!(matches!(next(&mut worker, &wake).completion, Completion::Resumed));
     let view = worker.take_presentation().unwrap().value.history.unwrap();
     assert_eq!(view.address, current.display());
+    deliver_content_ready(&mut worker, &wake, resumed.origin);
     submit(&mut worker, Command::Timer(resumed.origin));
     assert!(matches!(next(&mut worker, &wake).completion, Completion::Timer(Some(Outcome { errors: 0, .. }))));
     assert_eq!(worker.take_presentation().unwrap().value.page, "original 11");
@@ -785,6 +902,7 @@ document.title='ready';
     let view = worker.take_presentation().unwrap().value;
     assert_eq!(view.page, "ready");
     let controls = view.history.unwrap().controls;
+    deliver_content_ready(&mut worker, &wake, installed.origin);
 
     submit(&mut worker, Command::Fragment(installed.origin, controls, fragment.clone(), false, 11));
     let event = next(&mut worker, &wake);

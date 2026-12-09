@@ -374,7 +374,7 @@ fn parser_classic_results_keep_execution_checkpoints_and_readiness_order() {
     let tab = session.active(window).unwrap().unwrap();
     session.with_tab(tab, |app| {
         app.open_address(&peer.url("/parser-results"));
-        app.test_wait_for_native_page();
+        until(app, |app| app.native_page_active() && !app.is_loading());
         assert!(app.native_page_active());
         app.test_page_read(|doc, _, page| {
             let page = page.unwrap();

@@ -654,6 +654,7 @@ struct State {
     enabled: bool,
     ready: &'static str,
     startup_complete: bool,
+    content_ready_due: Option<Instant>,
     current_script: Option<usize>,
     // readyState becomes complete BEFORE the load callbacks/checkpoints.
     document_complete: bool,
@@ -766,6 +767,7 @@ impl State {
             enabled: false,
             ready: "loading",
             startup_complete: false,
+            content_ready_due: None,
             current_script: None,
             background_pending: false,
             background_tracking: false,
@@ -1276,6 +1278,12 @@ pub struct Page {
     state: State,
 }
 
+enum StartupDelivery {
+    Immediate,
+    AwaitResources,
+    NativeWorker,
+}
+
 impl Default for Page {
     fn default() -> Self {
         Self::new()
@@ -1560,7 +1568,27 @@ impl Page {
     }
 
     pub(crate) fn interrupted_task_deadline(&self) -> Option<Instant> {
-        self.state.dynamic.ordered_retry.into_iter().chain(self.state.load_retry).min()
+        self.state.dynamic.ordered_retry.into_iter().chain(self.state.load_retry)
+            .chain(self.state.content_ready_due).min()
+    }
+
+    pub(crate) fn native_startup_task_pending(&self) -> bool {
+        self.state.content_ready_due.is_some()
+            || (self.state.ready == "interactive" && self.state.load_retry.is_some())
+    }
+
+    pub(crate) fn poll_native_startup(&mut self, doc: &mut Document, forms: &mut Forms) -> Option<Outcome> {
+        if !self.state.enabled || !doc.scripting_enabled {
+            return None;
+        }
+        let now = Instant::now();
+        if self.state.content_ready_due.is_some_and(|due| due <= now) {
+            return Some(self.dispatch_content_ready(doc, forms));
+        }
+        if self.state.ready == "interactive" && self.state.load_retry.is_some_and(|due| due <= now) {
+            return Some(self.finish_loading(doc, forms));
+        }
+        None
     }
 
     /// Executes one due timer task or one bounded animation-frame batch.
@@ -1577,6 +1605,9 @@ impl Page {
     ) -> Option<Outcome> {
         if !self.state.enabled || !doc.scripting_enabled {
             return None;
+        }
+        if self.state.content_ready_due.is_some_and(|due| due <= now) {
+            return Some(self.dispatch_content_ready(doc, forms));
         }
         if self.state.dynamic.ordered_retry.is_some_and(|due| due <= now) {
             return Some(self.drain_ordered_scripts(doc, forms));
@@ -1830,7 +1861,7 @@ impl Page {
         sources: &[Script],
         policy: &crate::csp::PolicySet,
     ) -> Outcome {
-        self.start_document(doc, forms, sources, policy, false)
+        self.start_document(doc, forms, sources, policy, StartupDelivery::Immediate)
     }
 
     /// A network document becomes interactive while its images are loading.
@@ -1842,7 +1873,17 @@ impl Page {
         sources: &[Script],
         policy: &crate::csp::PolicySet,
     ) -> Outcome {
-        self.start_document(doc, forms, sources, policy, true)
+        self.start_document(doc, forms, sources, policy, StartupDelivery::AwaitResources)
+    }
+
+    pub(crate) fn start_native_page(
+        &mut self,
+        doc: &mut Document,
+        forms: &mut Forms,
+        sources: &[Script],
+        policy: &crate::csp::PolicySet,
+    ) -> Outcome {
+        self.start_document(doc, forms, sources, policy, StartupDelivery::NativeWorker)
     }
 
     fn start_document(
@@ -1851,7 +1892,7 @@ impl Page {
         forms: &mut Forms,
         sources: &[Script],
         policy: &crate::csp::PolicySet,
-        defer_load: bool,
+        delivery: StartupDelivery,
     ) -> Outcome {
         let geometry = self.state.geometry.take();
         let location = self.state.location.take();
@@ -2093,22 +2134,47 @@ impl Page {
             // Startup hit its hard budget before the readiness notification.
             self.state.ready = "interactive";
         }
-        self.begin_job();
-        self.dispatch_to(doc, forms, DOCUMENT, "DOMContentLoaded", false, true);
-        if self.execution_interrupted() {
-            return Outcome::default();
+        match delivery {
+            StartupDelivery::NativeWorker => self.state.content_ready_due = Some(Instant::now()),
+            StartupDelivery::AwaitResources | StartupDelivery::Immediate => {
+                self.begin_job();
+                self.dispatch_to(doc, forms, DOCUMENT, "DOMContentLoaded", false, true);
+                if self.execution_interrupted() {
+                    return Outcome::default();
+                }
+                self.state.startup_complete = true;
+            }
         }
-        self.state.startup_complete = true;
-        let loaded = if defer_load {
-            Outcome::default()
-        } else {
-            self.finish_loading(doc, forms)
+        let loaded = match delivery {
+            StartupDelivery::Immediate => self.finish_loading(doc, forms),
+            _ => Outcome::default(),
         };
         let changed = std::mem::take(&mut self.state.changed) | loaded.layout_changed;
         Outcome {
             prevented: false,
             layout_changed: changed,
             errors: self.state.errors,
+        }
+    }
+
+    fn dispatch_content_ready(&mut self, doc: &mut Document, forms: &mut Forms) -> Outcome {
+        if self.state.retiring || self.execution_interrupted() {
+            return Outcome::default();
+        }
+        // Admit exactly once. If the turn is interrupted after admission,
+        // subsequent work can finish loading without replaying this event.
+        self.state.content_ready_due = None;
+        self.state.startup_complete = true;
+        self.begin_job();
+        let before = self.state.errors;
+        self.dispatch_to(doc, forms, DOCUMENT, "DOMContentLoaded", false, true);
+        if self.state.dynamic.load_ready {
+            self.state.load_retry = Some(Instant::now());
+        }
+        Outcome {
+            prevented: false,
+            layout_changed: std::mem::take(&mut self.state.changed),
+            errors: self.state.errors.saturating_sub(before),
         }
     }
 
@@ -2186,7 +2252,13 @@ impl Page {
     /// replacing a load does not call this method for the abandoned document.
     pub fn finish_loading(&mut self, doc: &mut Document, forms: &mut Forms) -> Outcome {
         self.state.load_retry = None;
-        if !self.state.enabled || !doc.scripting_enabled || !self.state.startup_complete || self.state.retiring {
+        if !self.state.enabled || !doc.scripting_enabled || self.state.retiring {
+            return Outcome::default();
+        }
+        if !self.state.startup_complete {
+            if self.state.content_ready_due.is_some() {
+                self.state.dynamic.load_ready = true;
+            }
             return Outcome::default();
         }
         if self.state.pending_load_event.is_none() {
@@ -10099,6 +10171,38 @@ mod tests {
         assert!(!page.state.document_complete);
         assert!(!page.state.page_showing);
         assert!(!page.state.dynamic.load_ready);
+    }
+
+    #[test]
+    fn native_content_ready_retries_before_admission_but_stop_discards_it() {
+        use crate::javascript::ExecutionInterrupt;
+        use std::sync::{Arc, atomic::{AtomicU64, Ordering}};
+
+        for stop in [false, true] {
+            let mut doc = html::parse("<title>Waiting</title>");
+            doc.scripting_enabled = true;
+            let mut forms = Forms::new(&doc);
+            let mut page = Page::new();
+            let lifetime = ExecutionInterrupt::new();
+            let interrupted = Arc::new(AtomicU64::new(0));
+            page.set_execution_interrupt(lifetime.for_turn(&interrupted, 1));
+            let source = Script { node: 0, label: "inline".into(), source:
+                "document.addEventListener('DOMContentLoaded',function(){document.title+=' content';});".into() };
+            page.start_native_page(&mut doc, &mut forms, &[source], &crate::csp::PolicySet::default());
+            interrupted.store(1, Ordering::Release);
+            page.poll_timer(&mut doc, &mut forms);
+            assert_eq!(doc.title, "Waiting");
+            assert!(page.interrupted_task_deadline().is_some());
+            assert!(!page.state.startup_complete);
+
+            if stop { page.clear_host_requests(); }
+            page.set_execution_interrupt(lifetime.for_turn(&interrupted, 2));
+            page.poll_timer(&mut doc, &mut forms);
+            page.poll_timer(&mut doc, &mut forms);
+            assert_eq!(doc.title, if stop { "Waiting" } else { "Waiting content" });
+            assert_eq!(page.state.startup_complete, !stop);
+            assert!(page.interrupted_task_deadline().is_none());
+        }
     }
 
     fn setup(source: &str, scripts: &[&str]) -> (Document, Forms, Page, Outcome) {
