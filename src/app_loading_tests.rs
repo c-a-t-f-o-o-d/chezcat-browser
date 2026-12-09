@@ -174,6 +174,16 @@ window.onload=function(){document.title=results.join('|');};
 </script>
 <script id="failed" onerror="throw 'blocked content handler ran'" src="/parser-missing.js"></script>"#;
 
+const NAVIGATION_PENDING_CLASSIC: &str = r#"<!doctype html><title>Original pending</title>
+<script>
+var trace='original';
+window.onload=function(){document.title=trace+'-load';};
+var script=document.createElement('script');
+script.src='/navigation-owned-classic.js';
+document.head.appendChild(script);
+location.href='NAVIGATION_TARGET';
+</script>"#;
+
 const CLASSIC_SCRIPT_CLONES: &str = r#"<!doctype html><title>Waiting for classic copies</title>
 <body><script>
 var results=[];
@@ -327,6 +337,11 @@ impl Peer {
                         let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Type: text/javascript\r\nContent-Length: 0\r\n\r\n");
                         return;
                     }
+                    if path == "/classic-navigation-fails" {
+                        let open = gate.0.lock().unwrap();
+                        let _ = gate.1.wait_timeout_while(open, Duration::from_secs(5), |open| !*open).unwrap();
+                        return;
+                    }
                     let (content_type, body) = if path == "/held.ppm" {
                         let open = gate.0.lock().unwrap();
                         let _ = gate.1.wait_timeout_while(open, Duration::from_secs(5), |open| !*open).unwrap();
@@ -355,6 +370,19 @@ impl Peer {
                         ("text/html", PARSER_POLICY_REFUSALS.as_bytes().to_vec())
                     } else if path == "/classic-script-clones" {
                         ("text/html", CLASSIC_SCRIPT_CLONES.as_bytes().to_vec())
+                    } else if path == "/original-classic-failure" || path == "/original-classic-replacement" {
+                        let target = if path == "/original-classic-failure" {
+                            "/classic-navigation-fails"
+                        } else {
+                            "/classic-navigation-replaces"
+                        };
+                        ("text/html", NAVIGATION_PENDING_CLASSIC.replace("NAVIGATION_TARGET", target).into_bytes())
+                    } else if path == "/classic-navigation-replaces" {
+                        let open = gate.0.lock().unwrap();
+                        let _ = gate.1.wait_timeout_while(open, Duration::from_secs(5), |open| !*open).unwrap();
+                        ("text/html", b"<!doctype html><title>Replacement</title>".to_vec())
+                    } else if path == "/navigation-owned-classic.js" {
+                        ("text/javascript", b"trace+='-script';".to_vec())
                     } else if matches!(path.as_str(), "/started-original.js" | "/fresh-clone.js") {
                         ("text/javascript", b"results.push(document.currentScript.id);".to_vec())
                     } else if path == "/parser-async" {
@@ -579,6 +607,36 @@ fn parser_classic_preparation_error_tasks_run_before_content_ready_without_fetch
     let requests = peer.requests.lock().unwrap();
     let paths: Vec<_> = requests.iter().map(|(_, path)| path.as_str()).collect();
     assert_eq!(paths, ["/parser-bad-sources", "/parser-ordinary.js", "/parser-deferred.js"]);
+}
+
+#[test]
+fn native_classic_waits_for_provisional_navigation_to_fail_or_replace_its_owner() {
+    for (initial, target, title, resumed) in [
+        ("/original-classic-failure", "/classic-navigation-fails", "original-script-load", true),
+        ("/original-classic-replacement", "/classic-navigation-replaces", "Replacement", false),
+    ] {
+        let peer = Peer::new();
+        let mut session = crate::app::session::Session::adopt(
+            Box::new(App::new()), crate::app::session::Limits::default(),
+        ).map_err(|(_, error)| error).unwrap();
+        let window = session.window_ids().next().unwrap();
+        let tab = session.active(window).unwrap().unwrap();
+        session.with_tab(tab, |app| {
+            app.open_address(&peer.url(initial));
+            until(app, |_| peer.requests.lock().unwrap().iter().any(|(_, path)| path == target));
+            assert!(app.native_page_active());
+            assert_eq!(app.native_page_frame().unwrap().title, "Original pending");
+            assert!(!peer.requests.lock().unwrap().iter()
+                .any(|(_, path)| path == "/navigation-owned-classic.js"));
+            peer.release();
+            until(app, |app| !app.is_loading());
+            assert_eq!(app.native_page_frame().unwrap().title, title);
+            assert_eq!(app.location.display(), peer.url(if resumed { initial } else { target }));
+        }).unwrap();
+        let requests = peer.requests.lock().unwrap();
+        assert_eq!(requests.iter().filter(|(_, path)| path == "/navigation-owned-classic.js").count(),
+            usize::from(resumed));
+    }
 }
 
 #[test]

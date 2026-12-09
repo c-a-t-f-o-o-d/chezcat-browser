@@ -40,6 +40,30 @@ fn browser_dynamic_script_quota_and_copy_refusal_publish_no_started_bit_or_reque
 }
 
 #[test]
+fn native_navigation_keeps_classics_on_the_page_when_its_fragment_url_is_unprojected() {
+    let (mut doc, mut forms, mut page) = page();
+    page.set_history_context(HistoryData::Null, true, 1);
+    execute(&mut page, &mut doc, &mut forms, r#"
+var script=document.createElement('script');
+script.src='/retained.js';
+document.head.appendChild(script);
+history.replaceState(null,'','/page-updated');
+location.hash='new';
+"#);
+    let script = page.state.dynamic.pending[0].clone();
+    let batch = page.take_worker_browser_requests();
+    assert_eq!(batch.navigation.unwrap().target.display(), "https://example.test/page-updated#new");
+    assert!(batch.recollect_scripts);
+    assert!(batch.scripts.is_empty());
+    assert!(Arc::ptr_eq(&page.state.dynamic.pending[0], &script));
+
+    let mut batch = page.take_worker_browser_requests();
+    assert!(!batch.recollect_scripts);
+    assert!(Arc::ptr_eq(&batch.scripts.pop_front().unwrap(), &script));
+    assert!(page.take_worker_browser_requests().scripts.is_empty());
+}
+
+#[test]
 fn classic_script_clone_storage_refusal_is_atomic_and_retry_keeps_the_source_started() {
     let (mut doc, mut forms, mut page) = page();
     execute(&mut page, &mut doc, &mut forms,
