@@ -85,7 +85,7 @@ pub struct ScriptBatchIter {entries:std::collections::vec_deque::IntoIter<Dynami
 impl Iterator for ScriptBatchIter {type Item=DynamicScript;fn next(&mut self)->Option<Self::Item>{self.entries.next()}}
 impl IntoIterator for ScriptBatch {type Item=DynamicScript;type IntoIter=ScriptBatchIter;fn into_iter(self)->Self::IntoIter{ScriptBatchIter{entries:self.entries.into_iter(),_storage:self.storage}}}
 
-struct PreparedScriptStart {
+pub(super) struct PreparedScriptStart {
     bitmap: Option<Vec<u64>>,
     storage: Lease,
     node: usize,
@@ -340,13 +340,17 @@ impl Page {
 }
 
 impl Bridge<'_> {
+    pub(super) fn dynamic_script_started(&self, node: usize) -> bool {
+        self.state.dynamic.started.get(node / 64).is_some_and(|word| word & (1u64 << (node % 64)) != 0)
+    }
+
     pub(super) fn queue_dynamic_script(&mut self, node: usize) -> Result<(), String> {
         use crate::loader::ScriptKind;
         self.state.rebuild(self.doc)?;
         if tag(self.doc, node) != "script"
             || !self.state.dom.created.contains(&node)
             || !self.state.dom.connected.get(node).copied().unwrap_or(false)
-            || self.state.dynamic.started.get(node/64).is_some_and(|word|word&(1u64<<(node%64))!=0)
+            || self.dynamic_script_started(node)
             || self.state.dom.fragment_scripts.contains(&node)
         {
             return Ok(());
@@ -514,7 +518,7 @@ impl Bridge<'_> {
         Ok(Some((queue, lease)))
     }
 
-    fn prepare_dynamic_script_start(&mut self, node: usize, queue_bytes: usize) -> Result<PreparedScriptStart, String> {
+    pub(super) fn prepare_dynamic_script_start(&mut self, node: usize, queue_bytes: usize) -> Result<PreparedScriptStart, String> {
         let block = node / 64;
         let required = block.checked_add(1).ok_or("Dynamic script identity bitmap overflow.")?;
         let extra = required.saturating_sub(self.state.dynamic.started.len());
@@ -531,7 +535,7 @@ impl Bridge<'_> {
         Ok(PreparedScriptStart { bitmap, storage, node })
     }
 
-    fn commit_dynamic_script_start(&mut self, start: PreparedScriptStart) {
+    pub(super) fn commit_dynamic_script_start(&mut self, start: PreparedScriptStart) {
         let PreparedScriptStart { bitmap, storage, node } = start;
         let block = node / 64;
         let dynamic = &mut self.state.dynamic;
@@ -547,7 +551,11 @@ impl Bridge<'_> {
         } else {
             dynamic.started_storage = Some(storage);
         }
-        dynamic.started[block] |= 1u64 << (node % 64);
+        self.mark_reserved_dynamic_script_start(node);
+    }
+
+    pub(super) fn mark_reserved_dynamic_script_start(&mut self, node: usize) {
+        self.state.dynamic.started[node / 64] |= 1u64 << (node % 64);
     }
 }
 

@@ -40,6 +40,36 @@ fn browser_dynamic_script_quota_and_copy_refusal_publish_no_started_bit_or_reque
 }
 
 #[test]
+fn classic_script_clone_storage_refusal_is_atomic_and_retry_keeps_the_source_started() {
+    let (mut doc, mut forms, mut page) = page();
+    execute(&mut page, &mut doc, &mut forms,
+        "var original=document.createElement('script');original.src='/original.js';document.head.appendChild(original);");
+    let source = page.state.dynamic.pending[0].node;
+    let padding = (page.state.dynamic.started.capacity() * 64).saturating_sub(doc.nodes.len());
+    execute(&mut page, &mut doc, &mut forms,
+        &format!("for(var index=0;index<{padding};index++)document.createElement('div');"));
+    let count = doc.nodes.len();
+    let before = page.state.dynamic.pending.used.load(Ordering::Acquire);
+    let original_limit = page.state.limits.host.retained_bytes;
+    page.state.limits.host.retained_bytes = before;
+    page.begin_job();
+    assert!(Bridge { doc: &mut doc, forms: &mut forms, state: &mut page.state }
+        .clone_node(node_handle(source), false).is_err());
+    assert_eq!(doc.nodes.len(), count);
+    assert_eq!(page.state.dynamic.pending.len(), 1);
+    assert_eq!(page.state.dynamic.pending.used.load(Ordering::Acquire), before);
+
+    page.state.limits.host.retained_bytes = original_limit;
+    execute(&mut page, &mut doc, &mut forms,
+        "var retry=original.cloneNode();retry.src='/repeat.js';document.head.appendChild(retry);");
+    assert_eq!(doc.nodes.len(), count + 1);
+    assert_eq!(page.state.dynamic.pending.len(), 1);
+    let bridge = Bridge { doc: &mut doc, forms: &mut forms, state: &mut page.state };
+    assert!(bridge.dynamic_script_started(source));
+    assert!(bridge.dynamic_script_started(count));
+}
+
+#[test]
 fn ordered_dynamic_classics_hold_ready_results_until_the_prepared_head_finishes() {
     let (mut doc, mut forms, mut page) = page();
     execute(&mut page, &mut doc, &mut forms, r#"

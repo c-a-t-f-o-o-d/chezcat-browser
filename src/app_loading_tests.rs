@@ -174,6 +174,35 @@ window.onload=function(){document.title=results.join('|');};
 </script>
 <script id="failed" onerror="throw 'blocked content handler ran'" src="/parser-missing.js"></script>"#;
 
+const CLASSIC_SCRIPT_CLONES: &str = r#"<!doctype html><title>Waiting for classic copies</title>
+<body><script>
+var results=[];
+var holder=document.createElement('div');
+document.body.appendChild(holder);
+var original=document.createElement('script');
+original.async=false;
+original.id='original';
+original.src='/started-original.js';
+holder.appendChild(original);
+var started=original.cloneNode();
+if(started===original || started.parentNode!==null || !started.async)
+  throw 'invalid started script copy';
+started.src='/started-clone.js';
+document.body.appendChild(started);
+var subtree=holder.cloneNode(true);
+subtree.firstChild.src='/started-deep-clone.js';
+document.body.appendChild(subtree);
+var fresh=document.createElement('script');
+fresh.async=true;
+fresh.src='/fresh-clone.js';
+var copy=fresh.cloneNode();
+copy.removeAttribute('async');
+if(copy.async || !fresh.async) throw 'wrong clone force async state';
+copy.id='fresh-copy';
+document.body.appendChild(copy);
+window.onload=function(){document.title=results.join('|');};
+</script>"#;
+
 const PARSER_POLICY_REFUSALS: &str = r#"<!doctype html><title>Waiting for policy results</title>
 <meta http-equiv="Content-Security-Policy" content="script-src 'nonce-Script'">
 <script nonce="Script">
@@ -324,6 +353,10 @@ impl Peer {
                         ("text/html", PARSER_BAD_SOURCES.as_bytes().to_vec())
                     } else if path == "/parser-policy-refusals" {
                         ("text/html", PARSER_POLICY_REFUSALS.as_bytes().to_vec())
+                    } else if path == "/classic-script-clones" {
+                        ("text/html", CLASSIC_SCRIPT_CLONES.as_bytes().to_vec())
+                    } else if matches!(path.as_str(), "/started-original.js" | "/fresh-clone.js") {
+                        ("text/javascript", b"results.push(document.currentScript.id);".to_vec())
                     } else if path == "/parser-async" {
                         ("text/html", PARSER_ASYNC.as_bytes().to_vec())
                     } else if path == "/parser-async-stop" {
@@ -546,6 +579,29 @@ fn parser_classic_preparation_error_tasks_run_before_content_ready_without_fetch
     let requests = peer.requests.lock().unwrap();
     let paths: Vec<_> = requests.iter().map(|(_, path)| path.as_str()).collect();
     assert_eq!(paths, ["/parser-bad-sources", "/parser-ordinary.js", "/parser-deferred.js"]);
+}
+
+#[test]
+fn classic_script_clones_preserve_started_state_and_admit_fresh_copies() {
+    let peer = Peer::new();
+    let mut session = crate::app::session::Session::adopt(
+        Box::new(App::new()), crate::app::session::Limits::default(),
+    ).map_err(|(_, error)| error).unwrap();
+    let window = session.window_ids().next().unwrap();
+    let tab = session.active(window).unwrap().unwrap();
+    session.with_tab(tab, |app| {
+        app.open_address(&peer.url("/classic-script-clones"));
+        until(app, |app| app.native_page_active() && !app.is_loading());
+        app.test_page_read(|doc, _, page| {
+            let page = page.unwrap();
+            assert_eq!(page.error_count(), 0, "{}", page.report());
+            assert_eq!(doc.title, "original|fresh-copy", "{}", page.report());
+        });
+    }).unwrap();
+    let requests = peer.requests.lock().unwrap();
+    let mut paths: Vec<_> = requests.iter().map(|(_, path)| path.as_str()).collect();
+    paths.sort_unstable();
+    assert_eq!(paths, ["/classic-script-clones", "/fresh-clone.js", "/started-original.js"]);
 }
 
 #[test]

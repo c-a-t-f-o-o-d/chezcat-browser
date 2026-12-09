@@ -50,6 +50,12 @@ struct DetachedCopy {
     node: Node,
     parent: Option<usize>,
     unsafe_nonce: bool,
+    script: Option<ClonedScript>,
+}
+
+struct ClonedScript {
+    already_started: bool,
+    force_async: bool,
 }
 
 pub(super) fn import_subtree(args:&[Value],fields:Option<&[(&str,Value)]>)->bool{if let Some(fields)=fields{!fields.iter().find(|(key,_)|*key=="selfOnly").is_some_and(|(_,value)|value.truthy())}else{args.get(1).is_some_and(|value|matches!(value,Value::Null)||value.truthy())}}
@@ -219,7 +225,7 @@ impl Bridge<'_> {
                 .filter(|bytes| *bytes <= self.state.retained_limit.saturating_sub(self.state.retained))
                 .ok_or("Imported child-link backing exceeds allowance.")?;
             children.extend(start..start + count);
-            staged.push(DetachedCopy { node: Node { kind, namespace, children }, parent, unsafe_nonce });
+            staged.push(DetachedCopy { node: Node { kind, namespace, children }, parent, unsafe_nonce, script: None });
         }
         let form_plan=self.prepare_imported_controls(&mut staged,bytes)?;
         let bytes=bytes.checked_add(form_plan.as_ref().map_or(0,|plan|plan.retained_bytes)).ok_or("Imported native control payload overflow.")?;
@@ -262,6 +268,14 @@ impl Bridge<'_> {
             self.validate_svg_node(source)?;
             let image=tag(self.doc,source)=="img";
             let style=tag(self.doc,source)=="style";
+            let script = (self.dom_script(source)
+                && !self.state.dom.fragment_scripts.contains(&source)
+                && self.doc.attr(source, "nonce").is_none()
+                && crate::loader::script_kind(self.doc, source) == crate::loader::ScriptKind::Classic)
+                .then(|| ClonedScript {
+                    already_started: self.dynamic_script_started(source),
+                    force_async: self.doc.attr(source, "async").is_none(),
+                });
             if image{self.validate_plain_image(source)?;}
             let passive_noscript = tag(self.doc,source)=="noscript" && self.movable_noscript_host(source)?;
             let item = &self.doc.nodes[source];
@@ -285,7 +299,7 @@ impl Bridge<'_> {
                 let text_input = tag == "input" && self.native_text_input(source) && forms::fragment_text_input(self.doc,source) && item.children.is_empty() && self.doc.attr(source,"form").is_none();
                 let radio = tag == "input" && self.owned_native_radio(source);
                 let svg=item.namespace==crate::html::Namespace::Svg;
-                if !svg&&(item.namespace != crate::html::Namespace::Html || !(cloneable_html_element(tag) || passive_noscript || tag == "meta" || textarea || text_input || radio || image || style)
+                if !svg&&(item.namespace != crate::html::Namespace::Html || !(cloneable_html_element(tag) || passive_noscript || tag == "meta" || textarea || text_input || radio || image || style || script.is_some())
                     || attrs.iter().any(|attr| attr.name.namespace.is_empty()
                         && (script_element_properties::event_handler_content_attribute(tag,&attr.name) || tag!="style" && attr.name.html_is("is")))) {
                     return Err("Cloning this element or its native state is not implemented.".into());
@@ -322,6 +336,7 @@ impl Bridge<'_> {
                 node: Node { kind, namespace: item.namespace, children: child_links },
                 parent,
                 unsafe_nonce,
+                script,
             });
         }
 
@@ -401,12 +416,16 @@ impl Bridge<'_> {
             let (growth,bytes)=self.prepare_main_nodes(count,available)?;(Some(growth),bytes)
         };
         self.doc.nonce_unsafe_nodes.try_reserve(nonce_count).map_err(|_| "DOM clone nonce reservation failed.")?;
+        // Reserve once through the last started clone, before publishing any node.
+        let script_start = staged.iter().rposition(|copy| copy.script.as_ref().is_some_and(|script| script.already_started))
+            .map(|offset| self.prepare_dynamic_script_start(base + offset, 0)).transpose()?;
         if reserved {
             self.state.copies(count.checked_mul(size_of::<Node>()).ok_or("Template import reserved record copy overflow.")?)?;
         } else {
             self.state.replace_storage(0, bytes.checked_add(node_bytes).ok_or("DOM clone node/payload storage overflow.")?, bytes)?;
         }
         if let Some(growth)=node_growth {self.commit_main_nodes(growth);}
+        if let Some(start) = script_start { self.commit_dynamic_script_start(start); }
         for (offset,copy) in staged.into_iter().enumerate() {
             let node = base+offset;
             for (slot,&child) in copy.node.children.iter().enumerate() {self.state.tree.sibling_slots[child]=slot;}
@@ -419,6 +438,10 @@ impl Bridge<'_> {
                 self.state.dom.connected.push(false);
             }
             if copy.unsafe_nonce { self.doc.nonce_unsafe_nodes.insert(node); }
+            if let Some(script) = copy.script {
+                if script.force_async { self.state.dom.force_async.insert(node); }
+                if script.already_started { self.mark_reserved_dynamic_script_start(node); }
+            }
         }
         if let Some(plan) = form_plan { plan.commit(self.forms); }
         Ok(Value::Host(node_handle(base)))
@@ -486,7 +509,7 @@ impl Bridge<'_> {
                 if *child>=count||*child<=local||parents[*child].is_some(){return Err("HTML fragment staged tree is invalid.".into());}
                 parents[*child]=Some(base+local);*child+=base;
             }
-            copies.push(DetachedCopy{node,parent:parents[local],unsafe_nonce:parsed.nonce_unsafe_nodes.contains(&local)});
+            copies.push(DetachedCopy{node,parent:parents[local],unsafe_nonce:parsed.nonce_unsafe_nodes.contains(&local),script:None});
         }
         let form_plan=self.prepare_imported_controls(&mut copies,bytes)?;
         let bytes=bytes.checked_add(form_plan.as_ref().map_or(0,|plan|plan.retained_bytes)).ok_or("Contextual native control payload overflow.")?;
