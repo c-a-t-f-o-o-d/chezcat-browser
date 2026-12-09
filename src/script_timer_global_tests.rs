@@ -602,7 +602,13 @@ if(trace!=='tiscrd')throw 'coercion order';
 
 #[test]
 fn window_timer_ownership_and_conversion_failures_precede_queue_mutation() {
-    let (mut doc, mut forms, mut page, start) = page(&[r#"
+    let (mut doc, mut forms, mut page, start) = page(&[]);
+    assert_eq!(start.errors, 0, "{}", page.report());
+    page.set_location(&crate::navigation::Location {
+        url: Some(crate::url::parse("https://example.test/timer-owner").unwrap().0),
+        path: None, fragment: String::new(), root: None,
+    });
+    let result = execute(&mut page, &mut doc, &mut forms, r#"
 var effects=0, caught=0, callback=function(){document.title='original ran';};
 var saved=setTimeout(callback,0);
 var value={valueOf:function(){effects++;return saved;}};
@@ -628,8 +634,8 @@ var marker={};
 try{clearTimeout({valueOf:function(){throw marker;}});}
 catch(e){if(e!==marker)throw e;caught++;}
 if(caught!==29||effects!==4)throw 'conversion result or error was lost';
-"#]);
-    assert_eq!(start.errors, 0, "{}", page.report());
+"#);
+    assert!(result.is_ok(), "{result:?}\n{}", page.report());
     assert_eq!(page.state.timers.len(), 1);
     poll(&mut page, &mut doc, &mut forms);
     assert_eq!(doc.title, "original ran");
