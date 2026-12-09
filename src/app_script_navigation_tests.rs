@@ -77,6 +77,66 @@ second.onerror=function(){throw Error('second hash script failed');};
 document.head.appendChild(second);
 "#;
 
+const SCRIPT_ELIGIBILITY: &str = r#"<!doctype html><title>Checking script eligibility</title>
+<script>var parserOrder='', dynamicRuns=0, refusedEvents=0;</script>
+<script language=" JavaScript" src="/parser-language-refused.js"></script>
+<script language="JavaScript">parserOrder+='a';</script>
+<script type="" language="unused">parserOrder+='b';</script>
+<script type=" &#9;TEXT/JAVASCRIPT&#12; ">parserOrder+='c';</script>
+<script type="&#11;text/javascript" src="/parser-vt-refused.js"></script>
+<script type=" " src="/parser-blank-type-refused.js"></script>
+<script type=" module " src="/parser-module-space-refused.js"></script>
+<script type="text/javascript; charset=utf-8" src="/parser-parameters-refused.js"></script>
+<script nomodule src="/parser-nomodule-refused.js"></script>
+<script nomodule>throw Error('inline nomodule ran');</script>
+<script event="onclick">parserOrder+='d';</script>
+<script for=" WINDOW " event=" ONLOAD() ">parserOrder+='e';</script>
+<script for="document" event="onload" src="/parser-legacy-refused.js"></script>
+<script>
+if(parserOrder!=='abcde')throw Error('classic order: '+parserOrder);
+var fallback=document.createElement('script');
+fallback.noModule=true;
+fallback.src='/dynamic-nomodule-refused.js';
+fallback.onload=fallback.onerror=function(){refusedEvents++;};
+document.head.appendChild(fallback);
+document.head.removeChild(fallback);
+fallback.noModule=false;
+fallback.src='/dynamic-nomodule-reconnect-refused.js';
+document.head.appendChild(fallback);
+var legacy=document.createElement('script');
+legacy.setAttribute('for','document');
+legacy.setAttribute('event','onload');
+legacy.src='/dynamic-legacy-refused.js';
+legacy.onload=legacy.onerror=function(){refusedEvents++;};
+document.head.appendChild(legacy);
+document.head.removeChild(legacy);
+legacy.setAttribute('for','window');
+legacy.src='/dynamic-legacy-reconnect-refused.js';
+document.head.appendChild(legacy);
+var data=document.createElement('script');
+data.setAttribute('language',' JavaScript');
+data.src='/dynamic-language-refused.js';
+data.onload=function(){
+  if(dynamicRuns!==1||refusedEvents!==0)throw Error('wrong recovery state');
+  var empty=document.createElement('script');
+  document.head.appendChild(empty);
+  empty.setAttribute('event','onclick');
+  empty.type=' text/javascript ';
+  empty.onload=function(){
+    if(dynamicRuns!==2||refusedEvents!==0)throw Error('wrong final eligibility state');
+    document.title='Script eligibility passed';
+  };
+  empty.onerror=function(){throw Error('empty-script recovery refused');};
+  empty.src='/dynamic-empty-recovered.js';
+};
+data.onerror=function(){throw Error('unsupported-language recovery refused');};
+document.head.appendChild(data);
+document.head.removeChild(data);
+data.setAttribute('language','JavaScript');
+data.src='/dynamic-language-recovered.js';
+document.head.appendChild(data);
+</script>"#;
+
 #[derive(Clone, Debug)]
 struct Request {
     method: String,
@@ -233,6 +293,11 @@ impl Peer {
                         "/after-hash.js" => {
                             mime = "text/javascript";
                             "if(location.hash!=='#changed' || ++scriptRuns!==2)throw Error('second hash execution');location.hash='#changed';".into()
+                        }
+                        "/script-eligibility" => SCRIPT_ELIGIBILITY.into(),
+                        "/dynamic-language-recovered.js" | "/dynamic-empty-recovered.js" => {
+                            mime = "text/javascript";
+                            "dynamicRuns++;".into()
                         }
                         _ => {
                             mime = "text/javascript";
@@ -546,6 +611,22 @@ fn dynamic_script_refusals_fire_real_error_events_without_forbidden_requests() {
     assert!(peer.request("/redirect.js").is_some());
     let requests = sink.requests.lock().unwrap();
     assert!(requests.is_empty(), "{requests:?}");
+}
+
+#[test]
+fn classic_script_eligibility_matches_parser_and_dynamic_insertion() {
+    let peer = Peer::new(None);
+    let mut app = App::new();
+    app.open_address(&peer.url("/script-eligibility"));
+    until_peer(&mut app, &peer, |app| app.document.title == "Script eligibility passed" && !app.is_loading());
+    no_script_errors(&app);
+    let requests = peer.requests.lock().unwrap();
+    let paths: Vec<_> = requests.iter().map(|request| request.path.as_str()).collect();
+    assert_eq!(paths, [
+        "/script-eligibility",
+        "/dynamic-language-recovered.js",
+        "/dynamic-empty-recovered.js",
+    ]);
 }
 
 #[test]
