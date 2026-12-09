@@ -4822,6 +4822,93 @@ throw marker;
     }
 
     #[test]
+    fn document_classic_microtask_errors_keep_muting_across_callback_boundaries() {
+        let folder = Folder::new();
+        let location = folder.page(r#"
+<script>
+var trace = '', visible = new Error('visible'), secret = new Error('secret');
+window.onerror = function(message, source, line, col, error) {
+    if (source !== '') throw 'unexpected filename';
+    // HTML restores the script element slot after running the classic,
+    // including the checkpoint in its cleanup.
+    var script = document.currentScript.id;
+    if (message === 'Script error.' && line === 0 && col === 0 && error === null)
+        trace += script === 'first-muted' ? 'M' : script === 'queued' ? 'M' : script === 'sync' ? 'm' : '?';
+    else if (message === 'Error: visible' && line > 0 && col > 0 && error === visible
+             && script === 'queued') trace += 'V';
+    else throw 'wrong error visibility';
+    return true;
+};
+</script>
+<script id=first-muted>
+function throwSecret() { throw secret; }
+queueMicrotask(throwSecret);
+</script>
+<script id=queued>
+queueMicrotask(function(){ trace += 'N'; throwSecret(); });
+queueMicrotask(function(){ trace += 'S'; throw visible; });
+queueMicrotask(function(){ document.title = trace + 'T'; });
+</script>
+<script id=sync>throwSecret();</script>
+<script>document.title += ' ' + trace;</script>
+"#);
+        let mut loaded = local(&location).unwrap();
+        assert_eq!(loaded.scripts.len(), 5, "{:?}", loaded.events);
+        // The secure hop classifier is covered separately. Inject a trusted
+        // loader outcome here to exercise the exact Page path.
+        loaded.scripts[1].label = ScriptLabel::network("original-classic".into(), true);
+        let mut doc = loaded.document;
+        let mut forms = crate::forms::Forms::new(&doc);
+        let mut page = crate::scripting::Page::new();
+        page.set_location(&location);
+        let outcome = page.start_with_policy(&mut doc, &mut forms, &loaded.scripts, &loaded.csp);
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "MNMSVT MNMSVm", "{}", page.report());
+        let outcome = page.console_eval(&mut doc, &mut forms,
+            "if (document.currentScript !== null) throw 'stale classic script';");
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+    }
+
+    #[test]
+    fn document_classic_microtask_error_keeps_uncanceled_diagnostics_and_continues_fifo() {
+        let folder = Folder::new();
+        let location = folder.page(r#"
+<body>
+<script>
+var reports = 0;
+var frame = document.createElement('iframe');
+frame.hidden = true;
+document.body.appendChild(frame);
+var child = frame.contentWindow, childMethod = child.Range.prototype.deleteContents;
+var childTypeError = false;
+try { childMethod.call({}); } catch (error) { childTypeError = error instanceof child.TypeError; }
+if (!childTypeError) throw 'wrong child exception realm';
+window.addEventListener('error', function(event) {
+    reports++;
+    if (event.isTrusted && event.cancelable && event.error === 'original') document.title += 'report ';
+});
+queueMicrotask(function(){ throw 'original'; });
+queueMicrotask(Function("throw 'unclassified';"));
+queueMicrotask(function(){ childMethod.call({}); });
+queueMicrotask(function(){ document.title += 'tail ' + reports; });
+</script>
+"#);
+        let loaded = local(&location).unwrap();
+        let mut doc = loaded.document;
+        let mut forms = crate::forms::Forms::new(&doc);
+        let mut page = crate::scripting::Page::new();
+        // Hidden initial-blank frames require a committed web origin.
+        let committed = crate::navigation::address("https://classic-errors.test/", &location).unwrap();
+        page.set_location(&committed);
+        let outcome = page.start_with_policy(&mut doc, &mut forms, &loaded.scripts, &loaded.csp);
+        assert_eq!(outcome.errors, 3, "{}", page.report());
+        assert_eq!(doc.title, "report tail 1", "{}", page.report());
+        assert!(page.report().contains("Microtask callback error: Uncaught exception: original"), "{}", page.report());
+        assert!(page.report().contains("Microtask callback error: Uncaught exception: unclassified"), "{}", page.report());
+        assert!(page.report().contains("Microtask callback error: Native method called with an incompatible receiver."), "{}", page.report());
+    }
+
+    #[test]
     fn parser_body_and_frameset_content_handlers_receive_legacy_window_error_arguments() {
         for tag in ["body", "frameset"] {
             let folder = Folder::new();

@@ -5,7 +5,7 @@
 //! https://html.spec.whatwg.org/multipage/webappapis.html#perform-a-microtask-checkpoint
 
 use super::{
-    Accessors, Builtin, Declaration, Exception, Fault, Function, Host, Ordinary, Runtime,
+    Accessors, Builtin, ClassicErrorVisibility, Declaration, Exception, Fault, Function, Host, Ordinary, Runtime,
     Value,
 };
 use std::collections::VecDeque;
@@ -1518,7 +1518,15 @@ impl Runtime {
             Job::MutationObservers => self.notify_mutation_observers(host)?,
             Job::Await { frame, value, reject } => self.resume_await_body(frame, value, reject, host)?,
             Job::Callback(function) => {
-                self.call_value(Value::Function(function), &[], Value::Undefined, host)?;
+                if let Err(fault) = self.call_value(Value::Function(function), &[], Value::Undefined, host) {
+                    let visibility = fault.classic_visibility.unwrap_or(ClassicErrorVisibility::DiagnosticOnly);
+                    if self.active_realm.is_some() || self.browser_global.is_none()
+                        || visibility == ClassicErrorVisibility::DiagnosticOnly
+                        || self.report_classic_exception(&fault, visibility, host)?
+                    {
+                        return Err(fault);
+                    }
+                }
             }
             Job::Thenable {
                 promise,

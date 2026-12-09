@@ -1642,6 +1642,7 @@ enum InstanceOfStep {
 struct Fault {
     message: String,
     location: Option<Box<FaultLocation>>,
+    classic_visibility: Option<ClassicErrorVisibility>,
     // None is an interpreter/host capability or resource failure, not a JS
     // exception. Page catch/finally cannot turn one into successful execution.
     // Boxing keeps the Result type small throughout recursive evaluation.
@@ -1653,6 +1654,7 @@ impl Fault {
         Self {
             message: message.into(),
             location: None,
+            classic_visibility: None,
             exception: None,
         }
     }
@@ -1660,6 +1662,7 @@ impl Fault {
         Self {
             message: message.into(),
             location: None,
+            classic_visibility: None,
             exception: Some(Box::new(Exception::Error(kind))),
         }
     }
@@ -1667,12 +1670,26 @@ impl Fault {
         Self {
             message: format!("Uncaught exception: {}", value.to_text()),
             location: None,
+            classic_visibility: None,
             exception: Some(Box::new(Exception::Value(value))),
         }
     }
     fn at(mut self, source: &str, position: usize) -> Self {
         if self.location.is_none() {
             self.location = Some(FaultLocation::new(source, position));
+        }
+        self
+    }
+    fn through_classic_source(mut self, visibility: ClassicErrorVisibility) -> Self {
+        use ClassicErrorVisibility::{DiagnosticOnly, Muted};
+        if self.exception.is_some() {
+            // A propagated exception keeps the strictest classification on
+            // its path. An outer script cannot unmute an inner script's error.
+            self.classic_visibility = Some(match (self.classic_visibility, visibility) {
+                (Some(Muted), _) | (_, Muted) => Muted,
+                (Some(DiagnosticOnly), _) => DiagnosticOnly,
+                (_, visibility) => visibility,
+            });
         }
         self
     }
@@ -3096,6 +3113,7 @@ struct Program {
     // Immutable owned backing; Cell permits shared unpublished parsed handles.
     // Publication writes the same snapshot without changing executable state.
     retained_bytes:std::cell::Cell<usize>,
+    classic_visibility: std::cell::Cell<ClassicErrorVisibility>,
     source: String,
     strict: bool,
     exprs: Vec<Expr>,
@@ -3245,6 +3263,7 @@ impl Parser {
             heap,
             program: Program {
                 retained_bytes:std::cell::Cell::new(0),
+                classic_visibility: std::cell::Cell::new(ClassicErrorVisibility::DiagnosticOnly),
                 source: owned_source,
                 strict,
                 exprs: Vec::new(),
@@ -5771,7 +5790,7 @@ impl Runtime {
         &mut self, source: &str, visibility: ClassicErrorVisibility, host: &mut dyn Host,
     ) -> Result<Value, String> {
         self.flush_native_microtask_cancellations(host);
-        let result = self.execute_classic_body(source, host);
+        let result = self.execute_classic_body(source, visibility, host);
         self.record_entry_result(false, &result);
         let result = match result {
             Err(error) if visibility != ClassicErrorVisibility::DiagnosticOnly && error.exception.is_some() => {
@@ -5793,12 +5812,15 @@ impl Runtime {
         result.map_err(|error| self.display_fault(error))
     }
 
-    fn execute_classic_body(&mut self, source: &str, host: &mut dyn Host) -> Result<Value, Fault> {
+    fn execute_classic_body(
+        &mut self, source: &str, visibility: ClassicErrorVisibility, host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
         let previous_strict = self.strict;
         let previous_invocation = self.invocation;
         self.invocation = None;
         let result = (|| {
             let program = self.register_program(source, false)?;
+            program.classic_visibility.set(visibility);
             self.strict = program.strict;
             self.prepare(&program, &program.body, self.global_environment, true, host)?;
             let this = self.global_this()?;
@@ -5823,7 +5845,9 @@ impl Runtime {
             }
             self.call_depth += 1;
             self.transient_roots.owned_call_depth += 1;
-            let result = self.with_intrinsic_realm(None, |runtime| runtime.execute_classic_body(&script.source, host));
+            let result = self.with_intrinsic_realm(None, |runtime| {
+                runtime.execute_classic_body(&script.source, ClassicErrorVisibility::Report, host)
+            });
             self.transient_roots.owned_call_depth -= 1;
             self.call_depth -= 1;
             match result {
@@ -5853,7 +5877,7 @@ impl Runtime {
         if self.reporting_main_script_error || self.check_native_call_stack("Script exception reporting").is_err() {
             return Ok(true);
         }
-        if visibility == ClassicErrorVisibility::Muted {
+        if visibility == ClassicErrorVisibility::Muted || fault.classic_visibility == Some(ClassicErrorVisibility::Muted) {
             // HTML's muted error tuple contains no data derived from the
             // original exception, source URL, or source position.
             return self.dispatch_main_script_error(&Value::Null, "Script error.", 0, 0, host);
@@ -6026,7 +6050,7 @@ impl Runtime {
         self.transient_roots.owned_call_depth -= 1;
         self.strict = previous_strict;
         self.invocation = previous_invocation;
-        result
+        result.map_err(|fault| fault.through_classic_source(ClassicErrorVisibility::DiagnosticOnly))
     }
 
     fn check_eval_declarations(
@@ -11677,7 +11701,7 @@ impl Runtime {
         self.strict = previous_strict;
         self.invocation = previous_invocation;
         self.restore_transient_marker(marker);
-        result
+        result.map_err(|fault| fault.through_classic_source(program.classic_visibility.get()))
     }
 
     // Derived completion may execute real default-super construction before
@@ -11721,7 +11745,7 @@ impl Runtime {
         self.strict = previous_strict;
         self.invocation = previous_invocation;
         self.restore_transient_marker(marker);
-        result
+        result.map_err(|fault| fault.through_classic_source(program.classic_visibility.get()))
     }
 
     fn call_member(
