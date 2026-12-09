@@ -1362,7 +1362,7 @@ fn load_critical_resources(
         let reference = loaded
             .document
             .attr(node, if kind == "CSS" { "href" } else { "src" });
-        if kind == "CSS" && reference.is_none() {
+        if reference.is_none() && (kind == "CSS" || !has_script_text(&loaded.document, node)) {
             continue;
         }
         let target = reference.unwrap_or("");
@@ -1397,11 +1397,13 @@ fn load_critical_resources(
                     loaded
                         .csp
                         .allows_inline(node, csp::nonce(&loaded.document, node), &source)?;
+                    check_classic_script_event(&loaded.document, node)?;
                     let bytes=source.len();
                     retain_script(&mut loaded.scripts,&mut script_payload,Script{node,source,label:label.clone()},capacity.script_storage_bytes)?;
                     script_bytes+=bytes;
                     return Ok("queued classic script after document parsing".to_owned());
                 }
+                check_classic_script_event(&loaded.document, node)?;
             }
             if target.trim().is_empty() {
                 return Err("Empty resource reference.".to_owned());
@@ -2452,26 +2454,63 @@ pub(crate) fn inert_nodes(doc: &Document, noscript: bool) -> Vec<bool> {
     inert
 }
 
-fn check_script(doc: &Document, node: usize) -> Result<(), String> {
-    let kind = if let Some(kind) = doc.attr(node, "type") {
-        kind.trim().to_ascii_lowercase()
-    } else if let Some(language) = doc.attr(node, "language").filter(|v| !v.trim().is_empty()) {
-        format!("text/{}", language.trim().to_ascii_lowercase())
-    } else {
-        String::new()
-    };
-    if !kind.is_empty() && !javascript_mime(&kind) {
-        return Err(if kind == "module" {
-            "JavaScript modules are not implemented.".to_owned()
-        } else {
-            format!(
-                "Non-classic script type {} is inert.",
-                kind.chars().take(80).collect::<String>()
-            )
-        });
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScriptKind {
+    Classic,
+    Module,
+    Inert,
+}
+
+fn strip_script_space(value: &str) -> &str {
+    value.trim_matches(['\t', '\n', '\x0c', '\r', ' '])
+}
+
+pub(crate) fn script_kind(doc: &Document, node: usize) -> ScriptKind {
+    if let Some(kind) = doc.attr(node, "type") {
+        if kind.is_empty() || javascript_mime(strip_script_space(kind)) {
+            return ScriptKind::Classic;
+        }
+        return if kind.eq_ignore_ascii_case("module") { ScriptKind::Module } else { ScriptKind::Inert };
     }
-    if doc.attr(node, "for").is_some() || doc.attr(node, "event").is_some() {
-        return Err("Legacy script for/event attributes are not implemented.".to_owned());
+    let language = doc.attr(node, "language").unwrap_or_default();
+    if language.is_empty() || JAVASCRIPT_MIME_TYPES.iter().any(|mime| {
+        mime.strip_prefix("text/").is_some_and(|subtype| subtype.eq_ignore_ascii_case(language))
+    }) {
+        ScriptKind::Classic
+    } else {
+        ScriptKind::Inert
+    }
+}
+
+pub(crate) fn has_script_text(doc: &Document, node: usize) -> bool {
+    doc.nodes[node].children.iter().any(|&child| {
+        matches!(&doc.nodes[child].kind, NodeKind::Text(text) | NodeKind::Cdata(text) if !text.is_empty())
+    })
+}
+
+pub(crate) fn check_classic_script_event(doc: &Document, node: usize) -> Result<(), &'static str> {
+    if let (Some(target), Some(event)) = (doc.attr(node, "for"), doc.attr(node, "event")) {
+        let event = strip_script_space(event);
+        if !strip_script_space(target).eq_ignore_ascii_case("window")
+            || !(event.eq_ignore_ascii_case("onload") || event.eq_ignore_ascii_case("onload()"))
+        {
+            return Err("Legacy script for/event attributes do not select window onload.");
+        }
+    }
+    Ok(())
+}
+
+fn check_script(doc: &Document, node: usize) -> Result<(), String> {
+    match script_kind(doc, node) {
+        ScriptKind::Classic => {}
+        ScriptKind::Module => return Err("JavaScript modules are not implemented.".into()),
+        ScriptKind::Inert => {
+            let value = doc.attr(node, "type").or_else(|| doc.attr(node, "language")).unwrap_or_default();
+            return Err(format!("Non-classic script type {} is inert.", value.chars().take(80).collect::<String>()));
+        }
+    }
+    if doc.attr(node, "nomodule").is_some() {
+        return Err("Classic script with nomodule is inert.".into());
     }
     if doc.attr(node, "src").is_some() {
         if doc.attr(node, "async").is_some() {
@@ -2511,26 +2550,27 @@ fn check_script_size(bytes: usize, total: usize, capacity: crate::javascript::li
 /// The HTML type attribute uses an essence match, so parameters there reject.
 /// HTTP Content-Type is parsed separately before calling this helper.
 pub(crate) fn javascript_mime(mime: &str) -> bool {
-    matches!(
-        mime,
-        "application/ecmascript"
-            | "application/javascript"
-            | "application/x-ecmascript"
-            | "application/x-javascript"
-            | "text/ecmascript"
-            | "text/javascript"
-            | "text/javascript1.0"
-            | "text/javascript1.1"
-            | "text/javascript1.2"
-            | "text/javascript1.3"
-            | "text/javascript1.4"
-            | "text/javascript1.5"
-            | "text/jscript"
-            | "text/livescript"
-            | "text/x-ecmascript"
-            | "text/x-javascript"
-    )
+    JAVASCRIPT_MIME_TYPES.iter().any(|essence| essence.eq_ignore_ascii_case(mime))
 }
+
+const JAVASCRIPT_MIME_TYPES: &[&str] = &[
+    "application/ecmascript",
+    "application/javascript",
+    "application/x-ecmascript",
+    "application/x-javascript",
+    "text/ecmascript",
+    "text/javascript",
+    "text/javascript1.0",
+    "text/javascript1.1",
+    "text/javascript1.2",
+    "text/javascript1.3",
+    "text/javascript1.4",
+    "text/javascript1.5",
+    "text/jscript",
+    "text/livescript",
+    "text/x-ecmascript",
+    "text/x-javascript",
+];
 
 pub(crate) fn media_type(content_type: &str) -> String {
     content_type
@@ -2979,12 +3019,12 @@ mod tests {
             [
                 "var first = '<b>&amp;</b>';",
                 "var external = 2;",
-                "var inlineAsync = 3;",
-                "var fallback = 4;"
+                "var inlineAsync = 3;"
             ]
         );
         assert!(loaded.scripts.windows(2).all(|s| s[0].node < s[1].node));
         assert!(loaded.events.iter().any(|e| e.contains("Async external")));
+        assert!(loaded.events.iter().any(|e| e.contains("nomodule")));
         assert!(loaded
             .events
             .iter()
@@ -2993,7 +3033,7 @@ mod tests {
             .events
             .iter()
             .any(|e| e.contains("text/javascript;charset=utf-8")));
-        assert_eq!(loaded.skipped, 5);
+        assert_eq!(loaded.skipped, 6);
     }
 
     #[test]

@@ -81,6 +81,12 @@ pub struct ScriptBatchIter {entries:std::collections::vec_deque::IntoIter<Dynami
 impl Iterator for ScriptBatchIter {type Item=DynamicScript;fn next(&mut self)->Option<Self::Item>{self.entries.next()}}
 impl IntoIterator for ScriptBatch {type Item=DynamicScript;type IntoIter=ScriptBatchIter;fn into_iter(self)->Self::IntoIter{ScriptBatchIter{entries:self.entries.into_iter(),_storage:self.storage}}}
 
+struct PreparedScriptStart {
+    bitmap: Option<Vec<u64>>,
+    storage: Lease,
+    node: usize,
+}
+
 #[derive(Default)]
 pub(super) struct DynamicState {
     pub policy: crate::csp::PolicySet,
@@ -242,6 +248,7 @@ impl Page {
 
 impl Bridge<'_> {
     pub(super) fn queue_dynamic_script(&mut self, node: usize) -> Result<(), String> {
+        use crate::loader::{self, ScriptKind};
         self.state.rebuild(self.doc)?;
         if tag(self.doc, node) != "script"
             || !self.state.dom.created.contains(&node)
@@ -251,21 +258,21 @@ impl Bridge<'_> {
         {
             return Ok(());
         }
-        let kind = self
-            .doc
-            .attr(node, "type")
-            .unwrap_or("")
-            .trim()
-            .to_ascii_lowercase();
-        if !kind.is_empty() && kind != "module" && !crate::loader::javascript_mime(&kind) {
-            return Ok(()); // Non-JavaScript data blocks are inert.
-        }
-        let source = self.doc.attr(node, "src").map(str::to_owned);
-        if source.is_none() && self.doc.nodes[node].children.iter().all(|&child| {
-            !matches!(&self.doc.nodes[child].kind, NodeKind::Text(text) | NodeKind::Cdata(text) if !text.trim().is_empty())
-        }) {
+        if self.doc.attr(node, "src").is_none() && !loader::has_script_text(self.doc, node) {
             return Ok(()); // An empty script can acquire src/text later.
         }
+        let kind = loader::script_kind(self.doc, node);
+        if kind == ScriptKind::Inert {
+            return Ok(()); // Non-JavaScript data blocks are inert.
+        }
+        if kind == ScriptKind::Classic && (self.doc.attr(node, "nomodule").is_some()
+            || loader::check_classic_script_event(self.doc, node).is_err())
+        {
+            let start = self.prepare_dynamic_script_start(node, 0)?;
+            self.commit_dynamic_script_start(start);
+            return Ok(());
+        }
+        let source = self.doc.attr(node, "src").map(str::to_owned);
         #[cfg(test)]
         if self.state.limits.test_entry_arenas&&self.state.dynamic.script_count>=self.state.limits.capacity.programs {
             self.state.error(
@@ -284,7 +291,7 @@ impl Bridge<'_> {
         let same_origin_only = self.doc.attr(node, "crossorigin").is_some();
         let fallback_encoding = crate::loader::script_fallback(self.doc, node);
         let prepare = (|| {
-            if kind == "module" {
+            if kind == ScriptKind::Module {
                 return Err("JavaScript modules are not implemented.".to_owned());
             }
             let reference = source.as_deref().ok_or(
@@ -336,13 +343,12 @@ impl Bridge<'_> {
         let bytes=size_of::<ScriptRequest>()+2*size_of::<usize>()+target.payload_bytes()+origin.payload_bytes()+nonce.as_ref().map_or(0,String::capacity)+error.as_ref().map_or(0,String::capacity);
         self.state.copies(bytes)?;
         let storage=Lease::new(used.clone(),bytes,limit)?;
-        let block=node/64;let required=block.checked_add(1).ok_or("Dynamic script identity bitmap overflow.")?;
-        let queue_minimum=if self.state.dynamic.pending.len()==self.state.dynamic.pending.capacity(){size_of::<DynamicScript>()}else{0};
-        let available=limit.saturating_sub(used.load(Ordering::Acquire)).checked_sub(queue_minimum).ok_or("Dynamic script queue backing exhausted.")?;
-        let (bitmap,added)=retained_storage::grow(&self.state.dynamic.started,required.saturating_sub(self.state.dynamic.started.len()),available)?;
-        let bitmap_storage=Lease::new(used.clone(),added,limit)?;
-        self.state.work(required.saturating_sub(self.state.dynamic.started.len()))?;
-        if bitmap.is_some(){self.state.copies(self.state.dynamic.started.len()*size_of::<u64>())?;}
+        let queue_minimum = if self.state.dynamic.pending.len() == self.state.dynamic.pending.capacity() {
+            size_of::<DynamicScript>()
+        } else {
+            0
+        };
+        let start = self.prepare_dynamic_script_start(node, queue_minimum)?;
         let (queue,queue_storage)=self.state.dynamic.pending.prepare(limit)?;
         if queue.is_some(){self.state.copies(self.state.dynamic.pending.len()*size_of::<DynamicScript>())?;}
         let in_flight=self.state.dynamic.in_flight.checked_add(1).ok_or("Dynamic script in-flight counter overflow.")?;
@@ -352,17 +358,50 @@ impl Bridge<'_> {
         let source_limit=self.state.limits.capacity.source_bytes;
         let request=Arc::new(ScriptRequest{node,target,origin,nonce,policy:policy.clone(),same_origin_only,fallback_encoding,source_limit,error,
             storage_limit:self.state.limits.capacity.script_storage_bytes,_storage:storage,_policy_storage:policy_storage.clone()});
-        if let Some(mut next)=bitmap{next.append(&mut self.state.dynamic.started);self.state.dynamic.started=next;}
-        if required>self.state.dynamic.started.len(){self.state.dynamic.started.resize(required,0);}
-        if let Some(storage)=&mut self.state.dynamic.started_storage{storage.merge(bitmap_storage);}else{self.state.dynamic.started_storage=Some(bitmap_storage);}
+        self.commit_dynamic_script_start(start);
         if let Some(mut next)=queue{next.append(&mut self.state.dynamic.pending.entries);self.state.dynamic.pending.entries=next;}
         self.state.dynamic.pending.storage.merge(queue_storage);
         self.state.dynamic.shared_policy=Some((policy,policy_storage));
-        self.state.dynamic.started[block]|=1u64<<(node%64);
         self.state.dynamic.pending.entries.push_back(request);
         self.state.dynamic.script_count=self.state.dynamic.script_count.saturating_add(1);
         self.state.dynamic.in_flight=in_flight;
         Ok(())
+    }
+
+    fn prepare_dynamic_script_start(&mut self, node: usize, queue_bytes: usize) -> Result<PreparedScriptStart, String> {
+        let block = node / 64;
+        let required = block.checked_add(1).ok_or("Dynamic script identity bitmap overflow.")?;
+        let extra = required.saturating_sub(self.state.dynamic.started.len());
+        let limit = self.state.limits.host.retained_bytes;
+        let used = self.state.dynamic.pending.used.clone();
+        let available = limit.saturating_sub(used.load(Ordering::Acquire))
+            .checked_sub(queue_bytes).ok_or("Dynamic script queue backing exhausted.")?;
+        let (bitmap, added) = retained_storage::grow(&self.state.dynamic.started, extra, available)?;
+        let storage = Lease::new(used, added, limit)?;
+        self.state.work(extra)?;
+        if bitmap.is_some() {
+            self.state.copies(self.state.dynamic.started.len() * size_of::<u64>())?;
+        }
+        Ok(PreparedScriptStart { bitmap, storage, node })
+    }
+
+    fn commit_dynamic_script_start(&mut self, start: PreparedScriptStart) {
+        let PreparedScriptStart { bitmap, storage, node } = start;
+        let block = node / 64;
+        let dynamic = &mut self.state.dynamic;
+        if let Some(mut next) = bitmap {
+            next.append(&mut dynamic.started);
+            dynamic.started = next;
+        }
+        if block >= dynamic.started.len() {
+            dynamic.started.resize(block + 1, 0);
+        }
+        if let Some(existing) = &mut dynamic.started_storage {
+            existing.merge(storage);
+        } else {
+            dynamic.started_storage = Some(storage);
+        }
+        dynamic.started[block] |= 1u64 << (node % 64);
     }
 }
 
