@@ -1453,7 +1453,7 @@ fn load_request_progressively(
         "LOAD TIMING: document/parse {} ms; resources {} ms; total {} ms. {} resource attempts; {} reused references ({} earlier failures). Reuse ends with this document load.",
         stats.document_ready.as_millis(), total.saturating_sub(stats.document_ready).as_millis(), total.as_millis(), stats.attempts, stats.reused, stats.reused_failures
     ));
-    events.push("Classic JavaScript uses a bounded subset after document parsing. Session cookies stay in memory with host-only/Domain scope and bundled public-suffix boundaries. No HTTP authentication, referrer header, frames, CSS imports, speculative requests or telemetry. Unmarked HTTP(S) stylesheets may cross origins with CSP, mixed-content, cookie, MIME and response-policy checks; marked stylesheets use explicit CORS response checks. Images, fonts and script navigation retain the document origin. Classic scripts without crossorigin may also include HTTPS sources from HTTPS documents, with CSP and request checks at each redirect and no cross-origin credentials. Crossorigin-marked scripts currently require the document origin at every hop.".to_owned());
+    events.push("Classic JavaScript uses a bounded subset after document parsing. Session cookies stay in memory with host-only/Domain scope and bundled public-suffix boundaries. No HTTP authentication, referrer header, frames, CSS imports, speculative requests or telemetry. Linked stylesheets use ordinary or explicit CORS checks according to the element. Images, fonts and script navigation retain the document origin. Classic scripts may cross origins only over HTTPS from HTTPS pages, with CSP and request checks at each hop. Marked scripts require CORS authorization and use the selected credential mode. Unmarked scripts omit credentials after origin exit.".to_owned());
     Ok(LoadEnd {
         download: false,
         events,
@@ -1674,9 +1674,7 @@ fn load_critical_resources(
                     return Err(error);
                 }
             };
-            let crossorigin = loaded.document.attr(node, "crossorigin");
-            let same_origin_only = crossorigin.is_some();
-            let stylesheet_mode = http::StylesheetMode::from_attribute(crossorigin);
+            let cors_mode = http::CorsSettingsMode::from_attribute(loaded.document.attr(node, "crossorigin"));
             let network_classic = kind == "SCRIPT"
                 && item.namespace == html::Namespace::Html
                 && loaded.location.url.is_some()
@@ -1684,12 +1682,12 @@ fn load_critical_resources(
             let mut record_policy_refusal = |_: &String| {
                 policy_refused = network_classic;
             };
-            if kind == "SCRIPT" && same_origin_only {
+            if kind == "SCRIPT" && cors_mode != http::CorsSettingsMode::NoCors {
                 let origin = loaded.location.url.as_ref()
                     .ok_or("CORS-mode scripts require an HTTP(S) document origin.")?;
                 let target = resolved.url.as_ref()
                     .ok_or("CORS-mode scripts require an HTTP(S) resource URL.")?;
-                http::check_classic_script_mode(origin, target, true).inspect_err(&mut record_policy_refusal)?;
+                http::check_classic_script_origin(origin, target).inspect_err(&mut record_policy_refusal)?;
             }
             // Per-element CSP must precede reuse too: a previous nonce does
             // not authorize another LINK node referencing the same URL.
@@ -1713,7 +1711,7 @@ fn load_critical_resources(
             let key = (kind == "CSS" && integrity.is_none())
                 .then(|| ResourceKey::new(kind, &resolved))
                 .flatten()
-                .map(|key| (key, stylesheet_mode, csp::nonce(&loaded.document, node).map(str::to_owned), css_environment.name()));
+                .map(|key| (key, cors_mode, csp::nonce(&loaded.document, node).map(str::to_owned), css_environment.name()));
             if let Some(outcome) = key.as_ref().and_then(|key| cache.get(key)).cloned() {
                 // A cached redirect chain belongs to this element's complete
                 // authorization, not just its URL or a previous owner's nonce.
@@ -1801,11 +1799,21 @@ fn load_critical_resources(
                         before_source: loaded.scripts.len(),
                     });
                     let wire_limit = limit.min(remaining);
-                    let fetched = pool.fetch_classic_script(url, wire_limit, wire_limit,
-                        origin, mode, same_origin_only, &guard)?;
+                    let fetched = match pool.fetch_classic_script(
+                        url, wire_limit, wire_limit, origin, mode, cors_mode, &guard,
+                    ) {
+                        Ok(fetched) => {
+                            stats.network_bytes = stats.network_bytes.saturating_add(fetched.received_bytes);
+                            fetched
+                        }
+                        Err(failure) => {
+                            stats.network_bytes = stats.network_bytes.saturating_add(failure.received_bytes);
+                            return Err(failure.message);
+                        }
+                    };
                     (fetched.response, Some(fetched.muted_errors), !fetched.muted_errors)
                 } else {
-                    let fetched = match pool.fetch_stylesheet(url, limit.min(remaining), origin, mode, stylesheet_mode, &guard) {
+                    let fetched = match pool.fetch_stylesheet(url, limit.min(remaining), origin, mode, cors_mode, &guard) {
                         Ok(fetched) => {
                             stats.network_bytes = stats.network_bytes.saturating_add(fetched.received_bytes);
                             fetched
@@ -1820,7 +1828,6 @@ fn load_critical_resources(
                     stylesheet_hops = fetched.hops;
                     (fetched.response, None, fetched.integrity_eligible)
                 };
-                if kind == "SCRIPT" { stats.network_bytes += response.body.len(); }
                 let final_location = Location {
                     url: Some(response.url.clone()),
                     path: None,
@@ -4821,7 +4828,7 @@ throw new Error('hidden detail');
     }
 
     #[test]
-    fn same_origin_crossorigin_scripts_load_but_do_not_cross_redirect_origins() {
+    fn same_origin_crossorigin_scripts_load_but_refuse_cleartext_origin_changes() {
         let site = Site::new();
         let loaded = site.load("/cors-page", http::FetchMode::Normal, true);
         assert_eq!(loaded.scripts.len(), 3);
@@ -4830,7 +4837,7 @@ throw new Error('hidden detail');
             .map(|r| r.split_whitespace().nth(1).unwrap().to_owned()).collect();
         assert_eq!(paths, ["/cors-page", "/ok.js", "/redirect.js", "/last.js",
             "/ok.js", "/bad.js", "/foreign-redirect.js", "/integrity-mismatch.js"]);
-        assert!(loaded.events.iter().any(|e| e.contains("CORS-mode")));
+        assert!(loaded.events.iter().any(|e| e.contains("HTTP origin changes")));
         assert!(loaded.events.iter().any(|e| e.contains("Content-Type")));
         assert!(loaded.events.iter().any(|e| e.contains("Subresource Integrity")));
         assert!(!paths.iter().any(|p| p == "/unfetched.js"));

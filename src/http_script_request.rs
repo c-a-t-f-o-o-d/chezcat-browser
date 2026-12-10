@@ -342,7 +342,7 @@ impl Pool<'_> {
             false,
             None,
             Some(&filter),
-            Some(ResourceFetch::Media(media_cors::Config {
+            Some(ResourceFetch::Cors(media_cors::Config {
                 origin,
                 credentials: if credentials == ScriptCredentials::Include {
                     MediaCredentials::Include

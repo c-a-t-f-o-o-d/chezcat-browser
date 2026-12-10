@@ -5,6 +5,32 @@ use super::*;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Credentials { SameOrigin, Include }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum CorsSettingsMode {
+    NoCors,
+    Anonymous,
+    UseCredentials,
+}
+
+impl CorsSettingsMode {
+    pub(crate) fn from_attribute(value: Option<&str>) -> Self {
+        match value {
+            None => Self::NoCors,
+            Some(value) if value.eq_ignore_ascii_case("use-credentials") => Self::UseCredentials,
+            Some(_) => Self::Anonymous,
+        }
+    }
+
+    pub(super) fn cors_config(self, origin: &HttpUrl) -> Option<Config<'_>> {
+        let credentials = match self {
+            Self::NoCors => return None,
+            Self::Anonymous => Credentials::SameOrigin,
+            Self::UseCredentials => Credentials::Include,
+        };
+        Some(Config { origin, credentials, omit: false })
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Config<'a> { pub origin: &'a HttpUrl, pub credentials: Credentials, pub omit:bool }
 

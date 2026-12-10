@@ -260,19 +260,26 @@ fn stylesheet_native_cross_site_cookies_and_redirect_history_remain_restricted()
 }
 
 #[test]
-fn stylesheet_https_none_secure_cookie_context_is_include_without_opening_network() {
-    // Pure native state/store control, not a TLS or HTTPS socket journey.
+fn stylesheet_https_credentials_do_not_authorize_unpartitioned_third_party_cookies() {
     let origin = crate::url::parse("https://document.example.test/").unwrap().0;
-    let target = crate::url::parse("https://assets.other.test/sheet.css").unwrap().0;
+    let first_party = crate::url::parse("https://assets.example.test/sheet.css").unwrap().0;
+    let third_party = crate::url::parse("https://assets.other.test/sheet.css").unwrap().0;
     let cookies = crate::cookies::Session::default();
-    cookies.set_http(&target, "eligible=held; Secure; SameSite=None; Path=/").unwrap();
-    cookies.set_http(&target, "strict=hidden; Secure; SameSite=Strict; Path=/").unwrap();
-    let mut state = State::new(&origin, StylesheetMode::NoCors, 4096).unwrap(); state.prepare(&target).unwrap();
-    assert!(!state.same_site(&target));
-    assert_eq!(cookies.request_header(&target, state.same_site(&target), false), "eligible=held");
-    cookies.set_http_subresource(&target, "new=accepted; Secure; SameSite=None; Path=/", state.same_site(&target)).unwrap();
-    assert!(cookies.set_http_subresource(&target, "strict=changed; Secure; SameSite=Strict; Path=/", state.same_site(&target)).is_err());
-    assert!(cookies.request_header(&target, false, false).contains("new=accepted"));
+    cookies.set_http(&third_party, "eligible=held; Secure; SameSite=None; Path=/").unwrap();
+    assert_eq!(cookies.request_header(&third_party, false, false), "eligible=held");
+    for mode in [StylesheetMode::NoCors, StylesheetMode::UseCredentials] {
+        let mut state = State::new(&origin, mode, 4096).unwrap();
+        state.prepare(&third_party).unwrap();
+        assert!(state.credentials_allowed());
+        assert!(!first_party_resource(Some(state.origin()), &third_party));
+        state.redirect(&third_party, &first_party);
+        state.prepare(&first_party).unwrap();
+        assert!(first_party_resource(Some(state.origin()), &first_party));
+        assert!(!state.same_site(&first_party), "redirect taint still controls SameSite");
+    }
+    assert!(!first_party_resource(None, &third_party));
+    assert!(cookies.set_http(&first_party, "partition=no; Secure; Partitioned; Path=/").is_err());
+    assert!(!cookies.document(&first_party).contains("partition="));
 }
 
 fn stored_gzip(body: &[u8]) -> Vec<u8> {

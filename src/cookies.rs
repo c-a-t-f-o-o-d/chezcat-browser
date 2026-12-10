@@ -298,7 +298,9 @@ fn parse_cookie(url: &HttpUrl, text: &str, http: bool, now: i64) -> Result<Cooki
     for field in fields {
         let (attribute, value) = field.split_once('=').unwrap_or((field, ""));
         let (attribute, value) = (trim(attribute), trim(value));
-        if attribute.eq_ignore_ascii_case("domain") {
+        if attribute.eq_ignore_ascii_case("partitioned") {
+            return Err("Partitioned cookie storage is unsupported.".into());
+        } else if attribute.eq_ignore_ascii_case("domain") {
             domain = Some(value);
         } else if attribute.eq_ignore_ascii_case("path") && value.len() <= 1024 {
             path = if value.starts_with('/') {
