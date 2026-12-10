@@ -211,7 +211,7 @@ impl Runtime {
                 let properties = self.function_properties[allocation.id];
                 if let Some(Function::Host { constructible, illegal_interface_constructor, .. }) = self.functions.get_mut(allocation.id) {
                     *constructible = true;
-                    *illegal_interface_constructor = name != CHANNEL;
+                    *illegal_interface_constructor = name == PORT;
                 }
                 if name == CHANNEL {
                     self.define_readonly_node_getter(prototype, window, "port1", PORT1)?;
@@ -228,9 +228,10 @@ impl Runtime {
                         self.define_canvas_operation(prototype, window, "close", CLOSE, 0)?;
                         self.define_host_attribute(prototype, window, "onmessage", MESSAGE, Some(SET_MESSAGE))?;
                     } else {
-                        for (property, operation) in [("data", DATA), ("origin", ORIGIN), ("source", SOURCE), ("lastEventId", LAST_ID)] {
+                        for (property, operation) in [("data", DATA), ("origin", ORIGIN), ("source", SOURCE), ("lastEventId", LAST_ID), ("ports", PORTS)] {
                             self.define_readonly_node_getter(prototype, window, property, operation)?;
                         }
+                        self.define_canvas_operation(prototype, window, "initMessageEvent", INIT, 1)?;
                     }
                 }
                 self.store_property(properties, "prototype".into(), Value::Object(prototype), Some((false, false, false)))?;

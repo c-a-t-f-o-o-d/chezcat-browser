@@ -181,6 +181,87 @@ queueMicrotask(function(){trace='initial;';});
 }
 
 #[test]
+fn message_event_initialization_converts_owns_and_freezes_native_fields() {
+    let body = r#"<!doctype html><html><body><script>
+function typeError(action) {
+    try { action(); } catch (error) {
+        if (error instanceof TypeError) return;
+        throw error;
+    }
+    throw 'missing TypeError';
+}
+var channel=new MessageChannel(), original=[channel.port1], shared={value:17}, trace='';
+var defaults=new MessageEvent('message');
+if(!(defaults instanceof MessageEvent)||!(defaults instanceof Event)||
+   defaults.type!=='message'||defaults.isTrusted||defaults.bubbles||defaults.cancelable||
+   defaults.composed||defaults.data!==null||defaults.origin!==''||
+   defaults.lastEventId!==''||defaults.source!==null||!Array.isArray(defaults.ports)||
+   !Object.isFrozen(defaults.ports)||defaults.ports.length!==0||defaults.ports!==defaults.ports)
+    throw 'constructor defaults and brand';
+var event=new MessageEvent({toString(){trace+='type;';return 'sample';}},{
+    get bubbles(){trace+='bubbles;';return true;},
+    get cancelable(){trace+='cancelable;';return true;},
+    get composed(){trace+='composed;';return true;},
+    get data(){trace+='data;';return shared;},
+    get lastEventId(){trace+='id;';return {toString(){trace+='id text;';return '\ud800';}};},
+    get origin(){trace+='origin;';return {toString(){trace+='origin text;';return '\ud800';}};},
+    get ports(){trace+='ports;';return original;},
+    get source(){trace+='source;';return window;}
+});
+if(trace!=='type;bubbles;cancelable;composed;data;id;id text;origin;origin text;ports;source;'||
+   event.type!=='sample'||!event.bubbles||!event.cancelable||!event.composed||
+   event.data!==shared||event.origin!=='\ufffd'||event.lastEventId!=='\ud800'||event.source!==window||
+   event.ports===original||event.ports!==event.ports||!Object.isFrozen(event.ports)||
+   event.ports[0]!==channel.port1||Object.getPrototypeOf(event.ports)!==Array.prototype||
+   Object.getOwnPropertyDescriptor(event.ports,'0').writable||
+   Object.getOwnPropertyDescriptor(event.ports,'0').configurable||
+   Object.getOwnPropertyDescriptor(event.ports,'length').writable)
+    throw 'converted fields';
+typeError(function(){'use strict';event.ports[0]=channel.port2;});
+typeError(function(){'use strict';event.ports.length=0;});
+if(event.ports[0]!==channel.port1||event.ports.length!==1)throw 'frozen array mutation';
+original[0]=channel.port2;
+if(event.ports[0]!==channel.port1)throw 'list alias';
+var closed=0;
+var badPorts={[Symbol.iterator](){return {
+    next(){return {done:false,value:Object.create(MessagePort.prototype)};},
+    return(){closed++;return {};}
+};}};
+typeError(function(){new MessageEvent('bad',{ports:badPorts});});
+typeError(function(){new MessageEvent('bad',{source:document});});
+typeError(function(){new MessageEvent('bad',{ports:null});});
+typeError(function(){MessageEvent('bad');});
+typeError(function(){new MessageEvent();});
+typeError(function(){MessageEvent.prototype.initMessageEvent.call(new Event('x'),'bad');});
+if(closed!==1)throw 'invalid port iterator not closed';
+var called=0, savedPorts=event.ports;
+window.addEventListener('sample',function(e){
+    called++;
+    e.initMessageEvent('ignored',false,false,0);
+    if(e.type!=='sample'||e.data!==shared||e.ports!==savedPorts)throw 'active dispatch mutation';
+    e.preventDefault();
+});
+if(window.dispatchEvent(event)!==false||called!==1||!event.defaultPrevented)
+    throw 'synthetic MessageEvent dispatch';
+typeError(function(){event.initMessageEvent('bad',false,false,null,'','',document,[]);});
+if(event.type!=='sample'||event.ports!==savedPorts||!event.defaultPrevented)throw 'partial legacy mutation';
+event.initMessageEvent('updated',false,false,42,'legacy','id',channel.port1,[channel.port2]);
+if(event.type!=='updated'||event.data!==42||event.origin!=='legacy'||event.lastEventId!=='id'||
+   event.source!==channel.port1||event.ports===savedPorts||event.ports[0]!==channel.port2||
+   event.defaultPrevented||event.isTrusted||event.target!==null||!event.composed)
+    throw 'legacy replacement';
+var legacy=document.createEvent('MessageEvent');
+if(!(legacy instanceof MessageEvent)||legacy.type!==''||legacy.data!==null||!Object.isFrozen(legacy.ports))
+    throw 'legacy factory';
+legacy.initMessageEvent('legacy');
+if(legacy.type!=='legacy'||legacy.data!==null||legacy.ports.length!==0)
+    throw 'legacy defaults';
+document.title='MessageEvent initialization completed';
+</script></body></html>"#;
+    assert_window_event_report(body, "MessageEvent initialization completed");
+}
+
+#[test]
 fn window_structured_clone_rebuilds_supported_graph_and_refuses_transfer() {
     let body = r#"<!doctype html><html><body><script>
 function refuses(operation,name){

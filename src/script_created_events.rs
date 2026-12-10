@@ -491,8 +491,34 @@ enum UiRecord {
     Animation(AnimationData),
     Error(Vec<ErrorEventData>),
     PromiseRejection(PromiseRejectionData),
-    Message(Option<(String, u32)>),
+    NativeMessage {
+        sender: Option<(String, u32)>,
+        ports: Option<usize>,
+    },
+    Message(Box<[MessageEventFields; 1]>),
 }
+
+enum MessageEventField<'a> {
+    Origin(&'a str),
+    LastId(&'a Value),
+    Source(Option<u32>),
+    Ports(Option<usize>),
+}
+
+struct MessageEventFields {
+    origin: String,
+    last_event_id: Value,
+    source: Option<u32>,
+    ports: Option<usize>,
+}
+
+impl MessageEventFields {
+    fn retained_bytes(&self) -> usize {
+        std::mem::size_of::<Self>() + self.origin.capacity()
+            + retained_storage::value_bytes(&self.last_event_id)
+    }
+}
+
 struct ToggleData {
     old_state: Value,
     new_state: Value,
@@ -568,12 +594,17 @@ mod storage_tests;
 impl CreatedEvent {
     fn payload_bytes(&self)->usize {self.data.error_bytes()+self.data.wheel_bytes()+self.data.hash_change().map_or(0,HashChangeData::retained_bytes)+self.data.toggle().map_or(0,ToggleData::retained_bytes)+self.name.capacity()+owned_custom_bytes(self.custom.as_ref())+self.data.keyboard().map_or(0,KeyboardData::payload_bytes)+self.data.animation().map_or(0,AnimationData::payload_bytes)+owned_custom_bytes(self.data.beforeunload_value())
         + self.data.promise_rejection().map_or(0, |data| retained_storage::value_bytes(&data.reason))
-        + match &self.data { UiRecord::Message(Some((origin, _))) => origin.capacity(), _ => 0 }}
+        + match &self.data {
+            UiRecord::Message(fields) => fields[0].retained_bytes(),
+            UiRecord::NativeMessage { sender: Some((origin, _)), .. } => origin.capacity(),
+            _ => 0,
+        }}
+
 }
 fn owned_custom_bytes(value:Option<&Value>)->usize {value.map_or(0,retained_storage::value_bytes)}
 
 #[derive(Clone,Copy)]
-enum Interface { Base, Custom, Ui, Mouse, Keyboard, Focus }
+enum Interface { Base, Custom, Ui, Mouse, Keyboard, Focus, Message }
 
 fn interface(value: Option<&Value>) -> Option<Interface> {
     let Some(Value::String(name)) = value else { return None; };
@@ -581,6 +612,7 @@ fn interface(value: Option<&Value>) -> Option<Interface> {
     else if ["MouseEvent", "MouseEvents"].iter().any(|s| name.eq_ignore_ascii_case(s)) { Some(Interface::Mouse) }
     else if name.eq_ignore_ascii_case("KeyboardEvent") {Some(Interface::Keyboard)}
     else if name.eq_ignore_ascii_case("FocusEvent") {Some(Interface::Focus)}
+    else if name.eq_ignore_ascii_case("MessageEvent") {Some(Interface::Message)}
     else if ["UIEvent", "UIEvents"].iter().any(|s| name.eq_ignore_ascii_case(s)) { Some(Interface::Ui) }
     else if ["Event", "Events", "HTMLEvents", "SVGEvents"].iter().any(|s| name.eq_ignore_ascii_case(s)) { Some(Interface::Base) }
     else { None }
@@ -1366,15 +1398,18 @@ impl Bridge<'_> {
     pub(super) fn custom_receiver(&self, handle:u32) -> bool {
         self.created_event_index(handle).is_some_and(|id| {
             let event = &self.state.created_events[id];
-            event.custom.is_some() && !matches!(event.data, UiRecord::PopState(_) | UiRecord::Message(_))
+            event.custom.is_some() && !matches!(event.data, UiRecord::PopState(_) | UiRecord::Message(_) | UiRecord::NativeMessage { .. })
         })
     }
 
     pub(super) fn message_event_receiver(&self, handle: u32) -> bool {
-        self.created_event_index(handle).is_some_and(|id| matches!(self.state.created_events[id].data, UiRecord::Message(_)))
+        self.created_event_index(handle).is_some_and(|id| {
+            matches!(self.state.created_events[id].data, UiRecord::Message(_) | UiRecord::NativeMessage { .. })
+        })
     }
 
     pub(super) fn construct_message_event(&mut self, data: &Value, sender: Option<(&str, u32)>) -> Result<u32, String> {
+        // Delivery without transferred ports keeps the existing compact record.
         let sender = sender.map(|(origin, source)| {
             self.state.copies(origin.len())?;
             Ok::<_, String>((script_clone_node::copy_text(origin)?, source))
@@ -1387,25 +1422,154 @@ impl Bridge<'_> {
         let handle = match record {
             Ok(Value::Host(handle)) => handle,
             Ok(_) => unreachable!(),
-            Err(error) => { self.state.retained -= bytes; return Err(error); }
+            Err(error) => {
+                self.state.retained -= bytes;
+                return Err(error);
+            }
         };
         let index = self.created_event_index(handle).unwrap();
-        self.state.created_events[index].data = UiRecord::Message(sender);
+        self.state.created_events[index].data = UiRecord::NativeMessage { sender, ports: None };
         Ok(handle)
     }
 
-    pub(super) fn message_event_sender(&mut self, handle: u32, origin: bool) -> Result<Value, String> {
+    fn prepare_message_event_fields(
+        &mut self, origin: &str, last_event_id: &Value, source: Option<u32>, ports: Option<usize>,
+        previous: usize,
+    ) -> Result<Box<[MessageEventFields; 1]>, String> {
+        let text_bytes = origin.len().checked_add(last_event_id.bytes()).ok_or("MessageEvent text size overflow.")?;
+        if origin.len() > self.state.limits.host.string_bytes || last_event_id.bytes() > self.state.limits.host.string_bytes {
+            return Err("MessageEvent text exceeds the host string allowance.".into());
+        }
+        let allowance = self.state.retained_limit.saturating_sub(self.state.retained.saturating_sub(previous));
+        let estimated_bytes = text_bytes.saturating_add(std::mem::size_of::<MessageEventFields>());
+        if estimated_bytes > allowance { return Err("MessageEvent fields exceed the retained allowance.".into()); }
+        self.state.copies(text_bytes)?;
+        let mut fields = Vec::new();
+        fields.try_reserve_exact(1).map_err(|_| "Could not reserve MessageEvent field storage.")?;
+        fields.push(MessageEventFields {
+            origin: script_clone_node::copy_text(origin)?,
+            last_event_id: copy_custom_value(last_event_id)?,
+            source,
+            ports,
+        });
+        let owned_bytes = fields[0].retained_bytes();
+        if owned_bytes > allowance { return Err("MessageEvent fields exceed the retained allowance.".into()); }
+        self.state.copies(owned_bytes.saturating_sub(estimated_bytes))?;
+        fields.into_boxed_slice().try_into().map_err(|_| "Invalid MessageEvent field storage length.".into())
+    }
+
+    fn create_message_event(
+        &mut self, owner: u32, args: &[Value], event_init: Option<&[(&str, Value)]>, data: &Value,
+        fields: Box<[MessageEventFields; 1]>,
+    ) -> Result<Value, String> {
+        let bytes = fields[0].retained_bytes();
+        self.state.replace_bytes(0, bytes)?;
+        let value = match self.construct_event_record(owner, args, event_init, None, None, None, Some(data)) {
+            Ok(value) => value,
+            Err(error) => {
+                self.state.retained -= bytes;
+                return Err(error);
+            }
+        };
+        let Value::Host(handle) = value else { unreachable!() };
+        let index = self.created_event_index(handle).unwrap();
+        self.state.created_events[index].data = UiRecord::Message(fields);
+        Ok(value)
+    }
+
+    fn message_event_field(&self, handle: u32, method: &str) -> Result<MessageEventField<'_>, String> {
+        use crate::javascript::message_channel_interface::*;
         let index = self.created_event_index(handle).ok_or("MessageEvent is unavailable.")?;
-        let UiRecord::Message(sender) = &self.state.created_events[index].data else {
-            return Err("MessageEvent is unavailable.".into());
+        match (&self.state.created_events[index].data, method) {
+            (UiRecord::NativeMessage { sender, .. }, ORIGIN) => {
+                Ok(MessageEventField::Origin(sender.as_ref().map_or("", |(origin, _)| origin)))
+            }
+            (UiRecord::NativeMessage { sender, .. }, SOURCE) => {
+                Ok(MessageEventField::Source(sender.as_ref().map(|(_, source)| *source)))
+            }
+            (UiRecord::NativeMessage { ports, .. }, PORTS) => Ok(MessageEventField::Ports(*ports)),
+            (UiRecord::NativeMessage { .. }, LAST_ID) => Ok(MessageEventField::Origin("")),
+            (UiRecord::Message(fields), ORIGIN) => Ok(MessageEventField::Origin(&fields[0].origin)),
+            (UiRecord::Message(fields), LAST_ID) => Ok(MessageEventField::LastId(&fields[0].last_event_id)),
+            (UiRecord::Message(fields), SOURCE) => Ok(MessageEventField::Source(fields[0].source)),
+            (UiRecord::Message(fields), PORTS) => Ok(MessageEventField::Ports(fields[0].ports)),
+            _ => Err("MessageEvent metadata is unavailable.".into()),
+        }
+    }
+
+    pub(super) fn message_event_dispatching(&self, handle: u32) -> bool {
+        self.created_event_index(handle).is_some_and(|index| self.state.created_events[index].dispatching)
+    }
+
+    pub(super) fn remember_message_event_ports(&mut self, handle: u32, ports: usize) -> Result<(), String> {
+        let index = self.created_event_index(handle).ok_or("MessageEvent is unavailable.")?;
+        match &mut self.state.created_events[index].data {
+            UiRecord::NativeMessage { ports: cached, .. } => *cached = Some(ports),
+            UiRecord::Message(fields) => fields[0].ports = Some(ports),
+            _ => return Err("MessageEvent is unavailable.".into()),
+        }
+        Ok(())
+    }
+
+    pub(super) fn apply_message_event_init(&mut self, object: u32, legacy: bool, args: &[Value]) -> Result<Value, String> {
+        let [name, bubbles, cancelable, data, Value::String(origin), last_event_id, source, Value::Object(ports), composed] = args else {
+            return Err("Expected converted MessageEvent initialization arguments.".into());
         };
-        if !origin { return Ok(sender.as_ref().map_or(Value::Null, |(_, source)| Value::Host(*source))); }
-        let bytes = sender.as_ref().map_or(0, |(value, _)| value.len());
+        let source = if let Value::Host(handle) = source { Some(*handle) } else { None };
+        if legacy && self.message_event_dispatching(object) { return Ok(Value::Undefined); }
+        let index = if legacy { self.created_event_index(object) } else { None };
+        let previous = index.map_or(0, |index| self.state.created_events[index].payload_bytes());
+        let fields = self.prepare_message_event_fields(origin, last_event_id, source, Some(*ports), previous)?;
+        if !legacy {
+            let flags = [("bubbles", Value::Bool(bubbles.truthy())), ("cancelable", Value::Bool(cancelable.truthy())),
+                ("composed", Value::Bool(composed.truthy()))];
+            return self.create_message_event(object, std::slice::from_ref(name), Some(&flags), data, fields);
+        }
+
+        let index = index.ok_or("MessageEvent is unavailable.")?;
+        let name = self.dom_text(name)?;
+        let bytes = data.bytes();
+        if bytes > self.state.limits.host.string_bytes {
+            return Err("MessageEvent data exceeds the host string allowance.".into());
+        }
+        let field_bytes = name.capacity() + fields[0].retained_bytes();
+        if field_bytes.saturating_add(bytes) > self.state.retained_limit.saturating_sub(self.state.retained.saturating_sub(previous)) {
+            return Err("MessageEvent data exceeds the retained allowance.".into());
+        }
         self.state.copies(bytes)?;
-        let UiRecord::Message(Some((value, _))) = &self.state.created_events[index].data else {
-            return Ok(Value::String(String::new()));
+        let data = copy_custom_value(data)?;
+        let owned_bytes = retained_storage::value_bytes(&data);
+        self.state.copies(owned_bytes.saturating_sub(bytes))?;
+        self.state.replace_bytes(previous, field_bytes + owned_bytes)?;
+
+        let event = &mut self.state.created_events[index];
+        event.name = name;
+        event.initialized = true;
+        event.trusted = false;
+        event.bubbles = bubbles.truthy();
+        event.cancelable = cancelable.truthy();
+        event.prevented = false;
+        event.stopped = false;
+        event.immediate = false;
+        event.target = None;
+        event.data = UiRecord::Message(fields);
+        event.custom = Some(data);
+        Ok(Value::Undefined)
+    }
+
+    pub(super) fn message_event_metadata(&mut self, handle: u32, method: &str) -> Result<Value, String> {
+        let bytes = match self.message_event_field(handle, method)? {
+            MessageEventField::Source(source) => return Ok(source.map_or(Value::Null, Value::Host)),
+            MessageEventField::Ports(ports) => return Ok(ports.map_or(Value::Undefined, Value::Object)),
+            MessageEventField::Origin(origin) => origin.len(),
+            MessageEventField::LastId(last_event_id) => last_event_id.bytes(),
         };
-        script_clone_node::copy_text(value).map(Value::String)
+        self.state.copies(bytes)?;
+        match self.message_event_field(handle, method)? {
+            MessageEventField::Origin(origin) => script_clone_node::copy_text(origin).map(Value::String),
+            MessageEventField::LastId(last_event_id) => copy_custom_value(last_event_id),
+            _ => unreachable!(),
+        }
     }
 
     pub(super) fn message_event_data(&mut self, handle: u32) -> Result<Value, String> {
@@ -1630,6 +1794,14 @@ impl Bridge<'_> {
         self.state.work(self.state.event_lookup_work(8).saturating_add(1))?;
         if let Some(Value::String(name))=args.first(){self.state.copies(name.len())?;}
         let interface=interface(args.first()).ok_or_else(||unsupported_event_interface(args.first()))?;
+        if matches!(interface, Interface::Message) {
+            let fields = self.prepare_message_event_fields("", &Value::String(String::new()), None, None, 0)?;
+            let value = self.create_message_event(WINDOW, &[Value::String(String::new())], None, &Value::Null, fields)?;
+            let Value::Host(handle) = value else { unreachable!() };
+            let index = self.created_event_index(handle).unwrap();
+            self.state.created_events[index].initialized = false;
+            return Ok(value);
+        }
         if self.state.created_event_limit_reached(){return Err("Constructed Event limit reached (256 per document).".into());}
         let next=self.state.next_event.checked_add(1).filter(|next|*next<=script_class_list::BASE).ok_or("Event identity space exhausted.")?;
         let (replacement,added)=self.state.prepare_created_event_storage(0)?;
@@ -1642,7 +1814,8 @@ impl Bridge<'_> {
             data:match interface {Interface::Base|Interface::Custom=>UiRecord::Base,Interface::Ui=>UiRecord::Ui(UiData::default()),
                 Interface::Mouse=>UiRecord::Mouse(UiData::default(),MouseData::default()),
                 Interface::Keyboard=>UiRecord::Keyboard(UiData::default(),KeyboardData::default()),
-                Interface::Focus=>UiRecord::Focus(UiData::default(),None)},
+                Interface::Focus=>UiRecord::Focus(UiData::default(),None),
+                Interface::Message=>unreachable!()},
             custom: matches!(interface,Interface::Custom).then_some(Value::Null) };
         self.state.created_events.push(event);
         self.state.retained+=added;

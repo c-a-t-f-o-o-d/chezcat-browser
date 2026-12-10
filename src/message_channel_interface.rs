@@ -13,9 +13,11 @@ pub(crate) const SET_MESSAGE: &str = "\0MessagePort.set.onmessage";
 pub(crate) const DATA: &str = "\0MessageEvent.get.data";
 pub(crate) const ORIGIN: &str = "\0MessageEvent.get.origin";
 pub(crate) const SOURCE: &str = "\0MessageEvent.get.source";
+pub(crate) const PORTS: &str = "\0MessageEvent.get.ports";
+pub(crate) const INIT: &str = "\0MessageEvent.initMessageEvent";
 pub(crate) const LAST_ID: &str = "\0MessageEvent.get.lastEventId";
 
 pub(crate) fn operation(method: &str) -> bool {
     matches!(method, CHANNEL | PORT | EVENT | PORT1 | PORT2 | POST | START | CLOSE
-        | MESSAGE | SET_MESSAGE | DATA | ORIGIN | SOURCE | LAST_ID)
+        | MESSAGE | SET_MESSAGE | DATA | ORIGIN | SOURCE | LAST_ID | PORTS | INIT)
 }
