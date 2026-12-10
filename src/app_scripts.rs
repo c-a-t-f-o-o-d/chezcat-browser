@@ -237,7 +237,7 @@ mod completion_tests {
     use super::*;
     fn request()->DynamicScript {
         Arc::new(crate::scripting::ScriptRequest{node:1,target:Location::home(),origin:Location::home(),nonce:None,
-            policy:Arc::new(crate::csp::PolicySet::default()),same_origin_only:false,integrity:None,fallback_encoding:crate::text_codec::Encoding::UTF8,
+            policy:Arc::new(crate::csp::PolicySet::default()),cors_mode:crate::http::CorsSettingsMode::NoCors,integrity:None,fallback_encoding:crate::text_codec::Encoding::UTF8,
             source_limit:crate::javascript::limits::BROWSER_CAPACITIES.source_bytes,error:None,
             storage_limit:crate::javascript::limits::BROWSER_CAPACITIES.script_storage_bytes,
             order:None,parser_network:None,
@@ -376,7 +376,7 @@ fn fetch(
         .url
         .as_ref()
         .ok_or("Dynamic script has no HTTP document origin.")?;
-    crate::http::check_classic_script_mode(origin, url, job.request.same_origin_only)?;
+    crate::http::check_classic_script_origin(origin, url)?;
     let filter = |target: &crate::url::HttpUrl| {
         job.blocking.check(target)?;
         // Apply CSP to every redirected destination before any DNS or request,
@@ -405,14 +405,17 @@ fn fetch(
         wire_limit,
         origin,
         mode,
-        job.request.same_origin_only,
+        job.request.cors_mode,
         &filter,
-    )?;
-    let response = fetched.response;
+    );
     if let Some(reservation) = &mut reservation {
-        reservation.charge(response.body.len());
+        let received = fetched.as_ref()
+            .map_or_else(|failure| failure.received_bytes, |fetched| fetched.received_bytes);
+        reservation.charge(received);
     }
     drop(reservation);
+    let fetched = fetched.map_err(|failure| failure.message)?;
+    let response = fetched.response;
     let content_type = response.header("content-type").unwrap_or("").to_owned();
     events.extend(response.events);
     if !(200..300).contains(&response.status) {

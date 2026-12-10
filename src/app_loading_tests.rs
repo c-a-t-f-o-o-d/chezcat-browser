@@ -279,7 +279,7 @@ window.addEventListener('load',function(){record('window-'+document.readyState);
 <script id=held async defer src="/async-held.js" onload="result(event,'load')"></script>
 <script async src="/async-fast.js" onload="result(event,'fast-load')"></script>
 <script async src="/parser-missing.js" onerror="result(event,'error')"></script>
-<script async src="/unfetched.js" integrity="until-supported" onerror="throw 'refused script ran'"></script>
+<script async src="/unfetched.js" type="application/json" onerror="throw 'data block error ran'"></script>
 <script defer src="/async-deferred.js"></script>"#;
 
 const ORDERED_CLASSIC: &str = r#"<title>Ready</title><script>

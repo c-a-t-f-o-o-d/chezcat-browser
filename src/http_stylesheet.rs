@@ -3,23 +3,6 @@
 //! credential omission. Explicit mode uses the original CORS redirect and credentials state.
 use super::*;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum StylesheetMode {
-    NoCors,
-    Anonymous,
-    UseCredentials,
-}
-
-impl StylesheetMode {
-    pub(crate) fn from_attribute(value: Option<&str>) -> Self {
-        match value {
-            None => Self::NoCors,
-            Some(value) if value.eq_ignore_ascii_case("use-credentials") => Self::UseCredentials,
-            Some(_) => Self::Anonymous,
-        }
-    }
-}
-
 #[derive(Debug)]
 pub(crate) struct StylesheetResponse {
     pub response: Response,
@@ -69,17 +52,14 @@ pub(super) struct State<'a> {
 
 impl<'a> State<'a> {
     pub(super) fn new(origin: &'a HttpUrl, mode: StylesheetMode, limit: usize) -> Result<Self, String> {
-        let credentials = match mode {
-            StylesheetMode::NoCors => None,
-            StylesheetMode::Anonymous => Some(MediaCredentials::SameOrigin),
-            StylesheetMode::UseCredentials => Some(MediaCredentials::Include),
-        };
-        let cors = credentials.map(|credentials| {
-            media_cors::State::new(media_cors::Config { origin, credentials, omit: false })
-        }).transpose()?;
+        let cors = mode.cors_config(origin).map(media_cors::State::new).transpose()?;
         Ok(Self { origin, cors,
             cookies: crate::cookies::NavigationContext::new(Some(origin), None),
             hops: Vec::new(), cross_origin: false, limit, received_bytes: 0 })
+    }
+
+    pub(super) fn origin(&self) -> &'a HttpUrl {
+        self.origin
     }
 
     pub(super) fn prepare(&mut self, target: &HttpUrl) -> Result<(), String> {

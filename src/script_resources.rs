@@ -44,7 +44,7 @@ pub struct ScriptRequest {
     pub origin: crate::navigation::Location,
     pub nonce: Option<String>,
     pub policy: Arc<crate::csp::PolicySet>,
-    pub same_origin_only: bool,
+    pub(crate) cors_mode: crate::http::CorsSettingsMode,
     pub(crate) integrity: Option<String>,
     /// Charset captured when the element is prepared; later mutations do not alter this request.
     pub(crate) fallback_encoding: crate::text_codec::Encoding,
@@ -520,7 +520,7 @@ impl Bridge<'_> {
             .map(|l| l.source.clone())
             .unwrap_or_else(crate::navigation::Location::home);
         let nonce = crate::csp::nonce(self.doc, node).map(str::to_owned);
-        let same_origin_only = self.doc.attr(node, "crossorigin").is_some();
+        let cors_mode = crate::http::CorsSettingsMode::from_attribute(self.doc.attr(node, "crossorigin"));
         let fallback_encoding = crate::loader::script_fallback(self.doc, node);
         let integrity = crate::subresource_integrity::declaration(self.doc.attr(node, "integrity"));
         let prepare = (|| {
@@ -549,7 +549,7 @@ impl Bridge<'_> {
                 .url
                 .as_ref()
                 .ok_or("Local pages do not automatically fetch network scripts.")?;
-            crate::http::check_classic_script_mode(origin_url, url, same_origin_only)?;
+            crate::http::check_classic_script_origin(origin_url, url)?;
             self.state
                 .dynamic
                 .policy
@@ -603,7 +603,7 @@ impl Bridge<'_> {
         } else {
             limits.capacity.source_bytes
         };
-        let request=Arc::new(ScriptRequest{node,target,origin,nonce,policy:policy.clone(),same_origin_only,integrity,fallback_encoding,source_limit,error,order,
+        let request=Arc::new(ScriptRequest{node,target,origin,nonce,policy:policy.clone(),cors_mode,integrity,fallback_encoding,source_limit,error,order,
             storage_limit:limits.capacity.script_storage_bytes,parser_network,_storage:storage,_policy_storage:policy_storage.clone()});
         self.commit_dynamic_script_start(start);
         if let Some(mut next)=queue{next.append(&mut self.state.dynamic.pending.entries);self.state.dynamic.pending.entries=next;}

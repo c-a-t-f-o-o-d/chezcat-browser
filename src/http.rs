@@ -39,11 +39,11 @@ use connection::connect;
 
 #[path = "http_media_cors.rs"]
 mod media_cors;
-pub(crate) use media_cors::Credentials as MediaCredentials;
+pub(crate) use media_cors::{CorsSettingsMode as StylesheetMode, CorsSettingsMode, Credentials as MediaCredentials};
 
 #[path = "http_stylesheet.rs"]
 mod stylesheet;
-pub(crate) use stylesheet::{check_request as check_stylesheet_request, StylesheetFailure, StylesheetMode, StylesheetResponse};
+pub(crate) use stylesheet::{check_request as check_stylesheet_request, StylesheetFailure, StylesheetResponse};
 
 #[path = "http_script_request.rs"]
 pub(crate) mod script_request;
@@ -52,7 +52,7 @@ pub(crate) use script_request::{ScriptCredentials, ScriptMethod, ScriptRequest};
 // Only these two resource modes need additional redirect/credential state.
 // Other callers retain the existing transport and exact-origin arguments.
 enum ResourceFetch<'origin, 'state> {
-    Media(media_cors::Config<'origin>),
+    Cors(media_cors::Config<'origin>),
     Stylesheet(&'state mut stylesheet::State<'origin>),
 }
 
@@ -240,11 +240,12 @@ pub fn fetch_request(
 struct ClassicScriptFetch<'a> {
     origin: &'a HttpUrl,
     muted_errors: std::cell::Cell<bool>,
+    received_bytes: std::cell::Cell<usize>,
 }
 
 impl<'a> ClassicScriptFetch<'a> {
     fn new(origin: &'a HttpUrl) -> Self {
-        Self { origin, muted_errors: std::cell::Cell::new(false) }
+        Self { origin, muted_errors: std::cell::Cell::new(false), received_bytes: std::cell::Cell::new(0) }
     }
 
     fn admit_hop(&self, target: &HttpUrl) -> Result<bool, String> {
@@ -255,11 +256,24 @@ impl<'a> ClassicScriptFetch<'a> {
         self.muted_errors.set(!same_origin_chain);
         Ok(same_origin_chain)
     }
+
+    fn received(&self, bytes: usize) -> Result<(), String> {
+        let bytes = self.received_bytes.get().checked_add(bytes)
+            .ok_or("Classic script received-byte accounting overflow.")?;
+        self.received_bytes.set(bytes);
+        Ok(())
+    }
 }
 
 pub(crate) struct ClassicScriptResponse {
     pub(crate) response: Response,
     pub(crate) muted_errors: bool,
+    pub(crate) received_bytes: usize,
+}
+
+pub(crate) struct ClassicScriptFailure {
+    pub(crate) message: String,
+    pub(crate) received_bytes: usize,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -299,10 +313,13 @@ fn fetch_in_pool(
         pool.cookie_origin.as_ref(),
         pool.cookie_context,
     );
-    let (mut media, mut stylesheet) = match resource {
-        Some(ResourceFetch::Media(config)) => (Some(media_cors::State::new(config)?), None),
-        Some(ResourceFetch::Stylesheet(state)) => (None, Some(state)),
-        None => (None, None),
+    let (mut cors, mut stylesheet, resource_document) = match resource {
+        Some(ResourceFetch::Cors(config)) => (Some(media_cors::State::new(config)?), None, Some(config.origin)),
+        Some(ResourceFetch::Stylesheet(state)) => {
+            let origin = state.origin();
+            (None, Some(state), Some(origin))
+        }
+        None => (None, None, same_origin.or(classic_origin)),
     };
     // Once a classic-script redirect leaves its document origin, credentials
     // remain omitted for the rest of the chain, even when it returns.
@@ -323,7 +340,7 @@ fn fetch_in_pool(
                 .ok_or("HTTP hop deadline is out of range.")?
                 .min(overall_deadline);
             check(cancel, deadline)?;
-            if same_origin.is_some() || classic_origin.is_some() || script_origin.is_some() || media.is_some() || stylesheet.is_some() {
+            if same_origin.is_some() || classic_origin.is_some() || script_origin.is_some() || cors.is_some() || stylesheet.is_some() {
                 // Check every automatic destination before DNS, connecting
                 // or sending bytes, including a permitted URL's redirect.
                 // User-initiated document navigation remains unrestricted.
@@ -357,8 +374,8 @@ fn fetch_in_pool(
                     return Err(error);
                 }
             }
-            if let Some(media) = &mut media {
-                if let Err(error) = media.prepare(&current) {
+            if let Some(cors) = &mut cors {
+                if let Err(error) = cors.prepare(&current) {
                     pool.network.blocked(&current.display(), kind, &error);
                     return Err(error);
                 }
@@ -380,7 +397,7 @@ fn fetch_in_pool(
                 return Err("Cross-origin script navigation or redirect was blocked.".into());
             }
             let mut request = request(&current, &outgoing, mode)?;
-            let resource_origin = media.as_ref().and_then(media_cors::State::request_origin)
+            let resource_origin = cors.as_ref().and_then(media_cors::State::request_origin)
                 .or_else(|| stylesheet.as_deref().and_then(stylesheet::State::request_origin));
             if let Some(origin) = resource_origin {
                 append_request_field(&mut request, "Origin", origin)?;
@@ -395,8 +412,8 @@ fn fetch_in_pool(
                 return Err("HTTP redirect loop detected.".into());
             }
             events.push(format!("{} {address}", outgoing.method()));
-            let cookie_same_site = if let Some(media) = &media {
-                media.same_site(&current)
+            let cookie_same_site = if let Some(cors) = &cors {
+                cors.same_site(&current)
             } else if let Some(stylesheet) = stylesheet.as_deref() {
                 stylesheet.same_site(&current)
             } else if document {
@@ -409,11 +426,13 @@ fn fetch_in_pool(
                         crate::cookies::same_site(origin, &current)
                     })
             };
-            let resource_credentials_allowed = media.as_ref().map_or_else(
+            let resource_credentials_allowed = cors.as_ref().map_or_else(
                 || stylesheet.as_deref().map_or(resource_credentials, stylesheet::State::credentials_allowed),
                 media_cors::State::credentials_allowed,
             );
-            if let Some(cookies) = pool.cookies.as_ref().filter(|_| resource_credentials_allowed) {
+            let cookie_authorized = resource_credentials_allowed
+                && (document || first_party_resource(resource_document, &current));
+            if let Some(cookies) = pool.cookies.as_ref().filter(|_| cookie_authorized) {
                 let value = cookies.request_header(
                     &current,
                     cookie_same_site,
@@ -444,6 +463,7 @@ fn fetch_in_pool(
                 &mut events,
                 kind,
                 document,
+                classic_script,
                 stylesheet.as_deref_mut(),
             )?;
             events.push(
@@ -460,7 +480,7 @@ fn fetch_in_pool(
                     )
                 },
             );
-            if let Some(origin) = classic_origin {
+            if let Some(origin) = classic_origin.filter(|_| cors.is_none()) {
                 check_classic_script_corp(origin, &current, &message.headers)?;
             }
             let cookie_headers = message
@@ -470,18 +490,15 @@ fn fetch_in_pool(
                 .map(|(_, value)| value);
             let mut accepted = 0;
             let mut declined = 0;
-            let can_store_cookies = if stylesheet.is_some() || media.is_some() {
-                resource_credentials_allowed
-            } else {
-                document || resource_credentials
-                    && same_origin.or(classic_origin).is_some_and(|origin| current.same_origin(origin))
-            };
+            let can_store_cookies = cookie_authorized
+                && (document || stylesheet.is_some() || cors.is_some()
+                    || same_origin.or(classic_origin).is_some_and(|origin| current.same_origin(origin)));
             for value in cookie_headers {
                 if can_store_cookies
                     && pool
                         .cookies
                         .as_ref()
-                        .is_some_and(|cookies| (if media.is_some() || stylesheet.is_some() {
+                        .is_some_and(|cookies| (if cors.is_some() || stylesheet.is_some() {
                             cookies.set_http_subresource(&current, value, cookie_same_site)
                         } else { cookies.set_http(&current, value) }).is_ok())
                 {
@@ -495,7 +512,7 @@ fn fetch_in_pool(
             }
             // Eligible cookie effects are processed before the CORS verdict.
             // CORS may deny response use after eligible cookie effects.
-            if let Some(media) = &media { media.check_response(&message.headers)?; }
+            if let Some(cors) = &cors { cors.check_response(&message.headers)?; }
             if let Some(stylesheet) = stylesheet.as_deref() {
                 stylesheet.check_response(&current, &message.headers)?;
             }
@@ -525,7 +542,7 @@ fn fetch_in_pool(
                     // cannot restore Strict cookies. Sibling subdomains inside
                     // one registrable domain are not a cross-site hop.
                     document_cookie_context.redirect(&current, &next);
-                    if let Some(media) = &mut media { media.redirect(&current, &next); }
+                    if let Some(cors) = &mut cors { cors.redirect(&current, &next); }
                     if let Some(stylesheet) = stylesheet.as_deref_mut() { stylesheet.redirect(&current, &next); }
                     current = next;
                     continue;
@@ -570,6 +587,12 @@ fn fetch_in_pool(
     result.map_err(|error| failure_with_activity(error, &events))
 }
 
+/// Unpartitioned cookies belong to the top-level schemeful site. Request
+/// credentials and SameSite are evaluated separately for each admitted hop.
+fn first_party_resource(document: Option<&HttpUrl>, target: &HttpUrl) -> bool {
+    document.is_some_and(|origin| crate::cookies::same_site(origin, target))
+}
+
 fn append_request_field(request: &mut String, name: &str, value: &str) -> Result<(), String> {
     let field = name.len().checked_add(2).and_then(|size| size.checked_add(value.len()))
         .ok_or("HTTP request field length overflow.")?;
@@ -587,21 +610,6 @@ fn append_request_field(request: &mut String, name: &str, value: &str) -> Result
 /// Deliberately narrower than general no-CORS fetching: only secure pages
 /// may include another secure origin. No scheme downgrade or local-file path
 /// can enter this API, and callers still enforce CSP and JavaScript MIME.
-/// A crossorigin attribute changes fetch mode, not the origin itself. Until
-/// cross-origin response validation is implemented, accept only paths that
-/// remain same-origin. Anonymous and use-credentials are equivalent on such a
-/// path; the existing cookie/CSP/TLS policies still apply.
-pub(crate) fn check_classic_script_mode(
-    origin: &HttpUrl,
-    target: &HttpUrl,
-    same_origin_only: bool,
-) -> Result<(), String> {
-    if same_origin_only && !origin.same_origin(target) {
-        return Err("Cross-origin CORS-mode scripts are not implemented; only same-origin scripts are supported.".into());
-    }
-    check_classic_script_origin(origin, target)
-}
-
 pub(crate) fn check_classic_script_origin(
     origin: &HttpUrl,
     target: &HttpUrl,
@@ -986,14 +994,14 @@ impl<'a> Pool<'a> {
         credentials: MediaCredentials, mode: FetchMode, guard: &ResourceFilter<'_>,
     ) -> Result<Response, String> {
         fetch_in_pool(self, url, &Request::Get, BodyLimits::uniform(limit), None, mode, true, "media", false,
-            None, Some(guard), Some(ResourceFetch::Media(media_cors::Config { origin, credentials, omit:false })))
+            None, Some(guard), Some(ResourceFetch::Cors(media_cors::Config { origin, credentials, omit:false })))
     }
 
     /// Classic script inclusion only: same-origin HTTP(S), or HTTPS from an
     /// HTTPS document. This does not grant fetch/XHR or other resource access.
-    /// Third-party sends and Set-Cookie are omitted permanently after origin
-    /// exit. TLS, request blocking and the supplied CSP check remain mandatory.
-    /// CORS-mode includes set same_origin_only, checked on every redirect hop.
+    /// No-CORS credential use ends permanently after origin exit. Explicit
+    /// modes use the CORS credential and response checks on each hop.
+    /// TLS, request blocking and the supplied CSP check remain mandatory.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn fetch_classic_script(
         &self,
@@ -1002,10 +1010,9 @@ impl<'a> Pool<'a> {
         decoded_limit: usize,
         origin: &HttpUrl,
         mode: FetchMode,
-        same_origin_only: bool,
+        cors_mode: CorsSettingsMode,
         guard: &ResourceFilter<'_>,
-    ) -> Result<ClassicScriptResponse, String> {
-        check_classic_script_mode(origin, url, same_origin_only)?;
+    ) -> Result<ClassicScriptResponse, ClassicScriptFailure> {
         let classic = ClassicScriptFetch::new(origin);
         let response = fetch_in_pool(
             self,
@@ -1015,16 +1022,23 @@ impl<'a> Pool<'a> {
                 wire: wire_limit,
                 decoded: decoded_limit,
             },
-            same_origin_only.then_some(origin),
+            None,
             mode,
             true,
             "SCRIPT",
             false,
             Some(&classic),
             Some(guard),
-            None,
-        )?;
-        Ok(ClassicScriptResponse { response, muted_errors: classic.muted_errors.get() })
+            cors_mode.cors_config(origin).map(ResourceFetch::Cors),
+        ).map_err(|message| ClassicScriptFailure {
+            message,
+            received_bytes: classic.received_bytes.get(),
+        })?;
+        Ok(ClassicScriptResponse {
+            response,
+            muted_errors: cors_mode == CorsSettingsMode::NoCors && classic.muted_errors.get(),
+            received_bytes: classic.received_bytes.get(),
+        })
     }
 
     /// Apply the document's small body limit after headers, while allowing an
@@ -1175,6 +1189,7 @@ impl<'a> Pool<'a> {
         events: &mut Vec<String>,
         kind: &'static str,
         document: bool,
+        classic_script: Option<&ClassicScriptFetch<'_>>,
         mut stylesheet: Option<&mut stylesheet::State<'_>>,
     ) -> Result<(Message, Option<&'static str>), String> {
         for attempt in 0..2 {
@@ -1240,6 +1255,7 @@ impl<'a> Pool<'a> {
                     );
                     // The complete decoded body must remain charged even if
                     // cancellation/deadline or retention rejects the handoff.
+                    if let Some(script) = classic_script { script.received(message.body.len())?; }
                     complete_response(stylesheet.as_deref_mut(), message.body.len(), || {
                         let connection = lease.connection.as_mut().unwrap();
                         if retain && message.reusable && connection.stream.reusable() {
@@ -3560,15 +3576,30 @@ mod tests {
     }
 
     #[test]
-    fn crossorigin_classic_mode_does_not_confuse_same_site_with_same_origin() {
-        let url = |s: &str| crate::url::parse(s).unwrap().0;
+    fn classic_script_cors_modes_authorize_secure_hops_without_relaxing_transport() {
+        let url = |address: &str| crate::url::parse(address).unwrap().0;
         let origin = url("https://www.example.test/");
-        assert!(check_classic_script_mode(&origin, &url("https://www.example.test/a.js"), true).is_ok());
-        for target in ["https://cdn.example.test/a.js", "https://www.example.test:444/a.js",
-                       "http://www.example.test/a.js", "https://other.test/a.js"] {
-            assert!(check_classic_script_mode(&origin, &url(target), true).is_err());
+        let foreign = url("https://www.example.test:444/a.js");
+        let plaintext = url("http://www.example.test/a.js");
+        assert!(check_classic_script_origin(&origin, &foreign).is_ok());
+        assert!(check_classic_script_origin(&origin, &plaintext).is_err());
+        assert!(CorsSettingsMode::NoCors.cors_config(&origin).is_none());
+        let mut anonymous = media_cors::State::new(
+            CorsSettingsMode::Anonymous.cors_config(&origin).unwrap(),
+        ).unwrap();
+        let mut credentialed = media_cors::State::new(
+            CorsSettingsMode::UseCredentials.cors_config(&origin).unwrap(),
+        ).unwrap();
+        for state in [&mut anonymous, &mut credentialed] {
+            state.prepare(&foreign).unwrap();
+            assert_eq!(state.request_origin(), Some("https://www.example.test"));
+            assert!(state.check_response(&[]).is_err());
         }
-        assert!(check_classic_script_mode(&origin, &url("https://cdn.example.test/a.js"), false).is_ok());
+        let wildcard = [("Access-Control-Allow-Origin".into(), "*".into())];
+        assert!(anonymous.check_response(&wildcard).is_ok());
+        assert!(!anonymous.credentials_allowed());
+        assert!(credentialed.check_response(&wildcard).is_err());
+        assert!(credentialed.credentials_allowed());
     }
 
 }
