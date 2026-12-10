@@ -6248,6 +6248,7 @@ impl Runtime {
             |host| if delivery.is_some() { host.port_message_allowance(port) } else { Ok(usize::MAX) },
             |runtime, host| {
                 host.native_operation_caller(caller);
+                host.validate_call(port, POST, args).map_err(|(kind, message)| Fault::exception(kind, message))?;
                 runtime.validate_native_access(port, host)?;
                 if !has_native_transfer {
                     return Ok(None);

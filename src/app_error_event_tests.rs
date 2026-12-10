@@ -606,7 +606,25 @@ dropRoute.port1.postMessage({buffer:dropBuffer,get retire(){
 }},[dropBuffer,released.port2]);
 if(dropBuffer.byteLength!==0)throw 'late retired message did not commit transfer';
 released.port2.postMessage('stale discarded attachment');
-dropped=true;
+var sendingFrame=frame(), sendingWindow=sendingFrame.contentWindow;
+var senderRoute=new MessageChannel(), unused=new MessageChannel();
+var childSender=sendingWindow.structuredClone(senderRoute.port2,{transfer:[senderRoute.port2]});
+senderRoute.port1.onmessage=function(){throw 'message from retired sender was delivered';};
+var retained=new ArrayBuffer(6), blocked=false;
+try {
+    childSender.postMessage({buffer:retained,get retire(){
+        document.body.removeChild(sendingFrame);return true;
+    }},[retained,unused.port2]);
+} catch(e) {
+    if(e.name!=='InvalidStateError')throw e;
+    blocked=true;
+}
+if(!blocked||retained.byteLength!==6)throw 'retired sender mutated the transfer list';
+unused.port1.onmessage=function(e){
+    if(e.data!=='attachment stayed live')throw 'sender refusal lost its attachment';
+    dropped=true;finish();
+};
+unused.port2.postMessage('attachment stayed live');
 
 var receiver=child.structuredClone(route.port2,{transfer:[route.port2]});
 var attachment=local.port2;
