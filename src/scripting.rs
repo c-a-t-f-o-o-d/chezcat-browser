@@ -4792,6 +4792,23 @@ impl Host for Bridge<'_> {
         self.post_main_window_message(data, target)
     }
 
+    fn message_event_port(&self, handle: u32) -> bool {
+        self.message_port_owner(handle) == Some(WINDOW)
+    }
+
+    fn message_event_source(&self, handle: u32) -> bool {
+        handle == WINDOW || self.message_event_port(handle)
+            || self.frame_context(handle).is_some() && self.frame_window_access(Some(WINDOW), handle).is_ok()
+    }
+
+    fn message_event_is_dispatching(&self, handle: u32) -> bool {
+        self.message_event_dispatching(handle)
+    }
+
+    fn cache_message_event_ports(&mut self, handle: u32, ports: usize) -> Result<(), String> {
+        self.remember_message_event_ports(handle, ports)
+    }
+
     fn validate_window_access(&self, caller: Option<u32>, target: u32) -> Result<(), String> {
         self.frame_window_access(caller, target)
     }
@@ -6170,7 +6187,7 @@ impl Host for Bridge<'_> {
     }
 
     fn unpublished_base_event_owner(&self,object:u32,method:&str,result:u32)->Option<u32> {
-        if !(object==DOCUMENT&&method=="createEvent"||self.event_target_interface(object)&&matches!(method,"Event"|"UIEvent"|"MouseEvent"|"WheelEvent"|"KeyboardEvent"|"FocusEvent"|"SubmitEvent"|"ProgressEvent"|"PageTransitionEvent"|"PopStateEvent"|"HashChangeEvent"|"ToggleEvent"|"AnimationEvent"|"ErrorEvent"|"PromiseRejectionEvent"|"CustomEvent")) {
+        if !(object==DOCUMENT&&method=="createEvent"||self.event_target_interface(object)&&matches!(method,"Event"|"UIEvent"|"MouseEvent"|"WheelEvent"|"KeyboardEvent"|"FocusEvent"|"SubmitEvent"|"ProgressEvent"|"PageTransitionEvent"|"PopStateEvent"|"HashChangeEvent"|"ToggleEvent"|"AnimationEvent"|"ErrorEvent"|"PromiseRejectionEvent"|"CustomEvent"|"MessageEvent")) {
             return None;
         }
         if self.state.created_events.last().is_none_or(|event|event.handle!=result) {return None;}
@@ -6261,6 +6278,9 @@ impl Host for Bridge<'_> {
     }
 
     fn required_arguments(&self, object: u32, method: &str) -> usize {
+        if matches!(method, crate::javascript::message_channel_interface::EVENT | crate::javascript::message_channel_interface::INIT) {
+            return 1;
+        }
         if method==parent_node_interface::MOVE{return 2;}
         if matches!(method,crate::javascript::abort_interface::TIMEOUT|crate::javascript::abort_interface::ANY)&&self.event_target_interface(object){return 1;}
         if crate::javascript::control_custom_validity_interface(method).is_some()||matches!(method,script_output_validity_state::SET|script_output_validity_state::FIELD_SET){return 1;}

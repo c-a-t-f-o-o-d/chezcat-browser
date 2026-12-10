@@ -1218,6 +1218,12 @@ pub trait Host {
     fn finish_queued_message_dispatch(&mut self, token: usize, _observed: bool) -> Result<bool, String> {
         Ok(self.finish_event_dispatch(token))
     }
+    fn message_event_port(&self, _handle: u32) -> bool { false }
+    fn message_event_source(&self, _handle: u32) -> bool { false }
+    fn message_event_is_dispatching(&self, _handle: u32) -> bool { false }
+    fn cache_message_event_ports(&mut self, _handle: u32, _ports: usize) -> Result<(), String> {
+        Err("MessageEvent port storage is unavailable.".into())
+    }
     /// Explicit read/presence fallback to a proven native owner's Object tail.
     /// This does not grant expando, mutation or descriptor authority.
     fn ordinary_lookup_tail(&self, _object:u32) -> bool { false }
@@ -6171,6 +6177,200 @@ impl Runtime {
         self.iterator_close(&mut iterator, Err(failure), host)
     }
 
+    fn initialize_message_event(
+        &mut self, object: u32, method: &str, args: &[Value], host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
+        // Converted strings and port handles survive subsequent author getters.
+        let saved_scratch = self.evaluation_payload_bytes;
+        let result = self.convert_message_event_init(object, method, args, host);
+        self.evaluation_payload_bytes = saved_scratch;
+        result
+    }
+
+    fn convert_message_event_init(
+        &mut self, object: u32, method: &str, args: &[Value], host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
+        use message_channel_interface::INIT;
+        let legacy = method == INIT;
+        let name = self.copy_value(&args[0])?;
+        let name = self.message_event_string(name, false, host)?;
+        let dictionary = args.get(1).unwrap_or(&Value::Undefined);
+        if !legacy && !matches!(dictionary, Value::Undefined | Value::Null | Value::Object(_) | Value::Function(_) | Value::Host(_)) {
+            return Err(Fault::exception("TypeError", "MessageEventInit requires a dictionary object."));
+        }
+        let member = |runtime: &mut Self, index: usize, key: &str, host: &mut dyn Host| {
+            if legacy {
+                runtime.copy_value(args.get(index).unwrap_or(&Value::Undefined))
+            } else if matches!(dictionary, Value::Undefined | Value::Null) {
+                Ok(Value::Undefined)
+            } else {
+                runtime.read_property(dictionary, key, host)
+            }
+        };
+
+        let bubbles = member(self, 1, "bubbles", host)?.truthy();
+        let cancelable = member(self, 2, "cancelable", host)?.truthy();
+        let composed = !legacy && member(self, 0, "composed", host)?.truthy();
+        let data = match member(self, 3, "data", host)? {
+            Value::Undefined => Value::Null,
+            data => data,
+        };
+        self.charge_message_event_value(&data)?;
+        let (origin, last_event_id) = if legacy {
+            // The legacy method has origin before lastEventId.
+            let origin = member(self, 4, "origin", host)?;
+            let origin = self.message_event_optional_string(origin, true, host)?;
+            let last = member(self, 5, "lastEventId", host)?;
+            (origin, self.message_event_optional_string(last, false, host)?)
+        } else {
+            let last = member(self, 5, "lastEventId", host)?;
+            let last = self.message_event_optional_string(last, false, host)?;
+            let origin = member(self, 4, "origin", host)?;
+            (self.message_event_optional_string(origin, true, host)?, last)
+        };
+
+        let (source, ports) = if legacy {
+            // DOM operation argument order and Web IDL dictionary member
+            // order differ. Convert each member before reading the next one.
+            let source = Self::checked_message_event_source(member(self, 6, "source", host)?, host)?;
+            let value = member(self, 7, "ports", host)?;
+            (source, self.message_event_port_sequence(value, host)?)
+        } else {
+            let value = member(self, 7, "ports", host)?;
+            let ports = self.message_event_port_sequence(value, host)?;
+            (Self::checked_message_event_source(member(self, 6, "source", host)?, host)?, ports)
+        };
+
+        host.native_operation_caller(self.native_access_caller
+            .unwrap_or_else(|| self.browser_global.map(|(window, _)| window)));
+        self.validate_native_access(object, host)?;
+        if legacy && host.message_event_is_dispatching(object) { return Ok(Value::Undefined); }
+
+        let result = self.with_frozen_message_ports(&ports, |runtime, port_array| {
+            let converted = [
+                name, Value::Bool(bubbles), Value::Bool(cancelable), data,
+                origin, last_event_id, source, Value::Object(port_array), Value::Bool(composed),
+            ];
+            let event = host.call(object, method, &converted).map_err(Fault::new)?;
+            if !legacy { runtime.finish_new_event_result(object, method, &event, host)?; }
+            Ok((event, converted))
+        })?;
+        self.pin_exported_value(&result.1[3]);
+        self.pin_exported_value(&result.1[7]);
+        Ok(result.0)
+    }
+
+    fn message_event_optional_string(&mut self, value: Value, scalar: bool, host: &mut dyn Host) -> Result<Value, Fault> {
+        if matches!(value, Value::Undefined) { return Ok(Value::String(String::new())); }
+        self.message_event_string(value, scalar, host)
+    }
+
+    fn message_event_string(&mut self, value: Value, scalar: bool, host: &mut dyn Host) -> Result<Value, Fault> {
+        let value = self.primitive_with_hint(value, true, host)?;
+        let text = match value {
+            Value::StringUnits(units) if scalar => Value::String(self.usv_string_units(&units)?),
+            Value::BigInt(digits) => {
+                let bytes = digits.len();
+                if bytes > self.limits.capacity.string_bytes {
+                    return Err(Fault::new("MessageEvent string limit reached."));
+                }
+                self.work_as(bytes, WorkKind::ConversionOutput)?;
+                self.charge_evaluation_payload(bytes)?;
+                let mut text = String::new();
+                text.try_reserve_exact(bytes).map_err(|_| Fault::new("Could not reserve MessageEvent text."))?;
+                self.charge_evaluation_payload(text.capacity() - bytes)?;
+                text.push_str(&digits);
+                return Ok(Value::String(text));
+            }
+            text if text.is_string() => text,
+            _ => Value::String(value.script_text()?),
+        };
+        let text = self.checked_value(text)?;
+        self.charge_message_event_value(&text)?;
+        Ok(text)
+    }
+
+    fn charge_message_event_value(&mut self, value: &Value) -> Result<(), Fault> {
+        let bytes = match value {
+            Value::String(text) => text.capacity(),
+            Value::StringUnits(units) => units.capacity() * size_of::<u16>(),
+            value => value.bytes(),
+        };
+        self.charge_evaluation_payload(bytes)
+    }
+
+    fn checked_message_event_source(value: Value, host: &dyn Host) -> Result<Value, Fault> {
+        match value {
+            Value::Null | Value::Undefined => Ok(Value::Null),
+            Value::Host(handle) if host.message_event_source(handle) => Ok(value),
+            _ => Err(Fault::exception("TypeError", "MessageEvent source requires a supported Window or MessagePort.")),
+        }
+    }
+
+    fn message_event_port_sequence(&mut self, value: Value, host: &mut dyn Host) -> Result<Vec<u32>, Fault> {
+        if matches!(value, Value::Undefined) { return Ok(Vec::new()); }
+        if !matches!(value, Value::Object(_) | Value::Function(_) | Value::Host(_)) {
+            return Err(Fault::exception("TypeError", "MessageEvent ports must be an iterable object."));
+        }
+        let method = self.iterator_method(&value, host)?
+            .ok_or_else(|| Fault::exception("TypeError", "MessageEvent ports must be iterable."))?;
+        let mut iterator = self.iterator_from_method(value, method, host)?;
+        let mut ports = Vec::new();
+        while let Some(value) = self.iterator_next(&mut iterator, host)? {
+            let Value::Host(handle) = value else {
+                return self.iterator_close(&mut iterator,
+                    Err(Fault::exception("TypeError", "MessageEvent ports require genuine MessagePort entries.")), host);
+            };
+            if !host.message_event_port(handle) {
+                return self.iterator_close(&mut iterator,
+                    Err(Fault::exception("TypeError", "MessageEvent ports require genuine MessagePort entries.")), host);
+            }
+            if ports.len() == ports.capacity() {
+                let before = ports.capacity();
+                let growth = before.max(4);
+                self.charge_evaluation_payload(growth.saturating_mul(size_of::<u32>()))?;
+                ports.try_reserve_exact(growth).map_err(|_| Fault::new("Could not reserve MessageEvent port sequence."))?;
+                self.charge_evaluation_payload(ports.capacity().saturating_sub(before.saturating_add(growth)) * size_of::<u32>())?;
+            }
+            ports.push(handle);
+        }
+        Ok(ports)
+    }
+
+    fn get_message_event_ports(&mut self, object: u32, host: &mut dyn Host) -> Result<Value, Fault> {
+        let current = host.call(object, message_channel_interface::PORTS, &[]).map_err(Fault::new)?;
+        if !matches!(current, Value::Undefined) { return Ok(current); }
+        self.with_frozen_message_ports(&[], |runtime, id| {
+            host.cache_message_event_ports(object, id).map_err(Fault::new)?;
+            let value = Value::Object(id);
+            runtime.pin_exported_value(&value);
+            Ok(value)
+        })
+    }
+
+    fn with_frozen_message_ports<T>(
+        &mut self, ports: &[u32], publish: impl FnOnce(&mut Self, usize) -> Result<T, Fault>,
+    ) -> Result<T, Fault> {
+        // No author operation can observe the array until publication succeeds.
+        let checkpoint = (self.objects.len(), self.properties, self.value_bytes);
+        let result = (|| {
+            let id = self.new_object(Some(ports.len()))?;
+            for (index, &port) in ports.iter().enumerate() {
+                self.step()?;
+                self.store_property(id, index.to_string(), Value::Host(port), Some((true, false, false)))?;
+            }
+            self.objects[id].length_writable = false;
+            self.objects[id].extensible = false;
+            publish(self, id)
+        })();
+        if result.is_err() {
+            self.objects.truncate(checkpoint.0);
+            self.properties = checkpoint.1;
+            self.value_bytes = checkpoint.2;
+        }
+        result
+    }
+
     fn is_eval(&self, value: &Value) -> bool {
         matches!(value, Value::Function(id) if matches!(self.functions.get(*id), Some(Function::Native(Builtin::Eval)))
             && self.function_realms.get(*id).copied().flatten() == self.active_realm)
@@ -11051,10 +11251,11 @@ impl Runtime {
             }
             &converted
         };
-        // Readback consumes converted arguments inside this transient call. Its
-        // native pixel source receives no script object or function handles.
+        // Readback consumes converted arguments in this transient call.
+        // Event payloads pin only values actually published to native records.
+        use message_channel_interface::{EVENT as MESSAGE_EVENT, INIT as MESSAGE_INIT, PORTS as MESSAGE_PORTS};
         let history_graph_limit = host.history_graph_write_limit(object, method);
-        if !matches!(method, canvas_readback::METHOD | "PromiseRejectionEvent")
+        if !matches!(method, canvas_readback::METHOD | "PromiseRejectionEvent" | MESSAGE_EVENT | MESSAGE_INIT | MESSAGE_PORTS)
             && !(history_graph_limit.is_some() && matches!(args.first(), Some(Value::Object(_))))
         {
             for value in args { self.pin_exported_value(value); }
@@ -11099,6 +11300,12 @@ impl Runtime {
                 return Err(Fault::thrown(exception));
             }
             return Err(Fault::exception(kind,message));
+        }
+        if method == MESSAGE_PORTS {
+            return self.get_message_event_ports(object, host);
+        }
+        if matches!(method, MESSAGE_EVENT | MESSAGE_INIT) {
+            return self.initialize_message_event(object, method, args, host);
         }
         if let (Some(limit), Some(Value::Object(root))) = (history_graph_limit, args.first()) {
             let graph = self.serialize_history_graph(*root, limit, host)?;

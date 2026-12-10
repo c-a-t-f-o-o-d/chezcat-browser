@@ -175,7 +175,7 @@ impl Bridge<'_> {
         match method {
             PORT1 | PORT2 => self.message_instance(object) == Some(CHANNEL),
             POST | START | CLOSE | MESSAGE | SET_MESSAGE => self.message_port_owner(object).is_some(),
-            DATA | ORIGIN | SOURCE | LAST_ID => self.message_event_receiver(object),
+            DATA | ORIGIN | SOURCE | LAST_ID | PORTS | INIT => self.message_event_receiver(object),
             _ => false,
         }
     }
@@ -183,7 +183,7 @@ impl Bridge<'_> {
     pub(super) fn validate_message_call(&self, object: u32, method: &str, args: &[Value])
         -> Result<(), (&'static str, String)>
     {
-        if method == CHANNEL && object == WINDOW { return Ok(()); }
+        if matches!(method, CHANNEL | EVENT) && object == WINDOW { return Ok(()); }
         if !self.matches_message_receiver(object, method) {
             return Err(("TypeError", "Message operation requires a genuine receiver.".into()));
         }
@@ -204,6 +204,7 @@ impl Bridge<'_> {
         self.state.work(1)?;
         match method {
             CHANNEL => self.create_message_channel(),
+            EVENT | INIT => self.apply_message_event_init(object, method == INIT, args),
             PORT1 | PORT2 => {
                 let index = self.state.message_channels.channel_index(object).unwrap();
                 Ok(Value::Host(PORT_BASE + 2 * index as u32 + u32::from(method == PORT2)))
@@ -232,8 +233,7 @@ impl Bridge<'_> {
                 Ok(Value::Undefined)
             }
             DATA => self.message_event_data(object),
-            ORIGIN | SOURCE => self.message_event_sender(object, method == ORIGIN),
-            LAST_ID => Ok(Value::String(String::new())),
+            ORIGIN | SOURCE | LAST_ID | PORTS => self.message_event_metadata(object, method),
             _ => Err("Unsupported message operation.".into()),
         }
     }
@@ -476,7 +476,8 @@ if(!(ch instanceof MessageChannel)||!(left instanceof MessagePort)||!(right inst
 right.addEventListener('message',function(ev){
    if(ev.target!==right||ev.currentTarget!==right||this!==right||!(ev instanceof MessageEvent)||
       !(ev instanceof Event)||ev instanceof CustomEvent||ev.origin!==''||ev.lastEventId!==''||
-      ev.source!==null||ev.bubbles||ev.cancelable||!ev.isTrusted)throw 'genuine trusted message';
+      ev.source!==null||ev.bubbles||ev.cancelable||!ev.isTrusted||
+      !Object.isFrozen(ev.ports)||ev.ports.length!==0||ev.ports!==ev.ports)throw 'genuine trusted message';
    saved=ev;trace+=' '+ev.data;
    Promise.resolve().then(function(){trace+=' micro';});
 });
