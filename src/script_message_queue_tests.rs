@@ -153,14 +153,14 @@ fn browser_message_transferred_port_retirement_releases_nested_queue_payloads() 
     assert_eq!(channels.queue.len(), 3);
     assert_eq!(channels.ready, None);
     assert_eq!(channels.replacement_wrappers.len(), 2);
-    let wrapper_bytes = channels.replacement_wrappers.capacity() * size_of::<Endpoint>();
+    let wrapper_bytes = channels.replacement_wrappers.capacity() * size_of::<ReplacementWrapper>();
 
     execute(&mut page, &mut doc, &mut forms, "outer.port2.close();");
     let channels = &page.state.message_channels;
     assert_eq!(channels.queue.capacity(), 0);
     assert_eq!(channels.ready, None);
-    assert!(channels.port(channels.replacement_wrappers[0]).detached);
-    assert!(channels.port(channels.replacement_wrappers[1]).detached);
+    assert!(channels.port(channels.replacement_wrappers[0].endpoint).detached);
+    assert!(channels.port(channels.replacement_wrappers[1].endpoint).detached);
     assert_eq!(page.state.retained, baseline + wrapper_bytes);
 
     execute(&mut page, &mut doc, &mut forms, "leaf.port1.postMessage('discarded');inner.port1.postMessage('discarded');");
@@ -186,8 +186,8 @@ fn browser_message_transferred_port_refusal_retains_only_wrapper_identity() {
     let channels = &page.state.message_channels;
     assert_eq!(channels.queue.capacity(), 0);
     assert_eq!(channels.replacement_wrappers.len(), 1);
-    assert!(channels.port(channels.replacement_wrappers[0]).detached);
-    assert_eq!(page.state.retained, baseline + channels.replacement_wrappers.capacity() * size_of::<Endpoint>());
+    assert!(channels.port(channels.replacement_wrappers[0].endpoint).detached);
+    assert_eq!(page.state.retained, baseline + channels.replacement_wrappers.capacity() * size_of::<ReplacementWrapper>());
 
     page.state.retained_limit = limit;
     execute(&mut page, &mut doc, &mut forms,
@@ -215,8 +215,8 @@ pair.port1.postMessage('discarded');
     let channels = &page.state.message_channels;
     assert_eq!(channels.queue.capacity(), 0);
     assert_eq!(channels.replacement_wrappers.len(), 1);
-    assert!(channels.port(channels.replacement_wrappers[0]).detached);
-    assert_eq!(page.state.retained, baseline + channels.replacement_wrappers.capacity() * size_of::<Endpoint>());
+    assert!(channels.port(channels.replacement_wrappers[0].endpoint).detached);
+    assert_eq!(page.state.retained, baseline + channels.replacement_wrappers.capacity() * size_of::<ReplacementWrapper>());
 
     execute(&mut page, &mut doc, &mut forms, r#"
 var recovery=new MessageChannel(), recovered=structuredClone(recovery.port2,{transfer:[recovery.port2]});
@@ -248,9 +248,9 @@ receiver.onmessage=function(e){document.title=e.data;};
     assert_eq!(channels.queue.len(), 1);
     assert_eq!(channels.ready, Some(0));
     assert_eq!(channels.replacement_wrappers.len(), 3);
-    assert!(channels.port(channels.replacement_wrappers[0]).detached);
-    assert!(!channels.port(channels.replacement_wrappers[1]).detached);
-    assert!(channels.port(channels.replacement_wrappers[2]).detached);
+    assert!(channels.port(channels.replacement_wrappers[0].endpoint).detached);
+    assert!(!channels.port(channels.replacement_wrappers[1].endpoint).detached);
+    assert!(channels.port(channels.replacement_wrappers[2].endpoint).detached);
 
     poll(&mut page, &mut doc, &mut forms);
     assert_eq!(doc.title, "kept");
@@ -360,4 +360,56 @@ pair.port1.postMessage('x'.repeat(2000)); main.port1.postMessage('kept'); frame;
         assert!(page.next_timer_deadline().is_none());
         execute(&mut page, &mut doc, &mut forms, "if(hit!==1)throw 'lost main task';");
     }
+}
+
+#[test]
+fn blank_window_port_transfer_discards_unobserved_wrappers_and_pending_tasks() {
+    let (mut doc, mut forms, mut page) = page("var hit=0;");
+    let location = crate::navigation::address(
+        "https://sender.test/", &crate::navigation::Location::home(),
+    ).unwrap();
+    page.set_location(&location);
+    execute(&mut page, &mut doc, &mut forms, r#"
+function frame(){
+    var f=document.createElement('iframe');f.hidden=true;document.body.appendChild(f);return f;
+}
+var removed=frame(), rejected=frame(), retired=new MessageChannel(), mismatch=new MessageChannel();
+var live=new MessageChannel();
+live.port2.onmessage=function(e){if(e.data!=='kept')throw 'wrong message';hit++;};
+retired.port1.postMessage('x'.repeat(2000));
+mismatch.port1.postMessage('y'.repeat(2000));
+removed.contentWindow.postMessage(retired.port2,'*',[retired.port2]);
+rejected.contentWindow.postMessage(mismatch.port2,'https://other.test',[mismatch.port2]);
+live.port1.postMessage('kept');
+"#);
+    let before = page.state.retained;
+    let channels = &page.state.message_channels;
+    assert_eq!(channels.queue.len(), 5);
+    assert_eq!(channels.ready, Some(2));
+    let removed_bytes = channels.queue[0].bytes + channels.queue[2].bytes;
+    let refused_bytes = channels.queue[1].bytes + channels.queue[3].bytes;
+    let removed_port = channels.replacement_wrappers[0].endpoint;
+    let refused_port = channels.replacement_wrappers[1].endpoint;
+    assert_ne!(channels.endpoint_owner(removed_port), WINDOW);
+    assert_ne!(channels.endpoint_owner(refused_port), WINDOW);
+
+    execute(&mut page, &mut doc, &mut forms, "document.body.removeChild(removed);");
+    let channels = &page.state.message_channels;
+    assert!(channels.port(removed_port).detached);
+    assert!(!channels.port(refused_port).detached);
+    assert_eq!(channels.queue.len(), 3);
+    assert_eq!(channels.ready, Some(1));
+    assert!(page.state.retained <= before - removed_bytes);
+    let before_refusal = page.state.retained;
+
+    poll(&mut page, &mut doc, &mut forms);
+    let channels = &page.state.message_channels;
+    assert!(channels.port(refused_port).detached);
+    assert_eq!(channels.queue.len(), 1);
+    assert_eq!(channels.ready, Some(0));
+    assert_eq!(page.state.retained, before_refusal - refused_bytes);
+
+    poll(&mut page, &mut doc, &mut forms);
+    assert!(page.next_timer_deadline().is_none());
+    execute(&mut page, &mut doc, &mut forms, "if(hit!==1)throw 'lost unrelated task';");
 }

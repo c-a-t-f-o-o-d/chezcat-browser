@@ -396,7 +396,7 @@ impl Runtime {
         &mut self, window: u32, value: &Value, transfer: Value, host: &mut dyn Host,
     ) -> Result<Value, Fault> {
         let entries = self.collect_structured_transfer(transfer, host)?;
-        let indices = self.structured_transfer_indices(&entries, host)?;
+        let indices = self.structured_transfer_indices(&entries, host, false)?;
         let root_port = match value {
             Value::Host(wrapper) => {
                 let Some(&index) = indices.ports.get(wrapper) else { return Err(self.history_clone_error()?); };
@@ -427,7 +427,7 @@ impl Runtime {
         entries: Vec<Value>, port_count: usize, host: &mut dyn Host,
     ) -> Result<Value, Fault> {
         let published = self.referenced_clone_ports(graph, root_port, port_count)?;
-        self.with_staged_transfers(entries, port_count, true, host, |runtime, moved, ports, host| {
+        self.with_staged_transfers(entries, port_count, true, host, None, |runtime, moved, ports, host| {
             if !moved.is_empty() {
                 runtime.ensure_global_intrinsics("ArrayBuffer")?;
             }
@@ -487,6 +487,7 @@ impl Runtime {
 
     fn with_staged_transfers<T>(
         &mut self, entries: Vec<Value>, port_count: usize, keep_runtime_charge: bool, host: &mut dyn Host,
+        window_destination: Option<u32>,
         destination: impl FnOnce(&mut Self, Vec<Vec<u8>>, &mut Vec<u32>, &mut dyn Host) -> Result<T, Fault>,
     ) -> Result<T, Fault> {
         let mut capacity = 0;
@@ -517,7 +518,7 @@ impl Runtime {
                     }
                     Value::Host(wrapper) => {
                         self.validate_native_access(wrapper, host)?;
-                        let Some(fresh) = host.transfer_message_port(wrapper).map_err(Fault::new)? else {
+                        let Some(fresh) = host.transfer_message_port(wrapper, window_destination).map_err(Fault::new)? else {
                             return Err(self.history_clone_error()?);
                         };
                         ports.push(fresh);
@@ -537,7 +538,7 @@ impl Runtime {
     }
 
     fn structured_transfer_indices(
-        &mut self, entries: &[Value], host: &dyn Host,
+        &mut self, entries: &[Value], host: &dyn Host, window_transfer: bool,
     ) -> Result<TransferIndices, Fault> {
         let mut indices = TransferIndices::default();
         for entry in entries {
@@ -545,7 +546,9 @@ impl Runtime {
                 Value::Object(id) if matches!(self.object(*id)?.binary, Some(BinaryData::Buffer(_))) => {
                     self.add_transfer_index(&mut indices.buffers, *id)?;
                 }
-                Value::Host(wrapper) if host.message_event_port(*wrapper) => {
+                Value::Host(wrapper) if host.message_event_port(*wrapper)
+                    || window_transfer && host.window_transfer_port(*wrapper) =>
+                {
                     self.validate_native_access(*wrapper, host)?;
                     self.add_transfer_index(&mut indices.ports, *wrapper)?;
                 }
@@ -612,11 +615,12 @@ impl Runtime {
 
     pub(super) fn queue_transferred_message<'a>(
         &mut self, value: &'a Value, entries: Vec<Value>, host: &mut dyn Host,
+        window_destination: Option<u32>,
         allowance: impl FnOnce(&dyn Host) -> Result<usize, String>,
-        authorize: impl FnOnce(&Self, &mut dyn Host) -> Result<(), Fault>,
+        authorize: impl FnOnce(&mut Self, &mut dyn Host) -> Result<(), Fault>,
         queue: impl FnOnce(MessageSnapshot<'a>, &mut Vec<u32>, &mut dyn Host) -> Result<(), String>,
     ) -> Result<(), Fault> {
-        let indices = self.structured_transfer_indices(&entries, host)?;
+        let indices = self.structured_transfer_indices(&entries, host, window_destination.is_some())?;
         let graph = match value {
             Value::Object(root) => {
                 let limit = allowance(host).map_err(Fault::new)?.min(self.limits.heap.retained_values);
@@ -628,7 +632,16 @@ impl Runtime {
             _ => None,
         };
         authorize(self, host)?;
-        self.with_staged_transfers(entries, indices.ports.len(), false, host, |runtime, mut buffers, ports, host| {
+        if let Some(destination) = window_destination {
+            for entry in &entries {
+                if let Value::Host(wrapper) = entry {
+                    if !host.admit_window_port_move(*wrapper, destination).map_err(Fault::new)? {
+                        return Err(self.history_clone_error()?);
+                    }
+                }
+            }
+        }
+        self.with_staged_transfers(entries, indices.ports.len(), false, host, window_destination, |runtime, mut buffers, ports, host| {
             let message = if let Some(graph) = graph {
                 runtime.work(graph.payload_bytes())?;
                 let StateGraph { mut nodes, root, .. } = graph;
@@ -715,12 +728,13 @@ impl Runtime {
     }
 
     pub(crate) fn invoke_child_window_message<H: Host>(
-        &mut self, window: u32, data: QueuedMessageData<'_>, host: &mut H,
+        &mut self, window: u32, data: QueuedMessageData<'_>, ports: &[u32],
+        host: &mut H, ports_observed: &mut bool,
         begin: impl FnMut(&mut H, &'static str, &Value, Option<usize>) -> Result<usize, String>,
     ) -> Result<(), String> {
         let realm = self.ensure_window_realm(window, host).map_err(Fault::display)?;
         self.with_intrinsic_realm(realm, |runtime| {
-            runtime.invoke_queued_message_with_ports(data, &[], host, &mut false, begin)
+            runtime.invoke_queued_message_with_ports(data, ports, host, ports_observed, begin)
                 .map_err(Fault::new)
         }).map_err(Fault::display)
     }
