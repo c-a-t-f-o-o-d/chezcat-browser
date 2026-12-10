@@ -317,3 +317,47 @@ main.port1.postMessage('kept');
     assert!(page.next_timer_deadline().is_none());
     execute(&mut page, &mut doc, &mut forms, "if(hit!==1)throw 'lost main task';");
 }
+
+#[test]
+fn child_message_channel_retries_dormant_retirement_with_fresh_budget() {
+    for exhaust_copy_work in [false, true] {
+        let (mut doc, mut forms, mut page) = page("var main=new MessageChannel(), hit=0;");
+        let location = crate::navigation::address(
+            "https://sender.test/", &crate::navigation::Location::home(),
+        ).unwrap();
+        page.set_location(&location);
+        let Value::Host(frame) = execute(&mut page, &mut doc, &mut forms, r#"
+var frame=document.createElement('iframe');frame.hidden=true;document.body.appendChild(frame);
+var pair=frame.contentWindow.Function('return new MessageChannel();')();
+pair.port1.postMessage('x'.repeat(2000)); main.port1.postMessage('kept'); frame;
+"#) else { panic!("fixture did not return its frame"); };
+        let before = page.state.retained;
+        let retired_bytes = page.state.message_channels.queue[0].bytes;
+        assert!(retired_bytes > 0);
+        assert_eq!(page.state.message_channels.queue.len(), 2);
+        assert_eq!(page.state.message_channels.ready, None);
+        assert!(page.next_timer_deadline().is_none());
+
+        // Exhaust the current job at the native frame-removal commit point.
+        if exhaust_copy_work {
+            page.state.copy_work = 0;
+        } else {
+            page.state.host_work = 0;
+        }
+        Bridge { doc: &mut doc, forms: &mut forms, state: &mut page.state }
+            .commit_blank_frames(&[node_index(frame).unwrap()], Vec::new());
+        assert_eq!(page.state.message_channels.queue.len(), 2);
+        assert_eq!(page.state.retained, before);
+        assert!(page.next_timer_deadline().is_some());
+
+        poll(&mut page, &mut doc, &mut forms);
+        assert_eq!(page.state.message_channels.queue.len(), 1);
+        assert_eq!(page.state.retained, before - retired_bytes);
+        assert!(page.next_timer_deadline().is_none());
+        execute(&mut page, &mut doc, &mut forms,
+            "main.port2.onmessage=function(e){if(e.data!=='kept')throw 'wrong task';hit++;};");
+        poll(&mut page, &mut doc, &mut forms);
+        assert!(page.next_timer_deadline().is_none());
+        execute(&mut page, &mut doc, &mut forms, "if(hit!==1)throw 'lost main task';");
+    }
+}

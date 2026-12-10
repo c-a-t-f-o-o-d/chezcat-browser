@@ -19,6 +19,9 @@ pub(super) struct State {
     // First started, attached destination in logical deque order. Every queue
     // or port-state mutation maintains this cache; deadline polling never scans.
     ready: Option<usize>,
+    // DOM mutations can exhaust the current budget after disconnecting a frame.
+    // Dormant ports have no delivery deadline, so schedule their cleanup explicitly.
+    blank_retirement_due: Option<Instant>,
 }
 
 struct Channel {
@@ -139,7 +142,8 @@ impl State {
     }
 
     pub(super) fn next_deadline(&self) -> Option<Instant> {
-        self.ready.and_then(|index|self.queue.get(index)).map(|message|message.queued)
+        let delivery = self.ready.and_then(|index| self.queue.get(index)).map(|message| message.queued);
+        delivery.into_iter().chain(self.blank_retirement_due).min()
     }
 
     fn retire_wrappers(&mut self, wrappers: &[u32]) {
@@ -158,6 +162,7 @@ impl State {
             released += message.bytes;
         }
         self.ready = None;
+        self.blank_retirement_due = None;
         released
     }
 
@@ -169,6 +174,17 @@ impl Page {
     }
 
     pub(super) fn poll_message_task(&mut self, doc: &mut Document, forms: &mut Forms, now: Instant) -> Option<Outcome> {
+        if self.state.message_channels.blank_retirement_due.is_some_and(|due| due <= now) {
+            self.begin_job();
+            let mut bridge = Bridge { doc, forms, state: &mut self.state };
+            let errors = if let Err(error) = bridge.retire_inactive_message_tasks(false) {
+                bridge.state.error("MessagePort retirement", &error);
+                1
+            } else {
+                0
+            };
+            return Some(Outcome { errors, ..Outcome::default() });
+        }
         let index=self.state.message_channels.ready?;
         if self.state.message_channels.queue.get(index)?.queued>now{return None;}
         self.begin_job();
@@ -513,14 +529,15 @@ impl Bridge<'_> {
     }
 
     pub(super) fn retire_blank_window_message_tasks(&mut self) {
-        // If DOM work exhausted the budget, delivery still rejects inactive
-        // targets. Leave unrelated queued work intact for a fresh task budget.
         if self.charge_message_retirement_scan().is_ok() {
             let _ = self.retire_inactive_message_tasks(true);
+        } else {
+            self.state.message_channels.blank_retirement_due.get_or_insert_with(Instant::now);
         }
     }
 
     fn retire_inactive_message_tasks(&mut self, mut precharged: bool) -> Result<(), String> {
+        self.state.message_channels.blank_retirement_due = None;
         loop {
             if !precharged {
                 if let Err(error) = self.charge_message_retirement_scan() {
