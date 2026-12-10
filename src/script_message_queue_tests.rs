@@ -108,3 +108,34 @@ fn browser_message_bigint_and_utf16_data_survive_real_delivery_and_dispatch_refu
     post(&mut page,&mut doc,&mut forms,&Value::Number(3.0)).unwrap();poll(&mut page,&mut doc,&mut forms);
     assert_eq!(execute(&mut page,&mut doc,&mut forms,"hits;").to_number(),3.0);
 }
+
+
+#[test]
+fn browser_message_fixed_buffer_queue_refusal_and_cancellation_release_storage() {
+    let (mut doc, mut forms, mut page) = page(
+        "var ch=new MessageChannel(), pending=new ArrayBuffer(4096), retry=new ArrayBuffer(4096);",
+    );
+    let baseline = page.state.retained;
+    let limit = page.state.retained_limit;
+    page.state.retained_limit = baseline + 1024;
+    page.begin_job();
+    let failure = page.runtime.execute(
+        "ch.port1.postMessage(pending,[pending]);",
+        &mut Bridge { doc: &mut doc, forms: &mut forms, state: &mut page.state },
+    ).unwrap_err();
+    assert!(failure.contains("retained allowance"), "{failure}");
+    assert_eq!(page.state.message_channels.queue.capacity(), 0);
+    assert_eq!(page.state.retained, baseline);
+
+    page.state.retained_limit = limit;
+    execute(&mut page, &mut doc, &mut forms,
+        "if(!pending.detached)throw 'sender reused after queue refusal';ch.port1.postMessage(retry,[retry]);");
+    assert_eq!(page.state.message_channels.queue.len(), 1);
+    assert!(page.state.retained >= baseline + 4096);
+    assert_eq!(page.state.message_channels.ready, None);
+
+    execute(&mut page, &mut doc, &mut forms,
+        "if(!retry.detached)throw 'sender reused after queue admission';ch.port2.close();");
+    assert_eq!(page.state.message_channels.queue.capacity(), 0);
+    assert_eq!(page.state.retained, baseline);
+}

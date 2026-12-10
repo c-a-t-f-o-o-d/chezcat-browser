@@ -6065,6 +6065,10 @@ impl Runtime {
 
     #[inline(never)]
     fn window_post_message(&mut self, args: &[Value], receiver: Value, host: &mut dyn Host) -> Result<Value, Fault> {
+        self.with_transfer_workspace(|runtime| runtime.window_post_message_inner(args, receiver, host))
+    }
+
+    fn window_post_message_inner(&mut self, args: &[Value], receiver: Value, host: &mut dyn Host) -> Result<Value, Fault> {
         let Some((window, _)) = self.browser_global.filter(|(window, _)| {
             self.active_realm.is_none() && self.native_access_caller == Some(Some(*window))
         }) else {
@@ -6083,13 +6087,14 @@ impl Runtime {
         let options = args.get(1).unwrap_or(&Value::Undefined);
         let dictionary = args.len() < 3
             && matches!(options, Value::Undefined | Value::Null | Value::Object(_) | Value::Function(_) | Value::Host(_));
+        let mut entries = Vec::new();
         let origin = if dictionary {
             let origin = if matches!(options, Value::Null | Value::Undefined) {
                 Value::Undefined
             } else {
                 // The inherited transfer member is converted before targetOrigin.
                 let transfer = self.read_property(options, "transfer", host)?;
-                self.require_empty_structured_transfer(transfer, host)?;
+                entries = self.collect_structured_transfer(transfer, host)?;
                 self.read_property(options, "targetOrigin", host)?
             };
             Some(if matches!(origin, Value::Undefined) { Value::String("/".into()) } else { origin })
@@ -6106,7 +6111,7 @@ impl Runtime {
             _ => 0,
         };
         self.charge_evaluation_payload(pending)?;
-        let target = self.convert_window_message_target(origin, args.get(2), host);
+        let target = self.convert_window_message_target(origin, args.get(2), &mut entries, host);
         self.evaluation_payload_bytes -= pending;
         let target = target?;
 
@@ -6116,12 +6121,29 @@ impl Runtime {
             url.host.capacity() + url.path.capacity() + url.query.as_ref().map_or(0, String::capacity)
         });
         self.charge_evaluation_payload(target_bytes)?;
-        let queued = (|| {
-            let snapshot = self.message_snapshot(data, host, |host| host.main_window_message_allowance())?;
-            host.queue_main_window_message(snapshot, target.as_ref()).map_err(Fault::new)
-        })();
+        let queued = self.queue_structured_message(
+            data, entries, host,
+            |host| host.main_window_message_allowance(),
+            |runtime, host| runtime.validate_native_access(window, host),
+            |snapshot, host| host.queue_main_window_message(snapshot, target.as_ref()),
+        );
         self.evaluation_payload_bytes -= target_bytes;
         queued.map(|()| Value::Undefined)
+    }
+
+    fn queue_structured_message<'a>(
+        &mut self, data: &'a Value, entries: Vec<Value>, host: &mut dyn Host,
+        allowance: impl FnOnce(&dyn Host) -> Result<usize, String>,
+        authorize: impl FnOnce(&Self, &mut dyn Host) -> Result<(), Fault>,
+        queue: impl FnOnce(MessageSnapshot<'a>, &mut dyn Host) -> Result<(), String>,
+    ) -> Result<(), Fault> {
+        if entries.is_empty() {
+            let snapshot = self.message_snapshot(data, host, allowance)?;
+            authorize(self, host)?;
+            queue(snapshot, host).map_err(Fault::new)
+        } else {
+            self.queue_transferred_message(data, entries, host, allowance, authorize, queue)
+        }
     }
 
     fn message_snapshot<'a>(
@@ -6139,14 +6161,18 @@ impl Runtime {
     }
 
     fn port_post_message(&mut self, port: u32, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
+        self.with_transfer_workspace(|runtime| runtime.port_post_message_inner(port, args, host))
+    }
+
+    fn port_post_message_inner(&mut self, port: u32, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
         use message_channel_interface::POST;
 
         let caller = self.native_access_caller.unwrap_or_else(|| self.browser_global.map(|(window, _)| window));
         host.native_operation_caller(caller);
         host.validate_call(port, POST, args).map_err(|(kind, message)| Fault::exception(kind, message))?;
         let data = args.first().ok_or_else(|| Fault::exception("TypeError", "postMessage requires a message."))?;
-        match args.get(1) {
-            None | Some(Value::Undefined | Value::Null) => {}
+        let entries = match args.get(1) {
+            None | Some(Value::Undefined | Value::Null) => Vec::new(),
             Some(value @ (Value::Object(_) | Value::Function(_) | Value::Host(_))) => {
                 // Overload selection only reads @@iterator. Native iteration
                 // authority is checked later if the sequence overload is chosen.
@@ -6155,23 +6181,28 @@ impl Runtime {
                 match method {
                     Value::Undefined | Value::Null => {
                         let transfer = self.read_property(value, "transfer", host)?;
-                        self.require_empty_structured_transfer(transfer, host)?;
+                        self.collect_structured_transfer(transfer, host)?
                     }
                     Value::Function(_) => {
                         let iterable = self.copy_value(value)?;
-                        self.require_empty_transfer_iterator(iterable, method, host)?;
+                        self.collect_structured_transfer_from_iterator(iterable, method, host)?
                     }
                     _ => return Err(Fault::exception("TypeError", "Iterator method is not callable.")),
                 }
             }
             Some(_) => return Err(Fault::exception("TypeError", "MessagePort posting options require an object.")),
-        }
-        let snapshot = self.message_snapshot(data, host, |host| host.port_message_allowance(port))?;
+        };
         // Serialization can call author getters. Re-check native ownership and
         // entanglement before admitting the finished snapshot to the queue.
-        host.native_operation_caller(caller);
-        self.validate_native_access(port, host)?;
-        host.queue_port_message(port, snapshot).map_err(Fault::new)?;
+        self.queue_structured_message(
+            data, entries, host,
+            |host| host.port_message_allowance(port),
+            |runtime, host| {
+                host.native_operation_caller(caller);
+                runtime.validate_native_access(port, host)
+            },
+            |snapshot, host| host.queue_port_message(port, snapshot),
+        )?;
         Ok(Value::Undefined)
     }
 
@@ -6184,8 +6215,10 @@ impl Runtime {
         }
     }
 
-    fn convert_window_message_target(&mut self, origin: Option<Value>, transfer: Option<&Value>,
-        host: &mut dyn Host) -> Result<Option<crate::url::HttpUrl>, Fault> {
+    fn convert_window_message_target(
+        &mut self, origin: Option<Value>, transfer: Option<&Value>, entries: &mut Vec<Value>,
+        host: &mut dyn Host,
+    ) -> Result<Option<crate::url::HttpUrl>, Fault> {
         let origin = match origin {
             Some(Value::String(text)) => Some(text),
             Some(Value::StringUnits(units)) => Some(self.usv_string_units(&units)?),
@@ -6199,7 +6232,7 @@ impl Runtime {
         };
         if let Some(transfer) = transfer {
             let transfer = self.copy_value(transfer)?;
-            self.require_empty_structured_transfer(transfer, host)?;
+            *entries = self.collect_structured_transfer(transfer, host)?;
         }
         if let Some(origin) = origin {
             if matches!(origin.as_str(), "/" | "*") { return Ok(None); }
@@ -6207,29 +6240,6 @@ impl Runtime {
             if let Ok((url, _)) = crate::url::parse(&origin) { return Ok(Some(url)); }
         }
         Err(Fault::thrown(self.native_dom_exception("SyntaxError", "Invalid Window target origin.")?))
-    }
-
-    fn require_empty_structured_transfer(&mut self, transfer: Value, host: &mut dyn Host) -> Result<(), Fault> {
-        if matches!(transfer, Value::Undefined) { return Ok(()); }
-        if !matches!(transfer, Value::Object(_) | Value::Function(_) | Value::Host(_)) {
-            return Err(Fault::exception("TypeError", "Transfer must be an iterable object."));
-        }
-        let method = self.iterator_method(&transfer, host)?
-            .ok_or_else(|| Fault::exception("TypeError", "Transfer must be iterable."))?;
-        self.require_empty_transfer_iterator(transfer, method, host)
-    }
-
-    fn require_empty_transfer_iterator(
-        &mut self, transfer: Value, method: Value, host: &mut dyn Host,
-    ) -> Result<(), Fault> {
-        let mut iterator = self.iterator_from_method(transfer, method, host)?;
-        let Some(item) = self.iterator_next(&mut iterator, host)? else { return Ok(()); };
-        let failure = if matches!(item, Value::Object(_) | Value::Function(_) | Value::Host(_)) {
-            Fault::thrown(self.native_dom_exception("NotSupportedError", "Structured data transfer is unavailable.")?)
-        } else {
-            Fault::exception("TypeError", "Transfer entries must be objects.")
-        };
-        self.iterator_close(&mut iterator, Err(failure), host)
     }
 
     fn initialize_message_event(
