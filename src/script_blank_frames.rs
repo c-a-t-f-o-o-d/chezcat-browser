@@ -41,6 +41,12 @@ impl State {
     }
 }
 
+pub(super) fn blank_window_connected(frames: &[BlankFrame], handle: u32) -> bool {
+    frame_handle(handle).is_some_and(|(index, offset)| {
+        offset == 0 && frames.get(index).is_some_and(|frame| frame.connected)
+    })
+}
+
 fn window(index: usize) -> u32 { FRAME_BASE + index as u32 * FRAME_STRIDE }
 fn frame_handle(handle: u32) -> Option<(usize, u32)> {
     (FRAME_BASE..FRAME_BASE + MAX_BLANK_FRAMES as u32 * FRAME_STRIDE).contains(&handle)
@@ -258,6 +264,12 @@ impl Bridge<'_> {
         })
     }
 
+    pub(super) fn blank_window_message_origin(&self, handle: u32) -> Option<(&crate::url::HttpUrl, &str)> {
+        let (index, offset) = frame_handle(handle)?;
+        let frame = self.state.blank_frames.get(index).filter(|frame| offset == 0 && frame.connected)?;
+        Some((frame.origin.url.as_ref()?, &frame.serialized_origin))
+    }
+
     pub(super) fn child_frame_document_active(&self, handle: u32) -> bool {
         frame_handle(handle).filter(|(_, offset)| *offset == 0)
             .and_then(|(index, _)| self.state.blank_frames.get(index))
@@ -295,7 +307,7 @@ impl Bridge<'_> {
         self.frame_context(handle).is_some() && !matches!(name,"addEventListener"|"removeEventListener"|"dispatchEvent")
             && (self.owns_global_property(name)
             || matches!(name, "parent" | "top" | "frameElement" | "closed" | "length" | "origin"
-                | "setTimeout" | "clearTimeout" | "fetch" | "frames"))
+                | "setTimeout" | "clearTimeout" | "fetch" | "frames" | "onmessage" | "onmessageerror"))
     }
 
     pub(super) fn frame_content(&self, node: usize, property: &str) -> Option<Value> {
@@ -372,8 +384,15 @@ impl Bridge<'_> {
     }
 
     pub(super) fn commit_blank_frames(&mut self, descendants: &[usize], frames: Vec<BlankFrame>) {
+        let mut disconnected = false;
         for frame in &mut self.state.blank_frames {
-            if descendants.contains(&frame.owner) { frame.connected = false; }
+            if frame.connected && descendants.contains(&frame.owner) {
+                frame.connected = false;
+                disconnected = true;
+            }
+        }
+        if disconnected {
+            self.retire_blank_window_message_tasks();
         }
         self.state.blank_frame_nodes += frames.iter().map(|frame| frame.document.nodes.len()).sum::<usize>();
         self.state.blank_frames.extend(frames);

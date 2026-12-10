@@ -1409,7 +1409,7 @@ impl Bridge<'_> {
     }
 
     pub(super) fn construct_message_event(
-        &mut self, event: &'static str, data: &Value, sender: Option<(&str, u32)>, ports: Option<usize>,
+        &mut self, owner: u32, event: &'static str, data: &Value, sender: Option<(&str, u32)>, ports: Option<usize>,
     ) -> Result<u32, String> {
         let sender = sender.map(|(origin, source)| {
             self.state.copies(origin.len())?;
@@ -1418,7 +1418,7 @@ impl Bridge<'_> {
         let bytes = sender.as_ref().map_or(0, |(origin, _)| origin.capacity());
         self.state.replace_bytes(0, bytes)?;
         let record = self.construct_event_record(
-            WINDOW, &[Value::String(event.into())], None, None, None, None, Some(data),
+            owner, &[Value::String(event.into())], None, None, None, None, Some(data),
         );
         let handle = match record {
             Ok(Value::Host(handle)) => handle,

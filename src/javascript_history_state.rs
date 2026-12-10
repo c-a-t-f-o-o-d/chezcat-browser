@@ -714,6 +714,17 @@ impl Runtime {
         })
     }
 
+    pub(crate) fn invoke_child_window_message<H: Host>(
+        &mut self, window: u32, data: QueuedMessageData<'_>, host: &mut H,
+        begin: impl FnMut(&mut H, &'static str, &Value, Option<usize>) -> Result<usize, String>,
+    ) -> Result<(), String> {
+        let realm = self.ensure_window_realm(window, host).map_err(Fault::display)?;
+        self.with_intrinsic_realm(realm, |runtime| {
+            runtime.invoke_queued_message_with_ports(data, &[], host, &mut false, begin)
+                .map_err(Fault::new)
+        }).map_err(Fault::display)
+    }
+
     pub(crate) fn invoke_queued_message_with_ports<H: Host>(
         &mut self, data: QueuedMessageData<'_>, ports: &[u32], host: &mut H, ports_observed: &mut bool,
         mut begin: impl FnMut(&mut H, &'static str, &Value, Option<usize>) -> Result<usize, String>,
@@ -778,9 +789,6 @@ impl Runtime {
         &mut self, graph: &StateGraph, ports: &[u32], host: &mut H,
         dispatch: impl FnOnce(&mut Self, &mut H, &Value) -> (Result<T, Fault>, bool),
     ) -> Result<T, QueuedGraphFailure> {
-        if self.active_realm.is_some() {
-            return Err(QueuedGraphFailure::Other(Fault::new("Queued message reconstruction requires the main realm.")));
-        }
         self.work(graph.payload_bytes()).map_err(QueuedGraphFailure::Other)?;
         self.prepare_history_graph_intrinsics(graph).map_err(QueuedGraphFailure::Other)?;
         self.clone_reconstruction_transaction(|runtime| {
