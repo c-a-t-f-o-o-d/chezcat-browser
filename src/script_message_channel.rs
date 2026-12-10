@@ -542,8 +542,11 @@ impl Bridge<'_> {
         if receiver.closed {
             return Ok(false);
         }
+        let origins = [sender.owner, receiver.owner].into_iter()
+            .filter_map(|owner| self.window_message_endpoint(owner).map(|(_, _, origin)| origin.len()))
+            .sum::<usize>();
         let names = sender.name.logical_bytes().saturating_add(receiver.name.logical_bytes());
-        self.state.work(names)?;
+        self.state.work(names.saturating_add(origins))?;
         let channels = &self.state.message_channels;
         let sender = &channels.broadcasts[source];
         let receiver = &channels.broadcasts[destination];
@@ -980,6 +983,42 @@ mod tests {
     fn evaluate(page: &mut Page, doc: &mut Document, forms: &mut Forms, source: &str) {
         let outcome = page.console_eval(doc, forms, source);
         assert_eq!(outcome.errors, 0, "{}", page.report());
+    }
+
+    #[test]
+    fn broadcast_channel_refunds_partial_fanout_without_discarding_older_tasks() {
+        let (mut doc, mut forms, mut page) = fixture(r#"
+var source=new BroadcastChannel('budget'), first=new BroadcastChannel('budget');
+var second=new BroadcastChannel('budget'), trace='';
+window.onmessage=function(e){trace+=e.data+';';};
+first.onmessage=function(e){trace+='first '+e.data+';';};
+second.onmessage=function(e){trace+='second '+e.data+';';};
+"#);
+        let location = crate::navigation::address("https://sender.test/", &crate::navigation::Location::home()).unwrap();
+        page.set_location(&location);
+        evaluate(&mut page, &mut doc, &mut forms, "postMessage('older','*');");
+        let before = page.state.retained;
+        let deadline = page.next_timer_deadline();
+        page.state.limits.test_entry_arenas = true;
+        page.state.limits.host.timers = 2;
+        let result = {
+            let mut bridge = Bridge { doc: &mut doc, forms: &mut forms, state: &mut page.state };
+            let payload = Value::String("refused".into());
+            bridge.post_broadcast_message(State::broadcast_handle(0), MessageSnapshot::Primitive(&payload))
+        };
+        assert_eq!(result.unwrap_err(), "Queued message limit reached.");
+        assert_eq!(page.state.retained, before);
+        assert_eq!(page.next_timer_deadline(), deadline);
+        assert_eq!(page.state.message_channels.queue.len(), 1);
+        page.state.limits.test_entry_arenas = false;
+        evaluate(&mut page, &mut doc, &mut forms, "source.postMessage('recovered');");
+        assert_eq!(page.state.message_channels.queue.len(), 3);
+        for _ in 0..3 {
+            let outcome = page.poll_message_task(&mut doc, &mut forms, Instant::now()).unwrap();
+            assert_eq!(outcome.errors, 0, "{}", page.report());
+        }
+        evaluate(&mut page, &mut doc, &mut forms,
+            "if(trace!=='older;first recovered;second recovered;')throw trace;");
     }
 
     #[test]

@@ -602,6 +602,11 @@ var source=new BroadcastChannel({toString:function(){conversions++;return name;}
 if(source.name!==name||conversions!==1||!(source instanceof EventTarget)||source.onmessage!==null||
    source.onmessageerror!==null||BroadcastChannel.length!==1||source.postMessage.length!==1)
     throw 'incorrect broadcast interface';
+var handler=function(){throw 'unexpected broadcast decode error';};
+source.onmessageerror=handler;
+if(source.onmessageerror!==handler)throw 'missing native messageerror handler';
+source.onmessageerror=null;
+if(source.onmessageerror!==null)throw 'native messageerror handler did not clear';
 rejects(function(){source.postMessage();},'TypeError');
 rejects(function(){source.postMessage(function(){});},'DataCloneError');
 rejects(function(){BroadcastChannel.prototype.postMessage.call({},1);},'TypeError');

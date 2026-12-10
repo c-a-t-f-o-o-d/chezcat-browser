@@ -3791,7 +3791,9 @@ impl Bridge<'_> {
     fn handler_event_target(&mut self, handle: u32, event: &str) -> Result<(), String> {
         // Custom names are available through add/removeEventListener.
         let allowed = self.xhr_index(handle).is_some() && matches!(event,"readystatechange"|"loadstart"|"progress"|"abort"|"error"|"load"|"timeout"|"loadend") || event == "abort" && self.abort_signal_owner(handle).is_some()
-            || matches!(event, "message" | "messageerror") && (handle == WINDOW || self.frame_context(handle).is_some() || self.message_port_owner(handle).is_some())
+            || matches!(event, "message" | "messageerror")
+                && (handle == WINDOW || self.frame_context(handle).is_some()
+                    || self.message_port_owner(handle).is_some() || self.broadcast_owner(handle).is_some())
             || self.media_element_receiver(handle) && script_media::event_name(event) || matches!(
             event,
             "click" | "auxclick" | "input" | "change" | "submit" | "reset" | "invalid" | "keydown" | "keyup" | "focus" | "blur" | "focusin" | "focusout" | "toggle"
