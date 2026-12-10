@@ -89,6 +89,7 @@ pub(crate) struct Completion {
 pub(crate) enum Delivery {
     UploadSent,
     Headers(Reply, Lease),
+    Body(Reply, Lease),
     Finished(Result<Reply, Failure>, Option<Lease>),
 }
 struct Job {
@@ -175,6 +176,7 @@ impl Reply {
     pub(crate) fn finish(
         mut response: http::Response,
         preview: Option<Arc<ResponseHead>>,
+        terminal: Option<(usize, Lease)>,
         used: Arc<AtomicUsize>,
         limit: usize,
     ) -> Result<(Self, Lease), Failure> {
@@ -187,7 +189,13 @@ impl Reply {
         };
         let bytes = body.capacity().checked_add(fragment.as_ref().map_or(0, String::capacity))
             .ok_or(Failure::Storage)?;
-        let storage = Lease::new(used, bytes, limit).map_err(|_| Failure::Storage)?;
+        let storage = match terminal {
+            Some((reserved, mut storage)) => {
+                storage.replace(reserved, bytes, limit).map_err(|_| Failure::Storage)?;
+                storage
+            }
+            None => Lease::new(used, bytes, limit).map_err(|_| Failure::Storage)?,
+        };
         Ok((Self { head, body, encoded_body_bytes, fragment }, storage))
     }
 }
@@ -242,6 +250,81 @@ fn publish_upload(shared: &(Mutex<Shared>, Condvar), epoch: u64, request: &Arc<R
     };
     wake();
 }
+
+fn body_slot(state: &Shared, request: &Arc<Request>) -> Option<bool> {
+    if state.stopping || request.cancel.load(Ordering::Acquire) {
+        return None;
+    }
+    let replace_last = state.completed.back().is_some_and(|queued| {
+        Arc::ptr_eq(&queued.request, request) && matches!(queued.delivery, Delivery::Body(..))
+    });
+    let spare = state.completed.capacity() - state.completed.len();
+    (replace_last || spare > state.reserved_deliveries).then_some(replace_last)
+}
+
+fn publish_body(
+    shared: &(Mutex<Shared>, Condvar),
+    epoch: u64,
+    request: &Arc<Request>,
+    head: &Arc<ResponseHead>,
+    prefix: &[u8],
+    terminal_bytes: usize,
+    terminal: &mut Option<(usize, Lease)>,
+) {
+    let (used, limit) = {
+        let state = shared.0.lock().unwrap();
+        if body_slot(&state, request).is_none() {
+            return;
+        }
+        (state.used.clone(), state.limit)
+    };
+    // An optional snapshot may outlive this worker pass. Hold terminal
+    // capacity on the shared ledger before exposing progress to the Page.
+    let reservation = if terminal.is_none() {
+        let Ok(storage) = Lease::new(used.clone(), terminal_bytes, limit) else {
+            return;
+        };
+        Some((terminal_bytes, storage))
+    } else {
+        None
+    };
+    let Ok(mut storage) = Lease::new(used, prefix.len(), limit) else {
+        return;
+    };
+    let mut body = Vec::new();
+    if body.try_reserve_exact(prefix.len()).is_err()
+        || storage.replace(prefix.len(), body.capacity(), limit).is_err()
+    {
+        return;
+    }
+    body.extend_from_slice(prefix);
+    let reply = Reply {
+        head: head.clone(),
+        body,
+        encoded_body_bytes: prefix.len(),
+        fragment: None,
+    };
+    let wake = {
+        let mut state = shared.0.lock().unwrap();
+        let Some(replace_last) = body_slot(&state, request) else {
+            return;
+        };
+        if replace_last {
+            state.completed.pop_back();
+        }
+        state.completed.push_back(Completion {
+            epoch,
+            request: request.clone(),
+            delivery: Delivery::Body(reply, storage),
+        });
+        if reservation.is_some() {
+            *terminal = reservation;
+        }
+        state.wake.clone()
+    };
+    wake();
+}
+
 fn prepare_queue<T>(
     queue: &VecDeque<T>,
     needed: usize,
@@ -330,6 +413,7 @@ impl Worker {
                         .checked_sub(request.started.elapsed())
                 };
                 let mut preview = None;
+                let mut terminal = None;
                 let mut result = if request.timeout_ms != 0 && remaining.is_none() {
                     Err(Failure::Timeout)
                 } else {
@@ -341,20 +425,37 @@ impl Worker {
                     if let Some(remaining) = remaining {
                         pool = pool.with_script_timeout(remaining);
                     }
-                    let mut headers = |response| {
-                        preview = publish_headers(&shared, job.epoch, request, response);
+                    let response_limit = request.response_limit.min(available);
+                    let mut last_progress: Option<Instant> = None;
+                    let mut observe = |update: http::script_request::ResponseUpdate<'_>| {
+                        match update {
+                            http::script_request::ResponseUpdate::Headers(response) => {
+                                preview = publish_headers(&shared, job.epoch, request, response);
+                            }
+                            http::script_request::ResponseUpdate::Body(prefix, terminal_bytes) => {
+                                let Some(head) = preview.as_ref() else { return; };
+                                if last_progress.is_some_and(|last| last.elapsed() < Duration::from_millis(50))
+                                    || head.header("content-length")
+                                        .and_then(|length| length.parse::<usize>().ok()) == Some(prefix.len())
+                                {
+                                    return;
+                                }
+                                last_progress = Some(Instant::now());
+                                publish_body(&shared, job.epoch, request, head, prefix, terminal_bytes, &mut terminal);
+                            }
+                        }
                     };
                     let mut body_sent = || publish_upload(&shared, job.epoch, request);
-                    pool.fetch_script_request_with_headers(
+                    pool.fetch_script_request_observed(
                         &request.target,
                         &request.outgoing,
-                        request.response_limit.min(available),
+                        response_limit,
                         &request.origin,
                         request.credentials,
                         &request.policy,
                         &filter,
                         request.force_preflight,
-                        Some(&mut headers),
+                        Some(&mut observe),
                         request.observe_upload.then_some(&mut body_sent as &mut dyn FnMut()),
                     )
                     .map_err(Failure::Network)
@@ -375,13 +476,14 @@ impl Worker {
                         continue;
                     }
                     let (result, storage) = match result {
-                        Ok(response) => match Reply::finish(response, preview, state.used.clone(), state.limit) {
+                        Ok(response) => match Reply::finish(response, preview, terminal, state.used.clone(), state.limit) {
                             Ok((reply, storage)) => (Ok(reply), Some(storage)),
                             Err(error) => (Err(error), None),
                         },
                         Err(error) => {
                             // The queued or delivered preview retains its own head.
                             drop(preview);
+                            drop(terminal);
                             let bytes = match &error {
                                 Failure::Network(message) => message.capacity(),
                                 _ => 0,
@@ -589,7 +691,7 @@ mod tests {
         let head_bytes = used.load(Ordering::Acquire);
         let body = b"actual body".to_vec();
         let limit = head_bytes + body.capacity();
-        let (reply, storage) = Reply::finish(response(body), Some(head.clone()), used.clone(), limit).unwrap();
+        let (reply, storage) = Reply::finish(response(body), Some(head.clone()), None, used.clone(), limit).unwrap();
         assert!(Arc::ptr_eq(&head, &reply.head));
         assert_eq!(reply.body, b"actual body");
         assert_eq!(reply.head.header("content-type"), Some("text/plain"));
@@ -601,13 +703,92 @@ mod tests {
         drop(head);
         assert_eq!(used.load(Ordering::Acquire), 0);
 
-        let (reply, storage) = Reply::finish(response(b"actual body".to_vec()), None, used.clone(), limit).unwrap();
+        let (reply, storage) = Reply::finish(response(b"actual body".to_vec()), None, None, used.clone(), limit).unwrap();
         assert_eq!(reply.body, b"actual body");
         assert_eq!(used.load(Ordering::Acquire), limit);
         drop(reply);
         drop(storage);
         assert_eq!(used.load(Ordering::Acquire), 0);
     }
+    #[test]
+    fn script_request_progress_preserves_terminal_storage_across_competing_admission() {
+        let used = Arc::new(AtomicUsize::new(0));
+        let url = crate::url::parse("http://127.0.0.1:9/response").unwrap().0;
+        let request = spec(used.clone(), &url, 1, 0);
+        let response = |body: Vec<u8>, fragment: Option<String>| http::Response {
+            document_timing: None,
+            url: url.clone(),
+            redirected: fragment.is_some(),
+            fragment,
+            status: 200,
+            status_text: "OK".into(),
+            encoded_body_bytes: body.len(),
+            protocol: Some("HTTP/1.1"),
+            request_is_post: false,
+            cookie_same_site: true,
+            headers: Vec::new(),
+            body,
+            events: Vec::new(),
+        };
+        let head = ResponseHead::retain(response(Vec::new(), None), used.clone(), usize::MAX).unwrap();
+        let initial = used.load(Ordering::Acquire);
+        let body = b"terminal body".to_vec();
+        let fragment = "retained fragment".to_owned();
+        let actual = body.capacity() + fragment.capacity();
+        let allowance = actual + 7;
+        let prefix = b"term";
+        let competing_bytes = 31;
+        let limit = initial + allowance + prefix.len() + competing_bytes;
+        let shared = (
+            Mutex::new(Shared {
+                queue: VecDeque::new(),
+                completed: VecDeque::with_capacity(2),
+                active: None,
+                reserved_deliveries: 1,
+                stopping: false,
+                used: used.clone(),
+                limit,
+                wake: Arc::new(|| {}),
+                _storage: Lease::empty(used.clone()),
+            }),
+            Condvar::new(),
+        );
+
+        let mut terminal = None;
+        let occupied = Lease::new(used.clone(), competing_bytes + prefix.len(), limit).unwrap();
+        publish_body(&shared, 3, &request, &head, prefix, allowance, &mut terminal);
+        assert!(terminal.is_none());
+        assert!(shared.0.lock().unwrap().completed.is_empty());
+        assert_eq!(used.load(Ordering::Acquire), initial + competing_bytes + prefix.len());
+        drop(occupied);
+
+        publish_body(&shared, 3, &request, &head, prefix, allowance, &mut terminal);
+        let progress = shared.0.lock().unwrap().completed.pop_front().unwrap();
+        assert_eq!(progress.epoch, 3);
+        assert!(matches!(&progress.delivery, Delivery::Body(reply, _) if reply.body == prefix));
+        let competing = Lease::new(used.clone(), competing_bytes, limit).unwrap();
+        assert!(Lease::new(used.clone(), 1, limit).is_err());
+        let (reply, storage) = Reply::finish(
+            response(body, Some(fragment)), Some(head.clone()), terminal.take(), used.clone(), limit,
+        ).unwrap();
+        assert_eq!(reply.body, b"terminal body");
+        assert_eq!(reply.fragment.as_deref(), Some("retained fragment"));
+        assert_eq!(used.load(Ordering::Acquire), limit - (allowance - actual));
+        drop(storage);
+        drop(reply);
+        drop(progress);
+        drop(competing);
+        assert_eq!(used.load(Ordering::Acquire), initial);
+
+        request.abort();
+        publish_body(&shared, 3, &request, &head, prefix, allowance, &mut terminal);
+        assert!(terminal.is_none());
+        assert!(shared.0.lock().unwrap().completed.is_empty());
+        drop(head);
+        drop(request);
+        assert_eq!(used.load(Ordering::Acquire), 0);
+    }
+
     #[test]
     fn script_request_async_completion_is_real_and_canceled_generation_never_resurrects() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();

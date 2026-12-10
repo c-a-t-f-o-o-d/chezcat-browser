@@ -14,7 +14,7 @@ struct Route {
     body: Vec<u8>,
     delay: Duration,
     headers_gate: Option<Arc<AtomicBool>>,
-    body_gate: Option<Arc<AtomicBool>>,
+    body_gate: Option<(Arc<AtomicBool>, usize)>,
 }
 struct Site {
     base: String,
@@ -85,7 +85,7 @@ impl Site {
                             route.body.as_slice(),
                             route.delay,
                             route.headers_gate.as_deref(),
-                            route.body_gate.as_deref(),
+                            route.body_gate.as_ref().map(|(gate, split)| (gate.as_ref(), *split)),
                         )
                     })
                     .unwrap_or((404, "", b"Missing", Duration::ZERO, None, None));
@@ -105,10 +105,12 @@ impl Site {
                 }
                 let head=format!("HTTP/1.1 {status} Native\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n",body.len());
                 let _ = stream.write_all(head.as_bytes());
-                if !wait(body_gate) {
+                let split = body_gate.map_or(0, |(_, split)| split);
+                let _ = stream.write_all(&body[..split]);
+                if !wait(body_gate.map(|(gate, _)| gate)) {
                     continue;
                 }
-                let _ = stream.write_all(body);
+                let _ = stream.write_all(&body[split..]);
             }
         });
         Self {
@@ -141,7 +143,8 @@ impl Site {
             body_gate: None,
         });
     }
-    fn gate_body(&self, path: &str, headers: &str, body: &[u8]) -> Arc<AtomicBool> {
+    fn gate_body(&self, path: &str, headers: &str, body: &[u8], split: usize) -> Arc<AtomicBool> {
+        assert!(split <= body.len());
         let gate = Arc::new(AtomicBool::new(false));
         self.routes.lock().unwrap().push(Route {
             path: path.into(),
@@ -150,7 +153,7 @@ impl Site {
             body: body.to_vec(),
             delay: Duration::ZERO,
             headers_gate: None,
-            body_gate: Some(gate.clone()),
+            body_gate: Some((gate.clone(), split)),
         });
         gate
     }
@@ -253,7 +256,7 @@ request.open('GET','/header-jump');request.send();
 "#;
     site.page("/headers", script, "Content-Security-Policy: connect-src 'self'\r\n");
     site.put("/header-jump", 302, "Location: /held-body\r\nX-Redirect: hidden\r\n", b"");
-    let gate = site.gate_body("/held-body", "Content-Type: text/plain\r\nX-Final: ready\r\nSet-Cookie: headcookie=ready; Path=/\r\n", b"retired body");
+    let gate = site.gate_body("/held-body", "Content-Type: text/plain\r\nX-Final: ready\r\nSet-Cookie: headcookie=ready; Path=/\r\n", b"retired body", 0);
     site.put("/after", 200, "Content-Type: text/plain\r\n", b"next request");
     let mut app = App::new();
     app.set_javascript_enabled(true);
@@ -275,6 +278,94 @@ request.open('GET','/header-jump');request.send();
     assert_eq!(site.count("/held-body"), 1);
     assert_eq!(site.count("/after"), 1);
     clean(&app);
+}
+
+#[test]
+fn xhr_exposes_partial_text_and_progress_before_the_body_finishes() {
+    let site = Site::new();
+    site.page("/progress", r#"
+var xhr = new XMLHttpRequest(), states = [], counts = [];
+xhr.open('GET', '/split-text');
+xhr.onreadystatechange = function() {
+    states.push(xhr.readyState);
+    if (xhr.readyState === 2) {
+        if (xhr.responseText !== '') throw 'premature response';
+        xhr.overrideMimeType('text/plain;charset=UTF-8');
+    }
+};
+xhr.onprogress = function(event) {
+    counts.push(event.loaded);
+    if (!event.lengthComputable || event.total !== 6 || xhr.readyState !== 3 ||
+        xhr.status !== 200 || xhr.response !== xhr.responseText) throw 'body progress metadata';
+    if (event.loaded === 2) {
+        if (xhr.responseText !== 'A\uFFFD') throw 'missing partial split-code-point text';
+        document.title = 'Partial text visible';
+    } else if (event.loaded !== 6 || xhr.responseText !== 'A\uD83D\uDE00B') {
+        throw 'bad final progress text';
+    }
+};
+xhr.onloadend = function() {
+    if (xhr.readyState !== 4 || xhr.responseText !== 'A\uD83D\uDE00B' ||
+        states.join(',') !== '2,3,3,4' || counts.join(',') !== '2,6') throw 'bad body event order';
+    document.title = 'Complete text visible';
+};
+xhr.send();
+"#, "");
+    let gate = site.gate_body("/split-text", "Content-Type: text/plain;charset=windows-1252\r\n",
+        "A😀B".as_bytes(), 2);
+    let mut app = App::new();
+    app.set_javascript_enabled(true);
+    site.open(&mut app, "/progress");
+    until(&mut app, |app| app.document.title == "Partial text visible"
+        || app.scripting.as_ref().is_some_and(|page| page.error_count() != 0));
+    assert_eq!(app.document.title, "Partial text visible");
+    gate.store(true, Ordering::Release);
+    until(&mut app, |app| app.document.title == "Complete text visible"
+        || app.scripting.as_ref().is_some_and(|page| page.error_count() != 0));
+    clean(&app);
+    assert_eq!(app.document.title, "Complete text visible");
+}
+
+#[test]
+fn xhr_download_progress_microtask_can_abort_and_reuse_the_request() {
+    let site = Site::new();
+    site.page("/progress-reuse", r#"
+var xhr = new XMLHttpRequest(), aborts = 0;
+xhr.open('GET', '/old');
+xhr.responseType = 'arraybuffer';
+xhr.onload = function() { throw 'retired response completed'; };
+xhr.onabort = function() { aborts++; };
+xhr.onprogress = function(event) {
+    if (xhr.readyState !== 3 || xhr.response !== null || event.loaded !== 3) throw 'bad partial bytes';
+    Promise.resolve().then(function() {
+        xhr.abort();
+        xhr.open('GET', '/fresh');
+        xhr.responseType = 'text';
+        xhr.onprogress = null;
+        xhr.onload = function() {
+            if (aborts !== 1 || xhr.responseText !== 'fresh') throw 'stale response';
+            document.title = 'Replacement received';
+        };
+        xhr.send();
+        document.title = 'Retired from download progress';
+    });
+};
+xhr.send();
+"#, "");
+    let gate = site.gate_body("/old", "Content-Type: application/octet-stream\r\n", b"old body", 3);
+    site.put("/fresh", 200, "Content-Type: text/plain\r\n", b"fresh");
+    let mut app = App::new();
+    app.set_javascript_enabled(true);
+    site.open(&mut app, "/progress-reuse");
+    until(&mut app, |app| app.document.title == "Retired from download progress"
+        || app.scripting.as_ref().is_some_and(|page| page.error_count() != 0));
+    assert_eq!(app.document.title, "Retired from download progress");
+    gate.store(true, Ordering::Release);
+    until(&mut app, |app| app.document.title == "Replacement received"
+        || app.scripting.as_ref().is_some_and(|page| page.error_count() != 0));
+    clean(&app);
+    assert_eq!(app.document.title, "Replacement received");
+    assert_eq!(site.count("/fresh"), 1);
 }
 
 #[test]

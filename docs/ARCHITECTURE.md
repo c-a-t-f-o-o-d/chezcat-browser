@@ -119,7 +119,10 @@ with an explicit start can use the CORS request-header safelist. Suffix,
 multiple, and malformed ranges require an explicit preflight grant. Native upload
 completion is queued when the transport finishes sending the request body.
 Redirect replays do not duplicate the upload events. XHR can deliver
-filtered final headers while the body is still arriving. Body completion uses a
+filtered final headers and bounded progress snapshots while an admitted
+identity-coded body is arriving. Progress keeps the request and document
+identity and exposes text decoded from the available bytes. Compressed
+responses are decoded at completion. Body completion uses a
 bounded buffer for text, ArrayBuffer, JSON and inert HTML Document responses.
 Typed values are created lazily from the response bytes and retain their object
 identity. The HTML response reuses the original detached parser and cannot start
