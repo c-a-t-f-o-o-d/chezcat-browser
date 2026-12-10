@@ -181,6 +181,45 @@ queueMicrotask(function(){trace='initial;';});
 }
 
 #[test]
+fn window_and_port_message_error_handlers_preserve_synthetic_event_identity() {
+    let body = r#"<!doctype html><html><body><script>
+var port=new MessageChannel().port1,count=0;
+function receive(event){
+    if(event!==synthetic||event.currentTarget!==this||event.isTrusted||
+        !(event instanceof MessageEvent)||event.type!=='messageerror'||event.data!==7)
+        throw 'synthetic messageerror identity';
+    count++;
+}
+var synthetic=new MessageEvent('messageerror',{data:7});
+if(!('onmessageerror' in window)||!('onmessageerror' in port)||
+    window.onmessageerror!==null||port.onmessageerror!==null)
+    throw 'missing native messageerror handler';
+window.onmessageerror=receive;
+port.onmessageerror=receive;
+if(window.onmessageerror!==receive||port.onmessageerror!==receive)
+    throw 'wrong messageerror handler identity';
+window.dispatchEvent(synthetic);
+port.dispatchEvent(synthetic);
+window.onmessageerror=null;
+port.onmessageerror=null;
+window.dispatchEvent(synthetic);
+port.dispatchEvent(synthetic);
+if(count!==2||window.onmessageerror!==null||port.onmessageerror!==null)
+    throw 'messageerror handler removal';
+var frame=document.createElement('iframe');
+frame.hidden=true;
+document.body.appendChild(frame);
+var child=frame.contentWindow;
+if(child.onmessageerror!==undefined)throw 'native slot leaked into child Window';
+child.Function("window.onmessageerror=23;")();
+if(child.onmessageerror!==23||window.onmessageerror!==null)
+    throw 'ordinary child property lookup changed';
+document.title='Message error handlers delivered';
+</script></body></html>"#;
+    assert_window_event_report(body, "Message error handlers delivered");
+}
+
+#[test]
 fn message_port_copies_graphs_and_rechecks_closed_recipients() {
     let body = r#"<!doctype html><html><body><script>
 var channel=new MessageChannel(),send=channel.port1,receive=channel.port2;

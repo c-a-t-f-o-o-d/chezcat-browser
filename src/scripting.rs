@@ -3791,7 +3791,7 @@ impl Bridge<'_> {
     fn handler_event_target(&mut self, handle: u32, event: &str) -> Result<(), String> {
         // Custom names are available through add/removeEventListener.
         let allowed = self.xhr_index(handle).is_some() && matches!(event,"readystatechange"|"loadstart"|"progress"|"abort"|"error"|"load"|"timeout"|"loadend") || event == "abort" && self.abort_signal_owner(handle).is_some()
-            || event == "message" && (handle == WINDOW || self.message_port_owner(handle).is_some())
+            || matches!(event, "message" | "messageerror") && (handle == WINDOW || self.message_port_owner(handle).is_some())
             || self.media_element_receiver(handle) && script_media::event_name(event) || matches!(
             event,
             "click" | "auxclick" | "input" | "change" | "submit" | "reset" | "invalid" | "keydown" | "keyup" | "focus" | "blur" | "focusin" | "focusout" | "toggle"
@@ -4831,7 +4831,7 @@ impl Host for Bridge<'_> {
     fn owns_window_property(&self, window: Option<u32>, property: &str) -> bool {
         if let Some(window) = window.filter(|&window| self.frame_context(window).is_some()) {
             self.frame_native_property(window, property)
-        } else { self.owns_global_property(property) }
+        } else { (window == Some(WINDOW) && property == "onmessageerror") || self.owns_global_property(property) }
     }
     fn primitive_conversion(&self, object: u32) -> bool {
         if self.area_href_receiver(object)||self.native_anchor(object){return true;}
@@ -8072,7 +8072,7 @@ impl Host for Bridge<'_> {
                 ("onclick", true), ("onauxclick", true), ("oninput", true), ("onchange", true), ("onsubmit", true),
                 ("onreset", true), ("oninvalid", true), ("onload", true), ("onpageshow", true), ("onpagehide", true), ("onunload", true), ("onbeforeunload", true), ("onpopstate", true), ("onhashchange", true), ("onkeydown", true), ("onkeyup", true),
                 ("onfocus",true),("onblur",true),("ontoggle",true),("onerror",true),
-                ("onunhandledrejection", true), ("onrejectionhandled", true), ("onmessage", true)]);
+                ("onunhandledrejection", true), ("onrejectionhandled", true), ("onmessage", true), ("onmessageerror", true)]);
         }
         if self.frame_context(window).is_none() { return Err("Unknown Window key receiver.".into()); }
         self.frame_window_access(Some(WINDOW), window)?;
