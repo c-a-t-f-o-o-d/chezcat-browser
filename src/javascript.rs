@@ -759,6 +759,16 @@ pub struct WindowContext {
     pub location: u32,
 }
 
+pub(crate) enum QueuedMessageData<'a> {
+    Primitive(&'a Value),
+    Graph(&'a crate::session_history::StateGraph),
+}
+
+pub enum MessageSnapshot<'a> {
+    Primitive(&'a Value),
+    Graph(std::sync::Arc<crate::session_history::StateGraph>),
+}
+
 /// Proven ordinary tail of an opaque native interface chain, or the actual
 /// exposed prototype anchored by an original native constructor.
 pub struct NativeAncestry {
@@ -1205,6 +1215,9 @@ pub trait Host {
     /// Always called after successful begin, including a fatal interpreter fault.
     /// Cleanup must not depend on an unexhausted work/allocation allowance.
     fn finish_event_dispatch(&mut self,_token:usize)->bool {false}
+    fn finish_queued_message_dispatch(&mut self, token: usize, _observed: bool) -> Result<bool, String> {
+        Ok(self.finish_event_dispatch(token))
+    }
     /// Explicit read/presence fallback to a proven native owner's Object tail.
     /// This does not grant expando, mutation or descriptor authority.
     fn ordinary_lookup_tail(&self, _object:u32) -> bool { false }
@@ -1250,7 +1263,11 @@ pub trait Host {
     /// The default grants no Window capability to an arbitrary native handle.
     fn window_context(&self, _window: u32) -> Option<WindowContext> { None }
     fn child_window_document_active(&self, _window: u32) -> bool { false }
-    fn queue_main_window_message(&mut self, _data: &Value, _target: Option<&crate::url::HttpUrl>) -> Result<(), String> {
+    fn main_window_message_allowance(&self) -> Result<usize, String> {
+        Err("Window messaging is unavailable in this host.".into())
+    }
+
+    fn queue_main_window_message(&mut self, _data: MessageSnapshot<'_>, _target: Option<&crate::url::HttpUrl>) -> Result<(), String> {
         Err("Window postMessage is unavailable in this host.".into())
     }
     fn validate_window_access(&self, _caller: Option<u32>, _target: u32) -> Result<(), String> {
@@ -5997,7 +6014,7 @@ impl Runtime {
             return Ok(true);
         };
         self.reporting_main_script_error = true;
-        let result = self.dispatch_event_callbacks(token, host, Some(error));
+        let result = self.dispatch_event_callbacks(token, host, Some(error), None);
         self.reporting_main_script_error = false;
         result
     }
@@ -6081,11 +6098,26 @@ impl Runtime {
         self.evaluation_payload_bytes -= pending;
         let target = target?;
 
-        if matches!(data, Value::Object(_) | Value::Host(_) | Value::Function(_) | Value::Symbol(_)) {
-            return Err(Fault::thrown(self.native_dom_exception("DataCloneError", "This Window message path supports serialized primitive data.")?));
-        }
-        host.queue_main_window_message(data, target.as_ref()).map_err(Fault::new)?;
-        Ok(Value::Undefined)
+        // The target lives across author getters during graph serialization.
+        // Charge its owned storage for that entire interval.
+        let target_bytes = target.as_ref().map_or(0, |url| {
+            url.host.capacity() + url.path.capacity() + url.query.as_ref().map_or(0, String::capacity)
+        });
+        self.charge_evaluation_payload(target_bytes)?;
+        let queued = (|| {
+            let snapshot = match data {
+                Value::Object(root) => {
+                    let allowance = host.main_window_message_allowance().map_err(Fault::new)?
+                        .min(self.limits.heap.retained_values);
+                    MessageSnapshot::Graph(self.serialize_history_graph(*root, allowance, host)?)
+                }
+                Value::Host(_) | Value::Function(_) | Value::Symbol(_) => return Err(self.history_clone_error()?),
+                value => MessageSnapshot::Primitive(value),
+            };
+            host.queue_main_window_message(snapshot, target.as_ref()).map_err(Fault::new)
+        })();
+        self.evaluation_payload_bytes -= target_bytes;
+        queued.map(|()| Value::Undefined)
     }
 
     fn window_origin_exceeds_url_bound(value: &Value) -> bool {
@@ -10727,13 +10759,19 @@ impl Runtime {
 
     #[inline]
     fn dispatch_native_event(&mut self, token: usize, host: &mut dyn Host) -> Result<bool, Fault> {
-        self.dispatch_event_callbacks(token, host, None)
+        self.dispatch_event_callbacks(token, host, None, None)
     }
 
     #[inline(never)]
-    fn dispatch_event_callbacks(&mut self, token: usize, host: &mut dyn Host, reported_error: Option<&Value>) -> Result<bool, Fault> {
+    fn dispatch_event_callbacks(
+        &mut self, token: usize, host: &mut dyn Host, reported_error: Option<&Value>,
+        mut message: Option<(&Value, &mut bool)>,
+    ) -> Result<bool, Fault> {
         let mut observed = false;
         let result = (|| {
+            if message.is_some() {
+                check_interrupt(self.execution_interrupt.as_ref())?;
+            }
             loop {
                 self.step()?;
                 let callback = match host.next_event_callback(token) {
@@ -10748,6 +10786,14 @@ impl Runtime {
                     continue;
                 }
                 let main_listener = self.event_listener_in_main_window(&callback.callback);
+                if let Some((value, seen)) = message.as_mut() {
+                    if !**seen {
+                        // A native event may be the only owner of its heap value.
+                        // Root it before a listener can expose or mutate that value.
+                        self.pin_exported_value(value);
+                        **seen = true;
+                    }
+                }
                 // This is nested within the author's current job and realm.
                 let result = match host.legacy_window_error_handler(token) {
                     Some(event) => self.call_legacy_window_error_handler(callback, event, reported_error, &mut observed, host),
@@ -10771,7 +10817,9 @@ impl Runtime {
                 }
             }
         })();
-        let accepted = if reported_error.is_some() {
+        let accepted = if let Some((_, seen)) = message {
+            host.finish_queued_message_dispatch(token, *seen).map_err(Fault::new)?
+        } else if reported_error.is_some() {
             host.finish_main_script_error(token, observed).map_err(Fault::new)?
         } else {
             host.finish_event_dispatch(token)
