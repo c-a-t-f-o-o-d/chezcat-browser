@@ -355,13 +355,13 @@ function childReceive(e){
         !(e instanceof child.MessageEvent)||e.data!==7)throw 'child messageerror identity';
     childCount++;
 }
-if(!('onmessageerror' in child)||child.onmessageerror!==null)throw 'missing child native slot';
-child.onmessageerror=childReceive;
-if(child.onmessageerror!==childReceive||window.onmessageerror!==null||port.onmessageerror!==null)
-    throw 'handler slots were shared';
-child.dispatchEvent(childError);
-child.Function("window.onmessageerror=23;")();
-child.dispatchEvent(childError);
+child.Function('handler','event',
+    'if(!("onmessageerror" in window)||!Object.hasOwn(window,"onmessageerror")||'+
+    'Object.keys(window).indexOf("onmessage")<0||window.onmessageerror!==null)throw "missing child native slot";'+
+    'window.onmessageerror=handler;'+
+    'if(window.onmessageerror!==handler||parent.onmessageerror!==null)throw "handler slots were shared";'+
+    'window.dispatchEvent(event);window.onmessageerror=23;window.dispatchEvent(event);'
+)(childReceive,childError);
 if(childCount!==1||child.onmessageerror!==null||count!==2)
     throw 'child handler removal or legacy primitive conversion';
 document.title='Message error handlers delivered';

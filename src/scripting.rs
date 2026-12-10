@@ -8098,7 +8098,8 @@ impl Host for Bridge<'_> {
         self.frame_window_access(Some(WINDOW), window)?;
         Ok(&[("window", true), ("self", true), ("globalThis", false),
             ("document", true), ("location", true), ("parent", true), ("top", true),
-            ("frameElement", true), ("closed", true), ("length", true), ("origin", true)])
+            ("frameElement", true), ("closed", true), ("length", true), ("origin", true),
+            ("onmessage", true), ("onmessageerror", true)])
     }
 
     fn has(&mut self, object: u32, property: &str) -> Result<bool, String> {
