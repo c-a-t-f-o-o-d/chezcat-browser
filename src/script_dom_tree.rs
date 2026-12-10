@@ -1129,12 +1129,17 @@ impl Bridge<'_> {
         self.checked_mutation_ancestors(node, true, None)
     }
 
+    fn is_native_leaf_text(&self, child: usize) -> bool {
+        let node = &self.doc.nodes[child];
+        node.namespace == crate::html::Namespace::None
+            && matches!(node.kind, NodeKind::Text(_))
+            && node.children.is_empty()
+    }
+
     // Direct main-document leaf Text uses the same metered passive-host
     // admission as character data. Other child kinds retain ordinary guards.
     pub(super) fn text_child_mutation_ancestors(&mut self, parent: usize, child: usize) -> Result<(), String> {
-        let node = &self.doc.nodes[child];
-        if node.namespace == crate::html::Namespace::None
-            && matches!(node.kind, NodeKind::Text(_)) && node.children.is_empty() {
+        if self.is_native_leaf_text(child) {
             self.passive_text_mutation_ancestors(parent)
         } else {
             self.mutation_ancestors(parent)
@@ -1142,11 +1147,8 @@ impl Bridge<'_> {
     }
 
     fn script_text_child_mutation_ancestors(&mut self, parent: usize, child: usize) -> Result<(), String> {
-        let node = &self.doc.nodes[child];
         if self.state.dom.retriable_parser_scripts.contains(&parent)
-            && node.namespace == crate::html::Namespace::None
-            && matches!(node.kind, NodeKind::Text(_))
-            && node.children.is_empty()
+            && self.is_native_leaf_text(child)
         {
             self.checked_mutation_ancestors(parent, true, Some(parent))
         } else {
@@ -1571,14 +1573,10 @@ impl Bridge<'_> {
         }
         if method!="removeChild"{self.validate_svg_edge(node_handle(parent),node_handle(child))?;}
         let old_parent = self.state.tree.parents[child];
-        if method == "removeChild" {
-            self.text_child_mutation_ancestors(parent, child)?;
-        } else {
-            self.script_text_child_mutation_ancestors(parent, child)?;
-        }
-        // An outbound move would also require the source parent's
-        // children-changed hook. Preserve its guard until that hook exists.
-        if let Some(source) = old_parent.filter(|&source| source != parent) {
+        self.script_text_child_mutation_ancestors(parent, child)?;
+        // Moving Text from an eligible script can run the original source
+        // at the removal hook, before inserting at the destination.
+        if let Some(source) = old_parent.filter(|_| method != "removeChild") {
             self.text_child_mutation_ancestors(source, child)?;
         }
         let (descendants, depth) = self.checked_mutation_subtree(child, false, true).map_err(|error| format!(
@@ -1631,7 +1629,21 @@ impl Bridge<'_> {
             self.details_insertion_closures(parent, &[child], &descendants, &[])?
         } else { Vec::new() };
         let details = self.prepare_details_insertions(closed, 0, bytes)?;
-        let scripts_staged = connected && self.stage_inserted_dynamic_scripts(&descendants, parent)?;
+        let changed_script_children = if connected {
+            Some(descendants.as_slice())
+        } else if method == "removeChild" && self.state.dom.connected[parent]
+            && self.state.dom.retriable_parser_scripts.contains(&parent)
+        {
+            // Only the surviving parent gets the children-changed hook.
+            Some(&[][..])
+        } else {
+            None
+        };
+        let scripts_staged = if let Some(nodes) = changed_script_children {
+            self.stage_inserted_dynamic_scripts(nodes, parent)?
+        } else {
+            false
+        };
         details.admit(self.state, 0, bytes, copied)?;
         if let (Some(source),Some(index))=(old_parent,source_position) {self.state.ranges_remove(source,index,1,&descendants);}
         if let Some(mut children) = child_growth {
@@ -1695,8 +1707,8 @@ impl Bridge<'_> {
                 self.queue_dynamic_stylesheet(node)?;
             }
         }
-        if connected && !scripts_staged {
-            self.queue_inserted_dynamic_scripts(&descendants, parent)?;
+        if let Some(nodes) = changed_script_children.filter(|_| !scripts_staged) {
+            self.queue_inserted_dynamic_scripts(nodes, parent)?;
         }
         Ok(Value::Host(node_handle(child)))
     }
