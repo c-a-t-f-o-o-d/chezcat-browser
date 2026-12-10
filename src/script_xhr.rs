@@ -1318,6 +1318,11 @@ impl Page {
         let Some(id) = self.current_xhr_request(&completion.request) else {
             return Outcome::default();
         };
+        let headers_only = completion.headers_only;
+        let previously_received_headers = self.state.xhr.records[id].ready == 2;
+        if headers_only && (previously_received_headers || completion._storage.is_none()) {
+            return Outcome::default();
+        }
         if !self.state.enabled || !doc.scripting_enabled {
             return Outcome::default();
         }
@@ -1326,10 +1331,12 @@ impl Page {
         let target = completion.request.id.receiver;
         let result = match completion.result {
             Ok(response) => {
-                self.state.log(&format!(
-                    "XHR native response: status {}; {} encoded body bytes, {} decoded body bytes.",
-                    response.status, response.encoded_body_bytes, response.body.len()
-                ));
+                if !headers_only {
+                    self.state.log(&format!(
+                        "XHR native response: status {}; {} encoded body bytes, {} decoded body bytes.",
+                        response.status, response.encoded_body_bytes, response.body.len()
+                    ));
+                }
                 match completion._storage.take() {
                     Some(storage) => Ok(Received {
                         received_bytes: response.body.len() as u64,
@@ -1388,7 +1395,9 @@ impl Page {
                     }
                 }
                 let mut decode_failure = None;
-                for ready in [2, 3] {
+                let first = if previously_received_headers { 3 } else { 2 };
+                let last = if headers_only { 2 } else { 3 };
+                for ready in first..=last {
                     if self.current_xhr_request(&completion.request).is_none() {
                         break;
                     }
@@ -1416,7 +1425,9 @@ impl Page {
                         break;
                     }
                 }
-                if let Some(error) = decode_failure {
+                if headers_only {
+                    None
+                } else if let Some(error) = decode_failure {
                     Some((self.xhr_completion_failure(id, error), zero()))
                 } else {
                     if self.current_xhr_request(&completion.request).is_some() {

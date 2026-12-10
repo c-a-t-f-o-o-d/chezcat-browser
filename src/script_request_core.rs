@@ -82,6 +82,7 @@ pub(crate) enum Failure {
 pub(crate) struct Completion {
     pub epoch: u64,
     pub request: Arc<Request>,
+    pub headers_only: bool,
     pub result: Result<http::Response, Failure>,
     pub(crate) _storage: Option<Lease>,
 }
@@ -118,6 +119,29 @@ fn response_bytes(response: &http::Response) -> usize {
         + response.events.iter().map(String::capacity).sum::<usize>()
         + url_bytes(&response.url)
         + response.fragment.as_ref().map_or(0, String::capacity)
+}
+
+fn publish_headers(shared: &(Mutex<Shared>, Condvar), epoch: u64, request: &Arc<Request>, response: http::Response) {
+    let wake = {
+        let mut state = shared.0.lock().unwrap();
+        if state.stopping || request.cancel.load(Ordering::Acquire) {
+            return;
+        }
+        let Ok(storage) = Lease::new(state.used.clone(), response_bytes(&response), state.limit) else {
+            // The completed response can still be delivered with the existing lease.
+            return;
+        };
+        assert!(state.completed.len() < state.completed.capacity(), "Reserved script header slot");
+        state.completed.push_back(Completion {
+            epoch,
+            request: request.clone(),
+            headers_only: true,
+            result: Ok(response),
+            _storage: Some(storage),
+        });
+        state.wake.clone()
+    };
+    wake();
 }
 fn prepare_queue<T>(
     queue: &VecDeque<T>,
@@ -222,7 +246,8 @@ impl Worker {
                     if let Some(remaining) = remaining {
                         pool = pool.with_script_timeout(remaining);
                     }
-                    pool.fetch_script_request(
+                    let mut headers = |response| publish_headers(&shared, job.epoch, request, response);
+                    pool.fetch_script_request_with_headers(
                         &request.target,
                         &request.outgoing,
                         request.response_limit.min(available),
@@ -230,6 +255,7 @@ impl Worker {
                         request.credentials,
                         &request.policy,
                         &filter,
+                        Some(&mut headers),
                     )
                     .map_err(Failure::Network)
                 };
@@ -267,6 +293,7 @@ impl Worker {
                     state.completed.push_back(Completion {
                         epoch: job.epoch,
                         request: job.request,
+                        headers_only: false,
                         result,
                         _storage: storage,
                     });
@@ -293,12 +320,12 @@ impl Worker {
             blocking.owned_bytes() + 2 * std::mem::size_of::<usize>(),
             state.limit,
         )?;
-        let count = state
-            .completed
-            .len()
-            .checked_add(state.queue.len())
-            .and_then(|count| count.checked_add(usize::from(state.active.is_some())))
-            .and_then(|count| count.checked_add(1))
+        // Each admitted request needs room for at most one header and one
+        // terminal result. Never let an intermediate result displace terminal work.
+        let count = state.queue.len()
+            .checked_add(usize::from(state.active.is_some()) + 1)
+            .and_then(|pending| pending.checked_mul(2))
+            .and_then(|pending| pending.checked_add(state.completed.len()))
             .ok_or("Script completion queue overflow.")?;
         let queued = state
             .queue
@@ -412,7 +439,9 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(3);
         loop {
             if let Some(result) = worker.poll() {
-                return result;
+                if !result.headers_only {
+                    return result;
+                }
             }
             assert!(Instant::now() < deadline, "owned async completion deadline");
             std::thread::sleep(Duration::from_millis(1));

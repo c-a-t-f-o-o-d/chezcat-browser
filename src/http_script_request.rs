@@ -171,13 +171,22 @@ impl ScriptRequest {
         Ok(())
     }
 }
-fn copy_text(text: &str) -> Result<String, String> {
+pub(super) fn copy_text(text: &str) -> Result<String, String> {
     let mut value = String::new();
     value
         .try_reserve_exact(text.len())
         .map_err(|_| "Could not reserve script request text.")?;
     value.push_str(text);
     Ok(value)
+}
+
+pub(super) fn copy_headers(headers: &[(String, String)]) -> Result<Vec<(String, String)>, String> {
+    let mut copied = Vec::new();
+    copied.try_reserve_exact(headers.len()).map_err(|_| "Could not reserve response headers.")?;
+    for (name, value) in headers {
+        copied.push((copy_text(name)?, copy_text(value)?));
+    }
+    Ok(copied)
 }
 pub(crate) use crate::http_token::valid as token;
 
@@ -299,6 +308,7 @@ fn filter_response_headers(
     });
 }
 impl Pool<'_> {
+    #[cfg(test)]
     pub(crate) fn fetch_script_request(
         &self,
         url: &HttpUrl,
@@ -308,6 +318,20 @@ impl Pool<'_> {
         credentials: ScriptCredentials,
         policy: &crate::csp::PolicySet,
         guard: &ResourceFilter<'_>,
+    ) -> Result<Response, String> {
+        self.fetch_script_request_with_headers(url, request, limit, origin, credentials, policy, guard, None)
+    }
+
+    pub(crate) fn fetch_script_request_with_headers(
+        &self,
+        url: &HttpUrl,
+        request: &ScriptRequest,
+        limit: usize,
+        origin: &HttpUrl,
+        credentials: ScriptCredentials,
+        policy: &crate::csp::PolicySet,
+        guard: &ResourceFilter<'_>,
+        mut on_headers: Option<&mut dyn FnMut(Response)>,
     ) -> Result<Response, String> {
         // Admission validates even fields not needed by the selected CORS path.
         request.wire_headers()?;
@@ -330,6 +354,27 @@ impl Pool<'_> {
             request: request.try_copy()?,
             origin: copy_url(origin)?,
         };
+        let config = media_cors::Config {
+            origin,
+            credentials: if credentials == ScriptCredentials::Include {
+                MediaCredentials::Include
+            } else {
+                MediaCredentials::SameOrigin
+            },
+            omit: credentials == ScriptCredentials::Omit,
+        };
+        let observe = on_headers.is_some();
+        let mut publish = |mut response: Response| {
+            filter_response_headers(&mut response.headers, crossed.load(Ordering::Acquire), credentials);
+            if let Some(on_headers) = on_headers.as_deref_mut() {
+                on_headers(response);
+            }
+        };
+        let resource = if observe {
+            ResourceFetch::Script(config, &mut publish)
+        } else {
+            ResourceFetch::Cors(config)
+        };
         let mut response = fetch_in_pool(
             self,
             url,
@@ -342,15 +387,7 @@ impl Pool<'_> {
             false,
             None,
             Some(&filter),
-            Some(ResourceFetch::Cors(media_cors::Config {
-                origin,
-                credentials: if credentials == ScriptCredentials::Include {
-                    MediaCredentials::Include
-                } else {
-                    MediaCredentials::SameOrigin
-                },
-                omit: credentials == ScriptCredentials::Omit,
-            })),
+            Some(resource),
         )?;
         filter_response_headers(
             &mut response.headers,

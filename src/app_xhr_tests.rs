@@ -13,6 +13,7 @@ struct Route {
     headers: String,
     body: Vec<u8>,
     delay: Duration,
+    body_gate: Option<Arc<AtomicBool>>,
 }
 struct Site {
     base: String,
@@ -73,7 +74,7 @@ impl Site {
                 let path = head.split_whitespace().nth(1).unwrap_or("").to_owned();
                 recorded.lock().unwrap().push((head, body));
                 let routes = served.lock().unwrap();
-                let (status, headers, body, delay) = routes
+                let (status, headers, body, delay, body_gate) = routes
                     .iter()
                     .find(|route| route.path == path)
                     .map(|route| {
@@ -82,14 +83,24 @@ impl Site {
                             route.headers.as_str(),
                             route.body.as_slice(),
                             route.delay,
+                            route.body_gate.as_deref(),
                         )
                     })
-                    .unwrap_or((404, "", b"Missing", Duration::ZERO));
+                    .unwrap_or((404, "", b"Missing", Duration::ZERO, None));
                 if !delay.is_zero() {
                     std::thread::sleep(delay);
                 }
                 let head=format!("HTTP/1.1 {status} Native\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n",body.len());
                 let _ = stream.write_all(head.as_bytes());
+                if let Some(body_gate) = body_gate {
+                    let deadline = Instant::now() + Duration::from_secs(5);
+                    while !body_gate.load(Ordering::Acquire) && !ending.load(Ordering::Acquire) && Instant::now() < deadline {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    if !body_gate.load(Ordering::Acquire) {
+                        continue;
+                    }
+                }
                 let _ = stream.write_all(body);
             }
         });
@@ -108,6 +119,7 @@ impl Site {
             headers: headers.into(),
             body: body.to_vec(),
             delay: Duration::ZERO,
+            body_gate: None,
         });
     }
     fn delayed(&self, path: &str, body: &[u8]) {
@@ -117,7 +129,20 @@ impl Site {
             headers: "Content-Type: text/plain\r\n".into(),
             body: body.to_vec(),
             delay: Duration::from_millis(70),
+            body_gate: None,
         });
+    }
+    fn gate_body(&self, path: &str, headers: &str, body: &[u8]) -> Arc<AtomicBool> {
+        let gate = Arc::new(AtomicBool::new(false));
+        self.routes.lock().unwrap().push(Route {
+            path: path.into(),
+            status: 200,
+            headers: headers.into(),
+            body: body.to_vec(),
+            delay: Duration::ZERO,
+            body_gate: Some(gate.clone()),
+        });
+        gate
     }
     fn page(&self, path: &str, script: &str, headers: &str) {
         let body=format!("<!doctype html><html><head></head><body><p id=out>original</p><script>{script}</script></body></html>");
@@ -183,6 +208,57 @@ fn node(app: &App, name: &str) -> usize {
         .find(|&node| app.document.attr(node, "id") == Some(name))
         .unwrap()
 }
+#[test]
+fn xhr_delivers_approved_final_headers_before_the_body_and_aborts_the_current_generation() {
+    let site = Site::new();
+    let script = r#"
+var request=new XMLHttpRequest(), trace='';
+request.onreadystatechange=function(event){
+    trace+=request.readyState+';';
+    if(request.readyState!==2)return;
+    if(!event.isTrusted||request.status!==200||request.statusText!=='Native'||
+       !request.responseURL.endsWith('/held-body')||request.getResponseHeader('X-Final')!=='ready'||
+       request.getResponseHeader('X-Redirect')!==null||request.getResponseHeader('Set-Cookie')!==null||
+       request.responseText!==''||document.cookie.indexOf('headcookie=ready')<0)throw 'wrong final snapshot';
+    Promise.resolve().then(function(){
+        request.abort();
+        if(request.readyState!==0||request.status!==0||request.getResponseHeader('X-Final')!==null)
+            throw 'abort retained the header snapshot';
+        document.title='Aborted before response body';
+    });
+};
+request.onabort=function(){trace+='abort;';};
+request.onloadend=function(){trace+='end;';};
+request.onload=function(){throw 'aborted body delivered';};
+request.onerror=function(){throw 'unexpected error after abort';};
+request.open('GET','/header-jump');request.send();
+"#;
+    site.page("/headers", script, "Content-Security-Policy: connect-src 'self'\r\n");
+    site.put("/header-jump", 302, "Location: /held-body\r\nX-Redirect: hidden\r\n", b"");
+    let gate = site.gate_body("/held-body", "Content-Type: text/plain\r\nX-Final: ready\r\nSet-Cookie: headcookie=ready; Path=/\r\n", b"retired body");
+    site.put("/after", 200, "Content-Type: text/plain\r\n", b"next request");
+    let mut app = App::new();
+    app.set_javascript_enabled(true);
+    site.open(&mut app, "/headers");
+    until(&mut app, |app| app.document.title == "Aborted before response body");
+    assert!(!gate.swap(true, Ordering::AcqRel));
+    let page = app.scripting.as_mut().unwrap();
+    let outcome = page.console_eval(&mut app.document, &mut app.forms, r#"
+        if(trace!=='1;2;4;abort;end;')throw trace;
+        request.onreadystatechange=null;request.onabort=null;request.onloadend=null;
+        request.onload=function(){
+            if(request.responseText!=='next request')throw 'stale response crossed generations';
+            document.title='Fresh request completed';
+        };
+        request.open('GET','/after');request.send();
+    "#);
+    assert_eq!(outcome.errors, 0, "{}", page.report());
+    until(&mut app, |app| app.document.title == "Fresh request completed");
+    assert_eq!(site.count("/held-body"), 1);
+    assert_eq!(site.count("/after"), 1);
+    clean(&app);
+}
+
 #[test]
 fn xhr_actual_app_request_paints_real_response_and_preserves_editor_and_link_targets() {
     let site = Site::new();
@@ -701,9 +777,9 @@ fn xhr_actual_app_typed_responses_keep_csp_cors_and_filtered_header_authority() 
     let site=Site::new();let foreign=Site::new();
     site.page("/blocked",r#"var r=new XMLHttpRequest();r.open('GET','/never');r.responseType='json';r.onerror=function(){if(r.response!==null||r.status!==0)throw 'blocked response escaped';document.title='Typed CSP denied';};r.onload=function(){throw 'CSP bypass';};r.send();"#,"Content-Security-Policy: connect-src 'none'\r\n");
     foreign.put("/private",200,"Content-Type: application/json\r\n",b"{\"secret\":true}");
-    foreign.put("/allowed",200,"Access-Control-Allow-Origin: *\r\nContent-Type: application/octet-stream\r\nSet-Cookie: hidden=secret; Path=/\r\nX-Private: secret\r\n",&[9,128,255]);
-    site.page("/denied-cors",&format!(r#"var r=new XMLHttpRequest();r.open('GET','{}/private');r.responseType='json';r.onerror=function(){{if(r.response!==null||r.status!==0||r.getAllResponseHeaders()!=='')throw 'CORS data leak';document.title='Typed CORS denied';}};r.onload=function(){{throw 'CORS bypass';}};r.send();"#,foreign.base),"");
-    site.page("/allowed-cors",&format!(r#"var r=new XMLHttpRequest();r.open('GET','{}/allowed');r.responseType='arraybuffer';r.onload=function(){{if(r.status!==200||Array.from(new Uint8Array(r.response)).join(',')!=='9,128,255'||r.getResponseHeader('Set-Cookie')!==null||r.getResponseHeader('X-Private')!==null)throw 'CORS response filtering';document.title='Typed CORS permitted';}};r.send();"#,foreign.base),"");
+    foreign.put("/allowed",200,"Access-Control-Allow-Origin: *\r\nAccess-Control-Expose-Headers: X-Allowed\r\nContent-Type: application/octet-stream\r\nSet-Cookie: hidden=secret; Path=/\r\nX-Private: secret\r\nX-Allowed: visible\r\n",&[9,128,255]);
+    site.page("/denied-cors",&format!(r#"var r=new XMLHttpRequest();r.open('GET','{}/private');r.responseType='json';r.onreadystatechange=function(){{if(r.readyState===2)throw 'denied CORS headers escaped';}};r.onerror=function(){{if(r.response!==null||r.status!==0||r.getAllResponseHeaders()!=='')throw 'CORS data leak';document.title='Typed CORS denied';}};r.onload=function(){{throw 'CORS bypass';}};r.send();"#,foreign.base),"");
+    site.page("/allowed-cors",&format!(r#"var r=new XMLHttpRequest(),heads=0;r.open('GET','{}/allowed');r.responseType='arraybuffer';r.onreadystatechange=function(){{if(r.readyState===2){{heads++;if(r.status!==200||r.response!==null||r.getResponseHeader('X-Allowed')!=='visible'||r.getResponseHeader('Set-Cookie')!==null||r.getResponseHeader('X-Private')!==null)throw 'CORS early response filtering';}}}};r.onload=function(){{if(heads!==1||r.status!==200||Array.from(new Uint8Array(r.response)).join(',')!=='9,128,255'||r.getResponseHeader('Set-Cookie')!==null||r.getResponseHeader('X-Private')!==null)throw 'CORS response filtering';document.title='Typed CORS permitted';}};r.send();"#,foreign.base),"");
     let mut app=App::new();app.set_javascript_enabled(true);
     for (path,title) in [("/blocked","Typed CSP denied"),("/denied-cors","Typed CORS denied"),("/allowed-cors","Typed CORS permitted")] {
         site.open(&mut app,path);
