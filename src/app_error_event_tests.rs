@@ -1,5 +1,75 @@
 //! Actual App acceptance of an original synthetic ErrorEvent callback.
 use super::*;
+
+#[test]
+fn promise_reaction_without_handler_does_not_report_to_either_window() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::time::{Duration, Instant};
+
+    let body = r#"<!doctype html><html><body><script>
+var frame=document.createElement('iframe');
+frame.hidden=true;
+document.body.appendChild(frame);
+var child=frame.contentWindow;
+var errors=0,rejections=0;
+function error(e){errors++;e.preventDefault();}
+function rejection(e){rejections++;e.preventDefault();}
+window.addEventListener('error',error);
+child.addEventListener('error',error);
+window.addEventListener('unhandledrejection',rejection);
+child.addEventListener('unhandledrejection',rejection);
+var Species=child.Function("window.forwarded='';return function(executor){executor(function(value){window.forwarded+=value;throw value;},function(reason){window.forwarded+=reason;throw reason;});};")();
+var good=Promise.resolve('resolve;'),bad=Promise.reject('reject;');
+good.constructor=bad.constructor={[Symbol.species]:Species};
+good.then();
+bad.then(undefined,null);
+queueMicrotask(function(){
+    if(child.forwarded!=='resolve;reject;'||errors!==0||rejections!==0)throw 'realm-less reaction ordering or disclosure';
+    setTimeout(function(){
+        if(errors!==0||rejections!==0)throw 'realm-less report was deferred';
+        document.title='Realm-less Promise jobs completed';
+    },0);
+});
+</script></body></html>"#;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut stream = loop {
+            match listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(Instant::now() < deadline, "Loopback request timeout");
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                Err(error) => panic!("Loopback listener failed: {error}"),
+            }
+        };
+        stream.set_nonblocking(false).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        stream.set_write_timeout(Some(Duration::from_secs(3))).unwrap();
+        let mut request = [0; 8192];
+        assert_ne!(stream.read(&mut request).unwrap(), 0);
+        write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
+    });
+    let mut app = App::new();
+    app.set_javascript_enabled(true);
+    app.open_address(&url);
+    app.wait_for_load();
+    server.join().unwrap();
+    assert!(!app.failed && !app.is_loading(), "{}", app.status);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while app.document.title != "Realm-less Promise jobs completed" && Instant::now() < deadline {
+        app.poll_script_timer();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let scripting = app.scripting.as_ref().unwrap();
+    assert_eq!(scripting.error_count(), 0, "{}", scripting.report());
+    assert_eq!(app.document.title, "Realm-less Promise jobs completed");
+}
+
 #[test]
 fn error_event_actual_app_callback_paints_fields_and_keeps_editor_and_link_targets() {
     struct Fixture(PathBuf);

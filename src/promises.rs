@@ -197,6 +197,16 @@ enum Job {
     MutationObservers,
 }
 
+#[derive(Clone, Copy)]
+enum JobRealm {
+    // A reaction without a handler has no host-designated reporting realm.
+    NoRealm,
+    // None inside this variant is the genuine main realm.
+    Designated(Option<usize>),
+}
+
+type QueuedJob = (JobRealm, Job);
+
 impl Job {
     fn allocation_kind(&self) -> usize {
         match self { Self::Callback(_) | Self::Host(_) | Self::CancelledHost(_) | Self::MutationObservers => 0, Self::Reaction { .. } | Self::Await { .. } => 1, Self::Thenable { .. } => 2 }
@@ -240,7 +250,7 @@ pub(super) struct Arena {
     capabilities: Vec<CapabilitySlot>,
     groups: Vec<Group>,
     elements: Vec<Element>,
-    jobs: VecDeque<(Option<usize>, Job)>,
+    jobs: VecDeque<QueuedJob>,
     pending_rejections: Vec<usize>,
     rejection_notifications: VecDeque<RejectionNotification>,
     saw_outstanding_rejection: bool,
@@ -763,7 +773,7 @@ impl Runtime {
         let mut replacement = None;
         let mut added = 0;
         if self.promises.jobs.len() == before {
-            let slot = std::mem::size_of::<(Option<usize>, Job)>();
+            let slot = std::mem::size_of::<QueuedJob>();
             let growth = before.max(4).min(available / slot);
             if growth == 0 { return Err(Fault::new("Retained value microtask queue exceeds storage allowance.")); }
             let capacity = before.checked_add(growth).ok_or_else(|| Fault::new("Microtask queue capacity overflow."))?;
@@ -786,9 +796,10 @@ impl Runtime {
             _ => None,
         };
         let realm = match &job {
-            Job::Host(_) | Job::CancelledHost(_) | Job::MutationObservers => None,
-            Job::Await { frame, .. } => frame.realm(),
-            _ => callback.map_or(self.active_realm, |id| self.function_realms[id]),
+            Job::Reaction { handler: None, .. } => JobRealm::NoRealm,
+            Job::Host(_) | Job::CancelledHost(_) | Job::MutationObservers => JobRealm::Designated(None),
+            Job::Await { frame, .. } => JobRealm::Designated(frame.realm()),
+            _ => JobRealm::Designated(callback.map_or(self.active_realm, |id| self.function_realms[id])),
         };
         self.promises.jobs.push_back((realm, job));
         Ok(())
@@ -1731,7 +1742,7 @@ impl Runtime {
         result
     }
 
-    fn run_promise_job(&mut self, realm: Option<usize>, job: Job, host: &mut dyn Host) -> Result<(), Fault> {
+    fn run_promise_job(&mut self, realm: JobRealm, job: Job, host: &mut dyn Host) -> Result<(), Fault> {
         // The queue no longer owns this job. Publish its fields before any
         // handler runs; permanent Promise roots alone do not cover these Values.
         let marker = self.transient_marker();
@@ -1771,7 +1782,12 @@ impl Runtime {
                 retained -= bytes;
             }
             self.transient_roots.active_job_registrations += 1;
-            let result = self.with_intrinsic_realm(realm, |runtime| runtime.run_promise_job_registered(job, host));
+            let result = match realm {
+                JobRealm::NoRealm => self.run_promise_job_registered(job, host),
+                JobRealm::Designated(realm) => self.with_intrinsic_realm(realm, |runtime| {
+                    runtime.run_promise_job_registered(job, host)
+                }),
+            };
             self.transient_roots.active_job_registrations -= 1;
             result
         })();
@@ -1905,6 +1921,11 @@ impl Runtime {
                     if error.exception.is_none() {
                         return Err(error);
                     }
+                    // A realm-less reaction can throw from its capability. End
+                    // this job without attributing the exception to any global.
+                    if matches!(realm, JobRealm::NoRealm) {
+                        continue;
+                    }
                     self.record_stage_fault("microtask", &error);
                     if diagnostics.len() < MAX_DIAGNOSTICS {
                         diagnostics.push(format!(
@@ -1949,7 +1970,7 @@ impl Runtime {
 
     fn release_empty_microtask_storage(&mut self) {
         if self.promises.jobs.is_empty() {
-            self.value_bytes -= self.promises.jobs.capacity() * std::mem::size_of::<(Option<usize>, Job)>();
+            self.value_bytes -= self.promises.jobs.capacity() * std::mem::size_of::<QueuedJob>();
             self.promises.jobs = VecDeque::new();
         }
     }
@@ -2179,7 +2200,7 @@ Promise.resolve(4).then(function(){return 5;});queueMicrotask(function(){jobHits
             let before=runtime.value_bytes;
             let first=queue_native_ticket(&mut runtime,&mut host);
             let second=queue_native_ticket(&mut runtime,&mut host);
-            let backing=runtime.promises.jobs.capacity()*std::mem::size_of::<(Option<usize>,Job)>();
+            let backing=runtime.promises.jobs.capacity()*std::mem::size_of::<QueuedJob>();
             if native_settlement {
                 runtime.steps=0;
                 assert!(runtime.settle_native_promise(&promise,NativePromiseOutcome::Fulfill).is_err());
@@ -2237,7 +2258,7 @@ Promise.resolve(4).then(function(){return 5;});queueMicrotask(function(){jobHits
         let Value::Function(callback)=callback else {panic!("callback")};
         let before=runtime.value_bytes;
         let limit=runtime.limits.heap.retained_values;
-        let slot=std::mem::size_of::<(Option<usize>,Job)>();
+        let slot=std::mem::size_of::<QueuedJob>();
         runtime.limits.heap.retained_values=before+slot-1;
         assert!(runtime.promise_enqueue(Job::Callback(callback)).is_err());
         assert_eq!((runtime.value_bytes,runtime.promises.jobs.len(),runtime.promises.jobs.capacity()),(before,0,0));
@@ -2270,7 +2291,7 @@ Promise.resolve(4).then(function(){return 5;});queueMicrotask(function(){jobHits
         let capability=runtime.new_promise_capability(Value::Function(runtime.promises.constructor.unwrap()),&mut NoHost).unwrap();
         runtime.promise_enqueue(Job::Reaction{capability,handler:Some(handler),value:Value::String("p".repeat(16000)),rejection:None}).unwrap();
         let payload=runtime.promises.jobs.front().unwrap().1.payload_bytes();
-        let backing=runtime.promises.jobs.capacity()*std::mem::size_of::<(Option<usize>,Job)>();
+        let backing=runtime.promises.jobs.capacity()*std::mem::size_of::<QueuedJob>();
         let before=runtime.value_bytes;
         let limit=runtime.limits.heap.retained_values;
         runtime.limits.heap.retained_values=before+8000;
@@ -2879,6 +2900,60 @@ if(Promise.prototype.catch.call(3,9)!==9)throw 'generic catch';
     }
 
     #[test]
+    fn promise_reaction_without_handler_has_no_reporting_realm() {
+        let mut runtime = Runtime::for_capacity_test();
+        let child = runtime.allocate_intrinsic_realm().unwrap();
+        let child_handler = runtime.with_intrinsic_realm(Some(child), |runtime| {
+            runtime.execute("(function (value) { return value; });", &mut NoHost).map_err(Fault::new)
+        }).unwrap();
+        runtime.define_global("childHandler", child_handler).unwrap();
+        runtime.execute(r#"
+var trace='';
+function Custom(executor) {
+    executor(function(value){trace+=value;throw 'capability boom';},function(){});
+}
+var p=Promise.resolve(1),q=Promise.resolve(2),r=Promise.resolve(3);
+p.constructor=q.constructor=r.constructor={[Symbol.species]:Custom};
+p.then(null);
+q.then(function(value){return value;});
+r.then(childHandler);
+queueMicrotask(function(){trace+='tail';});
+"#, &mut NoHost).unwrap();
+        let mut queued = runtime.promises.jobs.iter();
+        assert!(matches!(queued.next(), Some((JobRealm::NoRealm, _))));
+        assert!(matches!(queued.next(), Some((JobRealm::Designated(None), _))));
+        assert!(matches!(queued.next(), Some((JobRealm::Designated(Some(realm)), _)) if *realm == child));
+        let diagnostics = runtime.microtask_checkpoint(&mut NoHost).unwrap();
+        assert_eq!(diagnostics.len(), 2, "{diagnostics:?}");
+        assert!(diagnostics.iter().all(|message| message.contains("capability boom")));
+        assert_eq!(runtime.active_realm, None);
+        assert_eq!(runtime.execute("trace;", &mut NoHost).unwrap().to_text(), "123tail");
+    }
+
+    #[test]
+    fn promise_reaction_without_handler_preserves_fatal_cancellation() {
+        let mut runtime = Runtime::for_test();
+        runtime.execute(r#"
+var trace='';
+function Custom(executor){
+    executor(function(){trace+='entered';while(true){}},function(){});
+}
+var pending=Promise.resolve(1);
+pending.constructor={[Symbol.species]:Custom};
+pending.then();
+queueMicrotask(function(){trace+='stale';});
+"#, &mut NoHost).unwrap();
+        let diagnostic = runtime.microtask_checkpoint(&mut NoHost).unwrap_err();
+        assert!(diagnostic.contains("limit"), "{diagnostic}");
+        assert!(!runtime.has_microtasks());
+        assert_eq!(runtime.transient_roots.active_job_registrations, 0);
+        runtime.begin_job();
+        runtime.execute("queueMicrotask(function(){trace+='recovered';});", &mut NoHost).unwrap();
+        assert!(runtime.microtask_checkpoint(&mut NoHost).unwrap().is_empty());
+        assert_eq!(runtime.execute("trace;", &mut NoHost).unwrap().to_text(), "enteredrecovered");
+    }
+
+    #[test]
     fn promise_constructor_and_method_errors_are_catchable_and_ordered() {
         completed(
             r#"
@@ -3027,7 +3102,7 @@ Promise.reject('unhandled');var handled=Promise.reject('handled');queueMicrotask
         assert!(runtime.promises.jobs.is_empty());
         let before=runtime.value_bytes;
         runtime.cancel_microtasks();
-        assert_eq!(runtime.value_bytes,before-capacity*std::mem::size_of::<(Option<usize>,Job)>());
+        assert_eq!(runtime.value_bytes,before-capacity*std::mem::size_of::<QueuedJob>());
     }
     #[test]
     fn promise_all_preserves_input_order_and_dense_holes() {
