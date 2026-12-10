@@ -1,5 +1,6 @@
 //! Realm-independent graph serialization for classic History state.
 use super::*;
+use super::binary_data::Data as BinaryData;
 use super::collections::Kind as CollectionKind;
 use crate::session_history::{StateGraph, StateText, StateNode, StateNodeKind, StateValue};
 use std::{collections::HashMap, mem::size_of, sync::{Arc, Weak}};
@@ -47,6 +48,38 @@ mod tests {
         let rebuilt = runtime.history_graph_value(&graph, &mut host).unwrap();
         assert!(!strict_equal(&rebuilt, &Value::Object(root)));
         assert!(strict_equal(&rebuilt, &runtime.history_graph_value(&graph, &mut host).unwrap()));
+    }
+
+    #[test]
+    fn history_binary_reconstruction_refusal_releases_buffer_and_can_retry() {
+        let mut runtime = Runtime::for_test();
+        let mut host = NoHost;
+        let Value::Object(root) = runtime.execute(
+            "var backing=new ArrayBuffer(8); [new DataView(backing), new Uint16Array(backing, 2, 2), backing]",
+            &mut host,
+        ).unwrap() else { panic!() };
+        let graph = runtime.serialize_history_graph(root, runtime.limits.heap.retained_values, &mut host).unwrap();
+        let mut initialized = Runtime::for_capacity_test();
+        initialized.ensure_global_intrinsics("ArrayBuffer").unwrap();
+        let before = (initialized.objects.len(), initialized.properties, initialized.value_bytes, initialized.retained_binary);
+        let mut runtime = Runtime::for_capacity_test();
+        assert!(runtime.objects.len() < before.0);
+        let limit = runtime.limits.heap.objects;
+        runtime.limits.heap.objects = before.0 + 2;
+        let error = runtime.history_graph_value(&graph, &mut host).unwrap_err();
+        assert!(error.message.contains("Object identity limit"), "{}", error.message);
+        assert_eq!((runtime.objects.len(), runtime.properties, runtime.value_bytes, runtime.retained_binary), before);
+        assert!(runtime.history_graph_cache.is_none());
+
+        runtime.limits.heap.objects = limit;
+        runtime.begin_job();
+        let restored = runtime.history_graph_value(&graph, &mut host).unwrap();
+        assert!(runtime.retained_binary >= before.3 + 8);
+        runtime.define_global("restored", restored).unwrap();
+        runtime.execute(
+            "if(Object.getPrototypeOf(restored[0])!==DataView.prototype||Object.getPrototypeOf(restored[1])!==Uint16Array.prototype||restored[0].buffer!==restored[2]||restored[1].buffer!==restored[2])throw 'History binary prototypes or backing';",
+            &mut host,
+        ).unwrap();
     }
 
     #[test]
@@ -170,22 +203,29 @@ impl Runtime {
                 return Ok(cached.value.clone());
             }
         }
-        let checkpoint = (
-            self.objects.len(), self.properties, self.value_bytes, self.collection_entries, self.retained_regexp,
-        );
-        let value = match self.with_intrinsic_realm(None, |runtime| runtime.deserialize_history_graph(graph, host)) {
-            Ok(value) => value,
-            Err(error) => {
-                // Fresh objects have no author or host callbacks during
-                // reconstruction. Nothing can observe them until it succeeds.
-                self.objects.truncate(checkpoint.0);
-                self.properties = checkpoint.1;
-                self.value_bytes = checkpoint.2;
-                self.collection_entries = checkpoint.3;
-                self.retained_regexp = checkpoint.4;
-                return Err(error);
+        let value = self.with_intrinsic_realm(None, |runtime| {
+            runtime.work(graph.payload_bytes())?;
+            if graph.nodes.iter().any(|node| matches!(node.kind, StateNodeKind::ArrayBuffer(_))) {
+                // Binary globals are lazy. Their published roots must survive
+                // any later refusal while allocating private graph objects.
+                runtime.ensure_global_intrinsics("ArrayBuffer")?;
             }
-        };
+            let checkpoint = (
+                runtime.objects.len(), runtime.properties, runtime.value_bytes,
+                runtime.collection_entries, runtime.retained_regexp, runtime.retained_binary,
+            );
+            let rebuilt = runtime.deserialize_history_graph(graph, host);
+            if rebuilt.is_err() {
+                // No author or host callbacks can observe these fresh objects.
+                runtime.objects.truncate(checkpoint.0);
+                runtime.properties = checkpoint.1;
+                runtime.value_bytes = checkpoint.2;
+                runtime.collection_entries = checkpoint.3;
+                runtime.retained_regexp = checkpoint.4;
+                runtime.retained_binary = checkpoint.5;
+            }
+            rebuilt
+        })?;
         self.history_graph_cache = Some(CachedGraph { source: identity, value: value.clone() });
         Ok(value)
     }
@@ -211,7 +251,7 @@ impl Runtime {
         if object.proxy.is_some() || object.arguments.is_some() || object.window_named_properties
             || object.url.is_some() || object.headers.is_some()
             || object.response.is_some() || object.rect.is_some() || object.dom_exception.is_some()
-            || object.promise.is_some() || object.binary.is_some()
+            || object.promise.is_some()
             || object.iterator.is_some() || object.generator.is_some()
             || object.text.is_some()
         {
@@ -230,6 +270,8 @@ impl Runtime {
             StateNodeKind::RegExp(Box::new(matcher.clone()))
         } else if self.object(id)?.error_data {
             self.history_error_kind(encoder, id, host)?
+        } else if self.object(id)?.binary.is_some() {
+            self.history_binary_kind(encoder, id, host)?
         } else {
             let kind = self.history_node_kind(id)?;
             let payload = kind.payload_bytes();
@@ -348,6 +390,37 @@ impl Runtime {
         encoder.charge(remaining)?;
         self.charge_history_graph_scratch(remaining)?;
         Ok(kind)
+    }
+
+    fn history_binary_kind(
+        &mut self, encoder: &mut Serializer, id: usize, host: &mut dyn Host,
+    ) -> Result<StateNodeKind, Fault> {
+        match self.object(id)?.binary.as_ref().expect("known History binary object") {
+            BinaryData::Buffer(source) => {
+                let length = source.len();
+                encoder.charge(length)?;
+                self.charge_history_graph_scratch(length)?;
+                self.work(length)?;
+                let mut snapshot = Vec::new();
+                snapshot.try_reserve_exact(length).map_err(|_| Fault::new("Could not reserve History ArrayBuffer bytes."))?;
+                let excess = snapshot.capacity() - length;
+                encoder.charge(excess)?;
+                self.charge_history_graph_scratch(excess)?;
+                snapshot.extend_from_slice(self.buffer_bytes(id)?);
+                Ok(StateNodeKind::ArrayBuffer(snapshot))
+            }
+            BinaryData::Typed(view) => {
+                let view = *view;
+                let buffer = self.history_graph_slot(encoder, view.buffer, host)?;
+                Ok(StateNodeKind::TypedArray { buffer, offset: view.offset, length: view.length, kind: view.kind })
+            }
+            BinaryData::View(view) => {
+                let view = *view;
+                let buffer = self.history_graph_slot(encoder, view.buffer, host)?;
+                Ok(StateNodeKind::DataView { buffer, offset: view.offset, length: view.length })
+            }
+            BinaryData::ImageData(_) => Err(self.history_clone_error()?),
+        }
     }
 
     fn history_collection_snapshot(&mut self, id: usize) -> Result<Vec<Value>, Fault> {
@@ -486,7 +559,6 @@ impl Runtime {
     pub(super) fn deserialize_history_graph(
         &mut self, graph: &StateGraph, host: &mut dyn Host,
     ) -> Result<Value, Fault> {
-        self.work(graph.payload_bytes())?;
         let mut objects = Vec::new();
         objects.try_reserve_exact(graph.nodes.len()).map_err(|_| Fault::new("Could not reserve history reconstruction identities."))?;
         for node in &graph.nodes {
@@ -513,6 +585,19 @@ impl Runtime {
                         self.store_property(id, "message".into(), value, Some((false, true, true)))?;
                     }
                     Value::Object(id)
+                }
+                StateNodeKind::ArrayBuffer(snapshot) => {
+                    let id = self.new_buffer(snapshot.len())?;
+                    self.buffer_bytes_mut(id)?.copy_from_slice(snapshot);
+                    Value::Object(id)
+                }
+                StateNodeKind::TypedArray { buffer, offset, length, kind } => {
+                    let backing = *objects.get(*buffer).ok_or_else(|| Fault::new("Missing History array backing."))?;
+                    Value::Object(self.new_typed_view(*kind, backing, *offset, *length)?)
+                }
+                StateNodeKind::DataView { buffer, offset, length } => {
+                    let backing = *objects.get(*buffer).ok_or_else(|| Fault::new("Missing History DataView backing."))?;
+                    Value::Object(self.new_data_view(backing, *offset, *length)?)
                 }
                 StateNodeKind::Collection { map, .. } => self.construct_collection(
                     if *map { CollectionKind::Map } else { CollectionKind::Set }, &[], None, host,

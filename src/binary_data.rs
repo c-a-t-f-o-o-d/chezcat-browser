@@ -12,7 +12,7 @@ use std::cmp::Ordering;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(usize)]
-pub(super) enum Kind {
+pub(crate) enum Kind {
     I8,
     U8,
     U8Clamped,
@@ -72,9 +72,9 @@ pub(super) struct TypedView {
 }
 #[derive(Clone, Copy)]
 pub(super) struct View {
-    buffer: usize,
-    offset: usize,
-    length: usize,
+    pub(super) buffer: usize,
+    pub(super) offset: usize,
+    pub(super) length: usize,
 }
 pub(super) enum Data {
     Buffer(Vec<u8>),
@@ -629,7 +629,7 @@ impl Runtime {
         self.value_bytes += allocated;
         Ok(Some(id))
     }
-    fn new_typed_view(
+    pub(super) fn new_typed_view(
         &mut self,
         kind: Kind,
         buffer: usize,
@@ -659,6 +659,20 @@ impl Runtime {
         self.objects[id].prototype = self.binary_roots.typed[kind as usize].map(Ordinary::Object);
         Ok(id)
     }
+    pub(super) fn new_data_view(&mut self, buffer: usize, offset: usize, length: usize) -> Result<usize, Fault> {
+        let available = self.buffer_bytes(buffer)?.len();
+        if offset > available {
+            return Err(Fault::exception("RangeError", "DataView offset exceeds its ArrayBuffer."));
+        }
+        if length > available - offset {
+            return Err(Fault::exception("RangeError", "DataView length exceeds its ArrayBuffer."));
+        }
+        let id = self.new_object(None)?;
+        self.objects[id].binary = Some(Data::View(View { buffer, offset, length }));
+        self.objects[id].prototype = self.binary_roots.view.map(Ordinary::Object);
+        Ok(id)
+    }
+
     pub(super) fn new_typed(&mut self, kind: Kind, length: usize) -> Result<usize, Fault> {
         let bytes = length
             .checked_mul(kind.size())
@@ -929,20 +943,7 @@ impl Runtime {
                 } else {
                     self.binary_index(args.get(2), host)?
                 };
-                if length > available - offset {
-                    return Err(Fault::exception(
-                        "RangeError",
-                        "DataView length exceeds its ArrayBuffer.",
-                    ));
-                }
-                let id = self.new_object(None)?;
-                self.objects[id].binary = Some(Data::View(View {
-                    buffer,
-                    offset,
-                    length,
-                }));
-                self.objects[id].prototype = self.binary_roots.view.map(Ordinary::Object);
-                Ok(Value::Object(id))
+                self.new_data_view(buffer, offset, length).map(Value::Object)
             }
             Constructor::Typed(kind) => {
                 let first = args.first().unwrap_or(&Value::Undefined);

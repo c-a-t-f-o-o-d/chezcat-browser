@@ -96,6 +96,9 @@ pub(crate) enum StateNodeKind {
     StringUnitsObject(Vec<u16>),
     RegExp(Box<crate::javascript::regexp::Regex>),
     Error { name: &'static str, message: Option<StateText> },
+    ArrayBuffer(Vec<u8>),
+    TypedArray { buffer: usize, offset: usize, length: usize, kind: crate::javascript::binary_data::Kind },
+    DataView { buffer: usize, offset: usize, length: usize },
     // Map stores alternating key/value slots. Set stores one slot per entry.
     Collection { map: bool, entries: Vec<StateValue> },
 }
@@ -108,6 +111,7 @@ impl StateNodeKind {
             Self::StringUnitsObject(units) => units.capacity().saturating_mul(size_of::<u16>()),
             Self::RegExp(matcher) => size_of::<crate::javascript::regexp::Regex>().saturating_add(matcher.retained_bytes),
             Self::Error { message, .. } => message.as_ref().map_or(0, StateText::payload_bytes),
+            Self::ArrayBuffer(bytes) => bytes.capacity(),
             Self::Collection { entries, .. } => entries.iter().fold(
                 entries.capacity().saturating_mul(size_of::<StateValue>()),
                 |bytes, value| bytes.saturating_add(value.payload_bytes()),

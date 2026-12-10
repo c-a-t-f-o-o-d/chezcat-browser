@@ -161,7 +161,7 @@ mod array_ops;
 #[path = "javascript_base64.rs"]
 mod base64;
 #[path = "binary_data.rs"]
-mod binary_data;
+pub(crate) mod binary_data;
 #[path = "canvas_readback.rs"]
 pub(crate) mod canvas_readback;
 #[path = "binding_length.rs"]
