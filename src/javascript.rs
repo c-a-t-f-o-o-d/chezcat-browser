@@ -552,6 +552,10 @@ mod url_api;
 mod headers_api;
 #[path = "response_api.rs"]
 mod response_api;
+#[path = "fetch_body.rs"]
+mod fetch_body;
+#[path = "request_api.rs"]
+mod request_api;
 pub(crate) use url_api::{project as anchor_url_project, mutate as anchor_url_mutate};
 #[path = "work_attribution.rs"]
 mod work_attribution;
@@ -1191,6 +1195,12 @@ pub trait Host {
     }
     fn abort_signal_argument(&mut self,_value:&Value)->Result<u32,abort_interface::ArgumentError>{
         Err(abort_interface::ArgumentError::TypeError("A genuine AbortSignal is required.".into()))
+    }
+    fn validate_fetch_request_owner(&self, _owner: u32) -> Result<(), String> {
+        Err("Fetch Request settings are unavailable in this host.".into())
+    }
+    fn fetch_request_environment(&mut self, _owner: u32) -> Result<(String, String), String> {
+        Err("Fetch Request URL settings are unavailable in this host.".into())
     }
     fn new_dependent_signal(&mut self,_owner:u32,_signals:&[u32])->Result<u32,String>{
         Err("Dependent AbortSignal creation is not authorized by this host.".into())
@@ -5013,6 +5023,7 @@ enum Builtin {
     Url(url_api::Op),
     Headers(headers_api::Op),
     Response(response_api::Op),
+    Request(request_api::Op),
     Rect(rect_api::Op),
     ImageData(image_data_api::Op),
     DomException(dom_exception::Op),
@@ -5139,6 +5150,7 @@ struct Object {
     url: Option<url_api::Data>,
     headers: Option<headers_api::Data>,
     response: Option<Box<response_api::Data>>,
+    request: Option<Box<request_api::Data>>,
     rect: Option<rect_api::Data>,
     dom_exception: Option<Box<dom_exception::Data>>,
     primitive: Option<primitive_wrappers::Data>,
@@ -5324,6 +5336,7 @@ pub struct Runtime {
     url_roots: url_api::Roots,
     headers_roots: headers_api::Roots,
     response_roots: response_api::Roots,
+    request_roots: request_api::Roots,
     rect_roots: rect_api::Roots,
     image_data_prototype: Option<usize>,
     dom_exception_roots: dom_exception::Roots,
@@ -5397,8 +5410,8 @@ pub struct Runtime {
     job_failed_fatally: bool,
     diagnostics: runtime_diagnostics::Data,
     failed_window_realms: HashSet<u32>,
-    deferred_intrinsics: u8,
-    failed_intrinsics: u8,
+    deferred_intrinsics: u16,
+    failed_intrinsics: u16,
     array_to_string_intrinsic: Option<usize>,
     deferred_native_methods: Vec<deferred_native_methods::NativeMethod>,
     deferred_host_attributes: Vec<host_objects::HostAttribute>,
@@ -5501,6 +5514,7 @@ impl Runtime {
             url_roots: url_api::Roots::default(),
             headers_roots: headers_api::Roots::default(),
             response_roots: response_api::Roots::default(),
+            request_roots: request_api::Roots::default(),
             rect_roots: rect_api::Roots::default(),
             image_data_prototype: None,
             dom_exception_roots: dom_exception::Roots::default(),
@@ -5652,6 +5666,7 @@ impl Runtime {
         else { self.reserve_deferred_global_orders(intrinsic_realms::IMAGE_DATA_GLOBALS)?; }
         self.reserve_deferred_global_orders(intrinsic_realms::HEADERS_GLOBALS)?;
         self.reserve_deferred_global_orders(intrinsic_realms::RESPONSE_GLOBALS)?;
+        self.reserve_deferred_global_orders(intrinsic_realms::REQUEST_GLOBALS)?;
         for (name, value) in [
             ("undefined", Value::Undefined),
             ("NaN", Value::Number(f64::NAN)),
@@ -8002,6 +8017,7 @@ impl Runtime {
             url: None,
             headers: None,
             response: None,
+            request: None,
             rect: None,
             dom_exception: None,
             primitive: None,
@@ -10405,6 +10421,9 @@ impl Runtime {
             Some(Function::Native(Builtin::Date(date::Op::Constructor))) => {
                 self.date_construct(args, host)
             }
+            Some(Function::Native(Builtin::Request(request_api::Op::Constructor))) => {
+                self.request_construct(args, new_target, host)
+            }
             Some(Function::Native(Builtin::Response(response_api::Op::Constructor))) => {
                 self.response_construct(args,host)
             }
@@ -12130,6 +12149,9 @@ impl Runtime {
             Some(Function::Native(Builtin::Date(operation))) => {
                 return self.date_builtin(*operation, args, this, host);
             }
+            Some(Function::Native(Builtin::Request(operation))) => {
+                return self.request_builtin(*operation, this, host);
+            }
             Some(Function::Native(Builtin::Response(operation))) => {
                 return self.response_builtin(*operation,args,this,host);
             }
@@ -12749,6 +12771,7 @@ impl Runtime {
             | Builtin::Url(_)
             | Builtin::Headers(_)
             | Builtin::Response(_)
+            | Builtin::Request(_)
             | Builtin::Rect(_)
             | Builtin::ImageData(_)
             | Builtin::DomException(_)

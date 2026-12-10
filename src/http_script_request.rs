@@ -207,10 +207,18 @@ pub(crate) use crate::http_token::valid as token;
 
 pub(crate) fn forbidden_header(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
+    forbidden_fetch_header_name(&name)
+        || matches!(name.as_str(), "permissions-policy" | "user-agent")
+        || method_override_header(&name)
+}
+
+// The Fetch Headers object describes script data. The transport policy above
+// remains stricter when a script request is admitted to the network.
+pub(crate) fn forbidden_fetch_header_name(name: &str) -> bool {
     name.starts_with("proxy-")
         || name.starts_with("sec-")
         || matches!(
-            name.as_str(),
+            name,
             "accept-charset"
                 | "accept-encoding"
                 | "access-control-request-headers"
@@ -225,19 +233,22 @@ pub(crate) fn forbidden_header(name: &str) -> bool {
                 | "host"
                 | "keep-alive"
                 | "origin"
-                | "permissions-policy"
                 | "referer"
                 | "set-cookie"
                 | "te"
                 | "trailer"
                 | "transfer-encoding"
                 | "upgrade"
-                | "user-agent"
                 | "via"
-                | "x-http-method"
-                | "x-http-method-override"
-                | "x-method-override"
         )
+}
+
+pub(crate) fn method_override_header(name: &str) -> bool {
+    matches!(name, "x-http-method" | "x-http-method-override" | "x-method-override")
+}
+
+pub(crate) fn forbidden_fetch_method(method: &str) -> bool {
+    ["CONNECT", "TRACE", "TRACK"].iter().any(|name| method.eq_ignore_ascii_case(name))
 }
 pub(crate) fn validate_header(name: &str, value: &str) -> Result<(), String> {
     if !token(name) || forbidden_header(name) {
@@ -257,8 +268,10 @@ pub(crate) fn validate_header(name: &str, value: &str) -> Result<(), String> {
     }
     Ok(())
 }
-fn cors_safe_header(name: &str, value: &str) -> bool {
-    if value.len() > 128 {
+pub(crate) fn cors_safe_header(name: &str, value: &str) -> bool {
+    // Header ByteStrings use one wire byte per character. Rust stores the
+    // characters above ASCII as two UTF-8 bytes.
+    if value.len() > 128 && value.chars().count() > 128 {
         return false;
     }
     let unsafe_byte =

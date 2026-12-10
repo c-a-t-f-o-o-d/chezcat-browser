@@ -859,6 +859,26 @@ fn serialize_pairs(pairs: &[Pair]) -> Result<String, Fault> {
 }
 
 impl Runtime {
+    pub(super) fn fetch_request_url(
+        &mut self,
+        raw: &str,
+        base: &str,
+        referrer_origin: Option<&str>,
+    ) -> Result<String, Fault> {
+        self.work(raw.len().saturating_add(base.len()))?;
+        let parsed = parse_projected_url(raw, Some(base)).map_err(ParseError::fault)?;
+        if let Some(origin) = referrer_origin {
+            if parsed.origin() != origin {
+                return Ok("about:client".into());
+            }
+        } else if !parsed.username.is_empty() || !parsed.password.is_empty() {
+            return Err(Fault::exception("TypeError", "Request URL must not include credentials."));
+        }
+        self.work(parsed.serialized_len())?;
+        self.url_string_size(parsed.serialized_len())?;
+        Ok(parsed.href())
+    }
+
     pub(super) fn initialize_url_api(&mut self) -> Result<(), Fault> {
         for (name, kind) in [("URL", Kind::Url), ("URLSearchParams", Kind::Params)] {
             let prototype = self.new_object(None)?;

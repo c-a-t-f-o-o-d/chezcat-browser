@@ -3,10 +3,15 @@
 //! No network I/O or script emulation occurs in this value layer.
 use super::function_reachability::Edge;
 use super::{Builtin, Declaration, Fault, Host, Ordinary, Runtime, StringKey, Value};
+use crate::http::script_request::{
+    cors_safe_header, forbidden_fetch_header_name, forbidden_fetch_method, method_override_header,
+};
 pub(super) type Pair = (String, String);
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Guard {
     None,
+    Request,
+    RequestNoCors,
     Response,
     Immutable,
 }
@@ -70,6 +75,74 @@ pub(super) fn bytes(pairs: &Vec<Pair>) -> Result<usize, Fault> {
 }
 fn invalid(message: &str) -> Fault {
     Fault::exception("TypeError", message)
+}
+
+fn contains_forbidden_method(value: &str) -> bool {
+    let mut start = 0;
+    let mut quoted = false;
+    let mut escaped = false;
+    for (i, byte) in value.bytes().enumerate() {
+        if escaped {
+            escaped = false;
+        } else if quoted && byte == b'\\' {
+            escaped = true;
+        } else if byte == b'"' {
+            quoted = !quoted;
+        } else if !quoted && byte == b',' {
+            if forbidden_fetch_method(value[start..i].trim_matches([' ', '\t'])) {
+                return true;
+            }
+            start = i + 1;
+        }
+    }
+    forbidden_fetch_method(value[start..].trim_matches([' ', '\t']))
+}
+
+fn no_cors_name(name: &str) -> bool {
+    matches!(name, "accept" | "accept-language" | "content-language" | "content-type")
+}
+
+fn allows_mutation(
+    guard: Guard,
+    list: &[Pair],
+    key: &str,
+    value: &str,
+    operation: &str,
+) -> Result<bool, Fault> {
+    match guard {
+        Guard::None => Ok(true),
+        Guard::Immutable => Err(invalid("Headers are immutable.")),
+        Guard::Response => Ok(!matches!(key, "set-cookie" | "set-cookie2")),
+        Guard::Request => Ok(!forbidden_fetch_header_name(key)
+            && !(method_override_header(key) && contains_forbidden_method(value))),
+        Guard::RequestNoCors => {
+            if operation == "delete" {
+                return Ok((no_cors_name(key) || key == "range")
+                    && list.iter().any(|(name, _)| name == key));
+            }
+            if !no_cors_name(key) {
+                return Ok(false);
+            }
+            if operation == "append" {
+                if let Some((_, current)) = list.iter().find(|(name, _)| name == key) {
+                    // Each admitted value is at most 128 ByteString bytes.
+                    // The combined value can be checked without heap scratch.
+                    if current.chars().count() + 2 + value.chars().count() > 128 {
+                        return Ok(false);
+                    }
+                    let mut bytes = [0; 256];
+                    let split = current.len();
+                    let end = split + 2 + value.len();
+                    bytes[..split].copy_from_slice(current.as_bytes());
+                    bytes[split..split + 2].copy_from_slice(b", ");
+                    bytes[split + 2..end].copy_from_slice(value.as_bytes());
+                    let combined = std::str::from_utf8(&bytes[..end]).expect("joined UTF-8");
+                    return Ok(cors_safe_header(key, combined));
+                }
+            }
+            Ok(cors_safe_header(key, value))
+        }
+    }
 }
 impl Runtime {
     pub(super) fn initialize_headers_api(&mut self) -> Result<(), Fault> {
@@ -387,29 +460,58 @@ impl Runtime {
         input: Vec<Pair>,
         guard: Guard,
     ) -> Result<Value, Fault> {
+        self.headers_list_with_default_type(input, guard, None)
+    }
+
+    pub(super) fn headers_list_with_default_type(
+        &mut self,
+        input: Vec<Pair>,
+        guard: Guard,
+        content_type: Option<&str>,
+    ) -> Result<Value, Fault> {
         let held = bytes(&input)?;
         self.headers_hold(held, |runtime| {
             let mut pairs = Vec::new();
             // Web IDL converts the whole HeadersInit before validating headers.
             for (name, value) in input {
                 let pair = runtime.headers_normalize(name, value)?;
-                if guard != Guard::Response
-                    || !matches!(pair.0.as_str(), "set-cookie" | "set-cookie2")
+                if guard == Guard::Immutable
+                    || allows_mutation(guard, &pairs, &pair.0, &pair.1, "append")?
                 {
                     runtime.headers_insert(&mut pairs, pair, false)?;
                 }
             }
-            runtime.ensure_global_intrinsics("Headers")?;
-            let retained = runtime.headers_room(bytes(&pairs)?)?;
-            let id = runtime.new_object(None)?;
-            runtime.objects[id].headers = Some(Data::List { pairs, guard });
-            runtime.objects[id].prototype = runtime.headers_roots.prototype.map(Ordinary::Object);
-            runtime.value_bytes = retained;
-            Ok(Value::Object(id))
+            if let Some(value) = content_type {
+                if !pairs.iter().any(|(name, _)| name == "content-type")
+                    && allows_mutation(guard, &pairs, "content-type", value, "append")?
+                {
+                    let key = runtime.headers_copy("content-type")?;
+                    let value = runtime.headers_copy(value)?;
+                    runtime.headers_insert(&mut pairs, (key, value), false)?;
+                }
+            }
+            runtime.headers_new_list(pairs, guard)
         })
     }
 
+    fn headers_new_list(&mut self, pairs: Vec<Pair>, guard: Guard) -> Result<Value, Fault> {
+        self.ensure_global_intrinsics("Headers")?;
+        let storage = bytes(&pairs)?;
+        self.headers_room(storage)?;
+        let id = self.new_object(None)?;
+        let retained = self.headers_room(storage)?;
+        self.objects[id].headers = Some(Data::List { pairs, guard });
+        self.objects[id].prototype = self.headers_roots.prototype.map(Ordinary::Object);
+        self.value_bytes = retained;
+        Ok(Value::Object(id))
+    }
+
     pub(super) fn headers_clone_native(&mut self, id: usize) -> Result<Value, Fault> {
+        let (pairs, guard) = self.headers_native_snapshot(id)?;
+        self.headers_new_list(pairs, guard)
+    }
+
+    pub(super) fn headers_native_snapshot(&mut self, id: usize) -> Result<(Vec<Pair>, Guard), Fault> {
         self.headers_id(&Value::Object(id), false)?;
         let guard = match self.objects[id].headers.as_ref().unwrap() {
             Data::List { guard, .. } => *guard,
@@ -421,7 +523,7 @@ impl Runtime {
             self.headers_push(&mut pairs, pair)?;
             index += 1;
         }
-        self.headers_from_converted(pairs, guard)
+        Ok((pairs, guard))
     }
     fn headers_id(&self, this: &Value, iterator: bool) -> Result<usize, Fault> {
         if let Value::Object(id) = this {
@@ -596,23 +698,11 @@ impl Runtime {
                 Value::Null
             });
         }
-        if matches!(
-            self.objects[id].headers,
-            Some(Data::List {
-                guard: Guard::Immutable,
-                ..
-            })
-        ) {
-            return Err(invalid("Headers are immutable."));
-        }
-        if matches!(
-            self.objects[id].headers,
-            Some(Data::List {
-                guard: Guard::Response,
-                ..
-            })
-        ) && matches!(key.as_str(), "set-cookie" | "set-cookie2")
-        {
+        let guard = match self.objects[id].headers.as_ref().unwrap() {
+            Data::List { guard, .. } => *guard,
+            _ => unreachable!(),
+        };
+        if !allows_mutation(guard, self.headers_pairs(id), &key, &value, name)? {
             return Ok(Value::Undefined);
         }
         let old = bytes(self.headers_pairs(id))?;
@@ -627,6 +717,9 @@ impl Runtime {
             pairs.retain(|(k, _)| k != &key);
         } else {
             self.headers_insert(&mut pairs, (key, value), name == "set")?;
+        }
+        if guard == Guard::RequestNoCors {
+            pairs.retain(|(key, _)| key != "range");
         }
         let new = bytes(&pairs)?;
         let total = self
