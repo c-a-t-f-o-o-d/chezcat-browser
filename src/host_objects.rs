@@ -11,9 +11,14 @@ use super::{Accessors, Builtin, Fault, Function, Host, Ordinary, Runtime, String
 /// creation order, flags, and any callable identities already observed.
 #[derive(Clone, Copy)]
 pub(super) struct HostAttribute {
-    window: u32,
-    getter: &'static str,
-    setter: Option<&'static str>,
+    getter: AttributeOperation,
+    setter: Option<AttributeOperation>,
+}
+
+#[derive(Clone, Copy)]
+enum AttributeOperation {
+    Host(u32, &'static str),
+    Native(Builtin),
 }
 
 #[cfg(test)]
@@ -1303,6 +1308,22 @@ impl Runtime {
 
     pub(super) fn define_host_attribute(&mut self, prototype: usize, window: u32, name: &'static str,
         getter: &'static str, setter: Option<&'static str>) -> Result<(), Fault> {
+        self.defer_attribute(prototype, name, HostAttribute {
+            getter: AttributeOperation::Host(window, getter),
+            setter: setter.map(|operation| AttributeOperation::Host(window, operation)),
+        })
+    }
+
+    pub(super) fn define_native_attribute(
+        &mut self, prototype: usize, name: &str, getter: Builtin, setter: Option<Builtin>,
+    ) -> Result<(), Fault> {
+        self.defer_attribute(prototype, name, HostAttribute {
+            getter: AttributeOperation::Native(getter),
+            setter: setter.map(AttributeOperation::Native),
+        })
+    }
+
+    fn defer_attribute(&mut self, prototype: usize, name: &str, definition: HostAttribute) -> Result<(), Fault> {
         let available = self.limits.heap.retained_values.saturating_sub(self.value_bytes);
         let growth = super::limits::prepare_retained_growth(&self.deferred_host_attributes, 1, available)?;
         self.work(growth.added.saturating_add(if growth.added > 0 { self.deferred_host_attributes.len() } else { 0 }))?;
@@ -1311,7 +1332,7 @@ impl Runtime {
         self.value_bytes += bytes;
         self.store_accessor_property(prototype, name.into(), Accessors { get: None, set: None }, (true, true))?;
         let index = self.deferred_host_attributes.len();
-        self.deferred_host_attributes.push(HostAttribute { window, getter, setter });
+        self.deferred_host_attributes.push(definition);
         self.objects[prototype].properties.get_mut(name).unwrap().value = super::StoredValue::DeferredHostAttribute(index);
         Ok(())
     }
@@ -1324,8 +1345,18 @@ impl Runtime {
         let definition = self.deferred_host_attributes[index];
         let Some(operation) = (if setter { definition.setter } else { Some(definition.getter) }) else { return Ok(()); };
         let realm = self.objects[owner].realm;
-        let id = self.with_intrinsic_realm(realm, |runtime|
-            runtime.allocate_attribute_callable(definition.window, operation, name, setter))?;
+        let id = self.with_intrinsic_realm(realm, |runtime| match operation {
+            AttributeOperation::Host(window, operation) => {
+                runtime.allocate_attribute_callable(window, operation, name, setter)
+            }
+            AttributeOperation::Native(builtin) => {
+                let prefix = if setter { "set" } else { "get" };
+                let Value::Function(id) = runtime.native_function(builtin, &format!("{prefix} {name}"))? else {
+                    unreachable!()
+                };
+                Ok(id)
+            }
+        })?;
         let property = self.objects[owner].properties.get_mut(name).unwrap();
         let actual = property.accessor.as_mut().unwrap();
         if setter { actual.set = Some(id); } else { actual.get = Some(id); }

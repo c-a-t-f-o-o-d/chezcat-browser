@@ -954,30 +954,7 @@ impl Runtime {
         get: Op,
         set: Option<Op>,
     ) -> Result<(), Fault> {
-        let Value::Function(get) =
-            self.native_function(Builtin::Url(get), &format!("get {name}"))?
-        else {
-            unreachable!()
-        };
-        let set = if let Some(set) = set {
-            let Value::Function(set) =
-                self.native_function(Builtin::Url(set), &format!("set {name}"))?
-            else {
-                unreachable!()
-            };
-            Some(set)
-        } else {
-            None
-        };
-        self.store_accessor_property(
-            owner,
-            name.into(),
-            Accessors {
-                get: Some(get),
-                set,
-            },
-            (true, true),
-        )
+        self.define_native_attribute(owner, name, Builtin::Url(get), set.map(Builtin::Url))
     }
     fn url_string(&mut self, value: &Value, host: &mut dyn Host) -> Result<String, Fault> {
         let input = self.copy_value(value)?;
