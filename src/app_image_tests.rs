@@ -1408,6 +1408,77 @@ history.pushState(undefined,'','#undefined');if(history.state!==undefined)throw 
 }
 
 #[test]
+fn history_state_plain_graph_roundtrips_identity_cycles_and_native_popstate() {
+    let site = Site::new();
+    let mut app = open(&site, "/history");
+    wait(&mut app, |app| !app.is_loading());
+    let requests = site.requests.lock().unwrap().len();
+    let epoch = app.script_epoch;
+    eval(&mut app, r#"
+var part={count:7}, graph={left:part,right:part,values:[,undefined,-0]};
+graph.self=graph;
+graph.values.push(graph);
+graph['\ud800']='code units';
+Object.defineProperty(graph,'__proto__',{value:part,enumerable:true});
+Object.defineProperty(graph,'privateBit',{value:'ignored'});
+var order='';
+Object.defineProperty(part,'nested',{enumerable:true,get:function(){order+='inner;';return graph;}});
+Object.defineProperty(graph,'addedLast',{enumerable:true,get:function(){order+='outer;';return 4;}});
+history.pushState(graph,'','#graph');
+if(order!=='inner;outer;')throw 'serialization getter order';
+var first=history.state;
+if(first===graph || history.state!==first || first.self!==first ||
+   first.left!==first.right || first.left.nested!==first || first.__proto__!==first.left ||
+   Object.getPrototypeOf(first)!==Object.prototype || 'privateBit' in first ||
+   first['\ud800']!=='code units'||0 in first.values||!(1 in first.values)||
+   1/first.values[2]!==-Infinity||first.values[3]!==first)
+    throw 'graph identity, raw keys, holes or properties';
+part.count=8;
+first.left.count=9;
+if(history.state.left.count!==9)throw 'live current state identity';
+history.pushState({next:true},'','#next');
+var eventState, savedPop;
+window.addEventListener('popstate',function(event){
+    if(!event.isTrusted || event.state!==history.state)throw 'native active state identity';
+    eventState=event.state;
+    if(!savedPop){savedPop=event;event.state.live=function(){return 42;};}
+});
+"#);
+    app.history_move(-1);
+    eval(&mut app, r#"
+if(eventState!==history.state || eventState===first || eventState.left.count!==7 ||
+   eventState.left!==eventState.right || eventState.self!==eventState || location.hash!=='#graph')
+    throw 'saved graph was not reconstructed from the original entry';
+"#);
+    app.history_move(1);
+    eval(&mut app, "if(!history.state.next||eventState!==history.state||location.hash!=='#next'||savedPop.state.live()!==42||savedPop.state===history.state)throw 'forward and retained event state';");
+    assert_eq!(app.script_epoch, epoch);
+    assert_eq!(site.requests.lock().unwrap().len(), requests);
+}
+
+#[test]
+fn history_state_graph_refusal_keeps_entry_and_preserves_getter_side_effects() {
+    let site = Site::new();
+    let mut app = open(&site, "/history");
+    wait(&mut app, |app| !app.is_loading());
+    eval(&mut app, r#"
+history.replaceState({kept:7},'');
+var kept=history.state, original=location.href, length=history.length, count=0;
+var marker={}, abrupt={};
+Object.defineProperty(abrupt,'a',{enumerable:true,get:function(){count++;throw marker;}});
+var rejected=0;
+try{history.pushState(abrupt,'','https://outside.test/');}catch(e){if(e===marker)rejected++;}
+try{history.pushState({nested:[function(){}]},'','https://outside.test/');}catch(e){if(e.name==='DataCloneError')rejected++;}
+try{history.replaceState(document,'');}catch(e){if(e.name==='DataCloneError')rejected++;}
+try{history.pushState({plain:true},'','https://outside.test/');}catch(e){if(e.name==='SecurityError')rejected++;}
+if(rejected!==4||count!==1||history.state!==kept||history.state.kept!==7||
+   history.length!==length||location.href!==original)throw 'refused graph mutated the entry';
+history.replaceState({next:8},'');
+if(history.state.next!==8||history.state===kept)throw 'fresh state after refusal';
+"#);
+}
+
+#[test]
 fn history_entry_admission_refuses_network_commit_and_late_images_then_recovers(){
     let site=Site::new();let mut app=open(&site,"/start");wait(&mut app,|app|!app.is_loading());
     let location=app.location.clone();let raw=app.raw.clone();let epoch=app.script_epoch;let nodes=app.document.nodes.as_ptr();let bitmap=app.images[&image(&app)].clone();

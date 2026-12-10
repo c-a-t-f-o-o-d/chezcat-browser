@@ -67,6 +67,68 @@ pub enum Data {
     String(String),
     StringUnits(Vec<u16>),
     BigInt(std::sync::Arc<str>),
+    Graph(std::sync::Arc<StateGraph>),
+}
+
+/// Realm-independent history data. References address owned graph slots,
+/// so shared references and cycles require no retained interpreter handles.
+#[derive(Debug)]
+pub struct StateGraph {
+    pub(crate) nodes: Vec<StateNode>,
+    payload_bytes: usize,
+}
+
+#[derive(Debug)]
+pub(crate) struct StateNode {
+    pub(crate) array_length: Option<usize>,
+    pub(crate) properties: Vec<(StateKey, StateValue)>,
+}
+
+#[derive(Debug)]
+pub(crate) enum StateKey {
+    String(String),
+    StringUnits(Vec<u16>),
+}
+
+#[derive(Debug)]
+pub(crate) enum StateValue {
+    Null,
+    Undefined,
+    Bool(bool),
+    Number(f64),
+    String(String),
+    StringUnits(Vec<u16>),
+    BigInt(std::sync::Arc<str>),
+    Reference(usize),
+}
+
+impl StateGraph {
+    pub(crate) fn from_nodes(nodes: Vec<StateNode>) -> Self {
+        let mut bytes = size_of::<Self>()
+            .saturating_add(2 * size_of::<usize>())
+            .saturating_add(nodes.capacity().saturating_mul(size_of::<StateNode>()));
+        for node in &nodes {
+            bytes = bytes.saturating_add(
+                node.properties.capacity().saturating_mul(size_of::<(StateKey, StateValue)>()),
+            );
+            for (key, value) in &node.properties {
+                let key_bytes = match key {
+                    StateKey::String(text) => text.capacity(),
+                    StateKey::StringUnits(units) => units.capacity().saturating_mul(size_of::<u16>()),
+                };
+                let value_bytes = match value {
+                    StateValue::String(text) => text.capacity(),
+                    StateValue::StringUnits(units) => units.capacity().saturating_mul(size_of::<u16>()),
+                    StateValue::BigInt(text) => text.len(),
+                    _ => 0,
+                };
+                bytes = bytes.saturating_add(key_bytes).saturating_add(value_bytes);
+            }
+        }
+        Self { nodes, payload_bytes: bytes }
+    }
+
+    pub(crate) fn payload_bytes(&self) -> usize { self.payload_bytes }
 }
 impl Data {
     pub(crate) fn try_copy(&self) -> Result<Self, String> {
@@ -87,6 +149,7 @@ impl Data {
             Self::String(text) => text.capacity(),
             Self::StringUnits(units) => units.capacity().saturating_mul(2),
             Self::BigInt(text) => text.len(),
+            Self::Graph(graph) => graph.payload_bytes(),
             _ => 0,
         }
     }

@@ -472,6 +472,7 @@ impl Runtime {
         for &id in self.host_objects.values() { graph.add(Edge::Object(id)); }
         for &(_,_,id) in &self.native_symbol_backings { graph.add(Edge::Object(id)); }
         for value in self.host_method_values.values().chain(exported) { Edge::value(value, &mut |edge| graph.add(edge)); }
+        if let Some(state) = &self.history_graph_cache { Edge::value(&state.value, &mut |edge| graph.add(edge)); }
         if include_registered_exports {
             for &id in &self.exported_function_roots { graph.add(Edge::Function(id)); }
             for &id in &self.exported_object_roots { graph.add(Edge::Object(id)); }

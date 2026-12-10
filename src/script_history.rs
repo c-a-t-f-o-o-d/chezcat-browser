@@ -44,6 +44,7 @@ impl HistoryData {
                 Value::StringUnits(next)
             }
             Self::BigInt(text) => Value::BigInt(text.clone()),
+            Self::Graph(_) => return Err("History graph requires its owning JavaScript realm.".into()),
         })
     }
     fn bytes(&self) -> usize {
@@ -139,6 +140,7 @@ impl Page {
         let before = self.state.errors;
         if entry_changed && self.state.enabled && doc.scripting_enabled {
             self.begin_job();
+            self.runtime.clear_history_graph_cache();
             let next = self.state.location.as_ref().unwrap();
             let hash_changed = previous.filter(|old| old.source.fragment != next.source.fragment);
             if let Some(old) = hash_changed {
@@ -146,13 +148,29 @@ impl Page {
                     self.state.error("hashchange", &error);
                 }
             }
-            self.dispatch_retained_event(doc, forms, "popstate", |bridge| bridge.begin_native_pop_state());
+            if let Err(error) = self.dispatch_history_pop_state(doc, forms) {
+                self.state.error("popstate", &error);
+            }
         }
         Outcome {
             layout_changed: std::mem::take(&mut self.state.changed),
             errors: self.state.errors.saturating_sub(before),
             ..Outcome::default()
         }
+    }
+
+    fn dispatch_history_pop_state(&mut self, doc: &mut Document, forms: &mut Forms) -> Result<(), String> {
+        let mut bridge = Bridge { doc, forms, state: &mut self.state };
+        if !bridge.has_window_event_listeners("popstate")? {
+            return Ok(());
+        }
+        let graph_state = match bridge.active_history_graph()? {
+            Some(graph) => Some(self.runtime.history_graph_event_state(&graph, &mut bridge)?),
+            None => None,
+        };
+        let token = bridge.begin_native_pop_state(graph_state.as_ref())?;
+        self.run_retained_event_with_payload(doc, forms, "popstate", token, graph_state)?;
+        Ok(())
     }
 
     fn queue_hash_change(&mut self, old_url: String) -> Result<(), String> {
@@ -394,6 +412,15 @@ impl Bridge<'_> {
             _ => Ok(Value::Undefined),
         }
     }
+
+    pub(super) fn active_history_graph(&self) -> Result<Option<std::sync::Arc<session_history::StateGraph>>, String> {
+        let shared = self.active_history().map_err(|(_, error)| error)?;
+        let history = shared.try_borrow().map_err(|_| "History entry authority is busy.")?;
+        Ok(match &history.current().ok_or("History has no active session entry.")?.data {
+            HistoryData::Graph(graph) => Some(graph.clone()),
+            _ => None,
+        })
+    }
     pub(super) fn history_replace(&mut self, args: &[Value]) -> Result<Value, String> {
         self.history_change(args, false)
     }
@@ -404,6 +431,22 @@ impl Bridge<'_> {
         let shared = self.active_history().map_err(|(_, error)| error)?;
         let data=match args.first(){Some(Value::Null)=>HistoryData::Null,Some(Value::Undefined)=>HistoryData::Undefined,Some(Value::Bool(value))=>HistoryData::Bool(*value),Some(Value::Number(value))=>HistoryData::Number(*value),Some(Value::String(value))=>{self.state.copies(value.len())?;HistoryData::String(script_clone_node::copy_text(value)?)},Some(Value::StringUnits(units))=>{self.state.copies(units.len().saturating_mul(2))?;let mut next=Vec::new();next.try_reserve_exact(units.len()).map_err(|_|"Could not reserve History state code units.")?;next.extend_from_slice(units);HistoryData::StringUnits(next)},Some(Value::BigInt(text))=>{self.state.copies(text.len())?;HistoryData::BigInt(text.clone())},_=>return Err("History object/native state serialization is not implemented; no session entry was changed.".into())};
         let target = self.history_target(args).map_err(|(_, error)| error)?;
+        self.commit_history_data(shared, target, data, push)
+    }
+
+    pub(super) fn history_change_graph(
+        &mut self, args: &[Value], push: bool, graph: std::sync::Arc<session_history::StateGraph>,
+    ) -> Result<bool, (Option<&'static str>, String)> {
+        let shared = self.active_history().map_err(|(kind, message)| (Some(kind), message))?;
+        let target = self.history_target(args).map_err(|(kind, message)| (Some(kind), message))?;
+        let active = !self.state.retiring;
+        self.commit_history_data(shared, target, HistoryData::Graph(graph), push)
+            .map(|_| active).map_err(|message| (None, message))
+    }
+
+    fn commit_history_data(
+        &mut self, shared: session_history::Shared, target: Location, data: HistoryData, push: bool,
+    ) -> Result<Value, String> {
         if self.state.retiring {
             return Ok(Value::Undefined);
         }

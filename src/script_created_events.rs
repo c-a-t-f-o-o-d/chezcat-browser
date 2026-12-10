@@ -1088,15 +1088,19 @@ impl Bridge<'_> {
         Ok(self.state.listeners.iter().any(|listener| listener.target == WINDOW && listener.event == name))
     }
 
-    pub(super) fn begin_native_pop_state(&mut self) -> Result<Option<usize>, String> {
-        if !self.has_window_event_listeners("popstate")? {
-            return Ok(None);
-        }
-        let state = self.history_get("state")?;
+    pub(super) fn begin_native_pop_state(&mut self, graph_state: Option<&Value>) -> Result<usize, String> {
+        let primitive;
+        let state = match graph_state {
+            Some(state) => state,
+            None => {
+                primitive = self.history_get("state")?;
+                &primitive
+            }
+        };
         let Value::Host(event) = self.create_pop_state_event(
-            WINDOW, &[Value::String("popstate".into())], None, &state, false,
+            WINDOW, &[Value::String("popstate".into())], None, state, false,
         )? else { unreachable!() };
-        self.begin_trusted_window_event(event, false).map(Some)
+        self.begin_trusted_window_event(event, false)
     }
 
     pub(super) fn begin_native_hash_change(
