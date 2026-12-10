@@ -266,20 +266,27 @@ fn stylesheet_https_credentials_do_not_authorize_unpartitioned_third_party_cooki
     let third_party = crate::url::parse("https://assets.other.test/sheet.css").unwrap().0;
     let cookies = crate::cookies::Session::default();
     cookies.set_http(&third_party, "eligible=held; Secure; SameSite=None; Path=/").unwrap();
+    cookies.set_http(&first_party, "first=held; Secure; SameSite=None; Path=/").unwrap();
     assert_eq!(cookies.request_header(&third_party, false, false), "eligible=held");
     for mode in [StylesheetMode::NoCors, StylesheetMode::UseCredentials] {
         let mut state = State::new(&origin, mode, 4096).unwrap();
         state.prepare(&third_party).unwrap();
         assert!(state.credentials_allowed());
-        assert!(!first_party_resource(Some(state.origin()), &third_party));
+        let access = crate::cookies::Access::new(Some(state.origin()), &third_party);
+        assert!(cookies.set_http_with_access(
+            &third_party, "eligible=; Secure; SameSite=None; Path=/; Max-Age=0", access, false,
+        ).is_err());
+        cookies.set_http_with_access(
+            &third_party, "partition=retained; Secure; Partitioned; SameSite=None; Path=/", access, false,
+        ).unwrap();
+        assert_eq!(cookies.request_header_with_access(&third_party, access, false, false), "partition=retained");
         state.redirect(&third_party, &first_party);
         state.prepare(&first_party).unwrap();
-        assert!(first_party_resource(Some(state.origin()), &first_party));
         assert!(!state.same_site(&first_party), "redirect taint still controls SameSite");
+        let access = crate::cookies::Access::new(Some(state.origin()), &first_party);
+        assert_eq!(cookies.request_header_with_access(&first_party, access, false, false), "first=held");
     }
-    assert!(!first_party_resource(None, &third_party));
-    assert!(cookies.set_http(&first_party, "partition=no; Secure; Partitioned; Path=/").is_err());
-    assert!(!cookies.document(&first_party).contains("partition="));
+    assert_eq!(cookies.request_header(&third_party, false, false), "eligible=held");
 }
 
 fn stored_gzip(body: &[u8]) -> Vec<u8> {

@@ -430,11 +430,14 @@ fn fetch_in_pool(
                 || stylesheet.as_deref().map_or(resource_credentials, stylesheet::State::credentials_allowed),
                 media_cors::State::credentials_allowed,
             );
-            let cookie_authorized = resource_credentials_allowed
-                && (document || first_party_resource(resource_document, &current));
-            if let Some(cookies) = pool.cookies.as_ref().filter(|_| cookie_authorized) {
-                let value = cookies.request_header(
+            // Navigation selects the destination's partition at each hop.
+            // Subresources retain the owning top-level site across redirects.
+            let top_level = if document { Some(&current) } else { resource_document };
+            let cookie_access = crate::cookies::Access::new(top_level, &current);
+            if let Some(cookies) = pool.cookies.as_ref().filter(|_| resource_credentials_allowed) {
+                let value = cookies.request_header_with_access(
                     &current,
+                    cookie_access,
                     cookie_same_site,
                     document && !outgoing.is_post(),
                 );
@@ -490,7 +493,7 @@ fn fetch_in_pool(
                 .map(|(_, value)| value);
             let mut accepted = 0;
             let mut declined = 0;
-            let can_store_cookies = cookie_authorized
+            let can_store_cookies = resource_credentials_allowed
                 && (document || stylesheet.is_some() || cors.is_some()
                     || same_origin.or(classic_origin).is_some_and(|origin| current.same_origin(origin)));
             for value in cookie_headers {
@@ -498,9 +501,9 @@ fn fetch_in_pool(
                     && pool
                         .cookies
                         .as_ref()
-                        .is_some_and(|cookies| (if cors.is_some() || stylesheet.is_some() {
-                            cookies.set_http_subresource(&current, value, cookie_same_site)
-                        } else { cookies.set_http(&current, value) }).is_ok())
+                        .is_some_and(|cookies| cookies.set_http_with_access(
+                            &current, value, cookie_access, document || cookie_same_site,
+                        ).is_ok())
                 {
                     accepted += 1;
                 } else {
@@ -585,12 +588,6 @@ fn fetch_in_pool(
         Err("HTTP redirect limit reached.".into())
     })();
     result.map_err(|error| failure_with_activity(error, &events))
-}
-
-/// Unpartitioned cookies belong to the top-level schemeful site. Request
-/// credentials and SameSite are evaluated separately for each admitted hop.
-fn first_party_resource(document: Option<&HttpUrl>, target: &HttpUrl) -> bool {
-    document.is_some_and(|origin| crate::cookies::same_site(origin, target))
 }
 
 fn append_request_field(request: &mut String, name: &str, value: &str) -> Result<(), String> {
