@@ -938,8 +938,14 @@ impl Runtime {
         Ok(())
     }
     fn url_method(&mut self, owner: usize, name: &str, op: Op) -> Result<(), Fault> {
-        let f = self.native_function(Builtin::Url(op), name)?;
-        self.store_property(owner, name.into(), f, Some((true, true, true)))
+        let builtin = Builtin::Url(op);
+        // Initialization also installs entries under Symbol.iterator, with
+        // the same callable identity for both properties.
+        if matches!(op, Op::Params("entries")) {
+            let entries = self.native_function(builtin, name)?;
+            return self.store_property(owner, name.into(), entries, Some((true, true, true)));
+        }
+        self.deferred_enumerable_native_method(owner, name, builtin)
     }
     fn url_accessor(
         &mut self,
