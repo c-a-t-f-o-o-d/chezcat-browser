@@ -45,6 +45,7 @@ pub struct ScriptRequest {
     pub nonce: Option<String>,
     pub policy: Arc<crate::csp::PolicySet>,
     pub same_origin_only: bool,
+    pub(crate) integrity: Option<String>,
     /// Charset captured when the element is prepared; later mutations do not alter this request.
     pub(crate) fallback_encoding: crate::text_codec::Encoding,
     /// Maximum source the document can admit when the request is prepared.
@@ -521,6 +522,7 @@ impl Bridge<'_> {
         let nonce = crate::csp::nonce(self.doc, node).map(str::to_owned);
         let same_origin_only = self.doc.attr(node, "crossorigin").is_some();
         let fallback_encoding = crate::loader::script_fallback(self.doc, node);
+        let integrity = crate::subresource_integrity::declaration(self.doc.attr(node, "integrity"));
         let prepare = (|| {
             if parser_policy_refused {
                 // A refusal captured by the loader cannot be reopened by the async worker.
@@ -534,13 +536,6 @@ impl Bridge<'_> {
             )?;
             if reference.trim().is_empty() {
                 return Err("Dynamic script src is empty.".into());
-            }
-            if self
-                .doc
-                .attr(node, "integrity")
-                .is_some_and(|value| !value.trim().is_empty())
-            {
-                return Err("Subresource Integrity is not implemented; the declared-integrity script was not fetched.".into());
             }
             let target = crate::navigation::resolve(
                 reference,
@@ -575,9 +570,19 @@ impl Bridge<'_> {
                 (Arc::new(policy),storage)
             }
         };
-        let bytes=size_of::<ScriptRequest>()+2*size_of::<usize>()+target.payload_bytes()+origin.payload_bytes()+nonce.as_ref().map_or(0,String::capacity)+error.as_ref().map_or(0,String::capacity);
+        let integrity = integrity.filter(|_| error.is_none());
+        let bytes=size_of::<ScriptRequest>()+2*size_of::<usize>()+target.payload_bytes()+origin.payload_bytes()+nonce.as_ref().map_or(0,String::capacity)+error.as_ref().map_or(0,String::capacity)+integrity.map_or(0,str::len);
         self.state.copies(bytes)?;
-        let storage=Lease::new(used.clone(),bytes,limit)?;
+        let mut storage=Lease::new(used.clone(),bytes,limit)?;
+        let integrity = if let Some(metadata) = integrity {
+            let mut capture = String::new();
+            capture.try_reserve_exact(metadata.len()).map_err(|_| "Could not reserve script integrity metadata.")?;
+            storage.replace(metadata.len(), capture.capacity(), limit)?;
+            capture.push_str(metadata);
+            Some(capture)
+        } else {
+            None
+        };
         let queue_minimum = if self.state.dynamic.pending.len() == self.state.dynamic.pending.capacity() {
             size_of::<DynamicScript>()
         } else {
@@ -598,7 +603,7 @@ impl Bridge<'_> {
         } else {
             limits.capacity.source_bytes
         };
-        let request=Arc::new(ScriptRequest{node,target,origin,nonce,policy:policy.clone(),same_origin_only,fallback_encoding,source_limit,error,order,
+        let request=Arc::new(ScriptRequest{node,target,origin,nonce,policy:policy.clone(),same_origin_only,integrity,fallback_encoding,source_limit,error,order,
             storage_limit:limits.capacity.script_storage_bytes,parser_network,_storage:storage,_policy_storage:policy_storage.clone()});
         self.commit_dynamic_script_start(start);
         if let Some(mut next)=queue{next.append(&mut self.state.dynamic.pending.entries);self.state.dynamic.pending.entries=next;}

@@ -237,7 +237,7 @@ mod completion_tests {
     use super::*;
     fn request()->DynamicScript {
         Arc::new(crate::scripting::ScriptRequest{node:1,target:Location::home(),origin:Location::home(),nonce:None,
-            policy:Arc::new(crate::csp::PolicySet::default()),same_origin_only:false,fallback_encoding:crate::text_codec::Encoding::UTF8,
+            policy:Arc::new(crate::csp::PolicySet::default()),same_origin_only:false,integrity:None,fallback_encoding:crate::text_codec::Encoding::UTF8,
             source_limit:crate::javascript::limits::BROWSER_CAPACITIES.source_bytes,error:None,
             storage_limit:crate::javascript::limits::BROWSER_CAPACITIES.script_storage_bytes,
             order:None,parser_network:None,
@@ -274,7 +274,7 @@ mod completion_tests {
         let listener=TcpListener::bind("127.0.0.1:0").unwrap();
         let url=crate::url::parse(&format!("http://{}/source.js",listener.local_addr().unwrap())).unwrap().0;
         let server=std::thread::spawn(move||{
-            for _ in 0..3 {
+            for _ in 0..4 {
                 let (mut stream,_)=listener.accept().unwrap();
                 stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
                 let mut head=Vec::new();let mut byte=[0];
@@ -285,15 +285,49 @@ mod completion_tests {
         let mut request=request();
         let location=Location{url:Some(url),path:None,root:None,fragment:None};
         {let request=Arc::get_mut(&mut request).unwrap();request.target=location.clone();request.origin=location.clone();}
-        let job=job(request,1);let trust=crate::trust::Store::unconfigured();
+        let trust=crate::trust::Store::unconfigured();
         let cookies=Arc::new(crate::cookies::Session::default());
-        for limit in [2,1,2] {
-            let result=fetch(&job,limit,&trust,cookies.clone(),&mut Vec::new());
-            if limit==1 { assert!(result.err().unwrap().contains("Decoded text exceeds")); }
+        const MATCHING: &str = "sha256-uogvv/RFI15ohqKqAI3Kc6QQwAcaTfMTKzJBSdQwNRM=";
+        for (limit, integrity) in [(2, "sha256-wrong"), (2, MATCHING), (1, MATCHING), (2, MATCHING)] {
+            Arc::get_mut(&mut request).unwrap().integrity = Some(integrity.to_owned());
+            let result=fetch(&job(request.clone(),1),limit,&trust,cookies.clone(),&mut Vec::new());
+            if integrity == "sha256-wrong" {
+                assert!(result.err().unwrap().contains("Subresource Integrity digest did not match"));
+            }
+            else if limit==1 { assert!(result.err().unwrap().contains("Decoded text exceeds")); }
             else {let script=result.unwrap();assert_eq!(script.source,"1;");assert_eq!(script.label.as_str(),location.display());assert_eq!(script.label.error_visibility(),crate::javascript::ClassicErrorVisibility::Report);}
         }
         server.join().unwrap();
     }
+    #[test]
+    fn dynamic_script_integrity_is_captured_when_the_element_is_prepared() {
+        let mut document = crate::html::parse("<body></body>");
+        document.scripting_enabled = true;
+        let mut forms = crate::forms::Forms::new(&document);
+        let mut page = crate::scripting::Page::for_test();
+        let origin = crate::navigation::address("https://example.test/", &Location::home()).unwrap();
+        page.set_location(&origin);
+        page.set_resource_base(&origin);
+        let sources = [loader::Script {
+            node: 0,
+            label: "script integrity capture".into(),
+            source: r#"
+var script = document.createElement('script');
+script.src = '/prepared.js';
+script.integrity = 'sha256-original';
+document.body.appendChild(script);
+script.integrity = 'sha256-replacement';
+"#.into(),
+        }];
+        let outcome = page.start(&mut document, &mut forms, &sources);
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        let mut requests = page.take_dynamic_scripts();
+        let request = requests.pop_front().expect("prepared classic script");
+        assert_eq!(request.integrity.as_deref(), Some("sha256-original"));
+        assert_eq!(document.attr(request.node, "integrity"), Some("sha256-replacement"));
+        assert!(requests.is_empty());
+    }
+
     #[test]
     fn dynamic_script_worker_exceeds_old_queue_count_and_preserves_fifo_with_actual_owned_storage() {
         let worker=worker();let request=request();let limit=request.storage_limit;
@@ -390,9 +424,13 @@ fn fetch(
     if !loader::javascript_mime(&loader::media_type(&content_type)) {
         return Err("Dynamic external scripts require a JavaScript Content-Type.".into());
     }
-    let source = loader::decode_script(&response.body, &content_type, job.request.fallback_encoding, source_limit, &|| {
+    let check = || {
         if job.cancel.load(Ordering::Relaxed) { Err("Script loading canceled.".into()) } else { Ok(()) }
-    })?;
+    };
+    if let Some(metadata) = &job.request.integrity {
+        crate::subresource_integrity::verify(metadata, !fetched.muted_errors, &response.body, &check)?;
+    }
+    let source = loader::decode_script(&response.body, &content_type, job.request.fallback_encoding, source_limit, &check)?;
     events.push(format!(
         "DYNAMIC SCRIPT node {}: loaded {} bytes from {}",
         job.request.node,

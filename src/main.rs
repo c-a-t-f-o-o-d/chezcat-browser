@@ -19,6 +19,7 @@ mod crypto_rsa;
 mod crypto_sha512;
 mod crypto_x25519;
 mod csp;
+mod subresource_integrity;
 mod css;
 mod diagnostics;
 mod desktop_startup;

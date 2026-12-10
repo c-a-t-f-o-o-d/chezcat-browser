@@ -1599,11 +1599,19 @@ fn load_critical_resources(
         let mut trace_attempted = false;
         let mut result = (|| -> Result<String, String> {
             let script_limit = capacity.source_bytes.min(capacity.retained_source.saturating_sub(script_bytes));
+            let integrity = if kind == "SCRIPT" && reference.is_some() {
+                crate::subresource_integrity::declaration(loaded.document.attr(node, "integrity"))
+            } else {
+                None
+            };
             if kind == "SCRIPT" {
                 if let Some(reason) = &loaded.scripting_blocked {
                     return Err(reason.clone());
                 }
                 check_script(&loaded.document, node)?;
+                if integrity.is_some() && loaded.location.url.is_none() {
+                    return Err(crate::subresource_integrity::INELIGIBLE.to_owned());
+                }
                 if parser_async && !allow_async {
                     return Err("Async external scripts require a browser network document.".to_owned());
                 }
@@ -1847,6 +1855,11 @@ fn load_critical_resources(
                             &encoding
                         }
                     ));
+                }
+                if let Some(metadata) = integrity {
+                    crate::subresource_integrity::verify(
+                        metadata, muted_errors == Some(false), &response.body, &|| check_cancel(cancel),
+                    )?;
                 }
                 (response.body, encoding, final_location, muted_errors)
             } else {
@@ -2810,14 +2823,6 @@ fn check_script(doc: &Document, node: usize) -> Result<(), String> {
     if doc.attr(node, "nomodule").is_some() {
         return Err("Classic script with nomodule is inert.".into());
     }
-    if doc.attr(node, "src").is_some() {
-        if doc
-            .attr(node, "integrity")
-            .is_some_and(|value| !value.trim().is_empty())
-        {
-            return Err("Subresource Integrity is not implemented; the declared-integrity script was not fetched.".to_owned());
-        }
-    }
     Ok(())
 }
 
@@ -3680,7 +3685,7 @@ mod tests {
                         "/font-blocked" => { extra="Content-Security-Policy: default-src 'self'; font-src 'none'\r\n".into(); "<link rel=stylesheet href=/font-redirect.css><p style='font-family:Page'>AV</p>".into() },
                         "/font-redirect.css" => { status=302; extra="Location: /assets/font.css\r\n".into(); String::new() },
                         "/assets/font.css" => { mime="text/css"; format!("@font-face{{font-family:Page;src:url(page-font.ttf) format(truetype)}}@font-face{{font-family:Other;src:url(http://localhost:{port}/must-not-fetch.ttf)}}") },
-                        "/cors-page" => format!("<script crossorigin=anonymous src=/ok.js></script><script crossorigin=use-credentials src=/redirect.js></script><script crossorigin=invalid src=/ok.js></script><script crossorigin src=/bad.js></script><script crossorigin src='http://localhost:{port}/unfetched.js'></script><script crossorigin src=/foreign-redirect.js></script><script crossorigin integrity=declared src=/unfetched.js></script><script type=text/rms src=/unfetched.js></script>"),
+                        "/cors-page" => format!("<script crossorigin=anonymous src=/ok.js></script><script crossorigin=use-credentials src=/redirect.js></script><script crossorigin=invalid src=/ok.js></script><script crossorigin src=/bad.js></script><script crossorigin src='http://localhost:{port}/unfetched.js'></script><script crossorigin src=/foreign-redirect.js></script><script crossorigin integrity=sha256-wrong src=/integrity-mismatch.js></script><script type=text/rms src=/unfetched.js></script>"),
                         "/cors-blocked" => { extra="Content-Security-Policy: script-src 'none'\r\n".into(); "<script crossorigin src=/ok.js></script>".into() },
                         "/classic-exception-page" => r#"
 <script>
@@ -3723,8 +3728,9 @@ nested.textContent = 'failExternal();';
 document.head.appendChild(nested);
 throw new Error('hidden detail');
 "#.into() },
-                        "/page" => format!("<script>var a=1;</script><script src=/ok.js></script><script src=/redirect.js></script><script src=/bad.js></script><script src=/no-type.js></script><script src='http://localhost:{port}/foreign.js'></script><script src=/foreign-redirect.js></script><script integrity=declared src=/unfetched.js></script><script async src=/async.js></script><script type=module src=/module.js></script>"),
-                        "/ok.js" | "/last.js" => { mime = "text/javascript;charset=UTF-8"; "var external=2;".to_owned() },
+                        "/page" => format!("<script>var a=1;</script><script src=/ok.js></script><script src=/redirect.js></script><script src=/bad.js></script><script src=/no-type.js></script><script src='http://localhost:{port}/foreign.js'></script><script src=/foreign-redirect.js></script><script integrity=sha256-wrong src=/integrity-mismatch.js></script><script async src=/async.js></script><script type=module src=/module.js></script>"),
+                        "/integrity-page" => "<script src=/two-byte-script.gz integrity=sha256-8atrH6Pge+As3TgWrRwcD2pUDCYuTIBfIIqQGFDl3eA=></script><script src=/integrity-mismatch.js integrity=sha256-wrong></script><script defer src=/ok.js integrity=sha256-OajI3x92cNMDR3xMqBOOwsnZKvF19NuTr5jEW5lO4tc=></script><script>1;</script>".into(),
+                        "/ok.js" | "/last.js" | "/integrity-mismatch.js" => { mime = "text/javascript;charset=UTF-8"; "var external=2;".to_owned() },
                         "/redirect.js" => { status=302; extra="Location: /last.js\r\n".into(); String::new() },
                         "/foreign-redirect.js" => { status=302; extra=format!("Location: http://localhost:{port}/unfetched.js\r\n"); String::new() },
                         "/bad.js" => "<html>This is not JavaScript</html>".to_owned(),
@@ -3886,6 +3892,16 @@ throw new Error('hidden detail');
     }
 
     #[test]
+    fn classic_script_integrity_uses_uncompressed_bytes_and_preserves_parser_order() {
+        let site = Site::new();
+        let loaded = site.load("/integrity-page", http::FetchMode::Normal, true);
+        let sources: Vec<_> = loaded.scripts.iter().map(|script| script.source.as_str()).collect();
+        assert_eq!(sources, ["0;", "var external=2;", "1;"], "{:?}", loaded.events);
+        assert_eq!(loaded.skipped, 1);
+        assert!(loaded.events.iter().any(|event| event.contains("Subresource Integrity digest did not match")));
+    }
+
+    #[test]
     fn script_network_loading_enforces_mime_origin_integrity_csp_and_full_reload() {
         let site = Site::new();
         let loaded = site.load("/page", http::FetchMode::FullReload, true);
@@ -3910,7 +3926,8 @@ throw new Error('hidden detail');
                 "/last.js",
                 "/bad.js",
                 "/no-type.js",
-                "/foreign-redirect.js"
+                "/foreign-redirect.js",
+                "/integrity-mismatch.js"
             ]
         );
         assert!(requests
@@ -4773,7 +4790,7 @@ throw new Error('hidden detail');
         let paths: Vec<_> = site.requests.lock().unwrap().iter()
             .map(|r| r.split_whitespace().nth(1).unwrap().to_owned()).collect();
         assert_eq!(paths, ["/cors-page", "/ok.js", "/redirect.js", "/last.js",
-            "/ok.js", "/bad.js", "/foreign-redirect.js"]);
+            "/ok.js", "/bad.js", "/foreign-redirect.js", "/integrity-mismatch.js"]);
         assert!(loaded.events.iter().any(|e| e.contains("CORS-mode")));
         assert!(loaded.events.iter().any(|e| e.contains("Content-Type")));
         assert!(loaded.events.iter().any(|e| e.contains("Subresource Integrity")));
