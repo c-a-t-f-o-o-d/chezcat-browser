@@ -561,8 +561,16 @@ impl Bridge<'_> {
         &mut self, source: u32, destination: u32, data: MessageSnapshot<'_>,
         explicit_origin: Option<&crate::url::HttpUrl>, ports: &mut Vec<u32>,
     ) -> Result<(), String> {
+        if (source != WINDOW || destination != WINDOW) && !ports.is_empty() {
+            return Err("Window messaging requires main-document ownership for native transfers.".into());
+        }
         let (_, _, origin) = self.window_message_endpoint(source)
             .ok_or("Window postMessage requires an active committed sender.")?;
+        if self.window_message_endpoint(destination).is_none() {
+            // Transfer has completed. The captured recipient retired during
+            // author code, so no task or destination resources are published.
+            return Ok(());
+        }
         let origin_bytes = origin.len();
         let work = origin_bytes + explicit_origin.map_or(0, |url| url.host.len());
         self.state.work(work)?;
@@ -572,9 +580,8 @@ impl Bridge<'_> {
         }
         let (_, source_url, source_origin) = self.window_message_endpoint(source)
             .ok_or("Window message sender retired.")?;
-        let Some((document, target_url, _)) = self.window_message_endpoint(destination) else {
-            return Ok(());
-        };
+        let (document, target_url, _) = self.window_message_endpoint(destination)
+            .ok_or("Window message destination retired during native enqueue.")?;
         if !source_url.same_origin(target_url) {
             return Err("Window messaging requires an admitted same-origin destination.".into());
         }

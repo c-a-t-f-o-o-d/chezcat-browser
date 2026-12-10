@@ -145,9 +145,10 @@ function createFrame(){
 }
 var first=createFrame(), survivor=createFrame(), old=first.contentWindow;
 var child=survivor.contentWindow, trace='', origin=location.origin;
-var buffer=new ArrayBuffer(3);
-try{child.postMessage(buffer,'*',[buffer]);throw 'missing transfer refusal';}
-catch(error){if(error.name!=='DataCloneError'||buffer.byteLength!==3)throw error;}
+var channel=new MessageChannel();
+try{child.postMessage(channel.port1,'*',[channel.port1]);throw 'missing native transfer refusal';}
+catch(error){if(error.name!=='DataCloneError')throw error;}
+channel.port1.postMessage('still attached');
 old.addEventListener('message',function(){throw 'delivered to detached document';});
 old.postMessage('doomed',origin);
 document.body.removeChild(first);
@@ -180,6 +181,55 @@ queueMicrotask(function(){trace+='initial;';});
 if(trace!=='')throw 'synchronous delivery';
 </script></body></html>"#;
     assert_window_event_report(body, "Blank Window messages delivered");
+}
+
+#[test]
+fn blank_window_post_message_transfers_fixed_buffers_into_both_realms() {
+    let body = r#"<!doctype html><html><body><script>
+function makeFrame(){
+    var frame=document.createElement('iframe');
+    frame.hidden=true;
+    document.body.appendChild(frame);
+    return frame;
+}
+var frame=makeFrame(), child=frame.contentWindow, old=makeFrame();
+var stale=old.contentWindow, trace='';
+var mismatch=new ArrayBuffer(1);
+child.postMessage(mismatch,'https://other.example',[mismatch]);
+if(mismatch.byteLength!==0)throw 'origin mismatch kept sender backing';
+var dropped=new ArrayBuffer(1);
+stale.addEventListener('message',function(){throw 'delivered to retired document';});
+stale.postMessage({get remove(){
+    document.body.removeChild(old);
+    document.body.appendChild(old);
+    return dropped;
+}},'*',[dropped]);
+if(dropped.byteLength!==0||old.contentWindow===stale)throw 'retired transfer was not committed';
+old.contentWindow.addEventListener('message',function(){throw 'delivered to replacement';});
+var fixed=new ArrayBuffer(4), view=new Uint8Array(fixed);
+view[1]=9;
+var duplicate=new ArrayBuffer(1);
+try{child.postMessage(duplicate,'*',[duplicate,duplicate]);throw 'missing duplicate refusal';}
+catch(e){if(e.name!=='DataCloneError'||duplicate.byteLength!==1)throw e;}
+child.Function('record','window.onmessage=function(e){'+
+    'var p=e.data;if(e.source!==parent||!e.isTrusted||e.origin!==window.origin||'+
+    '!(p.buffer instanceof ArrayBuffer)||!(p.view instanceof Uint8Array)||'+
+    'p.view.buffer!==p.buffer||p.alias!==p.buffer||p.view[1]!==9)throw "bad child transfer";'+
+    'p.view[2]=7;parent.postMessage(p.buffer,{transfer:[p.buffer]});'+
+    'if(p.buffer.byteLength!==0||p.view.byteLength!==0)throw "child sender stayed attached";'+
+    'Promise.resolve().then(function(){record("checkpoint");});'+
+'};')(function(value){trace+=value;});
+window.onmessage=function(e){
+    var buffer=e.data, received=new Uint8Array(buffer);
+    if(e.source!==child||!e.isTrusted||!(buffer instanceof ArrayBuffer)||
+       buffer===fixed||received.length!==4||received[1]!==9||received[2]!==7||
+       trace!=='checkpoint')throw 'bad parent transfer';
+    document.title='Blank Window buffers transferred';
+};
+child.postMessage({buffer:fixed,alias:fixed,view:view},'/',[fixed]);
+if(fixed.byteLength!==0||view.byteLength!==0||trace!=='')throw 'initial transfer was not synchronous';
+</script></body></html>"#;
+    assert_window_event_report(body, "Blank Window buffers transferred");
 }
 
 #[test]
