@@ -5,6 +5,8 @@ use super::*;
 #[derive(Clone, Copy)]
 pub(super) struct Data { values: [f64; 4], mutable: bool }
 impl Data {
+    pub(super) fn snapshot(self) -> ([f64; 4], bool) { (self.values, self.mutable) }
+
     fn get(self, index: usize) -> f64 {
         if index < 4 { return self.values[index]; }
         let (a, b, maximum) = match index {

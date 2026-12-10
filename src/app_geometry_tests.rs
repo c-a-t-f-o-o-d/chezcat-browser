@@ -102,6 +102,46 @@ document.title='renderer-domrect-ok';
 }
 
 #[test]
+fn history_state_native_rectangles_restore_brands_and_coordinates() {
+    let fixture = Fixture::new();
+    let mut app = fixture.open(r#"<!doctype html><style>#box{width:53px;height:21px}</style>
+<div id="box"></div><script>
+var rect=document.getElementById('box').getBoundingClientRect(), savedX=rect.x;
+var readonly=new DOMRectReadOnly(-0,NaN,-Infinity,-8);
+Object.defineProperty(rect,'width',{get:function(){throw 'author width';},enumerable:true});
+Object.defineProperty(readonly,'height',{get:function(){throw 'author height';},enumerable:true});
+var mutableProto=DOMRect.prototype, readonlyProto=DOMRectReadOnly.prototype;
+history.pushState({rect:rect,alias:rect,readonly:readonly},'','#geometry');
+rect.x=999;
+DOMRect=function(){throw 'author constructor';};
+DOMRectReadOnly=function(){throw 'author constructor';};
+function checkRectState(state) {
+    var restored=state.rect, fixed=state.readonly;
+    if(restored!==state.alias||restored===rect||Object.getPrototypeOf(restored)!==mutableProto||
+       restored.width!==53||restored.height!==21||restored.x!==savedX)throw 'mutable rectangle snapshot';
+    if(fixed===readonly||Object.getPrototypeOf(fixed)!==readonlyProto||
+       !Object.is(fixed.x,-0)||!isNaN(fixed.y)||fixed.width!==-Infinity||
+       fixed.height!==-8||fixed.left!==-Infinity||fixed.right!==0)throw 'readonly coordinate slots';
+    restored.x=1001;
+    if(state.alias.x!==1001||rect.x!==999)throw 'rectangle snapshot isolation';
+}
+var original=history.state;
+checkRectState(original);
+history.pushState(null,'','#next');
+window.addEventListener('popstate',function(event){
+    if(!event.isTrusted||event.state!==history.state||event.state===original)throw 'unexpected traversal state';
+    checkRectState(event.state);
+    document.title='History geometry restored';
+});
+</script>"#);
+    let epoch = app.script_epoch;
+    app.history_move(-1);
+    assert_eq!(app.scripting.as_ref().unwrap().error_count(), 0, "{}", report(&app));
+    assert_eq!(app.document.title, "History geometry restored");
+    assert_eq!(app.script_epoch, epoch);
+}
+
+#[test]
 fn domrect_scroll_zoom_and_alternate_view_use_the_underlying_rendered_page() {
     let fixture = Fixture::new();
     let mut app = fixture.open(r#"<html><head><style>body{margin:0}#box{width:101px;height:31px;border:1px solid black}#fixed{position:fixed;left:1px;top:7px;width:9px;height:11px}</style></head><body><div id=box></div><div id=fixed></div><div style='height:2000px'></div><script>

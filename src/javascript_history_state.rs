@@ -84,6 +84,38 @@ mod tests {
     }
 
     #[test]
+    fn history_rect_reconstruction_refuses_without_rolling_back_lazy_roots() {
+        let mut source = Runtime::for_capacity_test();
+        let mut host = NoHost;
+        let Value::Object(root) = source.execute(
+            "[new DOMRect(1, 2, 3, 4), new DOMRectReadOnly(5, 6, 7, 8)]",
+            &mut host,
+        ).unwrap() else { panic!() };
+        let graph = source.serialize_history_graph(root, source.limits.heap.retained_values, &mut host).unwrap();
+
+        let mut initialized = Runtime::for_capacity_test();
+        initialized.ensure_global_intrinsics("DOMRect").unwrap();
+        let before = (initialized.objects.len(), initialized.properties, initialized.value_bytes);
+        let mut runtime = Runtime::for_capacity_test();
+        assert!(runtime.objects.len() < before.0);
+        let limit = runtime.limits.heap.objects;
+        runtime.limits.heap.objects = before.0 + 2;
+        let fault = runtime.history_graph_value(&graph, &mut host).unwrap_err();
+        assert!(fault.message.contains("Object identity limit"), "{}", fault.message);
+        assert_eq!((runtime.objects.len(), runtime.properties, runtime.value_bytes), before);
+        assert!(runtime.history_graph_cache.is_none());
+
+        runtime.limits.heap.objects = limit;
+        runtime.begin_job();
+        let restored = runtime.history_graph_value(&graph, &mut host).unwrap();
+        runtime.define_global("restored", restored).unwrap();
+        runtime.execute(
+            "if(Object.getPrototypeOf(restored[0])!==DOMRect.prototype||restored[0].width!==3||Object.getPrototypeOf(restored[1])!==DOMRectReadOnly.prototype||restored[1].width!==7)throw 'restored geometry';",
+            &mut host,
+        ).unwrap();
+    }
+
+    #[test]
     fn history_binary_reconstruction_refusal_releases_buffer_and_can_retry() {
         let mut runtime = Runtime::for_test();
         let mut host = NoHost;
@@ -271,6 +303,9 @@ impl Runtime {
         if graph.nodes.iter().any(|node| matches!(node.kind, StateNodeKind::DomException(_))) {
             self.ensure_global_intrinsics("DOMException")?;
         }
+        if graph.nodes.iter().any(|node| matches!(node.kind, StateNodeKind::DomRect { .. })) {
+            self.ensure_global_intrinsics("DOMRect")?;
+        }
         if graph.nodes.iter().any(|node| matches!(node.kind, StateNodeKind::ImageData { .. })) {
             self.ensure_global_intrinsics("ImageData")?;
         }
@@ -293,7 +328,7 @@ impl Runtime {
         let object = self.object(id)?;
         if object.proxy.is_some() || object.arguments.is_some() || object.window_named_properties
             || object.url.is_some() || object.headers.is_some()
-            || object.response.is_some() || object.rect.is_some()
+            || object.response.is_some()
             || object.promise.is_some()
             || object.iterator.is_some() || object.generator.is_some()
             || object.text.is_some()
@@ -313,6 +348,14 @@ impl Runtime {
             StateNodeKind::RegExp(Box::new(matcher.clone()))
         } else if self.object(id)?.dom_exception.is_some() {
             self.history_dom_exception_kind(encoder, id)?
+        } else if let Some(rect) = self.object(id)?.rect {
+            // Charge the boxed coordinate payload only to rectangle nodes.
+            let bytes = size_of::<[f64; 4]>();
+            encoder.charge(bytes)?;
+            self.charge_history_graph_scratch(bytes)?;
+            self.work(bytes)?;
+            let (coordinates, mutable) = rect.snapshot();
+            StateNodeKind::DomRect { coordinates: Box::new(coordinates), mutable }
         } else if self.object(id)?.error_data {
             self.history_error_kind(encoder, id, host)?
         } else if self.object(id)?.binary.is_some() {
@@ -668,6 +711,7 @@ impl Runtime {
                     Value::Object(self.new_data_view(backing, *offset, *length)?)
                 }
                 StateNodeKind::DomException(data) => self.restore_dom_exception(&data.name, &data.message)?,
+                StateNodeKind::DomRect { coordinates, mutable } => self.new_rect_value(**coordinates, *mutable)?,
                 StateNodeKind::ImageData { view, width, height } => {
                     let data = *objects.get(*view).ok_or_else(|| Fault::new("Missing History ImageData view."))?;
                     self.image_data_record(*width, *height, data)?
