@@ -122,7 +122,8 @@ impl App {
         self.native_page.worker.as_ref().is_some_and(|worker| worker.busy())
             || self.waiting_for_native_history()
             || self.native_page.pending_command.is_some() || self.native_page.finish || self.native_page.requests
-            || self.native_page.script_history.is_some() || self.native_page.scripts.is_some() || self.native_resources_pending() || self.native_input_pending()
+            || self.native_page.script_history.is_some() || self.native_page.scripts.is_some()
+            || self.native_resources_block_loader() || self.native_input_pending()
             || self.native_page.present
             || !self.native_page.stopped && (self.initial_fragment_pending() || self.native_fragment_focus_pending())
             || self.scripts_enabled && self.document.scripting_enabled && !self.native_page.stopped

@@ -131,6 +131,35 @@ impl App {
         self.native_resources.active.is_some() || self.native_resources.prepared.is_some() || !self.native_resources.queued.is_empty()
     }
 
+    fn native_resource_delivery_paused(&self) -> bool {
+        self.beforeunload.is_some() || self.resubmission.is_some()
+            || self.pending.as_ref().is_some_and(|pending| !pending.committed)
+    }
+
+    pub(super) fn native_resources_block_loader(&self) -> bool {
+        // An issued command can finish, but parking unsent source work must
+        // not prevent the provisional loader from reporting its outcome.
+        self.native_resources.active.is_some()
+            || self.native_page.resources_may_dispatch() && !self.native_resource_delivery_paused()
+                && self.native_resources_pending()
+    }
+
+    pub(super) fn native_resource_delivery_ready(&self) -> bool {
+        self.native_page.resources_may_dispatch() && !self.native_navigation_pending()
+            && !self.native_resource_delivery_paused() && self.native_resources.active.is_none()
+            && self.native_resources_pending()
+    }
+
+    pub(super) fn retire_unsent_author_resources(&mut self) {
+        // Initial parser resources are still needed in script-disabled pages.
+        if self.native_resources.prepared.as_ref().is_some_and(|(_, command)| {
+            !matches!(command.as_ref(), ResourceCommand::Initial(..))
+        }) {
+            self.native_resources.prepared = None;
+        }
+        self.native_resources.queued.retain(|(_, delivery)| matches!(delivery, Delivery::Initial(..)));
+    }
+
     pub(super) fn retire_native_resources(&mut self) { self.native_resources = Broker::default(); }
 
     pub(super) fn resume_native_resources(&mut self, source: Origin, restored: Origin) {
@@ -159,7 +188,9 @@ impl App {
         // A successful committed resume rebinds unsent deliveries only when its
         // exact acknowledgement arrives. Do not discard the old owner's queue
         // merely because the reserved successor generation already exists.
-        if !self.native_page.resources_may_dispatch() { return false; }
+        if !self.native_page.resources_may_dispatch() || self.native_resource_delivery_paused() {
+            return false;
+        }
         if self.native_resources.active.is_some() { return false; }
         let (origin, command) = if let Some(ready) = self.native_resources.prepared.take() { ready } else {
             let Some((origin, delivery)) = self.native_resources.queued.pop_front() else { return false };
