@@ -1599,7 +1599,7 @@ fn load_critical_resources(
         let mut trace_attempted = false;
         let mut result = (|| -> Result<String, String> {
             let script_limit = capacity.source_bytes.min(capacity.retained_source.saturating_sub(script_bytes));
-            let integrity = if kind == "SCRIPT" && reference.is_some() {
+            let integrity = if reference.is_some() {
                 crate::subresource_integrity::declaration(loaded.document.attr(node, "integrity"))
             } else {
                 None
@@ -1656,10 +1656,8 @@ fn load_critical_resources(
                 }) {
                     return Err("Alternate stylesheets are not enabled.".to_owned());
                 }
-                if loaded.document.attr(node, "integrity")
-                    .is_some_and(|value| !value.trim().is_empty())
-                {
-                    return Err("Subresource Integrity is not implemented; the declared-integrity stylesheet was not fetched.".to_owned());
+                if integrity.is_some() && loaded.location.url.is_none() {
+                    return Err(crate::subresource_integrity::INELIGIBLE.to_owned());
                 }
                 if css_usage.bytes >= stylesheet_limits.document_bytes {
                     return Err("Stylesheet document byte allowance is full.".to_owned());
@@ -1708,7 +1706,9 @@ fn load_critical_resources(
                 }
             }
             let css_environment = stylesheet_encoding::environment(&loaded.document, node);
-            let key = (kind == "CSS")
+            // The parser cache contains decoded CSS rather than response bytes.
+            // An integrity declaration requires verification for this element.
+            let key = (kind == "CSS" && integrity.is_none())
                 .then(|| ResourceKey::new(kind, &resolved))
                 .flatten()
                 .map(|key| (key, same_origin_only, csp::nonce(&loaded.document, node).map(str::to_owned), css_environment.name()));
@@ -1794,14 +1794,14 @@ fn load_critical_resources(
                         loaded.csp.allows_external_style(node, nonce, &target)
                     }
                 };
-                let (response, muted_errors) = if kind == "SCRIPT" {
+                let (response, muted_errors, integrity_eligible) = if kind == "SCRIPT" {
                     parser_script_failure = Some(html::ParserScriptFailureDelivery::Acquisition {
                         before_source: loaded.scripts.len(),
                     });
                     let wire_limit = limit.min(remaining);
                     let fetched = pool.fetch_classic_script(url, wire_limit, wire_limit,
                         origin, mode, same_origin_only, &guard)?;
-                    (fetched.response, Some(fetched.muted_errors))
+                    (fetched.response, Some(fetched.muted_errors), !fetched.muted_errors)
                 } else {
                     let fetched = match pool.fetch_stylesheet(url, limit.min(remaining), origin, mode, same_origin_only, &guard) {
                         Ok(fetched) => {
@@ -1816,7 +1816,7 @@ fn load_critical_resources(
                         }
                     };
                     stylesheet_hops = fetched.hops;
-                    (fetched.response, None)
+                    (fetched.response, None, !fetched.cross_origin)
                 };
                 if kind == "SCRIPT" { stats.network_bytes += response.body.len(); }
                 let final_location = Location {
@@ -1858,7 +1858,7 @@ fn load_critical_resources(
                 }
                 if let Some(metadata) = integrity {
                     crate::subresource_integrity::verify(
-                        metadata, muted_errors == Some(false), &response.body, &|| check_cancel(cancel),
+                        metadata, integrity_eligible, &response.body, &|| check_cancel(cancel),
                     )?;
                 }
                 (response.body, encoding, final_location, muted_errors)
@@ -3685,6 +3685,10 @@ mod tests {
                         "/font-blocked" => { extra="Content-Security-Policy: default-src 'self'; font-src 'none'\r\n".into(); "<link rel=stylesheet href=/font-redirect.css><p style='font-family:Page'>AV</p>".into() },
                         "/font-redirect.css" => { status=302; extra="Location: /assets/font.css\r\n".into(); String::new() },
                         "/assets/font.css" => { mime="text/css"; format!("@font-face{{font-family:Page;src:url(page-font.ttf) format(truetype)}}@font-face{{font-family:Other;src:url(http://localhost:{port}/must-not-fetch.ttf)}}") },
+                        "/stylesheet-integrity-page" => "<link id=plain rel=stylesheet href=/shared-integrity.css><link id=bad rel=stylesheet href=/shared-integrity.css integrity=sha256-wrong><link id=verified rel=stylesheet href=/shared-integrity.css integrity=sha256-nKaPGM82p6/kuikFzn96JE8H4kt1VAaQoNZP9qq0q/I=><link id=opaque rel=stylesheet href=/integrity-origin-exit.css integrity=sha256-nKaPGM82p6/kuikFzn96JE8H4kt1VAaQoNZP9qq0q/I=>".into(),
+                        "/shared-integrity.css" => { mime="text/css"; "#target{width:137px}".into() },
+                        "/integrity-origin-exit.css" => { status=302; extra=format!("Location: http://localhost:{port}/integrity-origin-return.css\r\n"); String::new() },
+                        "/integrity-origin-return.css" => { status=302; extra=format!("Location: http://127.0.0.1:{port}/shared-integrity.css\r\n"); String::new() },
                         "/cors-page" => format!("<script crossorigin=anonymous src=/ok.js></script><script crossorigin=use-credentials src=/redirect.js></script><script crossorigin=invalid src=/ok.js></script><script crossorigin src=/bad.js></script><script crossorigin src='http://localhost:{port}/unfetched.js'></script><script crossorigin src=/foreign-redirect.js></script><script crossorigin integrity=sha256-wrong src=/integrity-mismatch.js></script><script type=text/rms src=/unfetched.js></script>"),
                         "/cors-blocked" => { extra="Content-Security-Policy: script-src 'none'\r\n".into(); "<script crossorigin src=/ok.js></script>".into() },
                         "/classic-exception-page" => r#"
@@ -3889,6 +3893,24 @@ throw new Error('hidden detail');
         assert!(loaded.events.iter().any(|event|event.contains("Content-Type")),"{:?}",loaded.events);
         assert!(loaded.events.iter().any(|event|event.contains("Cross-Origin-Resource-Policy")),"{:?}",loaded.events);
         assert!(loaded.events.iter().any(|event|event.contains("Page resource download budget is full")),"{:?}",loaded.events);
+    }
+
+    #[test]
+    fn stylesheet_integrity_does_not_reuse_unverified_css_or_accept_a_tainted_redirect() {
+        let site = Site::new();
+        let loaded = site.load("/stylesheet-integrity-page", http::FetchMode::FullReload, true);
+        let node = |id| (0..loaded.document.nodes.len())
+            .find(|&node| loaded.document.attr(node, "id") == Some(id)).unwrap();
+        assert_eq!(loaded.styles[&node("plain")], "#target{width:137px}");
+        assert_eq!(loaded.styles[&node("verified")], "#target{width:137px}");
+        for id in ["bad", "opaque"] {
+            assert!(!loaded.styles.contains_key(&node(id)));
+            assert!(!loaded.style_bases.contains_key(&node(id)));
+        }
+        assert!(loaded.events.iter().any(|event| event.contains("Subresource Integrity digest did not match")));
+        assert!(loaded.events.iter().any(|event| event.contains("Subresource Integrity requires an eligible response.")));
+        let requests = site.requests.lock().unwrap();
+        assert!(requests.iter().any(|request| request.starts_with("GET /integrity-origin-return.css ")));
     }
 
     #[test]

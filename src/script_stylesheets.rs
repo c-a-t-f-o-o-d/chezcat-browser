@@ -29,6 +29,7 @@ pub struct StylesheetRequest {
     pub target: crate::navigation::Location,
     pub origin: crate::navigation::Location,
     pub nonce: Option<String>,
+    pub(crate) integrity: Option<String>,
     pub policy: Arc<crate::csp::PolicySet>,
     pub error: Option<String>,
     pub storage_limit: usize,
@@ -510,13 +511,6 @@ impl Bridge<'_> {
             .unwrap_or_else(crate::navigation::Location::home);
         let same_origin_only = key.crossorigin.is_some();
         let prepare = (|| {
-            if key
-                .integrity
-                .as_ref()
-                .is_some_and(|value| !value.trim().is_empty())
-            {
-                return Err("Subresource Integrity is not implemented; the declared-integrity stylesheet was not fetched.".to_owned());
-            }
             let target = crate::navigation::resolve(
                 &key.href,
                 self.state.dynamic.base.as_ref().unwrap_or(&origin),
@@ -546,9 +540,13 @@ impl Bridge<'_> {
                 policy
             }
         };
+        let integrity = key.integrity.filter(|value| {
+            error.is_none() && crate::subresource_integrity::declaration(Some(value)).is_some()
+        });
         let bytes = std::mem::size_of::<StylesheetRequest>()
             .saturating_add(target.payload_bytes()).saturating_add(origin.payload_bytes())
             .saturating_add(key.nonce.as_ref().map_or(0, String::capacity))
+            .saturating_add(integrity.as_ref().map_or(0, String::capacity))
             .saturating_add(error.as_ref().map_or(0, String::capacity));
         let storage_limit = self.state.limits.host.retained_bytes;
         let in_flight = self.state.stylesheets.in_flight.checked_add(1)
@@ -569,6 +567,7 @@ impl Bridge<'_> {
             target,
             origin,
             nonce: key.nonce,
+            integrity,
             policy,
             error,
             storage_limit,
