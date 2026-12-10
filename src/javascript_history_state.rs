@@ -22,6 +22,43 @@ mod tests {
     }
 
     #[test]
+    fn queued_graph_event_admission_refusal_rolls_back_the_unpublished_clone() {
+        let mut runtime = Runtime::for_test();
+        let mut host = NoHost;
+        let Value::Object(root) = runtime.execute("({ item: [42] })", &mut host).unwrap() else { panic!() };
+        let graph = runtime.serialize_history_graph(root, runtime.limits.heap.retained_values, &mut host).unwrap();
+        let before = (runtime.objects.len(), runtime.properties, runtime.value_bytes);
+        let error = runtime.prepare_queued_clone_graph(&graph, &mut host, |_, _, value| {
+            assert!(matches!(value, Value::Object(id) if *id != root));
+            (Err::<(), _>(Fault::new("Event admission refused.")), false)
+        }).unwrap_err();
+        assert_eq!(error.display(), "JavaScript error: Event admission refused.");
+        assert_eq!((runtime.objects.len(), runtime.properties, runtime.value_bytes), before);
+        assert!(runtime.history_graph_cache.is_none());
+
+        runtime.begin_job();
+        let value = runtime.prepare_queued_clone_graph(&graph, &mut host, |_, _, value| (Ok(value.clone()), true)).unwrap();
+        assert!(matches!(value, Value::Object(id) if id != root));
+    }
+
+    #[test]
+    fn queued_graph_event_admission_refusal_does_not_cancel_microtasks() {
+        let mut runtime = Runtime::for_test();
+        let mut host = NoHost;
+        runtime.execute("Promise.resolve().then(function() { return 42; });", &mut host).unwrap();
+        assert!(runtime.has_queued_microtasks());
+        let error = runtime.invoke_queued_message(
+            QueuedMessageData::Primitive(&Value::Number(1.0)), &mut host,
+            |_, _| Err("Event admission refused.".into()),
+        ).unwrap_err();
+        assert_eq!(error, "Event admission refused.");
+        assert!(!runtime.invocation_failed_fatally());
+        assert!(runtime.has_queued_microtasks());
+        assert!(runtime.microtask_checkpoint(&mut host).unwrap().is_empty());
+        assert!(!runtime.has_queued_microtasks());
+    }
+
+    #[test]
     fn history_graph_refused_reconstruction_and_workspace_recover() {
         let mut runtime = Runtime::for_test();
         let mut host = NoHost;
@@ -311,13 +348,69 @@ impl Runtime {
     fn rebuild_owned_clone_graph(&mut self, graph: &StateGraph, host: &mut dyn Host) -> Result<Value, Fault> {
         self.work(graph.payload_bytes())?;
         self.prepare_history_graph_intrinsics(graph)?;
+        self.clone_reconstruction_transaction(|runtime| {
+            let result = runtime.deserialize_history_graph(graph, host);
+            let keep = result.is_ok();
+            (result, keep)
+        })
+    }
+
+    pub(crate) fn invoke_queued_message<H: Host>(
+        &mut self, data: QueuedMessageData<'_>, host: &mut H,
+        begin: impl FnOnce(&mut H, &Value) -> Result<usize, String>,
+    ) -> Result<(), String> {
+        self.flush_native_microtask_cancellations(host);
+        let mut admitted = false;
+        let deliver = |runtime: &mut Self, host: &mut H, value: &Value| {
+            let token = match begin(host, value) {
+                Ok(token) => token,
+                Err(error) => return (Err(Fault::new(error)), false),
+            };
+            admitted = true;
+            let mut observed = false;
+            let result = runtime.dispatch_event_callbacks(token, host, None, Some((value, &mut observed)));
+            (result, observed)
+        };
+        let result = match data {
+            QueuedMessageData::Primitive(value) => deliver(self, host, value).0,
+            QueuedMessageData::Graph(graph) => self.prepare_queued_clone_graph(graph, host, deliver),
+        };
+        if admitted {
+            self.finish_invocation(result.map(Value::Bool), host).map(|_| ())
+        } else {
+            // The Page owns the checkpoint when no native dispatch started.
+            result.map(|_| ()).map_err(|fault| fault.message)
+        }
+    }
+
+    // A successful dispatch without listeners still rolls back its unexported graph.
+    fn prepare_queued_clone_graph<T, H: Host>(
+        &mut self, graph: &StateGraph, host: &mut H,
+        dispatch: impl FnOnce(&mut Self, &mut H, &Value) -> (Result<T, Fault>, bool),
+    ) -> Result<T, Fault> {
+        if self.active_realm.is_some() {
+            return Err(Fault::new("Window message reconstruction requires the main realm."));
+        }
+        self.work(graph.payload_bytes())?;
+        self.prepare_history_graph_intrinsics(graph)?;
+        self.clone_reconstruction_transaction(|runtime| {
+            match runtime.deserialize_history_graph(graph, host) {
+                Ok(value) => dispatch(runtime, host, &value),
+                Err(fault) => (Err(fault), false),
+            }
+        })
+    }
+
+    fn clone_reconstruction_transaction<T>(
+        &mut self, rebuild: impl FnOnce(&mut Self) -> (Result<T, Fault>, bool),
+    ) -> Result<T, Fault> {
         let checkpoint = (
             self.objects.len(), self.properties, self.value_bytes,
             self.collection_entries, self.retained_regexp, self.retained_binary,
         );
-        let rebuilt = self.deserialize_history_graph(graph, host);
-        if rebuilt.is_err() {
-            // No author or host callbacks can observe these fresh objects.
+        let (rebuilt, keep) = rebuild(self);
+        if !keep {
+            // The caller only rejects reconstruction before any author can observe the fresh graph.
             self.objects.truncate(checkpoint.0);
             self.properties = checkpoint.1;
             self.value_bytes = checkpoint.2;

@@ -4785,7 +4785,10 @@ impl Host for Bridge<'_> {
     fn child_window_document_active(&self, window: u32) -> bool {
         self.child_frame_document_active(window)
     }
-    fn queue_main_window_message(&mut self, data: &Value, target: Option<&crate::url::HttpUrl>) -> Result<(), String> {
+    fn main_window_message_allowance(&self) -> Result<usize, String> {
+        self.window_message_allowance()
+    }
+    fn queue_main_window_message(&mut self, data: crate::javascript::MessageSnapshot<'_>, target: Option<&crate::url::HttpUrl>) -> Result<(), String> {
         self.post_main_window_message(data, target)
     }
 
@@ -7805,6 +7808,9 @@ impl Host for Bridge<'_> {
     }
     fn event_callback_error(&mut self,token:usize,message:&str){self.synthetic_callback_error(token,message);}
     fn finish_event_dispatch(&mut self,token:usize)->bool{self.finish_synthetic_dispatch(token)}
+    fn finish_queued_message_dispatch(&mut self, token: usize, observed: bool) -> Result<bool, String> {
+        self.finish_tracked_window_dispatch(token, observed)
+    }
     fn dictionary_argument(
         &self,
         object: u32,

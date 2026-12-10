@@ -136,6 +136,51 @@ queueMicrotask(function(){trace='initial;';});
 }
 
 #[test]
+fn window_post_message_copies_graph_snapshots_before_delivery() {
+    let body = r#"<!doctype html><html><body><script>
+var buffer=new ArrayBuffer(4),view=new Uint8Array(buffer),item={value:1},trace='',saved;
+var payload={left:item,right:item,buffer:buffer,view:view};
+payload.self=payload;
+var captured=0;
+Object.defineProperty(payload,'copy',{enumerable:true,get:function(){captured++;return item;}});
+window.addEventListener('message',function(e){
+    if(e.data==='finish'){
+        if(trace!=='initial;1;micro;2;micro;'||saved.data.left.value!==1||
+           saved.data.callable()!==1||captured!==4)
+            throw 'mismatch, snapshot, retention or microtask order';
+        document.title='Window message graphs delivered';
+        return;
+    }
+    var graph=e.data;
+    if(!e.isTrusted||e.source!==window||e.origin!==location.origin||e.data!==graph||
+       graph===payload||graph.left===item||graph.left!==graph.right||graph.copy!==graph.left||
+       graph.self!==graph||graph.view.buffer!==graph.buffer||graph.buffer===buffer||
+       graph.view[0]!==graph.left.value||Object.getPrototypeOf(graph)!==Object.prototype)
+        throw 'invalid graph delivery';
+    if(!saved){
+        saved=e;
+        graph.callable=function(){return this.left.value;};
+    }
+    trace+=graph.left.value+';';
+    queueMicrotask(function(){trace+='micro;';});
+});
+view[0]=1;
+postMessage(payload);
+item.value=2;view[0]=2;
+postMessage(payload,'*');
+item.value=3;view[0]=3;
+postMessage(payload,'https://other.example');
+postMessage(payload,{get targetOrigin(){return 'https://other.example/long/path?ignored=1';}});
+if(captured!==4||trace!=='')throw 'not completed at enqueue';
+try{postMessage({bad:function(){}},'*');throw 'missing clone refusal';}
+catch(error){if(error.name!=='DataCloneError')throw error;}
+postMessage('finish','*');
+queueMicrotask(function(){trace='initial;';});
+</script></body></html>"#;
+    assert_window_event_report(body, "Window message graphs delivered");
+}
+
+#[test]
 fn window_structured_clone_rebuilds_supported_graph_and_refuses_transfer() {
     let body = r#"<!doctype html><html><body><script>
 function refuses(operation,name){
