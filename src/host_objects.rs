@@ -231,8 +231,8 @@ impl Runtime {
                         self.define_host_attribute(prototype, window, "onmessageerror", MESSAGE_ERROR, Some(SET_MESSAGE_ERROR))?;
                     } else if name == BROADCAST {
                         self.define_readonly_node_getter(prototype, window, "name", BROADCAST_NAME)?;
-                        self.define_canvas_operation(prototype, window, "postMessage", BROADCAST_POST, 1)?;
-                        self.define_canvas_operation(prototype, window, "close", BROADCAST_CLOSE, 0)?;
+                        self.deferred_host_method(prototype, window, "postMessage", BROADCAST_POST, 1)?;
+                        self.deferred_host_method(prototype, window, "close", BROADCAST_CLOSE, 0)?;
                         self.define_host_attribute(prototype, window, "onmessage", BROADCAST_MESSAGE, Some(BROADCAST_SET_MESSAGE))?;
                         self.define_host_attribute(prototype, window, "onmessageerror", BROADCAST_ERROR, Some(BROADCAST_SET_ERROR))?;
                     } else {
