@@ -3,10 +3,6 @@ use super::*;
 
 #[test]
 fn promise_reaction_without_handler_does_not_report_to_either_window() {
-    use std::io::{Read, Write};
-    use std::net::TcpListener;
-    use std::time::{Duration, Instant};
-
     let body = r#"<!doctype html><html><body><script>
 var frame=document.createElement('iframe');
 frame.hidden=true;
@@ -32,6 +28,48 @@ queueMicrotask(function(){
     },0);
 });
 </script></body></html>"#;
+    assert_promise_job_window_report(body, "Realm-less Promise jobs completed");
+}
+
+#[test]
+fn designated_main_promise_reactions_report_abrupt_capabilities_in_checkpoint_order() {
+    let body = r#"<!doctype html><html><body><script>
+var trace='',errors=[],rejections=0,details=true;
+var resolveFailure=new Error('resolve capability'),rejectFailure=new Error('reject capability');
+window.addEventListener('error',function(e){
+    details=details&&e instanceof ErrorEvent&&e.isTrusted&&e.cancelable&&e.target===window;
+    errors.push(e.error);
+    trace+='error;';
+    e.preventDefault();
+});
+window.addEventListener('unhandledrejection',function(e){rejections++;e.preventDefault();});
+function Species(executor){
+    executor(function(value){trace+='resolve;';throw resolveFailure;},
+             function(reason){trace+='reject;';throw rejectFailure;});
+}
+var fulfilled=Promise.resolve(1),rejected=Promise.reject(2);
+fulfilled.constructor=rejected.constructor={[Symbol.species]:Species};
+queueMicrotask(function(){trace+='first;';});
+fulfilled.then(function(value){trace+='fulfilled;';return value;});
+rejected.then(undefined,function(reason){trace+='rejected;';throw reason;});
+if(errors.length||trace!=='')throw 'synchronous reaction report';
+queueMicrotask(function(){
+    if(trace!=='first;fulfilled;resolve;error;rejected;reject;error;'||!details||errors.length!==2
+       ||errors[0]!==resolveFailure||errors[1]!==rejectFailure)throw 'main reaction event or ordering';
+    setTimeout(function(){
+        if(rejections!==0||errors.length!==2)throw 'duplicate report or synthetic rejection';
+        document.title='Main Promise reaction errors reported';
+    },0);
+});
+</script></body></html>"#;
+    assert_promise_job_window_report(body, "Main Promise reaction errors reported");
+}
+
+fn assert_promise_job_window_report(body: &'static str, title: &str) {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::time::{Duration, Instant};
+
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let url = format!("http://{}/", listener.local_addr().unwrap());
@@ -61,13 +99,13 @@ queueMicrotask(function(){
     server.join().unwrap();
     assert!(!app.failed && !app.is_loading(), "{}", app.status);
     let deadline = Instant::now() + Duration::from_secs(2);
-    while app.document.title != "Realm-less Promise jobs completed" && Instant::now() < deadline {
+    while app.document.title != title && Instant::now() < deadline {
         app.poll_script_timer();
         std::thread::sleep(Duration::from_millis(2));
     }
     let scripting = app.scripting.as_ref().unwrap();
     assert_eq!(scripting.error_count(), 0, "{}", scripting.report());
-    assert_eq!(app.document.title, "Realm-less Promise jobs completed");
+    assert_eq!(app.document.title, title);
 }
 
 #[test]

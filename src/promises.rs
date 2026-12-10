@@ -1747,6 +1747,7 @@ impl Runtime {
         // handler runs; permanent Promise roots alone do not cover these Values.
         let marker = self.transient_marker();
         let ticket = match &job { Job::Host(ticket) => Some(*ticket), _ => None };
+        let report_reaction = matches!(realm, JobRealm::Designated(None)) && matches!(&job, Job::Reaction { .. });
         let mut retained = job.payload_bytes();
         let result = (|| {
             use super::function_reachability::Edge;
@@ -1796,7 +1797,25 @@ impl Runtime {
         if result.is_err() {
             if let Some(ticket) = ticket { host.cancel_native_microtask(ticket); }
         }
-        result
+        if report_reaction {
+            // The reaction's execution and reservations have ended before
+            // the report runs author listeners in the designated main Window.
+            result.or_else(|fault| self.finish_main_microtask_exception(fault, host))
+        } else {
+            result
+        }
+    }
+
+    fn finish_main_microtask_exception(&mut self, fault: Fault, host: &mut dyn Host) -> Result<(), Fault> {
+        let visibility = fault.classic_visibility.unwrap_or(ClassicErrorVisibility::DiagnosticOnly);
+        let visibility = self.active_classic_source.map_or(visibility, |source| visibility.restrict(source));
+        if fault.exception.is_none() || self.active_realm.is_some() || self.browser_global.is_none()
+            || visibility == ClassicErrorVisibility::DiagnosticOnly
+            || self.report_classic_exception(&fault, visibility, host)?
+        {
+            return Err(fault);
+        }
+        Ok(())
     }
 
     fn run_promise_job_registered(&mut self, job: Job, host: &mut dyn Host) -> Result<(), Fault> {
@@ -1808,13 +1827,7 @@ impl Runtime {
             Job::Await { frame, value, rejection } => self.resume_await_body(frame, value, rejection, host)?,
             Job::Callback(function) => {
                 if let Err(fault) = self.call_value(Value::Function(function), &[], Value::Undefined, host) {
-                    let visibility = fault.classic_visibility.unwrap_or(ClassicErrorVisibility::DiagnosticOnly);
-                    if self.active_realm.is_some() || self.browser_global.is_none()
-                        || visibility == ClassicErrorVisibility::DiagnosticOnly
-                        || self.report_classic_exception(&fault, visibility, host)?
-                    {
-                        return Err(fault);
-                    }
+                    self.finish_main_microtask_exception(fault, host)?;
                 }
             }
             Job::Thenable {
