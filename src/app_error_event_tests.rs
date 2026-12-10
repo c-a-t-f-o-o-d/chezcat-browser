@@ -111,7 +111,7 @@ window.postMessage('mismatch','https://other.example');
 window.postMessage('three','*',[]);
 refuses(function(){postMessage('invalid','.');},'SyntaxError');
 refuses(function(){postMessage(function(){},'*');},'DataCloneError');
-refuses(function(){postMessage('nonempty','*',[{}]);},'NotSupportedError');
+refuses(function(){postMessage('nonempty','*',[{}]);},'DataCloneError');
 var transferTrace='';
 var primitiveTransfer={
     [Symbol.iterator]:function(){
@@ -696,4 +696,57 @@ document.getElementById('run').onclick=function(e){if(!e.isTrusted)throw 'real n
     assert!((100..140).any(|y| (20..420).any(|x| canvas.pixels
         [(app.content_top() + y - app.scroll) as usize * canvas.width + x as usize]
         == 0x123456)));
+}
+
+
+#[test]
+fn window_and_port_transfer_fixed_buffers() {
+    let body = r#"<html><head><title>waiting</title></head><body><script>
+var channel=new MessageChannel(), trace='', delivered=0, appPassed=false;
+function fail(message){document.title='Failed: '+message;throw message;}
+function buffer(n){var b=new ArrayBuffer(4);new Uint8Array(b)[0]=n;return b;}
+function refuse(routine,name){try{routine();}catch(e){if(e.name===name)return;fail(e.name);}
+fail('expected '+name);}
+function graph(b){var v=new Uint8Array(b);return {b:b,v:v,again:v};}
+function check(e,n){
+ if(!e.isTrusted||e.ports.length!==0||e.data.v!==e.data.again||
+    e.data.v.buffer!==e.data.b||e.data.v[0]!==n)fail('delivery '+n);
+ delivered++;
+ if(delivered===4&&appPassed)document.title='Queued fixed buffers delivered';
+}
+window.onmessage=function(e){
+ if(trace!=='microtask')fail('task order');
+ if(e.data===9)fail('mismatched origin delivered');
+ check(e,delivered===0?11:22);
+};
+channel.port2.onmessage=function(e){check(e,delivered===2?33:44);};
+var a=buffer(1), value=graph(a), options={
+ get transfer(){trace+='a';return [a];},
+ get targetOrigin(){trace+='b';return '*';}
+};
+Object.defineProperty(value,'edit',{enumerable:true,get:function(){
+ trace+='c';new Uint8Array(a)[0]=11;return true;
+}});
+postMessage(value,options);
+if(!a.detached||trace!=='abc')fail('Window conversion or detachment');
+var b=buffer(22), c=buffer(33), d=buffer(44);
+postMessage(graph(b),'*',[b]);
+channel.port1.postMessage(graph(c),{transfer:[c]});
+channel.port1.postMessage(graph(d),[d]);
+if(!b.detached||!c.detached||!d.detached)fail('sender still attached');
+var other=buffer(9), e=buffer(5);
+postMessage(9,'https://other.invalid',[other]);
+if(!other.detached)fail('origin detachment');
+refuse(function(){postMessage(0,'*',[e,e]);},'DataCloneError');
+refuse(function(){channel.port1.postMessage(0,[e,{}]);},'DataCloneError');
+if(e.detached)fail('invalid list detached entry');
+refuse(function(){channel.port1.postMessage(0,[e,a]);},'DataCloneError');
+if(!e.detached)fail('earlier detach rolled back');
+var closing=new MessageChannel(), last=buffer(6);
+closing.port1.postMessage(graph(last),[last]);
+closing.port2.close();
+if(!last.detached)fail('closed sender');
+Promise.resolve().then(function(){trace='microtask';appPassed=true;});
+</script></body></html>"#;
+    assert_window_event_report(body, "Queued fixed buffers delivered");
 }

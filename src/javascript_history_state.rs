@@ -372,9 +372,15 @@ impl Runtime {
     fn structured_clone_fixed_buffers(
         &mut self, window: u32, value: &Value, transfer: Value, host: &mut dyn Host,
     ) -> Result<Value, Fault> {
+        self.with_transfer_workspace(|runtime| runtime.structured_clone_fixed_buffers_inner(window, value, transfer, host))
+    }
+
+    pub(super) fn with_transfer_workspace<T>(
+        &mut self, operation: impl FnOnce(&mut Self) -> Result<T, Fault>,
+    ) -> Result<T, Fault> {
         let scratch = self.history_graph_scratch_bytes;
         let roots = self.root_marker();
-        let result = self.structured_clone_fixed_buffers_inner(window, value, transfer, host);
+        let result = operation(self);
         self.restore_root_marker(roots);
         self.history_graph_scratch_bytes = scratch;
         result
@@ -384,17 +390,7 @@ impl Runtime {
         &mut self, window: u32, value: &Value, transfer: Value, host: &mut dyn Host,
     ) -> Result<Value, Fault> {
         let entries = self.collect_structured_transfer(transfer, host)?;
-        let mut indices = HashMap::new();
-        indices.try_reserve(entries.len()).map_err(|_| Fault::new("Could not reserve transfer identities."))?;
-        self.charge_history_graph_scratch(indices.capacity().saturating_mul(size_of::<(usize, usize)>() + 1))?;
-        for (index, entry) in entries.iter().enumerate() {
-            let Value::Object(id) = entry else { return Err(self.history_clone_error()?); };
-            if !matches!(self.object(*id)?.binary, Some(BinaryData::Buffer(_)))
-                || indices.insert(*id, index).is_some()
-            {
-                return Err(self.history_clone_error()?);
-            }
-        }
+        let indices = self.structured_transfer_indices(&entries, None)?;
         let graph = match value {
             Value::Object(root) => {
                 Some(self.serialize_graph_with_transfers(*root, self.limits.heap.retained_values, &indices, host)?)
@@ -416,6 +412,24 @@ impl Runtime {
     fn commit_structured_buffers(
         &mut self, value: &Value, graph: Option<&StateGraph>, entries: Vec<Value>, host: &mut dyn Host,
     ) -> Result<Value, Fault> {
+        self.with_staged_buffer_transfers(entries, true, host, |runtime, moved, host| {
+            runtime.ensure_global_intrinsics("ArrayBuffer")?;
+            if let Some(graph) = graph {
+                runtime.work(graph.payload_bytes())?;
+                runtime.prepare_history_graph_intrinsics(graph)?;
+            }
+            runtime.clone_reconstruction_transaction(|runtime| {
+                let result = runtime.receive_structured_buffers(value, graph, moved, host);
+                let keep = result.is_ok();
+                (result, keep)
+            })
+        })
+    }
+
+    fn with_staged_buffer_transfers<T>(
+        &mut self, entries: Vec<Value>, keep_runtime_charge: bool, host: &mut dyn Host,
+        destination: impl FnOnce(&mut Self, Vec<Vec<u8>>, &mut dyn Host) -> Result<T, Fault>,
+    ) -> Result<T, Fault> {
         let mut capacity = 0;
         let result = (|| {
             let mut moved = Vec::new();
@@ -434,26 +448,42 @@ impl Runtime {
                 capacity += bytes.capacity();
                 moved.push(bytes);
             }
-            self.ensure_global_intrinsics("ArrayBuffer")?;
-            if let Some(graph) = graph {
-                self.work(graph.payload_bytes())?;
-                self.prepare_history_graph_intrinsics(graph)?;
-            }
-            self.clone_reconstruction_transaction(|runtime| {
-                let result = runtime.receive_structured_buffers(value, graph, moved, host);
-                let keep = result.is_ok();
-                (result, keep)
-            })
+            destination(self, moved, host)
         })();
-        if result.is_err() {
-            // Pending records and any unpublished receiver buffers have
-            // already been dropped. The detached senders stay detached.
+        if !keep_runtime_charge || result.is_err() {
+            // The destination has either taken ownership under its own queue
+            // budget or dropped the unpublished backing. Senders stay detached.
             self.release_fixed_buffer_storage(capacity);
         }
         result
     }
 
-    fn collect_structured_transfer(&mut self, input: Value, host: &mut dyn Host) -> Result<Vec<Value>, Fault> {
+    fn structured_transfer_indices(
+        &mut self, entries: &[Value], queued_host: Option<&dyn Host>,
+    ) -> Result<HashMap<usize, usize>, Fault> {
+        let mut indices = HashMap::new();
+        indices.try_reserve(entries.len()).map_err(|_| Fault::new("Could not reserve transfer identities."))?;
+        self.charge_history_graph_scratch(indices.capacity().saturating_mul(size_of::<(usize, usize)>() + 1))?;
+        for (index, entry) in entries.iter().enumerate() {
+            if let (Value::Host(handle), Some(host)) = (entry, queued_host) {
+                if host.message_event_port(*handle) {
+                    self.validate_native_access(*handle, host)?;
+                    return Err(Fault::thrown(self.native_dom_exception(
+                        "NotSupportedError", "MessagePort transfer is not implemented.",
+                    )?));
+                }
+            }
+            let Value::Object(id) = entry else { return Err(self.history_clone_error()?); };
+            if !matches!(self.object(*id)?.binary, Some(BinaryData::Buffer(_)))
+                || indices.insert(*id, index).is_some()
+            {
+                return Err(self.history_clone_error()?);
+            }
+        }
+        Ok(indices)
+    }
+
+    pub(super) fn collect_structured_transfer(&mut self, input: Value, host: &mut dyn Host) -> Result<Vec<Value>, Fault> {
         if matches!(input, Value::Undefined) {
             return Ok(Vec::new());
         }
@@ -462,6 +492,12 @@ impl Runtime {
         }
         let method = self.iterator_method(&input, host)?
             .ok_or_else(|| Fault::exception("TypeError", "Transfer must be iterable."))?;
+        self.collect_structured_transfer_from_iterator(input, method, host)
+    }
+
+    pub(super) fn collect_structured_transfer_from_iterator(
+        &mut self, input: Value, method: Value, host: &mut dyn Host,
+    ) -> Result<Vec<Value>, Fault> {
         let mut iterator = self.iterator_from_method(input, method, host)?;
         let mut rooted = Ok(());
         iterator.reachability_edges(&mut |edge| {
@@ -485,6 +521,43 @@ impl Runtime {
             entries.push(entry);
         }
         Ok(entries)
+    }
+
+    pub(super) fn queue_transferred_message<'a>(
+        &mut self, value: &'a Value, entries: Vec<Value>, host: &mut dyn Host,
+        allowance: impl FnOnce(&dyn Host) -> Result<usize, String>,
+        authorize: impl FnOnce(&Self, &mut dyn Host) -> Result<(), Fault>,
+        queue: impl FnOnce(MessageSnapshot<'a>, &mut dyn Host) -> Result<(), String>,
+    ) -> Result<(), Fault> {
+        let indices = self.structured_transfer_indices(&entries, Some(host))?;
+        let graph = match value {
+            Value::Object(root) => {
+                let limit = allowance(host).map_err(Fault::new)?.min(self.limits.heap.retained_values);
+                let graph = self.serialize_graph_with_transfers(*root, limit, &indices, host)?;
+                Some(Arc::try_unwrap(graph).map_err(|_| Fault::new("Message graph gained an unexpected owner."))?)
+            }
+            Value::Host(_) | Value::Function(_) | Value::Symbol(_) => return Err(self.history_clone_error()?),
+            _ => None,
+        };
+        authorize(self, host)?;
+        self.with_staged_buffer_transfers(entries, false, host, |runtime, mut buffers, host| {
+            let message = if let Some(graph) = graph {
+                runtime.work(graph.payload_bytes())?;
+                let StateGraph { mut nodes, root, .. } = graph;
+                for node in &mut nodes {
+                    if let StateNodeKind::TransferredArrayBuffer(index) = node.kind {
+                        let bytes = buffers.get_mut(index).ok_or_else(|| Fault::new("Missing queued ArrayBuffer backing."))?;
+                        node.kind = StateNodeKind::ArrayBuffer(std::mem::take(bytes));
+                    }
+                }
+                MessageSnapshot::Graph(Arc::new(StateGraph::from_nodes(nodes, root)))
+            } else {
+                MessageSnapshot::Primitive(value)
+            };
+            // Unreachable transfer entries need no queue ownership.
+            drop(buffers);
+            queue(message, host).map_err(Fault::new)
+        })
     }
 
     fn receive_structured_buffers(
