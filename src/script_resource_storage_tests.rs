@@ -225,27 +225,56 @@ fn browser_dynamic_script_quota_and_copy_refusal_publish_no_started_bit_or_reque
 }
 
 #[test]
-fn native_navigation_keeps_classics_on_the_page_when_its_fragment_url_is_unprojected() {
+fn native_navigation_keeps_resource_leases_on_the_page_until_recollection() {
     let (mut doc, mut forms, mut page) = page();
     page.set_history_context(HistoryData::Null, true, 1);
     execute(&mut page, &mut doc, &mut forms, r#"
 var script=document.createElement('script');
 script.src='/retained.js';
 document.head.appendChild(script);
+var link=document.createElement('link');
+link.rel='stylesheet';
+link.href='/retained.css';
+document.head.appendChild(link);
+var image=document.createElement('img');
+image.src='/retained.png';
+document.body.appendChild(image);
+var xhr=new XMLHttpRequest();
+xhr.open('GET','/retained-xhr');
+xhr.send();
 history.replaceState(null,'','/page-updated');
 location.hash='new';
 "#);
     let script = page.state.dynamic.pending[0].clone();
+    let stylesheet = page.state.stylesheets.pending[0].clone();
     let batch = page.take_worker_browser_requests();
     assert_eq!(batch.navigation.unwrap().target.display(), "https://example.test/page-updated#new");
-    assert!(batch.recollect_scripts);
+    assert!(batch.recollect_document_work);
     assert!(batch.scripts.is_empty());
+    assert!(batch.stylesheets.is_none());
+    assert!(batch.images.is_none());
+    assert!(batch.native.is_none());
     assert!(Arc::ptr_eq(&page.state.dynamic.pending[0], &script));
+    assert!(Arc::ptr_eq(&page.state.stylesheets.pending[0], &stylesheet));
+    assert_eq!(page.native_request_pending_count(), 1);
 
     let mut batch = page.take_worker_browser_requests();
-    assert!(!batch.recollect_scripts);
+    assert!(!batch.recollect_document_work);
     assert!(Arc::ptr_eq(&batch.scripts.pop_front().unwrap(), &script));
-    assert!(page.take_worker_browser_requests().scripts.is_empty());
+    let (_, sheets) = batch.stylesheets.unwrap();
+    assert_eq!(sheets.len(), 1);
+    assert!(Arc::ptr_eq(&sheets[0], &stylesheet));
+    let (_, _, images) = batch.images.unwrap();
+    assert_eq!(images.len(), 1);
+    assert_eq!(images[0].source, "/retained.png");
+    assert!(page.current_image_request(&images[0]));
+    let (request, _, _) = batch.native.unwrap();
+    assert_eq!(request.target.display(), "https://example.test/retained-xhr");
+    let empty = page.take_worker_browser_requests();
+    assert!(empty.scripts.is_empty());
+    assert!(empty.stylesheets.unwrap().1.is_empty());
+    assert!(empty.images.unwrap().2.is_empty());
+    assert!(empty.native.is_none());
 }
 
 #[test]

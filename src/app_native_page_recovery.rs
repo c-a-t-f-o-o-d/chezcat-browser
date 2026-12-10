@@ -377,22 +377,9 @@ mod tests {
     fn queued_xhr_after_abandoned_navigation(loader_failure: bool) {
         use crate::http::{FetchMode, Request};
         use crate::script_request_core::Worker;
-        use std::io::{BufRead, BufReader, Write};
         use std::sync::{Arc, mpsc};
 
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let location = crate::navigation::address(&format!("http://{}/page", listener.local_addr().unwrap()), &Location::home()).unwrap();
-        let server = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-            let mut reader = BufReader::new(&mut stream);
-            loop {
-                let mut header = String::new();
-                assert_ne!(reader.read_line(&mut header).unwrap(), 0);
-                if header == "\r\n" { break; }
-            }
-            stream.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 5\r\n\r\nowned").unwrap();
-        });
+        let (location, server) = serve_xhr();
 
         let mut session = Session::adopt(Box::new(App::new()), Limits::default()).map_err(|(_, e)| e).unwrap();
         let window = session.window_ids().next().unwrap();
@@ -443,6 +430,54 @@ mod tests {
             app.test_wait_for_native_page();
             assert!(!app.native_script_result_ready());
             assert_eq!(app.test_page_read(|document, _, _| document.title.clone()), "owned");
+        }).unwrap();
+        server.join().unwrap();
+    }
+
+    fn serve_xhr() -> (Location, std::thread::JoinHandle<()>) {
+        use std::io::{BufRead, BufReader, Write};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let location = crate::navigation::address(&format!("http://{}/page", listener.local_addr().unwrap()), &Location::home()).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut reader = BufReader::new(&mut stream);
+            let mut line = String::new();
+            assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+            assert!(line.starts_with("GET /owned HTTP/1.1"));
+            loop {
+                line.clear();
+                assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                if line == "\r\n" { break; }
+            }
+            stream.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 5\r\n\r\nowned").unwrap();
+        });
+        (location, server)
+    }
+
+    #[test]
+    fn xhr_from_the_same_turn_as_fragment_navigation_is_recollected() {
+        let (location, server) = serve_xhr();
+        let mut session = Session::adopt(Box::new(App::new()), Limits::default()).map_err(|(_, e)| e).unwrap();
+        let window = session.window_ids().next().unwrap();
+        session.with_active(window, |app| {
+            install_committed_page_at(app, &location);
+            let source = app.native_page_origin().unwrap();
+            let evaluate = app.try_native_page_command(Command::Inspector(source, InspectorCommand::Evaluate(
+                "var xhr=new XMLHttpRequest();xhr.open('GET','/owned');xhr.onload=()=>document.title=xhr.responseText;xhr.send();location.hash='next';".into(),
+            ))).map_err(|(reason, _)| reason).unwrap();
+            assert!(matches!(receive(app, evaluate).completion, Completion::Inspector { evaluated: true, available: true }));
+            app.collect_native_page_effects();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while app.document.title != "owned" {
+                app.poll_load();
+                app.poll_page_timer();
+                assert!(Instant::now() < deadline, "Recollected XHR did not complete");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!(app.location, crate::navigation::resolve("#next", &location).unwrap());
+            assert_eq!(app.native_page_origin(), Some(source));
         }).unwrap();
         server.join().unwrap();
     }
