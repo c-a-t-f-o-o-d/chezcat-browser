@@ -21,6 +21,12 @@ impl Runtime {
         self.defer_method(owner,name,Definition::Native(builtin),false)
     }
 
+    pub(super) fn deferred_enumerable_native_method(
+        &mut self, owner: usize, name: &str, builtin: Builtin,
+    ) -> Result<(), Fault> {
+        self.defer_method(owner, name, Definition::Native(builtin), true)
+    }
+
     pub(super) fn deferred_native_symbol_method(&mut self, owner:usize, key:usize, name:&str, builtin:Builtin)->Result<(),Fault>{
         let index=self.register_deferred_method(name,Definition::Native(builtin))?;
         self.store_symbol_property(owner,key,Value::Undefined,Some((false,true,true)))?;

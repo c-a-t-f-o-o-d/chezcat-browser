@@ -4,9 +4,7 @@
 //! Non-HTTP(S) URL records and IDNA conversion remain explicit capability failures.
 //! Source: https://url.spec.whatwg.org/#api (algorithms, not engine source).
 
-use super::{
-    Accessors, Builtin, Declaration, Fault, Host, Ordinary, Runtime, StringKey, Value,
-};
+use super::{Builtin, Declaration, Fault, Host, Ordinary, Runtime, StringKey, Value};
 use std::net::Ipv6Addr;
 
 const MAX_URL_BYTES: usize = 16 * 1024;
@@ -938,8 +936,14 @@ impl Runtime {
         Ok(())
     }
     fn url_method(&mut self, owner: usize, name: &str, op: Op) -> Result<(), Fault> {
-        let f = self.native_function(Builtin::Url(op), name)?;
-        self.store_property(owner, name.into(), f, Some((true, true, true)))
+        let builtin = Builtin::Url(op);
+        // Initialization also installs entries under Symbol.iterator, with
+        // the same callable identity for both properties.
+        if matches!(op, Op::Params("entries")) {
+            let entries = self.native_function(builtin, name)?;
+            return self.store_property(owner, name.into(), entries, Some((true, true, true)));
+        }
+        self.deferred_enumerable_native_method(owner, name, builtin)
     }
     fn url_accessor(
         &mut self,
@@ -948,30 +952,7 @@ impl Runtime {
         get: Op,
         set: Option<Op>,
     ) -> Result<(), Fault> {
-        let Value::Function(get) =
-            self.native_function(Builtin::Url(get), &format!("get {name}"))?
-        else {
-            unreachable!()
-        };
-        let set = if let Some(set) = set {
-            let Value::Function(set) =
-                self.native_function(Builtin::Url(set), &format!("set {name}"))?
-            else {
-                unreachable!()
-            };
-            Some(set)
-        } else {
-            None
-        };
-        self.store_accessor_property(
-            owner,
-            name.into(),
-            Accessors {
-                get: Some(get),
-                set,
-            },
-            (true, true),
-        )
+        self.define_native_attribute(owner, name, Builtin::Url(get), set.map(Builtin::Url))
     }
     fn url_string(&mut self, value: &Value, host: &mut dyn Host) -> Result<String, Fault> {
         let input = self.copy_value(value)?;
@@ -1684,6 +1665,35 @@ mod protocol_boundary_tests;
 #[cfg(test)]
 mod projection_tests {
     use super::{mutate, project, MAX_URL_BYTES};
+
+    #[test]
+    fn deferred_url_accessor_refunds_late_refusal_before_retry() {
+        let mut runtime = super::Runtime::for_test();
+        runtime.ensure_global_intrinsics("URL").unwrap();
+        let prototype = runtime.url_roots.url.unwrap();
+        let functions = runtime.function_arena.occupied;
+        let objects = runtime.objects.len();
+        let properties = runtime.properties;
+        let payload = runtime.value_bytes - runtime.retained_arena_bytes();
+        let allowance = runtime.event_property_allowance_for_test(1);
+
+        // The new callable's length fits, but publishing its name fails.
+        for _ in 0..2 {
+            assert!(runtime.materialize_host_accessor(prototype, "href", false).is_err());
+            assert_eq!(runtime.function_arena.occupied, functions);
+            assert_eq!(runtime.objects.len(), objects);
+            assert_eq!(runtime.properties, properties);
+            assert_eq!(runtime.value_bytes - runtime.retained_arena_bytes(), payload);
+            assert!(runtime.objects[prototype].properties["href"].accessor.unwrap().get.is_none());
+        }
+
+        runtime.event_property_allowance_for_test(allowance);
+        runtime.materialize_host_accessor(prototype, "href", false).unwrap();
+        let getter = runtime.objects[prototype].properties["href"].accessor.unwrap().get.unwrap();
+        runtime.materialize_host_accessor(prototype, "href", false).unwrap();
+        assert_eq!(runtime.objects[prototype].properties["href"].accessor.unwrap().get, Some(getter));
+        assert_eq!(runtime.function_arena.occupied, functions + 1);
+    }
 
     #[test]
     fn anchor_url_projection_serializes_each_http_component() {
