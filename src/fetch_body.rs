@@ -78,6 +78,28 @@ fn body_storage(bytes: &Vec<u8>) -> Result<usize, Fault> {
 }
 
 impl Runtime {
+    // This scope stages unpublished identities without invoking author code.
+    // Callers initialize needed realm intrinsics before entering it.
+    pub(super) fn prepare_fetch_values<T>(
+        &mut self,
+        prepare: impl FnOnce(&mut Self) -> Result<T, Fault>,
+    ) -> Result<T, Fault> {
+        let (objects, properties, values, binary) = (
+            self.objects.len(),
+            self.properties,
+            self.value_bytes,
+            self.retained_binary,
+        );
+        let result = prepare(self);
+        if result.is_err() {
+            self.objects.truncate(objects);
+            self.properties = properties;
+            self.value_bytes = values;
+            self.retained_binary = binary;
+        }
+        result
+    }
+
     pub(super) fn fetch_body_room(&self, bytes: usize) -> Result<(), Fault> {
         self.value_bytes
             .checked_add(bytes)

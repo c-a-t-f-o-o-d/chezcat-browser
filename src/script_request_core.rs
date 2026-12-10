@@ -10,12 +10,34 @@ pub(crate) struct Id {
     pub receiver: u32,
     pub generation: u64,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TargetScope {
+    Cors,
+    SameOrigin,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Consumer {
+    XmlHttpRequest,
+    Fetch,
+}
+
+pub(crate) struct FetchStart {
+    pub owner: u32,
+    pub signal: Option<u32>,
+    pub target: HttpUrl,
+    pub outgoing: http::ScriptRequest,
+    pub credentials: http::ScriptCredentials,
+}
+
 pub(crate) struct Request {
     pub id: Id,
+    pub consumer: Consumer,
     pub target: HttpUrl,
     pub origin: HttpUrl,
     pub outgoing: http::ScriptRequest,
     pub credentials: http::ScriptCredentials,
+    pub target_scope: TargetScope,
     pub policy: crate::csp::PolicySet,
     pub cancel: Arc<AtomicBool>,
     pub timeout: http::ScriptTimeout,
@@ -53,10 +75,12 @@ impl Request {
         let storage = Lease::new(used, bytes, limit)?;
         Ok(Arc::new(Self {
             id,
+            consumer: Consumer::XmlHttpRequest,
             target,
             origin,
             outgoing,
             credentials,
+            target_scope: TargetScope::Cors,
             policy,
             cancel: Arc::new(AtomicBool::new(false)),
             timeout: http::ScriptTimeout::new(timeout_ms),
@@ -68,6 +92,13 @@ impl Request {
     }
     pub(crate) fn abort(&self) {
         self.cancel.store(true, Ordering::Release);
+    }
+
+    fn authorize_target(&self, target: &HttpUrl) -> Result<(), String> {
+        if self.target_scope == TargetScope::SameOrigin && !self.origin.same_origin(target) {
+            return Err("Same-origin script request refused a cross-origin target.".into());
+        }
+        Ok(())
     }
 }
 fn url_bytes(url: &HttpUrl) -> usize {
@@ -129,6 +160,7 @@ pub(crate) struct Worker {
 /// charge stays with the allocation, including while either task is queued.
 pub(crate) struct ResponseHead {
     pub url: HttpUrl,
+    pub redirected: bool,
     pub status: u16,
     pub status_text: String,
     pub headers: Vec<(String, String)>,
@@ -149,6 +181,7 @@ impl ResponseHead {
         let storage = Lease::new(used, bytes, limit).map_err(|_| Failure::Storage)?;
         Ok(Arc::new(Self {
             url: response.url,
+            redirected: response.redirected,
             status: response.status,
             status_text: response.status_text,
             headers: response.headers,
@@ -410,7 +443,11 @@ impl Worker {
                 let mut result = if request.timeout.expired() {
                     Err(Failure::Timeout)
                 } else {
-                    let filter = |url: &HttpUrl| job.blocking.check(url);
+                    // Apply the origin boundary before every send, including redirects.
+                    let filter = |url: &HttpUrl| {
+                        request.authorize_target(url)?;
+                        job.blocking.check(url)
+                    };
                     let pool = http::Pool::new(&request.cancel, &trust)
                         .with_script_timeout(&request.timeout)
                         .with_cookie_session(cookies.clone(), Some(request.origin.clone()))
@@ -652,6 +689,69 @@ mod tests {
         }
         assert_eq!(used.load(Ordering::Acquire), 0);
     }
+    #[test]
+    fn script_request_same_origin_policy_rechecks_redirect_before_wire_contact() {
+        let local = TcpListener::bind("127.0.0.1:0").unwrap();
+        let other = TcpListener::bind("127.0.0.1:0").unwrap();
+        other.set_nonblocking(true).unwrap();
+        let from = crate::url::parse(&format!("http://{}/start", local.local_addr().unwrap()))
+            .unwrap()
+            .0;
+        let target = format!("http://{}/private", other.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            local.set_nonblocking(true).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let mut stream = loop {
+                match local.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        assert!(Instant::now() < deadline, "initial same-origin request");
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    Err(error) => panic!("initial same-origin request: {error}"),
+                }
+            };
+            stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                let mut byte = [0];
+                stream.read_exact(&mut byte).unwrap();
+                head.push(byte[0]);
+                assert!(head.len() < 4096);
+            }
+            assert!(head.starts_with(b"GET /start HTTP/1.1\r\n"));
+            write!(stream, "HTTP/1.1 302 Found\r\nLocation: {target}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+        });
+        let used = Arc::new(AtomicUsize::new(0));
+        let worker = worker(used.clone());
+        let mut request = spec(used.clone(), &from, 1, 3000);
+        let settings = Arc::get_mut(&mut request).unwrap();
+        // A permissive CSP leaves only the request mode to deny the hop.
+        settings.policy = crate::csp::PolicySet::new(&crate::navigation::Location {
+            url: Some(from),
+            path: None,
+            fragment: None,
+            root: None,
+        });
+        settings.target_scope = TargetScope::SameOrigin;
+        request.timeout.start();
+        worker
+            .submit(
+                9,
+                request.clone(),
+                Arc::new(crate::blocking::Policy::default()),
+                crate::network_trace::Trace::default(),
+            )
+            .unwrap();
+        let outcome = completion(&worker);
+        assert!(matches!(&outcome.delivery, Delivery::Finished(Err(Failure::Network(reason)), _) if reason.contains("Same-origin script request")));
+        assert_eq!(other.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+        server.join().unwrap();
+        drop(outcome);
+        drop(request);
+        retire(worker, &used);
+    }
+
     #[test]
     fn script_request_terminal_body_fits_with_both_consumers_of_the_same_head() {
         let url = crate::url::parse("http://127.0.0.1:9/response").unwrap().0;

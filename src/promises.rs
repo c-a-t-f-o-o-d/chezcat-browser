@@ -585,14 +585,28 @@ impl Runtime {
     /// Export a genuine pending Promise with the active realm's intrinsic
     /// prototype, independently of the replaceable global Promise binding.
     pub(super) fn new_native_promise(&mut self) -> Result<(NativePromise, Value), Fault> {
+        let result = self.new_unpublished_native_promise()?;
+        self.pin_exported_value(&result.1);
+        Ok(result)
+    }
+
+    pub(super) fn new_unpublished_native_promise(&mut self) -> Result<(NativePromise, Value), Fault> {
         let object = self.new_promise()?;
         let value = Value::Object(object);
-        self.pin_exported_value(&value);
         Ok((NativePromise {
             object,
             realm: self.active_realm,
             owner: self.promises.native_owner.clone(),
         }, value))
+    }
+
+    pub(super) fn discard_unpublished_native_promise(&mut self, token: &NativePromise) {
+        if self.native_promise_pending(token) == Ok(true) {
+            debug_assert_eq!(token.object + 1, self.objects.len());
+            self.discard_unexposed_stream_promise(token.object);
+            self.objects.pop();
+            self.value_bytes -= std::mem::size_of::<Data>();
+        }
     }
 
     pub(crate) fn native_promise_pending(&self, token: &NativePromise) -> Result<bool, String> {
@@ -627,6 +641,85 @@ impl Runtime {
             self.cancel_microtasks();
         }
         result.map_err(|error| self.display_fault(error))
+    }
+
+    pub(crate) fn settle_fetch_response_head(
+        &mut self,
+        token: &NativePromise,
+        head: &crate::script_request_core::ResponseHead,
+        host: &mut dyn Host,
+    ) -> Result<bool, String> {
+        if !self.native_promise_pending(token)? {
+            return Ok(false);
+        }
+        if self.job_failed_fatally {
+            return Err("Fetch response requires a new job after a fatal failure.".into());
+        }
+        let marker = self.root_marker();
+        let result = self.with_intrinsic_realm(token.realm, |runtime| {
+            let response = runtime.prepare_rooted_network_response(
+                head,
+                super::fetch_body::BufferedBody::from_backing(None),
+            )?;
+            if let Err(error) = runtime.resolve_promise(token.object, response, host) {
+                runtime.with_promise_exception(error, |runtime, reason| {
+                    runtime.promise_settle(token.object, reason, true)
+                })?;
+            }
+            Ok(true)
+        });
+        self.restore_root_marker(marker);
+        self.finish_fetch_terminal_settlement(token, result)
+    }
+
+    pub(super) fn reject_fetch_with_reason(
+        &mut self,
+        token: &NativePromise,
+        reason: Value,
+    ) -> Result<(), Fault> {
+        if !self.native_promise_pending(token).map_err(Fault::new)? {
+            return Ok(());
+        }
+        self.with_intrinsic_realm(token.realm, |runtime| {
+            runtime.promise_settle(token.object, reason, true)
+        })
+    }
+
+    pub(crate) fn settle_fetch_network_error(
+        &mut self,
+        token: &NativePromise,
+    ) -> Result<(), String> {
+        if !self.native_promise_pending(token)? {
+            return Ok(());
+        }
+        let result = self.with_intrinsic_realm(token.realm, |runtime| {
+            let error = runtime.error_object("TypeError", Some("Fetch network request failed.".into()))?;
+            runtime.promise_settle(token.object, error, true)
+        });
+        self.finish_fetch_terminal_settlement(token, result)
+    }
+
+    fn finish_fetch_terminal_settlement<T>(
+        &mut self,
+        token: &NativePromise,
+        result: Result<T, Fault>,
+    ) -> Result<T, String> {
+        result.map_err(|fault| {
+            self.retire_failed_fetch_promise(token);
+            self.job_failed_fatally = true;
+            self.cancel_microtasks();
+            self.display_fault(fault)
+        })
+    }
+
+    pub(super) fn retire_failed_fetch_promise(&mut self, token: &NativePromise) {
+        // Terminal refusal cannot retry after releasing the request. Use a
+        // zero-storage value and retain the original fatal job diagnostic.
+        if self.native_promise_pending(token) == Ok(true) {
+            let _ = self.with_intrinsic_realm(token.realm, |runtime| {
+                runtime.promise_settle_admitted(token.object, Value::Undefined, true)
+            });
+        }
     }
 
     /// Native value results use ordinary Promise resolution, including an
@@ -884,6 +977,10 @@ impl Runtime {
 
     pub(super) fn promise_settle(&mut self, promise: usize, value: Value, reject: bool) -> Result<(), Fault> {
         self.step()?;
+        self.promise_settle_admitted(promise, value, reject)
+    }
+
+    fn promise_settle_admitted(&mut self, promise: usize, value: Value, reject: bool) -> Result<(), Fault> {
         if !matches!(
             self.objects[promise].promise.as_ref().unwrap().state,
             State::Pending
@@ -2128,6 +2225,33 @@ fn bounded_diagnostic(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn window_fetch_unpublished_promise_refunds_admission_and_terminal_refusal_settles() {
+        let mut runtime = Runtime::new();
+        let baseline = (runtime.objects.len(), runtime.value_bytes, runtime.promises.count);
+        let (staged, _) = runtime.new_unpublished_native_promise().unwrap();
+        runtime.discard_unpublished_native_promise(&staged);
+        assert_eq!((runtime.objects.len(), runtime.value_bytes, runtime.promises.count), baseline);
+
+        let (exported, _) = runtime.new_native_promise().unwrap();
+        let object_limit = runtime.limits.heap.objects;
+        runtime.limits.heap.objects = runtime.objects.len();
+        assert!(runtime.settle_fetch_network_error(&exported).is_err());
+        assert!(matches!(
+            runtime.objects[exported.object].promise.as_ref().unwrap().state,
+            State::Rejected(Value::Undefined)
+        ));
+
+        runtime.limits.heap.objects = object_limit;
+        runtime.begin_job();
+        let (next, _) = runtime.new_native_promise().unwrap();
+        runtime.settle_fetch_network_error(&next).unwrap();
+        assert!(matches!(
+            runtime.objects[next.object].promise.as_ref().unwrap().state,
+            State::Rejected(Value::Object(_))
+        ));
+    }
+
     use super::*;
 
     #[test]

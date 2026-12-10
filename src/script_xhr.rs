@@ -952,14 +952,9 @@ impl Bridge<'_> {
                 let settings = Arc::get_mut(&mut request).unwrap();
                 settings.force_preflight = upload_listeners;
                 settings.observe_upload = has_body && upload_listeners;
-                let growth = self.prepare_xhr_pending()?;
+                let growth = self.prepare_script_request_queue()?;
                 let token = self.xhr_event(object, "loadstart", Some(zero()))?;
-                if let Some((mut next, storage)) = growth {
-                    next.append(&mut self.state.xhr.pending);
-                    self.state.xhr.pending = next;
-                    self.state.xhr.pending_storage.merge(storage);
-                }
-                self.state.xhr.pending.push_back(request.clone());
+                self.enqueue_script_request(request.clone(), growth);
                 let record = &mut self.state.xhr.records[id];
                 record.sent = true;
                 record.request = Some(request);
@@ -1203,7 +1198,7 @@ impl Bridge<'_> {
             _ => Err(exception("TypeError", "Unknown XMLHttpRequest operation.")),
         }
     }
-    fn prepare_xhr_pending(
+    pub(super) fn prepare_script_request_queue(
         &mut self,
     ) -> Result<Option<(VecDeque<Arc<core::Request>>, Lease)>, String> {
         let before = self.state.xhr.pending.capacity();
@@ -1229,6 +1224,19 @@ impl Bridge<'_> {
         let storage = Lease::new(self.state.xhr.used.clone(), bytes, limit)?;
         self.state.copies(self.state.xhr.pending.len() * slot)?;
         Ok(Some((next, storage)))
+    }
+
+    pub(super) fn enqueue_script_request(
+        &mut self,
+        request: Arc<core::Request>,
+        growth: Option<(VecDeque<Arc<core::Request>>, Lease)>,
+    ) {
+        if let Some((mut next, storage)) = growth {
+            next.append(&mut self.state.xhr.pending);
+            self.state.xhr.pending = next;
+            self.state.xhr.pending_storage.merge(storage);
+        }
+        self.state.xhr.pending.push_back(request);
     }
     pub(super) fn xhr_cancel_all(&mut self) {
         self.state.xhr.cancel();
@@ -1273,7 +1281,7 @@ fn response_encoding(runtime: &mut Runtime, record: &Record, response: &core::Re
 
 impl Page {
     pub(crate) fn has_native_script_requests(&self) -> bool {
-        self.state.xhr.records.iter().any(|record| record.sent)
+        self.state.fetch.is_pending() || self.state.xhr.records.iter().any(|record| record.sent)
     }
     pub(crate) fn native_request_pending_count(&self) -> usize {
         self.state.xhr.pending.len()
@@ -1389,6 +1397,9 @@ impl Page {
         forms: &mut Forms,
         completion: core::Completion,
     ) -> Outcome {
+        if completion.request.consumer == core::Consumer::Fetch {
+            return self.complete_window_fetch(doc, forms, completion);
+        }
         let before = self.state.errors;
         let Some(id) = self.current_xhr_request(&completion.request) else {
             return Outcome::default();

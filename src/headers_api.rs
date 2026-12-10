@@ -471,27 +471,37 @@ impl Runtime {
     ) -> Result<Value, Fault> {
         let held = bytes(&input)?;
         self.headers_hold(held, |runtime| {
-            let mut pairs = Vec::new();
-            // Web IDL converts the whole HeadersInit before validating headers.
-            for (name, value) in input {
-                let pair = runtime.headers_normalize(name, value)?;
-                if guard == Guard::Immutable
-                    || allows_mutation(guard, &pairs, &pair.0, &pair.1, "append")?
-                {
-                    runtime.headers_insert(&mut pairs, pair, false)?;
-                }
-            }
-            if let Some(value) = content_type {
-                if !pairs.iter().any(|(name, _)| name == "content-type")
-                    && allows_mutation(guard, &pairs, "content-type", value, "append")?
-                {
-                    let key = runtime.headers_copy("content-type")?;
-                    let value = runtime.headers_copy(value)?;
-                    runtime.headers_insert(&mut pairs, (key, value), false)?;
-                }
-            }
+            let pairs = runtime.guard_converted_headers(input, guard, content_type)?;
             runtime.headers_new_list(pairs, guard)
         })
+    }
+
+    pub(super) fn guard_converted_headers(
+        &mut self,
+        input: Vec<Pair>,
+        guard: Guard,
+        content_type: Option<&str>,
+    ) -> Result<Vec<Pair>, Fault> {
+        let mut pairs = Vec::new();
+        // Web IDL converts the whole HeadersInit before validating headers.
+        for (name, value) in input {
+            let pair = self.headers_normalize(name, value)?;
+            if guard == Guard::Immutable
+                || allows_mutation(guard, &pairs, &pair.0, &pair.1, "append")?
+            {
+                self.headers_insert(&mut pairs, pair, false)?;
+            }
+        }
+        if let Some(value) = content_type {
+            if !pairs.iter().any(|(name, _)| name == "content-type")
+                && allows_mutation(guard, &pairs, "content-type", value, "append")?
+            {
+                let key = self.headers_copy("content-type")?;
+                let value = self.headers_copy(value)?;
+                self.headers_insert(&mut pairs, (key, value), false)?;
+            }
+        }
+        Ok(pairs)
     }
 
     fn headers_new_list(&mut self, pairs: Vec<Pair>, guard: Guard) -> Result<Value, Fault> {

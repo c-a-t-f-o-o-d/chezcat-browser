@@ -195,6 +195,8 @@ mod script_control_eligibility;
 mod script_resources;
 #[path="script_xhr.rs"]
 mod script_xhr;
+#[path="script_fetch.rs"]
+mod script_fetch;
 pub use script_resources::DynamicScript;
 pub(crate) use script_resources::{BrowserRequests, ScriptBatch, ScriptBatchIter};
 #[cfg(test)]
@@ -639,6 +641,7 @@ struct State {
     history_events: script_history::HistoryEvents,
     details_toggles: script_details_toggle::ToggleTasks,
     xhr:script_xhr::State,
+    fetch: script_fetch::Requests,
     media_queries: Vec<String>,
     abort_signals: Vec<script_abort::Record>,
     abort_timeout_deadline: Option<Instant>,
@@ -756,6 +759,7 @@ impl State {
             history_events: script_history::HistoryEvents::default(),
             details_toggles: script_details_toggle::ToggleTasks::default(),
             xhr:script_xhr::State::default(),
+            fetch: script_fetch::Requests::default(),
             media_queries: Vec::new(),
             abort_signals: Vec::new(),
             abort_timeout_deadline: None,
@@ -7889,6 +7893,16 @@ impl Host for Bridge<'_> {
         Ok((base, origin))
     }
     fn new_dependent_signal(&mut self,owner:u32,signals:&[u32])->Result<u32,String>{self.create_dependent_signal(owner,signals)}
+    fn admit_fetch(
+        &mut self,
+        request: crate::script_request_core::FetchStart,
+        promise: crate::javascript::NativePromise,
+    ) -> Result<Option<Value>, crate::javascript::NativePromiseFailure> {
+        self.start_window_fetch(request, promise)
+    }
+    fn take_aborted_fetch(&mut self, signal: u32) -> Option<crate::javascript::NativePromise> {
+        self.state.fetch.abort_signal(signal)
+    }
     fn abort_dispatch_step(&mut self,signal:u32,event:u32){
         self.remove_aborted_signal_listeners(signal);
         let index=self.created_event_index(event).expect("Admitted native abort Event");
@@ -7897,6 +7911,10 @@ impl Host for Bridge<'_> {
         self.state.created_events[index].timestamp=timestamp;
     }
     fn finish_abort_dispatches(&mut self,steps:Vec<crate::javascript::abort_interface::Dispatch>){
+        for step in &steps {
+            // A fatal dispatch may have left later signals' Fetch work queued.
+            while self.state.fetch.abort_signal(step.signal).is_some() {}
+        }
         for step in &steps{self.remove_aborted_signal_listeners(step.signal);}
         self.state.retained-=steps.capacity()*size_of::<crate::javascript::abort_interface::Dispatch>();
     }

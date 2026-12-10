@@ -409,26 +409,6 @@ impl Runtime {
         Ok(Value::Object(result))
     }
 
-    fn prepare_buffered_values<T>(
-        &mut self,
-        prepare: impl FnOnce(&mut Self) -> Result<T, Fault>,
-    ) -> Result<T, Fault> {
-        let (objects, properties, values, binary) = (
-            self.objects.len(),
-            self.properties,
-            self.value_bytes,
-            self.retained_binary,
-        );
-        let result = prepare(self);
-        if result.is_err() {
-            self.objects.truncate(objects);
-            self.properties = properties;
-            self.value_bytes = values;
-            self.retained_binary = binary;
-        }
-        result
-    }
-
     fn run_buffered_read_or_cancel(
         &mut self,
         owner: Owner,
@@ -456,7 +436,7 @@ impl Runtime {
                 self.value_bytes,
                 self.retained_binary,
             );
-            let (result, promise) = self.prepare_buffered_values(|runtime| {
+            let (result, promise) = self.prepare_fetch_values(|runtime| {
                 let result = if read {
                     runtime.read_buffered_body(owner, host)?
                 } else {
@@ -506,7 +486,7 @@ impl Runtime {
         self.with_intrinsic_realm(realm, |runtime| {
             let (closed, result) = if runtime.buffered_body(owner).disturbed() {
                 (
-                    runtime.prepare_buffered_values(Self::new_released_stream_promise)?,
+                    runtime.prepare_fetch_values(Self::new_released_stream_promise)?,
                     Ok(()),
                 )
             } else {
