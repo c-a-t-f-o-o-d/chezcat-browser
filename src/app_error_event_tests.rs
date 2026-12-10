@@ -66,6 +66,59 @@ queueMicrotask(function(){
 }
 
 fn assert_promise_job_window_report(body: &'static str, title: &str) {
+    use std::time::{Duration, Instant};
+
+    let mut app = open_loopback_event_fixture(body);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while app.document.title != title && Instant::now() < deadline {
+        app.poll_script_timer();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let scripting = app.scripting.as_ref().unwrap();
+    assert_eq!(scripting.error_count(), 0, "{}", scripting.report());
+    assert_eq!(app.document.title, title);
+}
+
+#[test]
+fn legacy_event_handler_skips_detached_child_realm_during_native_and_nested_dispatch() {
+    let body = r#"<!doctype html><html><head><title>Legacy handler fixture</title></head><body>
+<button id=run type=button>Detach legacy handler</button><script>
+var frame=document.createElement('iframe');
+frame.hidden=true;
+document.body.appendChild(frame);
+var child=frame.contentWindow,button=document.getElementById('run'),hits=0,events=0;
+function mark(){hits++;return false;}
+var legacy=child.Function('mark','return function(e){return mark();};')(mark);
+button.onclick=legacy.bind(null);
+if(button.dispatchEvent(new Event('click',{cancelable:true}))!==false||hits!==1)throw 'live child handler';
+button.addEventListener('click',function(e){
+    if(e.isTrusted)document.body.removeChild(frame);
+},{capture:true});
+button.addEventListener('click',function(e){
+    events++;
+    if(!e.isTrusted)return;
+    if(e.defaultPrevented||hits!==1||!child.closed)throw 'native handler crossed detachment';
+    if(!button.dispatchEvent(new Event('click',{cancelable:true}))||hits!==1||events!==2)
+        throw 'nested legacy handler crossed detachment';
+    if(legacy()!==false||hits!==2)throw 'retained ordinary call lost identity';
+    document.title='Detached legacy handler refused';
+});
+</script></body></html>"#;
+    let mut app = open_loopback_event_fixture(body);
+    let run = (0..app.document.nodes.len())
+        .find(|&node| app.document.attr(node, "id") == Some("run"))
+        .unwrap();
+    let control = app.page.controls.iter().find(|control| control.node == run).unwrap();
+    let x = control.x + 12;
+    let y = app.content_top() + control.y + 12 - app.scroll;
+    app.pointer_down(x, y, false);
+    app.pointer_up(x, y);
+    let scripting = app.scripting.as_ref().unwrap();
+    assert_eq!(scripting.error_count(), 0, "{}", scripting.report());
+    assert_eq!(app.document.title, "Detached legacy handler refused");
+}
+
+fn open_loopback_event_fixture(body: &'static str) -> App {
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::time::{Duration, Instant};
@@ -93,19 +146,13 @@ fn assert_promise_job_window_report(body: &'static str, title: &str) {
         write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
     });
     let mut app = App::new();
+    app.resize(640, 360);
     app.set_javascript_enabled(true);
     app.open_address(&url);
     app.wait_for_load();
     server.join().unwrap();
     assert!(!app.failed && !app.is_loading(), "{}", app.status);
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while app.document.title != title && Instant::now() < deadline {
-        app.poll_script_timer();
-        std::thread::sleep(Duration::from_millis(2));
-    }
-    let scripting = app.scripting.as_ref().unwrap();
-    assert_eq!(scripting.error_count(), 0, "{}", scripting.report());
-    assert_eq!(app.document.title, title);
+    app
 }
 
 #[test]

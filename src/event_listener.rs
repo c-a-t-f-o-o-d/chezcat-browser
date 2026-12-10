@@ -2,6 +2,17 @@
 use super::*;
 
 impl Runtime {
+    pub(crate) fn event_handler_can_run(&self, callback: &Value, host: &dyn Host) -> bool {
+        let Value::Function(function) = callback else { return true; };
+        let Some(Some(realm)) = self.function_realms.get(*function) else { return true; };
+        // Known child Window bindings survive detachment so retained ordinary
+        // script references keep their identity. Only the host knows whether
+        // the associated document still belongs to an active frame.
+        self.window_realms.iter().find_map(|(&window, owner)| {
+            (*owner == Some(*realm)).then_some(window)
+        }).is_none_or(|window| host.child_window_document_active(window))
+    }
+
     /// Native event entry uses the same completion/fatal-state accounting as
     /// invoke(). The host owns the job boundary and microtask checkpoint.
     pub fn invoke_event_listener(
