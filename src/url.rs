@@ -9,7 +9,7 @@
 
 use std::net::{Ipv4Addr, Ipv6Addr};
 
-const MAX_URL_BYTES: usize = 16 * 1024;
+pub(crate) const MAX_URL_BYTES: usize = 16 * 1024;
 const HEX: &[u8; 16] = b"0123456789ABCDEF";
 
 /// Parser-produced URLs have an ASCII canonical host, a leading-slash ASCII

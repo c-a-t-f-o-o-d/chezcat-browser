@@ -1250,6 +1250,9 @@ pub trait Host {
     /// The default grants no Window capability to an arbitrary native handle.
     fn window_context(&self, _window: u32) -> Option<WindowContext> { None }
     fn child_window_document_active(&self, _window: u32) -> bool { false }
+    fn queue_main_window_message(&mut self, _data: &Value, _target: Option<&crate::url::HttpUrl>) -> Result<(), String> {
+        Err("Window postMessage is unavailable in this host.".into())
+    }
     fn validate_window_access(&self, _caller: Option<u32>, _target: u32) -> Result<(), String> {
         Err("Foreign Window access is not authorized by this host.".into())
     }
@@ -4956,6 +4959,7 @@ enum Builtin {
     TextEncoding(text_encoding::Op),
     Promise(promises::Op),
     WindowReportError,
+    WindowPostMessage,
     Date(date::Op),
     Url(url_api::Op),
     Headers(headers_api::Op),
@@ -6027,6 +6031,111 @@ impl Runtime {
             host.log_reported_script_error(text);
         }
         Ok(Value::Undefined)
+    }
+
+    #[inline(never)]
+    fn window_post_message(&mut self, args: &[Value], receiver: Value, host: &mut dyn Host) -> Result<Value, Fault> {
+        let Some((window, _)) = self.browser_global.filter(|(window, _)| {
+            self.active_realm.is_none() && self.native_access_caller == Some(Some(*window))
+        }) else {
+            return Err(Fault::exception("TypeError", "postMessage requires the active main Window caller."));
+        };
+        if !matches!(receiver, Value::Null | Value::Undefined)
+            && !matches!(receiver, Value::Host(handle) if handle == window)
+        {
+            return Err(Fault::exception("TypeError", "postMessage requires the main Window receiver."));
+        }
+        self.validate_native_access(window, host)?;
+        let Some(data) = args.first() else {
+            return Err(Fault::exception("TypeError", "postMessage requires a message."));
+        };
+
+        let options = args.get(1).unwrap_or(&Value::Undefined);
+        let dictionary = args.len() < 3
+            && matches!(options, Value::Undefined | Value::Null | Value::Object(_) | Value::Function(_) | Value::Host(_));
+        let origin = if dictionary {
+            let origin = if matches!(options, Value::Null | Value::Undefined) {
+                Value::Undefined
+            } else {
+                // The inherited transfer member is converted before targetOrigin.
+                let transfer = self.read_property(options, "transfer", host)?;
+                self.require_empty_window_transfer(transfer, host)?;
+                self.read_property(options, "targetOrigin", host)?
+            };
+            Some(if matches!(origin, Value::Undefined) { Value::String("/".into()) } else { origin })
+        } else if Self::window_origin_exceeds_url_bound(options) {
+            None
+        } else {
+            Some(self.copy_value(options)?)
+        };
+        let origin = origin.map(|value| self.primitive_with_hint(value, true, host))
+            .transpose()?.filter(|value| !Self::window_origin_exceeds_url_bound(value));
+        let pending = match &origin {
+            Some(Value::String(text)) => text.capacity(),
+            Some(Value::StringUnits(units)) => units.capacity() * size_of::<u16>() + units.len() * 3,
+            _ => 0,
+        };
+        self.charge_evaluation_payload(pending)?;
+        let target = self.convert_window_message_target(origin, args.get(2), host);
+        self.evaluation_payload_bytes -= pending;
+        let target = target?;
+
+        if matches!(data, Value::Object(_) | Value::Host(_) | Value::Function(_) | Value::Symbol(_)) {
+            return Err(Fault::thrown(self.native_dom_exception("DataCloneError", "This Window message path supports serialized primitive data.")?));
+        }
+        host.queue_main_window_message(data, target.as_ref()).map_err(Fault::new)?;
+        Ok(Value::Undefined)
+    }
+
+    fn window_origin_exceeds_url_bound(value: &Value) -> bool {
+        match value {
+            Value::String(text) => text.len() > crate::url::MAX_URL_BYTES,
+            // A scalar UTF-8 conversion always needs at least one byte per UTF-16 unit.
+            Value::StringUnits(units) => units.len() > crate::url::MAX_URL_BYTES,
+            _ => false,
+        }
+    }
+
+    fn convert_window_message_target(&mut self, origin: Option<Value>, transfer: Option<&Value>,
+        host: &mut dyn Host) -> Result<Option<crate::url::HttpUrl>, Fault> {
+        let origin = match origin {
+            Some(Value::String(text)) => Some(text),
+            Some(Value::StringUnits(units)) => Some(self.usv_string_units(&units)?),
+            Some(primitive) => {
+                // ToString of these primitives either throws or cannot spell a
+                // valid target. Avoid materializing arbitrarily large BigInts.
+                primitive.primitive()?;
+                None
+            }
+            None => None,
+        };
+        if let Some(transfer) = transfer {
+            let transfer = self.copy_value(transfer)?;
+            self.require_empty_window_transfer(transfer, host)?;
+        }
+        if let Some(origin) = origin {
+            if matches!(origin.as_str(), "/" | "*") { return Ok(None); }
+            self.work(origin.len())?;
+            if let Ok((url, _)) = crate::url::parse(&origin) { return Ok(Some(url)); }
+        }
+        Err(Fault::thrown(self.native_dom_exception("SyntaxError", "Invalid Window target origin.")?))
+    }
+
+    fn require_empty_window_transfer(&mut self, transfer: Value, host: &mut dyn Host) -> Result<(), Fault> {
+        if matches!(transfer, Value::Undefined) { return Ok(()); }
+        if !matches!(transfer, Value::Object(_) | Value::Function(_) | Value::Host(_)) {
+            return Err(Fault::exception("TypeError", "postMessage transfer must be an iterable object."));
+        }
+        let method = self.iterator_method(&transfer, host)?
+            .ok_or_else(|| Fault::exception("TypeError", "postMessage transfer must be iterable."))?;
+        let mut iterator = self.iterator_from_method(transfer, method, host)?;
+        let Some(item) = self.iterator_next(&mut iterator, host)? else { return Ok(()); };
+        let failure = if matches!(item, Value::Object(_) | Value::Function(_) | Value::Host(_)) {
+            Fault::thrown(self.native_dom_exception("NotSupportedError", "Window message transfer is unavailable.")?)
+        } else {
+            Fault::exception("TypeError", "Window message transfer entries must be objects.")
+        };
+        self.iterator_close(&mut iterator, Err(failure), host)
     }
 
     fn is_eval(&self, value: &Value) -> bool {
@@ -11654,6 +11763,9 @@ impl Runtime {
             Some(Function::Native(Builtin::WindowReportError)) => {
                 return self.window_report_error(args, this, host);
             }
+            Some(Function::Native(Builtin::WindowPostMessage)) => {
+                return self.window_post_message(args, this, host);
+            }
             Some(Function::Native(Builtin::Math("random"))) => {
                 let value = host.random().map_err(Fault::new)?;
                 if !(0.0..1.0).contains(&value) {
@@ -12247,6 +12359,7 @@ impl Runtime {
             Builtin::Math(name) => self.math_builtin(name, args, host),
             Builtin::Eval => Err(Fault::new("Intrinsic eval needs an execution context.")),
             Builtin::WindowReportError => Err(Fault::new("reportError needs a Window call context.")),
+            Builtin::WindowPostMessage => Err(Fault::new("postMessage needs a Window call context.")),
             Builtin::JsonParse => self.json_parse_builtin(args, host),
             Builtin::JsonStringify => self.json_stringify(args, host),
             Builtin::RegExp => self.regexp_call(args, host),

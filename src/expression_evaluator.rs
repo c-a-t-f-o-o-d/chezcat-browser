@@ -368,7 +368,7 @@ impl Runtime {
             .saturating_add(self.evaluation_payload_bytes)
     }
 
-    fn charge_evaluation_payload(&mut self, bytes: usize) -> Result<(), Fault> {
+    pub(super) fn charge_evaluation_payload(&mut self, bytes: usize) -> Result<(), Fault> {
         if bytes == 0 { return Ok(()); }
         let occupied = self.expression_storage_bytes()
             .saturating_add(self.root_storage_bytes())

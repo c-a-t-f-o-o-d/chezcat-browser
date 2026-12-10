@@ -1,4 +1,4 @@
-//! Same-document MessageChannel tasks in the normal document event loop.
+//! Same-document MessagePort and Window tasks in the document event loop.
 //! https://html.spec.whatwg.org/multipage/web-messaging.html#channel-messaging
 use super::*;
 use crate::javascript::message_channel_interface::*;
@@ -27,8 +27,14 @@ struct Message {
     target: u32,
     queued: Instant,
     data: Value,
+    window: Option<Box<[WindowMessage; 1]>>,
     // Owned payload only; inline records are paid by deque capacity.
     bytes: usize,
+}
+
+struct WindowMessage {
+    source_origin: String,
+    target_accepts_source: bool,
 }
 
 impl State {
@@ -56,6 +62,10 @@ impl State {
         })
     }
 
+    fn message_ready(&self, target: u32) -> bool {
+        target == WINDOW || self.port_ready(target)
+    }
+
     pub(super) fn next_deadline(&self) -> Option<Instant> {
         self.ready.and_then(|index|self.queue.get(index)).map(|message|message.queued)
     }
@@ -73,7 +83,7 @@ impl State {
             released += message.bytes;
             false
         });
-        self.ready=self.queue.iter().position(|message|self.port_ready(message.target));
+        self.ready=self.queue.iter().position(|message|self.message_ready(message.target));
         if self.queue.is_empty(){released+=self.queue.capacity()*size_of::<Message>();self.queue=VecDeque::new();}
         released
     }
@@ -98,7 +108,7 @@ impl Page {
             let mut next=index+1;
             while next<len {
                 self.state.work(1)?;
-                if self.state.message_channels.port_ready(self.state.message_channels.queue[next].target){return Ok(Some(next-1));}
+                if self.state.message_channels.message_ready(self.state.message_channels.queue[next].target){return Ok(Some(next-1));}
                 next+=1;
             }
             Ok(None)
@@ -115,13 +125,16 @@ impl Page {
         let before = self.state.errors;
         let result = {
             let mut bridge = Bridge { doc, forms, state: &mut self.state };
-            bridge.begin_message_delivery(message.target, &message.data)
-                .and_then(|token| self.runtime.invoke_native_dispatch(token, &mut bridge))
+            bridge.begin_message_delivery(&message).and_then(|token| {
+                if let Some(token) = token { self.runtime.invoke_native_dispatch(token, &mut bridge)?; }
+                Ok(())
+            })
         };
+        let label = if message.window.is_some() { "Window message" } else { "MessagePort message" };
         let payload=message.bytes;
         drop(message);
         self.state.retained-=payload;
-        if let Err(error) = result { self.state.error("MessagePort message", &error); }
+        if let Err(error) = result { self.state.error(label, &error); }
         self.microtask_checkpoint(doc, forms);
         Some(Outcome {
             layout_changed: std::mem::take(&mut self.state.changed),
@@ -142,7 +155,7 @@ impl Bridge<'_> {
     }
 
     pub(super) fn message_handler_event(&self, object: u32, property: &str) -> Option<&'static str> {
-        (property == "onmessage" && self.message_port_owner(object).is_some()).then_some("message")
+        (property == "onmessage" && (object == WINDOW || self.message_port_owner(object).is_some())).then_some("message")
     }
 
     pub(super) fn matches_message_receiver(&self, object: u32, method: &str) -> bool {
@@ -206,8 +219,8 @@ impl Bridge<'_> {
                 Ok(Value::Undefined)
             }
             DATA => self.message_event_data(object),
-            ORIGIN | LAST_ID => Ok(Value::String(String::new())),
-            SOURCE => Ok(Value::Null),
+            ORIGIN | SOURCE => self.message_event_sender(object, method == ORIGIN),
+            LAST_ID => Ok(Value::String(String::new())),
             _ => Err("Unsupported message operation.".into()),
         }
     }
@@ -255,15 +268,52 @@ impl Bridge<'_> {
         let (index, endpoint) = self.state.message_channels.port_index(handle).unwrap();
         let channels = &self.state.message_channels;
         if channels.channels[index].iter().any(|port| port.detached) { return Ok(Value::Undefined); }
+        let target = PORT_BASE + (index * 2 + (1 - endpoint)) as u32;
+        self.enqueue_message(target, data, None)?;
+        Ok(Value::Undefined)
+    }
+
+    pub(super) fn post_main_window_message(&mut self, data: &Value, target: Option<&crate::url::HttpUrl>) -> Result<(), String> {
+        if self.state.retiring || !self.state.enabled || !self.doc.scripting_enabled {
+            return Err("Window postMessage requires an active scripting document.".into());
+        }
+        let view = self.state.location.as_ref()
+            .ok_or("Window postMessage requires a committed web origin.")?;
+        if view.source.url.is_none() { return Err("Window postMessage requires a committed web origin.".into()); }
+        let origin_bytes = view.origin.len();
+        let work = origin_bytes + target.map_or(0, |url| url.host.len());
+        self.state.work(work)?;
+        let minimum = size_of::<WindowMessage>() + origin_bytes;
+        if minimum > self.state.retained_limit.saturating_sub(self.state.retained) {
+            return Err("Window message metadata exceeds retained allowance.".into());
+        }
+        let view = self.state.location.as_ref().unwrap();
+        let source = view.source.url.as_ref().unwrap();
+        let mut record = Vec::new();
+        record.try_reserve_exact(1).map_err(|_| "Could not reserve Window message metadata.")?;
+        record.push(WindowMessage {
+            source_origin: script_clone_node::copy_text(&view.origin)?,
+            // This task may only return to its source document and origin.
+            target_accepts_source: target.is_none_or(|target| target.same_origin(source)),
+        });
+        let window = record.into_boxed_slice().try_into()
+            .map_err(|_| "Window message metadata has an invalid length.")?;
+        self.enqueue_message(WINDOW, data, Some(window))
+    }
+
+    fn enqueue_message(&mut self, target: u32, data: &Value, window: Option<Box<[WindowMessage; 1]>>) -> Result<(), String> {
         #[cfg(test)]
-        if self.state.limits.test_entry_arenas&&channels.queue.len()>=self.state.limits.host.timers{return Err("Queued message limit reached.".into());}
+        if self.state.limits.test_entry_arenas&&self.state.message_channels.queue.len()>=self.state.limits.host.timers{return Err("Queued message limit reached.".into());}
         let payload=data.bytes();
         if payload>self.state.limits.host.string_bytes{return Err("Message payload exceeds the host string bound.".into());}
-        if payload>self.state.retained_limit.saturating_sub(self.state.retained){return Err("Message payload exceeds retained allowance.".into());}
-        self.state.copies(payload)?;
+        let metadata = window.as_deref().map_or(0, |[record]| size_of::<WindowMessage>() + record.source_origin.capacity());
+        let budget = self.state.retained_limit.saturating_sub(self.state.retained);
+        if payload.saturating_add(metadata) > budget { return Err("Message payload exceeds retained allowance.".into()); }
+        self.state.copies(payload.saturating_add(metadata))?;
         let data=retained_storage::copy_value(data)?;
-        let bytes=retained_storage::value_bytes(&data);
-        let available=self.state.retained_limit.saturating_sub(self.state.retained).checked_sub(bytes).ok_or("Message payload exceeds retained allowance.")?;
+        let data_bytes=retained_storage::value_bytes(&data);
+        let bytes=data_bytes.checked_add(metadata).ok_or("Message payload size overflow.")?;
+        let available=budget.checked_sub(bytes).ok_or("Message payload exceeds retained allowance.")?;
         let before=self.state.message_channels.queue.capacity();
         let mut replacement=None;
         let mut added=0;
@@ -277,19 +327,27 @@ impl Bridge<'_> {
             self.state.copies(self.state.message_channels.queue.len()*slot)?;
             replacement=Some(next);
         }
-        self.state.copies(bytes.saturating_sub(payload))?;
+        self.state.copies(data_bytes.saturating_sub(payload))?;
         if let Some(mut next)=replacement {next.append(&mut self.state.message_channels.queue);self.state.message_channels.queue=next;}
-        let target=PORT_BASE+(index*2+(1-endpoint)) as u32;
         let queued=self.state.message_channels.queue.len();
-        if self.state.message_channels.ready.is_none()&&self.state.message_channels.port_ready(target){self.state.message_channels.ready=Some(queued);}
-        self.state.message_channels.queue.push_back(Message{target,queued:Instant::now(),data,bytes});
+        if self.state.message_channels.ready.is_none()&&self.state.message_channels.message_ready(target){self.state.message_channels.ready=Some(queued);}
+        self.state.message_channels.queue.push_back(Message{target,queued:Instant::now(),data,window,bytes});
         self.state.retained+=bytes+added;
-        Ok(Value::Undefined)
+        Ok(())
     }
 
-    fn begin_message_delivery(&mut self, target: u32, data: &Value) -> Result<usize, String> {
-        let event = self.construct_message_event(data)?;
-        let token = match self.begin_synthetic_dispatch(target, &[Value::Host(event)]) {
+    fn begin_message_delivery(&mut self, message: &Message) -> Result<Option<usize>, String> {
+        let sender = if let Some([window]) = message.window.as_deref() {
+            if self.state.retiring || !self.state.enabled || !self.doc.scripting_enabled { return Ok(None); }
+            self.state.work(window.source_origin.len())?;
+            let Some(view) = self.state.location.as_ref().filter(|view| view.source.url.is_some()) else { return Ok(None); };
+            if !window.target_accepts_source || window.source_origin != view.origin {
+                return Ok(None);
+            }
+            Some((window.source_origin.as_str(), WINDOW))
+        } else { None };
+        let event = self.construct_message_event(&message.data, sender)?;
+        let token = match self.begin_synthetic_dispatch(message.target, &[Value::Host(event)]) {
             Ok(token) => token,
             Err(error) => {
                 self.rollback_base_event(event)?;
@@ -298,7 +356,7 @@ impl Bridge<'_> {
         };
         let index = self.created_event_index(event).unwrap();
         self.state.created_events[index].trusted = true;
-        Ok(token)
+        Ok(Some(token))
     }
 }
 
@@ -321,6 +379,28 @@ mod tests {
     fn evaluate(page: &mut Page, doc: &mut Document, forms: &mut Forms, source: &str) {
         let outcome = page.console_eval(doc, forms, source);
         assert_eq!(outcome.errors, 0, "{}", page.report());
+    }
+
+    #[test]
+    fn window_post_message_tasks_are_discarded_when_document_retires() {
+        let (mut doc, mut forms, mut page) = fixture(
+            "window.addEventListener('message',function(){document.title='stale message';});",
+        );
+        let location = crate::navigation::address(
+            "https://sender.test/", &crate::navigation::Location::home(),
+        ).unwrap();
+        page.set_location(&location);
+        evaluate(&mut page, &mut doc, &mut forms, "window.postMessage('queued','*');");
+        assert_eq!(page.state.message_channels.queue.len(), 1);
+        assert!(page.next_timer_deadline().is_some());
+        page.retire_closed_document(&mut doc, &mut forms);
+        assert!(page.state.message_channels.queue.is_empty());
+        let retained = page.state.retained;
+        page.retire_closed_document(&mut doc, &mut forms);
+        assert_eq!(page.state.retained, retained);
+        assert!(page.next_timer_deadline().is_none());
+        assert!(page.poll_timer(&mut doc, &mut forms).is_none());
+        assert_ne!(doc.title, "stale message");
     }
 
     #[test]

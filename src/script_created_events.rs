@@ -491,6 +491,7 @@ enum UiRecord {
     Animation(AnimationData),
     Error(Vec<ErrorEventData>),
     PromiseRejection(PromiseRejectionData),
+    Message(Option<(String, u32)>),
 }
 struct ToggleData {
     old_state: Value,
@@ -558,7 +559,6 @@ pub(super) struct CreatedEvent {
     pub(super) timestamp: f64,
     data: UiRecord,
     custom: Option<Value>,
-    message: bool,
 }
 
 #[cfg(test)]
@@ -567,7 +567,8 @@ mod storage_tests;
 
 impl CreatedEvent {
     fn payload_bytes(&self)->usize {self.data.error_bytes()+self.data.wheel_bytes()+self.data.hash_change().map_or(0,HashChangeData::retained_bytes)+self.data.toggle().map_or(0,ToggleData::retained_bytes)+self.name.capacity()+owned_custom_bytes(self.custom.as_ref())+self.data.keyboard().map_or(0,KeyboardData::payload_bytes)+self.data.animation().map_or(0,AnimationData::payload_bytes)+owned_custom_bytes(self.data.beforeunload_value())
-        + self.data.promise_rejection().map_or(0, |data| retained_storage::value_bytes(&data.reason))}
+        + self.data.promise_rejection().map_or(0, |data| retained_storage::value_bytes(&data.reason))
+        + match &self.data { UiRecord::Message(Some((origin, _))) => origin.capacity(), _ => 0 }}
 }
 fn owned_custom_bytes(value:Option<&Value>)->usize {value.map_or(0,retained_storage::value_bytes)}
 
@@ -1293,7 +1294,7 @@ impl Bridge<'_> {
         let event=CreatedEvent {owner,composed:flag("composed"),handle,name,
             bubbles:flag("bubbles"),cancelable:flag("cancelable"),prevented:false,stopped:false,immediate:false,
             target:None,current:None,phase:0,dispatching:false,initialized:true,trusted:false,passive:false,
-            timestamp,data,custom,message:false};
+            timestamp,data,custom};
         self.state.created_events.push(event);
         self.state.retained+=payload+added;
         self.state.next_event=next;
@@ -1365,21 +1366,46 @@ impl Bridge<'_> {
     pub(super) fn custom_receiver(&self, handle:u32) -> bool {
         self.created_event_index(handle).is_some_and(|id| {
             let event = &self.state.created_events[id];
-            event.custom.is_some() && !event.message && !matches!(event.data, UiRecord::PopState(_))
+            event.custom.is_some() && !matches!(event.data, UiRecord::PopState(_) | UiRecord::Message(_))
         })
     }
 
     pub(super) fn message_event_receiver(&self, handle: u32) -> bool {
-        self.created_event_index(handle).is_some_and(|id| self.state.created_events[id].message)
+        self.created_event_index(handle).is_some_and(|id| matches!(self.state.created_events[id].data, UiRecord::Message(_)))
     }
 
-    pub(super) fn construct_message_event(&mut self, data: &Value) -> Result<u32, String> {
-        let Value::Host(handle) = self.construct_event_record(
+    pub(super) fn construct_message_event(&mut self, data: &Value, sender: Option<(&str, u32)>) -> Result<u32, String> {
+        let sender = sender.map(|(origin, source)| {
+            self.state.copies(origin.len())?;
+            Ok::<_, String>((script_clone_node::copy_text(origin)?, source))
+        }).transpose()?;
+        let bytes = sender.as_ref().map_or(0, |(origin, _)| origin.capacity());
+        self.state.replace_bytes(0, bytes)?;
+        let record = self.construct_event_record(
             WINDOW, &[Value::String("message".into())], None, None, None, None, Some(data),
-        )? else { unreachable!() };
+        );
+        let handle = match record {
+            Ok(Value::Host(handle)) => handle,
+            Ok(_) => unreachable!(),
+            Err(error) => { self.state.retained -= bytes; return Err(error); }
+        };
         let index = self.created_event_index(handle).unwrap();
-        self.state.created_events[index].message = true;
+        self.state.created_events[index].data = UiRecord::Message(sender);
         Ok(handle)
+    }
+
+    pub(super) fn message_event_sender(&mut self, handle: u32, origin: bool) -> Result<Value, String> {
+        let index = self.created_event_index(handle).ok_or("MessageEvent is unavailable.")?;
+        let UiRecord::Message(sender) = &self.state.created_events[index].data else {
+            return Err("MessageEvent is unavailable.".into());
+        };
+        if !origin { return Ok(sender.as_ref().map_or(Value::Null, |(_, source)| Value::Host(*source))); }
+        let bytes = sender.as_ref().map_or(0, |(value, _)| value.len());
+        self.state.copies(bytes)?;
+        let UiRecord::Message(Some((value, _))) = &self.state.created_events[index].data else {
+            return Ok(Value::String(String::new()));
+        };
+        script_clone_node::copy_text(value).map(Value::String)
     }
 
     pub(super) fn message_event_data(&mut self, handle: u32) -> Result<Value, String> {
@@ -1617,7 +1643,7 @@ impl Bridge<'_> {
                 Interface::Mouse=>UiRecord::Mouse(UiData::default(),MouseData::default()),
                 Interface::Keyboard=>UiRecord::Keyboard(UiData::default(),KeyboardData::default()),
                 Interface::Focus=>UiRecord::Focus(UiData::default(),None)},
-            custom: matches!(interface,Interface::Custom).then_some(Value::Null), message: false };
+            custom: matches!(interface,Interface::Custom).then_some(Value::Null) };
         self.state.created_events.push(event);
         self.state.retained+=added;
         self.state.next_event = next;
