@@ -431,6 +431,11 @@ function finish(){
 }
 child.Function('record', 'window.onmessage=function(e){'+
     'var p=e.ports[0];'+
+    'if(e.data==="move nested queue"){'+
+    'if(e.ports.length!==1||!(p instanceof MessagePort))throw "wrong child carrier";'+
+    'p.onmessage=function(m){'+
+    'if(m.data!==m.ports[0]||!(m.data instanceof MessagePort))throw "wrong child nested port";'+
+    'm.data.postMessage("nested transfer survived");};return;}'+
     'if(!e.isTrusted||e.source!==parent||e.origin!==window.origin||'+
     'e.ports.length!==1||!Object.isFrozen(e.ports)||!(e.ports instanceof Array)||'+
     'e.data.one!==p||e.data.two!==p||!(p instanceof MessagePort))throw "wrong child wrapper";'+
@@ -466,9 +471,10 @@ nested.port1.onmessage=function(e){
     nestedKept=true;finish();
 };
 carrier.port1.postMessage(nested.port2,[nested.port2]);
-try{child.postMessage('cannot move nested queue','*',[buffer,carrier.port2]);throw 'missing refusal';}
+try{child.postMessage('duplicate transfer','*',[buffer,carrier.port2,carrier.port2]);throw 'missing refusal';}
 catch(e){if(e.name!=='DataCloneError'||buffer.byteLength!==4)throw e;}
-carrier.port2.onmessage=function(e){e.data.postMessage('nested transfer survived');};
+child.postMessage('move nested queue','*',[buffer,carrier.port2]);
+if(buffer.byteLength!==0)throw 'successful mixed transfer retained sender buffer';
 channel.port1.postMessage('queued for child');
 child.postMessage({one:old,two:old},'/',[old]);
 if(!(old instanceof MessagePort)||old instanceof child.MessagePort)throw 'old wrapper changed realm';
@@ -729,6 +735,54 @@ if(buffer.byteLength!==0||!(attachment instanceof MessagePort))throw 'wrong deta
 attachment.postMessage('stale original wrapper');
 </script></body></html>"#;
     assert_window_event_report(body, "Port transfers in both document realms");
+}
+
+#[test]
+fn message_port_moves_queued_attachment_graph_into_child_realm() {
+    let body = r#"<!doctype html><html><body><script>
+var f=document.createElement('iframe');f.hidden=true;document.body.appendChild(f);
+var child=f.contentWindow, primary=new MessageChannel(), middle=new MessageChannel();
+var deepest=new MessageChannel(), progress='', reply=false;
+function finish(){if(reply&&progress.indexOf('fifo;')>=0)document.title='Queued port attachments followed the endpoint';}
+function record(stage){progress+=stage+';';finish();}
+deepest.port1.onmessage=function(e){
+    if(e.data!=='child reply'||!e.isTrusted||progress.indexOf('micro;')<0)
+        throw 'wrong reply or missing microtask checkpoint';
+    reply=true;finish();
+};
+child.Function('record',
+    'var outerSeen=false, micro=false;'+
+    'function read(e,key){'+
+    'var p=e.ports[0];'+
+    'if(!e.isTrusted||!(e instanceof MessageEvent)||e.ports.length!==1||'+
+    '!(e.ports instanceof Array)||!(p instanceof MessagePort)||p instanceof parent.MessagePort||'+
+    'e.data[key]!==p||e.data.alias!==p)throw "wrong child attachment";'+
+    'return p;}'+
+    'onmessage=function initial(e){'+
+    'var p=read(e,"outer");'+
+    'p.onmessage=function received(item){'+
+    'if(item.data==="after"){'+
+    'if(!outerSeen||!micro)throw "wrong outer FIFO or microtask";record("fifo");return;}'+
+    'outerSeen=true;'+
+    'var q=read(item,"middle");'+
+    'queueMicrotask(function(){micro=true;record("micro");});'+
+    'q.onmessage=function nested(message){'+
+    'if(!micro)throw "nested delivery preceded the microtask";'+
+    'var inner=read(message,"deepest");inner.postMessage("child reply");};'+
+    '};};'
+)(record);
+
+var oldDeep=deepest.port2, oldMiddle=middle.port2, oldPrimary=primary.port2;
+middle.port1.postMessage({deepest:oldDeep,alias:oldDeep},[oldDeep]);
+primary.port1.postMessage({middle:oldMiddle,alias:oldMiddle},[oldMiddle]);
+primary.port1.postMessage('after');
+child.postMessage({outer:oldPrimary,alias:oldPrimary},'*',[oldPrimary]);
+if(!(oldPrimary instanceof MessagePort)||!(oldMiddle instanceof MessagePort)||!(oldDeep instanceof MessagePort))
+    throw 'old wrappers changed realms';
+oldPrimary.close();oldMiddle.close();oldDeep.postMessage('stale attachment');
+if(progress!=='')throw 'synchronous queued delivery';
+</script></body></html>"#;
+    assert_window_event_report(body, "Queued port attachments followed the endpoint");
 }
 
 #[test]

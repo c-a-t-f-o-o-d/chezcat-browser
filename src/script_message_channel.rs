@@ -712,21 +712,56 @@ impl Bridge<'_> {
     }
 
     pub(super) fn admit_window_port_move(&mut self, wrapper: u32, destination: u32) -> Result<bool, String> {
-        if !self.message_port_owner(wrapper).is_some_and(|owner| self.message_owner_active(owner)) {
-            return Ok(false);
-        }
-        let channels = &self.state.message_channels;
-        let Some(endpoint) = channels.current_endpoint(wrapper) else { return Ok(true); };
-        let source = channels.endpoint_owner(endpoint);
-        if source == destination { return Ok(true); }
+        Ok(self.message_port_owner(wrapper).is_some_and(|owner| self.message_owner_active(owner))
+            && self.message_owner_active(destination))
+    }
 
-        // The queued graph may already own other unpublished port wrappers
-        // for this receiver. Moving them to a new realm is a separate operation.
-        self.state.work(channels.queue.len())?;
-        let target = MessageTarget::Port(endpoint);
-        Ok(!self.state.message_channels.queue.iter().any(|message| {
-            message.target == target && !message.ports.is_empty()
-        }))
+    fn prepare_queued_port_attachments(&mut self, root: Endpoint, owner: u32) -> Result<Vec<usize>, String> {
+        let mut attachments = Vec::new();
+        let mut endpoint = root;
+        let mut scanned = 0;
+        let queue_len = self.state.message_channels.queue.len();
+        loop {
+            self.state.work(queue_len)?;
+            for message_index in 0..queue_len {
+                let message = &self.state.message_channels.queue[message_index];
+                if message.target != MessageTarget::Port(endpoint) {
+                    continue;
+                }
+                for slot in 0..message.ports.len() {
+                    let channels = &self.state.message_channels;
+                    let wrapper = channels.queue[message_index].ports[slot];
+                    let index = (PORT_BASE + ARENA - 1).checked_sub(wrapper)
+                        .map(|index| index as usize)
+                        .filter(|&index| index < channels.replacement_wrappers.len())
+                        .ok_or("Queued MessagePort lacks an unpublished replacement wrapper.")?;
+                    let binding = channels.replacement_wrappers[index];
+                    if binding.owner != owner || binding.endpoint == root
+                        || channels.current_endpoint(wrapper) != Some(binding.endpoint)
+                        || channels.port(binding.endpoint).started
+                    {
+                        return Err("Queued MessagePort attachment ownership changed.".into());
+                    }
+                    self.state.work(1 + attachments.len())?;
+                    if attachments.contains(&index) {
+                        continue;
+                    }
+                    let current = attachments.capacity() * size_of::<usize>();
+                    let available = self.state.retained_limit.saturating_sub(self.state.retained)
+                        .saturating_sub(current.saturating_mul(2));
+                    let (replacement, _) = retained_storage::grow(&attachments, 1, available)?;
+                    if let Some(mut storage) = replacement {
+                        self.state.copies(attachments.len() * size_of::<usize>())?;
+                        storage.append(&mut attachments);
+                        attachments = storage;
+                    }
+                    attachments.push(index);
+                }
+            }
+            let Some(&next) = attachments.get(scanned) else { return Ok(attachments); };
+            endpoint = self.state.message_channels.replacement_wrappers[next].endpoint;
+            scanned += 1;
+        }
     }
 
     pub(super) fn transfer_message_port(
@@ -751,7 +786,12 @@ impl Bridge<'_> {
             return Err("MessagePort target limit reached.".into());
         }
 
-        let available = self.state.retained_limit.saturating_sub(self.state.retained);
+        let attachments = if source == owner { Vec::new() } else {
+            self.prepare_queued_port_attachments(endpoint, source)?
+        };
+        let available = self.state.retained_limit.saturating_sub(self.state.retained)
+            .saturating_sub(attachments.capacity() * size_of::<usize>());
+        let channels = &self.state.message_channels;
         let (replacement, added) = retained_storage::grow(&channels.replacement_wrappers, 1, available)?;
         if replacement.is_some() {
             self.state.copies(channels.replacement_wrappers.len() * size_of::<ReplacementWrapper>())?;
@@ -776,6 +816,12 @@ impl Bridge<'_> {
             channels.replacement_wrappers = wrappers;
         }
         let fresh = PORT_BASE + ARENA - 1 - channels.replacement_wrappers.len() as u32;
+        // These identities only occur in queued transfer lists and their
+        // serialized payloads. Preserve those references while moving their
+        // ownership before any task or wrapper can reach author code.
+        for index in attachments {
+            channels.replacement_wrappers[index].owner = owner;
+        }
         channels.replacement_wrappers.push(ReplacementWrapper { endpoint, owner });
         let port = channels.port_mut(endpoint);
         port.wrapper = Some(fresh);
@@ -1084,6 +1130,55 @@ mod tests {
     fn evaluate(page: &mut Page, doc: &mut Document, forms: &mut Forms, source: &str) {
         let outcome = page.console_eval(doc, forms, source);
         assert_eq!(outcome.errors, 0, "{}", page.report());
+    }
+
+    #[test]
+    fn queued_attachment_move_refusal_preserves_state_and_retirement_refunds_only_owned_tasks() {
+        let (mut doc, mut forms, mut page) = fixture("");
+        let location = crate::navigation::address("https://sender.test/", &crate::navigation::Location::home()).unwrap();
+        page.set_location(&location);
+        evaluate(&mut page, &mut doc, &mut forms, r#"
+var frame = document.createElement('iframe');frame.hidden=true;document.body.appendChild(frame);
+var moving = new MessageChannel(), nested = new MessageChannel(), survivor = new MessageChannel();
+nested.port1.postMessage('owned nested task');
+moving.port1.postMessage(nested.port2, [nested.port2]);
+survivor.port1.postMessage('unrelated task');
+"#);
+        let node = (0..doc.nodes.len()).find(|&node| tag(&doc, node) == "iframe").unwrap();
+        let mut bridge = Bridge { doc: &mut doc, forms: &mut forms, state: &mut page.state };
+        let Value::Host(child) = bridge.frame_content(node, "contentWindow").unwrap() else {
+            panic!("missing admitted child");
+        };
+        let source = PORT_BASE + 1;
+        let nested = PORT_BASE + ARENA - 1;
+        let channels = &bridge.state.message_channels;
+        let endpoint = channels.current_endpoint(source).unwrap();
+        let retained = bridge.state.retained;
+        let queue_len = channels.queue.len();
+        let cached = channels.ready;
+        let work = bridge.state.host_work;
+        bridge.state.host_work = queue_len;
+        assert!(bridge.transfer_message_port(source, Some(child)).unwrap_err().contains("work limit"));
+        let channels = &bridge.state.message_channels;
+        assert!(channels.current_endpoint(source) == Some(endpoint));
+        assert_eq!(channels.replacement_wrappers.len(), 1);
+        assert_eq!(channels.queue.len(), queue_len);
+        assert_eq!(channels.ready, cached);
+        assert_eq!(bridge.message_port_owner(nested), Some(WINDOW));
+        assert_eq!(bridge.state.retained, retained);
+
+        bridge.state.host_work = work;
+        let moved = bridge.transfer_message_port(source, Some(child)).unwrap().unwrap();
+        assert_eq!(bridge.message_port_owner(nested), Some(child));
+        assert_eq!(bridge.message_port_delivery_owner(moved), Some(child));
+        let after_move = bridge.state.retained;
+        bridge.commit_blank_frames(&[node], Vec::new());
+        assert_eq!(bridge.message_port_delivery_owner(moved), None);
+        assert_eq!(bridge.message_port_delivery_owner(nested), None);
+        assert!(bridge.state.retained < after_move);
+        let queue = &bridge.state.message_channels.queue;
+        assert_eq!(queue.len(), 1);
+        assert!(matches!(&queue[0].data, MessageData::Primitive(Value::String(text)) if text == "unrelated task"));
     }
 
     #[test]
