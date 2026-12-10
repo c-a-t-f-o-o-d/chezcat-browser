@@ -3895,7 +3895,11 @@ retry.type='text/javascript';
 "#],
     );
     assert_eq!(outcome.errors, 0, "{}", page.report());
-    for source in ["retry.removeChild(placeholder);", "destination.appendChild(placeholder);"] {
+    for source in [
+        "destination.appendChild(placeholder);",
+        "retry.appendChild(placeholder);",
+        "retry.replaceChild(document.createTextNode('runs++;'),placeholder);",
+    ] {
         assert_eq!(page.console_eval(&mut doc, &mut forms, source).errors, 1, "{}", page.report());
     }
     let recovery = page.console_eval(&mut doc, &mut forms, r#"
@@ -3904,6 +3908,41 @@ placeholder.data='runs++;';
 if(runs!==2)throw 'eligible character-data edit failed to prepare';
 "#);
     assert_eq!(recovery.errors, 0, "{}", page.report());
+}
+
+#[test]
+fn parser_script_text_removal_prepares_after_tree_and_observation_commit() {
+    let (_, _, mut page, outcome) = page(
+        r#"<html><head><script id=retry type=application/json>recordRemoval();</script>
+<script id=empty></script></head><body></body></html>"#,
+        &[r#"
+var runs=0,retry=document.getElementById('retry'),initial=retry.firstChild;
+var empty=document.getElementById('empty'),placeholder=document.createTextNode('');
+var emptyPlaceholder=document.createTextNode('');
+function recordRemoval(){
+    var records=observer.takeRecords(), record=records[0];
+    if(records.length!==1||record.target!==retry||record.previousSibling!==initial||
+       record.removedNodes.length!==1||record.removedNodes[0]!==placeholder||
+       record.addedNodes.length!==0||placeholder.parentNode!==null||
+       retry.lastChild!==initial||document.currentScript!==retry)
+        throw 'removal record or committed state';
+    runs++;
+}
+empty.appendChild(emptyPlaceholder);
+if(empty.removeChild(emptyPlaceholder)!==emptyPlaceholder||empty.firstChild!==null)
+    throw 'empty text removal';
+empty.text='runs+=10;';
+retry.appendChild(placeholder);
+var observer=new MutationObserver(function(){});
+observer.observe(retry,{childList:true});
+retry.type='text/javascript';
+if(retry.removeChild(placeholder)!==placeholder||runs!==11||document.currentScript===retry)
+    throw 'removal did not prepare once';
+if(retry.removeChild(initial)!==initial||runs!==11)throw 'removal replayed';
+"#],
+    );
+    assert_eq!(outcome.errors, 0, "{}", page.report());
+    assert!(page.take_dynamic_scripts().is_empty());
 }
 
 #[test]
