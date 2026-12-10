@@ -50,6 +50,20 @@ impl Bridge<'_> {
         let Some(Value::String(markup)) = args.first() else {
             return Err("DOMParser requires converted HTML source.".into());
         };
+        let url = if self.state.location.is_some() {
+            let Value::String(url) = self.location_property("href")? else {
+                unreachable!()
+            };
+            url
+        } else {
+            "about:blank".into()
+        };
+        self.parse_detached_html(markup, url, crate::text_codec::Encoding::UTF8)
+    }
+
+    pub(in crate::scripting) fn parse_detached_html(
+        &mut self, markup: &str, url: String, encoding: crate::text_codec::Encoding,
+    ) -> Result<Value, String> {
         if markup.len() > self.state.limits.host.string_bytes {
             return Err("HTML source exceeds the inert document string limit.".into());
         }
@@ -72,19 +86,11 @@ impl Bridge<'_> {
         if count > available {
             return Err("Inert DOM identity limit reached.".into());
         }
-        let url = if self.state.location.is_some() {
-            let Value::String(url) = self.location_property("href")? else {
-                unreachable!()
-            };
-            url
-        } else {
-            "about:blank".into()
-        };
-        self.publish_parsed_document(parsed, url, (html, head, body), doctype_position, count)
+        self.publish_parsed_document(parsed, url, encoding, (html, head, body), doctype_position, count)
     }
 
     fn publish_parsed_document(
-        &mut self, mut parsed: Document, url: String, roots: (usize, usize, usize),
+        &mut self, mut parsed: Document, url: String, encoding: crate::text_codec::Encoding, roots: (usize, usize, usize),
         doctype_position: Option<usize>, count: usize,
     ) -> Result<Value, String> {
         if count != parsed_document_entries(&parsed.nodes)? || count > self.inert_remaining_entries() {
@@ -155,7 +161,7 @@ impl Bridge<'_> {
             .ok_or("Parsed document payload overflow.")?;
         entries.push(Entry::Node(InertNode {
             kind: Kind::Document(DocumentNodes {
-                xml_interface:false, kind:parsed.kind, mode:parsed.mode, content_type:"text/html",
+                xml_interface:false, kind:parsed.kind, mode:parsed.mode, content_type:"text/html", encoding,
                 implementation, doctype:doctype_position.map(handle), url, base_url_override:None,
                 html:Some(handle(html)), head:Some(handle(head)), body:Some(handle(body)),
                 title:std::mem::take(&mut parsed.title),

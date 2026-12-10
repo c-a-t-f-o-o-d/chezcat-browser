@@ -364,6 +364,41 @@ fn complete_owned_response(
 }
 
 #[test]
+fn xhr_html_document_selects_override_charset_and_respects_body_eligibility() {
+    let (mut doc, mut forms, mut page) = fixture("");
+    run(&mut doc, &mut forms, &mut page, r#"
+var r=new XMLHttpRequest(),loads=0;
+r.open('GET','/markup#original');
+r.responseType='document';
+r.onreadystatechange=function(){
+    if(r.readyState===2)r.overrideMimeType('text/html; charset=windows-1252');
+};
+r.onload=function(){loads++;};
+r.send();
+"#);
+    assert_eq!(complete_charset_response(&mut doc, &mut forms, &mut page,
+        "application/octet-stream; charset=utf-8", b"<!doctype html><title>\x80</title>").errors, 0);
+    run(&mut doc, &mut forms, &mut page, r#"
+var oldDocument=r.responseXML;
+if(oldDocument!==r.response||oldDocument.title!=='\u20ac'||oldDocument.characterSet!=='windows-1252'||
+   oldDocument.URL!==r.responseURL+'#original'||loads!==1)throw 'MIME override after headers';
+r.onreadystatechange=null;
+r.open('HEAD','/empty-html');r.responseType='document';r.send();
+"#);
+    assert_eq!(complete_charset_response(&mut doc, &mut forms, &mut page,
+        "text/html", b"").errors, 0);
+    run(&mut doc, &mut forms, &mut page, r#"
+if(r.response!==null||r.responseXML!==null||oldDocument.title!=='\u20ac'||loads!==2)throw 'null body';
+r.open('GET','/text-html');r.responseType='';r.send();
+"#);
+    assert_eq!(complete_charset_response(&mut doc, &mut forms, &mut page,
+        "text/html", b"<!doctype html><title>Legacy text</title>").errors, 0);
+    run(&mut doc, &mut forms, &mut page, r#"
+if(r.responseXML!==null||r.responseText.indexOf('Legacy text')<0||loads!==3)throw 'legacy text was parsed';
+"#);
+}
+
+#[test]
 fn xhr_charset_response_and_override_precedence_reach_native_completion() {
     let (mut doc, mut forms, mut page) = fixture("");
     let cases: &[(&str, Option<&str>, &[u8], &str)] = &[

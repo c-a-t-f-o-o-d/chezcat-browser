@@ -28,6 +28,7 @@ pub(super) struct Record {
     pub ready: u8,
     pub sent: bool,
     pub url: Option<crate::url::HttpUrl>,
+    fragment: Option<String>,
     pub outgoing: crate::http::ScriptRequest,
     pub timeout: u32,
     pub credentials: bool,
@@ -40,6 +41,14 @@ pub(super) struct Record {
     pub upload_active: bool,
 }
 impl Record {
+    fn document_response(&self) -> Option<&core::Reply> {
+        let response = &self.response.as_ref()?.response;
+        (self.ready == 4
+            && self.outgoing.method != crate::http::ScriptMethod::Head
+            && !matches!(response.head.status, 204 | 205 | 304))
+            .then_some(response)
+    }
+
     fn clear_response(&mut self) {
         self.response = None;
         self.cached_response = None;
@@ -209,6 +218,56 @@ impl Bridge<'_> {
         Ok(())
     }
 
+    fn xhr_html_document(&mut self, id: usize) -> Result<Value, String> {
+        let record = &self.state.xhr.records[id];
+        if let Some(cached) = &record.cached_response {
+            return Ok(cached.value.clone());
+        }
+        let Some(response) = record.document_response() else {
+            return Ok(Value::Null);
+        };
+
+        let response_mime = mime::parse(response.head.header("content-type").unwrap_or(""))?;
+        let override_mime = mime::parse(&record.mime)?;
+        let final_mime = override_mime.as_ref().or(response_mime.as_ref());
+        if final_mime.is_none_or(|mime| mime.essence != "text/html") {
+            return Ok(Value::Null);
+        }
+        let charset = override_mime.as_ref().and_then(mime::Mime::charset)
+            .or_else(|| response_mime.as_ref().and_then(mime::Mime::charset));
+        let encoding = crate::document_encoding::xhr_html_encoding(&response.body, charset);
+        let bytes = response.body.len();
+        let mut url = response.head.url.display();
+        if let Some(fragment) = response.fragment.as_deref().or(record.fragment.as_deref()) {
+            url.try_reserve_exact(1usize.checked_add(fragment.len()).ok_or("XHR URL size overflow.")?)
+                .map_err(|_| "Cannot reserve the XHR Document URL.")?;
+            url.push('#');
+            url.push_str(fragment);
+        }
+        self.state.work(bytes.checked_mul(2).ok_or("XHR HTML decode work overflow.")?)?;
+        self.state.copies(url.len())?;
+        let limit = self.state.limits.capacity.script_storage_bytes;
+        let used = self.state.xhr.used.clone();
+        let text_limit = self.state.limits.host.string_bytes
+            .min(limit.saturating_sub(used.load(Ordering::Acquire)));
+        let deadline = self.state.execution_deadline;
+        let response = self.state.xhr.records[id].response.as_ref().unwrap();
+        let markup = crate::text_codec::decode(&response.response.body, encoding, text_limit, &|| {
+            if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                Err("XHR HTML decode time limit reached.".into())
+            } else {
+                Ok(())
+            }
+        })?;
+        let _markup_charge = Lease::new(used.clone(), markup.capacity(), limit)?;
+        let value = self.parse_detached_html(&markup, url, encoding)?;
+        self.state.xhr.records[id].cached_response = Some(CachedResponse {
+            value: value.clone(),
+            _storage: Lease::empty(used),
+        });
+        Ok(value)
+    }
+
     pub(super) fn xhr_get(&mut self, object: u32, name: &str) -> Option<Result<Value, String>> {
         let (id, upload) = self.xhr_index(object)?;
         Some((|| {
@@ -247,6 +306,9 @@ impl Bridge<'_> {
             }
             if name == "upload" {
                 return Ok(Value::Host(UPLOAD + id as u32));
+            }
+            if record.response_type == "document" && matches!(name, "response" | "responseXML") {
+                return self.xhr_html_document(id);
             }
             if name == "responseXML" {
                 return Ok(Value::Null);
@@ -346,6 +408,7 @@ impl Bridge<'_> {
             ready: 0,
             sent: false,
             url: None,
+            fragment: None,
             outgoing: crate::http::ScriptRequest {
                 method: crate::http::ScriptMethod::Get,
                 headers: Vec::new(),
@@ -393,20 +456,19 @@ impl Bridge<'_> {
                 "responseXML requires the empty or document responseType.".into(),
             ));
         }
-        if name == "responseXML"
-            && record.ready == 4
-            && record.response.as_ref().is_some_and(|received| {
+        if (name == "responseXML" || name == "response" && record.response_type == "document")
+            && record.document_response().is_some_and(|response| {
                 let mime = if record.mime.is_empty() {
-                    received.response.head.header("content-type").unwrap_or("")
+                    response.head.header("content-type").unwrap_or("")
                 } else {
                     &record.mime
                 };
-                mime.split(';')
+                let essence = mime.split(';')
                     .next()
                     .unwrap_or("")
                     .trim()
-                    .to_ascii_lowercase()
-                    .ends_with("xml")
+                    .to_ascii_lowercase();
+                matches!(essence.as_str(), "text/xml" | "application/xml") || essence.ends_with("+xml")
             })
         {
             return Err((
@@ -469,7 +531,7 @@ impl Bridge<'_> {
                     "responseType cannot change during loading or after completion.".into(),
                 ));
             }
-            if !matches!(kind.as_str(), "" | "text" | "arraybuffer" | "json") {
+            if !matches!(kind.as_str(), "" | "text" | "arraybuffer" | "json" | "document") {
                 return Err((
                     "NotSupportedError",
                     "This response type has no implemented request adapter yet.".into(),
@@ -637,6 +699,7 @@ impl Bridge<'_> {
                     self.state.dynamic.base.as_ref().unwrap_or(origin),
                 )
                 .map_err(|error| exception("SyntaxError", error))?;
+                let fragment = target.fragment;
                 let url = target.url.ok_or_else(|| {
                     exception("NotSupportedError", "XHR requires an HTTP or HTTPS URL.")
                 })?;
@@ -650,8 +713,9 @@ impl Bridge<'_> {
                         )
                     })?;
                 let old = self.state.xhr.records[id].url.as_ref().map_or(0, url_bytes)
+                    + self.state.xhr.records[id].fragment.as_ref().map_or(0, String::capacity)
                     + self.state.xhr.records[id].outgoing.payload_bytes();
-                let new = url_bytes(&url);
+                let new = url_bytes(&url) + fragment.as_ref().map_or(0, String::capacity);
                 self.state.copies(new)?;
                 let retained = self
                     .state
@@ -679,6 +743,7 @@ impl Bridge<'_> {
                 }
                 record.clear_response();
                 record.url = Some(url);
+                record.fragment = fragment;
                 record.outgoing = crate::http::ScriptRequest {
                     method,
                     headers: Vec::new(),
@@ -1282,7 +1347,7 @@ impl Page {
     }
     fn decode_xhr_response(&mut self, id: usize) -> Result<(), core::Failure> {
         let record = &self.state.xhr.records[id];
-        if matches!(record.response_type.as_str(), "arraybuffer" | "json") {
+        if matches!(record.response_type.as_str(), "arraybuffer" | "json" | "document") {
             return Ok(());
         }
         let received = record.response.as_ref().ok_or(core::Failure::Storage)?;

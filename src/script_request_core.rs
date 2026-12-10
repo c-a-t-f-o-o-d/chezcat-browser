@@ -149,6 +149,7 @@ pub(crate) struct Reply {
     pub head: Arc<ResponseHead>,
     pub body: Vec<u8>,
     pub encoded_body_bytes: usize,
+    pub fragment: Option<String>,
 }
 impl Reply {
     pub(crate) fn finish(
@@ -159,12 +160,15 @@ impl Reply {
     ) -> Result<(Self, Lease), Failure> {
         let body = std::mem::take(&mut response.body);
         let encoded_body_bytes = response.encoded_body_bytes;
+        let fragment = response.fragment.take();
         let head = match preview {
             Some(head) => head,
             None => ResponseHead::retain(response, used.clone(), limit)?,
         };
-        let storage = Lease::new(used, body.capacity(), limit).map_err(|_| Failure::Storage)?;
-        Ok((Self { head, body, encoded_body_bytes }, storage))
+        let bytes = body.capacity().checked_add(fragment.as_ref().map_or(0, String::capacity))
+            .ok_or(Failure::Storage)?;
+        let storage = Lease::new(used, bytes, limit).map_err(|_| Failure::Storage)?;
+        Ok((Self { head, body, encoded_body_bytes, fragment }, storage))
     }
 }
 fn publish_headers(
@@ -187,7 +191,7 @@ fn publish_headers(
             epoch,
             request: request.clone(),
             headers_only: true,
-            result: Ok(Reply { head: head.clone(), body: Vec::new(), encoded_body_bytes: 0 }),
+            result: Ok(Reply { head: head.clone(), body: Vec::new(), encoded_body_bytes: 0, fragment: None }),
             _storage: Some(storage),
         });
         (head, state.wake.clone())
