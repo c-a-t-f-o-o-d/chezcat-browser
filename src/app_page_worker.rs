@@ -12,6 +12,7 @@ use crate::html::Document;
 use crate::javascript::ExecutionInterrupt;
 use crate::loader::{Script, Wake};
 use crate::navigation::IndicatedPart;
+use crate::scripting::session_broadcast::{DocumentId as BroadcastDocument, Router as BroadcastRouter};
 use crate::scripting::{KeyboardInput, Outcome, Page};
 use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -311,6 +312,7 @@ struct Pool {
     limit: usize,
     running: Mutex<Vec<TabId>>,
     generation: AtomicU64,
+    broadcasts: BroadcastRouter,
 }
 
 impl Pool {
@@ -351,6 +353,7 @@ impl PageWorkers {
         running.try_reserve_exact(max_live_workers).map_err(io::Error::other)?;
         Ok(Self(Arc::new(Pool {
             limit: max_live_workers, running: Mutex::new(running), generation: AtomicU64::new(0),
+            broadcasts: BroadcastRouter::default(),
         })))
     }
 
@@ -367,6 +370,10 @@ impl PageWorkers {
             move |doc: &mut PageDocument, signal: &ExecutionInterrupt, _: Origin| present(doc, signal),
             None,
         )))
+    }
+
+    pub(super) fn broadcast_deadline(&self, origin: Origin) -> Option<Instant> {
+        self.0.broadcasts.native_deadline(BroadcastDocument { tab: origin.tab, epoch: origin.document })
     }
 
     /// Starts a persistent per-tab history authority on the page thread. A
@@ -391,6 +398,8 @@ impl PageWorkers {
         let (handoff, incoming) = mpsc::sync_channel::<Stack>(1);
         let (release, returned) = mpsc::sync_channel(1);
         let history_wake = wake.clone();
+        let broadcast_wake = wake.clone();
+        let broadcasts = self.0.broadcasts.clone();
         let launch = self.spawn_local(tab, queue_capacity, wake, move || {
             // Only the new worker receives here. The constructor retains the
             // original authority until spawn has succeeded.
@@ -412,6 +421,9 @@ impl PageWorkers {
                         return Err("Page history has no committed entry for this document.".into());
                     }
                     context.bind(page, doc, &page_history);
+                    page.attach_session_broadcast(broadcasts.document(
+                        BroadcastDocument { tab: origin.tab, epoch: origin.document }, broadcast_wake.clone(),
+                    ));
                     Ok(())
                 },
                 move |doc: &mut PageDocument, signal: &ExecutionInterrupt, origin: Origin| {

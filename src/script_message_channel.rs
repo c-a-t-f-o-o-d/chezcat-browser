@@ -1,6 +1,7 @@
 //! Window, MessagePort and BroadcastChannel tasks in the document event loop.
 //! https://html.spec.whatwg.org/multipage/web-messaging.html#channel-messaging
 use super::*;
+use super::session_broadcast::{DocumentRoute, Payload};
 use crate::javascript::MessageSnapshot;
 use crate::javascript::message_channel_interface::*;
 use std::collections::VecDeque;
@@ -13,6 +14,7 @@ const ARENA: u32 = PORT_BASE - CHANNEL_BASE;
 pub(super) struct State {
     channels: Vec<Channel>,
     broadcasts: Vec<Broadcast>,
+    session: Option<DocumentRoute>,
     // Original wrappers occupy the low end of the arena. Replacement wrappers
     // grow down from the high end. Both share the original arena allowance.
     replacement_wrappers: Vec<ReplacementWrapper>,
@@ -96,6 +98,10 @@ struct MessageOrigin {
 }
 
 impl State {
+    pub(super) fn session_deadline(&self) -> Option<Instant> {
+        self.session.as_ref()?.deadline()
+    }
+
     pub(super) fn port_count(&self) -> usize {
         self.channels.len() * 2 + self.replacement_wrappers.len()
     }
@@ -208,6 +214,62 @@ impl State {
 }
 
 impl Page {
+    pub(crate) fn attach_session_broadcast(&mut self, route: DocumentRoute) {
+        self.state.message_channels.session = Some(route);
+    }
+
+    pub(super) fn poll_session_broadcast(
+        &mut self, doc: &mut Document, forms: &mut Forms, now: Instant,
+    ) -> Option<Outcome> {
+        let cancelled = || self.state.execution_interrupt.as_ref().is_some_and(|signal| signal.is_cancelled());
+        if cancelled() {
+            return None;
+        }
+        let delivery = self.state.message_channels.session.as_ref()?.take_due(now, cancelled)?;
+        self.begin_job();
+        let before = self.state.errors;
+        let mut bridge = Bridge { doc, forms, state: &mut self.state };
+        let target = delivery.channel;
+        let channels = &bridge.state.message_channels;
+        let admitted = channels.broadcast_index(target).is_some_and(|index| {
+            let channel = &channels.broadcasts[index];
+            channel.owner == WINDOW && !channel.closed
+        }) && bridge.window_message_endpoint(WINDOW).is_some_and(|(_, _, current)| {
+            current == delivery.origin.as_ref()
+        });
+        if admitted {
+            let data = match delivery.payload.as_ref() {
+                Payload::Primitive(value) => crate::javascript::QueuedMessageData::Primitive(value),
+                Payload::Graph(graph) => crate::javascript::QueuedMessageData::Graph(graph),
+            };
+            let result = self.runtime.invoke_queued_message_with_ports(
+                data, &[], &mut bridge, &mut false, |bridge, event, value, ports| {
+                    bridge.begin_message_delivery(target, WINDOW, event, value,
+                        Some((&delivery.origin, None)), ports)
+                },
+            );
+            if let Err(error) = result {
+                self.state.error("BroadcastChannel message", &error);
+            }
+            self.microtask_checkpoint(doc, forms);
+        }
+        Some(Outcome {
+            layout_changed: std::mem::take(&mut self.state.changed),
+            errors: self.state.errors.saturating_sub(before),
+            ..Outcome::default()
+        })
+    }
+
+    pub(super) fn take_session_broadcast(&mut self) -> Option<DocumentRoute> {
+        let route = self.state.message_channels.session.take()?;
+        route.clear();
+        Some(route)
+    }
+
+    pub(super) fn retire_session_broadcast(&mut self) {
+        self.state.message_channels.session = None;
+    }
+
     pub(super) fn clear_message_tasks(&mut self) {
         self.state.retained -= self.state.message_channels.clear();
     }
@@ -407,6 +469,9 @@ impl Bridge<'_> {
                 let index = self.state.message_channels.broadcast_index(object).unwrap();
                 if !self.state.message_channels.broadcasts[index].closed {
                     self.state.message_channels.broadcasts[index].closed = true;
+                    if let Some(route) = &self.state.message_channels.session {
+                        route.close(object);
+                    }
                     self.retire_blank_window_message_tasks();
                 }
                 Ok(Value::Undefined)
@@ -473,14 +538,23 @@ impl Bridge<'_> {
             .checked_sub(name.capacity()).ok_or("BroadcastChannel name exceeds retained allowance.")?;
         let records = &self.state.message_channels.broadcasts;
         let (replacement, added) = retained_storage::grow(records, 1, available)?;
-        if let Some(mut broadcasts) = replacement {
+        if replacement.is_some() {
             self.state.copies(self.state.message_channels.broadcasts.len() * size_of::<Broadcast>())?;
+        }
+        let handle = State::broadcast_handle(self.state.message_channels.broadcasts.len());
+        if owner == WINDOW {
+            if let Some((_, _, origin)) = self.window_message_endpoint(owner) {
+                if let Some(route) = &self.state.message_channels.session {
+                    route.register(handle, &name, origin)?;
+                }
+            }
+        }
+        if let Some(mut broadcasts) = replacement {
             broadcasts.append(&mut self.state.message_channels.broadcasts);
             self.state.message_channels.broadcasts = broadcasts;
         }
         self.state.retained += added + name.capacity();
         let records = &mut self.state.message_channels.broadcasts;
-        let handle = State::broadcast_handle(records.len());
         records.push(Broadcast { owner, name, closed: false });
         Ok(Value::Host(handle))
     }
@@ -522,6 +596,11 @@ impl Bridge<'_> {
                     MessageSnapshot::Port(_) => return Err("BroadcastChannel does not transfer native handles.".into()),
                 };
                 self.enqueue_message(MessageTarget::Broadcast(destination), snapshot, Some(origin), &mut Vec::new())?;
+            }
+            if owner == WINDOW {
+                if let Some(route) = &self.state.message_channels.session {
+                    route.post(handle, &data, &mut self.state.host_work)?;
+                }
             }
             Ok(())
         })();
