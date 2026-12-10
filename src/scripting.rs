@@ -3832,7 +3832,9 @@ impl Bridge<'_> {
         };
         let object = self.handler_target(object, event);
         self.handler_event_target(object, event)?;
-        let value = if object == WINDOW && event == "error"
+        let null_for_primitive = object == WINDOW && event == "error"
+            || matches!(event, "message" | "messageerror") && self.frame_context(object).is_some();
+        let value = if null_for_primitive
             && !matches!(value, Value::Object(_) | Value::Function(_) | Value::Host(_))
         {
             Value::Null
@@ -8422,7 +8424,7 @@ impl Host for Bridge<'_> {
             self.state.work(1)?;
             if self.message_handler_event(object, property).is_some() {
                 self.frame_window_access(caller, object)?;
-                return Ok(self.handler(object, property)?.unwrap_or(Value::Undefined));
+                return Ok(self.handler(object, property)?.unwrap_or(Value::Null));
             }
             return self.frame_get_with_caller(caller,object,property)
                 .ok_or_else(||"Invalid blank-frame handle.".to_string())?;

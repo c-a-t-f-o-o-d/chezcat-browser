@@ -349,10 +349,21 @@ var frame=document.createElement('iframe');
 frame.hidden=true;
 document.body.appendChild(frame);
 var child=frame.contentWindow;
-if(child.onmessageerror!==undefined)throw 'native slot leaked into child Window';
+var childError=new child.MessageEvent('messageerror',{data:7}), childCount=0;
+function childReceive(e){
+    if(e!==childError||this!==child||e.currentTarget!==child||e.isTrusted||
+        !(e instanceof child.MessageEvent)||e.data!==7)throw 'child messageerror identity';
+    childCount++;
+}
+if(!('onmessageerror' in child)||child.onmessageerror!==null)throw 'missing child native slot';
+child.onmessageerror=childReceive;
+if(child.onmessageerror!==childReceive||window.onmessageerror!==null||port.onmessageerror!==null)
+    throw 'handler slots were shared';
+child.dispatchEvent(childError);
 child.Function("window.onmessageerror=23;")();
-if(child.onmessageerror!==23||window.onmessageerror!==null)
-    throw 'ordinary child property lookup changed';
+child.dispatchEvent(childError);
+if(childCount!==1||child.onmessageerror!==null||count!==2)
+    throw 'child handler removal or legacy primitive conversion';
 document.title='Message error handlers delivered';
 </script></body></html>"#;
     assert_window_event_report(body, "Message error handlers delivered");
