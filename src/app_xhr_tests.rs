@@ -790,6 +790,48 @@ fn xhr_actual_app_typed_responses_keep_csp_cors_and_filtered_header_authority() 
 }
 
 #[test]
+fn xhr_upload_listener_forces_cross_origin_preflight_and_keeps_options_invisible() {
+    let site = Site::new();
+    let foreign = Site::new();
+    foreign.put("/simple", 200, "Access-Control-Allow-Origin: *\r\n", b"actual");
+    foreign.put("/forced", 200, "Access-Control-Allow-Origin: *\r\n", b"actual");
+    site.page("/upload", &format!(r#"
+        function upload(path, listen, finish) {{
+            var r = new XMLHttpRequest(), heads = 0;
+            r.open('POST', '{}'+path);
+            if (listen) r.upload.addEventListener('progress', function() {{}});
+            r.onreadystatechange = function() {{ if (r.readyState === 2) heads++; }};
+            r.onload = function() {{
+                if (heads !== 1 || r.status !== 200 || r.responseText !== 'actual') throw 'preflight escaped';
+                finish();
+            }};
+            r.onerror = function() {{ throw 'unexpected network error'; }};
+            r.send('payload');
+        }}
+        upload('/simple', false, function() {{
+            upload('/forced', true, function() {{ document.title = 'upload done'; }});
+        }});
+    "#, foreign.base), "");
+    let mut app = App::new();
+    app.set_javascript_enabled(true);
+    site.open(&mut app, "/upload");
+    until(&mut app, |app| app.document.title == "upload done"
+        || app.scripting.as_ref().is_some_and(|page| page.error_count() != 0));
+    clean(&app);
+    assert_eq!(app.document.title, "upload done");
+    let requests = foreign.seen.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    assert!(requests[0].0.starts_with("POST /simple "));
+    assert!(requests[1].0.starts_with("OPTIONS /forced "));
+    assert!(requests[1].0.contains("Access-Control-Request-Method: POST\r\n"));
+    assert!(!requests[1].0.contains("Access-Control-Request-Headers"));
+    assert!(requests[1].1.is_empty());
+    assert!(requests[2].0.starts_with("POST /forced "));
+    assert_eq!(requests[0].1, b"payload");
+    assert_eq!(requests[2].1, b"payload");
+}
+
+#[test]
 fn xhr_actual_app_navigation_retires_binary_request_before_new_json_completion() {
     let site=Site::new();
     site.page("/old",r#"var r=new XMLHttpRequest();r.open('GET','/old-bytes');r.responseType='arraybuffer';r.onload=function(){document.title='OLD binary escaped';};r.send();"#,"");

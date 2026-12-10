@@ -4,7 +4,7 @@ use std::net::TcpListener;
 use std::thread::{self, JoinHandle};
 struct Site {
     origin: HttpUrl,
-    routes: Arc<Mutex<Vec<(String, Vec<u8>)>>>,
+    routes: Arc<Mutex<Vec<(Option<&'static str>, String, Vec<u8>)>>>,
     seen: Arc<Mutex<Vec<(String, Vec<u8>)>>>,
     stop: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
@@ -19,7 +19,7 @@ impl Site {
         ))
         .unwrap()
         .0;
-        let routes = Arc::new(Mutex::new(Vec::<(String, Vec<u8>)>::new()));
+        let routes = Arc::new(Mutex::new(Vec::<(Option<&'static str>, String, Vec<u8>)>::new()));
         let served = routes.clone();
         let seen = Arc::new(Mutex::new(Vec::new()));
         let requests = seen.clone();
@@ -64,13 +64,15 @@ impl Site {
                 assert!(size < 2 * 1024 * 1024);
                 let mut body = vec![0; size];
                 stream.read_exact(&mut body).unwrap();
-                let path = head.split_whitespace().nth(1).unwrap_or("").to_owned();
+                let mut parts = head.split_whitespace();
+                let method = parts.next().unwrap_or("").to_owned();
+                let path = parts.next().unwrap_or("").to_owned();
                 requests.lock().unwrap().push((head, body));
                 let routes = served.lock().unwrap();
                 let wire = routes
                     .iter()
-                    .find(|(key, _)| *key == path)
-                    .map(|(_, wire)| wire.as_slice())
+                    .find(|(verb, key, _)| *key == path && verb.is_none_or(|verb| verb == method))
+                    .map(|(_, _, wire)| wire.as_slice())
                     .unwrap_or(
                         b"HTTP/1.1 404 Missing\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
                     );
@@ -92,13 +94,16 @@ impl Site {
         format!("http://{}", self.origin.host_header())
     }
     fn put(&self, path: &str, status: u16, headers: &str, body: &[u8]) {
+        self.respond(None, path, status, headers, body);
+    }
+    fn respond(&self, method: Option<&'static str>, path: &str, status: u16, headers: &str, body: &[u8]) {
         let mut wire = format!(
             "HTTP/1.1 {status} Fixture\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n",
             body.len()
         )
         .into_bytes();
         wire.extend_from_slice(body);
-        self.routes.lock().unwrap().push((path.into(), wire));
+        self.routes.lock().unwrap().push((method, path.into(), wire));
     }
     fn count(&self) -> usize {
         self.seen.lock().unwrap().len()
@@ -248,7 +253,7 @@ fn script_request_real_cors_filters_headers_and_obeys_credential_modes() {
     }
 }
 #[test]
-fn script_request_cors_denial_never_exposes_response_and_preflight_refusal_precedes_contact() {
+fn script_request_cors_denial_does_not_send_preflighted_request() {
     let a = Site::new();
     let b = Site::new();
     b.put("/missing", 200, "X-Secret: private\r\n", b"unreadable");
@@ -288,6 +293,8 @@ fn script_request_cors_denial_never_exposes_response_and_preflight_refusal_prece
         .unwrap_err()
         .contains("wildcard"));
     let before = b.count();
+    b.respond(Some("OPTIONS"), "/denied", 403, &format!(
+        "Access-Control-Allow-Origin: {}\r\nAccess-Control-Allow-Credentials: true\r\n", a.serialized()), b"refused");
     for request in [
         req(ScriptMethod::Put, &[], b"write"),
         req(
@@ -310,8 +317,121 @@ fn script_request_cors_denial_never_exposes_response_and_preflight_refusal_prece
             .unwrap_err()
             .contains("preflight"));
     }
-    assert_eq!(b.count(), before);
+    let seen = b.seen.lock().unwrap();
+    assert_eq!(seen.len(), before + 3);
+    for (head, body) in &seen[before..] {
+        assert!(head.starts_with("OPTIONS /denied "));
+        assert!(body.is_empty());
+        assert_eq!(field(head, "X-Private"), None);
+    }
 }
+
+#[test]
+fn script_preflight_grants_credentials_and_authorization_only_on_actual_request() {
+    let a = Site::new();
+    let b = Site::new();
+    let cors = format!("Access-Control-Allow-Origin: {}\r\nAccess-Control-Allow-Credentials: true\r\n", a.serialized());
+    b.respond(Some("OPTIONS"), "/write", 200, &format!(
+        "{cors}Access-Control-Allow-Methods: PUT\r\nAccess-Control-Allow-Headers: X-Z, Content-Type\r\nAccess-Control-Allow-Headers: Authorization, x-a\r\nSet-Cookie: preflight=forbidden; Path=/\r\n"),
+        b"ignored regardless of the final body budget");
+    b.respond(Some("PUT"), "/write", 200, &format!("{cors}Set-Cookie: written=yes; Path=/\r\n"), b"done");
+    let cookies = Arc::new(crate::cookies::Session::default());
+    cookies.set_document(&b.origin, "prior=yes; Path=/; SameSite=Strict").unwrap();
+    let cancel = AtomicBool::new(false);
+    let trust = trust::Store::unconfigured();
+    let pool = Pool::new(&cancel, &trust).with_cookie_session(cookies.clone(), Some(a.origin.clone()));
+    let request = req(ScriptMethod::Put, &[
+        ("X-Z", "last"), ("Content-Type", "application/json"), ("X-A", "first"), ("Authorization", "fixture")
+    ], b"upload");
+    let response = pool.fetch_script_request(&b.url("/write"), &request, 4, &a.origin,
+        ScriptCredentials::Include, &policy(&a.origin, "connect-src *"), &allow).unwrap();
+    assert_eq!(response.body, b"done");
+    let seen = b.seen.lock().unwrap();
+    let [(options, empty), (actual, payload)] = seen.as_slice() else { panic!("unexpected requests: {seen:?}"); };
+    assert!(options.starts_with("OPTIONS /write "));
+    assert_eq!(field(options, "Access-Control-Request-Headers"), Some("authorization,content-type,x-a,x-z"));
+    assert_eq!(field(options, "Access-Control-Request-Method"), Some("PUT"));
+    for field_name in ["Authorization", "Cookie", "Content-Type", "X-A", "X-Z"] {
+        assert_eq!(field(options, field_name), None);
+    }
+    assert!(empty.is_empty());
+    assert!(actual.starts_with("PUT /write "));
+    assert_eq!(field(actual, "Authorization"), Some("fixture"));
+    assert_eq!(field(actual, "Cookie"), Some("prior=yes"));
+    assert_eq!(field(actual, "Access-Control-Request-Method"), None);
+    assert_eq!(payload, b"upload");
+    assert!(cookies.document(&b.origin).contains("written=yes"));
+    assert!(!cookies.document(&b.origin).contains("preflight="));
+}
+
+#[test]
+fn script_preflight_rejects_malformed_and_overbroad_grants_and_never_follows_options_redirect() {
+    let a = Site::new();
+    let b = Site::new();
+    let cors = format!("Access-Control-Allow-Origin: {}\r\nAccess-Control-Allow-Credentials: true\r\n", a.serialized());
+    let cases = [
+        ("/method-case", 204, format!("{cors}Access-Control-Allow-Methods: put\r\nAccess-Control-Allow-Headers: authorization\r\n"), ScriptCredentials::Omit, "method"),
+        ("/headers", 204, format!("{cors}Access-Control-Allow-Methods: PUT\r\nAccess-Control-Allow-Headers: authorization, [bad]\r\n"), ScriptCredentials::Omit, "token"),
+        ("/authorization", 204, format!("{cors}Access-Control-Allow-Methods: *\r\nAccess-Control-Allow-Headers: *\r\n"), ScriptCredentials::Omit, "unsafe request header"),
+        ("/credential-method", 204, format!("{cors}Access-Control-Allow-Methods: *\r\nAccess-Control-Allow-Headers: authorization\r\n"), ScriptCredentials::Include, "method"),
+        ("/credential-header", 204, format!("{cors}Access-Control-Allow-Methods: PUT\r\nAccess-Control-Allow-Headers: *\r\n"), ScriptCredentials::Include, "unsafe request header"),
+        ("/redirect", 307, format!("{cors}Location: {}\r\n", a.url("/must-not-contact").display()), ScriptCredentials::Omit, "status"),
+    ];
+    let cancel = AtomicBool::new(false);
+    let trust = trust::Store::unconfigured();
+    let pool = Pool::new(&cancel, &trust);
+    let policy = policy(&a.origin, "connect-src *");
+    let request = req(ScriptMethod::Put, &[("Authorization", "fixture")], b"write");
+    for (path, status, headers, credentials, error) in &cases {
+        b.respond(Some("OPTIONS"), path, *status, headers, b"");
+        let observed = pool.fetch_script_request(&b.url(path), &request, 128,
+            &a.origin, *credentials, &policy, &allow).unwrap_err();
+        assert!(observed.contains(error), "{path}: {observed}");
+    }
+    b.respond(Some("OPTIONS"), "/recovery", 204, "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: *\r\nAccess-Control-Allow-Headers: *, authorization\r\n", b"");
+    b.respond(Some("PUT"), "/recovery", 200, "Access-Control-Allow-Origin: *\r\n", b"recovered");
+    assert_eq!(pool.fetch_script_request(&b.url("/recovery"), &request, 128, &a.origin,
+        ScriptCredentials::Omit, &policy, &allow).unwrap().body, b"recovered");
+    assert_eq!(a.count(), 0);
+    let seen = b.seen.lock().unwrap();
+    assert_eq!(seen.len(), cases.len() + 2);
+    assert!(seen[..cases.len()].iter().all(|(head, body)| head.starts_with("OPTIONS ") && body.is_empty()));
+}
+#[test]
+fn script_preflight_uses_redirected_method_headers_and_null_origin() {
+    let a = Site::new();
+    let b = Site::new();
+    let c = Site::new();
+    let cors = format!("Access-Control-Allow-Origin: {}\r\n", a.serialized());
+    b.respond(Some("OPTIONS"), "/first", 204, &format!(
+        "{cors}Access-Control-Allow-Headers: authorization, content-type, x-test\r\n"), b"");
+    b.respond(Some("POST"), "/first", 303, &format!(
+        "{cors}Location: {}\r\n", c.url("/last").display()), b"");
+    c.respond(Some("OPTIONS"), "/last", 204,
+        "Access-Control-Allow-Origin: null\r\nAccess-Control-Allow-Headers: x-test\r\n", b"");
+    c.respond(Some("GET"), "/last", 200, "Access-Control-Allow-Origin: null\r\n", b"final");
+    let cancel = AtomicBool::new(false);
+    let trust = trust::Store::unconfigured();
+    let pool = Pool::new(&cancel, &trust);
+    let request = req(ScriptMethod::Post, &[
+        ("Authorization", "first-only"), ("Content-Type", "application/json"), ("X-Test", "permitted")
+    ], b"upload");
+    let response = pool.fetch_script_request(&b.url("/first"), &request, 32, &a.origin,
+        ScriptCredentials::SameOrigin, &policy(&a.origin, "connect-src *"), &allow).unwrap();
+    assert!(response.redirected);
+    assert_eq!(response.body, b"final");
+    let requests = c.seen.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(field(&requests[0].0, "Access-Control-Request-Method"), Some("GET"));
+    assert_eq!(field(&requests[0].0, "Access-Control-Request-Headers"), Some("x-test"));
+    for (head, body) in requests.iter() {
+        assert_eq!(field(head, "Origin"), Some("null"));
+        assert_eq!(field(head, "Authorization"), None);
+        assert_eq!(field(head, "Content-Type"), None);
+        assert!(body.is_empty());
+    }
+}
+
 #[test]
 fn script_request_connect_default_meta_redirect_blocking_mixed_content_and_cancel_precede_bytes() {
     let a = Site::new();

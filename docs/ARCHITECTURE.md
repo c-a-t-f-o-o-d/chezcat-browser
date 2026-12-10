@@ -110,13 +110,17 @@ Node/Element ancestry does not fabricate every specialized immediate prototype.
 The scripting Page owns one document realm. File/network work is handed to App
 through bounded requests rather than performed by page callbacks on arbitrary
 background threads. Main-document asynchronous XMLHttpRequest uses that native
-request path with cancellation, origin/CSP and credential checks. It can deliver
+request path with cancellation, origin/CSP and credential checks. A foreign
+request with unsafe methods or headers, or an upload listener, first sends
+credential-free OPTIONS for the current destination. Its matching grants are
+required before actual request bytes are sent. Preflight grants are checked
+again as needed after redirects and are currently uncached. XHR can deliver
 filtered final headers while the body is still arriving. Body completion uses a
 bounded buffer for text, ArrayBuffer, JSON and inert HTML Document responses.
 Typed values are created lazily from the response bytes and retain their object
 identity. The HTML response reuses the original detached parser and cannot start
 scripts or subresource loads. Remaining work includes general Fetch, streams,
-preflight, child requests, Blob responses and XML Document parsing. Headers and
+child requests, Blob responses and XML Document parsing. Headers and
 buffered Response values are implemented separately from network Fetch.
 
 Supported inert documents and template contents retain distinct owners and stable

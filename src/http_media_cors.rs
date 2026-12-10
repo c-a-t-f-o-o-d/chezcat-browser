@@ -63,6 +63,9 @@ impl<'a> State<'a> {
         self.cors.then_some(if self.redirect_tainted {"null"}else{self.serialized.as_str()})
     }
     pub(super) fn credentials_allowed(&self)->bool {!self.omit&&(self.credentials==Credentials::Include||!self.cors)}
+    pub(super) fn permits_wildcard(&self) -> bool {
+        self.credentials != Credentials::Include
+    }
     pub(super) fn same_site(&self,target:&HttpUrl)->bool {self.credentials_allowed()&&self.cookies.is_same_site(target)}
     pub(super) fn redirect(&mut self,from:&HttpUrl,to:&HttpUrl) {
         // A -> B retains A. An origin change from already-foreign B makes the

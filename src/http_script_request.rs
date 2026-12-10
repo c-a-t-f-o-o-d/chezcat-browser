@@ -27,6 +27,10 @@ pub(crate) enum ScriptMethod {
     Options,
 }
 impl ScriptMethod {
+    fn cors_safelisted(self) -> bool {
+        matches!(self, Self::Get | Self::Head | Self::Post)
+    }
+
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Get => "GET",
@@ -146,29 +150,29 @@ impl ScriptRequest {
                 .retain(|(name, _)| !name.eq_ignore_ascii_case("authorization"));
         }
     }
-    /// Until native preflight is implemented, refuse a request which needs it
-    /// before contacting a foreign origin. No privileged same-origin headers
-    /// or body are forwarded under a no-CORS shortcut.
-    fn check_cors_request(&self, origin: &HttpUrl, target: &HttpUrl) -> Result<(), String> {
-        if origin.same_origin(target) {
-            return Ok(());
-        }
-        let mut total = 0usize;
-        if !matches!(
-            self.method,
-            ScriptMethod::Get | ScriptMethod::Head | ScriptMethod::Post
-        ) {
-            return Err("Script request requires an unimplemented CORS preflight.".into());
-        }
+    fn cors_unsafe_header_names(&self) -> Result<Vec<String>, String> {
+        let mut names = Vec::new();
+        let safelisted_size: usize = self.headers.iter()
+            .filter(|(name, value)| cors_safe_header(name, value))
+            .map(|(_, value)| value.len())
+            .sum();
+        let repeated_content_type = self.headers.iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+            .take(2)
+            .count() > 1;
         for (name, value) in &self.headers {
-            total = total.saturating_add(value.len());
-            if !cors_safe_header(name, value) || total > 1024 {
-                return Err(
-                    "Script request headers require an unimplemented CORS preflight.".into(),
-                );
+            if safelisted_size > 1024 || !cors_safe_header(name, value)
+                || repeated_content_type && name.eq_ignore_ascii_case("content-type")
+            {
+                names.try_reserve(1).map_err(|_| "Could not retain CORS request-header names.")?;
+                let mut name = copy_text(name)?;
+                name.make_ascii_lowercase();
+                names.push(name);
             }
         }
-        Ok(())
+        names.sort_unstable();
+        names.dedup();
+        Ok(names)
     }
 }
 pub(super) fn copy_text(text: &str) -> Result<String, String> {
@@ -307,7 +311,97 @@ fn filter_response_headers(
                 || exposed.contains(&name))
     });
 }
+
+fn preflight_grants<'a>(
+    headers: &'a [(String, String)],
+    field: &str,
+) -> Result<Vec<&'a str>, String> {
+    let mut grants = Vec::new();
+    for (_, value) in headers.iter().filter(|(name, _)| name.eq_ignore_ascii_case(field)) {
+        for value in value.split(',').map(|part| part.trim_matches([' ', '\t'])) {
+            if value.is_empty() {
+                continue;
+            }
+            if !token(value) {
+                return Err(format!("Invalid {field} token in CORS preflight response."));
+            }
+            grants.try_reserve(1).map_err(|_| "Could not retain CORS preflight grants.")?;
+            grants.push(value);
+        }
+    }
+    Ok(grants)
+}
+
 impl Pool<'_> {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn preflight_script_hop(
+        &self,
+        target: &HttpUrl,
+        actual: &ScriptRequest,
+        origin: &HttpUrl,
+        cors: &media_cors::State<'_>,
+        force: bool,
+        deadline: Instant,
+        events: &mut Vec<String>,
+    ) -> Result<(), String> {
+        let Some(serialized_origin) = cors.request_origin() else {
+            return Ok(());
+        };
+        let unsafe_names = actual.cors_unsafe_header_names()?;
+        if !force && actual.method.cors_safelisted() && unsafe_names.is_empty() {
+            return Ok(());
+        }
+
+        let options = Request::Script {
+            request: ScriptRequest { method: ScriptMethod::Options, headers: Vec::new(), body: Vec::new() },
+            origin: copy_url(origin)?,
+        };
+        let mut wire = request(target, &options, FetchMode::Normal)?;
+        append_request_field(&mut wire, "Connection", "close")?;
+        append_request_field(&mut wire, "Origin", serialized_origin)?;
+        append_request_field(&mut wire, "Access-Control-Request-Method", actual.method.name())?;
+        if !unsafe_names.is_empty() {
+            let bytes = unsafe_names.iter().map(String::len).sum::<usize>() + unsafe_names.len() - 1;
+            let mut value = String::new();
+            value.try_reserve_exact(bytes).map_err(|_| "Could not serialize CORS request-header names.")?;
+            for name in &unsafe_names {
+                if !value.is_empty() {
+                    value.push(',');
+                }
+                value.push_str(name);
+            }
+            append_request_field(&mut wire, "Access-Control-Request-Headers", &value)?;
+        }
+
+        // This exchange bypasses redirect following, cookie processing and
+        // response publication. Its socket closes after the final headers.
+        let (message, _) = self.exchange(
+            target, &options, &wire, BodyLimits::uniform(0), deadline, false,
+            events, "script-cors-preflight", false, None, None, None, true,
+        )?;
+        cors.check_response(&message.headers)?;
+        if !(200..=299).contains(&message.status) {
+            return Err("CORS preflight response status was not successful.".into());
+        }
+        let methods = preflight_grants(&message.headers, "Access-Control-Allow-Methods")?;
+        let headers = preflight_grants(&message.headers, "Access-Control-Allow-Headers")?;
+        if !actual.method.cors_safelisted()
+            && !methods.contains(&actual.method.name())
+            && !(cors.permits_wildcard() && methods.contains(&"*"))
+        {
+            return Err("CORS preflight did not grant the request method.".into());
+        }
+        let wildcard_headers = cors.permits_wildcard() && headers.contains(&"*");
+        for name in unsafe_names {
+            if !(wildcard_headers && name != "authorization"
+                || headers.iter().any(|grant| grant.eq_ignore_ascii_case(&name)))
+            {
+                return Err("CORS preflight did not grant an unsafe request header.".into());
+            }
+        }
+        Ok(())
+    }
+
     #[cfg(test)]
     pub(crate) fn fetch_script_request(
         &self,
@@ -319,7 +413,7 @@ impl Pool<'_> {
         policy: &crate::csp::PolicySet,
         guard: &ResourceFilter<'_>,
     ) -> Result<Response, String> {
-        self.fetch_script_request_with_headers(url, request, limit, origin, credentials, policy, guard, None)
+        self.fetch_script_request_with_headers(url, request, limit, origin, credentials, policy, guard, false, None)
     }
 
     pub(crate) fn fetch_script_request_with_headers(
@@ -331,6 +425,7 @@ impl Pool<'_> {
         credentials: ScriptCredentials,
         policy: &crate::csp::PolicySet,
         guard: &ResourceFilter<'_>,
+        force_preflight: bool,
         mut on_headers: Option<&mut dyn FnMut(Response)>,
     ) -> Result<Response, String> {
         // Admission validates even fields not needed by the selected CORS path.
@@ -344,7 +439,6 @@ impl Pool<'_> {
                 fragment: None,
                 root: None,
             })?;
-            request.check_cors_request(origin, target)?;
             if !origin.same_origin(target) {
                 crossed.store(true, Ordering::Release);
             }
@@ -370,10 +464,10 @@ impl Pool<'_> {
                 on_headers(response);
             }
         };
-        let resource = if observe {
-            ResourceFetch::Script(config, &mut publish)
-        } else {
-            ResourceFetch::Cors(config)
+        let resource = ResourceFetch::Script {
+            config,
+            force_preflight,
+            headers: observe.then_some(&mut publish as &mut dyn FnMut(Response)),
         };
         let mut response = fetch_in_pool(
             self,
