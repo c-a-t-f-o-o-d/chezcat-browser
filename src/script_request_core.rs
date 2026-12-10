@@ -22,6 +22,7 @@ pub(crate) struct Request {
     pub started: Instant,
     pub response_limit: usize,
     pub force_preflight: bool,
+    pub observe_upload: bool,
     _storage: Lease,
 }
 impl Request {
@@ -63,6 +64,7 @@ impl Request {
             started: Instant::now(),
             response_limit,
             force_preflight: false,
+            observe_upload: false,
             _storage: storage,
         }))
     }
@@ -82,9 +84,12 @@ pub(crate) enum Failure {
 pub(crate) struct Completion {
     pub epoch: u64,
     pub request: Arc<Request>,
-    pub headers_only: bool,
-    pub result: Result<Reply, Failure>,
-    pub(crate) _storage: Option<Lease>,
+    pub delivery: Delivery,
+}
+pub(crate) enum Delivery {
+    UploadSent,
+    Headers(Reply, Lease),
+    Finished(Result<Reply, Failure>, Option<Lease>),
 }
 struct Job {
     epoch: u64,
@@ -96,12 +101,27 @@ struct Job {
 struct Shared {
     queue: VecDeque<Job>,
     completed: VecDeque<Completion>,
-    active: Option<Arc<AtomicBool>>,
+    active: Option<Active>,
+    reserved_deliveries: usize,
     stopping: bool,
     used: Arc<AtomicUsize>,
     limit: usize,
     wake: crate::loader::Wake,
     _storage: Lease,
+}
+struct Active {
+    cancel: Arc<AtomicBool>,
+    upload_pending: bool,
+}
+impl Active {
+    fn reserved_deliveries(&self) -> usize {
+        1 + usize::from(self.upload_pending)
+    }
+}
+impl Shared {
+    fn release_active(&mut self) {
+        self.reserved_deliveries -= self.active.take().unwrap().reserved_deliveries();
+    }
 }
 pub(crate) struct Worker {
     state: Arc<(Mutex<Shared>, Condvar)>,
@@ -179,10 +199,9 @@ fn publish_headers(
 ) -> Option<Arc<ResponseHead>> {
     let (head, wake) = {
         let mut state = shared.0.lock().unwrap();
-        // Only use spare capacity. All queued requests and this exchange
-        // still own their terminal slots.
+        // Header previews never use a reserved upload or terminal slot.
         let spare = state.completed.capacity() - state.completed.len();
-        if state.stopping || request.cancel.load(Ordering::Acquire) || spare <= state.queue.len() + 1 {
+        if state.stopping || request.cancel.load(Ordering::Acquire) || spare <= state.reserved_deliveries {
             return None;
         }
         let head = ResponseHead::retain(response, state.used.clone(), state.limit).ok()?;
@@ -190,14 +209,38 @@ fn publish_headers(
         state.completed.push_back(Completion {
             epoch,
             request: request.clone(),
-            headers_only: true,
-            result: Ok(Reply { head: head.clone(), body: Vec::new(), encoded_body_bytes: 0, fragment: None }),
-            _storage: Some(storage),
+            delivery: Delivery::Headers(
+                Reply { head: head.clone(), body: Vec::new(), encoded_body_bytes: 0, fragment: None },
+                storage,
+            ),
         });
         (head, state.wake.clone())
     };
     wake();
     Some(head)
+}
+
+fn publish_upload(shared: &(Mutex<Shared>, Condvar), epoch: u64, request: &Arc<Request>) {
+    let wake = {
+        let mut state = shared.0.lock().unwrap();
+        if state.stopping || request.cancel.load(Ordering::Acquire) {
+            return;
+        }
+        let active = state.active.as_mut().unwrap();
+        if !active.upload_pending {
+            return;
+        }
+        active.upload_pending = false;
+        state.reserved_deliveries -= 1;
+        assert!(state.completed.len() < state.completed.capacity());
+        state.completed.push_back(Completion {
+            epoch,
+            request: request.clone(),
+            delivery: Delivery::UploadSent,
+        });
+        state.wake.clone()
+    };
+    wake();
 }
 fn prepare_queue<T>(
     queue: &VecDeque<T>,
@@ -244,6 +287,7 @@ impl Worker {
                 queue: VecDeque::new(),
                 completed: VecDeque::new(),
                 active: None,
+                reserved_deliveries: 0,
                 stopping: false,
                 used,
                 limit,
@@ -265,14 +309,17 @@ impl Worker {
                         return;
                     }
                     let job = state.queue.pop_front().unwrap();
-                    state.active = Some(job.request.cancel.clone());
+                    state.active = Some(Active {
+                        cancel: job.request.cancel.clone(),
+                        upload_pending: job.request.observe_upload,
+                    });
                     let available = state
                         .limit
                         .saturating_sub(state.used.load(Ordering::Acquire));
                     (job, available)
                 };
                 if job.request.cancel.load(Ordering::Acquire) {
-                    shared.0.lock().unwrap().active = None;
+                    shared.0.lock().unwrap().release_active();
                     continue;
                 }
                 let request = &job.request;
@@ -297,6 +344,7 @@ impl Worker {
                     let mut headers = |response| {
                         preview = publish_headers(&shared, job.epoch, request, response);
                     };
+                    let mut body_sent = || publish_upload(&shared, job.epoch, request);
                     pool.fetch_script_request_with_headers(
                         &request.target,
                         &request.outgoing,
@@ -307,6 +355,7 @@ impl Worker {
                         &filter,
                         request.force_preflight,
                         Some(&mut headers),
+                        request.observe_upload.then_some(&mut body_sent as &mut dyn FnMut()),
                     )
                     .map_err(Failure::Network)
                 };
@@ -318,7 +367,7 @@ impl Worker {
                 }
                 let wake = {
                     let mut state = shared.0.lock().unwrap();
-                    state.active = None;
+                    state.release_active();
                     if state.stopping {
                         return;
                     }
@@ -350,9 +399,7 @@ impl Worker {
                     state.completed.push_back(Completion {
                         epoch: job.epoch,
                         request: job.request,
-                        headers_only: false,
-                        result,
-                        _storage: storage,
+                        delivery: Delivery::Finished(result, storage),
                     });
                     state.wake.clone()
                 };
@@ -377,9 +424,10 @@ impl Worker {
             blocking.owned_bytes() + 2 * std::mem::size_of::<usize>(),
             state.limit,
         )?;
-        let count = state.queue.len()
-            .checked_add(usize::from(state.active.is_some()) + 1)
-            .and_then(|pending| pending.checked_add(state.completed.len()))
+        let reserved = state.reserved_deliveries
+            .checked_add(1 + usize::from(request.observe_upload))
+            .ok_or("Script completion queue overflow.")?;
+        let count = reserved.checked_add(state.completed.len())
             .ok_or("Script completion queue overflow.")?;
         let queued = state
             .queue
@@ -405,6 +453,7 @@ impl Worker {
             network,
             _storage: storage,
         });
+        state.reserved_deliveries = reserved;
         self.state.1.notify_one();
         Ok(())
     }
@@ -427,14 +476,15 @@ impl Worker {
     }
     pub(crate) fn cancel(&self) {
         let mut state = self.state.0.lock().unwrap();
-        if let Some(cancel) = &state.active {
-            cancel.store(true, Ordering::Release);
+        if let Some(active) = &state.active {
+            active.cancel.store(true, Ordering::Release);
         }
         for job in &state.queue {
             job.request.abort();
         }
         state.queue.clear();
         state.completed.clear();
+        state.reserved_deliveries = state.active.as_ref().map_or(0, Active::reserved_deliveries);
     }
 }
 impl Drop for Worker {
@@ -493,7 +543,7 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(3);
         loop {
             if let Some(result) = worker.poll() {
-                if !result.headers_only {
+                if matches!(result.delivery, Delivery::Finished(..)) {
                     return result;
                 }
             }
@@ -621,7 +671,7 @@ mod tests {
         let done = completion(&worker);
         assert_eq!(done.epoch, 7);
         assert_eq!(done.request.id, second.id);
-        assert_eq!(done.result.as_ref().unwrap().body, b"actual body");
+        assert!(matches!(&done.delivery, Delivery::Finished(Ok(reply), _) if reply.body == b"actual body"));
         assert!(worker.poll().is_none());
         server.join().unwrap();
         drop(done);
@@ -652,7 +702,7 @@ mod tests {
             )
             .unwrap();
         let done = completion(&worker);
-        assert!(matches!(done.result, Err(Failure::Timeout)));
+        assert!(matches!(done.delivery, Delivery::Finished(Err(Failure::Timeout), _)));
         assert_eq!(
             listener.accept().unwrap_err().kind(),
             std::io::ErrorKind::WouldBlock
@@ -718,7 +768,7 @@ mod tests {
             .unwrap();
         let done = completion(&worker);
         assert!(
-            matches!(&done.result,Err(Failure::Network(error)) if error.contains("connect-src"))
+            matches!(&done.delivery, Delivery::Finished(Err(Failure::Network(error)), _) if error.contains("connect-src"))
         );
         drop(done);
         drop(request);

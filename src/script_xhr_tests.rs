@@ -357,9 +357,7 @@ fn complete_owned_response(
     page.complete_native_request(doc, forms, crate::script_request_core::Completion {
         epoch: 0,
         request,
-        headers_only: false,
-        result: Ok(response),
-        _storage: Some(storage),
+        delivery: crate::script_request_core::Delivery::Finished(Ok(response), Some(storage)),
     })
 }
 
@@ -739,7 +737,8 @@ r.onload=function(){loads++;};r.onloadend=function(){ends++;trace+='end;';};r.on
 "#);
         let request=page.take_native_request().expect("Actual queued binary request");
         let outcome=page.complete_native_request(&mut doc,&mut forms,crate::script_request_core::Completion {
-            epoch:0,request,headers_only:false,result:Err(crate::script_request_core::Failure::Network("Owned transport failure witness".into())),_storage:None,
+            epoch:0,request,delivery:crate::script_request_core::Delivery::Finished(
+                Err(crate::script_request_core::Failure::Network("Owned transport failure witness".into())),None),
         });
         assert_eq!(outcome.errors,0,"{}",page.report());
         assert!(page.state.xhr.records[0].response.is_none());

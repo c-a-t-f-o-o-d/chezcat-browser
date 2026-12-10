@@ -951,7 +951,9 @@ impl Bridge<'_> {
                     .listeners
                     .iter()
                     .any(|listener| listener.target == UPLOAD + id as u32);
-                Arc::get_mut(&mut request).unwrap().force_preflight = upload_listeners;
+                let settings = Arc::get_mut(&mut request).unwrap();
+                settings.force_preflight = upload_listeners;
+                settings.observe_upload = has_body && upload_listeners;
                 let growth = self.prepare_xhr_pending()?;
                 let token = self.xhr_event(object, "loadstart", Some(zero()))?;
                 if let Some((mut next, storage)) = growth {
@@ -1384,24 +1386,52 @@ impl Page {
         &mut self,
         doc: &mut Document,
         forms: &mut Forms,
-        mut completion: core::Completion,
+        completion: core::Completion,
     ) -> Outcome {
         let before = self.state.errors;
         let Some(id) = self.current_xhr_request(&completion.request) else {
             return Outcome::default();
         };
-        let headers_only = completion.headers_only;
-        let previously_received_headers = self.state.xhr.records[id].ready == 2;
-        if headers_only && (previously_received_headers || completion._storage.is_none()) {
-            return Outcome::default();
-        }
         if !self.state.enabled || !doc.scripting_enabled {
             return Outcome::default();
         }
-        self.begin_job();
         let generation = completion.request.id.generation;
         let target = completion.request.id.receiver;
-        let result = match completion.result {
+        let (headers_only, result, storage) = match completion.delivery {
+            core::Delivery::UploadSent => {
+                if !self.state.xhr.records[id].upload_active {
+                    return Outcome::default();
+                }
+                self.begin_job();
+                self.state.xhr.records[id].upload_active = false;
+                let count = completion.request.outgoing.body.len() as u64;
+                let progress = Progress { length_computable: count != 0, loaded: count, total: count };
+                for event in ["progress", "load", "loadend"] {
+                    if self.current_xhr_request(&completion.request).is_none()
+                        || !self.dispatch_request_notification(
+                            doc, forms, Notification {
+                                target: UPLOAD + id as u32, generation, event, progress: Some(progress),
+                            },
+                        )
+                    {
+                        break;
+                    }
+                }
+                return Outcome {
+                    layout_changed: std::mem::take(&mut self.state.changed),
+                    errors: self.state.errors.saturating_sub(before),
+                    ..Outcome::default()
+                };
+            }
+            core::Delivery::Headers(reply, storage) => (true, Ok(reply), Some(storage)),
+            core::Delivery::Finished(result, storage) => (false, result, storage),
+        };
+        let previously_received_headers = self.state.xhr.records[id].ready == 2;
+        if headers_only && previously_received_headers {
+            return Outcome::default();
+        }
+        self.begin_job();
+        let result = match result {
             Ok(response) => {
                 if !headers_only {
                     self.state.log(&format!(
@@ -1409,7 +1439,7 @@ impl Page {
                         response.head.status, response.encoded_body_bytes, response.body.len()
                     ));
                 }
-                match completion._storage.take() {
+                match storage {
                     Some(storage) => Ok(Received {
                         received_bytes: response.body.len() as u64,
                         response,
@@ -1441,32 +1471,6 @@ impl Page {
                     total,
                 };
                 self.state.xhr.records[id].response = Some(received);
-                if self.state.xhr.records[id].upload_active {
-                    self.state.xhr.records[id].upload_active = false;
-                    let count = completion.request.outgoing.body.len() as u64;
-                    let upload_progress = Progress {
-                        length_computable: count != 0,
-                        loaded: count,
-                        total: count,
-                    };
-                    for event in ["progress", "load", "loadend"] {
-                        if self.current_xhr_request(&completion.request).is_none() {
-                            break;
-                        }
-                        if !self.dispatch_request_notification(
-                            doc,
-                            forms,
-                            Notification {
-                                target: UPLOAD + id as u32,
-                                generation,
-                                event,
-                                progress: Some(upload_progress),
-                            },
-                        ) {
-                            break;
-                        }
-                    }
-                }
                 let mut decode_failure = None;
                 let first = if previously_received_headers { 3 } else { 2 };
                 let last = if headers_only { 2 } else { 3 };

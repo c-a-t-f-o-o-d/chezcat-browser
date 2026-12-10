@@ -50,13 +50,14 @@ pub(crate) mod script_request;
 pub(crate) use script_request::{ScriptCredentials, ScriptMethod, ScriptRequest};
 
 // Other callers retain the existing transport and exact-origin arguments.
-enum ResourceFetch<'origin, 'state> {
+enum ResourceFetch<'origin, 'state, 'upload> {
     Cors(media_cors::Config<'origin>),
     Stylesheet(&'state mut stylesheet::State<'origin>),
     Script {
         config: media_cors::Config<'origin>,
         force_preflight: bool,
         headers: Option<&'state mut dyn FnMut(Response)>,
+        body_sent: Option<&'upload mut dyn FnMut()>,
     },
 }
 
@@ -295,7 +296,7 @@ fn fetch_in_pool(
     document: bool,
     classic_script: Option<&ClassicScriptFetch<'_>>,
     resource_guard: Option<&ResourceFilter<'_>>,
-    resource: Option<ResourceFetch<'_, '_>>,
+    resource: Option<ResourceFetch<'_, '_, '_>>,
 ) -> Result<Response, String> {
     let cancel = pool.cancel;
     let classic_origin = classic_script.map(|script| script.origin);
@@ -319,16 +320,16 @@ fn fetch_in_pool(
         pool.cookie_origin.as_ref(),
         pool.cookie_context,
     );
-    let (mut cors, mut stylesheet, resource_document, mut script_headers, script_preflight) = match resource {
-        Some(ResourceFetch::Cors(config)) => (Some(media_cors::State::new(config)?), None, Some(config.origin), None, None),
+    let (mut cors, mut stylesheet, resource_document, mut script_headers, script_preflight, mut body_sent) = match resource {
+        Some(ResourceFetch::Cors(config)) => (Some(media_cors::State::new(config)?), None, Some(config.origin), None, None, None),
         Some(ResourceFetch::Stylesheet(state)) => {
             let origin = state.origin();
-            (None, Some(state), Some(origin), None, None)
+            (None, Some(state), Some(origin), None, None, None)
         }
-        Some(ResourceFetch::Script { config, force_preflight, headers }) => (
-            Some(media_cors::State::new(config)?), None, Some(config.origin), headers, Some(force_preflight),
+        Some(ResourceFetch::Script { config, force_preflight, headers, body_sent }) => (
+            Some(media_cors::State::new(config)?), None, Some(config.origin), headers, Some(force_preflight), body_sent,
         ),
-        None => (None, None, same_origin.or(classic_origin), None, None),
+        None => (None, None, same_origin.or(classic_origin), None, None, None),
     };
     // Once a classic-script redirect leaves its document origin, credentials
     // remain omitted for the rest of the chain, even when it returns.
@@ -523,6 +524,7 @@ fn fetch_in_pool(
                 stylesheet.as_deref_mut(),
                 observe_script_headers.then_some(&mut on_headers),
                 false,
+                body_sent.take(),
             )?;
             events.push(
                 if is_redirect(message.status) && header(&message.headers, "location").is_some() {
@@ -1246,6 +1248,7 @@ impl<'a> Pool<'a> {
         mut stylesheet: Option<&mut stylesheet::State<'_>>,
         mut on_headers: Option<&mut ResponseHeaders<'_>>,
         discard_response_body: bool,
+        mut body_sent: Option<&mut dyn FnMut()>,
     ) -> Result<(Message, Option<&'static str>), String> {
         for attempt in 0..2 {
             let trace = self.network.begin(outgoing.method(), &url.display(), kind);
@@ -1278,6 +1281,9 @@ impl<'a> Pool<'a> {
                         deadline,
                     )
                     .map_err(ResponseFailure::before_response)?;
+                }
+                if let Some(body_sent) = body_sent.take() {
+                    body_sent();
                 }
                 events.push("HTTP request sent; awaiting response.".into());
                 trace.phase(PhaseKind::Wait);

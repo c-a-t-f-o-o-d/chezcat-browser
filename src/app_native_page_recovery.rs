@@ -833,7 +833,7 @@ mod tests {
     #[test]
     fn parked_xhr_completion_waits_for_navigation_recovery_and_is_discarded_on_stop() {
         use crate::http::{FetchMode, Request};
-        use crate::script_request_core::{Completion as NetworkCompletion, Failure, Worker};
+        use crate::script_request_core::{Completion as NetworkCompletion, Delivery, Failure, Worker};
 
         for stop in [false, true] {
             let mut session = Session::adopt(Box::new(App::new()), Limits::default()).map_err(|(_, e)| e).unwrap();
@@ -850,7 +850,7 @@ mod tests {
                 let (request, used, limit) = batch.native.expect("XHR request was not leased");
                 app.script_requests = Some(Worker::new(app.wake.clone(), app.trust.clone(), app.cookies.clone(), used, limit).unwrap());
                 app.native_page.pending_command = Some(Command::NetworkResult(source, NetworkCompletion {
-                    epoch: source.document, request: request.clone(), headers_only: false, result: Err(Failure::Timeout), _storage: None,
+                    epoch: source.document, request: request.clone(), delivery: Delivery::Finished(Err(Failure::Timeout), None),
                 }));
                 app.pending = Some(crate::app::Pending {
                     id: app.next_request + 1, location, kind: NavigationKind::New, mode: FetchMode::Normal,

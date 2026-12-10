@@ -13,6 +13,7 @@ struct Route {
     headers: String,
     body: Vec<u8>,
     delay: Duration,
+    headers_gate: Option<Arc<AtomicBool>>,
     body_gate: Option<Arc<AtomicBool>>,
 }
 struct Site {
@@ -74,7 +75,7 @@ impl Site {
                 let path = head.split_whitespace().nth(1).unwrap_or("").to_owned();
                 recorded.lock().unwrap().push((head, body));
                 let routes = served.lock().unwrap();
-                let (status, headers, body, delay, body_gate) = routes
+                let (status, headers, body, delay, headers_gate, body_gate) = routes
                     .iter()
                     .find(|route| route.path == path)
                     .map(|route| {
@@ -83,23 +84,29 @@ impl Site {
                             route.headers.as_str(),
                             route.body.as_slice(),
                             route.delay,
+                            route.headers_gate.as_deref(),
                             route.body_gate.as_deref(),
                         )
                     })
-                    .unwrap_or((404, "", b"Missing", Duration::ZERO, None));
+                    .unwrap_or((404, "", b"Missing", Duration::ZERO, None, None));
                 if !delay.is_zero() {
                     std::thread::sleep(delay);
                 }
-                let head=format!("HTTP/1.1 {status} Native\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n",body.len());
-                let _ = stream.write_all(head.as_bytes());
-                if let Some(body_gate) = body_gate {
+                let wait = |gate: Option<&AtomicBool>| {
+                    let Some(gate) = gate else { return true; };
                     let deadline = Instant::now() + Duration::from_secs(5);
-                    while !body_gate.load(Ordering::Acquire) && !ending.load(Ordering::Acquire) && Instant::now() < deadline {
+                    while !gate.load(Ordering::Acquire) && !ending.load(Ordering::Acquire) && Instant::now() < deadline {
                         std::thread::sleep(Duration::from_millis(1));
                     }
-                    if !body_gate.load(Ordering::Acquire) {
-                        continue;
-                    }
+                    gate.load(Ordering::Acquire)
+                };
+                if !wait(headers_gate) {
+                    continue;
+                }
+                let head=format!("HTTP/1.1 {status} Native\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n",body.len());
+                let _ = stream.write_all(head.as_bytes());
+                if !wait(body_gate) {
+                    continue;
                 }
                 let _ = stream.write_all(body);
             }
@@ -119,6 +126,7 @@ impl Site {
             headers: headers.into(),
             body: body.to_vec(),
             delay: Duration::ZERO,
+            headers_gate: None,
             body_gate: None,
         });
     }
@@ -129,6 +137,7 @@ impl Site {
             headers: "Content-Type: text/plain\r\n".into(),
             body: body.to_vec(),
             delay: Duration::from_millis(70),
+            headers_gate: None,
             body_gate: None,
         });
     }
@@ -140,7 +149,16 @@ impl Site {
             headers: headers.into(),
             body: body.to_vec(),
             delay: Duration::ZERO,
+            headers_gate: None,
             body_gate: Some(gate.clone()),
+        });
+        gate
+    }
+    fn gate_headers(&self, path: &str, status: u16, headers: &str, body: &[u8]) -> Arc<AtomicBool> {
+        let gate = Arc::new(AtomicBool::new(false));
+        self.routes.lock().unwrap().push(Route {
+            path: path.into(), status, headers: headers.into(), body: body.to_vec(),
+            delay: Duration::ZERO, headers_gate: Some(gate.clone()), body_gate: None,
         });
         gate
     }
@@ -787,6 +805,81 @@ fn xhr_actual_app_typed_responses_keep_csp_cors_and_filtered_header_authority() 
         clean(&app);assert_eq!(app.document.title,title);
     }
     assert_eq!(site.count("/never"),0);assert_eq!(foreign.count("/private"),1);assert_eq!(foreign.count("/allowed"),1);
+}
+
+#[test]
+fn xhr_delivers_native_upload_end_before_headers_and_only_once_across_redirect() {
+    let site = Site::new();
+    let gate = site.gate_headers("/upload-held", 307, "Location: /upload-final\r\n", b"");
+    site.put("/upload-final", 200, "Content-Type: text/plain\r\n", b"done");
+    site.page("/watch-upload", r#"
+        var r = new XMLHttpRequest(), events = '';
+        r.open('POST', '/upload-held');
+        function didUpload(e) {
+            if (!(e instanceof ProgressEvent) || !e.isTrusted || e.target !== r.upload ||
+                !e.lengthComputable || e.loaded !== 7 || e.total !== 7 ||
+                r.readyState !== 1 || r.status !== 0) throw 'upload metadata or ordering';
+            events += e.type + ';';
+            if (e.type === 'loadend') {
+                if (events !== 'progress;load;loadend;') throw 'upload order';
+                document.title = 'Upload before headers';
+            }
+        }
+        r.upload.onprogress = r.upload.onload = r.upload.onloadend = didUpload;
+        r.onload = function() {
+            if (events !== 'progress;load;loadend;' || r.responseText !== 'done') throw 'redirect replay';
+            document.title = 'Redirect completed';
+        };
+        r.onerror = function() { throw 'upload failed'; };
+        r.send('payload');
+    "#, "");
+    let mut app = App::new();
+    app.set_javascript_enabled(true);
+    site.open(&mut app, "/watch-upload");
+    until(&mut app, |app| app.document.title == "Upload before headers" && site.count("/upload-held") == 1);
+    assert_eq!(site.count("/upload-final"), 0);
+    gate.store(true, Ordering::Release);
+    until(&mut app, |app| app.document.title == "Redirect completed");
+    clean(&app);
+    let seen = site.seen.lock().unwrap();
+    let uploads: Vec<_> = seen.iter().filter(|(head, _)| head.starts_with("POST ")).collect();
+    assert_eq!(uploads.len(), 2);
+    assert!(uploads.iter().all(|(_, body)| body == b"payload"));
+}
+
+#[test]
+fn xhr_upload_microtask_abort_retires_response_and_allows_reuse() {
+    let site = Site::new();
+    let gate = site.gate_headers("/old-upload", 200, "Content-Type: text/plain\r\n", b"old response");
+    site.put("/fresh-upload", 200, "Content-Type: text/plain\r\n", b"fresh response");
+    site.page("/upload-restart", r#"
+        var r = new XMLHttpRequest(), aborted = 0;
+        r.open('POST', '/old-upload');
+        r.upload.onprogress = function() {
+            queueMicrotask(function() {
+                r.abort();
+                r.open('GET', '/fresh-upload');
+                r.onload = function() {
+                    if (aborted !== 1 || r.responseText !== 'fresh response') throw 'stale upload result';
+                    document.title = 'Upload reuse finished';
+                };
+                document.title = 'Old upload aborted';
+                r.send();
+            });
+        };
+        r.upload.onload = r.upload.onloadend = r.upload.onabort = function() { throw 'stale upload callback'; };
+        r.onabort = function() { aborted++; };
+        r.onload = function() { throw 'old response escaped'; };
+        r.send('old');
+    "#, "");
+    let mut app = App::new();
+    app.set_javascript_enabled(true);
+    site.open(&mut app, "/upload-restart");
+    until(&mut app, |app| app.document.title == "Old upload aborted" && site.count("/old-upload") == 1);
+    gate.store(true, Ordering::Release);
+    until(&mut app, |app| app.document.title == "Upload reuse finished");
+    clean(&app);
+    assert_eq!(site.count("/fresh-upload"), 1);
 }
 
 #[test]

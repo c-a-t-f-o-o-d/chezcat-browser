@@ -1,6 +1,6 @@
 //! App integration for the shared asynchronous script request worker.
 use super::*;
-use crate::script_request_core::{Completion, Failure, Worker};
+use crate::script_request_core::{Completion, Delivery, Failure, Worker};
 impl App {
     pub(super) fn process_native_script_requests(&mut self) -> bool {
         if self.script_jobs_paused() || self.native_page_stopped() {
@@ -44,9 +44,7 @@ impl App {
                         self.finish_native_script_request(Completion {
                             epoch: self.script_epoch,
                             request,
-                            headers_only: false,
-                            result: Err(Failure::Storage),
-                            _storage: None,
+                            delivery: Delivery::Finished(Err(Failure::Storage), None),
                         });
                         return true;
                     }
@@ -66,9 +64,7 @@ impl App {
                 self.finish_native_script_request(Completion {
                     epoch: self.script_epoch,
                     request,
-                    headers_only: false,
-                    result: Err(Failure::Storage),
-                    _storage: None,
+                    delivery: Delivery::Finished(Err(Failure::Storage), None),
                 });
             }
         true
