@@ -712,21 +712,56 @@ impl Bridge<'_> {
     }
 
     pub(super) fn admit_window_port_move(&mut self, wrapper: u32, destination: u32) -> Result<bool, String> {
-        if !self.message_port_owner(wrapper).is_some_and(|owner| self.message_owner_active(owner)) {
-            return Ok(false);
-        }
-        let channels = &self.state.message_channels;
-        let Some(endpoint) = channels.current_endpoint(wrapper) else { return Ok(true); };
-        let source = channels.endpoint_owner(endpoint);
-        if source == destination { return Ok(true); }
+        Ok(self.message_port_owner(wrapper).is_some_and(|owner| self.message_owner_active(owner))
+            && self.message_owner_active(destination))
+    }
 
-        // The queued graph may already own other unpublished port wrappers
-        // for this receiver. Moving them to a new realm is a separate operation.
-        self.state.work(channels.queue.len())?;
-        let target = MessageTarget::Port(endpoint);
-        Ok(!self.state.message_channels.queue.iter().any(|message| {
-            message.target == target && !message.ports.is_empty()
-        }))
+    fn prepare_queued_port_attachments(&mut self, root: Endpoint, owner: u32) -> Result<Vec<usize>, String> {
+        let mut attachments = Vec::new();
+        let mut endpoint = root;
+        let mut scanned = 0;
+        let queue_len = self.state.message_channels.queue.len();
+        loop {
+            self.state.work(queue_len)?;
+            for message_index in 0..queue_len {
+                let message = &self.state.message_channels.queue[message_index];
+                if message.target != MessageTarget::Port(endpoint) {
+                    continue;
+                }
+                for slot in 0..message.ports.len() {
+                    let channels = &self.state.message_channels;
+                    let wrapper = channels.queue[message_index].ports[slot];
+                    let index = (PORT_BASE + ARENA - 1).checked_sub(wrapper)
+                        .map(|index| index as usize)
+                        .filter(|&index| index < channels.replacement_wrappers.len())
+                        .ok_or("Queued MessagePort lacks an unpublished replacement wrapper.")?;
+                    let binding = channels.replacement_wrappers[index];
+                    if binding.owner != owner || binding.endpoint == root
+                        || channels.current_endpoint(wrapper) != Some(binding.endpoint)
+                        || channels.port(binding.endpoint).started
+                    {
+                        return Err("Queued MessagePort attachment ownership changed.");
+                    }
+                    self.state.work(1 + attachments.len())?;
+                    if attachments.contains(&index) {
+                        continue;
+                    }
+                    let current = attachments.capacity() * size_of::<usize>();
+                    let available = self.state.retained_limit.saturating_sub(self.state.retained)
+                        .saturating_sub(current.saturating_mul(2));
+                    let (replacement, _) = retained_storage::grow(&attachments, 1, available)?;
+                    if let Some(mut storage) = replacement {
+                        self.state.copies(attachments.len() * size_of::<usize>())?;
+                        storage.append(&mut attachments);
+                        attachments = storage;
+                    }
+                    attachments.push(index);
+                }
+            }
+            let Some(&next) = attachments.get(scanned) else { return Ok(attachments); };
+            endpoint = self.state.message_channels.replacement_wrappers[next].endpoint;
+            scanned += 1;
+        }
     }
 
     pub(super) fn transfer_message_port(
@@ -751,7 +786,12 @@ impl Bridge<'_> {
             return Err("MessagePort target limit reached.".into());
         }
 
-        let available = self.state.retained_limit.saturating_sub(self.state.retained);
+        let attachments = if source == owner { Vec::new() } else {
+            self.prepare_queued_port_attachments(endpoint, source)?
+        };
+        let available = self.state.retained_limit.saturating_sub(self.state.retained)
+            .saturating_sub(attachments.capacity() * size_of::<usize>());
+        let channels = &self.state.message_channels;
         let (replacement, added) = retained_storage::grow(&channels.replacement_wrappers, 1, available)?;
         if replacement.is_some() {
             self.state.copies(channels.replacement_wrappers.len() * size_of::<ReplacementWrapper>())?;
@@ -776,6 +816,12 @@ impl Bridge<'_> {
             channels.replacement_wrappers = wrappers;
         }
         let fresh = PORT_BASE + ARENA - 1 - channels.replacement_wrappers.len() as u32;
+        // These identities only occur in queued transfer lists and their
+        // serialized payloads. Preserve those references while moving their
+        // ownership before any task or wrapper can reach author code.
+        for index in attachments {
+            channels.replacement_wrappers[index].owner = owner;
+        }
         channels.replacement_wrappers.push(ReplacementWrapper { endpoint, owner });
         let port = channels.port_mut(endpoint);
         port.wrapper = Some(fresh);

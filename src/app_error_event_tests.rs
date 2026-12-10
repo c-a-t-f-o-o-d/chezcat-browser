@@ -732,6 +732,54 @@ attachment.postMessage('stale original wrapper');
 }
 
 #[test]
+fn message_port_moves_queued_attachment_graph_into_child_realm() {
+    let body = r#"<!doctype html><html><body><script>
+var f=document.createElement('iframe');f.hidden=true;document.body.appendChild(f);
+var child=f.contentWindow, primary=new MessageChannel(), middle=new MessageChannel();
+var deepest=new MessageChannel(), progress='', reply=false;
+function finish(){if(reply&&progress.indexOf('fifo;')>=0)document.title='Queued port attachments followed the endpoint';}
+function record(stage){progress+=stage+';';finish();}
+deepest.port1.onmessage=function(e){
+    if(e.data!=='child reply'||!e.isTrusted||progress.indexOf('micro;')<0)
+        throw 'wrong reply or missing microtask checkpoint';
+    reply=true;finish();
+};
+child.Function('record',
+    'var outerSeen=false, micro=false;'+
+    'function read(e,key){'+
+    'var p=e.ports[0];'+
+    'if(!e.isTrusted||!(e instanceof MessageEvent)||e.ports.length!==1||'+
+    '!(e.ports instanceof Array)||!(p instanceof MessagePort)||p instanceof parent.MessagePort||'+
+    'e.data[key]!==p||e.data.alias!==p)throw "wrong child attachment";'+
+    'return p;}'+
+    'onmessage=function initial(e){'+
+    'var p=read(e,"outer");'+
+    'p.onmessage=function received(item){'+
+    'if(item.data==="after"){'+
+    'if(!outerSeen||!micro)throw "wrong outer FIFO or microtask";record("fifo");return;}'+
+    'outerSeen=true;'+
+    'var q=read(item,"middle");'+
+    'queueMicrotask(function(){micro=true;record("micro");});'+
+    'q.onmessage=function nested(message){'+
+    'if(!micro)throw "nested delivery preceded the microtask";'+
+    'var inner=read(message,"deepest");inner.postMessage("child reply");};'+
+    '};};'
+)(record);
+
+var oldDeep=deepest.port2, oldMiddle=middle.port2, oldPrimary=primary.port2;
+middle.port1.postMessage({deepest:oldDeep,alias:oldDeep},[oldDeep]);
+primary.port1.postMessage({middle:oldMiddle,alias:oldMiddle},[oldMiddle]);
+primary.port1.postMessage('after');
+child.postMessage({outer:oldPrimary,alias:oldPrimary},'*',[oldPrimary]);
+if(!(oldPrimary instanceof MessagePort)||!(oldMiddle instanceof MessagePort)||!(oldDeep instanceof MessagePort))
+    throw 'old wrappers changed realms';
+oldPrimary.close();oldMiddle.close();oldDeep.postMessage('stale attachment');
+if(progress!=='')throw 'synchronous queued delivery';
+</script></body></html>"#;
+    assert_window_event_report(body, "Queued port attachments followed the endpoint");
+}
+
+#[test]
 fn child_message_channel_delivers_in_owner_realm_and_retires_detached_ports() {
     let body = r#"<!doctype html><html><body><script>
 function frame(){
