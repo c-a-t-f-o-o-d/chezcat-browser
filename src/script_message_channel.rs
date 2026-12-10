@@ -14,7 +14,7 @@ pub(super) struct State {
     channels: Vec<Channel>,
     // Original wrappers occupy the low end of the arena. Replacement wrappers
     // grow down from the high end. Both share the original arena allowance.
-    replacement_wrappers: Vec<Endpoint>,
+    replacement_wrappers: Vec<ReplacementWrapper>,
     queue: VecDeque<Message>,
     // First started, attached destination in logical deque order. Every queue
     // or port-state mutation maintains this cache; deadline polling never scans.
@@ -40,6 +40,12 @@ struct Port {
 struct Endpoint {
     channel: usize,
     side: usize,
+}
+
+#[derive(Clone, Copy)]
+struct ReplacementWrapper {
+    endpoint: Endpoint,
+    owner: u32,
 }
 
 impl Endpoint {
@@ -96,12 +102,17 @@ impl State {
             .map(|index| index as usize).filter(|&index| index < self.channels.len())
     }
 
-    fn wrapper_endpoint(&self, wrapper: u32) -> Option<Endpoint> {
+    fn wrapper_binding(&self, wrapper: u32) -> Option<ReplacementWrapper> {
         let index = wrapper.checked_sub(PORT_BASE).filter(|&index| index < ARENA)? as usize;
-        if index / 2 < self.channels.len() {
-            return Some(Endpoint { channel: index / 2, side: index % 2 });
+        if let Some(channel) = self.channels.get(index / 2) {
+            let endpoint = Endpoint { channel: index / 2, side: index % 2 };
+            return Some(ReplacementWrapper { endpoint, owner: channel.owner });
         }
         self.replacement_wrappers.get(ARENA as usize - 1 - index).copied()
+    }
+
+    fn wrapper_endpoint(&self, wrapper: u32) -> Option<Endpoint> {
+        self.wrapper_binding(wrapper).map(|binding| binding.endpoint)
     }
 
     fn port(&self, endpoint: Endpoint) -> &Port {
@@ -112,8 +123,13 @@ impl State {
         &mut self.channels[endpoint.channel].ports[endpoint.side]
     }
 
-    fn channel_owner(&self, endpoint: Endpoint) -> u32 {
-        self.channels[endpoint.channel].owner
+    // Endpoint tasks follow the current wrapper's document. Older wrappers
+    // keep their original realm for access checks and prototype identity.
+    fn endpoint_owner(&self, endpoint: Endpoint) -> u32 {
+        match self.port(endpoint).wrapper {
+            Some(wrapper) => self.replacement_wrappers[(PORT_BASE + ARENA - 1 - wrapper) as usize].owner,
+            None => self.channels[endpoint.channel].owner,
+        }
     }
 
     fn current_wrapper(&self, endpoint: Endpoint) -> u32 {
@@ -228,15 +244,16 @@ impl Page {
             let target = bridge.state.message_channels.delivery_wrapper(message.target);
             let owner = match message.target {
                 MessageTarget::Window { window, .. } => window,
-                MessageTarget::Port(endpoint) => bridge.state.message_channels.channel_owner(endpoint),
+                MessageTarget::Port(endpoint) => bridge.state.message_channels.endpoint_owner(endpoint),
             };
             if !bridge.message_owner_active(owner) { return Ok(()); }
             let begin = |bridge: &mut Bridge<'_>, event, value: &Value, ports| {
                 bridge.begin_message_delivery(target, owner, event, value, sender, ports)
             };
             if owner != WINDOW {
-                debug_assert!(message.ports.is_empty());
-                self.runtime.invoke_child_window_message(owner, data, &mut bridge, begin)
+                self.runtime.invoke_child_window_message(
+                    owner, data, &message.ports, &mut bridge, &mut ports_observed, begin,
+                )
             } else {
                 self.runtime.invoke_queued_message_with_ports(
                     data, &message.ports, &mut bridge, &mut ports_observed, begin,
@@ -268,7 +285,7 @@ impl Bridge<'_> {
 
     pub(super) fn message_port_owner(&self, object: u32) -> Option<u32> {
         let channels = &self.state.message_channels;
-        channels.wrapper_endpoint(object).map(|endpoint| channels.channel_owner(endpoint))
+        channels.wrapper_binding(object).map(|binding| binding.owner)
     }
 
     pub(super) fn message_instance(&self, object: u32) -> Option<(u32, &'static str)> {
@@ -421,21 +438,42 @@ impl Bridge<'_> {
         let channels = &self.state.message_channels;
         let source = channels.current_endpoint(wrapper)?;
         let target = source.peer();
-        (self.message_owner_active(channels.channel_owner(target)) && !channels.port(source).detached && !channels.port(target).detached)
+        (self.message_owner_active(channels.endpoint_owner(target)) && !channels.port(source).detached && !channels.port(target).detached)
             .then(|| channels.current_wrapper(target))
     }
 
-    pub(super) fn transfer_message_port(&mut self, wrapper: u32) -> Result<Option<u32>, String> {
+    pub(super) fn admit_window_port_move(&mut self, wrapper: u32, destination: u32) -> Result<bool, String> {
+        let channels = &self.state.message_channels;
+        let Some(endpoint) = channels.current_endpoint(wrapper) else { return Ok(true); };
+        let source = channels.endpoint_owner(endpoint);
+        if source == destination { return Ok(true); }
+
+        // The queued graph may already own other unpublished port wrappers
+        // for this receiver. Moving them to a new realm is a separate operation.
+        self.state.work(channels.queue.len())?;
+        let target = MessageTarget::Port(endpoint);
+        Ok(!self.state.message_channels.queue.iter().any(|message| {
+            message.target == target && !message.ports.is_empty()
+        }))
+    }
+
+    pub(super) fn transfer_message_port(
+        &mut self, wrapper: u32, window_destination: Option<u32>,
+    ) -> Result<Option<u32>, String> {
         let channels = &self.state.message_channels;
         let Some(endpoint) = channels.current_endpoint(wrapper) else { return Ok(None); };
         if channels.port(endpoint).detached {
             return Ok(None);
         }
-        if channels.channel_owner(endpoint) != WINDOW {
-            return Err("Transfer of child-document MessagePorts is unavailable.".into());
-        }
-        if self.state.retiring || !self.state.enabled || !self.doc.scripting_enabled {
+        let source = channels.endpoint_owner(endpoint);
+        if !self.message_owner_active(source) {
             return Err("MessagePort transfer requires an active scripting document.".into());
+        }
+        let owner = window_destination.unwrap_or(WINDOW);
+        if window_destination.is_none() && source != WINDOW
+            || owner != WINDOW && self.frame_context(owner).is_none()
+        {
+            return Err("MessagePort transfer requires an admitted destination document.".into());
         }
         if self.event_target_count_refused(1) || channels.port_count() >= ARENA as usize {
             return Err("MessagePort target limit reached.".into());
@@ -444,7 +482,7 @@ impl Bridge<'_> {
         let available = self.state.retained_limit.saturating_sub(self.state.retained);
         let (replacement, added) = retained_storage::grow(&channels.replacement_wrappers, 1, available)?;
         if replacement.is_some() {
-            self.state.copies(channels.replacement_wrappers.len() * size_of::<Endpoint>())?;
+            self.state.copies(channels.replacement_wrappers.len() * size_of::<ReplacementWrapper>())?;
         }
         let target = MessageTarget::Port(endpoint);
         let mut ready = self.state.message_channels.ready;
@@ -466,7 +504,7 @@ impl Bridge<'_> {
             channels.replacement_wrappers = wrappers;
         }
         let fresh = PORT_BASE + ARENA - 1 - channels.replacement_wrappers.len() as u32;
-        channels.replacement_wrappers.push(endpoint);
+        channels.replacement_wrappers.push(ReplacementWrapper { endpoint, owner });
         let port = channels.port_mut(endpoint);
         port.wrapper = Some(fresh);
         port.started = false;
@@ -503,7 +541,7 @@ impl Bridge<'_> {
         let Some(target) = target.and_then(|wrapper| channels.wrapper_endpoint(wrapper)) else {
             return Ok(());
         };
-        let owner = channels.channel_owner(target);
+        let owner = channels.endpoint_owner(target);
         if !self.message_owner_active(owner) || channels.port(target).detached {
             return Ok(());
         }
@@ -556,7 +594,7 @@ impl Bridge<'_> {
                     && !super::script_blank_frames::blank_window_connected(&self.state.blank_frames, owner);
                 let detached = match message.target {
                     MessageTarget::Port(endpoint) => {
-                        channels.port(endpoint).detached || owner_retired(channels.channel_owner(endpoint))
+                        channels.port(endpoint).detached || owner_retired(channels.endpoint_owner(endpoint))
                     }
                     MessageTarget::Window { window, .. } => owner_retired(window),
                 };
@@ -605,8 +643,11 @@ impl Bridge<'_> {
         &mut self, source: u32, destination: u32, data: MessageSnapshot<'_>,
         explicit_origin: Option<&crate::url::HttpUrl>, ports: &mut Vec<u32>,
     ) -> Result<(), String> {
-        if (source != WINDOW || destination != WINDOW) && !ports.is_empty() {
-            return Err("Window messaging requires main-document ownership for native transfers.".into());
+        if !ports.is_empty() {
+            self.state.work(ports.len())?;
+            if ports.iter().any(|&port| self.message_port_owner(port) != Some(destination)) {
+                return Err("Window messaging requires destination-owned native wrappers.".into());
+            }
         }
         let (_, _, origin) = self.window_message_endpoint(source)
             .ok_or("Window postMessage requires an active committed sender.")?;

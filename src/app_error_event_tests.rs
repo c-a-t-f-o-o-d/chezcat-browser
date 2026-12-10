@@ -146,7 +146,7 @@ function createFrame(){
 var first=createFrame(), survivor=createFrame(), old=first.contentWindow;
 var child=survivor.contentWindow, trace='', origin=location.origin;
 var channel=new MessageChannel();
-try{child.postMessage(channel.port1,'*',[channel.port1]);throw 'missing native transfer refusal';}
+try{child.postMessage(channel.port1,'*',[document]);throw 'missing unsupported native transfer refusal';}
 catch(error){if(error.name!=='DataCloneError')throw error;}
 channel.port1.postMessage('still attached');
 old.addEventListener('message',function(){throw 'delivered to detached document';});
@@ -417,6 +417,67 @@ if(childCount!==1||child.onmessageerror!==null||count!==2)
 document.title='Message error handlers delivered';
 </script></body></html>"#;
     assert_window_event_report(body, "Message error handlers delivered");
+}
+
+#[test]
+fn blank_window_post_message_transfers_ports_with_the_receiver_realm_and_queued_tasks() {
+    let body = r#"<!doctype html><html><body><script>
+var frame=document.createElement('iframe'); frame.hidden=true; document.body.appendChild(frame);
+var child=frame.contentWindow, channel=new MessageChannel(), old=channel.port2;
+var parentReceived=false, childReceived=false, kept=false, reply=false, nestedKept=false;
+function finish(){
+    if(parentReceived&&childReceived&&kept&&reply&&nestedKept)
+        document.title='Blank Window ports transferred';
+}
+child.Function('record', 'window.onmessage=function(e){'+
+    'var p=e.ports[0];'+
+    'if(!e.isTrusted||e.source!==parent||e.origin!==window.origin||'+
+    'e.ports.length!==1||!Object.isFrozen(e.ports)||!(e.ports instanceof Array)||'+
+    'e.data.one!==p||e.data.two!==p||!(p instanceof MessagePort))throw "wrong child wrapper";'+
+    'p.onmessage=function(m){'+
+    'if(m.data!=="queued for child"||!(m instanceof MessageEvent))throw "wrong child queue";'+
+    'p.postMessage("back through the channel");record();'+
+    '};'+
+    'var other=new MessageChannel(), outgoing=other.port2;'+
+    'other.port1.postMessage("queued for parent");'+
+    'parent.postMessage(outgoing,"/",[outgoing]);'+
+    'if(!(outgoing instanceof MessagePort))throw "old wrapper lost its prototype";'+
+    'outgoing.postMessage("stale child wrapper");'+
+'};')(function(){childReceived=true;finish();});
+channel.port1.onmessage=function(e){
+    if(e.data!=='back through the channel'||reply)throw 'wrong peer response';
+    reply=true;finish();
+};
+window.onmessage=function(e){
+    var p=e.data;
+    if(!e.isTrusted||e.source!==child||e.origin!==location.origin||
+       e.ports[0]!==p||e.ports.length!==1||!(p instanceof MessagePort)||
+       p instanceof child.MessagePort)throw 'wrong parent wrapper';
+    parentReceived=true;
+    p.onmessage=function(m){
+        if(m.data!=='queued for parent'||kept)throw 'lost queue from retired owner';
+        kept=true;finish();
+    };
+    document.body.removeChild(frame);
+};
+var carrier=new MessageChannel(), nested=new MessageChannel(), buffer=new ArrayBuffer(4);
+nested.port1.onmessage=function(e){
+    if(e.data!=='nested transfer survived')throw 'wrong nested message';
+    nestedKept=true;finish();
+};
+carrier.port1.postMessage(nested.port2,[nested.port2]);
+try{child.postMessage('cannot move nested queue','*',[buffer,carrier.port2]);throw 'missing refusal';}
+catch(e){if(e.name!=='DataCloneError'||buffer.byteLength!==4)throw e;}
+carrier.port2.onmessage=function(e){e.data.postMessage('nested transfer survived');};
+channel.port1.postMessage('queued for child');
+child.postMessage({one:old,two:old},'/',[old]);
+if(!(old instanceof MessagePort)||old instanceof child.MessagePort)throw 'old wrapper changed realm';
+old.postMessage('stale main wrapper');
+var third=new MessageChannel();
+try{channel.port1.postMessage('native port over the port route',[third.port2]);throw 'missing route refusal';}
+catch(e){if(e.name!=='DataCloneError')throw e;}
+</script></body></html>"#;
+    assert_window_event_report(body, "Blank Window ports transferred");
 }
 
 #[test]

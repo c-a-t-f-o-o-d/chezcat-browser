@@ -1221,8 +1221,12 @@ pub trait Host {
         Ok(self.finish_event_dispatch(token))
     }
     fn message_event_port(&self, _handle: u32) -> bool { false }
+    fn window_transfer_port(&self, _handle: u32) -> bool { false }
+    fn admit_window_port_move(&mut self, _wrapper: u32, _destination: u32) -> Result<bool, String> {
+        Ok(false)
+    }
     fn entangled_message_port(&self, _wrapper: u32) -> Option<u32> { None }
-    fn transfer_message_port(&mut self, _wrapper: u32) -> Result<Option<u32>, String> {
+    fn transfer_message_port(&mut self, _wrapper: u32, _window_destination: Option<u32>) -> Result<Option<u32>, String> {
         Err("MessagePort transfer is not authorized by this host.".into())
     }
     fn discard_message_ports(&mut self, _wrappers: &[u32]) {}
@@ -6090,7 +6094,6 @@ impl Runtime {
             _ => return Err(Fault::exception("TypeError", "postMessage requires a Window receiver.")),
         };
         self.authorize_window_message(source, destination, true, host)?;
-        let child_route = host.window_context(source).is_some() || host.window_context(destination).is_some();
         let Some(data) = args.first() else {
             return Err(Fault::exception("TypeError", "postMessage requires a message."));
         };
@@ -6125,15 +6128,6 @@ impl Runtime {
         let target = self.convert_window_message_target(origin, args.get(2), &mut entries, host);
         self.evaluation_payload_bytes -= pending;
         let target = target?;
-        // Native transferable identities are main-document owned. Ordinary
-        // values still go through the original fixed-buffer brand checks.
-        if child_route {
-            self.work(entries.len())?;
-            if entries.iter().any(|entry| matches!(entry, Value::Host(_))) {
-                return Err(self.history_clone_error()?);
-            }
-        }
-
         // The target lives across author getters during graph serialization.
         // Charge its owned storage for that entire interval.
         let target_bytes = target.as_ref().map_or(0, |url| {
@@ -6141,7 +6135,7 @@ impl Runtime {
         });
         self.charge_evaluation_payload(target_bytes)?;
         let queued = self.queue_structured_message(
-            data, entries, host,
+            data, entries, host, Some(destination),
             |host| host.window_message_allowance(source),
             |runtime, host| runtime.authorize_window_message(source, destination, false, host),
             |snapshot, ports, host| host.queue_window_message(source, destination, snapshot, target.as_ref(), ports),
@@ -6174,6 +6168,7 @@ impl Runtime {
 
     fn queue_structured_message<'a>(
         &mut self, data: &'a Value, entries: Vec<Value>, host: &mut dyn Host,
+        window_destination: Option<u32>,
         allowance: impl FnOnce(&dyn Host) -> Result<usize, String>,
         authorize: impl FnOnce(&Self, &mut dyn Host) -> Result<(), Fault>,
         queue: impl FnOnce(MessageSnapshot<'a>, &mut Vec<u32>, &mut dyn Host) -> Result<(), String>,
@@ -6183,7 +6178,7 @@ impl Runtime {
             authorize(self, host)?;
             queue(snapshot, &mut Vec::new(), host).map_err(Fault::new)
         } else {
-            self.queue_transferred_message(data, entries, host, allowance, authorize, queue)
+            self.queue_transferred_message(data, entries, host, window_destination, allowance, authorize, queue)
         }
     }
 
@@ -6233,15 +6228,17 @@ impl Runtime {
             }
             Some(_) => return Err(Fault::exception("TypeError", "MessagePort posting options require an object.")),
         };
-        if host.native_access_owner(port).is_some_and(|owner| host.window_context(owner).is_some()) {
+        // The target is selected after Web IDL conversion. It denotes a stable
+        // endpoint even if author getters transfer that endpoint during cloning.
+        let target = host.entangled_message_port(port);
+        let child_port = |wrapper| host.native_access_owner(wrapper)
+            .is_some_and(|owner| host.window_context(owner).is_some());
+        if child_port(port) || target.is_some_and(child_port) {
             self.work(entries.len())?;
             if entries.iter().any(|entry| matches!(entry, Value::Host(_))) {
                 return Err(self.history_clone_error()?);
             }
         }
-        // The target is selected after Web IDL conversion. It denotes a stable
-        // endpoint even if author getters transfer that endpoint during cloning.
-        let target = host.entangled_message_port(port);
         if entries.iter().any(|value| matches!(value, Value::Host(wrapper) if *wrapper == port)) {
             return Err(self.history_clone_error()?);
         }
@@ -6249,7 +6246,7 @@ impl Runtime {
             entries.iter().any(|value| matches!(value, Value::Host(wrapper) if *wrapper == target))
         });
         self.queue_structured_message(
-            data, entries, host,
+            data, entries, host, None,
             |host| if target.is_some() && !doomed { host.port_message_allowance(port) } else { Ok(usize::MAX) },
             |runtime, host| {
                 host.native_operation_caller(caller);

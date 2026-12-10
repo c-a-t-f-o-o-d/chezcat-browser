@@ -4810,8 +4810,16 @@ impl Host for Bridge<'_> {
         Bridge::entangled_message_port(self, wrapper)
     }
 
-    fn transfer_message_port(&mut self, wrapper: u32) -> Result<Option<u32>, String> {
-        Bridge::transfer_message_port(self, wrapper)
+    fn transfer_message_port(&mut self, wrapper: u32, window_destination: Option<u32>) -> Result<Option<u32>, String> {
+        Bridge::transfer_message_port(self, wrapper, window_destination)
+    }
+
+    fn window_transfer_port(&self, wrapper: u32) -> bool {
+        self.message_port_owner(wrapper).is_some()
+    }
+
+    fn admit_window_port_move(&mut self, wrapper: u32, destination: u32) -> Result<bool, String> {
+        Bridge::admit_window_port_move(self, wrapper, destination)
     }
 
     fn discard_message_ports(&mut self, wrappers: &[u32]) {
