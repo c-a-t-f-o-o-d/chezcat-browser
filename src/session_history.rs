@@ -75,6 +75,7 @@ pub enum Data {
 #[derive(Debug)]
 pub struct StateGraph {
     pub(crate) nodes: Vec<StateNode>,
+    pub(crate) root: usize,
     payload_bytes: usize,
 }
 
@@ -103,6 +104,8 @@ pub(crate) enum StateNodeKind {
     RegExp(Box<crate::javascript::regexp::Regex>),
     Error { name: &'static str, message: Option<StateText> },
     ArrayBuffer(Vec<u8>),
+    // Only synchronous structuredClone supplies receiver identities for these slots.
+    TransferredArrayBuffer(usize),
     TypedArray { buffer: usize, offset: usize, length: usize, kind: crate::javascript::binary_data::Kind },
     DataView { buffer: usize, offset: usize, length: usize },
     DomException(Box<StateDomException>),
@@ -174,7 +177,7 @@ impl StateValue {
 }
 
 impl StateGraph {
-    pub(crate) fn from_nodes(nodes: Vec<StateNode>) -> Self {
+    pub(crate) fn from_nodes(nodes: Vec<StateNode>, root: usize) -> Self {
         let mut bytes = size_of::<Self>()
             .saturating_add(2 * size_of::<usize>())
             .saturating_add(nodes.capacity().saturating_mul(size_of::<StateNode>()));
@@ -186,7 +189,7 @@ impl StateGraph {
                 bytes = bytes.saturating_add(key.payload_bytes()).saturating_add(value.payload_bytes());
             }
         }
-        Self { nodes, payload_bytes: bytes }
+        Self { nodes, root, payload_bytes: bytes }
     }
 
     pub(crate) fn payload_bytes(&self) -> usize { self.payload_bytes }
