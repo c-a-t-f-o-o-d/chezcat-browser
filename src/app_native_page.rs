@@ -121,7 +121,9 @@ impl App {
     pub(super) fn native_page_busy(&self) -> bool {
         self.native_page.worker.as_ref().is_some_and(|worker| worker.busy())
             || self.waiting_for_native_history()
-            || self.native_page.pending_command.is_some() || self.native_page.finish || self.native_page.requests
+            || self.native_page.pending_command.is_some() || self.native_page.requests
+            || self.native_page.finish && !self.script_jobs_paused()
+            || self.pending_native_background_acknowledgement().is_some()
             || self.native_page.script_history.is_some() || self.native_page.scripts.is_some()
             || self.native_resources_block_loader() || self.native_input_pending()
             || self.native_page.present
@@ -663,7 +665,9 @@ impl App {
         if self.native_page.fragment_scroll_sync != Some(origin) {
             changed |= self.pump_native_fragment_focus(origin);
         }
-        if self.native_page.finish && !self.native_resources_pending() && self.try_native_page_command(Command::FinishLoading(origin)).is_ok() {
+        if self.native_page.finish && !self.script_jobs_paused() && !self.native_resources_pending()
+            && self.try_native_page_command(Command::FinishLoading(origin)).is_ok()
+        {
             self.native_page.finish = false;
         }
         self.acknowledge_native_backgrounds();

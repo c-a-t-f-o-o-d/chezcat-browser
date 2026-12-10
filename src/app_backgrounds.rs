@@ -99,14 +99,20 @@ impl App {
         self.acknowledge_native_backgrounds();
     }
 
-    pub(super) fn acknowledge_native_backgrounds(&mut self) {
-        if self.native_navigation_pending() { return; }
-        if self.native_page_frame().is_none() { return; }
+    pub(super) fn pending_native_background_acknowledgement(&self) -> Option<(page_worker::Ticket, bool)> {
+        // An acknowledgement can run the document load callback.
+        if self.script_jobs_paused() || self.native_page_stopped() { return None; }
+        self.native_page_frame()?;
         let state = &self.native_page.background;
-        let Some(basis) = state.basis else { return; };
-        let Some(seen) = state.seen_pending else { return; };
+        let basis = state.basis?;
+        let seen = state.seen_pending?;
         let pending = !self.pending_backgrounds.is_empty();
-        if seen == pending || state.submitted == Some(pending) || self.native_page_origin() != Some(basis.origin) { return; }
+        (seen != pending && state.submitted != Some(pending) && self.native_page_origin() == Some(basis.origin))
+            .then_some((basis, pending))
+    }
+
+    pub(super) fn acknowledge_native_backgrounds(&mut self) {
+        let Some((basis, pending)) = self.pending_native_background_acknowledgement() else { return; };
         if self.try_native_page_command(page_worker::Command::Background(basis, pending)).is_ok() {
             self.native_page.background.submitted = Some(pending);
         }

@@ -699,7 +699,7 @@ fn image_callback_microtasks_publish_timer_before_asset_projection() {
         images: Default::default(), animations: Default::default(), outcomes: vec![(node, false)],
         events: Vec::new(), skipped: 0,
     };
-    let command = ResourceCommand::Initial(update, App::new().image_budget_snapshot());
+    let command = ResourceCommand::Initial { update, budget: App::new().image_budget_snapshot(), dispatch_events: true };
     let delivery = submit(&mut worker, Command::Resource(first.origin, Box::new(command)));
     let event = next(&mut worker, &wake);
     assert_eq!(event.ticket, delivery);

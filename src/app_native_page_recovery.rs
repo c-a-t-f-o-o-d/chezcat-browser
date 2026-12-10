@@ -661,6 +661,127 @@ mod tests {
         }).unwrap();
     }
 
+    fn install_page_waiting_for_load(app: &mut App) -> Location {
+        app.scripts_enabled = true;
+        let mut loaded = crate::loader::local_with_scripts(&Location::home(), true).unwrap();
+        let html = "<!doctype html><title>Waiting</title><body>Original document";
+        loaded.document = crate::html::parse_loaded_document_with_scripting(html, true, &|| Ok(())).unwrap();
+        loaded.raw = html.into();
+        loaded.scripts.clear();
+        loaded.image_sources.clear();
+        loaded.responsive_images.clear();
+        loaded.images.clear();
+        loaded.initial_viewport = None;
+        let location = crate::navigation::address("https://recovery.example.test/posted", &Location::home()).unwrap();
+        loaded.location = location.clone();
+        loaded.base = location.clone();
+        assert!(app.finish_navigation(NavigationKind::New, loaded, true));
+        app.test_wait_for_native_page();
+
+        let source = app.native_page_origin().unwrap();
+        let evaluate = app.try_native_page_command(Command::Inspector(source, InspectorCommand::Evaluate(
+            "window.addEventListener('load',function(){document.title=document.title+' load';});\
+             document.title=document.readyState;".into(),
+        ))).map_err(|(reason, _)| reason).unwrap();
+        assert!(matches!(receive(app, evaluate).completion, Completion::Inspector { evaluated: true, available: true }));
+        assert_eq!(app.test_page_read(|document, _, _| document.title.clone()), "interactive");
+        location
+    }
+
+    #[test]
+    fn native_load_finish_waits_for_resubmission_to_resolve() {
+        use crate::http::{FetchMode, Request};
+
+        let mut session = Session::adopt(Box::new(App::new()), Limits::default()).map_err(|(_, error)| error).unwrap();
+        let window = session.window_ids().next().unwrap();
+        session.with_active(window, |app| {
+            let location = install_page_waiting_for_load(app);
+            let request = Request::FormPost { body: Vec::new(), origin: location.url.clone() };
+            app.ask_resubmission(location, request, NavigationKind::New, FetchMode::Normal);
+            let (token, _) = app.take_resubmission_prompt().unwrap();
+            app.finish_native_page();
+            app.poll_load();
+            assert!(app.native_page.finish);
+            assert_eq!(app.test_page_read(|document, _, _| document.title.clone()), "interactive");
+
+            app.confirm_resubmission(token, false);
+            app.test_wait_for_native_page();
+            assert!(!app.native_page.finish);
+            let (title, loading, background, report) = app.test_page_read(|document, _, page| {
+                let page = page.unwrap();
+                (document.title.clone(), page.loading_state_for_test(), page.background_pending(), page.report())
+            });
+            assert_eq!(loading.0, "complete", "pending background={background}, {report}");
+            assert_eq!(title, "interactive load", "{report}");
+        }).unwrap();
+    }
+
+    #[test]
+    fn drained_background_acknowledgement_reschedules_load_after_resubmission_denial() {
+        use crate::http::{FetchMode, Request};
+
+        let mut session = Session::adopt(Box::new(App::new()), Limits::default()).map_err(|(_, error)| error).unwrap();
+        let window = session.window_ids().next().unwrap();
+        let token = session.with_active(window, |app| {
+            let location = install_page_waiting_for_load(app);
+            // Stage one selected background, with deterministic completion
+            // supplied separately from the image transport.
+            app.pending_backgrounds.insert(usize::MAX, 1);
+            let end = Instant::now() + Duration::from_secs(5);
+            while !app.native_page_frame().is_some_and(|frame| frame.background_pending == Some(true)) {
+                app.poll_load();
+                assert!(Instant::now() < end, "Native Page did not acknowledge the pending background");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            app.finish_native_page();
+            while app.native_page_busy() {
+                app.poll_load();
+                assert!(Instant::now() < end, "Native load finish did not hand off to the pending background");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert!(!app.native_page.finish);
+            assert_eq!(app.test_page_read(|document, _, _| document.title.clone()), "interactive");
+
+            let request = Request::FormPost { body: Vec::new(), origin: location.url.clone() };
+            app.ask_resubmission(location, request, NavigationKind::New, FetchMode::Normal);
+            let (token, _) = app.take_resubmission_prompt().unwrap();
+            app.pending_backgrounds.clear();
+            app.request_native_presentation();
+            token
+        }).unwrap();
+
+        let end = Instant::now() + Duration::from_secs(5);
+        loop {
+            let report = session.poll(1).unwrap();
+            if !report.more && !session.with_active(window, |app| app.native_page_busy()).unwrap() { break; }
+            assert!(Instant::now() < end, "Worker notices did not settle while the prompt was open");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        session.with_active(window, |app| {
+            assert!(app.pending_native_background_acknowledgement().is_none());
+            assert!(!app.native_page.finish);
+            app.confirm_resubmission(token, false);
+            assert!(app.pending_native_background_acknowledgement().is_some());
+        }).unwrap();
+        assert!(session.next_deadline().is_some_and(|deadline| deadline <= Instant::now() + Duration::from_millis(20)));
+
+        let end = Instant::now() + Duration::from_secs(5);
+        loop {
+            session.poll(1).unwrap();
+            if !session.with_active(window, |app| app.native_page_busy()).unwrap() { break; }
+            assert!(Instant::now() < end, "Native background wake did not settle");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        session.with_active(window, |app| {
+            let (title, loading, background, report) = app.test_page_read(|document, _, page| {
+                let page = page.unwrap();
+                (document.title.clone(), page.loading_state_for_test(), page.background_pending(), page.report())
+            });
+            assert_eq!(loading.0, "complete", "pending background={background}, {report}");
+            assert_eq!(title, "interactive load", "{report}");
+        }).unwrap();
+    }
+
     fn serve_xhr() -> (Location, std::thread::JoinHandle<()>) {
         use std::io::{BufRead, BufReader, Write};
 
