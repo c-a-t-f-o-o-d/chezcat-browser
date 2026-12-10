@@ -442,9 +442,11 @@ impl Bridge<'_> {
             .then(|| channels.current_wrapper(target))
     }
 
-    pub(super) fn current_message_port_owner(&self, wrapper: u32) -> Option<u32> {
+    pub(super) fn message_port_delivery_owner(&self, wrapper: u32) -> Option<u32> {
         let channels = &self.state.message_channels;
-        channels.wrapper_endpoint(wrapper).map(|endpoint| channels.endpoint_owner(endpoint))
+        let endpoint = channels.wrapper_endpoint(wrapper)?;
+        let owner = channels.endpoint_owner(endpoint);
+        (!channels.port(endpoint).detached && self.message_owner_active(owner)).then_some(owner)
     }
 
     pub(super) fn admit_window_port_move(&mut self, wrapper: u32, destination: u32) -> Result<bool, String> {
@@ -553,8 +555,11 @@ impl Bridge<'_> {
         if !self.message_owner_active(owner) || channels.port(target).detached {
             return Ok(());
         }
-        if owner != WINDOW && !ports.is_empty() {
-            return Err("Native port transfers require a main-document MessagePort destination.".into());
+        if !ports.is_empty() {
+            self.state.work(ports.len())?;
+            if ports.iter().any(|&port| self.message_port_owner(port) != Some(owner)) {
+                return Err("MessagePort delivery requires destination-owned native wrappers.".into());
+            }
         }
         self.enqueue_message(MessageTarget::Port(target), data, None, ports)
     }

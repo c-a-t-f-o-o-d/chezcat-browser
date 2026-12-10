@@ -473,9 +473,6 @@ channel.port1.postMessage('queued for child');
 child.postMessage({one:old,two:old},'/',[old]);
 if(!(old instanceof MessagePort)||old instanceof child.MessagePort)throw 'old wrapper changed realm';
 old.postMessage('stale main wrapper');
-var third=new MessageChannel();
-try{channel.port1.postMessage('native port over the port route',[third.port2]);throw 'missing route refusal';}
-catch(e){if(e.name!=='DataCloneError')throw e;}
 </script></body></html>"#;
     assert_window_event_report(body, "Blank Window ports transferred");
 }
@@ -555,20 +552,24 @@ function finish(){
 }
 child.Function('record','window.onmessage=function(e){'+
     'if(e.data!=="move"||e.ports.length!==1)throw "wrong transfer";'+
-    'e.ports[0].onmessage=function(m){if(m.data!=="ordinary")throw "wrong port task";record();};'+
+    'var incoming=e.ports[0], order=0;'+
+    'incoming.onmessage=function(m){'+
+    'if(!order++){'+
+    'if(m.data.data!=="serialized"||m.ports.length!==1||!(m.ports[0] instanceof MessagePort)||'+
+    '!(m.data.buffer instanceof ArrayBuffer))throw "wrong reentrant recipient realm";'+
+    'm.ports[0].postMessage("transferred after reentrancy");'+
+    '}else{if(m.data!=="ordinary")throw "wrong port task order";record();}'+
+    '};'+
 '};')(function(){moved=true;finish();});
 victim.port1.onmessage=function(e){
-    if(e.data!=='still entangled')throw 'wrong victim task';
+    if(e.data!=='transferred after reentrancy')throw 'wrong victim task';
     saved=true;finish();
 };
 var buffer=new ArrayBuffer(4);
-refuses(function(){
-    moving.port1.postMessage({get data(){
-        child.postMessage('move','/',[moving.port2]);return 'serialized';
-    }},[buffer,victim.port2]);
-});
-if(buffer.byteLength!==4)throw 'detached buffer before reentrant refusal';
-victim.port2.postMessage('still entangled');
+moving.port1.postMessage({buffer:buffer,get data(){
+    child.postMessage('move','/',[moving.port2]);return 'serialized';
+}},[buffer,victim.port2]);
+if(buffer.byteLength!==0)throw 'buffer was not detached after receiver moved';
 moving.port1.postMessage('ordinary');
 
 var retired=dead.contentWindow.Function('return new MessageChannel();')().port2;
@@ -582,6 +583,83 @@ if(otherBuffer.byteLength!==4)throw 'detached buffer for retired source';
 refused=true;finish();
 </script></body></html>"#;
     assert_window_event_report(body, "Port transfer authority rechecked");
+}
+
+#[test]
+fn message_port_transfers_native_ports_in_both_document_realms() {
+    let body = r#"<!doctype html><html><body><script>
+function frame(){
+    var f=document.createElement('iframe');f.hidden=true;document.body.appendChild(f);return f;
+}
+var f=frame(), child=f.contentWindow, retiring=frame();
+var route=new MessageChannel(), local=new MessageChannel(), returned=false, queued=false, dropped=false;
+function finish(){
+    if(returned&&queued&&dropped)document.title='Port transfers in both document realms';
+}
+var other=retiring.contentWindow, dropRoute=new MessageChannel(), released=new MessageChannel();
+var oldReceiver=other.structuredClone(dropRoute.port2,{transfer:[dropRoute.port2]});
+oldReceiver.onmessage=function(){throw 'retired document handled a message';};
+released.port1.onmessage=function(){throw 'discarded attachment remained deliverable';};
+var dropBuffer=new ArrayBuffer(5);
+dropRoute.port1.postMessage({buffer:dropBuffer,get retire(){
+    document.body.removeChild(retiring);return true;
+}},[dropBuffer,released.port2]);
+if(dropBuffer.byteLength!==0)throw 'late retired message did not commit transfer';
+released.port2.postMessage('stale discarded attachment');
+var sendingFrame=frame(), sendingWindow=sendingFrame.contentWindow;
+var senderRoute=new MessageChannel(), unused=new MessageChannel();
+var childSender=sendingWindow.structuredClone(senderRoute.port2,{transfer:[senderRoute.port2]});
+senderRoute.port1.onmessage=function(){throw 'message from retired sender was delivered';};
+var retained=new ArrayBuffer(6), blocked=false;
+try {
+    childSender.postMessage({buffer:retained,get retire(){
+        document.body.removeChild(sendingFrame);return true;
+    }},[retained,unused.port2]);
+} catch(e) {
+    if(e.name!=='InvalidStateError')throw e;
+    blocked=true;
+}
+if(!blocked||retained.byteLength!==6)throw 'retired sender mutated the transfer list';
+unused.port1.onmessage=function(e){
+    if(e.data!=='attachment stayed live')throw 'sender refusal lost its attachment';
+    dropped=true;finish();
+};
+unused.port2.postMessage('attachment stayed live');
+
+var receiver=child.structuredClone(route.port2,{transfer:[route.port2]});
+var attachment=local.port2;
+local.port1.postMessage('dormant attachment task');
+local.port1.onmessage=function(e){
+    if(e.data!=='attachment responded')throw 'wrong attachment response';
+    queued=true;finish();
+};
+route.port1.onmessage=function(e){
+    var back=e.ports[0];
+    if(!e.isTrusted||e.source!==null||e.origin!==''||e.data!==back||
+       e.ports.length!==1||!Object.isFrozen(e.ports)||
+       !(back instanceof MessagePort)||back instanceof child.MessagePort)throw 'wrong return realm';
+    back.postMessage('attachment responded');returned=true;finish();
+};
+child.Function('receiver',
+    'receiver.onmessage=function(e){'+
+    'var p=e.ports[0];'+
+    'if(!e.isTrusted||e.source!==null||e.origin!==""||!(e instanceof MessageEvent)||'+
+    'e.ports.length!==1||!(e.ports instanceof Array)||!Object.isFrozen(e.ports)||'+
+    '!(p instanceof MessagePort)||e.data.port!==p||e.data.alias!==p||e.data.self!==e.data||'+
+    '!(e.data.view instanceof Uint8Array)||e.data.view[0]!==61)throw "wrong child transfer";'+
+    'p.onmessage=function(pending){'+
+    'if(pending.data!=="dormant attachment task"||!(pending instanceof MessageEvent))throw "lost old task";'+
+    'receiver.postMessage(p,{transfer:[p]});'+
+    '};'+
+    '};'
+)(receiver);
+var buffer=new ArrayBuffer(4), view=new Uint8Array(buffer);view[0]=61;
+var data={port:attachment,alias:attachment,view:view};data.self=data;
+route.port1.postMessage(data,[buffer,attachment]);
+if(buffer.byteLength!==0||!(attachment instanceof MessagePort))throw 'wrong detached sender';
+attachment.postMessage('stale original wrapper');
+</script></body></html>"#;
+    assert_window_event_report(body, "Port transfers in both document realms");
 }
 
 #[test]
@@ -601,13 +679,13 @@ if(!(pair instanceof child.MessageChannel)||!(pair.port1 instanceof child.Messag
    pair.port1 instanceof MessagePort||pair.port1===pair.port2||pair.port2!==pair.port2)
     throw 'incorrect native owner prototypes or identity';
 refuses(function(){new child.MessagePort();}, 'TypeError');
-refuses(function(){main.port1.postMessage('foreign',[pair.port1]);},'DataCloneError');
+refuses(function(){main.port1.postMessage('forged',[Object.create(child.MessagePort.prototype)]);},'DataCloneError');
 var expired=retiring.Function('var c=new MessageChannel();'+
     'c.port2.onmessage=function(){throw "retired port fired";};c.port1.postMessage("old");return c;')();
 document.body.removeChild(removed); document.body.appendChild(removed);
 refuses(function(){expired.port1.postMessage('retired');},'InvalidStateError');
-child.Function('pair','mainPort','record',
-    'try{pair.port1.postMessage("foreign",[mainPort]);throw "missing native refusal";}'+
+child.Function('pair','record',
+    'try{pair.port1.postMessage("self",[pair.port1]);throw "missing self transfer refusal";}'+
     'catch(e){if(e.name!=="DataCloneError")throw e;}'+
     'var received=0;'+
     'pair.port2.addEventListener("message",function(e){'+
@@ -618,7 +696,7 @@ child.Function('pair','mainPort','record',
     'record("child"+received+";");Promise.resolve().then(function(){record("micro;");});'+
     '});'+
     'pair.port2.start();'
-)(pair,main.port1,function(value){trace+=value;});
+)(pair,function(value){trace+=value;});
 for(var i=1;i<=2;i++){
     var value={step:i}; value.arr=[value]; pair.port1.postMessage(value);
 }

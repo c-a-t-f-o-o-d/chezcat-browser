@@ -400,7 +400,7 @@ impl Runtime {
         &mut self, caller: u32, window: u32, value: &Value, transfer: Value, host: &mut dyn Host,
     ) -> Result<Value, Fault> {
         let entries = self.collect_structured_transfer(transfer, host)?;
-        let indices = self.structured_transfer_indices(&entries, host, true)?;
+        let indices = self.structured_transfer_indices(&entries, host)?;
         let root_port = match value {
             Value::Host(wrapper) => {
                 let Some(&index) = indices.ports.get(wrapper) else { return Err(self.history_clone_error()?); };
@@ -545,7 +545,7 @@ impl Runtime {
     }
 
     fn structured_transfer_indices(
-        &mut self, entries: &[Value], host: &dyn Host, window_transfer: bool,
+        &mut self, entries: &[Value], host: &dyn Host,
     ) -> Result<TransferIndices, Fault> {
         let mut indices = TransferIndices::default();
         for entry in entries {
@@ -553,7 +553,7 @@ impl Runtime {
                 Value::Object(id) if matches!(self.object(*id)?.binary, Some(BinaryData::Buffer(_))) => {
                     self.add_transfer_index(&mut indices.buffers, *id)?;
                 }
-                Value::Host(wrapper) if host.message_port_transfer_candidate(*wrapper, window_transfer) =>
+                Value::Host(wrapper) if host.message_port_transfer_candidate(*wrapper) =>
                 {
                     self.validate_native_access(*wrapper, host)?;
                     self.add_transfer_index(&mut indices.ports, *wrapper)?;
@@ -634,12 +634,11 @@ impl Runtime {
 
     pub(super) fn queue_transferred_message<'a>(
         &mut self, value: &'a Value, entries: Vec<Value>, host: &mut dyn Host,
-        window_destination: Option<u32>,
         allowance: impl FnOnce(&dyn Host) -> Result<usize, String>,
-        authorize: impl FnOnce(&mut Self, &mut dyn Host) -> Result<(), Fault>,
+        transfer_destination: impl FnOnce(&mut Self, &mut dyn Host) -> Result<Option<u32>, Fault>,
         queue: impl FnOnce(MessageSnapshot<'a>, &mut Vec<u32>, &mut dyn Host) -> Result<(), String>,
     ) -> Result<(), Fault> {
-        let indices = self.structured_transfer_indices(&entries, host, window_destination.is_some())?;
+        let indices = self.structured_transfer_indices(&entries, host)?;
         let graph = match value {
             Value::Object(root) => {
                 let limit = allowance(host).map_err(Fault::new)?.min(self.limits.heap.retained_values);
@@ -650,7 +649,7 @@ impl Runtime {
             Value::Host(_) | Value::Function(_) | Value::Symbol(_) => return Err(self.history_clone_error()?),
             _ => None,
         };
-        authorize(self, host)?;
+        let window_destination = transfer_destination(self, host)?;
         if let Some(destination) = window_destination {
             self.admit_window_port_transfers(&entries, destination, host)?;
         }

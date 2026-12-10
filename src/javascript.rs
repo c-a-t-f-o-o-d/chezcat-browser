@@ -1221,12 +1221,12 @@ pub trait Host {
         Ok(self.finish_event_dispatch(token))
     }
     fn message_event_port(&self, _handle: u32) -> bool { false }
-    fn message_port_transfer_candidate(&self, _handle: u32, _window_recipient: bool) -> bool { false }
+    fn message_port_transfer_candidate(&self, _handle: u32) -> bool { false }
     fn admit_window_port_move(&mut self, _wrapper: u32, _destination: u32) -> Result<bool, String> {
         Ok(false)
     }
     fn entangled_message_port(&self, _wrapper: u32) -> Option<u32> { None }
-    fn current_message_port_owner(&self, _wrapper: u32) -> Option<u32> { None }
+    fn message_port_delivery_owner(&self, _wrapper: u32) -> Option<u32> { None }
     fn transfer_message_port(&mut self, _wrapper: u32, _window_destination: Option<u32>) -> Result<Option<u32>, String> {
         Err("MessagePort transfer is not authorized by this host.".into())
     }
@@ -6136,9 +6136,12 @@ impl Runtime {
         });
         self.charge_evaluation_payload(target_bytes)?;
         let queued = self.queue_structured_message(
-            data, entries, host, Some(destination),
+            data, entries, host,
             |host| host.window_message_allowance(source),
-            |runtime, host| runtime.authorize_window_message(source, destination, false, host),
+            |runtime, host| {
+                runtime.authorize_window_message(source, destination, false, host)?;
+                Ok(Some(destination))
+            },
             |snapshot, ports, host| host.queue_window_message(source, destination, snapshot, target.as_ref(), ports),
         );
         self.evaluation_payload_bytes -= target_bytes;
@@ -6169,17 +6172,16 @@ impl Runtime {
 
     fn queue_structured_message<'a>(
         &mut self, data: &'a Value, entries: Vec<Value>, host: &mut dyn Host,
-        window_destination: Option<u32>,
         allowance: impl FnOnce(&dyn Host) -> Result<usize, String>,
-        authorize: impl FnOnce(&mut Self, &mut dyn Host) -> Result<(), Fault>,
+        transfer_destination: impl FnOnce(&mut Self, &mut dyn Host) -> Result<Option<u32>, Fault>,
         queue: impl FnOnce(MessageSnapshot<'a>, &mut Vec<u32>, &mut dyn Host) -> Result<(), String>,
     ) -> Result<(), Fault> {
         if entries.is_empty() {
             let snapshot = self.message_snapshot(data, host, allowance)?;
-            authorize(self, host)?;
+            transfer_destination(self, host)?;
             queue(snapshot, &mut Vec::new(), host).map_err(Fault::new)
         } else {
-            self.queue_transferred_message(data, entries, host, window_destination, allowance, authorize, queue)
+            self.queue_transferred_message(data, entries, host, allowance, transfer_destination, queue)
         }
     }
 
@@ -6234,35 +6236,33 @@ impl Runtime {
         let target = host.entangled_message_port(port);
         self.work(entries.len())?;
         let has_native_transfer = entries.iter().any(|entry| matches!(entry, Value::Host(_)));
-        let child_owner = |host: &dyn Host| {
-            host.native_access_owner(port).into_iter()
-                .chain(host.current_message_port_owner(port))
-                .chain(target.and_then(|wrapper| host.current_message_port_owner(wrapper)))
-                .any(|owner| host.window_context(owner).is_some())
-        };
-        if has_native_transfer && child_owner(host) {
-            return Err(self.history_clone_error()?);
-        }
         if entries.iter().any(|value| matches!(value, Value::Host(wrapper) if *wrapper == port)) {
             return Err(self.history_clone_error()?);
         }
         let doomed = target.is_some_and(|target| {
             entries.iter().any(|value| matches!(value, Value::Host(wrapper) if *wrapper == target))
         });
+        let delivery = target.filter(|_| !doomed);
         self.queue_structured_message(
-            data, entries, host, None,
-            |host| if target.is_some() && !doomed { host.port_message_allowance(port) } else { Ok(usize::MAX) },
+            data, entries, host,
+            |host| if delivery.is_some() { host.port_message_allowance(port) } else { Ok(usize::MAX) },
             |runtime, host| {
                 host.native_operation_caller(caller);
+                host.validate_call(port, POST, args).map_err(|(kind, message)| Fault::exception(kind, message))?;
                 runtime.validate_native_access(port, host)?;
-                // A getter can transfer the captured endpoint while the graph
-                // is serialized. Ineligible routes refuse before staging.
-                if has_native_transfer && child_owner(host) {
-                    return Err(runtime.history_clone_error()?);
+                if !has_native_transfer {
+                    return Ok(None);
                 }
-                Ok(())
+                let owner = host.native_access_owner(port)
+                    .ok_or_else(|| Fault::exception("TypeError", "Message posting requires a genuine MessagePort."))?;
+                // Getters can move the stable destination or retire its document.
+                // A dropped message still performs transfer and retires its unpublished handles.
+                let destination = delivery.and_then(|wrapper| host.message_port_delivery_owner(wrapper))
+                    .unwrap_or(owner);
+                runtime.authorize_window_message(caller.unwrap_or(owner), destination, true, host)?;
+                Ok(Some(destination))
             },
-            |snapshot, ports, host| host.queue_port_message(target.filter(|_| !doomed), snapshot, ports),
+            |snapshot, ports, host| host.queue_port_message(delivery, snapshot, ports),
         )?;
         Ok(Value::Undefined)
     }

@@ -4814,12 +4814,12 @@ impl Host for Bridge<'_> {
         Bridge::transfer_message_port(self, wrapper, window_destination)
     }
 
-    fn current_message_port_owner(&self, wrapper: u32) -> Option<u32> {
-        Bridge::current_message_port_owner(self, wrapper)
+    fn message_port_delivery_owner(&self, wrapper: u32) -> Option<u32> {
+        Bridge::message_port_delivery_owner(self, wrapper)
     }
 
-    fn message_port_transfer_candidate(&self, wrapper: u32, window_recipient: bool) -> bool {
-        self.message_port_owner(wrapper).is_some_and(|owner| window_recipient || owner == WINDOW)
+    fn message_port_transfer_candidate(&self, wrapper: u32) -> bool {
+        self.message_port_owner(wrapper).is_some()
     }
 
     fn admit_window_port_move(&mut self, wrapper: u32, destination: u32) -> Result<bool, String> {
