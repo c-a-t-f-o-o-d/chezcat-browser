@@ -4648,7 +4648,7 @@ impl Host for Bridge<'_> {
         {
             return Some(WINDOW);
         }
-        if self.message_instance(object).is_some() { return Some(WINDOW); }
+        if let Some((owner, _)) = self.message_instance(object) { return Some(owner); }
         self.range_owner(object).or_else(||self.ordinary_event_owner(object)).or_else(||self.abort_instance(object).map(|(owner, _)| owner)).or_else(||self.standalone_target_owner(object)).or_else(||self.node_list_owner(object)).or_else(||(object==DOCUMENT||self.element_expando_receiver(object)||self.fragment_receiver(object)||self.collection_receiver(object)||self.canvas_context_receiver(object)).then_some(WINDOW))}
     fn ordinary_native_fallback(&self,object:u32,property:&str)->bool {
         if property=="toggleAttribute"&&(self.attr_element_receiver(object)||self.inert_node_type(object)==Some(1))&&!self.form_named_control(object,property){return false;}
@@ -4737,8 +4737,8 @@ impl Host for Bridge<'_> {
                 else {"Event"};
             return Some(crate::javascript::NativeAncestry {window,constructor:Some((window,interface))});
         }
-        if let Some(interface) = self.message_instance(object) {
-            return Some(crate::javascript::NativeAncestry {window:WINDOW,constructor:Some((WINDOW,interface))});
+        if let Some((owner, interface)) = self.message_instance(object) {
+            return Some(crate::javascript::NativeAncestry {window:owner,constructor:Some((owner,interface))});
         }
         if self.media_query_owner(object).is_some() {
             return Some(crate::javascript::NativeAncestry {window:WINDOW,constructor:Some((WINDOW,MEDIA_QUERY_LIST))});
@@ -5078,7 +5078,7 @@ impl Host for Bridge<'_> {
         if self.validity_receiver(object){return Some(WINDOW);}
         if self.class_list_receiver(object){return Some(WINDOW);}
         if self.inert_interface(object).is_some() { return Some(WINDOW); }
-        if self.message_instance(object).is_some() { return Some(WINDOW); }
+        if let Some((owner, _)) = self.message_instance(object) { return Some(owner); }
         if script_inline_style::handle(object) {return Some(WINDOW);}
         if self.canvas_context_receiver(object) {return Some(WINDOW);}
         if let Some(owner)=self.computed_style_owner(object) {return Some(owner);}
@@ -6003,7 +6003,9 @@ impl Host for Bridge<'_> {
         if self.event_target_interface(object) && crate::javascript::range_interface::operation(method) { return Some(object); }
         if self.event_target_interface(object)&&script_named_map::operation(method).is_some(){return Some(object);}
         if object==WINDOW && matches!(method,"matchMedia"|MEDIA_QUERY_MATCHES|MEDIA_QUERY_MEDIA) {return Some(WINDOW);}
-        if crate::javascript::message_channel_interface::operation(method) && self.message_operation_window(object, method) {
+        if crate::javascript::message_channel_interface::operation(method)
+            && (object == WINDOW || self.frame_context(object).is_some())
+        {
             return Some(object);
         }
         if object == WINDOW && matches!(method, script_inert_documents::parser::CONSTRUCTOR | script_inert_documents::parser::PARSE) {
@@ -7244,7 +7246,7 @@ impl Host for Bridge<'_> {
             return object==WINDOW && self.media_query_owner(receiver).is_some();
         }
         if crate::javascript::message_channel_interface::operation(method) {
-            return self.message_operation_window(object, method) && self.matches_message_receiver(receiver, method);
+            return (object == WINDOW || self.frame_context(object).is_some()) && self.matches_message_receiver(receiver, method);
         }
         if self.event_target_interface(object) {
             if matches!(method, CREATE_CDATA_SECTION | CREATE_PROCESSING_INSTRUCTION | script_inert_documents::GET) {

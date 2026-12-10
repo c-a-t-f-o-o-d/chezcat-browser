@@ -6233,6 +6233,12 @@ impl Runtime {
             }
             Some(_) => return Err(Fault::exception("TypeError", "MessagePort posting options require an object.")),
         };
+        if host.native_access_owner(port).is_some_and(|owner| host.window_context(owner).is_some()) {
+            self.work(entries.len())?;
+            if entries.iter().any(|entry| matches!(entry, Value::Host(_))) {
+                return Err(self.history_clone_error()?);
+            }
+        }
         // The target is selected after Web IDL conversion. It denotes a stable
         // endpoint even if author getters transfer that endpoint during cloning.
         let target = host.entangled_message_port(port);

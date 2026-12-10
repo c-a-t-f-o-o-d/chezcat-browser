@@ -62,13 +62,13 @@ fn browser_message_storage_copy_and_activation_failures_are_atomic_and_recover()
     // Admission must precede both the start flag and handler publication.
     page.state.host_work=1;
     assert!(Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state}.message_call(PORT_BASE+1,SET_MESSAGE,&[Value::Null]).unwrap_err().contains("DOM work limit"));
-    assert!(!page.state.message_channels.channels[0][1].started);assert_eq!(page.state.message_channels.ready,None);
+    assert!(!page.state.message_channels.channels[0].ports[1].started);assert_eq!(page.state.message_channels.ready,None);
     page.begin_job();
     Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state}.message_call(PORT_BASE+1,START,&[]).unwrap();
     let before=(page.state.retained,page.state.message_channels.queue.len(),page.state.message_channels.ready);
     page.state.copy_work=0;
     assert!(Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state}.message_call(PORT_BASE+1,CLOSE,&[]).is_err());
-    assert!(!page.state.message_channels.channels[0][1].detached);
+    assert!(!page.state.message_channels.channels[0].ports[1].detached);
     assert_eq!((page.state.retained,page.state.message_channels.queue.len(),page.state.message_channels.ready),before);
     page.clear_message_tasks();assert_eq!(page.state.retained,baseline);assert_eq!(page.state.message_channels.ready,None);
     page.begin_job();post(&mut page,&mut doc,&mut forms,&Value::Number(7.0)).unwrap();
@@ -285,4 +285,35 @@ postMessage('window;');
     poll(&mut page, &mut doc, &mut forms);
     execute(&mut page, &mut doc, &mut forms, "if(trace!=='port;window;')throw trace;");
     assert!(page.next_timer_deadline().is_none());
+}
+
+#[test]
+fn child_message_channel_releases_active_and_dormant_tasks_on_removal() {
+    let (mut doc, mut forms, mut page) = page("var main=new MessageChannel(), hit=0;");
+    let location = crate::navigation::address(
+        "https://sender.test/", &crate::navigation::Location::home(),
+    ).unwrap();
+    page.set_location(&location);
+    execute(&mut page, &mut doc, &mut forms, r#"
+var frame=document.createElement('iframe');frame.hidden=true;document.body.appendChild(frame);
+var child=frame.contentWindow;
+var childChannels=child.Function('return [new MessageChannel(),new MessageChannel()];')();
+childChannels[0].port1.postMessage('x'.repeat(2000));
+childChannels[1].port1.postMessage('y'.repeat(2000));
+childChannels[1].port2.onmessage=function(){throw 'stale task';};
+main.port2.onmessage=function(e){if(e.data!=='kept')throw 'wrong active task';hit++;};
+main.port1.postMessage('kept');
+"#);
+    let before = page.state.retained;
+    let queue = &page.state.message_channels.queue;
+    let cancelled: usize = queue.iter().take(2).map(|task| task.bytes).sum();
+    assert_eq!(queue.len(), 3);
+    assert_eq!(page.state.message_channels.ready, Some(1));
+    execute(&mut page, &mut doc, &mut forms, "document.body.removeChild(frame);");
+    assert_eq!(page.state.message_channels.queue.len(), 1);
+    assert_eq!(page.state.message_channels.ready, Some(0));
+    assert!(page.state.retained <= before - cancelled);
+    poll(&mut page, &mut doc, &mut forms);
+    assert!(page.next_timer_deadline().is_none());
+    execute(&mut page, &mut doc, &mut forms, "if(hit!==1)throw 'lost main task';");
 }

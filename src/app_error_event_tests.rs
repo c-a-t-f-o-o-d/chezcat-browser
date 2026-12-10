@@ -420,6 +420,55 @@ document.title='Message error handlers delivered';
 }
 
 #[test]
+fn child_message_channel_delivers_in_owner_realm_and_retires_detached_ports() {
+    let body = r#"<!doctype html><html><body><script>
+function frame(){
+    var f=document.createElement('iframe'); f.hidden=true; document.body.appendChild(f);
+    return f;
+}
+function refuses(action, name){
+    try{action();}catch(e){if(e.name===name)return;throw e;}
+    throw 'missing refusal '+name;
+}
+var live=frame(), removed=frame(), child=live.contentWindow, retiring=removed.contentWindow;
+var pair=child.Function('return new MessageChannel();')(), main=new MessageChannel(), trace='';
+if(!(pair instanceof child.MessageChannel)||!(pair.port1 instanceof child.MessagePort)||
+   pair.port1 instanceof MessagePort||pair.port1===pair.port2||pair.port2!==pair.port2)
+    throw 'incorrect native owner prototypes or identity';
+refuses(function(){new child.MessagePort();}, 'TypeError');
+refuses(function(){main.port1.postMessage('foreign',[pair.port1]);},'DataCloneError');
+var expired=retiring.Function('var c=new MessageChannel();'+
+    'c.port2.onmessage=function(){throw "retired port fired";};c.port1.postMessage("old");return c;')();
+document.body.removeChild(removed); document.body.appendChild(removed);
+refuses(function(){expired.port1.postMessage('retired');},'InvalidStateError');
+child.Function('pair','mainPort','record',
+    'try{pair.port1.postMessage("foreign",[mainPort]);throw "missing native refusal";}'+
+    'catch(e){if(e.name!=="DataCloneError")throw e;}'+
+    'var received=0;'+
+    'pair.port2.addEventListener("message",function(e){'+
+    'if(e.target!==pair.port2||!e.isTrusted||e.source!==null||e.origin!==""||'+
+    '!(e instanceof MessageEvent)||e.ports.length!==0||'+
+    'Object.getPrototypeOf(e.data)!==Object.prototype||!(e.data.arr instanceof Array)||'+
+    'e.data.arr[0]!==e.data||e.data.step!==++received)throw "child port delivery";'+
+    'record("child"+received+";");Promise.resolve().then(function(){record("micro;");});'+
+    '});'+
+    'pair.port2.start();'
+)(pair,main.port1,function(value){trace+=value;});
+for(var i=1;i<=2;i++){
+    var value={step:i}; value.arr=[value]; pair.port1.postMessage(value);
+}
+main.port2.onmessage=function(e){
+    if(e.data!=='finish'||trace!=='initial;child1;micro;child2;micro;')throw 'lost port task ordering';
+    document.title='Child MessageChannel delivered';
+};
+main.port1.postMessage('finish');
+queueMicrotask(function(){trace='initial;';});
+if(trace!=='')throw 'synchronous port callback';
+</script></body></html>"#;
+    assert_window_event_report(body, "Child MessageChannel delivered");
+}
+
+#[test]
 fn message_port_copies_graphs_and_rechecks_closed_recipients() {
     let body = r#"<!doctype html><html><body><script>
 var channel=new MessageChannel(),send=channel.port1,receive=channel.port2;
