@@ -40,6 +40,7 @@ impl std::fmt::Debug for BrowserRequests {
 #[derive(Debug)]
 pub struct ScriptRequest {
     pub node: usize,
+    pub(crate) policy_node: usize,
     pub target: crate::navigation::Location,
     pub origin: crate::navigation::Location,
     pub nonce: Option<String>,
@@ -343,9 +344,11 @@ impl Page {
                 "error"
             }
         };
-        let event_layout_changed = if request.parser_network.is_some() {
-            // Parser-owned nodes are deliberately absent from the DOM-created
-            // resource dispatcher. Use the same dispatch as parser startup.
+        let event_layout_changed = if request.parser_network.is_some()
+            || self.state.dom.retriable_parser_scripts.contains(&request.node)
+        {
+            // Parser-origin nodes are absent from the DOM-created resource
+            // dispatcher. Use the exact node event route from parser startup.
             self.dispatch_to(doc, forms, node_handle(request.node), event, false, false);
             false
         } else {
@@ -397,8 +400,11 @@ impl Bridge<'_> {
         self.state.work(descendants.len().saturating_add(1).saturating_mul(2))?;
         // A connected parent's children-changed hook precedes descendant
         // post-connection hooks.
-        let nodes = || std::iter::once(parent).chain(descendants.iter().copied()).filter(|&node|
-            self.post_connection_script(node) && !self.dynamic_script_started(node));
+        let parent_script = self.supports_script_preparation(parent)
+            && !self.state.dom.fragment_scripts.contains(&parent);
+        let nodes = || parent_script.then_some(parent).into_iter()
+            .chain(descendants.iter().copied().filter(|&node| self.post_connection_script(node)))
+            .filter(|&node| !self.dynamic_script_started(node));
         let count = nodes().count().saturating_sub(1);
         let mut remaining = Vec::new();
         let mut storage = None;
@@ -418,7 +424,10 @@ impl Bridge<'_> {
     }
 
     pub(super) fn queue_inserted_dynamic_scripts(&mut self, descendants: &[usize], parent: usize) -> Result<(), String> {
-        for node in std::iter::once(parent).chain(descendants.iter().copied()) {
+        if self.supports_script_preparation(parent) && !self.state.dom.fragment_scripts.contains(&parent) {
+            self.queue_dynamic_script(parent)?;
+        }
+        for &node in descendants {
             if self.post_connection_script(node) {
                 self.queue_dynamic_script(node)?;
             }
@@ -437,7 +446,7 @@ impl Bridge<'_> {
         use crate::loader::ScriptKind;
         self.state.rebuild(self.doc)?;
         if tag(self.doc, node) != "script"
-            || !self.state.dom.created.contains(&node)
+            || !self.supports_script_preparation(node)
             || !self.state.dom.connected.get(node).copied().unwrap_or(false)
             || self.dynamic_script_started(node)
             || self.state.dom.fragment_scripts.contains(&node)
@@ -448,7 +457,9 @@ impl Bridge<'_> {
             return Ok(None); // An empty script can acquire src/text later.
         }
         let kind = loader::script_kind(self.doc, node);
-        if kind == ScriptKind::Inert {
+        if kind == ScriptKind::Inert
+            || kind != ScriptKind::Classic && self.state.dom.retriable_parser_scripts.contains(&node)
+        {
             return Ok(None); // Non-JavaScript data blocks are inert.
         }
         if kind == ScriptKind::Classic && (self.doc.attr(node, "nomodule").is_some()
@@ -508,7 +519,7 @@ impl Bridge<'_> {
         source.try_reserve_exact(bytes).map_err(|_| "Could not reserve inline script source.")?;
         storage.replace(bytes, source.capacity(), limit)?;
         let source = loader::script_text(self.doc, node, previous_bytes, capacity, source)?;
-        // This script was created after the parser's initial policy collection.
+        // Preparation through a DOM mutation sees every installed meta policy.
         self.state.dynamic.policy.allows_inline(usize::MAX, crate::csp::nonce(self.doc, node), &source)?;
         Ok((source, storage))
     }
@@ -519,6 +530,13 @@ impl Bridge<'_> {
 
     fn queue_external_script(&mut self, node: usize, kind: crate::loader::ScriptKind, ordered: bool, parser_network: Option<Arc<loader::ParserAsyncNetwork>>, parser_policy_refused: bool) -> Result<(), String> {
         use crate::loader::ScriptKind;
+        // Preparation after parsing sees every installed meta policy, even
+        // when the script element originally preceded that policy in markup.
+        let policy_node = if parser_network.is_none() && self.state.dom.retriable_parser_scripts.contains(&node) {
+            usize::MAX
+        } else {
+            node
+        };
         let source = self.doc.attr(node, "src").map(str::to_owned);
         #[cfg(test)]
         if self.state.limits.test_entry_arenas&&self.state.dynamic.script_count>=self.state.limits.capacity.programs {
@@ -568,7 +586,7 @@ impl Bridge<'_> {
             self.state
                 .dynamic
                 .policy
-                .allows_external(node, nonce.as_deref(), &target)?;
+                .allows_external(policy_node, nonce.as_deref(), &target)?;
             Ok(target)
         })();
         let (target, error) = match prepare {
@@ -618,7 +636,7 @@ impl Bridge<'_> {
         } else {
             limits.capacity.source_bytes
         };
-        let request=Arc::new(ScriptRequest{node,target,origin,nonce,policy:policy.clone(),cors_mode,integrity,fallback_encoding,source_limit,error,order,
+        let request=Arc::new(ScriptRequest{node,policy_node,target,origin,nonce,policy:policy.clone(),cors_mode,integrity,fallback_encoding,source_limit,error,order,
             storage_limit:limits.capacity.script_storage_bytes,parser_network,_storage:storage,_policy_storage:policy_storage.clone()});
         self.commit_dynamic_script_start(start);
         if let Some(mut next)=queue{next.append(&mut self.state.dynamic.pending.entries);self.state.dynamic.pending.entries=next;}

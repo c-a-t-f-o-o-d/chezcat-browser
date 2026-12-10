@@ -40,6 +40,7 @@ pub(super) struct DomState {
     pub(super) inert_child_lists: identity_map::IdentityMap<u32>,
     pub(super) fragment_scripts: node_sets::NodeSet,
     pub(super) force_async: node_sets::NodeSet,
+    pub(super) retriable_parser_scripts: node_sets::NodeSet,
 }
 
 pub(super) use crate::html::inert_dom_tag;
@@ -567,6 +568,10 @@ impl Bridge<'_> {
         html_script_element(self.doc, node) && self.state.dom.created.contains(&node)
     }
 
+    pub(super) fn supports_script_preparation(&self, node: usize) -> bool {
+        self.dom_script(node) || self.state.dom.retriable_parser_scripts.contains(&node)
+    }
+
     pub(super) fn dom_method(&self, object: u32, property: &str) -> Option<&'static str> {
         if self.fragment_receiver(object) {return match property {
             "appendChild"=>Some("appendChild"),"insertBefore"=>Some("insertBefore"),
@@ -635,7 +640,7 @@ impl Bridge<'_> {
         if property=="charset" && self.resource_charset_element(node) {return true;}
         if self.html_text_reflection(node,property).is_some() {return true;}
         if property != "origin" && self.anchor_url_property(node, property) { return true; }
-        self.dom_script(node)
+        self.supports_script_preparation(node)
             && script_attribute(property).is_some_and(|name| !boolean_script_attribute(name))
             || self.dom_stylesheet(node)
                 && script_stylesheets::link_attribute(property)
@@ -852,7 +857,7 @@ impl Bridge<'_> {
         if tag(self.doc, node) == "script" && matches!(property, "nonce" | "text" | "textContent") {
             return Ok(Some(true));
         }
-        if self.dom_script(node)
+        if self.supports_script_preparation(node)
             && (script_attribute(property).is_some()
                 || matches!(property, "text" | "textContent" | "onload" | "onerror"))
         {
@@ -1052,7 +1057,7 @@ impl Bridge<'_> {
                 .raw_child_text(node)
                 .map(|text| Some(Value::String(text)));
         }
-        if self.dom_script(node) {
+        if self.supports_script_preparation(node) {
             if let Some(name) = script_attribute(property) {
                 return Ok(Some(if boolean_script_attribute(name) {
                     Value::Bool(
@@ -1117,11 +1122,11 @@ impl Bridge<'_> {
     // No mutation may invalidate a loaded resource, native form value, form
     // ownership, button caption or disabled fieldset's first-legend relation.
     pub(super) fn mutation_ancestors(&mut self, node: usize) -> Result<(), String> {
-        self.checked_mutation_ancestors(node, false)
+        self.checked_mutation_ancestors(node, false, None)
     }
 
     pub(super) fn passive_text_mutation_ancestors(&mut self, node: usize) -> Result<(), String> {
-        self.checked_mutation_ancestors(node, true)
+        self.checked_mutation_ancestors(node, true, None)
     }
 
     // Direct main-document leaf Text uses the same metered passive-host
@@ -1136,13 +1141,27 @@ impl Bridge<'_> {
         }
     }
 
-    fn checked_mutation_ancestors(&mut self, node: usize, passive_text: bool) -> Result<(), String> {
+    fn script_text_child_mutation_ancestors(&mut self, parent: usize, child: usize) -> Result<(), String> {
+        let node = &self.doc.nodes[child];
+        if self.state.dom.retriable_parser_scripts.contains(&parent)
+            && node.namespace == crate::html::Namespace::None
+            && matches!(node.kind, NodeKind::Text(_))
+            && node.children.is_empty()
+        {
+            self.checked_mutation_ancestors(parent, true, Some(parent))
+        } else {
+            self.text_child_mutation_ancestors(parent, child)
+        }
+    }
+
+    fn checked_mutation_ancestors(&mut self, node: usize, passive_text: bool, retry_script: Option<usize>) -> Result<(), String> {
         let mut current = Some(node);
         while let Some(index) = current {
             self.state.work(1)?;
             if self.forms.controls.contains_key(&index)
                 || tag(self.doc, index) == "input"
-                || tag(self.doc, index) == "script" && !self.dom_script(index)
+                || tag(self.doc, index) == "script"
+                    && !self.dom_script(index) && retry_script != Some(index)
                 || matches!(
                     tag(self.doc, index),
                     "title"
@@ -1551,10 +1570,16 @@ impl Bridge<'_> {
             return Ok(Value::Host(node_handle(child)));
         }
         if method!="removeChild"{self.validate_svg_edge(node_handle(parent),node_handle(child))?;}
-        self.text_child_mutation_ancestors(parent, child)?;
         let old_parent = self.state.tree.parents[child];
-        if let Some(old_parent) = old_parent {
-            self.text_child_mutation_ancestors(old_parent, child)?;
+        if method == "removeChild" {
+            self.text_child_mutation_ancestors(parent, child)?;
+        } else {
+            self.script_text_child_mutation_ancestors(parent, child)?;
+        }
+        // An outbound move would also require the source parent's
+        // children-changed hook. Preserve its guard until that hook exists.
+        if let Some(source) = old_parent.filter(|&source| source != parent) {
+            self.text_child_mutation_ancestors(source, child)?;
         }
         let (descendants, depth) = self.checked_mutation_subtree(child, false, true).map_err(|error| format!(
             "{error} Operation={method}; parent={parent}; child={child}; old_parent={old_parent:?}."))?;
@@ -1567,7 +1592,7 @@ impl Bridge<'_> {
         if method != "removeChild" && parent_depth.saturating_add(depth) > MAX_DOM_DEPTH {
             return Err("DOM tree depth limit reached (128).".into());
         }
-        if self.dom_script(parent) && !matches!(self.doc.nodes[child].kind, NodeKind::Text(_) | NodeKind::Cdata(_)) {
+        if self.supports_script_preparation(parent) && !matches!(self.doc.nodes[child].kind, NodeKind::Text(_) | NodeKind::Cdata(_)) {
             return Err("Created scripts accept text children only in this subset.".into());
         }
         self.state.work(
@@ -1795,7 +1820,10 @@ impl Bridge<'_> {
             }
             self.state.prepare_pi_invalidation()?;
             let renders_text = matches!(self.doc.nodes[node].kind, NodeKind::Text(_) | NodeKind::Cdata(_));
-            self.passive_text_mutation_ancestors(node)?;
+            let retry_script = self.state.tree.parents[node].filter(|parent| {
+                renders_text && self.state.dom.retriable_parser_scripts.contains(parent)
+            });
+            self.checked_mutation_ancestors(node, true, retry_script)?;
             let text = if matches!(value, Value::Null) && property != "data" {
                 DomString::new()
             } else {
@@ -1815,7 +1843,7 @@ impl Bridge<'_> {
             if self.state.dom.connected[node] && renders_text {
                 self.state.layout_changed();
                 if let Some(parent) =
-                    self.state.tree.parents[node].filter(|&parent| self.dom_script(parent))
+                    self.state.tree.parents[node].filter(|&parent| self.supports_script_preparation(parent))
                 {
                     self.queue_dynamic_script(parent)?;
                 }
@@ -1837,7 +1865,7 @@ impl Bridge<'_> {
         if self.stylesheet_set(node, property, value)? {
             return Ok(true);
         }
-        if self.dom_script(node) {
+        if self.supports_script_preparation(node) {
             if matches!(property, "text" | "textContent") {
                 self.set_script_text(node, value)?;
                 return Ok(true);

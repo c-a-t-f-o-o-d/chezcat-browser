@@ -39,12 +39,12 @@ impl Iterator for Iter<'_>{
 }
 impl ExactSizeIterator for Iter<'_>{}
 #[derive(Default)]
-pub(super) struct Growth {words:[Option<Vec<u64>>;5],required:usize}
+pub(super) struct Growth {words:[Option<Vec<u64>>;6],required:usize}
 fn words(nodes:usize)->Result<usize,String>{
     nodes.checked_add(63).filter(|_|nodes<=NODE_HANDLES as usize).map(|count|count/64).ok_or("DOM node bitmap domain overflow.".into())
 }
 impl State {
-    fn node_sets(&self)->[&NodeSet;5]{[&self.dom.created,&self.detached_nodes,&self.detached_images,&self.dom.fragment_scripts,&self.dom.force_async]}
+    fn node_sets(&self)->[&NodeSet;6]{[&self.dom.created,&self.detached_nodes,&self.detached_images,&self.dom.fragment_scripts,&self.dom.force_async,&self.dom.retriable_parser_scripts]}
     pub(super) fn node_sets_storage_bytes(&self)->usize{self.node_sets().iter().map(|set|set.storage_bytes()).sum()}
     pub(super) fn node_sets_minimum(&self,nodes:usize)->Result<usize,String>{
         let required=words(nodes)?;self.node_sets().iter().try_fold(0usize,|total,set|{
@@ -54,7 +54,7 @@ impl State {
     }
     pub(super) fn prepare_node_sets(&self,nodes:usize,available:usize)->Result<(Growth,usize,usize,usize),String>{
         let required=words(nodes)?;let sets=self.node_sets();
-        let mut minimums=[0usize;5];let mut remaining_min=0usize;
+        let mut minimums=[0usize;6];let mut remaining_min=0usize;
         for (slot,set) in sets.iter().enumerate(){
             minimums[slot]=required.saturating_sub(set.words.capacity()).checked_mul(size_of::<u64>()).ok_or("DOM node bitmap backing overflow.")?;
             remaining_min=remaining_min.checked_add(minimums[slot]).ok_or("DOM node bitmap backing overflow.")?;
@@ -74,9 +74,10 @@ impl State {
         Ok((growth,used,records,records.checked_mul(size_of::<u64>()).ok_or("DOM bitmap copy overflow.")?))
     }
     pub(super) fn commit_node_sets(&mut self,growth:Growth){
-        let[a,b,c,d,e]=growth.words;
+        let[a,b,c,d,e,f]=growth.words;
         self.dom.created.commit(a,growth.required);self.detached_nodes.commit(b,growth.required);
         self.detached_images.commit(c,growth.required);self.dom.fragment_scripts.commit(d,growth.required);self.dom.force_async.commit(e,growth.required);
+        self.dom.retriable_parser_scripts.commit(f,growth.required);
     }
     pub(super) fn ensure_node_sets(&mut self,nodes:usize)->Result<(),String>{
         let required=words(nodes)?;

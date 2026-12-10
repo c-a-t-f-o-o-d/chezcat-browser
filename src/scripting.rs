@@ -2040,6 +2040,33 @@ impl Page {
                 }
             }
         }
+        // Classify before installing handlers so a listener refusal does not
+        // leave later parser nodes with different preparation behavior.
+        if doc.kind == crate::html::DocumentKind::Html {
+            for position in 0..self.state.tree.order.len() {
+                let node = self.state.tree.order[position];
+                if let Err(error) = self.state.work(1) {
+                    self.state.error("Parser script preparation scan", &error);
+                    break;
+                }
+                if !self.state.dom.connected[node] || !html_script_element(doc, node) {
+                    continue;
+                }
+                let type_work = doc.attr(node, "type").map_or(0, str::len);
+                if let Err(error) = self.state.work(type_work.saturating_add(doc.nodes[node].children.len())) {
+                    self.state.error("Parser script preparation scan", &error);
+                    break;
+                }
+                // These initial preparation outcomes precede the already-started
+                // latch. Only a later qualifying mutation can prepare them.
+                if parser_script_can_retry(doc, node) {
+                    self.state.dom.retriable_parser_scripts.insert(node);
+                    if doc.attr(node, "async").is_none() {
+                        self.state.dom.force_async.insert(node);
+                    }
+                }
+            }
+        }
         // Compile each attribute as an ordinary function in this small global
         // environment. Legacy implicit form/element name scope is unsupported.
         // Handler compilation invokes no author code and cannot mutate tree order.
@@ -5205,7 +5232,7 @@ impl Host for Bridge<'_> {
     fn nullable_string_setter(&self,object:u32,property:&str)->bool{self.aria_reflection_attribute(object,property)}
     fn string_setter(&self, object: u32, property: &str) -> bool {
         if object == HISTORY && property == "scrollRestoration" { return true; }
-        if property == "text" && self.attr_element_receiver(object) && node_index(object).is_some_and(|node| self.dom_script(node)) { return true; }
+        if property == "text" && self.attr_element_receiver(object) && node_index(object).is_some_and(|node| self.supports_script_preparation(node)) { return true; }
         if self.html_label_for_member(object,property){return true;}
         if self.time_datetime_member(object,property){return true;}
         if self.area_alt_member(object,property){return true;}
@@ -5686,7 +5713,7 @@ impl Host for Bridge<'_> {
         if property=="charset" && node_index(object).is_some_and(|node|self.resource_charset_element(node)) {return true;}
         if property!="origin" && script_anchor_url::property(property) && self.native_anchor(object) {return true;}
         if property=="text" && self.title_receiver(object) || object==DOCUMENT && property=="title" {return true;}
-        if property == "text" && self.attr_element_receiver(object) && node_index(object).is_some_and(|node| self.dom_script(node)) { return true; }
+        if property == "text" && self.attr_element_receiver(object) && node_index(object).is_some_and(|node| self.supports_script_preparation(node)) { return true; }
         if property == "nodeValue" && self.text_content_receiver(object) { return true; }
         if self.charset_member(object, property) { return true; }
         if self.meta_member(object, property) { return true; }
@@ -10122,6 +10149,16 @@ fn html_script_element(doc: &Document, node: usize) -> bool {
         entry.namespace == crate::html::Namespace::Html
             && matches!(&entry.kind, NodeKind::Element { tag, .. } if tag == "script")
     })
+}
+
+fn parser_script_can_retry(doc: &Document, node: usize) -> bool {
+    use crate::loader::{self, ScriptKind};
+    match loader::script_kind(doc, node) {
+        ScriptKind::Classic => doc.attr(node, "src").is_none() && !loader::has_script_text(doc, node),
+        ScriptKind::Inert => !doc.attr(node, "type").is_some_and(|kind|
+            kind.eq_ignore_ascii_case("importmap") || kind.eq_ignore_ascii_case("speculationrules")),
+        ScriptKind::Module => false,
+    }
 }
 
 fn promise_rejection_object(value: Option<&Value>) -> Result<&Value, (&'static str, String)> {

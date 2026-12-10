@@ -3751,6 +3751,162 @@ window.addEventListener('load',function(){
 }
 
 #[test]
+fn parser_script_early_returns_retry_connected_inline_without_replay() {
+    let (_, _, mut page, outcome) = page(
+        r#"<html><head><script id=empty></script>
+<script id=data type=application/json>log += 'unused';</script>
+<script id=no-module nomodule>log += 'blocked';</script>
+</head><body></body></html>"#,
+        &[r#"
+var log='',empty=document.getElementById('empty'),data=document.getElementById('data');
+if(empty.async!==true||data.async!==true)throw 'initial force async';
+empty.appendChild(document.createTextNode("if(document.currentScript!==empty)throw 'empty identity';log+='A';"));
+if(log!=='A')throw 'pending empty source did not prepare';
+data.type='text/javascript';
+if(log!=='A')throw 'type mutation prepared by itself';
+var observer=new MutationObserver(function(){});
+observer.observe(data,{childList:true});
+data.text="if(document.currentScript!==data)throw 'data identity';log+='B';";
+if(log!=='AB')throw 'unsupported-type early return did not recover';
+var records=observer.takeRecords();
+if(records.length!==1||records[0].target!==data||
+   records[0].addedNodes[0]!==data.firstChild||records[0].removedNodes.length!==1)
+    throw 'script text replacement mutation record';
+empty.textContent="log+='unexpected';";
+data.text="log+='unexpected';";
+if(log!=='AB')throw 'parser retry replayed';
+"#],
+    );
+    assert_eq!(outcome.errors, 0, "{}", page.report());
+    assert!(page.take_dynamic_scripts().is_empty());
+}
+
+#[test]
+fn parser_script_retry_external_snapshots_force_async_and_source_once() {
+    let (mut doc, mut forms, mut page, outcome) = page(
+        r#"<html><head><script id=first></script>
+<script id=second type=application/json src="/never.js"></script>
+<script id=third async></script></head><body></body></html>"#,
+        &[r#"
+var first=document.getElementById('first'),second=document.getElementById('second'),third=document.getElementById('third');
+var events='';
+first.addEventListener('load',function(event){
+    if(this!==first||event.target!==first||event.bubbles||!event.isTrusted||
+       document.currentScript!==null||events!=='source;')throw 'native load identity';
+    events+='load;';
+});
+second.addEventListener('error',function(event){
+    if(this!==second||event.target!==second||event.bubbles||!event.isTrusted||
+       document.currentScript!==null)throw 'native error identity';
+    events+='error;';
+});
+if(!first.async||!second.async||!third.async)throw 'initial async state';
+first.src='/independent.js';
+first.async=false;
+first.src='/ignored.js';
+second.setAttribute('type','text/javascript');
+second.setAttribute('async','');
+second.removeAttribute('async');
+if(second.async)throw 'force async returned after removal';
+second.setAttribute('src','/ordered.js');
+third.removeAttribute('async');
+if(third.async)throw 'explicit parser async without force';
+third.src='/ordered-third.js';
+"#],
+    );
+    assert_eq!(outcome.errors, 0, "{}", page.report());
+    let mut requests = page.take_dynamic_scripts();
+    let first = requests.pop_front().expect("independent parser retry request");
+    let second = requests.pop_front().expect("ordered parser retry request");
+    let third = requests.pop_front().expect("second ordered parser retry request");
+    assert!(first.order.is_none());
+    assert_eq!(first.target.display(), "https://www.google.com/independent.js");
+    assert_eq!(second.target.display(), "https://www.google.com/ordered.js");
+    assert_eq!(third.target.display(), "https://www.google.com/ordered-third.js");
+    assert_eq!(second.order.zip(third.order).map(|(a, b)| b - a), Some(1));
+    assert!(requests.is_empty());
+    let loaded = page.complete_dynamic_script(
+        &mut doc, &mut forms, &first,
+        Ok(Script {
+            node: first.node,
+            source: "if(document.currentScript!==first)throw 'script identity';events+='source;'".into(),
+            label: "retry response".into(),
+        }),
+        None,
+    );
+    assert_eq!(loaded.errors, 0, "{}", page.report());
+    let _ = page.complete_dynamic_script(
+        &mut doc, &mut forms, &second, Err("owned fixture refusal".into()), None,
+    );
+    let observed = page.console_eval(&mut doc, &mut forms, "if(events!=='source;load;error;')throw events;");
+    assert_eq!(observed.errors, 0, "{}", page.report());
+}
+
+#[test]
+fn parser_script_retry_external_checks_meta_after_element_at_request_time() {
+    let mut doc = crate::html::parse(
+        r#"<html><head><script id=early></script>
+<meta http-equiv="Content-Security-Policy" content="script-src 'nonce-prepared'">
+<script nonce=prepared></script>
+</head><body></body></html>"#,
+    );
+    doc.scripting_enabled = true;
+    let mut forms = Forms::new(&doc);
+    let mut page = Page::with_limits(crate::javascript::limits::CAPACITY_REGRESSION);
+    let origin = crate::navigation::address(
+        "https://example.test/page", &crate::navigation::Location::home(),
+    ).unwrap();
+    page.set_location(&origin);
+    let meta = (0..doc.nodes.len()).find(|&node| doc.attr(node, "http-equiv").is_some()).unwrap();
+    let driver = (0..doc.nodes.len()).find(|&node| doc.attr(node, "nonce").is_some()).unwrap();
+    let mut policy = crate::csp::PolicySet::default();
+    policy.add_meta("script-src 'nonce-prepared'", meta);
+    let scripts = [Script {
+        node: driver,
+        source: r#"
+var early=document.getElementById('early');
+early.src='/denied.js';
+early.nonce='prepared';
+early.src='/ignored.js';
+"#.into(),
+        label: "CSP retry fixture".into(),
+    }];
+    let outcome = page.start_with_policy(&mut doc, &mut forms, &scripts, &policy);
+    assert_eq!(outcome.errors, 0, "{}", page.report());
+    let mut requests = page.take_dynamic_scripts();
+    let denied = requests.pop_front().expect("settled CSP refusal");
+    assert!(denied.error.as_deref().is_some_and(|error| error.contains("Content Security Policy")));
+    let destination = crate::navigation::resolve("/redirect.js", &denied.origin).unwrap();
+    assert!(denied.policy.allows_external(denied.node, None, &destination).is_ok());
+    assert!(denied.policy.allows_external(denied.policy_node, None, &destination).is_err());
+    assert!(requests.is_empty());
+}
+
+#[test]
+fn parser_script_early_returns_retry_guards_unhandled_outbound_text_mutations() {
+    let (mut doc, mut forms, mut page, outcome) = page(
+        r#"<html><head><script id=retry type=application/json>runs++;</script>
+<title>retry</title></head><body><div id=destination></div></body></html>"#,
+        &[r#"
+var runs=0,retry=document.getElementById('retry'),destination=document.getElementById('destination');
+var placeholder=document.createTextNode('');
+retry.appendChild(placeholder);
+retry.type='text/javascript';
+"#],
+    );
+    assert_eq!(outcome.errors, 0, "{}", page.report());
+    for source in ["retry.removeChild(placeholder);", "destination.appendChild(placeholder);"] {
+        assert_eq!(page.console_eval(&mut doc, &mut forms, source).errors, 1, "{}", page.report());
+    }
+    let recovery = page.console_eval(&mut doc, &mut forms, r#"
+if(placeholder.parentNode!==retry||destination.firstChild!==null||runs!==0)throw 'outbound edit not atomic';
+placeholder.data='runs++;';
+if(runs!==2)throw 'eligible character-data edit failed to prepare';
+"#);
+    assert_eq!(recovery.errors, 0, "{}", page.report());
+}
+
+#[test]
 fn replacement_prepares_connected_created_scripts_after_commit_once() {
     let (_, _, mut page, outcome) = page(
         "<html><head></head><body><div id=root><span id=old></span></div></body></html>",
