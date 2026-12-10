@@ -53,7 +53,11 @@ pub(crate) use script_request::{ScriptCredentials, ScriptMethod, ScriptRequest};
 enum ResourceFetch<'origin, 'state> {
     Cors(media_cors::Config<'origin>),
     Stylesheet(&'state mut stylesheet::State<'origin>),
-    Script(media_cors::Config<'origin>, &'state mut dyn FnMut(Response)),
+    Script {
+        config: media_cors::Config<'origin>,
+        force_preflight: bool,
+        headers: Option<&'state mut dyn FnMut(Response)>,
+    },
 }
 
 type ResponseHeaders<'a> = dyn FnMut(u16, &str, &[(String, String)]) + 'a;
@@ -315,15 +319,16 @@ fn fetch_in_pool(
         pool.cookie_origin.as_ref(),
         pool.cookie_context,
     );
-    let (mut cors, mut stylesheet, resource_document, mut script_headers) = match resource {
-        Some(ResourceFetch::Cors(config)) => (Some(media_cors::State::new(config)?), None, Some(config.origin), None),
+    let (mut cors, mut stylesheet, resource_document, mut script_headers, script_preflight) = match resource {
+        Some(ResourceFetch::Cors(config)) => (Some(media_cors::State::new(config)?), None, Some(config.origin), None, None),
         Some(ResourceFetch::Stylesheet(state)) => {
             let origin = state.origin();
-            (None, Some(state), Some(origin), None)
+            (None, Some(state), Some(origin), None, None)
         }
-        Some(ResourceFetch::Script(config, headers)) =>
-            (Some(media_cors::State::new(config)?), None, Some(config.origin), Some(headers)),
-        None => (None, None, same_origin.or(classic_origin), None),
+        Some(ResourceFetch::Script { config, force_preflight, headers }) => (
+            Some(media_cors::State::new(config)?), None, Some(config.origin), headers, Some(force_preflight),
+        ),
+        None => (None, None, same_origin.or(classic_origin), None, None),
     };
     // Once a classic-script redirect leaves its document origin, credentials
     // remain omitted for the rest of the chain, even when it returns.
@@ -414,6 +419,12 @@ fn fetch_in_pool(
             let address = current.display();
             if !visited.insert((outgoing.method(), address.clone())) {
                 return Err("HTTP redirect loop detected.".into());
+            }
+            if let (Some(force), Some(cors), Request::Script { request, origin }) =
+                (script_preflight, &cors, &outgoing)
+            {
+                pool.preflight_script_hop(&current, request, origin, cors, force, deadline, &mut events)?;
+                check(cancel, deadline)?;
             }
             events.push(format!("{} {address}", outgoing.method()));
             let cookie_same_site = if let Some(cors) = &cors {
@@ -511,6 +522,7 @@ fn fetch_in_pool(
                 classic_script,
                 stylesheet.as_deref_mut(),
                 observe_script_headers.then_some(&mut on_headers),
+                false,
             )?;
             events.push(
                 if is_redirect(message.status) && header(&message.headers, "location").is_some() {
@@ -1233,6 +1245,7 @@ impl<'a> Pool<'a> {
         classic_script: Option<&ClassicScriptFetch<'_>>,
         mut stylesheet: Option<&mut stylesheet::State<'_>>,
         mut on_headers: Option<&mut ResponseHeaders<'_>>,
+        discard_response_body: bool,
     ) -> Result<(Message, Option<&'static str>), String> {
         for attempt in 0..2 {
             let trace = self.network.begin(outgoing.method(), &url.display(), kind);
@@ -1278,7 +1291,7 @@ impl<'a> Pool<'a> {
                     true,
                     Some(&trace),
                     document,
-                    outgoing.method()=="HEAD",
+                    outgoing.method() == "HEAD" || discard_response_body,
                     on_headers.as_deref_mut(),
                 )
             })();
@@ -1301,7 +1314,7 @@ impl<'a> Pool<'a> {
                     if let Some(script) = classic_script { script.received(message.body.len())?; }
                     complete_response(stylesheet.as_deref_mut(), message.body.len(), || {
                         let connection = lease.connection.as_mut().unwrap();
-                        if retain && message.reusable && connection.stream.reusable() {
+                        if retain && !discard_response_body && message.reusable && connection.stream.reusable() {
                             check(self.cancel, deadline)?;
                             lease.retain()?;
                         } else {

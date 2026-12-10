@@ -286,16 +286,7 @@ impl Worker {
                 let mut result = if request.timeout_ms != 0 && remaining.is_none() {
                     Err(Failure::Timeout)
                 } else {
-                    let filter = |url: &HttpUrl| {
-                        job.blocking.check(url)?;
-                        if request.force_preflight && !request.origin.same_origin(url) {
-                            return Err(
-                                "XHR upload listeners require an unimplemented CORS preflight."
-                                    .into(),
-                            );
-                        }
-                        Ok(())
-                    };
+                    let filter = |url: &HttpUrl| job.blocking.check(url);
                     let mut pool = http::Pool::new(&request.cancel, &trust)
                         .with_cookie_session(cookies.clone(), Some(request.origin.clone()))
                         .with_network_trace(job.network)
@@ -314,6 +305,7 @@ impl Worker {
                         request.credentials,
                         &request.policy,
                         &filter,
+                        request.force_preflight,
                         Some(&mut headers),
                     )
                     .map_err(Failure::Network)
