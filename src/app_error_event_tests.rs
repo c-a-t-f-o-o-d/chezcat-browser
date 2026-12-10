@@ -619,7 +619,8 @@ var child=live.Function('name','record',
     'var channel=new BroadcastChannel(name);'+
     'if(!(channel instanceof EventTarget)||channel instanceof parent.BroadcastChannel)throw "wrong child constructor";'+
     'channel.addEventListener("message",function(e){'+
-    'if(!e.isTrusted||e.source!==null||e.origin!==location.origin||e.ports.length!==0||'+
+    'if(location.origin!=="null"||!e.isTrusted||e.source!==null||'+
+    'e.origin!==parent.location.origin||e.origin!==window.origin||e.ports.length!==0||'+
     '!(e instanceof MessageEvent)||!(e.ports instanceof Array)||e.target!==channel||'+
     'Object.getPrototypeOf(e.data)!==Object.prototype||e.data.self!==e.data||e.data.value!==7)'+
     'throw "wrong child broadcast event";'+
