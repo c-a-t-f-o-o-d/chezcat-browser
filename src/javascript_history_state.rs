@@ -80,7 +80,7 @@ mod tests {
         let Value::Object(root) = runtime.execute("({ item: [42] })", &mut host).unwrap() else { panic!() };
         let graph = runtime.serialize_history_graph(root, runtime.limits.heap.retained_values, &mut host).unwrap();
         let before = (runtime.objects.len(), runtime.properties, runtime.value_bytes);
-        let error = runtime.prepare_queued_clone_graph(&graph, &mut host, |_, _, value| {
+        let error = runtime.prepare_queued_clone_graph(&graph, &[], &mut host, |_, _, value| {
             assert!(matches!(value, Value::Object(id) if *id != root));
             (Err::<(), _>(Fault::new("Event admission refused.")), false)
         }).unwrap_err();
@@ -90,7 +90,7 @@ mod tests {
         assert!(runtime.history_graph_cache.is_none());
 
         runtime.begin_job();
-        let value = runtime.prepare_queued_clone_graph(&graph, &mut host, |_, _, value| (Ok(value.clone()), true)).unwrap();
+        let value = runtime.prepare_queued_clone_graph(&graph, &[], &mut host, |_, _, value| (Ok(value.clone()), true)).unwrap();
         assert!(matches!(value, Value::Object(id) if id != root));
     }
 
@@ -323,10 +323,16 @@ impl FrameInput {
     }
 }
 
+#[derive(Default)]
+struct TransferIndices {
+    buffers: HashMap<usize, usize>,
+    ports: HashMap<u32, usize>,
+}
+
 struct Serializer<'a> {
     nodes: Vec<StateNode>,
     seen: HashMap<usize, usize>,
-    transfers: &'a HashMap<usize, usize>,
+    transfers: &'a TransferIndices,
     frames: Vec<SerializeFrame>,
     payload: usize,
     allowance: usize,
@@ -412,7 +418,7 @@ impl Runtime {
     fn commit_structured_buffers(
         &mut self, value: &Value, graph: Option<&StateGraph>, entries: Vec<Value>, host: &mut dyn Host,
     ) -> Result<Value, Fault> {
-        self.with_staged_buffer_transfers(entries, true, host, |runtime, moved, host| {
+        self.with_staged_buffer_transfers(entries, 0, true, host, |runtime, moved, _, host| {
             runtime.ensure_global_intrinsics("ArrayBuffer")?;
             if let Some(graph) = graph {
                 runtime.work(graph.payload_bytes())?;
@@ -427,32 +433,51 @@ impl Runtime {
     }
 
     fn with_staged_buffer_transfers<T>(
-        &mut self, entries: Vec<Value>, keep_runtime_charge: bool, host: &mut dyn Host,
-        destination: impl FnOnce(&mut Self, Vec<Vec<u8>>, &mut dyn Host) -> Result<T, Fault>,
+        &mut self, entries: Vec<Value>, port_count: usize, keep_runtime_charge: bool, host: &mut dyn Host,
+        destination: impl FnOnce(&mut Self, Vec<Vec<u8>>, &mut Vec<u32>, &mut dyn Host) -> Result<T, Fault>,
     ) -> Result<T, Fault> {
         let mut capacity = 0;
+        let mut ports = Vec::new();
         let result = (|| {
             let mut moved = Vec::new();
-            self.charge_history_graph_scratch(entries.len().saturating_mul(size_of::<Vec<u8>>()))?;
-            moved.try_reserve_exact(entries.len()).map_err(|_| Fault::new("Could not reserve transfer records."))?;
-            self.charge_history_graph_scratch((moved.capacity() - entries.len()).saturating_mul(size_of::<Vec<u8>>()))?;
+            let buffer_count = entries.len() - port_count;
+            let bytes = buffer_count.saturating_mul(size_of::<Vec<u8>>())
+                .saturating_add(port_count.saturating_mul(size_of::<u32>()));
+            self.charge_history_graph_scratch(bytes)?;
+            moved.try_reserve_exact(buffer_count).map_err(|_| Fault::new("Could not reserve buffer transfer records."))?;
+            ports.try_reserve_exact(port_count).map_err(|_| Fault::new("Could not reserve port transfer records."))?;
+            let extra = (moved.capacity() - buffer_count).saturating_mul(size_of::<Vec<u8>>())
+                .saturating_add((ports.capacity() - port_count).saturating_mul(size_of::<u32>()));
+            self.charge_history_graph_scratch(extra)?;
             // Sender mutations commit in list order, with backing storage
             // charged throughout the handoff to the receiver.
             for entry in entries {
-                let Value::Object(id) = entry else { unreachable!("validated transfer object"); };
                 self.step()?;
-                if self.buffer_is_detached(id) {
-                    return Err(self.history_clone_error()?);
+                match entry {
+                    Value::Object(id) => {
+                        if self.buffer_is_detached(id) {
+                            return Err(self.history_clone_error()?);
+                        }
+                        let bytes = self.take_accounted_fixed_buffer(id);
+                        capacity += bytes.capacity();
+                        moved.push(bytes);
+                    }
+                    Value::Host(wrapper) => {
+                        self.validate_native_access(wrapper, host)?;
+                        let Some(fresh) = host.transfer_message_port(wrapper).map_err(Fault::new)? else {
+                            return Err(self.history_clone_error()?);
+                        };
+                        ports.push(fresh);
+                    }
+                    _ => unreachable!("validated transferable"),
                 }
-                let bytes = self.take_accounted_fixed_buffer(id);
-                capacity += bytes.capacity();
-                moved.push(bytes);
             }
-            destination(self, moved, host)
+            destination(self, moved, &mut ports, host)
         })();
+        if !ports.is_empty() {
+            host.discard_message_ports(&ports);
+        }
         if !keep_runtime_charge || result.is_err() {
-            // The destination has either taken ownership under its own queue
-            // budget or dropped the unpublished backing. Senders stay detached.
             self.release_fixed_buffer_storage(capacity);
         }
         result
@@ -460,27 +485,36 @@ impl Runtime {
 
     fn structured_transfer_indices(
         &mut self, entries: &[Value], queued_host: Option<&dyn Host>,
-    ) -> Result<HashMap<usize, usize>, Fault> {
-        let mut indices = HashMap::new();
-        indices.try_reserve(entries.len()).map_err(|_| Fault::new("Could not reserve transfer identities."))?;
-        self.charge_history_graph_scratch(indices.capacity().saturating_mul(size_of::<(usize, usize)>() + 1))?;
-        for (index, entry) in entries.iter().enumerate() {
-            if let (Value::Host(handle), Some(host)) = (entry, queued_host) {
-                if host.message_event_port(*handle) {
-                    self.validate_native_access(*handle, host)?;
-                    return Err(Fault::thrown(self.native_dom_exception(
-                        "NotSupportedError", "MessagePort transfer is not implemented.",
-                    )?));
+    ) -> Result<TransferIndices, Fault> {
+        let mut indices = TransferIndices::default();
+        for entry in entries {
+            match entry {
+                Value::Object(id) if matches!(self.object(*id)?.binary, Some(BinaryData::Buffer(_))) => {
+                    self.add_transfer_index(&mut indices.buffers, *id)?;
                 }
-            }
-            let Value::Object(id) = entry else { return Err(self.history_clone_error()?); };
-            if !matches!(self.object(*id)?.binary, Some(BinaryData::Buffer(_)))
-                || indices.insert(*id, index).is_some()
-            {
-                return Err(self.history_clone_error()?);
+                Value::Host(wrapper) if queued_host.is_some_and(|host| host.message_event_port(*wrapper)) => {
+                    self.validate_native_access(*wrapper, queued_host.expect("queued transferable host"))?;
+                    self.add_transfer_index(&mut indices.ports, *wrapper)?;
+                }
+                _ => return Err(self.history_clone_error()?),
             }
         }
         Ok(indices)
+    }
+
+    fn add_transfer_index<K: Eq + std::hash::Hash>(
+        &mut self, indices: &mut HashMap<K, usize>, key: K,
+    ) -> Result<(), Fault> {
+        if indices.contains_key(&key) {
+            return Err(self.history_clone_error()?);
+        }
+        let previous = indices.capacity();
+        indices.try_reserve(1).map_err(|_| Fault::new("Could not reserve transfer identities."))?;
+        self.charge_history_graph_scratch(
+            (indices.capacity() - previous).saturating_mul(size_of::<(K, usize)>() + 1),
+        )?;
+        indices.insert(key, indices.len());
+        Ok(())
     }
 
     pub(super) fn collect_structured_transfer(&mut self, input: Value, host: &mut dyn Host) -> Result<Vec<Value>, Fault> {
@@ -527,7 +561,7 @@ impl Runtime {
         &mut self, value: &'a Value, entries: Vec<Value>, host: &mut dyn Host,
         allowance: impl FnOnce(&dyn Host) -> Result<usize, String>,
         authorize: impl FnOnce(&Self, &mut dyn Host) -> Result<(), Fault>,
-        queue: impl FnOnce(MessageSnapshot<'a>, &mut dyn Host) -> Result<(), String>,
+        queue: impl FnOnce(MessageSnapshot<'a>, &mut Vec<u32>, &mut dyn Host) -> Result<(), String>,
     ) -> Result<(), Fault> {
         let indices = self.structured_transfer_indices(&entries, Some(host))?;
         let graph = match value {
@@ -536,11 +570,12 @@ impl Runtime {
                 let graph = self.serialize_graph_with_transfers(*root, limit, &indices, host)?;
                 Some(Arc::try_unwrap(graph).map_err(|_| Fault::new("Message graph gained an unexpected owner."))?)
             }
+            Value::Host(handle) if indices.ports.contains_key(handle) => None,
             Value::Host(_) | Value::Function(_) | Value::Symbol(_) => return Err(self.history_clone_error()?),
             _ => None,
         };
         authorize(self, host)?;
-        self.with_staged_buffer_transfers(entries, false, host, |runtime, mut buffers, host| {
+        self.with_staged_buffer_transfers(entries, indices.ports.len(), false, host, |runtime, mut buffers, ports, host| {
             let message = if let Some(graph) = graph {
                 runtime.work(graph.payload_bytes())?;
                 let StateGraph { mut nodes, root, .. } = graph;
@@ -551,12 +586,14 @@ impl Runtime {
                     }
                 }
                 MessageSnapshot::Graph(Arc::new(StateGraph::from_nodes(nodes, root)))
+            } else if let Value::Host(wrapper) = value {
+                MessageSnapshot::Port(indices.ports[wrapper])
             } else {
                 MessageSnapshot::Primitive(value)
             };
             // Unreachable transfer entries need no queue ownership.
             drop(buffers);
-            queue(message, host).map_err(Fault::new)
+            queue(message, ports, host).map_err(Fault::new)
         })
     }
 
@@ -572,7 +609,7 @@ impl Runtime {
             buffers.push(id);
         }
         if let Some(graph) = graph {
-            self.deserialize_history_graph_with_transfers(graph, &buffers, host)
+            self.deserialize_history_graph_with_transfers(graph, &buffers, &[], host)
         } else {
             self.copy_value(value)
         }
@@ -610,26 +647,58 @@ impl Runtime {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn invoke_queued_message<H: Host>(
         &mut self, data: QueuedMessageData<'_>, host: &mut H,
         mut begin: impl FnMut(&mut H, &'static str, &Value) -> Result<usize, String>,
     ) -> Result<(), String> {
+        self.invoke_queued_message_with_ports(data, &[], host, &mut false, |host, event, value, _| {
+            begin(host, event, value)
+        })
+    }
+
+    pub(crate) fn invoke_queued_message_with_ports<H: Host>(
+        &mut self, data: QueuedMessageData<'_>, ports: &[u32], host: &mut H, ports_observed: &mut bool,
+        mut begin: impl FnMut(&mut H, &'static str, &Value, Option<usize>) -> Result<usize, String>,
+    ) -> Result<(), String> {
         self.flush_native_microtask_cancellations(host);
         let mut admitted = false;
         let mut deliver = |runtime: &mut Self, host: &mut H, event, value: &Value| {
-            let token = match begin(host, event, value) {
-                Ok(token) => token,
-                Err(error) => return (Err(Fault::new(error)), false),
-            };
-            admitted = true;
+            let roots = runtime.root_marker();
             let mut observed = false;
-            let result = runtime.dispatch_event_callbacks(token, host, None, Some((value, &mut observed)));
+            let result = (|| {
+                let array = if event == "message" && !ports.is_empty() {
+                    Some(runtime.with_frozen_message_ports(ports, |runtime, id| {
+                        runtime.push_transient_value(&Value::Object(id))?;
+                        Ok(id)
+                    })?)
+                } else {
+                    None
+                };
+                let token = begin(host, event, value, array).map_err(Fault::new)?;
+                admitted = true;
+                let result = runtime.dispatch_event_callbacks(token, host, None, Some((value, &mut observed)));
+                if let Some(id) = array.filter(|_| observed) {
+                    runtime.pin_exported_value(&Value::Object(id));
+                    *ports_observed = true;
+                }
+                result
+            })();
+            runtime.restore_root_marker(roots);
             (result, observed)
         };
         let result = match data {
-            QueuedMessageData::Primitive(value) => deliver(self, host, "message", value).0,
+            QueuedMessageData::Primitive(value) => {
+                self.clone_reconstruction_transaction(|runtime| deliver(runtime, host, "message", value))
+            }
+            QueuedMessageData::Port(index) => match ports.get(index) {
+                Some(&wrapper) => self.clone_reconstruction_transaction(|runtime| {
+                    deliver(runtime, host, "message", &Value::Host(wrapper))
+                }),
+                None => Err(Fault::new("Missing received root MessagePort identity.")),
+            },
             QueuedMessageData::Graph(graph) => {
-                match self.prepare_queued_clone_graph(graph, host, |runtime, host, value| {
+                match self.prepare_queued_clone_graph(graph, ports, host, |runtime, host, value| {
                     deliver(runtime, host, "message", value)
                 }) {
                     Ok(sent) => Ok(sent),
@@ -649,7 +718,7 @@ impl Runtime {
 
     // A successful dispatch without listeners still rolls back its unexported graph.
     fn prepare_queued_clone_graph<T, H: Host>(
-        &mut self, graph: &StateGraph, host: &mut H,
+        &mut self, graph: &StateGraph, ports: &[u32], host: &mut H,
         dispatch: impl FnOnce(&mut Self, &mut H, &Value) -> (Result<T, Fault>, bool),
     ) -> Result<T, QueuedGraphFailure> {
         if self.active_realm.is_some() {
@@ -658,7 +727,7 @@ impl Runtime {
         self.work(graph.payload_bytes()).map_err(QueuedGraphFailure::Other)?;
         self.prepare_history_graph_intrinsics(graph).map_err(QueuedGraphFailure::Other)?;
         self.clone_reconstruction_transaction(|runtime| {
-            match runtime.deserialize_history_graph(graph, host) {
+            match runtime.deserialize_history_graph_with_transfers(graph, &[], ports, host) {
                 Ok(value) => {
                     let (result, keep) = dispatch(runtime, host, &value);
                     (result.map_err(QueuedGraphFailure::Other), keep)
@@ -900,7 +969,7 @@ impl Runtime {
     fn history_binary_kind(
         &mut self, encoder: &mut Serializer, id: usize, host: &mut dyn Host,
     ) -> Result<StateNodeKind, Fault> {
-        if let Some(&index) = encoder.transfers.get(&id) {
+        if let Some(&index) = encoder.transfers.buffers.get(&id) {
             return Ok(StateNodeKind::TransferredArrayBuffer(index));
         }
         match self.object(id)?.binary.as_ref().expect("known History binary object") {
@@ -966,11 +1035,11 @@ impl Runtime {
     pub(super) fn serialize_history_graph(
         &mut self, root: usize, allowance: usize, host: &mut dyn Host,
     ) -> Result<Arc<StateGraph>, Fault> {
-        self.serialize_graph_with_transfers(root, allowance, &HashMap::new(), host)
+        self.serialize_graph_with_transfers(root, allowance, &TransferIndices::default(), host)
     }
 
     fn serialize_graph_with_transfers(
-        &mut self, root: usize, allowance: usize, transfers: &HashMap<usize, usize>, host: &mut dyn Host,
+        &mut self, root: usize, allowance: usize, transfers: &TransferIndices, host: &mut dyn Host,
     ) -> Result<Arc<StateGraph>, Fault> {
         let scratch = self.history_graph_scratch_bytes;
         let roots = self.root_marker();
@@ -981,7 +1050,7 @@ impl Runtime {
     }
 
     fn capture_history_graph(
-        &mut self, root: usize, allowance: usize, transfers: &HashMap<usize, usize>, host: &mut dyn Host,
+        &mut self, root: usize, allowance: usize, transfers: &TransferIndices, host: &mut dyn Host,
     ) -> Result<Arc<StateGraph>, Fault> {
         let mut encoder = Serializer {
             nodes: Vec::new(),
@@ -1078,6 +1147,9 @@ impl Runtime {
                 StateValue::BigInt(value)
             }
             Value::Object(id) => StateValue::Reference(self.history_graph_slot(encoder, id, host)?),
+            Value::Host(wrapper) if encoder.transfers.ports.contains_key(&wrapper) => {
+                StateValue::TransferredPort(encoder.transfers.ports[&wrapper])
+            }
             Value::Symbol(_) | Value::Function(_) | Value::Host(_) => {
                 return Err(self.history_clone_error()?);
             }
@@ -1087,11 +1159,11 @@ impl Runtime {
     pub(super) fn deserialize_history_graph(
         &mut self, graph: &StateGraph, host: &mut dyn Host,
     ) -> Result<Value, Fault> {
-        self.deserialize_history_graph_with_transfers(graph, &[], host)
+        self.deserialize_history_graph_with_transfers(graph, &[], &[], host)
     }
 
     fn deserialize_history_graph_with_transfers(
-        &mut self, graph: &StateGraph, buffers: &[usize], host: &mut dyn Host,
+        &mut self, graph: &StateGraph, buffers: &[usize], ports: &[u32], host: &mut dyn Host,
     ) -> Result<Value, Fault> {
         let mut objects = Vec::new();
         objects.try_reserve_exact(graph.nodes.len()).map_err(|_| Fault::new("Could not reserve history reconstruction identities."))?;
@@ -1158,10 +1230,10 @@ impl Runtime {
                 let mut entries = entries.iter();
                 while let Some(key) = entries.next() {
                     self.step()?;
-                    let key = decode_history_value(key, &objects)?;
+                    let key = decode_history_value(key, &objects, ports)?;
                     if *map {
                         let value = entries.next().ok_or_else(|| Fault::new("Stored History map has an incomplete entry."))?;
-                        let value = decode_history_value(value, &objects)?;
+                        let value = decode_history_value(value, &objects, ports)?;
                         self.collection_put(id, CollectionKind::Map, &key, &value)?;
                     } else {
                         self.collection_put(id, CollectionKind::Set, &key, &Value::Undefined)?;
@@ -1174,7 +1246,7 @@ impl Runtime {
                     StateText::String(name) => PropertyKey::String(name.clone()),
                     StateText::StringUnits(units) => PropertyKey::StringUnits(units.clone()),
                 };
-                let value = decode_history_value(value, &objects)?;
+                let value = decode_history_value(value, &objects, ports)?;
                 self.create_data_property(&receiver, key, value, host)?;
             }
         }
@@ -1183,7 +1255,7 @@ impl Runtime {
     }
 }
 
-fn decode_history_value(value: &StateValue, objects: &[usize]) -> Result<Value, Fault> {
+fn decode_history_value(value: &StateValue, objects: &[usize], ports: &[u32]) -> Result<Value, Fault> {
     Ok(match value {
         StateValue::Null => Value::Null,
         StateValue::Undefined => Value::Undefined,
@@ -1192,6 +1264,8 @@ fn decode_history_value(value: &StateValue, objects: &[usize]) -> Result<Value, 
         StateValue::String(value) => Value::String(value.clone()),
         StateValue::StringUnits(value) => Value::StringUnits(value.clone()),
         StateValue::BigInt(value) => Value::BigInt(value.clone()),
+        StateValue::TransferredPort(index) => Value::Host(*ports.get(*index)
+            .ok_or_else(|| Fault::new("Missing received MessagePort identity."))?),
         StateValue::Reference(slot) => Value::Object(*objects.get(*slot)
             .ok_or_else(|| Fault::new("Invalid stored history graph reference."))?),
     })

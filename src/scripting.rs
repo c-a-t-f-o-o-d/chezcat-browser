@@ -4788,16 +4788,28 @@ impl Host for Bridge<'_> {
     fn main_window_message_allowance(&self) -> Result<usize, String> {
         self.window_message_allowance()
     }
-    fn queue_main_window_message(&mut self, data: crate::javascript::MessageSnapshot<'_>, target: Option<&crate::url::HttpUrl>) -> Result<(), String> {
-        self.post_main_window_message(data, target)
+    fn queue_main_window_message(&mut self, data: crate::javascript::MessageSnapshot<'_>, target: Option<&crate::url::HttpUrl>, ports: &mut Vec<u32>) -> Result<(), String> {
+        self.post_main_window_message_with_ports(data, target, ports)
     }
 
     fn port_message_allowance(&self, port: u32) -> Result<usize, String> {
         self.message_port_allowance(port)
     }
 
-    fn queue_port_message(&mut self, port: u32, data: crate::javascript::MessageSnapshot<'_>) -> Result<(), String> {
-        self.post_message(port, data)
+    fn queue_port_message(&mut self, target: Option<u32>, data: crate::javascript::MessageSnapshot<'_>, ports: &mut Vec<u32>) -> Result<(), String> {
+        self.post_message_to_endpoint(target, data, ports)
+    }
+
+    fn entangled_message_port(&self, wrapper: u32) -> Option<u32> {
+        Bridge::entangled_message_port(self, wrapper)
+    }
+
+    fn transfer_message_port(&mut self, wrapper: u32) -> Result<Option<u32>, String> {
+        Bridge::transfer_message_port(self, wrapper)
+    }
+
+    fn discard_message_ports(&mut self, wrappers: &[u32]) {
+        Bridge::discard_message_ports(self, wrappers)
     }
 
     fn message_event_port(&self, handle: u32) -> bool {

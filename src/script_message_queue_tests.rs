@@ -139,3 +139,58 @@ fn browser_message_fixed_buffer_queue_refusal_and_cancellation_release_storage()
     assert_eq!(page.state.message_channels.queue.capacity(), 0);
     assert_eq!(page.state.retained, baseline);
 }
+
+
+#[test]
+fn browser_message_transferred_port_retirement_releases_nested_queue_payloads() {
+    let (mut doc, mut forms, mut page) = page(
+        "var outer=new MessageChannel(),inner=new MessageChannel(),leaf=new MessageChannel();",
+    );
+    let baseline = page.state.retained;
+    execute(&mut page, &mut doc, &mut forms,
+        "leaf.port1.postMessage('pending');inner.port1.postMessage(0,[leaf.port2]);outer.port1.postMessage(0,[inner.port2]);");
+    let channels = &page.state.message_channels;
+    assert_eq!(channels.queue.len(), 3);
+    assert_eq!(channels.ready, None);
+    assert_eq!(channels.replacement_wrappers.len(), 2);
+    let wrapper_bytes = channels.replacement_wrappers.capacity() * size_of::<Endpoint>();
+
+    execute(&mut page, &mut doc, &mut forms, "outer.port2.close();");
+    let channels = &page.state.message_channels;
+    assert_eq!(channels.queue.capacity(), 0);
+    assert_eq!(channels.ready, None);
+    assert!(channels.port(channels.replacement_wrappers[0]).detached);
+    assert!(channels.port(channels.replacement_wrappers[1]).detached);
+    assert_eq!(page.state.retained, baseline + wrapper_bytes);
+
+    execute(&mut page, &mut doc, &mut forms, "leaf.port1.postMessage('discarded');inner.port1.postMessage('discarded');");
+    assert_eq!(page.state.message_channels.queue.capacity(), 0);
+    assert_eq!(page.state.retained, baseline + wrapper_bytes);
+}
+
+
+#[test]
+fn browser_message_transferred_port_refusal_retains_only_wrapper_identity() {
+    let (mut doc, mut forms, mut page) = page(
+        "var carrier=new MessageChannel(), pair=new MessageChannel(), pending=new ArrayBuffer(4096);",
+    );
+    let baseline = page.state.retained;
+    let limit = page.state.retained_limit;
+    page.state.retained_limit = baseline + 1024;
+    page.begin_job();
+    let error = page.runtime.execute(
+        "carrier.port1.postMessage(pending,[pair.port2,pending]);",
+        &mut Bridge { doc: &mut doc, forms: &mut forms, state: &mut page.state },
+    ).unwrap_err();
+    assert!(error.contains("retained allowance"), "{error}");
+    let channels = &page.state.message_channels;
+    assert_eq!(channels.queue.capacity(), 0);
+    assert_eq!(channels.replacement_wrappers.len(), 1);
+    assert!(channels.port(channels.replacement_wrappers[0]).detached);
+    assert_eq!(page.state.retained, baseline + channels.replacement_wrappers.capacity() * size_of::<Endpoint>());
+
+    page.state.retained_limit = limit;
+    execute(&mut page, &mut doc, &mut forms,
+        "if(!pending.detached)throw 'buffer sender was restored';pair.port1.postMessage('discarded');carrier.port1.postMessage('recovered');");
+    assert_eq!(page.state.message_channels.queue.len(), 1);
+}

@@ -1408,8 +1408,9 @@ impl Bridge<'_> {
         })
     }
 
-    pub(super) fn construct_message_event(&mut self, event: &'static str, data: &Value, sender: Option<(&str, u32)>) -> Result<u32, String> {
-        // Delivery without transferred ports keeps the existing compact record.
+    pub(super) fn construct_message_event(
+        &mut self, event: &'static str, data: &Value, sender: Option<(&str, u32)>, ports: Option<usize>,
+    ) -> Result<u32, String> {
         let sender = sender.map(|(origin, source)| {
             self.state.copies(origin.len())?;
             Ok::<_, String>((script_clone_node::copy_text(origin)?, source))
@@ -1428,7 +1429,7 @@ impl Bridge<'_> {
             }
         };
         let index = self.created_event_index(handle).unwrap();
-        self.state.created_events[index].data = UiRecord::NativeMessage { sender, ports: None };
+        self.state.created_events[index].data = UiRecord::NativeMessage { sender, ports };
         Ok(handle)
     }
 
