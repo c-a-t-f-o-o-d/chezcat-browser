@@ -235,7 +235,7 @@ impl Bridge<'_> {
         }
         let charset = override_mime.as_ref().and_then(mime::Mime::charset)
             .or_else(|| response_mime.as_ref().and_then(mime::Mime::charset));
-        let encoding = crate::document_encoding::xhr_html_encoding(&response.body, charset);
+        let encoding = crate::loader::xhr_html_encoding(&response.body, charset);
         let bytes = response.body.len();
         let mut url = response.head.url.display();
         if let Some(fragment) = response.fragment.as_deref().or(record.fragment.as_deref()) {
