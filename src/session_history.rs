@@ -81,7 +81,7 @@ pub struct StateGraph {
 #[derive(Debug)]
 pub(crate) struct StateNode {
     pub(crate) kind: StateNodeKind,
-    pub(crate) properties: Vec<(StateKey, StateValue)>,
+    pub(crate) properties: Vec<(StateText, StateValue)>,
 }
 
 #[derive(Debug)]
@@ -94,6 +94,8 @@ pub(crate) enum StateNodeKind {
     BigIntObject(std::sync::Arc<str>),
     StringObject(String),
     StringUnitsObject(Vec<u16>),
+    RegExp(Box<crate::javascript::regexp::Regex>),
+    Error { name: &'static str, message: Option<StateText> },
     // Map stores alternating key/value slots. Set stores one slot per entry.
     Collection { map: bool, entries: Vec<StateValue> },
 }
@@ -104,6 +106,8 @@ impl StateNodeKind {
             Self::BigIntObject(text) => text.len(),
             Self::StringObject(text) => text.capacity(),
             Self::StringUnitsObject(units) => units.capacity().saturating_mul(size_of::<u16>()),
+            Self::RegExp(matcher) => size_of::<crate::javascript::regexp::Regex>().saturating_add(matcher.retained_bytes),
+            Self::Error { message, .. } => message.as_ref().map_or(0, StateText::payload_bytes),
             Self::Collection { entries, .. } => entries.iter().fold(
                 entries.capacity().saturating_mul(size_of::<StateValue>()),
                 |bytes, value| bytes.saturating_add(value.payload_bytes()),
@@ -114,9 +118,18 @@ impl StateNodeKind {
 }
 
 #[derive(Debug)]
-pub(crate) enum StateKey {
+pub(crate) enum StateText {
     String(String),
     StringUnits(Vec<u16>),
+}
+
+impl StateText {
+    fn payload_bytes(&self) -> usize {
+        match self {
+            Self::String(text) => text.capacity(),
+            Self::StringUnits(units) => units.capacity().saturating_mul(size_of::<u16>()),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -149,14 +162,10 @@ impl StateGraph {
             .saturating_add(nodes.capacity().saturating_mul(size_of::<StateNode>()));
         for node in &nodes {
             bytes = bytes.saturating_add(node.kind.payload_bytes()).saturating_add(
-                node.properties.capacity().saturating_mul(size_of::<(StateKey, StateValue)>()),
+                node.properties.capacity().saturating_mul(size_of::<(StateText, StateValue)>()),
             );
             for (key, value) in &node.properties {
-                let key_bytes = match key {
-                    StateKey::String(text) => text.capacity(),
-                    StateKey::StringUnits(units) => units.capacity().saturating_mul(size_of::<u16>()),
-                };
-                bytes = bytes.saturating_add(key_bytes).saturating_add(value.payload_bytes());
+                bytes = bytes.saturating_add(key.payload_bytes()).saturating_add(value.payload_bytes());
             }
         }
         Self { nodes, payload_bytes: bytes }

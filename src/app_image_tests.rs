@@ -1603,3 +1603,52 @@ if(first.complete||second.complete||first.naturalWidth||second.naturalWidth)thro
  wait(&mut app,|app|app.document.title=="imported-image-cloned");let clone=id(&app,"cloned");assert_eq!(app.images[&clone].pixels,[0xffff0000;2]);let value=&app.forms.controls[&neighbor].value;assert_eq!((value.text(),value.cursor,value.anchor,value.offset),saved);
  let canvas=app.draw();let pixel=|x:usize,y:i32|canvas.pixels[(app.content_top()+y-app.scroll) as usize*canvas.width+x]&0xffffff;assert_eq!(pixel(30,100),0xff0000);assert_eq!(pixel(90,100),0x00ff00);let link=id(&app,"safe");assert_eq!(app.page.link_node_at(40,255),Some(link));assert_eq!(app.page.link_at(40,255),Some("#destination"));let y=app.content_top()+255-app.scroll;app.pointer_down(40,y,false);app.pointer_up(40,y);assert_eq!(app.location.fragment.as_deref(), Some("destination"));assert_eq!(app.scripting.as_ref().unwrap().error_count(),0);
 }
+
+#[test]
+fn history_state_regexp_matchers_and_error_data_survive_traversal() {
+    let site = Site::new();
+    let mut app = open(&site, "/history");
+    wait(&mut app, |app| !app.is_loading());
+    let epoch = app.script_epoch;
+    eval(&mut app, r#"
+var unit=String.fromCharCode(55296), pattern=new RegExp(unit,'gy');
+pattern.lastIndex=7;
+Object.defineProperty(pattern,'source',{get:function(){throw 'author RegExp source';}});
+Object.defineProperty(pattern,'flags',{get:function(){throw 'author RegExp flags';}});
+var named=new Error('old'), accessor=new Error('ignored'), effects='';
+Object.defineProperty(named,'name',{get:function(){
+    effects+='N';
+    named.message={toString:function(){effects+='M';return unit;}};
+    return 'TypeError';
+}});
+Object.defineProperty(accessor,'message',{get:function(){throw 'message accessor';}});
+accessor.name={toString:function(){throw 'name coercion';}};
+history.pushState([pattern,pattern,named,named,accessor],'','#built-ins');
+pattern.compile('changed','g');
+function checkState(state){
+    var regex=state[0], error=state[2], empty=state[4];
+    if(regex!==state[1]||regex===pattern||regex.source!==unit||regex.flags!=='gy'||
+       regex.lastIndex!==0||!regex.test(unit)||regex.lastIndex!==1)throw 'RegExp state';
+    var desc=Object.getOwnPropertyDescriptor(error,'message');
+    if(error!==state[3]||error===named||Object.getPrototypeOf(error)!==TypeError.prototype||
+       desc.value!==unit||desc.enumerable||!desc.writable||!desc.configurable||
+       Object.getPrototypeOf(empty)!==Error.prototype||
+       Object.getOwnPropertyDescriptor(empty,'message')!==undefined)throw 'Error state';
+}
+var first=history.state;
+checkState(first);
+var refusing=new Error();
+refusing.message={toString:function(){throw 'conversion failed';}};
+try{history.replaceState(refusing,'','#refused');throw 'accepted refusal';}
+catch(e){if(e!=='conversion failed')throw e;}
+if(effects!=='NM'||history.state!==first||location.hash!=='#built-ins')throw 'History transaction';
+history.pushState(null,'','#next');
+var returned;
+window.addEventListener('popstate',function(event){
+    if(event.isTrusted&&event.state===history.state)returned=event.state;
+});
+"#);
+    app.history_move(-1);
+    eval(&mut app, "checkState(returned);if(returned===first||effects!=='NM')throw 'unexpected reserialization';");
+    assert_eq!(app.script_epoch, epoch);
+}

@@ -464,7 +464,7 @@ mod prototypes;
 #[path = "legacy_object_prototype_tests.rs"]
 mod legacy_object_prototype_tests;
 #[path = "regexp.rs"]
-mod regexp;
+pub(crate) mod regexp;
 #[path = "regexp_html_pattern.rs"]
 mod regexp_html_pattern;
 pub(crate) use regexp_html_pattern::html_pattern_matches;
