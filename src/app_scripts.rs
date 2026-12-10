@@ -408,26 +408,26 @@ fn fetch(
 
 impl App {
     pub(super) fn cancel_script_requests(&mut self) {
-        self.cancel_script_requests_with_classics(true);
+        self.cancel_script_requests_preserving_native(false);
     }
 
     pub(super) fn cancel_provisional_script_requests(&mut self) {
         // Native completions are suspended while navigation is provisional.
-        // The old owner can still survive, so leave its classic acquisitions
-        // intact until a replacement commits or Stop retires that owner.
-        let owns_classics = self.native_page_origin().is_some_and(|owner| owner.document == self.script_epoch);
-        self.cancel_script_requests_with_classics(!owns_classics);
+        // The old owner can still survive, so keep its classic acquisitions
+        // and XHR results until a replacement commits or Stop retires it.
+        let owns_native_requests = self.native_page_origin().is_some_and(|owner| owner.document == self.script_epoch);
+        self.cancel_script_requests_preserving_native(owns_native_requests);
     }
 
-    fn cancel_script_requests_with_classics(&mut self, cancel_classics: bool) {
+    fn cancel_script_requests_preserving_native(&mut self, preserve_native: bool) {
         self.apply_history_replacement();
         self.cancel_stylesheet_requests();
         self.cancel_image_requests();
         self.cancel_background_requests();
-        if cancel_classics {
+        if !preserve_native {
             self.cancel_classic_script_requests();
+            self.cancel_native_network_requests();
         }
-        self.script_requests=None;
         if let Some(page) = &mut self.scripting {
             page.cancel_media_selection();
             page.clear_host_requests();

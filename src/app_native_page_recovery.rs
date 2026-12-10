@@ -91,11 +91,12 @@ impl App {
         if transition.committed {
             if succeeded {
                 self.resume_native_resources(transition.source, ticket.origin);
-                if let Some(Command::DynamicScript { origin, .. }) = &mut self.native_page.pending_command {
+                if let Some(Command::DynamicScript { origin, .. } | Command::NetworkResult(origin, _)) = &mut self.native_page.pending_command {
                     if *origin == transition.source { *origin = ticket.origin; }
                 }
             } else {
                 self.cancel_classic_script_requests();
+                self.cancel_native_network_requests();
             }
             if let Some((owner, batch)) = self.native_page.paused_requests.as_mut() {
                 if *owner == transition.source {
@@ -133,6 +134,7 @@ impl App {
             Err(Refusal::AlreadyRunning) => { self.native_page.stopped = false; }
             Err(reason) => {
                 self.cancel_classic_script_requests();
+                self.cancel_native_network_requests();
                 self.error(format!("Could not resume the committed document: {reason:?}"));
             }
         }
@@ -360,6 +362,150 @@ mod tests {
             assert!(!app.native_page_completion_pending());
             assert_eq!(app.test_page_read(|document, _, _| document.title.clone()), "Classic result");
         }).unwrap();
+    }
+
+    #[test]
+    fn failed_provisional_load_schedules_already_completed_native_xhr() {
+        queued_xhr_after_abandoned_navigation(true);
+    }
+
+    #[test]
+    fn declined_resubmission_schedules_already_completed_native_xhr() {
+        queued_xhr_after_abandoned_navigation(false);
+    }
+
+    fn queued_xhr_after_abandoned_navigation(loader_failure: bool) {
+        use crate::http::{FetchMode, Request};
+        use crate::script_request_core::Worker;
+        use std::io::{BufRead, BufReader, Write};
+        use std::sync::{Arc, mpsc};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let location = crate::navigation::address(&format!("http://{}/page", listener.local_addr().unwrap()), &Location::home()).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut reader = BufReader::new(&mut stream);
+            loop {
+                let mut header = String::new();
+                assert_ne!(reader.read_line(&mut header).unwrap(), 0);
+                if header == "\r\n" { break; }
+            }
+            stream.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 5\r\n\r\nowned").unwrap();
+        });
+
+        let mut session = Session::adopt(Box::new(App::new()), Limits::default()).map_err(|(_, e)| e).unwrap();
+        let window = session.window_ids().next().unwrap();
+        session.with_active(window, |app| {
+            install_committed_page_at(app, &location);
+            let source = app.native_page_origin().unwrap();
+            let evaluate = app.try_native_page_command(Command::Inspector(source, InspectorCommand::Evaluate(
+                "var xhr=new XMLHttpRequest();xhr.open('GET','/owned');xhr.onload=()=>document.title=xhr.responseText;xhr.send();".into(),
+            ))).map_err(|(reason, _)| reason).unwrap();
+            assert!(matches!(receive(app, evaluate).completion, Completion::Inspector { evaluated: true, available: true }));
+            let collect = app.try_native_page_command(Command::CollectRequests(source)).map_err(|(reason, _)| reason).unwrap();
+            let Completion::Requests(Some(batch), _) = receive(app, collect).completion else { panic!("No browser requests") };
+            let (request, used, limit) = batch.native.expect("XHR request was not leased");
+            let (worker_wake, worker_done) = mpsc::channel();
+            app.script_requests = Some(Worker::new(Arc::new(move || { let _ = worker_wake.send(()); }),
+                app.trust.clone(), app.cookies.clone(), used.clone(), limit).unwrap());
+            assert!(app.submit_page_network_request(request, used, limit));
+
+            let id = app.next_request + 1;
+            app.pending = Some(crate::app::Pending {
+                id, location: location.clone(), kind: NavigationKind::New, mode: FetchMode::Normal,
+                request: Request::Get, committed: false, scroll_target: None,
+            });
+            app.cancel_provisional_script_requests();
+            worker_done.recv_timeout(Duration::from_secs(5)).expect("XHR completion was not queued");
+            assert!(!app.native_script_result_ready());
+            assert!(!app.poll_native_script_requests());
+            if loader_failure {
+                app.hold_native_loader_tail(crate::loader::Poll {
+                    download: None, progress: None, document: None, images: None,
+                    completed: Some(crate::loader::Completion { id, result: Err("fixture navigation refused".into()) }),
+                });
+                app.poll_load();
+            } else {
+                let request = Request::FormPost { body: Vec::new(), origin: location.url.clone() };
+                app.ask_resubmission(location, request, NavigationKind::New, FetchMode::Normal);
+                let (token, _) = app.take_resubmission_prompt().unwrap();
+                assert!(!app.native_script_result_ready());
+                app.confirm_resubmission(token, false);
+            }
+            assert!(app.pending.is_none());
+            assert_eq!(app.native_page_origin(), Some(source));
+            assert!(app.native_script_result_ready());
+            assert_eq!(app.document.title, "Committed");
+        }).unwrap();
+        assert!(session.next_deadline().is_some_and(|deadline| deadline <= Instant::now()));
+        session.with_active(window, |app| {
+            app.test_wait_for_native_page();
+            assert!(!app.native_script_result_ready());
+            assert_eq!(app.test_page_read(|document, _, _| document.title.clone()), "owned");
+        }).unwrap();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn parked_xhr_completion_waits_for_navigation_recovery_and_is_discarded_on_stop() {
+        use crate::http::{FetchMode, Request};
+        use crate::script_request_core::{Completion as NetworkCompletion, Failure, Worker};
+
+        for stop in [false, true] {
+            let mut session = Session::adopt(Box::new(App::new()), Limits::default()).map_err(|(_, e)| e).unwrap();
+            let window = session.window_ids().next().unwrap();
+            session.with_active(window, |app| {
+                let location = install_committed_page(app);
+                let source = app.native_page_origin().unwrap();
+                let evaluate = app.try_native_page_command(Command::Inspector(source, InspectorCommand::Evaluate(
+                    "var xhr=new XMLHttpRequest();xhr.open('GET','/held');xhr.ontimeout=()=>{document.title+=' timed-out';queueMicrotask(()=>document.title+=' checkpoint');};xhr.send();".into(),
+                ))).map_err(|(reason, _)| reason).unwrap();
+                assert!(matches!(receive(app, evaluate).completion, Completion::Inspector { evaluated: true, available: true }));
+                let collect = app.try_native_page_command(Command::CollectRequests(source)).map_err(|(reason, _)| reason).unwrap();
+                let Completion::Requests(Some(batch), _) = receive(app, collect).completion else { panic!("No browser requests") };
+                let (request, used, limit) = batch.native.expect("XHR request was not leased");
+                app.script_requests = Some(Worker::new(app.wake.clone(), app.trust.clone(), app.cookies.clone(), used, limit).unwrap());
+                app.native_page.pending_command = Some(Command::NetworkResult(source, NetworkCompletion {
+                    epoch: source.document, request: request.clone(), result: Err(Failure::Timeout), _storage: None,
+                }));
+                app.pending = Some(crate::app::Pending {
+                    id: app.next_request + 1, location, kind: NavigationKind::New, mode: FetchMode::Normal,
+                    request: Request::Get, committed: false, scroll_target: None,
+                });
+                app.cancel_provisional_script_requests();
+                app.retry_pending_native_completion();
+                assert!(app.script_requests.is_some());
+                assert!(matches!(&app.native_page.pending_command, Some(Command::NetworkResult(origin, _)) if *origin == source));
+                assert_eq!(app.test_page_read(|document, _, _| document.title.clone()), "Committed");
+
+                if stop {
+                    app.stop_loading();
+                    assert!(app.script_requests.is_none());
+                    assert!(!app.native_page_completion_pending());
+                    let accepted = app.submit_native_resume(source, false).unwrap();
+                    assert!(matches!(receive(app, accepted).completion, Completion::Resumed));
+                    assert!(app.finish_native_resume(accepted, true));
+                } else {
+                    app.pending = None;
+                    assert!(app.native_page.worker.as_ref().unwrap().stop(source));
+                    app.resume_rejected_navigation();
+                    assert!(app.poll_native_recovery());
+                    let accepted = app.native_page.recovery.transition.as_ref().unwrap().accepted;
+                    assert_ne!(accepted.origin, source);
+                    app.retry_pending_native_completion();
+                    assert!(matches!(&app.native_page.pending_command, Some(Command::NetworkResult(origin, _)) if *origin == source));
+                    assert!(matches!(receive(app, accepted).completion, Completion::Resumed));
+                    assert!(app.finish_native_resume(accepted, true));
+                    assert!(matches!(&app.native_page.pending_command, Some(Command::NetworkResult(origin, held))
+                        if *origin == accepted.origin && std::sync::Arc::ptr_eq(&held.request, &request)));
+                }
+                app.test_wait_for_native_page();
+                assert!(!app.native_page_completion_pending());
+                let expected = if stop { "Committed" } else { "Committed timed-out checkpoint" };
+                assert_eq!(app.test_page_read(|document, _, _| document.title.clone()), expected);
+            }).unwrap();
+        }
     }
 
     #[test]

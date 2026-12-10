@@ -3,7 +3,7 @@ use super::*;
 use crate::script_request_core::{Completion, Failure, Worker};
 impl App {
     pub(super) fn process_native_script_requests(&mut self) -> bool {
-        if self.script_jobs_paused() {
+        if self.script_jobs_paused() || self.native_page_stopped() {
             return false;
         }
         let mut changed = false;
@@ -71,9 +71,16 @@ impl App {
             }
         true
     }
+    fn native_script_results_paused(&self) -> bool {
+        self.native_page_completion_pending() || self.script_jobs_paused() || self.native_page_stopped()
+    }
+
+    pub(super) fn native_script_result_ready(&self) -> bool {
+        !self.native_script_results_paused() && self.script_requests.as_ref().is_some_and(Worker::has_completed)
+    }
+
     pub(super) fn poll_native_script_requests(&mut self) -> bool {
-        if self.native_page_completion_pending() { return false; }
-        if self.script_jobs_paused() {
+        if self.native_script_results_paused() {
             return false;
         }
         let Some(completion) = self.script_requests.as_ref().and_then(Worker::poll) else {

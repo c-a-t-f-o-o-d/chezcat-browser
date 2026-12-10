@@ -337,6 +337,10 @@ impl Worker {
         }
         completion
     }
+
+    pub(crate) fn has_completed(&self) -> bool {
+        !self.state.0.lock().unwrap().completed.is_empty()
+    }
     pub(crate) fn set_wake(&self, wake: crate::loader::Wake) {
         self.state.0.lock().unwrap().wake = wake;
     }
