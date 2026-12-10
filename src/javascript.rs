@@ -4960,6 +4960,7 @@ enum Builtin {
     Promise(promises::Op),
     WindowReportError,
     WindowPostMessage,
+    WindowStructuredClone,
     Date(date::Op),
     Url(url_api::Op),
     Headers(headers_api::Op),
@@ -6059,7 +6060,7 @@ impl Runtime {
             } else {
                 // The inherited transfer member is converted before targetOrigin.
                 let transfer = self.read_property(options, "transfer", host)?;
-                self.require_empty_window_transfer(transfer, host)?;
+                self.require_empty_structured_transfer(transfer, host)?;
                 self.read_property(options, "targetOrigin", host)?
             };
             Some(if matches!(origin, Value::Undefined) { Value::String("/".into()) } else { origin })
@@ -6111,7 +6112,7 @@ impl Runtime {
         };
         if let Some(transfer) = transfer {
             let transfer = self.copy_value(transfer)?;
-            self.require_empty_window_transfer(transfer, host)?;
+            self.require_empty_structured_transfer(transfer, host)?;
         }
         if let Some(origin) = origin {
             if matches!(origin.as_str(), "/" | "*") { return Ok(None); }
@@ -6121,19 +6122,19 @@ impl Runtime {
         Err(Fault::thrown(self.native_dom_exception("SyntaxError", "Invalid Window target origin.")?))
     }
 
-    fn require_empty_window_transfer(&mut self, transfer: Value, host: &mut dyn Host) -> Result<(), Fault> {
+    fn require_empty_structured_transfer(&mut self, transfer: Value, host: &mut dyn Host) -> Result<(), Fault> {
         if matches!(transfer, Value::Undefined) { return Ok(()); }
         if !matches!(transfer, Value::Object(_) | Value::Function(_) | Value::Host(_)) {
-            return Err(Fault::exception("TypeError", "postMessage transfer must be an iterable object."));
+            return Err(Fault::exception("TypeError", "Transfer must be an iterable object."));
         }
         let method = self.iterator_method(&transfer, host)?
-            .ok_or_else(|| Fault::exception("TypeError", "postMessage transfer must be iterable."))?;
+            .ok_or_else(|| Fault::exception("TypeError", "Transfer must be iterable."))?;
         let mut iterator = self.iterator_from_method(transfer, method, host)?;
         let Some(item) = self.iterator_next(&mut iterator, host)? else { return Ok(()); };
         let failure = if matches!(item, Value::Object(_) | Value::Function(_) | Value::Host(_)) {
-            Fault::thrown(self.native_dom_exception("NotSupportedError", "Window message transfer is unavailable.")?)
+            Fault::thrown(self.native_dom_exception("NotSupportedError", "Structured data transfer is unavailable.")?)
         } else {
-            Fault::exception("TypeError", "Window message transfer entries must be objects.")
+            Fault::exception("TypeError", "Transfer entries must be objects.")
         };
         self.iterator_close(&mut iterator, Err(failure), host)
     }
@@ -11766,6 +11767,9 @@ impl Runtime {
             Some(Function::Native(Builtin::WindowPostMessage)) => {
                 return self.window_post_message(args, this, host);
             }
+            Some(Function::Native(Builtin::WindowStructuredClone)) => {
+                return self.window_structured_clone(args, this, host);
+            }
             Some(Function::Native(Builtin::Math("random"))) => {
                 let value = host.random().map_err(Fault::new)?;
                 if !(0.0..1.0).contains(&value) {
@@ -12360,6 +12364,7 @@ impl Runtime {
             Builtin::Eval => Err(Fault::new("Intrinsic eval needs an execution context.")),
             Builtin::WindowReportError => Err(Fault::new("reportError needs a Window call context.")),
             Builtin::WindowPostMessage => Err(Fault::new("postMessage needs a Window call context.")),
+            Builtin::WindowStructuredClone => Err(Fault::new("structuredClone needs a Window call context.")),
             Builtin::JsonParse => self.json_parse_builtin(args, host),
             Builtin::JsonStringify => self.json_stringify(args, host),
             Builtin::RegExp => self.regexp_call(args, host),
