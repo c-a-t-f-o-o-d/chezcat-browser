@@ -160,9 +160,14 @@ impl ScriptRequest {
             .filter(|(name, _)| name.eq_ignore_ascii_case("content-type"))
             .take(2)
             .count() > 1;
+        let repeated_range = self.headers.iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("range"))
+            .take(2)
+            .count() > 1;
         for (name, value) in &self.headers {
             if safelisted_size > 1024 || !cors_safe_header(name, value)
                 || repeated_content_type && name.eq_ignore_ascii_case("content-type")
+                || repeated_range && name.eq_ignore_ascii_case("range")
             {
                 names.try_reserve(1).map_err(|_| "Could not retain CORS request-header names.")?;
                 let mut name = copy_text(name)?;
@@ -264,14 +269,32 @@ fn cors_safe_header(name: &str, value: &str) -> bool {
                         .split(';')
                         .next()
                         .unwrap_or("")
-                        .trim()
+                        .trim_matches([' ', '\t'])
                         .to_ascii_lowercase()
                         .as_str(),
                     "application/x-www-form-urlencoded" | "multipart/form-data" | "text/plain"
                 )
         }
+        "range" => cors_safe_range(value),
         _ => false,
     }
+}
+
+fn cors_safe_range(value: &str) -> bool {
+    let Some((start, end)) = value.strip_prefix("bytes=").and_then(|range| range.split_once('-')) else {
+        return false;
+    };
+    if start.is_empty() || !start.bytes().chain(end.bytes()).all(|byte| byte.is_ascii_digit()) {
+        return false;
+    }
+    if end.is_empty() {
+        return true;
+    }
+
+    // Compare arbitrary decimal endpoints within the header budget without integer overflow.
+    let start = start.trim_start_matches('0');
+    let end = end.trim_start_matches('0');
+    (start.len(), start) <= (end.len(), end)
 }
 fn filter_response_headers(
     headers: &mut Vec<(String, String)>,

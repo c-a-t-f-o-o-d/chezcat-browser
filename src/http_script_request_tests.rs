@@ -253,6 +253,79 @@ fn script_request_real_cors_filters_headers_and_obeys_credential_modes() {
     }
 }
 #[test]
+fn script_cors_range_safelist_controls_the_wire_preflight() {
+    let source = Site::new();
+    let target = Site::new();
+    let origin = source.serialized();
+    let cors = format!("Access-Control-Allow-Origin: {origin}\r\n");
+    target.respond(Some("GET"), "/range", 206, &cors, b"part");
+    target.respond(Some("OPTIONS"), "/range", 403, &cors, b"denied");
+    target.respond(
+        Some("OPTIONS"),
+        "/granted",
+        204,
+        &format!("{cors}Access-Control-Allow-Headers: range\r\n"),
+        b"",
+    );
+    target.respond(Some("GET"), "/granted", 206, &cors, b"part");
+
+    let cancel = AtomicBool::new(false);
+    let trust = trust::Store::unconfigured();
+    let pool = Pool::new(&cancel, &trust);
+    let policies = policy(&source.origin, "connect-src *");
+    let fetch = |path, headers: &[(&str, &str)]| {
+        pool.fetch_script_request(
+            &target.url(path),
+            &req(ScriptMethod::Get, headers, b""),
+            4096,
+            &source.origin,
+            ScriptCredentials::Omit,
+            &policies,
+            &allow,
+        )
+    };
+
+    let safe = ["bytes=0-", "bytes=0002-2", "bytes=18446744073709551616-18446744073709551617"];
+    for value in safe {
+        assert_eq!(fetch("/range", &[("Range", value)]).unwrap().body, b"part");
+    }
+
+    let oversized = format!("bytes={}-", "0".repeat(122));
+    let unsafe_values = [
+        "bytes=-5",
+        "bytes=5-4",
+        "bytes=0-5,8-10",
+        "bytes= 0-5",
+        "Bytes=0-5",
+        "bytes=18446744073709551617-18446744073709551616",
+        oversized.as_str(),
+    ];
+    for value in unsafe_values {
+        assert!(fetch("/range", &[("Range", value)]).unwrap_err().contains("preflight"));
+    }
+    assert!(fetch("/range", &[("Range", "bytes=0-5"), ("range", "bytes=8-10")])
+        .unwrap_err()
+        .contains("preflight"));
+    assert_eq!(fetch("/granted", &[("Range", "bytes=-5")]).unwrap().body, b"part");
+
+    let seen = target.seen.lock().unwrap();
+    assert_eq!(seen.len(), safe.len() + unsafe_values.len() + 3);
+    for ((head, _), value) in seen.iter().zip(safe) {
+        assert!(head.starts_with("GET /range "));
+        assert_eq!(field(head, "Range"), Some(value));
+    }
+    for (head, body) in &seen[safe.len()..seen.len() - 1] {
+        assert!(head.starts_with("OPTIONS "));
+        assert_eq!(field(head, "Access-Control-Request-Headers"), Some("range"));
+        assert_eq!(field(head, "Range"), None);
+        assert!(body.is_empty());
+    }
+    let (last, _) = seen.last().unwrap();
+    assert!(last.starts_with("GET /granted "));
+    assert_eq!(field(last, "Range"), Some("bytes=-5"));
+}
+
+#[test]
 fn script_request_cors_denial_does_not_send_preflighted_request() {
     let a = Site::new();
     let b = Site::new();
