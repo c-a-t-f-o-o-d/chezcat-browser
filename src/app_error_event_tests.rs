@@ -819,3 +819,51 @@ if(!doomedBuffer.detached)fail('doomed transfer skipped detachment');
 </script></body></html>"#;
     assert_window_event_report(body, "Transferred ports delivered");
 }
+
+
+#[test]
+fn structured_clone_transfers_message_ports_and_mixed_graphs() {
+    let body = r#"<html><head><title>waiting</title></head><body><script>
+var pair=new MessageChannel(), trace='', jobs=0, afterMicro=false;
+function fail(message){document.title='Failed: '+message;throw message;}
+function refuse(operation){try{operation();}catch(error){if(error.name==='DataCloneError')return;fail(error.name);}
+fail('missing DataCloneError');}
+function done(){jobs++;if(jobs===2)document.title='Synchronous ports transferred';}
+function stale(){fail('old wrapper received a task');}
+var old=pair.port2, fixed=new ArrayBuffer(4), view=new Uint8Array(fixed);
+view[1]=73;
+old.onmessage=stale;
+pair.port1.postMessage('first');
+var sent={port:old, alias:old, view:view, association:new Map([[old,view]])};
+refuse(function(){structuredClone(sent);});
+refuse(function(){history.replaceState(sent,'');});
+refuse(function(){structuredClone(sent,{transfer:[old,old,fixed]});});
+if(fixed.detached)fail('duplicate list detached sender');
+var result=structuredClone(sent,{transfer:[old,fixed]});
+var fresh=result.port;
+if(!fixed.detached||fresh===old||fresh!==result.alias||fresh.onmessage!==null||
+   !(fresh instanceof MessagePort)||result.association.get(fresh)!==result.view||
+   result.view[1]!==73)fail('mixed clone identity');
+old.start();
+old.close();
+old.postMessage('stale');
+pair.port1.postMessage('second');
+fresh.addEventListener('message',function(e){
+ if(!afterMicro||e.target!==fresh)fail('FIFO activation order');
+ trace+=e.data+';';
+ if(trace==='first;second;')done();
+});
+Promise.resolve().then(function(){afterMicro=true;fresh.start();});
+
+var reentrant=new MessageChannel(), previous=reentrant.port2, moved;
+var sibling=new ArrayBuffer(4);
+reentrant.port1.postMessage('waiting');
+refuse(function(){structuredClone({get winner(){
+ moved=structuredClone(previous,{transfer:[previous]});
+ return true;
+}},{transfer:[sibling,previous]});});
+if(!sibling.detached||moved===previous||!(moved instanceof MessagePort))fail('ordered reentry');
+moved.onmessage=function(e){if(e.data!=='waiting')fail('root port delivery');done();};
+</script></body></html>"#;
+    assert_window_event_report(body, "Synchronous ports transferred");
+}

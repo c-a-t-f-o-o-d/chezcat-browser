@@ -194,3 +194,65 @@ fn browser_message_transferred_port_refusal_retains_only_wrapper_identity() {
         "if(!pending.detached)throw 'buffer sender was restored';pair.port1.postMessage('discarded');carrier.port1.postMessage('recovered');");
     assert_eq!(page.state.message_channels.queue.len(), 1);
 }
+
+
+#[test]
+fn structured_clone_discards_unpublished_port_after_later_transfer_fails() {
+    let (mut doc, mut forms, mut page) = page(
+        "var pair=new MessageChannel(), detached=new ArrayBuffer(4);detached.transfer();",
+    );
+    let baseline = page.state.retained;
+    execute(&mut page, &mut doc, &mut forms, "pair.port1.postMessage('pending');");
+    assert_eq!(page.state.message_channels.queue.len(), 1);
+
+    execute(&mut page, &mut doc, &mut forms, r#"
+var caught=false;
+try { structuredClone(pair.port2,{transfer:[pair.port2,detached]}); }
+catch (error) { if(error.name!=='DataCloneError')throw error; caught=true; }
+if(!caught)throw 'missing later transfer refusal';
+pair.port1.postMessage('discarded');
+"#);
+    let channels = &page.state.message_channels;
+    assert_eq!(channels.queue.capacity(), 0);
+    assert_eq!(channels.replacement_wrappers.len(), 1);
+    assert!(channels.port(channels.replacement_wrappers[0]).detached);
+    assert_eq!(page.state.retained, baseline + channels.replacement_wrappers.capacity() * size_of::<Endpoint>());
+
+    execute(&mut page, &mut doc, &mut forms, r#"
+var recovery=new MessageChannel(), recovered=structuredClone(recovery.port2,{transfer:[recovery.port2]});
+recovered.onmessage=function(e){document.title=e.data;};
+recovery.port1.postMessage('synchronous clone recovered');
+"#);
+    poll(&mut page, &mut doc, &mut forms);
+    assert_eq!(doc.title, "synchronous clone recovered");
+}
+
+
+#[test]
+fn structured_clone_retires_unreachable_ports_and_preserves_exposed_ports() {
+    let (mut doc, mut forms, mut page) = page(
+        "var kept=new MessageChannel(), discarded=new MessageChannel(), unused=new MessageChannel();",
+    );
+    execute(&mut page, &mut doc, &mut forms, r#"
+kept.port1.postMessage('kept');
+discarded.port1.postMessage('unreachable');
+unused.port1.postMessage('not returned');
+var cloned=structuredClone(new Map([[1,kept.port2]]),{transfer:[discarded.port2,kept.port2]});
+if(structuredClone(9,{transfer:[unused.port2]})!==9)throw 'primitive result';
+discarded.port1.postMessage('discarded');
+unused.port1.postMessage('discarded');
+var receiver=cloned.get(1);
+receiver.onmessage=function(e){document.title=e.data;};
+"#);
+    let channels = &page.state.message_channels;
+    assert_eq!(channels.queue.len(), 1);
+    assert_eq!(channels.ready, Some(0));
+    assert_eq!(channels.replacement_wrappers.len(), 3);
+    assert!(channels.port(channels.replacement_wrappers[0]).detached);
+    assert!(!channels.port(channels.replacement_wrappers[1]).detached);
+    assert!(channels.port(channels.replacement_wrappers[2]).detached);
+
+    poll(&mut page, &mut doc, &mut forms);
+    assert_eq!(doc.title, "kept");
+    assert!(page.next_timer_deadline().is_none());
+}
