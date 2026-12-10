@@ -251,14 +251,15 @@ fn fetch(
         .with_cookie_session(cookies, Some(origin.clone()))
         .with_network_trace(job.network.clone())
         .with_resource_filter(&filter);
-    let response = pool.fetch_stylesheet(
+    let fetched = pool.fetch_stylesheet(
         url,
         job.request.limits.sheet_bytes,
         origin,
         crate::http::FetchMode::Normal,
         job.request.same_origin_only,
         &filter,
-    ).map_err(|failure| failure.message)?.response;
+    ).map_err(|failure| failure.message)?;
+    let response = fetched.response;
     let content_type = response.header("content-type").unwrap_or("").to_owned();
     events.extend(response.events);
     if !(200..300).contains(&response.status) {
@@ -269,6 +270,15 @@ fn fetch(
     }
     if loader::media_type(&content_type) != "text/css" {
         return Err("Dynamic external stylesheets require a text/css Content-Type.".into());
+    }
+    if let Some(metadata) = &job.request.integrity {
+        crate::subresource_integrity::verify(metadata, !fetched.cross_origin, &response.body, &|| {
+            if job.cancel.load(Ordering::Relaxed) {
+                Err("Stylesheet loading canceled.".into())
+            } else {
+                Ok(())
+            }
+        })?;
     }
     events.push(format!(
         "DYNAMIC STYLESHEET node {}: received {} encoded bytes from {}",
@@ -578,11 +588,30 @@ document.head.appendChild(sheet);
                                 let _=held.1.wait_timeout_while(held.0.lock().unwrap(),Duration::from_secs(8),|open|!*open).unwrap();
                                 mime="image/x-portable-pixmap";"P6\n1 1\n255\n\x64\0\0".to_owned()
                             }
+                            "/integrity-style.css" => { mime="text/css"; "#target{width:137px}".to_owned() }
+                            "/integrity-recovery" => r#"<title>Waiting</title><div id=target>Content</div><script>
+var link = document.createElement('link'), errors = 0, loads = 0;
+link.rel = 'stylesheet';
+link.href = '/integrity-style.css';
+link.integrity = 'sha256-wrong';
+link.onerror = function() {
+    errors++;
+    if (errors !== 1 || loads) throw 'wrong stylesheet generation';
+    link.integrity = 'sha256-nKaPGM82p6/kuikFzn96JE8H4kt1VAaQoNZP9qq0q/I=';
+};
+link.onload = function() {
+    loads++;
+    if (loads !== 1 || errors !== 1) throw 'wrong recovered stylesheet generation';
+    document.title = 'Verified stylesheet';
+};
+document.head.appendChild(link);
+</script>"#.to_owned(),
                             "/blocked" | "/cross" | "/mime" | "/redirect" | "/integrity" => {
                                 let href = match path.as_str() {
                                     "/cross" => format!("http://localhost:{}/forbidden.css", address.port()),
                                     "/mime" => "/bad.css".to_owned(),
                                     "/redirect" => "/redirect.css".to_owned(),
+                                    "/integrity" => "/integrity-style.css".to_owned(),
                                     _ => "/forbidden.css".to_owned(),
                                 };
                                 if path == "/blocked" {
@@ -854,6 +883,18 @@ document.head.appendChild(sheet);
                 .iter()
                 .any(|path| path == "/forbidden.css"));
         }
+    }
+
+    #[test]
+    fn dynamic_stylesheet_integrity_failure_recovers_with_a_fresh_verified_generation() {
+        let site = Site::new();
+        let mut app = open(&site, "/integrity-recovery");
+        wait(&mut app, |app| !app.is_loading());
+        assert_eq!(app.document.title, "Verified stylesheet", "{:?}", app.events);
+        assert_eq!(app.styles.len(), 1);
+        assert_eq!(app.styles.values().next().unwrap(), "#target{width:137px}");
+        assert_eq!(app.style_bases.len(), 1);
+        assert_eq!(site.requests.lock().unwrap().iter().filter(|path| *path == "/integrity-style.css").count(), 2);
     }
 
     #[test]
