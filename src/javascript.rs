@@ -991,7 +991,7 @@ pub(crate) const ELEMENT_STYLE_SET: &str = "\0HTMLElement.set.style";
 
 /// One callback from a host-owned synchronous event propagation plan. The host
 /// never receives interpreter access; the runtime keeps the current job/realm.
-pub struct EventCallback {pub callback:Value,pub target:u32,pub event:u32}
+pub struct EventCallback {pub callback:Value,pub target:u32,pub event:u32,pub property:bool}
 
 pub(crate) enum NativePromiseFailure {
     Dom(&'static str, &'static str),
@@ -1249,6 +1249,7 @@ pub trait Host {
     /// Only a genuine, already-created child context may expose these handles.
     /// The default grants no Window capability to an arbitrary native handle.
     fn window_context(&self, _window: u32) -> Option<WindowContext> { None }
+    fn child_window_document_active(&self, _window: u32) -> bool { false }
     fn validate_window_access(&self, _caller: Option<u32>, _target: u32) -> Result<(), String> {
         Err("Foreign Window access is not authorized by this host.".into())
     }
@@ -10633,6 +10634,9 @@ impl Runtime {
                     Err(_) if reported_error.is_some() => return self.check_execution_time(),
                     Err(error) => return Err(Fault::new(error)),
                 };
+                if callback.property && !self.event_handler_can_run(&callback.callback, host) {
+                    continue;
+                }
                 let main_listener = self.event_listener_in_main_window(&callback.callback);
                 // This is nested within the author's current job and realm.
                 let result = match host.legacy_window_error_handler(token) {

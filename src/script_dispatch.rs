@@ -509,7 +509,7 @@ impl Bridge<'_> {
                 self.state.synthetic_dispatches[token].property=property;
                 let event=&mut self.state.created_events[event_id];
                 event.passive=options.passive;
-                return Ok(Some(crate::javascript::EventCallback {callback,target,event:event.handle}));
+                return Ok(Some(crate::javascript::EventCallback {callback,target,event:event.handle,property}));
             }
             let frame=&mut self.state.synthetic_dispatches[token];
             let event=&mut self.state.created_events[event_id];

@@ -2653,6 +2653,9 @@ impl Page {
                     break;
                 }
             };
+            if callback.property && !self.runtime.event_handler_can_run(&callback.callback, &bridge) {
+                continue;
+            }
             if let Some(value) = payload.take() {
                 self.runtime.pin_exported_value(&value);
             }
@@ -2979,18 +2982,18 @@ impl Page {
                         complete=false;break;
                     }
                 }
-                if let Some(active) = &mut self.state.event {
+                let mut bridge = Bridge { doc, forms, state: &mut self.state };
+                if property && !self.runtime.event_handler_can_run(&callback, &bridge) {
+                    continue;
+                }
+                if let Some(active) = &mut bridge.state.event {
                     active.passive = options.passive;
                 }
                 let result = self.runtime.invoke_event_listener(
                     callback,
                     &[Value::Host(handle)],
                     Value::Host(current),
-                    &mut Bridge {
-                        doc,
-                        forms,
-                        state: &mut self.state,
-                    },
+                    &mut bridge,
                 );
                 match result {
                     Ok(Value::Bool(false)) if property && cancelable => {
@@ -4778,6 +4781,9 @@ impl Host for Bridge<'_> {
 
     fn window_context(&self, window: u32) -> Option<crate::javascript::WindowContext> {
         self.frame_context(window)
+    }
+    fn child_window_document_active(&self, window: u32) -> bool {
+        self.child_frame_document_active(window)
     }
 
     fn validate_window_access(&self, caller: Option<u32>, target: u32) -> Result<(), String> {

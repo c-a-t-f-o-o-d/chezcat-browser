@@ -258,6 +258,12 @@ impl Bridge<'_> {
         })
     }
 
+    pub(super) fn child_frame_document_active(&self, handle: u32) -> bool {
+        frame_handle(handle).filter(|(_, offset)| *offset == 0)
+            .and_then(|(index, _)| self.state.blank_frames.get(index))
+            .is_some_and(|frame| frame.connected)
+    }
+
     pub(super) fn window_relationship_access(&self, target: u32) -> Result<(), String> {
         let caller = self.state.navigation_incumbent.unwrap_or(WINDOW);
         if caller == WINDOW && target == WINDOW { return Ok(()); }
