@@ -12,6 +12,9 @@ const ARENA: u32 = PORT_BASE - CHANNEL_BASE;
 #[derive(Default)]
 pub(super) struct State {
     channels: Vec<[Port; 2]>,
+    // Original wrappers occupy the low end of the arena. Replacement wrappers
+    // grow down from the high end. Both share the original arena allowance.
+    replacement_wrappers: Vec<Endpoint>,
     queue: VecDeque<Message>,
     // First started, attached destination in logical deque order. Every queue
     // or port-state mutation maintains this cache; deadline polling never scans.
@@ -22,12 +25,37 @@ pub(super) struct State {
 struct Port {
     started: bool,
     detached: bool,
+    wrapper: Option<u32>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Endpoint {
+    channel: usize,
+    side: usize,
+}
+
+impl Endpoint {
+    fn peer(self) -> Self {
+        Self { channel: self.channel, side: 1 - self.side }
+    }
+
+    fn original_wrapper(self) -> u32 {
+        PORT_BASE + (self.channel * 2 + self.side) as u32
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MessageTarget {
+    Window,
+    Port(Endpoint),
 }
 
 struct Message {
-    target: u32,
+    // A queued task belongs to a stable endpoint, independent of its wrapper.
+    target: MessageTarget,
     queued: Instant,
     data: MessageData,
+    ports: Vec<u32>,
     window: Option<Box<[WindowMessage; 1]>>,
     // Owned payload only; inline records are paid by deque capacity.
     bytes: usize,
@@ -35,6 +63,7 @@ struct Message {
 
 enum MessageData {
     Primitive(Value),
+    Port(usize),
     Graph(std::sync::Arc<crate::session_history::StateGraph>),
 }
 
@@ -44,7 +73,9 @@ struct WindowMessage {
 }
 
 impl State {
-    pub(super) fn port_count(&self) -> usize { self.channels.len() * 2 }
+    pub(super) fn port_count(&self) -> usize {
+        self.channels.len() * 2 + self.replacement_wrappers.len()
+    }
 
     #[cfg(test)]
     pub(super) fn registry_storage(&self)->(usize,usize,usize) {
@@ -56,43 +87,70 @@ impl State {
             .map(|index| index as usize).filter(|&index| index < self.channels.len())
     }
 
-    fn port_index(&self, port: u32) -> Option<(usize, usize)> {
-        let index = port.checked_sub(PORT_BASE).filter(|&index| index < ARENA)? as usize;
-        (index / 2 < self.channels.len()).then_some((index / 2, index % 2))
+    fn wrapper_endpoint(&self, wrapper: u32) -> Option<Endpoint> {
+        let index = wrapper.checked_sub(PORT_BASE).filter(|&index| index < ARENA)? as usize;
+        if index / 2 < self.channels.len() {
+            return Some(Endpoint { channel: index / 2, side: index % 2 });
+        }
+        self.replacement_wrappers.get(ARENA as usize - 1 - index).copied()
     }
 
-    fn port_ready(&self, handle: u32) -> bool {
-        self.port_index(handle).is_some_and(|(index, endpoint)| {
-            let port = &self.channels[index][endpoint];
-            port.started && !port.detached
-        })
+    fn port(&self, endpoint: Endpoint) -> &Port {
+        &self.channels[endpoint.channel][endpoint.side]
     }
 
-    fn message_ready(&self, target: u32) -> bool {
-        target == WINDOW || self.port_ready(target)
+    fn port_mut(&mut self, endpoint: Endpoint) -> &mut Port {
+        &mut self.channels[endpoint.channel][endpoint.side]
+    }
+
+    fn current_wrapper(&self, endpoint: Endpoint) -> u32 {
+        self.port(endpoint).wrapper.unwrap_or_else(|| endpoint.original_wrapper())
+    }
+
+    fn current_endpoint(&self, wrapper: u32) -> Option<Endpoint> {
+        self.wrapper_endpoint(wrapper).filter(|endpoint| self.current_wrapper(*endpoint) == wrapper)
+    }
+
+    fn message_ready(&self, target: MessageTarget) -> bool {
+        match target {
+            MessageTarget::Window => true,
+            MessageTarget::Port(endpoint) => {
+                let port = self.port(endpoint);
+                port.started && !port.detached
+            }
+        }
+    }
+
+    fn delivery_wrapper(&self, target: MessageTarget) -> u32 {
+        match target {
+            MessageTarget::Window => WINDOW,
+            MessageTarget::Port(endpoint) => self.current_wrapper(endpoint),
+        }
     }
 
     pub(super) fn next_deadline(&self) -> Option<Instant> {
         self.ready.and_then(|index|self.queue.get(index)).map(|message|message.queued)
     }
 
-    pub(super) fn clear(&mut self) -> usize {
-        let bytes=self.queue.iter().map(|message|message.bytes).sum::<usize>()+self.queue.capacity()*size_of::<Message>();
-        self.queue=VecDeque::new();self.ready=None;bytes
+    fn retire_wrappers(&mut self, wrappers: &[u32]) {
+        for &wrapper in wrappers {
+            if let Some(endpoint) = self.current_endpoint(wrapper) {
+                self.port_mut(endpoint).detached = true;
+            }
+        }
     }
 
-    fn close(&mut self, handle: u32, index: usize, endpoint: usize) -> usize {
-        self.channels[index][endpoint].detached = true;
-        let mut released = 0;
-        self.queue.retain(|message| {
-            if message.target != handle { return true; }
+    pub(super) fn clear(&mut self) -> usize {
+        let mut queue = std::mem::take(&mut self.queue);
+        let mut released = queue.capacity() * size_of::<Message>();
+        for message in queue.drain(..) {
+            self.retire_wrappers(&message.ports);
             released += message.bytes;
-            false
-        });
-        self.ready=self.queue.iter().position(|message|self.message_ready(message.target));
-        if self.queue.is_empty(){released+=self.queue.capacity()*size_of::<Message>();self.queue=VecDeque::new();}
+        }
+        self.ready = None;
         released
     }
+
 }
 
 impl Page {
@@ -129,6 +187,7 @@ impl Page {
         let message=self.state.message_channels.queue.remove(index).unwrap();
         self.state.message_channels.ready=ready;
         let before = self.state.errors;
+        let mut ports_observed = false;
         let result = (|| {
             let mut bridge = Bridge { doc, forms, state: &mut self.state };
             let sender = if let Some([window]) = message.window.as_deref() {
@@ -137,14 +196,21 @@ impl Page {
             } else { None };
             let data = match &message.data {
                 MessageData::Primitive(value) => crate::javascript::QueuedMessageData::Primitive(value),
+                MessageData::Port(index) => crate::javascript::QueuedMessageData::Port(*index),
                 MessageData::Graph(graph) => crate::javascript::QueuedMessageData::Graph(graph),
             };
-            self.runtime.invoke_queued_message(data, &mut bridge, |bridge, event, value| {
-                bridge.begin_message_delivery(message.target, event, value, sender)
-            })
+            self.runtime.invoke_queued_message_with_ports(
+                data, &message.ports, &mut bridge, &mut ports_observed, |bridge, event, value, ports| {
+                    let target = bridge.state.message_channels.delivery_wrapper(message.target);
+                    bridge.begin_message_delivery(target, event, value, sender, ports)
+                },
+            )
         })();
         let label = if message.window.is_some() { "Window message" } else { "MessagePort message" };
         let payload=message.bytes;
+        if !ports_observed && !message.ports.is_empty() {
+            Bridge { doc, forms, state: &mut self.state }.discard_message_ports(&message.ports);
+        }
         drop(message);
         self.state.retained-=payload;
         if let Err(error) = result { self.state.error(label, &error); }
@@ -159,7 +225,7 @@ impl Page {
 
 impl Bridge<'_> {
     pub(super) fn message_port_owner(&self, object: u32) -> Option<u32> {
-        self.state.message_channels.port_index(object).map(|_| WINDOW)
+        self.state.message_channels.wrapper_endpoint(object).map(|_| WINDOW)
     }
 
     pub(super) fn message_instance(&self, object: u32) -> Option<&'static str> {
@@ -225,12 +291,15 @@ impl Bridge<'_> {
                 Ok(Value::Undefined)
             }
             CLOSE => {
-                let len=self.state.message_channels.queue.len();
-                self.state.work(len.saturating_mul(2).saturating_add(1))?;
-                self.state.copies(len.saturating_mul(size_of::<Message>()))?;
-                let (index, endpoint) = self.state.message_channels.port_index(object).unwrap();
-                let released = self.state.message_channels.close(object, index, endpoint);
-                self.state.retained -= released;
+                if let Some(endpoint) = self.state.message_channels.current_endpoint(object) {
+                    if !self.state.message_channels.port(endpoint).detached {
+                        let len = self.state.message_channels.queue.len();
+                        self.state.work(len.saturating_mul(2).saturating_add(1))?;
+                        self.state.copies(len.saturating_mul(size_of::<Message>()))?;
+                        self.state.message_channels.port_mut(endpoint).detached = true;
+                        self.retire_detached_port_tasks(true)?;
+                    }
+                }
                 Ok(Value::Undefined)
             }
             MESSAGE => Ok(self.handler(object, "onmessage")?.unwrap_or(Value::Null)),
@@ -259,7 +328,7 @@ impl Bridge<'_> {
         }
         let channels = &self.state.message_channels;
         let count = channels.port_count();
-        if self.event_target_count_refused(2) || count >= ARENA as usize {
+        if self.event_target_count_refused(2) || count > ARENA as usize - 2 {
             return Err("MessagePort target limit reached.".into());
         }
         let available=self.state.retained_limit.saturating_sub(self.state.retained);
@@ -268,34 +337,97 @@ impl Bridge<'_> {
             self.state.copies(self.state.message_channels.channels.len()*size_of::<[Port;2]>())?;
             channels.append(&mut self.state.message_channels.channels);self.state.message_channels.channels=channels;
         }
+        let index = self.state.message_channels.channels.len();
         self.state.message_channels.channels.push([Port::default(),Port::default()]);
         self.state.retained+=added;
-        Ok(Value::Host(CHANNEL_BASE + (count / 2) as u32))
+        Ok(Value::Host(CHANNEL_BASE + index as u32))
     }
 
     fn prepare_message_start(&mut self,handle:u32)->Result<Option<usize>,String> {
-        let (index,endpoint)=self.state.message_channels.port_index(handle).unwrap();
-        let port=&self.state.message_channels.channels[index][endpoint];
-        let ready=self.state.message_channels.ready;
-        if port.started||port.detached{return Ok(ready);}
+        let channels = &self.state.message_channels;
+        let ready = channels.ready;
+        let Some(endpoint) = channels.current_endpoint(handle) else { return Ok(ready); };
+        let port = channels.port(endpoint);
+        if port.started || port.detached { return Ok(ready); }
         let end=ready.unwrap_or(self.state.message_channels.queue.len());
+        let target = MessageTarget::Port(endpoint);
         for index in 0..end {
             self.state.work(1)?;
-            if self.state.message_channels.queue[index].target==handle{return Ok(Some(index));}
+            if self.state.message_channels.queue[index].target==target{return Ok(Some(index));}
         }
         Ok(ready)
     }
 
     fn commit_message_start(&mut self,handle:u32,ready:Option<usize>) {
-        let (index,endpoint)=self.state.message_channels.port_index(handle).unwrap();
-        self.state.message_channels.channels[index][endpoint].started=true;
-        self.state.message_channels.ready=ready;
+        let channels = &mut self.state.message_channels;
+        if let Some(endpoint) = channels.current_endpoint(handle) {
+            channels.port_mut(endpoint).started = true;
+            channels.ready = ready;
+        }
+    }
+
+    pub(super) fn entangled_message_port(&self, wrapper: u32) -> Option<u32> {
+        let channels = &self.state.message_channels;
+        let source = channels.current_endpoint(wrapper)?;
+        let target = source.peer();
+        (!channels.port(source).detached && !channels.port(target).detached)
+            .then(|| channels.current_wrapper(target))
+    }
+
+    pub(super) fn transfer_message_port(&mut self, wrapper: u32) -> Result<Option<u32>, String> {
+        let channels = &self.state.message_channels;
+        let Some(endpoint) = channels.current_endpoint(wrapper) else { return Ok(None); };
+        if channels.port(endpoint).detached {
+            return Ok(None);
+        }
+        if self.state.retiring || !self.state.enabled || !self.doc.scripting_enabled {
+            return Err("MessagePort transfer requires an active scripting document.".into());
+        }
+        if self.event_target_count_refused(1) || channels.port_count() >= ARENA as usize {
+            return Err("MessagePort target limit reached.".into());
+        }
+
+        let available = self.state.retained_limit.saturating_sub(self.state.retained);
+        let (replacement, added) = retained_storage::grow(&channels.replacement_wrappers, 1, available)?;
+        if replacement.is_some() {
+            self.state.copies(channels.replacement_wrappers.len() * size_of::<Endpoint>())?;
+        }
+        let target = MessageTarget::Port(endpoint);
+        let mut ready = self.state.message_channels.ready;
+        if let Some(index) = ready.filter(|&index| self.state.message_channels.queue[index].target == target) {
+            ready = None;
+            for index in index + 1..self.state.message_channels.queue.len() {
+                self.state.work(1)?;
+                let channels = &self.state.message_channels;
+                let candidate = channels.queue[index].target;
+                if candidate != target && channels.message_ready(candidate) {
+                    ready = Some(index);
+                    break;
+                }
+            }
+        }
+        let channels = &mut self.state.message_channels;
+        if let Some(mut wrappers) = replacement {
+            wrappers.append(&mut channels.replacement_wrappers);
+            channels.replacement_wrappers = wrappers;
+        }
+        let fresh = PORT_BASE + ARENA - 1 - channels.replacement_wrappers.len() as u32;
+        channels.replacement_wrappers.push(endpoint);
+        let port = channels.port_mut(endpoint);
+        port.wrapper = Some(fresh);
+        port.started = false;
+        channels.ready = ready;
+        self.state.retained += added;
+        Ok(Some(fresh))
     }
 
     pub(super) fn message_port_allowance(&self, handle: u32) -> Result<usize, String> {
-        let (index, _) = self.state.message_channels.port_index(handle)
+        let channels = &self.state.message_channels;
+        let endpoint = channels.wrapper_endpoint(handle)
             .ok_or("Message posting requires a genuine MessagePort.")?;
-        if self.state.message_channels.channels[index].iter().any(|port| port.detached) {
+        if channels.current_wrapper(endpoint) != handle
+            || channels.port(endpoint).detached || channels.port(endpoint.peer()).detached
+        {
             // A closed channel still serializes data without retaining it.
             return Ok(usize::MAX);
         }
@@ -303,15 +435,74 @@ impl Bridge<'_> {
     }
 
     pub(super) fn post_message(&mut self, handle: u32, data: MessageSnapshot<'_>) -> Result<(), String> {
+        if self.state.message_channels.wrapper_endpoint(handle).is_none() {
+            return Err("Message posting requires a genuine MessagePort.".into());
+        }
+        self.post_message_to_endpoint(self.entangled_message_port(handle), data, &mut Vec::new())
+    }
+
+    pub(super) fn post_message_to_endpoint(
+        &mut self, target: Option<u32>, data: MessageSnapshot<'_>, ports: &mut Vec<u32>,
+    ) -> Result<(), String> {
         self.state.work(1)?;
-        let (index, endpoint) = self.state.message_channels.port_index(handle)
-            .ok_or("Message posting requires a genuine MessagePort.")?;
         let channels = &self.state.message_channels;
-        if self.state.retiring || channels.channels[index].iter().any(|port| port.detached) {
+        let Some(target) = target.and_then(|wrapper| channels.wrapper_endpoint(wrapper)) else {
+            return Ok(());
+        };
+        if self.state.retiring || channels.port(target).detached {
             return Ok(());
         }
-        let target = PORT_BASE + (index * 2 + (1 - endpoint)) as u32;
-        self.enqueue_message(target, data, None)
+        self.enqueue_message(MessageTarget::Port(target), data, None, ports)
+    }
+
+    pub(super) fn discard_message_ports(&mut self, wrappers: &[u32]) {
+        if !wrappers.is_empty() {
+            self.state.message_channels.retire_wrappers(wrappers);
+            if let Err(error) = self.retire_detached_port_tasks(false) {
+                self.state.error("MessagePort retirement", &error);
+            }
+        }
+    }
+
+    fn retire_detached_port_tasks(&mut self, mut precharged: bool) -> Result<(), String> {
+        loop {
+            let len = self.state.message_channels.queue.len();
+            if !precharged {
+                let allowance = self.state.work(len.saturating_mul(2)).and_then(|()| {
+                    self.state.copies(len.saturating_mul(size_of::<Message>()))
+                });
+                if let Err(error) = allowance {
+                    // Refusal still retires owned storage. Clearing every pending
+                    // task is the existing fatal queue recovery path.
+                    self.state.retained -= self.state.message_channels.clear();
+                    return Err(error);
+                }
+            }
+            precharged = false;
+            let channels = &mut self.state.message_channels;
+            let mut queue = std::mem::take(&mut channels.queue);
+            let mut more_ports = false;
+            queue.retain(|message| {
+                let detached = matches!(message.target, MessageTarget::Port(endpoint)
+                    if channels.port(endpoint).detached);
+                if detached {
+                    self.state.retained -= message.bytes;
+                    more_ports |= !message.ports.is_empty();
+                    channels.retire_wrappers(&message.ports);
+                }
+                !detached
+            });
+            if queue.is_empty() {
+                self.state.retained -= queue.capacity() * size_of::<Message>();
+                channels.ready = None;
+                return Ok(());
+            }
+            channels.queue = queue;
+            if !more_ports {
+                channels.ready = channels.queue.iter().position(|task| channels.message_ready(task.target));
+                return Ok(());
+            }
+        }
     }
 
     fn window_message_location(&self) -> Result<&LocationView, String> {
@@ -328,7 +519,9 @@ impl Bridge<'_> {
             .saturating_sub(size_of::<WindowMessage>() + view.origin.len()))
     }
 
-    pub(super) fn post_main_window_message(&mut self, data: MessageSnapshot<'_>, target: Option<&crate::url::HttpUrl>) -> Result<(), String> {
+    pub(super) fn post_main_window_message_with_ports(
+        &mut self, data: MessageSnapshot<'_>, target: Option<&crate::url::HttpUrl>, ports: &mut Vec<u32>,
+    ) -> Result<(), String> {
         let origin_bytes = self.window_message_location()?.origin.len();
         let work = origin_bytes + target.map_or(0, |url| url.host.len());
         self.state.work(work)?;
@@ -347,10 +540,13 @@ impl Bridge<'_> {
         });
         let window = record.into_boxed_slice().try_into()
             .map_err(|_| "Window message metadata has an invalid length.")?;
-        self.enqueue_message(WINDOW, data, Some(window))
+        self.enqueue_message(MessageTarget::Window, data, Some(window), ports)
     }
 
-    fn enqueue_message(&mut self, target: u32, data: MessageSnapshot<'_>, window: Option<Box<[WindowMessage; 1]>>) -> Result<(), String> {
+    fn enqueue_message(
+        &mut self, target: MessageTarget, data: MessageSnapshot<'_>, window: Option<Box<[WindowMessage; 1]>>,
+        ports: &mut Vec<u32>,
+    ) -> Result<(), String> {
         #[cfg(test)]
         if self.state.limits.test_entry_arenas&&self.state.message_channels.queue.len()>=self.state.limits.host.timers{return Err("Queued message limit reached.".into());}
         let payload = match &data {
@@ -359,11 +555,13 @@ impl Bridge<'_> {
                 if bytes > self.state.limits.host.string_bytes { return Err("Message payload exceeds the host string bound.".into()); }
                 bytes
             }
+            MessageSnapshot::Port(_) => 0,
             MessageSnapshot::Graph(graph) => graph.payload_bytes(),
         };
         let metadata = window.as_deref().map_or(0, |[record]| size_of::<WindowMessage>() + record.source_origin.capacity());
+        let port_bytes = ports.capacity().saturating_mul(size_of::<u32>());
         let budget = self.state.retained_limit.saturating_sub(self.state.retained);
-        if payload.saturating_add(metadata) > budget { return Err("Message payload exceeds retained allowance.".into()); }
+        if payload.saturating_add(metadata).saturating_add(port_bytes) > budget { return Err("Message payload exceeds retained allowance.".into()); }
         self.state.copies(metadata)?;
         let (data, data_bytes) = match data {
             MessageSnapshot::Primitive(value) => {
@@ -372,9 +570,10 @@ impl Bridge<'_> {
                 let bytes = retained_storage::value_bytes(&value);
                 (MessageData::Primitive(value), bytes)
             }
+            MessageSnapshot::Port(index) => (MessageData::Port(index), 0),
             MessageSnapshot::Graph(graph) => (MessageData::Graph(graph), payload),
         };
-        let bytes=data_bytes.checked_add(metadata).ok_or("Message payload size overflow.")?;
+        let bytes=data_bytes.checked_add(metadata).and_then(|bytes| bytes.checked_add(port_bytes)).ok_or("Message payload size overflow.")?;
         let available=budget.checked_sub(bytes).ok_or("Message payload exceeds retained allowance.")?;
         let before=self.state.message_channels.queue.capacity();
         let mut replacement=None;
@@ -393,7 +592,7 @@ impl Bridge<'_> {
         if let Some(mut next)=replacement {next.append(&mut self.state.message_channels.queue);self.state.message_channels.queue=next;}
         let queued=self.state.message_channels.queue.len();
         if self.state.message_channels.ready.is_none()&&self.state.message_channels.message_ready(target){self.state.message_channels.ready=Some(queued);}
-        self.state.message_channels.queue.push_back(Message{target,queued:Instant::now(),data,window,bytes});
+        self.state.message_channels.queue.push_back(Message{target,queued:Instant::now(),data,ports:std::mem::take(ports),window,bytes});
         self.state.retained+=bytes+added;
         Ok(())
     }
@@ -405,8 +604,10 @@ impl Bridge<'_> {
         Ok(window.target_accepts_source && window.source_origin == view.origin)
     }
 
-    fn begin_message_delivery(&mut self, target: u32, event: &'static str, value: &Value, sender: Option<(&str, u32)>) -> Result<usize, String> {
-        let event = self.construct_message_event(event, value, sender)?;
+    fn begin_message_delivery(
+        &mut self, target: u32, event: &'static str, value: &Value, sender: Option<(&str, u32)>, ports: Option<usize>,
+    ) -> Result<usize, String> {
+        let event = self.construct_message_event(event, value, sender, ports)?;
         let token = match self.begin_synthetic_dispatch(target, &[Value::Host(event)]) {
             Ok(token) => token,
             Err(error) => {
@@ -539,7 +740,7 @@ pair.port1.postMessage('recovered');
         let before = bridge.state.created_events.len();
         let result = page.runtime.invoke_queued_message(
             crate::javascript::QueuedMessageData::Graph(&graph), &mut bridge, |bridge, event, value| {
-                let token = bridge.begin_message_delivery(WINDOW, event, value, None)?;
+                let token = bridge.begin_message_delivery(WINDOW, event, value, None, None)?;
                 interrupt.cancel();
                 Ok(token)
             },
@@ -591,8 +792,8 @@ if(received!=='')throw 'synchronous messages';
 var failures=0;
 for(var run of [function(){sent.postMessage();},function(){MessageChannel();},function(){new MessagePort();},
                function(){MessagePort.prototype.start.call({});},function(){sent.postMessage(Symbol('x'));},
-               function(){sent.postMessage(function(){});},function(){sent.postMessage('x',[recv]);}]){
-  try{run();}catch(e){if(e.name==='TypeError'||e.name==='DataCloneError'||e.name==='NotSupportedError'){failures++;continue;}throw e;}
+               function(){sent.postMessage(function(){});},function(){sent.postMessage('x',[sent]);}]){
+  try{run();}catch(e){if(e.name==='TypeError'||e.name==='DataCloneError'){failures++;continue;}throw e;}
 }
 if(failures!==7)throw 'invalid message or receiver';
 "#);

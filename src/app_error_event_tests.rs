@@ -344,7 +344,7 @@ send.postMessage(payload,options);
 item.count=2;
 send.postMessage(payload,[]);
 item.count=3;
-checkError(function(){send.postMessage(payload,[receive]);},'NotSupportedError');
+checkError(function(){send.postMessage(payload,[receive,receive]);},'DataCloneError');
 checkError(function(){send.postMessage(payload,42);},'TypeError');
 checkError(function(){MessagePort.prototype.postMessage.call({},payload,options);},'TypeError');
 checkError(function(){send.postMessage({bad:function(){}});},'DataCloneError');
@@ -749,4 +749,73 @@ if(!last.detached)fail('closed sender');
 Promise.resolve().then(function(){trace='microtask';appPassed=true;});
 </script></body></html>"#;
     assert_window_event_report(body, "Queued fixed buffers delivered");
+}
+
+
+#[test]
+fn queued_message_port_transfers_wrappers_fifo_and_mixed_backing() {
+    let body = r#"<html><head><title>waiting</title></head><body><script>
+var pair=new MessageChannel(), spare=new MessageChannel(), carrier=new MessageChannel();
+var original=pair.port2, events=0, trace='', startDone=false, retainedEvent;
+function fail(message){document.title='Failed: '+message;throw message;}
+function stale(){fail('stale wrapper received');}
+function refuse(operation){try{operation();}catch(error){if(error.name==='DataCloneError')return;fail(error.name);}
+fail('missing DataCloneError');}
+function finish(){events++;if(events===4)document.title='Transferred ports delivered';}
+original.onmessage=stale;
+pair.port1.postMessage('before');
+var buffer=new ArrayBuffer(4), view=new Uint8Array(buffer);
+view[0]=82;
+var payload={port:original, again:original, data:view, map:new Map([[original,spare.port1]])};
+window.onmessage=function(e){
+ var fresh=e.ports[0];
+ if(e.data instanceof MessagePort){
+   if(e.data!==fresh||fresh===routed.port2)fail('reentrant routing identity');
+   fresh.onmessage=function(m){if(m.data.text!=='reentered')fail('captured endpoint');finish();};
+   return;
+ }
+ if(!e.isTrusted||!Object.isFrozen(e.ports)||e.ports.length!==2||e.ports!==e.ports||
+     fresh===original||!(fresh instanceof MessagePort)||e.data.port!==fresh||
+     e.data.again!==fresh||e.data.map.get(fresh)!==e.ports[1]||
+     e.ports[1]===spare.port1||e.data.data[0]!==82||fresh.onmessage!==null)fail('Window event');
+ retainedEvent=e;
+ fresh.addEventListener('message',function(message){
+   if(!startDone||this!==fresh)fail('queue started early or wrong target');
+   trace+=message.data+';';
+   if(trace==='before;after;'){
+     if(retainedEvent.ports[0]!==fresh||retainedEvent.data.port!==fresh)fail('retained event');
+     fresh.postMessage('reply');
+     finish();
+   }
+ });
+ Promise.resolve().then(function(){startDone=true;fresh.start();});
+};
+pair.port1.onmessage=function(e){if(e.data!=='reply')fail('wrong reply');finish();};
+postMessage(payload,'*',[buffer,original,spare.port1]);
+if(!buffer.detached||pair.port2!==original)fail('sender identity');
+original.start();
+original.close();
+original.postMessage('stale outgoing');
+pair.port1.postMessage('after');
+var portRoot=new MessageChannel();
+carrier.port2.onmessage=function(e){
+ if(e.ports.length!==1||e.data!==e.ports[0]||e.data===portRoot.port2)fail('MessagePort event');
+ finish();
+};
+carrier.port1.postMessage(portRoot.port2,[portRoot.port2]);
+var routed=new MessageChannel();
+routed.port1.postMessage({get text(){
+ postMessage(routed.port2,'*',[routed.port2]);
+ return 'reentered';
+}});
+var selfBuffer=new ArrayBuffer(4);
+refuse(function(){carrier.port1.postMessage(0,[selfBuffer,carrier.port1]);});
+if(selfBuffer.detached)fail('source refusal detached earlier entry');
+refuse(function(){postMessage(0,'*',[original]);});
+var doomed=new MessageChannel(), doomedBuffer=new ArrayBuffer(4);
+doomed.port2.onmessage=stale;
+doomed.port1.postMessage(0,[doomed.port2,doomedBuffer]);
+if(!doomedBuffer.detached)fail('doomed transfer skipped detachment');
+</script></body></html>"#;
+    assert_window_event_report(body, "Transferred ports delivered");
 }

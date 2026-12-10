@@ -761,11 +761,13 @@ pub struct WindowContext {
 
 pub(crate) enum QueuedMessageData<'a> {
     Primitive(&'a Value),
+    Port(usize),
     Graph(&'a crate::session_history::StateGraph),
 }
 
 pub enum MessageSnapshot<'a> {
     Primitive(&'a Value),
+    Port(usize),
     Graph(std::sync::Arc<crate::session_history::StateGraph>),
 }
 
@@ -1219,6 +1221,11 @@ pub trait Host {
         Ok(self.finish_event_dispatch(token))
     }
     fn message_event_port(&self, _handle: u32) -> bool { false }
+    fn entangled_message_port(&self, _wrapper: u32) -> Option<u32> { None }
+    fn transfer_message_port(&mut self, _wrapper: u32) -> Result<Option<u32>, String> {
+        Err("MessagePort transfer is not authorized by this host.".into())
+    }
+    fn discard_message_ports(&mut self, _wrappers: &[u32]) {}
     fn message_event_source(&self, _handle: u32) -> bool { false }
     fn message_event_is_dispatching(&self, _handle: u32) -> bool { false }
     fn cache_message_event_ports(&mut self, _handle: u32, _ports: usize) -> Result<(), String> {
@@ -1273,13 +1280,13 @@ pub trait Host {
         Err("Window messaging is unavailable in this host.".into())
     }
 
-    fn queue_main_window_message(&mut self, _data: MessageSnapshot<'_>, _target: Option<&crate::url::HttpUrl>) -> Result<(), String> {
+    fn queue_main_window_message(&mut self, _data: MessageSnapshot<'_>, _target: Option<&crate::url::HttpUrl>, _ports: &mut Vec<u32>) -> Result<(), String> {
         Err("Window postMessage is unavailable in this host.".into())
     }
     fn port_message_allowance(&self, _port: u32) -> Result<usize, String> {
         Err("MessagePort posting is unavailable in this host.".into())
     }
-    fn queue_port_message(&mut self, _port: u32, _data: MessageSnapshot<'_>) -> Result<(), String> {
+    fn queue_port_message(&mut self, _target: Option<u32>, _data: MessageSnapshot<'_>, _ports: &mut Vec<u32>) -> Result<(), String> {
         Err("MessagePort posting is unavailable in this host.".into())
     }
     fn validate_window_access(&self, _caller: Option<u32>, _target: u32) -> Result<(), String> {
@@ -6125,7 +6132,7 @@ impl Runtime {
             data, entries, host,
             |host| host.main_window_message_allowance(),
             |runtime, host| runtime.validate_native_access(window, host),
-            |snapshot, host| host.queue_main_window_message(snapshot, target.as_ref()),
+            |snapshot, ports, host| host.queue_main_window_message(snapshot, target.as_ref(), ports),
         );
         self.evaluation_payload_bytes -= target_bytes;
         queued.map(|()| Value::Undefined)
@@ -6135,12 +6142,12 @@ impl Runtime {
         &mut self, data: &'a Value, entries: Vec<Value>, host: &mut dyn Host,
         allowance: impl FnOnce(&dyn Host) -> Result<usize, String>,
         authorize: impl FnOnce(&Self, &mut dyn Host) -> Result<(), Fault>,
-        queue: impl FnOnce(MessageSnapshot<'a>, &mut dyn Host) -> Result<(), String>,
+        queue: impl FnOnce(MessageSnapshot<'a>, &mut Vec<u32>, &mut dyn Host) -> Result<(), String>,
     ) -> Result<(), Fault> {
         if entries.is_empty() {
             let snapshot = self.message_snapshot(data, host, allowance)?;
             authorize(self, host)?;
-            queue(snapshot, host).map_err(Fault::new)
+            queue(snapshot, &mut Vec::new(), host).map_err(Fault::new)
         } else {
             self.queue_transferred_message(data, entries, host, allowance, authorize, queue)
         }
@@ -6192,16 +6199,23 @@ impl Runtime {
             }
             Some(_) => return Err(Fault::exception("TypeError", "MessagePort posting options require an object.")),
         };
-        // Serialization can call author getters. Re-check native ownership and
-        // entanglement before admitting the finished snapshot to the queue.
+        // The target is selected after Web IDL conversion. It denotes a stable
+        // endpoint even if author getters transfer that endpoint during cloning.
+        let target = host.entangled_message_port(port);
+        if entries.iter().any(|value| matches!(value, Value::Host(wrapper) if *wrapper == port)) {
+            return Err(self.history_clone_error()?);
+        }
+        let doomed = target.is_some_and(|target| {
+            entries.iter().any(|value| matches!(value, Value::Host(wrapper) if *wrapper == target))
+        });
         self.queue_structured_message(
             data, entries, host,
-            |host| host.port_message_allowance(port),
+            |host| if target.is_some() && !doomed { host.port_message_allowance(port) } else { Ok(usize::MAX) },
             |runtime, host| {
                 host.native_operation_caller(caller);
                 runtime.validate_native_access(port, host)
             },
-            |snapshot, host| host.queue_port_message(port, snapshot),
+            |snapshot, ports, host| host.queue_port_message(target.filter(|_| !doomed), snapshot, ports),
         )?;
         Ok(Value::Undefined)
     }

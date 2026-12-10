@@ -163,6 +163,7 @@ pub(crate) enum StateValue {
     StringUnits(Vec<u16>),
     BigInt(std::sync::Arc<str>),
     Reference(usize),
+    TransferredPort(usize),
 }
 
 impl StateValue {
