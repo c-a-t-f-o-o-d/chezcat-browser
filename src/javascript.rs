@@ -6171,7 +6171,7 @@ impl Runtime {
         &mut self, data: &'a Value, entries: Vec<Value>, host: &mut dyn Host,
         window_destination: Option<u32>,
         allowance: impl FnOnce(&dyn Host) -> Result<usize, String>,
-        authorize: impl FnOnce(&Self, &mut dyn Host) -> Result<(), Fault>,
+        authorize: impl FnOnce(&mut Self, &mut dyn Host) -> Result<(), Fault>,
         queue: impl FnOnce(MessageSnapshot<'a>, &mut Vec<u32>, &mut dyn Host) -> Result<(), String>,
     ) -> Result<(), Fault> {
         if entries.is_empty() {
