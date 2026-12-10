@@ -1062,11 +1062,11 @@ impl Runtime {
             self.put_binding(self.global_environment, "reportError".into(), Some(report_error),
                 super::Declaration::Var, false)?;
             self.global_attributes.insert("reportError".into(), (true, true, true));
-            let structured_clone = self.native_function(super::Builtin::WindowStructuredClone, "structuredClone")?;
-            self.put_binding(self.global_environment, "structuredClone".into(), Some(structured_clone),
-                super::Declaration::Var, false)?;
-            self.global_attributes.insert("structuredClone".into(), (true, true, true));
         }
+        let structured_clone = self.native_function(super::Builtin::WindowStructuredClone, "structuredClone")?;
+        self.put_binding(self.global_environment, "structuredClone".into(), Some(structured_clone),
+            super::Declaration::Var, false)?;
+        self.global_attributes.insert("structuredClone".into(), (true, true, true));
         Ok(())
     }
 

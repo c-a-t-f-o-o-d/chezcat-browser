@@ -38,7 +38,7 @@ mod tests {
         let limit = runtime.limits.heap.objects;
         runtime.limits.heap.objects = before.0 + 1;
         let entries = vec![Value::Object(first), Value::Object(second)];
-        let error = runtime.commit_structured_clone(&Value::Null, None, None, entries, 0, &mut host).unwrap_err();
+        let error = runtime.commit_structured_clone(None, &Value::Null, None, None, entries, 0, &mut host).unwrap_err();
         assert!(error.message.contains("Object identity limit"), "{error:?}");
         assert_eq!((runtime.objects.len(), runtime.value_bytes), before);
         assert_eq!(runtime.retained_binary, 0);
@@ -63,7 +63,7 @@ mod tests {
         let objects = runtime.objects.len();
         runtime.limits.heap.retained_values = runtime.value_bytes;
         let entries = vec![Value::Object(first), Value::Object(later)];
-        let error = runtime.commit_structured_clone(&Value::Null, None, None, entries, 0, &mut host).unwrap_err();
+        let error = runtime.commit_structured_clone(None, &Value::Null, None, None, entries, 0, &mut host).unwrap_err();
         assert_eq!(error.message, "DOMException retained-value limit reached.");
         assert!(error.exception.is_none());
         assert_eq!(runtime.objects.len(), objects);
@@ -351,17 +351,25 @@ impl Runtime {
     pub(super) fn window_structured_clone(
         &mut self, args: &[Value], receiver: Value, host: &mut dyn Host,
     ) -> Result<Value, Fault> {
-        let Some((window, _)) = self.browser_global.filter(|(window, _)| {
-            self.active_realm.is_none() && self.native_access_caller == Some(Some(*window))
-        }) else {
-            return Err(Fault::exception("TypeError", "structuredClone requires the active main Window caller."));
+        let Some(caller) = self.native_access_caller.flatten() else {
+            return Err(Fault::exception("TypeError", "structuredClone requires an active Window caller."));
         };
-        if !matches!(receiver, Value::Null | Value::Undefined)
-            && !matches!(receiver, Value::Host(handle) if handle == window)
-        {
-            return Err(Fault::exception("TypeError", "structuredClone requires the main Window receiver."));
-        }
+        let window = match receiver {
+            Value::Null | Value::Undefined => self.browser_global.map(|(window, _)| window),
+            Value::Host(window) => Some(window),
+            _ => None,
+        }.ok_or_else(|| Fault::exception("TypeError", "structuredClone requires a Window receiver."))?;
+        self.authorize_window_message(caller, window, true, host)?;
         self.validate_native_access(window, host)?;
+        let realm = self.ensure_window_realm(window, host)?;
+        self.with_intrinsic_realm(realm, |runtime| {
+            runtime.clone_for_window(caller, window, args, host)
+        })
+    }
+
+    fn clone_for_window(
+        &mut self, caller: u32, window: u32, args: &[Value], host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
         let Some(value) = args.first() else {
             return Err(Fault::exception("TypeError", "structuredClone requires a value."));
         };
@@ -372,13 +380,9 @@ impl Runtime {
             }
             Some(_) => return Err(Fault::exception("TypeError", "structuredClone options must be an object.")),
         };
-        self.structured_clone_with_transfers(window, value, transfer, host)
-    }
-
-    fn structured_clone_with_transfers(
-        &mut self, window: u32, value: &Value, transfer: Value, host: &mut dyn Host,
-    ) -> Result<Value, Fault> {
-        self.with_transfer_workspace(|runtime| runtime.structured_clone_with_transfers_inner(window, value, transfer, host))
+        self.with_transfer_workspace(|runtime| {
+            runtime.structured_clone_with_transfers_inner(caller, window, value, transfer, host)
+        })
     }
 
     pub(super) fn with_transfer_workspace<T>(
@@ -393,10 +397,10 @@ impl Runtime {
     }
 
     fn structured_clone_with_transfers_inner(
-        &mut self, window: u32, value: &Value, transfer: Value, host: &mut dyn Host,
+        &mut self, caller: u32, window: u32, value: &Value, transfer: Value, host: &mut dyn Host,
     ) -> Result<Value, Fault> {
         let entries = self.collect_structured_transfer(transfer, host)?;
-        let indices = self.structured_transfer_indices(&entries, host, false)?;
+        let indices = self.structured_transfer_indices(&entries, host, true)?;
         let root_port = match value {
             Value::Host(wrapper) => {
                 let Some(&index) = indices.ports.get(wrapper) else { return Err(self.history_clone_error()?); };
@@ -411,6 +415,8 @@ impl Runtime {
             Value::Function(_) | Value::Symbol(_) => return Err(self.history_clone_error()?),
             _ => None,
         };
+        // Option and graph getters can retire a caller or the receiving Window.
+        self.authorize_window_message(caller, window, true, host)?;
         if entries.is_empty() {
             return if let Some(graph) = graph {
                 self.rebuild_owned_clone_graph(&graph, host)
@@ -419,15 +425,16 @@ impl Runtime {
             };
         }
         self.validate_native_access(window, host)?;
-        self.commit_structured_clone(value, graph.as_deref(), root_port, entries, indices.ports.len(), host)
+        self.admit_window_port_transfers(&entries, window, host)?;
+        self.commit_structured_clone(Some(window), value, graph.as_deref(), root_port, entries, indices.ports.len(), host)
     }
 
     fn commit_structured_clone(
-        &mut self, value: &Value, graph: Option<&StateGraph>, root_port: Option<usize>,
+        &mut self, window_destination: Option<u32>, value: &Value, graph: Option<&StateGraph>, root_port: Option<usize>,
         entries: Vec<Value>, port_count: usize, host: &mut dyn Host,
     ) -> Result<Value, Fault> {
         let published = self.referenced_clone_ports(graph, root_port, port_count)?;
-        self.with_staged_transfers(entries, port_count, true, host, None, |runtime, moved, ports, host| {
+        self.with_staged_transfers(entries, port_count, true, host, window_destination, |runtime, moved, ports, host| {
             if !moved.is_empty() {
                 runtime.ensure_global_intrinsics("ArrayBuffer")?;
             }
@@ -546,8 +553,7 @@ impl Runtime {
                 Value::Object(id) if matches!(self.object(*id)?.binary, Some(BinaryData::Buffer(_))) => {
                     self.add_transfer_index(&mut indices.buffers, *id)?;
                 }
-                Value::Host(wrapper) if host.message_event_port(*wrapper)
-                    || window_transfer && host.window_transfer_port(*wrapper) =>
+                Value::Host(wrapper) if host.message_port_transfer_candidate(*wrapper, window_transfer) =>
                 {
                     self.validate_native_access(*wrapper, host)?;
                     self.add_transfer_index(&mut indices.ports, *wrapper)?;
@@ -613,6 +619,19 @@ impl Runtime {
         Ok(entries)
     }
 
+    fn admit_window_port_transfers(
+        &mut self, entries: &[Value], destination: u32, host: &mut dyn Host,
+    ) -> Result<(), Fault> {
+        for entry in entries {
+            if let Value::Host(wrapper) = entry {
+                if !host.admit_window_port_move(*wrapper, destination).map_err(Fault::new)? {
+                    return Err(self.history_clone_error()?);
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn queue_transferred_message<'a>(
         &mut self, value: &'a Value, entries: Vec<Value>, host: &mut dyn Host,
         window_destination: Option<u32>,
@@ -633,13 +652,7 @@ impl Runtime {
         };
         authorize(self, host)?;
         if let Some(destination) = window_destination {
-            for entry in &entries {
-                if let Value::Host(wrapper) = entry {
-                    if !host.admit_window_port_move(*wrapper, destination).map_err(Fault::new)? {
-                        return Err(self.history_clone_error()?);
-                    }
-                }
-            }
+            self.admit_window_port_transfers(&entries, destination, host)?;
         }
         self.with_staged_transfers(entries, indices.ports.len(), false, host, window_destination, |runtime, mut buffers, ports, host| {
             let message = if let Some(graph) = graph {

@@ -1221,7 +1221,7 @@ pub trait Host {
         Ok(self.finish_event_dispatch(token))
     }
     fn message_event_port(&self, _handle: u32) -> bool { false }
-    fn window_transfer_port(&self, _handle: u32) -> bool { false }
+    fn message_port_transfer_candidate(&self, _handle: u32, _window_recipient: bool) -> bool { false }
     fn admit_window_port_move(&mut self, _wrapper: u32, _destination: u32) -> Result<bool, String> {
         Ok(false)
     }
@@ -6358,13 +6358,15 @@ impl Runtime {
         let (source, ports) = if legacy {
             // DOM operation argument order and Web IDL dictionary member
             // order differ. Convert each member before reading the next one.
-            let source = Self::checked_message_event_source(member(self, 6, "source", host)?, host)?;
+            let source = member(self, 6, "source", host)?;
+            let source = self.checked_message_event_source(source, host)?;
             let value = member(self, 7, "ports", host)?;
             (source, self.message_event_port_sequence(value, host)?)
         } else {
             let value = member(self, 7, "ports", host)?;
             let ports = self.message_event_port_sequence(value, host)?;
-            (Self::checked_message_event_source(member(self, 6, "source", host)?, host)?, ports)
+            let source = member(self, 6, "source", host)?;
+            (self.checked_message_event_source(source, host)?, ports)
         };
 
         host.native_operation_caller(self.native_access_caller
@@ -6425,10 +6427,13 @@ impl Runtime {
         self.charge_evaluation_payload(bytes)
     }
 
-    fn checked_message_event_source(value: Value, host: &dyn Host) -> Result<Value, Fault> {
+    fn checked_message_event_source(&self, value: Value, host: &dyn Host) -> Result<Value, Fault> {
         match value {
             Value::Null | Value::Undefined => Ok(Value::Null),
-            Value::Host(handle) if host.message_event_source(handle) => Ok(value),
+            Value::Host(handle) if host.message_event_source(handle) => {
+                self.validate_native_access(handle, host)?;
+                Ok(value)
+            }
             _ => Err(Fault::exception("TypeError", "MessageEvent source requires a supported Window or MessagePort.")),
         }
     }
@@ -6447,9 +6452,13 @@ impl Runtime {
                 return self.iterator_close(&mut iterator,
                     Err(Fault::exception("TypeError", "MessageEvent ports require genuine MessagePort entries.")), host);
             };
-            if !host.message_event_port(handle) {
-                return self.iterator_close(&mut iterator,
-                    Err(Fault::exception("TypeError", "MessageEvent ports require genuine MessagePort entries.")), host);
+            let checked = if host.message_event_port(handle) {
+                self.validate_native_access(handle, host)
+            } else {
+                Err(Fault::exception("TypeError", "MessageEvent ports require genuine MessagePort entries."))
+            };
+            if let Err(error) = checked {
+                return self.iterator_close(&mut iterator, Err(error), host);
             }
             if ports.len() == ports.capacity() {
                 let before = ports.capacity();

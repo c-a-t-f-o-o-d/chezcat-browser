@@ -4818,8 +4818,8 @@ impl Host for Bridge<'_> {
         Bridge::current_message_port_owner(self, wrapper)
     }
 
-    fn window_transfer_port(&self, wrapper: u32) -> bool {
-        self.message_port_owner(wrapper).is_some()
+    fn message_port_transfer_candidate(&self, wrapper: u32, window_recipient: bool) -> bool {
+        self.message_port_owner(wrapper).is_some_and(|owner| window_recipient || owner == WINDOW)
     }
 
     fn admit_window_port_move(&mut self, wrapper: u32, destination: u32) -> Result<bool, String> {
@@ -4831,7 +4831,7 @@ impl Host for Bridge<'_> {
     }
 
     fn message_event_port(&self, handle: u32) -> bool {
-        self.message_port_owner(handle) == Some(WINDOW)
+        self.message_port_owner(handle).is_some()
     }
 
     fn message_event_source(&self, handle: u32) -> bool {
