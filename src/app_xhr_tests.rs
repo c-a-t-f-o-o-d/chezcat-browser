@@ -576,6 +576,96 @@ fn xhr_actual_app_timeout_is_not_success_and_head_never_enters_loading() {
     clean(&app);
 }
 #[test]
+fn xhr_active_timeout_shortens_and_recovers_on_the_same_object() {
+    let site = Site::new();
+    let gate = site.gate_body("/held", "Content-Type: text/plain\r\n", b"late", 0);
+    site.put("/fresh", 200, "Content-Type: text/plain\r\n", b"fresh after timeout");
+    site.page("/short-timeout", r#"
+var r=new XMLHttpRequest(), timeouts=0, ends=0, recovered=false;
+r.onreadystatechange=function(){
+    if(r.readyState===2 && !recovered) {
+        Promise.resolve().then(function(){
+            r.timeout=1;
+            if(r.timeout!==1) throw 'timeout setter';
+        });
+    }
+};
+r.ontimeout=function(e){
+    if(!e.isTrusted||r.readyState!==4||r.status!==0||r.responseText!==''||e.loaded!==0||e.total!==0)
+        throw 'timeout completion';
+    timeouts++;
+};
+r.onerror=function(){throw 'timeout became network error';};
+r.onload=function(){
+    if(!recovered||r.responseText!=='fresh after timeout') throw 'stale load';
+    document.title='Native timeout recovered';
+};
+r.onloadend=function(){
+    ends++;
+    if(ends===1){
+        if(timeouts!==1) throw 'first request did not time out';
+        document.title='Native timeout shortened';
+    }
+};
+r.open('GET','/held');
+r.timeout=10000;
+r.send();
+"#, "");
+    let mut app = App::new();
+    app.set_javascript_enabled(true);
+    site.open(&mut app, "/short-timeout");
+    until(&mut app, |app| app.document.title == "Native timeout shortened");
+    clean(&app);
+    gate.store(true, Ordering::Release);
+    let page = app.scripting.as_mut().unwrap();
+    assert_eq!(page.console_eval(
+        &mut app.document, &mut app.forms,
+        "recovered=true;r.open('GET','/fresh');r.timeout=0;r.send();",
+    ).errors, 0, "{}", page.report());
+    until(&mut app, |app| app.document.title == "Native timeout recovered");
+    clean(&app);
+    assert_eq!(site.count("/held"), 1);
+    assert_eq!(site.count("/fresh"), 1);
+}
+
+#[test]
+fn xhr_active_timeout_extends_or_clears_before_the_old_deadline() {
+    for replacement in [6000, 0] {
+        let site = Site::new();
+        let gate = site.gate_body("/held", "Content-Type: text/plain\r\n", b"complete after original deadline", 0);
+        site.page("/timeout-change", &format!(r#"
+var r=new XMLHttpRequest();
+r.onreadystatechange=function(){{
+    if(r.readyState===2){{
+        r.timeout={replacement};
+        if(r.timeout!=={replacement}) throw 'timeout setter';
+        document.title='Native timeout updated';
+    }}
+}};
+r.ontimeout=function(){{throw 'old timeout fired';}};
+r.onerror=function(){{throw 'unexpected network error';}};
+r.onload=function(){{
+    if(r.readyState!==4||r.status!==200||r.responseText!=='complete after original deadline')
+        throw 'incomplete body';
+    document.title='Native reply after update';
+}};
+r.open('GET','/held');r.timeout=1200;r.send();
+"#), "");
+        let mut app = App::new();
+        app.set_javascript_enabled(true);
+        site.open(&mut app, "/timeout-change");
+        until(&mut app, |app| app.document.title == "Native timeout updated");
+        app.wait_for_script_timers(Duration::from_millis(1400));
+        clean(&app);
+        assert_eq!(app.document.title, "Native timeout updated");
+        gate.store(true, Ordering::Release);
+        until(&mut app, |app| app.document.title == "Native reply after update");
+        clean(&app);
+        assert_eq!(site.count("/held"), 1);
+    }
+}
+
+#[test]
 fn xhr_actual_app_mime_override_before_open_decodes_native_bytes() {
     let site = Site::new();
     site.page("/home",r#"var r=new XMLHttpRequest();r.overrideMimeType('text/plain; charset="windows-1252"');r.open('GET','/text');r.onload=function(){if(r.responseText!=='A\u20ac')throw 'real charset override';document.getElementById('out').textContent=r.responseText;document.title='Native charset';};r.send();"#,"");

@@ -352,13 +352,14 @@ fn fetch_in_pool(
 
     let result = (|| {
         for redirects in 0..=MAX_REDIRECTS {
-            check(cancel, overall_deadline)?;
+            check(cancel, Deadline { hard: overall_deadline, script: pool.script_timeout })?;
             // Renew only for the next admitted redirect hop. Pool checkout and
             // the existing stale-GET retry share this same clipped deadline.
-            let deadline = Instant::now()
+            let hard = Instant::now()
                 .checked_add(pool.hop_timeout)
                 .ok_or("HTTP hop deadline is out of range.")?
                 .min(overall_deadline);
+            let deadline = Deadline { hard, script: pool.script_timeout };
             check(cancel, deadline)?;
             if same_origin.is_some() || classic_origin.is_some() || script_origin.is_some() || cors.is_some() || stylesheet.is_some() {
                 // Check every automatic destination before DNS, connecting
@@ -850,6 +851,7 @@ pub struct Pool<'a> {
     document_filter: Option<&'a ResourceFilter<'a>>,
     hop_timeout: Duration,
     overall_timeout: Duration,
+    script_timeout: Option<&'a ScriptTimeout>,
 }
 
 type ResourceFilter<'a> = dyn Fn(&HttpUrl) -> Result<(), String> + Sync + 'a;
@@ -863,7 +865,7 @@ struct PoolState<'a> {
 struct Connection<'a> {
     origin: HttpUrl,
     stream: NetworkStream<'a>,
-    deadline: Arc<Mutex<Instant>>,
+    deadline: Arc<Mutex<Deadline<'a>>>,
     io: Arc<ExchangeIo>,
 }
 
@@ -893,13 +895,13 @@ impl<'a> Pool<'a> {
             document_filter: None,
             hop_timeout: REQUEST_TIMEOUT,
             overall_timeout: OVERALL_TIMEOUT,
+            script_timeout: None,
         }
     }
 
     /// A script timeout can shorten, never relax, the transport's deadlines.
-    pub(crate) fn with_script_timeout(mut self,timeout:Duration)->Self {
-        self.overall_timeout=self.overall_timeout.min(timeout);
-        self.hop_timeout=self.hop_timeout.min(timeout);
+    pub(crate) fn with_script_timeout(mut self, timeout: &'a ScriptTimeout) -> Self {
+        self.script_timeout = Some(timeout);
         self
     }
 
@@ -1157,7 +1159,7 @@ impl<'a> Pool<'a> {
     fn acquire(
         &self,
         url: &HttpUrl,
-        deadline: Instant,
+        deadline: Deadline<'a>,
         allow_reuse: bool,
         events: &mut Vec<String>,
         trace: &network_trace::Ticket,
@@ -1246,7 +1248,7 @@ impl<'a> Pool<'a> {
                 });
                 return Ok(lease);
             }
-            let remaining = deadline.saturating_duration_since(Instant::now());
+            let remaining = deadline.hard.saturating_duration_since(Instant::now());
             let (state, _) = self
                 .available
                 .wait_timeout(state, POLL_TIMEOUT.min(remaining))
@@ -1262,7 +1264,7 @@ impl<'a> Pool<'a> {
         outgoing: &Request,
         request: &str,
         limits: BodyLimits,
-        deadline: Instant,
+        deadline: Deadline<'a>,
         retain: bool,
         events: &mut Vec<String>,
         kind: &'static str,
@@ -1568,8 +1570,8 @@ fn open<'a>(
     url: &HttpUrl,
     trust: &trust::Store,
     cancel: &'a AtomicBool,
-    deadline: Instant,
-    clock: Arc<Mutex<Instant>>,
+    deadline: Deadline<'a>,
+    clock: Arc<Mutex<Deadline<'a>>>,
     io: Arc<ExchangeIo>,
     events: &mut Vec<String>,
     trace: &network_trace::Ticket,
@@ -1615,14 +1617,91 @@ fn open<'a>(
     Ok(NetworkStream::Encrypted(secure))
 }
 
-fn check(cancel: &AtomicBool, deadline: Instant) -> Result<(), String> {
-    check_at(cancel, deadline, Instant::now())
+pub(crate) struct ScriptTimeout {
+    started: std::sync::OnceLock<Instant>,
+    millis: std::sync::atomic::AtomicU64,
 }
 
-fn check_at(cancel: &AtomicBool, deadline: Instant, now: Instant) -> Result<(), String> {
+impl ScriptTimeout {
+    const EXPIRED: u64 = u64::MAX;
+
+    pub(crate) fn new(millis: u32) -> Self {
+        Self {
+            started: std::sync::OnceLock::new(),
+            millis: std::sync::atomic::AtomicU64::new(u64::from(millis)),
+        }
+    }
+
+    pub(crate) fn start(&self) {
+        self.started.get_or_init(Instant::now);
+    }
+
+    fn reached(&self, millis: u64, now: Instant) -> bool {
+        millis == Self::EXPIRED
+            || (millis != 0 && self.started.get().is_some_and(|started| {
+                now.saturating_duration_since(*started) >= Duration::from_millis(millis)
+            }))
+    }
+
+    pub(crate) fn set(&self, millis: u32) {
+        self.set_at(millis, Instant::now());
+    }
+
+    fn set_at(&self, millis: u32, now: Instant) {
+        let millis = u64::from(millis);
+        let _ = self.millis.try_update(Ordering::AcqRel, Ordering::Acquire, |prior| {
+            if prior == Self::EXPIRED {
+                return None;
+            }
+            // An already elapsed deadline cannot be revived by a late setter.
+            Some(if self.reached(prior, now) || self.reached(millis, now) {
+                Self::EXPIRED
+            } else {
+                millis
+            })
+        });
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        let started = *self.started.get()?;
+        match self.millis.load(Ordering::Acquire) {
+            0 => None,
+            Self::EXPIRED => Some(started),
+            millis => started.checked_add(Duration::from_millis(millis)),
+        }
+    }
+
+    pub(crate) fn expired(&self) -> bool {
+        self.expired_at(Instant::now())
+    }
+
+    fn expired_at(&self, now: Instant) -> bool {
+        self.millis.try_update(Ordering::AcqRel, Ordering::Acquire, |millis| {
+            self.reached(millis, now).then_some(Self::EXPIRED)
+        }).is_ok()
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Deadline<'a> {
+    hard: Instant,
+    script: Option<&'a ScriptTimeout>,
+}
+
+impl From<Instant> for Deadline<'_> {
+    fn from(hard: Instant) -> Self {
+        Self { hard, script: None }
+    }
+}
+
+fn check<'a>(cancel: &AtomicBool, deadline: impl Into<Deadline<'a>>) -> Result<(), String> {
+    check_at(cancel, deadline.into(), Instant::now())
+}
+
+fn check_at(cancel: &AtomicBool, deadline: Deadline<'_>, now: Instant) -> Result<(), String> {
     if cancel.load(Ordering::Acquire) {
         Err("HTTP request cancelled.".into())
-    } else if now >= deadline {
+    } else if now >= deadline.hard || deadline.script.is_some_and(|script| script.expired_at(now)) {
         Err("HTTP request timed out.".into())
     } else {
         Ok(())
@@ -1636,12 +1715,13 @@ fn retryable(error: &io::Error) -> bool {
     )
 }
 
-fn send<W: Write>(
+fn send<'a, W: Write>(
     stream: &mut W,
     mut bytes: &[u8],
     cancel: &AtomicBool,
-    deadline: Instant,
+    deadline: impl Into<Deadline<'a>>,
 ) -> Result<(), String> {
+    let deadline = deadline.into();
     while !bytes.is_empty() {
         check(cancel, deadline)?;
         match stream.write(bytes) {
@@ -1651,7 +1731,7 @@ fn send<W: Write>(
             Err(error) => return Err(format!("HTTP request write failed: {error}")),
         }
     }
-    Ok(())
+    check(cancel, deadline)
 }
 
 #[derive(Clone, Copy)]
@@ -1675,11 +1755,11 @@ struct Input<'a, R> {
     body_bytes: usize,
     codings: Vec<ContentCoding>,
     cancel: &'a AtomicBool,
-    deadline: Instant,
+    deadline: Deadline<'a>,
 }
 
 impl<'a, R: Read> Input<'a, R> {
-    fn new(source: R, limit: usize, cancel: &'a AtomicBool, deadline: Instant) -> Self {
+    fn new(source: R, limit: usize, cancel: &'a AtomicBool, deadline: Deadline<'a>) -> Self {
         Self {
             source,
             buffer: [0; 8192],
@@ -1731,6 +1811,7 @@ impl<'a, R: Read> Input<'a, R> {
             check(self.cancel, self.deadline)?;
             match self.source.read(&mut self.buffer[..capacity]) {
                 Ok(count) => {
+                    check(self.cancel, self.deadline)?;
                     self.position = 0;
                     self.filled = count;
                     self.wire_bytes += count;
@@ -1960,11 +2041,11 @@ fn read_response_traced<R: Read>(
     read_response_observed(source, limits, cancel, deadline, skip_redirect_body, trace, document, head_response, None)
 }
 
-fn read_response_observed<R: Read>(
+fn read_response_observed<'a, R: Read>(
     source: R,
     limits: BodyLimits,
     cancel: &AtomicBool,
-    deadline: Instant,
+    deadline: impl Into<Deadline<'a>>,
     skip_redirect_body: bool,
     trace: Option<&network_trace::Ticket>,
     document: bool,
@@ -1972,6 +2053,7 @@ fn read_response_observed<R: Read>(
     mut on_response: Option<&mut ResponseObserver<'_>>,
 ) -> Result<Message, ResponseFailure> {
     limits.validate().map_err(ResponseFailure::before_response)?;
+    let deadline = deadline.into();
     let mut input = Input::new(TracedRead { source, trace }, limits.wire, cancel, deadline);
     let result = (|| {
         let mut connection_persistent = true;

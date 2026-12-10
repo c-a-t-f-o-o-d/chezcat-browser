@@ -76,12 +76,13 @@ struct DsConnector<'a> {
     drops: Rc<RefCell<Vec<SocketAddr>>>,
     cancel: Option<&'a AtomicBool>,
     fail_configure: bool,
+    timeout_updates: Option<(&'a ScriptTimeout, VecDeque<u32>)>,
 }
 impl<'a> DsConnector<'a> {
     fn new(steps: impl IntoIterator<Item = DsStep>) -> Self {
         Self { current: Rc::new(Cell::new(Instant::now())), steps: steps.into_iter().collect(),
             attempted: Vec::new(), configured: Vec::new(), drops: Rc::default(),
-            cancel: None, fail_configure: false }
+            cancel: None, fail_configure: false, timeout_updates: None }
     }
 }
 impl Connector for DsConnector<'_> {
@@ -91,6 +92,11 @@ impl Connector for DsConnector<'_> {
         assert!(!timeout.is_zero(), "No zero-budget connection may be started");
         self.attempted.push((*address, timeout));
         let step = self.steps.pop_front().expect("Unexpected additional connection attempt");
+        if let Some((clock, updates)) = &mut self.timeout_updates {
+            if let Some(millis) = updates.pop_front() {
+                clock.set_at(millis, self.current.get() + timeout / 2);
+            }
+        }
         self.current.set(self.current.get() + match step.spend {
             DsSpend::None => Duration::ZERO,
             DsSpend::Budget => timeout,
@@ -420,4 +426,73 @@ fn dual_stack_cancelled_enumeration_does_not_report_false_zero_counts() {
         "family cap reached=unavailable", "attempt cap reached=unavailable"] {
         assert!(summary.contains(field), "Incomplete statistics must not become false zeros: {summary}");
     }
+}
+
+#[test]
+fn script_timeout_clips_blocking_connect_and_respects_extension_under_hard_limit() {
+    for replacement in [None, Some(100), Some(0)] {
+        let timeout = ScriptTimeout::new(20);
+        let pending = DsStep {
+            result: Err(io::ErrorKind::TimedOut.into()),
+            spend: DsSpend::Budget,
+            cancel: false,
+        };
+        let mut connector = DsConnector::new([pending, DsStep::success(DsSpend::None)]);
+        let now = connector.now();
+        timeout.started.set(now).unwrap();
+        connector.timeout_updates = replacement.map(|millis| (&timeout, VecDeque::from([millis])));
+        let deadline = Deadline { hard: now + Duration::from_millis(60), script: Some(&timeout) };
+        let candidate = ipv4(1);
+        let result = connect_candidates(
+            &ds_plan([candidate]),
+            &AtomicBool::new(false),
+            deadline,
+            &mut Vec::new(),
+            &mut connector,
+        );
+        if replacement.is_some() {
+            assert_eq!(result.unwrap().address, candidate);
+            assert_eq!(connector.attempted, [
+                (candidate, Duration::from_millis(20)),
+                (candidate, Duration::from_millis(40)),
+            ]);
+        } else {
+            assert!(result.unwrap_err().contains("timed out"));
+            assert_eq!(connector.attempted, [(candidate, Duration::from_millis(20))]);
+            assert!(connector.configured.is_empty());
+        }
+    }
+}
+
+#[test]
+fn script_timeout_extensions_preserve_the_alternative_family_attempt() {
+    let script = ScriptTimeout::new(20);
+    let steps = (1..MAX_CONNECT_CANDIDATES).map(|_| DsStep {
+        result: Err(io::ErrorKind::TimedOut.into()),
+        spend: DsSpend::Budget,
+        cancel: false,
+    }).chain([DsStep::success(DsSpend::None)]);
+    let mut connector = DsConnector::new(steps);
+    let started = connector.now();
+    script.started.set(started).unwrap();
+    let updates = (2..=MAX_CONNECT_CANDIDATES as u32).map(|step| step * 20).collect();
+    connector.timeout_updates = Some((&script, updates));
+    let deadline = Deadline {
+        hard: started + Duration::from_secs(1),
+        script: Some(&script),
+    };
+    let preferred = ipv6(1);
+    let alternative = ipv4(1);
+    let connected = connect_candidates(
+        &ds_plan([preferred, alternative]),
+        &AtomicBool::new(false),
+        deadline,
+        &mut Vec::new(),
+        &mut connector,
+    ).unwrap();
+    assert_eq!(connected.address, alternative);
+    assert_eq!(connector.attempted.len(), MAX_CONNECT_CANDIDATES);
+    assert!(connector.attempted[..MAX_CONNECT_CANDIDATES - 1]
+        .iter().all(|&(address, _)| address == preferred));
+    assert_eq!(connector.attempted.last(), Some(&(alternative, Duration::from_millis(20))));
 }

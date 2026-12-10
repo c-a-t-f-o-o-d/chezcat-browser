@@ -329,3 +329,95 @@ fn redirect_deadline_loops_and_five_redirect_cap_remain_bounded() {
         .contains("redirect limit"));
     assert_eq!(forward.finish().len(), MAX_REDIRECTS + 1);
 }
+
+#[test]
+fn script_timeout_uses_original_start_and_never_revives_expired_work() {
+    let extended = ScriptTimeout::new(50);
+    extended.start();
+    let at = |timeout: &ScriptTimeout, millis| *timeout.started.get().unwrap() + Duration::from_millis(millis);
+    extended.set_at(150, at(&extended, 40));
+    assert!(!extended.expired_at(at(&extended, 149)));
+    assert!(extended.expired_at(at(&extended, 150)));
+    extended.set_at(0, at(&extended, 151));
+    assert!(extended.expired_at(at(&extended, 152)));
+
+    let cleared = ScriptTimeout::new(50);
+    cleared.start();
+    cleared.set_at(0, at(&cleared, 49));
+    assert!(!cleared.expired_at(at(&cleared, 150)));
+    cleared.set_at(50, at(&cleared, 200));
+    assert!(cleared.expired_at(at(&cleared, 200)));
+
+    let late = ScriptTimeout::new(50);
+    late.start();
+    late.set_at(500, at(&late, 51));
+    assert!(late.expired_at(at(&late, 51)));
+}
+
+#[test]
+fn script_timeout_updates_cannot_relax_transport_deadlines() {
+    let script = ScriptTimeout::new(20);
+    let cancel = AtomicBool::new(false);
+    script.start();
+    let started = *script.started.get().unwrap();
+    let hard = started + Duration::from_millis(100);
+    let deadline = Deadline { hard, script: Some(&script) };
+    script.set_at(0, started + Duration::from_millis(10));
+    assert!(check_at(&cancel, deadline, hard - Duration::from_millis(1)).is_ok());
+    assert!(check_at(&cancel, deadline, hard).is_err());
+}
+
+#[test]
+fn script_timeout_setting_before_fetch_does_not_start_the_clock() {
+    let script = ScriptTimeout::new(1);
+    let simulated_loadstart = Instant::now() + Duration::from_secs(2);
+    assert!(!script.expired_at(simulated_loadstart));
+    script.set_at(80, simulated_loadstart);
+    assert!(script.started.get().is_none());
+    script.start();
+    let started = *script.started.get().unwrap();
+    assert!(!script.expired_at(started + Duration::from_millis(79)));
+    assert!(script.expired_at(started + Duration::from_millis(80)));
+}
+
+#[test]
+fn script_timeout_rechecks_a_successful_last_native_read_or_write() {
+    struct ExpiresOnIo<'a>(&'a ScriptTimeout);
+    impl ExpiresOnIo<'_> {
+        fn expire(&self) {
+            let started = *self.0.started.get().unwrap();
+            self.0.set_at(1, started + Duration::from_millis(1));
+        }
+    }
+    impl Write for ExpiresOnIo<'_> {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.expire();
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    impl Read for ExpiresOnIo<'_> {
+        fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+            self.expire();
+            bytes[0] = b'x';
+            Ok(1)
+        }
+    }
+
+    let cancel = AtomicBool::new(false);
+    let upload = ScriptTimeout::new(0);
+    upload.start();
+    let hard = Instant::now() + Duration::from_secs(1);
+    let deadline = Deadline { hard, script: Some(&upload) };
+    let error = send(&mut ExpiresOnIo(&upload), b"x", &cancel, deadline).unwrap_err();
+    assert!(error.contains("timed out"));
+
+    let download = ScriptTimeout::new(0);
+    download.start();
+    let deadline = Deadline { hard, script: Some(&download) };
+    let mut input = Input::new(ExpiresOnIo(&download), 32, &cancel, deadline);
+    let error = input.available().unwrap_err();
+    assert!(error.contains("timed out"));
+}
