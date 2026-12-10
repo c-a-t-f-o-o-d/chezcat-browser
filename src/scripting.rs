@@ -8333,6 +8333,27 @@ impl Host for Bridge<'_> {
         })
     }
 
+    fn history_graph_write_limit(&self, object: u32, method: &str) -> Option<usize> {
+        (object == HISTORY && matches!(method, "pushState" | "replaceState"))
+            .then_some(crate::session_history::BYTE_ALLOWANCE.min(self.state.retained_limit))
+    }
+
+    fn write_history_graph(
+        &mut self, object: u32, method: &str, args: &[Value],
+        graph: std::sync::Arc<crate::session_history::StateGraph>,
+    ) -> Result<bool, (Option<&'static str>, String)> {
+        if self.history_graph_write_limit(object, method).is_none() {
+            return Err((None, "History graph receiver is unavailable.".into()));
+        }
+        self.history_change_graph(args, method == "pushState", graph)
+    }
+
+    fn stored_history_graph(
+        &mut self, object: u32, property: &str,
+    ) -> Result<Option<std::sync::Arc<crate::session_history::StateGraph>>, String> {
+        if object == HISTORY && property == "state" { self.active_history_graph() } else { Ok(None) }
+    }
+
     fn get_with_caller(&mut self, caller:Option<u32>, object:u32, property:&str)->Result<Value,String> {
         if self.is_frame_handle(object) {
             self.state.work(1)?;

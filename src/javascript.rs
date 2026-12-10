@@ -275,6 +275,8 @@ mod script_preflight_tests;
 mod selected_if_statement;
 #[path = "transient_roots.rs"]
 mod transient_roots;
+#[path = "javascript_history_state.rs"]
+mod history_state;
 #[path = "deferred_native_methods.rs"]
 mod deferred_native_methods;
 #[path = "function_source.rs"]
@@ -1507,6 +1509,16 @@ pub trait Host {
     fn get_with_caller(&mut self, _caller: Option<u32>, object: u32, property: &str) -> Result<Value, String> {
         self.get(object, property)
     }
+    fn history_graph_write_limit(&self, _object: u32, _method: &str) -> Option<usize> { None }
+    fn write_history_graph(
+        &mut self, _object: u32, _method: &str, _args: &[Value],
+        _graph: std::sync::Arc<crate::session_history::StateGraph>,
+    ) -> Result<bool, (Option<&'static str>, String)> {
+        Err((None, "Native history graph writes are unavailable.".into()))
+    }
+    fn stored_history_graph(
+        &mut self, _object: u32, _property: &str,
+    ) -> Result<Option<std::sync::Arc<crate::session_history::StateGraph>>, String> { Ok(None) }
     fn reset_output_text(&mut self,_target:u32,_value:Value)->Result<(),String>{Err("Native OUTPUT reset is unavailable.".into())}
     fn prepare_node_normalize(&mut self,_target:u32)->Result<NativeNormalizeInfo,String>{Err("Native normalization preparation is unavailable.".into())}
     fn commit_node_normalize(&mut self,_target:u32)->Result<(),String>{Err("Native normalization publication is unavailable.".into())}
@@ -5216,6 +5228,8 @@ pub struct Runtime {
     function_initial_names: Vec<Option<String>>,
     programs: Vec<Rc<Program>>,
     objects: Vec<Object>,
+    history_graph_cache: Option<history_state::CachedGraph>,
+    history_graph_scratch_bytes: usize,
     symbols: Vec<symbols::Data>,
     symbol_registry: BTreeMap<String, usize>,
     symbol_prototype: Option<usize>,
@@ -5450,6 +5464,8 @@ impl Runtime {
             object_assigned_closures: std::collections::BTreeSet::new(),
             scope_assigned_closures: std::collections::BTreeSet::new(),
             transient_roots: transient_roots::State::default(),
+            history_graph_cache: None,
+            history_graph_scratch_bytes: 0,
             json_scratch_bytes: 0,
             array_flat_workspace_bytes: 0,
             global_attributes: BTreeMap::new(),
@@ -10875,7 +10891,10 @@ impl Runtime {
         };
         // Readback consumes converted arguments inside this transient call. Its
         // native pixel source receives no script object or function handles.
-        if !matches!(method, canvas_readback::METHOD | "PromiseRejectionEvent") {
+        let history_graph_limit = host.history_graph_write_limit(object, method);
+        if !matches!(method, canvas_readback::METHOD | "PromiseRejectionEvent")
+            && !(history_graph_limit.is_some() && matches!(args.first(), Some(Value::Object(_))))
+        {
             for value in args { self.pin_exported_value(value); }
         }
         for &index in host.native_reference_arguments(object,method) {
@@ -10918,6 +10937,23 @@ impl Runtime {
                 return Err(Fault::thrown(exception));
             }
             return Err(Fault::exception(kind,message));
+        }
+        if let (Some(limit), Some(Value::Object(root))) = (history_graph_limit, args.first()) {
+            let graph = self.serialize_history_graph(*root, limit, host)?;
+            host.native_operation_caller(self.native_access_caller
+                .unwrap_or_else(|| self.browser_global.map(|(window, _)| window)));
+            self.validate_native_access(object, host)?;
+            let committed = host.write_history_graph(object, method, args, graph).map_err(|(kind, message)| {
+                match kind {
+                    Some(kind) => Fault::exception(kind, message),
+                    None => Fault::new(message),
+                }
+            })?;
+            if committed { self.clear_history_graph_cache(); }
+            return Ok(Value::Undefined);
+        }
+        if history_graph_limit.is_some() && matches!(args.first(), Some(Value::Host(_))) {
+            return Err(self.history_clone_error()?);
         }
         if method==range_interface::CLONE {
             let owner=self.browser_global.map(|(window,_)|window).ok_or_else(||Fault::new("Range cloning requires its native realm."))?;
@@ -11157,6 +11193,11 @@ impl Runtime {
         };
         self.finish_tree_observation(observation, host)?;
         if let Ok(value)=&result {
+            if history_graph_limit.is_some() && self.history_graph_cache.is_some()
+                && matches!(host.stored_history_graph(object, "state"), Ok(None))
+            {
+                self.clear_history_graph_cache();
+            }
             self.finish_new_event_result(object,method,value,host)?;
             // The call inhibits transient collection during dictionary access.
             // Only a successfully retained event exports these payload values.
