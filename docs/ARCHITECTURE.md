@@ -128,18 +128,22 @@ at completion. Body completion uses a
 bounded buffer for text, ArrayBuffer, JSON and inert HTML Document responses.
 Typed values are created lazily from the response bytes and retain their object
 identity. The HTML response reuses the original detached parser and cannot start
-scripts or subresource loads. Remaining work includes general Fetch, downloaded streams,
+scripts or subresource loads. Remaining work includes general Fetch, broader streaming,
 child requests, Blob responses and XML Document parsing. Native Request values
 resolve URLs against the relevant document, own guarded Headers and follow
 native AbortSignals. Request and Response share buffered Body operations and
 default readable-stream readers. Each branch tracks its own lock and disturbance.
 Reader results use the existing Promise queue, and consuming or canceling the
 last branch releases shared backing bytes. Main-window Fetch supports same-origin
-HTTP(S) HEAD requests with explicit referrer suppression. It uses the shared
+HTTP(S) GET and HEAD requests with explicit referrer suppression. It uses the shared
 script transport and requires each redirect to pass the same-origin and document
 policy checks. The owning document settles a native Promise with an immutable
-response header list and a null body. Abort and document retirement cancel
-pending requests and discard late completion.
+response header list. HEAD has a null body. For supported GET responses, a worker
+queues the header task separately and transfers charged byte snapshots to the
+owning document. Default readers consume available identity-coded bytes in order
+and wait for subsequent bytes. Whole-body operations wait for the terminal body.
+Cloned responses retain independent reader positions. Abort rejects a pending
+Fetch or errors the delivered body. Retirement discards late completion.
 
 Supported inert documents and template contents retain distinct owners and stable
 native identities. Checked clone/import, mutation observation and selected

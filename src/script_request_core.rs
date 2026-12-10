@@ -47,6 +47,10 @@ pub(crate) struct Request {
     _storage: Lease,
 }
 impl Request {
+    fn reserves_header_delivery(&self) -> bool {
+        self.consumer == Consumer::Fetch && matches!(self.outgoing.method, http::ScriptMethod::Get)
+    }
+
     pub(crate) fn prepare(
         id: Id,
         target: HttpUrl,
@@ -142,10 +146,11 @@ struct Shared {
 struct Active {
     cancel: Arc<AtomicBool>,
     upload_pending: bool,
+    headers_pending: bool,
 }
 impl Active {
     fn reserved_deliveries(&self) -> usize {
-        1 + usize::from(self.upload_pending)
+        1 + usize::from(self.upload_pending) + usize::from(self.headers_pending)
     }
 }
 impl Shared {
@@ -203,7 +208,30 @@ pub(crate) struct Reply {
     pub encoded_body_bytes: usize,
     pub fragment: Option<String>,
 }
+
+/// A received prefix or terminal body, retaining its worker allocation
+/// charge while document-owned readers can still consume it.
+pub(crate) struct BodySnapshot {
+    bytes: Vec<u8>,
+    _storage: Lease,
+}
+
+impl BodySnapshot {
+    pub(crate) fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
 impl Reply {
+    pub(crate) fn into_body_snapshot(self, mut storage: Lease, limit: usize) -> Result<BodySnapshot, Failure> {
+        // Replace the worker's fragment charge with the document's shared
+        // snapshot record. The JS Response already owns its exposed URL.
+        let fragment_bytes = self.fragment.as_ref().map_or(0, String::capacity);
+        let record_bytes = std::mem::size_of::<BodySnapshot>() + 2 * std::mem::size_of::<usize>();
+        storage.replace(fragment_bytes, record_bytes, limit).map_err(|_| Failure::Storage)?;
+        Ok(BodySnapshot { bytes: self.body, _storage: storage })
+    }
+
     pub(crate) fn finish(
         mut response: http::Response,
         preview: Option<Arc<ResponseHead>>,
@@ -238,14 +266,22 @@ fn publish_headers(
 ) -> Option<Arc<ResponseHead>> {
     let (head, wake) = {
         let mut state = shared.0.lock().unwrap();
-        // Header previews never use a reserved upload or terminal slot.
+        // Live Fetch owns a header slot from admission. Other consumers
+        // publish optional previews only when they cannot displace a reservation.
         let spare = state.completed.capacity() - state.completed.len();
+        let headers_reserved = state.active.as_ref().is_some_and(|active| {
+            active.headers_pending && Arc::ptr_eq(&active.cancel, &request.cancel)
+        });
         if state.stopping || request.cancel.load(Ordering::Acquire) || request.timeout.expired()
-            || spare <= state.reserved_deliveries {
+            || (!headers_reserved && spare <= state.reserved_deliveries) {
             return None;
         }
         let head = ResponseHead::retain(response, state.used.clone(), state.limit).ok()?;
         let storage = Lease::empty(state.used.clone());
+        if headers_reserved {
+            state.active.as_mut().unwrap().headers_pending = false;
+            state.reserved_deliveries -= 1;
+        }
         state.completed.push_back(Completion {
             epoch,
             request: request.clone(),
@@ -427,6 +463,7 @@ impl Worker {
                     state.active = Some(Active {
                         cancel: job.request.cancel.clone(),
                         upload_pending: job.request.observe_upload,
+                        headers_pending: job.request.reserves_header_delivery(),
                     });
                     let available = state
                         .limit
@@ -552,7 +589,7 @@ impl Worker {
             state.limit,
         )?;
         let reserved = state.reserved_deliveries
-            .checked_add(1 + usize::from(request.observe_upload))
+            .checked_add(1 + usize::from(request.observe_upload) + usize::from(request.reserves_header_delivery()))
             .ok_or("Script completion queue overflow.")?;
         let count = reserved.checked_add(state.completed.len())
             .ok_or("Script completion queue overflow.")?;
@@ -799,6 +836,64 @@ mod tests {
         drop(storage);
         assert_eq!(used.load(Ordering::Acquire), 0);
     }
+    #[test]
+    fn script_request_live_fetch_headers_keep_their_slot_at_queue_capacity() {
+        let used = Arc::new(AtomicUsize::new(0));
+        let url = crate::url::parse("http://127.0.0.1:9/response").unwrap().0;
+        let mut request = spec(used.clone(), &url, 1, 0);
+        Arc::get_mut(&mut request).unwrap().consumer = Consumer::Fetch;
+        assert!(request.reserves_header_delivery());
+        let shared = (
+            Mutex::new(Shared {
+                queue: VecDeque::new(),
+                completed: VecDeque::with_capacity(2),
+                active: Some(Active {
+                    cancel: request.cancel.clone(),
+                    upload_pending: false,
+                    headers_pending: true,
+                }),
+                reserved_deliveries: 2,
+                stopping: false,
+                used: used.clone(),
+                limit: 1024 * 1024,
+                wake: Arc::new(|| {}),
+                _storage: Lease::empty(used.clone()),
+            }),
+            Condvar::new(),
+        );
+        let response = || http::Response {
+            document_timing: None,
+            url: url.clone(),
+            redirected: false,
+            fragment: None,
+            status: 200,
+            status_text: "OK".into(),
+            encoded_body_bytes: 0,
+            protocol: Some("HTTP/1.1"),
+            request_is_post: false,
+            cookie_same_site: true,
+            headers: Vec::new(),
+            body: Vec::new(),
+            events: Vec::new(),
+        };
+        let other = spec(used.clone(), &url, 2, 0);
+        assert!(publish_headers(&shared, 1, &other, response()).is_none());
+        assert!(publish_headers(&shared, 1, &request, response()).is_some());
+        assert!(publish_headers(&shared, 1, &request, response()).is_none());
+        let mut state = shared.0.lock().unwrap();
+        assert_eq!(state.reserved_deliveries, 1);
+        let queued = state.completed.front().unwrap();
+        assert!(matches!(queued.delivery, Delivery::Headers(..)));
+        assert!(Arc::ptr_eq(&queued.request, &request));
+        state.release_active();
+        assert_eq!(state.reserved_deliveries, 0);
+        drop(state);
+        drop(shared);
+        drop(request);
+        drop(other);
+        assert_eq!(used.load(Ordering::Acquire), 0);
+    }
+
     #[test]
     fn script_request_progress_preserves_terminal_storage_across_competing_admission() {
         let used = Arc::new(AtomicUsize::new(0));

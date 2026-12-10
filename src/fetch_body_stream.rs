@@ -1,6 +1,7 @@
 //! Default readers for original buffered Fetch bodies.
 //! https://streams.spec.whatwg.org/#rs-default-reader-class
 use super::fetch_body::BufferedBody;
+use super::fetch_network::{DownloadState, WaitKind, Waiter};
 use super::function_reachability::Edge;
 use super::*;
 
@@ -11,7 +12,7 @@ pub(super) enum Owner {
 }
 
 impl Owner {
-    fn id(self) -> usize {
+    pub(super) fn id(self) -> usize {
         match self {
             Self::Request(id) | Self::Response(id) => id,
         }
@@ -330,8 +331,37 @@ impl Runtime {
                 let reader = runtime.new_object(None)?;
                 runtime.fetch_body_room(bytes)?;
                 runtime.value_bytes += bytes;
-                let closed =
-                    runtime.new_stream_reader_promise(runtime.buffered_body(owner).disturbed())?;
+                let body = runtime.buffered_body(owner);
+                let live = body.live().map(|branch| {
+                    let (state, snapshot) = branch.download.snapshot();
+                    let closed = branch.ended || (matches!(state, DownloadState::Closed)
+                        && branch.cursor == snapshot.as_ref().map_or(0, |bytes| bytes.bytes().len()));
+                    (branch.download.clone(), state, closed)
+                });
+                let already_closed = live.as_ref().map_or_else(|| body.disturbed(), |entry| entry.2);
+                let closed = runtime.new_stream_reader_promise(already_closed)?;
+                if let Some((download, state, false)) = live {
+                    let result = (|| {
+                        let rejection = match state {
+                            DownloadState::Failed(reason) => Some(runtime.copy_value(&reason)?),
+                            DownloadState::Refused => Some(Value::Undefined),
+                            _ => None,
+                        };
+                        if let Some(reason) = rejection {
+                            runtime.mark_stream_closed_handled(closed);
+                            runtime.promise_settle(closed, reason, true)
+                        } else {
+                            download.add_waiter(
+                                Waiter { owner: owner.id(), promise: closed, kind: WaitKind::Closed },
+                                runtime.limits.capacity.script_storage_bytes,
+                            ).map_err(Fault::new)
+                        }
+                    })();
+                    if let Err(error) = result {
+                        runtime.discard_unexposed_stream_promise(closed);
+                        return Err(error);
+                    }
+                }
                 runtime.objects[reader].fetch_body_stream = Some(Box::new(Data(Handle::Reader {
                     stream: Some(stream),
                     closed,
@@ -398,6 +428,10 @@ impl Runtime {
         } else {
             self.fetch_body_consume(backing, realm, "bytes", host)?
         };
+        self.new_body_read_result(value, done)
+    }
+
+    pub(super) fn new_body_read_result(&mut self, value: Value, done: bool) -> Result<Value, Fault> {
         let result = self.new_object(None)?;
         self.store_property(result, "value".into(), value, Some((true, true, true)))?;
         self.store_property(
@@ -484,7 +518,7 @@ impl Runtime {
         let owner = self.buffered_reader_source(Some(stream), host)?;
         let realm = self.objects[reader].realm;
         self.with_intrinsic_realm(realm, |runtime| {
-            let (closed, result) = if runtime.buffered_body(owner).disturbed() {
+            let (closed, result) = if !runtime.stream_promise_pending(closed) {
                 (
                     runtime.prepare_fetch_values(Self::new_released_stream_promise)?,
                     Ok(()),
@@ -511,6 +545,13 @@ impl Runtime {
                 owner: Some(owner),
                 reader: None,
             };
+            if let Some(download) = runtime.buffered_body(owner).live().map(|branch| branch.download.clone()) {
+                if let Err(error) = runtime.release_live_reader(owner.id(), &download) {
+                    runtime.retire_live_download(&download);
+                    host.retire_fetch_download(&download);
+                    return Err(error);
+                }
+            }
             result.map(|()| Value::Undefined)
         })
     }
@@ -554,6 +595,15 @@ impl Runtime {
                     Ok((owner, Some(closed)))
                 })();
                 match source {
+                    Ok((Owner::Response(owner), _))
+                        if self.buffered_body(Owner::Response(owner)).live().is_some() =>
+                    {
+                        if matches!(operation, Op::Read) {
+                            self.start_live_body_operation(owner, WaitKind::Read, host)
+                        } else {
+                            self.cancel_live_body(owner, host)
+                        }
+                    }
                     Ok((owner, closed)) => self.run_buffered_read_or_cancel(
                         owner,
                         closed,

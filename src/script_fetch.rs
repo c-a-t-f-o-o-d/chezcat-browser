@@ -1,14 +1,19 @@
 //! Window Fetch uses the shared script transport, with a separate consumer.
 use super::*;
-use crate::javascript::{NativePromise, NativePromiseFailure};
+use crate::javascript::{FetchAbortTarget, NativeFetchDownload, NativePromise, NativePromiseFailure};
 use crate::script_request_core::{self as network, Completion, Consumer, Delivery, FetchStart};
 use crate::script_storage::Lease;
 use std::sync::Arc;
 
 struct Pending {
     request: Arc<network::Request>,
-    promise: NativePromise,
+    phase: Phase,
     signal: Option<u32>,
+}
+
+enum Phase {
+    Waiting(NativePromise),
+    Delivering(NativeFetchDownload),
 }
 
 #[derive(Default)]
@@ -26,6 +31,9 @@ impl Requests {
     pub(super) fn cancel_all(&mut self) {
         for pending in &self.pending {
             pending.request.abort();
+            if let Phase::Delivering(download) = &pending.phase {
+                download.abandon();
+            }
         }
         self.pending = Vec::new();
         self.storage = None;
@@ -40,11 +48,22 @@ impl Requests {
         pending
     }
 
-    pub(super) fn abort_signal(&mut self, signal: u32) -> Option<NativePromise> {
+    pub(super) fn abort_signal(&mut self, signal: u32) -> Option<FetchAbortTarget> {
         let index = self.pending.iter().position(|pending| pending.signal == Some(signal))?;
         let pending = self.remove(index);
         pending.request.abort();
-        Some(pending.promise)
+        Some(match pending.phase {
+            Phase::Waiting(promise) => FetchAbortTarget::Response(promise),
+            Phase::Delivering(download) => FetchAbortTarget::Body(download),
+        })
+    }
+
+    pub(super) fn retire_download(&mut self, target: &NativeFetchDownload) {
+        if let Some(index) = self.pending.iter().position(|pending| {
+            matches!(&pending.phase, Phase::Delivering(download) if download.is_same(target))
+        }) {
+            self.remove(index).request.abort();
+        }
     }
 }
 
@@ -121,7 +140,11 @@ impl Bridge<'_> {
             *pending = next;
             self.state.fetch.storage = Some(storage);
         }
-        pending.push(Pending { request: request.clone(), promise, signal: start.signal });
+        pending.push(Pending {
+            request: request.clone(),
+            phase: Phase::Waiting(promise),
+            signal: start.signal,
+        });
         self.state.fetch.generation = generation;
         self.enqueue_script_request(request, queue);
         Ok(None)
@@ -142,27 +165,28 @@ impl Page {
         }) else {
             return Outcome::default();
         };
-        let head = match completion.delivery {
-            Delivery::Headers(reply, _) | Delivery::Finished(Ok(reply), _) => Some(reply.head),
-            Delivery::Finished(Err(_), _) => None,
-            Delivery::UploadSent | Delivery::Body(..) => return Outcome::default(),
-        };
-        let pending = self.state.fetch.remove(index);
-        if !self.state.enabled || !doc.scripting_enabled {
+        if self.state.retiring || !self.state.enabled || !doc.scripting_enabled {
+            let pending = self.state.fetch.remove(index);
             pending.request.abort();
+            if let Phase::Delivering(download) = pending.phase {
+                download.abandon();
+            }
+            return Outcome::default();
+        }
+        if matches!(completion.delivery, Delivery::UploadSent) {
             return Outcome::default();
         }
         self.begin_job();
-        let result = match head {
-            Some(head) => self.runtime.settle_fetch_response_head(
-                &pending.promise,
-                &head,
-                &mut Bridge { doc, forms, state: &mut self.state },
-            ).map(|_| ()),
-            None => self.runtime.settle_fetch_network_error(&pending.promise),
-        };
+        let result = self.apply_fetch_delivery(doc, forms, index, completion.delivery);
         if let Err(error) = result {
-            pending.request.abort();
+            completion.request.abort();
+            if let Some(index) = self.state.fetch.pending.iter().position(|pending| {
+                Arc::ptr_eq(&pending.request, &completion.request)
+            }) {
+                if let Phase::Delivering(download) = self.state.fetch.remove(index).phase {
+                    download.refuse();
+                }
+            }
             self.state.error("Fetch completion", &error);
         }
         self.microtask_checkpoint(doc, forms);
@@ -171,6 +195,84 @@ impl Page {
             errors: self.state.errors.saturating_sub(before),
             ..Outcome::default()
         }
+    }
+
+    fn apply_fetch_delivery(
+        &mut self,
+        doc: &mut Document,
+        forms: &mut Forms,
+        index: usize,
+        delivery: Delivery,
+    ) -> Result<(), String> {
+        use crate::http::ScriptMethod;
+
+        let limit = self.state.limits.capacity.script_storage_bytes;
+        if let Phase::Delivering(download) = &self.state.fetch.pending[index].phase {
+            let download = download.clone();
+            if matches!(delivery, Delivery::Finished(..)) {
+                self.state.fetch.remove(index);
+            }
+            let mut host = Bridge { doc, forms, state: &mut self.state };
+            return match delivery {
+                Delivery::Body(reply, charge) => {
+                    if let Ok(bytes) = reply.into_body_snapshot(charge, limit) {
+                        download.receive(bytes, false);
+                    }
+                    self.runtime.deliver_live_download(&download, &mut host)
+                }
+                Delivery::Finished(Ok(reply), Some(charge)) => {
+                    if reply.into_body_snapshot(charge, limit)
+                        .is_ok_and(|bytes| download.receive(bytes, true))
+                    {
+                        self.runtime.deliver_live_download(&download, &mut host)
+                    } else {
+                        self.runtime.fail_live_download(&download, None, &mut host)
+                    }
+                }
+                Delivery::Finished(..) => self.runtime.fail_live_download(&download, None, &mut host),
+                Delivery::Headers(..) | Delivery::UploadSent => Ok(()),
+            };
+        }
+
+        let (reply, terminal) = match delivery {
+            Delivery::Headers(reply, _) => (reply, None),
+            Delivery::Finished(Ok(reply), charge) => (reply, Some(charge)),
+            Delivery::Finished(Err(_), _) => {
+                let Phase::Waiting(promise) = self.state.fetch.remove(index).phase else { unreachable!() };
+                return self.runtime.settle_fetch_network_error(&promise);
+            }
+            Delivery::Body(..) | Delivery::UploadSent => return Ok(()),
+        };
+        let pending = &self.state.fetch.pending[index];
+        let Phase::Waiting(promise) = &pending.phase else { unreachable!() };
+        let promise = promise.clone();
+        let head = reply.head.clone();
+        let has_body = matches!(pending.request.outgoing.method, ScriptMethod::Get)
+            && !matches!(head.status, 101 | 103 | 204 | 205 | 304);
+        let download = if has_body {
+            let charge = Lease::new(self.state.xhr.used.clone(), NativeFetchDownload::retained_size(), limit);
+            let Ok(charge) = charge else {
+                self.state.fetch.remove(index).request.abort();
+                return self.runtime.settle_fetch_network_error(&promise);
+            };
+            let download = NativeFetchDownload::new(charge);
+            if let Some(charge) = terminal {
+                self.state.fetch.remove(index);
+                let Some(bytes) = charge.and_then(|lease| reply.into_body_snapshot(lease, limit).ok()) else {
+                    return self.runtime.settle_fetch_network_error(&promise);
+                };
+                download.receive(bytes, true);
+            } else {
+                self.state.fetch.pending[index].phase = Phase::Delivering(download.clone());
+            }
+            Some(download)
+        } else {
+            self.state.fetch.remove(index);
+            None
+        };
+        self.runtime.settle_fetch_response_head(&promise, &head, download,
+            &mut Bridge { doc, forms, state: &mut self.state },
+        ).map(|_| ())
     }
 }
 
