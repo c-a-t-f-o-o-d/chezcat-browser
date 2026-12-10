@@ -121,8 +121,10 @@ completion is queued when the transport finishes sending the request body.
 Redirect replays do not duplicate the upload events. XHR can deliver
 filtered final headers and bounded progress snapshots while an admitted
 identity-coded body is arriving. Progress keeps the request and document
-identity and exposes text decoded from the available bytes. Compressed
-responses are decoded at completion. Body completion uses a
+identity and exposes text decoded from the available bytes. Each request owns
+its timeout clock, started at the networking handoff. Active timeout updates
+leave the HTTP hop and overall limits intact. Compressed responses are decoded
+at completion. Body completion uses a
 bounded buffer for text, ArrayBuffer, JSON and inert HTML Document responses.
 Typed values are created lazily from the response bytes and retain their object
 identity. The HTML response reuses the original detached parser and cannot start

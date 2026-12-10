@@ -122,13 +122,14 @@ impl Connector for NativeConnector {
     }
 }
 
-fn connect_candidates<C: Connector>(
+fn connect_candidates<'a, C: Connector>(
     candidates: &Candidates,
     cancel: &AtomicBool,
-    deadline: Instant,
+    deadline: impl Into<Deadline<'a>>,
     events: &mut Vec<String>,
     connector: &mut C,
 ) -> Result<C::Stream, String> {
+    let deadline = deadline.into();
     let started = connector.now();
     let mut attempts = 0;
     let mut attempted_v4 = 0;
@@ -139,34 +140,62 @@ fn connect_candidates<C: Connector>(
         for (index, address) in candidates.addresses.iter().take(MAX_CONNECT_CANDIDATES).enumerate() {
             let now = connector.now();
             check_at(cancel, deadline, now)?;
-            let remaining = deadline.saturating_duration_since(now);
+            let remaining = deadline.hard.saturating_duration_since(now);
             let alternative_pending = candidates.addresses[index + 1..].iter().any(|next| next.is_ipv6() != address.is_ipv6());
             // A slow preferred attempt must leave an alternative family time.
-            // Keep the existing realistic 2s ceiling; RFC's 250ms racing delay
-            // is not a reason to abort serial handshakes after only 250ms.
+            // Keep the existing 2s ceiling for each candidate and its retries.
             let available = if alternative_pending { remaining / 2 } else { remaining };
-            let timeout = CONNECT_TIMEOUT.min(available);
-            if timeout.is_zero() { return Err("HTTP request timed out.".into()); }
-            attempts += 1;
-            let family = if address.is_ipv6() { attempted_v6 += 1; "IPv6" } else { attempted_v4 += 1; "IPv4" };
-            let attempt_started = connector.now();
-            let connected = connector.attempt(address, timeout);
-            let outcome = match &connected {
-                Ok(_) => "connected".to_owned(),
-                Err(error) => format!("failed; {}", error_fields(error)),
-            };
-            events.push(format!("TCP attempt: index={attempts}; family={family}; elapsed={} ms; budget={} ms; outcome={outcome}",
-                connector.now().saturating_duration_since(attempt_started).as_millis(), timeout.as_millis()));
-            // Covers cancellation/expiry during either a failed or successful
-            // blocking call. A successful but cancelled socket is dropped here.
-            check_at(cancel, deadline, connector.now())?;
-            match connected {
-                Ok(stream) => {
-                    connector.configure(&stream)?;
-                    check_at(cancel, deadline, connector.now())?;
-                    return Ok(stream);
+            let candidate_end = now + CONNECT_TIMEOUT.min(available);
+            let untried = candidates.addresses.len().min(MAX_CONNECT_CANDIDATES) - index - 1;
+            let script_deadline = || deadline.script.and_then(ScriptTimeout::deadline);
+            while attempts < MAX_CONNECT_CANDIDATES {
+                let attempt_started = connector.now();
+                check_at(cancel, deadline, attempt_started)?;
+                let script_end = script_deadline();
+                let attempt_end = script_end.map_or(candidate_end, |end| end.min(candidate_end));
+                let timeout = attempt_end.saturating_duration_since(attempt_started);
+                if timeout.is_zero() {
+                    return Err("HTTP request timed out.".into());
                 }
-                Err(error) => last = Some(format!("family={family}; {}", error_fields(&error))),
+                attempts += 1;
+                let family = if address.is_ipv6() { attempted_v6 += 1; "IPv6" } else { attempted_v4 += 1; "IPv4" };
+                let connected = connector.attempt(address, timeout);
+                let completed = connector.now();
+                let outcome = match &connected {
+                    Ok(_) => "connected".to_owned(),
+                    Err(error) => format!("failed; {}", error_fields(&error)),
+                };
+                events.push(format!("TCP attempt: index={attempts}; family={family}; elapsed={} ms; budget={} ms; outcome={outcome}",
+                    completed.saturating_duration_since(attempt_started).as_millis(), timeout.as_millis()));
+                // A socket returned after cancellation or expiration is dropped.
+                check_at(cancel, deadline, completed)?;
+                match connected {
+                    Ok(stream) => {
+                        connector.configure(&stream)?;
+                        check_at(cancel, deadline, connector.now())?;
+                        return Ok(stream);
+                    }
+                    Err(error) => {
+                        last = Some(format!("family={family}; {}", error_fields(&error)));
+                        // std used the earlier script deadline on this call. If
+                        // JS extended or cleared it, use the remaining window
+                        // for this candidate. Keep one attempt for every
+                        // remaining address in the original fallback order.
+                        let extended = script_end.is_some_and(|old| old < candidate_end
+                            && script_deadline().is_none_or(|new| new > old));
+                        if error.kind() != io::ErrorKind::TimedOut
+                            || !extended
+                            || completed < attempt_end
+                            || completed >= candidate_end
+                            || attempts + untried >= MAX_CONNECT_CANDIDATES
+                        {
+                            break;
+                        }
+                    }
+                }
+            }
+            if attempts == MAX_CONNECT_CANDIDATES {
+                break;
             }
         }
         check_at(cancel, deadline, connector.now())?;
@@ -181,10 +210,10 @@ fn connect_candidates<C: Connector>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn connect_using<I, R, C>(
+fn connect_using<'a, I, R, C>(
     url: &HttpUrl,
     cancel: &AtomicBool,
-    deadline: Instant,
+    deadline: impl Into<Deadline<'a>>,
     events: &mut Vec<String>,
     trace: &network_trace::Ticket,
     resolve: R,
@@ -195,6 +224,7 @@ where
     R: FnOnce(&str, u16) -> io::Result<I>,
     C: Connector,
 {
+    let deadline = deadline.into();
     check_at(cancel, deadline, connector.now())?;
     let started = connector.now();
     let literal = url.host.parse::<IpAddr>();
@@ -237,7 +267,7 @@ where
 pub(super) fn connect(
     url: &HttpUrl,
     cancel: &AtomicBool,
-    deadline: Instant,
+    deadline: Deadline<'_>,
     events: &mut Vec<String>,
     trace: &network_trace::Ticket,
 ) -> Result<TcpStream, String> {

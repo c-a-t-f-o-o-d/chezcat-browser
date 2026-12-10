@@ -18,8 +18,7 @@ pub(crate) struct Request {
     pub credentials: http::ScriptCredentials,
     pub policy: crate::csp::PolicySet,
     pub cancel: Arc<AtomicBool>,
-    pub timeout_ms: u32,
-    pub started: Instant,
+    pub timeout: http::ScriptTimeout,
     pub response_limit: usize,
     pub force_preflight: bool,
     pub observe_upload: bool,
@@ -60,8 +59,7 @@ impl Request {
             credentials,
             policy,
             cancel: Arc::new(AtomicBool::new(false)),
-            timeout_ms,
-            started: Instant::now(),
+            timeout: http::ScriptTimeout::new(timeout_ms),
             response_limit,
             force_preflight: false,
             observe_upload: false,
@@ -209,7 +207,8 @@ fn publish_headers(
         let mut state = shared.0.lock().unwrap();
         // Header previews never use a reserved upload or terminal slot.
         let spare = state.completed.capacity() - state.completed.len();
-        if state.stopping || request.cancel.load(Ordering::Acquire) || spare <= state.reserved_deliveries {
+        if state.stopping || request.cancel.load(Ordering::Acquire) || request.timeout.expired()
+            || spare <= state.reserved_deliveries {
             return None;
         }
         let head = ResponseHead::retain(response, state.used.clone(), state.limit).ok()?;
@@ -231,7 +230,7 @@ fn publish_headers(
 fn publish_upload(shared: &(Mutex<Shared>, Condvar), epoch: u64, request: &Arc<Request>) {
     let wake = {
         let mut state = shared.0.lock().unwrap();
-        if state.stopping || request.cancel.load(Ordering::Acquire) {
+        if state.stopping || request.cancel.load(Ordering::Acquire) || request.timeout.expired() {
             return;
         }
         let active = state.active.as_mut().unwrap();
@@ -252,7 +251,7 @@ fn publish_upload(shared: &(Mutex<Shared>, Condvar), epoch: u64, request: &Arc<R
 }
 
 fn body_slot(state: &Shared, request: &Arc<Request>) -> Option<bool> {
-    if state.stopping || request.cancel.load(Ordering::Acquire) {
+    if state.stopping || request.cancel.load(Ordering::Acquire) || request.timeout.expired() {
         return None;
     }
     let replace_last = state.completed.back().is_some_and(|queued| {
@@ -406,25 +405,17 @@ impl Worker {
                     continue;
                 }
                 let request = &job.request;
-                let remaining = if request.timeout_ms == 0 {
-                    None
-                } else {
-                    Duration::from_millis(u64::from(request.timeout_ms))
-                        .checked_sub(request.started.elapsed())
-                };
                 let mut preview = None;
                 let mut terminal = None;
-                let mut result = if request.timeout_ms != 0 && remaining.is_none() {
+                let mut result = if request.timeout.expired() {
                     Err(Failure::Timeout)
                 } else {
                     let filter = |url: &HttpUrl| job.blocking.check(url);
-                    let mut pool = http::Pool::new(&request.cancel, &trust)
+                    let pool = http::Pool::new(&request.cancel, &trust)
+                        .with_script_timeout(&request.timeout)
                         .with_cookie_session(cookies.clone(), Some(request.origin.clone()))
                         .with_network_trace(job.network)
                         .with_resource_filter(&filter);
-                    if let Some(remaining) = remaining {
-                        pool = pool.with_script_timeout(remaining);
-                    }
                     let response_limit = request.response_limit.min(available);
                     let mut last_progress: Option<Instant> = None;
                     let mut observe = |update: http::script_request::ResponseUpdate<'_>| {
@@ -460,10 +451,7 @@ impl Worker {
                     )
                     .map_err(Failure::Network)
                 };
-                if request.timeout_ms != 0
-                    && request.started.elapsed()
-                        >= Duration::from_millis(u64::from(request.timeout_ms))
-                {
+                if request.timeout.expired() {
                     result = Err(Failure::Timeout);
                 }
                 let wake = {
@@ -548,6 +536,7 @@ impl Worker {
             state.completed = next;
             state._storage.merge(storage);
         }
+        request.timeout.start();
         state.queue.push_back(Job {
             epoch,
             request,
@@ -873,6 +862,7 @@ mod tests {
         let used = Arc::new(AtomicUsize::new(0));
         let worker = worker(used.clone());
         let request = spec(used.clone(), &url, 1, 1);
+        request.timeout.start();
         std::thread::sleep(Duration::from_millis(4));
         worker
             .submit(

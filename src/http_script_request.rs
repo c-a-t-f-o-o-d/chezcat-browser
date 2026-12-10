@@ -361,7 +361,7 @@ fn preflight_grants<'a>(
     Ok(grants)
 }
 
-impl Pool<'_> {
+impl<'a> Pool<'a> {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn preflight_script_hop(
         &self,
@@ -370,7 +370,7 @@ impl Pool<'_> {
         origin: &HttpUrl,
         cors: &media_cors::State<'_>,
         force: bool,
-        deadline: Instant,
+        deadline: Deadline<'a>,
         events: &mut Vec<String>,
     ) -> Result<(), String> {
         let Some(serialized_origin) = cors.request_origin() else {

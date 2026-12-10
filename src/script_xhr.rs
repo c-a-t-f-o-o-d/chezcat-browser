@@ -506,12 +506,6 @@ impl Bridge<'_> {
                 "withCredentials must be set before send.".into(),
             ));
         }
-        if name == "timeout" && record.sent {
-            return Err((
-                "NotSupportedError",
-                "Changing an in-flight request timeout is not implemented.".into(),
-            ));
-        }
         if name == "responseType" {
             let Value::String(kind) = value else {
                 return Err((
@@ -557,7 +551,11 @@ impl Bridge<'_> {
             match name {
                 "timeout" => {
                     let timeout = timer_integer(&value)? as u32;
-                    self.state.xhr.records[id].timeout = timeout;
+                    let record = &mut self.state.xhr.records[id];
+                    record.timeout = timeout;
+                    if let Some(request) = &record.request {
+                        request.timeout.set(timeout);
+                    }
                 }
                 "withCredentials" => self.state.xhr.records[id].credentials = value.truthy(),
                 "responseType" => {
@@ -1281,7 +1279,10 @@ impl Page {
         self.state.xhr.pending.len()
     }
     pub(crate) fn take_native_request(&mut self) -> Option<Arc<core::Request>> {
-        self.state.xhr.pending.pop_front()
+        let request = self.state.xhr.pending.pop_front()?;
+        // The networking handoff follows the scripted loadstart callbacks.
+        request.timeout.start();
+        Some(request)
     }
     pub(crate) fn native_request_storage(&self) -> (Arc<AtomicUsize>, usize) {
         (
