@@ -307,11 +307,13 @@ struct SerializeFrame {
 enum FrameInput {
     Properties(std::vec::IntoIter<StringKey>),
     Collection(std::vec::IntoIter<Value>),
+    ErrorCause(bool),
 }
 
 enum FrameItem {
     Property(StringKey),
     CollectionValue(Value),
+    ErrorCause,
 }
 
 impl FrameInput {
@@ -319,6 +321,7 @@ impl FrameInput {
         match self {
             Self::Properties(keys) => keys.next().map(FrameItem::Property),
             Self::Collection(values) => values.next().map(FrameItem::CollectionValue),
+            Self::ErrorCause(pending) => std::mem::take(pending).then_some(FrameItem::ErrorCause),
         }
     }
 }
@@ -931,6 +934,7 @@ impl Runtime {
                 let backing = values.capacity().saturating_mul(size_of::<Value>());
                 (FrameInput::Collection(values.into_iter()), backing)
             }
+            StateNodeKind::Error { .. } => (FrameInput::ErrorCause(true), 0),
             _ => {
                 // Built-in slots do not include ordinary own properties.
                 let keys = if matches!(kind, StateNodeKind::Ordinary | StateNodeKind::Array(_)) {
@@ -987,6 +991,12 @@ impl Runtime {
         Ok(object.length.map_or(StateNodeKind::Ordinary, StateNodeKind::Array))
     }
 
+    fn history_own_data_value(&self, id: usize, name: &str) -> Result<Option<&Value>, Fault> {
+        self.object(id)?.properties.get(name)
+            .filter(|property| property.getter.is_none() && property.accessor.is_none())
+            .map(|property| property.value.as_value()).transpose()
+    }
+
     fn history_error_kind(
         &mut self, encoder: &mut Serializer, id: usize, host: &mut dyn Host,
     ) -> Result<StateNodeKind, Fault> {
@@ -1005,16 +1015,11 @@ impl Runtime {
         // Reading name can change message. Snapshot the current own data
         // descriptor without invoking a message accessor.
         self.materialize_native_property(id, "message")?;
-        fn own_message(runtime: &Runtime, id: usize) -> Result<Option<&Value>, Fault> {
-            runtime.object(id)?.properties.get("message")
-                .filter(|property| property.getter.is_none() && property.accessor.is_none())
-                .map(|property| property.value.as_value()).transpose()
-        }
-        let Some(value) = own_message(self, id)? else {
+        let Some(value) = self.history_own_data_value(id, "message")? else {
             return Ok(StateNodeKind::Error { name, message: None });
         };
         self.work_as(value.bytes(), WorkKind::ValueCopy)?;
-        let value = own_message(self, id)?.expect("admitted Error message").clone();
+        let value = self.history_own_data_value(id, "message")?.expect("admitted Error message").clone();
         let primitive = self.primitive_with_hint(value, true, host)?;
         let mut admitted = 0;
         let message = match primitive {
@@ -1162,8 +1167,47 @@ impl Runtime {
             };
             let object = frame.object;
             let slot = frame.slot;
-            let key = match item {
-                FrameItem::Property(key) => key,
+            let (key, value) = match item {
+                FrameItem::Property(key) => {
+                    let properties = &self.object(object)?.properties;
+                    // Earlier getter calls may have deleted this own key.
+                    let own = match &key {
+                        StringKey::Scalar(name) => properties.get(name),
+                        StringKey::Units(units) => properties.get_units(units),
+                    };
+                    if own.is_none() {
+                        self.history_graph_scratch_bytes -= key.capacity_bytes();
+                        continue;
+                    }
+                    encoder.charge(size_of::<(StateText, StateValue)>() + key.capacity_bytes())?;
+                    let receiver = Value::Object(object);
+                    let value = match &key {
+                        StringKey::Scalar(name) => self.read_property(&receiver, name, host)?,
+                        StringKey::Units(units) => self.read_units_property(&receiver, units, host)?,
+                    };
+                    let key = match key {
+                        StringKey::Scalar(name) => StateText::String(name),
+                        StringKey::Units(units) => StateText::StringUnits(units),
+                    };
+                    (key, value)
+                }
+                FrameItem::ErrorCause => {
+                    // Use the own data descriptor without invoking an accessor.
+                    // The Error is already in the identity map, so causes may form cycles.
+                    let Some(value) = self.history_own_data_value(object, "cause")? else {
+                        continue;
+                    };
+                    let bytes = value.bytes();
+                    self.work_as(bytes, WorkKind::ValueCopy)?;
+                    self.charge_history_graph_scratch(bytes)?;
+                    let value = self.history_own_data_value(object, "cause")?
+                        .expect("admitted Error cause").clone();
+                    self.history_graph_scratch_bytes -= bytes;
+                    let key = String::from("cause");
+                    encoder.charge(size_of::<(StateText, StateValue)>() + key.capacity())?;
+                    self.charge_history_graph_scratch(key.capacity())?;
+                    (StateText::String(key), value)
+                }
                 FrameItem::CollectionValue(value) => {
                     self.history_graph_scratch_bytes -= value.bytes();
                     encoder.charge(size_of::<StateValue>())?;
@@ -1178,27 +1222,7 @@ impl Runtime {
                     continue;
                 }
             };
-            let properties = &self.object(object)?.properties;
-            // Earlier getter calls may have deleted this own key.
-            let own = match &key {
-                StringKey::Scalar(name) => properties.get(name),
-                StringKey::Units(units) => properties.get_units(units),
-            };
-            if own.is_none() {
-                self.history_graph_scratch_bytes -= key.capacity_bytes();
-                continue;
-            }
-            encoder.charge(size_of::<(StateText, StateValue)>() + key.capacity_bytes())?;
-            let receiver = Value::Object(object);
-            let value = match &key {
-                StringKey::Scalar(name) => self.read_property(&receiver, name, host)?,
-                StringKey::Units(units) => self.read_units_property(&receiver, units, host)?,
-            };
             let value = self.encode_history_value(&mut encoder, value, host)?;
-            let key = match key {
-                StringKey::Scalar(name) => StateText::String(name),
-                StringKey::Units(units) => StateText::StringUnits(units),
-            };
             let properties = &mut encoder.nodes[slot].properties;
             let previous_properties = properties.capacity();
             properties.try_reserve(1).map_err(|_| Fault::new("Could not reserve history graph properties."))?;
@@ -1333,11 +1357,15 @@ impl Runtime {
             }
             for (key, value) in &node.properties {
                 self.step()?;
+                let value = decode_history_value(value, &objects, ports)?;
+                if let (StateNodeKind::Error { .. }, StateText::String(name)) = (&node.kind, key) {
+                    self.store_property(id, name.clone(), value, Some((false, true, true)))?;
+                    continue;
+                }
                 let key = match key {
                     StateText::String(name) => PropertyKey::String(name.clone()),
                     StateText::StringUnits(units) => PropertyKey::StringUnits(units.clone()),
                 };
-                let value = decode_history_value(value, &objects, ports)?;
                 self.create_data_property(&receiver, key, value, host)?;
             }
         }

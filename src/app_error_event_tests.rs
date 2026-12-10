@@ -967,6 +967,78 @@ document.title='MessageEvent initialization completed';
 }
 
 #[test]
+fn structured_clone_rebuilds_error_causes_in_the_receiving_realm_and_history() {
+    let body = r#"<!doctype html><html><body><script>
+var detail={value:17}, error=new TypeError('message',{cause:detail});
+var graph={error:error,detail:detail};
+detail.error=error;
+detail.graph=graph;
+error.unrelated=9;
+function check(copy,prototype){
+    var descriptor=Object.getOwnPropertyDescriptor(copy.error,'cause');
+    if(Object.getPrototypeOf(copy.error)!==prototype||copy.error.message!=='message'||
+       !descriptor||descriptor.value!==copy.detail||!descriptor.writable||
+       !descriptor.configurable||descriptor.enumerable||copy.detail.value!==17||
+       copy.detail.error!==copy.error||copy.detail.graph!==copy||
+       Object.hasOwn(copy.error,'unrelated'))throw 'wrong Error snapshot';
+}
+check(structuredClone(graph),TypeError.prototype);
+var frame=document.createElement('iframe');
+frame.hidden=true;
+document.body.appendChild(frame);
+var child=frame.contentWindow;
+check(child.structuredClone(graph),child.TypeError.prototype);
+
+var reads=0, accessor=new Error('accessor');
+Object.defineProperty(accessor,'cause',{get:function(){reads++;throw 'cause getter';}});
+if(Object.hasOwn(structuredClone(accessor),'cause')||reads!==0||
+   !Object.hasOwn(structuredClone(new Error('',{cause:undefined})),'cause'))
+    throw 'incorrect Error cause descriptor';
+
+history.replaceState(graph,'');
+var invalid=new Error('invalid',{cause:function(){}}), buffer=new ArrayBuffer(4);
+function refuses(operation){
+    try{operation();}catch(e){if(e.name==='DataCloneError')return;throw e;}
+    throw 'invalid cause was accepted';
+}
+refuses(function(){structuredClone(invalid,{transfer:[buffer]});});
+refuses(function(){history.replaceState(invalid,'');});
+if(buffer.detached)throw 'serialization refusal detached sender';
+check(history.state,TypeError.prototype);
+document.title='Error causes survived clone and History';
+</script></body></html>"#;
+    assert_window_event_report(body, "Error causes survived clone and History");
+}
+
+#[test]
+fn structured_clone_error_cause_keeps_transferred_ports_reachable() {
+    let body = r#"<!doctype html><html><body><script>
+var frame=document.createElement('iframe');
+frame.hidden=true;
+document.body.appendChild(frame);
+var child=frame.contentWindow;
+var syncChannel=new MessageChannel(), queueChannel=new MessageChannel();
+var copy=child.structuredClone(new Error('',{cause:syncChannel.port2}),{transfer:[syncChannel.port2]});
+var seen=0;
+function received(){if(++seen===2)document.title='Error causes carried live ports';}
+if(Object.getPrototypeOf(copy.cause)!==child.MessagePort.prototype)throw 'unpublished cause port';
+copy.cause.onmessage=function(e){if(e.data!=='sync')throw 'wrong sync payload';received();};
+syncChannel.port1.postMessage('sync');
+window.onmessage=function(e){
+    if(e.data.cause!==e.ports[0]||Object.getPrototypeOf(e.data)!==Error.prototype)
+        throw 'queued cause lost its port alias';
+    e.data.cause.onmessage=function(message){
+        if(message.data!=='queue')throw 'wrong queued payload';
+        received();
+    };
+    queueChannel.port1.postMessage('queue');
+};
+window.postMessage(new Error('',{cause:queueChannel.port2}),location.origin,[queueChannel.port2]);
+</script></body></html>"#;
+    assert_window_event_report(body, "Error causes carried live ports");
+}
+
+#[test]
 fn window_structured_clone_rebuilds_supported_graph_and_refuses_invalid_values() {
     let body = r#"<!doctype html><html><body><script>
 function refuses(operation,name){
