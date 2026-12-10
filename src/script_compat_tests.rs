@@ -3751,6 +3751,91 @@ window.addEventListener('load',function(){
 }
 
 #[test]
+fn replacement_prepares_connected_created_scripts_after_commit_once() {
+    let (_, _, mut page, outcome) = page(
+        "<html><head></head><body><div id=root><span id=old></span></div></body></html>",
+        &[r#"
+var root=document.getElementById('root'),old=document.getElementById('old');
+var inline=document.createElement('script'),external=document.createElement('script'),runs=0;
+inline.text="if(document.currentScript!==inline||inline.parentNode!==root||old.parentNode!==null)throw 'replacement not committed';runs++;";
+external.src='/replacement.js';
+external.async=false;
+if(root.replaceChild(inline,old)!==old||runs!==1)throw 'synchronous replacement';
+if(root.replaceChild(external,inline)!==inline||inline.isConnected)throw 'external replacement';
+root.replaceChild(inline,external);
+root.replaceChild(external,inline);
+if(runs!==1||external.parentNode!==root)throw 'reconnected script repeated';
+var data=document.createElement('script');
+data.type='application/json';
+data.text="if(document.currentScript!==data||data.parentNode!==root)throw 'self-replacement identity';runs++;";
+root.appendChild(data);
+data.type='text/javascript';
+if(runs!==1||root.replaceChild(data,data)!==data||runs!==2)throw 'unstarted self-replacement';
+root.replaceChild(data,data);
+if(runs!==2)throw 'started self-replacement replayed';
+"#],
+    );
+    assert_eq!(outcome.errors, 0, "{}", page.report());
+    let mut requests = page.take_dynamic_scripts();
+    let request = requests.pop_front().expect("prepared external replacement");
+    assert_eq!(request.target.display(), "https://www.google.com/replacement.js");
+    assert!(request.error.is_none() && requests.is_empty());
+}
+
+#[test]
+fn fragment_script_preparation_rechecks_connection_after_earlier_callback() {
+    let (_, _, mut page, outcome) = page(
+        "<html><head></head><body><div id=root><span id=old></span></div></body></html>",
+        &[r#"
+var root=document.getElementById('root'),old=document.getElementById('old');
+var fragment=document.createDocumentFragment(),first=document.createElement('script');
+var third=document.createElement('script'),later=document.createElement('script'),order='';
+first.text="if(fragment.firstChild!==null||old.parentNode!==null||later.parentNode!==root||document.currentScript!==first)throw 'not atomic';order+='A';root.removeChild(later);";
+later.src='/removed-before-preparation.js';
+third.text="if(document.currentScript!==third)throw 'fragment source identity';order+='C';";
+fragment.appendChild(first);
+fragment.appendChild(later);
+fragment.appendChild(third);
+if(order!==''||later.isConnected)throw 'detached fragment prepared';
+if(root.replaceChild(fragment,old)!==old||order!=='AC'||later.isConnected)throw 'post-connection order';
+fragment.appendChild(third);
+root.appendChild(fragment);
+if(order!=='AC')throw 'reconnected fragment script repeated';
+"#],
+    );
+    assert_eq!(outcome.errors, 0, "{}", page.report());
+    assert!(page.take_dynamic_scripts().is_empty());
+}
+
+#[test]
+fn fragment_script_and_native_control_batch_refuses_before_tree_change() {
+    let (mut doc, mut forms, mut page, outcome) = page(
+        "<html><head></head><body><div id=root><span id=old></span></div></body></html>",
+        &[r#"
+var root=document.getElementById('root'),old=document.getElementById('old');
+var batch=document.createDocumentFragment(),resource=document.createElement('script');
+var button=document.createElement('button');button.type='button';button.textContent='Ready';
+resource.src='/mixed-control.js';
+batch.appendChild(resource);batch.appendChild(button);
+"#],
+    );
+    assert_eq!(outcome.errors, 0, "{}", page.report());
+    let refusal = page.console_eval(&mut doc, &mut forms, "root.replaceChild(batch,old);");
+    assert_eq!(refusal.errors, 1, "{}", page.report());
+    assert!(page.report().contains("native INPUT admission with script"), "{}", page.report());
+    assert!(page.take_dynamic_scripts().is_empty());
+    let recovery = page.console_eval(&mut doc, &mut forms, r#"
+if (root.firstChild!==old||resource.parentNode!==batch||button.parentNode!==batch)throw 'partial replacement';
+batch.removeChild(button);
+if (root.replaceChild(batch,old)!==old||root.firstChild!==resource)throw 'fresh resource-only replacement';
+"#);
+    assert_eq!(recovery.errors, 0, "{}", page.report());
+    let mut requests = page.take_dynamic_scripts();
+    assert_eq!(requests.pop_front().unwrap().target.display(), "https://www.google.com/mixed-control.js");
+    assert!(requests.is_empty());
+}
+
+#[test]
 fn connected_created_scripts_queue_once_and_completion_keeps_native_receivers() {
     let (mut doc, mut forms, mut page, outcome) = page(
         "<html><head></head><body><div id=root></div></body></html>",

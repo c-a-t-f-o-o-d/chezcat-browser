@@ -93,7 +93,8 @@ impl Bridge<'_> {
                 if node==parent {return Err("HierarchyRequestError: Fragment insertion would create a cycle.".into());}
                 if matches!(self.doc.nodes[node].kind,NodeKind::DocumentFragment)
                     || self.doc.nodes[node].namespace==crate::html::Namespace::UnknownForeign
-                    || matches!(tag(self.doc,node),"script"|"link"|"iframe") {
+                    || matches!(tag(self.doc,node),"link"|"iframe")
+                    || tag(self.doc,node) == "script" && !self.post_connection_script(node) {
                     return Err("Fragment batch resource, nested-container or foreign insertion is not implemented; no tree was changed.".into());
                 }
                 incoming.push(node);
@@ -117,11 +118,13 @@ impl Bridge<'_> {
         for &root in &old_roots{let nodes=self.mutation_subtree_with_styles(root)?.0;outgoing.try_reserve(nodes.len()).map_err(|_|"Cannot reserve replacement subtrees.")?;outgoing.extend(nodes);}
 
         if outgoing.iter().any(|&node|self.doc.nodes[node].namespace==crate::html::Namespace::UnknownForeign
-            || matches!(tag(self.doc,node),"script"|"link"|"iframe")) {
+            || matches!(tag(self.doc,node),"link"|"iframe")
+            || tag(self.doc,node) == "script" && !self.post_connection_script(node)) {
             return Err("Fragment replacement cannot retire foreign or script/stylesheet/frame resources; no tree was changed.".into());
         }
         if !all&&outgoing.iter().any(|node|seen.contains(node)) {return Err("Fragment source overlaps the replaced subtree.".into());}
         self.validate_button_children(parent,&incoming)?;
+        self.validate_native_control_resource_batch(&incoming)?;
         if roots.is_empty() && old_count==0 {return Ok(Value::Host(*handle));}
 
         let total=self.doc.nodes[parent].children.len().checked_add(roots.len()).ok_or("Fragment destination size overflow.")?;
@@ -152,6 +155,7 @@ impl Bridge<'_> {
         let old_links = child_link_bytes(&self.doc.nodes[parent].children);
         let closed = self.details_insertion_closures(parent, &roots, &incoming, &outgoing)?;
         let details = self.prepare_details_insertions(closed, old_links, bytes)?;
+        let scripts_staged = connected && self.stage_inserted_dynamic_scripts(&incoming, parent)?;
         details.admit(self.state, old_links, bytes, form_plan.retained_bytes)?;
         if all {self.state.ranges_remove(parent,0,old_count,&outgoing);}
         if fragment{self.state.ranges_remove(donor,0,roots.len(),&incoming);}
@@ -165,7 +169,7 @@ impl Bridge<'_> {
         self.doc.nodes[parent].children=children;
         for &(root,new_parent) in &overrides {self.state.tree.parents[root]=new_parent;}
         for node in outgoing {self.state.dom.connected[node]=false;self.state.detached_nodes.insert(node);}
-        for node in incoming {
+        for &node in &incoming {
             self.state.dom.connected[node]=connected;
             if connected {self.state.detached_nodes.remove(&node);} else {self.state.detached_nodes.insert(node);}
         }
@@ -173,6 +177,9 @@ impl Bridge<'_> {
         self.commit_details_insertions(details);
         self.state.dom_committed();self.state.dirty=true;
         if connected {self.state.layout_changed();}
+        if connected && !scripts_staged {
+            self.queue_inserted_dynamic_scripts(&incoming, parent)?;
+        }
         Ok(Value::Host(old.map_or(*handle,node_handle)))
     }
 }
