@@ -78,7 +78,7 @@ fn document_fragment_native_text_controls_keep_editor_and_projected_owner() {
 }
 #[test]
 fn document_fragment_failed_batch_never_publishes_a_prefix_or_loses_donor_children() {
-    let(mut doc,mut forms,mut page)=fixture("var fragment=new DocumentFragment(),first=document.createElement('span'),script=document.createElement('script');first.id='first';fragment.appendChild(first);fragment.appendChild(script);var dest=document.getElementById('dest');");
+    let(mut doc,mut forms,mut page)=fixture("var fragment=new DocumentFragment(),first=document.createElement('span'),script=document.createElement('script'),button=document.createElement('button');first.id='first';button.type='button';button.textContent='Control';fragment.appendChild(first);fragment.appendChild(script);fragment.appendChild(button);var dest=document.getElementById('dest');");
     let fragment=doc.nodes.iter().position(|node|matches!(node.kind,NodeKind::DocumentFragment)).unwrap();let dest=id(&doc,"dest");
     let donor=doc.nodes[fragment].children.clone();let destination=doc.nodes[dest].children.clone();let commits=page.state.dom_commits;
     for source in ["dest.appendChild(fragment);","dest.insertBefore(fragment,null);","document.getElementById('foreign').appendChild(fragment);","fragment.appendChild(fragment);"] {

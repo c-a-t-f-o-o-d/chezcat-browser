@@ -384,6 +384,10 @@ impl Bridge<'_> {
         self.prepare_dynamic_script(node, false).map(|_| ())
     }
 
+    pub(super) fn post_connection_script(&self, node: usize) -> bool {
+        self.dom_script(node) && !self.state.dom.fragment_scripts.contains(&node)
+    }
+
     pub(super) fn stage_inserted_dynamic_scripts(&mut self, descendants: &[usize], parent: usize) -> Result<bool, String> {
         if self.state.dynamic.mutation_candidates.is_none() {
             return Ok(false);
@@ -391,8 +395,10 @@ impl Bridge<'_> {
         // Reserve before the tree changes. The runtime keeps the charge
         // through the entire candidate list, including reentrant operations.
         self.state.work(descendants.len().saturating_add(1).saturating_mul(2))?;
-        let nodes = || descendants.iter().copied().chain(std::iter::once(parent)).filter(|&node|
-            self.dom_script(node) && !self.dynamic_script_started(node) && !self.state.dom.fragment_scripts.contains(&node));
+        // A connected parent's children-changed hook precedes descendant
+        // post-connection hooks.
+        let nodes = || std::iter::once(parent).chain(descendants.iter().copied()).filter(|&node|
+            self.post_connection_script(node) && !self.dynamic_script_started(node));
         let count = nodes().count().saturating_sub(1);
         let mut remaining = Vec::new();
         let mut storage = None;
@@ -409,6 +415,15 @@ impl Bridge<'_> {
         remaining.extend(candidates);
         self.state.dynamic.mutation_candidates = Some(DynamicScriptCandidates { first, remaining, _storage: storage });
         Ok(true)
+    }
+
+    pub(super) fn queue_inserted_dynamic_scripts(&mut self, descendants: &[usize], parent: usize) -> Result<(), String> {
+        for node in std::iter::once(parent).chain(descendants.iter().copied()) {
+            if self.post_connection_script(node) {
+                self.queue_dynamic_script(node)?;
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn prepare_connected_dynamic_script(&mut self, node: usize) -> Result<Option<PreparedInlineClassic>, String> {

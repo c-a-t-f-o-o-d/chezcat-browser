@@ -1306,6 +1306,18 @@ impl Bridge<'_> {
         Ok(())
     }
 
+    pub(super) fn validate_native_control_resource_batch(&mut self, nodes: &[usize]) -> Result<(), String> {
+        self.state.work(nodes.len().saturating_mul(2))?;
+        if nodes.iter().any(|&node| self.fresh_text_input(node) || self.owned_native_checkbox(node)
+            || self.owned_native_radio(node) || self.owned_native_textarea(node)
+            || self.fresh_button(node) || self.native_button(node))
+            && nodes.iter().any(|&node| matches!(tag(self.doc, node), "script" | "link" | "iframe"))
+        {
+            return Err("New native INPUT admission with script, stylesheet or frame subtrees is not implemented; no tree was changed.".into());
+        }
+        Ok(())
+    }
+
     fn replace_dom_child(&mut self, parent: usize, args: &[Value]) -> Result<Value, String> {
         // The named hierarchy/membership errors have already passed validate_call.
         let Value::Host(incoming) = args[0] else { unreachable!() };
@@ -1319,12 +1331,14 @@ impl Bridge<'_> {
         self.validate_svg_edge(node_handle(parent),node_handle(child))?;
         let (incoming_nodes, depth) = self.mutation_subtree_with_styles(child)?;
         self.validate_button_children(parent,&incoming_nodes)?;
+        self.validate_native_control_resource_batch(&incoming_nodes)?;
         let (outgoing_nodes, _) = self.mutation_subtree_with_styles(old)?;
         if !matches!(self.doc.nodes[parent].namespace,crate::html::Namespace::Html|crate::html::Namespace::Svg) && !self.fragment_receiver(node_handle(parent))
             || matches!(tag(self.doc, parent), "script" | "link" | "iframe")
             || incoming_nodes.iter().chain(&outgoing_nodes).any(|&node|
                 self.doc.nodes[node].namespace==crate::html::Namespace::UnknownForeign
-                    || matches!(tag(self.doc, node), "script" | "link" | "iframe")) {
+                    || matches!(tag(self.doc, node), "link" | "iframe")
+                    || tag(self.doc, node) == "script" && !self.post_connection_script(node)) {
             return Err("replaceChild in foreign, script, stylesheet or frame contexts is not implemented; no tree was changed.".into());
         }
         if tag(self.doc, parent) == "picture" && tag(self.doc, child) == "img" {
@@ -1351,6 +1365,8 @@ impl Bridge<'_> {
             self.state.prepare_range_changes(2,incoming_nodes.len())?;
             let closed = self.details_insertion_closures(parent, &[child], &incoming_nodes, &[])?;
             let details = self.prepare_details_insertions(closed, 0, 0)?;
+            let connected = self.state.dom.connected[parent];
+            let scripts_staged = connected && self.stage_inserted_dynamic_scripts(&incoming_nodes, parent)?;
             details.admit(self.state, 0, 0, 0)?;
             self.state.ranges_remove(parent,position,1,&incoming_nodes);
             self.state.ranges_insert(parent,position,1);
@@ -1360,7 +1376,10 @@ impl Bridge<'_> {
             }
             self.commit_details_insertions(details);
             self.state.dom_committed();self.state.dirty=true;
-            if focus_removed||self.state.dom.connected[parent]{self.state.layout_changed();}
+            if focus_removed || connected { self.state.layout_changed(); }
+            if connected && !scripts_staged {
+                self.queue_inserted_dynamic_scripts(&incoming_nodes, parent)?;
+            }
             return Ok(Value::Host(outgoing));
         }
 
@@ -1404,6 +1423,7 @@ impl Bridge<'_> {
         };
         let closed = self.details_insertion_closures(parent, &[child], &incoming_nodes, &outgoing_nodes)?;
         let details = self.prepare_details_insertions(closed, old_links, bytes)?;
+        let scripts_staged = connected && self.stage_inserted_dynamic_scripts(&incoming_nodes, parent)?;
         details.admit(self.state, old_links, bytes, form_plan.retained_bytes)?;
         if let (Some(source),Some(index))=(source_parent,source_position) {self.state.ranges_remove(source,index,1,&incoming_nodes);}
         self.state.ranges_remove(parent,replacement_position,1,&outgoing_nodes);
@@ -1419,7 +1439,7 @@ impl Bridge<'_> {
                 self.state.detached_nodes.insert(node);
             }
         }
-        for node in incoming_nodes {
+        for &node in &incoming_nodes {
             self.state.dom.connected[node] = connected;
             if connected { self.state.detached_nodes.remove(&node); }
             else { self.state.detached_nodes.insert(node); }
@@ -1430,6 +1450,9 @@ impl Bridge<'_> {
         self.state.dom_committed();
         self.state.dirty = true;
         if changed_layout { self.state.layout_changed(); }
+        if connected && !scripts_staged {
+            self.queue_inserted_dynamic_scripts(&incoming_nodes, parent)?;
+        }
         Ok(Value::Host(outgoing))
     }
 
@@ -1537,11 +1560,7 @@ impl Bridge<'_> {
             "{error} Operation={method}; parent={parent}; child={child}; old_parent={old_parent:?}."))?;
         if method!="removeChild"&&descendants.iter().any(|&node|tag(self.doc,node)=="style"){self.validate_style_destination(parent)?;}
         self.validate_button_children(parent,&descendants)?;
-        self.state.work(descendants.len().saturating_mul(2))?;
-        if descendants.iter().any(|&node| self.fresh_text_input(node) || self.owned_native_checkbox(node) || self.owned_native_radio(node) || self.owned_native_textarea(node) || self.fresh_button(node) || self.native_button(node))
-            && descendants.iter().any(|&node| matches!(tag(self.doc,node),"script"|"link"|"iframe")) {
-            return Err("New native INPUT admission with script, stylesheet or frame subtrees is not implemented; no tree was changed.".into());
-        }
+        self.validate_native_control_resource_batch(&descendants)?;
         if method != "removeChild" && tag(self.doc, parent) == "picture" && tag(self.doc, child) == "img" {
             return Err("Dynamic picture image selection is not implemented.".into());
         }
@@ -1652,14 +1671,7 @@ impl Bridge<'_> {
             }
         }
         if connected && !scripts_staged {
-            for node in descendants {
-                if self.dom_script(node) {
-                    self.queue_dynamic_script(node)?;
-                }
-            }
-            if self.dom_script(parent) {
-                self.queue_dynamic_script(parent)?;
-            }
+            self.queue_inserted_dynamic_scripts(&descendants, parent)?;
         }
         Ok(Value::Host(node_handle(child)))
     }
