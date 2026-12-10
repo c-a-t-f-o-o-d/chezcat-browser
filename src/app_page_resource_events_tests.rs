@@ -29,7 +29,7 @@ fn parser_image_callbacks_retire_superseded_sources_before_window_load() {
     let second = (0..doc.document.nodes.len()).find(|&n| doc.document.attr(n,"id")==Some("second")).unwrap();
     let update = loader::ImageUpdate { images: HashMap::from([(first, bitmap(4)), (second, bitmap(9))]),
         animations: HashMap::new(), outcomes: vec![(first,true), (second,true)], events: Vec::new(), skipped: 0 };
-    let ResourceResult::Images { current, .. } = ResourceCommand::Initial(update, app.image_budget_snapshot()).deliver(&mut doc)
+    let ResourceResult::Images { current, .. } = ResourceCommand::Initial { update, budget: app.image_budget_snapshot(), dispatch_events: true }.deliver(&mut doc)
         else { panic!("parser images did not return") };
     assert_eq!(current.iter().map(|(node, _)| *node).collect::<Vec<_>>(), [first]);
     doc.turn().finish_loading();
@@ -45,6 +45,28 @@ fn parser_image_callbacks_retire_superseded_sources_before_window_load() {
     page.finish_background_loading(&mut doc.document, &mut doc.forms);
     assert_eq!(doc.document.title, "ab-load", "{}", page.report());
     assert!(matches!(ResourceCommand::Image(request, Err("late".into()), app.image_budget_snapshot()).deliver(&mut doc), ResourceResult::Retired));
+}
+
+#[test]
+fn parser_image_settlement_can_apply_pixels_without_author_callbacks() {
+    let (app, mut doc) = resource_document(
+        "<title>waiting</title><img id='photo' src='/one'>",
+        "document.getElementById('photo').onload=()=>document.title='callback';",
+    );
+    let node = (0..doc.document.nodes.len())
+        .find(|&node| doc.document.attr(node, "id") == Some("photo")).unwrap();
+    let update = loader::ImageUpdate {
+        images: HashMap::from([(node, bitmap(4))]), animations: HashMap::new(),
+        outcomes: vec![(node, true)], events: Vec::new(), skipped: 0,
+    };
+    let command = ResourceCommand::Initial { update, budget: app.image_budget_snapshot(), dispatch_events: false };
+    let ResourceResult::Images { current, parser: true, .. } = command.deliver(&mut doc) else {
+        panic!("Parser image did not settle");
+    };
+    assert_eq!(current.len(), 1);
+    assert_eq!(current[0].0, node);
+    assert_eq!(current[0].1.as_ref().unwrap().bitmap.width, 4);
+    assert_eq!(doc.document.title, "waiting");
 }
 
 #[test]

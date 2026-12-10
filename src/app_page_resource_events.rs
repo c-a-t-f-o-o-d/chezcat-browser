@@ -23,7 +23,7 @@ pub(crate) enum Delivery {
 pub(crate) enum ResourceCommand {
     Stylesheet(DynamicStylesheet, Result<FetchedStylesheet, String>, HashMap<usize, String>),
     Image(DynamicImage, Result<DecodedImage, String>, ImageBudget),
-    Initial(loader::ImageUpdate, ImageBudget),
+    Initial { update: loader::ImageUpdate, budget: ImageBudget, dispatch_events: bool },
 }
 
 pub(crate) enum ResourceResult {
@@ -79,7 +79,7 @@ impl ResourceCommand {
                 let current = if page.matches_image_generation(request.node, request.generation) { vec![(request.node, asset)] } else { Vec::new() };
                 ResourceResult::Images { current, events, parser: false }
             }
-            Self::Initial(mut update, mut budget) => {
+            Self::Initial { mut update, mut budget, dispatch_events } => {
                 let mut current = Vec::new();
                 let mut outcomes = Vec::new();
                 let mut page = page;
@@ -98,7 +98,7 @@ impl ResourceCommand {
                     });
                     if let Some(page) = page.as_mut() { page.settle_initial_image(node, success); }
                     current.push((node, asset));
-                    outcomes.push((node, success));
+                    if dispatch_events { outcomes.push((node, success)); }
                 }
                 if let Some(page) = page {
                     let sizes = budget.sizes();
@@ -152,10 +152,10 @@ impl App {
 
     pub(super) fn retire_unsent_author_resources(&mut self) {
         // Initial parser resources are still needed in script-disabled pages.
-        if self.native_resources.prepared.as_ref().is_some_and(|(_, command)| {
-            !matches!(command.as_ref(), ResourceCommand::Initial(..))
-        }) {
-            self.native_resources.prepared = None;
+        match self.native_resources.prepared.as_mut().map(|(_, command)| command.as_mut()) {
+            Some(ResourceCommand::Initial { dispatch_events, .. }) => *dispatch_events = false,
+            Some(_) => self.native_resources.prepared = None,
+            None => {}
         }
         self.native_resources.queued.retain(|(_, delivery)| matches!(delivery, Delivery::Initial(..)));
     }
@@ -198,7 +198,11 @@ impl App {
             let command = match delivery {
                 Delivery::Stylesheet(request, result) => ResourceCommand::Stylesheet(request, result, self.styles.clone()),
                 Delivery::Image(request, result) => ResourceCommand::Image(request, result, self.image_budget_snapshot()),
-                Delivery::Initial(update) => ResourceCommand::Initial(update, self.image_budget_snapshot()),
+                Delivery::Initial(update) => ResourceCommand::Initial {
+                    update,
+                    budget: self.image_budget_snapshot(),
+                    dispatch_events: self.scripts_enabled && self.document.scripting_enabled,
+                },
             };
             (origin, Box::new(command))
         };
