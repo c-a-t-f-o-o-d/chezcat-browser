@@ -1,5 +1,6 @@
 //! The ordinary-object and array branch of History storage serialization.
 use super::*;
+use super::collections::Kind as CollectionKind;
 use crate::session_history::{StateGraph, StateKey, StateNode, StateNodeKind, StateValue};
 use std::{collections::HashMap, mem::size_of, sync::{Arc, Weak}};
 
@@ -47,13 +48,51 @@ mod tests {
         assert!(!strict_equal(&rebuilt, &Value::Object(root)));
         assert!(strict_equal(&rebuilt, &runtime.history_graph_value(&graph, &mut host).unwrap()));
     }
+
+    #[test]
+    fn history_collection_refused_entry_rolls_back_and_can_retry() {
+        let mut runtime = Runtime::for_test();
+        let mut host = NoHost;
+        let Value::Object(root) = runtime.execute("new Map([[1, {}], [2, {}]])", &mut host).unwrap() else { panic!() };
+        let graph = runtime.serialize_history_graph(root, runtime.limits.heap.retained_values, &mut host).unwrap();
+        let before = (runtime.objects.len(), runtime.properties, runtime.value_bytes, runtime.collection_entries);
+        let limit = runtime.limits.test_collection_entries;
+        runtime.limits.test_collection_entries = Some((usize::MAX, before.3 + 1));
+        let fault = runtime.history_graph_value(&graph, &mut host).unwrap_err();
+        assert!(fault.message.contains("Collection entry limit reached"));
+        assert_eq!((runtime.objects.len(), runtime.properties, runtime.value_bytes, runtime.collection_entries), before);
+        assert!(runtime.history_graph_cache.is_none());
+        runtime.limits.test_collection_entries = limit;
+        runtime.begin_job();
+        assert!(matches!(runtime.history_graph_value(&graph, &mut host), Ok(Value::Object(_))));
+        assert_eq!(runtime.collection_entries, before.3 + 2);
+    }
 }
 
 struct SerializeFrame {
     object: usize,
     slot: usize,
-    keys: std::vec::IntoIter<StringKey>,
-    key_slots: usize,
+    input: FrameInput,
+    backing_bytes: usize,
+}
+
+enum FrameInput {
+    Properties(std::vec::IntoIter<StringKey>),
+    Collection(std::vec::IntoIter<Value>),
+}
+
+enum FrameItem {
+    Property(StringKey),
+    CollectionValue(Value),
+}
+
+impl FrameInput {
+    fn next(&mut self) -> Option<FrameItem> {
+        match self {
+            Self::Properties(keys) => keys.next().map(FrameItem::Property),
+            Self::Collection(values) => values.next().map(FrameItem::CollectionValue),
+        }
+    }
 }
 
 struct Serializer {
@@ -91,15 +130,16 @@ impl Runtime {
                 return Ok(cached.value.clone());
             }
         }
-        let checkpoint = (self.objects.len(), self.properties, self.value_bytes);
+        let checkpoint = (self.objects.len(), self.properties, self.value_bytes, self.collection_entries);
         let value = match self.with_intrinsic_realm(None, |runtime| runtime.deserialize_history_graph(graph, host)) {
             Ok(value) => value,
             Err(error) => {
-                // Fresh ordinary objects have no author or host callbacks during
+                // Fresh objects have no author or host callbacks during
                 // reconstruction. Nothing can observe them until it succeeds.
                 self.objects.truncate(checkpoint.0);
                 self.properties = checkpoint.1;
                 self.value_bytes = checkpoint.2;
+                self.collection_entries = checkpoint.3;
                 return Err(error);
             }
         };
@@ -127,7 +167,7 @@ impl Runtime {
             || object.url.is_some() || object.headers.is_some()
             || object.response.is_some() || object.rect.is_some() || object.dom_exception.is_some()
             || object.promise.is_some() || object.binary.is_some()
-            || object.collection.is_some() || object.iterator.is_some() || object.generator.is_some()
+            || object.iterator.is_some() || object.generator.is_some()
             || object.text.is_some() || object.error_data || object.regexp.is_some()
         {
             return Err(self.history_clone_error()?);
@@ -137,16 +177,25 @@ impl Runtime {
         encoder.charge(size_of::<StateNode>().saturating_add(payload))?;
         self.charge_history_graph_scratch(payload)?;
         self.push_transient_value(&Value::Object(id))?;
-        // Date and primitive wrappers are serialized by their internal slot.
-        // Their own properties, including getters, are outside that payload.
-        let keys = if matches!(kind, StateNodeKind::Ordinary | StateNodeKind::Array(_)) {
-            self.own_string_keys(id, true)?
-        } else {
-            Vec::new()
+        let (input, backing_bytes) = match &kind {
+            StateNodeKind::Collection { .. } => {
+                let values = self.history_collection_snapshot(id)?;
+                let backing = values.capacity().saturating_mul(size_of::<Value>());
+                (FrameInput::Collection(values.into_iter()), backing)
+            }
+            _ => {
+                // Built-in slots do not include ordinary own properties.
+                let keys = if matches!(kind, StateNodeKind::Ordinary | StateNodeKind::Array(_)) {
+                    self.own_string_keys(id, true)?
+                } else {
+                    Vec::new()
+                };
+                let backing = keys.capacity().saturating_mul(size_of::<StringKey>());
+                let bytes = keys.iter().fold(backing, |total, key| total.saturating_add(key.capacity_bytes()));
+                self.charge_history_graph_scratch(bytes)?;
+                (FrameInput::Properties(keys.into_iter()), backing)
+            }
         };
-        let key_slots = keys.capacity().saturating_mul(size_of::<StringKey>());
-        let key_bytes = keys.iter().fold(key_slots, |total, key| total.saturating_add(key.capacity_bytes()));
-        self.charge_history_graph_scratch(key_bytes)?;
         let previous_nodes = encoder.nodes.capacity();
         let previous_identities = encoder.seen.capacity();
         let previous_frames = encoder.frames.capacity();
@@ -161,12 +210,19 @@ impl Runtime {
         let slot = encoder.nodes.len();
         encoder.nodes.push(StateNode { kind, properties: Vec::new() });
         encoder.seen.insert(id, slot);
-        encoder.frames.push(SerializeFrame { object: id, slot, keys: keys.into_iter(), key_slots });
+        encoder.frames.push(SerializeFrame { object: id, slot, input, backing_bytes });
         Ok(slot)
     }
 
     fn history_node_kind(&mut self, id: usize) -> Result<StateNodeKind, Fault> {
         let object = self.object(id)?;
+        if let Some(data) = &object.collection {
+            return match data.kind {
+                CollectionKind::Map => Ok(StateNodeKind::Collection { map: true, entries: Vec::new() }),
+                CollectionKind::Set => Ok(StateNodeKind::Collection { map: false, entries: Vec::new() }),
+                _ => Err(self.history_clone_error()?),
+            };
+        }
         if let Some(time) = object.date {
             return Ok(StateNodeKind::Date(time));
         }
@@ -181,6 +237,27 @@ impl Runtime {
             };
         }
         Ok(object.length.map_or(StateNodeKind::Ordinary, StateNodeKind::Array))
+    }
+
+    fn history_collection_snapshot(&mut self, id: usize) -> Result<Vec<Value>, Fault> {
+        let count = self.object(id)?.collection.as_ref().expect("known History collection").history_slot_count();
+        let backing = count.saturating_mul(size_of::<Value>());
+        self.work(backing)?;
+        self.charge_history_graph_scratch(backing)?;
+        let payload = self.object(id)?.collection.as_ref().expect("known History collection")
+            .history_entry_values().fold(0usize, |bytes, value| bytes.saturating_add(value.bytes()));
+        self.work(payload)?;
+        self.charge_history_graph_scratch(payload)?;
+        let mut values = Vec::new();
+        values.try_reserve_exact(count).map_err(|_| Fault::new("Could not reserve history collection snapshot."))?;
+        self.charge_history_graph_scratch(values.capacity().saturating_mul(size_of::<Value>()) - backing)?;
+        values.extend(self.object(id)?.collection.as_ref().expect("known History collection").history_entry_values().cloned());
+        // A getter reached through an earlier entry may delete later entries.
+        // The snapshot owns their values and must keep their JS edges alive.
+        for value in &values {
+            self.push_transient_value(value)?;
+        }
+        Ok(values)
     }
 
     pub(super) fn serialize_history_graph(
@@ -206,13 +283,29 @@ impl Runtime {
         self.history_graph_slot(&mut encoder, root)?;
         while let Some(frame) = encoder.frames.last_mut() {
             self.step()?;
-            let Some(key) = frame.keys.next() else {
-                self.history_graph_scratch_bytes -= frame.key_slots;
+            let Some(item) = frame.input.next() else {
+                self.history_graph_scratch_bytes -= frame.backing_bytes;
                 encoder.frames.pop();
                 continue;
             };
             let object = frame.object;
             let slot = frame.slot;
+            let key = match item {
+                FrameItem::Property(key) => key,
+                FrameItem::CollectionValue(value) => {
+                    self.history_graph_scratch_bytes -= value.bytes();
+                    encoder.charge(size_of::<StateValue>())?;
+                    let value = self.encode_history_value(&mut encoder, value)?;
+                    let StateNodeKind::Collection { entries, .. } = &mut encoder.nodes[slot].kind else {
+                        unreachable!("history collection frame without collection node");
+                    };
+                    let previous = entries.capacity();
+                    entries.try_reserve(1).map_err(|_| Fault::new("Could not reserve history collection data."))?;
+                    self.charge_history_graph_scratch((entries.capacity() - previous).saturating_mul(size_of::<StateValue>()))?;
+                    entries.push(value);
+                    continue;
+                }
+            };
             let properties = &self.object(object)?.properties;
             // Earlier getter calls may have deleted this own key.
             let own = match &key {
@@ -229,31 +322,7 @@ impl Runtime {
                 StringKey::Scalar(name) => self.read_property(&receiver, name, host)?,
                 StringKey::Units(units) => self.read_units_property(&receiver, units, host)?,
             };
-            let value = match value {
-                Value::Null => StateValue::Null,
-                Value::Undefined => StateValue::Undefined,
-                Value::Bool(value) => StateValue::Bool(value),
-                Value::Number(value) => StateValue::Number(value),
-                Value::String(value) => {
-                    encoder.charge(value.capacity())?;
-                    self.charge_history_graph_scratch(value.capacity())?;
-                    StateValue::String(value)
-                }
-                Value::StringUnits(value) => {
-                    encoder.charge(value.capacity().saturating_mul(size_of::<u16>()))?;
-                    self.charge_history_graph_scratch(value.capacity().saturating_mul(size_of::<u16>()))?;
-                    StateValue::StringUnits(value)
-                }
-                Value::BigInt(value) => {
-                    encoder.charge(value.len())?;
-                    self.charge_history_graph_scratch(value.len())?;
-                    StateValue::BigInt(value)
-                }
-                Value::Object(id) => StateValue::Reference(self.history_graph_slot(&mut encoder, id)?),
-                Value::Symbol(_) | Value::Function(_) | Value::Host(_) => {
-                    return Err(self.history_clone_error()?);
-                }
-            };
+            let value = self.encode_history_value(&mut encoder, value)?;
             let key = match key {
                 StringKey::Scalar(name) => StateKey::String(name),
                 StringKey::Units(units) => StateKey::StringUnits(units),
@@ -272,6 +341,35 @@ impl Runtime {
         Ok(Arc::new(graph))
     }
 
+    fn encode_history_value(&mut self, encoder: &mut Serializer, value: Value) -> Result<StateValue, Fault> {
+        Ok(match value {
+            Value::Null => StateValue::Null,
+            Value::Undefined => StateValue::Undefined,
+            Value::Bool(value) => StateValue::Bool(value),
+            Value::Number(value) => StateValue::Number(value),
+            Value::String(value) => {
+                encoder.charge(value.capacity())?;
+                self.charge_history_graph_scratch(value.capacity())?;
+                StateValue::String(value)
+            }
+            Value::StringUnits(value) => {
+                let bytes = value.capacity().saturating_mul(size_of::<u16>());
+                encoder.charge(bytes)?;
+                self.charge_history_graph_scratch(bytes)?;
+                StateValue::StringUnits(value)
+            }
+            Value::BigInt(value) => {
+                encoder.charge(value.len())?;
+                self.charge_history_graph_scratch(value.len())?;
+                StateValue::BigInt(value)
+            }
+            Value::Object(id) => StateValue::Reference(self.history_graph_slot(encoder, id)?),
+            Value::Symbol(_) | Value::Function(_) | Value::Host(_) => {
+                return Err(self.history_clone_error()?);
+            }
+        })
+    }
+
     pub(super) fn deserialize_history_graph(
         &mut self, graph: &StateGraph, host: &mut dyn Host,
     ) -> Result<Value, Fault> {
@@ -288,6 +386,9 @@ impl Runtime {
                 StateNodeKind::BigIntObject(value) => self.box_primitive(Value::BigInt(value.clone()))?,
                 StateNodeKind::StringObject(value) => self.box_primitive(Value::String(value.clone()))?,
                 StateNodeKind::StringUnitsObject(value) => self.box_primitive(Value::StringUnits(value.clone()))?,
+                StateNodeKind::Collection { map, .. } => self.construct_collection(
+                    if *map { CollectionKind::Map } else { CollectionKind::Set }, &[], None, host,
+                )?,
             };
             let Value::Object(id) = value else {
                 return Err(Fault::new("History reconstruction did not produce an object."));
@@ -295,28 +396,47 @@ impl Runtime {
             objects.push(id);
         }
         for (slot, node) in graph.nodes.iter().enumerate() {
-            let receiver = Value::Object(objects[slot]);
+            let id = objects[slot];
+            let receiver = Value::Object(id);
+            if let StateNodeKind::Collection { map, entries } = &node.kind {
+                let mut entries = entries.iter();
+                while let Some(key) = entries.next() {
+                    self.step()?;
+                    let key = decode_history_value(key, &objects)?;
+                    if *map {
+                        let value = entries.next().ok_or_else(|| Fault::new("Stored History map has an incomplete entry."))?;
+                        let value = decode_history_value(value, &objects)?;
+                        self.collection_put(id, CollectionKind::Map, &key, &value)?;
+                    } else {
+                        self.collection_put(id, CollectionKind::Set, &key, &Value::Undefined)?;
+                    }
+                }
+            }
             for (key, value) in &node.properties {
                 self.step()?;
                 let key = match key {
                     StateKey::String(name) => PropertyKey::String(name.clone()),
                     StateKey::StringUnits(units) => PropertyKey::StringUnits(units.clone()),
                 };
-                let value = match value {
-                    StateValue::Null => Value::Null,
-                    StateValue::Undefined => Value::Undefined,
-                    StateValue::Bool(value) => Value::Bool(*value),
-                    StateValue::Number(value) => Value::Number(*value),
-                    StateValue::String(value) => Value::String(value.clone()),
-                    StateValue::StringUnits(value) => Value::StringUnits(value.clone()),
-                    StateValue::BigInt(value) => Value::BigInt(value.clone()),
-                    StateValue::Reference(slot) => Value::Object(*objects.get(*slot)
-                        .ok_or_else(|| Fault::new("Invalid stored history graph reference."))?),
-                };
+                let value = decode_history_value(value, &objects)?;
                 self.create_data_property(&receiver, key, value, host)?;
             }
         }
         objects.first().copied().map(Value::Object)
             .ok_or_else(|| Fault::new("Stored history graph has no root."))
     }
+}
+
+fn decode_history_value(value: &StateValue, objects: &[usize]) -> Result<Value, Fault> {
+    Ok(match value {
+        StateValue::Null => Value::Null,
+        StateValue::Undefined => Value::Undefined,
+        StateValue::Bool(value) => Value::Bool(*value),
+        StateValue::Number(value) => Value::Number(*value),
+        StateValue::String(value) => Value::String(value.clone()),
+        StateValue::StringUnits(value) => Value::StringUnits(value.clone()),
+        StateValue::BigInt(value) => Value::BigInt(value.clone()),
+        StateValue::Reference(slot) => Value::Object(*objects.get(*slot)
+            .ok_or_else(|| Fault::new("Invalid stored history graph reference."))?),
+    })
 }

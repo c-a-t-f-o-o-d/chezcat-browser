@@ -1523,6 +1523,54 @@ window.addEventListener('popstate',function(event){
 }
 
 #[test]
+fn history_state_strong_collections_snapshot_order_and_rebuild_shared_entries() {
+    let site = Site::new();
+    let mut app = open(&site, "/history");
+    wait(&mut app, |app| !app.is_loading());
+    let epoch = app.script_epoch;
+    eval(&mut app, r#"
+var key={}, map=new Map(), set=new Set(), setter=Map.prototype.set, adder=Set.prototype.add;
+var probe={}, calls=0;
+Object.defineProperty(probe,'run',{enumerable:true,get:function(){
+    calls++;
+    map.delete(key);
+    setter.call(map,'late',7);
+    return map;
+}});
+map.set('first',probe);map.set(key,set);map.set('self',map);
+set.add(key);set.add(map);set.add(set);set.add(-0);
+Object.defineProperty(map,'entries',{enumerable:true,get:function(){throw 'author entries';}});
+Object.defineProperty(set,'values',{enumerable:true,get:function(){throw 'author values';}});
+history.pushState({map:map,set:set,key:key},'','#collections');
+Map.prototype.set=function(){throw 'author set';};
+Set.prototype.add=function(){throw 'author add';};
+var first=history.state;
+function checkState(state){
+    var keys=Array.from(state.map.keys()), values=Array.from(state.set.values());
+    if(keys.length!==3||keys[0]!=='first'||keys[1]!==state.key||keys[2]!=='self'||
+       state.map.get(state.key)!==state.set||state.map.get('first').run!==state.map||
+       state.map.get('self')!==state.map||state.map.has('late')||
+       values[0]!==state.key||values[1]!==state.map||values[2]!==state.set||1/values[3]!==Infinity)
+        throw 'native collection order and identity';
+}
+checkState(first);
+if(calls!==1||map.has(key)||!map.has('late')||first.key===key)throw 'unexpected collection snapshot';
+var refused=0;
+try{history.replaceState(new WeakMap(),'','#weak');}catch(e){if(e.name==='DataCloneError')refused++;}
+try{history.replaceState(new WeakSet(),'','#weak');}catch(e){if(e.name==='DataCloneError')refused++;}
+if(refused!==2||history.state!==first||location.hash!=='#collections')throw 'weak collection refusal';
+history.pushState(null,'','#next');
+var restored;
+window.addEventListener('popstate',function(event){
+    if(event.isTrusted&&event.state===history.state)restored=event.state;
+});
+"#);
+    app.history_move(-1);
+    eval(&mut app, "checkState(restored);if(restored===first||restored.map===first.map)throw 'old Map reused';Map.prototype.set=setter;Set.prototype.add=adder;");
+    assert_eq!(app.script_epoch, epoch);
+}
+
+#[test]
 fn history_entry_admission_refuses_network_commit_and_late_images_then_recovers(){
     let site=Site::new();let mut app=open(&site,"/start");wait(&mut app,|app|!app.is_loading());
     let location=app.location.clone();let raw=app.raw.clone();let epoch=app.script_epoch;let nodes=app.document.nodes.as_ptr();let bitmap=app.images[&image(&app)].clone();
