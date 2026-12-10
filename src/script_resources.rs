@@ -22,7 +22,7 @@ pub(crate) struct BrowserRequests {
     pub(crate) history_delta: Option<i32>,
     pub(crate) more_history: bool,
     pub(crate) scripts: ScriptBatch,
-    pub(crate) recollect_scripts: bool,
+    pub(crate) recollect_document_work: bool,
 }
 
 impl std::fmt::Debug for BrowserRequests {
@@ -149,12 +149,22 @@ impl Page {
             history_delta,
             more_history: self.has_history_traversals(),
             scripts,
-            recollect_scripts,
+            recollect_document_work: recollect_scripts,
         }
     }
 
     pub(crate) fn take_worker_browser_requests(&mut self) -> BrowserRequests {
         let mut requests = self.collect_browser_requests(true);
+        if requests.navigation.is_some() {
+            // Location may start a replacement before the App can admit
+            // resources. Leave the exact leases with this document until the
+            // App can collect again or the owner retires.
+            requests.recollect_document_work |= !self.state.stylesheets.pending.is_empty()
+                || !self.state.stylesheets.removed.is_empty()
+                || self.state.images.has_changes()
+                || self.native_request_pending_count() != 0;
+            return requests;
+        }
         if requests.history_delta.is_some() {
             requests.scripts = self.take_dynamic_scripts();
         }
