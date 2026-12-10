@@ -6089,7 +6089,7 @@ impl Runtime {
             Value::Host(window) if self.window_realms.contains_key(&window) || host.window_context(window).is_some() => window,
             _ => return Err(Fault::exception("TypeError", "postMessage requires a Window receiver.")),
         };
-        self.authorize_window_message(source, destination, host)?;
+        self.authorize_window_message(source, destination, true, host)?;
         let child_route = host.window_context(source).is_some() || host.window_context(destination).is_some();
         let Some(data) = args.first() else {
             return Err(Fault::exception("TypeError", "postMessage requires a message."));
@@ -6125,8 +6125,13 @@ impl Runtime {
         let target = self.convert_window_message_target(origin, args.get(2), &mut entries, host);
         self.evaluation_payload_bytes -= pending;
         let target = target?;
-        if child_route && !entries.is_empty() {
-            return Err(self.history_clone_error()?);
+        // Native transferable identities are main-document owned. Ordinary
+        // values still go through the original fixed-buffer brand checks.
+        if child_route {
+            self.work(entries.len())?;
+            if entries.iter().any(|entry| matches!(entry, Value::Host(_))) {
+                return Err(self.history_clone_error()?);
+            }
         }
 
         // The target lives across author getters during graph serialization.
@@ -6138,20 +6143,26 @@ impl Runtime {
         let queued = self.queue_structured_message(
             data, entries, host,
             |host| host.window_message_allowance(source),
-            |runtime, host| runtime.authorize_window_message(source, destination, host),
+            |runtime, host| runtime.authorize_window_message(source, destination, false, host),
             |snapshot, ports, host| host.queue_window_message(source, destination, snapshot, target.as_ref(), ports),
         );
         self.evaluation_payload_bytes -= target_bytes;
         queued.map(|()| Value::Undefined)
     }
 
-    fn authorize_window_message(&self, source: u32, destination: u32, host: &dyn Host) -> Result<(), Fault> {
+    fn authorize_window_message(
+        &self, source: u32, destination: u32, require_active_destination: bool, host: &dyn Host,
+    ) -> Result<(), Fault> {
         for window in [source, destination] {
             let child = host.window_context(window).is_some();
             if !child && !self.window_realms.contains_key(&window) {
                 return Err(Fault::exception("TypeError", "Window messaging requires a genuine Window."));
             }
-            if child && !host.child_window_document_active(window) {
+            // Author conversions may retire the target before transfer is
+            // committed. The Bridge drops the result for that captured target.
+            if child && (window == source || require_active_destination)
+                && !host.child_window_document_active(window)
+            {
                 return Err(Fault::exception("TypeError", "Window messaging requires an active document."));
             }
         }
