@@ -1345,18 +1345,8 @@ impl Runtime {
         let definition = self.deferred_host_attributes[index];
         let Some(operation) = (if setter { definition.setter } else { Some(definition.getter) }) else { return Ok(()); };
         let realm = self.objects[owner].realm;
-        let id = self.with_intrinsic_realm(realm, |runtime| match operation {
-            AttributeOperation::Host(window, operation) => {
-                runtime.allocate_attribute_callable(window, operation, name, setter)
-            }
-            AttributeOperation::Native(builtin) => {
-                let prefix = if setter { "set" } else { "get" };
-                let Value::Function(id) = runtime.native_function(builtin, &format!("{prefix} {name}"))? else {
-                    unreachable!()
-                };
-                Ok(id)
-            }
-        })?;
+        let id = self.with_intrinsic_realm(realm, |runtime|
+            runtime.allocate_attribute_callable(operation, name, setter))?;
         let property = self.objects[owner].properties.get_mut(name).unwrap();
         let actual = property.accessor.as_mut().unwrap();
         if setter { actual.set = Some(id); } else { actual.get = Some(id); }
@@ -1366,24 +1356,37 @@ impl Runtime {
         Ok(())
     }
 
-    fn allocate_attribute_callable(&mut self, window: u32, operation: &'static str,
+    fn allocate_attribute_callable(&mut self, operation: AttributeOperation,
         name: &str, setter: bool) -> Result<usize, Fault> {
         if self.function_count_refused(1) {
-            return Err(self.function_limit_fault("host"));
+            let kind = match operation {
+                AttributeOperation::Host(..) => "host",
+                AttributeOperation::Native(Builtin::Url(_)) => "native-url",
+                AttributeOperation::Native(_) => "native",
+            };
+            return Err(self.function_limit_fault(kind));
         }
+        let prefix = if setter { "set" } else { "get" };
+        let display_name = format!("{prefix} {name}");
+        let (function, initial_name) = match operation {
+            AttributeOperation::Host(window, method) => (Function::Host {
+                object: window, method, receiver_required: true, constructible: false,
+                illegal_interface_constructor: false,
+            }, method),
+            AttributeOperation::Native(builtin) => (Function::Native(builtin), display_name.as_str()),
+        };
         let first_object = self.objects.len();
-        let allocation = self.insert_function_slot(Function::Host {
-            object: window, method: operation, receiver_required: true, constructible: false,
-            illegal_interface_constructor: false,
-        })?;
-        let result = self.initialize_function_properties(allocation, operation, usize::from(setter), false)
+        let allocation = self.insert_function_slot(function)?;
+        let result = self.initialize_function_properties(allocation, initial_name, usize::from(setter), false)
             .and_then(|()| {
-                let prefix = if setter { "set" } else { "get" };
-                self.store_property(self.function_properties[allocation.id], "name".into(),
-                    Value::String(format!("{prefix} {name}")), Some((false, false, true)))
+                if matches!(operation, AttributeOperation::Host(..)) {
+                    self.store_property(self.function_properties[allocation.id], "name".into(),
+                        Value::String(display_name), Some((false, false, true)))?;
+                }
+                Ok(())
             });
         if let Err(error) = result {
-            // A nonconstructible host callable creates just its own ordinary
+            // A nonconstructible accessor creates just its own ordinary
             // properties object. No author code runs before publication.
             if self.function_is_occupied(allocation.id) {
                 self.rollback_unpublished_function(allocation)?;
