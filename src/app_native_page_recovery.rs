@@ -96,6 +96,7 @@ impl App {
                 }
             } else {
                 self.cancel_script_requests();
+                self.retire_native_resources();
             }
             if let Some((owner, batch)) = self.native_page.paused_requests.as_mut() {
                 if *owner == transition.source {
@@ -133,6 +134,7 @@ impl App {
             Err(Refusal::AlreadyRunning) => { self.native_page.stopped = false; }
             Err(reason) => {
                 self.cancel_script_requests();
+                self.retire_native_resources();
                 self.error(format!("Could not resume the committed document: {reason:?}"));
             }
         }
@@ -544,6 +546,121 @@ mod tests {
         }
     }
 
+    #[test]
+    fn queued_native_deliveries_wait_for_the_navigation_decision() {
+        use crate::app::page_resource_events::Delivery;
+        use crate::http::{FetchMode, Request};
+
+        for resubmission in [false, true] {
+            let mut session = Session::adopt(Box::new(App::new()), Limits::default()).map_err(|(_, error)| error).unwrap();
+            let window = session.window_ids().next().unwrap();
+            let first = "first held native resource";
+            let second = "second held native resource";
+            let deliveries = |app: &App| app.events.iter().filter_map(|event| match event.as_str() {
+                "first held native resource" => Some(first),
+                "second held native resource" => Some(second),
+                _ => None,
+            }).collect::<Vec<_>>();
+
+            session.with_active(window, |app| {
+                let location = install_committed_page(app);
+                let source = app.native_page_origin().unwrap();
+                for label in [first, second] {
+                    app.enqueue_native_resource(Delivery::Initial(crate::loader::ImageUpdate {
+                        images: Default::default(), animations: Default::default(),
+                        outcomes: Vec::new(), events: vec![label.to_owned()], skipped: 0,
+                    }));
+                }
+                assert!(app.native_resource_delivery_ready());
+
+                if resubmission {
+                    let request = Request::FormPost { body: Vec::new(), origin: location.url.clone() };
+                    app.ask_resubmission(location, request, NavigationKind::New, FetchMode::Normal);
+                    let (token, _) = app.take_resubmission_prompt().unwrap();
+                    assert!(!app.native_resource_delivery_ready());
+                    assert!(!app.poll_native_resources());
+                    assert!(app.native_resources_pending());
+                    app.confirm_resubmission(token, false);
+                } else {
+                    let id = app.next_request + 1;
+                    app.pending = Some(crate::app::Pending {
+                        id, location, kind: NavigationKind::New, mode: FetchMode::Normal,
+                        request: Request::Get, committed: false, scroll_target: None,
+                    });
+                    assert!(!app.native_resource_delivery_ready());
+                    assert!(!app.poll_native_resources());
+                    assert!(app.native_resources_pending());
+                    app.hold_native_loader_tail(crate::loader::Poll {
+                        download: None, progress: None, document: None, images: None,
+                        completed: Some(crate::loader::Completion { id, result: Err("fixture navigation refused".into()) }),
+                    });
+                    app.poll_load();
+                    assert!(app.pending.is_none(), "The held Page work must not block loader failure");
+                }
+                assert_eq!(app.native_page_origin(), Some(source));
+                assert!(app.native_resource_delivery_ready());
+                assert!(deliveries(app).is_empty(), "No delivery may begin while the navigation is paused");
+            }).unwrap();
+
+            assert!(session.next_deadline().is_some_and(|deadline| deadline <= Instant::now()));
+            session.with_active(window, |app| {
+                app.test_wait_for_native_page();
+                assert!(!app.native_resources_pending());
+                assert_eq!(deliveries(app), [first, second]);
+
+                app.enqueue_native_resource(Delivery::Initial(crate::loader::ImageUpdate {
+                    images: Default::default(), animations: Default::default(),
+                    outcomes: Vec::new(), events: vec![first.to_owned()], skipped: 0,
+                }));
+                app.stop_loading();
+                assert!(!app.native_resources_pending());
+                app.poll_load();
+                assert_eq!(deliveries(app), [first, second]);
+            }).unwrap();
+        }
+    }
+
+    #[test]
+    fn disabling_javascript_retires_unsent_author_delivery_and_keeps_initial_images() {
+        use crate::app::page_resource_events::Delivery;
+        use crate::http::Request;
+
+        let mut session = Session::adopt(Box::new(App::new()), Limits::default()).map_err(|(_, error)| error).unwrap();
+        let window = session.window_ids().next().unwrap();
+        session.with_active(window, |app| {
+            let location = install_committed_page(app);
+            let source = app.native_page_origin().unwrap();
+            let evaluate = app.try_native_page_command(Command::Inspector(source, InspectorCommand::Evaluate(
+                "var picture=document.createElement('img');picture.onerror=()=>document.title='retired image callback';\
+                 picture.src='/retired.ppm';document.body.appendChild(picture);".into(),
+            ))).map_err(|(reason, _)| reason).unwrap();
+            assert!(matches!(receive(app, evaluate).completion, Completion::Inspector { evaluated: true, available: true }));
+            let collect = app.try_native_page_command(Command::CollectRequests(source)).map_err(|(reason, _)| reason).unwrap();
+            let Completion::Requests(Some(batch), _) = receive(app, collect).completion else { panic!("No browser requests") };
+            let (_, _, mut requests) = batch.images.expect("Image changes");
+            assert_eq!(requests.len(), 1);
+            let request = requests.pop_front().unwrap();
+            app.enqueue_native_resource(Delivery::Image(request, Err("fixture image refusal".into())));
+            let label = "initial parser image update after disabling JavaScript";
+            app.enqueue_native_resource(Delivery::Initial(crate::loader::ImageUpdate {
+                images: Default::default(), animations: Default::default(),
+                outcomes: Vec::new(), events: vec![label.to_owned()], skipped: 0,
+            }));
+
+            // Decline the reload so the original native document really survives.
+            app.current_request = Request::FormPost { body: Vec::new(), origin: location.url.clone() };
+            app.set_javascript_enabled(false);
+            let (token, _) = app.take_resubmission_prompt().unwrap();
+            app.confirm_resubmission(token, false);
+            assert_eq!(app.native_page_origin(), Some(source));
+            assert!(app.native_resource_delivery_ready());
+            app.test_wait_for_native_page();
+            assert!(!app.native_resources_pending());
+            assert_eq!(app.events.iter().filter(|event| event.as_str() == label).count(), 1);
+            assert_eq!(app.test_page_read(|document, _, _| document.title.clone()), "Committed");
+        }).unwrap();
+    }
+
     fn serve_xhr() -> (Location, std::thread::JoinHandle<()>) {
         use std::io::{BufRead, BufReader, Write};
 
@@ -708,7 +825,11 @@ mod tests {
             assert!(app.native_page.paused_requests.is_none());
 
             // Isolate failed recovery from toolbar Stop, which already cancels
-            // classics. A retired acknowledgement must also clear worker work.
+            // classics. A retired acknowledgement must also clear queued deliveries.
+            app.enqueue_native_resource(crate::app::page_resource_events::Delivery::Initial(crate::loader::ImageUpdate {
+                images: Default::default(), animations: Default::default(),
+                outcomes: Vec::new(), events: Vec::new(), skipped: 0,
+            }));
             app.dynamic_pending = 1;
             app.native_page.pending_command = Some(Command::DynamicScript {
                 origin: fresh.origin, request, result: Err("held classic response".into()), storage: None,
@@ -720,6 +841,8 @@ mod tests {
             assert!(app.native_page.worker.as_ref().unwrap().stop(failed.origin));
             assert!(matches!(receive(app, failed).completion, Completion::Retired));
             assert!(app.finish_native_resume(failed, false));
+            assert!(!app.native_resources_pending());
+            assert!(!app.native_resources_block_loader());
             assert!(!app.native_page_completion_pending());
             assert_eq!(app.dynamic_pending, 0);
         }).unwrap();
