@@ -4818,6 +4818,14 @@ impl Host for Bridge<'_> {
         Bridge::message_port_delivery_owner(self, wrapper)
     }
 
+    fn broadcast_message_allowance(&self, channel: u32) -> Option<usize> {
+        Bridge::broadcast_message_allowance(self, channel)
+    }
+
+    fn queue_broadcast_message(&mut self, channel: u32, data: crate::javascript::MessageSnapshot<'_>) -> Result<(), String> {
+        self.post_broadcast_message(channel, data)
+    }
+
     fn message_port_transfer_candidate(&self, wrapper: u32) -> bool {
         self.message_port_owner(wrapper).is_some()
     }
@@ -5623,6 +5631,7 @@ impl Host for Bridge<'_> {
     }
 
     fn preserves_dom_string_argument(&self,object:u32,method:&str,index:usize)->bool{
+        if method==crate::javascript::message_channel_interface::BROADCAST{return index==0;}
         if method == "\0BeforeUnloadEvent.set.returnValue" { return index == 0; }
         if method==crate::javascript::range_interface::CONTEXTUAL_FRAGMENT {return index==0;}
         if processing_instruction_interface::operation(method).is_some(){return processing_instruction_interface::conversions(method).iter().any(|(i,string)|*i==index&&*string);}
@@ -5790,6 +5799,7 @@ impl Host for Bridge<'_> {
             ||property=="textContent"&&!self.attr_receiver(object)&&self.text_content_receiver(object)
     }
     fn argument_conversions(&self, object: u32, method: &str, args: &[Value]) -> &'static [(usize, bool)] {
+        if method==crate::javascript::message_channel_interface::BROADCAST{return &[(0,true)];}
         if object == WINDOW {
             match window_timer_argument(method) {
                 Some(0) if args.first().is_some_and(needs_timer_number_conversion) => {

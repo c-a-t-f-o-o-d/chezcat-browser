@@ -586,6 +586,69 @@ refused=true;finish();
 }
 
 #[test]
+fn broadcast_channel_delivers_in_creation_order_and_retires_closed_targets() {
+    let body = r#"<!doctype html><html><body><script>
+function frame(){
+    var f=document.createElement('iframe');f.hidden=true;document.body.appendChild(f);return f;
+}
+function rejects(action,name){
+    try{action();}catch(e){if(e.name===name)return;throw e;}
+    throw 'missing '+name;
+}
+rejects(function(){BroadcastChannel('no new');},'TypeError');
+rejects(function(){new BroadcastChannel();},'TypeError');
+var name='\ud800 broadcasts', conversions=0;
+var source=new BroadcastChannel({toString:function(){conversions++;return name;}});
+if(source.name!==name||conversions!==1||!(source instanceof EventTarget)||source.onmessage!==null||
+   source.onmessageerror!==null||BroadcastChannel.length!==1||source.postMessage.length!==1)
+    throw 'incorrect broadcast interface';
+rejects(function(){source.postMessage();},'TypeError');
+rejects(function(){source.postMessage(function(){});},'DataCloneError');
+rejects(function(){BroadcastChannel.prototype.postMessage.call({},1);},'TypeError');
+var split=new BroadcastChannel('\ufffd broadcasts');
+source.onmessage=split.onmessage=function(){throw 'self or mismatched name received';};
+var first=new BroadcastChannel(name), closing=new BroadcastChannel(name), oldFrame=frame();
+var old=oldFrame.contentWindow.Function('name','return new BroadcastChannel(name);')(name);
+var live=frame().contentWindow, trace='', count=0;
+var child=live.Function('name','record',
+    'var channel=new BroadcastChannel(name);'+
+    'if(!(channel instanceof EventTarget)||channel instanceof parent.BroadcastChannel)throw "wrong child constructor";'+
+    'channel.addEventListener("message",function(e){'+
+    'if(!e.isTrusted||e.source!==null||e.origin!==location.origin||e.ports.length!==0||'+
+    '!(e instanceof MessageEvent)||!(e.ports instanceof Array)||e.target!==channel||'+
+    'Object.getPrototypeOf(e.data)!==Object.prototype||e.data.self!==e.data||e.data.value!==7)'+
+    'throw "wrong child broadcast event";'+
+    'record("child;");'+
+    '});return channel;'
+)(name,function(value){trace+=value;});
+if(!(child instanceof live.BroadcastChannel)||child instanceof BroadcastChannel)throw 'wrong child brand';
+closing.onmessage=old.onmessage=function(){throw 'closed or retired target received';};
+first.onmessage=function(e){
+    if(!e.isTrusted||e.origin!==location.origin||e.source!==null||e.ports.length!==0||
+       !(e instanceof MessageEvent)||e.target!==first||e.data.self!==e.data||e.data.value!==7)
+        throw 'wrong main broadcast event';
+    trace+='main;';count++;
+    e.data.value=99;
+    queueMicrotask(function(){trace+='micro;';});
+};
+setTimeout(function(){
+    if(trace!=='main;micro;child;'||count!==1)throw 'delivery order or isolation '+trace;
+    document.title='Broadcast channels delivered';
+},30);
+var data={value:7};data.self=data;
+source.postMessage(data);
+data.value=42;
+closing.close();closing.close();
+if(closing.name!==name)throw 'close changed name';
+try{closing.postMessage(1);throw 'closed channel sent';}
+catch(e){if(!(e instanceof DOMException)||e.name!=='InvalidStateError')throw e;}
+document.body.removeChild(oldFrame);
+if(trace!=='')throw 'synchronous broadcast';
+</script></body></html>"#;
+    assert_window_event_report(body, "Broadcast channels delivered");
+}
+
+#[test]
 fn message_port_transfers_native_ports_in_both_document_realms() {
     let body = r#"<!doctype html><html><body><script>
 function frame(){

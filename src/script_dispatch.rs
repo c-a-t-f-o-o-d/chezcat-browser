@@ -295,6 +295,7 @@ impl Bridge<'_> {
     pub(super) fn standalone_target_owner(&self,handle:u32)->Option<u32> {
         handle.checked_sub(0x9000_0000).and_then(|id|self.state.standalone_targets.get(id as usize)).copied()
             .or_else(|| self.message_port_owner(handle))
+            .or_else(|| self.broadcast_owner(handle))
             .or_else(|| self.media_query_owner(handle))
             .or_else(|| self.xhr_owner(handle))
     }
@@ -303,6 +304,7 @@ impl Bridge<'_> {
         self.state.xhr.records.len().saturating_mul(2).saturating_add(self.state.standalone_targets.len())
             .saturating_add(self.state.abort_signals.len())
             .saturating_add(self.state.message_channels.port_count())
+            .saturating_add(self.state.message_channels.broadcast_count())
             .saturating_add(self.state.media_queries.len())
     }
     pub(super) fn event_target_count_refused(&self,additional:usize)->bool {
