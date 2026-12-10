@@ -49,12 +49,14 @@ pub(crate) use stylesheet::{check_request as check_stylesheet_request, Styleshee
 pub(crate) mod script_request;
 pub(crate) use script_request::{ScriptCredentials, ScriptMethod, ScriptRequest};
 
-// Only these two resource modes need additional redirect/credential state.
 // Other callers retain the existing transport and exact-origin arguments.
 enum ResourceFetch<'origin, 'state> {
     Cors(media_cors::Config<'origin>),
     Stylesheet(&'state mut stylesheet::State<'origin>),
+    Script(media_cors::Config<'origin>, &'state mut dyn FnMut(Response)),
 }
+
+type ResponseHeaders<'a> = dyn FnMut(u16, &str, &[(String, String)]) + 'a;
 
 const MAX_BODY_BYTES: usize = 512 * 1024 * 1024;
 
@@ -313,13 +315,15 @@ fn fetch_in_pool(
         pool.cookie_origin.as_ref(),
         pool.cookie_context,
     );
-    let (mut cors, mut stylesheet, resource_document) = match resource {
-        Some(ResourceFetch::Cors(config)) => (Some(media_cors::State::new(config)?), None, Some(config.origin)),
+    let (mut cors, mut stylesheet, resource_document, mut script_headers) = match resource {
+        Some(ResourceFetch::Cors(config)) => (Some(media_cors::State::new(config)?), None, Some(config.origin), None),
         Some(ResourceFetch::Stylesheet(state)) => {
             let origin = state.origin();
-            (None, Some(state), Some(origin))
+            (None, Some(state), Some(origin), None)
         }
-        None => (None, None, same_origin.or(classic_origin)),
+        Some(ResourceFetch::Script(config, headers)) =>
+            (Some(media_cors::State::new(config)?), None, Some(config.origin), Some(headers)),
+        None => (None, None, same_origin.or(classic_origin), None),
     };
     // Once a classic-script redirect leaves its document origin, credentials
     // remain omitted for the rest of the chain, even when it returns.
@@ -456,6 +460,44 @@ fn fetch_in_pool(
             }
             let response_limits = stylesheet.as_deref()
                 .map_or(limits, |stylesheet| limits.capped(stylesheet.remaining_bytes()));
+            let can_store_cookies = resource_credentials_allowed
+                && (document || stylesheet.is_some() || cors.is_some()
+                    || same_origin.or(classic_origin).is_some_and(|origin| current.same_origin(origin)));
+            let cookie_store = pool.cookies.as_deref().filter(|_| can_store_cookies);
+            let mut cookie_counts = None;
+            let observe_script_headers = script_headers.is_some();
+            let mut on_headers = |status, status_text: &str, headers: &[(String, String)]| {
+                let Some(observe) = script_headers.as_deref_mut() else { return; };
+                cookie_counts = Some(store_response_cookies(
+                    cookie_store, &current, cookie_access, document || cookie_same_site, headers,
+                ));
+                // An ineligible response must never enter the script queue.
+                // The completed exchange reports its network error normally.
+                if cors.as_ref().is_some_and(|cors| cors.check_response(headers).is_err()) {
+                    return;
+                }
+                let snapshot = || -> Result<Response, String> {
+                    Ok(Response {
+                        document_timing: None,
+                        url: script_request::copy_url(&current)?,
+                        redirected: redirects != 0,
+                        fragment: None,
+                        status,
+                        status_text: script_request::copy_text(status_text)?,
+                        encoded_body_bytes: 0,
+                        protocol: None,
+                        request_is_post: outgoing.is_post(),
+                        cookie_same_site,
+                        headers: script_request::copy_headers(headers)?,
+                        body: Vec::new(),
+                        events: Vec::new(),
+                    })
+                };
+                // Preview allocation refusal leaves the terminal exchange available.
+                if let Ok(response) = snapshot() {
+                    observe(response);
+                }
+            };
             let (message, protocol) = pool.exchange(
                 &current,
                 &outgoing,
@@ -468,6 +510,7 @@ fn fetch_in_pool(
                 document,
                 classic_script,
                 stylesheet.as_deref_mut(),
+                observe_script_headers.then_some(&mut on_headers),
             )?;
             events.push(
                 if is_redirect(message.status) && header(&message.headers, "location").is_some() {
@@ -486,30 +529,9 @@ fn fetch_in_pool(
             if let Some(origin) = classic_origin.filter(|_| cors.is_none()) {
                 check_classic_script_corp(origin, &current, &message.headers)?;
             }
-            let cookie_headers = message
-                .headers
-                .iter()
-                .filter(|(name, _)| name.eq_ignore_ascii_case("set-cookie"))
-                .map(|(_, value)| value);
-            let mut accepted = 0;
-            let mut declined = 0;
-            let can_store_cookies = resource_credentials_allowed
-                && (document || stylesheet.is_some() || cors.is_some()
-                    || same_origin.or(classic_origin).is_some_and(|origin| current.same_origin(origin)));
-            for value in cookie_headers {
-                if can_store_cookies
-                    && pool
-                        .cookies
-                        .as_ref()
-                        .is_some_and(|cookies| cookies.set_http_with_access(
-                            &current, value, cookie_access, document || cookie_same_site,
-                        ).is_ok())
-                {
-                    accepted += 1;
-                } else {
-                    declined += 1;
-                }
-            }
+            let (accepted, declined) = cookie_counts.unwrap_or_else(|| store_response_cookies(
+                cookie_store, &current, cookie_access, document || cookie_same_site, &message.headers,
+            ));
             if accepted + declined > 0 {
                 events.push(format!("Set-Cookie headers: {accepted} processed by the bounded session store; {declined} declined. Cookie values are omitted from this report."));
             }
@@ -588,6 +610,28 @@ fn fetch_in_pool(
         Err("HTTP redirect limit reached.".into())
     })();
     result.map_err(|error| failure_with_activity(error, &events))
+}
+
+fn store_response_cookies(
+    store: Option<&crate::cookies::Session>,
+    url: &HttpUrl,
+    access: crate::cookies::Access<'_>,
+    same_site: bool,
+    headers: &[(String, String)],
+) -> (usize, usize) {
+    let mut accepted = 0;
+    let mut declined = 0;
+    for (name, value) in headers {
+        if !name.eq_ignore_ascii_case("set-cookie") {
+            continue;
+        }
+        if store.is_some_and(|cookies| cookies.set_http_with_access(url, value, access, same_site).is_ok()) {
+            accepted += 1;
+        } else {
+            declined += 1;
+        }
+    }
+    (accepted, declined)
 }
 
 fn append_request_field(request: &mut String, name: &str, value: &str) -> Result<(), String> {
@@ -1188,6 +1232,7 @@ impl<'a> Pool<'a> {
         document: bool,
         classic_script: Option<&ClassicScriptFetch<'_>>,
         mut stylesheet: Option<&mut stylesheet::State<'_>>,
+        mut on_headers: Option<&mut ResponseHeaders<'_>>,
     ) -> Result<(Message, Option<&'static str>), String> {
         for attempt in 0..2 {
             let trace = self.network.begin(outgoing.method(), &url.display(), kind);
@@ -1225,7 +1270,7 @@ impl<'a> Pool<'a> {
                 trace.phase(PhaseKind::Wait);
                 // Redirect bodies are not downloaded; their connections are
                 // never retained, including redirects with an empty body.
-                read_response_traced(
+                read_response_observed(
                     &mut connection.stream,
                     limits,
                     self.cancel,
@@ -1234,6 +1279,7 @@ impl<'a> Pool<'a> {
                     Some(&trace),
                     document,
                     outgoing.method()=="HEAD",
+                    on_headers.as_deref_mut(),
                 )
             })();
             match result {
@@ -1846,6 +1892,7 @@ impl<R: Read> Read for TracedRead<'_, R> {
     }
 }
 
+#[cfg(test)]
 fn read_response_traced<R: Read>(
     source: R,
     limits: BodyLimits,
@@ -1855,6 +1902,20 @@ fn read_response_traced<R: Read>(
     trace: Option<&network_trace::Ticket>,
     document: bool,
     head_response: bool,
+) -> Result<Message, ResponseFailure> {
+    read_response_observed(source, limits, cancel, deadline, skip_redirect_body, trace, document, head_response, None)
+}
+
+fn read_response_observed<R: Read>(
+    source: R,
+    limits: BodyLimits,
+    cancel: &AtomicBool,
+    deadline: Instant,
+    skip_redirect_body: bool,
+    trace: Option<&network_trace::Ticket>,
+    document: bool,
+    head_response: bool,
+    mut on_headers: Option<&mut ResponseHeaders<'_>>,
 ) -> Result<Message, ResponseFailure> {
     limits.validate().map_err(ResponseFailure::before_response)?;
     let mut input = Input::new(TracedRead { source, trace }, limits.wire, cancel, deadline);
@@ -1923,6 +1984,13 @@ fn read_response_traced<R: Read>(
                     response_limits.wire
                 };
                 input.stage = "body";
+                if let Some(observe) = on_headers.as_deref_mut() {
+                    if let Framing::Length(count) = framing {
+                        reserve_body(&mut body, count, body_limit)?;
+                    }
+                    check(cancel, deadline)?;
+                    observe(status, &status_text, &headers);
+                }
                 match framing {
                     Framing::Length(count) => input.body_bytes(&mut body, count, body_limit)?,
                     Framing::Chunked => chunked(&mut input, &mut body, body_limit)?,
@@ -1950,6 +2018,11 @@ fn read_response_traced<R: Read>(
                     .map_err(|error| {
                         format!("HTTP {} content decoding failed: {error}", coding.name())
                     })?;
+                }
+            } else if !(skip_redirect_body && redirect) {
+                if let Some(observe) = on_headers.as_deref_mut() {
+                    check(cancel, deadline)?;
+                    observe(status, &status_text, &headers);
                 }
             }
             check(cancel, deadline)?;

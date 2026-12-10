@@ -850,7 +850,7 @@ mod tests {
                 let (request, used, limit) = batch.native.expect("XHR request was not leased");
                 app.script_requests = Some(Worker::new(app.wake.clone(), app.trust.clone(), app.cookies.clone(), used, limit).unwrap());
                 app.native_page.pending_command = Some(Command::NetworkResult(source, NetworkCompletion {
-                    epoch: source.document, request: request.clone(), result: Err(Failure::Timeout), _storage: None,
+                    epoch: source.document, request: request.clone(), headers_only: false, result: Err(Failure::Timeout), _storage: None,
                 }));
                 app.pending = Some(crate::app::Pending {
                     id: app.next_request + 1, location, kind: NavigationKind::New, mode: FetchMode::Normal,

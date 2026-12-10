@@ -13,7 +13,7 @@ mod mime;
 const BASE: u32 = 0x8e00_0000;
 const UPLOAD: u32 = 0x8f00_0000;
 pub(super) struct Received {
-    pub response: crate::http::Response,
+    pub response: core::Reply,
     pub text: String,
     pub received_bytes: u64,
     pub _storage: Lease,
@@ -235,7 +235,7 @@ impl Bridge<'_> {
                         .response
                         .as_ref()
                         .filter(|_| record.ready >= 2)
-                        .map_or(0, |received| u32::from(received.response.status)),
+                        .map_or(0, |received| u32::from(received.response.head.status)),
                 ),
                 _ => None,
             };
@@ -266,7 +266,7 @@ impl Bridge<'_> {
                     .response
                     .as_ref()
                     .filter(|_| record.ready >= 2)
-                    .map(|received| received.response.url.display())
+                    .map(|received| received.response.head.url.display())
                     .unwrap_or_default();
                 self.state.copies(text.len())?;
                 return Ok(Value::String(text));
@@ -287,7 +287,7 @@ impl Bridge<'_> {
                     .response
                     .as_ref()
                     .filter(|_| record.ready >= 2)
-                    .map_or("", |received| received.response.status_text.as_str()),
+                    .map_or("", |received| received.response.head.status_text.as_str()),
                 _ => return Ok(Value::Undefined),
             };
             let bytes = text.len();
@@ -309,7 +309,7 @@ impl Bridge<'_> {
                     .response
                     .as_ref()
                     .filter(|_| record.ready >= 2)
-                    .map_or("", |r| r.response.status_text.as_str()),
+                    .map_or("", |r| r.response.head.status_text.as_str()),
                 _ => unreachable!(),
             };
             Ok(Value::String(copy_text(text)?))
@@ -397,7 +397,7 @@ impl Bridge<'_> {
             && record.ready == 4
             && record.response.as_ref().is_some_and(|received| {
                 let mime = if record.mime.is_empty() {
-                    received.response.header("content-type").unwrap_or("")
+                    received.response.head.header("content-type").unwrap_or("")
                 } else {
                     &record.mime
                 };
@@ -988,7 +988,7 @@ impl Bridge<'_> {
                         Value::String(String::new())
                     }));
                 };
-                self.state.work(received.response.headers.len())?;
+                self.state.work(received.response.head.headers.len())?;
                 if operation == "getResponseHeader" {
                     let Some(Value::String(name)) = args.first() else {
                         return Err(exception(
@@ -1005,6 +1005,7 @@ impl Bridge<'_> {
                         .as_ref()
                         .unwrap()
                         .response
+                        .head
                         .headers;
                     let copied: usize = headers
                         .iter()
@@ -1023,6 +1024,7 @@ impl Bridge<'_> {
                         .as_ref()
                         .unwrap()
                         .response
+                        .head
                         .headers
                     {
                         if key.eq_ignore_ascii_case(name) {
@@ -1044,6 +1046,7 @@ impl Bridge<'_> {
                     .as_ref()
                     .unwrap()
                     .response
+                    .head
                     .headers
                     .iter()
                     .map(|(name, value)| name.len() + value.len() + 4)
@@ -1059,6 +1062,7 @@ impl Bridge<'_> {
                     .as_ref()
                     .unwrap()
                     .response
+                    .head
                     .headers
                 {
                     if let Some(previous) = values.get_mut(name) {
@@ -1178,8 +1182,8 @@ impl State {
         self.pending.clear();
     }
 }
-fn response_encoding(runtime: &mut Runtime, record: &Record, response: &crate::http::Response) -> Result<&'static str, String> {
-    let response_mime = mime::parse(response.header("content-type").unwrap_or(""))?;
+fn response_encoding(runtime: &mut Runtime, record: &Record, response: &core::Reply) -> Result<&'static str, String> {
+    let response_mime = mime::parse(response.head.header("content-type").unwrap_or(""))?;
     let override_mime = mime::parse(&record.mime)?;
     // Charset selection is separate from the final MIME type: an override
     // without a charset preserves the response's charset parameter.
@@ -1318,6 +1322,11 @@ impl Page {
         let Some(id) = self.current_xhr_request(&completion.request) else {
             return Outcome::default();
         };
+        let headers_only = completion.headers_only;
+        let previously_received_headers = self.state.xhr.records[id].ready == 2;
+        if headers_only && (previously_received_headers || completion._storage.is_none()) {
+            return Outcome::default();
+        }
         if !self.state.enabled || !doc.scripting_enabled {
             return Outcome::default();
         }
@@ -1326,10 +1335,12 @@ impl Page {
         let target = completion.request.id.receiver;
         let result = match completion.result {
             Ok(response) => {
-                self.state.log(&format!(
-                    "XHR native response: status {}; {} encoded body bytes, {} decoded body bytes.",
-                    response.status, response.encoded_body_bytes, response.body.len()
-                ));
+                if !headers_only {
+                    self.state.log(&format!(
+                        "XHR native response: status {}; {} encoded body bytes, {} decoded body bytes.",
+                        response.head.status, response.encoded_body_bytes, response.body.len()
+                    ));
+                }
                 match completion._storage.take() {
                     Some(storage) => Ok(Received {
                         received_bytes: response.body.len() as u64,
@@ -1351,6 +1362,7 @@ impl Page {
                 } else {
                     received
                         .response
+                        .head
                         .header("content-length")
                         .and_then(|value| value.parse::<u64>().ok())
                         .unwrap_or(0)
@@ -1388,7 +1400,9 @@ impl Page {
                     }
                 }
                 let mut decode_failure = None;
-                for ready in [2, 3] {
+                let first = if previously_received_headers { 3 } else { 2 };
+                let last = if headers_only { 2 } else { 3 };
+                for ready in first..=last {
                     if self.current_xhr_request(&completion.request).is_none() {
                         break;
                     }
@@ -1416,7 +1430,9 @@ impl Page {
                         break;
                     }
                 }
-                if let Some(error) = decode_failure {
+                if headers_only {
+                    None
+                } else if let Some(error) = decode_failure {
                     Some((self.xhr_completion_failure(id, error), zero()))
                 } else {
                     if self.current_xhr_request(&completion.request).is_some() {

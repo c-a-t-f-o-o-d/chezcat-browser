@@ -82,7 +82,8 @@ pub(crate) enum Failure {
 pub(crate) struct Completion {
     pub epoch: u64,
     pub request: Arc<Request>,
-    pub result: Result<http::Response, Failure>,
+    pub headers_only: bool,
+    pub result: Result<Reply, Failure>,
     pub(crate) _storage: Option<Lease>,
 }
 struct Job {
@@ -105,19 +106,94 @@ struct Shared {
 pub(crate) struct Worker {
     state: Arc<(Mutex<Shared>, Condvar)>,
 }
-fn response_bytes(response: &http::Response) -> usize {
-    response.status_text.capacity()
-        + response.body.capacity()
-        + response.headers.capacity() * std::mem::size_of::<(String, String)>()
-        + response
-            .headers
+/// Metadata shared by the header task and the terminal response. The
+/// charge stays with the allocation, including while either task is queued.
+pub(crate) struct ResponseHead {
+    pub url: HttpUrl,
+    pub status: u16,
+    pub status_text: String,
+    pub headers: Vec<(String, String)>,
+    _storage: Lease,
+}
+impl ResponseHead {
+    fn retain(
+        response: http::Response,
+        used: Arc<AtomicUsize>,
+        limit: usize,
+    ) -> Result<Arc<Self>, Failure> {
+        let bytes = std::mem::size_of::<Self>()
+            + 2 * std::mem::size_of::<usize>()
+            + url_bytes(&response.url)
+            + response.status_text.capacity()
+            + response.headers.capacity() * std::mem::size_of::<(String, String)>()
+            + response.headers.iter().map(|(name, value)| name.capacity() + value.capacity()).sum::<usize>();
+        let storage = Lease::new(used, bytes, limit).map_err(|_| Failure::Storage)?;
+        Ok(Arc::new(Self {
+            url: response.url,
+            status: response.status,
+            status_text: response.status_text,
+            headers: response.headers,
+            _storage: storage,
+        }))
+    }
+
+    pub(crate) fn header(&self, name: &str) -> Option<&str> {
+        self.headers
             .iter()
-            .map(|(name, value)| name.capacity() + value.capacity())
-            .sum::<usize>()
-        + response.events.capacity() * std::mem::size_of::<String>()
-        + response.events.iter().map(String::capacity).sum::<usize>()
-        + url_bytes(&response.url)
-        + response.fragment.as_ref().map_or(0, String::capacity)
+            .find(|(field, _)| field.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
+}
+
+pub(crate) struct Reply {
+    pub head: Arc<ResponseHead>,
+    pub body: Vec<u8>,
+    pub encoded_body_bytes: usize,
+}
+impl Reply {
+    pub(crate) fn finish(
+        mut response: http::Response,
+        preview: Option<Arc<ResponseHead>>,
+        used: Arc<AtomicUsize>,
+        limit: usize,
+    ) -> Result<(Self, Lease), Failure> {
+        let body = std::mem::take(&mut response.body);
+        let encoded_body_bytes = response.encoded_body_bytes;
+        let head = match preview {
+            Some(head) => head,
+            None => ResponseHead::retain(response, used.clone(), limit)?,
+        };
+        let storage = Lease::new(used, body.capacity(), limit).map_err(|_| Failure::Storage)?;
+        Ok((Self { head, body, encoded_body_bytes }, storage))
+    }
+}
+fn publish_headers(
+    shared: &(Mutex<Shared>, Condvar),
+    epoch: u64,
+    request: &Arc<Request>,
+    response: http::Response,
+) -> Option<Arc<ResponseHead>> {
+    let (head, wake) = {
+        let mut state = shared.0.lock().unwrap();
+        // Only use spare capacity. All queued requests and this exchange
+        // still own their terminal slots.
+        let spare = state.completed.capacity() - state.completed.len();
+        if state.stopping || request.cancel.load(Ordering::Acquire) || spare <= state.queue.len() + 1 {
+            return None;
+        }
+        let head = ResponseHead::retain(response, state.used.clone(), state.limit).ok()?;
+        let storage = Lease::empty(state.used.clone());
+        state.completed.push_back(Completion {
+            epoch,
+            request: request.clone(),
+            headers_only: true,
+            result: Ok(Reply { head: head.clone(), body: Vec::new(), encoded_body_bytes: 0 }),
+            _storage: Some(storage),
+        });
+        (head, state.wake.clone())
+    };
+    wake();
+    Some(head)
 }
 fn prepare_queue<T>(
     queue: &VecDeque<T>,
@@ -202,6 +278,7 @@ impl Worker {
                     Duration::from_millis(u64::from(request.timeout_ms))
                         .checked_sub(request.started.elapsed())
                 };
+                let mut preview = None;
                 let mut result = if request.timeout_ms != 0 && remaining.is_none() {
                     Err(Failure::Timeout)
                 } else {
@@ -222,7 +299,10 @@ impl Worker {
                     if let Some(remaining) = remaining {
                         pool = pool.with_script_timeout(remaining);
                     }
-                    pool.fetch_script_request(
+                    let mut headers = |response| {
+                        preview = publish_headers(&shared, job.epoch, request, response);
+                    };
+                    pool.fetch_script_request_with_headers(
                         &request.target,
                         &request.outgoing,
                         request.response_limit.min(available),
@@ -230,6 +310,7 @@ impl Worker {
                         request.credentials,
                         &request.policy,
                         &filter,
+                        Some(&mut headers),
                     )
                     .map_err(Failure::Network)
                 };
@@ -248,16 +329,22 @@ impl Worker {
                     if request.cancel.load(Ordering::Acquire) {
                         continue;
                     }
-                    let bytes = match &result {
-                        Ok(response) => response_bytes(response),
-                        Err(Failure::Network(error)) => error.capacity(),
-                        Err(_) => 0,
-                    };
-                    let storage = match Lease::new(state.used.clone(), bytes, state.limit) {
-                        Ok(lease) => Some(lease),
-                        Err(_) => {
-                            result = Err(Failure::Storage);
-                            None
+                    let (result, storage) = match result {
+                        Ok(response) => match Reply::finish(response, preview, state.used.clone(), state.limit) {
+                            Ok((reply, storage)) => (Ok(reply), Some(storage)),
+                            Err(error) => (Err(error), None),
+                        },
+                        Err(error) => {
+                            // The queued or delivered preview retains its own head.
+                            drop(preview);
+                            let bytes = match &error {
+                                Failure::Network(message) => message.capacity(),
+                                _ => 0,
+                            };
+                            match Lease::new(state.used.clone(), bytes, state.limit) {
+                                Ok(storage) => (Err(error), Some(storage)),
+                                Err(_) => (Err(Failure::Storage), None),
+                            }
                         }
                     };
                     assert!(
@@ -267,6 +354,7 @@ impl Worker {
                     state.completed.push_back(Completion {
                         epoch: job.epoch,
                         request: job.request,
+                        headers_only: false,
                         result,
                         _storage: storage,
                     });
@@ -293,12 +381,9 @@ impl Worker {
             blocking.owned_bytes() + 2 * std::mem::size_of::<usize>(),
             state.limit,
         )?;
-        let count = state
-            .completed
-            .len()
-            .checked_add(state.queue.len())
-            .and_then(|count| count.checked_add(usize::from(state.active.is_some())))
-            .and_then(|count| count.checked_add(1))
+        let count = state.queue.len()
+            .checked_add(usize::from(state.active.is_some()) + 1)
+            .and_then(|pending| pending.checked_add(state.completed.len()))
             .ok_or("Script completion queue overflow.")?;
         let queued = state
             .queue
@@ -412,7 +497,9 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(3);
         loop {
             if let Some(result) = worker.poll() {
-                return result;
+                if !result.headers_only {
+                    return result;
+                }
             }
             assert!(Instant::now() < deadline, "owned async completion deadline");
             std::thread::sleep(Duration::from_millis(1));
@@ -426,6 +513,53 @@ mod tests {
             assert!(Instant::now() < deadline, "native worker retirement");
             std::thread::sleep(Duration::from_millis(1));
         }
+        assert_eq!(used.load(Ordering::Acquire), 0);
+    }
+    #[test]
+    fn script_request_terminal_body_fits_with_both_consumers_of_the_same_head() {
+        let url = crate::url::parse("http://127.0.0.1:9/response").unwrap().0;
+        let response = |body: Vec<u8>| http::Response {
+            document_timing: None,
+            url: url.clone(),
+            redirected: false,
+            fragment: None,
+            status: 200,
+            status_text: "Actual".into(),
+            encoded_body_bytes: body.len(),
+            protocol: Some("HTTP/1.1"),
+            request_is_post: false,
+            cookie_same_site: true,
+            headers: vec![("Content-Type".into(), "text/plain".into())],
+            body,
+            events: Vec::new(),
+        };
+        let used = Arc::new(AtomicUsize::new(0));
+        assert!(matches!(
+            ResponseHead::retain(response(Vec::new()), used.clone(), 0),
+            Err(Failure::Storage)
+        ));
+        assert_eq!(used.load(Ordering::Acquire), 0);
+        let head = ResponseHead::retain(response(Vec::new()), used.clone(), usize::MAX).unwrap();
+        let head_bytes = used.load(Ordering::Acquire);
+        let body = b"actual body".to_vec();
+        let limit = head_bytes + body.capacity();
+        let (reply, storage) = Reply::finish(response(body), Some(head.clone()), used.clone(), limit).unwrap();
+        assert!(Arc::ptr_eq(&head, &reply.head));
+        assert_eq!(reply.body, b"actual body");
+        assert_eq!(reply.head.header("content-type"), Some("text/plain"));
+        assert_eq!(used.load(Ordering::Acquire), limit);
+
+        drop(reply);
+        drop(storage);
+        assert_eq!(used.load(Ordering::Acquire), head_bytes);
+        drop(head);
+        assert_eq!(used.load(Ordering::Acquire), 0);
+
+        let (reply, storage) = Reply::finish(response(b"actual body".to_vec()), None, used.clone(), limit).unwrap();
+        assert_eq!(reply.body, b"actual body");
+        assert_eq!(used.load(Ordering::Acquire), limit);
+        drop(reply);
+        drop(storage);
         assert_eq!(used.load(Ordering::Acquire), 0);
     }
     #[test]

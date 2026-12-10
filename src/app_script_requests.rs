@@ -44,6 +44,7 @@ impl App {
                         self.finish_native_script_request(Completion {
                             epoch: self.script_epoch,
                             request,
+                            headers_only: false,
                             result: Err(Failure::Storage),
                             _storage: None,
                         });
@@ -65,6 +66,7 @@ impl App {
                 self.finish_native_script_request(Completion {
                     epoch: self.script_epoch,
                     request,
+                    headers_only: false,
                     result: Err(Failure::Storage),
                     _storage: None,
                 });
