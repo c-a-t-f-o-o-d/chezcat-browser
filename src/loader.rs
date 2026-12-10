@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 #[path = "document_encoding.rs"]
 mod document_encoding;
+pub(crate) use document_encoding::xhr_html_encoding;
 #[path = "script_encoding.rs"]
 mod script_encoding;
 pub(crate) use script_encoding::{decode_script, script_fallback};

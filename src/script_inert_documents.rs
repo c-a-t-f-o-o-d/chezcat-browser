@@ -111,6 +111,7 @@ struct DocumentNodes {
     kind:crate::html::DocumentKind,
     mode:crate::html::DocumentMode,
     content_type:&'static str,
+    encoding:crate::text_codec::Encoding,
     implementation: u32,
     doctype: Option<u32>,
     url: String,
@@ -286,6 +287,13 @@ impl Bridge<'_> {
             .unwrap_or(fallback);
         self.string(&resolved)
     }
+    pub(super) fn inert_document_encoding(&self, object: u32) -> crate::text_codec::Encoding {
+        match self.state.inert_documents.node(object).map(|node| &node.kind) {
+            Some(Kind::Document(document)) => document.encoding,
+            _ => crate::text_codec::Encoding::UTF8,
+        }
+    }
+
     pub(super) fn inert_document(&self, object: u32) -> bool {
         self.state.inert_documents.node(object)
             .is_some_and(|node| matches!(node.kind, Kind::Document(_) | Kind::TemplateDocument { .. }))
@@ -1623,7 +1631,7 @@ impl Bridge<'_> {
     }
 
     pub(in crate::scripting) fn create_generic_document(&mut self)->Result<Value,String>{
-        let first=FIRST_ENTRY.checked_add(u32::try_from(self.state.inert_documents.entries.len()).map_err(|_|"Document identity count overflow.")?).ok_or("Document identity overflow.")?;let url=script_clone_node::copy_text("about:blank")?;self.state.copies(url.len())?;let payload=url.capacity();let mut entries=Vec::new();entries.try_reserve_exact(2).map_err(|_|"Cannot stage generic Document.")?;entries.push(Entry::Node(InertNode{kind:Kind::Document(DocumentNodes{xml_interface:false,kind:crate::html::DocumentKind::Xml,mode:crate::html::DocumentMode::NoQuirks,content_type:"application/xml",url,base_url_override:None,implementation:first+1,doctype:None,html:None,head:None,body:None,title:String::new()}),owner:first,parent:None,children:Vec::new()}));entries.push(Entry::Implementation);let committed=self.reserve_inert_entries(2,payload,0)?;debug_assert_eq!(committed,first);self.state.inert_documents.entries.extend(entries);Ok(Value::Host(first))
+        let first=FIRST_ENTRY.checked_add(u32::try_from(self.state.inert_documents.entries.len()).map_err(|_|"Document identity count overflow.")?).ok_or("Document identity overflow.")?;let url=script_clone_node::copy_text("about:blank")?;self.state.copies(url.len())?;let payload=url.capacity();let mut entries=Vec::new();entries.try_reserve_exact(2).map_err(|_|"Cannot stage generic Document.")?;entries.push(Entry::Node(InertNode{kind:Kind::Document(DocumentNodes{xml_interface:false,kind:crate::html::DocumentKind::Xml,mode:crate::html::DocumentMode::NoQuirks,content_type:"application/xml",encoding:crate::text_codec::Encoding::UTF8,url,base_url_override:None,implementation:first+1,doctype:None,html:None,head:None,body:None,title:String::new()}),owner:first,parent:None,children:Vec::new()}));entries.push(Entry::Implementation);let committed=self.reserve_inert_entries(2,payload,0)?;debug_assert_eq!(committed,first);self.state.inert_documents.entries.extend(entries);Ok(Value::Host(first))
     }
     pub(super) fn create_inert_document(&mut self, args: &[Value]) -> Result<Value, String> {
         let title = match args.first() {
@@ -1664,7 +1672,7 @@ impl Bridge<'_> {
         entries.try_reserve_exact(count).map_err(|_| "Cannot stage inert document entries.")?;
         entries.extend([
             node(Kind::Document(DocumentNodes {
-                xml_interface:false,kind:crate::html::DocumentKind::Html,mode:crate::html::DocumentMode::NoQuirks,content_type:"text/html",
+                xml_interface:false,kind:crate::html::DocumentKind::Html,mode:crate::html::DocumentMode::NoQuirks,content_type:"text/html",encoding:crate::text_codec::Encoding::UTF8,
                 implementation, doctype: Some(doctype), url: text_copy("about:blank")?, base_url_override:None, html:Some(html), head:Some(head), body:Some(body), title: normalized,
             }), None, links(&[doctype, html])?),
             Entry::Implementation,

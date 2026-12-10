@@ -803,3 +803,53 @@ fn xhr_actual_app_navigation_retires_binary_request_before_new_json_completion()
     clean(&app);app.wait_for_script_timers(Duration::from_millis(100));
     assert_eq!(app.document.title,"New JSON retained");assert_eq!(site.count("/new-json"),1);
 }
+
+#[test]
+fn xhr_html_document_preserves_final_url_charset_identity_and_inert_resources() {
+    let site = Site::new();
+    let script = r#"
+var req=new XMLHttpRequest(),loaded=0;
+req.open('GET','/jump-to-html');req.responseType='document';
+req.onreadystatechange=function(){
+    if(req.readyState<4&&(req.response!==null||req.responseXML!==null))throw 'premature document';
+};
+req.onload=function(){
+    loaded++;
+    var parsed=req.response,copy=parsed.cloneNode(false);
+    if(!(parsed instanceof Document)||parsed===document||parsed!==req.responseXML||parsed!==req.response||
+       parsed.URL!==req.responseURL+'#hidden'||!req.responseURL.endsWith('/source/inert.html')||
+       !parsed.baseURI.endsWith('/source/assets/')||parsed.characterSet!=='windows-1252'||
+       parsed.charset!==parsed.characterSet||parsed.inputEncoding!==parsed.characterSet||
+       copy.characterSet!==parsed.characterSet||parsed.contentType!=='text/html'||parsed.defaultView!==null)
+        throw 'incorrect document metadata';
+    var found=parsed.getElementById('payload');
+    if(found.textContent!=='cart \u00e9 \u20ac'||found.ownerDocument!==parsed||window.unexpectedScript)
+        throw 'incorrect inert content';
+    var tmpl=parsed.getElementById('saved');
+    if(tmpl.content.firstChild.ownerDocument===parsed||tmpl.content.firstChild.nodeName!=='EM')
+        throw 'incorrect inert template ownership';
+    req.open('GET','/plain');req.responseType='document';
+    if(req.response!==null||req.responseXML!==null||found.ownerDocument!==parsed)throw 'reopen identity';
+    req.onload=function(){
+        if(req.response!==null||req.responseXML!==null||window.unexpectedScript||loaded!==1)
+            throw 'disallowed document body';
+        document.title='Inert XHR HTML document verified';
+    };
+    req.send();
+};
+req.send();
+"#;
+    site.page("/html-xhr", script, "Content-Security-Policy: connect-src 'self'\r\n");
+    site.put("/jump-to-html", 302, "Location: /source/inert.html#hidden\r\n", b"");
+    site.put("/source/inert.html", 200, "Content-Type: text/html\r\n",
+        b"<!doctype html><meta charset=windows-1252><base href=assets/><script>window.unexpectedScript=true;</script><script src=/forbidden-script></script><link rel=stylesheet href=/forbidden-style><img src=/forbidden-image><p id=payload>cart \xe9 \x80</p><template id=saved><em>kept</em></template>");
+    site.put("/plain", 200, "Content-Type: text/plain\r\n", b"<title>Must not parse</title>");
+    let mut app = App::new();
+    site.open(&mut app, "/html-xhr");
+    until(&mut app, |app| app.document.title == "Inert XHR HTML document verified");
+    clean(&app);
+    assert_eq!(site.count("/source/inert.html"), 1);
+    for path in ["/forbidden-script","/forbidden-style","/forbidden-image"] {
+        assert_eq!(site.count(path), 0, "inert XHR attempted to load {path}");
+    }
+}

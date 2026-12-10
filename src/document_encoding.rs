@@ -52,6 +52,15 @@ fn select(bytes: &[u8], content_type: &str, html: bool) -> Result<Encoding, Stri
     })
 }
 
+/// XHR's HTML Document path uses the same prescan as navigation, with
+/// its own UTF-8 fallback and the already selected MIME charset.
+pub(crate) fn xhr_html_encoding(bytes: &[u8], charset: Option<&str>) -> Encoding {
+    Encoding::bom(bytes)
+        .or_else(|| charset.and_then(Encoding::label))
+        .or_else(|| prescan(bytes))
+        .unwrap_or(Encoding::UTF8)
+}
+
 fn space(byte: u8) -> bool {
     matches!(byte, b'\t' | b'\n' | 0x0c | b'\r' | b' ')
 }

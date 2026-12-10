@@ -50,6 +50,20 @@ impl Bridge<'_> {
         let Some(Value::String(markup)) = args.first() else {
             return Err("DOMParser requires converted HTML source.".into());
         };
+        let url = if self.state.location.is_some() {
+            let Value::String(url) = self.location_property("href")? else {
+                unreachable!()
+            };
+            url
+        } else {
+            "about:blank".into()
+        };
+        self.parse_detached_html(markup, url, crate::text_codec::Encoding::UTF8)
+    }
+
+    pub(in crate::scripting) fn parse_detached_html(
+        &mut self, markup: &str, url: String, encoding: crate::text_codec::Encoding,
+    ) -> Result<Value, String> {
         if markup.len() > self.state.limits.host.string_bytes {
             return Err("HTML source exceeds the inert document string limit.".into());
         }
@@ -60,26 +74,23 @@ impl Bridge<'_> {
             return Err("Inert DOM identity limit reached.".into());
         }
         let deadline = self.state.execution_deadline;
-        let (parsed, doctype_position) =
+        let interrupt = self.state.execution_interrupt.as_ref();
+        let (mut parsed, doctype_position) =
             crate::html::parse_inert_html(markup, available - 1, &|| {
+                if interrupt.is_some_and(|signal| signal.is_cancelled()) {
+                    return Err("HTML document parsing was cancelled.".into());
+                }
                 if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
                     return Err("HTML document parsing time limit reached.".into());
                 }
                 Ok(())
             })?;
+        parsed.encoding = encoding;
         let (html, head, body) = document_elements(&parsed.nodes)?;
         let count = parsed_document_entries(&parsed.nodes)?;
         if count > available {
             return Err("Inert DOM identity limit reached.".into());
         }
-        let url = if self.state.location.is_some() {
-            let Value::String(url) = self.location_property("href")? else {
-                unreachable!()
-            };
-            url
-        } else {
-            "about:blank".into()
-        };
         self.publish_parsed_document(parsed, url, (html, head, body), doctype_position, count)
     }
 
@@ -155,7 +166,7 @@ impl Bridge<'_> {
             .ok_or("Parsed document payload overflow.")?;
         entries.push(Entry::Node(InertNode {
             kind: Kind::Document(DocumentNodes {
-                xml_interface:false, kind:parsed.kind, mode:parsed.mode, content_type:"text/html",
+                xml_interface:false, kind:parsed.kind, mode:parsed.mode, content_type:"text/html", encoding:parsed.encoding,
                 implementation, doctype:doctype_position.map(handle), url, base_url_override:None,
                 html:Some(handle(html)), head:Some(handle(head)), body:Some(handle(body)),
                 title:std::mem::take(&mut parsed.title),
@@ -205,6 +216,12 @@ impl Bridge<'_> {
         }
         debug_assert_eq!(entries.len(),count);
         self.state.copies(payload)?;
+        if self.state.execution_interrupt.as_ref().is_some_and(|signal| signal.is_cancelled()) {
+            return Err("HTML document publication was cancelled.".into());
+        }
+        if self.state.execution_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            return Err("HTML document publication time limit reached.".into());
+        }
         self.publish_inert_batch_with_document(document,entries,generated,payload,links,true,
             associated.map(|owner|(document,owner)))
     }
@@ -228,6 +245,31 @@ mod tests {
         let(mut doc,mut forms,mut page)=identity_fixture();let mut b=Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state};let snapshot=|b:&Bridge<'_>|(b.state.retained,b.template_import_backing(),b.doc.nodes.len(),b.state.inert_documents.entries.len(),b.state.inert_documents.generated.len(),b.state.inert_documents.adopted.len(),b.state.dom_commits);let before=snapshot(&b);let limit=b.state.retained_limit;let copies=b.state.copy_work;
         for storage in [true,false]{let(parsed,dtype,roots)=identity_source();let count=parsed.nodes.len()+1;if storage{b.state.retained_limit=b.state.retained;}else{let payload=parsed.nodes.iter().map(|node|node_bytes(node)).sum::<usize>();b.state.copy_work=payload;}assert!(b.publish_parsed_document(parsed,"https://parsed-storage.test/refused".into(),roots,dtype,count).is_err());assert_eq!(snapshot(&b),before);b.state.retained_limit=limit;b.state.copy_work=copies;}
         let(parsed,dtype,roots)=identity_source();let count=parsed.nodes.len()+1;let Value::Host(owner)=b.publish_parsed_document(parsed,"https://parsed-storage.test/recovered".into(),roots,dtype,count).unwrap()else{panic!("recovered batch")};let Kind::Document(record)=&b.state.inert_documents.node(owner).unwrap().kind else{unreachable!()};let body=record.body.unwrap();let root=b.inert_children(body).unwrap()[0];assert!(node_index(root).is_some());assert_eq!(b.state.inert_documents.node(root).unwrap().owner,owner);
+    }
+
+    #[test]
+    fn domparser_cancelled_detached_parse_and_publication_leave_the_owned_arena_unchanged() {
+        let (mut doc, mut forms, mut page) = identity_fixture();
+        page.state.host_work = 4095;
+        let signal = crate::javascript::ExecutionInterrupt::new();
+        page.set_execution_interrupt(signal.clone());
+        signal.cancel();
+        let mut bridge = Bridge { doc: &mut doc, forms: &mut forms, state: &mut page.state };
+        let snapshot = |bridge: &Bridge<'_>| (
+            bridge.state.retained, bridge.state.inert_documents.entries.len(),
+            bridge.state.inert_documents.generated.len(), bridge.doc.nodes.len(),
+        );
+        let before = snapshot(&bridge);
+        let error = bridge.parse_detached_html("<p>Cancelled</p>", "about:blank".into(),
+            crate::text_codec::Encoding::UTF8).unwrap_err();
+        assert!(error.contains("cancelled"));
+        assert_eq!(snapshot(&bridge), before);
+        let (parsed, doctype, roots) = identity_source();
+        let count = parsed.nodes.len() + 1;
+        let error = bridge.publish_parsed_document(parsed, "about:blank".into(), roots, doctype, count)
+            .unwrap_err();
+        assert!(error.contains("cancelled"));
+        assert_eq!(snapshot(&bridge), before);
     }
 
     fn start(source: &str) -> (Document, Forms, Page, Outcome) {
