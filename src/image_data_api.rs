@@ -4,8 +4,8 @@ use super::*;
 
 #[derive(Clone, Copy)]
 pub(super) struct Data {
-    width: u32,
-    height: u32,
+    pub(super) width: u32,
+    pub(super) height: u32,
     pub(super) view: usize,
 }
 
@@ -68,7 +68,7 @@ impl Runtime {
         )
     }
 
-    fn image_data_record(&mut self, width: u32, height: u32, view: usize) -> Result<Value, Fault> {
+    pub(super) fn image_data_record(&mut self, width: u32, height: u32, view: usize) -> Result<Value, Fault> {
         let object = self.new_object(None)?;
         self.objects[object].prototype = self.image_data_prototype.map(Ordinary::Object);
         self.objects[object].binary = Some(Binary::ImageData(Data {

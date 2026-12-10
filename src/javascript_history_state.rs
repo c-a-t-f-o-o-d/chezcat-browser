@@ -2,7 +2,7 @@
 use super::*;
 use super::binary_data::Data as BinaryData;
 use super::collections::Kind as CollectionKind;
-use crate::session_history::{StateGraph, StateText, StateNode, StateNodeKind, StateValue};
+use crate::session_history::{StateDomException, StateGraph, StateText, StateNode, StateNodeKind, StateValue};
 use std::{collections::HashMap, mem::size_of, sync::{Arc, Weak}};
 
 pub(super) struct CachedGraph {
@@ -48,6 +48,39 @@ mod tests {
         let rebuilt = runtime.history_graph_value(&graph, &mut host).unwrap();
         assert!(!strict_equal(&rebuilt, &Value::Object(root)));
         assert!(strict_equal(&rebuilt, &runtime.history_graph_value(&graph, &mut host).unwrap()));
+    }
+
+    #[test]
+    fn history_platform_reconstruction_refusal_preserves_published_native_roots() {
+        let mut source = Runtime::for_test();
+        let mut host = NoHost;
+        let Value::Object(root) = source.execute(
+            r"[new DOMException('\ud800', 'AbortError'), new ImageData(1, 1)]",
+            &mut host,
+        ).unwrap() else { panic!() };
+        let graph = source.serialize_history_graph(root, source.limits.heap.retained_values, &mut host).unwrap();
+
+        let mut initialized = Runtime::for_capacity_test();
+        for name in ["ArrayBuffer", "DOMException", "ImageData"] {
+            initialized.ensure_global_intrinsics(name).unwrap();
+        }
+        let before = (initialized.objects.len(), initialized.properties, initialized.value_bytes, initialized.retained_binary);
+        let mut runtime = Runtime::for_capacity_test();
+        let limit = runtime.limits.heap.objects;
+        runtime.limits.heap.objects = before.0 + 2;
+        let error = runtime.history_graph_value(&graph, &mut host).unwrap_err();
+        assert!(error.message.contains("Object identity limit"), "{}", error.message);
+        assert_eq!((runtime.objects.len(), runtime.properties, runtime.value_bytes, runtime.retained_binary), before);
+        assert!(runtime.history_graph_cache.is_none());
+
+        runtime.limits.heap.objects = limit;
+        runtime.begin_job();
+        let restored = runtime.history_graph_value(&graph, &mut host).unwrap();
+        runtime.define_global("restored", restored).unwrap();
+        runtime.execute(
+            r"if (restored[0].code!==20||restored[0].message!=='\ud800'||Object.getPrototypeOf(restored[0])!==DOMException.prototype||Object.getPrototypeOf(restored[1])!==ImageData.prototype||restored[1].data.length!==4) throw 'restored native slots';",
+            &mut host,
+        ).unwrap();
     }
 
     #[test]
@@ -205,11 +238,7 @@ impl Runtime {
         }
         let value = self.with_intrinsic_realm(None, |runtime| {
             runtime.work(graph.payload_bytes())?;
-            if graph.nodes.iter().any(|node| matches!(node.kind, StateNodeKind::ArrayBuffer(_))) {
-                // Binary globals are lazy. Their published roots must survive
-                // any later refusal while allocating private graph objects.
-                runtime.ensure_global_intrinsics("ArrayBuffer")?;
-            }
+            runtime.prepare_history_graph_intrinsics(graph)?;
             let checkpoint = (
                 runtime.objects.len(), runtime.properties, runtime.value_bytes,
                 runtime.collection_entries, runtime.retained_regexp, runtime.retained_binary,
@@ -234,6 +263,20 @@ impl Runtime {
         self.history_graph_value(graph, host).map_err(Fault::display)
     }
 
+    fn prepare_history_graph_intrinsics(&mut self, graph: &StateGraph) -> Result<(), Fault> {
+        // Keep published lazy roots outside the unpublished object transaction.
+        if graph.nodes.iter().any(|node| matches!(node.kind, StateNodeKind::ArrayBuffer(_))) {
+            self.ensure_global_intrinsics("ArrayBuffer")?;
+        }
+        if graph.nodes.iter().any(|node| matches!(node.kind, StateNodeKind::DomException(_))) {
+            self.ensure_global_intrinsics("DOMException")?;
+        }
+        if graph.nodes.iter().any(|node| matches!(node.kind, StateNodeKind::ImageData { .. })) {
+            self.ensure_global_intrinsics("ImageData")?;
+        }
+        Ok(())
+    }
+
     fn charge_history_graph_scratch(&mut self, bytes: usize) -> Result<(), Fault> {
         self.history_graph_scratch_bytes = self.history_graph_scratch_bytes.checked_add(bytes)
             .filter(|&total| total <= self.limits.heap.retained_values)
@@ -250,7 +293,7 @@ impl Runtime {
         let object = self.object(id)?;
         if object.proxy.is_some() || object.arguments.is_some() || object.window_named_properties
             || object.url.is_some() || object.headers.is_some()
-            || object.response.is_some() || object.rect.is_some() || object.dom_exception.is_some()
+            || object.response.is_some() || object.rect.is_some()
             || object.promise.is_some()
             || object.iterator.is_some() || object.generator.is_some()
             || object.text.is_some()
@@ -268,6 +311,8 @@ impl Runtime {
             self.work(bytes)?;
             let matcher = self.object(id)?.regexp.as_deref().expect("admitted History matcher");
             StateNodeKind::RegExp(Box::new(matcher.clone()))
+        } else if self.object(id)?.dom_exception.is_some() {
+            self.history_dom_exception_kind(encoder, id)?
         } else if self.object(id)?.error_data {
             self.history_error_kind(encoder, id, host)?
         } else if self.object(id)?.binary.is_some() {
@@ -392,6 +437,25 @@ impl Runtime {
         Ok(kind)
     }
 
+    fn history_dom_exception_kind(&mut self, encoder: &mut Serializer, id: usize) -> Result<StateNodeKind, Fault> {
+        let data = self.object(id)?.dom_exception.as_ref().expect("known History DOMException");
+        let bytes = size_of::<StateDomException>()
+            .saturating_add(data.name.used_bytes())
+            .saturating_add(data.message.used_bytes());
+        encoder.charge(bytes)?;
+        self.charge_history_graph_scratch(bytes)?;
+        self.work(bytes)?;
+        let data = self.object(id)?.dom_exception.as_ref().expect("admitted History DOMException");
+        let kind = StateNodeKind::DomException(Box::new(StateDomException {
+            name: data.name.try_clone().map_err(Fault::new)?,
+            message: data.message.try_clone().map_err(Fault::new)?,
+        }));
+        let excess = kind.payload_bytes().saturating_sub(bytes);
+        encoder.charge(excess)?;
+        self.charge_history_graph_scratch(excess)?;
+        Ok(kind)
+    }
+
     fn history_binary_kind(
         &mut self, encoder: &mut Serializer, id: usize, host: &mut dyn Host,
     ) -> Result<StateNodeKind, Fault> {
@@ -419,7 +483,11 @@ impl Runtime {
                 let buffer = self.history_graph_slot(encoder, view.buffer, host)?;
                 Ok(StateNodeKind::DataView { buffer, offset: view.offset, length: view.length })
             }
-            BinaryData::ImageData(_) => Err(self.history_clone_error()?),
+            BinaryData::ImageData(image) => {
+                let image = *image;
+                let view = self.history_graph_slot(encoder, image.view, host)?;
+                Ok(StateNodeKind::ImageData { view, width: image.width, height: image.height })
+            }
         }
     }
 
@@ -598,6 +666,11 @@ impl Runtime {
                 StateNodeKind::DataView { buffer, offset, length } => {
                     let backing = *objects.get(*buffer).ok_or_else(|| Fault::new("Missing History DataView backing."))?;
                     Value::Object(self.new_data_view(backing, *offset, *length)?)
+                }
+                StateNodeKind::DomException(data) => self.restore_dom_exception(&data.name, &data.message)?,
+                StateNodeKind::ImageData { view, width, height } => {
+                    let data = *objects.get(*view).ok_or_else(|| Fault::new("Missing History ImageData view."))?;
+                    self.image_data_record(*width, *height, data)?
                 }
                 StateNodeKind::Collection { map, .. } => self.construct_collection(
                     if *map { CollectionKind::Map } else { CollectionKind::Set }, &[], None, host,
