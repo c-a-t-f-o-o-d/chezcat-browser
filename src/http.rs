@@ -56,7 +56,7 @@ enum ResourceFetch<'origin, 'state> {
     Script(media_cors::Config<'origin>, &'state mut dyn FnMut(Response)),
 }
 
-type ResponseHeaders<'a> = dyn FnMut(u16, &str, &[(String, String)]) -> Result<(), String> + 'a;
+type ResponseHeaders<'a> = dyn FnMut(u16, &str, &[(String, String)]) + 'a;
 
 const MAX_BODY_BYTES: usize = 512 * 1024 * 1024;
 
@@ -467,31 +467,36 @@ fn fetch_in_pool(
             let mut cookie_counts = None;
             let observe_script_headers = script_headers.is_some();
             let mut on_headers = |status, status_text: &str, headers: &[(String, String)]| {
-                let Some(observe) = script_headers.as_deref_mut() else { return Ok(()); };
+                let Some(observe) = script_headers.as_deref_mut() else { return; };
                 cookie_counts = Some(store_response_cookies(
                     cookie_store, &current, cookie_access, document || cookie_same_site, headers,
                 ));
                 // An ineligible response must never enter the script queue.
                 // The completed exchange reports its network error normally.
                 if cors.as_ref().is_some_and(|cors| cors.check_response(headers).is_err()) {
-                    return Ok(());
+                    return;
                 }
-                observe(Response {
-                    document_timing: None,
-                    url: script_request::copy_url(&current)?,
-                    redirected: redirects != 0,
-                    fragment: fragment.as_deref().map(script_request::copy_text).transpose()?,
-                    status,
-                    status_text: script_request::copy_text(status_text)?,
-                    encoded_body_bytes: 0,
-                    protocol: None,
-                    request_is_post: outgoing.is_post(),
-                    cookie_same_site,
-                    headers: script_request::copy_headers(headers)?,
-                    body: Vec::new(),
-                    events: Vec::new(),
-                });
-                Ok(())
+                let snapshot = || -> Result<Response, String> {
+                    Ok(Response {
+                        document_timing: None,
+                        url: script_request::copy_url(&current)?,
+                        redirected: redirects != 0,
+                        fragment: None,
+                        status,
+                        status_text: script_request::copy_text(status_text)?,
+                        encoded_body_bytes: 0,
+                        protocol: None,
+                        request_is_post: outgoing.is_post(),
+                        cookie_same_site,
+                        headers: script_request::copy_headers(headers)?,
+                        body: Vec::new(),
+                        events: Vec::new(),
+                    })
+                };
+                // Preview allocation refusal leaves the terminal exchange available.
+                if let Ok(response) = snapshot() {
+                    observe(response);
+                }
             };
             let (message, protocol) = pool.exchange(
                 &current,
@@ -1984,7 +1989,7 @@ fn read_response_observed<R: Read>(
                         reserve_body(&mut body, count, body_limit)?;
                     }
                     check(cancel, deadline)?;
-                    observe(status, &status_text, &headers)?;
+                    observe(status, &status_text, &headers);
                 }
                 match framing {
                     Framing::Length(count) => input.body_bytes(&mut body, count, body_limit)?,
@@ -2017,7 +2022,7 @@ fn read_response_observed<R: Read>(
             } else if !(skip_redirect_body && redirect) {
                 if let Some(observe) = on_headers.as_deref_mut() {
                     check(cancel, deadline)?;
-                    observe(status, &status_text, &headers)?;
+                    observe(status, &status_text, &headers);
                 }
             }
             check(cancel, deadline)?;

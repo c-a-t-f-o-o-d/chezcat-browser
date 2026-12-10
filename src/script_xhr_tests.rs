@@ -352,15 +352,8 @@ fn complete_owned_response(
         body: bytes.to_vec(),
         events: Vec::new(),
     };
-    let retained = response.status_text.capacity()
-        + response.body.capacity()
-        + response.headers.capacity() * std::mem::size_of::<(String, String)>()
-        + response.headers.iter().map(|(name, value)| name.capacity() + value.capacity()).sum::<usize>()
-        + response.url.host.capacity()
-        + response.url.path.capacity()
-        + response.url.query.as_ref().map_or(0, String::capacity);
     let (used, limit) = page.native_request_storage();
-    let storage = crate::script_storage::Lease::new(used, retained, limit).unwrap();
+    let (response, storage) = crate::script_request_core::Reply::finish(response, None, used, limit).unwrap();
     page.complete_native_request(doc, forms, crate::script_request_core::Completion {
         epoch: 0,
         request,
