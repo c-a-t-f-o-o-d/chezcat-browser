@@ -4792,6 +4792,14 @@ impl Host for Bridge<'_> {
         self.post_main_window_message(data, target)
     }
 
+    fn port_message_allowance(&self, port: u32) -> Result<usize, String> {
+        self.message_port_allowance(port)
+    }
+
+    fn queue_port_message(&mut self, port: u32, data: crate::javascript::MessageSnapshot<'_>) -> Result<(), String> {
+        self.post_message(port, data)
+    }
+
     fn message_event_port(&self, handle: u32) -> bool {
         self.message_port_owner(handle) == Some(WINDOW)
     }

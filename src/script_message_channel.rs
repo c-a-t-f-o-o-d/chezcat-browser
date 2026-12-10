@@ -187,20 +187,25 @@ impl Bridge<'_> {
         if !self.matches_message_receiver(object, method) {
             return Err(("TypeError", "Message operation requires a genuine receiver.".into()));
         }
-        if method == POST {
-            if args.is_empty() { return Err(("TypeError", "postMessage requires a message.".into())); }
-            if args.get(1).is_some_and(|value| !matches!(value, Value::Null | Value::Undefined)) {
-                return Err(("NotSupportedError", "MessagePort transfer lists and options are unavailable.".into()));
-            }
-            if matches!(args[0], Value::Object(_) | Value::Host(_) | Value::Function(_) | Value::Symbol(_)) {
-                return Err(("DataCloneError", "This MessagePort supports serialized primitive data.".into()));
-            }
+        if method == POST && args.is_empty() {
+            return Err(("TypeError", "postMessage requires a message.".into()));
         }
         Ok(())
     }
 
     pub(super) fn message_call(&mut self, object: u32, method: &str, args: &[Value]) -> Result<Value, String> {
         self.validate_message_call(object, method, args).map_err(|(_, message)| message)?;
+        if method == POST {
+            // Direct host callers can post primitives without a language runtime.
+            // Script calls use the converted, typed snapshot path.
+            if args.get(1).is_some_and(|value| !matches!(value, Value::Null | Value::Undefined))
+                || matches!(args[0], Value::Object(_) | Value::Host(_) | Value::Function(_) | Value::Symbol(_))
+            {
+                return Err("MessagePort posting requires runtime serialization.".into());
+            }
+            self.post_message(object, MessageSnapshot::Primitive(&args[0]))?;
+            return Ok(Value::Undefined);
+        }
         self.state.work(1)?;
         match method {
             CHANNEL => self.create_message_channel(),
@@ -209,7 +214,6 @@ impl Bridge<'_> {
                 let index = self.state.message_channels.channel_index(object).unwrap();
                 Ok(Value::Host(PORT_BASE + 2 * index as u32 + u32::from(method == PORT2)))
             }
-            POST => self.post_message(object, &args[0]),
             START => {
                 let ready=self.prepare_message_start(object)?;
                 self.commit_message_start(object,ready);
@@ -277,13 +281,26 @@ impl Bridge<'_> {
         self.state.message_channels.ready=ready;
     }
 
-    fn post_message(&mut self, handle: u32, data: &Value) -> Result<Value, String> {
-        let (index, endpoint) = self.state.message_channels.port_index(handle).unwrap();
+    pub(super) fn message_port_allowance(&self, handle: u32) -> Result<usize, String> {
+        let (index, _) = self.state.message_channels.port_index(handle)
+            .ok_or("Message posting requires a genuine MessagePort.")?;
+        if self.state.message_channels.channels[index].iter().any(|port| port.detached) {
+            // A closed channel still serializes data without retaining it.
+            return Ok(usize::MAX);
+        }
+        Ok(self.state.retained_limit.saturating_sub(self.state.retained))
+    }
+
+    pub(super) fn post_message(&mut self, handle: u32, data: MessageSnapshot<'_>) -> Result<(), String> {
+        self.state.work(1)?;
+        let (index, endpoint) = self.state.message_channels.port_index(handle)
+            .ok_or("Message posting requires a genuine MessagePort.")?;
         let channels = &self.state.message_channels;
-        if channels.channels[index].iter().any(|port| port.detached) { return Ok(Value::Undefined); }
+        if self.state.retiring || channels.channels[index].iter().any(|port| port.detached) {
+            return Ok(());
+        }
         let target = PORT_BASE + (index * 2 + (1 - endpoint)) as u32;
-        self.enqueue_message(target, MessageSnapshot::Primitive(data), None)?;
-        Ok(Value::Undefined)
+        self.enqueue_message(target, data, None)
     }
 
     fn window_message_location(&self) -> Result<&LocationView, String> {

@@ -1276,6 +1276,12 @@ pub trait Host {
     fn queue_main_window_message(&mut self, _data: MessageSnapshot<'_>, _target: Option<&crate::url::HttpUrl>) -> Result<(), String> {
         Err("Window postMessage is unavailable in this host.".into())
     }
+    fn port_message_allowance(&self, _port: u32) -> Result<usize, String> {
+        Err("MessagePort posting is unavailable in this host.".into())
+    }
+    fn queue_port_message(&mut self, _port: u32, _data: MessageSnapshot<'_>) -> Result<(), String> {
+        Err("MessagePort posting is unavailable in this host.".into())
+    }
     fn validate_window_access(&self, _caller: Option<u32>, _target: u32) -> Result<(), String> {
         Err("Foreign Window access is not authorized by this host.".into())
     }
@@ -6111,19 +6117,62 @@ impl Runtime {
         });
         self.charge_evaluation_payload(target_bytes)?;
         let queued = (|| {
-            let snapshot = match data {
-                Value::Object(root) => {
-                    let allowance = host.main_window_message_allowance().map_err(Fault::new)?
-                        .min(self.limits.heap.retained_values);
-                    MessageSnapshot::Graph(self.serialize_history_graph(*root, allowance, host)?)
-                }
-                Value::Host(_) | Value::Function(_) | Value::Symbol(_) => return Err(self.history_clone_error()?),
-                value => MessageSnapshot::Primitive(value),
-            };
+            let snapshot = self.message_snapshot(data, host, |host| host.main_window_message_allowance())?;
             host.queue_main_window_message(snapshot, target.as_ref()).map_err(Fault::new)
         })();
         self.evaluation_payload_bytes -= target_bytes;
         queued.map(|()| Value::Undefined)
+    }
+
+    fn message_snapshot<'a>(
+        &mut self, data: &'a Value, host: &mut dyn Host,
+        allowance: impl FnOnce(&dyn Host) -> Result<usize, String>,
+    ) -> Result<MessageSnapshot<'a>, Fault> {
+        match data {
+            Value::Object(root) => {
+                let limit = allowance(host).map_err(Fault::new)?.min(self.limits.heap.retained_values);
+                self.serialize_history_graph(*root, limit, host).map(MessageSnapshot::Graph)
+            }
+            Value::Host(_) | Value::Function(_) | Value::Symbol(_) => Err(self.history_clone_error()?),
+            value => Ok(MessageSnapshot::Primitive(value)),
+        }
+    }
+
+    fn port_post_message(&mut self, port: u32, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
+        use message_channel_interface::POST;
+
+        let caller = self.native_access_caller.unwrap_or_else(|| self.browser_global.map(|(window, _)| window));
+        host.native_operation_caller(caller);
+        host.validate_call(port, POST, args).map_err(|(kind, message)| Fault::exception(kind, message))?;
+        let data = args.first().ok_or_else(|| Fault::exception("TypeError", "postMessage requires a message."))?;
+        match args.get(1) {
+            None | Some(Value::Undefined | Value::Null) => {}
+            Some(value @ (Value::Object(_) | Value::Function(_) | Value::Host(_))) => {
+                // Overload selection only reads @@iterator. Native iteration
+                // authority is checked later if the sequence overload is chosen.
+                let receiver = self.copy_value(value)?;
+                let method = self.get_symbol_property(receiver, self.symbol_iterator.unwrap(), host)?;
+                match method {
+                    Value::Undefined | Value::Null => {
+                        let transfer = self.read_property(value, "transfer", host)?;
+                        self.require_empty_structured_transfer(transfer, host)?;
+                    }
+                    Value::Function(_) => {
+                        let iterable = self.copy_value(value)?;
+                        self.require_empty_transfer_iterator(iterable, method, host)?;
+                    }
+                    _ => return Err(Fault::exception("TypeError", "Iterator method is not callable.")),
+                }
+            }
+            Some(_) => return Err(Fault::exception("TypeError", "MessagePort posting options require an object.")),
+        }
+        let snapshot = self.message_snapshot(data, host, |host| host.port_message_allowance(port))?;
+        // Serialization can call author getters. Re-check native ownership and
+        // entanglement before admitting the finished snapshot to the queue.
+        host.native_operation_caller(caller);
+        self.validate_native_access(port, host)?;
+        host.queue_port_message(port, snapshot).map_err(Fault::new)?;
+        Ok(Value::Undefined)
     }
 
     fn window_origin_exceeds_url_bound(value: &Value) -> bool {
@@ -6167,6 +6216,12 @@ impl Runtime {
         }
         let method = self.iterator_method(&transfer, host)?
             .ok_or_else(|| Fault::exception("TypeError", "Transfer must be iterable."))?;
+        self.require_empty_transfer_iterator(transfer, method, host)
+    }
+
+    fn require_empty_transfer_iterator(
+        &mut self, transfer: Value, method: Value, host: &mut dyn Host,
+    ) -> Result<(), Fault> {
         let mut iterator = self.iterator_from_method(transfer, method, host)?;
         let Some(item) = self.iterator_next(&mut iterator, host)? else { return Ok(()); };
         let failure = if matches!(item, Value::Object(_) | Value::Function(_) | Value::Host(_)) {
@@ -11127,6 +11182,9 @@ impl Runtime {
         host: &mut dyn Host,
     ) -> Result<Value, Fault> {
         self.validate_native_access(object, host)?;
+        if method == message_channel_interface::POST {
+            return self.port_post_message(object, args, host);
+        }
         if parent_node_interface::operation(method){return self.parent_node_variadic_call(object,method,args,host);}
         if child_node_interface::operation(method){return self.child_node_variadic_call(object,method,args,host);}
         if range_interface::operation(method) {

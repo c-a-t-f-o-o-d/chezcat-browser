@@ -181,6 +181,57 @@ queueMicrotask(function(){trace='initial;';});
 }
 
 #[test]
+fn message_port_copies_graphs_and_rechecks_closed_recipients() {
+    let body = r#"<!doctype html><html><body><script>
+var channel=new MessageChannel(),send=channel.port1,receive=channel.port2;
+var closed=new MessageChannel(),item={count:1},payload={left:item,right:item};
+var reads='',trace='',seenHostOptions=false;
+payload.self=payload;
+Object.defineProperty(payload,'count',{enumerable:true,get:function(){reads+='g';return item.count;}});
+function checkError(callback,name){
+    try{callback();}catch(error){if(error.name===name)return;throw error;}
+    throw 'missing '+name;
+}
+receive.addEventListener('message',function(event){
+    if(event.data==='host-options'){seenHostOptions=true;return;}
+    if(event.data==='finish'){
+        if(trace!=='initial;1;micro;2;micro;'||reads!=='ogggc'||!seenHostOptions)
+            throw 'wrong snapshot, close or task order '+trace+' '+reads;
+        document.title='MessagePort graphs delivered';
+        return;
+    }
+    var graph=event.data;
+    if(!event.isTrusted||event.target!==receive||event.origin!==''||event.source!==null||
+        !Object.isFrozen(event.ports)||event.ports.length!==0||graph===payload||
+        graph.left===item||graph.left!==graph.right||graph.self!==graph||graph.count!==graph.left.count)
+        throw 'wrong graph or native event';
+    trace+=graph.count+';';
+    queueMicrotask(function(){trace+='micro;';});
+});
+var options={get transfer(){reads+='o';return [];}};
+send.postMessage(payload,options);
+item.count=2;
+send.postMessage(payload,[]);
+item.count=3;
+checkError(function(){send.postMessage(payload,[receive]);},'NotSupportedError');
+checkError(function(){send.postMessage(payload,42);},'TypeError');
+checkError(function(){MessagePort.prototype.postMessage.call({},payload,options);},'TypeError');
+checkError(function(){send.postMessage({bad:function(){}});},'DataCloneError');
+closed.port2.onmessage=function(){throw 'closed recipient observed a queued message';};
+closed.port1.postMessage({get value(){reads+='g';closed.port2.close();return 1;}});
+closed.port1.postMessage({get value(){reads+='c';return 2;}});
+checkError(function(){closed.port1.postMessage({bad:function(){}});},'DataCloneError');
+if(reads!=='ogggc'||trace!=='')throw 'unexpected synchronous behavior';
+receive.transfer=[];
+send.postMessage('host-options',receive);
+receive.start();
+send.postMessage('finish');
+queueMicrotask(function(){trace+='initial;';});
+</script></body></html>"#;
+    assert_window_event_report(body, "MessagePort graphs delivered");
+}
+
+#[test]
 fn message_event_initialization_converts_owns_and_freezes_native_fields() {
     let body = r#"<!doctype html><html><body><script>
 function typeError(action) {
