@@ -862,7 +862,7 @@ impl Parser<'_> {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 enum Atom {
     Character(u32),
     Class(Class),
@@ -879,7 +879,7 @@ impl Atom {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 enum Instruction {
     Character(u32),
     Class(Class),
@@ -1134,7 +1134,7 @@ impl Compiler<'_> {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Regex {
     code: Vec<Instruction>,
     pub flags: Flags,

@@ -1,7 +1,7 @@
-//! The ordinary-object and array branch of History storage serialization.
+//! Realm-independent graph serialization for classic History state.
 use super::*;
 use super::collections::Kind as CollectionKind;
-use crate::session_history::{StateGraph, StateKey, StateNode, StateNodeKind, StateValue};
+use crate::session_history::{StateGraph, StateText, StateNode, StateNodeKind, StateValue};
 use std::{collections::HashMap, mem::size_of, sync::{Arc, Weak}};
 
 pub(super) struct CachedGraph {
@@ -47,6 +47,46 @@ mod tests {
         let rebuilt = runtime.history_graph_value(&graph, &mut host).unwrap();
         assert!(!strict_equal(&rebuilt, &Value::Object(root)));
         assert!(strict_equal(&rebuilt, &runtime.history_graph_value(&graph, &mut host).unwrap()));
+    }
+
+    #[test]
+    fn history_error_bigint_message_obeys_storage_allowance() {
+        let mut runtime = Runtime::for_test();
+        let mut host = NoHost;
+        let Value::Object(root) = runtime.execute(
+            "var decimal=170141183460469231731687303715884105728n; var e=new Error(); e.message={toString:function(){return decimal}}; e",
+            &mut host,
+        ).unwrap() else { panic!() };
+        let allowance = size_of::<StateGraph>() + 2 * size_of::<usize>() + size_of::<StateNode>() + 1;
+        let roots = runtime.transient_registration_is_empty();
+        let error = runtime.serialize_history_graph(root, allowance, &mut host).unwrap_err();
+        assert!(error.message.contains("Session history state storage allowance exceeded"), "{}", error.message);
+        assert_eq!(runtime.history_graph_scratch_bytes, 0);
+        assert_eq!(runtime.transient_registration_is_empty(), roots);
+        runtime.begin_job();
+        let graph = runtime.serialize_history_graph(root, runtime.limits.heap.retained_values, &mut host).unwrap();
+        let StateNodeKind::Error { message: Some(StateText::String(message)), .. } = &graph.nodes[0].kind else { panic!() };
+        assert_eq!(message, "170141183460469231731687303715884105728");
+    }
+
+    #[test]
+    fn history_regexp_limit_rolls_back_prior_matcher_and_can_retry() {
+        let mut runtime = Runtime::for_test();
+        let mut host = NoHost;
+        let Value::Object(root) = runtime.execute("[/one/g, /two/y]", &mut host).unwrap() else { panic!() };
+        let graph = runtime.serialize_history_graph(root, runtime.limits.heap.retained_values, &mut host).unwrap();
+        let before = (runtime.objects.len(), runtime.properties, runtime.value_bytes, runtime.retained_regexp);
+        let StateNodeKind::RegExp(matcher) = &graph.nodes[1].kind else { panic!() };
+        let limit = runtime.limits.capacity.retained_regexp;
+        runtime.limits.capacity.retained_regexp = before.3 + matcher.retained_bytes;
+        assert!(runtime.history_graph_value(&graph, &mut host).unwrap_err().message.contains("Retained regexp limit"));
+        assert_eq!((runtime.objects.len(), runtime.properties, runtime.value_bytes, runtime.retained_regexp), before);
+        assert!(runtime.history_graph_cache.is_none());
+
+        runtime.limits.capacity.retained_regexp = limit;
+        runtime.begin_job();
+        assert!(matches!(runtime.history_graph_value(&graph, &mut host), Ok(Value::Object(_))));
+        assert!(runtime.retained_regexp > before.3 + matcher.retained_bytes);
     }
 
     #[test]
@@ -130,7 +170,9 @@ impl Runtime {
                 return Ok(cached.value.clone());
             }
         }
-        let checkpoint = (self.objects.len(), self.properties, self.value_bytes, self.collection_entries);
+        let checkpoint = (
+            self.objects.len(), self.properties, self.value_bytes, self.collection_entries, self.retained_regexp,
+        );
         let value = match self.with_intrinsic_realm(None, |runtime| runtime.deserialize_history_graph(graph, host)) {
             Ok(value) => value,
             Err(error) => {
@@ -140,6 +182,7 @@ impl Runtime {
                 self.properties = checkpoint.1;
                 self.value_bytes = checkpoint.2;
                 self.collection_entries = checkpoint.3;
+                self.retained_regexp = checkpoint.4;
                 return Err(error);
             }
         };
@@ -158,7 +201,9 @@ impl Runtime {
         Ok(())
     }
 
-    fn history_graph_slot(&mut self, encoder: &mut Serializer, id: usize) -> Result<usize, Fault> {
+    fn history_graph_slot(
+        &mut self, encoder: &mut Serializer, id: usize, host: &mut dyn Host,
+    ) -> Result<usize, Fault> {
         if let Some(&slot) = encoder.seen.get(&id) {
             return Ok(slot);
         }
@@ -168,15 +213,30 @@ impl Runtime {
             || object.response.is_some() || object.rect.is_some() || object.dom_exception.is_some()
             || object.promise.is_some() || object.binary.is_some()
             || object.iterator.is_some() || object.generator.is_some()
-            || object.text.is_some() || object.error_data || object.regexp.is_some()
+            || object.text.is_some()
         {
             return Err(self.history_clone_error()?);
         }
-        let kind = self.history_node_kind(id)?;
-        let payload = kind.payload_bytes();
-        encoder.charge(size_of::<StateNode>().saturating_add(payload))?;
-        self.charge_history_graph_scratch(payload)?;
         self.push_transient_value(&Value::Object(id))?;
+        encoder.charge(size_of::<StateNode>())?;
+        let kind = if let Some(matcher) = &self.object(id)?.regexp {
+            // Copy the compiled matcher after admission. Author properties and
+            // the mutable lastIndex are separate from its internal state.
+            let bytes = size_of::<regexp::Regex>().saturating_add(matcher.retained_bytes);
+            encoder.charge(bytes)?;
+            self.charge_history_graph_scratch(bytes)?;
+            self.work(bytes)?;
+            let matcher = self.object(id)?.regexp.as_deref().expect("admitted History matcher");
+            StateNodeKind::RegExp(Box::new(matcher.clone()))
+        } else if self.object(id)?.error_data {
+            self.history_error_kind(encoder, id, host)?
+        } else {
+            let kind = self.history_node_kind(id)?;
+            let payload = kind.payload_bytes();
+            encoder.charge(payload)?;
+            self.charge_history_graph_scratch(payload)?;
+            kind
+        };
         let (input, backing_bytes) = match &kind {
             StateNodeKind::Collection { .. } => {
                 let values = self.history_collection_snapshot(id)?;
@@ -239,6 +299,57 @@ impl Runtime {
         Ok(object.length.map_or(StateNodeKind::Ordinary, StateNodeKind::Array))
     }
 
+    fn history_error_kind(
+        &mut self, encoder: &mut Serializer, id: usize, host: &mut dyn Host,
+    ) -> Result<StateNodeKind, Fault> {
+        let name = match self.read_property(&Value::Object(id), "name", host)? {
+            Value::String(name) => match name.as_str() {
+                "EvalError" => "EvalError",
+                "RangeError" => "RangeError",
+                "ReferenceError" => "ReferenceError",
+                "SyntaxError" => "SyntaxError",
+                "TypeError" => "TypeError",
+                "URIError" => "URIError",
+                _ => "Error",
+            },
+            _ => "Error",
+        };
+        // Reading name can change message. Snapshot the current own data
+        // descriptor without invoking a message accessor.
+        self.materialize_native_property(id, "message")?;
+        fn own_message(runtime: &Runtime, id: usize) -> Result<Option<&Value>, Fault> {
+            runtime.object(id)?.properties.get("message")
+                .filter(|property| property.getter.is_none() && property.accessor.is_none())
+                .map(|property| property.value.as_value()).transpose()
+        }
+        let Some(value) = own_message(self, id)? else {
+            return Ok(StateNodeKind::Error { name, message: None });
+        };
+        self.work_as(value.bytes(), WorkKind::ValueCopy)?;
+        let value = own_message(self, id)?.expect("admitted Error message").clone();
+        let primitive = self.primitive_with_hint(value, true, host)?;
+        let mut admitted = 0;
+        let message = match primitive {
+            Value::String(text) => StateText::String(text),
+            Value::StringUnits(units) => StateText::StringUnits(units),
+            Value::BigInt(decimal) => {
+                // ToPrimitive can return a large retained decimal string.
+                // Admit the new message copy before duplicating that buffer.
+                admitted = decimal.len();
+                encoder.charge(admitted)?;
+                self.charge_history_graph_scratch(admitted)?;
+                self.work_as(admitted, WorkKind::ValueCopy)?;
+                StateText::String(decimal.to_string())
+            }
+            value => StateText::String(value.script_text()?),
+        };
+        let kind = StateNodeKind::Error { name, message: Some(message) };
+        let remaining = kind.payload_bytes().saturating_sub(admitted);
+        encoder.charge(remaining)?;
+        self.charge_history_graph_scratch(remaining)?;
+        Ok(kind)
+    }
+
     fn history_collection_snapshot(&mut self, id: usize) -> Result<Vec<Value>, Fault> {
         let count = self.object(id)?.collection.as_ref().expect("known History collection").history_slot_count();
         let backing = count.saturating_mul(size_of::<Value>());
@@ -280,7 +391,7 @@ impl Runtime {
             allowance,
         };
         encoder.charge(size_of::<StateGraph>() + 2 * size_of::<usize>())?;
-        self.history_graph_slot(&mut encoder, root)?;
+        self.history_graph_slot(&mut encoder, root, host)?;
         while let Some(frame) = encoder.frames.last_mut() {
             self.step()?;
             let Some(item) = frame.input.next() else {
@@ -295,7 +406,7 @@ impl Runtime {
                 FrameItem::CollectionValue(value) => {
                     self.history_graph_scratch_bytes -= value.bytes();
                     encoder.charge(size_of::<StateValue>())?;
-                    let value = self.encode_history_value(&mut encoder, value)?;
+                    let value = self.encode_history_value(&mut encoder, value, host)?;
                     let StateNodeKind::Collection { entries, .. } = &mut encoder.nodes[slot].kind else {
                         unreachable!("history collection frame without collection node");
                     };
@@ -316,22 +427,22 @@ impl Runtime {
                 self.history_graph_scratch_bytes -= key.capacity_bytes();
                 continue;
             }
-            encoder.charge(size_of::<(StateKey, StateValue)>() + key.capacity_bytes())?;
+            encoder.charge(size_of::<(StateText, StateValue)>() + key.capacity_bytes())?;
             let receiver = Value::Object(object);
             let value = match &key {
                 StringKey::Scalar(name) => self.read_property(&receiver, name, host)?,
                 StringKey::Units(units) => self.read_units_property(&receiver, units, host)?,
             };
-            let value = self.encode_history_value(&mut encoder, value)?;
+            let value = self.encode_history_value(&mut encoder, value, host)?;
             let key = match key {
-                StringKey::Scalar(name) => StateKey::String(name),
-                StringKey::Units(units) => StateKey::StringUnits(units),
+                StringKey::Scalar(name) => StateText::String(name),
+                StringKey::Units(units) => StateText::StringUnits(units),
             };
             let properties = &mut encoder.nodes[slot].properties;
             let previous_properties = properties.capacity();
             properties.try_reserve(1).map_err(|_| Fault::new("Could not reserve history graph properties."))?;
             self.charge_history_graph_scratch((properties.capacity() - previous_properties)
-                .saturating_mul(size_of::<(StateKey, StateValue)>()))?;
+                .saturating_mul(size_of::<(StateText, StateValue)>()))?;
             properties.push((key, value));
         }
         let graph = StateGraph::from_nodes(encoder.nodes);
@@ -341,7 +452,9 @@ impl Runtime {
         Ok(Arc::new(graph))
     }
 
-    fn encode_history_value(&mut self, encoder: &mut Serializer, value: Value) -> Result<StateValue, Fault> {
+    fn encode_history_value(
+        &mut self, encoder: &mut Serializer, value: Value, host: &mut dyn Host,
+    ) -> Result<StateValue, Fault> {
         Ok(match value {
             Value::Null => StateValue::Null,
             Value::Undefined => StateValue::Undefined,
@@ -363,7 +476,7 @@ impl Runtime {
                 self.charge_history_graph_scratch(value.len())?;
                 StateValue::BigInt(value)
             }
-            Value::Object(id) => StateValue::Reference(self.history_graph_slot(encoder, id)?),
+            Value::Object(id) => StateValue::Reference(self.history_graph_slot(encoder, id, host)?),
             Value::Symbol(_) | Value::Function(_) | Value::Host(_) => {
                 return Err(self.history_clone_error()?);
             }
@@ -386,6 +499,21 @@ impl Runtime {
                 StateNodeKind::BigIntObject(value) => self.box_primitive(Value::BigInt(value.clone()))?,
                 StateNodeKind::StringObject(value) => self.box_primitive(Value::String(value.clone()))?,
                 StateNodeKind::StringUnitsObject(value) => self.box_primitive(Value::StringUnits(value.clone()))?,
+                StateNodeKind::RegExp(matcher) => {
+                    self.retain_regexp(matcher.retained_bytes)?;
+                    self.regexp_object(Rc::new((**matcher).clone()))?
+                }
+                StateNodeKind::Error { name, message } => {
+                    let id = self.new_error_object(name, self.error_prototype(name))?;
+                    if let Some(message) = message {
+                        let value = match message {
+                            StateText::String(text) => Value::String(text.clone()),
+                            StateText::StringUnits(units) => Value::StringUnits(units.clone()),
+                        };
+                        self.store_property(id, "message".into(), value, Some((false, true, true)))?;
+                    }
+                    Value::Object(id)
+                }
                 StateNodeKind::Collection { map, .. } => self.construct_collection(
                     if *map { CollectionKind::Map } else { CollectionKind::Set }, &[], None, host,
                 )?,
@@ -415,8 +543,8 @@ impl Runtime {
             for (key, value) in &node.properties {
                 self.step()?;
                 let key = match key {
-                    StateKey::String(name) => PropertyKey::String(name.clone()),
-                    StateKey::StringUnits(units) => PropertyKey::StringUnits(units.clone()),
+                    StateText::String(name) => PropertyKey::String(name.clone()),
+                    StateText::StringUnits(units) => PropertyKey::StringUnits(units.clone()),
                 };
                 let value = decode_history_value(value, &objects)?;
                 self.create_data_property(&receiver, key, value, host)?;
