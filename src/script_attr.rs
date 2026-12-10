@@ -362,7 +362,7 @@ impl Bridge<'_> {
         if self.state.attributes[incoming].owner==Some(node_handle(node)) {return Ok(Value::Host(handle));}
         let attr=&self.state.attributes[incoming];
         let active_name=attr.name.namespace.is_empty() && !attr.name.qualified.contains(':');
-        if active_name && (self.dom_script(node) && matches!(attr.name.qualified.as_str(),"src"|"type"|"nonce"|"integrity"|"crossorigin"|"referrerpolicy"|"fetchpriority"|"async"|"defer"|"nomodule"|"language"|"for"|"event")
+        if active_name && (self.supports_script_preparation(node) && matches!(attr.name.qualified.as_str(),"src"|"type"|"nonce"|"integrity"|"crossorigin"|"referrerpolicy"|"fetchpriority"|"async"|"defer"|"nomodule"|"language"|"for"|"event")
             || self.dom_stylesheet(node) && matches!(attr.name.qualified.as_str(),"href"|"rel"|"type"|"media"|"as"|"nonce"|"integrity"|"crossorigin"|"referrerpolicy"|"fetchpriority"|"disabled")) {
             return Err("Attribute-node adoption for active script/stylesheet settings is not implemented; no attribute was changed.".into());
         }
@@ -796,7 +796,7 @@ impl Bridge<'_> {
         let style_metadata=matches!(key,"type"|"media")&&self.created_html_style(node);
         if self.stylesheet_attribute_change(node, key, value.as_deref())? { return Ok(()); }
         if self.resource_charset_attribute(node,&name) { return self.attribute_named_prepared(node,name,value,input); }
-        if self.dom_script(node) && matches!(key, "src" | "type" | "charset" | "nonce" | "integrity" | "crossorigin" | "referrerpolicy" | "fetchpriority" | "async" | "defer" | "nomodule" | "language" | "for" | "event") {
+        if self.supports_script_preparation(node) && matches!(key, "src" | "type" | "charset" | "nonce" | "integrity" | "crossorigin" | "referrerpolicy" | "fetchpriority" | "async" | "defer" | "nomodule" | "language" | "for" | "event") {
             let queue = key == "src" && value.is_some() && self.state.dom.connected[node];
             let disable_force_async = key == "async" && value.is_some();
             self.attribute_named_prepared(node, name, value,input)?;
