@@ -39,7 +39,56 @@ struct Store {
     next_creation: u64,
 }
 
+#[derive(PartialEq, Eq)]
+struct Partition {
+    secure: bool,
+    site: String,
+}
+
+impl Partition {
+    fn new(top_level: &HttpUrl) -> Self {
+        Self { secure: top_level.secure, site: partition_site(&top_level.host).to_owned() }
+    }
+
+    fn matches(&self, top_level: &HttpUrl) -> bool {
+        self.secure == top_level.secure && self.site == partition_site(&top_level.host)
+    }
+}
+
+fn partition_site(host: &str) -> &str {
+    if host.parse::<IpAddr>().is_ok() {
+        host
+    } else {
+        crate::public_suffix::registrable_domain(host).unwrap_or(host)
+    }
+}
+
+/// Cookie authority is independent of Fetch credentials and SameSite taint.
+#[derive(Clone, Copy)]
+pub(crate) struct Access<'a> {
+    top_level: Option<&'a HttpUrl>,
+    unpartitioned: bool,
+}
+
+impl<'a> Access<'a> {
+    pub(crate) fn new(top_level: Option<&'a HttpUrl>, target: &HttpUrl) -> Self {
+        let top_level = top_level.filter(|origin| valid_host(&origin.host));
+        Self {
+            unpartitioned: top_level.is_some_and(|origin| same_site(origin, target)),
+            top_level,
+        }
+    }
+
+    fn allows(self, cookie: &Cookie) -> bool {
+        match &cookie.partition {
+            None => self.unpartitioned,
+            Some(partition) => self.top_level.is_some_and(|origin| partition.matches(origin)),
+        }
+    }
+}
+
 struct Cookie {
+    partition: Option<Partition>,
     domain: String,
     host_only: bool,
     path: String,
@@ -62,6 +111,7 @@ enum SameSite {
 impl Cookie {
     fn bytes(&self) -> usize {
         self.domain.len() + self.path.len() + self.name.len() + self.value.len() + 5
+            + self.partition.as_ref().map_or(0, |key| key.site.len() + 1)
     }
 
     fn expired(&self, now: i64) -> bool {
@@ -91,19 +141,17 @@ impl Session {
     /// The caller must restrict this to top-level responses or same-origin
     /// resources, including redirect hops; this API has no cross-site resource
     /// context with which to validate SameSite acceptance.
+    #[cfg(test)]
     pub fn set_http(&self, url: &HttpUrl, header: &str) -> Result<(), String> {
         self.set_at(url, header, true, now_seconds())
     }
 
-    /// Process a credential-eligible HTTP subresource Set-Cookie field.
-    /// The caller supplies the request's schemeful SameSite context, including
-    /// redirect history; CORS response visibility does not grant or undo cookies.
-    /// Cross-site subresources cannot create, replace or delete non-None
-    /// SameSite cookies. All normal syntax/security/store limits still apply.
-    pub(crate) fn set_http_subresource(
-        &self, url: &HttpUrl, header: &str, same_site: bool,
+    /// Process a credential-eligible HTTP Set-Cookie in the authorized storage
+    /// scope. SameSite context includes redirect history for subresources.
+    pub(crate) fn set_http_with_access(
+        &self, url: &HttpUrl, header: &str, access: Access<'_>, same_site: bool,
     ) -> Result<(), String> {
-        self.set_at_context(url, header, true, same_site, now_seconds())
+        self.set_at_with_access(url, header, access, true, same_site, now_seconds())
     }
 
     /// Process a document.cookie assignment. Invalid/protected writes return
@@ -115,8 +163,15 @@ impl Session {
     /// Return a Cookie field value. `same_site` must use the initiating
     /// document's scheme and registrable domain; `top_level_safe` is only for safe
     /// top-level navigation, never an arbitrary subresource or POST.
+    #[cfg(test)]
     pub fn request_header(&self, url: &HttpUrl, same_site: bool, top_level_safe: bool) -> String {
         self.get_at(url, false, same_site, top_level_safe, now_seconds())
+    }
+
+    pub(crate) fn request_header_with_access(
+        &self, url: &HttpUrl, access: Access<'_>, same_site: bool, top_level_safe: bool,
+    ) -> String {
+        self.get_at_with_access(url, access, false, same_site, top_level_safe, now_seconds())
     }
 
     /// Return the visible document.cookie string for a top-level document.
@@ -126,13 +181,20 @@ impl Session {
     }
 
     fn set_at(&self, url: &HttpUrl, text: &str, http: bool, now: i64) -> Result<(), String> {
-        self.set_at_context(url, text, http, true, now)
+        self.set_at_with_access(url, text, Access::new(Some(url), url), http, true, now)
     }
 
+    #[cfg(test)]
     fn set_at_context(
         &self, url: &HttpUrl, text: &str, http: bool, same_site: bool, now: i64,
     ) -> Result<(), String> {
-        let mut cookie = parse_cookie(url, text, http, now)?;
+        self.set_at_with_access(url, text, Access::new(Some(url), url), http, same_site, now)
+    }
+
+    fn set_at_with_access(
+        &self, url: &HttpUrl, text: &str, access: Access<'_>, http: bool, same_site: bool, now: i64,
+    ) -> Result<(), String> {
+        let mut cookie = parse_cookie(url, text, access, http, now)?;
         if !same_site && cookie.same_site != SameSite::None {
             return Err("Cross-site subresources cannot set non-None SameSite cookies.".into());
         }
@@ -147,7 +209,7 @@ impl Session {
         // from taking precedence over the protected cookie on the wire.
         if !url.secure
             && store.cookies.iter().any(|old| {
-                old.secure
+                old.secure && old.partition == cookie.partition
                     && (domain_matches(&old.domain, &cookie.domain)
                         || domain_matches(&cookie.domain, &old.domain))
                     && old.name == cookie.name
@@ -157,7 +219,7 @@ impl Session {
             return Err("An insecure origin cannot replace a Secure cookie.".into());
         }
         let previous = store.cookies.iter().position(|old| {
-            old.domain == cookie.domain
+            old.partition == cookie.partition && old.domain == cookie.domain
                 && old.host_only == cookie.host_only
                 && old.path == cookie.path
                 && old.name == cookie.name
@@ -177,7 +239,7 @@ impl Session {
                 || store
                     .cookies
                     .iter()
-                    .filter(|old| old.domain == cookie.domain)
+                    .filter(|old| old.partition == cookie.partition && old.domain == cookie.domain)
                     .count()
                     >= MAX_DOMAIN_COOKIES)
         {
@@ -210,6 +272,13 @@ impl Session {
         top_level_safe: bool,
         now: i64,
     ) -> String {
+        self.get_at_with_access(url, Access::new(Some(url), url), document, same_site, top_level_safe, now)
+    }
+
+    fn get_at_with_access(
+        &self, url: &HttpUrl, access: Access<'_>, document: bool, same_site: bool,
+        top_level_safe: bool, now: i64,
+    ) -> String {
         let Ok(mut store) = self.store.lock() else {
             return String::new();
         };
@@ -218,7 +287,7 @@ impl Session {
             .cookies
             .iter()
             .filter(|cookie| {
-                (if cookie.host_only {
+                access.allows(cookie) && (if cookie.host_only {
                     cookie.domain.eq_ignore_ascii_case(&url.host)
                 } else {
                     domain_matches(&url.host, &cookie.domain)
@@ -263,7 +332,7 @@ fn trim(value: &str) -> &str {
     value.trim_matches([' ', '\t'])
 }
 
-fn parse_cookie(url: &HttpUrl, text: &str, http: bool, now: i64) -> Result<Cookie, String> {
+fn parse_cookie(url: &HttpUrl, text: &str, access: Access<'_>, http: bool, now: i64) -> Result<Cookie, String> {
     if text.len() > MAX_SET_BYTES {
         return Err("A cookie assignment is limited to 4096 bytes.".into());
     }
@@ -291,6 +360,7 @@ fn parse_cookie(url: &HttpUrl, text: &str, http: bool, now: i64) -> Result<Cooki
     let mut path = default;
     let mut explicit_root_path = false;
     let mut secure = false;
+    let mut partitioned = false;
     let mut http_only = false;
     let mut same_site = SameSite::Lax;
     let mut expires = None;
@@ -299,7 +369,7 @@ fn parse_cookie(url: &HttpUrl, text: &str, http: bool, now: i64) -> Result<Cooki
         let (attribute, value) = field.split_once('=').unwrap_or((field, ""));
         let (attribute, value) = (trim(attribute), trim(value));
         if attribute.eq_ignore_ascii_case("partitioned") {
-            return Err("Partitioned cookie storage is unsupported.".into());
+            partitioned = true;
         } else if attribute.eq_ignore_ascii_case("domain") {
             domain = Some(value);
         } else if attribute.eq_ignore_ascii_case("path") && value.len() <= 1024 {
@@ -386,7 +456,19 @@ fn parse_cookie(url: &HttpUrl, text: &str, http: bool, now: i64) -> Result<Cooki
     if host_prefix && (domain.is_some() || !explicit_root_path) {
         return Err("Host-prefixed cookies require explicit Path=/ and no Domain.".into());
     }
+    let partition = if partitioned {
+        if !secure {
+            return Err("Partitioned cookies require Secure.".into());
+        }
+        Some(Partition::new(access.top_level.ok_or("Partitioned cookies require a top-level site.")?))
+    } else {
+        if !access.unpartitioned {
+            return Err("Unpartitioned third-party cookies are blocked.".into());
+        }
+        None
+    };
     Ok(Cookie {
+        partition,
         domain: scope,
         host_only,
         path: path.to_owned(),
@@ -633,6 +715,72 @@ fn cookie_date(value: &str) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn partitioned_cookies_keep_same_name_replacement_and_deletion_within_the_top_level_site() {
+        let session = Session::default();
+        let resource = url("https://resource.other.test/path");
+        let first = url("https://app.example.test/");
+        let peer = url("https://sibling.example.test:444/");
+        let second = url("https://example.org/");
+        let different_scheme = url("http://app.example.test/");
+        let one = Access::new(Some(&first), &resource);
+        let two = Access::new(Some(&second), &resource);
+        let wire = |access| session.request_header_with_access(&resource, access, false, false);
+
+        session.set_http(&resource, "id=global; Secure; SameSite=None; Path=/").unwrap();
+        for (access, value) in [(one, "first"), (two, "second")] {
+            session.set_http_with_access(
+                &resource, &format!("id={value}; Secure; Partitioned; SameSite=None; Path=/"),
+                access, false,
+            ).unwrap();
+        }
+        assert_eq!(wire(one), "id=first");
+        assert_eq!(wire(Access::new(Some(&peer), &resource)), "id=first");
+        assert_eq!(wire(two), "id=second");
+        assert_eq!(wire(Access::new(Some(&different_scheme), &resource)), "");
+        assert_eq!(wire(Access::new(None, &resource)), "");
+        assert_eq!(session.document(&resource), "id=global");
+
+        for access in [one, Access::new(None, &resource)] {
+            assert!(session.set_http_with_access(
+                &resource, "id=; Secure; SameSite=None; Path=/; Max-Age=0", access, false,
+            ).is_err());
+        }
+        session.set_http_with_access(
+            &resource, "id=; Secure; Partitioned; SameSite=None; Path=/; Max-Age=0", one, false,
+        ).unwrap();
+        assert_eq!(wire(one), "");
+        assert_eq!(wire(two), "id=second");
+        assert_eq!(session.document(&resource), "id=global");
+    }
+
+    #[test]
+    fn partitioned_cookies_require_secure_and_keep_http_only_and_same_site_rules() {
+        let session = Session::default();
+        let resource = url("https://resource.other.test/");
+        let top = url("https://app.example.test/");
+        let access = Access::new(Some(&top), &resource);
+        for assignment in [
+            "id=missing_secure; Partitioned; Path=/",
+            "id=strict; Secure; Partitioned; SameSite=Strict; Path=/",
+        ] {
+            assert!(session.set_http_with_access(&resource, assignment, access, false).is_err());
+        }
+        assert!(session.set_http_with_access(
+            &resource, "id=unknown; Secure; Partitioned; SameSite=None; Path=/",
+            Access::new(None, &resource), false,
+        ).is_err());
+        session.set_http(
+            &resource, "id=secret; Secure; Partitioned; HttpOnly; SameSite=None; Path=/",
+        ).unwrap();
+        assert!(session.set_document(
+            &resource, "id=; Secure; Partitioned; SameSite=None; Path=/; Max-Age=0",
+        ).is_err());
+        assert!(session.document(&resource).is_empty());
+        assert_eq!(session.request_header(&resource, true, true), "id=secret");
+        assert!(session.request_header_with_access(&resource, access, false, false).is_empty());
+    }
     use std::sync::Arc;
 
     const NOW: i64 = 1_700_000_000;
