@@ -4814,6 +4814,10 @@ impl Host for Bridge<'_> {
         Bridge::transfer_message_port(self, wrapper, window_destination)
     }
 
+    fn current_message_port_owner(&self, wrapper: u32) -> Option<u32> {
+        Bridge::current_message_port_owner(self, wrapper)
+    }
+
     fn window_transfer_port(&self, wrapper: u32) -> bool {
         self.message_port_owner(wrapper).is_some()
     }

@@ -1226,6 +1226,7 @@ pub trait Host {
         Ok(false)
     }
     fn entangled_message_port(&self, _wrapper: u32) -> Option<u32> { None }
+    fn current_message_port_owner(&self, _wrapper: u32) -> Option<u32> { None }
     fn transfer_message_port(&mut self, _wrapper: u32, _window_destination: Option<u32>) -> Result<Option<u32>, String> {
         Err("MessagePort transfer is not authorized by this host.".into())
     }
@@ -6231,13 +6232,16 @@ impl Runtime {
         // The target is selected after Web IDL conversion. It denotes a stable
         // endpoint even if author getters transfer that endpoint during cloning.
         let target = host.entangled_message_port(port);
-        let child_port = |wrapper| host.native_access_owner(wrapper)
-            .is_some_and(|owner| host.window_context(owner).is_some());
-        if child_port(port) || target.is_some_and(child_port) {
-            self.work(entries.len())?;
-            if entries.iter().any(|entry| matches!(entry, Value::Host(_))) {
-                return Err(self.history_clone_error()?);
-            }
+        self.work(entries.len())?;
+        let has_native_transfer = entries.iter().any(|entry| matches!(entry, Value::Host(_)));
+        let child_owner = |host: &dyn Host| {
+            host.native_access_owner(port).into_iter()
+                .chain(host.current_message_port_owner(port))
+                .chain(target.and_then(|wrapper| host.current_message_port_owner(wrapper)))
+                .any(|owner| host.window_context(owner).is_some())
+        };
+        if has_native_transfer && child_owner(host) {
+            return Err(self.history_clone_error()?);
         }
         if entries.iter().any(|value| matches!(value, Value::Host(wrapper) if *wrapper == port)) {
             return Err(self.history_clone_error()?);
@@ -6250,7 +6254,13 @@ impl Runtime {
             |host| if target.is_some() && !doomed { host.port_message_allowance(port) } else { Ok(usize::MAX) },
             |runtime, host| {
                 host.native_operation_caller(caller);
-                runtime.validate_native_access(port, host)
+                runtime.validate_native_access(port, host)?;
+                // A getter can transfer the captured endpoint while the graph
+                // is serialized. Ineligible routes refuse before staging.
+                if has_native_transfer && child_owner(host) {
+                    return Err(runtime.history_clone_error()?);
+                }
+                Ok(())
             },
             |snapshot, ports, host| host.queue_port_message(target.filter(|_| !doomed), snapshot, ports),
         )?;

@@ -442,7 +442,15 @@ impl Bridge<'_> {
             .then(|| channels.current_wrapper(target))
     }
 
+    pub(super) fn current_message_port_owner(&self, wrapper: u32) -> Option<u32> {
+        let channels = &self.state.message_channels;
+        channels.wrapper_endpoint(wrapper).map(|endpoint| channels.endpoint_owner(endpoint))
+    }
+
     pub(super) fn admit_window_port_move(&mut self, wrapper: u32, destination: u32) -> Result<bool, String> {
+        if !self.message_port_owner(wrapper).is_some_and(|owner| self.message_owner_active(owner)) {
+            return Ok(false);
+        }
         let channels = &self.state.message_channels;
         let Some(endpoint) = channels.current_endpoint(wrapper) else { return Ok(true); };
         let source = channels.endpoint_owner(endpoint);

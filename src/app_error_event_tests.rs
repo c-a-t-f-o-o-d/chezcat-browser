@@ -481,6 +481,52 @@ catch(e){if(e.name!=='DataCloneError')throw e;}
 }
 
 #[test]
+fn blank_window_port_transfer_rechecks_authority_after_message_getters() {
+    let body = r#"<!doctype html><html><body><script>
+function frame(){
+    var f=document.createElement('iframe');f.hidden=true;document.body.appendChild(f);return f;
+}
+function refuses(action){
+    try{action();}catch(e){if(e.name==='DataCloneError')return;throw e;}
+    throw 'missing transfer refusal';
+}
+var live=frame(), child=live.contentWindow, dead=frame(), moving=new MessageChannel();
+var victim=new MessageChannel(), saved=false, moved=false, refused=false;
+function finish(){
+    if(saved&&moved&&refused)document.title='Port transfer authority rechecked';
+}
+child.Function('record','window.onmessage=function(e){'+
+    'if(e.data!=="move"||e.ports.length!==1)throw "wrong transfer";'+
+    'e.ports[0].onmessage=function(m){if(m.data!=="ordinary")throw "wrong port task";record();};'+
+'};')(function(){moved=true;finish();});
+victim.port1.onmessage=function(e){
+    if(e.data!=='still entangled')throw 'wrong victim task';
+    saved=true;finish();
+};
+var buffer=new ArrayBuffer(4);
+refuses(function(){
+    moving.port1.postMessage({get data(){
+        child.postMessage('move','/',[moving.port2]);return 'serialized';
+    }},[buffer,victim.port2]);
+});
+if(buffer.byteLength!==4)throw 'detached buffer before reentrant refusal';
+victim.port2.postMessage('still entangled');
+moving.port1.postMessage('ordinary');
+
+var retired=dead.contentWindow.Function('return new MessageChannel();')().port2;
+var otherBuffer=new ArrayBuffer(4);
+refuses(function(){
+    child.postMessage({get data(){
+        document.body.removeChild(dead);return 'serialized';
+    }},'*',[otherBuffer,retired]);
+});
+if(otherBuffer.byteLength!==4)throw 'detached buffer for retired source';
+refused=true;finish();
+</script></body></html>"#;
+    assert_window_event_report(body, "Port transfer authority rechecked");
+}
+
+#[test]
 fn child_message_channel_delivers_in_owner_realm_and_retires_detached_ports() {
     let body = r#"<!doctype html><html><body><script>
 function frame(){
