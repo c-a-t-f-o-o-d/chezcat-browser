@@ -3791,7 +3791,7 @@ impl Bridge<'_> {
     fn handler_event_target(&mut self, handle: u32, event: &str) -> Result<(), String> {
         // Custom names are available through add/removeEventListener.
         let allowed = self.xhr_index(handle).is_some() && matches!(event,"readystatechange"|"loadstart"|"progress"|"abort"|"error"|"load"|"timeout"|"loadend") || event == "abort" && self.abort_signal_owner(handle).is_some()
-            || event == "message" && self.message_port_owner(handle).is_some()
+            || event == "message" && (handle == WINDOW || self.message_port_owner(handle).is_some())
             || self.media_element_receiver(handle) && script_media::event_name(event) || matches!(
             event,
             "click" | "auxclick" | "input" | "change" | "submit" | "reset" | "invalid" | "keydown" | "keyup" | "focus" | "blur" | "focusin" | "focusout" | "toggle"
@@ -4784,6 +4784,9 @@ impl Host for Bridge<'_> {
     }
     fn child_window_document_active(&self, window: u32) -> bool {
         self.child_frame_document_active(window)
+    }
+    fn queue_main_window_message(&mut self, data: &Value, target: Option<&crate::url::HttpUrl>) -> Result<(), String> {
+        self.post_main_window_message(data, target)
     }
 
     fn validate_window_access(&self, caller: Option<u32>, target: u32) -> Result<(), String> {
@@ -8023,7 +8026,7 @@ impl Host for Bridge<'_> {
                 | "removeEventListener"
                 | "performance"
                 | "Image"
-        ) || handler_event(property).is_some()
+        ) || property == "onmessage" || handler_event(property).is_some()
     }
 
     fn window_properties(&mut self, window: u32) -> Result<&'static [(&'static str, bool)], String> {
@@ -8035,7 +8038,7 @@ impl Host for Bridge<'_> {
                 ("onclick", true), ("onauxclick", true), ("oninput", true), ("onchange", true), ("onsubmit", true),
                 ("onreset", true), ("oninvalid", true), ("onload", true), ("onpageshow", true), ("onpagehide", true), ("onunload", true), ("onbeforeunload", true), ("onpopstate", true), ("onhashchange", true), ("onkeydown", true), ("onkeyup", true),
                 ("onfocus",true),("onblur",true),("ontoggle",true),("onerror",true),
-                ("onunhandledrejection", true), ("onrejectionhandled", true)]);
+                ("onunhandledrejection", true), ("onrejectionhandled", true), ("onmessage", true)]);
         }
         if self.frame_context(window).is_none() { return Err("Unknown Window key receiver.".into()); }
         self.frame_window_access(Some(WINDOW), window)?;
@@ -8188,7 +8191,8 @@ impl Host for Bridge<'_> {
         if object == CONSOLE {
             return Ok(matches!(property, "log" | "info" | "warn" | "error"));
         }
-        if let Some(event) = self.media_handler_event(object,property) {
+        if let Some(event) = self.media_handler_event(object,property)
+            .or_else(|| self.message_handler_event(object, property)) {
             if self.media_element_receiver(object)&&script_media::event_name(event){return Ok(true);}
             return if matches!(event, "load" | "error") {
                 Ok(self.handler_target(object, event) == WINDOW

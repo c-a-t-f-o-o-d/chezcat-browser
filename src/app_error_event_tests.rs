@@ -1,4 +1,4 @@
-//! Actual App acceptance of an original synthetic ErrorEvent callback.
+//! Actual App acceptance of native synthetic event callbacks.
 use super::*;
 
 #[test]
@@ -28,7 +28,7 @@ queueMicrotask(function(){
     },0);
 });
 </script></body></html>"#;
-    assert_promise_job_window_report(body, "Realm-less Promise jobs completed");
+    assert_window_event_report(body, "Realm-less Promise jobs completed");
 }
 
 #[test]
@@ -62,10 +62,10 @@ queueMicrotask(function(){
     },0);
 });
 </script></body></html>"#;
-    assert_promise_job_window_report(body, "Main Promise reaction errors reported");
+    assert_window_event_report(body, "Main Promise reaction errors reported");
 }
 
-fn assert_promise_job_window_report(body: &'static str, title: &str) {
+fn assert_window_event_report(body: &'static str, title: &str) {
     use std::time::{Duration, Instant};
 
     let mut app = open_loopback_event_fixture(body);
@@ -77,6 +77,62 @@ fn assert_promise_job_window_report(body: &'static str, title: &str) {
     let scripting = app.scripting.as_ref().unwrap();
     assert_eq!(scripting.error_count(), 0, "{}", scripting.report());
     assert_eq!(app.document.title, title);
+}
+
+#[test]
+fn window_post_message_preserves_sender_origin_and_task_checkpoints() {
+    let body = r#"<!doctype html><html><body><script>
+var trace='',conversion='',messages=0,legacy='';
+var senderOrigin=location.origin;
+if(senderOrigin.slice(0,17)!=='http://127.0.0.1:')throw 'fixture needs a network origin';
+window.onmessage=function(e){legacy+=e.data+';';};
+window.addEventListener('message',function(e){
+    if(!(e instanceof MessageEvent)||!e.isTrusted||e.target!==window||
+       e.source!==window||e.origin!==senderOrigin||e.lastEventId!=='')throw 'wrong message metadata';
+    messages++;
+    trace+=e.data+';';
+    queueMicrotask(function(){trace+='checkpoint;';});
+    if(messages===3){
+        if(trace!=='initial;one;checkpoint;two;checkpoint;three;'||legacy!=='one;two;three;')
+            throw 'wrong task order';
+        document.title='Main Window messages delivered';
+    }
+});
+function refuses(operation,name){
+    try{operation();}catch(error){if(error.name===name)return;throw error;}
+    throw 'missing refusal '+name;
+}
+postMessage('one');
+window.postMessage('two',{
+    get targetOrigin(){conversion+='origin;';return senderOrigin+'/ignored-path';},
+    get transfer(){conversion+='transfer;';return [];}
+});
+window.postMessage('mismatch','https://other.example');
+window.postMessage('three','*',[]);
+refuses(function(){postMessage('invalid','.');},'SyntaxError');
+refuses(function(){postMessage(function(){},'*');},'DataCloneError');
+refuses(function(){postMessage('nonempty','*',[{}]);},'NotSupportedError');
+var transferTrace='';
+var primitiveTransfer={
+    [Symbol.iterator]:function(){
+        transferTrace+='open;';
+        return {next:function(){return {done:false,value:7};},
+                return:function(){transferTrace+='close;';return {};}};
+    }
+};
+refuses(function(){postMessage('bad member','x'.repeat(17000),primitiveTransfer);},'TypeError');
+if(transferTrace!=='open;close;')throw 'invalid transfer member did not close iterator';
+refuses(function(){postMessage('oversize','x'.repeat(17000),[]);},'SyntaxError');
+var frame=document.createElement('iframe');
+frame.hidden=true;
+document.body.appendChild(frame);
+var child=frame.contentWindow;
+if(typeof child.postMessage!=='undefined')throw 'unqualified child entry';
+refuses(function(){child.Function('send','send("child","*");')(window.postMessage);},'TypeError');
+if(conversion!=='transfer;origin;'||messages!==0)throw 'wrong conversion or synchronous delivery';
+queueMicrotask(function(){trace='initial;';});
+</script></body></html>"#;
+    assert_window_event_report(body, "Main Window messages delivered");
 }
 
 #[test]

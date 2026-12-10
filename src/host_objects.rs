@@ -1056,6 +1056,10 @@ impl Runtime {
             self.put_binding(self.global_environment, "reportError".into(), Some(report_error),
                 super::Declaration::Var, false)?;
             self.global_attributes.insert("reportError".into(), (true, true, true));
+            let post_message = self.native_function(super::Builtin::WindowPostMessage, "postMessage")?;
+            self.put_binding(self.global_environment, "postMessage".into(), Some(post_message),
+                super::Declaration::Var, false)?;
+            self.global_attributes.insert("postMessage".into(), (true, true, true));
         }
         Ok(())
     }
