@@ -56,12 +56,22 @@ enum ResourceFetch<'origin, 'state, 'upload> {
     Script {
         config: media_cors::Config<'origin>,
         force_preflight: bool,
-        headers: Option<&'state mut dyn FnMut(Response)>,
+        response: Option<&'state mut dyn FnMut(script_request::ResponseUpdate<'_>)>,
         body_sent: Option<&'upload mut dyn FnMut()>,
     },
 }
 
-type ResponseHeaders<'a> = dyn FnMut(u16, &str, &[(String, String)]) + 'a;
+enum ResponseRead<'a> {
+    Headers {
+        status: u16,
+        text: &'a str,
+        fields: &'a [(String, String)],
+    },
+    Body(&'a [u8], usize),
+}
+
+type ResponseObserver<'a> = dyn FnMut(ResponseRead<'_>) + 'a;
+type BodyObserver<'a> = dyn FnMut(&[u8]) + 'a;
 
 const MAX_BODY_BYTES: usize = 512 * 1024 * 1024;
 
@@ -320,14 +330,14 @@ fn fetch_in_pool(
         pool.cookie_origin.as_ref(),
         pool.cookie_context,
     );
-    let (mut cors, mut stylesheet, resource_document, mut script_headers, script_preflight, mut body_sent) = match resource {
+    let (mut cors, mut stylesheet, resource_document, mut script_response, script_preflight, mut body_sent) = match resource {
         Some(ResourceFetch::Cors(config)) => (Some(media_cors::State::new(config)?), None, Some(config.origin), None, None, None),
         Some(ResourceFetch::Stylesheet(state)) => {
             let origin = state.origin();
             (None, Some(state), Some(origin), None, None, None)
         }
-        Some(ResourceFetch::Script { config, force_preflight, headers, body_sent }) => (
-            Some(media_cors::State::new(config)?), None, Some(config.origin), headers, Some(force_preflight), body_sent,
+        Some(ResourceFetch::Script { config, force_preflight, response, body_sent }) => (
+            Some(media_cors::State::new(config)?), None, Some(config.origin), response, Some(force_preflight), body_sent,
         ),
         None => (None, None, same_origin.or(classic_origin), None, None, None),
     };
@@ -477,9 +487,21 @@ fn fetch_in_pool(
                     || same_origin.or(classic_origin).is_some_and(|origin| current.same_origin(origin)));
             let cookie_store = pool.cookies.as_deref().filter(|_| can_store_cookies);
             let mut cookie_counts = None;
-            let observe_script_headers = script_headers.is_some();
-            let mut on_headers = |status, status_text: &str, headers: &[(String, String)]| {
-                let Some(observe) = script_headers.as_deref_mut() else { return; };
+            let observe_script_response = script_response.is_some();
+            let mut body_admitted = false;
+            let mut on_response = |update: ResponseRead<'_>| {
+                let Some(observe) = script_response.as_deref_mut() else { return; };
+                let (status, status_text, headers) = match update {
+                    ResponseRead::Headers { status, text, fields } => (status, text, fields),
+                    ResponseRead::Body(bytes, capacity) => {
+                        if body_admitted {
+                            if let Some(terminal_bytes) = capacity.checked_add(fragment.as_ref().map_or(0, String::capacity)) {
+                                observe(script_request::ResponseUpdate::Body(bytes, terminal_bytes));
+                            }
+                        }
+                        return;
+                    }
+                };
                 cookie_counts = Some(store_response_cookies(
                     cookie_store, &current, cookie_access, document || cookie_same_site, headers,
                 ));
@@ -507,7 +529,8 @@ fn fetch_in_pool(
                 };
                 // Preview allocation refusal leaves the terminal exchange available.
                 if let Ok(response) = snapshot() {
-                    observe(response);
+                    body_admitted = true;
+                    observe(script_request::ResponseUpdate::Headers(response));
                 }
             };
             let (message, protocol) = pool.exchange(
@@ -522,7 +545,7 @@ fn fetch_in_pool(
                 document,
                 classic_script,
                 stylesheet.as_deref_mut(),
-                observe_script_headers.then_some(&mut on_headers),
+                observe_script_response.then_some(&mut on_response),
                 false,
                 body_sent.take(),
             )?;
@@ -1246,7 +1269,7 @@ impl<'a> Pool<'a> {
         document: bool,
         classic_script: Option<&ClassicScriptFetch<'_>>,
         mut stylesheet: Option<&mut stylesheet::State<'_>>,
-        mut on_headers: Option<&mut ResponseHeaders<'_>>,
+        mut on_response: Option<&mut ResponseObserver<'_>>,
         discard_response_body: bool,
         mut body_sent: Option<&mut dyn FnMut()>,
     ) -> Result<(Message, Option<&'static str>), String> {
@@ -1298,7 +1321,7 @@ impl<'a> Pool<'a> {
                     Some(&trace),
                     document,
                     outgoing.method() == "HEAD" || discard_response_body,
-                    on_headers.as_deref_mut(),
+                    on_response.as_deref_mut(),
                 )
             })();
             match result {
@@ -1774,6 +1797,7 @@ impl<'a, R: Read> Input<'a, R> {
         output: &mut Vec<u8>,
         mut count: usize,
         limit: usize,
+        on_body: &mut Option<&mut BodyObserver<'_>>,
     ) -> Result<(), String> {
         reserve_body(output, count, limit)?;
         while count > 0 {
@@ -1785,17 +1809,28 @@ impl<'a, R: Read> Input<'a, R> {
             self.body_bytes += take;
             self.position += take;
             count -= take;
+            if let Some(observe) = on_body.as_deref_mut() {
+                observe(output);
+            }
         }
         Ok(())
     }
 
-    fn body_to_eof(&mut self, output: &mut Vec<u8>, limit: usize) -> Result<(), String> {
+    fn body_to_eof(
+        &mut self,
+        output: &mut Vec<u8>,
+        limit: usize,
+        on_body: &mut Option<&mut BodyObserver<'_>>,
+    ) -> Result<(), String> {
         while self.available()? {
             let count = self.filled - self.position;
             reserve_body(output, count, limit)?;
             output.extend_from_slice(&self.buffer[self.position..self.filled]);
             self.body_bytes += count;
             self.position = self.filled;
+            if let Some(observe) = on_body.as_deref_mut() {
+                observe(output);
+            }
         }
         Ok(())
     }
@@ -1934,7 +1969,7 @@ fn read_response_observed<R: Read>(
     trace: Option<&network_trace::Ticket>,
     document: bool,
     head_response: bool,
-    mut on_headers: Option<&mut ResponseHeaders<'_>>,
+    mut on_response: Option<&mut ResponseObserver<'_>>,
 ) -> Result<Message, ResponseFailure> {
     limits.validate().map_err(ResponseFailure::before_response)?;
     let mut input = Input::new(TracedRead { source, trace }, limits.wire, cancel, deadline);
@@ -2003,17 +2038,28 @@ fn read_response_observed<R: Read>(
                     response_limits.wire
                 };
                 input.stage = "body";
-                if let Some(observe) = on_headers.as_deref_mut() {
+                if let Some(observe) = on_response.as_deref_mut() {
                     if let Framing::Length(count) = framing {
                         reserve_body(&mut body, count, body_limit)?;
                     }
                     check(cancel, deadline)?;
-                    observe(status, &status_text, &headers);
+                    observe(ResponseRead::Headers { status, text: &status_text, fields: &headers });
                 }
+                let observe_body = final_decoder.is_none() && on_response.is_some();
+                let terminal_capacity = match framing {
+                    Framing::Length(_) => body.capacity(),
+                    _ => body_limit,
+                };
+                let mut publish_body = |bytes: &[u8]| {
+                    if let Some(observe) = on_response.as_deref_mut() {
+                        observe(ResponseRead::Body(bytes, terminal_capacity));
+                    }
+                };
+                let mut on_body = observe_body.then_some(&mut publish_body as &mut BodyObserver<'_>);
                 match framing {
-                    Framing::Length(count) => input.body_bytes(&mut body, count, body_limit)?,
-                    Framing::Chunked => chunked(&mut input, &mut body, body_limit)?,
-                    Framing::Close => input.body_to_eof(&mut body, body_limit)?,
+                    Framing::Length(count) => input.body_bytes(&mut body, count, body_limit, &mut on_body)?,
+                    Framing::Chunked => chunked(&mut input, &mut body, body_limit, &mut on_body)?,
+                    Framing::Close => input.body_to_eof(&mut body, body_limit, &mut on_body)?,
                     Framing::Empty => {}
                 }
                 encoded_bytes = body.len();
@@ -2039,9 +2085,9 @@ fn read_response_observed<R: Read>(
                     })?;
                 }
             } else if !(skip_redirect_body && redirect) {
-                if let Some(observe) = on_headers.as_deref_mut() {
+                if let Some(observe) = on_response.as_deref_mut() {
                     check(cancel, deadline)?;
-                    observe(status, &status_text, &headers);
+                    observe(ResponseRead::Headers { status, text: &status_text, fields: &headers });
                 }
             }
             check(cancel, deadline)?;
@@ -2353,6 +2399,7 @@ fn chunked<R: Read>(
     input: &mut Input<'_, R>,
     output: &mut Vec<u8>,
     limit: usize,
+    on_body: &mut Option<&mut BodyObserver<'_>>,
 ) -> Result<(), String> {
     // Each nonterminal chunk consumes a size line, body bytes and CRLF. The
     // existing aggregate metadata/body/wire budgets bound that progress; reads
@@ -2368,7 +2415,7 @@ fn chunked<R: Read>(
             return Ok(());
         }
         input.stage = "chunk data";
-        input.body_bytes(output, size, limit)?;
+        input.body_bytes(output, size, limit, on_body)?;
         input.stage = "chunk terminator";
         input.account(Budget::Chunks, 2)?;
         if input.byte()? != b'\r' || input.byte()? != b'\n' {
@@ -2930,6 +2977,28 @@ mod tests {
     }
 
     #[test]
+    fn body_observer_publishes_identity_payload_without_chunk_metadata() {
+        let cancel = AtomicBool::new(false);
+        let mut observations = Vec::new();
+        let mut observe = |update: ResponseRead<'_>| match update {
+            ResponseRead::Headers { status, .. } => {
+                assert_eq!(status, 200);
+                observations.push(Vec::new());
+            }
+            ResponseRead::Body(prefix, _) => observations.push(prefix.to_vec()),
+        };
+        let message = read_response_observed(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nab\r\n2\r\ncd\r\n0\r\n\r\n".as_slice(),
+            BodyLimits::uniform(128),
+            &cancel,
+            Instant::now() + Duration::from_secs(1),
+            true, None, false, false, Some(&mut observe),
+        ).unwrap();
+        assert_eq!(observations, [Vec::new(), b"ab".to_vec(), b"abcd".to_vec()]);
+        assert_eq!(message.body, b"abcd");
+    }
+
+    #[test]
     fn content_codings_follow_encoded_framing_and_reverse_header_order() {
         // Independent Python gzip/zlib fixtures for the five bytes "hello".
         let gzip = b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x02\x03\xcbH\xcd\xc9\xc9\x07\x00\x86\xa6\x10\x36\x05\x00\x00\x00";
@@ -2951,7 +3020,19 @@ mod tests {
             )
             .into_bytes();
             wire.extend_from_slice(encoded);
-            let message = parse(&wire, 128).unwrap();
+            let mut headers_seen = false;
+            let mut observe = |update: ResponseRead<'_>| match update {
+                ResponseRead::Headers { .. } => headers_seen = true,
+                ResponseRead::Body(..) => panic!("encoded bytes escaped as progressive body"),
+            };
+            let message = read_response_observed(
+                wire.as_slice(),
+                BodyLimits::uniform(128),
+                &AtomicBool::new(false),
+                Instant::now() + Duration::from_secs(1),
+                true, None, false, false, Some(&mut observe),
+            ).unwrap();
+            assert!(headers_seen);
             assert_eq!(message.body, b"hello");
             assert_eq!(message.encoded_bytes, encoded.len());
             assert_eq!(

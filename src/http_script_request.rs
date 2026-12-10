@@ -1,6 +1,12 @@
 //! Shared original HTTP transport for script APIs. JavaScript adapters own
 //! request lifecycle; HTTP owns real sockets, TLS, cookies and cancellation.
 use super::*;
+
+pub(crate) enum ResponseUpdate<'a> {
+    Headers(Response),
+    Body(&'a [u8], usize),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ScriptCredentials {
     Omit,
@@ -436,10 +442,10 @@ impl Pool<'_> {
         policy: &crate::csp::PolicySet,
         guard: &ResourceFilter<'_>,
     ) -> Result<Response, String> {
-        self.fetch_script_request_with_headers(url, request, limit, origin, credentials, policy, guard, false, None, None)
+        self.fetch_script_request_observed(url, request, limit, origin, credentials, policy, guard, false, None, None)
     }
 
-    pub(crate) fn fetch_script_request_with_headers(
+    pub(crate) fn fetch_script_request_observed(
         &self,
         url: &HttpUrl,
         request: &ScriptRequest,
@@ -449,7 +455,7 @@ impl Pool<'_> {
         policy: &crate::csp::PolicySet,
         guard: &ResourceFilter<'_>,
         force_preflight: bool,
-        mut on_headers: Option<&mut dyn FnMut(Response)>,
+        mut on_response: Option<&mut dyn FnMut(ResponseUpdate<'_>)>,
         body_sent: Option<&mut dyn FnMut()>,
     ) -> Result<Response, String> {
         // Admission validates even fields not needed by the selected CORS path.
@@ -481,17 +487,19 @@ impl Pool<'_> {
             },
             omit: credentials == ScriptCredentials::Omit,
         };
-        let observe = on_headers.is_some();
-        let mut publish = |mut response: Response| {
-            filter_response_headers(&mut response.headers, crossed.load(Ordering::Acquire), credentials);
-            if let Some(on_headers) = on_headers.as_deref_mut() {
-                on_headers(response);
+        let observe = on_response.is_some();
+        let mut publish = |mut update: ResponseUpdate<'_>| {
+            if let ResponseUpdate::Headers(response) = &mut update {
+                filter_response_headers(&mut response.headers, crossed.load(Ordering::Acquire), credentials);
+            }
+            if let Some(on_response) = on_response.as_deref_mut() {
+                on_response(update);
             }
         };
         let resource = ResourceFetch::Script {
             config,
             force_preflight,
-            headers: observe.then_some(&mut publish as &mut dyn FnMut(Response)),
+            response: observe.then_some(&mut publish as &mut dyn FnMut(ResponseUpdate<'_>)),
             body_sent,
         };
         let mut response = fetch_in_pool(

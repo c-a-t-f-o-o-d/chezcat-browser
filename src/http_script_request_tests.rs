@@ -253,6 +253,43 @@ fn script_request_real_cors_filters_headers_and_obeys_credential_modes() {
     }
 }
 #[test]
+fn script_response_observer_only_receives_admitted_cross_origin_headers_and_bytes() {
+    let source = Site::new();
+    let target = Site::new();
+    target.put("/denied", 200, "X-Private: hidden\r\n", b"denied bytes");
+    target.put("/allowed", 200, "Access-Control-Allow-Origin: *\r\nX-Private: hidden\r\n", b"allowed bytes");
+    let cancel = AtomicBool::new(false);
+    let trust = trust::Store::unconfigured();
+    let pool = Pool::new(&cancel, &trust);
+    let policies = policy(&source.origin, "connect-src *");
+
+    for (path, allowed) in [("/denied", false), ("/allowed", true)] {
+        let mut events = Vec::new();
+        let mut observe = |update: ResponseUpdate<'_>| match update {
+            ResponseUpdate::Headers(head) => {
+                assert_eq!(head.status, 200);
+                assert_eq!(head.header("x-private"), None);
+                events.push(Vec::new());
+            }
+            ResponseUpdate::Body(prefix, _) => events.push(prefix.to_vec()),
+        };
+        let result = pool.fetch_script_request_observed(
+            &target.url(path), &req(ScriptMethod::Get, &[], b""), 4096,
+            &source.origin, ScriptCredentials::Omit, &policies, &allow, false,
+            Some(&mut observe), None,
+        );
+        if allowed {
+            assert_eq!(result.unwrap().body, b"allowed bytes");
+            assert!(events.first().is_some_and(Vec::is_empty));
+            assert_eq!(events.last().map(Vec::as_slice), Some(b"allowed bytes".as_slice()));
+        } else {
+            assert!(result.unwrap_err().contains("CORS"));
+            assert!(events.is_empty());
+        }
+    }
+}
+
+#[test]
 fn script_cors_range_safelist_controls_the_wire_preflight() {
     let source = Site::new();
     let target = Site::new();

@@ -1350,7 +1350,7 @@ impl Page {
         }
         true
     }
-    fn decode_xhr_response(&mut self, id: usize) -> Result<(), core::Failure> {
+    fn decode_xhr_response(&mut self, id: usize, storage_limit: usize) -> Result<(), core::Failure> {
         let record = &self.state.xhr.records[id];
         if matches!(record.response_type.as_str(), "arraybuffer" | "json" | "document") {
             return Ok(());
@@ -1365,7 +1365,7 @@ impl Page {
         }
         let received = self.state.xhr.records[id].response.as_mut().ok_or(core::Failure::Storage)?;
         received._storage.replace(received.response.body.capacity(), text.capacity(),
-            self.state.limits.capacity.script_storage_bytes).map_err(core::Failure::Network)?;
+            storage_limit).map_err(core::Failure::Network)?;
         received.response.body = Vec::new();
         received.text = text;
         Ok(())
@@ -1397,7 +1397,7 @@ impl Page {
         }
         let generation = completion.request.id.generation;
         let target = completion.request.id.receiver;
-        let (headers_only, result, storage) = match completion.delivery {
+        let (headers_only, partial, result, storage) = match completion.delivery {
             core::Delivery::UploadSent => {
                 if !self.state.xhr.records[id].upload_active {
                     return Outcome::default();
@@ -1423,17 +1423,23 @@ impl Page {
                     ..Outcome::default()
                 };
             }
-            core::Delivery::Headers(reply, storage) => (true, Ok(reply), Some(storage)),
-            core::Delivery::Finished(result, storage) => (false, result, storage),
+            core::Delivery::Headers(reply, storage) => (true, false, Ok(reply), Some(storage)),
+            core::Delivery::Body(reply, storage) => (false, true, Ok(reply), Some(storage)),
+            core::Delivery::Finished(result, storage) => (false, false, result, storage),
         };
-        let previously_received_headers = self.state.xhr.records[id].ready == 2;
-        if headers_only && previously_received_headers {
+        let previous_ready = self.state.xhr.records[id].ready;
+        let previous_loaded = self.state.xhr.records[id].response.as_ref()
+            .map_or(0, |response| response.received_bytes);
+        if (headers_only && previous_ready >= 2)
+            || (partial && (previous_ready < 2
+                || result.as_ref().is_ok_and(|reply| reply.body.len() as u64 <= previous_loaded)))
+        {
             return Outcome::default();
         }
         self.begin_job();
         let result = match result {
             Ok(response) => {
-                if !headers_only {
+                if !headers_only && !partial {
                     self.state.log(&format!(
                         "XHR native response: status {}; {} encoded body bytes, {} decoded body bytes.",
                         response.head.status, response.encoded_body_bytes, response.body.len()
@@ -1470,9 +1476,17 @@ impl Page {
                     loaded,
                     total,
                 };
-                self.state.xhr.records[id].response = Some(received);
+                let previous = self.state.xhr.records[id].response.replace(received);
+                let limit = self.state.limits.capacity.script_storage_bytes;
+                if partial && self.decode_xhr_response(id, limit).is_err() {
+                    // A partial snapshot must not replace prior visible data or
+                    // fail the request if decoding or its storage was refused.
+                    self.state.xhr.records[id].response = previous;
+                    return Outcome::default();
+                }
+                drop(previous);
                 let mut decode_failure = None;
-                let first = if previously_received_headers { 3 } else { 2 };
+                let first = if previous_ready >= 2 { 3 } else { 2 };
                 let last = if headers_only { 2 } else { 3 };
                 for ready in first..=last {
                     if self.current_xhr_request(&completion.request).is_none() {
@@ -1482,11 +1496,15 @@ impl Page {
                         // HEADERS_RECEIVED callbacks and their microtasks may
                         // select the MIME/response type, abort or reopen. Only
                         // the still-current request can decode its raw body.
-                        if let Err(error) = self.decode_xhr_response(id) {
-                            decode_failure = Some(error);
-                            break;
+                        if !partial {
+                            if let Err(error) = self.decode_xhr_response(id, limit) {
+                                decode_failure = Some(error);
+                                break;
+                            }
                         }
-                        if loaded == 0 { continue; }
+                        if loaded == 0 || (previous_ready == 3 && loaded == previous_loaded) {
+                            continue;
+                        }
                     }
                     self.state.xhr.records[id].ready = ready;
                     if !self.dispatch_request_notification(
@@ -1519,13 +1537,14 @@ impl Page {
                             },
                         );
                     }
-                    if self.current_xhr_request(&completion.request).is_some() {
+                    if !partial && self.current_xhr_request(&completion.request).is_some() {
                         Some(("load", progress))
                     } else {
                         None
                     }
                 }
             }
+            Err(_) if partial => None,
             Err(error) => Some((self.xhr_completion_failure(id, error), zero())),
         };
         if let Some((event, progress)) = terminal {
