@@ -94,6 +94,8 @@ pub(crate) enum StateNodeKind {
     BigIntObject(std::sync::Arc<str>),
     StringObject(String),
     StringUnitsObject(Vec<u16>),
+    // Map stores alternating key/value slots. Set stores one slot per entry.
+    Collection { map: bool, entries: Vec<StateValue> },
 }
 
 impl StateNodeKind {
@@ -102,6 +104,10 @@ impl StateNodeKind {
             Self::BigIntObject(text) => text.len(),
             Self::StringObject(text) => text.capacity(),
             Self::StringUnitsObject(units) => units.capacity().saturating_mul(size_of::<u16>()),
+            Self::Collection { entries, .. } => entries.iter().fold(
+                entries.capacity().saturating_mul(size_of::<StateValue>()),
+                |bytes, value| bytes.saturating_add(value.payload_bytes()),
+            ),
             _ => 0,
         }
     }
@@ -125,6 +131,17 @@ pub(crate) enum StateValue {
     Reference(usize),
 }
 
+impl StateValue {
+    fn payload_bytes(&self) -> usize {
+        match self {
+            Self::String(text) => text.capacity(),
+            Self::StringUnits(text) => text.capacity().saturating_mul(size_of::<u16>()),
+            Self::BigInt(text) => text.len(),
+            _ => 0,
+        }
+    }
+}
+
 impl StateGraph {
     pub(crate) fn from_nodes(nodes: Vec<StateNode>) -> Self {
         let mut bytes = size_of::<Self>()
@@ -139,13 +156,7 @@ impl StateGraph {
                     StateKey::String(text) => text.capacity(),
                     StateKey::StringUnits(units) => units.capacity().saturating_mul(size_of::<u16>()),
                 };
-                let value_bytes = match value {
-                    StateValue::String(text) => text.capacity(),
-                    StateValue::StringUnits(units) => units.capacity().saturating_mul(size_of::<u16>()),
-                    StateValue::BigInt(text) => text.len(),
-                    _ => 0,
-                };
-                bytes = bytes.saturating_add(key_bytes).saturating_add(value_bytes);
+                bytes = bytes.saturating_add(key_bytes).saturating_add(value.payload_bytes());
             }
         }
         Self { nodes, payload_bytes: bytes }

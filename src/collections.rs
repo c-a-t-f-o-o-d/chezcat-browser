@@ -121,6 +121,16 @@ pub(super) struct Data {
     sequence: usize,
 }
 impl Data {
+    pub(super) fn history_slot_count(&self) -> usize {
+        self.ordered.len().saturating_mul(if self.kind == Kind::Map { 2 } else { 1 })
+    }
+
+    pub(super) fn history_entry_values(&self) -> impl Iterator<Item = &Value> {
+        self.ordered.values().flat_map(|entry| {
+            std::iter::once(&entry.key).chain((self.kind == Kind::Map).then_some(&entry.value))
+        })
+    }
+
     pub(super) fn reachability_cost(&self) -> usize {
         if self.is_weak_collection() { 0 } else { self.ordered.len() * 2 }
     }
@@ -497,7 +507,7 @@ impl Runtime {
             Value::Host(id) => Key::Host(*id),
         })
     }
-    fn collection_put(
+    pub(super) fn collection_put(
         &mut self,
         id: usize,
         kind: Kind,
