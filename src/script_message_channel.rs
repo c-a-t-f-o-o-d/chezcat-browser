@@ -139,8 +139,8 @@ impl Page {
                 MessageData::Primitive(value) => crate::javascript::QueuedMessageData::Primitive(value),
                 MessageData::Graph(graph) => crate::javascript::QueuedMessageData::Graph(graph),
             };
-            self.runtime.invoke_queued_message(data, &mut bridge, |bridge, value| {
-                bridge.begin_message_delivery(message.target, value, sender)
+            self.runtime.invoke_queued_message(data, &mut bridge, |bridge, event, value| {
+                bridge.begin_message_delivery(message.target, event, value, sender)
             })
         })();
         let label = if message.window.is_some() { "Window message" } else { "MessagePort message" };
@@ -168,13 +168,18 @@ impl Bridge<'_> {
     }
 
     pub(super) fn message_handler_event(&self, object: u32, property: &str) -> Option<&'static str> {
-        (property == "onmessage" && (object == WINDOW || self.message_port_owner(object).is_some())).then_some("message")
+        let event = match property {
+            "onmessage" => "message",
+            "onmessageerror" => "messageerror",
+            _ => return None,
+        };
+        (object == WINDOW || self.message_port_owner(object).is_some()).then_some(event)
     }
 
     pub(super) fn matches_message_receiver(&self, object: u32, method: &str) -> bool {
         match method {
             PORT1 | PORT2 => self.message_instance(object) == Some(CHANNEL),
-            POST | START | CLOSE | MESSAGE | SET_MESSAGE => self.message_port_owner(object).is_some(),
+            POST | START | CLOSE | MESSAGE | SET_MESSAGE | MESSAGE_ERROR | SET_MESSAGE_ERROR => self.message_port_owner(object).is_some(),
             DATA | ORIGIN | SOURCE | LAST_ID | PORTS | INIT => self.message_event_receiver(object),
             _ => false,
         }
@@ -229,11 +234,17 @@ impl Bridge<'_> {
                 Ok(Value::Undefined)
             }
             MESSAGE => Ok(self.handler(object, "onmessage")?.unwrap_or(Value::Null)),
+            MESSAGE_ERROR => Ok(self.handler(object, "onmessageerror")?.unwrap_or(Value::Null)),
             SET_MESSAGE => {
                 let value = args.first().filter(|value| matches!(value, Value::Function(_))).cloned().unwrap_or(Value::Null);
                 let ready=self.prepare_message_start(object)?;
                 self.set_handler(object, "onmessage", value)?;
                 self.commit_message_start(object,ready);
+                Ok(Value::Undefined)
+            }
+            SET_MESSAGE_ERROR => {
+                let value = args.first().filter(|value| matches!(value, Value::Function(_))).cloned().unwrap_or(Value::Null);
+                self.set_handler(object, "onmessageerror", value)?;
                 Ok(Value::Undefined)
             }
             DATA => self.message_event_data(object),
@@ -394,8 +405,8 @@ impl Bridge<'_> {
         Ok(window.target_accepts_source && window.source_origin == view.origin)
     }
 
-    fn begin_message_delivery(&mut self, target: u32, value: &Value, sender: Option<(&str, u32)>) -> Result<usize, String> {
-        let event = self.construct_message_event(value, sender)?;
+    fn begin_message_delivery(&mut self, target: u32, event: &'static str, value: &Value, sender: Option<(&str, u32)>) -> Result<usize, String> {
+        let event = self.construct_message_event(event, value, sender)?;
         let token = match self.begin_synthetic_dispatch(target, &[Value::Host(event)]) {
             Ok(token) => token,
             Err(error) => {
@@ -428,6 +439,63 @@ mod tests {
     fn evaluate(page: &mut Page, doc: &mut Document, forms: &mut Forms, source: &str) {
         let outcome = page.console_eval(doc, forms, source);
         assert_eq!(outcome.errors, 0, "{}", page.report());
+    }
+
+    #[test]
+    fn queued_message_decode_exception_dispatches_trusted_messageerror() {
+        let (mut doc, mut forms, mut page) = fixture(r#"
+var pair=new MessageChannel(),receiver=pair.port2,trace='';
+function errorEvent(event, origin, source){
+    if(!(event instanceof MessageEvent)||event.type!=='messageerror'||!event.isTrusted||
+        event.target!==this||event.currentTarget!==this||event.data!==null||
+        event.origin!==origin||event.source!==source||event.lastEventId!==''||
+        event.bubbles||event.cancelable||!Object.isFrozen(event.ports)||event.ports.length!==0)
+        throw 'invalid messageerror';
+}
+receiver.onmessageerror=function(event){
+    errorEvent.call(this,event,'',null);
+    trace+='port;';
+    queueMicrotask(function(){trace+='micro;';});
+};
+window.onmessageerror=function(event){errorEvent.call(this,event,location.origin,window);trace+='window;';};
+window.addEventListener('message',function(){throw 'undecodable data delivered';});
+"#);
+        let location = crate::navigation::address(
+            "https://sender.test/", &crate::navigation::Location::home(),
+        ).unwrap();
+        page.set_location(&location);
+        evaluate(&mut page, &mut doc, &mut forms, r#"
+pair.port1.postMessage(new DataView(new ArrayBuffer(4)));
+if (trace!=='')throw 'dispatch started synchronously';
+"#);
+        assert!(page.next_timer_deadline().is_none(), "onmessageerror cannot start the port");
+        evaluate(&mut page, &mut doc, &mut forms, r#"
+receiver.addEventListener('message',function(event){
+    if(event.data!=='recovered')throw 'undecodable port data delivered';
+    trace+='recovered;';
+});
+receiver.start();
+postMessage(new DataView(new ArrayBuffer(4)));
+pair.port1.postMessage('recovered');
+"#);
+        // Exercise a receiving decoder exception through the existing queue.
+        // Ordinary source-side serialization produces only valid snapshots.
+        for message in page.state.message_channels.queue.iter_mut().take(2) {
+            let MessageData::Graph(graph) = &mut message.data else { panic!("Expected graph data."); };
+            let graph = std::sync::Arc::get_mut(graph).unwrap();
+            let view = graph.nodes.iter_mut().find_map(|node| match &mut node.kind {
+                crate::session_history::StateNodeKind::DataView { offset, .. } => Some(offset),
+                _ => None,
+            }).unwrap();
+            *view = 5;
+        }
+        for _ in 0..3 {
+            let outcome = page.poll_timer(&mut doc, &mut forms).unwrap();
+            assert_eq!(outcome.errors, 0, "{}", page.report());
+        }
+        evaluate(&mut page, &mut doc, &mut forms,
+            "if(trace!=='port;micro;window;recovered;')throw trace;");
+        assert!(page.next_timer_deadline().is_none());
     }
 
     #[test]
@@ -470,8 +538,8 @@ mod tests {
         let mut bridge = Bridge { doc: &mut doc, forms: &mut forms, state: &mut page.state };
         let before = bridge.state.created_events.len();
         let result = page.runtime.invoke_queued_message(
-            crate::javascript::QueuedMessageData::Graph(&graph), &mut bridge, |bridge, value| {
-                let token = bridge.begin_message_delivery(WINDOW, value, None)?;
+            crate::javascript::QueuedMessageData::Graph(&graph), &mut bridge, |bridge, event, value| {
+                let token = bridge.begin_message_delivery(WINDOW, event, value, None)?;
                 interrupt.cancel();
                 Ok(token)
             },

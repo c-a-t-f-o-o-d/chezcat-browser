@@ -1408,7 +1408,7 @@ impl Bridge<'_> {
         })
     }
 
-    pub(super) fn construct_message_event(&mut self, data: &Value, sender: Option<(&str, u32)>) -> Result<u32, String> {
+    pub(super) fn construct_message_event(&mut self, event: &'static str, data: &Value, sender: Option<(&str, u32)>) -> Result<u32, String> {
         // Delivery without transferred ports keeps the existing compact record.
         let sender = sender.map(|(origin, source)| {
             self.state.copies(origin.len())?;
@@ -1417,7 +1417,7 @@ impl Bridge<'_> {
         let bytes = sender.as_ref().map_or(0, |(origin, _)| origin.capacity());
         self.state.replace_bytes(0, bytes)?;
         let record = self.construct_event_record(
-            WINDOW, &[Value::String("message".into())], None, None, None, None, Some(data),
+            WINDOW, &[Value::String(event.into())], None, None, None, None, Some(data),
         );
         let handle = match record {
             Ok(Value::Host(handle)) => handle,

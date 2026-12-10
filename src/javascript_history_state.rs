@@ -10,6 +10,12 @@ pub(super) struct CachedGraph {
     pub(super) value: Value,
 }
 
+#[derive(Debug)]
+enum QueuedGraphFailure {
+    DecodeException,
+    Other(Fault),
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -32,6 +38,7 @@ mod tests {
             assert!(matches!(value, Value::Object(id) if *id != root));
             (Err::<(), _>(Fault::new("Event admission refused.")), false)
         }).unwrap_err();
+        let QueuedGraphFailure::Other(error) = error else { panic!("Expected an admission refusal."); };
         assert_eq!(error.display(), "JavaScript error: Event admission refused.");
         assert_eq!((runtime.objects.len(), runtime.properties, runtime.value_bytes), before);
         assert!(runtime.history_graph_cache.is_none());
@@ -49,7 +56,7 @@ mod tests {
         assert!(runtime.has_queued_microtasks());
         let error = runtime.invoke_queued_message(
             QueuedMessageData::Primitive(&Value::Number(1.0)), &mut host,
-            |_, _| Err("Event admission refused.".into()),
+            |_, _, _| Err("Event admission refused.".into()),
         ).unwrap_err();
         assert_eq!(error, "Event admission refused.");
         assert!(!runtime.invocation_failed_fatally());
@@ -357,12 +364,12 @@ impl Runtime {
 
     pub(crate) fn invoke_queued_message<H: Host>(
         &mut self, data: QueuedMessageData<'_>, host: &mut H,
-        begin: impl FnOnce(&mut H, &Value) -> Result<usize, String>,
+        mut begin: impl FnMut(&mut H, &'static str, &Value) -> Result<usize, String>,
     ) -> Result<(), String> {
         self.flush_native_microtask_cancellations(host);
         let mut admitted = false;
-        let deliver = |runtime: &mut Self, host: &mut H, value: &Value| {
-            let token = match begin(host, value) {
+        let mut deliver = |runtime: &mut Self, host: &mut H, event, value: &Value| {
+            let token = match begin(host, event, value) {
                 Ok(token) => token,
                 Err(error) => return (Err(Fault::new(error)), false),
             };
@@ -372,8 +379,17 @@ impl Runtime {
             (result, observed)
         };
         let result = match data {
-            QueuedMessageData::Primitive(value) => deliver(self, host, value).0,
-            QueuedMessageData::Graph(graph) => self.prepare_queued_clone_graph(graph, host, deliver),
+            QueuedMessageData::Primitive(value) => deliver(self, host, "message", value).0,
+            QueuedMessageData::Graph(graph) => {
+                match self.prepare_queued_clone_graph(graph, host, |runtime, host, value| {
+                    deliver(runtime, host, "message", value)
+                }) {
+                    Ok(sent) => Ok(sent),
+                    Err(QueuedGraphFailure::Other(fault)) => Err(fault),
+                    // No partially reconstructed object can escape in this event.
+                    Err(QueuedGraphFailure::DecodeException) => deliver(self, host, "messageerror", &Value::Null).0,
+                }
+            }
         };
         if admitted {
             self.finish_invocation(result.map(Value::Bool), host).map(|_| ())
@@ -387,23 +403,27 @@ impl Runtime {
     fn prepare_queued_clone_graph<T, H: Host>(
         &mut self, graph: &StateGraph, host: &mut H,
         dispatch: impl FnOnce(&mut Self, &mut H, &Value) -> (Result<T, Fault>, bool),
-    ) -> Result<T, Fault> {
+    ) -> Result<T, QueuedGraphFailure> {
         if self.active_realm.is_some() {
-            return Err(Fault::new("Window message reconstruction requires the main realm."));
+            return Err(QueuedGraphFailure::Other(Fault::new("Queued message reconstruction requires the main realm.")));
         }
-        self.work(graph.payload_bytes())?;
-        self.prepare_history_graph_intrinsics(graph)?;
+        self.work(graph.payload_bytes()).map_err(QueuedGraphFailure::Other)?;
+        self.prepare_history_graph_intrinsics(graph).map_err(QueuedGraphFailure::Other)?;
         self.clone_reconstruction_transaction(|runtime| {
             match runtime.deserialize_history_graph(graph, host) {
-                Ok(value) => dispatch(runtime, host, &value),
-                Err(fault) => (Err(fault), false),
+                Ok(value) => {
+                    let (result, keep) = dispatch(runtime, host, &value);
+                    (result.map_err(QueuedGraphFailure::Other), keep)
+                }
+                Err(fault) if fault.exception.is_some() => (Err(QueuedGraphFailure::DecodeException), false),
+                Err(fault) => (Err(QueuedGraphFailure::Other(fault)), false),
             }
         })
     }
 
-    fn clone_reconstruction_transaction<T>(
-        &mut self, rebuild: impl FnOnce(&mut Self) -> (Result<T, Fault>, bool),
-    ) -> Result<T, Fault> {
+    fn clone_reconstruction_transaction<T, E>(
+        &mut self, rebuild: impl FnOnce(&mut Self) -> (Result<T, E>, bool),
+    ) -> Result<T, E> {
         let checkpoint = (
             self.objects.len(), self.properties, self.value_bytes,
             self.collection_entries, self.retained_regexp, self.retained_binary,

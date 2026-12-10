@@ -227,6 +227,7 @@ impl Runtime {
                         self.define_canvas_operation(prototype, window, "start", START, 0)?;
                         self.define_canvas_operation(prototype, window, "close", CLOSE, 0)?;
                         self.define_host_attribute(prototype, window, "onmessage", MESSAGE, Some(SET_MESSAGE))?;
+                        self.define_host_attribute(prototype, window, "onmessageerror", MESSAGE_ERROR, Some(SET_MESSAGE_ERROR))?;
                     } else {
                         for (property, operation) in [("data", DATA), ("origin", ORIGIN), ("source", SOURCE), ("lastEventId", LAST_ID), ("ports", PORTS)] {
                             self.define_readonly_node_getter(prototype, window, property, operation)?;
