@@ -106,6 +106,7 @@ pub(crate) enum StateNodeKind {
     TypedArray { buffer: usize, offset: usize, length: usize, kind: crate::javascript::binary_data::Kind },
     DataView { buffer: usize, offset: usize, length: usize },
     DomException(Box<StateDomException>),
+    DomRect { coordinates: Box<[f64; 4]>, mutable: bool },
     // The native ImageData implementation stores RGBA8 sRGB only.
     ImageData { view: usize, width: u32, height: u32 },
     // Map stores alternating key/value slots. Set stores one slot per entry.
@@ -124,6 +125,7 @@ impl StateNodeKind {
             Self::DomException(data) => size_of::<StateDomException>()
                 .saturating_add(data.name.capacity())
                 .saturating_add(data.message.capacity()),
+            Self::DomRect { .. } => size_of::<[f64; 4]>(),
             Self::Collection { entries, .. } => entries.iter().fold(
                 entries.capacity().saturating_mul(size_of::<StateValue>()),
                 |bytes, value| bytes.saturating_add(value.payload_bytes()),
