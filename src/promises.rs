@@ -504,6 +504,45 @@ impl Runtime {
         Ok(object)
     }
 
+    pub(super) fn new_stream_reader_promise(&mut self, closed: bool) -> Result<usize, Fault> {
+        let promise = self.new_promise()?;
+        if closed {
+            // This Promise has neither been exposed nor acquired reactions.
+            self.objects[promise].promise.as_mut().unwrap().state = State::Fulfilled(Value::Undefined);
+        }
+        Ok(promise)
+    }
+
+    pub(super) fn stream_promise_pending(&self, promise: usize) -> bool {
+        matches!(self.objects[promise].promise.as_ref().unwrap().state, State::Pending)
+    }
+
+    pub(super) fn discard_unexposed_stream_promise(&mut self, promise: usize) {
+        debug_assert!(self.stream_promise_pending(promise));
+        debug_assert!(self.objects[promise].promise.as_ref().unwrap().reactions.is_empty());
+        self.promises.count -= 1;
+    }
+
+    pub(super) fn reject_handled_stream_promise(&mut self, promise: usize) -> Result<(), Fault> {
+        let fault = Fault::exception("TypeError", "ReadableStream reader lock was released.");
+        self.with_promise_exception(fault, |runtime, reason| {
+            runtime.objects[promise].promise.as_mut().unwrap().handled = true;
+            runtime.promise_settle(promise, reason, true)
+        })
+    }
+
+    pub(super) fn new_released_stream_promise(&mut self) -> Result<usize, Fault> {
+        let fault = Fault::exception("TypeError", "ReadableStream reader lock was released.");
+        self.with_promise_exception(fault, |runtime, reason| {
+            let promise = runtime.new_promise()?;
+            let data = runtime.objects[promise].promise.as_mut().unwrap();
+            // The TypeError is an object and adds no inline retained bytes.
+            data.state = State::Rejected(reason);
+            data.handled = true;
+            Ok(promise)
+        })
+    }
+
     /// EvaluateAsyncFunctionBody creates its result in the callee's realm
     /// before parameter initialization. Both parameter and body exceptions
     /// reject this Promise, and host or resource failures still escape.
@@ -843,7 +882,7 @@ impl Runtime {
         }}Ok(())
     }
 
-    fn promise_settle(&mut self, promise: usize, value: Value, reject: bool) -> Result<(), Fault> {
+    pub(super) fn promise_settle(&mut self, promise: usize, value: Value, reject: bool) -> Result<(), Fault> {
         self.step()?;
         if !matches!(
             self.objects[promise].promise.as_ref().unwrap().state,
@@ -1076,7 +1115,7 @@ impl Runtime {
         }
     }
 
-    fn resolve_promise(
+    pub(super) fn resolve_promise(
         &mut self,
         promise: usize,
         value: Value,

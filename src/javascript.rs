@@ -554,6 +554,8 @@ mod headers_api;
 mod response_api;
 #[path = "fetch_body.rs"]
 mod fetch_body;
+#[path = "fetch_body_stream.rs"]
+mod fetch_body_stream;
 #[path = "request_api.rs"]
 mod request_api;
 pub(crate) use url_api::{project as anchor_url_project, mutate as anchor_url_mutate};
@@ -5024,6 +5026,7 @@ enum Builtin {
     Headers(headers_api::Op),
     Response(response_api::Op),
     Request(request_api::Op),
+    FetchBodyStream(fetch_body_stream::Op),
     Rect(rect_api::Op),
     ImageData(image_data_api::Op),
     DomException(dom_exception::Op),
@@ -5151,6 +5154,7 @@ struct Object {
     headers: Option<headers_api::Data>,
     response: Option<Box<response_api::Data>>,
     request: Option<Box<request_api::Data>>,
+    fetch_body_stream: Option<Box<fetch_body_stream::Data>>,
     rect: Option<rect_api::Data>,
     dom_exception: Option<Box<dom_exception::Data>>,
     primitive: Option<primitive_wrappers::Data>,
@@ -5337,6 +5341,7 @@ pub struct Runtime {
     headers_roots: headers_api::Roots,
     response_roots: response_api::Roots,
     request_roots: request_api::Roots,
+    fetch_body_stream_roots: fetch_body_stream::Roots,
     rect_roots: rect_api::Roots,
     image_data_prototype: Option<usize>,
     dom_exception_roots: dom_exception::Roots,
@@ -5515,6 +5520,7 @@ impl Runtime {
             headers_roots: headers_api::Roots::default(),
             response_roots: response_api::Roots::default(),
             request_roots: request_api::Roots::default(),
+            fetch_body_stream_roots: fetch_body_stream::Roots::default(),
             rect_roots: rect_api::Roots::default(),
             image_data_prototype: None,
             dom_exception_roots: dom_exception::Roots::default(),
@@ -8018,6 +8024,7 @@ impl Runtime {
             headers: None,
             response: None,
             request: None,
+            fetch_body_stream: None,
             rect: None,
             dom_exception: None,
             primitive: None,
@@ -12152,6 +12159,9 @@ impl Runtime {
             Some(Function::Native(Builtin::Request(operation))) => {
                 return self.request_builtin(*operation, this, host);
             }
+            Some(Function::Native(Builtin::FetchBodyStream(operation))) => {
+                return self.fetch_body_stream_builtin(*operation, args, this, host);
+            }
             Some(Function::Native(Builtin::Response(operation))) => {
                 return self.response_builtin(*operation,args,this,host);
             }
@@ -12772,6 +12782,7 @@ impl Runtime {
             | Builtin::Headers(_)
             | Builtin::Response(_)
             | Builtin::Request(_)
+            | Builtin::FetchBodyStream(_)
             | Builtin::Rect(_)
             | Builtin::ImageData(_)
             | Builtin::DomException(_)

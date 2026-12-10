@@ -1,6 +1,7 @@
 //! Native Fetch Request values. Constructing a value never starts network work.
 //! https://fetch.spec.whatwg.org/#request-class
-use super::fetch_body::{Backing, Input};
+use super::fetch_body::{Backing, BufferedBody, Input};
+use super::fetch_body_stream::Owner;
 use super::function_reachability::Edge;
 use super::headers_api::{self, Guard};
 use super::*;
@@ -24,13 +25,18 @@ pub(super) struct Data {
     owner: u32,
     headers: usize,
     signal: u32,
-    body: Option<Backing>,
-    used: bool,
+    pub(super) body: BufferedBody,
 }
 
 impl Data {
     pub(super) fn reachability_edges(&self, add: &mut impl FnMut(Edge)) {
         add(Edge::Object(self.headers));
+        if let Some(stream) = self.body.stream {
+            add(Edge::Object(stream));
+        }
+        if let Some(source) = self.body.request_source {
+            add(Edge::Object(source));
+        }
     }
 }
 
@@ -454,8 +460,7 @@ impl Runtime {
             owner,
             headers,
             signal,
-            body,
-            used: false,
+            body: BufferedBody::from_backing(body),
         }));
         self.objects[id].prototype = self.request_roots.prototype.map(Ordinary::Object);
         self.value_bytes = retained;
@@ -523,8 +528,9 @@ impl Runtime {
         let original = source.map(|id| self.objects[id].request.as_ref().unwrap());
         let inherited_headers = original.map(|data| data.headers);
         let inherited_signal = original.map(|data| data.signal);
-        let inherited_body = original.is_some_and(|data| data.body.is_some() || data.used);
-        let inherited_used = original.is_some_and(|data| data.used);
+        let inherited_body = original.is_some_and(|data| !data.body.is_null());
+        let inherited_unusable =
+            source.is_some_and(|id| self.fetch_body_unusable(Owner::Request(id)));
 
         if init.window_non_null {
             return Err(type_error("RequestInit.window must be null."));
@@ -589,8 +595,8 @@ impl Runtime {
         {
             return Err(type_error("GET and HEAD Requests cannot have a body."));
         }
-        if !replacement_body && inherited_used {
-            return Err(type_error("Request body is already used."));
+        if !replacement_body && inherited_unusable {
+            return Err(type_error("Request body is disturbed or locked."));
         }
 
         let signal_source = init.signal.unwrap_or(inherited_signal);
@@ -643,15 +649,19 @@ impl Runtime {
             self.objects[id].prototype = Some(prototype);
         }
         if !replacement_body && inherited_body {
-            let source = self.objects[source.unwrap()].request.as_mut().unwrap();
-            let body = source.body.take();
-            source.used = true;
+            let source_id = source.unwrap();
+            let source = self.objects[source_id].request.as_mut().unwrap();
+            let mut body = BufferedBody::from_backing(source.body.take());
+            // A Request-to-Request proxy keeps its upstream reader locked
+            // until this finite branch has drained or canceled the body.
+            source.body.internally_locked = true;
+            body.request_source = Some(source_id);
             self.objects[id].request.as_mut().unwrap().body = body;
         }
         Ok(Value::Object(id))
     }
 
-    fn request_id(&self, value: &Value, host: &mut dyn Host) -> Result<usize, Fault> {
+    pub(super) fn request_id(&self, value: &Value, host: &mut dyn Host) -> Result<usize, Fault> {
         if let Value::Object(id) = value {
             if let Some(data) = &self.object(*id)?.request {
                 let caller = self
@@ -670,12 +680,13 @@ impl Runtime {
 
     fn request_clone(&mut self, id: usize, host: &mut dyn Host) -> Result<Value, Fault> {
         let data = self.objects[id].request.as_ref().unwrap();
-        if data.used {
-            return Err(type_error("Request body is already used."));
+        if self.fetch_body_unusable(Owner::Request(id)) {
+            return Err(type_error("Request body is disturbed or locked."));
         }
-        let (headers, signal, body) = (data.headers, data.signal, data.body.clone());
+        let (headers, signal, body) = (data.headers, data.signal, data.body.backing().cloned());
+        let source = data.body.request_source;
         let realm = self.objects[id].realm;
-        self.with_intrinsic_realm(realm, |runtime| {
+        let clone = self.with_intrinsic_realm(realm, |runtime| {
             let fields = runtime.request_fields_copy(id)?;
             runtime
                 .request_publish(|runtime| {
@@ -688,7 +699,17 @@ impl Runtime {
                     runtime.request_new(fields, headers, body, 0, Some(signal), host)
                 })
                 .map(Value::Object)
-        })
+        })?;
+        if let Value::Object(clone) = clone {
+            self.objects[clone]
+                .request
+                .as_mut()
+                .unwrap()
+                .body
+                .request_source = source;
+        }
+        self.tee_buffered_body(Owner::Request(id));
+        Ok(clone)
     }
 
     fn request_consume(
@@ -699,12 +720,13 @@ impl Runtime {
     ) -> Result<Value, Fault> {
         let id = self.request_id(this, host)?;
         let realm = self.objects[id].realm;
-        let data = self.objects[id].request.as_mut().unwrap();
-        if data.used {
-            return Err(type_error("Request body is already used."));
+        if self.fetch_body_unusable(Owner::Request(id)) {
+            return Err(type_error("Request body is disturbed or locked."));
         }
-        let body = data.body.take();
-        data.used = body.is_some();
+        self.prepare_buffered_proxy_finish(Owner::Request(id))?;
+        let data = self.objects[id].request.as_mut().unwrap();
+        let body = data.body.fully_read();
+        self.finish_buffered_proxy(Owner::Request(id));
         self.fetch_body_consume(body, realm, kind, host)
     }
 
@@ -739,7 +761,7 @@ impl Runtime {
                     "headers" => return Ok(Value::Object(data.headers)),
                     "signal" => return Ok(Value::Host(data.signal)),
                     "keepalive" => return Ok(Value::Bool(fields.keepalive)),
-                    "bodyUsed" => return Ok(Value::Bool(data.used)),
+                    "bodyUsed" => return Ok(Value::Bool(data.body.disturbed())),
                     "isReloadNavigation" | "isHistoryNavigation" => return Ok(Value::Bool(false)),
                     "integrity" => {
                         self.work(fields.integrity.bytes())?;
@@ -752,12 +774,7 @@ impl Runtime {
                             .clone();
                         return self.checked_value(value);
                     }
-                    "body" if !data.used && data.body.is_none() => return Ok(Value::Null),
-                    "body" => {
-                        return Err(Fault::new(
-                            "Request ReadableStream access is not implemented.",
-                        ));
-                    }
+                    "body" => return self.get_fetch_body_stream(Owner::Request(id)),
                     _ => unreachable!(),
                 };
                 let mut copy = String::new();

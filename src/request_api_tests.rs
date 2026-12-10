@@ -155,21 +155,195 @@ if(new Request('/recovery',{method:'patch'}).method!=='patch')throw 'extension m
 }
 
 #[test]
-fn fetch_request_unavailable_stream_does_not_consume_buffer() {
+fn fetch_request_body_stream_lock_disturbance_and_fifo_promises() {
+    succeeds(
+        r#"
+var steps=[], r=new Request('/stream',{method:'POST',body:new Uint8Array([3,22,255])});
+var s=r.body, rd=s.getReader();
+if(s!==r.body||!s.locked||r.bodyUsed||Object.prototype.toString.call(s)!=='[object ReadableStream]')throw 'fresh stream';
+var refused=0;
+for(var attempt of [function(){r.clone();},function(){new Request(r);},function(){s.getReader();}]){
+  try{attempt();}catch(e){if(e instanceof TypeError)refused++;}
+}
+if(refused!==3)throw 'expected lock refusal';
+r.text().then(function(){throw 'locked body consumed';},function(e){if(!(e instanceof TypeError))throw e;steps.push('locked');});
+var originalClosed=rd.closed;
+originalClosed.then(function(){steps.push('closed');});
+rd.read().then(function(item){if(item.done||!(item.value instanceof Uint8Array)||item.value.join(',')!=='3,22,255')throw 'chunk';steps.push('read');});
+rd.read().then(function(item){if(!item.done||item.value!==undefined)throw 'EOF';steps.push('eof');});
+if(!r.bodyUsed||r.body!==s)throw 'disturbed stream';
+rd.releaseLock();
+if(s.locked||rd.closed===originalClosed)throw 'released closed reader';
+rd.closed.catch(function(e){if(!(e instanceof TypeError))throw e;steps.push('released');});
+rd.read().catch(function(e){if(!(e instanceof TypeError))throw e;steps.push('unbound');});
+steps.push('synchronous');
+"#,
+        "if(steps.join(',')!=='synchronous,locked,closed,read,eof,released,unbound')throw steps.join(',');'ok';",
+    );
+}
+
+#[test]
+fn fetch_request_body_stream_refused_reader_preserves_slots_and_source() {
     let (mut runtime, mut host) = start();
-    let err = runtime
+    let stream = runtime
         .execute(
-            "var r=new Request('/stream',{method:'POST',body:'payload'});r.body;",
+            "var bodyOwner=new Request('/read',{method:'POST',body:'x'});bodyOwner.body;",
             &mut host,
         )
+        .unwrap();
+    let test_entry_arenas = runtime.limits.test_entry_arenas;
+    let promises = runtime.limits.capacity.promises;
+    let checkpoint = (
+        runtime.objects.len(),
+        runtime.properties,
+        runtime.value_bytes,
+    );
+    runtime.limits.test_entry_arenas = true;
+    runtime.limits.capacity.promises = 0;
+    for _ in 0..3 {
+        assert!(
+            runtime
+                .fetch_body_stream_builtin(
+                    super::super::fetch_body_stream::Op::GetReader,
+                    &[],
+                    stream.clone(),
+                    &mut host,
+                )
+                .is_err()
+        );
+        assert_eq!(
+            (
+                runtime.objects.len(),
+                runtime.properties,
+                runtime.value_bytes
+            ),
+            checkpoint
+        );
+    }
+    runtime.limits.capacity.promises = promises;
+    runtime.limits.test_entry_arenas = test_entry_arenas;
+    runtime.begin_job();
+    let refusal = runtime
+        .execute("new Response(bodyOwner.body);", &mut host)
         .unwrap_err();
     assert!(
-        err.contains("ReadableStream access is not implemented"),
-        "{err}"
+        refusal.contains("Streaming Fetch BodyInit is not implemented"),
+        "{refusal}"
     );
+    runtime.begin_job();
     assert_eq!(
-        runtime.execute("r.bodyUsed;", &mut host).unwrap().to_text(),
-        "false"
+        runtime.execute(
+            "if(bodyOwner.body.locked||bodyOwner.bodyUsed||bodyOwner.body.cancel.length!==0)throw 'refusal changed stream';bodyOwner.body.getReader();'ok';",
+            &mut host,
+        ).unwrap().to_text(),
+        "ok",
+    );
+}
+
+#[test]
+fn fetch_request_body_stream_transfer_releases_upstream_locks_when_drained() {
+    succeeds(
+        r#"
+var steps=[], original=new Request('/proxy',{method:'POST',body:'through'}), first=original.body;
+var middle=new Request(original), second=middle.body;
+var last=new Request(middle), twin=last.clone();
+if(!first.locked||!second.locked||!original.bodyUsed||!middle.bodyUsed)throw 'proxy did not hold source locks';
+twin.text().then(function(value){if(value!=='through')throw value;steps.push('twin');});
+if(first.locked||second.locked||original.body!==first||middle.body!==second||last.bodyUsed)throw 'source locks not released';
+last.text().then(function(value){if(value!=='through')throw value;steps.push('last');});
+"#,
+        "if(steps.join(',')!=='twin,last')throw steps.join(',');'ok';",
+    );
+}
+
+#[test]
+fn fetch_request_body_stream_does_not_publish_read_or_cancel_after_result_promise_refusal() {
+    use super::super::fetch_body_stream::Op;
+    let (mut runtime, mut host) = start();
+    let reader = runtime.execute(
+        "var r=new Request('/read',{method:'POST',body:'paid bytes'});var reader=r.body.getReader();new Uint8Array(1);reader;",
+        &mut host,
+    ).unwrap();
+    let stream = runtime
+        .execute("var c=new Response('cancel');c.body;", &mut host)
+        .unwrap();
+    let test_entry_arenas = runtime.limits.test_entry_arenas;
+    let promises = runtime.limits.capacity.promises;
+    runtime.limits.test_entry_arenas = true;
+    runtime.limits.capacity.promises = 0;
+    let cost = |runtime: &Runtime| {
+        (
+            runtime.objects.len(),
+            runtime.properties,
+            runtime.value_bytes,
+            runtime.retained_binary,
+        )
+    };
+    let checkpoint = cost(&runtime);
+    for (operation, receiver) in [
+        (Op::Read, reader.clone()),
+        (Op::CancelReader, reader.clone()),
+        (Op::CancelStream, stream),
+    ] {
+        let error = runtime
+            .fetch_body_stream_builtin(operation, &[], receiver, &mut host)
+            .unwrap_err();
+        assert!(error.display().contains("Promise identity limit reached"));
+        assert_eq!(cost(&runtime), checkpoint);
+    }
+    runtime.limits.capacity.promises = promises;
+    runtime.limits.test_entry_arenas = test_entry_arenas;
+    // Leave space for the result root, but not for its unpublished Promise.
+    let budget = runtime.limits.heap.retained_values;
+    runtime.limits.heap.retained_values = runtime.value_bytes.saturating_add(256 * 1024);
+    let roots = runtime.root_marker();
+    let mut one_slot = roots;
+    loop {
+        let before = runtime.root_marker();
+        if runtime.push_transient_value(&reader).is_err() {
+            break;
+        }
+        one_slot = before;
+    }
+    runtime.restore_root_marker(one_slot);
+    let error = runtime
+        .fetch_body_stream_builtin(Op::Read, &[], reader, &mut host)
+        .unwrap_err();
+    assert!(error.display().contains("Transient root-reference limit reached"));
+    assert_eq!(cost(&runtime), checkpoint);
+    runtime.restore_root_marker(roots);
+    runtime.limits.heap.retained_values = budget;
+    runtime.begin_job();
+    runtime.execute(
+        "if(!r.body.locked||r.bodyUsed||c.bodyUsed)throw 'early disturbance';var byte=0;reader.read().then(function(x){byte=x.value[0];});",
+        &mut host,
+    ).unwrap();
+    assert!(runtime.microtask_checkpoint(&mut host).unwrap().is_empty());
+    assert_eq!(
+        runtime.execute("byte;", &mut host).unwrap().to_text(),
+        "112"
+    );
+}
+
+#[test]
+fn fetch_response_body_stream_tee_cancel_empty_and_release_pending_reader() {
+    succeeds(
+        r#"
+var steps=[], r=new Response('snow'), old=r.body, c=r.clone();
+if(!old.locked||r.body===old||c.body===r.body||c.bodyUsed||r.bodyUsed)throw 'tee branches';
+var reader=r.body.getReader(), closed=reader.closed;
+reader.releaseLock();
+if(reader.closed!==closed||r.body.locked||r.bodyUsed)throw 'released pending reader';
+closed.catch(function(e){if(!(e instanceof TypeError))throw e;steps.push('release');});
+var replacement=r.body.getReader();
+replacement.cancel().then(function(){steps.push('cancel');});
+if(!r.bodyUsed||c.bodyUsed||!r.body.locked)throw 'independent cancel';
+c.text().then(function(value){if(value!=='snow')throw value;steps.push('clone');});
+var empty=new Response(''), nullBody=new Response();
+if(empty.body===null||nullBody.body!==null||empty.bodyUsed)throw 'null vs empty';
+empty.body.getReader().read().then(function(item){if(!item.done||item.value!==undefined||!empty.bodyUsed)throw 'empty body';steps.push('empty');});
+"#,
+        "if(steps.join(',')!=='release,cancel,clone,empty')throw steps.join(',');'ok';",
     );
 }
 
@@ -230,7 +404,14 @@ fn fetch_request_refused_construction_preserves_the_input_body_and_signal() {
             ),
             checkpoint
         );
-        assert!(!runtime.objects[id].request.as_ref().unwrap().used);
+        assert!(
+            !runtime.objects[id]
+                .request
+                .as_ref()
+                .unwrap()
+                .body
+                .disturbed()
+        );
         assert_eq!(host.created.len(), 1);
     }
     host.refuse_signal = false;
