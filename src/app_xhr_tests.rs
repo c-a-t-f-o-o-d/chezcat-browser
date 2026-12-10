@@ -925,6 +925,49 @@ fn xhr_upload_listener_forces_cross_origin_preflight_and_keeps_options_invisible
 }
 
 #[test]
+fn xhr_cross_origin_single_range_sends_directly_and_combined_ranges_preflight() {
+    let site = Site::new();
+    let foreign = Site::new();
+    let headers = "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: range\r\n";
+    foreign.put("/single", 206, headers, b"part");
+    foreign.put("/combined", 206, headers, b"part");
+    site.page("/range", &format!(r#"
+        function request(path, combined, finish) {{
+            var xhr = new XMLHttpRequest();
+            xhr.open('GET', '{}'+path);
+            xhr.setRequestHeader('Range', 'bytes=0-3');
+            if (combined) xhr.setRequestHeader('range', 'bytes=8-10');
+            xhr.onload = function() {{
+                if (xhr.status !== 206 || xhr.responseText !== 'part') throw 'wrong range response';
+                finish();
+            }};
+            xhr.onerror = function() {{ throw 'unexpected range error'; }};
+            xhr.send();
+        }}
+        request('/single', false, function() {{
+            request('/combined', true, function() {{ document.title = 'range delivered'; }});
+        }});
+    "#, foreign.base), "");
+
+    let mut app = App::new();
+    app.set_javascript_enabled(true);
+    site.open(&mut app, "/range");
+    until(&mut app, |app| app.document.title == "range delivered"
+        || app.scripting.as_ref().is_some_and(|page| page.error_count() != 0));
+    clean(&app);
+    assert_eq!(app.document.title, "range delivered");
+
+    let requests = foreign.seen.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    assert!(requests[0].0.starts_with("GET /single "));
+    assert!(requests[1].0.starts_with("OPTIONS /combined "));
+    assert!(requests[1].0.contains("Access-Control-Request-Headers: range\r\n"));
+    assert!(requests[2].0.starts_with("GET /combined "));
+    let combined = requests[2].0.to_ascii_lowercase();
+    assert!(combined.contains("\r\nrange: bytes=0-3, bytes=8-10\r\n"), "{combined}");
+}
+
+#[test]
 fn xhr_actual_app_navigation_retires_binary_request_before_new_json_completion() {
     let site=Site::new();
     site.page("/old",r#"var r=new XMLHttpRequest();r.open('GET','/old-bytes');r.responseType='arraybuffer';r.onload=function(){document.title='OLD binary escaped';};r.send();"#,"");

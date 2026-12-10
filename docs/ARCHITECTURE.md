@@ -114,7 +114,9 @@ request path with cancellation, origin/CSP and credential checks. A foreign
 request with unsafe methods or headers, or an upload listener, first sends
 credential-free OPTIONS for the current destination. Its matching grants are
 required before actual request bytes are sent. Preflight grants are checked
-again as needed after redirects and are currently uncached. Native upload
+again as needed after redirects and are currently uncached. A single byte range
+with an explicit start can use the CORS request-header safelist. Suffix,
+multiple, and malformed ranges require an explicit preflight grant. Native upload
 completion is queued when the transport finishes sending the request body.
 Redirect replays do not duplicate the upload events. XHR can deliver
 filtered final headers while the body is still arriving. Body completion uses a
