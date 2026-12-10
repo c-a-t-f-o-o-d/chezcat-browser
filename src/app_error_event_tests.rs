@@ -431,6 +431,11 @@ function finish(){
 }
 child.Function('record', 'window.onmessage=function(e){'+
     'var p=e.ports[0];'+
+    'if(e.data==="move nested queue"){'+
+    'if(e.ports.length!==1||!(p instanceof MessagePort))throw "wrong child carrier";'+
+    'p.onmessage=function(m){'+
+    'if(m.data!==m.ports[0]||!(m.data instanceof MessagePort))throw "wrong child nested port";'+
+    'm.data.postMessage("nested transfer survived");};return;}'+
     'if(!e.isTrusted||e.source!==parent||e.origin!==window.origin||'+
     'e.ports.length!==1||!Object.isFrozen(e.ports)||!(e.ports instanceof Array)||'+
     'e.data.one!==p||e.data.two!==p||!(p instanceof MessagePort))throw "wrong child wrapper";'+
@@ -466,9 +471,10 @@ nested.port1.onmessage=function(e){
     nestedKept=true;finish();
 };
 carrier.port1.postMessage(nested.port2,[nested.port2]);
-try{child.postMessage('cannot move nested queue','*',[buffer,carrier.port2]);throw 'missing refusal';}
+try{child.postMessage('duplicate transfer','*',[buffer,carrier.port2,carrier.port2]);throw 'missing refusal';}
 catch(e){if(e.name!=='DataCloneError'||buffer.byteLength!==4)throw e;}
-carrier.port2.onmessage=function(e){e.data.postMessage('nested transfer survived');};
+child.postMessage('move nested queue','*',[buffer,carrier.port2]);
+if(buffer.byteLength!==0)throw 'successful mixed transfer retained sender buffer';
 channel.port1.postMessage('queued for child');
 child.postMessage({one:old,two:old},'/',[old]);
 if(!(old instanceof MessagePort)||old instanceof child.MessagePort)throw 'old wrapper changed realm';
