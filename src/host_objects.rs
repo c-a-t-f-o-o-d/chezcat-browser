@@ -224,9 +224,9 @@ impl Runtime {
                     self.objects[properties].prototype = Ordinary::from_value(&parent_constructor);
                     self.objects[prototype].prototype = Some(Ordinary::Object(parent));
                     if name == PORT {
-                        self.define_canvas_operation(prototype, window, "postMessage", POST, 1)?;
-                        self.define_canvas_operation(prototype, window, "start", START, 0)?;
-                        self.define_canvas_operation(prototype, window, "close", CLOSE, 0)?;
+                        self.deferred_host_method(prototype, window, "postMessage", POST, 1)?;
+                        self.deferred_host_method(prototype, window, "start", START, 0)?;
+                        self.deferred_host_method(prototype, window, "close", CLOSE, 0)?;
                         self.define_host_attribute(prototype, window, "onmessage", MESSAGE, Some(SET_MESSAGE))?;
                         self.define_host_attribute(prototype, window, "onmessageerror", MESSAGE_ERROR, Some(SET_MESSAGE_ERROR))?;
                     } else if name == BROADCAST {
@@ -239,7 +239,7 @@ impl Runtime {
                         for (property, operation) in [("data", DATA), ("origin", ORIGIN), ("source", SOURCE), ("lastEventId", LAST_ID), ("ports", PORTS)] {
                             self.define_readonly_node_getter(prototype, window, property, operation)?;
                         }
-                        self.define_canvas_operation(prototype, window, "initMessageEvent", INIT, 1)?;
+                        self.deferred_host_method(prototype, window, "initMessageEvent", INIT, 1)?;
                     }
                 }
                 self.store_property(properties, "prototype".into(), Value::Object(prototype), Some((false, false, false)))?;
