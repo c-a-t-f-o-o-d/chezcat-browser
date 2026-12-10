@@ -15,6 +15,7 @@ pub(super) struct State {
     channels: Vec<Channel>,
     broadcasts: Vec<Broadcast>,
     session: Option<DocumentRoute>,
+    session_retirement_due: Option<Instant>,
     // Original wrappers occupy the low end of the arena. Replacement wrappers
     // grow down from the high end. Both share the original arena allowance.
     replacement_wrappers: Vec<ReplacementWrapper>,
@@ -188,7 +189,7 @@ impl State {
 
     pub(super) fn next_deadline(&self) -> Option<Instant> {
         let delivery = self.ready.and_then(|index| self.queue.get(index)).map(|message| message.queued);
-        delivery.into_iter().chain(self.blank_retirement_due).min()
+        delivery.into_iter().chain(self.blank_retirement_due).chain(self.session_retirement_due).min()
     }
 
     fn retire_wrappers(&mut self, wrappers: &[u32]) {
@@ -231,23 +232,28 @@ impl Page {
         let mut bridge = Bridge { doc, forms, state: &mut self.state };
         let target = delivery.channel;
         let channels = &bridge.state.message_channels;
-        let admitted = channels.broadcast_index(target).is_some_and(|index| {
-            let channel = &channels.broadcasts[index];
-            channel.owner == WINDOW && !channel.closed
-        }) && bridge.window_message_endpoint(WINDOW).is_some_and(|(_, _, current)| {
-            current == delivery.origin.as_ref()
-        });
-        if admitted {
+        let owner = channels.broadcast_index(target)
+            .and_then(|index| {
+                let channel = &channels.broadcasts[index];
+                (!channel.closed).then_some(channel.owner)
+            })
+            .filter(|&owner| bridge.window_message_endpoint(owner).is_some_and(|(_, _, current)| {
+                current == delivery.origin.as_ref()
+            }));
+        if let Some(owner) = owner {
             let data = match delivery.payload.as_ref() {
                 Payload::Primitive(value) => crate::javascript::QueuedMessageData::Primitive(value),
                 Payload::Graph(graph) => crate::javascript::QueuedMessageData::Graph(graph),
             };
-            let result = self.runtime.invoke_queued_message_with_ports(
-                data, &[], &mut bridge, &mut false, |bridge, event, value, ports| {
-                    bridge.begin_message_delivery(target, WINDOW, event, value,
-                        Some((&delivery.origin, None)), ports)
-                },
-            );
+            let begin = |bridge: &mut Bridge<'_>, event, value: &Value, ports| {
+                bridge.begin_message_delivery(target, owner, event, value,
+                    Some((&delivery.origin, None)), ports)
+            };
+            let result = if owner == WINDOW {
+                self.runtime.invoke_queued_message_with_ports(data, &[], &mut bridge, &mut false, begin)
+            } else {
+                self.runtime.invoke_child_window_message(owner, data, &[], &mut bridge, &mut false, begin)
+            };
             if let Err(error) = result {
                 self.state.error("BroadcastChannel message", &error);
             }
@@ -275,6 +281,14 @@ impl Page {
     }
 
     pub(super) fn poll_message_task(&mut self, doc: &mut Document, forms: &mut Forms, now: Instant) -> Option<Outcome> {
+        if self.state.message_channels.session_retirement_due.is_some_and(|due| due <= now) {
+            let channels = &mut self.state.message_channels;
+            channels.session_retirement_due = None;
+            if let Some(route) = &channels.session {
+                route.retire_disconnected();
+            }
+            return Some(Outcome::default());
+        }
         if self.state.message_channels.blank_retirement_due.is_some_and(|due| due <= now) {
             self.begin_job();
             let mut bridge = Bridge { doc, forms, state: &mut self.state };
@@ -534,6 +548,12 @@ impl Bridge<'_> {
             return Err("BroadcastChannel target limit reached.".into());
         }
         let name = self.dom_text(name)?;
+        let session_admitted = self.state.message_channels.session.is_some() && self.window_message_endpoint(owner).is_some();
+        // A supported initial blank child inherits its admitted HTTP(S) origin
+        // and the top-level document's session partition.
+        let connection = if session_admitted && owner != WINDOW {
+            Some(self.child_broadcast_connection(owner)?)
+        } else { None };
         let available = self.state.retained_limit.saturating_sub(self.state.retained)
             .checked_sub(name.capacity()).ok_or("BroadcastChannel name exceeds retained allowance.")?;
         let records = &self.state.message_channels.broadcasts;
@@ -542,11 +562,10 @@ impl Bridge<'_> {
             self.state.copies(self.state.message_channels.broadcasts.len() * size_of::<Broadcast>())?;
         }
         let handle = State::broadcast_handle(self.state.message_channels.broadcasts.len());
-        if owner == WINDOW {
-            if let Some((_, _, origin)) = self.window_message_endpoint(owner) {
-                if let Some(route) = &self.state.message_channels.session {
-                    route.register(handle, &name, origin)?;
-                }
+        if session_admitted {
+            let (_, _, origin) = self.window_message_endpoint(owner).expect("admitted broadcast owner");
+            if let Some(route) = &self.state.message_channels.session {
+                route.register(handle, &name, origin, connection)?;
             }
         }
         if let Some(mut broadcasts) = replacement {
@@ -597,10 +616,8 @@ impl Bridge<'_> {
                 };
                 self.enqueue_message(MessageTarget::Broadcast(destination), snapshot, Some(origin), &mut Vec::new())?;
             }
-            if owner == WINDOW {
-                if let Some(route) = &self.state.message_channels.session {
-                    route.post(handle, &data, &mut self.state.host_work)?;
-                }
+            if let Some(route) = &self.state.message_channels.session {
+                route.post(handle, &data, &mut self.state.host_work)?;
             }
             Ok(())
         })();
@@ -822,6 +839,11 @@ impl Bridge<'_> {
         let len = self.state.message_channels.queue.len();
         self.state.work(len.saturating_mul(2))?;
         self.state.copies(len.saturating_mul(size_of::<Message>()))
+    }
+
+    pub(super) fn schedule_disconnected_session_broadcasts(&mut self) {
+        let channels = &mut self.state.message_channels;
+        channels.session_retirement_due.get_or_insert_with(Instant::now);
     }
 
     pub(super) fn retire_blank_window_message_tasks(&mut self) {
