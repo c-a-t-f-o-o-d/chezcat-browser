@@ -28,6 +28,52 @@ mod tests {
     }
 
     #[test]
+    fn structured_clone_receiver_refusal_keeps_senders_detached_and_refunds_storage() {
+        let mut runtime = Runtime::for_test();
+        let mut host = NoHost;
+        let first = runtime.new_buffer(4).unwrap();
+        let second = runtime.new_buffer(8).unwrap();
+        let released = runtime.retained_binary;
+        let before = (runtime.objects.len(), runtime.value_bytes - released);
+        let limit = runtime.limits.heap.objects;
+        runtime.limits.heap.objects = before.0 + 1;
+        let entries = vec![Value::Object(first), Value::Object(second)];
+        let error = runtime.commit_structured_buffers(&Value::Null, None, entries, &mut host).unwrap_err();
+        assert!(error.message.contains("Object identity limit"), "{error:?}");
+        assert_eq!((runtime.objects.len(), runtime.value_bytes), before);
+        assert_eq!(runtime.retained_binary, 0);
+        assert!(runtime.buffer_is_detached(first));
+        assert!(runtime.buffer_is_detached(second));
+        runtime.limits.heap.objects = limit;
+        runtime.begin_job();
+        let fresh = runtime.new_buffer(8).unwrap();
+        assert_eq!(runtime.buffer_bytes(fresh).unwrap(), &[0; 8]);
+    }
+
+    #[test]
+    fn structured_clone_pending_transfer_keeps_backing_charged_on_later_failure() {
+        let mut runtime = Runtime::for_test();
+        let mut host = NoHost;
+        runtime.ensure_global_intrinsics("DOMException").unwrap();
+        let first = runtime.new_buffer(4096).unwrap();
+        let later = runtime.new_buffer(0).unwrap();
+        drop(runtime.take_accounted_fixed_buffer(later));
+        let retained = runtime.retained_binary;
+        let baseline = runtime.value_bytes - retained;
+        let objects = runtime.objects.len();
+        runtime.limits.heap.retained_values = runtime.value_bytes;
+        let entries = vec![Value::Object(first), Value::Object(later)];
+        let error = runtime.commit_structured_buffers(&Value::Null, None, entries, &mut host).unwrap_err();
+        assert_eq!(error.message, "DOMException retained-value limit reached.");
+        assert!(error.exception.is_none());
+        assert_eq!(runtime.objects.len(), objects);
+        assert_eq!(runtime.retained_binary, 0);
+        assert_eq!(runtime.value_bytes, baseline);
+        assert!(runtime.buffer_is_detached(first));
+        assert!(runtime.buffer_is_detached(later));
+    }
+
+    #[test]
     fn queued_graph_event_admission_refusal_rolls_back_the_unpublished_clone() {
         let mut runtime = Runtime::for_test();
         let mut host = NoHost;
@@ -277,15 +323,16 @@ impl FrameInput {
     }
 }
 
-struct Serializer {
+struct Serializer<'a> {
     nodes: Vec<StateNode>,
     seen: HashMap<usize, usize>,
+    transfers: &'a HashMap<usize, usize>,
     frames: Vec<SerializeFrame>,
     payload: usize,
     allowance: usize,
 }
 
-impl Serializer {
+impl Serializer<'_> {
     fn charge(&mut self, bytes: usize) -> Result<(), Fault> {
         self.payload = self.payload.checked_add(bytes)
             .filter(|&payload| payload <= self.allowance)
@@ -312,21 +359,149 @@ impl Runtime {
         let Some(value) = args.first() else {
             return Err(Fault::exception("TypeError", "structuredClone requires a value."));
         };
-        match args.get(1) {
-            None | Some(Value::Null | Value::Undefined) => {}
+        let transfer = match args.get(1) {
+            None | Some(Value::Null | Value::Undefined) => Value::Undefined,
             Some(options @ (Value::Object(_) | Value::Function(_) | Value::Host(_))) => {
-                let transfer = self.read_property(options, "transfer", host)?;
-                self.require_empty_structured_transfer(transfer, host)?;
+                self.read_property(options, "transfer", host)?
             }
             Some(_) => return Err(Fault::exception("TypeError", "structuredClone options must be an object.")),
-        }
-        match value {
-            Value::Object(root) => {
-                let graph = self.serialize_history_graph(*root, self.limits.heap.retained_values, host)?;
-                self.rebuild_owned_clone_graph(&graph, host)
+        };
+        self.structured_clone_fixed_buffers(window, value, transfer, host)
+    }
+
+    fn structured_clone_fixed_buffers(
+        &mut self, window: u32, value: &Value, transfer: Value, host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
+        let scratch = self.history_graph_scratch_bytes;
+        let roots = self.root_marker();
+        let result = self.structured_clone_fixed_buffers_inner(window, value, transfer, host);
+        self.restore_root_marker(roots);
+        self.history_graph_scratch_bytes = scratch;
+        result
+    }
+
+    fn structured_clone_fixed_buffers_inner(
+        &mut self, window: u32, value: &Value, transfer: Value, host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
+        let entries = self.collect_structured_transfer(transfer, host)?;
+        let mut indices = HashMap::new();
+        indices.try_reserve(entries.len()).map_err(|_| Fault::new("Could not reserve transfer identities."))?;
+        self.charge_history_graph_scratch(indices.capacity().saturating_mul(size_of::<(usize, usize)>() + 1))?;
+        for (index, entry) in entries.iter().enumerate() {
+            let Value::Object(id) = entry else { return Err(self.history_clone_error()?); };
+            if !matches!(self.object(*id)?.binary, Some(BinaryData::Buffer(_)))
+                || indices.insert(*id, index).is_some()
+            {
+                return Err(self.history_clone_error()?);
             }
-            Value::Host(_) | Value::Function(_) | Value::Symbol(_) => Err(self.history_clone_error()?),
-            _ => self.copy_value(value),
+        }
+        let graph = match value {
+            Value::Object(root) => {
+                Some(self.serialize_graph_with_transfers(*root, self.limits.heap.retained_values, &indices, host)?)
+            }
+            Value::Host(_) | Value::Function(_) | Value::Symbol(_) => return Err(self.history_clone_error()?),
+            _ => None,
+        };
+        if entries.is_empty() {
+            return if let Some(graph) = graph {
+                self.rebuild_owned_clone_graph(&graph, host)
+            } else {
+                self.copy_value(value)
+            };
+        }
+        self.validate_native_access(window, host)?;
+        self.commit_structured_buffers(value, graph.as_deref(), entries, host)
+    }
+
+    fn commit_structured_buffers(
+        &mut self, value: &Value, graph: Option<&StateGraph>, entries: Vec<Value>, host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
+        let mut capacity = 0;
+        let result = (|| {
+            let mut moved = Vec::new();
+            self.charge_history_graph_scratch(entries.len().saturating_mul(size_of::<Vec<u8>>()))?;
+            moved.try_reserve_exact(entries.len()).map_err(|_| Fault::new("Could not reserve transfer records."))?;
+            self.charge_history_graph_scratch((moved.capacity() - entries.len()).saturating_mul(size_of::<Vec<u8>>()))?;
+            // Sender mutations commit in list order, with backing storage
+            // charged throughout the handoff to the receiver.
+            for entry in entries {
+                let Value::Object(id) = entry else { unreachable!("validated transfer object"); };
+                self.step()?;
+                if self.buffer_is_detached(id) {
+                    return Err(self.history_clone_error()?);
+                }
+                let bytes = self.take_accounted_fixed_buffer(id);
+                capacity += bytes.capacity();
+                moved.push(bytes);
+            }
+            self.ensure_global_intrinsics("ArrayBuffer")?;
+            if let Some(graph) = graph {
+                self.work(graph.payload_bytes())?;
+                self.prepare_history_graph_intrinsics(graph)?;
+            }
+            self.clone_reconstruction_transaction(|runtime| {
+                let result = runtime.receive_structured_buffers(value, graph, moved, host);
+                let keep = result.is_ok();
+                (result, keep)
+            })
+        })();
+        if result.is_err() {
+            // Pending records and any unpublished receiver buffers have
+            // already been dropped. The detached senders stay detached.
+            self.release_fixed_buffer_storage(capacity);
+        }
+        result
+    }
+
+    fn collect_structured_transfer(&mut self, input: Value, host: &mut dyn Host) -> Result<Vec<Value>, Fault> {
+        if matches!(input, Value::Undefined) {
+            return Ok(Vec::new());
+        }
+        if !matches!(input, Value::Object(_) | Value::Function(_) | Value::Host(_)) {
+            return Err(Fault::exception("TypeError", "Transfer must be an iterable object."));
+        }
+        let method = self.iterator_method(&input, host)?
+            .ok_or_else(|| Fault::exception("TypeError", "Transfer must be iterable."))?;
+        let mut iterator = self.iterator_from_method(input, method, host)?;
+        let mut rooted = Ok(());
+        iterator.reachability_edges(&mut |edge| {
+            if rooted.is_ok() {
+                rooted = self.push_transient_root(edge);
+            }
+        });
+        rooted?;
+        let mut entries = Vec::new();
+        while let Some(entry) = self.iterator_next(&mut iterator, host)? {
+            if !matches!(entry, Value::Object(_) | Value::Function(_) | Value::Host(_)) {
+                return self.iterator_close(
+                    &mut iterator, Err(Fault::exception("TypeError", "Transfer entries must be objects.")), host,
+                );
+            }
+            self.step()?;
+            self.push_transient_value(&entry)?;
+            let capacity = entries.capacity();
+            entries.try_reserve(1).map_err(|_| Fault::new("Could not reserve transfer entries."))?;
+            self.charge_history_graph_scratch((entries.capacity() - capacity).saturating_mul(size_of::<Value>()))?;
+            entries.push(entry);
+        }
+        Ok(entries)
+    }
+
+    fn receive_structured_buffers(
+        &mut self, value: &Value, graph: Option<&StateGraph>, moved: Vec<Vec<u8>>, host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
+        let mut buffers = Vec::new();
+        buffers.try_reserve_exact(moved.len()).map_err(|_| Fault::new("Could not reserve received buffer identities."))?;
+        self.charge_history_graph_scratch(buffers.capacity().saturating_mul(size_of::<usize>()))?;
+        for bytes in moved {
+            let id = self.new_object(None)?;
+            self.install_accounted_fixed_buffer(id, bytes);
+            buffers.push(id);
+        }
+        if let Some(graph) = graph {
+            self.deserialize_history_graph_with_transfers(graph, &buffers, host)
+        } else {
+            self.copy_value(value)
         }
     }
 
@@ -652,6 +827,9 @@ impl Runtime {
     fn history_binary_kind(
         &mut self, encoder: &mut Serializer, id: usize, host: &mut dyn Host,
     ) -> Result<StateNodeKind, Fault> {
+        if let Some(&index) = encoder.transfers.get(&id) {
+            return Ok(StateNodeKind::TransferredArrayBuffer(index));
+        }
         match self.object(id)?.binary.as_ref().expect("known History binary object") {
             BinaryData::Buffer(Some(source)) => {
                 let length = source.len();
@@ -669,11 +847,17 @@ impl Runtime {
             BinaryData::Buffer(None) => Err(self.history_clone_error()?),
             BinaryData::Typed(view) => {
                 let view = *view;
+                if self.buffer_is_detached(view.buffer) {
+                    return Err(self.history_clone_error()?);
+                }
                 let buffer = self.history_graph_slot(encoder, view.buffer, host)?;
                 Ok(StateNodeKind::TypedArray { buffer, offset: view.offset, length: view.length, kind: view.kind })
             }
             BinaryData::View(view) => {
                 let view = *view;
+                if self.buffer_is_detached(view.buffer) {
+                    return Err(self.history_clone_error()?);
+                }
                 let buffer = self.history_graph_slot(encoder, view.buffer, host)?;
                 Ok(StateNodeKind::DataView { buffer, offset: view.offset, length: view.length })
             }
@@ -709,24 +893,33 @@ impl Runtime {
     pub(super) fn serialize_history_graph(
         &mut self, root: usize, allowance: usize, host: &mut dyn Host,
     ) -> Result<Arc<StateGraph>, Fault> {
+        self.serialize_graph_with_transfers(root, allowance, &HashMap::new(), host)
+    }
+
+    fn serialize_graph_with_transfers(
+        &mut self, root: usize, allowance: usize, transfers: &HashMap<usize, usize>, host: &mut dyn Host,
+    ) -> Result<Arc<StateGraph>, Fault> {
         let scratch = self.history_graph_scratch_bytes;
         let roots = self.root_marker();
-        let result = self.capture_history_graph(root, allowance, host);
+        let result = self.capture_history_graph(root, allowance, transfers, host);
         self.restore_root_marker(roots);
         self.history_graph_scratch_bytes = scratch;
         result
     }
 
-    fn capture_history_graph(&mut self, root: usize, allowance: usize, host: &mut dyn Host) -> Result<Arc<StateGraph>, Fault> {
+    fn capture_history_graph(
+        &mut self, root: usize, allowance: usize, transfers: &HashMap<usize, usize>, host: &mut dyn Host,
+    ) -> Result<Arc<StateGraph>, Fault> {
         let mut encoder = Serializer {
             nodes: Vec::new(),
             seen: HashMap::new(),
+            transfers,
             frames: Vec::new(),
             payload: 0,
             allowance,
         };
         encoder.charge(size_of::<StateGraph>() + 2 * size_of::<usize>())?;
-        self.history_graph_slot(&mut encoder, root, host)?;
+        let root = self.history_graph_slot(&mut encoder, root, host)?;
         while let Some(frame) = encoder.frames.last_mut() {
             self.step()?;
             let Some(item) = frame.input.next() else {
@@ -780,7 +973,7 @@ impl Runtime {
                 .saturating_mul(size_of::<(StateText, StateValue)>()))?;
             properties.push((key, value));
         }
-        let graph = StateGraph::from_nodes(encoder.nodes);
+        let graph = StateGraph::from_nodes(encoder.nodes, root);
         if graph.payload_bytes() > allowance {
             return Err(Fault::new("Session history state storage allowance exceeded."));
         }
@@ -821,6 +1014,12 @@ impl Runtime {
     pub(super) fn deserialize_history_graph(
         &mut self, graph: &StateGraph, host: &mut dyn Host,
     ) -> Result<Value, Fault> {
+        self.deserialize_history_graph_with_transfers(graph, &[], host)
+    }
+
+    fn deserialize_history_graph_with_transfers(
+        &mut self, graph: &StateGraph, buffers: &[usize], host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
         let mut objects = Vec::new();
         objects.try_reserve_exact(graph.nodes.len()).map_err(|_| Fault::new("Could not reserve history reconstruction identities."))?;
         for node in &graph.nodes {
@@ -853,6 +1052,9 @@ impl Runtime {
                     self.buffer_bytes_mut(id)?.copy_from_slice(snapshot);
                     Value::Object(id)
                 }
+                StateNodeKind::TransferredArrayBuffer(index) => Value::Object(
+                    *buffers.get(*index).ok_or_else(|| Fault::new("Missing received ArrayBuffer identity."))?,
+                ),
                 StateNodeKind::TypedArray { buffer, offset, length, kind } => {
                     let backing = *objects.get(*buffer).ok_or_else(|| Fault::new("Missing History array backing."))?;
                     Value::Object(self.new_typed_view(*kind, backing, *offset, *length)?)
@@ -903,7 +1105,7 @@ impl Runtime {
                 self.create_data_property(&receiver, key, value, host)?;
             }
         }
-        objects.first().copied().map(Value::Object)
+        objects.get(graph.root).copied().map(Value::Object)
             .ok_or_else(|| Fault::new("Stored history graph has no root."))
     }
 }

@@ -1206,11 +1206,8 @@ impl Runtime {
         if length == old_length {
             self.ensure_global_intrinsics("ArrayBuffer")?;
             let target = self.new_object(None)?;
-            let bytes = self.detach_fixed_buffer(source);
-            self.retained_binary += bytes.capacity();
-            self.value_bytes += bytes.capacity();
-            self.objects[target].binary = Some(Data::Buffer(Some(bytes)));
-            self.objects[target].prototype = self.binary_roots.buffer.map(Ordinary::Object);
+            let bytes = self.take_accounted_fixed_buffer(source);
+            self.install_accounted_fixed_buffer(target, bytes);
             return Ok(target);
         }
         let copy_length = length.min(old_length);
@@ -1218,18 +1215,30 @@ impl Runtime {
         let target = self.try_new_buffer(length)?
             .ok_or_else(|| Fault::exception("RangeError", "Unable to allocate transferred ArrayBuffer."))?;
         self.copy_binary_storage(target, 0, source, 0, copy_length)?;
-        self.detach_fixed_buffer(source);
+        let bytes = self.take_accounted_fixed_buffer(source);
+        let released = bytes.capacity();
+        drop(bytes);
+        self.release_fixed_buffer_storage(released);
         Ok(target)
     }
 
-    fn detach_fixed_buffer(&mut self, id: usize) -> Vec<u8> {
+    // The bytes stay charged while in transit between sender and receiver.
+    pub(super) fn take_accounted_fixed_buffer(&mut self, id: usize) -> Vec<u8> {
         let Some(Data::Buffer(bytes)) = self.objects[id].binary.as_mut() else {
             unreachable!("Only a checked ArrayBuffer can be detached.");
         };
-        let bytes = bytes.take().expect("Only an attached ArrayBuffer can be detached.");
-        self.retained_binary -= bytes.capacity();
-        self.value_bytes -= bytes.capacity();
-        bytes
+        bytes.take().expect("Only an attached ArrayBuffer can be detached.")
+    }
+
+    pub(super) fn install_accounted_fixed_buffer(&mut self, id: usize, bytes: Vec<u8>) {
+        debug_assert!(self.objects[id].binary.is_none());
+        self.objects[id].binary = Some(Data::Buffer(Some(bytes)));
+        self.objects[id].prototype = self.binary_roots.buffer.map(Ordinary::Object);
+    }
+
+    pub(super) fn release_fixed_buffer_storage(&mut self, capacity: usize) {
+        self.retained_binary -= capacity;
+        self.value_bytes -= capacity;
     }
     fn typed_receiver(&self, this: &Value) -> Result<(usize, TypedView), Fault> {
         let Value::Object(id) = this else {

@@ -444,7 +444,7 @@ document.title='MessageEvent initialization completed';
 }
 
 #[test]
-fn window_structured_clone_rebuilds_supported_graph_and_refuses_transfer() {
+fn window_structured_clone_rebuilds_supported_graph_and_refuses_invalid_values() {
     let body = r#"<!doctype html><html><body><script>
 function refuses(operation,name){
     try{operation();}catch(error){if(error.name===name)return;throw error;}
@@ -479,11 +479,72 @@ refuses(function(){structuredClone(4,false);},'TypeError');
 refuses(function(){structuredClone.call({},4);},'TypeError');
 refuses(function(){structuredClone({uncloneable:function(){}});},'DataCloneError');
 refuses(function(){structuredClone(document.body);},'DataCloneError');
-refuses(function(){structuredClone(buffer,{transfer:[buffer]});},'NotSupportedError');
+refuses(function(){structuredClone(buffer,{transfer:[{}]});},'DataCloneError');
 if(buffer.byteLength!==4||structuredClone({value:11}).value!==11)throw 'refusal damaged later clone';
 document.title='Window structured clone completed';
 </script></body></html>"#;
     assert_window_event_report(body, "Window structured clone completed");
+}
+
+#[test]
+fn window_structured_clone_transfers_fixed_buffers_in_order() {
+    let body = r#"<!doctype html><html><body><script>
+function refuses(operation,name){
+    try{operation();}catch(error){if(error.name===name)return;throw error;}
+    throw 'missing refusal '+name;
+}
+var backing=new ArrayBuffer(8),view=new Uint8Array(backing,2,2),data=new DataView(backing,2,2);
+var graph={backing:backing,view:view,data:data},order='';
+Object.defineProperty(graph,'modify',{enumerable:true,get:function(){
+    order+='serialize;';
+    view[0]=13;
+    data.setUint8(1,17);
+    return view;
+}});
+var copy=structuredClone(graph,{get transfer(){order+='options;';return [backing];}});
+if(order!=='options;serialize;'||!backing.detached||view.length!==0||
+    copy.backing===backing||copy.backing.byteLength!==8||copy.view!==copy.modify||
+    copy.view.buffer!==copy.backing||copy.data.buffer!==copy.backing||
+    copy.view.byteOffset!==2||copy.data.byteOffset!==2||
+    copy.view[0]!==13||copy.data.getUint8(1)!==17)throw 'transfer graph identity or bytes';
+var duplicated=new ArrayBuffer(2);
+refuses(function(){structuredClone(duplicated,{transfer:[duplicated,duplicated]});},'DataCloneError');
+refuses(function(){structuredClone(duplicated,{transfer:[duplicated,{}]});},'DataCloneError');
+refuses(function(){structuredClone(duplicated,{transfer:[duplicated,1]});},'TypeError');
+refuses(function(){structuredClone({bad:function(){}},{transfer:[duplicated]});},'DataCloneError');
+if(duplicated.detached)throw 'pre-transfer failure detached sender';
+var a=new ArrayBuffer(4),b=new ArrayBuffer(4),c=new ArrayBuffer(4);
+b.transfer();
+var observed=false;
+var value={get observe(){observed=true;return a;}};
+refuses(function(){structuredClone(value,{transfer:[a,b,c]});},'DataCloneError');
+if(!observed||!a.detached||c.detached)throw 'commit did not stop at the detached entry';
+var first=new ArrayBuffer(4),second=new ArrayBuffer(4),nested;
+var options={get detach(){nested=second.transfer();return 7;}};
+refuses(function(){structuredClone(options,{transfer:[first,second]});},'DataCloneError');
+if(!first.detached||nested.byteLength!==4||!second.detached)throw 'reentrant commit order';
+var unused=new ArrayBuffer(0);
+if(!Object.is(structuredClone(-0,{transfer:[unused]}),-0)||!unused.detached)
+    throw 'unreferenced transfer did not detach';
+var valid=new ArrayBuffer(2),advanced=0,closed=0;
+var sequence={};
+sequence[Symbol.iterator]=function(){
+    return {next:function(){
+        advanced++;
+        return advanced===1?{done:false,value:valid}:{done:false,value:3};
+    },return:function(){closed++;return {done:true};}};
+};
+refuses(function(){structuredClone(valid,{transfer:sequence});},'TypeError');
+if(closed!==1||advanced!==2||valid.detached)throw 'conversion did not close the sequence';
+var original=new Uint8Array([23]);
+var restored=structuredClone(original,{transfer:[original.buffer]});
+if(restored[0]!==23||!original.buffer.detached)throw 'failed clone damaged later transfer';
+var direct=structuredClone(restored);
+if(!(direct instanceof Uint8Array)||direct.buffer===restored.buffer||direct[0]!==23)
+    throw 'direct view clone used its backing as the root';
+document.title='Window fixed buffer transfer completed';
+</script></body></html>"#;
+    assert_window_event_report(body, "Window fixed buffer transfer completed");
 }
 
 #[test]
