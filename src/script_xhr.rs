@@ -251,9 +251,12 @@ impl Bridge<'_> {
         let text_limit = self.state.limits.host.string_bytes
             .min(limit.saturating_sub(used.load(Ordering::Acquire)));
         let deadline = self.state.execution_deadline;
+        let interrupt = self.state.execution_interrupt.as_ref();
         let response = self.state.xhr.records[id].response.as_ref().unwrap();
         let markup = crate::text_codec::decode(&response.response.body, encoding, text_limit, &|| {
-            if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            if interrupt.is_some_and(|signal| signal.is_cancelled()) {
+                Err("XHR HTML decode was cancelled.".into())
+            } else if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
                 Err("XHR HTML decode time limit reached.".into())
             } else {
                 Ok(())
