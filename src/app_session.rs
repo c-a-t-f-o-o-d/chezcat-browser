@@ -345,7 +345,8 @@ impl Session {
         let page=self.tabs.iter().flat_map(|tab|[tab.app.next_page_timer(),tab.app.next_history_maintenance(),tab.app.password_deadline()]).flatten().min();
         // A worker wake may have been consumed while the document was paused.
         let pending=self.mailbox.pending()||self.sweep!=0
-            || self.tabs.iter().any(|tab|tab.app.native_script_result_ready());
+            || self.tabs.iter().any(|tab| tab.app.native_script_result_ready()
+                || tab.app.native_stylesheet_result_ready() || tab.app.native_image_result_ready());
         let loading=self.tabs.iter().any(|tab|tab.app.is_loading() || tab.app.viewport_reflow_pending())
             || !self.closing_pages.is_empty()
             ||self.downloads.as_ref().is_some_and(|downloads|downloads.active_count().map_or(true,|count|count!=0));

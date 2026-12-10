@@ -183,6 +183,8 @@ impl Worker {
         result
     }
 
+    pub(super) fn has_completed(&self) -> bool { !self.state.0.lock().unwrap().completed.is_empty() }
+
     pub(super) fn cancel(&self) {
         let mut state = self.state.0.lock().unwrap();
         if let Some(cancel) = state.active.take() {
@@ -357,9 +359,14 @@ impl App {
         changed
     }
 
+    pub(super) fn native_stylesheet_result_ready(&self) -> bool {
+        self.native_page_active() && !self.native_page_stopped() && !self.script_jobs_paused()
+            && !self.native_resources_pending() && self.dynamic_stylesheets.as_ref().is_some_and(Worker::has_completed)
+    }
+
     pub(super) fn poll_dynamic_stylesheets(&mut self) -> bool {
         if self.native_resources_pending() { return false; }
-        if self.script_jobs_paused() {
+        if self.script_jobs_paused() || self.native_page_stopped() {
             return false;
         }
         let Some(completion) = self.dynamic_stylesheets.as_ref().and_then(Worker::poll) else {

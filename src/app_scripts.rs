@@ -413,16 +413,20 @@ impl App {
 
     pub(super) fn cancel_provisional_script_requests(&mut self) {
         // Native completions are suspended while navigation is provisional.
-        // The old owner can still survive, so keep its classic acquisitions
-        // and XHR results until a replacement commits or Stop retires it.
+        // The old owner can still survive, so keep its author resource
+        // acquisitions until a replacement commits or Stop retires it.
         let owns_native_requests = self.native_page_origin().is_some_and(|owner| owner.document == self.script_epoch);
         self.cancel_script_requests_preserving_native(owns_native_requests);
     }
 
     fn cancel_script_requests_preserving_native(&mut self, preserve_native: bool) {
         self.apply_history_replacement();
-        self.cancel_stylesheet_requests();
-        self.cancel_image_requests();
+        if preserve_native {
+            self.cancel_provisional_image_requests();
+        } else {
+            self.cancel_stylesheet_requests();
+            self.cancel_image_requests();
+        }
         self.cancel_background_requests();
         if !preserve_native {
             self.cancel_classic_script_requests();
