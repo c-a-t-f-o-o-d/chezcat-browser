@@ -202,18 +202,9 @@ impl Runtime {
 
     pub(crate) fn define_message_channel_interfaces(&mut self, window: u32) -> Result<(), String> {
         use super::message_channel_interface::*;
-        self.define_message_interfaces(window, &[CHANNEL, PORT, EVENT])
-    }
-
-    pub(super) fn define_message_event_interface(&mut self, window: u32) -> Result<(), String> {
-        self.define_message_interfaces(window, &[super::message_channel_interface::EVENT])
-    }
-
-    fn define_message_interfaces(&mut self, window: u32, names: &[&'static str]) -> Result<(), String> {
-        use super::message_channel_interface::*;
         let marker = self.inhibit_transient_collection();
         let result = (|| {
-            for &name in names {
+            for name in [CHANNEL, PORT, EVENT] {
                 let allocation = self.allocate_host_function_with_length(window, name, usize::from(name == EVENT)).map_err(Fault::new)?;
                 let prototype = self.new_object(None)?;
                 let constructor = Value::Function(allocation.id);

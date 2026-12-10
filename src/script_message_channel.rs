@@ -11,7 +11,7 @@ const ARENA: u32 = PORT_BASE - CHANNEL_BASE;
 
 #[derive(Default)]
 pub(super) struct State {
-    channels: Vec<[Port; 2]>,
+    channels: Vec<Channel>,
     // Original wrappers occupy the low end of the arena. Replacement wrappers
     // grow down from the high end. Both share the original arena allowance.
     replacement_wrappers: Vec<Endpoint>,
@@ -19,6 +19,14 @@ pub(super) struct State {
     // First started, attached destination in logical deque order. Every queue
     // or port-state mutation maintains this cache; deadline polling never scans.
     ready: Option<usize>,
+    // DOM mutations can exhaust the current budget after disconnecting a frame.
+    // Dormant ports have no delivery deadline, so schedule their cleanup explicitly.
+    blank_retirement_due: Option<Instant>,
+}
+
+struct Channel {
+    owner: u32,
+    ports: [Port; 2],
 }
 
 #[derive(Default)]
@@ -80,7 +88,7 @@ impl State {
 
     #[cfg(test)]
     pub(super) fn registry_storage(&self)->(usize,usize,usize) {
-        (self.channels.len(),self.channels.capacity(),size_of::<[Port;2]>())
+        (self.channels.len(),self.channels.capacity(),size_of::<Channel>())
     }
 
     fn channel_index(&self, channel: u32) -> Option<usize> {
@@ -97,11 +105,15 @@ impl State {
     }
 
     fn port(&self, endpoint: Endpoint) -> &Port {
-        &self.channels[endpoint.channel][endpoint.side]
+        &self.channels[endpoint.channel].ports[endpoint.side]
     }
 
     fn port_mut(&mut self, endpoint: Endpoint) -> &mut Port {
-        &mut self.channels[endpoint.channel][endpoint.side]
+        &mut self.channels[endpoint.channel].ports[endpoint.side]
+    }
+
+    fn channel_owner(&self, endpoint: Endpoint) -> u32 {
+        self.channels[endpoint.channel].owner
     }
 
     fn current_wrapper(&self, endpoint: Endpoint) -> u32 {
@@ -130,7 +142,8 @@ impl State {
     }
 
     pub(super) fn next_deadline(&self) -> Option<Instant> {
-        self.ready.and_then(|index|self.queue.get(index)).map(|message|message.queued)
+        let delivery = self.ready.and_then(|index| self.queue.get(index)).map(|message| message.queued);
+        delivery.into_iter().chain(self.blank_retirement_due).min()
     }
 
     fn retire_wrappers(&mut self, wrappers: &[u32]) {
@@ -149,6 +162,7 @@ impl State {
             released += message.bytes;
         }
         self.ready = None;
+        self.blank_retirement_due = None;
         released
     }
 
@@ -160,6 +174,17 @@ impl Page {
     }
 
     pub(super) fn poll_message_task(&mut self, doc: &mut Document, forms: &mut Forms, now: Instant) -> Option<Outcome> {
+        if self.state.message_channels.blank_retirement_due.is_some_and(|due| due <= now) {
+            self.begin_job();
+            let mut bridge = Bridge { doc, forms, state: &mut self.state };
+            let errors = if let Err(error) = bridge.retire_inactive_message_tasks(false) {
+                bridge.state.error("MessagePort retirement", &error);
+                1
+            } else {
+                0
+            };
+            return Some(Outcome { errors, ..Outcome::default() });
+        }
         let index=self.state.message_channels.ready?;
         if self.state.message_channels.queue.get(index)?.queued>now{return None;}
         self.begin_job();
@@ -201,12 +226,17 @@ impl Page {
                 MessageData::Graph(graph) => crate::javascript::QueuedMessageData::Graph(graph),
             };
             let target = bridge.state.message_channels.delivery_wrapper(message.target);
-            let begin = |bridge: &mut Bridge<'_>, event, value: &Value, ports| {
-                bridge.begin_message_delivery(target, event, value, sender, ports)
+            let owner = match message.target {
+                MessageTarget::Window { window, .. } => window,
+                MessageTarget::Port(endpoint) => bridge.state.message_channels.channel_owner(endpoint),
             };
-            if matches!(message.target, MessageTarget::Window { window, .. } if window != WINDOW) {
+            if !bridge.message_owner_active(owner) { return Ok(()); }
+            let begin = |bridge: &mut Bridge<'_>, event, value: &Value, ports| {
+                bridge.begin_message_delivery(target, owner, event, value, sender, ports)
+            };
+            if owner != WINDOW {
                 debug_assert!(message.ports.is_empty());
-                self.runtime.invoke_child_window_message(target, data, &mut bridge, begin)
+                self.runtime.invoke_child_window_message(owner, data, &mut bridge, begin)
             } else {
                 self.runtime.invoke_queued_message_with_ports(
                     data, &message.ports, &mut bridge, &mut ports_observed, begin,
@@ -231,13 +261,20 @@ impl Page {
 }
 
 impl Bridge<'_> {
-    pub(super) fn message_port_owner(&self, object: u32) -> Option<u32> {
-        self.state.message_channels.wrapper_endpoint(object).map(|_| WINDOW)
+    fn message_owner_active(&self, owner: u32) -> bool {
+        !self.state.retiring && self.state.enabled && self.doc.scripting_enabled
+            && (owner == WINDOW || self.child_frame_document_active(owner))
     }
 
-    pub(super) fn message_instance(&self, object: u32) -> Option<&'static str> {
-        if self.message_port_owner(object).is_some() { return Some(PORT); }
-        self.state.message_channels.channel_index(object).map(|_| CHANNEL)
+    pub(super) fn message_port_owner(&self, object: u32) -> Option<u32> {
+        let channels = &self.state.message_channels;
+        channels.wrapper_endpoint(object).map(|endpoint| channels.channel_owner(endpoint))
+    }
+
+    pub(super) fn message_instance(&self, object: u32) -> Option<(u32, &'static str)> {
+        if let Some(owner) = self.message_port_owner(object) { return Some((owner, PORT)); }
+        let channels = &self.state.message_channels;
+        channels.channel_index(object).map(|index| (channels.channels[index].owner, CHANNEL))
     }
 
     pub(super) fn message_handler_event(&self, object: u32, property: &str) -> Option<&'static str> {
@@ -249,14 +286,9 @@ impl Bridge<'_> {
         (object == WINDOW || self.frame_context(object).is_some() || self.message_port_owner(object).is_some()).then_some(event)
     }
 
-    pub(super) fn message_operation_window(&self, window: u32, method: &str) -> bool {
-        window == WINDOW || self.frame_context(window).is_some()
-            && matches!(method, EVENT | DATA | ORIGIN | SOURCE | LAST_ID | PORTS | INIT)
-    }
-
     pub(super) fn matches_message_receiver(&self, object: u32, method: &str) -> bool {
         match method {
-            PORT1 | PORT2 => self.message_instance(object) == Some(CHANNEL),
+            PORT1 | PORT2 => self.message_instance(object).is_some_and(|(_, interface)| interface == CHANNEL),
             POST | START | CLOSE | MESSAGE | SET_MESSAGE | MESSAGE_ERROR | SET_MESSAGE_ERROR => self.message_port_owner(object).is_some(),
             DATA | ORIGIN | SOURCE | LAST_ID | PORTS | INIT => self.message_event_receiver(object),
             _ => false,
@@ -266,13 +298,16 @@ impl Bridge<'_> {
     pub(super) fn validate_message_call(&self, object: u32, method: &str, args: &[Value])
         -> Result<(), (&'static str, String)>
     {
-        if method == CHANNEL && object == WINDOW
-            || method == EVENT && (object == WINDOW || self.frame_context(object).is_some())
-        {
+        if matches!(method, CHANNEL | EVENT) && (object == WINDOW || self.frame_context(object).is_some()) {
             return Ok(());
         }
         if !self.matches_message_receiver(object, method) {
             return Err(("TypeError", "Message operation requires a genuine receiver.".into()));
+        }
+        if matches!(method, POST | START | SET_MESSAGE | SET_MESSAGE_ERROR)
+            && self.message_port_owner(object).is_some_and(|owner| owner != WINDOW && !self.message_owner_active(owner))
+        {
+            return Err(("InvalidStateError", "MessagePort owner document has retired.".into()));
         }
         if method == POST && args.is_empty() {
             return Err(("TypeError", "postMessage requires a message.".into()));
@@ -295,7 +330,7 @@ impl Bridge<'_> {
         }
         self.state.work(1)?;
         match method {
-            CHANNEL => self.create_message_channel(),
+            CHANNEL => self.create_message_channel(object),
             EVENT | INIT => self.apply_message_event_init(object, method == INIT, args),
             PORT1 | PORT2 => {
                 let index = self.state.message_channels.channel_index(object).unwrap();
@@ -338,8 +373,8 @@ impl Bridge<'_> {
         }
     }
 
-    fn create_message_channel(&mut self) -> Result<Value, String> {
-        if !self.state.enabled || !self.doc.scripting_enabled {
+    fn create_message_channel(&mut self, owner: u32) -> Result<Value, String> {
+        if !self.message_owner_active(owner) {
             return Err("MessageChannel requires an active scripting document.".into());
         }
         let channels = &self.state.message_channels;
@@ -350,11 +385,11 @@ impl Bridge<'_> {
         let available=self.state.retained_limit.saturating_sub(self.state.retained);
         let (replacement,added)=retained_storage::grow(&self.state.message_channels.channels,1,available)?;
         if let Some(mut channels)=replacement {
-            self.state.copies(self.state.message_channels.channels.len()*size_of::<[Port;2]>())?;
+            self.state.copies(self.state.message_channels.channels.len()*size_of::<Channel>())?;
             channels.append(&mut self.state.message_channels.channels);self.state.message_channels.channels=channels;
         }
         let index = self.state.message_channels.channels.len();
-        self.state.message_channels.channels.push([Port::default(),Port::default()]);
+        self.state.message_channels.channels.push(Channel { owner, ports: [Port::default(), Port::default()] });
         self.state.retained+=added;
         Ok(Value::Host(CHANNEL_BASE + index as u32))
     }
@@ -386,7 +421,7 @@ impl Bridge<'_> {
         let channels = &self.state.message_channels;
         let source = channels.current_endpoint(wrapper)?;
         let target = source.peer();
-        (!channels.port(source).detached && !channels.port(target).detached)
+        (self.message_owner_active(channels.channel_owner(target)) && !channels.port(source).detached && !channels.port(target).detached)
             .then(|| channels.current_wrapper(target))
     }
 
@@ -395,6 +430,9 @@ impl Bridge<'_> {
         let Some(endpoint) = channels.current_endpoint(wrapper) else { return Ok(None); };
         if channels.port(endpoint).detached {
             return Ok(None);
+        }
+        if channels.channel_owner(endpoint) != WINDOW {
+            return Err("Transfer of child-document MessagePorts is unavailable.".into());
         }
         if self.state.retiring || !self.state.enabled || !self.doc.scripting_enabled {
             return Err("MessagePort transfer requires an active scripting document.".into());
@@ -465,8 +503,12 @@ impl Bridge<'_> {
         let Some(target) = target.and_then(|wrapper| channels.wrapper_endpoint(wrapper)) else {
             return Ok(());
         };
-        if self.state.retiring || channels.port(target).detached {
+        let owner = channels.channel_owner(target);
+        if !self.message_owner_active(owner) || channels.port(target).detached {
             return Ok(());
+        }
+        if owner != WINDOW && !ports.is_empty() {
+            return Err("Native port transfers require a main-document MessagePort destination.".into());
         }
         self.enqueue_message(MessageTarget::Port(target), data, None, ports)
     }
@@ -487,14 +529,15 @@ impl Bridge<'_> {
     }
 
     pub(super) fn retire_blank_window_message_tasks(&mut self) {
-        // If DOM work exhausted the budget, delivery still rejects inactive
-        // targets. Leave unrelated queued work intact for a fresh task budget.
         if self.charge_message_retirement_scan().is_ok() {
             let _ = self.retire_inactive_message_tasks(true);
+        } else {
+            self.state.message_channels.blank_retirement_due.get_or_insert_with(Instant::now);
         }
     }
 
     fn retire_inactive_message_tasks(&mut self, mut precharged: bool) -> Result<(), String> {
+        self.state.message_channels.blank_retirement_due = None;
         loop {
             if !precharged {
                 if let Err(error) = self.charge_message_retirement_scan() {
@@ -509,12 +552,13 @@ impl Bridge<'_> {
             let mut queue = std::mem::take(&mut channels.queue);
             let mut more_ports = false;
             queue.retain(|message| {
+                let owner_retired = |owner| owner != WINDOW
+                    && !super::script_blank_frames::blank_window_connected(&self.state.blank_frames, owner);
                 let detached = match message.target {
-                    MessageTarget::Port(endpoint) => channels.port(endpoint).detached,
-                    MessageTarget::Window { window, .. } if window != WINDOW => {
-                        !super::script_blank_frames::blank_window_connected(&self.state.blank_frames, window)
+                    MessageTarget::Port(endpoint) => {
+                        channels.port(endpoint).detached || owner_retired(channels.channel_owner(endpoint))
                     }
-                    _ => false,
+                    MessageTarget::Window { window, .. } => owner_retired(window),
                 };
                 if detached {
                     self.state.retained -= message.bytes;
@@ -664,9 +708,9 @@ impl Bridge<'_> {
     }
 
     fn begin_message_delivery(
-        &mut self, target: u32, event: &'static str, value: &Value, sender: Option<(&str, u32)>, ports: Option<usize>,
+        &mut self, target: u32, owner: u32, event: &'static str, value: &Value,
+        sender: Option<(&str, u32)>, ports: Option<usize>,
     ) -> Result<usize, String> {
-        let owner = if sender.is_some() { target } else { WINDOW };
         let event = self.construct_message_event(owner, event, value, sender, ports)?;
         let token = match self.begin_synthetic_dispatch(target, &[Value::Host(event)]) {
             Ok(token) => token,
@@ -800,7 +844,7 @@ pair.port1.postMessage('recovered');
         let before = bridge.state.created_events.len();
         let result = page.runtime.invoke_queued_message(
             crate::javascript::QueuedMessageData::Graph(&graph), &mut bridge, |bridge, event, value| {
-                let token = bridge.begin_message_delivery(WINDOW, event, value, None, None)?;
+                let token = bridge.begin_message_delivery(WINDOW, WINDOW, event, value, None, None)?;
                 interrupt.cancel();
                 Ok(token)
             },
