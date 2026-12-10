@@ -251,6 +251,41 @@ impl Serializer {
 }
 
 impl Runtime {
+    pub(super) fn window_structured_clone(
+        &mut self, args: &[Value], receiver: Value, host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
+        let Some((window, _)) = self.browser_global.filter(|(window, _)| {
+            self.active_realm.is_none() && self.native_access_caller == Some(Some(*window))
+        }) else {
+            return Err(Fault::exception("TypeError", "structuredClone requires the active main Window caller."));
+        };
+        if !matches!(receiver, Value::Null | Value::Undefined)
+            && !matches!(receiver, Value::Host(handle) if handle == window)
+        {
+            return Err(Fault::exception("TypeError", "structuredClone requires the main Window receiver."));
+        }
+        self.validate_native_access(window, host)?;
+        let Some(value) = args.first() else {
+            return Err(Fault::exception("TypeError", "structuredClone requires a value."));
+        };
+        match args.get(1) {
+            None | Some(Value::Null | Value::Undefined) => {}
+            Some(options @ (Value::Object(_) | Value::Function(_) | Value::Host(_))) => {
+                let transfer = self.read_property(options, "transfer", host)?;
+                self.require_empty_structured_transfer(transfer, host)?;
+            }
+            Some(_) => return Err(Fault::exception("TypeError", "structuredClone options must be an object.")),
+        }
+        match value {
+            Value::Object(root) => {
+                let graph = self.serialize_history_graph(*root, self.limits.heap.retained_values, host)?;
+                self.rebuild_owned_clone_graph(&graph, host)
+            }
+            Value::Host(_) | Value::Function(_) | Value::Symbol(_) => Err(self.history_clone_error()?),
+            _ => self.copy_value(value),
+        }
+    }
+
     pub(super) fn history_clone_error(&mut self) -> Result<Fault, Fault> {
         Ok(Fault::thrown(self.native_dom_exception(
             "DataCloneError", "This value cannot be serialized as session history state.",
@@ -268,27 +303,29 @@ impl Runtime {
                 return Ok(cached.value.clone());
             }
         }
-        let value = self.with_intrinsic_realm(None, |runtime| {
-            runtime.work(graph.payload_bytes())?;
-            runtime.prepare_history_graph_intrinsics(graph)?;
-            let checkpoint = (
-                runtime.objects.len(), runtime.properties, runtime.value_bytes,
-                runtime.collection_entries, runtime.retained_regexp, runtime.retained_binary,
-            );
-            let rebuilt = runtime.deserialize_history_graph(graph, host);
-            if rebuilt.is_err() {
-                // No author or host callbacks can observe these fresh objects.
-                runtime.objects.truncate(checkpoint.0);
-                runtime.properties = checkpoint.1;
-                runtime.value_bytes = checkpoint.2;
-                runtime.collection_entries = checkpoint.3;
-                runtime.retained_regexp = checkpoint.4;
-                runtime.retained_binary = checkpoint.5;
-            }
-            rebuilt
-        })?;
+        let value = self.with_intrinsic_realm(None, |runtime| runtime.rebuild_owned_clone_graph(graph, host))?;
         self.history_graph_cache = Some(CachedGraph { source: identity, value: value.clone() });
         Ok(value)
+    }
+
+    fn rebuild_owned_clone_graph(&mut self, graph: &StateGraph, host: &mut dyn Host) -> Result<Value, Fault> {
+        self.work(graph.payload_bytes())?;
+        self.prepare_history_graph_intrinsics(graph)?;
+        let checkpoint = (
+            self.objects.len(), self.properties, self.value_bytes,
+            self.collection_entries, self.retained_regexp, self.retained_binary,
+        );
+        let rebuilt = self.deserialize_history_graph(graph, host);
+        if rebuilt.is_err() {
+            // No author or host callbacks can observe these fresh objects.
+            self.objects.truncate(checkpoint.0);
+            self.properties = checkpoint.1;
+            self.value_bytes = checkpoint.2;
+            self.collection_entries = checkpoint.3;
+            self.retained_regexp = checkpoint.4;
+            self.retained_binary = checkpoint.5;
+        }
+        rebuilt
     }
 
     pub(crate) fn history_graph_event_state(&mut self, graph: &Arc<StateGraph>, host: &mut dyn Host) -> Result<Value, String> {

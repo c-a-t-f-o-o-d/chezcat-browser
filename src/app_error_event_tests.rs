@@ -136,6 +136,49 @@ queueMicrotask(function(){trace='initial;';});
 }
 
 #[test]
+fn window_structured_clone_rebuilds_supported_graph_and_refuses_transfer() {
+    let body = r#"<!doctype html><html><body><script>
+function refuses(operation,name){
+    try{operation();}catch(error){if(error.name===name)return;throw error;}
+    throw 'missing refusal '+name;
+}
+var buffer=new ArrayBuffer(4), view=new Uint8Array(buffer), seen='';
+view[0]=42;
+var entry={value:5}, graph={left:entry,right:entry,view:view,buffer:buffer,array:[,entry]};
+graph.self=graph;
+graph.map=new Map();
+graph.map.set(entry,graph);
+Object.defineProperty(graph,'observable',{enumerable:true,get:function(){seen+='capture;';return entry;}});
+var output=structuredClone(graph,{get transfer(){seen+='transfer;';return [];}});
+if(seen!=='transfer;capture;'||output===graph||output.self!==output||output.left===entry||
+   output.left!==output.right||output.observable!==output.left||output.map.get(output.left)!==output||
+   0 in output.array||output.array[1]!==output.left||output.view.buffer!==output.buffer||
+   output.buffer===buffer||output.view[0]!==42)throw 'graph identity or option order';
+output.view[0]=7;
+if(view[0]!==42||structuredClone(undefined)!==undefined||!Object.is(structuredClone(-0),-0))
+    throw 'primitive or backing not copied';
+if(window.structuredClone!==structuredClone||structuredClone.length!==1)
+    throw 'Window operation identity';
+var frame=document.createElement('iframe');
+frame.hidden=true;
+document.body.appendChild(frame);
+var child=frame.contentWindow;
+var foreign=child.Function('return {value:37};')();
+var local=structuredClone(foreign);
+if(Object.getPrototypeOf(local)!==Object.prototype||local.value!==37)throw 'wrong destination realm';
+refuses(function(){structuredClone();},'TypeError');
+refuses(function(){structuredClone(4,false);},'TypeError');
+refuses(function(){structuredClone.call({},4);},'TypeError');
+refuses(function(){structuredClone({uncloneable:function(){}});},'DataCloneError');
+refuses(function(){structuredClone(document.body);},'DataCloneError');
+refuses(function(){structuredClone(buffer,{transfer:[buffer]});},'NotSupportedError');
+if(buffer.byteLength!==4||structuredClone({value:11}).value!==11)throw 'refusal damaged later clone';
+document.title='Window structured clone completed';
+</script></body></html>"#;
+    assert_window_event_report(body, "Window structured clone completed");
+}
+
+#[test]
 fn legacy_event_handler_skips_detached_child_realm_during_native_and_nested_dispatch() {
     let body = r#"<!doctype html><html><head><title>Legacy handler fixture</title></head><body>
 <button id=run type=button>Detach legacy handler</button><script>
