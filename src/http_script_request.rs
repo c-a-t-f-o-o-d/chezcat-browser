@@ -377,7 +377,7 @@ impl Pool<'_> {
         // response publication. Its socket closes after the final headers.
         let (message, _) = self.exchange(
             target, &options, &wire, BodyLimits::uniform(0), deadline, false,
-            events, "script-cors-preflight", false, None, None, None, true,
+            events, "script-cors-preflight", false, None, None, None, true, None,
         )?;
         cors.check_response(&message.headers)?;
         if !(200..=299).contains(&message.status) {
@@ -413,7 +413,7 @@ impl Pool<'_> {
         policy: &crate::csp::PolicySet,
         guard: &ResourceFilter<'_>,
     ) -> Result<Response, String> {
-        self.fetch_script_request_with_headers(url, request, limit, origin, credentials, policy, guard, false, None)
+        self.fetch_script_request_with_headers(url, request, limit, origin, credentials, policy, guard, false, None, None)
     }
 
     pub(crate) fn fetch_script_request_with_headers(
@@ -427,6 +427,7 @@ impl Pool<'_> {
         guard: &ResourceFilter<'_>,
         force_preflight: bool,
         mut on_headers: Option<&mut dyn FnMut(Response)>,
+        body_sent: Option<&mut dyn FnMut()>,
     ) -> Result<Response, String> {
         // Admission validates even fields not needed by the selected CORS path.
         request.wire_headers()?;
@@ -468,6 +469,7 @@ impl Pool<'_> {
             config,
             force_preflight,
             headers: observe.then_some(&mut publish as &mut dyn FnMut(Response)),
+            body_sent,
         };
         let mut response = fetch_in_pool(
             self,

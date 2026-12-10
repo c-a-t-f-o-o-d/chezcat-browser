@@ -114,7 +114,9 @@ request path with cancellation, origin/CSP and credential checks. A foreign
 request with unsafe methods or headers, or an upload listener, first sends
 credential-free OPTIONS for the current destination. Its matching grants are
 required before actual request bytes are sent. Preflight grants are checked
-again as needed after redirects and are currently uncached. XHR can deliver
+again as needed after redirects and are currently uncached. Native upload
+completion is queued when the transport finishes sending the request body.
+Redirect replays do not duplicate the upload events. XHR can deliver
 filtered final headers while the body is still arriving. Body completion uses a
 bounded buffer for text, ArrayBuffer, JSON and inert HTML Document responses.
 Typed values are created lazily from the response bytes and retain their object
