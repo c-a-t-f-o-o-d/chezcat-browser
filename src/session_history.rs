@@ -80,8 +80,31 @@ pub struct StateGraph {
 
 #[derive(Debug)]
 pub(crate) struct StateNode {
-    pub(crate) array_length: Option<usize>,
+    pub(crate) kind: StateNodeKind,
     pub(crate) properties: Vec<(StateKey, StateValue)>,
+}
+
+#[derive(Debug)]
+pub(crate) enum StateNodeKind {
+    Ordinary,
+    Array(usize),
+    Date(f64),
+    BooleanObject(bool),
+    NumberObject(f64),
+    BigIntObject(std::sync::Arc<str>),
+    StringObject(String),
+    StringUnitsObject(Vec<u16>),
+}
+
+impl StateNodeKind {
+    pub(crate) fn payload_bytes(&self) -> usize {
+        match self {
+            Self::BigIntObject(text) => text.len(),
+            Self::StringObject(text) => text.capacity(),
+            Self::StringUnitsObject(units) => units.capacity().saturating_mul(size_of::<u16>()),
+            _ => 0,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -108,7 +131,7 @@ impl StateGraph {
             .saturating_add(2 * size_of::<usize>())
             .saturating_add(nodes.capacity().saturating_mul(size_of::<StateNode>()));
         for node in &nodes {
-            bytes = bytes.saturating_add(
+            bytes = bytes.saturating_add(node.kind.payload_bytes()).saturating_add(
                 node.properties.capacity().saturating_mul(size_of::<(StateKey, StateValue)>()),
             );
             for (key, value) in &node.properties {

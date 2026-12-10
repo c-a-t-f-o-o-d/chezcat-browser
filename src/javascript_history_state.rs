@@ -1,6 +1,6 @@
 //! The ordinary-object and array branch of History storage serialization.
 use super::*;
-use crate::session_history::{StateGraph, StateKey, StateNode, StateValue};
+use crate::session_history::{StateGraph, StateKey, StateNode, StateNodeKind, StateValue};
 use std::{collections::HashMap, mem::size_of, sync::{Arc, Weak}};
 
 pub(super) struct CachedGraph {
@@ -124,18 +124,26 @@ impl Runtime {
         }
         let object = self.object(id)?;
         if object.proxy.is_some() || object.arguments.is_some() || object.window_named_properties
-            || object.date.is_some() || object.url.is_some() || object.headers.is_some()
+            || object.url.is_some() || object.headers.is_some()
             || object.response.is_some() || object.rect.is_some() || object.dom_exception.is_some()
-            || object.primitive.is_some() || object.promise.is_some() || object.binary.is_some()
+            || object.promise.is_some() || object.binary.is_some()
             || object.collection.is_some() || object.iterator.is_some() || object.generator.is_some()
             || object.text.is_some() || object.error_data || object.regexp.is_some()
         {
             return Err(self.history_clone_error()?);
         }
-        let array_length = object.length;
-        encoder.charge(size_of::<StateNode>())?;
+        let kind = self.history_node_kind(id)?;
+        let payload = kind.payload_bytes();
+        encoder.charge(size_of::<StateNode>().saturating_add(payload))?;
+        self.charge_history_graph_scratch(payload)?;
         self.push_transient_value(&Value::Object(id))?;
-        let keys = self.own_string_keys(id, true)?;
+        // Date and primitive wrappers are serialized by their internal slot.
+        // Their own properties, including getters, are outside that payload.
+        let keys = if matches!(kind, StateNodeKind::Ordinary | StateNodeKind::Array(_)) {
+            self.own_string_keys(id, true)?
+        } else {
+            Vec::new()
+        };
         let key_slots = keys.capacity().saturating_mul(size_of::<StringKey>());
         let key_bytes = keys.iter().fold(key_slots, |total, key| total.saturating_add(key.capacity_bytes()));
         self.charge_history_graph_scratch(key_bytes)?;
@@ -151,10 +159,28 @@ impl Runtime {
                 .saturating_add((encoder.frames.capacity() - previous_frames).saturating_mul(size_of::<SerializeFrame>())),
         )?;
         let slot = encoder.nodes.len();
-        encoder.nodes.push(StateNode { array_length, properties: Vec::new() });
+        encoder.nodes.push(StateNode { kind, properties: Vec::new() });
         encoder.seen.insert(id, slot);
         encoder.frames.push(SerializeFrame { object: id, slot, keys: keys.into_iter(), key_slots });
         Ok(slot)
+    }
+
+    fn history_node_kind(&mut self, id: usize) -> Result<StateNodeKind, Fault> {
+        let object = self.object(id)?;
+        if let Some(time) = object.date {
+            return Ok(StateNodeKind::Date(time));
+        }
+        if object.primitive.is_some() {
+            return match self.wrapped_primitive(&Value::Object(id))? {
+                Some(Value::Bool(value)) => Ok(StateNodeKind::BooleanObject(value)),
+                Some(Value::Number(value)) => Ok(StateNodeKind::NumberObject(value)),
+                Some(Value::BigInt(value)) => Ok(StateNodeKind::BigIntObject(value)),
+                Some(Value::String(value)) => Ok(StateNodeKind::StringObject(value)),
+                Some(Value::StringUnits(value)) => Ok(StateNodeKind::StringUnitsObject(value)),
+                _ => Err(self.history_clone_error()?),
+            };
+        }
+        Ok(object.length.map_or(StateNodeKind::Ordinary, StateNodeKind::Array))
     }
 
     pub(super) fn serialize_history_graph(
@@ -253,7 +279,20 @@ impl Runtime {
         let mut objects = Vec::new();
         objects.try_reserve_exact(graph.nodes.len()).map_err(|_| Fault::new("Could not reserve history reconstruction identities."))?;
         for node in &graph.nodes {
-            objects.push(self.new_object(node.array_length)?);
+            let value = match &node.kind {
+                StateNodeKind::Ordinary => Value::Object(self.new_object(None)?),
+                StateNodeKind::Array(length) => Value::Object(self.new_object(Some(*length))?),
+                StateNodeKind::Date(time) => self.date_object(*time)?,
+                StateNodeKind::BooleanObject(value) => self.box_primitive(Value::Bool(*value))?,
+                StateNodeKind::NumberObject(value) => self.box_primitive(Value::Number(*value))?,
+                StateNodeKind::BigIntObject(value) => self.box_primitive(Value::BigInt(value.clone()))?,
+                StateNodeKind::StringObject(value) => self.box_primitive(Value::String(value.clone()))?,
+                StateNodeKind::StringUnitsObject(value) => self.box_primitive(Value::StringUnits(value.clone()))?,
+            };
+            let Value::Object(id) = value else {
+                return Err(Fault::new("History reconstruction did not produce an object."));
+            };
+            objects.push(id);
         }
         for (slot, node) in graph.nodes.iter().enumerate() {
             let receiver = Value::Object(objects[slot]);
