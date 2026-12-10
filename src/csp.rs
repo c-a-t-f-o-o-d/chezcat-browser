@@ -728,16 +728,18 @@ pub fn nonce(doc: &Document, node: usize) -> Option<&str> {
     doc.attr(node, "nonce")
 }
 
+pub(crate) fn base64_digit(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'-' | b'_')
+}
+
 fn valid_base64(value: &str) -> bool {
     let main = value.trim_end_matches('=');
     !main.is_empty()
         && value.len() - main.len() <= 2
-        && main
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'-' | b'_'))
+        && main.bytes().all(base64_digit)
 }
 
-fn base64(bytes: &[u8]) -> String {
+pub(crate) fn base64(bytes: &[u8]) -> String {
     const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut result = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for group in bytes.chunks(3) {

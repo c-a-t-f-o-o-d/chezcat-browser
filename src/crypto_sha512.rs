@@ -109,21 +109,43 @@ const CONSTANTS: [u64; 80] = [
 ];
 
 pub fn sha384(message: &[u8]) -> [u8; 48] {
-    let full = digest(message, INITIAL_384);
+    sha384_checked(message, &|| Ok(())).expect("uninterrupted SHA-384")
+}
+
+pub(crate) fn sha384_checked(
+    message: &[u8],
+    check: &impl Fn() -> Result<(), String>,
+) -> Result<[u8; 48], String> {
+    let full = digest(message, INITIAL_384, check)?;
     let mut result = [0; 48];
     result.copy_from_slice(&full[..48]);
-    result
+    Ok(result)
 }
 
 pub fn sha512(message: &[u8]) -> [u8; 64] {
-    digest(message, INITIAL_512)
+    sha512_checked(message, &|| Ok(())).expect("uninterrupted SHA-512")
 }
 
-fn digest(message: &[u8], mut state: [u64; 8]) -> [u8; 64] {
+pub(crate) fn sha512_checked(
+    message: &[u8],
+    check: &impl Fn() -> Result<(), String>,
+) -> Result<[u8; 64], String> {
+    digest(message, INITIAL_512, check)
+}
+
+fn digest(
+    message: &[u8],
+    mut state: [u64; 8],
+    check: &impl Fn() -> Result<(), String>,
+) -> Result<[u8; 64], String> {
     let (blocks, tail) = message.as_chunks::<128>();
-    for block in blocks {
-        compress(&mut state, block);
+    for batch in blocks.chunks(512) {
+        check()?;
+        for block in batch {
+            compress(&mut state, block);
+        }
     }
+    check()?;
     let mut final_blocks = [0u8; 256];
     final_blocks[..tail.len()].copy_from_slice(tail);
     final_blocks[tail.len()] = 0x80;
@@ -138,7 +160,7 @@ fn digest(message: &[u8], mut state: [u64; 8]) -> [u8; 64] {
     for (destination, word) in output.as_chunks_mut::<8>().0.iter_mut().zip(state) {
         *destination = word.to_be_bytes();
     }
-    output
+    Ok(output)
 }
 
 fn compress(state: &mut [u64; 8], block: &[u8; 128]) {
