@@ -1204,10 +1204,20 @@ pub trait Host {
     fn fetch_request_environment(&mut self, _owner: u32) -> Result<(String, String), String> {
         Err("Fetch Request URL settings are unavailable in this host.".into())
     }
+    fn admit_fetch(
+        &mut self,
+        _request: crate::script_request_core::FetchStart,
+        _promise: NativePromise,
+    ) -> Result<Option<Value>, NativePromiseFailure> {
+        Err(NativePromiseFailure::Fatal("Network Fetch is unavailable in this host.".into()))
+    }
     fn new_dependent_signal(&mut self,_owner:u32,_signals:&[u32])->Result<u32,String>{
         Err("Dependent AbortSignal creation is not authorized by this host.".into())
     }
     fn abort_dispatch_step(&mut self,_signal:u32,_event:u32){}
+    fn take_aborted_fetch(&mut self, _signal: u32) -> Option<NativePromise> {
+        None
+    }
     fn finish_abort_dispatches(&mut self,_steps:Vec<abort_interface::Dispatch>){}
     fn new_timeout_signal(&mut self,_owner:u32,_milliseconds:u64)->Result<u32,String>{
         Err("AbortSignal timeout scheduling is not authorized by this host.".into())
@@ -12157,6 +12167,9 @@ impl Runtime {
                 return self.date_builtin(*operation, args, this, host);
             }
             Some(Function::Native(Builtin::Request(operation))) => {
+                if matches!(operation, request_api::Op::Fetch) {
+                    return self.window_fetch(args, host);
+                }
                 return self.request_builtin(*operation, this, host);
             }
             Some(Function::Native(Builtin::FetchBodyStream(operation))) => {

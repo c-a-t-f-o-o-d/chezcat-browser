@@ -148,9 +148,35 @@ impl Runtime {
     fn dispatch_abort_events(&mut self,steps:Vec<Dispatch>,host:&mut dyn Host)->Result<(),Fault>{
         let mut result=Ok(());
         for (index,step) in steps.iter().enumerate(){
+            let settled = (|| {
+                while let Some(promise) = host.take_aborted_fetch(step.signal) {
+                    let settlement = host.call(step.signal, REASON, &[]).map_err(Fault::new)
+                        .and_then(|reason| self.reject_fetch_with_reason(&promise, reason));
+                    if let Err(error) = settlement {
+                        self.retire_failed_fetch_promise(&promise);
+                        return Err(error);
+                    }
+                }
+                Ok(())
+            })();
+            if let Err(error) = settled {
+                for pending in &steps[index..] {
+                    while let Some(promise) = host.take_aborted_fetch(pending.signal) {
+                        self.retire_failed_fetch_promise(&promise);
+                    }
+                    host.finish_event_dispatch(pending.token.unwrap());
+                }
+                result = Err(error);
+                break;
+            }
             host.abort_dispatch_step(step.signal,step.event);
             if let Err(error)=self.dispatch_native_event(step.token.unwrap(),host){
-                for pending in &steps[index+1..]{host.finish_event_dispatch(pending.token.unwrap());}
+                for pending in &steps[index+1..] {
+                    while let Some(promise) = host.take_aborted_fetch(pending.signal) {
+                        self.retire_failed_fetch_promise(&promise);
+                    }
+                    host.finish_event_dispatch(pending.token.unwrap());
+                }
                 result=Err(error);break;
             }
         }

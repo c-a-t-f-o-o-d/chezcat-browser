@@ -134,8 +134,12 @@ resolve URLs against the relevant document, own guarded Headers and follow
 native AbortSignals. Request and Response share buffered Body operations and
 default readable-stream readers. Each branch tracks its own lock and disturbance.
 Reader results use the existing Promise queue, and consuming or canceling the
-last branch releases shared backing bytes. Transport admission and network Fetch
-own delivery separately.
+last branch releases shared backing bytes. Main-window Fetch supports same-origin
+HTTP(S) HEAD requests with explicit referrer suppression. It uses the shared
+script transport and requires each redirect to pass the same-origin and document
+policy checks. The owning document settles a native Promise with an immutable
+response header list and a null body. Abort and document retirement cancel
+pending requests and discard late completion.
 
 Supported inert documents and template contents retain distinct owners and stable
 native identities. Checked clone/import, mutation observation and selected

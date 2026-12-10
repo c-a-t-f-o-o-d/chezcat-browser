@@ -9,7 +9,7 @@ const MAX_INTRINSIC_REALMS: usize = 8;
 pub(super) const BINARY_GLOBALS: &[&str] = &["ArrayBuffer", "DataView", "Int8Array", "Uint8Array", "Uint8ClampedArray",
     "Int16Array", "Uint16Array", "Int32Array", "Uint32Array", "Float16Array", "Float32Array", "Float64Array"];
 pub(super) const RESPONSE_GLOBALS: &[&str] = &["Response"];
-pub(super) const REQUEST_GLOBALS: &[&str] = &["Request"];
+pub(super) const REQUEST_GLOBALS: &[&str] = &["Request", "fetch"];
 pub(super) const HEADERS_GLOBALS: &[&str] = &["Headers"];
 pub(super) const URL_GLOBALS: &[&str] = &["URL", "URLSearchParams"];
 pub(super) const TEXT_GLOBALS: &[&str] = &["TextEncoder", "TextDecoder"];

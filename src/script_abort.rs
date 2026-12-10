@@ -46,6 +46,15 @@ impl Bridge<'_> {
         self.abort_record(signal).is_some_and(|(record,is_signal)|is_signal&&!matches!(record.reason,Value::Undefined))
     }
 
+    pub(super) fn copy_fetch_abort_reason(&mut self, signal: u32) -> Result<Option<Value>, String> {
+        if !self.listener_signal_aborted(signal) {
+            return Ok(None);
+        }
+        let bytes = self.abort_record(signal).unwrap().0.reason.bytes();
+        self.state.copies(bytes)?;
+        retained_storage::copy_value(&self.abort_record(signal).unwrap().0.reason).map(Some)
+    }
+
     pub(super) fn matches_abort_receiver(&self, receiver: u32, method: &str) -> bool {
         let Some((_, interface)) = self.abort_instance(receiver) else {
             return false;

@@ -266,6 +266,47 @@ impl Runtime {
             storage,
         )
     }
+    pub(super) fn prepare_rooted_network_response(
+        &mut self,
+        head: &crate::script_request_core::ResponseHead,
+        body: BufferedBody,
+    ) -> Result<Value, Fault> {
+        self.ensure_global_intrinsics("Headers")?;
+        self.ensure_global_intrinsics("Response")?;
+        let status_text = self.response_copy(&head.status_text)?;
+        let url = head.url.display();
+        let mut fields = Vec::new();
+        fields
+            .try_reserve_exact(head.headers.len())
+            .map_err(|_| Fault::new("Could not reserve network Response headers."))?;
+        for (name, value) in &head.headers {
+            if name.eq_ignore_ascii_case("set-cookie") || name.eq_ignore_ascii_case("set-cookie2") {
+                continue;
+            }
+            fields.push((self.response_copy(name)?, self.response_copy(value)?));
+        }
+        self.prepare_fetch_values(|runtime| {
+            let Value::Object(headers) = runtime.headers_from_converted(fields, Guard::Immutable)?
+            else {
+                unreachable!()
+            };
+            let response = runtime.response_new(
+                Data {
+                    status: head.status,
+                    status_text,
+                    headers,
+                    body,
+                    url,
+                    kind: "basic",
+                    redirected: head.redirected,
+                },
+                0,
+            )?;
+            runtime.push_transient_value(&response)?;
+            Ok(response)
+        })
+    }
+
     pub(super) fn response_construct(
         &mut self,
         args: &[Value],

@@ -3,7 +3,7 @@
 use super::fetch_body::{Backing, BufferedBody, Input};
 use super::fetch_body_stream::Owner;
 use super::function_reachability::Edge;
-use super::headers_api::{self, Guard};
+use super::headers_api::{self, Guard, Pair};
 use super::*;
 use crate::http::script_request::forbidden_fetch_method;
 
@@ -121,9 +121,25 @@ impl Init {
     }
 }
 
+struct RequestParts {
+    owner: u32,
+    fields: Fields,
+    prototype: Option<Ordinary>,
+    source: Option<usize>,
+    inherited_body: bool,
+    inherited_headers: Option<usize>,
+    replacement_body: bool,
+    signal_source: Option<u32>,
+    body_input: Input,
+    header_input: Option<Vec<Pair>>,
+    guard: Guard,
+    init_present: bool,
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum Op {
     Constructor,
+    Fetch,
     Get(&'static str),
     Clone,
     Consume(&'static str),
@@ -131,7 +147,7 @@ pub(super) enum Op {
 
 impl Op {
     pub(super) fn arity(self) -> usize {
-        usize::from(matches!(self, Self::Constructor))
+        usize::from(matches!(self, Self::Constructor | Self::Fetch))
     }
 }
 
@@ -177,6 +193,14 @@ impl Runtime {
             false,
         )?;
         self.constructor_prototype("Request", Value::Object(prototype))?;
+        let fetch = self.native_function(Builtin::Request(Op::Fetch), "fetch")?;
+        self.put_binding(
+            self.global_environment,
+            "fetch".into(),
+            Some(fetch),
+            Declaration::Var,
+            false,
+        )?;
         for name in [
             "method",
             "url",
@@ -467,12 +491,12 @@ impl Runtime {
         Ok(id)
     }
 
-    pub(super) fn request_construct(
+    fn prepare_request_parts(
         &mut self,
         args: &[Value],
         new_target: Option<usize>,
         host: &mut dyn Host,
-    ) -> Result<Value, Fault> {
+    ) -> Result<RequestParts, Fault> {
         let input = args
             .first()
             .ok_or_else(|| type_error("Request requires an input."))?;
@@ -599,9 +623,32 @@ impl Runtime {
             return Err(type_error("Request body is disturbed or locked."));
         }
 
-        let signal_source = init.signal.unwrap_or(inherited_signal);
-        let body_input = init.body.unwrap_or(Input::Null);
-        let header_input = init.headers;
+        Ok(RequestParts {
+            owner,
+            fields,
+            prototype,
+            source,
+            inherited_body,
+            inherited_headers,
+            replacement_body,
+            signal_source: init.signal.unwrap_or(inherited_signal),
+            body_input: init.body.unwrap_or(Input::Null),
+            header_input: init.headers,
+            guard,
+            init_present: init.present,
+        })
+    }
+
+    pub(super) fn request_construct(
+        &mut self,
+        args: &[Value],
+        new_target: Option<usize>,
+        host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
+        let RequestParts {
+            fields, prototype, source, inherited_body, inherited_headers, replacement_body,
+            signal_source, body_input, header_input, guard, init_present, ..
+        } = self.prepare_request_parts(args, new_target, host)?;
         let body_text = match &body_input {
             Input::Text(text) => text.capacity(),
             _ => 0,
@@ -620,7 +667,7 @@ impl Runtime {
         let id = self.request_publish(|runtime| {
             let headers =
                 runtime.headers_hold(field_storage.saturating_add(storage), |runtime| {
-                    if !init.present {
+                    if !init_present {
                         if let Some(id) = inherited_headers {
                             return runtime.headers_clone_native(id);
                         }
@@ -730,6 +777,95 @@ impl Runtime {
         self.fetch_body_consume(body, realm, kind, host)
     }
 
+    fn prepare_native_fetch(
+        &mut self,
+        args: &[Value],
+        host: &mut dyn Host,
+    ) -> Result<crate::script_request_core::FetchStart, Fault> {
+        let RequestParts {
+            owner, fields, inherited_headers, header_input, signal_source, guard, init_present, ..
+        } = self.prepare_request_parts(args, None, host)?;
+        if fields.method != "HEAD" {
+            return Err(type_error("This Fetch path currently supports HEAD requests only."));
+        }
+        if !matches!(fields.mode, "same-origin" | "cors")
+            || fields.redirect != "follow"
+            || fields.cache != "default"
+            || fields.keepalive
+            || !matches!(&fields.integrity, Value::String(value) if value.is_empty())
+        {
+            return Err(type_error("The requested Fetch options are unavailable."));
+        }
+        if !fields.referrer.is_empty() && fields.referrer_policy != "no-referrer" {
+            return Err(type_error("This Fetch path requires a no-referrer request."));
+        }
+        let credentials = match fields.credentials {
+            "omit" => crate::http::ScriptCredentials::Omit,
+            "include" => crate::http::ScriptCredentials::Include,
+            _ => crate::http::ScriptCredentials::SameOrigin,
+        };
+        let target = crate::url::parse(&fields.url).map_err(|error| type_error(&error))?.0;
+        let headers = self.headers_hold(fields.storage(), |runtime| {
+            let pairs = match header_input {
+                Some(pairs) => pairs,
+                None => match inherited_headers {
+                    Some(id) => runtime.headers_native_snapshot(id)?.0,
+                    None => Vec::new(),
+                },
+            };
+            if init_present {
+                runtime.headers_hold(headers_api::bytes(&pairs)?, |runtime| {
+                    runtime.guard_converted_headers(pairs, guard, None)
+                })
+            } else {
+                Ok(pairs)
+            }
+        })?;
+        Ok(crate::script_request_core::FetchStart {
+            owner,
+            signal: signal_source,
+            target,
+            outgoing: crate::http::ScriptRequest {
+                method: crate::http::ScriptMethod::Head,
+                headers,
+                body: Vec::new(),
+            },
+            credentials,
+        })
+    }
+
+    pub(super) fn window_fetch(
+        &mut self,
+        args: &[Value],
+        host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
+        let request = match self.prepare_native_fetch(args, host) {
+            Ok(request) => request,
+            Err(error) => return self.rejected_native_operation(error),
+        };
+        let (token, promise) = self.new_unpublished_native_promise()?;
+        let marker = self.transient_marker();
+        let admission = self.push_transient_value(&promise).map(|()| host.admit_fetch(request, token.clone()));
+        let settle = match admission {
+            Err(error) => Err(error),
+            Ok(Ok(Some(reason))) => self.reject_fetch_with_reason(&token, reason),
+            Ok(Ok(None)) => Ok(()),
+            Ok(Err(NativePromiseFailure::Dom(name, message))) => {
+                self.restore_transient_marker(marker);
+                self.discard_unpublished_native_promise(&token);
+                return self.rejected_native_operation(Fault::exception(name, message));
+            }
+            Ok(Err(NativePromiseFailure::Fatal(error))) => Err(Fault::new(error)),
+        };
+        self.restore_transient_marker(marker);
+        if let Err(error) = settle {
+            self.discard_unpublished_native_promise(&token);
+            return Err(error);
+        }
+        self.pin_exported_value(&promise);
+        Ok(promise)
+    }
+
     pub(super) fn request_builtin(
         &mut self,
         operation: Op,
@@ -738,6 +874,7 @@ impl Runtime {
     ) -> Result<Value, Fault> {
         match operation {
             Op::Constructor => Err(type_error("Request requires new.")),
+            Op::Fetch => unreachable!("fetch dispatches with its argument list"),
             Op::Clone => self.request_clone(self.request_id(&this, host)?, host),
             Op::Consume(kind) => {
                 let result = self.request_consume(&this, kind, host);
