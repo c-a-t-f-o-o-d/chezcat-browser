@@ -1479,6 +1479,50 @@ if(history.state.next!==8||history.state===kept)throw 'fresh state after refusal
 }
 
 #[test]
+fn history_state_retains_date_and_boxed_values_without_running_their_properties() {
+    let site = Site::new();
+    let mut app = open(&site, "/history");
+    wait(&mut app, |app| !app.is_loading());
+    let epoch = app.script_epoch;
+    eval(&mut app, r#"
+var date=new Date(123456789), invalid=new Date(NaN), number=Object(-0);
+var bool=Object(false), big=Object(BigInt('9007199254740993')), text=Object('\uD800x');
+var reads=0;
+for(var value of [date,invalid,number,bool,big,text]){
+    Object.defineProperty(value,'getter',{enumerable:true,get:function(){reads++;throw 'unexpected getter';}});
+}
+history.pushState({date:date,again:date,number:number,bool:bool,big:big,text:text,invalid:invalid},'','#values');
+var saved=history.state;
+function checkSlots(state){
+    if(state.date!==state.again||Date.prototype.getTime.call(state.date)!==123456789||
+       !Number.isNaN(Date.prototype.getTime.call(state.invalid))||
+       1/Number.prototype.valueOf.call(state.number)!==-Infinity||
+       Boolean.prototype.valueOf.call(state.bool)!==false||
+       BigInt.prototype.valueOf.call(state.big)!==BigInt('9007199254740993')||
+       String.prototype.valueOf.call(state.text).charCodeAt(0)!==55296||
+       state.text.length!==2||'getter' in state.date||'getter' in state.text||reads!==0)
+        throw 'lost built-in internal slots';
+}
+checkSlots(saved);
+if(saved.date===date||saved.number===number||saved.text===text)throw 'retained author wrappers';
+var refused=false;
+try{history.replaceState({nested:Object(Symbol('refuse'))},'','#invalid');}
+catch(e){refused=e.name==='DataCloneError';}
+if(!refused||history.state!==saved||location.hash!=='#values')throw 'Symbol wrapper accepted';
+date.setTime(1);saved.date.setTime(2);
+history.pushState(new Date(7),'','#next');
+if(Date.prototype.getTime.call(history.state)!==7)throw 'root Date not restored';
+var restored;
+window.addEventListener('popstate',function(event){
+    if(event.isTrusted&&event.state===history.state)restored=event.state;
+});
+"#);
+    app.history_move(-1);
+    eval(&mut app, "checkSlots(restored);if(restored===saved||restored.date===saved.date)throw 'history activation reused old object';");
+    assert_eq!(app.script_epoch, epoch);
+}
+
+#[test]
 fn history_entry_admission_refuses_network_commit_and_late_images_then_recovers(){
     let site=Site::new();let mut app=open(&site,"/start");wait(&mut app,|app|!app.is_loading());
     let location=app.location.clone();let raw=app.raw.clone();let epoch=app.script_epoch;let nodes=app.document.nodes.as_ptr();let bitmap=app.images[&image(&app)].clone();

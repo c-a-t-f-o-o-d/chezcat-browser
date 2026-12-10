@@ -570,7 +570,7 @@ impl Runtime {
         self.date_object(value)
     }
 
-    fn date_object(&mut self, time: f64) -> Result<Value, Fault> {
+    pub(super) fn date_object(&mut self, time: f64) -> Result<Value, Fault> {
         let object = self.new_object(None)?;
         self.objects[object].date = Some(time);
         self.objects[object].prototype = self.date_prototype.map(Ordinary::Object);
