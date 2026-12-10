@@ -115,6 +115,19 @@ impl Worker {
         state.completed.retain(|completion| completion.request.node != node || completion.slot != slot);
     }
 
+    pub(super) fn has_completed_script_image(&self) -> bool {
+        self.state.0.lock().unwrap().completed.iter().any(|result| result.slot == Slot::ScriptImage)
+    }
+
+    fn cancel_environment_images(&self) {
+        let mut state = self.state.0.lock().unwrap();
+        if let Some((_, slot, cancel)) = &state.active {
+            if *slot != Slot::ScriptImage { cancel.store(true, Ordering::Relaxed); }
+        }
+        state.queue.retain(|job| job.slot == Slot::ScriptImage);
+        state.completed.retain(|result| result.slot == Slot::ScriptImage);
+    }
+
     pub(super) fn cancel(&self) {
         let mut state = self.state.0.lock().unwrap();
         if let Some((_, _, cancel)) = &state.active { cancel.store(true, Ordering::Relaxed); }
@@ -204,6 +217,11 @@ impl App {
         if changed { self.update_script_geometry(); self.reflow(); }
     }
 
+    pub(super) fn cancel_provisional_image_requests(&mut self) {
+        if let Some(worker) = &self.dynamic_images { worker.cancel_environment_images(); }
+        self.cancel_responsive_images();
+    }
+
     pub(super) fn process_image_requests(&mut self) -> bool {
         if self.script_jobs_paused() { return false; }
         let Some(page) = &mut self.scripting else { return false; };
@@ -248,9 +266,15 @@ impl App {
         any
     }
 
+    pub(super) fn native_image_result_ready(&self) -> bool {
+        self.native_page_active() && !self.native_page_stopped() && !self.script_jobs_paused()
+            && !self.native_resources_pending()
+            && self.dynamic_images.as_ref().is_some_and(Worker::has_completed_script_image)
+    }
+
     pub(super) fn poll_dynamic_images(&mut self) -> bool {
         if self.native_resources_pending() { return false; }
-        let backgrounds_only = self.script_jobs_paused();
+        let backgrounds_only = self.script_jobs_paused() || self.native_page_stopped();
         let Some(completion) = self.dynamic_images.as_ref().and_then(|worker| worker.poll(backgrounds_only)) else { return false; };
         if completion.epoch != self.script_epoch { return false; }
         if completion.slot == Slot::Background {

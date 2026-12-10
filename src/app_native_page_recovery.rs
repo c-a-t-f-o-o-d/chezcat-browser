@@ -95,8 +95,7 @@ impl App {
                     if *origin == transition.source { *origin = ticket.origin; }
                 }
             } else {
-                self.cancel_classic_script_requests();
-                self.cancel_native_network_requests();
+                self.cancel_script_requests();
             }
             if let Some((owner, batch)) = self.native_page.paused_requests.as_mut() {
                 if *owner == transition.source {
@@ -133,8 +132,7 @@ impl App {
             Err(Refusal::Busy) => return false,
             Err(Refusal::AlreadyRunning) => { self.native_page.stopped = false; }
             Err(reason) => {
-                self.cancel_classic_script_requests();
-                self.cancel_native_network_requests();
+                self.cancel_script_requests();
                 self.error(format!("Could not resume the committed document: {reason:?}"));
             }
         }
@@ -432,6 +430,118 @@ mod tests {
             assert_eq!(app.test_page_read(|document, _, _| document.title.clone()), "owned");
         }).unwrap();
         server.join().unwrap();
+    }
+
+    #[test]
+    fn admitted_native_stylesheet_and_image_wait_for_the_provisional_load() {
+        use crate::http::{FetchMode, Request};
+        use std::io::{BufRead, BufReader, Write};
+        use std::sync::mpsc;
+
+        for stop in [false, true] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let location = crate::navigation::address(
+                &format!("http://{}/page", listener.local_addr().unwrap()), &Location::home(),
+            ).unwrap();
+            let (release, unblocked) = mpsc::channel();
+            let server = std::thread::spawn(move || {
+                unblocked.recv_timeout(Duration::from_secs(5)).unwrap();
+                let expires = Instant::now() + Duration::from_secs(5);
+                for _ in 0..2 {
+                    let mut stream = loop {
+                        match listener.accept() {
+                            Ok((stream, _)) => break stream,
+                            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                                assert!(Instant::now() < expires, "Resource request did not reach the server");
+                                std::thread::sleep(Duration::from_millis(1));
+                            }
+                            Err(error) => panic!("{error}"),
+                        }
+                    };
+                    stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                    let mut headers = BufReader::new(&mut stream);
+                    let mut line = String::new();
+                    assert_ne!(headers.read_line(&mut line).unwrap(), 0);
+                    let (mime, body) = if line.starts_with("GET /owned.css ") {
+                        ("text/css", "body { color: green }")
+                    } else {
+                        assert!(line.starts_with("GET /owned.ppm "));
+                        ("image/x-portable-pixmap", "P3\n1 1\n255\n12 34 56\n")
+                    };
+                    loop {
+                        line.clear();
+                        assert_ne!(headers.read_line(&mut line).unwrap(), 0);
+                        if line == "\r\n" { break; }
+                    }
+                    write!(stream, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: {mime}\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+                }
+            });
+
+            let mut session = Session::adopt(Box::new(App::new()), Limits::default()).map_err(|(_, error)| error).unwrap();
+            let window = session.window_ids().next().unwrap();
+            session.with_active(window, |app| {
+                install_committed_page_at(app, &location);
+                let source = app.native_page_origin().unwrap();
+                let evaluate = app.try_native_page_command(Command::Inspector(source, InspectorCommand::Evaluate(
+                    "var loadedResources=0;function loadedResource(){document.title=String(++loadedResources)};                     var sheet=document.createElement('link');sheet.rel='stylesheet';sheet.onload=loadedResource;                     sheet.href='/owned.css';document.head.appendChild(sheet);                     var picture=document.createElement('img');picture.onload=loadedResource;                     picture.src='/owned.ppm';document.body.appendChild(picture);".into(),
+                ))).map_err(|(reason, _)| reason).unwrap();
+                assert!(matches!(receive(app, evaluate).completion, Completion::Inspector { evaluated: true, available: true }));
+                let collect = app.try_native_page_command(Command::CollectRequests(source)).map_err(|(reason, _)| reason).unwrap();
+                let Completion::Requests(Some(batch), _) = receive(app, collect).completion else { panic!("No browser requests") };
+                app.apply_browser_requests(batch);
+                assert_eq!(app.pending_stylesheets, 1);
+                assert_eq!(app.pending_images.len(), 1);
+
+                let id = app.next_request + 1;
+                app.pending = Some(crate::app::Pending {
+                    id, location: location.clone(), kind: NavigationKind::New, mode: FetchMode::Normal,
+                    request: Request::Get, committed: false, scroll_target: None,
+                });
+                app.cancel_provisional_script_requests();
+                release.send(()).unwrap();
+                let expires = Instant::now() + Duration::from_secs(5);
+                while !app.dynamic_stylesheets.as_ref().unwrap().has_completed()
+                    || !app.dynamic_images.as_ref().unwrap().has_completed_script_image()
+                {
+                    assert!(Instant::now() < expires, "Both owned resource results must finish during provisional loading");
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                assert!(!app.native_stylesheet_result_ready());
+                assert!(!app.native_image_result_ready());
+                assert!(!app.poll_dynamic_stylesheets());
+                assert!(!app.poll_dynamic_images());
+
+                if stop {
+                    app.stop_loading();
+                    assert_eq!(app.pending_stylesheets, 0);
+                    assert!(app.pending_images.is_empty());
+                    assert!(!app.dynamic_stylesheets.as_ref().unwrap().has_completed());
+                    assert!(!app.dynamic_images.as_ref().unwrap().has_completed_script_image());
+                } else {
+                    // Release the provisional load through the ordinary failure path.
+                    app.hold_native_loader_tail(crate::loader::Poll {
+                        download: None, progress: None, document: None, images: None,
+                        completed: Some(crate::loader::Completion { id, result: Err("fixture navigation refused".into()) }),
+                    });
+                    app.poll_load();
+                    assert!(app.pending.is_none());
+                    assert_eq!(app.native_page_origin(), Some(source));
+                    assert!(app.native_stylesheet_result_ready());
+                    assert!(app.native_image_result_ready());
+                }
+            }).unwrap();
+            if !stop {
+                assert!(session.next_deadline().is_some_and(|deadline| deadline <= Instant::now()));
+                session.with_active(window, |app| {
+                    app.test_wait_for_native_page();
+                    assert_eq!(app.test_page_read(|document, _, _| document.title.clone()), "2");
+                    assert_eq!(app.pending_stylesheets, 0);
+                    assert!(app.pending_images.is_empty());
+                }).unwrap();
+            }
+            server.join().unwrap();
+        }
     }
 
     fn serve_xhr() -> (Location, std::thread::JoinHandle<()>) {
