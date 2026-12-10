@@ -373,7 +373,7 @@ impl PageWorkers {
     }
 
     pub(super) fn broadcast_deadline(&self, origin: Origin) -> Option<Instant> {
-        self.0.broadcasts.deadline(BroadcastDocument { tab: origin.tab, epoch: origin.document })
+        self.0.broadcasts.native_deadline(BroadcastDocument { tab: origin.tab, epoch: origin.document })
     }
 
     /// Starts a persistent per-tab history authority on the page thread. A
