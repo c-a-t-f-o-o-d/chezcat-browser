@@ -233,7 +233,7 @@ fn fetch(
         .url
         .as_ref()
         .ok_or("Dynamic stylesheet has no HTTP document origin.")?;
-    crate::http::check_stylesheet_request(origin, url, job.request.same_origin_only)?;
+    crate::http::check_stylesheet_request(origin, url)?;
     let filter = |target: &crate::url::HttpUrl| {
         job.blocking.check(target)?;
         job.request.policy.allows_external_style(
@@ -256,7 +256,7 @@ fn fetch(
         job.request.limits.sheet_bytes,
         origin,
         crate::http::FetchMode::Normal,
-        job.request.same_origin_only,
+        job.request.mode,
         &filter,
     ).map_err(|failure| failure.message)?;
     let response = fetched.response;
@@ -272,7 +272,7 @@ fn fetch(
         return Err("Dynamic external stylesheets require a text/css Content-Type.".into());
     }
     if let Some(metadata) = &job.request.integrity {
-        crate::subresource_integrity::verify(metadata, !fetched.cross_origin, &response.body, &|| {
+        crate::subresource_integrity::verify(metadata, fetched.integrity_eligible, &response.body, &|| {
             if job.cancel.load(Ordering::Relaxed) {
                 Err("Stylesheet loading canceled.".into())
             } else {
@@ -565,10 +565,24 @@ mod tests {
                             "/bad.css" => "<p>This is HTML, not CSS</p>".to_owned(),
                             "/redirect.css" => {
                                 status="302 Found";
-                                headers=format!("Location: http://localhost:{}/forbidden.css\r\n", address.port());
+                                headers=format!("Location: http://localhost:{}/cors-missing.css\r\n", address.port());
                                 String::new()
                             }
-                            "/forbidden.css" => { mime="text/css"; "#target{width:999px}".to_owned() }
+                            "/forbidden.css" | "/cors-missing.css" => { mime="text/css"; "#target{width:999px}".to_owned() }
+                            "/dynamic-cors" => format!(r#"<title>Waiting</title><div id=target>Content</div><script>
+var link = document.createElement('link');
+link.rel = 'stylesheet';
+link.crossOrigin = 'anonymous';
+link.href = 'http://localhost:{}/cors-integrity.css';
+link.integrity = 'sha256-NKGh9aqGEh3ZdvwAU5Jn/jPokNZI4gEgonRx5Y3AO7c=';
+link.onload = function() {{
+    if (document.getElementById('target').clientWidth !== 153) throw 'CORS stylesheet geometry';
+    document.title = 'CORS stylesheet verified';
+}};
+link.onerror = function() {{ document.title = 'CORS stylesheet refused'; }};
+document.head.appendChild(link);
+</script>"#, address.port()),
+                            "/cors-integrity.css" => { mime="text/css"; headers="Access-Control-Allow-Origin: *\r\n".into(); "#target{display:block;width:153px}".into() }
                             "/fresh" => "<title>Fresh document</title><p>Fresh</p>".to_owned(),
                             "/held-document" => {
                                 let _=held.1.wait_timeout_while(held.0.lock().unwrap(),Duration::from_secs(8),|open|!*open).unwrap();
@@ -608,7 +622,7 @@ document.head.appendChild(link);
 </script>"#.to_owned(),
                             "/blocked" | "/cross" | "/mime" | "/redirect" | "/integrity" => {
                                 let href = match path.as_str() {
-                                    "/cross" => format!("http://localhost:{}/forbidden.css", address.port()),
+                                    "/cross" => format!("http://localhost:{}/cors-missing.css", address.port()),
                                     "/mime" => "/bad.css".to_owned(),
                                     "/redirect" => "/redirect.css".to_owned(),
                                     "/integrity" => "/integrity-style.css".to_owned(),
@@ -883,6 +897,16 @@ document.head.appendChild(sheet);
                 .iter()
                 .any(|path| path == "/forbidden.css"));
         }
+    }
+
+    #[test]
+    fn dynamic_stylesheet_integrity_admits_an_explicitly_cors_authorized_response() {
+        let site = Site::new();
+        let mut app = open(&site, "/dynamic-cors");
+        wait(&mut app, |app| !app.is_loading());
+        assert_eq!(app.document.title, "CORS stylesheet verified", "{:?}", app.events);
+        assert_eq!(app.styles.len(), 1);
+        assert_eq!(app.styles.values().next().unwrap(), "#target{display:block;width:153px}");
     }
 
     #[test]

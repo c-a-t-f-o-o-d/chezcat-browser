@@ -1,4 +1,4 @@
-//! Original, narrow CORS state for explicit CORS-mode media GET transfers.
+//! Original CORS state for explicit CORS-mode subresource GET transfers.
 //! HTTP owns TLS, message framing, redirects, cancellation and bounded retries.
 use super::*;
 
@@ -21,9 +21,9 @@ impl<'a> State<'a> {
     pub(super) fn new(config: Config<'a>) -> Result<Self, String> {
         let host=config.origin.host_header();
         let prefix=if config.origin.secure {"https://"}else{"http://"};
-        let size=prefix.len().checked_add(host.len()).ok_or("Media Origin length overflow.")?;
-        if size>MAX_LINE_BYTES {return Err("Media Origin exceeds the HTTP field limit.".into());}
-        let mut serialized=String::new();serialized.try_reserve(size).map_err(|_|"Could not retain the media Origin.")?;
+        let size=prefix.len().checked_add(host.len()).ok_or("CORS Origin length overflow.")?;
+        if size>MAX_LINE_BYTES {return Err("CORS Origin exceeds the HTTP field limit.".into());}
+        let mut serialized=String::new();serialized.try_reserve(size).map_err(|_|"Could not retain the CORS Origin.")?;
         serialized.push_str(prefix);serialized.push_str(&host);
         Ok(Self {origin:config.origin,credentials:config.credentials,omit:config.omit,serialized,cors:false,redirect_tainted:false,
             cookies:crate::cookies::NavigationContext::new(Some(config.origin),None)})
@@ -47,15 +47,15 @@ impl<'a> State<'a> {
     pub(super) fn check_response(&self,headers:&[(String,String)])->Result<(),String> {
         let Some(origin)=self.request_origin() else{return Ok(());};
         let allow=one_header(headers,"access-control-allow-origin")?
-            .ok_or("Media CORS response is missing Access-Control-Allow-Origin.")?;
+            .ok_or("CORS response is missing Access-Control-Allow-Origin.")?;
         if allow=="*" {
-            if self.credentials==Credentials::Include {return Err("Media CORS wildcard origin is invalid with include credentials.".into());}
+            if self.credentials==Credentials::Include {return Err("CORS wildcard origin is invalid with include credentials.".into());}
             return Ok(());
         }
-        if allow!=origin {return Err("Media CORS Access-Control-Allow-Origin does not match the serialized request origin.".into());}
+        if allow!=origin {return Err("CORS Access-Control-Allow-Origin does not match the serialized request origin.".into());}
         if self.credentials==Credentials::Include
             && one_header(headers,"access-control-allow-credentials")?!=Some("true") {
-            return Err("Media CORS include credentials require Access-Control-Allow-Credentials: true.".into());
+            return Err("CORS include credentials require Access-Control-Allow-Credentials: true.".into());
         }
         Ok(())
     }
@@ -63,7 +63,7 @@ impl<'a> State<'a> {
 fn one_header<'a>(headers:&'a[(String,String)],name:&str)->Result<Option<&'a str>,String> {
     let mut matching=headers.iter().filter(|(key,_)|key.eq_ignore_ascii_case(name));
     let value=matching.next().map(|(_,value)|value.as_str());
-    if matching.next().is_some() {return Err("Media CORS response has duplicate access-control fields.".into());}
+    if matching.next().is_some() {return Err("CORS response has duplicate access-control fields.".into());}
     Ok(value)
 }
 

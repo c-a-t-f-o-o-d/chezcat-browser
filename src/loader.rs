@@ -1453,7 +1453,7 @@ fn load_request_progressively(
         "LOAD TIMING: document/parse {} ms; resources {} ms; total {} ms. {} resource attempts; {} reused references ({} earlier failures). Reuse ends with this document load.",
         stats.document_ready.as_millis(), total.saturating_sub(stats.document_ready).as_millis(), total.as_millis(), stats.attempts, stats.reused, stats.reused_failures
     ));
-    events.push("Classic JavaScript uses a bounded subset after document parsing. Session cookies stay in memory with host-only/Domain scope and bundled public-suffix boundaries. No HTTP authentication, referrer header, frames, CSS imports, speculative requests or telemetry. Unmarked HTTP(S) stylesheets may cross origins with CSP, mixed-content, cookie, MIME and response-policy checks; marked stylesheets retain the exact-origin subset. Images, fonts and script navigation retain the document origin. Classic scripts without crossorigin may also include HTTPS sources from HTTPS documents, with CSP and request checks at each redirect and no cross-origin credentials. Crossorigin-marked scripts currently require the document origin at every hop.".to_owned());
+    events.push("Classic JavaScript uses a bounded subset after document parsing. Session cookies stay in memory with host-only/Domain scope and bundled public-suffix boundaries. No HTTP authentication, referrer header, frames, CSS imports, speculative requests or telemetry. Unmarked HTTP(S) stylesheets may cross origins with CSP, mixed-content, cookie, MIME and response-policy checks; marked stylesheets use explicit CORS response checks. Images, fonts and script navigation retain the document origin. Classic scripts without crossorigin may also include HTTPS sources from HTTPS documents, with CSP and request checks at each redirect and no cross-origin credentials. Crossorigin-marked scripts currently require the document origin at every hop.".to_owned());
     Ok(LoadEnd {
         download: false,
         events,
@@ -1542,7 +1542,7 @@ fn load_critical_resources(
     loaded.document.scripting_enabled=loaded.scripting_blocked.is_none();
     let inert = inert_nodes(&loaded.document, loaded.scripting_blocked.is_none());
     let script_inert = inert_nodes(&loaded.document, true);
-    let mut cache = HashMap::<(ResourceKey, bool, Option<String>, &'static str), ResourceOutcome>::new();
+    let mut cache = HashMap::<(ResourceKey, http::StylesheetMode, Option<String>, &'static str), ResourceOutcome>::new();
     let mut style_bases = HashMap::<usize, Location>::new();
     let mut css_usage=css::StylesheetUsage::default();
     let mut script_bytes=loaded.scripts.iter().map(|script|script.source.len()).sum::<usize>();
@@ -1674,7 +1674,9 @@ fn load_critical_resources(
                     return Err(error);
                 }
             };
-            let same_origin_only = loaded.document.attr(node, "crossorigin").is_some();
+            let crossorigin = loaded.document.attr(node, "crossorigin");
+            let same_origin_only = crossorigin.is_some();
+            let stylesheet_mode = http::StylesheetMode::from_attribute(crossorigin);
             let network_classic = kind == "SCRIPT"
                 && item.namespace == html::Namespace::Html
                 && loaded.location.url.is_some()
@@ -1702,7 +1704,7 @@ fn load_critical_resources(
                 pool.check_resource(url).inspect_err(&mut record_policy_refusal)?;
                 if kind == "CSS" {
                     let origin = loaded.location.url.as_ref().ok_or("Local pages do not automatically fetch network resources. Follow a web link explicitly first.")?;
-                    http::check_stylesheet_request(origin, url, same_origin_only)?;
+                    http::check_stylesheet_request(origin, url)?;
                 }
             }
             let css_environment = stylesheet_encoding::environment(&loaded.document, node);
@@ -1711,7 +1713,7 @@ fn load_critical_resources(
             let key = (kind == "CSS" && integrity.is_none())
                 .then(|| ResourceKey::new(kind, &resolved))
                 .flatten()
-                .map(|key| (key, same_origin_only, csp::nonce(&loaded.document, node).map(str::to_owned), css_environment.name()));
+                .map(|key| (key, stylesheet_mode, csp::nonce(&loaded.document, node).map(str::to_owned), css_environment.name()));
             if let Some(outcome) = key.as_ref().and_then(|key| cache.get(key)).cloned() {
                 // A cached redirect chain belongs to this element's complete
                 // authorization, not just its URL or a previous owner's nonce.
@@ -1719,7 +1721,7 @@ fn load_critical_resources(
                     for target in hops {
                         check_cancel(cancel)?;
                         let origin = loaded.location.url.as_ref().ok_or("Cached network stylesheet has no document origin.")?;
-                        http::check_stylesheet_request(origin, target, same_origin_only)?;
+                        http::check_stylesheet_request(origin, target)?;
                         pool.check_resource(target)?;
                         loaded.csp.allows_external_style(node, csp::nonce(&loaded.document, node), &Location {
                             url: Some(target.clone()), path: None, root: None, fragment: None,
@@ -1764,7 +1766,7 @@ fn load_critical_resources(
                 if kind == "SCRIPT" {
                     http::check_classic_script_origin(origin, url).inspect_err(&mut record_policy_refusal)?;
                 } else {
-                    http::check_stylesheet_request(origin, url, same_origin_only)?;
+                    http::check_stylesheet_request(origin, url)?;
                 }
                 let remaining = stats.remaining_bytes();
                 if remaining == 0 {
@@ -1803,7 +1805,7 @@ fn load_critical_resources(
                         origin, mode, same_origin_only, &guard)?;
                     (fetched.response, Some(fetched.muted_errors), !fetched.muted_errors)
                 } else {
-                    let fetched = match pool.fetch_stylesheet(url, limit.min(remaining), origin, mode, same_origin_only, &guard) {
+                    let fetched = match pool.fetch_stylesheet(url, limit.min(remaining), origin, mode, stylesheet_mode, &guard) {
                         Ok(fetched) => {
                             stats.network_bytes = stats.network_bytes.saturating_add(fetched.received_bytes);
                             fetched
@@ -1816,7 +1818,7 @@ fn load_critical_resources(
                         }
                     };
                     stylesheet_hops = fetched.hops;
-                    (fetched.response, None, !fetched.cross_origin)
+                    (fetched.response, None, fetched.integrity_eligible)
                 };
                 if kind == "SCRIPT" { stats.network_bytes += response.body.len(); }
                 let final_location = Location {
@@ -3685,6 +3687,8 @@ mod tests {
                         "/font-blocked" => { extra="Content-Security-Policy: default-src 'self'; font-src 'none'\r\n".into(); "<link rel=stylesheet href=/font-redirect.css><p style='font-family:Page'>AV</p>".into() },
                         "/font-redirect.css" => { status=302; extra="Location: /assets/font.css\r\n".into(); String::new() },
                         "/assets/font.css" => { mime="text/css"; format!("@font-face{{font-family:Page;src:url(page-font.ttf) format(truetype)}}@font-face{{font-family:Other;src:url(http://localhost:{port}/must-not-fetch.ttf)}}") },
+                        "/stylesheet-cors-modes" => format!("<link id=anonymous rel=stylesheet crossorigin href='http://localhost:{port}/shared-cors.css'><link id=include rel=stylesheet crossorigin=use-credentials href='http://localhost:{port}/shared-cors.css'>"),
+                        "/shared-cors.css" => { mime="text/css"; extra="Access-Control-Allow-Origin: *\r\n".into(); "#target{display:block;width:153px}".into() },
                         "/stylesheet-integrity-page" => "<link id=plain rel=stylesheet href=/shared-integrity.css><link id=bad rel=stylesheet href=/shared-integrity.css integrity=sha256-wrong><link id=verified rel=stylesheet href=/shared-integrity.css integrity=sha256-nKaPGM82p6/kuikFzn96JE8H4kt1VAaQoNZP9qq0q/I=><link id=opaque rel=stylesheet href=/integrity-origin-exit.css integrity=sha256-nKaPGM82p6/kuikFzn96JE8H4kt1VAaQoNZP9qq0q/I=>".into(),
                         "/shared-integrity.css" => { mime="text/css"; "#target{width:137px}".into() },
                         "/integrity-origin-exit.css" => { status=302; extra=format!("Location: http://localhost:{port}/integrity-origin-return.css\r\n"); String::new() },
@@ -3893,6 +3897,19 @@ throw new Error('hidden detail');
         assert!(loaded.events.iter().any(|event|event.contains("Content-Type")),"{:?}",loaded.events);
         assert!(loaded.events.iter().any(|event|event.contains("Cross-Origin-Resource-Policy")),"{:?}",loaded.events);
         assert!(loaded.events.iter().any(|event|event.contains("Page resource download budget is full")),"{:?}",loaded.events);
+    }
+
+    #[test]
+    fn stylesheet_cors_cache_keeps_anonymous_and_credentialed_authorizations_separate() {
+        let site = Site::new();
+        let loaded = site.load("/stylesheet-cors-modes", http::FetchMode::FullReload, true);
+        let node = |id| (0..loaded.document.nodes.len())
+            .find(|&node| loaded.document.attr(node, "id") == Some(id)).unwrap();
+        assert_eq!(loaded.styles[&node("anonymous")], "#target{display:block;width:153px}");
+        assert!(!loaded.styles.contains_key(&node("include")));
+        assert!(loaded.events.iter().any(|event| event.contains("CORS wildcard")));
+        let requests = site.requests.lock().unwrap();
+        assert_eq!(requests.iter().filter(|request| request.starts_with("GET /shared-cors.css ")).count(), 2);
     }
 
     #[test]
