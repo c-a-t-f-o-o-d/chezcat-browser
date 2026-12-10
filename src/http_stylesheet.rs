@@ -1,7 +1,24 @@
 //! Original, narrow stylesheet GET policy over the existing HTTP transport.
 //! Ordinary unmarked LINK requests use no-CORS/include, not classic-script
-//! credential omission. Explicit CORS mode remains exact-origin in this slice.
+//! credential omission. Explicit mode uses the original CORS redirect and credentials state.
 use super::*;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum StylesheetMode {
+    NoCors,
+    Anonymous,
+    UseCredentials,
+}
+
+impl StylesheetMode {
+    pub(crate) fn from_attribute(value: Option<&str>) -> Self {
+        match value {
+            None => Self::NoCors,
+            Some(value) if value.eq_ignore_ascii_case("use-credentials") => Self::UseCredentials,
+            Some(_) => Self::Anonymous,
+        }
+    }
+}
 
 #[derive(Debug)]
 pub(crate) struct StylesheetResponse {
@@ -9,7 +26,10 @@ pub(crate) struct StylesheetResponse {
     /// Actual initial and redirected destinations, in order, for cache policy replay.
     pub hops: Vec<HttpUrl>,
     /// Sticky even when a later redirect returns to the document origin.
+    #[cfg(test)]
     pub cross_origin: bool,
+    /// True for basic and explicitly CORS-authorized complete responses.
+    pub integrity_eligible: bool,
     /// Complete decoded body bytes observed, including any later rejected response.
     pub received_bytes: usize,
 }
@@ -30,20 +50,16 @@ impl std::fmt::Display for StylesheetFailure {
 pub(crate) fn check_request(
     origin: &HttpUrl,
     target: &HttpUrl,
-    same_origin_only: bool,
 ) -> Result<(), String> {
     if origin.secure && !target.secure {
         return Err("HTTPS stylesheets cannot use an unencrypted HTTP source.".into());
-    }
-    if same_origin_only && !origin.same_origin(target) {
-        return Err("Cross-origin CORS-mode stylesheets are not implemented; only same-origin stylesheet URLs are supported.".into());
     }
     Ok(())
 }
 
 pub(super) struct State<'a> {
     origin: &'a HttpUrl,
-    same_origin_only: bool,
+    cors: Option<media_cors::State<'a>>,
     cookies: crate::cookies::NavigationContext<'a>,
     hops: Vec<HttpUrl>,
     cross_origin: bool,
@@ -52,14 +68,25 @@ pub(super) struct State<'a> {
 }
 
 impl<'a> State<'a> {
-    pub(super) fn new(origin: &'a HttpUrl, same_origin_only: bool, limit: usize) -> Self {
-        Self { origin, same_origin_only,
+    pub(super) fn new(origin: &'a HttpUrl, mode: StylesheetMode, limit: usize) -> Result<Self, String> {
+        let credentials = match mode {
+            StylesheetMode::NoCors => None,
+            StylesheetMode::Anonymous => Some(MediaCredentials::SameOrigin),
+            StylesheetMode::UseCredentials => Some(MediaCredentials::Include),
+        };
+        let cors = credentials.map(|credentials| {
+            media_cors::State::new(media_cors::Config { origin, credentials, omit: false })
+        }).transpose()?;
+        Ok(Self { origin, cors,
             cookies: crate::cookies::NavigationContext::new(Some(origin), None),
-            hops: Vec::new(), cross_origin: false, limit, received_bytes: 0 }
+            hops: Vec::new(), cross_origin: false, limit, received_bytes: 0 })
     }
 
     pub(super) fn prepare(&mut self, target: &HttpUrl) -> Result<(), String> {
-        check_request(self.origin, target, self.same_origin_only)?;
+        check_request(self.origin, target)?;
+        if let Some(cors) = &mut self.cors {
+            cors.prepare(target)?;
+        }
         if self.hops.len() > MAX_REDIRECTS {
             return Err("Stylesheet redirect provenance exceeds the HTTP hop limit.".into());
         }
@@ -89,16 +116,31 @@ impl<'a> State<'a> {
         StylesheetFailure { message, received_bytes: self.received_bytes }
     }
 
+    pub(super) fn request_origin(&self) -> Option<&str> {
+        self.cors.as_ref().and_then(media_cors::State::request_origin)
+    }
+
+    pub(super) fn credentials_allowed(&self) -> bool {
+        self.cors.as_ref().is_none_or(media_cors::State::credentials_allowed)
+    }
+
     pub(super) fn same_site(&self, target: &HttpUrl) -> bool {
-        self.cookies.is_same_site(target)
+        self.cors.as_ref().map_or_else(|| self.cookies.is_same_site(target), |cors| cors.same_site(target))
     }
 
     pub(super) fn redirect(&mut self, from: &HttpUrl, to: &HttpUrl) {
-        self.cookies.redirect(from, to);
+        if let Some(cors) = &mut self.cors {
+            cors.redirect(from, to);
+        } else {
+            self.cookies.redirect(from, to);
+        }
     }
 
     /// Run after eligible Set-Cookie effects, before another redirected request.
     pub(super) fn check_response(&self, target: &HttpUrl, headers: &[(String, String)]) -> Result<(), String> {
+        if let Some(cors) = &self.cors {
+            return cors.check_response(headers);
+        }
         if self.origin.same_origin(target) { return Ok(()); }
         let mut values = headers.iter().filter(|(name, _)| name.eq_ignore_ascii_case("cross-origin-resource-policy"));
         let Some((_, value)) = values.next() else { return Ok(()); };
@@ -140,7 +182,10 @@ impl<'a> State<'a> {
             return Err(self.failure(failure_with_activity(error, &response.events)));
         }
         Ok(StylesheetResponse { response, hops: self.hops,
-            cross_origin: self.cross_origin, received_bytes: self.received_bytes })
+            #[cfg(test)]
+            cross_origin: self.cross_origin,
+            integrity_eligible: !self.cross_origin || self.cors.is_some(),
+            received_bytes: self.received_bytes })
     }
 }
 

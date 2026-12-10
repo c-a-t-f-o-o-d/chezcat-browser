@@ -199,7 +199,7 @@ if(document.getElementById('absolute').href!=='https://other.test/read-only.css'
     let first=page.state.stylesheets.pending.front().unwrap().clone();
     assert_eq!(first.target.display(),"https://base.test/first.css");
     assert!(first.error.is_none());
-    assert!(!first.same_origin_only);
+    assert_eq!(first.mode, crate::http::StylesheetMode::NoCors);
     let out=page.console_eval(&mut doc,&mut forms,"relative.setAttribute('href','/second.css');");
     assert_eq!(out.errors,0,"{}",page.report());
     assert!(first.cancel.load(std::sync::atomic::Ordering::Acquire));

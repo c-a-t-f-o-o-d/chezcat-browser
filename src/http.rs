@@ -43,7 +43,7 @@ pub(crate) use media_cors::Credentials as MediaCredentials;
 
 #[path = "http_stylesheet.rs"]
 mod stylesheet;
-pub(crate) use stylesheet::{check_request as check_stylesheet_request, StylesheetFailure, StylesheetResponse};
+pub(crate) use stylesheet::{check_request as check_stylesheet_request, StylesheetFailure, StylesheetMode, StylesheetResponse};
 
 #[path = "http_script_request.rs"]
 pub(crate) mod script_request;
@@ -380,7 +380,9 @@ fn fetch_in_pool(
                 return Err("Cross-origin script navigation or redirect was blocked.".into());
             }
             let mut request = request(&current, &outgoing, mode)?;
-            if let Some(origin) = media.as_ref().and_then(media_cors::State::request_origin) {
+            let resource_origin = media.as_ref().and_then(media_cors::State::request_origin)
+                .or_else(|| stylesheet.as_deref().and_then(stylesheet::State::request_origin));
+            if let Some(origin) = resource_origin {
                 append_request_field(&mut request, "Origin", origin)?;
             }
             else if let Request::Script {origin,request:script}= &outgoing {
@@ -407,8 +409,11 @@ fn fetch_in_pool(
                         crate::cookies::same_site(origin, &current)
                     })
             };
-            if let Some(cookies) = pool.cookies.as_ref().filter(|_| media.as_ref()
-                .map_or(resource_credentials, media_cors::State::credentials_allowed)) {
+            let resource_credentials_allowed = media.as_ref().map_or_else(
+                || stylesheet.as_deref().map_or(resource_credentials, stylesheet::State::credentials_allowed),
+                media_cors::State::credentials_allowed,
+            );
+            if let Some(cookies) = pool.cookies.as_ref().filter(|_| resource_credentials_allowed) {
                 let value = cookies.request_header(
                     &current,
                     cookie_same_site,
@@ -465,12 +470,12 @@ fn fetch_in_pool(
                 .map(|(_, value)| value);
             let mut accepted = 0;
             let mut declined = 0;
-            let can_store_cookies = stylesheet.is_some() || media.as_ref().map_or_else(|| document
-                || resource_credentials
-                    && same_origin
-                        .or(classic_origin)
-                        .is_some_and(|origin| current.same_origin(origin)),
-                media_cors::State::credentials_allowed);
+            let can_store_cookies = if stylesheet.is_some() || media.is_some() {
+                resource_credentials_allowed
+            } else {
+                document || resource_credentials
+                    && same_origin.or(classic_origin).is_some_and(|origin| current.same_origin(origin))
+            };
             for value in cookie_headers {
                 if can_store_cookies
                     && pool
@@ -489,8 +494,7 @@ fn fetch_in_pool(
                 events.push(format!("Set-Cookie headers: {accepted} processed by the bounded session store; {declined} declined. Cookie values are omitted from this report."));
             }
             // Eligible cookie effects are processed before the CORS verdict.
-            // A denied response never becomes usable media, but is not rolled
-            // back into an invented transaction over the cookie store.
+            // CORS may deny response use after eligible cookie effects.
             if let Some(media) = &media { media.check_response(&message.headers)?; }
             if let Some(stylesheet) = stylesheet.as_deref() {
                 stylesheet.check_response(&current, &message.headers)?;
@@ -955,15 +959,15 @@ impl<'a> Pool<'a> {
         )
     }
 
-    /// Ordinary stylesheet GET: include credentials with real SameSite context.
-    /// Marked CORS requests retain exact-origin support in this finite slice.
+    /// Stylesheet GET with original include/same-origin credentials and per-hop policy.
     /// The per-element guard and Pool filter run before DNS on every hop.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn fetch_stylesheet(
         &self, url: &HttpUrl, limit: usize, origin: &HttpUrl,
-        mode: FetchMode, same_origin_only: bool, guard: &ResourceFilter<'_>,
+        mode: FetchMode, request_mode: StylesheetMode, guard: &ResourceFilter<'_>,
     ) -> Result<StylesheetResponse, StylesheetFailure> {
-        let mut stylesheet = stylesheet::State::new(origin, same_origin_only, limit);
+        let mut stylesheet = stylesheet::State::new(origin, request_mode, limit)
+            .map_err(|message| StylesheetFailure { message, received_bytes: 0 })?;
         let response = fetch_in_pool(self, url, &Request::Get, BodyLimits::uniform(limit), None, mode,
             true, "CSS", false, None, Some(guard),
             Some(ResourceFetch::Stylesheet(&mut stylesheet)))

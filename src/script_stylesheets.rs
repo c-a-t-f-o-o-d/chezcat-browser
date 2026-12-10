@@ -24,7 +24,7 @@ pub struct StylesheetRequest {
     pub node: usize,
     pub generation: u64,
     /// Immutable request mode and source lifetime, shared with the HTTP worker.
-    pub same_origin_only: bool,
+    pub(crate) mode: crate::http::StylesheetMode,
     pub cancel: Arc<AtomicBool>,
     pub target: crate::navigation::Location,
     pub origin: crate::navigation::Location,
@@ -509,7 +509,7 @@ impl Bridge<'_> {
             .as_ref()
             .map(|location| location.source.clone())
             .unwrap_or_else(crate::navigation::Location::home);
-        let same_origin_only = key.crossorigin.is_some();
+        let mode = crate::http::StylesheetMode::from_attribute(key.crossorigin.as_deref());
         let prepare = (|| {
             let target = crate::navigation::resolve(
                 &key.href,
@@ -521,7 +521,7 @@ impl Bridge<'_> {
                 .ok_or("Dynamic stylesheets currently require HTTP or HTTPS URLs.")?;
             let origin_url = origin.url.as_ref()
                 .ok_or("Local pages do not automatically fetch network stylesheets.")?;
-            crate::http::check_stylesheet_request(origin_url, url, same_origin_only)?;
+            crate::http::check_stylesheet_request(origin_url, url)?;
             self.state
                 .dynamic
                 .policy
@@ -562,7 +562,7 @@ impl Bridge<'_> {
             limits: self.doc.stylesheet_limits,
             node,
             generation,
-            same_origin_only,
+            mode,
             cancel,
             target,
             origin,
@@ -780,14 +780,20 @@ mod source_lifetime_tests {
     }
     #[test]
     fn stylesheet_source_mutations_retire_exact_request_and_snapshot_crossorigin_mode() {
-        for (mutation,marked) in [("sheet.href='/two.css';",false),("sheet.nonce='fresh';",false),("sheet.crossOrigin='anonymous';",true)] {
+        use crate::http::StylesheetMode::{Anonymous, NoCors, UseCredentials};
+        for (mutation, mode) in [
+            ("sheet.href='/two.css';", NoCors),
+            ("sheet.nonce='fresh';", NoCors),
+            ("sheet.crossOrigin='anonymous';", Anonymous),
+            ("sheet.crossOrigin='use-credentials';", UseCredentials),
+        ] {
             let (mut doc,mut forms,mut page)=start();
-            let old=page.take_dynamic_stylesheets().pop_front().unwrap();assert!(!old.same_origin_only);
+            let old=page.take_dynamic_stylesheets().pop_front().unwrap();assert_eq!(old.mode, NoCors);
             eval(&mut doc,&mut forms,&mut page,mutation);
             let next=page.take_dynamic_stylesheets().pop_front().unwrap();
             assert!(old.cancel.load(Ordering::Acquire));assert!(!next.cancel.load(Ordering::Acquire));
             assert!(!page.owns_dynamic_stylesheet(&old));assert!(page.owns_dynamic_stylesheet(&next));
-            assert_eq!(next.same_origin_only,marked);assert!(!old.same_origin_only,"prepared request mode changed");
+            assert_eq!(next.mode, mode);assert_eq!(old.mode, NoCors, "prepared request mode changed");
             assert_eq!(page.state.stylesheets.in_flight,2);
             let mut styles=HashMap::new();
             let stale=page.complete_dynamic_stylesheet(&mut doc,&mut forms,&mut styles,&old,Ok("#target{width:999px}".into()));
