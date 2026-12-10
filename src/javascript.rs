@@ -1227,6 +1227,10 @@ pub trait Host {
     }
     fn entangled_message_port(&self, _wrapper: u32) -> Option<u32> { None }
     fn message_port_delivery_owner(&self, _wrapper: u32) -> Option<u32> { None }
+    fn broadcast_message_allowance(&self, _channel: u32) -> Option<usize> { None }
+    fn queue_broadcast_message(&mut self, _channel: u32, _data: MessageSnapshot<'_>) -> Result<(), String> {
+        Err("BroadcastChannel is unavailable.".into())
+    }
     fn transfer_message_port(&mut self, _wrapper: u32, _window_destination: Option<u32>) -> Result<Option<u32>, String> {
         Err("MessagePort transfer is not authorized by this host.".into())
     }
@@ -6197,6 +6201,29 @@ impl Runtime {
             Value::Host(_) | Value::Function(_) | Value::Symbol(_) => Err(self.history_clone_error()?),
             value => Ok(MessageSnapshot::Primitive(value)),
         }
+    }
+
+    fn broadcast_post_message(&mut self, channel: u32, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
+        use message_channel_interface::BROADCAST_POST;
+
+        let caller = self.native_access_caller.unwrap_or_else(|| self.browser_global.map(|(window, _)| window));
+        host.native_operation_caller(caller);
+        if let Err((kind, message)) = host.validate_call(channel, BROADCAST_POST, args) {
+            return Err(if kind == "InvalidStateError" {
+                Fault::thrown(self.native_dom_exception(kind, &message)?)
+            } else {
+                Fault::exception(kind, message)
+            });
+        }
+        let Some(allowance) = host.broadcast_message_allowance(channel) else {
+            return Ok(Value::Undefined);
+        };
+        let data = args.first().ok_or_else(|| Fault::exception("TypeError", "postMessage requires a message."))?;
+        let snapshot = self.message_snapshot(data, host, |_| Ok(allowance))?;
+        host.native_operation_caller(caller);
+        self.validate_native_access(channel, host)?;
+        host.queue_broadcast_message(channel, snapshot).map_err(Fault::new)?;
+        Ok(Value::Undefined)
     }
 
     fn port_post_message(&mut self, port: u32, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
@@ -11264,6 +11291,9 @@ impl Runtime {
         self.validate_native_access(object, host)?;
         if method == message_channel_interface::POST {
             return self.port_post_message(object, args, host);
+        }
+        if method == message_channel_interface::BROADCAST_POST {
+            return self.broadcast_post_message(object, args, host);
         }
         if parent_node_interface::operation(method){return self.parent_node_variadic_call(object,method,args,host);}
         if child_node_interface::operation(method){return self.child_node_variadic_call(object,method,args,host);}

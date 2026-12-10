@@ -204,8 +204,9 @@ impl Runtime {
         use super::message_channel_interface::*;
         let marker = self.inhibit_transient_collection();
         let result = (|| {
-            for name in [CHANNEL, PORT, EVENT] {
-                let allocation = self.allocate_host_function_with_length(window, name, usize::from(name == EVENT)).map_err(Fault::new)?;
+            for name in [CHANNEL, PORT, EVENT, BROADCAST] {
+                let length = usize::from(matches!(name, EVENT | BROADCAST));
+                let allocation = self.allocate_host_function_with_length(window, name, length).map_err(Fault::new)?;
                 let prototype = self.new_object(None)?;
                 let constructor = Value::Function(allocation.id);
                 let properties = self.function_properties[allocation.id];
@@ -217,7 +218,7 @@ impl Runtime {
                     self.define_readonly_node_getter(prototype, window, "port1", PORT1)?;
                     self.define_readonly_node_getter(prototype, window, "port2", PORT2)?;
                 } else {
-                    let parent_name = if name == PORT { "EventTarget" } else { "Event" };
+                    let parent_name = if name == EVENT { "Event" } else { "EventTarget" };
                     let parent = self.native_constructor_prototypes[&(window, parent_name)];
                     let parent_constructor = self.get_property(parent, "constructor")?;
                     self.objects[properties].prototype = Ordinary::from_value(&parent_constructor);
@@ -228,6 +229,12 @@ impl Runtime {
                         self.define_canvas_operation(prototype, window, "close", CLOSE, 0)?;
                         self.define_host_attribute(prototype, window, "onmessage", MESSAGE, Some(SET_MESSAGE))?;
                         self.define_host_attribute(prototype, window, "onmessageerror", MESSAGE_ERROR, Some(SET_MESSAGE_ERROR))?;
+                    } else if name == BROADCAST {
+                        self.define_readonly_node_getter(prototype, window, "name", BROADCAST_NAME)?;
+                        self.define_canvas_operation(prototype, window, "postMessage", BROADCAST_POST, 1)?;
+                        self.define_canvas_operation(prototype, window, "close", BROADCAST_CLOSE, 0)?;
+                        self.define_host_attribute(prototype, window, "onmessage", BROADCAST_MESSAGE, Some(BROADCAST_SET_MESSAGE))?;
+                        self.define_host_attribute(prototype, window, "onmessageerror", BROADCAST_ERROR, Some(BROADCAST_SET_ERROR))?;
                     } else {
                         for (property, operation) in [("data", DATA), ("origin", ORIGIN), ("source", SOURCE), ("lastEventId", LAST_ID), ("ports", PORTS)] {
                             self.define_readonly_node_getter(prototype, window, property, operation)?;

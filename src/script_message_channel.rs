@@ -1,4 +1,4 @@
-//! Same-document MessagePort and Window tasks in the document event loop.
+//! Window, MessagePort and BroadcastChannel tasks in the document event loop.
 //! https://html.spec.whatwg.org/multipage/web-messaging.html#channel-messaging
 use super::*;
 use crate::javascript::MessageSnapshot;
@@ -12,6 +12,7 @@ const ARENA: u32 = PORT_BASE - CHANNEL_BASE;
 #[derive(Default)]
 pub(super) struct State {
     channels: Vec<Channel>,
+    broadcasts: Vec<Broadcast>,
     // Original wrappers occupy the low end of the arena. Replacement wrappers
     // grow down from the high end. Both share the original arena allowance.
     replacement_wrappers: Vec<ReplacementWrapper>,
@@ -27,6 +28,12 @@ pub(super) struct State {
 struct Channel {
     owner: u32,
     ports: [Port; 2],
+}
+
+struct Broadcast {
+    owner: u32,
+    name: DomString,
+    closed: bool,
 }
 
 #[derive(Default)]
@@ -62,6 +69,7 @@ impl Endpoint {
 enum MessageTarget {
     Window { window: u32, document: u32 },
     Port(Endpoint),
+    Broadcast(usize),
 }
 
 struct Message {
@@ -70,7 +78,7 @@ struct Message {
     queued: Instant,
     data: MessageData,
     ports: Vec<u32>,
-    window: Option<Box<[WindowMessage; 1]>>,
+    origin: Option<Box<[MessageOrigin; 1]>>,
     // Owned payload only; inline records are paid by deque capacity.
     bytes: usize,
 }
@@ -81,8 +89,8 @@ enum MessageData {
     Graph(std::sync::Arc<crate::session_history::StateGraph>),
 }
 
-struct WindowMessage {
-    source: u32,
+struct MessageOrigin {
+    source: Option<u32>,
     source_origin: String,
     target_accepts_source: bool,
 }
@@ -95,6 +103,19 @@ impl State {
     #[cfg(test)]
     pub(super) fn registry_storage(&self)->(usize,usize,usize) {
         (self.channels.len(),self.channels.capacity(),size_of::<Channel>())
+    }
+
+    pub(super) fn broadcast_count(&self) -> usize {
+        self.broadcasts.len()
+    }
+
+    fn broadcast_handle(index: usize) -> u32 {
+        PORT_BASE - 1 - index as u32
+    }
+
+    fn broadcast_index(&self, handle: u32) -> Option<usize> {
+        let index = (PORT_BASE - 1).checked_sub(handle)? as usize;
+        (index < self.broadcasts.len()).then_some(index)
     }
 
     fn channel_index(&self, channel: u32) -> Option<usize> {
@@ -143,6 +164,7 @@ impl State {
     fn message_ready(&self, target: MessageTarget) -> bool {
         match target {
             MessageTarget::Window { .. } => true,
+            MessageTarget::Broadcast(index) => !self.broadcasts[index].closed,
             MessageTarget::Port(endpoint) => {
                 let port = self.port(endpoint);
                 port.started && !port.detached
@@ -154,6 +176,7 @@ impl State {
         match target {
             MessageTarget::Window { window, .. } => window,
             MessageTarget::Port(endpoint) => self.current_wrapper(endpoint),
+            MessageTarget::Broadcast(index) => Self::broadcast_handle(index),
         }
     }
 
@@ -232,9 +255,9 @@ impl Page {
         let mut ports_observed = false;
         let result = (|| {
             let mut bridge = Bridge { doc, forms, state: &mut self.state };
-            let sender = if let Some([window]) = message.window.as_deref() {
-                if !bridge.window_message_matches(message.target, window)? { return Ok(()); }
-                Some((window.source_origin.as_str(), window.source))
+            let sender = if let Some([origin]) = message.origin.as_deref() {
+                if !bridge.message_origin_matches(message.target, origin)? { return Ok(()); }
+                Some((origin.source_origin.as_str(), origin.source))
             } else { None };
             let data = match &message.data {
                 MessageData::Primitive(value) => crate::javascript::QueuedMessageData::Primitive(value),
@@ -245,6 +268,7 @@ impl Page {
             let owner = match message.target {
                 MessageTarget::Window { window, .. } => window,
                 MessageTarget::Port(endpoint) => bridge.state.message_channels.endpoint_owner(endpoint),
+                MessageTarget::Broadcast(index) => bridge.state.message_channels.broadcasts[index].owner,
             };
             if !bridge.message_owner_active(owner) { return Ok(()); }
             let begin = |bridge: &mut Bridge<'_>, event, value: &Value, ports| {
@@ -260,7 +284,11 @@ impl Page {
                 )
             }
         })();
-        let label = if message.window.is_some() { "Window message" } else { "MessagePort message" };
+        let label = match message.target {
+            MessageTarget::Window { .. } => "Window message",
+            MessageTarget::Port(_) => "MessagePort message",
+            MessageTarget::Broadcast(_) => "BroadcastChannel message",
+        };
         let payload=message.bytes;
         if !ports_observed && !message.ports.is_empty() {
             Bridge { doc, forms, state: &mut self.state }.discard_message_ports(&message.ports);
@@ -288,7 +316,13 @@ impl Bridge<'_> {
         channels.wrapper_binding(object).map(|binding| binding.owner)
     }
 
+    pub(super) fn broadcast_owner(&self, object: u32) -> Option<u32> {
+        let channels = &self.state.message_channels;
+        channels.broadcast_index(object).map(|index| channels.broadcasts[index].owner)
+    }
+
     pub(super) fn message_instance(&self, object: u32) -> Option<(u32, &'static str)> {
+        if let Some(owner) = self.broadcast_owner(object) { return Some((owner, BROADCAST)); }
         if let Some(owner) = self.message_port_owner(object) { return Some((owner, PORT)); }
         let channels = &self.state.message_channels;
         channels.channel_index(object).map(|index| (channels.channels[index].owner, CHANNEL))
@@ -300,13 +334,16 @@ impl Bridge<'_> {
             "onmessageerror" => "messageerror",
             _ => return None,
         };
-        (object == WINDOW || self.frame_context(object).is_some() || self.message_port_owner(object).is_some()).then_some(event)
+        (object == WINDOW || self.frame_context(object).is_some() || self.message_port_owner(object).is_some()
+            || self.broadcast_owner(object).is_some()).then_some(event)
     }
 
     pub(super) fn matches_message_receiver(&self, object: u32, method: &str) -> bool {
         match method {
             PORT1 | PORT2 => self.message_instance(object).is_some_and(|(_, interface)| interface == CHANNEL),
             POST | START | CLOSE | MESSAGE | SET_MESSAGE | MESSAGE_ERROR | SET_MESSAGE_ERROR => self.message_port_owner(object).is_some(),
+            BROADCAST_NAME | BROADCAST_POST | BROADCAST_CLOSE | BROADCAST_MESSAGE
+            | BROADCAST_SET_MESSAGE | BROADCAST_ERROR | BROADCAST_SET_ERROR => self.broadcast_owner(object).is_some(),
             DATA | ORIGIN | SOURCE | LAST_ID | PORTS | INIT => self.message_event_receiver(object),
             _ => false,
         }
@@ -315,6 +352,9 @@ impl Bridge<'_> {
     pub(super) fn validate_message_call(&self, object: u32, method: &str, args: &[Value])
         -> Result<(), (&'static str, String)>
     {
+        if method == BROADCAST && self.message_owner_active(object) {
+            return if args.is_empty() { Err(("TypeError", "BroadcastChannel requires a name.".into())) } else { Ok(()) };
+        }
         if matches!(method, CHANNEL | EVENT) && (object == WINDOW || self.frame_context(object).is_some()) {
             return Ok(());
         }
@@ -326,8 +366,15 @@ impl Bridge<'_> {
         {
             return Err(("InvalidStateError", "MessagePort owner document has retired.".into()));
         }
-        if method == POST && args.is_empty() {
+        if matches!(method, POST | BROADCAST_POST) && args.is_empty() {
             return Err(("TypeError", "postMessage requires a message.".into()));
+        }
+        if method == BROADCAST_POST {
+            let channels = &self.state.message_channels;
+            let channel = &channels.broadcasts[channels.broadcast_index(object).unwrap()];
+            if self.message_owner_active(channel.owner) && channel.closed {
+                return Err(("InvalidStateError", "BroadcastChannel is closed.".into()));
+            }
         }
         Ok(())
     }
@@ -348,6 +395,32 @@ impl Bridge<'_> {
         self.state.work(1)?;
         match method {
             CHANNEL => self.create_message_channel(object),
+            BROADCAST => self.create_broadcast_channel(object, &args[0]),
+            BROADCAST_NAME => {
+                let index = self.state.message_channels.broadcast_index(object).unwrap();
+                let name = &self.state.message_channels.broadcasts[index].name;
+                self.state.copies(name.logical_bytes())?;
+                Self::dom_string_copy(&self.state.message_channels.broadcasts[index].name)
+            }
+            BROADCAST_POST => Err("BroadcastChannel posting requires runtime serialization.".into()),
+            BROADCAST_CLOSE => {
+                let index = self.state.message_channels.broadcast_index(object).unwrap();
+                if !self.state.message_channels.broadcasts[index].closed {
+                    self.state.message_channels.broadcasts[index].closed = true;
+                    self.retire_blank_window_message_tasks();
+                }
+                Ok(Value::Undefined)
+            }
+            BROADCAST_MESSAGE | BROADCAST_ERROR => {
+                let name = if method == BROADCAST_MESSAGE { "onmessage" } else { "onmessageerror" };
+                Ok(self.handler(object, name)?.unwrap_or(Value::Null))
+            }
+            BROADCAST_SET_MESSAGE | BROADCAST_SET_ERROR => {
+                let name = if method == BROADCAST_SET_MESSAGE { "onmessage" } else { "onmessageerror" };
+                let value = args.first().filter(|value| matches!(value, Value::Function(_))).cloned().unwrap_or(Value::Null);
+                self.set_handler(object, name, value)?;
+                Ok(Value::Undefined)
+            }
             EVENT | INIT => self.apply_message_event_init(object, method == INIT, args),
             PORT1 | PORT2 => {
                 let index = self.state.message_channels.channel_index(object).unwrap();
@@ -390,13 +463,106 @@ impl Bridge<'_> {
         }
     }
 
+    fn create_broadcast_channel(&mut self, owner: u32, name: &Value) -> Result<Value, String> {
+        let channels = &self.state.message_channels;
+        if self.event_target_count_refused(1) || channels.channels.len() + channels.broadcasts.len() >= ARENA as usize {
+            return Err("BroadcastChannel target limit reached.".into());
+        }
+        let name = self.dom_text(name)?;
+        let available = self.state.retained_limit.saturating_sub(self.state.retained)
+            .checked_sub(name.capacity()).ok_or("BroadcastChannel name exceeds retained allowance.")?;
+        let records = &self.state.message_channels.broadcasts;
+        let (replacement, added) = retained_storage::grow(records, 1, available)?;
+        if let Some(mut broadcasts) = replacement {
+            self.state.copies(self.state.message_channels.broadcasts.len() * size_of::<Broadcast>())?;
+            broadcasts.append(&mut self.state.message_channels.broadcasts);
+            self.state.message_channels.broadcasts = broadcasts;
+        }
+        self.state.retained += added + name.capacity();
+        let records = &mut self.state.message_channels.broadcasts;
+        let handle = State::broadcast_handle(records.len());
+        records.push(Broadcast { owner, name, closed: false });
+        Ok(Value::Host(handle))
+    }
+
+    pub(super) fn broadcast_message_allowance(&self, handle: u32) -> Option<usize> {
+        let owner = self.broadcast_owner(handle)?;
+        self.message_owner_active(owner).then(|| self.state.retained_limit.saturating_sub(self.state.retained))
+    }
+
+    pub(super) fn post_broadcast_message(&mut self, handle: u32, data: MessageSnapshot<'_>) -> Result<(), String> {
+        let channels = &self.state.message_channels;
+        let Some(source) = channels.broadcast_index(handle) else {
+            return Err("BroadcastChannel posting requires a genuine receiver.".into());
+        };
+        let owner = channels.broadcasts[source].owner;
+        if self.window_message_endpoint(owner).is_none() {
+            return Ok(());
+        }
+        // The registry belongs to this top-level scripting state. Within it,
+        // require the same committed origin and exact channel name.
+        let first = channels.queue.len();
+        let ready = channels.ready;
+        let count = channels.broadcasts.len();
+        let result = (|| {
+            for destination in 0..count {
+                self.state.work(1)?;
+                if source == destination || !self.broadcast_destination_matches(source, destination)? {
+                    continue;
+                }
+                let (_, _, origin) = self.window_message_endpoint(owner).unwrap();
+                let budget = self.state.retained_limit.saturating_sub(self.state.retained);
+                if size_of::<MessageOrigin>().saturating_add(origin.len()) > budget {
+                    return Err("BroadcastChannel origin exceeds retained allowance.".into());
+                }
+                let origin = Self::message_origin_record(origin, None, true)?;
+                let snapshot = match &data {
+                    MessageSnapshot::Primitive(value) => MessageSnapshot::Primitive(value),
+                    MessageSnapshot::Graph(graph) => MessageSnapshot::Graph(graph.clone()),
+                    MessageSnapshot::Port(_) => return Err("BroadcastChannel does not transfer native handles.".into()),
+                };
+                self.enqueue_message(MessageTarget::Broadcast(destination), snapshot, Some(origin), &mut Vec::new())?;
+            }
+            Ok(())
+        })();
+        if result.is_err() {
+            let channels = &mut self.state.message_channels;
+            while channels.queue.len() > first {
+                self.state.retained -= channels.queue.pop_back().unwrap().bytes;
+            }
+            channels.ready = ready;
+        }
+        result
+    }
+
+    fn broadcast_destination_matches(&mut self, source: usize, destination: usize) -> Result<bool, String> {
+        let channels = &self.state.message_channels;
+        let sender = &channels.broadcasts[source];
+        let receiver = &channels.broadcasts[destination];
+        if receiver.closed {
+            return Ok(false);
+        }
+        let origins = [sender.owner, receiver.owner].into_iter()
+            .filter_map(|owner| self.window_message_endpoint(owner).map(|(_, _, origin)| origin.len()))
+            .sum::<usize>();
+        let names = sender.name.logical_bytes().saturating_add(receiver.name.logical_bytes());
+        self.state.work(names.saturating_add(origins))?;
+        let channels = &self.state.message_channels;
+        let sender = &channels.broadcasts[source];
+        let receiver = &channels.broadcasts[destination];
+        Ok(sender.name == receiver.name && self.window_message_endpoint(sender.owner).zip(self.window_message_endpoint(receiver.owner))
+            .is_some_and(|((_, source_url, _), (_, target_url, _))| source_url.same_origin(target_url)))
+    }
+
     fn create_message_channel(&mut self, owner: u32) -> Result<Value, String> {
         if !self.message_owner_active(owner) {
             return Err("MessageChannel requires an active scripting document.".into());
         }
         let channels = &self.state.message_channels;
         let count = channels.port_count();
-        if self.event_target_count_refused(2) || count > ARENA as usize - 2 {
+        if self.event_target_count_refused(2) || count > ARENA as usize - 2
+            || channels.channels.len() + channels.broadcasts.len() >= ARENA as usize
+        {
             return Err("MessagePort target limit reached.".into());
         }
         let available=self.state.retained_limit.saturating_sub(self.state.retained);
@@ -610,6 +776,10 @@ impl Bridge<'_> {
                         channels.port(endpoint).detached || owner_retired(channels.endpoint_owner(endpoint))
                     }
                     MessageTarget::Window { window, .. } => owner_retired(window),
+                    MessageTarget::Broadcast(index) => {
+                        let channel = &channels.broadcasts[index];
+                        channel.closed || owner_retired(channel.owner)
+                    }
                 };
                 if detached {
                     self.state.retained -= message.bytes;
@@ -649,7 +819,7 @@ impl Bridge<'_> {
         let (_, _, origin) = self.window_message_endpoint(source)
             .ok_or("Window postMessage requires an active committed sender.")?;
         Ok(self.state.retained_limit.saturating_sub(self.state.retained)
-            .saturating_sub(size_of::<WindowMessage>() + origin.len()))
+            .saturating_sub(size_of::<MessageOrigin>() + origin.len()))
     }
 
     pub(super) fn post_window_message(
@@ -672,7 +842,7 @@ impl Bridge<'_> {
         let origin_bytes = origin.len();
         let work = origin_bytes + explicit_origin.map_or(0, |url| url.host.len());
         self.state.work(work)?;
-        let minimum = size_of::<WindowMessage>() + origin_bytes;
+        let minimum = size_of::<MessageOrigin>() + origin_bytes;
         if minimum > self.state.retained_limit.saturating_sub(self.state.retained) {
             return Err("Window message metadata exceeds retained allowance.".into());
         }
@@ -683,21 +853,27 @@ impl Bridge<'_> {
         if !source_url.same_origin(target_url) {
             return Err("Window messaging requires an admitted same-origin destination.".into());
         }
-        let mut record = Vec::new();
-        record.try_reserve_exact(1).map_err(|_| "Could not reserve Window message metadata.")?;
-        record.push(WindowMessage {
-            source,
-            source_origin: script_clone_node::copy_text(source_origin)?,
-            target_accepts_source: explicit_origin.is_none_or(|origin| origin.same_origin(target_url)),
-        });
-        let window = record.into_boxed_slice().try_into()
-            .map_err(|_| "Window message metadata has an invalid length.")?;
+        let origin = Self::message_origin_record(source_origin, Some(source),
+            explicit_origin.is_none_or(|origin| origin.same_origin(target_url)))?;
         let target = MessageTarget::Window { window: destination, document };
-        self.enqueue_message(target, data, Some(window), ports)
+        self.enqueue_message(target, data, Some(origin), ports)
+    }
+
+    fn message_origin_record(origin: &str, source: Option<u32>, target_accepts_source: bool)
+        -> Result<Box<[MessageOrigin; 1]>, String>
+    {
+        let mut record = Vec::new();
+        record.try_reserve_exact(1).map_err(|_| "Could not reserve message origin metadata.")?;
+        record.push(MessageOrigin {
+            source,
+            source_origin: script_clone_node::copy_text(origin)?,
+            target_accepts_source,
+        });
+        record.into_boxed_slice().try_into().map_err(|_| "Message origin metadata has an invalid length.".into())
     }
 
     fn enqueue_message(
-        &mut self, target: MessageTarget, data: MessageSnapshot<'_>, window: Option<Box<[WindowMessage; 1]>>,
+        &mut self, target: MessageTarget, data: MessageSnapshot<'_>, origin: Option<Box<[MessageOrigin; 1]>>,
         ports: &mut Vec<u32>,
     ) -> Result<(), String> {
         #[cfg(test)]
@@ -711,7 +887,7 @@ impl Bridge<'_> {
             MessageSnapshot::Port(_) => 0,
             MessageSnapshot::Graph(graph) => graph.payload_bytes(),
         };
-        let metadata = window.as_deref().map_or(0, |[record]| size_of::<WindowMessage>() + record.source_origin.capacity());
+        let metadata = origin.as_deref().map_or(0, |[record]| size_of::<MessageOrigin>() + record.source_origin.capacity());
         let port_bytes = ports.capacity().saturating_mul(size_of::<u32>());
         let budget = self.state.retained_limit.saturating_sub(self.state.retained);
         if payload.saturating_add(metadata).saturating_add(port_bytes) > budget { return Err("Message payload exceeds retained allowance.".into()); }
@@ -745,25 +921,34 @@ impl Bridge<'_> {
         if let Some(mut next)=replacement {next.append(&mut self.state.message_channels.queue);self.state.message_channels.queue=next;}
         let queued=self.state.message_channels.queue.len();
         if self.state.message_channels.ready.is_none()&&self.state.message_channels.message_ready(target){self.state.message_channels.ready=Some(queued);}
-        self.state.message_channels.queue.push_back(Message{target,queued:Instant::now(),data,ports:std::mem::take(ports),window,bytes});
+        self.state.message_channels.queue.push_back(Message{target,queued:Instant::now(),data,ports:std::mem::take(ports),origin,bytes});
         self.state.retained+=bytes+added;
         Ok(())
     }
 
-    fn window_message_matches(&mut self, target: MessageTarget, message: &WindowMessage) -> Result<bool, String> {
-        let MessageTarget::Window { window, document } = target else {
-            return Err("Window message lacks a Window destination.".into());
+    fn message_origin_matches(&mut self, target: MessageTarget, message: &MessageOrigin) -> Result<bool, String> {
+        let (owner, document) = match target {
+            MessageTarget::Window { window, document } => (window, Some(document)),
+            MessageTarget::Broadcast(index) => {
+                let channel = &self.state.message_channels.broadcasts[index];
+                if channel.closed {
+                    return Ok(false);
+                }
+                (channel.owner, None)
+            }
+            MessageTarget::Port(_) => return Err("Unexpected MessagePort origin metadata.".into()),
         };
         self.state.work(message.source_origin.len())?;
-        let Some((current_document, _, current_origin)) = self.window_message_endpoint(window) else {
+        let Some((current_document, _, current_origin)) = self.window_message_endpoint(owner) else {
             return Ok(false);
         };
-        Ok(message.target_accepts_source && document == current_document && message.source_origin == current_origin)
+        Ok(message.target_accepts_source && document.is_none_or(|document| document == current_document)
+            && message.source_origin == current_origin)
     }
 
     fn begin_message_delivery(
         &mut self, target: u32, owner: u32, event: &'static str, value: &Value,
-        sender: Option<(&str, u32)>, ports: Option<usize>,
+        sender: Option<(&str, Option<u32>)>, ports: Option<usize>,
     ) -> Result<usize, String> {
         let event = self.construct_message_event(owner, event, value, sender, ports)?;
         let token = match self.begin_synthetic_dispatch(target, &[Value::Host(event)]) {
@@ -798,6 +983,42 @@ mod tests {
     fn evaluate(page: &mut Page, doc: &mut Document, forms: &mut Forms, source: &str) {
         let outcome = page.console_eval(doc, forms, source);
         assert_eq!(outcome.errors, 0, "{}", page.report());
+    }
+
+    #[test]
+    fn broadcast_channel_refunds_partial_fanout_without_discarding_older_tasks() {
+        let (mut doc, mut forms, mut page) = fixture(r#"
+var source=new BroadcastChannel('budget'), first=new BroadcastChannel('budget');
+var second=new BroadcastChannel('budget'), trace='';
+window.onmessage=function(e){trace+=e.data+';';};
+first.onmessage=function(e){trace+='first '+e.data+';';};
+second.onmessage=function(e){trace+='second '+e.data+';';};
+"#);
+        let location = crate::navigation::address("https://sender.test/", &crate::navigation::Location::home()).unwrap();
+        page.set_location(&location);
+        evaluate(&mut page, &mut doc, &mut forms, "postMessage('older','*');");
+        let before = page.state.retained;
+        let deadline = page.next_timer_deadline();
+        page.state.limits.test_entry_arenas = true;
+        page.state.limits.host.timers = 2;
+        let result = {
+            let mut bridge = Bridge { doc: &mut doc, forms: &mut forms, state: &mut page.state };
+            let payload = Value::String("refused".into());
+            bridge.post_broadcast_message(State::broadcast_handle(0), MessageSnapshot::Primitive(&payload))
+        };
+        assert_eq!(result.unwrap_err(), "Queued message limit reached.");
+        assert_eq!(page.state.retained, before);
+        assert_eq!(page.next_timer_deadline(), deadline);
+        assert_eq!(page.state.message_channels.queue.len(), 1);
+        page.state.limits.test_entry_arenas = false;
+        evaluate(&mut page, &mut doc, &mut forms, "source.postMessage('recovered');");
+        assert_eq!(page.state.message_channels.queue.len(), 3);
+        for _ in 0..3 {
+            let outcome = page.poll_message_task(&mut doc, &mut forms, Instant::now()).unwrap();
+            assert_eq!(outcome.errors, 0, "{}", page.report());
+        }
+        evaluate(&mut page, &mut doc, &mut forms,
+            "if(trace!=='older;first recovered;second recovered;')throw trace;");
     }
 
     #[test]

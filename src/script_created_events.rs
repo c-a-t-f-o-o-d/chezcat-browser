@@ -492,7 +492,7 @@ enum UiRecord {
     Error(Vec<ErrorEventData>),
     PromiseRejection(PromiseRejectionData),
     NativeMessage {
-        sender: Option<(String, u32)>,
+        sender: Option<(String, Option<u32>)>,
         ports: Option<usize>,
     },
     Message(Box<[MessageEventFields; 1]>),
@@ -1409,7 +1409,7 @@ impl Bridge<'_> {
     }
 
     pub(super) fn construct_message_event(
-        &mut self, owner: u32, event: &'static str, data: &Value, sender: Option<(&str, u32)>, ports: Option<usize>,
+        &mut self, owner: u32, event: &'static str, data: &Value, sender: Option<(&str, Option<u32>)>, ports: Option<usize>,
     ) -> Result<u32, String> {
         let sender = sender.map(|(origin, source)| {
             self.state.copies(origin.len())?;
@@ -1486,7 +1486,7 @@ impl Bridge<'_> {
                 Ok(MessageEventField::Origin(sender.as_ref().map_or("", |(origin, _)| origin)))
             }
             (UiRecord::NativeMessage { sender, .. }, SOURCE) => {
-                Ok(MessageEventField::Source(sender.as_ref().map(|(_, source)| *source)))
+                Ok(MessageEventField::Source(sender.as_ref().and_then(|(_, source)| *source)))
             }
             (UiRecord::NativeMessage { ports, .. }, PORTS) => Ok(MessageEventField::Ports(*ports)),
             (UiRecord::NativeMessage { .. }, LAST_ID) => Ok(MessageEventField::Origin("")),
