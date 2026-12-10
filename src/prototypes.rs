@@ -189,6 +189,7 @@ impl Runtime {
             Builtin::Url(operation) => operation.arity(),
             Builtin::Headers(operation) => operation.arity(),
             Builtin::Response(operation) => operation.arity(),
+            Builtin::Request(operation) => operation.arity(),
             Builtin::Rect(operation) => operation.arity(),
             Builtin::ImageData(super::image_data_api::Op::Constructor) => 2,
             Builtin::ImageData(_) => 0,

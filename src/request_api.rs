@@ -1,0 +1,778 @@
+//! Native Fetch Request values. Constructing a value never starts network work.
+//! https://fetch.spec.whatwg.org/#request-class
+use super::fetch_body::{Backing, Input};
+use super::function_reachability::Edge;
+use super::headers_api::{self, Guard};
+use super::*;
+use crate::http::script_request::forbidden_fetch_method;
+
+#[derive(Default)]
+pub(super) struct Roots {
+    prototype: Option<usize>,
+}
+
+impl Roots {
+    pub(super) fn reachability_edges(&self, add: &mut impl FnMut(Edge)) {
+        if let Some(id) = self.prototype {
+            add(Edge::Object(id));
+        }
+    }
+}
+
+pub(super) struct Data {
+    fields: Fields,
+    owner: u32,
+    headers: usize,
+    signal: u32,
+    body: Option<Backing>,
+    used: bool,
+}
+
+impl Data {
+    pub(super) fn reachability_edges(&self, add: &mut impl FnMut(Edge)) {
+        add(Edge::Object(self.headers));
+    }
+}
+
+struct Fields {
+    url: String,
+    method: String,
+    referrer: String,
+    referrer_policy: &'static str,
+    mode: &'static str,
+    credentials: &'static str,
+    cache: &'static str,
+    redirect: &'static str,
+    integrity: Value,
+    keepalive: bool,
+}
+
+impl Fields {
+    fn new(url: String) -> Self {
+        Self {
+            url,
+            method: "GET".into(),
+            referrer: "about:client".into(),
+            referrer_policy: "",
+            mode: "cors",
+            credentials: "same-origin",
+            cache: "default",
+            redirect: "follow",
+            integrity: Value::String(String::new()),
+            keepalive: false,
+        }
+    }
+
+    fn storage(&self) -> usize {
+        self.url
+            .capacity()
+            .saturating_add(self.method.capacity())
+            .saturating_add(self.referrer.capacity())
+            .saturating_add(self.integrity.bytes())
+    }
+}
+
+#[derive(Default)]
+struct Init {
+    present: bool,
+    body: Option<Input>,
+    cache: Option<&'static str>,
+    credentials: Option<&'static str>,
+    headers: Option<Vec<headers_api::Pair>>,
+    integrity: Option<Value>,
+    keepalive: Option<bool>,
+    method: Option<String>,
+    mode: Option<&'static str>,
+    redirect: Option<&'static str>,
+    referrer: Option<String>,
+    referrer_policy: Option<&'static str>,
+    signal: Option<Option<u32>>,
+    window_non_null: bool,
+}
+
+impl Init {
+    fn storage(&self) -> Result<usize, Fault> {
+        let mut held = self
+            .headers
+            .as_ref()
+            .map(headers_api::bytes)
+            .transpose()?
+            .unwrap_or(0);
+        for n in [
+            match &self.body {
+                Some(Input::Text(text)) => text.capacity(),
+                _ => 0,
+            },
+            self.integrity.as_ref().map_or(0, Value::bytes),
+            self.method.as_ref().map_or(0, String::capacity),
+            self.referrer.as_ref().map_or(0, String::capacity),
+        ] {
+            held = held
+                .checked_add(n)
+                .ok_or_else(|| Fault::new("Request init storage overflow."))?;
+        }
+        Ok(held)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Op {
+    Constructor,
+    Get(&'static str),
+    Clone,
+    Consume(&'static str),
+}
+
+impl Op {
+    pub(super) fn arity(self) -> usize {
+        usize::from(matches!(self, Self::Constructor))
+    }
+}
+
+const REFERRER_POLICIES: &[&str] = &[
+    "",
+    "no-referrer",
+    "no-referrer-when-downgrade",
+    "same-origin",
+    "origin",
+    "strict-origin",
+    "origin-when-cross-origin",
+    "strict-origin-when-cross-origin",
+    "unsafe-url",
+];
+
+fn type_error(message: &str) -> Fault {
+    Fault::exception("TypeError", message)
+}
+
+fn validate_method(mut method: String) -> Result<String, Fault> {
+    if !crate::http_token::valid(&method) || forbidden_fetch_method(&method) {
+        return Err(type_error("Invalid or forbidden Request method."));
+    }
+    if ["DELETE", "GET", "HEAD", "OPTIONS", "POST", "PUT"]
+        .iter()
+        .any(|standard| method.eq_ignore_ascii_case(standard))
+    {
+        method.make_ascii_uppercase();
+    }
+    Ok(method)
+}
+
+impl Runtime {
+    pub(super) fn initialize_request_api(&mut self) -> Result<(), Fault> {
+        let prototype = self.new_object(None)?;
+        self.request_roots.prototype = Some(prototype);
+        let constructor = self.native_function(Builtin::Request(Op::Constructor), "Request")?;
+        self.put_binding(
+            self.global_environment,
+            "Request".into(),
+            Some(constructor),
+            Declaration::Var,
+            false,
+        )?;
+        self.constructor_prototype("Request", Value::Object(prototype))?;
+        for name in [
+            "method",
+            "url",
+            "headers",
+            "destination",
+            "referrer",
+            "referrerPolicy",
+            "mode",
+            "credentials",
+            "cache",
+            "redirect",
+            "integrity",
+            "keepalive",
+            "isReloadNavigation",
+            "isHistoryNavigation",
+            "signal",
+            "duplex",
+            "body",
+            "bodyUsed",
+        ] {
+            let Value::Function(get) =
+                self.native_function(Builtin::Request(Op::Get(name)), &format!("get {name}"))?
+            else {
+                unreachable!()
+            };
+            self.store_accessor_property(
+                prototype,
+                name.into(),
+                Accessors {
+                    get: Some(get),
+                    set: None,
+                },
+                (true, true),
+            )?;
+        }
+        for name in ["clone", "text", "json", "arrayBuffer", "bytes"] {
+            let op = if name == "clone" {
+                Op::Clone
+            } else {
+                Op::Consume(name)
+            };
+            let function = self.native_function(Builtin::Request(op), name)?;
+            self.store_property(prototype, name.into(), function, Some((true, true, true)))?;
+        }
+        self.store_symbol_property(
+            prototype,
+            self.symbol_to_string_tag.unwrap(),
+            Value::String("Request".into()),
+            Some((false, false, true)),
+        )?;
+        Ok(())
+    }
+
+    fn request_enum(
+        &mut self,
+        value: Value,
+        values: &'static [&'static str],
+        host: &mut dyn Host,
+    ) -> Result<&'static str, Fault> {
+        let text = self.primitive_with_hint(value, true, host)?;
+        self.work(text.bytes())?;
+        let text = text.script_text()?;
+        values
+            .iter()
+            .copied()
+            .find(|&accepted| text == accepted)
+            .ok_or_else(|| type_error("Invalid RequestInit enumeration value."))
+    }
+
+    fn request_read_init(
+        &mut self,
+        value: &Value,
+        host: &mut dyn Host,
+        caller: Option<u32>,
+    ) -> Result<Init, Fault> {
+        let mut init = Init::default();
+        if matches!(value, Value::Null | Value::Undefined) {
+            return Ok(init);
+        }
+        if Ordinary::from_value(value).is_none() && !matches!(value, Value::Host(_)) {
+            return Err(type_error("RequestInit requires a dictionary object."));
+        }
+        // Web IDL gets and converts inherited dictionary members in lexical order.
+        for name in [
+            "body",
+            "cache",
+            "credentials",
+            "duplex",
+            "headers",
+            "integrity",
+            "keepalive",
+            "method",
+            "mode",
+            "priority",
+            "redirect",
+            "referrer",
+            "referrerPolicy",
+            "signal",
+            "window",
+        ] {
+            self.headers_hold(init.storage()?, |runtime| {
+                let receiver = runtime.copy_value(value)?;
+                let value =
+                    runtime.read_reference(&Reference::Property(receiver, name.into()), host)?;
+                if matches!(value, Value::Undefined) {
+                    return Ok(());
+                }
+                init.present = true;
+                match name {
+                    "body" => init.body = Some(runtime.fetch_body_input(value, host)?),
+                    "cache" => {
+                        init.cache = Some(runtime.request_enum(
+                            value,
+                            &[
+                                "default",
+                                "no-store",
+                                "reload",
+                                "no-cache",
+                                "force-cache",
+                                "only-if-cached",
+                            ],
+                            host,
+                        )?)
+                    }
+                    "credentials" => {
+                        init.credentials = Some(runtime.request_enum(
+                            value,
+                            &["omit", "same-origin", "include"],
+                            host,
+                        )?)
+                    }
+                    "duplex" => {
+                        runtime.request_enum(value, &["half"], host)?;
+                    }
+                    "headers" => init.headers = Some(runtime.headers_input(value, host)?),
+                    "integrity" => {
+                        let text = runtime.primitive_with_hint(value, true, host)?;
+                        runtime.work(text.bytes())?;
+                        init.integrity = Some(match text {
+                            text @ (Value::String(_) | Value::StringUnits(_)) => text,
+                            other => Value::String(other.script_text()?),
+                        });
+                    }
+                    "keepalive" => init.keepalive = Some(value.truthy()),
+                    "method" => init.method = Some(runtime.headers_byte_string(value, host)?),
+                    "mode" => {
+                        init.mode = Some(runtime.request_enum(
+                            value,
+                            &["navigate", "same-origin", "no-cors", "cors"],
+                            host,
+                        )?)
+                    }
+                    "priority" => {
+                        runtime.request_enum(value, &["high", "low", "auto"], host)?;
+                    }
+                    "redirect" => {
+                        init.redirect = Some(runtime.request_enum(
+                            value,
+                            &["follow", "error", "manual"],
+                            host,
+                        )?)
+                    }
+                    "referrer" => init.referrer = Some(runtime.fetch_usv(value, host)?),
+                    "referrerPolicy" => {
+                        init.referrer_policy =
+                            Some(runtime.request_enum(value, REFERRER_POLICIES, host)?)
+                    }
+                    "signal" => {
+                        host.native_operation_caller(caller);
+                        init.signal = Some(if matches!(value, Value::Null) {
+                            None
+                        } else {
+                            Some(host.abort_signal_argument(&value).map_err(
+                                |error| match error {
+                                    abort_interface::ArgumentError::TypeError(message) => {
+                                        type_error(&message)
+                                    }
+                                    abort_interface::ArgumentError::Fatal(message) => {
+                                        Fault::new(message)
+                                    }
+                                },
+                            )?)
+                        });
+                    }
+                    "window" => init.window_non_null = !matches!(value, Value::Null),
+                    _ => unreachable!(),
+                }
+                Ok(())
+            })?;
+        }
+        Ok(init)
+    }
+
+    fn request_owner(&self) -> Result<u32, Fault> {
+        self.browser_global
+            .map(|(owner, _)| owner)
+            .ok_or_else(|| Fault::new("Request requires an active browser settings object."))
+    }
+
+    fn request_fields_copy(&mut self, id: usize) -> Result<Fields, Fault> {
+        let data = self.objects[id].request.as_ref().unwrap();
+        let bytes = data.fields.storage();
+        self.work(bytes)?;
+        self.request_room(bytes)?;
+        let fields = &self.objects[id].request.as_ref().unwrap().fields;
+        let mut text = [String::new(), String::new(), String::new()];
+        for (output, value) in text
+            .iter_mut()
+            .zip([&fields.url, &fields.method, &fields.referrer])
+        {
+            output
+                .try_reserve_exact(value.len())
+                .map_err(|_| Fault::new("Could not copy Request field."))?;
+            output.push_str(value);
+        }
+        let [url, method, referrer] = text;
+        Ok(Fields {
+            url,
+            method,
+            referrer,
+            referrer_policy: fields.referrer_policy,
+            mode: fields.mode,
+            credentials: fields.credentials,
+            cache: fields.cache,
+            redirect: fields.redirect,
+            integrity: fields.integrity.clone(),
+            keepalive: fields.keepalive,
+        })
+    }
+
+    fn request_room(&self, storage: usize) -> Result<usize, Fault> {
+        self.value_bytes
+            .checked_add(storage)
+            .filter(|n| *n <= self.limits.heap.retained_values)
+            .ok_or_else(|| Fault::new("Request retained storage allowance exhausted."))
+    }
+
+    fn request_publish(
+        &mut self,
+        publish: impl FnOnce(&mut Self) -> Result<usize, Fault>,
+    ) -> Result<usize, Fault> {
+        self.ensure_global_intrinsics("Headers")?;
+        let (objects, properties, value_bytes) =
+            (self.objects.len(), self.properties, self.value_bytes);
+        // Web IDL conversions have completed. Only unpublished native objects
+        // are added here, and signal admission is the final fallible operation.
+        let result = publish(self);
+        if result.is_err() {
+            self.objects.truncate(objects);
+            self.properties = properties;
+            self.value_bytes = value_bytes;
+        }
+        result
+    }
+
+    fn request_new(
+        &mut self,
+        fields: Fields,
+        headers: usize,
+        body: Option<Backing>,
+        body_storage: usize,
+        signal_source: Option<u32>,
+        host: &mut dyn Host,
+    ) -> Result<usize, Fault> {
+        let owner = self.request_owner()?;
+        let storage = size_of::<Data>()
+            .checked_add(fields.storage())
+            .and_then(|n| n.checked_add(body_storage))
+            .ok_or_else(|| Fault::new("Request native storage overflow."))?;
+        self.work(storage)?;
+        self.request_room(storage)?;
+        let id = self.new_object(None)?;
+        let retained = self.request_room(storage)?;
+        let caller = self.native_access_caller.unwrap_or(Some(owner));
+        host.native_operation_caller(caller);
+        let signal = host
+            .new_dependent_signal(owner, signal_source.as_slice())
+            .map_err(Fault::new)?;
+        self.objects[id].request = Some(Box::new(Data {
+            fields,
+            owner,
+            headers,
+            signal,
+            body,
+            used: false,
+        }));
+        self.objects[id].prototype = self.request_roots.prototype.map(Ordinary::Object);
+        self.value_bytes = retained;
+        Ok(id)
+    }
+
+    pub(super) fn request_construct(
+        &mut self,
+        args: &[Value],
+        new_target: Option<usize>,
+        host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
+        let input = args
+            .first()
+            .ok_or_else(|| type_error("Request requires an input."))?;
+        let owner = self.request_owner()?;
+        let caller = self.native_access_caller.unwrap_or(Some(owner));
+        host.native_operation_caller(caller);
+        host.validate_fetch_request_owner(owner)
+            .map_err(Fault::new)?;
+        // Input conversion precedes dictionary conversion, but URL parsing and
+        // reading the internal Request state take place after both conversions.
+        let source = match input {
+            Value::Object(id) if self.object(*id)?.request.is_some() => {
+                let original = self.objects[*id].request.as_ref().unwrap();
+                host.validate_fetch_request_owner(original.owner)
+                    .map_err(Fault::new)?;
+                Some(*id)
+            }
+            _ => None,
+        };
+        let raw = if source.is_none() {
+            let input = self.copy_value(input)?;
+            Some(self.fetch_usv(input, host)?)
+        } else {
+            None
+        };
+        let init = self.headers_hold(raw.as_ref().map_or(0, String::capacity), |runtime| {
+            runtime.request_read_init(args.get(1).unwrap_or(&Value::Undefined), host, caller)
+        })?;
+        let prototype = self.headers_hold(
+            init.storage()?
+                .saturating_add(raw.as_ref().map_or(0, String::capacity)),
+            |runtime| match new_target {
+                Some(target) => {
+                    let value =
+                        runtime.read_property(&Value::Function(target), "prototype", host)?;
+                    Ok(Ordinary::from_value(&value))
+                }
+                None => Ok(None),
+            },
+        )?;
+        host.native_operation_caller(caller);
+        let (base, origin) = host.fetch_request_environment(owner).map_err(Fault::new)?;
+
+        let mut fields = if let Some(id) = source {
+            let original = self.objects[id].request.as_ref().unwrap();
+            host.validate_fetch_request_owner(original.owner)
+                .map_err(Fault::new)?;
+            self.headers_hold(init.storage()?, |runtime| runtime.request_fields_copy(id))?
+        } else {
+            let url = self.fetch_request_url(raw.as_deref().unwrap(), &base, None)?;
+            Fields::new(url)
+        };
+        let original = source.map(|id| self.objects[id].request.as_ref().unwrap());
+        let inherited_headers = original.map(|data| data.headers);
+        let inherited_signal = original.map(|data| data.signal);
+        let inherited_body = original.is_some_and(|data| data.body.is_some() || data.used);
+        let inherited_used = original.is_some_and(|data| data.used);
+
+        if init.window_non_null {
+            return Err(type_error("RequestInit.window must be null."));
+        }
+        if init.present {
+            fields.referrer = "about:client".into();
+            fields.referrer_policy = "";
+        }
+        if let Some(referrer) = &init.referrer {
+            fields.referrer = if referrer.is_empty() {
+                String::new()
+            } else if referrer == "about:client" {
+                "about:client".into()
+            } else {
+                self.fetch_request_url(referrer, &base, Some(&origin))?
+            };
+        }
+        if let Some(policy) = init.referrer_policy {
+            fields.referrer_policy = policy;
+        }
+        if let Some(mode) = init.mode {
+            fields.mode = mode;
+        }
+        if fields.mode == "navigate" {
+            return Err(type_error("Script cannot construct a navigation Request."));
+        }
+        if let Some(credentials) = init.credentials {
+            fields.credentials = credentials;
+        }
+        if let Some(cache) = init.cache {
+            fields.cache = cache;
+        }
+        if fields.cache == "only-if-cached" && fields.mode != "same-origin" {
+            return Err(type_error(
+                "only-if-cached requires same-origin Request mode.",
+            ));
+        }
+        if let Some(redirect) = init.redirect {
+            fields.redirect = redirect;
+        }
+        if let Some(integrity) = init.integrity {
+            fields.integrity = integrity;
+        }
+        if let Some(keepalive) = init.keepalive {
+            fields.keepalive = keepalive;
+        }
+        if let Some(method) = init.method {
+            fields.method = validate_method(method)?;
+        }
+        let guard = if fields.mode == "no-cors" {
+            if !matches!(fields.method.as_str(), "GET" | "HEAD" | "POST") {
+                return Err(type_error(
+                    "Method is not permitted in no-cors Request mode.",
+                ));
+            }
+            Guard::RequestNoCors
+        } else {
+            Guard::Request
+        };
+        let replacement_body = matches!(&init.body, Some(body) if !matches!(body, Input::Null));
+        if (replacement_body || inherited_body) && matches!(fields.method.as_str(), "GET" | "HEAD")
+        {
+            return Err(type_error("GET and HEAD Requests cannot have a body."));
+        }
+        if !replacement_body && inherited_used {
+            return Err(type_error("Request body is already used."));
+        }
+
+        let signal_source = init.signal.unwrap_or(inherited_signal);
+        let body_input = init.body.unwrap_or(Input::Null);
+        let header_input = init.headers;
+        let body_text = match &body_input {
+            Input::Text(text) => text.capacity(),
+            _ => 0,
+        };
+        let field_storage = fields.storage();
+        let initial_header_storage = header_input
+            .as_ref()
+            .map(headers_api::bytes)
+            .transpose()?
+            .unwrap_or(0);
+        let held = field_storage
+            .saturating_add(body_text)
+            .saturating_add(initial_header_storage);
+        let (body, content_type, storage) =
+            self.headers_hold(held, |runtime| runtime.fetch_body_extract(body_input, host))?;
+        let id = self.request_publish(|runtime| {
+            let headers =
+                runtime.headers_hold(field_storage.saturating_add(storage), |runtime| {
+                    if !init.present {
+                        if let Some(id) = inherited_headers {
+                            return runtime.headers_clone_native(id);
+                        }
+                    }
+                    if header_input.is_none()
+                        && content_type.is_none()
+                        && inherited_headers.is_none()
+                    {
+                        return runtime.headers_from_converted(Vec::new(), guard);
+                    }
+                    let pairs = match header_input {
+                        Some(pairs) => pairs,
+                        None => match inherited_headers {
+                            Some(id) => runtime.headers_native_snapshot(id)?.0,
+                            None => Vec::new(),
+                        },
+                    };
+                    runtime.headers_list_with_default_type(pairs, guard, content_type)
+                })?;
+            let Value::Object(headers) = headers else {
+                unreachable!()
+            };
+            runtime.request_new(fields, headers, body, storage, signal_source, host)
+        })?;
+        if let Some(prototype) = prototype {
+            self.objects[id].prototype = Some(prototype);
+        }
+        if !replacement_body && inherited_body {
+            let source = self.objects[source.unwrap()].request.as_mut().unwrap();
+            let body = source.body.take();
+            source.used = true;
+            self.objects[id].request.as_mut().unwrap().body = body;
+        }
+        Ok(Value::Object(id))
+    }
+
+    fn request_id(&self, value: &Value, host: &mut dyn Host) -> Result<usize, Fault> {
+        if let Value::Object(id) = value {
+            if let Some(data) = &self.object(*id)?.request {
+                let caller = self
+                    .native_access_caller
+                    .unwrap_or_else(|| self.browser_global.map(|(window, _)| window));
+                host.native_operation_caller(caller);
+                host.validate_fetch_request_owner(data.owner)
+                    .map_err(Fault::new)?;
+                return Ok(*id);
+            }
+        }
+        Err(type_error(
+            "Request operation has an incompatible receiver.",
+        ))
+    }
+
+    fn request_clone(&mut self, id: usize, host: &mut dyn Host) -> Result<Value, Fault> {
+        let data = self.objects[id].request.as_ref().unwrap();
+        if data.used {
+            return Err(type_error("Request body is already used."));
+        }
+        let (headers, signal, body) = (data.headers, data.signal, data.body.clone());
+        let realm = self.objects[id].realm;
+        self.with_intrinsic_realm(realm, |runtime| {
+            let fields = runtime.request_fields_copy(id)?;
+            runtime
+                .request_publish(|runtime| {
+                    let headers = runtime.headers_hold(fields.storage(), |runtime| {
+                        runtime.headers_clone_native(headers)
+                    })?;
+                    let Value::Object(headers) = headers else {
+                        unreachable!()
+                    };
+                    runtime.request_new(fields, headers, body, 0, Some(signal), host)
+                })
+                .map(Value::Object)
+        })
+    }
+
+    fn request_consume(
+        &mut self,
+        this: &Value,
+        kind: &str,
+        host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
+        let id = self.request_id(this, host)?;
+        let realm = self.objects[id].realm;
+        let data = self.objects[id].request.as_mut().unwrap();
+        if data.used {
+            return Err(type_error("Request body is already used."));
+        }
+        let body = data.body.take();
+        data.used = body.is_some();
+        self.fetch_body_consume(body, realm, kind, host)
+    }
+
+    pub(super) fn request_builtin(
+        &mut self,
+        operation: Op,
+        this: Value,
+        host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
+        match operation {
+            Op::Constructor => Err(type_error("Request requires new.")),
+            Op::Clone => self.request_clone(self.request_id(&this, host)?, host),
+            Op::Consume(kind) => {
+                let result = self.request_consume(&this, kind, host);
+                self.resolved_native_operation(result, host)
+            }
+            Op::Get(name) => {
+                let id = self.request_id(&this, host)?;
+                let data = self.objects[id].request.as_ref().unwrap();
+                let fields = &data.fields;
+                let text = match name {
+                    "method" => &fields.method,
+                    "url" => &fields.url,
+                    "referrer" => &fields.referrer,
+                    "referrerPolicy" => fields.referrer_policy,
+                    "mode" => fields.mode,
+                    "credentials" => fields.credentials,
+                    "cache" => fields.cache,
+                    "redirect" => fields.redirect,
+                    "destination" => "",
+                    "duplex" => "half",
+                    "headers" => return Ok(Value::Object(data.headers)),
+                    "signal" => return Ok(Value::Host(data.signal)),
+                    "keepalive" => return Ok(Value::Bool(fields.keepalive)),
+                    "bodyUsed" => return Ok(Value::Bool(data.used)),
+                    "isReloadNavigation" | "isHistoryNavigation" => return Ok(Value::Bool(false)),
+                    "integrity" => {
+                        self.work(fields.integrity.bytes())?;
+                        let value = self.objects[id]
+                            .request
+                            .as_ref()
+                            .unwrap()
+                            .fields
+                            .integrity
+                            .clone();
+                        return self.checked_value(value);
+                    }
+                    "body" if !data.used && data.body.is_none() => return Ok(Value::Null),
+                    "body" => {
+                        return Err(Fault::new(
+                            "Request ReadableStream access is not implemented.",
+                        ));
+                    }
+                    _ => unreachable!(),
+                };
+                let mut copy = String::new();
+                let length = text.len();
+                self.request_room(length)?;
+                copy.try_reserve_exact(length)
+                    .map_err(|_| Fault::new("Could not copy Request field."))?;
+                copy.push_str(text);
+                self.work(length)?;
+                self.checked_value(Value::String(copy))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "request_api_tests.rs"]
+mod tests;

@@ -129,8 +129,10 @@ bounded buffer for text, ArrayBuffer, JSON and inert HTML Document responses.
 Typed values are created lazily from the response bytes and retain their object
 identity. The HTML response reuses the original detached parser and cannot start
 scripts or subresource loads. Remaining work includes general Fetch, streams,
-child requests, Blob responses and XML Document parsing. Headers and
-buffered Response values are implemented separately from network Fetch.
+child requests, Blob responses and XML Document parsing. Native Request values
+resolve URLs against the relevant document, own guarded Headers and follow
+native AbortSignals. Request and Response share buffered Body operations and
+remain separate from transport admission and network Fetch.
 
 Supported inert documents and template contents retain distinct owners and stable
 native identities. Checked clone/import, mutation observation and selected

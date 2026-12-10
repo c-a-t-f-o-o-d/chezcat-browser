@@ -9,6 +9,7 @@ const MAX_INTRINSIC_REALMS: usize = 8;
 pub(super) const BINARY_GLOBALS: &[&str] = &["ArrayBuffer", "DataView", "Int8Array", "Uint8Array", "Uint8ClampedArray",
     "Int16Array", "Uint16Array", "Int32Array", "Uint32Array", "Float16Array", "Float32Array", "Float64Array"];
 pub(super) const RESPONSE_GLOBALS: &[&str] = &["Response"];
+pub(super) const REQUEST_GLOBALS: &[&str] = &["Request"];
 pub(super) const HEADERS_GLOBALS: &[&str] = &["Headers"];
 pub(super) const URL_GLOBALS: &[&str] = &["URL", "URLSearchParams"];
 pub(super) const TEXT_GLOBALS: &[&str] = &["TextEncoder", "TextDecoder"];
@@ -16,18 +17,19 @@ pub(super) const RECT_GLOBALS: &[&str] = &["DOMRectReadOnly", "DOMRect"];
 pub(super) const DOM_EXCEPTION_GLOBALS: &[&str] = &["DOMException"];
 pub(super) const IMAGE_DATA_GLOBALS: &[&str] = &["ImageData"];
 
-const RESPONSE: u8 = 128;
-const HEADERS: u8 = 64;
-const BINARY: u8 = 1;
-const URL: u8 = 2;
-const TEXT: u8 = 4;
-const RECT: u8 = 8;
-const DOM_EXCEPTION: u8 = 16;
-const IMAGE_DATA: u8 = 32;
-pub(super) const ALL_DEFERRED: u8 = BINARY | URL | TEXT | RECT | DOM_EXCEPTION | IMAGE_DATA | HEADERS | RESPONSE;
+const REQUEST: u16 = 256;
+const RESPONSE: u16 = 128;
+const HEADERS: u16 = 64;
+const BINARY: u16 = 1;
+const URL: u16 = 2;
+const TEXT: u16 = 4;
+const RECT: u16 = 8;
+const DOM_EXCEPTION: u16 = 16;
+const IMAGE_DATA: u16 = 32;
+pub(super) const ALL_DEFERRED: u16 = BINARY | URL | TEXT | RECT | DOM_EXCEPTION | IMAGE_DATA | HEADERS | RESPONSE | REQUEST;
 
-pub(super) const fn startup_deferred_families(defer_core: bool) -> u8 {
-    if defer_core { ALL_DEFERRED } else { RECT | DOM_EXCEPTION | IMAGE_DATA | HEADERS | RESPONSE }
+pub(super) const fn startup_deferred_families(defer_core: bool) -> u16 {
+    if defer_core { ALL_DEFERRED } else { RECT | DOM_EXCEPTION | IMAGE_DATA | HEADERS | RESPONSE | REQUEST }
 }
 
 macro_rules! roots {
@@ -61,6 +63,7 @@ roots! {
     url_roots: url_api::Roots,
     headers_roots: headers_api::Roots,
     response_roots: response_api::Roots,
+    request_roots: request_api::Roots,
     rect_roots: rect_api::Roots,
     image_data_prototype: Option<usize>,
     dom_exception_roots: dom_exception::Roots,
@@ -82,8 +85,8 @@ roots! {
     operation_globals: HashSet<&'static str>,
     arguments_thrower: Option<usize>,
     array_to_string_intrinsic: Option<usize>,
-    deferred_intrinsics: u8,
-    failed_intrinsics: u8,
+    deferred_intrinsics: u16,
+    failed_intrinsics: u16,
 }
 
 #[allow(dead_code)] // Not exposed until callee-realm/Window routing is complete.
@@ -152,6 +155,7 @@ impl Runtime {
                 roots.url_roots.reachability_edges(add);
                 roots.headers_roots.reachability_edges(add);
                 roots.response_roots.reachability_edges(add);
+                roots.request_roots.reachability_edges(add);
                 roots.rect_roots.reachability_edges(add);
                 if let Some(id) = roots.image_data_prototype { add(Edge::Object(id)); }
                 roots.dom_exception_roots.reachability_edges(add);
@@ -187,6 +191,7 @@ impl Runtime {
         if name=="HTMLOptGroupElement" {self.ensure_optgroup_constructor()?;}
         if self.deferred_intrinsics == 0 && self.failed_intrinsics == 0 { return Ok(()); }
         let (bit, names) = if BINARY_GLOBALS.contains(&name) { (BINARY, BINARY_GLOBALS) }
+            else if REQUEST_GLOBALS.contains(&name) { (REQUEST, REQUEST_GLOBALS) }
             else if RESPONSE_GLOBALS.contains(&name) { (RESPONSE, RESPONSE_GLOBALS) }
             else if HEADERS_GLOBALS.contains(&name) { (HEADERS, HEADERS_GLOBALS) }
             else if URL_GLOBALS.contains(&name) { (URL, URL_GLOBALS) }
@@ -207,6 +212,7 @@ impl Runtime {
                 URL => self.initialize_url_api()?,
                 HEADERS => self.initialize_headers_api()?,
                 RESPONSE => self.initialize_response_api()?,
+                REQUEST => self.initialize_request_api()?,
                 TEXT => { self.ensure_global_intrinsics("Uint8Array")?; self.initialize_text_encoding()?; }
                 RECT => self.initialize_rect_api()?,
                 DOM_EXCEPTION => self.initialize_dom_exception()?,

@@ -4,7 +4,7 @@
 use super::function_reachability::Edge;
 use super::headers_api::{self, Guard};
 use super::*;
-use std::rc::Rc;
+use super::fetch_body::{Backing, Input};
 #[derive(Default)]
 pub(super) struct Roots {
     prototype: Option<usize>,
@@ -20,7 +20,7 @@ pub(super) struct Data {
     status: u16,
     status_text: String,
     headers: usize,
-    body: Option<Rc<Vec<u8>>>,
+    body: Option<Backing>,
     has_body: bool,
     used: bool,
     url: String,
@@ -50,12 +50,6 @@ impl Op {
         }
     }
 }
-enum Input {
-    Null,
-    Text(String),
-    Binary(Value),
-    Params(usize),
-}
 struct Init {
     status: u16,
     status_text: String,
@@ -63,12 +57,6 @@ struct Init {
 }
 fn type_error(message: &str) -> Fault {
     Fault::exception("TypeError", message)
-}
-fn body_storage(bytes: &Vec<u8>) -> Result<usize, Fault> {
-    bytes
-        .capacity()
-        .checked_add(std::mem::size_of::<Vec<u8>>() + 2 * std::mem::size_of::<usize>())
-        .ok_or_else(|| Fault::new("Response body backing overflow."))
 }
 impl Runtime {
     pub(super) fn initialize_response_api(&mut self) -> Result<(), Fault> {
@@ -159,40 +147,6 @@ impl Runtime {
         text.push_str(if url { &data.url } else { &data.status_text });
         Ok(text)
     }
-    fn response_usv(&mut self, value: Value, host: &mut dyn Host) -> Result<String, Fault> {
-        let primitive = self.primitive_with_hint(value, true, host)?;
-        self.work(primitive.bytes())?;
-        if let Value::StringUnits(units) = primitive {
-            let mut text = String::new();
-            for c in std::char::decode_utf16(units.iter().copied()) {
-                let mut bytes = [0; 4];
-                self.append_string(&mut text, c.unwrap_or('\u{fffd}').encode_utf8(&mut bytes))?;
-            }
-            return Ok(text);
-        }
-        primitive.script_text()
-    }
-    fn response_input(&mut self, value: Value, host: &mut dyn Host) -> Result<Input, Fault> {
-        if matches!(value, Value::Null | Value::Undefined) {
-            return Ok(Input::Null);
-        }
-        if let Value::Object(id) = value {
-            if matches!(
-                self.objects[id].binary,
-                Some(
-                    binary_data::Data::Buffer(_)
-                        | binary_data::Data::Typed(_)
-                        | binary_data::Data::View(_)
-                )
-            ) {
-                return Ok(Input::Binary(value));
-            }
-            if matches!(self.objects[id].url, Some(url_api::Data::Params { .. })) {
-                return Ok(Input::Params(id));
-            }
-        }
-        Ok(Input::Text(self.response_usv(value, host)?))
-    }
     fn response_member(
         &mut self,
         init: &Value,
@@ -239,46 +193,6 @@ impl Runtime {
             })
         })
     }
-    fn response_extract(
-        &mut self,
-        input: Input,
-        host: &mut dyn Host,
-    ) -> Result<(Option<Rc<Vec<u8>>>, Option<&'static str>, usize), Fault> {
-        let (bytes, content_type) = match input {
-            Input::Null => return Ok((None, None, 0)),
-            Input::Text(text) => (text.into_bytes(), Some("text/plain;charset=UTF-8")),
-            Input::Params(id) => {
-                let text = self.url_builtin(
-                    url_api::Op::Params("toString"),
-                    &[],
-                    Value::Object(id),
-                    host,
-                )?;
-                let Value::String(text) = text else {
-                    unreachable!()
-                };
-                (
-                    text.into_bytes(),
-                    Some("application/x-www-form-urlencoded;charset=UTF-8"),
-                )
-            }
-            Input::Binary(value) => {
-                let range = self.binary_source_range(&value)?;
-                let (_, _, length) = range;
-                self.work(length)?;
-                self.response_room(length)?;
-                let mut bytes = Vec::new();
-                bytes
-                    .try_reserve_exact(length)
-                    .map_err(|_| Fault::new("Could not reserve Response body bytes."))?;
-                bytes.extend_from_slice(self.binary_source_bytes(range)?);
-                (bytes, None)
-            }
-        };
-        let storage = body_storage(&bytes)?;
-        self.response_room(storage)?;
-        Ok((Some(Rc::new(bytes)), content_type, storage))
-    }
     fn response_new(&mut self, data: Data, body_storage: usize) -> Result<Value, Fault> {
         self.ensure_global_intrinsics("Response")?;
         let storage = std::mem::size_of::<Data>()
@@ -298,7 +212,7 @@ impl Runtime {
     fn response_finish(
         &mut self,
         mut init: Init,
-        body: Option<Rc<Vec<u8>>>,
+        body: Option<Backing>,
         content_type: Option<&str>,
         storage: usize,
     ) -> Result<Value, Fault> {
@@ -362,7 +276,7 @@ impl Runtime {
         host: &mut dyn Host,
     ) -> Result<Value, Fault> {
         let value = self.copy_value(args.first().unwrap_or(&Value::Null))?;
-        let input = self.response_input(value, host)?;
+        let input = self.fetch_body_input(value, host)?;
         let held = if let Input::Text(text) = &input {
             text.capacity()
         } else {
@@ -371,7 +285,7 @@ impl Runtime {
         let init = self.copy_value(args.get(1).unwrap_or(&Value::Undefined))?;
         let (init, body, kind, storage) = self.headers_hold(held, |runtime| {
             let init = runtime.response_init(&init, host)?;
-            let (body, kind, storage) = runtime.response_extract(input, host)?;
+            let (body, kind, storage) = runtime.fetch_body_extract(input, host)?;
             Ok((init, body, kind, storage))
         })?;
         self.response_finish(init, body, kind, storage)
@@ -435,47 +349,7 @@ impl Runtime {
         if has_body {
             self.objects[id].response.as_mut().unwrap().used = true;
         }
-        // A consumed branch releases its source. The last branch refunds the
-        // shared immutable byte backing after processing, including failures.
-        let release = body
-            .as_ref()
-            .filter(|bytes| Rc::strong_count(bytes) == 1)
-            .map(|bytes| body_storage(bytes))
-            .transpose()?
-            .unwrap_or(0);
-        let bytes = body.as_deref().map_or(&[][..], |bytes| bytes.as_slice());
-        let result = (|| {
-            self.work(bytes.len())?;
-            if matches!(kind, "arrayBuffer" | "bytes") {
-                let realm = self.objects[id].realm;
-                return self.with_intrinsic_realm(realm, |runtime| {
-                    let id = if kind == "arrayBuffer" {
-                        runtime.new_buffer(bytes.len())?
-                    } else {
-                        runtime.new_typed(binary_data::Kind::U8, bytes.len())?
-                    };
-                    let buffer = if kind == "arrayBuffer" {
-                        id
-                    } else {
-                        runtime.typed_view(id).unwrap().buffer
-                    };
-                    runtime.buffer_bytes_mut(buffer)?.copy_from_slice(bytes);
-                    Ok(Value::Object(id))
-                });
-            }
-            let text = self.decode_body_utf8(bytes)?;
-            if kind == "json" {
-                self.json_parse_builtin(&[Value::String(text)], host)
-            } else {
-                self.checked_value(Value::String(text))
-            }
-        })();
-        drop(body);
-        self.value_bytes = self
-            .value_bytes
-            .checked_sub(release)
-            .ok_or_else(|| Fault::new("Response body storage ownership mismatch."))?;
-        result
+        self.fetch_body_consume(body, self.objects[id].realm, kind, host)
     }
     pub(super) fn response_builtin(
         &mut self,
@@ -521,7 +395,7 @@ impl Runtime {
                     let Value::String(text) = value else {
                         return Err(type_error("Response JSON data is not serializable."));
                     };
-                    let (body, _, storage) = runtime.response_extract(Input::Text(text), host)?;
+                    let (body, _, storage) = runtime.fetch_body_extract(Input::Text(text), host)?;
                     Ok((body, storage))
                 })?;
                 self.response_finish(init, body, Some("application/json"), storage)

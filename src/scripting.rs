@@ -7857,6 +7857,37 @@ impl Host for Bridge<'_> {
     fn abort_signal_argument(&mut self,value:&Value)->Result<u32,crate::javascript::abort_interface::ArgumentError>{
         self.validate_abort_signal_argument(value)
     }
+    fn validate_fetch_request_owner(&self, owner: u32) -> Result<(), String> {
+        self.window_relationship_access(owner)?;
+        if owner != WINDOW {
+            self.contains_child_document(owner)?;
+        }
+        Ok(())
+    }
+    fn fetch_request_environment(&mut self, owner: u32) -> Result<(String, String), String> {
+        self.validate_fetch_request_owner(owner)?;
+        let (base, origin) = if owner == WINDOW {
+            let base = self.main_node_base_uri()?;
+            let origin = self.state.location.as_ref().and_then(|view| view.source.url.as_ref())
+                .map_or_else(|| "null".into(), |url| {
+                    format!("{}://{}", if url.secure { "https" } else { "http" }, url.host_header())
+                });
+            (base, origin)
+        } else {
+            let context = self.frame_context(owner).ok_or("Request has no active child context.")?;
+            let base = self.frame_node_base_uri(self.state.navigation_incumbent, context.document)
+                .ok_or("Request child base is unavailable.")??;
+            let origin = self.blank_window_message_origin(owner)
+                .map_or("null", |(_, origin)| origin).to_owned();
+            (base, origin)
+        };
+        let Value::String(base) = base else {
+            return Err("Request settings have no serialized base.".into());
+        };
+        self.state.work(origin.len())?;
+        self.state.copies(origin.len())?;
+        Ok((base, origin))
+    }
     fn new_dependent_signal(&mut self,owner:u32,signals:&[u32])->Result<u32,String>{self.create_dependent_signal(owner,signals)}
     fn abort_dispatch_step(&mut self,signal:u32,event:u32){
         self.remove_aborted_signal_listeners(signal);
