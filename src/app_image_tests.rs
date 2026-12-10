@@ -1652,3 +1652,48 @@ window.addEventListener('popstate',function(event){
     eval(&mut app, "checkState(returned);if(returned===first||effects!=='NM')throw 'unexpected reserialization';");
     assert_eq!(app.script_epoch, epoch);
 }
+
+#[test]
+fn history_state_binary_views_preserve_snapshot_and_shared_backing() {
+    let site = Site::new();
+    let mut app = open(&site, "/history");
+    wait(&mut app, |app| !app.is_loading());
+    let epoch = app.script_epoch;
+    eval(&mut app, r#"
+var buffer=new ArrayBuffer(12), bytes=new Uint8Array(buffer);
+var words=new Uint16Array(buffer,2,3), view=new DataView(buffer,3,4);
+bytes[2]=22;bytes[3]=33;bytes[6]=66;
+Object.defineProperty(words,'buffer',{get:function(){throw 'author typed buffer';}});
+Object.defineProperty(view,'byteOffset',{get:function(){throw 'author view offset';}});
+var input={words:words}, calls=0;
+Object.defineProperty(input,'mutate',{enumerable:true,get:function(){
+    calls++;
+    bytes[3]=99;
+    return null;
+}});
+input.view=view;input.bytes=bytes;input.buffer=buffer;input.again=words;
+history.pushState(input,'','#binary');
+function checkState(state) {
+    if(state.words!==state.again||state.words===words||state.buffer===buffer||
+       state.words.buffer!==state.buffer||state.bytes.buffer!==state.buffer||
+       state.view.buffer!==state.buffer||state.buffer.byteLength!==12||
+       state.words.byteOffset!==2||state.words.length!==3||
+       state.view.byteOffset!==3||state.view.byteLength!==4||
+       state.bytes[2]!==22||state.view.getUint8(0)!==33||state.view.getUint8(3)!==66)
+        throw 'History binary snapshot or shared backing';
+    state.view.setUint8(0,44);
+    if(state.bytes[3]!==44||bytes[3]!==99)throw 'History buffer alias or isolation';
+}
+var first=history.state;
+checkState(first);
+if(calls!==1||history.state!==first)throw 'History cached binary state';
+history.pushState(null,'','#next');
+var returned;
+window.addEventListener('popstate',function(event){
+    if(event.isTrusted&&event.state===history.state)returned=event.state;
+});
+"#);
+    app.history_move(-1);
+    eval(&mut app, "checkState(returned);if(returned===first||calls!==1)throw 'unexpected binary reserialization';");
+    assert_eq!(app.script_epoch, epoch);
+}
