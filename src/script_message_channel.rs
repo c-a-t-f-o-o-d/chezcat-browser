@@ -221,10 +221,11 @@ impl Page {
     pub(super) fn poll_session_broadcast(
         &mut self, doc: &mut Document, forms: &mut Forms, now: Instant,
     ) -> Option<Outcome> {
-        if self.state.execution_interrupt.as_ref().is_some_and(|signal| signal.is_cancelled()) {
+        let cancelled = || self.state.execution_interrupt.as_ref().is_some_and(|signal| signal.is_cancelled());
+        if cancelled() {
             return None;
         }
-        let delivery = self.state.message_channels.session.as_ref()?.take_due(now)?;
+        let delivery = self.state.message_channels.session.as_ref()?.take_due(now, cancelled)?;
         self.begin_job();
         let before = self.state.errors;
         let mut bridge = Bridge { doc, forms, state: &mut self.state };

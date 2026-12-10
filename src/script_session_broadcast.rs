@@ -117,6 +117,26 @@ struct Shared {
     in_flight: Arc<AtomicUsize>,
 }
 
+impl Shared {
+    fn lease(&self, bytes: usize) -> Flight {
+        self.in_flight.fetch_add(bytes, Ordering::AcqRel);
+        Flight { bytes, total: self.in_flight.clone() }
+    }
+
+    fn scratch<T>(&self, count: usize, available: usize) -> Result<(Flight, Vec<T>), String> {
+        if count.saturating_mul(size_of::<T>()) > available {
+            return Err("BroadcastChannel fanout storage exceeds allowance.".into());
+        }
+        let mut buffer = Vec::new();
+        buffer.try_reserve_exact(count).map_err(|_| "Could not reserve BroadcastChannel fanout storage.")?;
+        let bytes = buffer.capacity().saturating_mul(size_of::<T>());
+        if bytes > available {
+            return Err("BroadcastChannel fanout allocation exceeds allowance.".into());
+        }
+        Ok((self.lease(bytes), buffer))
+    }
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct Router(Arc<Shared>);
 
@@ -243,9 +263,8 @@ impl DocumentRoute {
         };
         // There is one inbox per live native document. Routing scratch scales
         // with the browser's tab-owner count instead of the channel count.
-        let mut counts = Vec::new();
-        counts.try_reserve_exact(state.inboxes.len()).map_err(|_| "Could not reserve BroadcastChannel fanout counts.")?;
-        counts.resize(state.inboxes.len(), 0usize);
+        let (_count_charge, mut counts) = shared.scratch::<usize>(state.inboxes.len(), state.available(&shared.in_flight))?;
+        counts.resize(state.inboxes.len(), 0);
         for member in state.members.iter().filter(|entry| matches(entry)) {
             let index = state.inboxes.iter().position(|inbox| inbox.document == member.target.document)
                 .expect("registered BroadcastChannel inbox");
@@ -261,9 +280,8 @@ impl DocumentRoute {
             MessageSnapshot::Port(_) => return Err("BroadcastChannel cannot transfer a MessagePort.".into()),
         };
         let shared_bytes = source.origin.len() + size_of::<Payload>() + 2 * size_of::<usize>();
-        let available = state.available(&shared.in_flight);
-        let scratch = counts.capacity() * size_of::<usize>() + state.inboxes.len() * size_of::<Wake>();
-        let payload_allowance = available.saturating_sub(scratch);
+        let (_wake_charge, mut wakes) = shared.scratch::<Wake>(state.inboxes.len(), state.available(&shared.in_flight))?;
+        let payload_allowance = state.available(&shared.in_flight);
         if payload_bound.saturating_add(shared_bytes).saturating_mul(count) > payload_allowance {
             return Err("BroadcastChannel session delivery exceeds retained allowance.".into());
         }
@@ -272,13 +290,9 @@ impl DocumentRoute {
         let new_bytes = per_recipient.checked_mul(count).filter(|bytes| *bytes <= payload_allowance)
             .ok_or("BroadcastChannel session payload allocation exceeds allowance.")?;
         let origin = source.origin.clone();
-        let mut wakes = Vec::new();
-        wakes.try_reserve_exact(state.inboxes.len()).map_err(|_| "Could not reserve BroadcastChannel wakes.")?;
         // Stage each inbox's slots before publishing any task. An allocation
         // retained after a later refusal stays charged as allocated capacity.
-        let mut available = state.available(&shared.in_flight).checked_sub(
-            new_bytes + counts.capacity() * size_of::<usize>() + wakes.capacity() * size_of::<Wake>()
-        ).ok_or("BroadcastChannel fanout storage exceeds allowance.")?;
+        let mut available = payload_allowance - new_bytes;
         let State { inboxes, members, bytes } = &mut *state;
         let source = members.iter().find(|member| member.target == target).expect("sender membership");
         for (inbox, additional) in inboxes.iter_mut().zip(counts) {
@@ -313,21 +327,22 @@ impl DocumentRoute {
         self.router.0.state.lock().ok()?.deadline(self.document)
     }
 
-    pub(super) fn take_due(&self, now: Instant) -> Option<Delivery> {
+    pub(super) fn take_due(&self, now: Instant, cancelled: impl FnOnce() -> bool) -> Option<Delivery> {
         let shared = &self.router.0;
         let mut state = shared.state.lock().ok()?;
         let inbox = state.inboxes.iter_mut().find(|inbox| inbox.document == self.document)?;
-        if inbox.pending.front()?.queued > now {
+        // An interrupted provisional navigation must leave the admitted
+        // document's unopened task available for a same-document resume.
+        if inbox.pending.front()?.queued > now || cancelled() {
             return None;
         }
         let entry = inbox.pending.pop_front()?;
         if inbox.pending.is_empty() {
             inbox.pending = VecDeque::new();
         }
-        shared.in_flight.fetch_add(entry.bytes, Ordering::AcqRel);
+        let charge = shared.lease(entry.bytes);
         state.bytes -= entry.bytes;
-        Some(Delivery { channel: entry.channel, origin: entry.origin, payload: entry.payload,
-            _in_flight: Flight { bytes: entry.bytes, total: shared.in_flight.clone() } })
+        Some(Delivery { channel: entry.channel, origin: entry.origin, payload: entry.payload, _in_flight: charge })
     }
 
     pub(super) fn clear(&self) {
@@ -369,8 +384,15 @@ mod tests {
             wake: Arc::new(|| {}),
             pending: VecDeque::new(),
         }], ..State::default() };
-        let counter = AtomicUsize::new(0);
-        let before = state.available(&counter);
+        let shared = Shared::default();
+        let counter = &shared.in_flight;
+        let before = state.available(counter);
+        assert!(shared.scratch::<Wake>(2, size_of::<Wake>()).is_err());
+        let (charge, wakes) = shared.scratch::<Wake>(2, before).unwrap();
+        assert_eq!(state.available(counter), before - wakes.capacity() * size_of::<Wake>());
+        drop(wakes);
+        drop(charge);
+        assert_eq!(state.available(counter), before);
         reserve_pending(&mut state.inboxes[0].pending, 256, before).unwrap();
         let held = state.inboxes[0].pending.capacity() * size_of::<Pending>();
         assert_eq!(state.available(&counter), before - held);
@@ -426,16 +448,19 @@ mod tests {
         assert_eq!(awake.load(Ordering::Relaxed), 2);
 
         receiver.close(1);
-        assert!(receiver.take_due(Instant::now()).is_none());
+        assert!(receiver.take_due(Instant::now(), || false).is_none());
         drop(another);
         let replacement = router.document(DocumentId { tab: other, epoch: 2 }, wake);
         replacement.register(1, &name, "http://example.invalid").unwrap();
-        assert!(replacement.take_due(Instant::now()).is_none());
+        assert!(replacement.take_due(Instant::now(), || false).is_none());
         sender.post(1, &snapshot, &mut work).unwrap();
         assert_eq!(awake.load(Ordering::Relaxed), 3);
-        let received = replacement.take_due(Instant::now()).unwrap();
+        let cancelled = crate::javascript::ExecutionInterrupt::new();
+        cancelled.cancel();
+        assert!(replacement.take_due(Instant::now(), || cancelled.is_cancelled()).is_none());
+        let received = replacement.take_due(Instant::now(), || false).unwrap();
         assert!(matches!(received.payload.as_ref(), Payload::Primitive(Value::String(s)) if s == "retained"));
-        assert!(replacement.take_due(Instant::now()).is_none());
+        assert!(replacement.take_due(Instant::now(), || false).is_none());
         let charged = router.0.in_flight.load(Ordering::Acquire);
         assert!(charged > 0);
         drop(received);
