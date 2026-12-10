@@ -167,6 +167,8 @@ use crate::javascript::{parent_node_interface,child_node_interface};
 use crate::javascript::processing_instruction_interface;
 #[path = "script_message_channel.rs"]
 mod script_message_channel;
+#[path = "script_session_broadcast.rs"]
+pub(crate) mod session_broadcast;
 #[path = "script_media_query_list.rs"]
 mod script_media_query_list;
 use crate::javascript::{MEDIA_QUERY_LIST, MEDIA_QUERY_MATCHES, MEDIA_QUERY_MEDIA};
@@ -1585,6 +1587,7 @@ impl Page {
             .into_iter()
             .chain(self.state.animation_due)
             .chain(self.state.message_channels.next_deadline())
+            .chain(self.state.message_channels.session_deadline())
             .chain(self.state.abort_timeout_deadline)
             .chain(self.state.history_events.deadline())
             .chain(self.state.details_toggles.deadline())
@@ -1660,17 +1663,23 @@ impl Page {
             return self.poll_rejection_notification(doc, forms, now);
         }
         let timer_due = self.state.timers.deadline();
+        let local_message = self.state.message_channels.next_deadline();
+        let session_message = self.state.message_channels.session_deadline();
+        let message_due = local_message.into_iter().chain(session_message).min();
         if self.state.abort_timeout_deadline.is_some_and(|due|due<=now
             && timer_due.is_none_or(|timer|due<=timer)
-            && self.state.message_channels.next_deadline().is_none_or(|message|due<=message)
+            && message_due.is_none_or(|message|due<=message)
             && self.state.animation_due.is_none_or(|frame|due<=frame)){
             return Some(self.poll_abort_timeout(doc,forms,now));
         }
-        if self.state.message_channels.next_deadline().is_some_and(|due|
+        if message_due.is_some_and(|due|
             due <= now && timer_due.is_none_or(|timer| due <= timer)
                 && self.state.animation_due.is_none_or(|frame| due <= frame))
         {
-            return self.poll_message_task(doc, forms, now);
+            if message_due == local_message {
+                return self.poll_message_task(doc, forms, now);
+            }
+            return self.poll_session_broadcast(doc, forms, now);
         }
         if self
             .state
@@ -1957,9 +1966,13 @@ impl Page {
         let document_visible = self.state.document_visible;
         let embedded_video=self.state.embedded_video.take();
         let initial_background_scan = self.state.initial_background_scan.take();
+        let session_broadcast = self.take_session_broadcast();
         let limits = self.state.limits;
         let interrupt = self.state.execution_interrupt.take();
         *self = Self::with_limits(limits);
+        if let Some(route) = session_broadcast {
+            self.attach_session_broadcast(route);
+        }
         self.set_initial_document_visibility(document_visible);
         if let Some(pending) = initial_background_scan { self.set_background_pending(pending); }
         if let Some(interrupt) = interrupt {
@@ -2462,6 +2475,7 @@ impl Page {
         // tab or stopping the successor cannot cancel it after admission.
         self.set_execution_interrupt(crate::javascript::ExecutionInterrupt::new());
         self.state.retiring = true;
+        self.retire_session_broadcast();
         self.runtime.retire_rejection_notifications();
         // Keep the old entry active throughout the callbacks. A scroll mode
         // assignment joins the prepared history commit after the old turn.

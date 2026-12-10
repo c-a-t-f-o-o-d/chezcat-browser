@@ -228,6 +228,57 @@ fn session_core_bounded_overflow_poll_serves_real_inactive_timers_without_hot_lo
     for (id,name) in [(one,"One"),(two,"Two"),(three,"Three")] {session.with_tab(id,|app|assert_eq!(app.document.title,format!("{name} done"))).unwrap();}
 }
 
+#[test]
+fn session_broadcast_runs_in_background_tabs_without_crossing_origin_or_session() {
+    let site = Site::new("broadcast");
+    let other_origin = Site::new("broadcast");
+    let mut session = adopt(App::new(), Limits::default());
+    let (window, sender) = first(&session);
+    let first_receiver = session.new_tab(window).unwrap();
+    let second_receiver = session.new_tab(window).unwrap();
+    let foreign = session.new_tab(window).unwrap();
+    let mut other_session = adopt(App::new(), Limits::default());
+    let (_, isolated) = first(&other_session);
+    for (id, peer) in [(first_receiver, &site), (second_receiver, &site), (foreign, &other_origin)] {
+        session.with_tab(id, |app| app.open_address(&peer.url("/receive"))).unwrap();
+    }
+    other_session.with_tab(isolated, |app| app.open_address(&site.url("/receive"))).unwrap();
+    let listening = |session: &Session, tab| {
+        session.observe_tab(tab, |app| app.native_page_active() && !app.is_loading() &&
+            app.document.title == "listen").unwrap()
+    };
+    until(&mut other_session, |session| listening(session, isolated));
+    until(&mut session, |session| {
+        [first_receiver, second_receiver, foreign].into_iter().all(|tab| listening(session, tab))
+    });
+    session.switch_tab(window, sender).unwrap();
+    session.with_tab(sender, |app| app.open_address(&site.url("/send"))).unwrap();
+    let title = |session: &Session, tab| session.observe_tab(tab, |app| app.document.title.clone()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(12);
+    while title(&session, first_receiver) != "one+two" || title(&session, second_receiver) != "one+two" {
+        session.poll(4).unwrap();
+        assert!(Instant::now() < deadline, "sender:\n{}\nfirst receiver:\n{}\nsecond receiver:\n{}",
+            session.observe_tab(sender, App::activity_report).unwrap(),
+            session.observe_tab(first_receiver, App::activity_report).unwrap(),
+            session.observe_tab(second_receiver, App::activity_report).unwrap());
+        thread::sleep(Duration::from_millis(2));
+    }
+    for _ in 0..8 {
+        session.poll(4).unwrap();
+        other_session.poll(4).unwrap();
+    }
+    assert_eq!(title(&session, foreign), "listen");
+    assert_eq!(title(&other_session, isolated), "listen");
+
+    session.close_tab(first_receiver).unwrap();
+    session.with_tab(second_receiver, |app| app.open_address(&site.url("/quiet"))).unwrap();
+    until(&mut session, |session| title(session, second_receiver) == "quiet");
+    session.with_tab(sender, |app| app.open_address(&site.url("/send"))).unwrap();
+    until(&mut session, |session| session.observe_tab(sender, |app| !app.is_loading()).unwrap());
+    for _ in 0..8 { session.poll(4).unwrap(); }
+    assert_eq!(title(&session, second_receiver), "quiet");
+}
+
 #[derive(Debug,PartialEq)]
 enum PeerRead { Accepted, PrefixConsumed, Failed, Held }
 
@@ -271,6 +322,39 @@ impl Site {
                 let (mime,body)=if path=="/" {
                     let content=match kind {"sheet"=>"<script>var sheet=document.createElement('link');sheet.rel='stylesheet';sheet.href='/held.css';sheet.onload=function(){document.title='LATE';};document.head.appendChild(sheet);</script>","script"=>"<script>var s=document.createElement('script');s.src='/held.js';document.body.appendChild(s);</script>","image"=>"<img src='/held.ppm' onload=\"document.title='LATE'\">","background"=>"<style>#box{background-image:url('/held.ppm')}</style>",_=>""};
                     ("text/html",format!("<!doctype html><html><head><title>Held owner</title><style>#box{{width:32px;height:32px;background:#008844}}</style></head><body><div id=box>Owner</div>{content}</body></html>").into_bytes())
+                }else if matches!(path.as_str(), "/receive" | "/send" | "/quiet") && kind=="broadcast" {
+                    let content = match path.as_str() {
+                        "/send" => r#"<!doctype html><title>sending</title><body><script>
+                          let send = new BroadcastChannel('domain\ud800');
+                          let graph = {first: 'one'}; graph.self = graph;
+                          send.postMessage(graph);
+                          graph.first = 'mutated';
+                          send.postMessage('two');
+                          document.title = 'sent';
+                        </script>"#,
+                        "/receive" => r#"<!doctype html><title>opening receiver</title><body><script>
+                          let live = new BroadcastChannel('domain\ud800');
+                          let closed = new BroadcastChannel('domain\ud800');
+                          let other = new BroadcastChannel('domain\ufffd');
+                          closed.onmessage = other.onmessage = () => document.title = 'wrong recipient';
+                          closed.close();
+                          let trace = '';
+                          live.onmessage = e => {
+                            if (e.target !== live || e.currentTarget !== live ||
+                                !e.isTrusted || e.origin !== location.origin || e.source !== null ||
+                                e.ports.length !== 0) throw Error('wrong broadcast event');
+                            if (e.data.first === 'one' && e.data.self === e.data) {
+                              trace += e.data.first;
+                              queueMicrotask(() => trace += '+');
+                            } else if (e.data === 'two') {
+                              document.title = trace + e.data;
+                            } else throw Error('wrong broadcast payload');
+                          };
+                          document.title = 'listen';
+                        </script>"#,
+                        _ => "<!doctype html><title>quiet</title><p>Replacement document</p>",
+                    };
+                    ("text/html",content.as_bytes().to_vec())
                 }else if path=="/held.css"{("text/css",b"#box{width:900px;background:#ff0000}".to_vec())}
                 else if path=="/held.js"{("text/javascript",b"document.title='LATE';location.href='/escaped';".to_vec())}
                 else if path=="/held.bin"{("application/octet-stream",b"browser held download".to_vec())}

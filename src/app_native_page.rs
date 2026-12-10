@@ -138,7 +138,12 @@ impl App {
             || self.native_navigation_pending() {
             return None;
         }
-        let (owner, deadline) = self.native_page.next_timer?;
+        let owner = self.native_page_origin()?;
+        let known_deadline = self.native_page.next_timer
+            .filter(|(scheduled, _)| *scheduled == owner).map(|(_, deadline)| deadline);
+        let broadcast_deadline = self.native_page.owner.as_ref()
+            .and_then(|(_, pool)| pool.broadcast_deadline(owner));
+        let deadline = known_deadline.into_iter().chain(broadcast_deadline).min()?;
         // Hashchange shares the author timer queue. A fragment command may
         // already have queued it before App receives the history commitment.
         // Wait through target selection and installation of any new scroll.
