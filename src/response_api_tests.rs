@@ -90,34 +90,18 @@ var promise=new Response('{"real":true}').json();if(gets!==1||jobs!==0)throw 'sy
 "#,"delete Object.prototype.then;if(gets!==1||jobs!==1||result!=='assimilated')throw 'native resolution';'ok';");
 }
 #[test]
-fn fetch_response_unimplemented_stream_refuses_without_claiming_a_null_body() {
-    let mut runtime = Runtime::for_test();
-    let error = runtime
-        .execute("var r=new Response('real body');r.body;", &mut NoHost)
-        .unwrap_err();
-    assert!(
-        error.contains("ReadableStream access is not implemented"),
-        "{error}"
-    );
-    assert_eq!(
-        runtime
-            .execute(
-                "if(r.bodyUsed)throw 'stream refusal consumed body';'ok';",
-                &mut NoHost
-            )
-            .unwrap()
-            .to_text(),
-        "ok"
-    );
-    runtime.execute("r.text();", &mut NoHost).unwrap();
-    assert!(runtime
-        .microtask_checkpoint(&mut NoHost)
-        .unwrap()
-        .is_empty());
-    let error = runtime.execute("r.body;", &mut NoHost).unwrap_err();
-    assert!(
-        error.contains("ReadableStream access is not implemented"),
-        "{error}"
+fn fetch_response_body_stream_remains_locked_after_buffered_consumption() {
+    succeeds(
+        r#"
+var hits=0,r=new Response('real body'),stream=r.body;
+if(stream===null||r.bodyUsed||stream.locked)throw 'fresh stream';
+r.text().then(function(value){if(value!=='real body')throw value;hits++;});
+if(!r.bodyUsed||r.body!==stream||!stream.locked)throw 'disturbed and internally locked';
+var refused=false;try{stream.getReader();}catch(err){refused=err instanceof TypeError;}
+if(!refused)throw 'second reader admitted';
+stream.cancel().then(function(){throw 'locked cancel';},function(error){if(!(error instanceof TypeError))throw error;hits++;});
+"#,
+        "if(hits!==2)throw 'locked stream promises';'ok';",
     );
 }
 

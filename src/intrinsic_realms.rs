@@ -64,6 +64,7 @@ roots! {
     headers_roots: headers_api::Roots,
     response_roots: response_api::Roots,
     request_roots: request_api::Roots,
+    fetch_body_stream_roots: fetch_body_stream::Roots,
     rect_roots: rect_api::Roots,
     image_data_prototype: Option<usize>,
     dom_exception_roots: dom_exception::Roots,
@@ -156,6 +157,7 @@ impl Runtime {
                 roots.headers_roots.reachability_edges(add);
                 roots.response_roots.reachability_edges(add);
                 roots.request_roots.reachability_edges(add);
+                roots.fetch_body_stream_roots.reachability_edges(add);
                 roots.rect_roots.reachability_edges(add);
                 if let Some(id) = roots.image_data_prototype { add(Edge::Object(id)); }
                 roots.dom_exception_roots.reachability_edges(add);

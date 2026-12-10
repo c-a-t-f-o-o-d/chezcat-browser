@@ -1,10 +1,11 @@
 //! Native buffered Response values and genuine intrinsic Body promises.
-//! Streams, Blob/FormData and network Fetch are separate guarded increments.
+//! Network producers and Blob/FormData use separate integration paths.
 //! https://fetch.spec.whatwg.org/#response-class
+use super::fetch_body::{Backing, BufferedBody, Input};
+use super::fetch_body_stream::Owner;
 use super::function_reachability::Edge;
 use super::headers_api::{self, Guard};
 use super::*;
-use super::fetch_body::{Backing, Input};
 #[derive(Default)]
 pub(super) struct Roots {
     prototype: Option<usize>,
@@ -20,9 +21,7 @@ pub(super) struct Data {
     status: u16,
     status_text: String,
     headers: usize,
-    body: Option<Backing>,
-    has_body: bool,
-    used: bool,
+    pub(super) body: BufferedBody,
     url: String,
     kind: &'static str,
     redirected: bool,
@@ -30,6 +29,9 @@ pub(super) struct Data {
 impl Data {
     pub(super) fn reachability_edges(&self, add: &mut impl FnMut(Edge)) {
         add(Edge::Object(self.headers));
+        if let Some(stream) = self.body.stream {
+            add(Edge::Object(stream));
+        }
     }
 }
 #[derive(Clone, Copy)]
@@ -43,11 +45,7 @@ pub(super) enum Op {
 }
 impl Op {
     pub(super) fn arity(self) -> usize {
-        if matches!(self, Self::Json) {
-            1
-        } else {
-            0
-        }
+        if matches!(self, Self::Json) { 1 } else { 0 }
     }
 }
 struct Init {
@@ -260,9 +258,7 @@ impl Runtime {
                 status: init.status,
                 status_text: init.status_text,
                 headers,
-                has_body: body.is_some(),
-                body,
-                used: false,
+                body: BufferedBody::from_backing(body),
                 url: String::new(),
                 kind: "default",
                 redirected: false,
@@ -301,14 +297,14 @@ impl Runtime {
         ))
     }
     fn response_clone(&mut self, id: usize) -> Result<Value, Fault> {
-        if self.objects[id].response.as_ref().unwrap().used {
-            return Err(type_error("Response body is already used."));
+        if self.fetch_body_unusable(Owner::Response(id)) {
+            return Err(type_error("Response body is disturbed or locked."));
         }
         let realm = self.objects[id].realm;
-        self.with_intrinsic_realm(realm, |runtime| {
+        let clone = self.with_intrinsic_realm(realm, |runtime| {
             let data = runtime.objects[id].response.as_ref().unwrap();
             let status = data.status;
-            let body = data.body.clone();
+            let body = data.body.backing().cloned();
             let kind = data.kind;
             let redirected = data.redirected;
             let headers = data.headers;
@@ -322,16 +318,16 @@ impl Runtime {
                     status,
                     status_text: text,
                     headers,
-                    has_body: body.is_some(),
-                    body,
-                    used: false,
+                    body: BufferedBody::from_backing(body),
                     url,
                     kind,
                     redirected,
                 },
                 0,
             )
-        })
+        })?;
+        self.tee_buffered_body(Owner::Response(id));
+        Ok(clone)
     }
     fn response_consume(
         &mut self,
@@ -340,15 +336,11 @@ impl Runtime {
         host: &mut dyn Host,
     ) -> Result<Value, Fault> {
         let id = self.response_id(&this)?;
-        let data = self.objects[id].response.as_ref().unwrap();
-        if data.used {
-            return Err(type_error("Response body is already used."));
+        if self.fetch_body_unusable(Owner::Response(id)) {
+            return Err(type_error("Response body is disturbed or locked."));
         }
-        let has_body = data.has_body;
-        let body = self.objects[id].response.as_mut().unwrap().body.take();
-        if has_body {
-            self.objects[id].response.as_mut().unwrap().used = true;
-        }
+        let data = self.objects[id].response.as_mut().unwrap();
+        let body = data.body.fully_read();
         self.fetch_body_consume(body, self.objects[id].realm, kind, host)
     }
     pub(super) fn response_builtin(
@@ -371,9 +363,7 @@ impl Runtime {
                         status: 0,
                         status_text: String::new(),
                         headers,
-                        body: None,
-                        has_body: false,
-                        used: false,
+                        body: BufferedBody::from_backing(None),
                         url: String::new(),
                         kind: "error",
                         redirected: false,
@@ -415,21 +405,13 @@ impl Runtime {
                     "status" => Ok(Value::Number(f64::from(data.status))),
                     "ok" => Ok(Value::Bool((200..=299).contains(&data.status))),
                     "redirected" => Ok(Value::Bool(data.redirected)),
-                    "bodyUsed" => Ok(Value::Bool(data.used)),
+                    "bodyUsed" => Ok(Value::Bool(data.body.disturbed())),
                     "headers" => Ok(Value::Object(data.headers)),
                     "type" => {
                         let kind = data.kind;
                         self.checked_value(Value::String(kind.into()))
                     }
-                    "body" => {
-                        if !data.has_body {
-                            Ok(Value::Null)
-                        } else {
-                            Err(Fault::new(
-                                "Response ReadableStream access is not implemented.",
-                            ))
-                        }
-                    }
+                    "body" => self.get_fetch_body_stream(Owner::Response(id)),
                     "url" | "statusText" => {
                         let text = self.response_field_text(id, name == "url")?;
                         self.checked_value(Value::String(text))

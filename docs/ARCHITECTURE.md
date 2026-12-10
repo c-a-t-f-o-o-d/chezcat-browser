@@ -128,11 +128,14 @@ at completion. Body completion uses a
 bounded buffer for text, ArrayBuffer, JSON and inert HTML Document responses.
 Typed values are created lazily from the response bytes and retain their object
 identity. The HTML response reuses the original detached parser and cannot start
-scripts or subresource loads. Remaining work includes general Fetch, streams,
+scripts or subresource loads. Remaining work includes general Fetch, downloaded streams,
 child requests, Blob responses and XML Document parsing. Native Request values
 resolve URLs against the relevant document, own guarded Headers and follow
 native AbortSignals. Request and Response share buffered Body operations and
-remain separate from transport admission and network Fetch.
+default readable-stream readers. Each branch tracks its own lock and disturbance.
+Reader results use the existing Promise queue, and consuming or canceling the
+last branch releases shared backing bytes. Transport admission and network Fetch
+own delivery separately.
 
 Supported inert documents and template contents retain distinct owners and stable
 native identities. Checked clone/import, mutation observation and selected

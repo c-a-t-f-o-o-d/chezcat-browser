@@ -4,6 +4,65 @@ use std::rc::Rc;
 
 pub(super) type Backing = Rc<Vec<u8>>;
 
+enum BufferedState {
+    Null,
+    Readable(Backing),
+    Disturbed,
+}
+
+pub(super) struct BufferedBody {
+    state: BufferedState,
+    pub(super) stream: Option<usize>,
+    pub(super) internally_locked: bool,
+    pub(super) request_source: Option<usize>,
+}
+
+impl BufferedBody {
+    pub(super) fn from_backing(backing: Option<Backing>) -> Self {
+        Self {
+            state: backing.map_or(BufferedState::Null, BufferedState::Readable),
+            stream: None,
+            internally_locked: false,
+            request_source: None,
+        }
+    }
+
+    pub(super) fn is_null(&self) -> bool {
+        matches!(self.state, BufferedState::Null)
+    }
+
+    pub(super) fn disturbed(&self) -> bool {
+        matches!(self.state, BufferedState::Disturbed)
+    }
+
+    pub(super) fn backing(&self) -> Option<&Backing> {
+        match &self.state {
+            BufferedState::Readable(backing) => Some(backing),
+            BufferedState::Null | BufferedState::Disturbed => None,
+        }
+    }
+
+    pub(super) fn take(&mut self) -> Option<Backing> {
+        if !matches!(self.state, BufferedState::Readable(_)) {
+            return None;
+        }
+        match std::mem::replace(&mut self.state, BufferedState::Disturbed) {
+            BufferedState::Readable(backing) => Some(backing),
+            _ => unreachable!("a readable body has backing"),
+        }
+    }
+
+    pub(super) fn fully_read(&mut self) -> Option<Backing> {
+        let backing = self.take();
+        // Fully reading a body acquires a default reader and leaves the
+        // stream locked. The buffered path needs no exposed reader object.
+        if backing.is_some() {
+            self.internally_locked = true;
+        }
+        backing
+    }
+}
+
 pub(super) enum Input {
     Null,
     Text(String),
@@ -19,12 +78,22 @@ fn body_storage(bytes: &Vec<u8>) -> Result<usize, Fault> {
 }
 
 impl Runtime {
-    fn fetch_body_room(&self, bytes: usize) -> Result<(), Fault> {
+    pub(super) fn fetch_body_room(&self, bytes: usize) -> Result<(), Fault> {
         self.value_bytes
             .checked_add(bytes)
             .filter(|n| *n <= self.limits.heap.retained_values)
             .map(|_| ())
             .ok_or_else(|| Fault::new("Fetch body retained storage allowance exhausted."))
+    }
+
+    pub(super) fn release_body_backing(&mut self, body: Option<Backing>) -> Result<(), Fault> {
+        if let Some(bytes) = body.filter(|bytes| Rc::strong_count(bytes) == 1) {
+            self.value_bytes = self
+                .value_bytes
+                .checked_sub(body_storage(&bytes)?)
+                .ok_or_else(|| Fault::new("Fetch body storage ownership mismatch."))?;
+        }
+        Ok(())
     }
     pub(super) fn fetch_usv(&mut self, value: Value, host: &mut dyn Host) -> Result<String, Fault> {
         let primitive = self.primitive_with_hint(value, true, host)?;
@@ -48,6 +117,9 @@ impl Runtime {
             return Ok(Input::Null);
         }
         if let Value::Object(id) = value {
+            if self.is_fetch_body_stream(id) {
+                return Err(Fault::new("Streaming Fetch BodyInit is not implemented."));
+            }
             if matches!(
                 self.objects[id].binary,
                 Some(
@@ -113,12 +185,6 @@ impl Runtime {
     ) -> Result<Value, Fault> {
         // A consumed branch releases its source. The last branch refunds the
         // shared immutable byte backing after processing, including failures.
-        let release = body
-            .as_ref()
-            .filter(|bytes| Rc::strong_count(bytes) == 1)
-            .map(|bytes| body_storage(bytes))
-            .transpose()?
-            .unwrap_or(0);
         let bytes = body.as_deref().map_or(&[][..], |bytes| bytes.as_slice());
         let result = (|| {
             self.work(bytes.len())?;
@@ -145,11 +211,7 @@ impl Runtime {
                 self.checked_value(Value::String(text))
             }
         })();
-        drop(body);
-        self.value_bytes = self
-            .value_bytes
-            .checked_sub(release)
-            .ok_or_else(|| Fault::new("Fetch body storage ownership mismatch."))?;
+        self.release_body_backing(body)?;
         result
     }
 }
