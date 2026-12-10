@@ -630,7 +630,7 @@ fn script_request_header_method_validation_and_response_wildcard_never_leak_cook
 #[test]
 fn script_request_head_uses_real_bodyless_framing_and_native_reason_phrase() {
     let a = Site::new();
-    a.routes.lock().unwrap().push(("/head".into(),b"HTTP/1.1 503 Caf\xe9\r\nContent-Length: 8192\r\nContent-Encoding: br\r\nConnection: close\r\n\r\n".to_vec()));
+    a.routes.lock().unwrap().push((None, "/head".into(), b"HTTP/1.1 503 Caf\xe9\r\nContent-Length: 8192\r\nContent-Encoding: br\r\nConnection: close\r\n\r\n".to_vec()));
     let cancel = AtomicBool::new(false);
     let trust = trust::Store::unconfigured();
     let pool = Pool::new(&cancel, &trust);
