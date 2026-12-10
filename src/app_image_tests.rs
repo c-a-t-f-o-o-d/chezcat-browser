@@ -1697,3 +1697,52 @@ window.addEventListener('popstate',function(event){
     eval(&mut app, "checkState(returned);if(returned===first||calls!==1)throw 'unexpected binary reserialization';");
     assert_eq!(app.script_epoch, epoch);
 }
+
+#[test]
+fn history_state_native_domexception_and_imagedata_restore_internal_slots() {
+    let site = Site::new();
+    let mut app = open(&site, "/history");
+    wait(&mut app, |app| !app.is_loading());
+    let epoch = app.script_epoch;
+    eval(&mut app, r#"
+var unit=String.fromCharCode(55296);
+var exception=new DOMException('failure'+unit,'AbortError');
+var unknown=new DOMException(unit,unit);
+if(exception.message!=='failure'+unit||unknown.name!==unit||unknown.code!==0)throw 'native DOMString';
+Object.defineProperty(exception,'name',{get:function(){throw 'author exception name';}});
+Object.defineProperty(exception,'message',{get:function(){throw 'author exception message';}});
+var buffer=new ArrayBuffer(16), pixels=new Uint8ClampedArray(buffer,4,8);
+pixels[0]=31;pixels[4]=63;
+var image=new ImageData(pixels,2,1);
+Object.defineProperty(image,'data',{get:function(){throw 'author pixel data';}});
+Object.defineProperty(image,'width',{get:function(){throw 'author image width';}});
+history.pushState({issue:exception,again:exception,custom:unknown,image:image,pixels:pixels,buffer:buffer},'','#platform');
+pixels[0]=75;
+function checkState(state) {
+    if(state.issue!==state.again||state.issue===exception||
+       Object.getPrototypeOf(state.issue)!==DOMException.prototype||
+       state.issue.name!=='AbortError'||state.issue.code!==20||state.issue.message!=='failure'+unit||
+       state.custom.name!==unit||state.custom.message!==unit||state.custom.code!==0)
+        throw 'DOMException brand or data';
+    var restored=state.image;
+    if(restored===image||Object.getPrototypeOf(restored)!==ImageData.prototype||
+       restored.width!==2||restored.height!==1||restored.colorSpace!=='srgb'||
+       restored.pixelFormat!=='rgba-unorm8'||restored.data!==state.pixels||
+       restored.data.buffer!==state.buffer||restored.data.byteOffset!==4||
+       restored.data.length!==8||restored.data[0]!==31||restored.data[4]!==63)
+        throw 'ImageData brand or view';
+    restored.data[0]=50;
+    if(state.pixels[0]!==50||pixels[0]!==75)throw 'ImageData isolation';
+}
+var first=history.state;
+checkState(first);
+history.pushState(null,'','#next');
+var returned;
+window.addEventListener('popstate',function(event){
+    if(event.isTrusted&&event.state===history.state)returned=event.state;
+});
+"#);
+    app.history_move(-1);
+    eval(&mut app, "checkState(returned);if(returned===first)throw 'unexpected platform state reuse';");
+    assert_eq!(app.script_epoch, epoch);
+}

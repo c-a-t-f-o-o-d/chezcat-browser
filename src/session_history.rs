@@ -85,6 +85,12 @@ pub(crate) struct StateNode {
 }
 
 #[derive(Debug)]
+pub(crate) struct StateDomException {
+    pub(crate) name: crate::dom_string::DomString,
+    pub(crate) message: crate::dom_string::DomString,
+}
+
+#[derive(Debug)]
 pub(crate) enum StateNodeKind {
     Ordinary,
     Array(usize),
@@ -99,6 +105,9 @@ pub(crate) enum StateNodeKind {
     ArrayBuffer(Vec<u8>),
     TypedArray { buffer: usize, offset: usize, length: usize, kind: crate::javascript::binary_data::Kind },
     DataView { buffer: usize, offset: usize, length: usize },
+    DomException(Box<StateDomException>),
+    // The native ImageData implementation stores RGBA8 sRGB only.
+    ImageData { view: usize, width: u32, height: u32 },
     // Map stores alternating key/value slots. Set stores one slot per entry.
     Collection { map: bool, entries: Vec<StateValue> },
 }
@@ -112,6 +121,9 @@ impl StateNodeKind {
             Self::RegExp(matcher) => size_of::<crate::javascript::regexp::Regex>().saturating_add(matcher.retained_bytes),
             Self::Error { message, .. } => message.as_ref().map_or(0, StateText::payload_bytes),
             Self::ArrayBuffer(bytes) => bytes.capacity(),
+            Self::DomException(data) => size_of::<StateDomException>()
+                .saturating_add(data.name.capacity())
+                .saturating_add(data.message.capacity()),
             Self::Collection { entries, .. } => entries.iter().fold(
                 entries.capacity().saturating_mul(size_of::<StateValue>()),
                 |bytes, value| bytes.saturating_add(value.payload_bytes()),

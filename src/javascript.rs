@@ -5086,7 +5086,7 @@ struct Object {
     headers: Option<headers_api::Data>,
     response: Option<Box<response_api::Data>>,
     rect: Option<rect_api::Data>,
-    dom_exception: Option<dom_exception::Data>,
+    dom_exception: Option<Box<dom_exception::Data>>,
     primitive: Option<primitive_wrappers::Data>,
     promise: Option<promises::Data>,
     arguments: Option<arguments::Data>,

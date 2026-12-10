@@ -3,6 +3,7 @@
 //! https://webidl.spec.whatwg.org/#es-DOMException and #es-constants.
 //! The inherited Error.prototype.toString remains the ordinary live-field path.
 use super::*;
+use crate::dom_string::{DomString, DomStringRef};
 
 /// Standard input validation exceptions from the supported native factories.
 pub(super) fn factory_validation(method: &str, name: &str) -> bool {
@@ -16,7 +17,10 @@ pub(super) fn factory_validation(method: &str, name: &str) -> bool {
     }
 }
 
-pub(super) struct Data { name:String, message:String }
+pub(super) struct Data {
+    pub(super) name: DomString,
+    pub(super) message: DomString,
+}
 #[derive(Default)]
 pub(super) struct Roots { prototype:Option<usize>, constructor:Option<usize> }
 impl Roots {
@@ -80,22 +84,29 @@ impl Runtime {
         }
         Ok(())
     }
-    fn dom_exception_copy(&mut self,text:&str)->Result<String,Fault> {
+    fn dom_exception_copy(&mut self,text:&str)->Result<DomString,Fault> {
         if text.len()>self.limits.capacity.string_bytes {return Err(self.string_limit_fault());}
+        self.dom_exception_retained(text.len(), 0)?;
         self.work(text.len())?;
         let mut result=String::new();
         result.try_reserve_exact(text.len()).map_err(|_|Fault::new("Could not retain DOMException text."))?;
-        result.push_str(text);Ok(result)
+        result.push_str(text);Ok(result.into())
     }
-    fn new_dom_exception_value(&mut self,name:String,message:String)->Result<Value,Fault> {
+    fn dom_exception_retained(&self, name_bytes: usize, message_bytes: usize) -> Result<usize, Fault> {
+        name_bytes.checked_add(message_bytes)
+            .and_then(|bytes| bytes.checked_add(size_of::<Data>()))
+            .and_then(|bytes| self.value_bytes.checked_add(bytes))
+            .filter(|&retained| retained <= self.limits.heap.retained_values)
+            .ok_or_else(|| Fault::new("DOMException retained-value limit reached."))
+    }
+
+    fn new_dom_exception_value(&mut self, name: DomString, message: DomString) -> Result<Value, Fault> {
         self.ensure_global_intrinsics("DOMException")?;
-        let bytes=name.len().checked_add(message.len()).ok_or_else(||Fault::new("DOMException retained accounting overflow."))?;
-        let retained=self.value_bytes.checked_add(bytes).ok_or_else(||Fault::new("DOMException retained accounting overflow."))?;
-        if retained>self.limits.heap.retained_values {return Err(Fault::new("DOMException retained-value limit reached."));}
+        let retained = self.dom_exception_retained(name.capacity(), message.capacity())?;
         let object=self.new_object(None)?;
         self.objects[object].prototype=self.dom_exception_roots.prototype.map(Ordinary::Object);
         self.objects[object].error_name=Some("DOMException");
-        self.objects[object].dom_exception=Some(Data {name,message});
+        self.objects[object].dom_exception=Some(Box::new(Data { name, message }));
         self.value_bytes=retained;Ok(Value::Object(object))
     }
     /// Native consumers create the genuine exception in the active canonical
@@ -107,13 +118,38 @@ impl Runtime {
         let message=self.dom_exception_copy(message)?;
         self.new_dom_exception_value(name,message)
     }
-    fn dom_exception_string(&mut self,value:&Value,host:&mut dyn Host)->Result<String,Fault> {
-        let value=self.copy_value(value)?;
-        let primitive=self.primitive_with_hint(value,true,host)?;
-        let text=primitive.script_text()?;
+    pub(super) fn restore_dom_exception(&mut self, name: &DomString, message: &DomString) -> Result<Value, Fault> {
+        self.dom_exception_retained(name.used_bytes(), message.used_bytes())?;
+        let name = name.try_clone().map_err(Fault::new)?;
+        let message = message.try_clone().map_err(Fault::new)?;
+        self.new_dom_exception_value(name, message)
+    }
+
+    fn dom_exception_string(&mut self, value: &Value, host: &mut dyn Host) -> Result<DomString, Fault> {
+        let value = self.copy_value(value)?;
+        let primitive = self.primitive_with_hint(value, true, host)?;
+        let text = match primitive {
+            Value::String(text) => text,
+            Value::StringUnits(units) => {
+                let bytes = units.len().saturating_mul(size_of::<u16>());
+                if bytes > self.limits.capacity.string_bytes {
+                    return Err(self.string_limit_fault());
+                }
+                self.work(bytes)?;
+                let (projection, _) = DomString::projected_size(&units).map_err(Fault::new)?;
+                self.dom_exception_retained(projection, bytes)?;
+                self.work(projection.saturating_add(bytes))?;
+                let available = self.limits.heap.retained_values.saturating_sub(self.value_bytes);
+                return DomString::from_units(&units, available).map_err(Fault::new);
+            }
+            Value::BigInt(decimal) => return self.dom_exception_copy(&decimal),
+            value => value.script_text()?,
+        };
         self.work(text.len())?;
-        if text.len()>self.limits.capacity.string_bytes {return Err(self.string_limit_fault());}
-        Ok(text)
+        if text.len() > self.limits.capacity.string_bytes {
+            return Err(self.string_limit_fault());
+        }
+        Ok(text.into())
     }
     pub(super) fn dom_exception_construct(&mut self,args:&[Value],host:&mut dyn Host)->Result<Value,Fault> {
         self.step()?;
@@ -123,12 +159,19 @@ impl Runtime {
             // Web IDL defaults apply to missing/undefined values. Conversion is
             // message first, name second; object-produced undefined is a string.
             let message=match args.first().filter(|v|!matches!(v,Value::Undefined)) {
-                Some(value)=>self.dom_exception_string(value,host)?,None=>String::new(),
+                Some(value)=>self.dom_exception_string(value,host)?,None=>DomString::new(),
             };
+            // Keep pending message storage visible to reentrant allocations.
+            let held = message.capacity();
+            self.value_bytes = self.value_bytes.checked_add(held)
+                .filter(|&retained| retained <= self.limits.heap.retained_values)
+                .ok_or_else(|| Fault::new("DOMException retained-value limit reached."))?;
             let name=match args.get(1).filter(|v|!matches!(v,Value::Undefined)) {
-                Some(value)=>self.dom_exception_string(value,host)?,None=>"Error".into(),
+                Some(value)=>self.dom_exception_string(value,host),None=>Ok("Error".into()),
             };
-            self.new_dom_exception_value(name,message)
+            self.value_bytes = self.value_bytes.checked_sub(held)
+                .ok_or_else(|| Fault::new("DOMException scratch ownership mismatch."))?;
+            self.new_dom_exception_value(name?,message)
         })();
         self.call_depth-=1;result
     }
@@ -141,13 +184,23 @@ impl Runtime {
         let data=self.object(id)?.dom_exception.as_ref()
             .ok_or_else(||Fault::exception("TypeError","DOMException getter has an incompatible receiver."))?;
         match op {
-            Op::Code=>Ok(Value::Number(f64::from(legacy_code(&data.name)))),
-            Op::Name|Op::Message=>{
-                let bytes=if matches!(op,Op::Name) {data.name.len()}else{data.message.len()};
+            Op::Code => {
+                let code = match data.name.view() {
+                    DomStringRef::Scalar(name) => legacy_code(name),
+                    DomStringRef::Raw(_) => 0,
+                };
+                Ok(Value::Number(f64::from(code)))
+            }
+            Op::Name | Op::Message => {
+                let bytes = if matches!(op, Op::Name) { data.name.logical_bytes() } else { data.message.logical_bytes() };
                 self.work(bytes)?;
-                let data=self.objects[id].dom_exception.as_ref().unwrap();
-                let text=if matches!(op,Op::Name) {data.name.clone()}else{data.message.clone()};
-                self.checked_value(Value::String(text))
+                let data = self.objects[id].dom_exception.as_ref().unwrap();
+                let text = if matches!(op, Op::Name) { &data.name } else { &data.message };
+                let value = match text.view() {
+                    DomStringRef::Scalar(text) => Value::String(text.to_owned()),
+                    DomStringRef::Raw(units) => Value::StringUnits(units.to_vec()),
+                };
+                self.checked_value(value)
             }
             Op::Constructor=>unreachable!(),
         }
@@ -253,6 +306,37 @@ var C=DOMException.bind(null,'bound');if(new C('AbortError').message!=='bound'||
         runtime.limits.heap.retained_values=old;runtime.begin_job();
         assert!(runtime.native_dom_exception("AbortError","stop").is_ok());
     }
+    #[test]
+    fn dom_exception_pending_message_is_charged_during_name_conversion() {
+        let mut runtime = Runtime::for_test();
+        let mut host = NoHost;
+        const UNITS: usize = 1024;
+        runtime.define_global("raw", Value::StringUnits(vec![0xd800; UNITS])).unwrap();
+        let name = runtime.execute(r#"
+var converted = false;
+DOMException;
+({ toString: function () {
+    converted = true;
+    new DOMException(raw);
+    return 'AbortError';
+} });
+"#, &mut host).unwrap();
+        let raw = runtime.binding_value(runtime.global_environment, "raw").unwrap();
+        runtime.prepare_environment_slot_storage().unwrap();
+        let before = runtime.value_bytes;
+        // Each unpaired unit needs two retained bytes and three projection bytes.
+        // Leave room for the callback's ordinary setup, but only one message.
+        let limit = runtime.limits.heap.retained_values;
+        runtime.limits.heap.retained_values = before + size_of::<Data>() + 6 * UNITS;
+        let fault = runtime.dom_exception_construct(&[raw.clone(), name], &mut host).unwrap_err();
+        assert!(fault.message.contains("DOMException retained-value limit"), "{}", fault.message);
+        assert!(matches!(runtime.binding_value(runtime.global_environment, "converted").unwrap(), Value::Bool(true)));
+        assert_eq!(runtime.value_bytes, before);
+        runtime.begin_job();
+        assert!(runtime.dom_exception_construct(&[raw, Value::String("AbortError".into())], &mut host).is_ok());
+        runtime.limits.heap.retained_values = limit;
+    }
+
     #[test]
     fn dom_exception_recursive_coercion_is_bounded_and_restores_depth() {
         std::thread::Builder::new().stack_size(1024*1024).spawn(|| {
