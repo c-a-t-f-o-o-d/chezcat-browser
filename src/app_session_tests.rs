@@ -279,6 +279,26 @@ fn session_broadcast_runs_in_background_tabs_without_crossing_origin_or_session(
     assert_eq!(title(&session, second_receiver), "quiet");
 }
 
+#[test]
+fn session_broadcast_crosses_admitted_child_realms_and_discards_a_pending_detached_target() {
+    let site = Site::new("broadcast-child");
+    let mut session = adopt(App::new(), Limits::default());
+    let (window, sender) = first(&session);
+    let recipient = session.new_tab(window).unwrap();
+    session.with_tab(recipient, |app| app.open_address(&site.url("/child-receive"))).unwrap();
+    let title = |session: &Session, tab| session.observe_tab(tab, |app| app.document.title.clone()).unwrap();
+    until(&mut session, |session| title(session, recipient) == "child ready");
+    session.with_tab(sender, |app| app.open_address(&site.url("/child-send"))).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(12);
+    while title(&session, recipient) != "child handled" || title(&session, sender) != "reply from child" {
+        session.poll(4).unwrap();
+        assert!(Instant::now() < deadline, "sender:\n{}\nrecipient:\n{}",
+            session.observe_tab(sender, App::activity_report).unwrap(),
+            session.observe_tab(recipient, App::activity_report).unwrap());
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
 #[derive(Debug,PartialEq)]
 enum PeerRead { Accepted, PrefixConsumed, Failed, Held }
 
@@ -322,6 +342,60 @@ impl Site {
                 let (mime,body)=if path=="/" {
                     let content=match kind {"sheet"=>"<script>var sheet=document.createElement('link');sheet.rel='stylesheet';sheet.href='/held.css';sheet.onload=function(){document.title='LATE';};document.head.appendChild(sheet);</script>","script"=>"<script>var s=document.createElement('script');s.src='/held.js';document.body.appendChild(s);</script>","image"=>"<img src='/held.ppm' onload=\"document.title='LATE'\">","background"=>"<style>#box{background-image:url('/held.ppm')}</style>",_=>""};
                     ("text/html",format!("<!doctype html><html><head><title>Held owner</title><style>#box{{width:32px;height:32px;background:#008844}}</style></head><body><div id=box>Owner</div>{content}</body></html>").into_bytes())
+                }else if matches!(path.as_str(), "/child-receive" | "/child-send") && kind=="broadcast-child" {
+                    let content = if path == "/child-send" {
+                        r#"<!doctype html><title>sending to child</title><body><script>
+                          var root = new BroadcastChannel('between tabs');
+                          root.onmessage = function(e) {
+                            if (!e.isTrusted || e.target !== root || e.origin !== location.origin ||
+                                e.source !== null || e.data.value !== 'reply' ||
+                                Object.getPrototypeOf(e.data) !== Object.prototype)
+                              throw Error('wrong reply from child');
+                            document.title = 'reply from child';
+                          };
+                          var graph = {value: 'request'};
+                          graph.self = graph;
+                          root.postMessage(graph);
+                        </script>"#
+                    } else {
+                        r#"<!doctype html><title>opening child</title><body><script>
+                          function frame() {
+                            var node = document.createElement('iframe');
+                            node.hidden = true;
+                            document.body.appendChild(node);
+                            return node;
+                          }
+                          var name = 'between tabs', trace = '';
+                          var keeper = new BroadcastChannel(name);
+                          var old = frame(), oldRealm = old.contentWindow;
+                          var stale = new oldRealm.BroadcastChannel(name);
+                          stale.onmessage = function() {
+                            trace += 'retired';
+                            document.title = 'retired child handled';
+                          };
+                          keeper.onmessage = function(e) {
+                            if (e.data.value !== 'request') return;
+                            trace += 'parent';
+                            document.body.removeChild(old);
+                            e.data.value = 'changed by parent';
+                            queueMicrotask(function() { trace += '+micro'; });
+                          };
+                          var child = frame().contentWindow;
+                          var channel = new child.BroadcastChannel(name);
+                          channel.onmessage = function(e) {
+                            if (trace !== 'parent+micro' || e.currentTarget !== channel ||
+                                e.target !== channel || !(e instanceof child.MessageEvent) ||
+                                !e.isTrusted || e.source !== null || e.origin !== child.origin ||
+                                Object.getPrototypeOf(e.data) !== child.Object.prototype ||
+                                e.data.value !== 'request' || e.data.self !== e.data)
+                              throw Error('wrong child delivery ' + trace);
+                            channel.postMessage({value: 'reply'});
+                            document.title = 'child handled';
+                          };
+                          document.title = 'child ready';
+                        </script>"#
+                    };
+                    ("text/html",content.as_bytes().to_vec())
                 }else if matches!(path.as_str(), "/receive" | "/send" | "/quiet") && kind=="broadcast" {
                     let content = match path.as_str() {
                         "/send" => r#"<!doctype html><title>sending</title><body><script>

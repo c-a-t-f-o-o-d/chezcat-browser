@@ -392,6 +392,7 @@ impl Bridge<'_> {
             }
         }
         if disconnected {
+            self.cancel_disconnected_session_broadcasts();
             self.retire_blank_window_message_tasks();
         }
         self.state.blank_frame_nodes += frames.iter().map(|frame| frame.document.nodes.len()).sum::<usize>();

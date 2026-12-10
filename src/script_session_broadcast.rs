@@ -221,17 +221,20 @@ impl DocumentRoute {
     }
 
     pub(super) fn close(&self, channel: u32) {
+        self.close_channels(|candidate| candidate == channel);
+    }
+
+    pub(super) fn close_channels(&self, retired: impl Fn(u32) -> bool) {
         let Ok(mut state) = self.router.0.state.lock() else { return };
-        let target = self.target(channel);
         let mut removed = 0;
         state.members.retain(|member| {
-            let keep = member.target != target;
+            let keep = member.target.document != self.document || !retired(member.target.channel);
             if !keep { removed += member.bytes; }
             keep
         });
         if let Some(inbox) = state.inboxes.iter_mut().find(|inbox| inbox.document == self.document) {
             inbox.pending.retain(|entry| {
-                let keep = entry.channel != channel;
+                let keep = !retired(entry.channel);
                 if !keep { removed += entry.bytes; }
                 keep
             });
