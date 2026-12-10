@@ -481,6 +481,64 @@ catch(e){if(e.name!=='DataCloneError')throw e;}
 }
 
 #[test]
+fn child_window_structured_clone_and_message_event_preserve_receiver_ownership() {
+    let body = r#"<!doctype html><html><body><script>
+function frame(){
+    var f=document.createElement('iframe');f.hidden=true;document.body.appendChild(f);return f;
+}
+function refuses(action,name){
+    try{action();}catch(e){if(e.name===name)return;throw e;}
+    throw 'missing refusal '+name;
+}
+var live=frame(), child=live.contentWindow, dead=frame(), oldWindow=dead.contentWindow;
+var channel=new MessageChannel(), original=channel.port2, backing=new ArrayBuffer(8);
+var view=new Uint8Array(backing,2,3);view[0]=53;
+var input={p:original,alias:original,backing:backing,view:view};
+input.self=input;
+channel.port1.postMessage('queued before either clone');
+var copy=child.structuredClone(input,{transfer:[backing,original]});
+if(copy===input||copy.self!==copy||copy.p!==copy.alias||
+   Object.getPrototypeOf(copy)!==child.Object.prototype||
+   !(copy.p instanceof child.MessagePort)||copy.p instanceof MessagePort||
+   !(copy.backing instanceof child.ArrayBuffer)||!(copy.view instanceof child.Uint8Array)||
+   copy.view.buffer!==copy.backing||copy.view.byteOffset!==2||copy.view[0]!==53||
+   backing.byteLength!==0||!(original instanceof MessagePort))throw 'wrong receiver clone';
+original.postMessage('detached source wrapper');
+var authored=new child.MessageEvent('authored',{source:copy.p,ports:[copy.p,copy.p],data:copy});
+if(authored.isTrusted||authored.source!==copy.p||authored.data!==copy||
+   !(authored.ports instanceof child.Array)||!Object.isFrozen(authored.ports)||
+   authored.ports[0]!==copy.p||authored.ports[1]!==copy.p||authored.ports!==authored.ports)
+    throw 'wrong authored child event';
+var outside=new MessageEvent('outside',{source:copy.p,ports:[copy.p]});
+if(outside.source!==copy.p||outside.ports[0]!==copy.p||!(outside.ports instanceof Array))
+    throw 'wrong authored main event';
+refuses(function(){new child.MessageEvent('forged',{ports:[Object.create(child.MessagePort.prototype)]});},'TypeError');
+var local=child.Function('port','return structuredClone(port,{transfer:[port]});')(copy.p);
+if(local===copy.p||!(local instanceof child.MessagePort)||authored.source!==copy.p)
+    throw 'cloning a child port changed older references';
+copy.p.postMessage('detached child wrapper');
+
+var buffer=new ArrayBuffer(4), remembered=oldWindow.structuredClone;
+refuses(function(){oldWindow.structuredClone({get data(){
+    document.body.removeChild(dead);return null;
+}},{transfer:[buffer]});},'TypeError');
+if(buffer.byteLength!==4)throw 'retired recipient detached buffer';
+refuses(function(){remembered(1);},'TypeError');
+if(child.structuredClone({ok:true}).ok!==true)throw 'refusal affected live child';
+child.Function('port',
+    'port.onmessage=function(e){'+
+    'if(e.data!=="queued before either clone"||!(e instanceof MessageEvent))throw "lost queued child task";'+
+    'port.postMessage("reply after synchronous transfer");};'
+)(local);
+channel.port1.onmessage=function(e){
+    if(e.data!=='reply after synchronous transfer')throw 'wrong peer callback';
+    document.title='Child Window clone and event references';
+};
+</script></body></html>"#;
+    assert_window_event_report(body, "Child Window clone and event references");
+}
+
+#[test]
 fn blank_window_port_transfer_rechecks_authority_after_message_getters() {
     let body = r#"<!doctype html><html><body><script>
 function frame(){
