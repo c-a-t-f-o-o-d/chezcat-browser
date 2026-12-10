@@ -457,15 +457,14 @@ impl Runtime {
             }
             Op::Decode => {
                 let id = self.text_receiver(&this, false)?;
-                let range = if args
+                let input = args
                     .first()
-                    .is_none_or(|arg| matches!(arg, Value::Undefined))
-                {
-                    None
-                } else {
-                    Some(self.binary_source_range(&args[0])?)
-                };
+                    .filter(|arg| !matches!(arg, Value::Undefined));
+                if let Some(input) = input {
+                    self.binary_source_range(input)?;
+                }
                 let stream = self.text_options(args.get(1), &["stream"], host)?[0];
+                let range = input.map(|input| self.binary_source_range(input)).transpose()?;
                 let Some(Data::Decoder(mut decoder)) = self.objects[id].text else {
                     unreachable!()
                 };
@@ -480,8 +479,8 @@ impl Runtime {
                     .try_reserve_exact(length + decoder.pending_len)
                     .map_err(|_| Fault::new("Unable to allocate bounded text decode input."))?;
                 bytes.extend_from_slice(&decoder.pending[..decoder.pending_len]);
-                if let Some((buffer, offset, length)) = range {
-                    bytes.extend_from_slice(&self.buffer_bytes(buffer)?[offset..offset + length]);
+                if let Some(range) = range {
+                    bytes.extend_from_slice(self.binary_source_bytes(range)?);
                 }
                 decoder.pending_len = 0;
                 let result = self.decode_text_bytes(&mut decoder, &bytes, stream);
