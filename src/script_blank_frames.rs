@@ -11,6 +11,7 @@ pub(super) struct BlankFrame {
     clock_origin: Instant,
     owner: usize,
     connected: bool,
+    broadcast_connected: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     last_activation: Option<Instant>,
     document: Document,
     origin: crate::navigation::Location,
@@ -270,6 +271,24 @@ impl Bridge<'_> {
         Some((frame.origin.url.as_ref()?, &frame.serialized_origin))
     }
 
+    pub(super) fn child_broadcast_connection(&mut self, handle: u32)
+        -> Result<std::sync::Arc<std::sync::atomic::AtomicBool>, String>
+    {
+        let (index, _) = frame_handle(handle).filter(|&(_, offset)| offset == 0)
+            .ok_or("Invalid BroadcastChannel child Window.")?;
+        let frame = self.state.blank_frames.get(index).filter(|frame| frame.connected)
+            .ok_or("BroadcastChannel child document retired.")?;
+        if let Some(connection) = &frame.broadcast_connected {
+            return Ok(connection.clone());
+        }
+        // Two Arc counters plus the flag and alignment, accounted for once per
+        // admitted frame and retained for that frame's page lifetime.
+        self.state.replace_bytes(0, 3 * size_of::<usize>())?;
+        let connection = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        self.state.blank_frames[index].broadcast_connected = Some(connection.clone());
+        Ok(connection)
+    }
+
     pub(super) fn child_frame_document_active(&self, handle: u32) -> bool {
         frame_handle(handle).filter(|(_, offset)| *offset == 0)
             .and_then(|(index, _)| self.state.blank_frames.get(index))
@@ -378,22 +397,29 @@ impl Bridge<'_> {
             let mut document = crate::html::parse("<html><head></head><body></body></html>");
             document.mode=crate::html::DocumentMode::NoQuirks;
             document.scripting_enabled = self.doc.scripting_enabled;
-            BlankFrame { clock_origin:Instant::now(),owner, connected: true, last_activation: None, document, origin: origin.clone(), serialized_origin: serialized_origin.clone(), base: base.clone(),
+            BlankFrame { clock_origin:Instant::now(),owner, connected: true, broadcast_connected: None, last_activation: None, document, origin: origin.clone(), serialized_origin: serialized_origin.clone(), base: base.clone(),
                 policy: self.state.dynamic.policy.clone() }
         }).collect())
     }
 
     pub(super) fn commit_blank_frames(&mut self, descendants: &[usize], frames: Vec<BlankFrame>) {
         let mut disconnected = false;
+        let mut broadcast_disconnected = false;
         for frame in &mut self.state.blank_frames {
             if frame.connected && descendants.contains(&frame.owner) {
                 frame.connected = false;
                 disconnected = true;
+                if let Some(connection) = frame.broadcast_connected.take() {
+                    connection.store(false, std::sync::atomic::Ordering::Release);
+                    broadcast_disconnected = true;
+                }
             }
         }
         if disconnected {
-            self.cancel_disconnected_session_broadcasts();
             self.retire_blank_window_message_tasks();
+        }
+        if broadcast_disconnected {
+            self.schedule_disconnected_session_broadcasts();
         }
         self.state.blank_frame_nodes += frames.iter().map(|frame| frame.document.nodes.len()).sum::<usize>();
         self.state.blank_frames.extend(frames);

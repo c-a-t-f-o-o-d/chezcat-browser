@@ -6,7 +6,7 @@ use crate::javascript::{MessageSnapshot, Value};
 use crate::loader::Wake;
 use crate::session_history::StateGraph;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, TryLockError};
 use std::time::{Duration, Instant};
 
@@ -31,7 +31,12 @@ struct Member {
     target: Target,
     name: DomString,
     origin: Arc<str>,
+    connected: Option<Arc<AtomicBool>>,
     bytes: usize,
+}
+
+fn is_connected(connection: &Option<Arc<AtomicBool>>) -> bool {
+    connection.as_ref().is_none_or(|connection| connection.load(Ordering::Acquire))
 }
 
 pub(super) enum Payload {
@@ -76,6 +81,7 @@ impl Drop for Flight {
 
 struct Pending {
     channel: u32,
+    connected: Option<Arc<AtomicBool>>,
     origin: Arc<str>,
     payload: Arc<Payload>,
     queued: Instant,
@@ -198,7 +204,9 @@ impl DocumentRoute {
         Target { document: self.document, channel }
     }
 
-    pub(super) fn register(&self, channel: u32, name: &DomString, origin: &str) -> Result<(), String> {
+    pub(super) fn register(
+        &self, channel: u32, name: &DomString, origin: &str, connected: Option<Arc<AtomicBool>>,
+    ) -> Result<(), String> {
         let shared = &self.router.0;
         let mut state = shared.state.lock().map_err(|_| "BroadcastChannel routing is unavailable.")?;
         let available = state.available(&shared.in_flight);
@@ -215,26 +223,30 @@ impl DocumentRoute {
             grow(&mut state.inboxes, available)?;
             state.inboxes.push(Inbox { document: self.document, wake: self.wake.clone(), pending: VecDeque::new() });
         }
-        state.members.push(Member { target: self.target(channel), name, origin: Arc::from(origin), bytes });
+        state.members.push(Member { target: self.target(channel), name, origin: Arc::from(origin), connected, bytes });
         state.bytes += bytes;
         Ok(())
     }
 
     pub(super) fn close(&self, channel: u32) {
-        self.close_channels(|candidate| candidate == channel);
+        self.prune(|member| member.target.channel == channel, |entry| entry.channel == channel);
     }
 
-    pub(super) fn close_channels(&self, retired: impl Fn(u32) -> bool) {
+    pub(super) fn retire_disconnected(&self) {
+        self.prune(|member| !is_connected(&member.connected), |entry| !is_connected(&entry.connected));
+    }
+
+    fn prune(&self, retire_member: impl Fn(&Member) -> bool, retire_pending: impl Fn(&Pending) -> bool) {
         let Ok(mut state) = self.router.0.state.lock() else { return };
         let mut removed = 0;
         state.members.retain(|member| {
-            let keep = member.target.document != self.document || !retired(member.target.channel);
+            let keep = member.target.document != self.document || !retire_member(member);
             if !keep { removed += member.bytes; }
             keep
         });
         if let Some(inbox) = state.inboxes.iter_mut().find(|inbox| inbox.document == self.document) {
             inbox.pending.retain(|entry| {
-                let keep = !retired(entry.channel);
+                let keep = !retire_pending(entry);
                 if !keep { removed += entry.bytes; }
                 keep
             });
@@ -251,7 +263,8 @@ impl DocumentRoute {
         let shared = &self.router.0;
         let mut state = shared.state.lock().map_err(|_| "BroadcastChannel routing is unavailable.")?;
         let target = self.target(channel);
-        let Some(source) = state.members.iter().find(|member| member.target == target) else { return Ok(()) };
+        let Some(source) = state.members.iter().find(|member| member.target == target && is_connected(&member.connected))
+            else { return Ok(()) };
         let scan = state.members.len().saturating_mul(
             source.name.logical_bytes().saturating_add(source.origin.len()).saturating_add(state.inboxes.len())
         ).saturating_mul(3);
@@ -262,7 +275,7 @@ impl DocumentRoute {
         *work = remaining;
         let matches = |member: &Member| {
             member.target.document.tab != target.document.tab
-                && member.origin == source.origin && member.name == source.name
+                && member.origin == source.origin && member.name == source.name && is_connected(&member.connected)
         };
         // There is one inbox per live native document. Routing scratch scales
         // with the browser's tab-owner count instead of the channel count.
@@ -309,16 +322,17 @@ impl DocumentRoute {
         let queued = Instant::now();
         let payload = Arc::new(payload);
         for member in members.iter().filter(|member| {
-            member.target.document.tab != target.document.tab && member.origin == origin && member.name == source.name
+            member.target.document.tab != target.document.tab && member.origin == origin
+                && member.name == source.name && is_connected(&member.connected)
         }) {
             let inbox = inboxes.iter_mut().find(|inbox| inbox.document == member.target.document)
                 .expect("reserved BroadcastChannel inbox");
             inbox.pending.push_back(Pending {
-                channel: member.target.channel, origin: origin.clone(), payload: payload.clone(),
-                queued, bytes: per_recipient,
+                channel: member.target.channel, connected: member.connected.clone(), origin: origin.clone(),
+                payload: payload.clone(), queued, bytes: per_recipient,
             });
+            *bytes += per_recipient;
         }
-        *bytes += new_bytes;
         drop(state);
         for wake in wakes {
             wake();
@@ -400,7 +414,7 @@ mod tests {
         let held = state.inboxes[0].pending.capacity() * size_of::<Pending>();
         assert_eq!(state.available(&counter), before - held);
         let entry = Pending {
-            channel: 0, origin: Arc::from("http://example.invalid"),
+            channel: 0, connected: None, origin: Arc::from("http://example.invalid"),
             payload: Arc::new(Payload::Primitive(Value::Null)),
             queued: Instant::now(), bytes: 0,
         };
@@ -429,7 +443,7 @@ mod tests {
         let another = router.document(DocumentId { tab: other, epoch: 1 }, wake.clone());
         let name = DomString::from("test".to_owned());
         for route in [&sender, &receiver, &another] {
-            route.register(1, &name, "http://example.invalid").unwrap();
+            route.register(1, &name, "http://example.invalid", None).unwrap();
         }
         // A busy worker must not block the browser's native scheduler.
         {
@@ -437,6 +451,8 @@ mod tests {
             assert!(router.native_deadline(receiver.document).is_some());
             drop(busy);
         }
+        let connection = Arc::new(AtomicBool::new(true));
+        receiver.register(2, &name, "http://example.invalid", Some(connection.clone())).unwrap();
         let value = Value::String("retained".to_owned());
         let snapshot = MessageSnapshot::Primitive(&value);
         let mut work = usize::MAX;
@@ -450,14 +466,36 @@ mod tests {
         assert!(sender.post(1, &snapshot, &mut 0).is_err());
         assert_eq!(awake.load(Ordering::Relaxed), 2);
 
+        // Revocation happens before deferred physical removal. The child can
+        // no longer publish, and another fanout skips that child's channel.
+        connection.store(false, Ordering::Release);
+        receiver.post(2, &snapshot, &mut work).unwrap();
+        assert_eq!(awake.load(Ordering::Relaxed), 2);
+        sender.post(1, &snapshot, &mut work).unwrap();
+        assert_eq!(awake.load(Ordering::Relaxed), 4);
+        {
+            let state = router.0.state.lock().unwrap();
+            let inbox = state.inboxes.iter().find(|inbox| inbox.document == receiver.document).unwrap();
+            assert_eq!(inbox.pending.iter().filter(|entry| entry.channel == 2).count(), 1);
+            assert_eq!(inbox.pending.iter().filter(|entry| entry.channel == 1).count(), 2);
+        }
+        let before_prune = router.0.state.lock().unwrap().bytes;
+        receiver.retire_disconnected();
+        {
+            let state = router.0.state.lock().unwrap();
+            assert!(state.bytes < before_prune);
+            let inbox = state.inboxes.iter().find(|inbox| inbox.document == receiver.document).unwrap();
+            assert_eq!(inbox.pending.len(), 2);
+            assert!(inbox.pending.iter().all(|entry| entry.channel == 1));
+        }
         receiver.close(1);
         assert!(receiver.take_due(Instant::now(), || false).is_none());
         drop(another);
         let replacement = router.document(DocumentId { tab: other, epoch: 2 }, wake);
-        replacement.register(1, &name, "http://example.invalid").unwrap();
+        replacement.register(1, &name, "http://example.invalid", None).unwrap();
         assert!(replacement.take_due(Instant::now(), || false).is_none());
         sender.post(1, &snapshot, &mut work).unwrap();
-        assert_eq!(awake.load(Ordering::Relaxed), 3);
+        assert_eq!(awake.load(Ordering::Relaxed), 5);
         let cancelled = crate::javascript::ExecutionInterrupt::new();
         cancelled.cancel();
         assert!(replacement.take_due(Instant::now(), || cancelled.is_cancelled()).is_none());
