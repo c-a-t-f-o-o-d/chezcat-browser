@@ -181,6 +181,98 @@ queueMicrotask(function(){trace='initial;';});
 }
 
 #[test]
+fn fixed_arraybuffer_transfer_detaches_sender_and_preserves_views() {
+    let body = r#"<!doctype html><html><body><script>
+function expectError(callback,name){
+    try{callback();}catch(error){if(error.name===name)return;throw error;}
+    throw 'missing '+name;
+}
+var source=new ArrayBuffer(4),bytes=new Uint8Array(source,1,2),view=new DataView(source),calls=0;
+var oldIterator=bytes.values();
+view.setUint8(1,17);view.setUint8(2,29);
+var moved=source.transfer();
+var movedBytes=new Uint8Array(moved);
+if(source===moved||!source.detached||source.byteLength!==0||source.maxByteLength!==0||
+    moved.detached||moved.byteLength!==4||movedBytes[1]!==17||movedBytes[2]!==29||
+    bytes.buffer!==source||bytes.length!==0||bytes.byteLength!==0||bytes.byteOffset!==0||
+    bytes[0]!==undefined||(0 in bytes)||Object.keys(bytes).length!==0||
+    view.buffer!==source||!ArrayBuffer.isView(bytes)||!ArrayBuffer.isView(view))
+    throw 'incorrect transferred storage or detached views';
+expectError(function(){return view.byteLength;},'TypeError');
+expectError(function(){view.getUint8(90);},'TypeError');
+expectError(function(){oldIterator.next();},'TypeError');
+expectError(function(){new Uint8Array(source);},'TypeError');
+expectError(function(){new DataView(source, -1);},'RangeError');
+expectError(function(){new Uint16Array(source, 1);},'RangeError');
+expectError(function(){new Uint8Array(source, 0, -1);},'RangeError');
+expectError(function(){bytes.values();},'TypeError');
+expectError(function(){source.slice(0);},'TypeError');
+expectError(function(){structuredClone(source);},'DataCloneError');
+expectError(function(){structuredClone(bytes);},'DataCloneError');
+expectError(function(){moved.transfer(-1);},'RangeError');
+if(moved.detached||movedBytes[1]!==17)throw 'refused transfer detached source';
+var large=moved.transferToFixedLength({valueOf:function(){calls++;return 6;}});
+var grown=new Uint8Array(large);
+if(calls!==1||!moved.detached||large.resizable||large.byteLength!==6||
+    grown[1]!==17||grown[2]!==29||grown[4]!==0||grown[5]!==0)
+    throw 'wrong transfer length or bytes';
+var short=large.transferToFixedLength(2);
+if(!large.detached||short.byteLength!==2||new Uint8Array(short)[1]!==17)
+    throw 'shrinking transfer lost prefix';
+var reentrant=new ArrayBuffer(2),nested;
+expectError(function(){reentrant.transfer({valueOf:function(){nested=reentrant.transfer();return 1;}});},'TypeError');
+if(!reentrant.detached||nested.byteLength!==2)throw 'reentrant transfer lost its own result';
+expectError(function(){ArrayBuffer.prototype.transfer.call({}, {valueOf:function(){throw 'wrong brand touched coercion';}});},'TypeError');
+var live=new Uint8Array([3,4]),seen='';
+live.forEach(function(value,index){
+    if(index===0){seen+=value;live.buffer.transfer();}
+    else if(value===undefined){seen+=' detached';}
+});
+if(seen!=='3 detached')throw 'stale typed-array callback view';
+function detachDuringCoercion(array,result){
+    return {valueOf:function(){array.buffer.transfer();return result;}};
+}
+var constructorInput=new Uint8Array([6]);
+expectError(function(){
+    new DataView(constructorInput.buffer,detachDuringCoercion(constructorInput,9));
+},'TypeError');
+constructorInput=new Uint8Array([6]);
+expectError(function(){
+    new DataView(constructorInput.buffer,0,detachDuringCoercion(constructorInput,9));
+},'RangeError');
+constructorInput=new Uint8Array([6]);
+expectError(function(){
+    new Uint8Array(constructorInput.buffer,9,detachDuringCoercion(constructorInput,1));
+},'TypeError');
+var searchable=new Uint8Array([1,2]);
+if(!searchable.includes(undefined,detachDuringCoercion(searchable,0)))
+    throw 'includes did not observe the detached elements';
+searchable=new Uint8Array([1,2]);
+if(searchable.indexOf(1,detachDuringCoercion(searchable,0))!==-1)
+    throw 'indexOf found a detached element';
+var writable=new Uint8Array([6]);
+writable.set([detachDuringCoercion(writable,9)]);
+if(!writable.buffer.detached)throw 'array-like set missed detachment';
+expectError(function(){writable.set([], -1);},'RangeError');
+expectError(function(){writable.set([], Infinity);},'TypeError');
+expectError(function(){new Uint8Array(1).set(writable);},'TypeError');
+var emptySlice=new Uint8Array([6]);
+if(emptySlice.slice(detachDuringCoercion(emptySlice,1)).length!==0)
+    throw 'empty typed-array slice did not complete';
+var replacement=new Uint8Array([6]);
+expectError(function(){replacement.with(0,detachDuringCoercion(replacement,9));},'RangeError');
+var decoder=new TextDecoder(),decoderInput=new Uint8Array([65]);
+if(decoder.decode(decoderInput,{get stream(){decoderInput.buffer.transfer();return false;}})!==''||
+    decoder.decode(decoderInput)!==''||decoder.decode(decoderInput.buffer)!=='')
+    throw 'decoder did not copy detached input as empty';
+var pixelSource=new Uint8ClampedArray(4);
+expectError(function(){new ImageData(pixelSource,detachDuringCoercion(pixelSource,1));},'InvalidStateError');
+document.title='ArrayBuffer transfer completed';
+</script></body></html>"#;
+    assert_window_event_report(body, "ArrayBuffer transfer completed");
+}
+
+#[test]
 fn window_and_port_message_error_handlers_preserve_synthetic_event_identity() {
     let body = r#"<!doctype html><html><body><script>
 var port=new MessageChannel().port1,count=0;

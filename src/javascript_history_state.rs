@@ -653,7 +653,7 @@ impl Runtime {
         &mut self, encoder: &mut Serializer, id: usize, host: &mut dyn Host,
     ) -> Result<StateNodeKind, Fault> {
         match self.object(id)?.binary.as_ref().expect("known History binary object") {
-            BinaryData::Buffer(source) => {
+            BinaryData::Buffer(Some(source)) => {
                 let length = source.len();
                 encoder.charge(length)?;
                 self.charge_history_graph_scratch(length)?;
@@ -666,6 +666,7 @@ impl Runtime {
                 snapshot.extend_from_slice(self.buffer_bytes(id)?);
                 Ok(StateNodeKind::ArrayBuffer(snapshot))
             }
+            BinaryData::Buffer(None) => Err(self.history_clone_error()?),
             BinaryData::Typed(view) => {
                 let view = *view;
                 let buffer = self.history_graph_slot(encoder, view.buffer, host)?;

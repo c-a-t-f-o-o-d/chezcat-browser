@@ -77,7 +77,7 @@ pub(super) struct View {
     pub(super) length: usize,
 }
 pub(super) enum Data {
-    Buffer(Vec<u8>),
+    Buffer(Option<Vec<u8>>),
     Typed(TypedView),
     View(View),
     ImageData(super::image_data_api::Data),
@@ -304,6 +304,9 @@ impl Runtime {
         let properties = self.ordinary_id(Ordinary::Function(constructor))?;
         self.binary_method_property(properties, "isView", Op::IsView)?;
         self.binary_method_property(buffer, "slice", Op::BufferMethod("slice"))?;
+        for name in ["transfer", "transferToFixedLength"] {
+            self.binary_method_property(buffer, name, Op::BufferMethod(name))?;
+        }
         for (name, field) in [
             ("byteLength", Field::BufferLength),
             ("maxByteLength", Field::BufferMaxLength),
@@ -481,6 +484,9 @@ impl Runtime {
 
     pub(super) fn typed_view(&self, id: usize) -> Option<TypedView> {
         match self.objects.get(id)?.binary.as_ref()? {
+            Data::Typed(view) if self.buffer_is_detached(view.buffer) => {
+                Some(TypedView { offset: 0, length: 0, ..*view })
+            }
             Data::Typed(view) => Some(*view),
             _ => None,
         }
@@ -537,21 +543,31 @@ impl Runtime {
                 "A buffer or buffer view is required.",
             ));
         };
-        match self.object(*id)?.binary.as_ref() {
-            Some(Data::Buffer(bytes)) => Ok((*id, 0, bytes.len())),
-            Some(Data::Typed(view)) => {
-                Ok((view.buffer, view.offset, view.length * view.kind.size()))
-            }
-            Some(Data::View(view)) => Ok((view.buffer, view.offset, view.length)),
-            _ => Err(Fault::exception(
-                "TypeError",
-                "A buffer or buffer view is required.",
-            )),
-        }
+        let (buffer, offset, length) = match self.object(*id)?.binary.as_ref() {
+            Some(Data::Buffer(bytes)) => (*id, 0, bytes.as_ref().map_or(0, Vec::len)),
+            Some(Data::Typed(view)) => (view.buffer, view.offset, view.length * view.kind.size()),
+            Some(Data::View(view)) => (view.buffer, view.offset, view.length),
+            _ => return Err(Fault::exception("TypeError", "A buffer or buffer view is required.")),
+        };
+        // The Web IDL byte-copy operation returns an empty sequence for detached storage.
+        Ok(if self.buffer_is_detached(buffer) { (buffer, 0, 0) } else { (buffer, offset, length) })
     }
+
+    pub(super) fn binary_source_bytes(&self, range: (usize, usize, usize)) -> Result<&[u8], Fault> {
+        let (buffer, offset, length) = range;
+        if length == 0 {
+            return Ok(&[]);
+        }
+        Ok(&self.buffer_bytes(buffer)?[offset..offset + length])
+    }
+    pub(super) fn buffer_is_detached(&self, id: usize) -> bool {
+        self.objects.get(id).is_some_and(|object| matches!(object.binary, Some(Data::Buffer(None))))
+    }
+
     pub(super) fn buffer_bytes(&self, id: usize) -> Result<&[u8], Fault> {
         match self.object(id)?.binary.as_ref() {
-            Some(Data::Buffer(bytes)) => Ok(bytes),
+            Some(Data::Buffer(Some(bytes))) => Ok(bytes),
+            Some(Data::Buffer(None)) => Err(Fault::exception("TypeError", "ArrayBuffer is detached.")),
             _ => Err(Fault::exception("TypeError", "An ArrayBuffer is required.")),
         }
     }
@@ -561,7 +577,8 @@ impl Runtime {
             .get_mut(id)
             .and_then(|object| object.binary.as_mut())
         {
-            Some(Data::Buffer(bytes)) => Ok(bytes),
+            Some(Data::Buffer(Some(bytes))) => Ok(bytes),
+            Some(Data::Buffer(None)) => Err(Fault::exception("TypeError", "ArrayBuffer is detached.")),
             _ => Err(Fault::exception("TypeError", "An ArrayBuffer is required.")),
         }
     }
@@ -583,6 +600,10 @@ impl Runtime {
         value: f64,
     ) -> Result<(), Fault> {
         self.step()?;
+        // Numeric conversion can detach the backing buffer before an indexed write.
+        if self.buffer_is_detached(view.buffer) {
+            return Ok(());
+        }
         if index >= view.length {
             return Err(Fault::new("Typed-array index escaped its checked view."));
         }
@@ -623,7 +644,7 @@ impl Runtime {
         self.check_binary_storage(allocated)?;
         bytes.resize(length, 0);
         let id = self.new_object(None)?;
-        self.objects[id].binary = Some(Data::Buffer(bytes));
+        self.objects[id].binary = Some(Data::Buffer(Some(bytes)));
         self.objects[id].prototype = self.binary_roots.buffer.map(Ordinary::Object);
         self.retained_binary += allocated;
         self.value_bytes += allocated;
@@ -707,17 +728,24 @@ impl Runtime {
         })?;
         let value = match (field, data) {
             (Field::BufferLength | Field::BufferMaxLength, Data::Buffer(bytes)) => {
-                Value::Number(bytes.len() as f64)
+                Value::Number(bytes.as_ref().map_or(0, Vec::len) as f64)
             }
-            (Field::BufferResizable | Field::BufferDetached, Data::Buffer(_)) => Value::Bool(false),
-            (Field::TypedLength, Data::Typed(view)) => Value::Number(view.length as f64),
+            (Field::BufferResizable, Data::Buffer(_)) => Value::Bool(false),
+            (Field::BufferDetached, Data::Buffer(bytes)) => Value::Bool(bytes.is_none()),
+            (Field::TypedLength, Data::Typed(_)) => Value::Number(self.typed_view(id).unwrap().length as f64),
             (Field::TypedByteLength, Data::Typed(view)) => {
-                Value::Number((view.length * view.kind.size()) as f64)
+                Value::Number((self.typed_view(id).unwrap().length * view.kind.size()) as f64)
             }
-            (Field::TypedOffset, Data::Typed(view)) => Value::Number(view.offset as f64),
+            (Field::TypedOffset, Data::Typed(_)) => Value::Number(self.typed_view(id).unwrap().offset as f64),
             (Field::TypedBuffer, Data::Typed(view)) => Value::Object(view.buffer),
-            (Field::ViewLength, Data::View(view)) => Value::Number(view.length as f64),
-            (Field::ViewOffset, Data::View(view)) => Value::Number(view.offset as f64),
+            (Field::ViewLength, Data::View(view)) => {
+                self.buffer_bytes(view.buffer)?;
+                Value::Number(view.length as f64)
+            }
+            (Field::ViewOffset, Data::View(view)) => {
+                self.buffer_bytes(view.buffer)?;
+                Value::Number(view.offset as f64)
+            }
             (Field::ViewBuffer, Data::View(view)) => Value::Object(view.buffer),
             _ => {
                 return Err(Fault::exception(
@@ -850,6 +878,17 @@ impl Runtime {
         length: usize,
     ) -> Result<(), Fault> {
         self.work(length)?;
+        self.copy_binary_storage(target, target_start, source, source_start, length)
+    }
+
+    fn copy_binary_storage(
+        &mut self,
+        target: usize,
+        target_start: usize,
+        source: usize,
+        source_start: usize,
+        length: usize,
+    ) -> Result<(), Fault> {
         if target == source {
             self.buffer_bytes_mut(target)?
                 .copy_within(source_start..source_start + length, target_start);
@@ -863,11 +902,11 @@ impl Runtime {
                 let (before, after) = self.objects.split_at_mut(target);
                 (&mut after[0], &before[source])
             };
-            let Some(Data::Buffer(target)) = target_object.binary.as_mut() else {
-                return Err(Fault::new("Invalid binary-copy destination."));
+            let Some(Data::Buffer(Some(target))) = target_object.binary.as_mut() else {
+                return Err(Fault::exception("TypeError", "Invalid binary-copy destination."));
             };
-            let Some(Data::Buffer(source)) = source_object.binary.as_ref() else {
-                return Err(Fault::new("Invalid binary-copy source."));
+            let Some(Data::Buffer(Some(source))) = source_object.binary.as_ref() else {
+                return Err(Fault::exception("TypeError", "Invalid binary-copy source."));
             };
             target[target_start..target_start + length]
                 .copy_from_slice(&source[source_start..source_start + length]);
@@ -927,8 +966,11 @@ impl Runtime {
                     ));
                 };
                 let buffer = *buffer;
-                let available = self.buffer_bytes(buffer)?.len();
+                if !matches!(self.object(buffer)?.binary, Some(Data::Buffer(_))) {
+                    return Err(Fault::exception("TypeError", "DataView requires an ArrayBuffer."));
+                }
                 let offset = self.binary_index(args.get(1), host)?;
+                let available = self.buffer_bytes(buffer)?.len();
                 if offset > available {
                     return Err(Fault::exception(
                         "RangeError",
@@ -941,7 +983,14 @@ impl Runtime {
                 {
                     available - offset
                 } else {
-                    self.binary_index(args.get(2), host)?
+                    let length = self.binary_index(args.get(2), host)?;
+                    if length > available - offset {
+                        return Err(Fault::exception(
+                            "RangeError",
+                            "DataView length exceeds its ArrayBuffer.",
+                        ));
+                    }
+                    length
                 };
                 self.new_data_view(buffer, offset, length).map(Value::Object)
             }
@@ -949,18 +998,27 @@ impl Runtime {
                 let first = args.first().unwrap_or(&Value::Undefined);
                 if let Value::Object(buffer) = first {
                     if matches!(self.object(*buffer)?.binary, Some(Data::Buffer(_))) {
-                        let available = self.buffer_bytes(*buffer)?.len();
                         let offset = self.binary_index(args.get(1), host)?;
-                        if !offset.is_multiple_of(kind.size()) || offset > available {
+                        if !offset.is_multiple_of(kind.size()) {
                             return Err(Fault::exception(
                                 "RangeError",
-                                "Typed-array offset is misaligned or outside its ArrayBuffer.",
+                                "Typed-array offset is misaligned.",
                             ));
                         }
-                        let length = if args
-                            .get(2)
-                            .is_none_or(|value| matches!(value, Value::Undefined))
-                        {
+                        let length = args.get(2)
+                            .filter(|value| !matches!(value, Value::Undefined))
+                            .map(|value| self.binary_index(Some(value), host))
+                            .transpose()?;
+                        let available = self.buffer_bytes(*buffer)?.len();
+                        if offset > available {
+                            return Err(Fault::exception(
+                                "RangeError",
+                                "Typed-array offset is outside its ArrayBuffer.",
+                            ));
+                        }
+                        let length = if let Some(length) = length {
+                            length
+                        } else {
                             if (available - offset) % kind.size() != 0 {
                                 return Err(Fault::exception(
                                     "RangeError",
@@ -968,14 +1026,13 @@ impl Runtime {
                                 ));
                             }
                             (available - offset) / kind.size()
-                        } else {
-                            self.binary_index(args.get(2), host)?
                         };
                         return self
                             .new_typed_view(kind, *buffer, offset, length)
                             .map(Value::Object);
                     }
                     if let Some(source) = self.typed_view(*buffer) {
+                        self.buffer_bytes(source.buffer)?;
                         let result = self.new_typed(kind, source.length)?;
                         let target = self.typed_view(result).unwrap();
                         if source.kind == kind {
@@ -1117,6 +1174,9 @@ impl Runtime {
                 "ArrayBuffer method requires an ArrayBuffer.",
             ));
         };
+        if matches!(method, "transfer" | "transferToFixedLength") {
+            return self.transfer_fixed_buffer(id, args.first(), host).map(Value::Object);
+        }
         let length = self.buffer_bytes(id)?.len();
         if method != "slice" {
             return Err(Fault::new("Unsupported ArrayBuffer method."));
@@ -1124,10 +1184,52 @@ impl Runtime {
         let start = self.binary_relative(args.first(), length, 0, host)?;
         let end = self.binary_relative(args.get(1), length, length, host)?;
         self.checked_binary_species(id, self.binary_roots.buffer_constructor.unwrap(), host)?;
+        self.buffer_bytes(id)?;
         let count = end.saturating_sub(start);
         let result = self.new_buffer(count)?;
         self.copy_binary_bytes(result, 0, id, start, count)?;
         Ok(Value::Object(result))
+    }
+
+    fn transfer_fixed_buffer(
+        &mut self, source: usize, length: Option<&Value>, host: &mut dyn Host,
+    ) -> Result<usize, Fault> {
+        let Some(Data::Buffer(bytes)) = self.object(source)?.binary.as_ref() else {
+            return Err(Fault::exception("TypeError", "ArrayBuffer transfer requires an ArrayBuffer."));
+        };
+        let length = match length {
+            None | Some(Value::Undefined) => bytes.as_ref().map_or(0, Vec::len),
+            length => self.binary_index(length, host)?,
+        };
+        // Length coercion can run code and detach the originating buffer.
+        let old_length = self.buffer_bytes(source)?.len();
+        if length == old_length {
+            self.ensure_global_intrinsics("ArrayBuffer")?;
+            let target = self.new_object(None)?;
+            let bytes = self.detach_fixed_buffer(source);
+            self.retained_binary += bytes.capacity();
+            self.value_bytes += bytes.capacity();
+            self.objects[target].binary = Some(Data::Buffer(Some(bytes)));
+            self.objects[target].prototype = self.binary_roots.buffer.map(Ordinary::Object);
+            return Ok(target);
+        }
+        let copy_length = length.min(old_length);
+        self.work(copy_length)?;
+        let target = self.try_new_buffer(length)?
+            .ok_or_else(|| Fault::exception("RangeError", "Unable to allocate transferred ArrayBuffer."))?;
+        self.copy_binary_storage(target, 0, source, 0, copy_length)?;
+        self.detach_fixed_buffer(source);
+        Ok(target)
+    }
+
+    fn detach_fixed_buffer(&mut self, id: usize) -> Vec<u8> {
+        let Some(Data::Buffer(bytes)) = self.objects[id].binary.as_mut() else {
+            unreachable!("Only a checked ArrayBuffer can be detached.");
+        };
+        let bytes = bytes.take().expect("Only an attached ArrayBuffer can be detached.");
+        self.retained_binary -= bytes.capacity();
+        self.value_bytes -= bytes.capacity();
+        bytes
     }
     fn typed_receiver(&self, this: &Value) -> Result<(usize, TypedView), Fault> {
         let Value::Object(id) = this else {
@@ -1151,6 +1253,9 @@ impl Runtime {
         host: &mut dyn Host,
     ) -> Result<Value, Fault> {
         let (id, view) = self.typed_receiver(&this)?;
+        if method != "set" && method != "subarray" {
+            self.buffer_bytes(view.buffer)?;
+        }
         let length = view.length;
         match method {
             "keys" | "values" | "entries" => {
@@ -1172,7 +1277,7 @@ impl Runtime {
                 if index < 0.0 || index >= length as f64 {
                     Ok(Value::Undefined)
                 } else {
-                    self.typed_read(view, index as usize).map(Value::Number)
+                    self.typed_index_value(id, Some(index as usize))
                 }
             }
             "slice" | "subarray" => {
@@ -1195,24 +1300,27 @@ impl Runtime {
                 } else {
                     let result = self.new_typed(view.kind, count)?;
                     let target = self.typed_view(result).unwrap();
-                    self.copy_binary_bytes(
-                        target.buffer,
-                        0,
-                        view.buffer,
-                        view.offset + start * view.kind.size(),
-                        count * view.kind.size(),
-                    )?;
+                    if count != 0 {
+                        self.copy_binary_bytes(
+                            target.buffer,
+                            0,
+                            view.buffer,
+                            view.offset + start * view.kind.size(),
+                            count * view.kind.size(),
+                        )?;
+                    }
                     Ok(Value::Object(result))
                 }
             }
             "set" => {
                 let offset = self.binary_integer(args.get(1), 0.0, host)?;
-                if offset < 0.0 || offset == f64::INFINITY {
+                if offset < 0.0 {
                     return Err(Fault::exception(
                         "RangeError",
                         "Typed-array set offset is outside its view.",
                     ));
                 }
+                self.buffer_bytes(view.buffer)?;
                 let source = args.first().unwrap_or(&Value::Undefined);
                 let source_view = if let Value::Object(source) = source {
                     self.typed_view(*source)
@@ -1220,6 +1328,7 @@ impl Runtime {
                     None
                 };
                 let count = if let Some(source) = source_view {
+                    self.buffer_bytes(source.buffer)?;
                     source.length
                 } else {
                     self.binary_source_length(source, host)?
@@ -1283,13 +1392,15 @@ impl Runtime {
                 let start = self.binary_relative(args.get(1), length, 0, host)?;
                 let end = self.binary_relative(args.get(2), length, length, host)?;
                 let count = end.saturating_sub(start).min(length - target);
-                self.copy_binary_bytes(
-                    view.buffer,
-                    view.offset + target * view.kind.size(),
-                    view.buffer,
-                    view.offset + start * view.kind.size(),
-                    count * view.kind.size(),
-                )?;
+                if count != 0 {
+                    self.copy_binary_bytes(
+                        view.buffer,
+                        view.offset + target * view.kind.size(),
+                        view.buffer,
+                        view.offset + start * view.kind.size(),
+                        count * view.kind.size(),
+                    )?;
+                }
                 Ok(this)
             }
             "reverse" | "toReversed" | "toSorted" => {
@@ -1330,7 +1441,7 @@ impl Runtime {
                 } else {
                     index
                 };
-                if index < 0.0 || index >= length as f64 {
+                if index < 0.0 || index >= length as f64 || self.buffer_is_detached(view.buffer) {
                     return Err(Fault::exception(
                         "RangeError",
                         "Typed-array with index is outside its view.",
@@ -1437,6 +1548,13 @@ impl Runtime {
                 } else {
                     start
                 };
+                if self.buffer_is_detached(view.buffer) {
+                    return Ok(if method == "includes" {
+                        Value::Bool(start < length as f64 && matches!(needle, Value::Undefined))
+                    } else {
+                        Value::Number(-1.0)
+                    });
+                }
                 if method == "lastIndexOf" {
                     if start >= 0.0 && length != 0 {
                         for index in (0..=start.min(length as f64 - 1.0) as usize).rev() {
@@ -1508,21 +1626,21 @@ impl Runtime {
             } else {
                 next
             };
-            let number = self.typed_read(view, index)?;
+            let element = self.typed_index_value(id, Some(index))?;
             if reduce && accumulator.is_none() {
-                accumulator = Some(Value::Number(number));
+                accumulator = Some(element);
                 continue;
             }
             let values = if reduce {
                 vec![
                     self.copy_value(accumulator.as_ref().unwrap())?,
-                    Value::Number(number),
+                    element.clone(),
                     Value::Number(index as f64),
                     Value::Object(id),
                 ]
             } else {
                 vec![
-                    Value::Number(number),
+                    element.clone(),
                     Value::Number(index as f64),
                     Value::Object(id),
                 ]
@@ -1544,11 +1662,11 @@ impl Runtime {
                 }
                 "filter" if output.truthy() => {
                     self.work(8)?;
-                    kept.push(number);
+                    kept.push(if let Value::Number(number) = element { number } else { f64::NAN });
                 }
                 "some" if output.truthy() => return Ok(Value::Bool(true)),
                 "every" if !output.truthy() => return Ok(Value::Bool(false)),
-                "find" | "findLast" if output.truthy() => return Ok(Value::Number(number)),
+                "find" | "findLast" if output.truthy() => return Ok(element),
                 "findIndex" | "findLastIndex" if output.truthy() => {
                     return Ok(Value::Number(index as f64))
                 }
@@ -1699,6 +1817,7 @@ impl Runtime {
         let little = args
             .get(if write { 2 } else { 1 })
             .is_some_and(Value::truthy);
+        self.buffer_bytes(view.buffer)?;
         if index
             .checked_add(kind.size())
             .is_none_or(|end| end > view.length)
@@ -1773,14 +1892,38 @@ mod tests {
         assert!(runtime.new_buffer(64).is_ok());
     }
 
+    struct NoHost;
+    impl Host for NoHost {
+        fn get(&mut self, _: u32, _: &str) -> Result<Value, String> { panic!("unexpected host read") }
+        fn set(&mut self, _: u32, _: &str, _: Value) -> Result<(), String> { panic!("unexpected host write") }
+        fn call(&mut self, _: u32, _: &str, _: &[Value]) -> Result<Value, String> { panic!("unexpected host call") }
+    }
+
+    #[test]
+    fn fixed_arraybuffer_transfer_preserves_storage_on_refusal_and_move() {
+        let mut runtime = Runtime::for_test();
+        let source = runtime.new_buffer(2).unwrap();
+        runtime.buffer_bytes_mut(source).unwrap().copy_from_slice(&[5, 8]);
+        let retained = runtime.retained_binary;
+        let value_bytes = runtime.value_bytes;
+        let objects = runtime.objects.len();
+        runtime.limits.heap.retained_values = value_bytes;
+        let error = runtime.transfer_fixed_buffer(source, Some(&Value::Number(3.0)), &mut NoHost)
+            .unwrap_err();
+        assert!(error.message.contains("Retained value limit"), "{error:?}");
+        assert_eq!(runtime.buffer_bytes(source).unwrap(), &[5, 8]);
+        assert_eq!(runtime.objects.len(), objects);
+        assert_eq!(runtime.retained_binary, retained);
+        assert_eq!(runtime.value_bytes, value_bytes);
+        let target = runtime.transfer_fixed_buffer(source, None, &mut NoHost).unwrap();
+        assert!(runtime.buffer_is_detached(source));
+        assert_eq!(runtime.buffer_bytes(target).unwrap(), &[5, 8]);
+        assert_eq!(runtime.retained_binary, retained);
+        assert_eq!(runtime.value_bytes, value_bytes);
+    }
+
     #[test]
     fn binary_large_script_backing_and_text_codecs_share_real_bytes() {
-        struct NoHost;
-        impl Host for NoHost {
-            fn get(&mut self, _: u32, _: &str) -> Result<Value, String> { panic!("unexpected host read") }
-            fn set(&mut self, _: u32, _: &str, _: Value) -> Result<(), String> { panic!("unexpected host write") }
-            fn call(&mut self, _: u32, _: &str, _: &[Value]) -> Result<Value, String> { panic!("unexpected host call") }
-        }
         let mut runtime = Runtime::new();
         runtime.execute("var backing=new ArrayBuffer(5*1024*1024),bytes=new Uint8Array(backing),view=new DataView(backing);view.setUint32(bytes.length-4,0x12345678,true);if(bytes[bytes.length-4]!==0x78||view.getUint32(bytes.length-4,true)!==0x12345678)throw 'shared tail';var encoded=new TextEncoder().encode('abc');if(encoded.length!==3||new TextDecoder().decode(encoded)!=='abc')throw 'codec backing';", &mut NoHost).unwrap();
         assert!(runtime.retained_binary >= 5 * 1024 * 1024 + 3);

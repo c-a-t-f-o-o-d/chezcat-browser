@@ -794,6 +794,7 @@ impl Runtime {
                 IteratorSource::Ordinary(source) => {
                 let view = self.typed_view(source);
                 let length = if let Some(view) = view {
+                    self.buffer_bytes(view.buffer)?;
                     view.length
                 } else {
                     self.array_like_length(source, host)?

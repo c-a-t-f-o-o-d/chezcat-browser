@@ -373,15 +373,14 @@ impl Runtime {
                                 | super::binary_data::Data::View(_)
                         )
                     ) {
-                        let (buffer, offset, length) = self.binary_source_range(&value)?;
+                        let range = self.binary_source_range(&value)?;
+                        let (_, _, length) = range;
                         self.work(length)?;
                         let mut bytes = Vec::new();
                         bytes
                             .try_reserve_exact(length)
                             .map_err(|_| Fault::new("Could not reserve request body snapshot."))?;
-                        bytes.extend_from_slice(
-                            &self.buffer_bytes(buffer)?[offset..offset + length],
-                        );
+                        bytes.extend_from_slice(self.binary_source_bytes(range)?);
                         binary = Some(bytes);
                     }
                 }

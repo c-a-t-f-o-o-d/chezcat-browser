@@ -229,7 +229,7 @@ impl Runtime {
             Value::Object(id) => self
                 .typed_view(id)
                 .filter(|v| matches!(v.kind, U8Clamped | F16))
-                .map(|v| (id, v)),
+                .map(|_| id),
             _ => None,
         };
         if args.len() >= 4 && source.is_none() {
@@ -247,7 +247,8 @@ impl Runtime {
             Some(int32(self.binary_number(height_arg.unwrap_or(&Value::Undefined), host)?) as u32)
         };
         let settings = self.image_data_settings(args.get(offset + 2), host)?;
-        let height = if let Some((_, view)) = source {
+        let height = if let Some(id) = source {
+            let view = self.typed_view(id).expect("ImageDataArray brand is unchanged");
             let bytes = view.length * if view.kind == F16 { 2 } else { 1 };
             let pixel_bytes = if settings.float16 { 8 } else { 4 };
             if bytes == 0 || !bytes.is_multiple_of(pixel_bytes) {
@@ -293,7 +294,7 @@ impl Runtime {
                 "Only sRGB rgba-unorm8 ImageData is supported.",
             ));
         }
-        if let Some((view, _)) = source {
+        if let Some(view) = source {
             self.image_data_record(width, height, view)
         } else {
             self.allocate_rgba_image_data(width, height, |_, _, _| Ok(()))

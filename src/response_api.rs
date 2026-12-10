@@ -263,14 +263,15 @@ impl Runtime {
                 )
             }
             Input::Binary(value) => {
-                let (buffer, offset, length) = self.binary_source_range(&value)?;
+                let range = self.binary_source_range(&value)?;
+                let (_, _, length) = range;
                 self.work(length)?;
                 self.response_room(length)?;
                 let mut bytes = Vec::new();
                 bytes
                     .try_reserve_exact(length)
                     .map_err(|_| Fault::new("Could not reserve Response body bytes."))?;
-                bytes.extend_from_slice(&self.buffer_bytes(buffer)?[offset..offset + length]);
+                bytes.extend_from_slice(self.binary_source_bytes(range)?);
                 (bytes, None)
             }
         };
