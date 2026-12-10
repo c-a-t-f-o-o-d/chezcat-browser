@@ -3791,7 +3791,7 @@ impl Bridge<'_> {
     fn handler_event_target(&mut self, handle: u32, event: &str) -> Result<(), String> {
         // Custom names are available through add/removeEventListener.
         let allowed = self.xhr_index(handle).is_some() && matches!(event,"readystatechange"|"loadstart"|"progress"|"abort"|"error"|"load"|"timeout"|"loadend") || event == "abort" && self.abort_signal_owner(handle).is_some()
-            || matches!(event, "message" | "messageerror") && (handle == WINDOW || self.message_port_owner(handle).is_some())
+            || matches!(event, "message" | "messageerror") && (handle == WINDOW || self.frame_context(handle).is_some() || self.message_port_owner(handle).is_some())
             || self.media_element_receiver(handle) && script_media::event_name(event) || matches!(
             event,
             "click" | "auxclick" | "input" | "change" | "submit" | "reset" | "invalid" | "keydown" | "keyup" | "focus" | "blur" | "focusin" | "focusout" | "toggle"
@@ -3832,7 +3832,9 @@ impl Bridge<'_> {
         };
         let object = self.handler_target(object, event);
         self.handler_event_target(object, event)?;
-        let value = if object == WINDOW && event == "error"
+        let null_for_primitive = object == WINDOW && event == "error"
+            || matches!(event, "message" | "messageerror") && self.frame_context(object).is_some();
+        let value = if null_for_primitive
             && !matches!(value, Value::Object(_) | Value::Function(_) | Value::Host(_))
         {
             Value::Null
@@ -4785,11 +4787,15 @@ impl Host for Bridge<'_> {
     fn child_window_document_active(&self, window: u32) -> bool {
         self.child_frame_document_active(window)
     }
-    fn main_window_message_allowance(&self) -> Result<usize, String> {
-        self.window_message_allowance()
+    fn window_message_allowance(&self, source: u32) -> Result<usize, String> {
+        Bridge::window_message_allowance(self, source)
     }
-    fn queue_main_window_message(&mut self, data: crate::javascript::MessageSnapshot<'_>, target: Option<&crate::url::HttpUrl>, ports: &mut Vec<u32>) -> Result<(), String> {
-        self.post_main_window_message_with_ports(data, target, ports)
+
+    fn queue_window_message(
+        &mut self, source: u32, destination: u32, data: crate::javascript::MessageSnapshot<'_>,
+        target: Option<&crate::url::HttpUrl>, ports: &mut Vec<u32>,
+    ) -> Result<(), String> {
+        self.post_window_message(source, destination, data, target, ports)
     }
 
     fn port_message_allowance(&self, port: u32) -> Result<usize, String> {
@@ -5997,7 +6003,9 @@ impl Host for Bridge<'_> {
         if self.event_target_interface(object) && crate::javascript::range_interface::operation(method) { return Some(object); }
         if self.event_target_interface(object)&&script_named_map::operation(method).is_some(){return Some(object);}
         if object==WINDOW && matches!(method,"matchMedia"|MEDIA_QUERY_MATCHES|MEDIA_QUERY_MEDIA) {return Some(WINDOW);}
-        if object == WINDOW && crate::javascript::message_channel_interface::operation(method) { return Some(WINDOW); }
+        if crate::javascript::message_channel_interface::operation(method) && self.message_operation_window(object, method) {
+            return Some(object);
+        }
         if object == WINDOW && matches!(method, script_inert_documents::parser::CONSTRUCTOR | script_inert_documents::parser::PARSE) {
             return Some(WINDOW);
         }
@@ -7236,7 +7244,7 @@ impl Host for Bridge<'_> {
             return object==WINDOW && self.media_query_owner(receiver).is_some();
         }
         if crate::javascript::message_channel_interface::operation(method) {
-            return object == WINDOW && self.matches_message_receiver(receiver, method);
+            return self.message_operation_window(object, method) && self.matches_message_receiver(receiver, method);
         }
         if self.event_target_interface(object) {
             if matches!(method, CREATE_CDATA_SECTION | CREATE_PROCESSING_INSTRUCTION | script_inert_documents::GET) {
@@ -8090,7 +8098,8 @@ impl Host for Bridge<'_> {
         self.frame_window_access(Some(WINDOW), window)?;
         Ok(&[("window", true), ("self", true), ("globalThis", false),
             ("document", true), ("location", true), ("parent", true), ("top", true),
-            ("frameElement", true), ("closed", true), ("length", true), ("origin", true)])
+            ("frameElement", true), ("closed", true), ("length", true), ("origin", true),
+            ("onmessage", true), ("onmessageerror", true)])
     }
 
     fn has(&mut self, object: u32, property: &str) -> Result<bool, String> {
@@ -8130,6 +8139,7 @@ impl Host for Bridge<'_> {
         if let Some(result) = self.created_event_has(object, property) { return result; }
         if script_attr::index(object).is_some() { return self.attr_has(object, property); }
         if self.is_frame_handle(object) {
+            if self.message_handler_event(object, property).is_some() { return Ok(true); }
             if property=="prototype"&&self.frame_location_owner(object).is_some(){return self.frame_get(object,property).unwrap().map(|value|!matches!(value,Value::Undefined));}
             if matches!(property,"localName"|"prefix"|"namespaceURI") {return self.frame_get(object,property).unwrap().map(|value|!matches!(value,Value::Undefined));}
             if matches!(property, "isDefaultNamespace" | "compareDocumentPosition") && self.namespace_receiver(object) { return Ok(true); }
@@ -8413,6 +8423,10 @@ impl Host for Bridge<'_> {
     fn get_with_caller(&mut self, caller:Option<u32>, object:u32, property:&str)->Result<Value,String> {
         if self.is_frame_handle(object) {
             self.state.work(1)?;
+            if self.message_handler_event(object, property).is_some() {
+                self.frame_window_access(caller, object)?;
+                return Ok(self.handler(object, property)?.unwrap_or(Value::Null));
+            }
             return self.frame_get_with_caller(caller,object,property)
                 .ok_or_else(||"Invalid blank-frame handle.".to_string())?;
         }
@@ -8593,6 +8607,9 @@ impl Host for Bridge<'_> {
         if property=="submitter"&&self.submit_event_receiver(object){return self.submit_event_value(object);}
         if let Some(result) = self.created_event_get(object, property) { return result; }
         if script_attr::index(object).is_some() { return self.attr_get(object, property); }
+        if self.frame_context(object).is_some() && self.message_handler_event(object, property).is_some() {
+            return self.get_with_caller(self.state.navigation_incumbent.or(Some(WINDOW)), object, property);
+        }
         if let Some(value) = self.frame_get(object, property) { return value; }
         if collection_handle_index(object).is_some() {
             return self.tag_collection_get(object, property);
@@ -9148,7 +9165,14 @@ impl Host for Bridge<'_> {
             self.state.work(1)?;
             return self.attr_set(object, property, value);
         }
-        if self.is_frame_handle(object) { return Err("Blank child native writes and navigation are not implemented.".into()); }
+        if self.is_frame_handle(object) {
+            if self.message_handler_event(object, property).is_some() {
+                self.window_relationship_access(object)?;
+                self.set_handler(object, property, value)?;
+                return Ok(());
+            }
+            return Err("Blank child native writes and navigation are not implemented.".into());
+        }
         self.state.work(1)?;
         if collection_handle_index(object).is_some() {
             return Err("Native HTMLCollection properties are read-only in this subset.".into());

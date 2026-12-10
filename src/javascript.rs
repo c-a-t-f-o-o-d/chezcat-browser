@@ -1276,11 +1276,14 @@ pub trait Host {
     /// The default grants no Window capability to an arbitrary native handle.
     fn window_context(&self, _window: u32) -> Option<WindowContext> { None }
     fn child_window_document_active(&self, _window: u32) -> bool { false }
-    fn main_window_message_allowance(&self) -> Result<usize, String> {
+    fn window_message_allowance(&self, _source: u32) -> Result<usize, String> {
         Err("Window messaging is unavailable in this host.".into())
     }
 
-    fn queue_main_window_message(&mut self, _data: MessageSnapshot<'_>, _target: Option<&crate::url::HttpUrl>, _ports: &mut Vec<u32>) -> Result<(), String> {
+    fn queue_window_message(
+        &mut self, _source: u32, _destination: u32, _data: MessageSnapshot<'_>,
+        _target: Option<&crate::url::HttpUrl>, _ports: &mut Vec<u32>,
+    ) -> Result<(), String> {
         Err("Window postMessage is unavailable in this host.".into())
     }
     fn port_message_allowance(&self, _port: u32) -> Result<usize, String> {
@@ -6076,17 +6079,18 @@ impl Runtime {
     }
 
     fn window_post_message_inner(&mut self, args: &[Value], receiver: Value, host: &mut dyn Host) -> Result<Value, Fault> {
-        let Some((window, _)) = self.browser_global.filter(|(window, _)| {
-            self.active_realm.is_none() && self.native_access_caller == Some(Some(*window))
-        }) else {
-            return Err(Fault::exception("TypeError", "postMessage requires the active main Window caller."));
+        let Some(source) = self.native_access_caller.flatten() else {
+            return Err(Fault::exception("TypeError", "postMessage requires an active Window caller."));
         };
-        if !matches!(receiver, Value::Null | Value::Undefined)
-            && !matches!(receiver, Value::Host(handle) if handle == window)
-        {
-            return Err(Fault::exception("TypeError", "postMessage requires the main Window receiver."));
-        }
-        self.validate_native_access(window, host)?;
+        let destination = match receiver {
+            Value::Null | Value::Undefined => self.browser_global
+                .map(|(window, _)| window)
+                .ok_or_else(|| Fault::exception("TypeError", "postMessage requires a Window receiver."))?,
+            Value::Host(window) if self.window_realms.contains_key(&window) || host.window_context(window).is_some() => window,
+            _ => return Err(Fault::exception("TypeError", "postMessage requires a Window receiver.")),
+        };
+        self.authorize_window_message(source, destination, host)?;
+        let child_route = host.window_context(source).is_some() || host.window_context(destination).is_some();
         let Some(data) = args.first() else {
             return Err(Fault::exception("TypeError", "postMessage requires a message."));
         };
@@ -6121,6 +6125,9 @@ impl Runtime {
         let target = self.convert_window_message_target(origin, args.get(2), &mut entries, host);
         self.evaluation_payload_bytes -= pending;
         let target = target?;
+        if child_route && !entries.is_empty() {
+            return Err(self.history_clone_error()?);
+        }
 
         // The target lives across author getters during graph serialization.
         // Charge its owned storage for that entire interval.
@@ -6130,12 +6137,28 @@ impl Runtime {
         self.charge_evaluation_payload(target_bytes)?;
         let queued = self.queue_structured_message(
             data, entries, host,
-            |host| host.main_window_message_allowance(),
-            |runtime, host| runtime.validate_native_access(window, host),
-            |snapshot, ports, host| host.queue_main_window_message(snapshot, target.as_ref(), ports),
+            |host| host.window_message_allowance(source),
+            |runtime, host| runtime.authorize_window_message(source, destination, host),
+            |snapshot, ports, host| host.queue_window_message(source, destination, snapshot, target.as_ref(), ports),
         );
         self.evaluation_payload_bytes -= target_bytes;
         queued.map(|()| Value::Undefined)
+    }
+
+    fn authorize_window_message(&self, source: u32, destination: u32, host: &dyn Host) -> Result<(), Fault> {
+        for window in [source, destination] {
+            let child = host.window_context(window).is_some();
+            if !child && !self.window_realms.contains_key(&window) {
+                return Err(Fault::exception("TypeError", "Window messaging requires a genuine Window."));
+            }
+            if child && !host.child_window_document_active(window) {
+                return Err(Fault::exception("TypeError", "Window messaging requires an active document."));
+            }
+        }
+        if source != destination {
+            host.validate_window_access(Some(source), destination).map_err(Fault::new)?;
+        }
+        Ok(())
     }
 
     fn queue_structured_message<'a>(

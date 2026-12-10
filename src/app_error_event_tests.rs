@@ -127,12 +127,59 @@ var frame=document.createElement('iframe');
 frame.hidden=true;
 document.body.appendChild(frame);
 var child=frame.contentWindow;
-if(typeof child.postMessage!=='undefined')throw 'unqualified child entry';
-refuses(function(){child.Function('send','send("child","*");')(window.postMessage);},'TypeError');
+if(typeof child.postMessage!=='function')throw 'missing child entry';
+refuses(function(){child.postMessage.call({},'invalid receiver','*');},'TypeError');
 if(conversion!=='transfer;origin;'||messages!==0)throw 'wrong conversion or synchronous delivery';
 queueMicrotask(function(){trace='initial;';});
 </script></body></html>"#;
     assert_window_event_report(body, "Main Window messages delivered");
+}
+
+#[test]
+fn blank_window_post_message_uses_destination_realm_and_retires_detached_tasks() {
+    let body = r#"<!doctype html><html><body><script>
+function createFrame(){
+    var frame=document.createElement('iframe'); frame.hidden=true;
+    document.body.appendChild(frame);
+    return frame;
+}
+var first=createFrame(), survivor=createFrame(), old=first.contentWindow;
+var child=survivor.contentWindow, trace='', origin=location.origin;
+var buffer=new ArrayBuffer(3);
+try{child.postMessage(buffer,'*',[buffer]);throw 'missing transfer refusal';}
+catch(error){if(error.name!=='DataCloneError'||buffer.byteLength!==3)throw error;}
+old.addEventListener('message',function(){throw 'delivered to detached document';});
+old.postMessage('doomed',origin);
+document.body.removeChild(first);
+document.body.appendChild(first);
+var replacement=first.contentWindow;
+if(replacement===old)throw 'reused recipient identity';
+replacement.addEventListener('message',function(){throw 'delivered stale message to replacement';});
+child.Function('record', 'window.onmessage=function(e){'+
+    'if(e.data.label!=="deliver"||!e.isTrusted||e.source!==parent||e.origin!==window.origin)'+
+    'throw "invalid child sender or payload";'+
+    'if(e.target!==window||!(e instanceof MessageEvent)||e.lastEventId!==""||e.ports.length!==0)'+
+    'throw "invalid child event identity";'+
+    'if(Object.getPrototypeOf(e.data)!==Object.prototype||!(e.data.nested instanceof Array)||'+
+    'e.data.nested[0]!==e.data)throw "invalid child graph realm or aliases";'+
+    'record("child;");parent.postMessage("reply","/");'+
+    'Promise.resolve().then(function(){record("child microtask;");});'+
+'};')(function(value){trace+=value;});
+if(typeof child.onmessage!=='function'||child.onmessageerror!==null||
+   new child.MessageEvent('constructed',{data:5}).data!==5)throw 'missing child event interface';
+window.addEventListener('message',function(e){
+    if(e.data!=='reply'||e.source!==child||e.origin!==origin||!e.isTrusted||
+       trace!=='initial;child;child microtask;')throw 'invalid parent reply or checkpoint';
+    document.title='Blank Window messages delivered';
+});
+child.postMessage('mismatch','https://other.example');
+var graph={label:'deliver'}; graph.nested=[graph];
+child.postMessage(graph,{targetOrigin:origin+'/ignored'});
+graph.label='changed';
+queueMicrotask(function(){trace+='initial;';});
+if(trace!=='')throw 'synchronous delivery';
+</script></body></html>"#;
+    assert_window_event_report(body, "Blank Window messages delivered");
 }
 
 #[test]
@@ -302,10 +349,21 @@ var frame=document.createElement('iframe');
 frame.hidden=true;
 document.body.appendChild(frame);
 var child=frame.contentWindow;
-if(child.onmessageerror!==undefined)throw 'native slot leaked into child Window';
-child.Function("window.onmessageerror=23;")();
-if(child.onmessageerror!==23||window.onmessageerror!==null)
-    throw 'ordinary child property lookup changed';
+var childError=new child.MessageEvent('messageerror',{data:7}), childCount=0;
+function childReceive(e){
+    if(e!==childError||this!==child||e.currentTarget!==child||e.isTrusted||
+        !(e instanceof child.MessageEvent)||e.data!==7)throw 'child messageerror identity';
+    childCount++;
+}
+child.Function('handler','event',
+    'if(!("onmessageerror" in window)||!Object.hasOwn(window,"onmessageerror")||'+
+    'Object.keys(window).indexOf("onmessage")<0||window.onmessageerror!==null)throw "missing child native slot";'+
+    'window.onmessageerror=handler;'+
+    'if(window.onmessageerror!==handler||parent.onmessageerror!==null)throw "handler slots were shared";'+
+    'window.dispatchEvent(event);window.onmessageerror=23;window.dispatchEvent(event);'
+)(childReceive,childError);
+if(childCount!==1||child.onmessageerror!==null||count!==2)
+    throw 'child handler removal or legacy primitive conversion';
 document.title='Message error handlers delivered';
 </script></body></html>"#;
     assert_window_event_report(body, "Message error handlers delivered");

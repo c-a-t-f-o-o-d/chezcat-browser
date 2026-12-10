@@ -202,9 +202,18 @@ impl Runtime {
 
     pub(crate) fn define_message_channel_interfaces(&mut self, window: u32) -> Result<(), String> {
         use super::message_channel_interface::*;
+        self.define_message_interfaces(window, &[CHANNEL, PORT, EVENT])
+    }
+
+    pub(super) fn define_message_event_interface(&mut self, window: u32) -> Result<(), String> {
+        self.define_message_interfaces(window, &[super::message_channel_interface::EVENT])
+    }
+
+    fn define_message_interfaces(&mut self, window: u32, names: &[&'static str]) -> Result<(), String> {
+        use super::message_channel_interface::*;
         let marker = self.inhibit_transient_collection();
         let result = (|| {
-            for name in [CHANNEL, PORT, EVENT] {
+            for &name in names {
                 let allocation = self.allocate_host_function_with_length(window, name, usize::from(name == EVENT)).map_err(Fault::new)?;
                 let prototype = self.new_object(None)?;
                 let constructor = Value::Function(allocation.id);
@@ -1053,15 +1062,15 @@ impl Runtime {
         self.global_attributes.insert("Window".into(), (false, true, true));
         self.native_constructor_prototypes.insert((window, "Window"), prototype);
         self.objects[global_properties].prototype = Some(Ordinary::Object(prototype));
+        let post_message = self.native_function(super::Builtin::WindowPostMessage, "postMessage")?;
+        self.put_binding(self.global_environment, "postMessage".into(), Some(post_message),
+            super::Declaration::Var, false)?;
+        self.global_attributes.insert("postMessage".into(), (true, true, true));
         if self.active_realm.is_none() {
             let report_error = self.native_function(super::Builtin::WindowReportError, "reportError")?;
             self.put_binding(self.global_environment, "reportError".into(), Some(report_error),
                 super::Declaration::Var, false)?;
             self.global_attributes.insert("reportError".into(), (true, true, true));
-            let post_message = self.native_function(super::Builtin::WindowPostMessage, "postMessage")?;
-            self.put_binding(self.global_environment, "postMessage".into(), Some(post_message),
-                super::Declaration::Var, false)?;
-            self.global_attributes.insert("postMessage".into(), (true, true, true));
             let structured_clone = self.native_function(super::Builtin::WindowStructuredClone, "structuredClone")?;
             self.put_binding(self.global_environment, "structuredClone".into(), Some(structured_clone),
                 super::Declaration::Var, false)?;

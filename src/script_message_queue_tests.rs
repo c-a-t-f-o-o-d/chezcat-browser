@@ -256,3 +256,33 @@ receiver.onmessage=function(e){document.title=e.data;};
     assert_eq!(doc.title, "kept");
     assert!(page.next_timer_deadline().is_none());
 }
+
+#[test]
+fn blank_window_post_message_retirement_keeps_other_ready_tasks() {
+    let (mut doc, mut forms, mut page) = page("var trace='', ch=new MessageChannel();");
+    let location = crate::navigation::address(
+        "https://sender.test/", &crate::navigation::Location::home(),
+    ).unwrap();
+    page.set_location(&location);
+    execute(&mut page, &mut doc, &mut forms, r#"
+var frame=document.createElement('iframe'); frame.hidden=true; document.body.appendChild(frame);
+var old=frame.contentWindow;
+old.addEventListener('message',function(){throw 'stale message';});
+ch.port2.onmessage=function(e){trace+=e.data;};
+window.onmessage=function(e){trace+=e.data;};
+old.postMessage('x'.repeat(2000));
+ch.port1.postMessage('port;');
+postMessage('window;');
+"#);
+    let cancelled = page.state.message_channels.queue.front().unwrap().bytes;
+    let before = page.state.retained;
+    assert_eq!(page.state.message_channels.queue.len(), 3);
+    execute(&mut page, &mut doc, &mut forms, "document.body.removeChild(frame);");
+    assert_eq!(page.state.message_channels.queue.len(), 2);
+    assert_eq!(page.state.message_channels.ready, Some(0));
+    assert!(page.state.retained <= before - cancelled);
+    poll(&mut page, &mut doc, &mut forms);
+    poll(&mut page, &mut doc, &mut forms);
+    execute(&mut page, &mut doc, &mut forms, "if(trace!=='port;window;')throw trace;");
+    assert!(page.next_timer_deadline().is_none());
+}
