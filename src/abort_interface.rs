@@ -146,6 +146,9 @@ impl Runtime {
         host.new_dependent_signal(owner,&signals).map(Value::Host).map_err(Fault::new)
     }
     fn dispatch_abort_events(&mut self,steps:Vec<Dispatch>,host:&mut dyn Host)->Result<(),Fault>{
+        // All affected signals are already committed. Capture pending versus
+        // fulfilled reads before any dependent signal can call author code.
+        let mut pipes = steps.iter().try_for_each(|step| self.claim_stream_pipe_aborts(step.signal));
         let mut result=Ok(());
         for (index,step) in steps.iter().enumerate(){
             let settled = (|| {
@@ -172,6 +175,9 @@ impl Runtime {
                 result = Err(error);
                 break;
             }
+            if pipes.is_ok() {
+                pipes = self.run_claimed_stream_pipe_aborts(step.signal, host);
+            }
             host.abort_dispatch_step(step.signal,step.event);
             if let Err(error)=self.dispatch_native_event(step.token.unwrap(),host){
                 for pending in &steps[index+1..] {
@@ -183,12 +189,10 @@ impl Runtime {
                 result=Err(error);break;
             }
         }
-        // Complete existing Fetch settlements and event delivery before attempting
-        // pipe job admission. Both run before the next Promise checkpoint.
-        if result.is_ok() {
-            result = steps.iter().try_for_each(|step| self.notify_stream_pipes_aborted(step.signal, host));
-        }
-        host.finish_abort_dispatches(steps);result
+        // A pipe admission failure must not skip committed Fetch settlements
+        // or delivery of the trusted abort events.
+        host.finish_abort_dispatches(steps);
+        result.and(pipes)
     }
     fn retire_fetch_abort_target(&mut self, target: super::FetchAbortTarget) {
         match target {

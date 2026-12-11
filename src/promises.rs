@@ -1521,10 +1521,24 @@ impl Runtime {
         self.observe_promise(promise, Reaction::StreamIteration { output, action })
     }
 
+    pub(super) fn unlink_stream_pipe_observer(&mut self, promise: usize, output: usize) {
+        let data = self.objects[promise].promise.as_mut().unwrap();
+        let before = data.reactions.len();
+        data.reactions.retain(|reaction| !matches!(reaction,
+            Reaction::StreamIteration { output: owner, action: StreamIterationReaction::Pipe(..) }
+                if *owner == output
+        ));
+        self.promises.reactions -= before - data.reactions.len();
+        if data.reactions.is_empty() {
+            self.value_bytes -= data.reaction_storage_bytes();
+            data.reactions = Vec::new();
+        }
+    }
+
     pub(super) fn enqueue_pipe_shutdown(&mut self, output: usize) -> Result<(), Fault> {
         self.promise_enqueue(Job::StreamIteration {
             output,
-            action: StreamIterationReaction::Pipe(super::fetch_body_stream::PipeStep::Signal),
+            action: StreamIterationReaction::Pipe(super::fetch_body_stream::PipeStep::Signal, None),
             value: Value::Undefined,
             rejection: None,
         })
@@ -2250,8 +2264,8 @@ impl Runtime {
                 }
             }
             Job::StreamIteration { output, action, value, rejection } => {
-                if let StreamIterationReaction::Pipe(step) = action {
-                    return self.run_stream_pipe_reaction(step, output, value, rejection, host);
+                if let StreamIterationReaction::Pipe(step, promise) = action {
+                    return self.run_stream_pipe_reaction(step, output, promise, value, rejection, host);
                 }
                 if let Err(fault) = self.run_stream_iteration_reaction(action, output, value, rejection, host) {
                     let source = fault.classic_visibility.unwrap_or_else(|| self.stream_rejection_source());

@@ -50,6 +50,9 @@ pub(in super::super) struct Pipe {
     writes: usize,
     shutdown: Option<Shutdown>,
     failure: Option<Failure>,
+    abort_claimed: bool,
+    drain_claimed_read: bool,
+    observers: Vec<usize>,
     finalizing: bool,
     actions: usize,
 }
@@ -58,6 +61,9 @@ impl Pipe {
     pub(in super::super) fn reachability_edges(&self, add: &mut impl FnMut(Edge)) {
         for id in [self.output, self.reader, self.writer] {
             add(Edge::Object(id));
+        }
+        for &promise in &self.observers {
+            add(Edge::Object(promise));
         }
         if let Some(read) = self.read {
             add(Edge::Object(read));
@@ -189,6 +195,7 @@ impl Runtime {
             runtime.promises.pipes.push(Pipe {
                 output, reader, writer, caller, options, read: None, windows, source_closed: false,
                 waiting_for_ready: false, writes: 0, shutdown: None, failure: None,
+                abort_claimed: false, drain_claimed_read: false, observers: Vec::new(),
                 finalizing: false, actions: 0,
             });
             Ok(output)
@@ -242,10 +249,24 @@ impl Runtime {
             None
         };
         if let Some((promise, step)) = terminal {
-            return self.observe_stream_iteration(promise, output, IterationReaction::Pipe(step));
+            return self.observe_pipe_promise(output, promise, step);
         }
-        self.observe_stream_iteration(readable_closed, output, IterationReaction::Pipe(PipeStep::SourceClosed))?;
-        self.observe_stream_iteration(writable_closed, output, IterationReaction::Pipe(PipeStep::SinkClosed))
+        self.observe_pipe_promise(output, readable_closed, PipeStep::SourceClosed)?;
+        self.observe_pipe_promise(output, writable_closed, PipeStep::SinkClosed)
+    }
+
+    fn observe_pipe_promise(&mut self, output: usize, promise: usize, step: PipeStep) -> Result<(), Fault> {
+        let Some(index) = self.stream_pipe_index(output)? else { return Ok(()) };
+        let observers = &self.promises.pipes[index].observers;
+        let storage = self.limits.heap.retained_values.saturating_sub(self.value_bytes);
+        let growth = limits::prepare_retained_growth(observers, 1, storage)?;
+        let moved = if growth.added == 0 { 1 } else { observers.len().saturating_add(1) };
+        self.work(size_of::<usize>().saturating_mul(moved))?;
+        self.value_bytes += growth.added;
+        let observers = &mut self.promises.pipes[index].observers;
+        growth.commit(observers);
+        observers.push(promise);
+        self.observe_stream_iteration(promise, output, IterationReaction::Pipe(step, Some(promise)))
     }
 
     fn pump_stream_pipe(&mut self, output: usize, host: &mut dyn Host) -> Result<(), Fault> {
@@ -259,7 +280,7 @@ impl Runtime {
         let Value::Object(ready) =
             self.writable_stream_builtin(WriteOp::Ready, &[], Value::Object(writer), host)?
         else { unreachable!() };
-        self.observe_stream_iteration(ready, output, IterationReaction::Pipe(PipeStep::Ready))
+        self.observe_pipe_promise(output, ready, PipeStep::Ready)
     }
 
     fn read_stream_pipe_chunk(&mut self, output: usize, host: &mut dyn Host) -> Result<(), Fault> {
@@ -284,7 +305,7 @@ impl Runtime {
             self.promises.pipes[index].read = Some(read);
         }
         self.mark_stream_closed_handled(read);
-        self.observe_stream_iteration(read, output, IterationReaction::Pipe(PipeStep::Read))
+        self.observe_pipe_promise(output, read, PipeStep::Read)
     }
 
     fn write_stream_pipe_chunk(&mut self, output: usize, chunk: Value, host: &mut dyn Host) -> Result<(), Fault> {
@@ -298,7 +319,7 @@ impl Runtime {
         })?;
         let Value::Object(write) = write else { return Ok(()) };
         self.mark_stream_closed_handled(write);
-        self.observe_stream_iteration(write, output, IterationReaction::Pipe(PipeStep::Write))?;
+        self.observe_pipe_promise(output, write, PipeStep::Write)?;
         let Some(index) = self.stream_pipe_index(output)? else { return Ok(()) };
         if self.promises.pipes[index].shutdown.is_some() {
             return self.advance_pipe_shutdown(output, host);
@@ -339,8 +360,14 @@ impl Runtime {
         let pipe = &self.promises.pipes[index];
         let Some(shutdown) = pipe.shutdown else { return Ok(()) };
         let drain = self.pipe_destination_can_drain(pipe.writer);
-        if pipe.finalizing || drain && (pipe.writes != 0
-            || pipe.read.is_some_and(|read| self.stream_promise_fulfilled(read)))
+        let drain_read = pipe.read.is_some_and(|read| {
+            if shutdown == Shutdown::SignalAborted {
+                pipe.drain_claimed_read
+            } else {
+                self.stream_promise_fulfilled(read)
+            }
+        });
+        if pipe.abort_claimed || pipe.finalizing || drain && (pipe.writes != 0 || drain_read)
         {
             return Ok(());
         }
@@ -371,16 +398,28 @@ impl Runtime {
             })?;
             let Value::Object(request) = request else { return Ok(()) };
             self.mark_stream_closed_handled(request);
-            self.observe_stream_iteration(request, output, IterationReaction::Pipe(step))?;
+            self.observe_pipe_promise(output, request, step)?;
         }
         if cancel && self.validate_stream_pipe_work(output, host)? {
+            let Handle::Reader { closed, .. } = self.body_handle(reader).unwrap() else { unreachable!() };
+            // The private closed Promise tracks the source state for every supported reader.
+            // Read it after any authored sink abort, which may close or error the source.
+            if shutdown == Shutdown::SignalAborted && !self.stream_promise_pending(closed) {
+                let Some(index) = self.stream_pipe_index(output)? else { return Ok(()) };
+                let pipe = &mut self.promises.pipes[index];
+                pipe.actions -= 1;
+                if pipe.actions == 0 {
+                    self.finish_stream_pipe(output, None)?;
+                }
+                return Ok(());
+            }
             let reason = self.copy_pipe_shutdown_reason(output)?;
             let realm = self.objects[reader].realm;
             let Value::Object(request) = self.with_intrinsic_realm(realm, |runtime| {
                 runtime.fetch_body_stream_builtin(Op::CancelReader, &[reason], Value::Object(reader), host)
             })? else { unreachable!() };
             self.mark_stream_closed_handled(request);
-            self.observe_stream_iteration(request, output, IterationReaction::Pipe(PipeStep::Cancel))?;
+            self.observe_pipe_promise(output, request, PipeStep::Cancel)?;
         }
         Ok(())
     }
@@ -412,6 +451,10 @@ impl Runtime {
 
     fn detach_stream_pipe(&mut self, index: usize, abandon: bool) -> Pipe {
         let pipe = self.promises.pipes.remove(index);
+        for &promise in &pipe.observers {
+            self.unlink_stream_pipe_observer(promise, pipe.output);
+        }
+        self.value_bytes -= pipe.observers.capacity() * size_of::<usize>();
         self.detach_stream_pipe_writer(pipe.writer);
         if let Some(Handle::Reader { closed, .. }) = self.body_handle(pipe.reader) {
             self.detach_retired_iteration_reader(pipe.reader);
@@ -452,31 +495,48 @@ impl Runtime {
             .any(|window| !host.child_window_document_active(window))
     }
 
-    pub(in super::super) fn notify_stream_pipes_aborted(
-        &mut self, signal: u32, host: &mut dyn Host,
-    ) -> Result<(), Fault> {
+    pub(in super::super) fn claim_stream_pipe_aborts(&mut self, signal: u32) -> Result<(), Fault> {
         self.work(self.promises.pipes.len())?;
-        let mut reason = None;
         for index in 0..self.promises.pipes.len() {
             let pipe = &self.promises.pipes[index];
             if pipe.shutdown.is_some() || pipe.options.signal != Some(signal) {
                 continue;
             }
-            let output = pipe.output;
-            if reason.is_none() {
-                reason = Some(host.call(signal, abort_interface::REASON, &[]).map_err(Fault::new)?);
-            }
-            let value = self.copy_value(reason.as_ref().unwrap())?;
-            let bytes = value.bytes();
-            self.fetch_body_room(bytes)?;
-            self.value_bytes += bytes;
-            let failure = Failure { reason: value, visibility: self.stream_rejection_source() };
+            let drain = pipe.read.is_some_and(|read| self.stream_promise_fulfilled(read));
             let pipe = &mut self.promises.pipes[index];
             pipe.shutdown = Some(Shutdown::SignalAborted);
-            pipe.failure = Some(failure);
-            self.enqueue_pipe_shutdown(output)?;
+            pipe.abort_claimed = true;
+            pipe.drain_claimed_read = drain;
         }
         Ok(())
+    }
+
+    pub(in super::super) fn run_claimed_stream_pipe_aborts(
+        &mut self, signal: u32, host: &mut dyn Host,
+    ) -> Result<(), Fault> {
+        loop {
+            self.work(self.promises.pipes.len())?;
+            let Some(index) = self.promises.pipes.iter().position(|pipe|
+                pipe.abort_claimed && pipe.options.signal == Some(signal)
+            ) else { return Ok(()) };
+            let output = self.promises.pipes[index].output;
+            let Some(index) = self.active_pipe_index(output, host)? else { continue };
+            let reason = host.call(signal, abort_interface::REASON, &[]).map_err(Fault::new)?;
+            let bytes = reason.bytes();
+            self.fetch_body_room(bytes)?;
+            self.value_bytes += bytes;
+            let failure = Failure { reason, visibility: self.stream_rejection_source() };
+            let writer = self.promises.pipes[index].writer;
+            let pipe = &mut self.promises.pipes[index];
+            pipe.abort_claimed = false;
+            pipe.failure = Some(failure);
+            if self.pipe_destination_can_drain(writer) {
+                self.enqueue_pipe_shutdown(output)?;
+            } else {
+                // No drain wait: the abort algorithm can begin before the event.
+                self.run_stream_pipe_reaction(PipeStep::Signal, output, None, Value::Undefined, None, host)?;
+            }
+        }
     }
 
     fn active_pipe_index(&mut self, output: usize, host: &dyn Host) -> Result<Option<usize>, Fault> {
@@ -496,10 +556,16 @@ impl Runtime {
     }
 
     pub(in super::super) fn run_stream_pipe_reaction(
-        &mut self, step: PipeStep, output: usize, value: Value,
+        &mut self, step: PipeStep, output: usize, promise: Option<usize>, value: Value,
         rejection: Option<ClassicErrorVisibility>, host: &mut dyn Host,
     ) -> Result<(), Fault> {
         let Some(index) = self.active_pipe_index(output, host)? else { return Ok(()) };
+        if let Some(promise) = promise {
+            let observers = &mut self.promises.pipes[index].observers;
+            if let Some(position) = observers.iter().position(|&id| id == promise) {
+                observers.swap_remove(position);
+            }
+        }
         let caller = self.promises.pipes[index].caller;
         let previous = self.native_access_caller.replace(caller);
         let result = self.complete_pipe_step(index, step, output, value, rejection, host);
@@ -538,7 +604,8 @@ impl Runtime {
                         Ok(())
                     }
                 }
-                PipeStep::Read if !pipe.finalizing => {
+                PipeStep::Read if !pipe.finalizing
+                    && (pipe.shutdown != Some(Shutdown::SignalAborted) || pipe.drain_claimed_read) => {
                     let writer = pipe.writer;
                     if rejection.is_none() && self.pipe_destination_can_drain(writer)
                         && !self.read_property(&value, "done", host)?.truthy()
@@ -696,6 +763,28 @@ mod tests {
             completeClose();
         "#);
         run(&mut runtime, "if(recv.length!==2||recv[0]!==111||recv[1]!==107)throw 'pipe disturbed by consuming bytes';");
+    }
+
+    #[test]
+    fn stream_piping_retirement_unlinks_pending_write_observers() {
+        let mut runtime = Runtime::for_test();
+        run(&mut runtime, r#"
+            var source=new ReadableStream({start(c){c.enqueue(9);}});
+            var destination=new WritableStream({
+                write(){return new Promise(function(){});}
+            });
+            source.pipeTo(destination);
+        "#);
+        let pipe = &runtime.promises.pipes[0];
+        assert_eq!(pipe.writes, 1);
+        let observed = pipe.observers.clone();
+        assert!(observed.iter().all(|&id| runtime.stream_promise_pending(id)
+            && runtime.objects[id].promise.as_ref().unwrap().reachability_cost() > 1));
+        runtime.retire_stream_pipes();
+        let pending: Vec<_> = observed.into_iter().filter(|&id| runtime.stream_promise_pending(id)).collect();
+        assert!(!pending.is_empty(), "retirement settled the underlying write");
+        assert!(pending.iter().all(|&id|
+            runtime.objects[id].promise.as_ref().unwrap().reachability_cost() == 1));
     }
 
     #[test]

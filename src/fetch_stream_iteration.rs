@@ -15,7 +15,7 @@ pub(in super::super) enum IterationReaction {
     },
     Return(Value),
     Forward,
-    Pipe(PipeStep),
+    Pipe(PipeStep, Option<usize>),
 }
 
 impl IterationReaction {
@@ -36,7 +36,8 @@ impl IterationReaction {
             }
             Self::Read { iterator, .. } => add(Edge::Object(*iterator)),
             Self::Return(value) => Edge::value(value, add),
-            Self::Forward | Self::Pipe(_) => {}
+            Self::Pipe(_, Some(promise)) => add(Edge::Object(*promise)),
+            Self::Forward | Self::Pipe(_, None) => {}
         }
     }
 }
@@ -283,7 +284,7 @@ impl Runtime {
         rejection: Option<ClassicErrorVisibility>, host: &mut dyn Host,
     ) -> Result<(), Fault> {
         let result = match action {
-            IterationReaction::Pipe(_) => unreachable!("Native pipe jobs are dispatched separately."),
+            IterationReaction::Pipe(..) => unreachable!("Native pipe jobs are dispatched separately."),
             IterationReaction::Start { iterator, caller, returning } => {
                 return self.start_stream_iteration(iterator, caller, returning.as_ref(), output, host);
             }

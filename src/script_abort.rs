@@ -433,6 +433,71 @@ document.title='stream piping abort verified';
     }
 
     #[test]
+    fn stream_piping_abort_listener_cannot_extend_the_read_cutoff() {
+        let (mut doc, mut forms, mut page, initial) = start(r#"
+var stop=new AbortController(), rc, writes=0, rejected, reason={}, cancelled;
+var source=new ReadableStream({start(c){rc=c;},cancel(e){cancelled=e;}},{highWaterMark:0});
+var sink=new WritableStream({write(){writes++;}});
+source.pipeTo(sink,{signal:stop.signal}).catch(function(e){rejected=e;});
+stop.signal.addEventListener('abort',function(){rc.enqueue('after commit');});
+"#);
+        assert_eq!(initial.errors, 0, "{}", page.report());
+        let aborted = page.console_eval(&mut doc, &mut forms, "stop.abort(reason);");
+        assert_eq!(aborted.errors, 0, "{}", page.report());
+        let verified = page.console_eval(&mut doc, &mut forms, r#"
+if(writes||source.locked||sink.locked||rejected!==reason||cancelled!==reason)
+    throw 'abort listener extended the read cutoff';
+document.title='abort cutoff verified';
+"#);
+        assert_eq!(verified.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "abort cutoff verified");
+    }
+
+    #[test]
+    fn stream_piping_abort_preserves_signal_reason_when_source_errors() {
+        let (mut doc, mut forms, mut page, initial) = start(r#"
+var stop=new AbortController(), reason={}, sourceError={}, rejected, duringAbort, rc;
+stop.abort(reason);
+var source=new ReadableStream({start(c){c.error(sourceError);}});
+var sink=new WritableStream();
+source.pipeTo(sink,{signal:stop.signal}).catch(function(e){rejected=e;});
+var otherStop=new AbortController();
+var otherSource=new ReadableStream({start(c){rc=c;}},{highWaterMark:0});
+var otherSink=new WritableStream({abort(){rc.error(sourceError);}});
+otherSource.pipeTo(otherSink,{signal:otherStop.signal}).catch(function(e){duringAbort=e;});
+otherStop.abort(reason);
+"#);
+        assert_eq!(initial.errors, 0, "{}", page.report());
+        let verified = page.console_eval(&mut doc, &mut forms, r#"
+if(rejected!==reason||duringAbort!==reason||source.locked||otherSource.locked)
+    throw 'source error replaced the signal reason';
+document.title='abort precedence verified';
+"#);
+        assert_eq!(verified.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "abort precedence verified");
+    }
+
+    #[test]
+    fn stream_piping_abort_without_a_drain_runs_cancel_before_the_signal_event() {
+        let (mut doc, mut forms, mut page, initial) = start(r#"
+var stop=new AbortController(), events=[], wc;
+var source=new ReadableStream({cancel(){events.push('cancel');}},{highWaterMark:0});
+var sink=new WritableStream({start(c){wc=c;}});
+source.pipeTo(sink,{signal:stop.signal}).catch(function(){});
+stop.signal.addEventListener('abort',function(){events.push('event');});
+"#);
+        assert_eq!(initial.errors, 0, "{}", page.report());
+        let verified = page.console_eval(&mut doc, &mut forms, r#"
+wc.error('sink already failed');
+stop.abort('stop');
+if(events.join()!=='cancel,event')throw events.join();
+document.title='no-drain abort verified';
+"#);
+        assert_eq!(verified.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "no-drain abort verified");
+    }
+
+    #[test]
     fn stream_piping_retires_both_locks_when_child_sink_document_detaches() {
         let (mut doc, mut forms, mut page, initial) = start(r#"
 var frame=document.createElement('iframe');
