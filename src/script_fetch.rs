@@ -29,11 +29,11 @@ impl Requests {
         !self.pending.is_empty()
     }
 
-    pub(super) fn cancel_all(&mut self) {
+    pub(super) fn cancel_all(&mut self, runtime: &mut Runtime) {
         for pending in &self.pending {
             pending.request.abort();
             if let Phase::Delivering(download) = &pending.phase {
-                download.abandon();
+                runtime.discard_live_download(download);
             }
         }
         self.pending = Vec::new();
@@ -237,7 +237,7 @@ impl Page {
             let pending = self.state.fetch.remove(index);
             pending.request.abort();
             if let Phase::Delivering(download) = pending.phase {
-                download.abandon();
+                self.runtime.discard_live_download(&download);
             }
             return Outcome::default();
         }
@@ -258,7 +258,7 @@ impl Page {
                 Arc::ptr_eq(&pending.request, &completion.request)
             }) {
                 if let Phase::Delivering(download) = self.state.fetch.remove(index).phase {
-                    download.refuse();
+                    self.runtime.discard_live_download(&download);
                 }
             }
             self.state.error("Fetch completion", &error);

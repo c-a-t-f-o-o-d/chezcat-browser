@@ -227,7 +227,7 @@ impl Page {
 
     pub fn clear_host_requests(&mut self) {
         self.state.xhr.cancel();
-        self.state.fetch.cancel_all();
+        self.state.fetch.cancel_all(&mut self.runtime);
         self.runtime.discard_fetch_body_reads();
         self.runtime.clear_rejection_notifications();
         self.clear_message_tasks();
