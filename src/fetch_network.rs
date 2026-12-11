@@ -560,7 +560,8 @@ mod tests {
             events: Vec::new(),
         };
         let (reply, charge) = crate::script_request_core::Reply::finish(
-            response, None, None, Arc::clone(&used), usize::MAX,
+            response, crate::http::script_request::ScriptResponseKind::Basic,
+            None, None, Arc::clone(&used), usize::MAX,
         ).unwrap();
         assert!(download.receive(reply.into_body_snapshot(charge, usize::MAX).unwrap(), true));
         runtime.objects[owner].response.as_mut().unwrap().body =

@@ -823,6 +823,14 @@ impl Runtime {
             "include" => crate::http::ScriptCredentials::Include,
             _ => crate::http::ScriptCredentials::SameOrigin,
         };
+        let target_scope = if fields.mode == "cors"
+            && credentials == crate::http::ScriptCredentials::Omit
+            && matches!(method, ScriptMethod::Get | ScriptMethod::Head)
+        {
+            crate::script_request_core::TargetScope::Cors
+        } else {
+            crate::script_request_core::TargetScope::SameOrigin
+        };
         let redirect = match fields.redirect {
             "error" => crate::http::ScriptRedirect::Error,
             "manual" => crate::http::ScriptRedirect::Manual,
@@ -883,6 +891,7 @@ impl Runtime {
             credentials,
             redirect,
             origin_header,
+            target_scope,
         }, source_body))
     }
 

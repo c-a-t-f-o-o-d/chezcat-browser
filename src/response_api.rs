@@ -298,7 +298,11 @@ impl Runtime {
                     headers,
                     body,
                     url,
-                    kind: if head.status == crate::http::OPAQUE_REDIRECT_STATUS { "opaqueredirect" } else { "basic" },
+                    kind: match head.kind {
+                        crate::http::script_request::ScriptResponseKind::Basic => "basic",
+                        crate::http::script_request::ScriptResponseKind::Cors => "cors",
+                        crate::http::script_request::ScriptResponseKind::OpaqueRedirect => "opaqueredirect",
+                    },
                     redirected: head.redirected,
                 },
                 0,

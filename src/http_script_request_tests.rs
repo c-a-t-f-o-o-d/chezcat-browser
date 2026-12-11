@@ -265,8 +265,9 @@ fn script_response_observer_only_receives_admitted_cross_origin_headers_and_byte
 
     for (path, allowed) in [("/denied", false), ("/allowed", true)] {
         let mut events = Vec::new();
-        let mut observe = |update: ResponseUpdate<'_>| match update {
+        let mut observe = |kind, update: ResponseUpdate<'_>| match update {
             ResponseUpdate::Headers(head) => {
+                assert_eq!(kind, ScriptResponseKind::Cors);
                 assert_eq!(head.status, 200);
                 assert_eq!(head.header("x-private"), None);
                 events.push(Vec::new());
@@ -279,7 +280,9 @@ fn script_response_observer_only_receives_admitted_cross_origin_headers_and_byte
             ScriptRedirect::Follow, ScriptOriginHeader::Owner, Some(&mut observe), None,
         );
         if allowed {
-            assert_eq!(result.unwrap().body, b"allowed bytes");
+            let (response, kind) = result.unwrap();
+            assert_eq!(kind, ScriptResponseKind::Cors);
+            assert_eq!(response.body, b"allowed bytes");
             assert!(events.first().is_some_and(Vec::is_empty));
             assert_eq!(events.last().map(Vec::as_slice), Some(b"allowed bytes".as_slice()));
         } else {

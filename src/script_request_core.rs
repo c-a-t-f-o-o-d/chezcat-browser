@@ -1,6 +1,7 @@
 //! Original asynchronous document-owned script requests, shared by adapters.
 //! Owned snapshots cross the worker boundary; JS callbacks stay on the App thread.
 use crate::{http, script_storage::Lease, url::HttpUrl};
+use crate::http::script_request::ScriptResponseKind;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -30,6 +31,7 @@ pub(crate) struct FetchStart {
     pub credentials: http::ScriptCredentials,
     pub redirect: http::ScriptRedirect,
     pub origin_header: http::ScriptOriginHeader,
+    pub target_scope: TargetScope,
 }
 
 pub(crate) struct Request {
@@ -172,6 +174,7 @@ pub(crate) struct Worker {
 pub(crate) struct ResponseHead {
     pub url: HttpUrl,
     pub redirected: bool,
+    pub kind: ScriptResponseKind,
     pub status: u16,
     pub status_text: String,
     pub headers: Vec<(String, String)>,
@@ -180,6 +183,7 @@ pub(crate) struct ResponseHead {
 impl ResponseHead {
     fn retain(
         response: http::Response,
+        kind: ScriptResponseKind,
         used: Arc<AtomicUsize>,
         limit: usize,
     ) -> Result<Arc<Self>, Failure> {
@@ -193,6 +197,7 @@ impl ResponseHead {
         Ok(Arc::new(Self {
             url: response.url,
             redirected: response.redirected,
+            kind,
             status: response.status,
             status_text: response.status_text,
             headers: response.headers,
@@ -240,6 +245,7 @@ impl Reply {
 
     pub(crate) fn finish(
         mut response: http::Response,
+        kind: ScriptResponseKind,
         preview: Option<Arc<ResponseHead>>,
         terminal: Option<(usize, Lease)>,
         used: Arc<AtomicUsize>,
@@ -250,7 +256,7 @@ impl Reply {
         let fragment = response.fragment.take();
         let head = match preview {
             Some(head) => head,
-            None => ResponseHead::retain(response, used.clone(), limit)?,
+            None => ResponseHead::retain(response, kind, used.clone(), limit)?,
         };
         let bytes = body.capacity().checked_add(fragment.as_ref().map_or(0, String::capacity))
             .ok_or(Failure::Storage)?;
@@ -269,6 +275,7 @@ fn publish_headers(
     epoch: u64,
     request: &Arc<Request>,
     response: http::Response,
+    kind: ScriptResponseKind,
 ) -> Option<Arc<ResponseHead>> {
     let (head, wake) = {
         let mut state = shared.0.lock().unwrap();
@@ -282,7 +289,7 @@ fn publish_headers(
             || (!headers_reserved && spare <= state.reserved_deliveries) {
             return None;
         }
-        let head = ResponseHead::retain(response, state.used.clone(), state.limit).ok()?;
+        let head = ResponseHead::retain(response, kind, state.used.clone(), state.limit).ok()?;
         let storage = Lease::empty(state.used.clone());
         if headers_reserved {
             state.active.as_mut().unwrap().headers_pending = false;
@@ -498,10 +505,10 @@ impl Worker {
                         .with_resource_filter(&filter);
                     let response_limit = request.response_limit.min(available);
                     let mut last_progress: Option<Instant> = None;
-                    let mut observe = |update: http::script_request::ResponseUpdate<'_>| {
+                    let mut observe = |kind, update: http::script_request::ResponseUpdate<'_>| {
                         match update {
                             http::script_request::ResponseUpdate::Headers(response) => {
-                                preview = publish_headers(&shared, job.epoch, request, response);
+                                preview = publish_headers(&shared, job.epoch, request, response, kind);
                             }
                             http::script_request::ResponseUpdate::Body(prefix, terminal_bytes) => {
                                 let Some(head) = preview.as_ref() else { return; };
@@ -546,7 +553,7 @@ impl Worker {
                         continue;
                     }
                     let (result, storage) = match result {
-                        Ok(response) => match Reply::finish(response, preview, terminal, state.used.clone(), state.limit) {
+                        Ok((response, kind)) => match Reply::finish(response, kind, preview, terminal, state.used.clone(), state.limit) {
                             Ok((reply, storage)) => (Ok(reply), Some(storage)),
                             Err(error) => (Err(error), None),
                         },
@@ -818,15 +825,15 @@ mod tests {
         };
         let used = Arc::new(AtomicUsize::new(0));
         assert!(matches!(
-            ResponseHead::retain(response(Vec::new()), used.clone(), 0),
+            ResponseHead::retain(response(Vec::new()), ScriptResponseKind::Basic, used.clone(), 0),
             Err(Failure::Storage)
         ));
         assert_eq!(used.load(Ordering::Acquire), 0);
-        let head = ResponseHead::retain(response(Vec::new()), used.clone(), usize::MAX).unwrap();
+        let head = ResponseHead::retain(response(Vec::new()), ScriptResponseKind::Cors, used.clone(), usize::MAX).unwrap();
         let head_bytes = used.load(Ordering::Acquire);
         let body = b"actual body".to_vec();
         let limit = head_bytes + body.capacity();
-        let (reply, storage) = Reply::finish(response(body), Some(head.clone()), None, used.clone(), limit).unwrap();
+        let (reply, storage) = Reply::finish(response(body), ScriptResponseKind::Cors, Some(head.clone()), None, used.clone(), limit).unwrap();
         assert!(Arc::ptr_eq(&head, &reply.head));
         assert_eq!(reply.body, b"actual body");
         assert_eq!(reply.head.header("content-type"), Some("text/plain"));
@@ -838,7 +845,8 @@ mod tests {
         drop(head);
         assert_eq!(used.load(Ordering::Acquire), 0);
 
-        let (reply, storage) = Reply::finish(response(b"actual body".to_vec()), None, None, used.clone(), limit).unwrap();
+        let (reply, storage) = Reply::finish(response(b"actual body".to_vec()), ScriptResponseKind::Cors, None, None, used.clone(), limit).unwrap();
+        assert_eq!(reply.head.kind, ScriptResponseKind::Cors);
         assert_eq!(reply.body, b"actual body");
         assert_eq!(used.load(Ordering::Acquire), limit);
         drop(reply);
@@ -886,9 +894,9 @@ mod tests {
             events: Vec::new(),
         };
         let other = spec(used.clone(), &url, 2, 0);
-        assert!(publish_headers(&shared, 1, &other, response()).is_none());
-        assert!(publish_headers(&shared, 1, &request, response()).is_some());
-        assert!(publish_headers(&shared, 1, &request, response()).is_none());
+        assert!(publish_headers(&shared, 1, &other, response(), ScriptResponseKind::Basic).is_none());
+        assert!(publish_headers(&shared, 1, &request, response(), ScriptResponseKind::Basic).is_some());
+        assert!(publish_headers(&shared, 1, &request, response(), ScriptResponseKind::Basic).is_none());
         let mut state = shared.0.lock().unwrap();
         assert_eq!(state.reserved_deliveries, 1);
         let queued = state.completed.front().unwrap();
@@ -923,7 +931,7 @@ mod tests {
             body,
             events: Vec::new(),
         };
-        let head = ResponseHead::retain(response(Vec::new(), None), used.clone(), usize::MAX).unwrap();
+        let head = ResponseHead::retain(response(Vec::new(), None), ScriptResponseKind::Basic, used.clone(), usize::MAX).unwrap();
         let initial = used.load(Ordering::Acquire);
         let body = b"terminal body".to_vec();
         let fragment = "retained fragment".to_owned();
@@ -962,7 +970,7 @@ mod tests {
         let competing = Lease::new(used.clone(), competing_bytes, limit).unwrap();
         assert!(Lease::new(used.clone(), 1, limit).is_err());
         let (reply, storage) = Reply::finish(
-            response(body, Some(fragment)), Some(head.clone()), terminal.take(), used.clone(), limit,
+            response(body, Some(fragment)), ScriptResponseKind::Basic, Some(head.clone()), terminal.take(), used.clone(), limit,
         ).unwrap();
         assert_eq!(reply.body, b"terminal body");
         assert_eq!(reply.fragment.as_deref(), Some("retained fragment"));
