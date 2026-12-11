@@ -130,6 +130,58 @@ if (count) throw 'synchronous handlers';
 }
 
 #[test]
+fn fetch_response_formdata_null_refusal_does_not_retain_unpublished_promises() {
+    let mut runtime = Runtime::for_test();
+    let response = runtime.execute(r#"
+var header={'Content-Type':'application/x-www-form-urlencoded'};
+var response=new Response(null,{headers:header});
+FormData;
+response;
+"#, &mut NoHost).unwrap();
+    let limit = runtime.limits.heap.objects;
+    let before = (runtime.objects.len(), runtime.properties, runtime.value_bytes);
+    runtime.limits.heap.objects = before.0 + 1;
+    for _ in 0..2 {
+        runtime.begin_job();
+        assert!(runtime.response_builtin(
+            Op::ReadValue(BodyValueKind::FormData), &[], response.clone(), &mut NoHost,
+        ).is_err());
+        assert_eq!((runtime.objects.len(), runtime.properties, runtime.value_bytes), before);
+    }
+    runtime.limits.heap.objects = limit;
+    runtime.execute(r#"
+var recovered=false;
+response.formData().then(function(data){recovered=data.entries().next().done&&!response.bodyUsed;});
+"#, &mut NoHost).unwrap();
+    assert!(runtime.microtask_checkpoint(&mut NoHost).unwrap().is_empty());
+    assert_eq!(runtime.execute("recovered;", &mut NoHost).unwrap().to_text(), "true");
+}
+
+#[test]
+fn fetch_response_formdata_batches_preserve_boundaries_and_check_deadline() {
+    use super::super::form_data_api::FORM_PARSE_BATCH;
+    let mut runtime = Runtime::for_test();
+    runtime.ensure_global_intrinsics("FormData").unwrap();
+    let separators = vec![b'&'; FORM_PARSE_BATCH * 2];
+    let before = (runtime.objects.len(), runtime.value_bytes);
+    runtime.job_deadline = std::time::Instant::now();
+    assert!(runtime.form_data_from_urlencoded(&separators).unwrap_err().display().contains("Execution time"));
+    assert_eq!((runtime.objects.len(), runtime.value_bytes), before);
+    assert!(runtime.decode_form_utf8(b"first").unwrap_err().display().contains("Execution time"));
+
+    runtime.begin_job();
+    let name = "k".repeat(FORM_PARSE_BATCH - 1);
+    let prefix = "v".repeat(FORM_PARSE_BATCH - 1);
+    let input = format!("{name}={prefix}%C3%A9&second=%2B");
+    let form = runtime.form_data_from_urlencoded(input.as_bytes()).unwrap();
+    runtime.define_global("received", form).unwrap();
+    assert_eq!(runtime.execute(
+        "var path=received.keys().next().value;path.length===4095&&received.get(path).endsWith('é')&&received.get('second')==='+';",
+        &mut NoHost,
+    ).unwrap().to_text(), "true");
+}
+
+#[test]
 fn fetch_response_formdata_late_decode_refusal_releases_staging_and_body() {
     let mut runtime = Runtime::for_test();
     runtime.execute(r#"

@@ -210,7 +210,7 @@ impl Page {
             self.runtime.complete_fetch_body_read(generation, &mut host)
         };
         if let Err(error) = result {
-            self.state.error("Fetch Blob completion", &error);
+            self.state.error("Fetch body read completion", &error);
         }
         self.microtask_checkpoint(doc, forms);
         Some(Outcome {

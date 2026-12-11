@@ -4,6 +4,8 @@
 use super::function_reachability::Edge;
 use super::{Builtin, Declaration, Fault, Function, Host, Ordinary, Runtime, Value};
 
+pub(super) const FORM_PARSE_BATCH: usize = 4096;
+
 #[derive(Default)]
 pub(super) struct Roots {
     prototype: Option<usize>,
@@ -207,28 +209,55 @@ impl Runtime {
     pub(super) fn form_data_from_urlencoded(&mut self, input: &[u8]) -> Result<Value, Fault> {
         self.prepare_fetch_values(|runtime| {
             runtime.work(input.len())?;
-            let fields = input.split(|&byte| byte == b'&').filter(|field| !field.is_empty());
-            let count = fields.clone().count();
-            let slot = std::mem::size_of::<Entry>();
-            runtime.form_data_room(count.checked_mul(slot).ok_or_else(overflow)?)?;
             let mut entries = Vec::new();
-            entries.try_reserve_exact(count)
-                .map_err(|_| Fault::new("Could not reserve URL-encoded form entries."))?;
-            runtime.value_bytes = runtime.form_data_room(
-                entries.capacity().checked_mul(slot).ok_or_else(overflow)?,
-            )?;
-            for field in fields {
-                let (name, value) = match field.iter().position(|&byte| byte == b'=') {
-                    Some(at) => (&field[..at], &field[at + 1..]),
-                    None => (field, &[][..]),
-                };
-                let name = runtime.form_urlencoded_component(name)?;
-                let value = runtime.form_urlencoded_component(value)?;
-                entries.push(Entry { name, value: EntryValue::Text(value) });
+            let mut start = 0;
+            let mut equals = None;
+            for (batch, bytes) in input.chunks(FORM_PARSE_BATCH).enumerate() {
+                runtime.check_execution_time()?;
+                let base = batch * FORM_PARSE_BATCH;
+                for (offset, &byte) in bytes.iter().enumerate() {
+                    let at = base + offset;
+                    if byte == b'&' {
+                        if start < at {
+                            runtime.push_form_urlencoded_entry(&mut entries, &input[start..at], equals)?;
+                        }
+                        start = at + 1;
+                        equals = None;
+                    } else if byte == b'=' && equals.is_none() {
+                        equals = Some(at - start);
+                    }
+                }
+            }
+            if start < input.len() {
+                runtime.push_form_urlencoded_entry(&mut entries, &input[start..], equals)?;
             }
             let prototype = runtime.form_data_roots.prototype.map(Ordinary::Object);
             runtime.publish_form_data(State::Entries(entries), prototype)
         })
+    }
+
+    fn push_form_urlencoded_entry(
+        &mut self, entries: &mut Vec<Entry>, field: &[u8], equals: Option<usize>,
+    ) -> Result<(), Fault> {
+        self.step()?;
+        if entries.len() == entries.capacity() {
+            let old = entries.capacity();
+            let target = old.checked_add(old.max(1)).ok_or_else(overflow)?;
+            let slot = std::mem::size_of::<Entry>();
+            self.form_data_room(target.checked_mul(slot).ok_or_else(overflow)?)?;
+            entries.try_reserve_exact(target - old)
+                .map_err(|_| Fault::new("Could not reserve URL-encoded form entries."))?;
+            let growth = (entries.capacity() - old).checked_mul(slot).ok_or_else(overflow)?;
+            self.value_bytes = self.form_data_room(growth)?;
+        }
+        let (name, value) = match equals {
+            Some(at) => (&field[..at], &field[at + 1..]),
+            None => (field, &[][..]),
+        };
+        let name = self.form_urlencoded_component(name)?;
+        let value = self.form_urlencoded_component(value)?;
+        entries.push(Entry { name, value: EntryValue::Text(value) });
+        Ok(())
     }
 
     fn form_urlencoded_component(&mut self, input: &[u8]) -> Result<String, Fault> {
@@ -237,7 +266,9 @@ impl Runtime {
         let mut bytes = Vec::new();
         bytes.try_reserve_exact(input.len())
             .map_err(|_| Fault::new("Could not reserve URL-encoded form bytes."))?;
-        super::url_api::percent_decode_bytes(input, true, &mut bytes);
+        super::url_api::percent_decode_bytes(input, true, &mut bytes, FORM_PARSE_BATCH, || {
+            self.check_execution_time()
+        })?;
         let decoded = self.headers_hold(bytes.capacity(), |runtime| runtime.decode_form_utf8(&bytes))?;
         self.value_bytes = self.form_data_room(decoded.capacity())?;
         Ok(decoded)

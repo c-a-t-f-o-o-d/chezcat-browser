@@ -563,7 +563,14 @@ impl Runtime {
         self.work(bytes.len())?;
         let mut decoder = Decoder::new(Encoding::UTF8, false, true);
         let room = self.limits.heap.retained_values.saturating_sub(self.value_bytes);
+        let mut next_check = 0;
+        // The UTF-8 decoder emits scalars or replacement immediately. Its
+        // small pending prefix cannot bypass this output-side checkpoint.
         self.decode_text_bytes_with(&mut decoder, bytes, false, |runtime, output, text| {
+            if output.len() >= next_check {
+                runtime.check_execution_time()?;
+                next_check = output.len().saturating_add(super::form_data_api::FORM_PARSE_BATCH);
+            }
             let length = output.len().checked_add(text.len())
                 .ok_or_else(|| Fault::new("Form text size overflow."))?;
             if length > runtime.limits.capacity.string_bytes {

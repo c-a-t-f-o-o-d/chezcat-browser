@@ -336,12 +336,13 @@ impl Runtime {
             .and_then(|()| self.create_rooted_body_value(realm, &[], headers, kind));
         let settled = match result {
             Ok(value) => self.resolve_promise(promise_id, value, host),
-            Err(error) if matches!(kind, BodyValueKind::FormData) => {
-                self.finish_async_result(promise_id, Err(error), host)
-            }
             Err(error) => {
+                self.restore_transient_marker(marker);
                 self.discard_unpublished_native_promise(&token);
-                Err(error)
+                return match kind {
+                    BodyValueKind::Blob => Err(error),
+                    BodyValueKind::FormData => self.rejected_native_operation(error),
+                };
             }
         };
         self.restore_transient_marker(marker);
