@@ -189,6 +189,7 @@ impl Runtime {
     pub(super) fn ensure_global_intrinsics(&mut self, name: &str) -> Result<(), Fault> {
         match name {
             "SubmitEvent" => self.ensure_event_constructor("SubmitEvent")?,
+            "FormDataEvent" => self.ensure_event_constructor("FormDataEvent")?,
             "PageTransitionEvent" => self.ensure_event_constructor("PageTransitionEvent")?,
             "BeforeUnloadEvent" => self.ensure_event_constructor("BeforeUnloadEvent")?,
             "PopStateEvent" => self.ensure_event_constructor("PopStateEvent")?,
@@ -303,6 +304,7 @@ impl Runtime {
                 }
                 if host.event_target_interface(handle) {runtime.define_custom_event_interface(handle).map_err(Fault::new)?;}
                 if host.event_target_interface(handle) {runtime.define_submit_event_interface(handle).map_err(Fault::new)?;}
+                if host.event_target_interface(handle) {runtime.define_form_data_event_interface(handle).map_err(Fault::new)?;}
                 if host.event_target_interface(handle) {runtime.define_page_transition_event_interface(handle).map_err(Fault::new)?;}
                 if host.event_target_interface(handle) {runtime.define_history_event_interfaces(handle).map_err(Fault::new)?;}
                 if host.event_target_interface(handle) {runtime.define_toggle_event_interface(handle).map_err(Fault::new)?;}

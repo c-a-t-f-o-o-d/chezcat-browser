@@ -177,7 +177,7 @@ impl Runtime {
             .ok_or_else(|| Fault::new("FormData retained storage allowance exhausted."))
     }
 
-    fn form_data_id(&self, value: &Value, iterator: bool) -> Result<usize, Fault> {
+    pub(super) fn form_data_id(&self, value: &Value, iterator: bool) -> Result<usize, Fault> {
         if let Value::Object(id) = value {
             let state = self.object(*id)?.form_data.as_deref().map(|data| &data.0);
             if matches!((state, iterator), (Some(State::Entries(_)), false) | (Some(State::Iterator { .. }), true)) {
