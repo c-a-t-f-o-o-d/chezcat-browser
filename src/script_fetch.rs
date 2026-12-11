@@ -97,8 +97,7 @@ impl Bridge<'_> {
             .as_ref()
             .and_then(|view| view.source.url.as_ref())
             .ok_or_else(|| deny("Fetch requires an HTTP(S) document."))?;
-        let target_is_local = origin.same_origin(&start.target);
-        if start.target_scope == network::TargetScope::SameOrigin && !target_is_local {
+        if start.target_scope == network::TargetScope::SameOrigin && !origin.same_origin(&start.target) {
             return Err(deny("This Fetch path requires a same-origin target."));
         }
         let referrer = match start.referrer {
@@ -106,12 +105,11 @@ impl Bridge<'_> {
             network::FetchReferrer::Explicit(spec) => Some(spec),
             network::FetchReferrer::InheritFromDocument(source) => {
                 use crate::http::script_referrer::{Policy, Spec};
-                if !target_is_local {
-                    return Err(deny("This Fetch path requires an explicit referrer policy."));
-                }
                 let policy = self.doc.meta_referrer_policy.map(crate::html::MetaReferrerPolicy::policy)
                     .or(self.doc.response_referrer_policy);
                 match policy {
+                    // A known omission stays absent for the entire transport,
+                    // including a cross-origin read or a redirect.
                     Some(Policy::NoReferrer) => None,
                     Some(policy) if start.target_scope == network::TargetScope::SameOrigin =>
                         Some(Spec::from_request(policy, source)),

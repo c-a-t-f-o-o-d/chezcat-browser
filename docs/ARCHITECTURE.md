@@ -156,8 +156,8 @@ author headers. The value omits credentials and fragments and uses the origin wh
 serialized URL exceeds 4096 units. Admitted redirect responses can reduce
 or suppress the next value. Later hops cannot restore discarded detail.
 GET and HEAD in same-origin mode can inherit an established document policy
-when the request leaves it unspecified. Other supported modes can inherit
-suppression for reads to the document origin. The final response supplies
+when the request leaves it unspecified. CORS and no-CORS GET and HEAD can
+inherit an established no-referrer policy across origins. The final response supplies
 the initial policy. Parser-inserted HTML referrer metadata updates it for subsequent
 parser startup callbacks. During ordered startup callbacks, eligible name and
 content changes to already parsed connected metadata apply on commit. Their
