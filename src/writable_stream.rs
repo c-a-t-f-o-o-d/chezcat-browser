@@ -412,6 +412,34 @@ impl Runtime {
         self.sink(stream).writer.map(|writer| self.writer(writer))
     }
 
+    pub(super) fn writable_stream_locked(&self, stream: usize) -> Option<bool> {
+        match self.writable_handle(stream) {
+            Some(Handle::Sink(sink)) => Some(sink.writer.is_some()),
+            _ => None,
+        }
+    }
+
+    pub(super) fn acquire_stream_pipe_writer(&mut self, stream: usize) -> Result<usize, Fault> {
+        let realm = self.objects[stream].realm;
+        self.with_intrinsic_realm(realm, |runtime| {
+            let prototype = runtime.writable_stream_roots.writer.map(Ordinary::Object);
+            let Value::Object(writer) = runtime.acquire_writable_writer(stream, prototype)?
+            else { unreachable!() };
+            Ok(writer)
+        })
+    }
+
+    pub(super) fn detach_stream_pipe_writer(&mut self, id: usize) {
+        let mut writer = self.writer(id);
+        let Some(stream) = writer.stream.take() else { return };
+        if self.sink(stream).writer == Some(id) {
+            self.sink_mut(stream).writer = None;
+        }
+        *self.writer_mut(id) = writer;
+        self.retire_abandoned_stream_promise(writer.ready);
+        self.retire_abandoned_stream_promise(writer.closed);
+    }
+
     fn acquire_writable_writer(
         &mut self, stream: usize, prototype: Option<Ordinary>,
     ) -> Result<Value, Fault> {

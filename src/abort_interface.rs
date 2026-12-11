@@ -149,6 +149,7 @@ impl Runtime {
         let mut result=Ok(());
         for (index,step) in steps.iter().enumerate(){
             let settled = (|| {
+                self.notify_stream_pipes_aborted(step.signal, host)?;
                 while let Some(target) = host.take_aborted_fetch(step.signal) {
                     let settlement = host.call(step.signal, REASON, &[]).map_err(Fault::new)
                         .and_then(|reason| match &target {
