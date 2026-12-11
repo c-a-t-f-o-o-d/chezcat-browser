@@ -134,7 +134,7 @@ fn window_fetch_selects_native_origin_from_mode_and_keeps_authority() {
         fetch('/limited',{ ...basic, mode:'no-cors' });
         fetch('/cors',{ ...basic, mode:'cors' });
         fetch('/basic', {mode:'no-cors',referrer:''});
-        fetch('http://other.test/invalid',{ ...basic, mode:'no-cors' }).catch(reject);
+        fetch('http://other.test/invalid',{ ...basic, mode:'no-cors',referrerPolicy:'',referrer:'' }).catch(reject);
         fetch('/put',{ ...basic, mode:'no-cors', method:'PUT' }).catch(reject);
     "#);
     for (path, origin, author_header) in [
@@ -166,11 +166,10 @@ fn window_fetch_admits_buffered_cors_with_guarded_credentials() {
         fetch(url + 'get',options);
         fetch(url + 'head',{...options,method:'HEAD'});
         fetch(url + 'same',{...options,mode:'same-origin'}).catch(reject);
-        fetch(url + 'no-cors',{...options,mode:'no-cors'}).catch(reject);
         fetch(url + 'send',{...options,method:'POST',body:'copied'});
         fetch(url + 'patch',{...options,method:'PATCH',body:'changed',credentials:'same-origin'});
         fetch(url + 'credentialed',{...options,credentials:'include'});
-        fetch(url + 'no-cors-include',{...options,mode:'no-cors',credentials:'include'}).catch(reject);
+        fetch(url + 'no-cors-unsuppressed',{mode:'no-cors',credentials:'include'}).catch(reject);
         fetch(url + 'default-credentials',{mode:'cors',referrer:''});
         fetch(url + 'unsuppressed',{mode:'cors',credentials:'omit'}).catch(reject);
     "#);
@@ -192,7 +191,29 @@ fn window_fetch_admits_buffered_cors_with_guarded_credentials() {
         assert!(!request.origin.same_origin(&request.target));
     }
     assert!(page.take_native_request().is_none());
-    inspect(&mut page, &mut doc, &mut forms, "if(rejected!==4) throw 'lost cross-origin admission guard';");
+    inspect(&mut page, &mut doc, &mut forms, "if(rejected!==3) throw 'lost cross-origin admission guard';");
+}
+
+#[test]
+fn window_fetch_admits_foreign_no_cors_with_guarded_headers_and_origin() {
+    use crate::http::{ScriptCredentials, ScriptMethod, ScriptOriginHeader};
+
+    let (mut page, _, _) = fixture(r#"
+        fetch('http://other.test/upload',{
+            mode:'no-cors', credentials:'include', method:'POST', body:'original',
+            referrerPolicy:'no-referrer', headers:{'Accept':'text/plain','X-Private':'dropped'}
+        });
+    "#);
+    let request = page.take_native_request().unwrap();
+    assert_eq!(request.target.path, "/upload");
+    assert_eq!(request.target_scope, network::TargetScope::NoCors);
+    assert_eq!(request.outgoing.method, ScriptMethod::Post);
+    assert_eq!(request.credentials, ScriptCredentials::Include);
+    assert_eq!(request.origin_header, ScriptOriginHeader::Null);
+    assert_eq!(request.outgoing.body, b"original");
+    assert!(request.outgoing.headers.iter().any(|(name, _)| name == "accept"));
+    assert!(!request.outgoing.headers.iter().any(|(name, _)| name == "x-private"));
+    assert!(page.take_native_request().is_none());
 }
 
 #[test]
@@ -219,23 +240,26 @@ fn live_delivery(
     body: &[u8],
     stage: u8,
 ) -> Completion {
+    use crate::http::script_request::ScriptResponseKind;
+
+    let opaque = request.target_scope == network::TargetScope::NoCors;
     let response = crate::http::Response {
         document_timing: None,
         url: request.target.clone(),
         redirected: false,
         fragment: None,
-        status: 200,
-        status_text: "OK".into(),
+        status: if opaque { crate::http::OPAQUE_STATUS } else { 200 },
+        status_text: if opaque { String::new() } else { "OK".into() },
         encoded_body_bytes: body.len(),
         protocol: Some("HTTP/1.1"),
         request_is_post: false,
         cookie_same_site: true,
-        headers: vec![("content-type".into(), "text/plain".into())],
+        headers: if opaque { Vec::new() } else { vec![("content-type".into(), "text/plain".into())] },
         body: body.to_vec(),
         events: Vec::new(),
     };
     let (reply, charge) = network::Reply::finish(
-        response, crate::http::script_request::ScriptResponseKind::Basic, None, None,
+        response, if opaque { ScriptResponseKind::Opaque } else { ScriptResponseKind::Basic }, None, None,
         page.state.xhr.used.clone(), page.state.limits.capacity.script_storage_bytes).unwrap();
     let delivery = match stage {
         0 => Delivery::Headers(reply, charge),
@@ -243,6 +267,37 @@ fn live_delivery(
         _ => Delivery::Finished(Ok(reply), Some(charge)),
     };
     Completion { epoch: 1, request: request.clone(), delivery }
+}
+
+#[test]
+fn window_fetch_opaque_headers_retain_native_abort_ownership_until_finish() {
+    let (mut page, mut doc, mut forms) = fixture(r#"
+        var controller = new AbortController(), reason = {}, settled = 0, rejected = 0;
+        var options = {mode:'no-cors',referrer:'',signal:controller.signal};
+        function check(response) {
+            if(response.type!=='opaque' || response.status!==0 || response.body!==null ||
+               response.url!=='' || response.redirected) throw 'invalid opaque response';
+            settled++;
+        }
+        fetch('http://other.test/first',options).then(check);
+        fetch('http://other.test/finished',options).then(check);
+        fetch('http://other.test/waiting',options).catch(function(error){if(error===reason) rejected++;});
+    "#);
+    let first = page.take_native_request().unwrap();
+    let finished = page.take_native_request().unwrap();
+    let waiting = page.take_native_request().unwrap();
+    for (request, stage) in [(&first, 0), (&finished, 0), (&finished, 2)] {
+        let delivery = live_delivery(&page, request, &[], stage);
+        assert_eq!(page.complete_native_request(&mut doc, &mut forms, delivery).errors, 0);
+    }
+    inspect(&mut page, &mut doc, &mut forms, "if(settled!==2) throw 'missing opaque responses'; controller.abort(reason);");
+    let acquire = std::sync::atomic::Ordering::Acquire;
+    assert!(first.cancel.load(acquire) && waiting.cancel.load(acquire));
+    assert!(!finished.cancel.load(acquire));
+    assert!(!page.has_native_script_requests());
+    let late = live_delivery(&page, &first, &[], 2);
+    assert_eq!(page.complete_native_request(&mut doc, &mut forms, late).errors, 0);
+    inspect(&mut page, &mut doc, &mut forms, "if(settled!==2 || rejected!==1) throw 'invalid abort settlement';");
 }
 
 #[test]

@@ -145,14 +145,19 @@ later returns. Include uses the same cookie policy. To expose an include CORS re
 grant the serialized Origin and credentials explicitly. Preflight sends no
 cookies, and CORS authorization and response filtering apply per hop.
 The no-cors mode accepts GET, HEAD and POST through its restricted request
-header guard. With an explicit no-referrer policy, non-GET and non-HEAD
+header guard. Same-origin responses remain basic until the chain crosses an
+origin. Foreign hops require follow mode and send no preflight. Once a chain
+crosses an origin, the resulting opaque response has status 0, empty status
+text, URL and headers, a null body, and a false redirect flag. Document
+connect-src, restrictive embedder policy, and resource policy at foreign
+hops continue to apply. With an explicit no-referrer policy, non-GET and non-HEAD
 requests outside cors mode send the protected value null for Origin while
 retaining the real document origin for authorization. Supported strings,
 URLSearchParams and binary views become bounded upload snapshots. On successful
 snapshot admission, an inherited Request body becomes disturbed and its finite
 source pipe reaches EOF. A clone retains its own body. This snapshot path leaves
 the source intact on pre-abort or local admission refusal. Each redirect passes
-the same-origin and document policy checks. In follow mode the shared transport
+the applicable origin and document policy checks. In follow mode the shared transport
 applies method and header rewrites and replays buffered bytes for a permitted
 method-preserving redirect. Error mode rejects redirect responses. Manual mode
 returns a filtered opaque-redirect response with the original URL, status 0,

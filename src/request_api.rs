@@ -823,12 +823,12 @@ impl Runtime {
             "include" => crate::http::ScriptCredentials::Include,
             _ => crate::http::ScriptCredentials::SameOrigin,
         };
-        // The native CORS path applies credential selection and the cookie
-        // partition policy independently of whether it admits a destination.
-        let target_scope = if fields.mode == "cors" {
-            crate::script_request_core::TargetScope::Cors
-        } else {
-            crate::script_request_core::TargetScope::SameOrigin
+        // Credentials and the cookie partition apply independently of
+        // whether script may observe the response.
+        let target_scope = match fields.mode {
+            "cors" => crate::script_request_core::TargetScope::Cors,
+            "no-cors" => crate::script_request_core::TargetScope::NoCors,
+            _ => crate::script_request_core::TargetScope::SameOrigin,
         };
         let redirect = match fields.redirect {
             "error" => crate::http::ScriptRedirect::Error,
