@@ -192,6 +192,7 @@ impl Runtime {
             Builtin::Blob(operation) => operation.arity(),
             Builtin::FormData(operation) => operation.arity(),
             Builtin::Request(operation) => operation.arity(),
+            Builtin::FetchBodyStream(super::fetch_body_stream::Op::ReadInto) => 1,
             Builtin::FetchBodyStream(_) => 0,
             Builtin::Rect(operation) => operation.arity(),
             Builtin::ImageData(super::image_data_api::Op::Constructor) => 2,
@@ -734,12 +735,24 @@ impl Runtime {
         receiver: &Value,
         host: &mut dyn Host,
     ) -> Result<Value, Fault> {
+        self.get_ordinary_property_observing_receiver(object, name, receiver, host, &mut false)
+    }
+
+    pub(super) fn get_ordinary_property_observing_receiver(
+        &mut self,
+        object: Ordinary,
+        name: &str,
+        receiver: &Value,
+        host: &mut dyn Host,
+        observed: &mut bool,
+    ) -> Result<Value, Fault> {
         self.property_name(name)?;
         let Some(owner) = self.property_dispatch_owner(object, name)? else {
             return Ok(Value::Undefined);
         };
         if self.objects[owner].proxy.is_some() {
             self.work(name.len())?;
+            *observed = true;
             return self.proxy_get(owner, PropertyKey::String(name.to_owned()), receiver, host);
         }
         self.materialize_host_accessor(owner, name, false)?;
@@ -751,7 +764,9 @@ impl Runtime {
             // Resolve once before materializing: data properties and absent
             // getters never need to copy the original primitive receiver.
             let receiver = if accessor.get.is_some() {
-                self.copy_value(receiver)?
+                let receiver = self.copy_value(receiver)?;
+                *observed = true;
+                receiver
             } else {
                 Value::Undefined
             };
@@ -764,6 +779,7 @@ impl Runtime {
         {
             let receiver = self.copy_value(receiver)?;
             let function = self.objects[owner].properties[name].value.as_value()?.clone();
+            *observed = true;
             return self.native_getter_in_realm(&function, field, receiver);
         }
         self.own_property(owner, name)

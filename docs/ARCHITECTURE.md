@@ -192,14 +192,18 @@ Default readers receive independent bounded chunks through document-owned
 file-reading work. The browser shares host dispatch with buffered body
 reads, while each stream keeps its own lock and cursor. Canceling a stream
 releases its source. Releasing a reader rejects pending reads and leaves
-unconsumed bytes available to a replacement reader. Blob.text, Blob.arrayBuffer,
+unconsumed bytes available to a replacement reader. An in-memory Blob or File
+also supports BYOB reads into fixed ArrayBuffer views. The queued read owns
+the transferred buffer and returns a view of the filled range in the Blob
+realm. It releases the buffer on refusal, cancellation, or retirement when
+no result was published. Blob.text, Blob.arrayBuffer,
 and Blob.bytes consume that immutable source over successive file-reading
 tasks. Text uses UTF-8 with BOM handling and replacement. Binary results own
 fresh storage in the Blob realm. Structured clone copies native Blob and File
 snapshots through the shared graph used by inter-window messages, message ports
 and session history. It preserves File metadata and graph identity and uses
-native prototypes in the receiving realm. BYOB and host-file producers remain
-separate.
+native prototypes in the receiving realm. Fetch BYOB and host-file producers
+remain separate.
 Window FileReader reads an in-memory Blob or File as an ArrayBuffer, binary
 string, decoded text, or Base64 data URL through the document's file-reading
 queue. Text honors a BOM, then a recognized supplied encoding or MIME charset,
