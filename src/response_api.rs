@@ -1,7 +1,7 @@
 //! Native buffered Response values and genuine intrinsic Body promises.
-//! Network producers and Blob/FormData use separate integration paths.
+//! Network producers and Blob/FormData body results use separate integration paths.
 //! https://fetch.spec.whatwg.org/#response-class
-use super::fetch_body::{Backing, BufferedBody, Input};
+use super::fetch_body::{content_type_scratch, Backing, BufferedBody, ContentType, Input};
 use super::fetch_body_stream::Owner;
 use super::function_reachability::Edge;
 use super::headers_api::{self, Guard};
@@ -210,9 +210,9 @@ impl Runtime {
     }
     fn response_finish(
         &mut self,
-        mut init: Init,
+        init: Init,
         body: Option<Backing>,
-        content_type: Option<&str>,
+        content_type: Option<ContentType>,
         storage: usize,
     ) -> Result<Value, Fault> {
         if !(200..=599).contains(&init.status) {
@@ -228,44 +228,31 @@ impl Runtime {
         }) {
             return Err(type_error("Invalid Response status text."));
         }
-        if let Some(content_type) = content_type.filter(|_| {
-            !init
-                .headers
-                .iter()
-                .any(|(k, _)| k.eq_ignore_ascii_case("content-type"))
-        }) {
-            self.response_room(headers_api::bytes(&init.headers)?.saturating_add(
-                std::mem::size_of::<headers_api::Pair>() + content_type.len() + 12,
-            ))?;
-            init.headers
-                .try_reserve_exact(1)
-                .map_err(|_| Fault::new("Could not reserve Response Content-Type."))?;
-            init.headers.push((
-                self.response_copy("content-type")?,
-                self.response_copy(content_type)?,
-            ));
-        }
-        let Value::Object(headers) = self.headers_from_converted(init.headers, Guard::Response)?
-        else {
-            unreachable!()
-        };
-        if body.is_some() && matches!(init.status, 204 | 205 | 304) {
-            return Err(type_error(
-                "A null-body Response status cannot have a body.",
-            ));
-        }
-        self.response_new(
-            Data {
-                status: init.status,
-                status_text: init.status_text,
-                headers,
-                body: BufferedBody::from_backing(body),
-                url: String::new(),
-                kind: "default",
-                redirected: false,
-            },
-            storage,
-        )
+        let held = storage.saturating_add(init.status_text.capacity())
+            .saturating_add(content_type_scratch(&content_type));
+        let rejects_body = body.is_some() && matches!(init.status, 204 | 205 | 304);
+        self.prepare_fetch_values(|runtime| {
+            let inferred_type = content_type.as_deref().filter(|_| !rejects_body);
+            let Value::Object(headers) = runtime.headers_hold(held, |runtime| {
+                runtime.headers_response_list(init.headers, inferred_type)
+            })? else { unreachable!() };
+            drop(content_type);
+            if rejects_body {
+                return Err(type_error("A null-body Response status cannot have a body."));
+            }
+            runtime.response_new(
+                Data {
+                    status: init.status,
+                    status_text: init.status_text,
+                    headers,
+                    body: BufferedBody::from_backing(body),
+                    url: String::new(),
+                    kind: "default",
+                    redirected: false,
+                },
+                storage,
+            )
+        })
     }
     pub(super) fn prepare_rooted_network_response(
         &mut self,
@@ -332,7 +319,11 @@ impl Runtime {
         let init = self.copy_value(args.get(1).unwrap_or(&Value::Undefined))?;
         let (init, body, kind, storage) = self.headers_hold(held, |runtime| {
             let init = runtime.response_init(&init, host)?;
-            let (body, kind, storage) = runtime.fetch_body_extract(input, host)?;
+            let init_storage = headers_api::bytes(&init.headers)?.saturating_add(init.status_text.capacity());
+            let (body, kind, storage) = runtime.headers_hold(init_storage, |runtime| {
+                runtime.ensure_global_intrinsics("Headers")?;
+                runtime.fetch_body_extract(input, host)
+            })?;
             Ok((init, body, kind, storage))
         })?;
         self.response_finish(init, body, kind, storage)
@@ -441,6 +432,7 @@ impl Runtime {
                     .checked_add(init.status_text.capacity())
                     .ok_or_else(|| Fault::new("Response init scratch overflow."))?;
                 let (body, storage) = self.headers_hold(held, |runtime| {
+                    runtime.ensure_global_intrinsics("Headers")?;
                     let value = runtime.json_stringify(&args[..1], host)?;
                     let Value::String(text) = value else {
                         return Err(type_error("Response JSON data is not serializable."));
@@ -448,7 +440,7 @@ impl Runtime {
                     let (body, _, storage) = runtime.fetch_body_extract(Input::Text(text), host)?;
                     Ok((body, storage))
                 })?;
-                self.response_finish(init, body, Some("application/json"), storage)
+                self.response_finish(init, body, Some("application/json".into()), storage)
             }
             Op::Consume(kind) => {
                 if let Ok(id) = self.response_id(&this) {

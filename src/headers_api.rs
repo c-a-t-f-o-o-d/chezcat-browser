@@ -476,6 +476,27 @@ impl Runtime {
         })
     }
 
+    pub(super) fn headers_response_list(
+        &mut self,
+        input: Vec<Pair>,
+        content_type: Option<&str>,
+    ) -> Result<Value, Fault> {
+        self.headers_hold(bytes(&input)?, |runtime| {
+            let mut pairs = runtime.guard_converted_headers(input, Guard::Response, None)?;
+            if let Some(value) = content_type.filter(|_| {
+                !pairs.iter().any(|(name, _)| name == "content-type")
+            }) {
+                // Fetch initializes a Response by appending this trusted
+                // native type directly to its header list.
+                runtime.headers_room(bytes(&pairs)?.saturating_add(value.len() + 12))?;
+                let key = runtime.headers_copy("content-type")?;
+                let value = runtime.headers_copy(value)?;
+                runtime.headers_insert(&mut pairs, (key, value), false)?;
+            }
+            runtime.headers_new_list(pairs, Guard::Response)
+        })
+    }
+
     pub(super) fn guard_converted_headers(
         &mut self,
         input: Vec<Pair>,
@@ -493,12 +514,14 @@ impl Runtime {
             }
         }
         if let Some(value) = content_type {
-            if !pairs.iter().any(|(name, _)| name == "content-type")
-                && allows_mutation(guard, &pairs, "content-type", value, "append")?
-            {
-                let key = self.headers_copy("content-type")?;
-                let value = self.headers_copy(value)?;
-                self.headers_insert(&mut pairs, (key, value), false)?;
+            if !pairs.iter().any(|(name, _)| name == "content-type") {
+                self.work(value.len())?;
+                let value = value.trim_matches([' ', '\t']);
+                if allows_mutation(guard, &pairs, "content-type", value, "append")? {
+                    let key = self.headers_copy("content-type")?;
+                    let value = self.headers_copy(value)?;
+                    self.headers_insert(&mut pairs, (key, value), false)?;
+                }
             }
         }
         Ok(pairs)

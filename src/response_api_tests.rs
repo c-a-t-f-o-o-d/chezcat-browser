@@ -71,6 +71,72 @@ var params=new URLSearchParams({a:'before'});params.toString=function(){throw 'a
     );
 }
 #[test]
+fn fetch_response_blob_input_uses_immutable_bytes_and_internal_media_type() {
+    succeeds(r#"
+var bytes = new Uint8Array([10, 65, 0, 255, 30]), resolved = 0;
+var blob = new Blob([new DataView(bytes.buffer, 1, 3)], {type:'  TEXT/X-BLOB  '});
+bytes[1] = 99;
+Object.defineProperty(blob,'type',{get(){throw 'author type';}});
+Object.defineProperty(blob,'size',{get(){throw 'author size';}});
+blob.toString = function(){throw 'author string conversion';};
+var r = new Response(blob), copy = r.clone();
+if (r.headers.get('content-type') !== '  text/x-blob  ') throw 'internal type';
+if (new Response(blob,{headers:{'Content-Type':'text/override'}}).headers.get('content-type') !== 'text/override') throw 'explicit type';
+var empty = new Response(new Blob());
+if (empty.headers.has('content-type') || empty.body === null) throw 'empty Blob has a body';
+var caught = false;
+try { new Response(new Blob(),{status:204}); } catch(e) { caught = e instanceof TypeError; }
+if (!caught) throw 'null-body status accepts empty Blob';
+r.bytes().then(function(out){
+    if(out.length !== 3 || out[0] !== 65 || out[1] !== 0 || out[2] !== 255) throw 'raw bytes';
+    out[0] = 4;
+    resolved++;
+});
+copy.bytes().then(function(out){ if(out[0] !== 65) throw 'clone bytes'; resolved++; });
+var fake = Object.create(Blob.prototype);
+fake.toString = function(){return 'author text';};
+new Response(fake).text().then(function(text){ if(text !== 'author text') throw 'false brand'; resolved++; });
+"#, "if(resolved!==3)throw 'Blob body results';'ok';");
+}
+
+#[test]
+fn fetch_response_blob_input_refuses_combined_storage_without_publishing() {
+    let mut runtime = Runtime::for_test();
+    let blob = runtime.execute(
+        "new Blob(['a'.repeat(256)],{type:'x'.repeat(128)});", &mut NoHost,
+    ).unwrap();
+    let Value::Object(id) = blob else { panic!("missing Blob"); };
+    let objects = runtime.objects.len();
+    let used = runtime.value_bytes;
+    let limit = runtime.limits.heap.retained_values;
+    runtime.limits.heap.retained_values = used + 384;
+    let failure = runtime.fetch_body_extract(Input::Blob(id), &mut NoHost).err().unwrap();
+    assert!(failure.display().contains("Fetch body retained storage"));
+    assert_eq!((runtime.objects.len(), runtime.value_bytes), (objects, used));
+    runtime.limits.heap.retained_values = limit;
+    runtime.begin_job();
+    let (backing, content_type, _) = runtime.fetch_body_extract(Input::Blob(id), &mut NoHost).unwrap();
+    assert_eq!(backing.unwrap().as_slice(), &[b'a'; 256]);
+    assert_eq!(content_type.as_deref(), Some("x".repeat(128).as_str()));
+}
+
+#[test]
+fn fetch_response_blob_copy_refusal_does_not_disable_lazy_headers() {
+    let mut runtime = Runtime::for_test();
+    runtime.ensure_global_intrinsics("Response").unwrap();
+    let blob = runtime.execute("new Blob(['a'.repeat(4096)]);", &mut NoHost).unwrap();
+    let limit = runtime.limits.heap.retained_values;
+    let body_storage = 4096 + std::mem::size_of::<Vec<u8>>() + 2 * std::mem::size_of::<usize>();
+    runtime.limits.heap.retained_values = runtime.value_bytes + body_storage;
+    let failure = runtime.response_construct(&[blob], &mut NoHost).unwrap_err();
+    assert!(failure.display().contains("Fetch body retained storage"));
+    runtime.limits.heap.retained_values = limit;
+    runtime.begin_job();
+    assert_eq!(runtime.execute("new Response(new Blob(['ok'])).status;", &mut NoHost)
+        .unwrap().to_number(), 200.0);
+}
+
+#[test]
 fn fetch_response_idl_conversion_precedes_validation_and_buffer_extraction() {
     succeeds(
         r#"
