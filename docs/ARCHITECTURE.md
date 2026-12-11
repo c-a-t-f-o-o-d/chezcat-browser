@@ -158,9 +158,12 @@ or suppress the next value. Later hops cannot restore discarded detail.
 Same-origin GET and HEAD can inherit suppression from the document when a
 request leaves its policy unspecified. The final response supplies the initial
 policy. Parser-inserted HTML referrer metadata updates it for subsequent
-parser startup callbacks, and deferred scripts and readiness listeners use
-the end-of-parse value. Dynamic metadata updates, implicit referrer
-disclosure, and foreign referrer disclosure remain future work. Cross-origin requests using these methods are available in cors
+parser startup callbacks. The final parsed value takes effect before
+interactive readiness. After parsing, eligible connected name and content
+changes and checked tree insertions apply referrer metadata on commit.
+Detached metadata and removals leave the document policy in effect.
+Earlier dynamic updates and inherited referrer disclosure remain future work.
+Cross-origin requests using these methods are available in cors
 mode. With same-origin credentials the native transport stops sending and
 accepting cookies once the chain leaves the document origin, including if it
 later returns. Include uses the same cookie policy. To expose an include CORS response, the server must

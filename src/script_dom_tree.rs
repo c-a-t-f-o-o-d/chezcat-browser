@@ -4,6 +4,7 @@
 //! Semantics: https://dom.spec.whatwg.org/#concept-node-pre-insert
 //! https://html.spec.whatwg.org/multipage/forms.html#dom-form-nameditem
 use super::*;
+use crate::http::script_referrer::Policy;
 
 pub(super) fn element_node_name(doc: &Document, node: usize) -> String {
     let local = tag(doc, node);
@@ -1193,7 +1194,9 @@ impl Bridge<'_> {
         self.checked_mutation_subtree(root, bare_links, false)
     }
 
-    pub(super) fn mutation_subtree_with_styles(&mut self,root:usize)->Result<(Vec<usize>,usize),String>{self.checked_mutation_subtree(root,false,true)}
+    pub(super) fn mutation_subtree_with_styles(&mut self, root: usize) -> Result<(Vec<usize>, usize, Option<Policy>), String> {
+        self.checked_mutation_subtree_with_metadata(root, false, true, true)
+    }
 
     // Moving the host does not interpret its raw fallback text. Actual fallback
     // elements remain subject to the resource boundary even if scripting changes.
@@ -1212,15 +1215,29 @@ impl Bridge<'_> {
     }
 
     pub(super) fn checked_mutation_subtree(&mut self, root: usize, bare_links: bool, direct_style: bool) -> Result<(Vec<usize>, usize), String> {
+        let (nodes, depth, _) = self.checked_mutation_subtree_with_metadata(root, bare_links, direct_style, false)?;
+        Ok((nodes, depth))
+    }
+
+    fn checked_mutation_subtree_with_metadata(
+        &mut self, root: usize, bare_links: bool, direct_style: bool, allow_referrer: bool,
+    ) -> Result<(Vec<usize>, usize, Option<Policy>), String> {
         let mut nodes = Vec::new();
         let mut stack = vec![(root, 1usize)];
         let mut depth = 0;
+        let mut referrer_policy = None;
         while let Some((node, level)) = stack.pop() {
             self.state.work(1)?;
             depth = depth.max(level);
             self.validate_svg_node(node)?;
             let blocked_noscript = tag(self.doc, node) == "noscript"
                 && self.doc.scripting_enabled && !self.movable_noscript_host(node)?;
+            if allow_referrer && tag(self.doc, node) == "meta" {
+                if !self.movable_referrer_meta(node)? {
+                    return Err("DOM tree mutation of this metadata requires document processing.".into());
+                }
+                referrer_policy = self.referrer_meta_content_policy(node).or(referrer_policy);
+            }
             let name = tag(self.doc, node);
             if self.native_button(node) || self.fresh_button(node) {
                 self.state.work(self.doc.nodes.len())?;
@@ -1251,10 +1268,10 @@ impl Bridge<'_> {
                         | "object"
                         | "embed"
                         | "base"
-                        | "meta"
                         | "video" | "audio" | "source"
                 )
                 || name=="template"&&!self.movable_template_host(node)
+                || name == "meta" && !allow_referrer
                 || name == "style" && !(direct_style && self.created_html_style(node))
                 || (name=="option" || name=="optgroup" && self.doc.nodes[node].namespace!=crate::html::Namespace::Html) && !owned_select
                 || blocked_noscript
@@ -1294,7 +1311,7 @@ impl Bridge<'_> {
                     .map(|&child| (child, level + 1)),
             );
         }
-        Ok((nodes, depth))
+        Ok((nodes, depth, referrer_policy))
     }
 
     fn validate_replace_child(&self, object: u32, args: &[Value]) -> Result<(), (&'static str, String)> {
@@ -1350,10 +1367,10 @@ impl Bridge<'_> {
         let source_parent = self.state.tree.parents[child];
         if let Some(source) = source_parent { self.text_child_mutation_ancestors(source, child)?; }
         self.validate_svg_edge(node_handle(parent),node_handle(child))?;
-        let (incoming_nodes, depth) = self.mutation_subtree_with_styles(child)?;
+        let (incoming_nodes, depth, referrer_policy) = self.mutation_subtree_with_styles(child)?;
         self.validate_button_children(parent,&incoming_nodes)?;
         self.validate_native_control_resource_batch(&incoming_nodes)?;
-        let (outgoing_nodes, _) = self.mutation_subtree_with_styles(old)?;
+        let (outgoing_nodes, _, _) = self.mutation_subtree_with_styles(old)?;
         if !matches!(self.doc.nodes[parent].namespace,crate::html::Namespace::Html|crate::html::Namespace::Svg) && !self.fragment_receiver(node_handle(parent))
             || matches!(tag(self.doc, parent), "script" | "link" | "iframe")
             || incoming_nodes.iter().chain(&outgoing_nodes).any(|&node|
@@ -1397,6 +1414,9 @@ impl Bridge<'_> {
             }
             self.commit_details_insertions(details);
             self.state.dom_committed();self.state.dirty=true;
+            if connected {
+                self.doc.meta_referrer_policy = referrer_policy.or(self.doc.meta_referrer_policy);
+            }
             if focus_removed || connected { self.state.layout_changed(); }
             if connected && !scripts_staged {
                 self.queue_inserted_dynamic_scripts(&incoming_nodes, parent)?;
@@ -1470,6 +1490,9 @@ impl Bridge<'_> {
         self.commit_details_insertions(details);
         self.state.dom_committed();
         self.state.dirty = true;
+        if connected {
+            self.doc.meta_referrer_policy = referrer_policy.or(self.doc.meta_referrer_policy);
+        }
         if changed_layout { self.state.layout_changed(); }
         if connected && !scripts_staged {
             self.queue_inserted_dynamic_scripts(&incoming_nodes, parent)?;
@@ -1569,6 +1592,10 @@ impl Bridge<'_> {
             ancestor = self.state.tree.parents[index];
         }
         if reference == Some(child) {
+            if self.connected_referrer_self_insertion(parent, child)? {
+                // Referrer insertion runs even when the node retains its slot.
+                return self.replace_dom_child(parent, &[Value::Host(*handle), Value::Host(*handle)]);
+            }
             return Ok(Value::Host(node_handle(child)));
         }
         if method!="removeChild"{self.validate_svg_edge(node_handle(parent),node_handle(child))?;}
@@ -1579,7 +1606,7 @@ impl Bridge<'_> {
         if let Some(source) = old_parent.filter(|_| method != "removeChild") {
             self.text_child_mutation_ancestors(source, child)?;
         }
-        let (descendants, depth) = self.checked_mutation_subtree(child, false, true).map_err(|error| format!(
+        let (descendants, depth, referrer_policy) = self.mutation_subtree_with_styles(child).map_err(|error| format!(
             "{error} Operation={method}; parent={parent}; child={child}; old_parent={old_parent:?}."))?;
         if method!="removeChild"&&descendants.iter().any(|&node|tag(self.doc,node)=="style"){self.validate_style_destination(parent)?;}
         self.validate_button_children(parent,&descendants)?;
@@ -1686,6 +1713,9 @@ impl Bridge<'_> {
         self.commit_image_connections(image_plans);
         self.commit_details_insertions(details);
         self.state.dom_committed();
+        if connected {
+            self.doc.meta_referrer_policy = referrer_policy.or(self.doc.meta_referrer_policy);
+        }
         if let Some(at) = order_slot.filter(|_| !self.state.dirty) {
             let tree = &mut self.state.tree;
             if at != tree.order.len() {

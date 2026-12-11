@@ -1,6 +1,11 @@
 //! HTMLMetaElement bindings read the same attribute list as getAttribute and Attr.
 use super::*;
+use crate::http::script_referrer::Policy;
 use crate::javascript::html_reflection_interface as interface;
+
+fn is_referrer_name(name: Option<&str>) -> bool {
+    name.is_some_and(|name| name.eq_ignore_ascii_case("referrer"))
+}
 
 impl Bridge<'_> {
     pub(super) fn meta_receiver(&self, object: u32) -> bool {
@@ -53,20 +58,65 @@ impl Bridge<'_> {
             && interface::META.iter().any(|&(_, attr, _, _)| name.html_is(attr))
     }
 
-    pub(super) fn check_meta_change(&self, node: usize, name: &crate::html::AttributeName, value: Option<&DomString>) -> Result<(), String> {
-        if !*self.state.dom.connected.get(node).ok_or("Missing metadata connection state.")? { return Ok(()); }
-        // Parser-applied document policy is an immutable snapshot. Connected
-        // pragma changes require their own document-level processing.
+    pub(super) fn prepare_meta_change(
+        &mut self, node: usize, name: &crate::html::AttributeName, value: Option<&DomString>,
+    ) -> Result<Option<Policy>, String> {
+        if !*self.state.dom.connected.get(node).ok_or("Missing metadata connection state.")? {
+            return Ok(None);
+        }
+        let NodeKind::Element { attrs, .. } = &self.doc.nodes[node].kind else {
+            return Err("Missing metadata attributes.".into());
+        };
+        self.state.work(attrs.len().saturating_mul(3))?;
+        // Other pragma changes still require their own document processing.
         if name.html_is("http-equiv") || name.html_is("content") && self.doc.dom_attr(node,"http-equiv").is_some() {
             return Err("Changing a connected metadata pragma requires document processing.".into());
         }
-        let active = |s: &DomString| ["referrer", "viewport", "color-scheme", "theme-color"]
-            .iter().any(|name| s.as_str().eq_ignore_ascii_case(name));
+        let old_name = self.doc.attr(node, "name");
+        let new_name = if name.html_is("name") { value.map(DomString::as_str) } else { old_name };
+        let active = |value: &str| ["viewport", "color-scheme", "theme-color"]
+            .iter().any(|name| value.eq_ignore_ascii_case(name));
+        let referrer = is_referrer_name(old_name) || is_referrer_name(new_name);
         if (name.html_is("name") || name.html_is("content") || name.html_is("media"))
-            && (self.doc.dom_attr(node,"name").is_some_and(active) || name.html_is("name") && value.is_some_and(active)) {
+            && (old_name.is_some_and(active) || new_name.is_some_and(active)
+                || referrer && (name.html_is("media") || !self.referrer_mutations_ready())) {
             return Err("Changing active connected document metadata requires document processing.".into());
         }
-        Ok(())
+        if (name.html_is("name") || name.html_is("content")) && is_referrer_name(new_name) {
+            let content = if name.html_is("content") {
+                value.map(DomString::as_str)
+            } else {
+                self.doc.attr(node, "content")
+            };
+            return Ok(content.and_then(Policy::from_meta_content));
+        }
+        Ok(None)
+    }
+
+    fn referrer_mutations_ready(&self) -> bool {
+        self.state.ready != "loading" && !self.state.retiring
+    }
+
+    pub(super) fn connected_referrer_self_insertion(
+        &mut self, parent: usize, child: usize,
+    ) -> Result<bool, String> {
+        Ok(self.state.dom.connected[parent] && tag(self.doc, child) == "meta"
+            && self.movable_referrer_meta(child)?)
+    }
+
+    pub(super) fn movable_referrer_meta(&mut self, node: usize) -> Result<bool, String> {
+        let element = &self.doc.nodes[node];
+        let NodeKind::Element { attrs, .. } = &element.kind else {
+            return Ok(false);
+        };
+        self.state.work(attrs.len().saturating_mul(4))?;
+        Ok(element.namespace == crate::html::Namespace::Html && element.children.is_empty()
+            && self.referrer_mutations_ready() && is_referrer_name(self.doc.attr(node, "name"))
+            && self.doc.attr(node, "http-equiv").is_none() && self.doc.attr(node, "charset").is_none())
+    }
+
+    pub(super) fn referrer_meta_content_policy(&self, node: usize) -> Option<Policy> {
+        self.doc.attr(node, "content").and_then(Policy::from_meta_content)
     }
 }
 
