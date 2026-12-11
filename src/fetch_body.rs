@@ -121,9 +121,10 @@ pub(super) fn content_type_scratch(value: &Option<ContentType>) -> usize {
 
 enum BufferedState {
     Null,
-    Readable(Backing),
+    Readable { backing: Backing, cursor: usize },
     Live(LiveBranch),
     Disturbed,
+    Errored(usize),
 }
 
 pub(super) struct LiveBranch {
@@ -143,7 +144,7 @@ pub(super) struct BufferedBody {
 impl BufferedBody {
     pub(super) fn from_backing(backing: Option<Backing>) -> Self {
         Self {
-            state: backing.map_or(BufferedState::Null, BufferedState::Readable),
+            state: backing.map_or(BufferedState::Null, |backing| BufferedState::Readable { backing, cursor: 0 }),
             stream: None,
             internally_locked: false,
             request_source: None,
@@ -179,6 +180,9 @@ impl BufferedBody {
     }
 
     pub(super) fn reachability_edges(&self, add: &mut impl FnMut(Edge)) {
+        if let BufferedState::Errored(reason) = self.state {
+            add(Edge::Object(reason));
+        }
         if let Some(branch) = self.live() {
             branch.download.reachability_edges(add);
         }
@@ -189,23 +193,55 @@ impl BufferedBody {
     }
 
     pub(super) fn disturbed(&self) -> bool {
-        matches!(self.state, BufferedState::Disturbed)
+        self.buffered_ended()
+            || matches!(self.state, BufferedState::Readable { cursor: 1.., .. })
             || self.live().is_some_and(|branch| branch.disturbed)
+    }
+
+    pub(super) fn buffered_ended(&self) -> bool {
+        matches!(self.state, BufferedState::Disturbed | BufferedState::Errored(_))
+    }
+
+    pub(super) fn buffered_error(&self) -> Option<usize> {
+        match self.state {
+            BufferedState::Errored(reason) => Some(reason),
+            _ => None,
+        }
+    }
+
+    pub(super) fn fail_buffered_read(&mut self, reason: usize) -> Option<Backing> {
+        let backing = self.take();
+        self.state = BufferedState::Errored(reason);
+        backing
     }
 
     pub(super) fn backing(&self) -> Option<&Backing> {
         match &self.state {
-            BufferedState::Readable(backing) => Some(backing),
-            BufferedState::Null | BufferedState::Live(_) | BufferedState::Disturbed => None,
+            BufferedState::Readable { backing, .. } => Some(backing),
+            _ => None,
         }
     }
 
+    pub(super) fn buffered_read_data(&self) -> Option<(Backing, usize)> {
+        match &self.state {
+            BufferedState::Readable { backing, cursor } => Some((backing.clone(), *cursor)),
+            _ => None,
+        }
+    }
+
+    pub(super) fn advance_buffered_read(&mut self, length: usize) {
+        let BufferedState::Readable { cursor, .. } = &mut self.state else {
+            unreachable!("Only readable buffered bodies have a cursor");
+        };
+        *cursor += length;
+    }
+
     pub(super) fn take(&mut self) -> Option<Backing> {
-        if !matches!(self.state, BufferedState::Readable(_)) {
+        if !matches!(self.state, BufferedState::Readable { .. }) {
             return None;
         }
         match std::mem::replace(&mut self.state, BufferedState::Disturbed) {
-            BufferedState::Readable(backing) => Some(backing),
+            BufferedState::Readable { backing, .. } => Some(backing),
             _ => unreachable!("a readable body has backing"),
         }
     }

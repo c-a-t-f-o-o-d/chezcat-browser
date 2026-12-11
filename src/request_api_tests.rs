@@ -207,6 +207,32 @@ steps.push('synchronous');
 }
 
 #[test]
+fn fetch_buffered_byob_request_reentrant_release_and_forwarded_source_recovery() {
+    succeeds(r#"
+var r = new Request('/owner',{method:'POST',body:new Uint8Array([7,8,9])});
+var source = r.body, forwarded = new Request(r), stream = forwarded.body;
+var reader = stream.getReader({mode:'byob'}), refused = new Uint8Array(1), hits=0;
+reader.read(refused, {get min(){ reader.releaseLock(); return 1; }}).catch(function(e){
+    if(!(e instanceof TypeError) || refused.buffer.detached) throw 'reentrant release';
+    hits++;
+});
+if(!source.locked || stream.locked || forwarded.bodyUsed) throw 'refused reader changed source';
+var replacement = stream.getReader({mode:'byob'});
+replacement.read(new Uint8Array(1)).then(function(result){
+    if(result.done || result.value.join()!=='7') throw 'forwarded partial body';
+    hits++;
+});
+if(!source.locked || !forwarded.bodyUsed) throw 'partial transfer unlocked the original';
+replacement.releaseLock();
+stream.getReader().read().then(function(result){
+    if(result.done || result.value.join()!=='8,9') throw 'forwarded remaining body';
+    hits++;
+});
+if(source.locked) throw 'completed transfer kept the original locked';
+"#, "if(hits!==3)throw hits;'ok';");
+}
+
+#[test]
 fn fetch_request_body_stream_refused_reader_preserves_slots_and_source() {
     let (mut runtime, mut host) = start();
     let stream = runtime
