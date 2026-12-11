@@ -1,6 +1,6 @@
 //! Native Fetch Request values. Constructing a value never starts network work.
 //! https://fetch.spec.whatwg.org/#request-class
-use super::fetch_body::{Backing, BufferedBody, Input};
+use super::fetch_body::{content_type_scratch, Backing, BufferedBody, Input};
 use super::fetch_body_stream::Owner;
 use super::function_reachability::Edge;
 use super::headers_api::{self, Guard, Pair};
@@ -662,11 +662,14 @@ impl Runtime {
         let held = field_storage
             .saturating_add(body_text)
             .saturating_add(initial_header_storage);
-        let (body, content_type, storage) =
-            self.headers_hold(held, |runtime| runtime.fetch_body_extract(body_input, host))?;
+        let (body, content_type, storage) = self.headers_hold(held, |runtime| {
+            runtime.ensure_global_intrinsics("Headers")?;
+            runtime.fetch_body_extract(body_input, host)
+        })?;
+        let held = field_storage.saturating_add(storage).saturating_add(content_type_scratch(&content_type));
         let id = self.request_publish(|runtime| {
             let headers =
-                runtime.headers_hold(field_storage.saturating_add(storage), |runtime| {
+                runtime.headers_hold(held, |runtime| {
                     if !init_present {
                         if let Some(id) = inherited_headers {
                             return runtime.headers_clone_native(id);
@@ -685,8 +688,9 @@ impl Runtime {
                             None => Vec::new(),
                         },
                     };
-                    runtime.headers_list_with_default_type(pairs, guard, content_type)
+                    runtime.headers_list_with_default_type(pairs, guard, content_type.as_deref())
                 })?;
+            drop(content_type);
             let Value::Object(headers) = headers else {
                 unreachable!()
             };
@@ -866,7 +870,8 @@ impl Runtime {
             });
             Ok((body, content_type))
         })?;
-        let headers = self.headers_hold(fields.storage().saturating_add(body.capacity()), |runtime| {
+        let held = fields.storage().saturating_add(body.capacity()).saturating_add(content_type_scratch(&content_type));
+        let headers = self.headers_hold(held, |runtime| {
             let pairs = match header_input {
                 Some(pairs) => pairs,
                 None => match inherited_headers {
@@ -876,7 +881,7 @@ impl Runtime {
             };
             if init_present || content_type.is_some() {
                 runtime.headers_hold(headers_api::bytes(&pairs)?, |runtime| {
-                    runtime.guard_converted_headers(pairs, guard, content_type)
+                    runtime.guard_converted_headers(pairs, guard, content_type.as_deref())
                 })
             } else {
                 Ok(pairs)

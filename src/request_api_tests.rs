@@ -155,6 +155,30 @@ if(new Request('/recovery',{method:'patch'}).method!=='patch')throw 'extension m
 }
 
 #[test]
+fn fetch_request_blob_input_normalizes_inferred_type_and_applies_guards() {
+    succeeds(r#"
+var blob = new Blob(['source'], {type:'  TEXT/PLAIN  '}), count = 0;
+blob.toString = function(){throw 'Blob must not stringify';};
+var r = new Request('/data',{method:'POST',body:blob});
+if (r.headers.get('content-type') !== 'text/plain') throw 'normalized type';
+var override = new Request('/data',{method:'POST',body:blob,headers:{'Content-Type':'x/override'}});
+if (override.headers.get('content-type') !== 'x/override') throw 'explicit type';
+var restricted = new Request('/data',{method:'POST',mode:'no-cors',body:new Blob(['z'],{type:'application/json'})});
+if (restricted.headers.has('content-type')) throw 'unsafe inferred type';
+var empty = new Request('/empty',{method:'POST',body:new Blob()});
+if (empty.body === null || empty.headers.has('content-type')) throw 'empty body and type';
+var caught = false;
+try { new Request('/data',{body:new Blob()}); } catch(e) { caught = e instanceof TypeError; }
+if (!caught) throw 'GET accepts empty Blob';
+r.text().then(function(text){ if(text !== 'source') throw 'raw source'; count++; });
+new Request('/again',{method:'POST',body:blob}).text().then(function(text){
+    if(text !== 'source') throw 'Blob reuse';
+    count++;
+});
+"#, "if(count!==2)throw 'Blob requests';'ok';");
+}
+
+#[test]
 fn fetch_request_body_stream_lock_disturbance_and_fifo_promises() {
     succeeds(
         r#"

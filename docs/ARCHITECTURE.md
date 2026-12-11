@@ -139,7 +139,9 @@ Reader results use the existing Promise queue, and consuming or canceling the
 last branch releases shared backing bytes. Native Blob values hold immutable
 byte snapshots of string, buffer-view and Blob parts in the script storage
 budget. The constructor and slice carry their own normalized media type.
-Blob reading, structured serialization, and Fetch integration remain future work.
+Native Request, Response, and supported Window Fetch uploads accept genuine Blob
+values as immutable bytes with their optional media type. Body result conversion
+to Blob, standalone Blob reading, and structured serialization remain future work.
 Main-window Fetch supports same-origin
 HTTP(S) GET, HEAD, POST, PUT, PATCH, DELETE and OPTIONS with explicit referrer
 suppression. Cross-origin requests using these methods are available in cors

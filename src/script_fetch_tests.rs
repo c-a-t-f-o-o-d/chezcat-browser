@@ -155,6 +155,36 @@ fn window_fetch_selects_native_origin_from_mode_and_keeps_authority() {
 }
 
 #[test]
+fn window_fetch_blob_input_admits_exact_bytes_with_guarded_content_type() {
+    let (mut page, mut doc, mut forms) = fixture(r#"
+        var rejected = 0, source = new Uint8Array([4, 5, 0, 255, 6]);
+        var blob = new Blob([new DataView(source.buffer, 1, 3)],{type:'  APPLICATION/OCTET-STREAM  '});
+        source[1] = 99;
+        blob.toString = function(){throw 'Blob conversion fallback';};
+        var options = {method:'POST',body:blob,credentials:'omit',referrerPolicy:'no-referrer'};
+        fetch('/own',{...options,mode:'same-origin'});
+        fetch('http://other.test/limited',{...options,mode:'no-cors'});
+        fetch('/override',{...options,mode:'same-origin',headers:{'Content-Type':'text/plain'}});
+        fetch('/get',{...options,method:'GET',body:new Blob()}).catch(function(e){
+            if(e instanceof TypeError) rejected++;
+        });
+    "#);
+    for (path, media_type) in [
+        ("/own", Some("application/octet-stream")),
+        ("/limited", None),
+        ("/override", Some("text/plain")),
+    ] {
+        let request = page.take_native_request().unwrap();
+        assert_eq!(request.target.path, path);
+        assert_eq!(request.outgoing.body, [5, 0, 255]);
+        assert_eq!(request.outgoing.headers.iter().find(|(name, _)| name == "content-type")
+            .map(|(_, value)| value.as_str()), media_type);
+    }
+    assert!(page.take_native_request().is_none());
+    inspect(&mut page, &mut doc, &mut forms, "if(rejected!==1) throw 'missing GET refusal';");
+}
+
+#[test]
 fn window_fetch_admits_buffered_cors_with_guarded_credentials() {
     use crate::http::{ScriptCredentials, ScriptMethod, ScriptOriginHeader};
 

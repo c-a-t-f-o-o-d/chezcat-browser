@@ -34,6 +34,14 @@ pub(super) struct Data {
 }
 
 impl Data {
+    pub(super) fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    pub(super) fn media_type(&self) -> &str {
+        &self.media_type
+    }
+
     fn retained_bytes(&self) -> Result<usize, Fault> {
         std::mem::size_of::<Self>()
             .checked_add(self.bytes.capacity())

@@ -2,9 +2,18 @@
 use super::*;
 use super::fetch_network::Download;
 use super::function_reachability::Edge;
+use std::borrow::Cow;
 use std::rc::Rc;
 
 pub(super) type Backing = Rc<Vec<u8>>;
+pub(super) type ContentType = Cow<'static, str>;
+
+pub(super) fn content_type_scratch(value: &Option<ContentType>) -> usize {
+    match value {
+        Some(Cow::Owned(text)) => text.capacity(),
+        _ => 0,
+    }
+}
 
 enum BufferedState {
     Null,
@@ -110,14 +119,14 @@ impl BufferedBody {
 
 pub(super) enum Input {
     Null,
+    Blob(usize),
     Text(String),
     Binary(Value),
     Params(usize),
 }
 
-fn body_storage(bytes: &Vec<u8>) -> Result<usize, Fault> {
-    bytes
-        .capacity()
+fn body_storage(capacity: usize) -> Result<usize, Fault> {
+    capacity
         .checked_add(std::mem::size_of::<Vec<u8>>() + 2 * std::mem::size_of::<usize>())
         .ok_or_else(|| Fault::new("Fetch body backing overflow."))
 }
@@ -157,7 +166,7 @@ impl Runtime {
         if let Some(bytes) = body.filter(|bytes| Rc::strong_count(bytes) == 1) {
             self.value_bytes = self
                 .value_bytes
-                .checked_sub(body_storage(&bytes)?)
+                .checked_sub(body_storage(bytes.capacity())?)
                 .ok_or_else(|| Fault::new("Fetch body storage ownership mismatch."))?;
         }
         Ok(())
@@ -184,6 +193,9 @@ impl Runtime {
             return Ok(Input::Null);
         }
         if let Value::Object(id) = value {
+            if self.objects[id].blob.is_some() {
+                return Ok(Input::Blob(id));
+            }
             if self.is_fetch_body_stream(id) {
                 return Err(Fault::new("Streaming Fetch BodyInit is not implemented."));
             }
@@ -207,10 +219,33 @@ impl Runtime {
         &mut self,
         input: Input,
         host: &mut dyn Host,
-    ) -> Result<(Option<Backing>, Option<&'static str>, usize), Fault> {
+    ) -> Result<(Option<Backing>, Option<ContentType>, usize), Fault> {
         let (bytes, content_type) = match input {
             Input::Null => return Ok((None, None, 0)),
-            Input::Text(text) => (text.into_bytes(), Some("text/plain;charset=UTF-8")),
+            Input::Blob(id) => {
+                let blob = self.objects[id].blob.as_ref().unwrap();
+                let length = blob.bytes().len();
+                let type_length = blob.media_type().len();
+                let combined = |capacity, metadata| {
+                    body_storage(capacity)?.checked_add(metadata)
+                        .ok_or_else(|| Fault::new("Fetch Blob BodyInit storage overflow."))
+                };
+                self.work(length.saturating_add(type_length))?;
+                self.fetch_body_room(combined(length, type_length)?)?;
+                let mut bytes = Vec::new();
+                bytes.try_reserve_exact(length)
+                    .map_err(|_| Fault::new("Could not reserve Fetch Blob body bytes."))?;
+                self.fetch_body_room(combined(bytes.capacity(), type_length)?)?;
+                let mut media_type = String::new();
+                media_type.try_reserve_exact(type_length)
+                    .map_err(|_| Fault::new("Could not reserve Fetch Blob media type."))?;
+                self.fetch_body_room(combined(bytes.capacity(), media_type.capacity())?)?;
+                let blob = self.objects[id].blob.as_ref().unwrap();
+                bytes.extend_from_slice(blob.bytes());
+                media_type.push_str(blob.media_type());
+                (bytes, (!media_type.is_empty()).then_some(Cow::Owned(media_type)))
+            }
+            Input::Text(text) => (text.into_bytes(), Some(Cow::Borrowed("text/plain;charset=UTF-8"))),
             Input::Params(id) => {
                 let text = self.url_builtin(
                     url_api::Op::Params("toString"),
@@ -223,7 +258,7 @@ impl Runtime {
                 };
                 (
                     text.into_bytes(),
-                    Some("application/x-www-form-urlencoded;charset=UTF-8"),
+                    Some(Cow::Borrowed("application/x-www-form-urlencoded;charset=UTF-8")),
                 )
             }
             Input::Binary(value) => {
@@ -239,7 +274,7 @@ impl Runtime {
                 (bytes, None)
             }
         };
-        let storage = body_storage(&bytes)?;
+        let storage = body_storage(bytes.capacity())?;
         self.fetch_body_room(storage)?;
         Ok((Some(Rc::new(bytes)), content_type, storage))
     }
