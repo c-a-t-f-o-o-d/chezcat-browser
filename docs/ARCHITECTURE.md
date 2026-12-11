@@ -188,14 +188,17 @@ responses finish on the terminal delivery task. Buffered and already-terminal
 bodies lock when the read is admitted and complete on a later document
 networking task. Retirement discards pending tasks and releases their input.
 Blob.stream creates a fresh byte stream for an in-memory Blob or File.
+The native default and BYOB reader constructors acquire the same stream
+lock as getReader for Blob, Request and Response streams.
 Default readers receive independent bounded chunks through document-owned
 file-reading work. The browser shares host dispatch with buffered body
 reads, while each stream keeps its own lock and cursor. Canceling a stream
 releases its source. Releasing a reader rejects pending reads and leaves
 unconsumed bytes available to a replacement reader. An in-memory Blob or File
 also supports BYOB reads into fixed ArrayBuffer views. The queued read owns
-the transferred buffer and returns a view of the filled range in the Blob
-realm. It releases the buffer on refusal, cancellation, or retirement when
+the transferred buffer and returns a view of the filled range in the reader's
+realm. The document that owns the Blob stream retains the read task.
+It releases the buffer on refusal, cancellation, or retirement when
 no result was published. Blob.text, Blob.arrayBuffer,
 and Blob.bytes consume that immutable source over successive file-reading
 tasks. Text uses UTF-8 with BOM handling and replacement. Binary results own

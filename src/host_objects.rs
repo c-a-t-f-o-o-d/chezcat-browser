@@ -1016,6 +1016,7 @@ impl Runtime {
         match self.functions.get(function) {
             Some(Function::Script { .. }
                 | Function::Native(Builtin::Number | Builtin::RegExp | Builtin::Collection(collections::Op::Constructor(_)) | Builtin::Error(_) | Builtin::Promise(super::promises::Op::AggregateError))) => Ok(true),
+            Some(Function::Native(Builtin::FetchBodyStream(super::fetch_body_stream::Op::ReaderConstructor(_)))) => Ok(true),
             Some(Function::Host {
                 object, constructible:true, illegal_interface_constructor:true, ..
             }) => {

@@ -20,6 +20,55 @@ fn inspect(page: &mut Page, doc: &mut Document, forms: &mut Forms, source: &str)
 }
 
 #[test]
+fn native_stream_reader_constructors_share_the_blob_lock_and_reader_prototypes() {
+    let (mut page, mut doc, mut forms) = page_with_script(r#"
+        var DefaultReader=globalThis.ReadableStreamDefaultReader;
+        var ByobReader=globalThis.ReadableStreamBYOBReader;
+        var stream=new Blob(['Z']).stream(), observed=[];
+        function requiresTypeError(operation) {
+            try { operation(); } catch(error) {
+                if(error instanceof TypeError)return;
+                throw error;
+            }
+            throw 'reader operation unexpectedly succeeded';
+        }
+        if(DefaultReader.length!==1||ByobReader.length!==1||
+           DefaultReader.prototype.constructor!==DefaultReader||
+           ByobReader.prototype.constructor!==ByobReader)throw 'reader interfaces';
+        requiresTypeError(function(){DefaultReader(stream);});
+        requiresTypeError(function(){new ByobReader(Object.create(stream));});
+        requiresTypeError(function(){new DefaultReader();});
+        if(stream.locked)throw 'refusal acquired the lock';
+        var defaultReader=new DefaultReader(stream);
+        if(!stream.locked||!(defaultReader instanceof DefaultReader)||
+           !(defaultReader.closed instanceof Promise))throw 'constructed default reader';
+        requiresTypeError(function(){new ByobReader(stream);});
+        requiresTypeError(function(){stream.getReader();});
+        defaultReader.releaseLock();
+        var fromMethod=stream.getReader();
+        if(Object.getPrototypeOf(fromMethod)!==DefaultReader.prototype)throw 'getReader identity';
+        fromMethod.releaseLock();
+
+        class SubReader extends ByobReader {}
+        var reader=new SubReader(stream), input=new Uint8Array(1);
+        if(!(reader instanceof SubReader)||!(reader instanceof ByobReader)||!stream.locked)
+            throw 'constructed BYOB subclass';
+        reader.read(input).then(function(result){
+            if(result.done||result.value[0]!==90)throw 'BYOB payload';
+            observed.push('bytes');
+            reader.releaseLock();
+        });
+        if(!input.buffer.detached)throw 'BYOB input retained';
+    "#);
+    while let Some(ticket) = page.next_fetch_body_read() {
+        let result = page.complete_fetch_body_read(&mut doc, &mut forms, ticket).unwrap();
+        assert_eq!(result.errors, 0, "{}", page.report());
+    }
+    inspect(&mut page, &mut doc, &mut forms,
+        "if(stream.locked||observed.join()!=='bytes')throw 'reader completion and release';");
+}
+
+#[test]
 fn blob_byob_reads_transfer_full_buffers_and_preserve_view_shape_at_eof() {
     let (mut page, mut doc, mut forms) = page_with_script(r#"
         var stream=new Blob([new Uint8Array([1,2,3,4,5,6])]).stream(), trace=[];

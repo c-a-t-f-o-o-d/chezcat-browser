@@ -124,6 +124,7 @@ impl Runtime {
                 }
                 Some(Function::Script{..})=>return Ok(()),
                 Some(Function::Native(Builtin::Blob(blob_api::Op::Constructor | blob_api::Op::FileConstructor)))=>return Ok(()),
+                Some(Function::Native(Builtin::FetchBodyStream(fetch_body_stream::Op::ReaderConstructor(_))))=>return Ok(()),
                 Some(Function::Native(Builtin::FormData(form_data_api::Op::Constructor)))=>return Ok(()),
                 Some(Function::Native(Builtin::Array|Builtin::Number|Builtin::RegExp|Builtin::Error(_)|Builtin::Promise(promises::Op::AggregateError)|Builtin::Collection(collections::Op::Constructor(_))|Builtin::AsyncFunction|Builtin::GeneratorFunction))=>return Ok(()),
                 Some(_) if new_target==target=>return Ok(()),

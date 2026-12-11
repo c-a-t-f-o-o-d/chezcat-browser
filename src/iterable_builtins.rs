@@ -80,6 +80,7 @@ impl Runtime {
                     | Builtin::Headers(super::headers_api::Op::Constructor)
                     | Builtin::Response(super::response_api::Op::Constructor)
                     | Builtin::Blob(super::blob_api::Op::Constructor | super::blob_api::Op::FileConstructor)
+                    | Builtin::FetchBodyStream(super::fetch_body_stream::Op::ReaderConstructor(_))
                     | Builtin::FormData(super::form_data_api::Op::Constructor)
                     | Builtin::Request(super::request_api::Op::Constructor)
                     | Builtin::Rect(super::rect_api::Op::Constructor(_))
