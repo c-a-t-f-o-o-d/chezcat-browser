@@ -11,16 +11,81 @@ fn copy(text: &str) -> Result<String, String> {
     next.push_str(text);
     Ok(next)
 }
-pub(super) fn parse(source: &str) -> Result<Option<Mime>, String> {
-    let source = source.trim_matches([' ', '\t', '\r', '\n']);
-    let Some((kind, tail)) = source.split_once('/') else {
+const ESSENCE_SCAN_BYTES: usize = 4096;
+
+pub(super) struct Essence<'a> {
+    kind: &'a str,
+    subtype: &'a str,
+    tail: &'a str,
+    end: usize,
+}
+
+fn find_essence_byte<E>(
+    source: &[u8], byte: u8, check: &mut impl FnMut() -> Result<(), E>,
+) -> Result<Option<usize>, E> {
+    for (index, batch) in source.chunks(ESSENCE_SCAN_BYTES).enumerate() {
+        check()?;
+        if let Some(offset) = batch.iter().position(|&value| value == byte) {
+            return Ok(Some(index * ESSENCE_SCAN_BYTES + offset));
+        }
+    }
+    Ok(None)
+}
+
+fn trim_subtype_end<'a, E>(
+    source: &'a str, check: &mut impl FnMut() -> Result<(), E>,
+) -> Result<&'a str, E> {
+    let mut end = source.len();
+    for batch in source.as_bytes().rchunks(ESSENCE_SCAN_BYTES) {
+        check()?;
+        let start = end - batch.len();
+        if let Some(offset) = batch.iter().rposition(|byte| !matches!(byte, b' ' | b'\t' | b'\r' | b'\n')) {
+            return Ok(&source[..start + offset + 1]);
+        }
+        end = start;
+    }
+    Ok("")
+}
+
+fn valid_essence_token<E>(
+    text: &str, check: &mut impl FnMut() -> Result<(), E>,
+) -> Result<bool, E> {
+    for batch in text.as_bytes().chunks(ESSENCE_SCAN_BYTES) {
+        check()?;
+        // MIME type tokens are ASCII. An invalid UTF-8 slice can only have
+        // come from a token that the shared HTTP token predicate rejects.
+        if !std::str::from_utf8(batch).is_ok_and(token) {
+            return Ok(false);
+        }
+    }
+    Ok(!text.is_empty())
+}
+
+// The native MIME parser rejects only at the type/subtype step. Invalid
+// parameters are ignored. Callers that need only validity can stop here
+// without allocating a table for parameters they would discard.
+pub(super) fn inspect_trimmed_essence<E>(
+    source: &str, mut check: impl FnMut() -> Result<(), E>,
+) -> Result<Option<Essence<'_>>, E> {
+    let Some(slash) = find_essence_byte(source.as_bytes(), b'/', &mut check)? else {
         return Ok(None);
     };
-    let end = tail.find(';').unwrap_or(tail.len());
-    let subtype = tail[..end].trim_end_matches([' ', '\t', '\r', '\n']);
-    if !token(kind) || !token(subtype) {
+    let kind = &source[..slash];
+    let tail = &source[slash + 1..];
+    let end = find_essence_byte(tail.as_bytes(), b';', &mut check)?.unwrap_or(tail.len());
+    let subtype = trim_subtype_end(&tail[..end], &mut check)?;
+    if !valid_essence_token(kind, &mut check)? || !valid_essence_token(subtype, &mut check)? {
         return Ok(None);
     }
+    Ok(Some(Essence { kind, subtype, tail, end }))
+}
+
+pub(super) fn parse(source: &str) -> Result<Option<Mime>, String> {
+    let source = source.trim_matches([' ', '\t', '\r', '\n']);
+    let Some(Essence { kind, subtype, tail, end }) =
+        inspect_trimmed_essence(source, || Ok::<(), String>(()))? else {
+            return Ok(None);
+        };
     let mut essence = copy(kind)?;
     essence.make_ascii_lowercase();
     essence
@@ -106,6 +171,28 @@ pub(super) fn parse(source: &str) -> Result<Option<Mime>, String> {
         essence,
         parameters,
     }))
+}
+
+#[cfg(test)]
+mod essence_tests {
+    use super::*;
+
+    #[test]
+    fn multipart_mime_validity_matches_the_native_parser_and_can_be_interrupted() {
+        for source in ["", "text/plain", "text/plain  ;bad", "text/plain; a=\"unclosed",
+                       " text/plain", "a /b", "a/ b", "text/plain,other", "text/plain; \u{fffd}"] {
+            let trimmed = source.trim_matches([' ', '\t', '\r', '\n']);
+            let checked = inspect_trimmed_essence(trimmed, || Ok::<(), ()>(())).unwrap();
+            assert_eq!(checked.is_some(), parse(source).unwrap().is_some(), "{source}");
+        }
+        let long_subtype = format!("text/{}", "A".repeat(ESSENCE_SCAN_BYTES * 3));
+        let mut batches = 0;
+        let checked = inspect_trimmed_essence(&long_subtype, || {
+            batches += 1;
+            if batches == 3 { Err("interrupted") } else { Ok(()) }
+        });
+        assert!(matches!(checked, Err("interrupted")));
+    }
 }
 
 // Fetch combines repeated Content-Type fields with commas. Quoted parameters

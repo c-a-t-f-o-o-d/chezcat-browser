@@ -144,8 +144,12 @@ time. The name is script data and grants no access to host files. Slicing a
 File produces a Blob without file metadata.
 Script-created FormData retains ordered duplicate names, text values, and
 native File entries. Blob entries create an in-memory File when needed.
-  Request and Response body reads produce native FormData from URL-encoded
-  bytes using the same document-owned read lifecycle as Blob.
+Request and Response body reads produce native FormData from URL-encoded and
+multipart form data using the same document-owned read lifecycle as Blob.
+Multipart receiving reads the guarded native Content-Type and applies
+byte-level boundary and part-header parsing. It converts text as UTF-8 and
+preserves File bytes and entry order. A malformed part rejects the read
+without exposing staged entries.
 The entry list supports mutations and live iteration.
 Native Request, Response, and supported Window Fetch uploads accept genuine Blob
 values as immutable bytes with their optional media type. Request.blob and

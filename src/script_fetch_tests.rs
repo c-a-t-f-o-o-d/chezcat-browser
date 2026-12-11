@@ -703,6 +703,101 @@ fn fetch_formdata_buffered_request_and_response_share_exact_networking_order() {
 }
 
 #[test]
+fn fetch_multipart_formdata_preserves_order_native_file_metadata_and_raw_bytes() {
+    let (mut page, mut doc, mut forms) = fixture(r#"
+        var headers={'Content-Type':'multipart/form-data; boundary="a b"'};
+        var raw='\r\npreface\r\n--a b\t\r\n' +
+          'cOntent-Disposition: FORM-DATA (a(b\\)c)); NAME="k"; ignored="x"\r\n' +
+          'X(Extension): valid\r\n\t continuation\r\nContent-Transfer-Encoding: base64\r\n\r\n' +
+          '\uFEFFYWJj\r\n' +
+          '--a b\r\nContent-Disposition: form-data;\r\n\tname="k"; filename="disk\\\\a%20+b"; filename*=ignored\r\n' +
+          'Content-Type: Text/X-Mixed;\r\n Label="A B"\t\r\n\r\n' +
+          'Z\u0000\r\n\r\n' +
+          '--a b\r\nContent-Disposition: form-data; name=""; filename=""\r\n\r\n\r\n' +
+          '--a b\r\nContent-Disposition: form-data; name=bad; filename=e\r\nContent-Type: bad type\r\n\r\n\r\n' +
+          '--a b\r\nContent-Disposition: form-data; name=opaque\r\nContent-Type: multipart/mixed; boundary=y\r\n\r\n' +
+          '--y--\r\n--a b-- \r\nepilogue --a b';
+        var input=new TextEncoder().encode(raw), NativeFile=File, NativeFormData=FormData, events=[];
+        for(var i=0;i<input.length;i++)if(input[i]===90)input[i]=255;
+        var response=new Response(input,{headers:headers});
+        var request=new Request('/test',{method:'POST',body:'--a b--',headers:headers});
+        var authorReads=0;
+        Object.defineProperty(response.headers,'get',{get(){authorReads++;throw 'Headers.get';}});
+        File=function(){throw 'author File';};
+        FormData=function(){throw 'author FormData';};
+        response.formData().then(function(data){
+            if(!(data instanceof NativeFormData)||Array.from(data.keys()).join('|')!=='k|k||bad|opaque'||
+               data.get('k')!=='\uFEFFYWJj'||data.get('opaque')!=='--y--'||authorReads)throw 'text and order';
+            var file=data.getAll('k')[1], empty=data.get('');
+            if(!(file instanceof NativeFile)||!(file instanceof Blob)||file.name!=='disk\\a%20+b'||
+               file.size!==4||file.type!=='text/x-mixed; label="a b"'||!Number.isFinite(file.lastModified))
+                throw 'native File and its original metadata';
+            if(!(empty instanceof NativeFile)||empty.name!==''||empty.size!==0||empty.type!=='text/plain'||
+               data.get('bad').type!=='')throw 'missing or invalid media type';
+            var slice=file.slice(0,1,'application/octet-stream');
+            if(slice.size!==1||slice.type!=='application/octet-stream'||slice instanceof NativeFile)
+                throw 'genuine native backing';
+            events.push('response');
+            new Response(file).bytes().then(function(bytes){
+                if(bytes.length!==4||bytes[0]!==255||bytes[1]!==0||bytes[2]!==13||bytes[3]!==10)
+                    throw 'raw File backing';
+                events.push('file');
+            });
+        });
+        request.formData().then(function(data){
+            if(!(data instanceof NativeFormData)||Array.from(data).length)throw 'zero-part container';
+            events.push('request');
+        });
+        if(!request.bodyUsed||!request.body.locked||!response.bodyUsed||!response.body.locked)throw 'own the body';
+        Promise.resolve().then(function(){events.push('microtask');});
+    "#);
+    inspect(&mut page, &mut doc, &mut forms, "if(events.join(',')!=='microtask')throw events.join(',');");
+    for expected in ["microtask,response,file", "microtask,response,file,request"] {
+        let ticket = page.next_fetch_body_read().unwrap();
+        assert_eq!(page.complete_fetch_body_read(&mut doc, &mut forms, ticket).unwrap().errors, 0, "{}", page.report());
+        inspect(&mut page, &mut doc, &mut forms, &format!("if(events.join(',')!=='{expected}')throw events.join(',');"));
+    }
+    assert!(page.next_fetch_body_read().is_none());
+}
+
+#[test]
+fn fetch_multipart_formdata_rejects_malformed_later_parts_and_keeps_the_body_used() {
+    let (mut page, mut doc, mut forms) = fixture(r#"
+        var headers={'Content-Type':'multipart/form-data; boundary=X'}, rejected=0;
+        var first='--X\r\nContent-Disposition: form-data; name=first; filename=x\r\n\r\nbytes\r\n--X\r\n';
+        var end='\r\n\r\nlast\r\n--X--';
+        var faults=[
+          'Content-Disposition: form-data; name=one; NAME=two',
+          'Content-Disposition: form-data; filename=x',
+          'Content-Disposition: inline; name=x',
+          'Content-Disposition: form-data; name=x; filename=one; FILENAME=two',
+          'Content-Disposition: form-data; name=x; filename*="open',
+          'Content-Disposition: form-data; name=x\r\nContent-Disposition: form-data; name=x',
+          'Content-Disposition: form-data; name=x\r\nContent-Type: text/plain\r\nContent-type: text/plain',
+          'Content-Disposition: form-data; name=x\r\nX-Bad: ignored\u007f',
+          ' Content-Disposition: form-data; name=x',
+          'Content-Disposition: form-data; name=x\nX-Bad: line',
+          'Content-Disposition: form-data; n(comment)ame=x',
+          'Content-Disposition: form-data; name=x;'
+        ];
+        for(var bad of faults){
+            var response=new Response(first+bad+end,{headers:headers});
+            response.formData().then(function(){throw 'partial entries escaped';},function(error){
+                if(!(error instanceof TypeError))throw error;
+                rejected++;
+            });
+            if(!response.bodyUsed||!response.body.locked)throw 'invalid metadata changed body ownership';
+        }
+    "#);
+    for _ in 0..12 {
+        let ticket = page.next_fetch_body_read().unwrap();
+        assert_eq!(page.complete_fetch_body_read(&mut doc, &mut forms, ticket).unwrap().errors, 0, "{}", page.report());
+    }
+    assert!(page.next_fetch_body_read().is_none());
+    inspect(&mut page, &mut doc, &mut forms, "if(rejected!==faults.length)throw rejected;");
+}
+
+#[test]
 fn fetch_body_read_cancelled_ticket_cannot_deliver_replacement_or_retired_body() {
     let (mut page, mut doc, mut forms) = fixture(r#"
         var callbacks=0;

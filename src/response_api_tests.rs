@@ -182,6 +182,33 @@ fn fetch_response_formdata_batches_preserve_boundaries_and_check_deadline() {
 }
 
 #[test]
+fn fetch_response_multipart_formdata_rolls_back_staged_entries_and_checks_deadline() {
+    let mut runtime = Runtime::for_test();
+    let Value::Object(response) = runtime.execute(r#"
+        FormData; File;
+        new Response(null,{headers:{'Content-Type':'multipart/form-data; boundary=x'}});
+    "#, &mut NoHost).unwrap() else { unreachable!() };
+    let headers = runtime.objects[response].response.as_ref().unwrap().headers;
+    let before = (runtime.objects.len(), runtime.properties, runtime.value_bytes, runtime.retained_binary);
+    let body = b"--x\r\nContent-Disposition: form-data; name=first\r\n\r\nstaged\r\n\
+        --x\r\nContent-Disposition: form-data; name=later; NAME=duplicate\r\n\r\nrefuse\r\n--x--";
+    let error = runtime.create_rooted_body_value(None, body, headers, BodyValueKind::FormData, &mut NoHost)
+        .unwrap_err();
+    assert!(error.display().contains("Malformed multipart"));
+    assert_eq!((runtime.objects.len(), runtime.properties, runtime.value_bytes, runtime.retained_binary), before);
+
+    runtime.job_deadline = std::time::Instant::now();
+    let many = vec![b'a'; super::super::form_data_api::FORM_PARSE_BATCH * 2];
+    let error = runtime.create_rooted_body_value(None, &many, headers, BodyValueKind::FormData, &mut NoHost)
+        .unwrap_err();
+    assert!(error.display().contains("Execution time"));
+    assert_eq!((runtime.objects.len(), runtime.properties, runtime.value_bytes, runtime.retained_binary), before);
+
+    runtime.begin_job();
+    runtime.create_rooted_body_value(None, b"--x--", headers, BodyValueKind::FormData, &mut NoHost).unwrap();
+}
+
+#[test]
 fn fetch_response_formdata_late_decode_refusal_releases_staging_and_body() {
     let mut runtime = Runtime::for_test();
     runtime.execute(r#"

@@ -303,13 +303,13 @@ impl Runtime {
     }
 
     pub(super) fn prepare_terminal_body_value(
-        &mut self, owner: usize, realm: Option<usize>, headers: usize, kind: BodyValueKind,
+        &mut self, owner: usize, realm: Option<usize>, headers: usize, kind: BodyValueKind, host: &mut dyn Host,
     ) -> Result<Value, Fault> {
         let (state, data) = self.live_response_branch(owner).download.snapshot();
         match state {
             DownloadState::Closed => {
                 let bytes = data.as_ref().map_or(&[][..], |snapshot| snapshot.bytes());
-                self.create_rooted_body_value(realm, bytes, headers, kind)
+                self.create_rooted_body_value(realm, bytes, headers, kind, host)
             }
             DownloadState::Failed(reason) => Err(Fault::thrown(self.copy_value(&reason)?)),
             DownloadState::Refused => Err(Fault::thrown(Value::Undefined)),
@@ -469,21 +469,20 @@ impl Runtime {
                 let (objects, properties, retained, binary) = (
                     runtime.objects.len(), runtime.properties, runtime.value_bytes, runtime.retained_binary,
                 );
-                let result = runtime.prepare_fetch_values(|runtime| {
-                    let value = match kind {
-                        _ if done => Value::Undefined,
-                        Consumption::Native(kind) => {
-                            let headers = runtime.objects[waiter.owner].response.as_ref().unwrap().headers;
-                            runtime.fetch_body_value(input, headers, kind)?
-                        }
-                        Consumption::Regular(kind) => {
+                let result = match kind {
+                    Consumption::Native(kind) => {
+                        let headers = runtime.objects[waiter.owner].response.as_ref().unwrap().headers;
+                        runtime.create_rooted_body_value(realm, input, headers, kind, host)
+                    }
+                    Consumption::Regular(kind) => runtime.prepare_fetch_values(|runtime| {
+                        let value = if done { Value::Undefined } else {
                             runtime.fetch_body_consume_bytes(input, realm, kind, host)?
-                        }
-                    };
-                    let value = if read { runtime.new_body_read_result(value, done)? } else { value };
-                    runtime.push_transient_value(&value)?;
-                    Ok(value)
-                });
+                        };
+                        let value = if read { runtime.new_body_read_result(value, done)? } else { value };
+                        runtime.push_transient_value(&value)?;
+                        Ok(value)
+                    }),
+                };
                 if !read {
                     // A whole-body consumer owns the terminal branch even when
                     // its conversion rejects, for example on invalid JSON.
