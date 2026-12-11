@@ -113,6 +113,10 @@ impl Bridge<'_> {
                     Some(Policy::NoReferrer) => None,
                     Some(policy) if start.target_scope == network::TargetScope::SameOrigin =>
                         Some(Spec::from_request(policy, source)),
+                    Some(policy) if start.target_scope == network::TargetScope::Cors
+                        && origin.secure && start.target.secure && source == "about:client" =>
+                        Some(Spec::from_secure_document_origin(policy)
+                            .ok_or_else(|| deny("This Fetch path requires an origin-only document policy."))?),
                     _ => return Err(deny("This Fetch path requires an explicit referrer policy.")),
                 }
             }

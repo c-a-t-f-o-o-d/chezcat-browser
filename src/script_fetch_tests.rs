@@ -1,12 +1,16 @@
 use super::*;
 
 fn fixture(source: &str) -> (Page, Document, Forms) {
+    fixture_at("http://fetch.test/document", source)
+}
+
+fn fixture_at(url: &str, source: &str) -> (Page, Document, Forms) {
     let mut doc = crate::html::parse("<!doctype html><body></body>");
     doc.scripting_enabled = true;
     let mut forms = Forms::new(&doc);
     let mut page = Page::with_limits(crate::javascript::limits::BROWSER);
     let location = crate::navigation::address(
-        "http://fetch.test/document",
+        url,
         &crate::navigation::Location::home(),
     ).unwrap();
     page.set_location(&location);
@@ -773,7 +777,7 @@ fn window_fetch_referrer_inherits_committed_suppression_for_read_modes() {
 }
 
 #[test]
-fn window_fetch_referrer_limits_inherited_disclosure_to_same_origin_mode_reads() {
+fn window_fetch_referrer_limits_inherited_disclosure_from_http_to_same_origin_mode_reads() {
     use crate::http::script_referrer::Policy;
     let (mut page, mut doc, mut forms) = fixture("");
     doc.response_referrer_policy = Some(Policy::Origin);
@@ -799,6 +803,40 @@ fn window_fetch_referrer_limits_inherited_disclosure_to_same_origin_mode_reads()
         ("/explicit-omission".to_owned(), crate::http::ScriptMethod::Get),
     ]);
     inspect(&mut page, &mut doc, &mut forms, "if (denied !== 5) throw 'wrong request refusals';");
+}
+
+#[test]
+fn window_fetch_referrer_admits_origin_only_cors_from_the_secure_document() {
+    use crate::http::script_referrer::Policy;
+    let (mut page, mut doc, mut forms) = fixture_at("https://fetch.test/document?private=1", "");
+    doc.response_referrer_policy = Some(Policy::Origin);
+    inspect(&mut page, &mut doc, &mut forms, r#"
+        var rejected = 0;
+        function reject(error) { if (error instanceof TypeError) rejected++; }
+        fetch('https://foreign.test/response');
+        fetch('https://foreign.test/other-source', {referrer:'/other'}).catch(reject);
+        fetch('https://foreign.test/opaque', {mode:'no-cors'}).catch(reject);
+        fetch('http://localhost/insecure').catch(reject);
+        fetch('https://foreign.test/strict-scope', {mode:'same-origin'}).catch(reject);
+        var meta = document.createElement('meta');
+        meta.name = 'referrer';
+        meta.content = 'strict-origin';
+        document.body.appendChild(meta);
+        fetch('https://foreign.test/meta', {method:'HEAD'});
+        meta.content = 'unsafe-url';
+        fetch('https://foreign.test/wide').catch(reject);
+        meta.content = 'no-referrer';
+        fetch('https://foreign.test/omit');
+    "#);
+    for (path, method) in [("/response", crate::http::ScriptMethod::Get),
+        ("/meta", crate::http::ScriptMethod::Head), ("/omit", crate::http::ScriptMethod::Get)] {
+        let request = page.take_native_request().unwrap();
+        assert_eq!(request.target.path, path);
+        assert_eq!(request.target_scope, network::TargetScope::Cors);
+        assert_eq!(request.outgoing.method, method);
+    }
+    assert!(page.take_native_request().is_none());
+    inspect(&mut page, &mut doc, &mut forms, "if (rejected !== 5) throw rejected;");
 }
 
 #[test]
