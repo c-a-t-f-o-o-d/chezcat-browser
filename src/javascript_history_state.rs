@@ -1,6 +1,7 @@
 //! Realm-independent graph serialization for classic History state.
 use super::*;
 use super::binary_data::Data as BinaryData;
+use super::blob_api::SnapshotSource as BlobSnapshotSource;
 use super::collections::Kind as CollectionKind;
 use crate::session_history::{StateDomException, StateGraph, StateText, StateNode, StateNodeKind, StateValue};
 use std::{collections::HashMap, mem::size_of, sync::{Arc, Weak}};
@@ -138,6 +139,99 @@ mod tests {
         let rebuilt = runtime.history_graph_value(&graph, &mut host).unwrap();
         assert!(!strict_equal(&rebuilt, &Value::Object(root)));
         assert!(strict_equal(&rebuilt, &runtime.history_graph_value(&graph, &mut host).unwrap()));
+    }
+
+    #[test]
+    fn blob_and_file_snapshot_storage_refusal_rolls_back_and_recovers() {
+        let mut runtime = Runtime::for_capacity_test();
+        let mut host = NoHost;
+        let Value::Object(root) = runtime.execute(r#"
+            var bytes=new Uint8Array(8193);
+            bytes[0]=11; bytes[4096]=222; bytes[8192]=17;
+            var file=new File([bytes],'serialized.bin',{lastModified:109});
+            var blob=file.slice(0,file.size);
+            bytes.fill(99);
+            [file,blob];
+        "#, &mut host).unwrap() else { panic!("missing source graph") };
+        let allowance = runtime.limits.heap.retained_values;
+        let live = runtime.value_bytes;
+        runtime.limits.heap.retained_values = live + 4096;
+        let refused = runtime.serialize_history_graph(root, allowance, &mut host).unwrap_err();
+        assert!(refused.display().contains("Blob snapshot storage allowance"));
+        assert_eq!(runtime.history_graph_scratch_bytes, 0);
+        assert_eq!(runtime.value_bytes, live);
+
+        runtime.limits.heap.retained_values = allowance;
+        runtime.begin_job();
+        let graph = runtime.serialize_history_graph(root, allowance, &mut host).unwrap();
+        let snapshots: Vec<_> = graph.nodes.iter().filter_map(|node| match &node.kind {
+            StateNodeKind::Blob(data) => Some(data),
+            _ => None,
+        }).collect();
+        assert_eq!(snapshots.len(), 2);
+        for snapshot in snapshots {
+            assert_eq!(snapshot.bytes().len(), 8193);
+            assert_eq!([snapshot.bytes()[0], snapshot.bytes()[4096], snapshot.bytes()[8192]], [11, 222, 17]);
+        }
+        let before = (runtime.objects.len(), runtime.properties, runtime.value_bytes);
+        // Keep the graph and one destination snapshot in budget. A refusal
+        // on the second destination must discard the first and its storage.
+        runtime.limits.heap.retained_values = before.2 + graph.payload_bytes() + 12_000;
+        runtime.begin_job();
+        let refused = runtime.rebuild_owned_clone_graph(&graph, &mut host).unwrap_err();
+        assert!(refused.display().contains("Blob snapshot storage allowance"));
+        assert_eq!((runtime.objects.len(), runtime.properties, runtime.value_bytes), before);
+
+        runtime.limits.heap.retained_values = allowance;
+        runtime.begin_job();
+        let revived = runtime.rebuild_owned_clone_graph(&graph, &mut host).unwrap();
+        runtime.define_global("revived", revived).unwrap();
+        assert!(matches!(runtime.execute(
+            "revived[0] instanceof File && revived[0].lastModified === 109 && revived[1] instanceof Blob;",
+            &mut host,
+        ).unwrap(), Value::Bool(true)));
+    }
+
+    #[test]
+    fn blob_and_file_snapshot_storage_bounds_mixed_nodes_and_author_getters() {
+        let mut runtime = Runtime::for_capacity_test();
+        let mut host = NoHost;
+        runtime.execute(r#"
+            var blob=new Blob([new Uint8Array(8193)]);
+            var buffer=new ArrayBuffer(12289);
+            var beforeBuffer=[blob,buffer], afterBuffer=[buffer,blob];
+            var withGetter={blob:blob,get later(){return new ArrayBuffer(12289);}};
+        "#, &mut host).unwrap();
+        let allowance = runtime.limits.heap.retained_values;
+        for expression in ["beforeBuffer;", "afterBuffer;", "withGetter;"] {
+            runtime.begin_job();
+            let Value::Object(root) = runtime.execute(expression, &mut host).unwrap() else { panic!() };
+            let used = runtime.value_bytes;
+            let binary = runtime.retained_binary;
+            // Either member fits alone. Keeping both live must refuse
+            // regardless of traversal order or whether a getter makes one.
+            runtime.limits.heap.retained_values = used + 17_000;
+            let refusal = runtime.serialize_history_graph(root, allowance, &mut host).unwrap_err();
+            assert_eq!(runtime.history_graph_scratch_bytes, 0);
+            assert!(!runtime.history_graph_uses_heap);
+            assert_eq!(runtime.retained_binary, binary);
+            if expression == "withGetter;" {
+                assert!(refusal.display().contains("allocating ArrayBuffer"));
+                // The author call can retain its ordinary invocation metadata.
+                assert!(runtime.value_bytes < used + 8193);
+            } else {
+                assert_eq!(runtime.value_bytes, used);
+            }
+
+            runtime.limits.heap.retained_values = allowance;
+            runtime.begin_job();
+            let graph = runtime.serialize_history_graph(root, allowance, &mut host).unwrap();
+            let before = (runtime.objects.len(), runtime.properties, runtime.value_bytes);
+            runtime.limits.heap.retained_values = before.2 + graph.payload_bytes() + 17_000;
+            assert!(runtime.rebuild_owned_clone_graph(&graph, &mut host).is_err());
+            assert_eq!((runtime.objects.len(), runtime.properties, runtime.value_bytes), before);
+            runtime.limits.heap.retained_values = allowance;
+        }
     }
 
     #[test]
@@ -392,10 +486,16 @@ impl Runtime {
         &mut self, operation: impl FnOnce(&mut Self) -> Result<T, Fault>,
     ) -> Result<T, Fault> {
         let scratch = self.history_graph_scratch_bytes;
+        let uses_heap = self.history_graph_uses_heap;
         let roots = self.root_marker();
         let result = operation(self);
         self.restore_root_marker(roots);
+        if self.history_graph_uses_heap {
+            let retained = if uses_heap { scratch } else { 0 };
+            self.value_bytes -= self.history_graph_scratch_bytes - retained;
+        }
         self.history_graph_scratch_bytes = scratch;
+        self.history_graph_uses_heap = uses_heap;
         result
     }
 
@@ -870,14 +970,37 @@ impl Runtime {
         if graph.nodes.iter().any(|node| matches!(node.kind, StateNodeKind::ImageData { .. })) {
             self.ensure_global_intrinsics("ImageData")?;
         }
+        if graph.nodes.iter().any(|node| matches!(&node.kind, StateNodeKind::Blob(data) if data.file_name().is_some())) {
+            self.ensure_global_intrinsics("File")?;
+        } else if graph.nodes.iter().any(|node| matches!(node.kind, StateNodeKind::Blob(_))) {
+            self.ensure_global_intrinsics("Blob")?;
+        }
+        Ok(())
+    }
+
+    fn charge_history_graph_heap(&mut self, bytes: usize) -> Result<(), Fault> {
+        self.value_bytes = self.value_bytes.checked_add(bytes)
+            .filter(|&total| total <= self.limits.heap.retained_values)
+            .ok_or_else(|| Fault::new("Blob snapshot storage allowance exceeded."))?;
         Ok(())
     }
 
     fn charge_history_graph_scratch(&mut self, bytes: usize) -> Result<(), Fault> {
-        self.history_graph_scratch_bytes = self.history_graph_scratch_bytes.checked_add(bytes)
+        let scratch = self.history_graph_scratch_bytes.checked_add(bytes)
             .filter(|&total| total <= self.limits.heap.retained_values)
             .ok_or_else(|| Fault::new("History serialization workspace allowance exceeded."))?;
+        if self.history_graph_uses_heap {
+            self.charge_history_graph_heap(bytes)?;
+        }
+        self.history_graph_scratch_bytes = scratch;
         Ok(())
+    }
+
+    fn release_history_graph_scratch(&mut self, bytes: usize) {
+        self.history_graph_scratch_bytes -= bytes;
+        if self.history_graph_uses_heap {
+            self.value_bytes -= bytes;
+        }
     }
 
     fn history_graph_slot(
@@ -890,7 +1013,6 @@ impl Runtime {
         if object.proxy.is_some() || object.arguments.is_some() || object.window_named_properties
             || object.url.is_some() || object.headers.is_some()
             || object.response.is_some()
-            || object.blob.is_some()
             || object.form_data.is_some()
             || object.request.is_some()
             || object.fetch_body_stream.is_some()
@@ -925,6 +1047,20 @@ impl Runtime {
             self.history_error_kind(encoder, id, host)?
         } else if self.object(id)?.binary.is_some() {
             self.history_binary_kind(encoder, id, host)?
+        } else if self.object(id)?.blob.is_some() {
+            if !self.history_graph_uses_heap {
+                // Keep the snapshot and any subsequent scratch charged across
+                // the rest of capture, including nested author getter calls.
+                self.charge_history_graph_heap(self.history_graph_scratch_bytes)?;
+                self.history_graph_uses_heap = true;
+            }
+            let room = self.limits.heap.retained_values.saturating_sub(self.value_bytes)
+                .min(encoder.allowance - encoder.payload);
+            let snapshot = self.copy_blob_snapshot(BlobSnapshotSource::Object(id), room)?;
+            let bytes = snapshot.retained_bytes()?;
+            encoder.charge(bytes)?;
+            self.charge_history_graph_scratch(bytes)?;
+            StateNodeKind::Blob(Box::new(snapshot))
         } else {
             let kind = self.history_node_kind(id)?;
             let payload = kind.payload_bytes();
@@ -1141,12 +1277,7 @@ impl Runtime {
     fn serialize_graph_with_transfers(
         &mut self, root: usize, allowance: usize, transfers: &TransferIndices, host: &mut dyn Host,
     ) -> Result<Arc<StateGraph>, Fault> {
-        let scratch = self.history_graph_scratch_bytes;
-        let roots = self.root_marker();
-        let result = self.capture_history_graph(root, allowance, transfers, host);
-        self.restore_root_marker(roots);
-        self.history_graph_scratch_bytes = scratch;
-        result
+        self.with_transfer_workspace(|runtime| runtime.capture_history_graph(root, allowance, transfers, host))
     }
 
     fn capture_history_graph(
@@ -1160,12 +1291,14 @@ impl Runtime {
             payload: 0,
             allowance,
         };
-        encoder.charge(size_of::<StateGraph>() + 2 * size_of::<usize>())?;
+        let graph_overhead = size_of::<StateGraph>() + 2 * size_of::<usize>();
+        encoder.charge(graph_overhead)?;
+        self.charge_history_graph_scratch(graph_overhead)?;
         let root = self.history_graph_slot(&mut encoder, root, host)?;
         while let Some(frame) = encoder.frames.last_mut() {
             self.step()?;
             let Some(item) = frame.input.next() else {
-                self.history_graph_scratch_bytes -= frame.backing_bytes;
+                self.release_history_graph_scratch(frame.backing_bytes);
                 encoder.frames.pop();
                 continue;
             };
@@ -1180,7 +1313,7 @@ impl Runtime {
                         StringKey::Units(units) => properties.get_units(units),
                     };
                     if own.is_none() {
-                        self.history_graph_scratch_bytes -= key.capacity_bytes();
+                        self.release_history_graph_scratch(key.capacity_bytes());
                         continue;
                     }
                     encoder.charge(size_of::<(StateText, StateValue)>() + key.capacity_bytes())?;
@@ -1206,14 +1339,14 @@ impl Runtime {
                     self.charge_history_graph_scratch(bytes)?;
                     let value = self.history_own_data_value(object, "cause")?
                         .expect("admitted Error cause").clone();
-                    self.history_graph_scratch_bytes -= bytes;
+                    self.release_history_graph_scratch(bytes);
                     let key = String::from("cause");
                     encoder.charge(size_of::<(StateText, StateValue)>() + key.capacity())?;
                     self.charge_history_graph_scratch(key.capacity())?;
                     (StateText::String(key), value)
                 }
                 FrameItem::CollectionValue(value) => {
-                    self.history_graph_scratch_bytes -= value.bytes();
+                    self.release_history_graph_scratch(value.bytes());
                     encoder.charge(size_of::<StateValue>())?;
                     let value = self.encode_history_value(&mut encoder, value, host)?;
                     let StateNodeKind::Collection { entries, .. } = &mut encoder.nodes[slot].kind else {
@@ -1284,6 +1417,21 @@ impl Runtime {
     fn deserialize_history_graph_with_transfers(
         &mut self, graph: &StateGraph, buffers: &[usize], ports: &[u32], host: &mut dyn Host,
     ) -> Result<Value, Fault> {
+        if !graph.nodes.iter().any(|node| matches!(node.kind, StateNodeKind::Blob(_))) {
+            return self.reconstruct_history_graph(graph, buffers, ports, host);
+        }
+        // All destination allocations share the budget with the input graph,
+        // including later nodes and collection entries. Release before dispatch.
+        let graph_bytes = graph.payload_bytes();
+        self.charge_history_graph_heap(graph_bytes)?;
+        let value = self.reconstruct_history_graph(graph, buffers, ports, host);
+        self.value_bytes -= graph_bytes;
+        value
+    }
+
+    fn reconstruct_history_graph(
+        &mut self, graph: &StateGraph, buffers: &[usize], ports: &[u32], host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
         let mut objects = Vec::new();
         objects.try_reserve_exact(graph.nodes.len()).map_err(|_| Fault::new("Could not reserve history reconstruction identities."))?;
         for node in &graph.nodes {
@@ -1316,6 +1464,7 @@ impl Runtime {
                     self.buffer_bytes_mut(id)?.copy_from_slice(snapshot);
                     Value::Object(id)
                 }
+                StateNodeKind::Blob(snapshot) => self.restore_blob_snapshot(snapshot)?,
                 StateNodeKind::TransferredArrayBuffer(index) => Value::Object(
                     *buffers.get(*index).ok_or_else(|| Fault::new("Missing received ArrayBuffer identity."))?,
                 ),

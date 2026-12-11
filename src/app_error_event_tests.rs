@@ -1011,6 +1011,48 @@ document.title='Error causes survived clone and History';
 }
 
 #[test]
+fn structured_clone_blob_and_file_snapshots_follow_the_receiving_graph() {
+    let body = r#"<!doctype html><html><body><script>
+var file=new File(['abc'],'β.txt',{type:'TEXT/PLAIN',lastModified:-73});
+var blob=new Blob(['12345'],{type:'APPLICATION/OCTET-STREAM'}).slice(1,4,'CUSTOM/TYPE');
+var graph={file:file,again:file,blob:blob};
+graph.self=graph;
+Object.defineProperty(file,'extra',{enumerable:true,get:function(){throw 'File expando was read';}});
+Object.defineProperty(blob,'type',{get:function(){throw 'Blob type getter was read';}});
+function check(value,realm){
+    if(value===graph||value.self!==value||value.file===file||value.again!==value.file||value.blob===blob)
+        throw 'snapshot graph identities';
+    if(Object.getPrototypeOf(value.file)!==realm.File.prototype||!(value.file instanceof realm.Blob)||
+       Object.getPrototypeOf(value.blob)!==realm.Blob.prototype||
+       value.file.name!=='β.txt'||value.file.lastModified!==-73||value.file.size!==3||
+       value.file.type!=='text/plain'||value.blob.type!=='custom/type'||value.blob.size!==3||
+       Object.hasOwn(value.file,'extra')||Object.hasOwn(value.blob,'type'))
+        throw 'snapshot metadata or realm';
+}
+check(structuredClone(graph),window);
+history.replaceState(graph,'');
+check(history.state,window);
+var frame=document.createElement('iframe');
+frame.hidden=true;
+document.body.appendChild(frame);
+var child=frame.contentWindow;
+check(child.structuredClone(graph),child);
+var buffer=new ArrayBuffer(8), refused=false;
+try{structuredClone(graph,{transfer:[buffer,file]});}
+catch(error){if(error.name!=='DataCloneError')throw error;refused=true;}
+if(!refused||buffer.byteLength!==8)throw 'illegal File transfer detached buffer';
+var deliveries=0, channel=new MessageChannel();
+function received(){if(++deliveries===2)document.title='Blob and File clone snapshots delivered';}
+child.Function('received','window.onmessage=function(event){received(event.data);};')(
+    function(data){check(data,child);received();});
+channel.port2.onmessage=function(event){check(event.data,window);received();};
+child.postMessage(graph,location.origin);
+channel.port1.postMessage(graph);
+</script></body></html>"#;
+    assert_window_event_report(body, "Blob and File clone snapshots delivered");
+}
+
+#[test]
 fn structured_clone_error_cause_keeps_transferred_ports_reachable() {
     let body = r#"<!doctype html><html><body><script>
 var frame=document.createElement('iframe');

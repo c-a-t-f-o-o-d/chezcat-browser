@@ -557,7 +557,7 @@ mod response_api;
 #[path = "fetch_body.rs"]
 mod fetch_body;
 #[path = "blob_api.rs"]
-mod blob_api;
+pub(crate) mod blob_api;
 #[path = "form_data_api.rs"]
 mod form_data_api;
 #[path = "fetch_body_stream.rs"]
@@ -5378,6 +5378,7 @@ pub struct Runtime {
     objects: Vec<Object>,
     history_graph_cache: Option<history_state::CachedGraph>,
     history_graph_scratch_bytes: usize,
+    history_graph_uses_heap: bool,
     symbols: Vec<symbols::Data>,
     symbol_registry: BTreeMap<String, usize>,
     symbol_prototype: Option<usize>,
@@ -5624,6 +5625,7 @@ impl Runtime {
             transient_roots: transient_roots::State::default(),
             history_graph_cache: None,
             history_graph_scratch_bytes: 0,
+            history_graph_uses_heap: false,
             json_scratch_bytes: 0,
             array_flat_workspace_bytes: 0,
             global_attributes: BTreeMap::new(),
