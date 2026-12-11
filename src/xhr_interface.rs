@@ -397,22 +397,19 @@ impl Runtime {
         }
         let operation = operation(method).unwrap_or("");
         let mut native_body = None;
+        let mut document_body = None;
         if operation == "send" {
             if let Some(value) = converted.first().cloned() {
                 if let Value::Object(id) = value {
                     native_body = self.native_body_input(id)?;
                 }
                 if native_body.is_none() && !matches!(value, Value::Null | Value::Undefined) {
-                    if let Value::Host(handle) = value {
-                        if host.tree_walker_node_type(handle) == Some(9) {
-                            let error = Error::Exception(
-                                "NotSupportedError",
-                                "Document request serialization is not implemented.".into(),
-                            );
-                            return Err(self.request_fault(error)?);
+                    match value {
+                        Value::Host(handle) if host.tree_walker_node_type(handle) == Some(9) => {
+                            document_body = Some(handle);
                         }
+                        _ => converted[0] = self.request_string(value, false, host)?,
                     }
-                    converted[0] = self.request_string(value, false, host)?;
                 }
             }
         } else {
@@ -442,12 +439,29 @@ impl Runtime {
                 .unwrap_or_else(|| self.browser_global.map(|(window, _)| window)),
         );
         self.validate_native_access(object, host)?;
-        let body = if let Some(input) = native_body {
+        let body = if native_body.is_some() || document_body.is_some() {
             let needs_body = match host.request_needs_body(object) {
                 Ok(needs_body) => needs_body,
                 Err(error) => return Err(self.request_fault(error)?),
             };
-            if needs_body {
+            if !needs_body {
+                None
+            } else if let Some(document) = document_body {
+                self.check_execution_time()?;
+                let overhead = super::fetch_body::body_storage(0)?;
+                self.fetch_body_room(overhead)?;
+                let room = self.limits.heap.retained_values - self.value_bytes - overhead;
+                let bytes = match host.request_document_body(document, room) {
+                    Ok(markup) => markup,
+                    Err(error) => return Err(self.request_fault(error)?),
+                };
+                self.check_execution_time()?;
+                Some(SendBody {
+                    bytes,
+                    content_type: Some(std::borrow::Cow::Borrowed("text/html;charset=UTF-8")),
+                    force_utf8: true,
+                })
+            } else if let Some(input) = native_body {
                 let force_utf8 = matches!(input, super::fetch_body::Input::Params(_));
                 let (bytes, content_type) = self.snapshot_body_input(input, host)?;
                 Some(SendBody { bytes, content_type, force_utf8 })

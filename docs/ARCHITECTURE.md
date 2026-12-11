@@ -112,8 +112,10 @@ through bounded requests rather than performed by page callbacks on arbitrary
 background threads. Main-document asynchronous XMLHttpRequest uses that native
 request path with cancellation, origin/CSP and credential checks. It shares
 the native buffered body encoders for Blob/File, URLSearchParams, and FormData.
-GET and HEAD skip native body snapshots. Author Content-Type values are retained
-subject to XHR charset normalization for string and URLSearchParams bodies. A foreign
+The current HTML Document can supply a request body through the native HTML
+serializer and UTF-8 encoding. GET and HEAD skip native body snapshots. Author
+Content-Type values are retained subject to XHR charset normalization for string,
+URLSearchParams, and HTML Document bodies. A foreign
 request with unsafe methods or headers, or an upload listener, requires matching
 preflight grants before sending actual request bytes. A cache miss sends
 credential-free OPTIONS for the current destination. The native document worker
@@ -136,7 +138,8 @@ bounded buffer for text, ArrayBuffer, JSON and inert HTML Document responses.
 Typed values are created lazily from the response bytes and retain their object
 identity. The HTML response reuses the original detached parser and cannot start
 scripts or subresource loads. Remaining work includes general Fetch, broader streaming,
-child requests, Blob responses and XML Document parsing. Native Request values
+child requests, template contents and inline SVG in HTML Document uploads, detached and XML
+Document uploads, and XML Document parsing. Native Request values
 resolve URLs against the relevant document, own guarded Headers and follow
 native AbortSignals. Request and Response share buffered Body operations and
 default readable-stream readers. Each branch tracks its own lock and disturbance.
