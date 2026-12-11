@@ -571,19 +571,20 @@ impl Runtime {
         for mut waiter in claimed {
             let marker = self.transient_marker();
             if result.is_ok() {
-                result = match end {
-                    PullEnd::Eof => waiter.into.take().unwrap().result(self, 0, true)
-                        .and_then(|prepared| prepared.resolve(self, waiter.promise, host)),
+                let realm = self.objects[waiter.promise].realm;
+                result = self.with_intrinsic_realm(realm, |runtime| match end {
+                    PullEnd::Eof => waiter.into.take().unwrap().result(runtime, 0, true)
+                        .and_then(|prepared| prepared.resolve(runtime, waiter.promise, host)),
                     PullEnd::Cancelled => {
-                        waiter.discard_transfer(self);
-                        self.new_body_read_result(Value::Undefined, true)
+                        waiter.discard_transfer(runtime);
+                        runtime.new_body_read_result(Value::Undefined, true)
                             .and_then(|value| {
-                                self.push_transient_value(&value)?;
-                                self.resolve_promise(waiter.promise, value, host)
+                                runtime.push_transient_value(&value)?;
+                                runtime.resolve_promise(waiter.promise, value, host)
                             })
                     }
-                    PullEnd::Error(reason) => self.promise_settle(waiter.promise, Value::Object(reason), true),
-                };
+                    PullEnd::Error(reason) => runtime.promise_settle(waiter.promise, Value::Object(reason), true),
+                });
             }
             if result.is_err() {
                 self.retire_live_waiter(waiter);
@@ -679,7 +680,11 @@ impl Runtime {
                     })
             })?;
             let Some(mut waiter) = ready else { return Ok(()); };
-            let realm = self.objects[waiter.owner].realm;
+            let realm = if matches!(waiter.kind, WaitKind::Read | WaitKind::ReadInto) {
+                self.objects[waiter.promise].realm
+            } else {
+                self.objects[waiter.owner].realm
+            };
             let marker = self.transient_marker();
             let settlement = self.with_intrinsic_realm(realm, |runtime| {
                 runtime.push_transient_value(&Value::Object(waiter.owner))?;

@@ -658,6 +658,43 @@ mod tests {
     const CREATE: &str = "var f=document.createElement('iframe');f.hidden=true;document.body.appendChild(f);var w=f.contentWindow;";
 
     #[test]
+    fn native_stream_reader_constructs_in_the_child_and_reads_from_the_parent() {
+        let source = format!("{CREATE}{}", r#"
+var blobStream=new Blob(['Q']).stream(), observed=[];
+var ChildReader=w.ReadableStreamDefaultReader, ChildByob=w.ReadableStreamBYOBReader;
+var ChildPromise=w.Promise, ChildBytes=w.Uint8Array, ChildObject=w.Object;
+var reader=new ChildByob(blobStream), originalClosed=reader.closed;
+var promise=reader.read(new Uint8Array(1));
+if(!(reader instanceof ChildByob)||!(originalClosed instanceof ChildPromise)||
+   !(promise instanceof ChildPromise))throw 'child reader and promises';
+promise.then(function(result){
+    if(result.done||Object.getPrototypeOf(result)!==ChildObject.prototype||
+       !(result.value instanceof ChildBytes)||result.value[0]!==81)throw 'child byte result';
+    reader.releaseLock();
+    if(blobStream.locked||reader.closed===originalClosed||
+       !(reader.closed instanceof ChildPromise))throw 'release preserves reader realm';
+    observed.push('blob');
+});
+var response=new Response('V'), responseReader=new ChildReader(response.body);
+var read=responseReader.read();
+if(!(read instanceof ChildPromise))throw 'buffered Promise realm';
+read.then(function(result){
+    if(Object.getPrototypeOf(result)!==ChildObject.prototype||
+       !(result.value instanceof ChildBytes)||result.value[0]!==86)throw 'buffered child byte result';
+    observed.push('response');
+});
+"#);
+        let (mut doc, mut forms, mut page, outcome) = start(&source, &crate::csp::PolicySet::default());
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        let ticket = page.next_fetch_body_read().expect("parent Blob read task");
+        let result = page.complete_fetch_body_read(&mut doc, &mut forms, ticket).unwrap();
+        assert_eq!(result.errors, 0, "{}", page.report());
+        let result = page.console_eval(&mut doc, &mut forms,
+            "if(observed.join()!=='response,blob')throw observed.join();");
+        assert_eq!(result.errors, 0, "{}", page.report());
+    }
+
+    #[test]
     fn fetch_response_relevant_realm_clone_binary_results_and_borrowed_promises_are_real() {
         let source=format!("{CREATE}{}",r#"
 var child=new w.Response('native'),copy=Response.prototype.clone.call(child),count=0;

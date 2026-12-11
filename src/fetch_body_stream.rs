@@ -71,7 +71,6 @@ pub(super) struct Roots {
     stream: Option<usize>,
     reader: Option<usize>,
     byob_reader: Option<usize>,
-    failed: bool,
 }
 
 impl Roots {
@@ -84,6 +83,7 @@ impl Roots {
 
 #[derive(Clone, Copy)]
 pub(super) enum Op {
+    ReaderConstructor(bool),
     Locked,
     GetReader,
     CancelStream,
@@ -142,19 +142,10 @@ mod tests {
 
 impl Runtime {
     fn ensure_fetch_body_streams(&mut self) -> Result<(), Fault> {
-        if self.fetch_body_stream_roots.stream.is_some() {
-            return Ok(());
-        }
-        if self.fetch_body_stream_roots.failed {
-            return Err(Fault::new(
-                "Fetch body stream intrinsics are unavailable after an initialization failure.",
-            ));
-        }
-        self.fetch_body_stream_roots.failed = true;
-        self.initialize_fetch_body_streams()
+        self.ensure_global_intrinsics("ReadableStreamDefaultReader")
     }
 
-    fn initialize_fetch_body_streams(&mut self) -> Result<(), Fault> {
+    pub(super) fn initialize_fetch_body_streams(&mut self) -> Result<(), Fault> {
         let stream = self.new_object(None)?;
         let reader = self.new_object(None)?;
         let byob_reader = self.new_object(None)?;
@@ -203,11 +194,18 @@ impl Runtime {
             let function = self.native_function(Builtin::FetchBodyStream(operation), name)?;
             self.store_property(prototype, name.into(), function, Some((true, true, true)))?;
         }
+        for (prototype, name, byob) in [
+            (reader, "ReadableStreamDefaultReader", false),
+            (byob_reader, "ReadableStreamBYOBReader", true),
+        ] {
+            let constructor = self.native_function(Builtin::FetchBodyStream(Op::ReaderConstructor(byob)), name)?;
+            self.put_binding(self.global_environment, name.into(), Some(constructor), Declaration::Var, false)?;
+            self.constructor_prototype(name, Value::Object(prototype))?;
+        }
         self.fetch_body_stream_roots = Roots {
             stream: Some(stream),
             reader: Some(reader),
             byob_reader: Some(byob_reader),
-            failed: false,
         };
         Ok(())
     }
@@ -390,99 +388,146 @@ impl Runtime {
         Ok(false)
     }
 
-    fn get_buffered_reader(
+    fn stream_reader_prototype(&self, byob: bool) -> Option<Ordinary> {
+        if byob {
+            self.fetch_body_stream_roots.byob_reader
+        } else {
+            self.fetch_body_stream_roots.reader
+        }
+        .map(Ordinary::Object)
+    }
+
+    fn checked_reader_stream(&self, value: &Value, host: &mut dyn Host) -> Result<usize, Fault> {
+        if let Value::Object(id) = value {
+            if self.blob_stream_source(*id).is_some() {
+                return Ok(*id);
+            }
+        }
+        self.checked_body_stream(value, host).map(|(stream, _, _)| stream)
+    }
+
+    pub(super) fn construct_stream_reader(
+        &mut self,
+        byob: bool,
+        args: &[Value],
+        new_target: Option<usize>,
+        host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
+        self.check_native_call_stack("ReadableStream reader constructor")?;
+        self.call_depth += 1;
+        let result = (|| {
+            let stream = self.checked_reader_stream(args.first().unwrap_or(&Value::Undefined), host)?;
+            let prototype = if let Some(target) = new_target {
+                let value = self.get_ordinary_property_with_host(Ordinary::Function(target), "prototype", host)?;
+                if let Some(prototype) = Ordinary::from_value(&value) {
+                    Some(prototype)
+                } else if matches!(value, Value::Host(_)) {
+                    return Err(Fault::new("Native host object class prototypes are not implemented."));
+                } else {
+                    let mut target = target;
+                    while let Some(Function::Bound(bound)) = self.functions.get(target) {
+                        let next = bound.target;
+                        self.step()?;
+                        target = next;
+                    }
+                    self.with_intrinsic_realm(self.function_realms[target], |runtime| {
+                        runtime.ensure_fetch_body_streams()?;
+                        Ok(runtime.stream_reader_prototype(byob))
+                    })?
+                }
+            } else {
+                self.stream_reader_prototype(byob)
+            };
+            self.acquire_stream_reader(stream, byob, prototype, host)
+        })();
+        self.call_depth -= 1;
+        result
+    }
+
+    fn get_stream_reader(
         &mut self,
         this: &Value,
         options: &Value,
         host: &mut dyn Host,
     ) -> Result<Value, Fault> {
-        self.checked_body_stream(this, host)?;
+        let stream = self.checked_reader_stream(this, host)?;
         let byob = self.reader_options_byob(options, host)?;
-        let (stream, owner, reader) = self.checked_body_stream(this, host)?;
+        let realm = self.objects[stream].realm;
+        self.with_intrinsic_realm(realm, |runtime| {
+            let prototype = runtime.stream_reader_prototype(byob);
+            runtime.acquire_stream_reader(stream, byob, prototype, host)
+        })
+    }
+
+    fn acquire_stream_reader(
+        &mut self,
+        stream: usize,
+        byob: bool,
+        prototype: Option<Ordinary>,
+        host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
+        if let Some((source, reader)) = self.blob_stream_source(stream) {
+            return self.acquire_blob_reader(stream, source, reader, byob, prototype);
+        }
+        let (_, owner, reader) = self.checked_body_stream(&Value::Object(stream), host)?;
         let Some(owner) = owner.filter(|&owner| !self.body_stream_locked(Some(owner), reader))
         else {
             return Err(type_error("ReadableStream is already locked."));
         };
-        let realm = self.objects[stream].realm;
-        self.with_intrinsic_realm(realm, |runtime| {
-            let checkpoint = (
-                runtime.objects.len(),
-                runtime.properties,
-                runtime.value_bytes,
-            );
-            let result = (|| {
-                let bytes = std::mem::size_of::<Data>();
-                let reader = runtime.new_object(None)?;
-                runtime.fetch_body_room(bytes)?;
-                runtime.value_bytes += bytes;
-                let body = runtime.buffered_body(owner);
-                let live = body.live().map(|branch| {
-                    let (state, snapshot) = branch.download.snapshot();
-                    let closed = branch.ended || (matches!(state, DownloadState::Closed)
-                        && branch.cursor == snapshot.as_ref().map_or(0, |bytes| bytes.bytes().len()));
-                    (branch.download.clone(), state, closed)
-                });
-                let error = body.buffered_error().or_else(|| body.live().and_then(|branch| branch.read_error));
-                let already_closed = error.is_none() && live.as_ref()
-                    .map_or_else(|| body.buffered_ended(), |entry| entry.2);
-                let closed = runtime.new_stream_reader_promise(already_closed)?;
-                if let Some(reason) = error {
-                    runtime.mark_stream_closed_handled(closed);
-                    if let Err(error) = runtime.promise_settle(closed, Value::Object(reason), true) {
-                        runtime.discard_unexposed_stream_promise(closed);
-                        return Err(error);
-                    }
-                } else if let Some((download, state, false)) = live {
-                    let result = (|| {
-                        let rejection = match state {
-                            DownloadState::Failed(reason) => Some(runtime.copy_value(&reason)?),
-                            DownloadState::Refused => Some(Value::Undefined),
-                            _ => None,
-                        };
-                        if let Some(reason) = rejection {
-                            runtime.mark_stream_closed_handled(closed);
-                            runtime.promise_settle(closed, reason, true)
-                        } else {
-                            download.add_waiter(
-                                Waiter::new(owner.id(), closed, WaitKind::Closed),
-                                runtime.limits.capacity.script_storage_bytes,
-                            ).map_err(Fault::new)
-                        }
-                    })();
-                    if let Err(error) = result {
-                        runtime.discard_unexposed_stream_promise(closed);
-                        return Err(error);
-                    }
+        let reader = self.prepare_fetch_values(|runtime| {
+            let reader = runtime.new_body_handle(
+                Handle::Reader { stream: None, closed: 0, byob },
+                None,
+            )?;
+            runtime.objects[reader].prototype = prototype;
+            let body = runtime.buffered_body(owner);
+            let live = body.live().map(|branch| {
+                let (state, snapshot) = branch.download.snapshot();
+                let closed = branch.ended || (matches!(state, DownloadState::Closed)
+                    && branch.cursor == snapshot.as_ref().map_or(0, |bytes| bytes.bytes().len()));
+                (branch.download.clone(), state, closed)
+            });
+            let error = body.buffered_error().or_else(|| body.live().and_then(|branch| branch.read_error));
+            let already_closed = error.is_none() && live.as_ref()
+                .map_or_else(|| body.buffered_ended(), |entry| entry.2);
+            let closed = runtime.new_stream_reader_promise(already_closed)?;
+            if let Some(reason) = error {
+                runtime.mark_stream_closed_handled(closed);
+                if let Err(error) = runtime.promise_settle(closed, Value::Object(reason), true) {
+                    runtime.discard_unexposed_stream_promise(closed);
+                    return Err(error);
                 }
-                runtime.objects[reader].fetch_body_stream = Some(Box::new(Data(Handle::Reader {
-                    stream: Some(stream),
-                    closed,
-                    byob,
-                })));
-                let root = if byob { runtime.fetch_body_stream_roots.byob_reader } else { runtime.fetch_body_stream_roots.reader };
-                runtime.objects[reader].prototype = root.map(Ordinary::Object);
-                Ok(reader)
-            })();
-            match result {
-                Ok(reader) => {
-                    runtime.objects[stream]
-                        .fetch_body_stream
-                        .as_mut()
-                        .unwrap()
-                        .0 = Handle::Stream {
-                        owner: Some(owner),
-                        reader: Some(reader),
+            } else if let Some((download, state, false)) = live {
+                let result = (|| {
+                    let rejection = match state {
+                        DownloadState::Failed(reason) => Some(runtime.copy_value(&reason)?),
+                        DownloadState::Refused => Some(Value::Undefined),
+                        _ => None,
                     };
-                    Ok(Value::Object(reader))
-                }
-                Err(error) => {
-                    runtime.objects.truncate(checkpoint.0);
-                    runtime.properties = checkpoint.1;
-                    runtime.value_bytes = checkpoint.2;
-                    Err(error)
+                    if let Some(reason) = rejection {
+                        runtime.mark_stream_closed_handled(closed);
+                        runtime.promise_settle(closed, reason, true)
+                    } else {
+                        download.add_waiter(
+                            Waiter::new(owner.id(), closed, WaitKind::Closed),
+                            runtime.limits.capacity.script_storage_bytes,
+                        ).map_err(Fault::new)
+                    }
+                })();
+                if let Err(error) = result {
+                    runtime.discard_unexposed_stream_promise(closed);
+                    return Err(error);
                 }
             }
-        })
+            runtime.objects[reader].fetch_body_stream.as_mut().unwrap().0 =
+                Handle::Reader { stream: Some(stream), closed, byob };
+            Ok(reader)
+        })?;
+        self.objects[stream].fetch_body_stream.as_mut().unwrap().0 = Handle::Stream {
+            owner: Some(owner),
+            reader: Some(reader),
+        };
+        Ok(Value::Object(reader))
     }
 
     fn buffered_reader_source(
@@ -512,7 +557,7 @@ impl Runtime {
         let data = self.buffered_body(owner).buffered_read_data();
         let bytes = data.as_ref().map_or(&[][..], |(backing, cursor)| &backing[*cursor..]);
         let done = bytes.is_empty();
-        let realm = self.objects[owner.id()].realm;
+        let realm = self.active_realm;
         let value = if done {
             Value::Undefined
         } else {
@@ -550,10 +595,7 @@ impl Runtime {
                 .backing()
                 .is_some_and(|b| !b.is_empty())
         {
-            let realm = self.objects[owner.id()].realm;
-            self.with_intrinsic_realm(realm, |runtime| {
-                runtime.ensure_global_intrinsics("Uint8Array")
-            })?;
+            self.ensure_global_intrinsics("Uint8Array")?;
         }
         let marker = self.root_marker();
         let completion = (|| {
@@ -668,36 +710,37 @@ impl Runtime {
             Handle::BlobStream { source, reader };
     }
 
-    fn get_blob_reader(
+    fn acquire_blob_reader(
         &mut self,
         stream: usize,
-        options: &Value,
-        host: &mut dyn Host,
+        source: blob_stream::Source,
+        reader: Option<usize>,
+        byob: bool,
+        prototype: Option<Ordinary>,
     ) -> Result<Value, Fault> {
-        let byob = self.reader_options_byob(options, host)?;
-        let (source, reader) = self.blob_stream_source(stream).unwrap();
         if reader.is_some() {
             return Err(type_error("ReadableStream is already locked."));
         }
-        let realm = self.objects[stream].realm;
-        self.with_intrinsic_realm(realm, |runtime| {
-            let (reader, closed) = runtime.prepare_fetch_values(|runtime| {
-                let reader = runtime.new_body_handle(
-                    Handle::Reader { stream: None, closed: 0, byob },
-                    if byob { runtime.fetch_body_stream_roots.byob_reader } else { runtime.fetch_body_stream_roots.reader },
-                )?;
-                let closed = runtime.new_stream_reader_promise(matches!(source, blob_stream::Source::Closed))?;
-                if let blob_stream::Source::Errored { reason } = source {
-                    runtime.mark_stream_closed_handled(closed);
-                    runtime.promise_settle(closed, reason.map_or(Value::Undefined, Value::Object), true)?;
+        let (reader, closed) = self.prepare_fetch_values(|runtime| {
+            let reader = runtime.new_body_handle(
+                Handle::Reader { stream: None, closed: 0, byob },
+                None,
+            )?;
+            runtime.objects[reader].prototype = prototype;
+            let closed = runtime.new_stream_reader_promise(matches!(source, blob_stream::Source::Closed))?;
+            if let blob_stream::Source::Errored { reason } = source {
+                runtime.mark_stream_closed_handled(closed);
+                if let Err(error) = runtime.promise_settle(closed, reason.map_or(Value::Undefined, Value::Object), true) {
+                    runtime.discard_unexposed_stream_promise(closed);
+                    return Err(error);
                 }
-                Ok((reader, closed))
-            })?;
-            runtime.objects[reader].fetch_body_stream.as_mut().unwrap().0 =
-                Handle::Reader { stream: Some(stream), closed, byob };
-            runtime.set_blob_stream_source(stream, source, Some(reader));
-            Ok(Value::Object(reader))
-        })
+            }
+            Ok((reader, closed))
+        })?;
+        self.objects[reader].fetch_body_stream.as_mut().unwrap().0 =
+            Handle::Reader { stream: Some(stream), closed, byob };
+        self.set_blob_stream_source(stream, source, Some(reader));
+        Ok(Value::Object(reader))
     }
 
     fn release_blob_reader(
@@ -709,7 +752,7 @@ impl Runtime {
         let (source, owner) = self.blob_stream_source(stream).unwrap();
         debug_assert_eq!(owner, Some(reader));
         let Some(Handle::Reader { closed, byob, .. }) = self.body_handle(reader) else { unreachable!() };
-        let realm = self.objects[stream].realm;
+        let realm = self.objects[reader].realm;
         self.with_intrinsic_realm(realm, |runtime| {
             let (closed, result) = if runtime.stream_promise_pending(closed) {
                 (closed, runtime.reject_handled_stream_promise(closed))
@@ -741,12 +784,11 @@ impl Runtime {
 
     fn settled_blob_read(
         &mut self,
-        stream: usize,
+        realm: Option<usize>,
         source: blob_stream::Source,
         read: bool,
         host: &mut dyn Host,
     ) -> Result<Value, Fault> {
-        let realm = self.objects[stream].realm;
         self.with_intrinsic_realm(realm, |runtime| {
             let (token, output) = runtime.new_unpublished_native_promise()?;
             let Value::Object(promise) = output else { unreachable!() };
@@ -773,6 +815,7 @@ impl Runtime {
         host: &mut dyn Host,
     ) -> Result<Value, Fault> {
         let (source, _) = self.blob_stream_source(stream).unwrap();
+        let realm = self.objects[reader.unwrap_or(stream)].realm;
         let marker = self.root_marker();
         let cancelled = (|| {
             self.push_transient_root(Edge::Object(stream))?;
@@ -780,7 +823,6 @@ impl Runtime {
                 self.set_blob_stream_source(stream, blob_stream::Source::Closed, reader);
                 if let Some(reader) = reader {
                     let Some(Handle::Reader { closed, .. }) = self.body_handle(reader) else { unreachable!() };
-                    let realm = self.objects[stream].realm;
                     let result = self.with_intrinsic_realm(realm, |runtime| {
                         runtime.settle_pending_blob_reads(reader, host, |runtime, _| {
                             runtime.promise_settle(closed, Value::Undefined, false)
@@ -792,7 +834,7 @@ impl Runtime {
                     }
                 }
             }
-            self.settled_blob_read(stream, source, false, host)
+            self.settled_blob_read(realm, source, false, host)
         })();
         self.restore_root_marker(marker);
         cancelled
@@ -886,12 +928,12 @@ impl Runtime {
             Ok(setup) => setup,
             Err(error) => return self.rejected_native_operation(error),
         };
+        let realm = self.objects[reader].realm;
         let Some((source, owner)) = self.blob_stream_source(stream) else {
             let owner = match self.buffered_reader_source(Some(stream), host) {
                 Ok(owner) => owner,
                 Err(error) => return self.rejected_native_operation(error),
             };
-            let realm = self.objects[stream].realm;
             return self.with_intrinsic_realm(realm, |runtime| {
                 match owner {
                     Owner::Response(owner) if runtime.buffered_body(Owner::Response(owner)).live().is_some() => {
@@ -903,9 +945,8 @@ impl Runtime {
         };
         debug_assert_eq!(owner, Some(reader));
         if let blob_stream::Source::Errored { .. } = source {
-            return self.settled_blob_read(stream, source, true, host);
+            return self.settled_blob_read(realm, source, true, host);
         }
-        let realm = self.objects[stream].realm;
         self.with_intrinsic_realm(realm, |runtime| {
             if matches!(source, blob_stream::Source::Open { .. }) {
                 return runtime.queue_blob_read_into(stream, reader, view, minimum);
@@ -1054,7 +1095,7 @@ impl Runtime {
         for id in [stream, reader, promise] {
             self.push_transient_root(Edge::Object(id))?;
         }
-        let realm = self.objects[stream].realm;
+        let realm = self.objects[promise].realm;
         self.with_intrinsic_realm(realm, |runtime| {
             let (source, owner) = runtime.blob_stream_source(stream).unwrap();
             if owner != Some(reader) {
@@ -1127,13 +1168,11 @@ impl Runtime {
         stream: usize,
         operation: Op,
         this: &Value,
-        args: &[Value],
         host: &mut dyn Host,
     ) -> Result<Value, Fault> {
         let (source, reader) = self.blob_stream_source(stream).unwrap();
         match operation {
             Op::Locked => Ok(Value::Bool(reader.is_some())),
-            Op::GetReader => self.get_blob_reader(stream, args.first().unwrap_or(&Value::Undefined), host),
             Op::CancelStream if reader.is_some() => {
                 self.rejected_native_operation(type_error("Cannot cancel a locked ReadableStream."))
             }
@@ -1141,11 +1180,17 @@ impl Runtime {
             Op::Closed => self.checked_body_reader(this).map(|(_, _, closed)| Value::Object(closed)),
             Op::Release => self.release_blob_reader(stream, reader.unwrap(), host),
             Op::Read if matches!(source, blob_stream::Source::Open { .. }) => {
-                let realm = self.objects[stream].realm;
-                self.with_intrinsic_realm(realm, |runtime| runtime.queue_blob_stream_read(stream, reader.unwrap()))
+                let reader = reader.unwrap();
+                let realm = self.objects[reader].realm;
+                self.with_intrinsic_realm(realm, |runtime| runtime.queue_blob_stream_read(stream, reader))
             }
-            Op::Read => self.settled_blob_read(stream, source, true, host),
-            Op::ReadInto => unreachable!("BYOB reads are dispatched by reader identity"),
+            Op::Read => {
+                let realm = self.objects[reader.unwrap()].realm;
+                self.settled_blob_read(realm, source, true, host)
+            }
+            Op::ReaderConstructor(_) | Op::GetReader | Op::ReadInto => {
+                unreachable!("Reader acquisition and BYOB reads are dispatched separately")
+            }
         }
     }
 
@@ -1156,6 +1201,12 @@ impl Runtime {
         this: Value,
         host: &mut dyn Host,
     ) -> Result<Value, Fault> {
+        if matches!(operation, Op::ReaderConstructor(_)) {
+            return Err(type_error("ReadableStream reader constructors require new."));
+        }
+        if matches!(operation, Op::GetReader) {
+            return self.get_stream_reader(&this, args.first().unwrap_or(&Value::Undefined), host);
+        }
         if matches!(operation, Op::ReadInto) {
             if let Value::Object(id) = this {
                 if matches!(self.body_handle(id), Some(Handle::Reader { byob: true, .. })) {
@@ -1169,12 +1220,12 @@ impl Runtime {
                 return self.rejected_native_operation(type_error("Default read requires a genuine default reader."));
             }
             let stream = match (operation, self.body_handle(id)) {
-                (Op::Locked | Op::GetReader | Op::CancelStream, Some(Handle::BlobStream { .. })) => Some(id),
+                (Op::Locked | Op::CancelStream, Some(Handle::BlobStream { .. })) => Some(id),
                 (Op::Closed | Op::Release | Op::Read | Op::CancelReader, Some(Handle::Reader { stream, .. })) => stream,
                 _ => None,
             };
             if let Some(stream) = stream.filter(|id| self.blob_stream_source(*id).is_some()) {
-                return self.blob_stream_operation(stream, operation, &this, args, host);
+                return self.blob_stream_operation(stream, operation, &this, host);
             }
         }
         match operation {
@@ -1183,9 +1234,7 @@ impl Runtime {
                 let (_, owner, reader) = self.checked_body_stream(&this, host)?;
                 Ok(Value::Bool(self.body_stream_locked(owner, reader)))
             }
-            Op::GetReader => {
-                self.get_buffered_reader(&this, args.first().unwrap_or(&Value::Undefined), host)
-            }
+            Op::ReaderConstructor(_) | Op::GetReader => unreachable!("Reader acquisition was dispatched above"),
             Op::Closed => {
                 let (_, stream, closed) = self.checked_body_reader(&this)?;
                 if stream.is_some() {

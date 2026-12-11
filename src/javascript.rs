@@ -5772,6 +5772,7 @@ impl Runtime {
         self.reserve_deferred_global_orders(intrinsic_realms::BLOB_GLOBALS)?;
         self.reserve_deferred_global_orders(intrinsic_realms::FILE_GLOBALS)?;
         self.reserve_deferred_global_orders(intrinsic_realms::FORM_DATA_GLOBALS)?;
+        self.reserve_deferred_global_orders(intrinsic_realms::STREAM_READER_GLOBALS)?;
         for (name, value) in [
             ("undefined", Value::Undefined),
             ("NaN", Value::Number(f64::NAN)),
@@ -10535,6 +10536,9 @@ impl Runtime {
             }
             Some(Function::Native(Builtin::Response(response_api::Op::Constructor))) => {
                 self.response_construct(args,host)
+            }
+            Some(Function::Native(Builtin::FetchBodyStream(fetch_body_stream::Op::ReaderConstructor(byob)))) => {
+                self.construct_stream_reader(*byob, args, new_target, host)
             }
             Some(Function::Native(Builtin::Blob(op @ (blob_api::Op::Constructor | blob_api::Op::FileConstructor)))) => {
                 self.blob_construct(*op, args, new_target, host)

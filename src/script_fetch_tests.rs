@@ -562,13 +562,21 @@ fn window_fetch_live_byob_alignment_error_is_branch_local() {
 fn window_fetch_live_byob_release_cancel_abort_and_retirement_leave_no_stale_reads() {
     let (mut page, mut doc, mut forms) = fixture(r#"
         var cancelled, retiring, aborter=new AbortController(), abortReason={}, hits=[];
+        var frame=document.createElement('iframe');
+        frame.hidden=true;
+        document.body.appendChild(frame);
+        var child=frame.contentWindow;
+        var ChildByob=child.ReadableStreamBYOBReader, ChildPromise=child.Promise, ChildObject=child.Object;
         fetch('/cancel',{referrerPolicy:'no-referrer'}).then(function(response){
             var dropped=response.body.getReader({mode:'byob'});
             dropped.read(new Uint8Array(2),{min:2}).catch(function(e){if(!(e instanceof TypeError))throw e;hits.push('released');});
             dropped.releaseLock();
-            cancelled=response.body.getReader({mode:'byob'});
-            cancelled.read(new Uint8Array(3),{min:3}).then(function(result){
-                if(!result.done||result.value!==undefined)throw 'cancel returned a view';
+            cancelled=new ChildByob(response.body);
+            var pending=cancelled.read(new Uint8Array(3),{min:3});
+            if(!(pending instanceof ChildPromise))throw 'pending BYOB Promise realm';
+            pending.then(function(result){
+                if(!result.done||result.value!==undefined||
+                   Object.getPrototypeOf(result)!==ChildObject.prototype)throw 'cancelled read result';
                 hits.push('cancelled');
             });
         });
@@ -589,7 +597,8 @@ fn window_fetch_live_byob_release_cancel_abort_and_retirement_leave_no_stale_rea
         let headers = live_delivery(&page, request, &[], 0);
         assert_eq!(page.complete_native_request(&mut doc, &mut forms, headers).errors, 0, "{}", page.report());
     }
-    inspect(&mut page, &mut doc, &mut forms, "cancelled.cancel(); aborter.abort(abortReason);");
+    inspect(&mut page, &mut doc, &mut forms,
+        "ReadableStreamBYOBReader.prototype.cancel.call(cancelled); aborter.abort(abortReason);");
     page.retire_closed_document(&mut doc, &mut forms);
     for request in [&cancel, &abort, &retire] {
         assert!(request.cancel.load(std::sync::atomic::Ordering::Acquire));
@@ -707,14 +716,20 @@ fn window_fetch_live_body_retains_transport_until_both_cancelled_branches_retire
 fn window_fetch_live_body_release_rejects_old_reads_and_keeps_received_bytes() {
     let (mut page, mut doc, mut forms) = fixture(r#"
         var events=[];
+        var frame=document.createElement('iframe');
+        frame.hidden=true;
+        document.body.appendChild(frame);
+        var child=frame.contentWindow;
+        var ChildReader=child.ReadableStreamDefaultReader, ChildPromise=child.Promise, ChildBytes=child.Uint8Array;
         fetch('/live', {referrerPolicy:'no-referrer'}).then(function(response){
-            var old = response.body.getReader();
+            var old = new ReadableStreamDefaultReader(response.body);
             old.closed.catch(function(error){if(error instanceof TypeError) events.push('released');});
             old.read().catch(function(error){if(error instanceof TypeError) events.push('old');});
             old.releaseLock();
-            var current = response.body.getReader();
-            current.read().then(function(chunk){
-                if(!chunk.done && chunk.value[0]===97) events.push('bytes');
+            var current = new ChildReader(response.body), pending=current.read();
+            if(!(pending instanceof ChildPromise))throw 'live Promise realm';
+            pending.then(function(chunk){
+                if(!chunk.done && chunk.value instanceof ChildBytes && chunk.value[0]===97) events.push('bytes');
             });
         });
     "#);
