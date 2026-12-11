@@ -554,6 +554,8 @@ mod headers_api;
 mod response_api;
 #[path = "fetch_body.rs"]
 mod fetch_body;
+#[path = "blob_api.rs"]
+mod blob_api;
 #[path = "fetch_body_stream.rs"]
 mod fetch_body_stream;
 #[path = "fetch_network.rs"]
@@ -5039,6 +5041,7 @@ enum Builtin {
     Url(url_api::Op),
     Headers(headers_api::Op),
     Response(response_api::Op),
+    Blob(blob_api::Op),
     Request(request_api::Op),
     FetchBodyStream(fetch_body_stream::Op),
     Rect(rect_api::Op),
@@ -5167,6 +5170,7 @@ struct Object {
     url: Option<url_api::Data>,
     headers: Option<headers_api::Data>,
     response: Option<Box<response_api::Data>>,
+    blob: Option<Box<blob_api::Data>>,
     request: Option<Box<request_api::Data>>,
     fetch_body_stream: Option<Box<fetch_body_stream::Data>>,
     rect: Option<rect_api::Data>,
@@ -5354,6 +5358,7 @@ pub struct Runtime {
     url_roots: url_api::Roots,
     headers_roots: headers_api::Roots,
     response_roots: response_api::Roots,
+    blob_roots: blob_api::Roots,
     request_roots: request_api::Roots,
     fetch_body_stream_roots: fetch_body_stream::Roots,
     rect_roots: rect_api::Roots,
@@ -5533,6 +5538,7 @@ impl Runtime {
             url_roots: url_api::Roots::default(),
             headers_roots: headers_api::Roots::default(),
             response_roots: response_api::Roots::default(),
+            blob_roots: blob_api::Roots::default(),
             request_roots: request_api::Roots::default(),
             fetch_body_stream_roots: fetch_body_stream::Roots::default(),
             rect_roots: rect_api::Roots::default(),
@@ -5687,6 +5693,7 @@ impl Runtime {
         self.reserve_deferred_global_orders(intrinsic_realms::HEADERS_GLOBALS)?;
         self.reserve_deferred_global_orders(intrinsic_realms::RESPONSE_GLOBALS)?;
         self.reserve_deferred_global_orders(intrinsic_realms::REQUEST_GLOBALS)?;
+        self.reserve_deferred_global_orders(intrinsic_realms::BLOB_GLOBALS)?;
         for (name, value) in [
             ("undefined", Value::Undefined),
             ("NaN", Value::Number(f64::NAN)),
@@ -8039,6 +8046,7 @@ impl Runtime {
             response: None,
             request: None,
             fetch_body_stream: None,
+            blob: None,
             rect: None,
             dom_exception: None,
             primitive: None,
@@ -10448,6 +10456,9 @@ impl Runtime {
             Some(Function::Native(Builtin::Response(response_api::Op::Constructor))) => {
                 self.response_construct(args,host)
             }
+            Some(Function::Native(Builtin::Blob(blob_api::Op::Constructor))) => {
+                self.blob_construct(args, new_target, host)
+            }
             Some(Function::Native(Builtin::Headers(headers_api::Op::Constructor))) => {
                 self.headers_construct(args, host)
             }
@@ -12182,6 +12193,9 @@ impl Runtime {
             Some(Function::Native(Builtin::Response(operation))) => {
                 return self.response_builtin(*operation,args,this,host);
             }
+            Some(Function::Native(Builtin::Blob(operation))) => {
+                return self.blob_builtin(*operation, args, this, host);
+            }
             Some(Function::Native(Builtin::Headers(operation))) => {
                 return self.headers_builtin(*operation, args, this, host);
             }
@@ -12798,6 +12812,7 @@ impl Runtime {
             | Builtin::Url(_)
             | Builtin::Headers(_)
             | Builtin::Response(_)
+            | Builtin::Blob(_)
             | Builtin::Request(_)
             | Builtin::FetchBodyStream(_)
             | Builtin::Rect(_)

@@ -189,6 +189,7 @@ impl Runtime {
             Builtin::Url(operation) => operation.arity(),
             Builtin::Headers(operation) => operation.arity(),
             Builtin::Response(operation) => operation.arity(),
+            Builtin::Blob(operation) => operation.arity(),
             Builtin::Request(operation) => operation.arity(),
             Builtin::FetchBodyStream(_) => 0,
             Builtin::Rect(operation) => operation.arity(),

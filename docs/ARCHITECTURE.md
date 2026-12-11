@@ -136,7 +136,11 @@ resolve URLs against the relevant document, own guarded Headers and follow
 native AbortSignals. Request and Response share buffered Body operations and
 default readable-stream readers. Each branch tracks its own lock and disturbance.
 Reader results use the existing Promise queue, and consuming or canceling the
-last branch releases shared backing bytes. Main-window Fetch supports same-origin
+last branch releases shared backing bytes. Native Blob values hold immutable
+byte snapshots of string, buffer-view and Blob parts in the script storage
+budget. The constructor and slice carry their own normalized media type.
+Blob reading, structured serialization, and Fetch integration remain future work.
+Main-window Fetch supports same-origin
 HTTP(S) GET, HEAD, POST, PUT, PATCH, DELETE and OPTIONS with explicit referrer
 suppression. Cross-origin requests using these methods are available in cors
 mode. With same-origin credentials the native transport stops sending and
