@@ -11,6 +11,7 @@ pub(super) enum Reaction {
         reject: Option<usize>,
     },
     Await(Box<Activation>),
+    StreamIteration { output: usize, action: StreamIterationReaction },
 }
 
 impl Reaction {
@@ -23,6 +24,7 @@ impl Reaction {
                 rejection,
             },
             Self::Await(frame) => Job::Await { frame, value, rejection },
+            Self::StreamIteration { output, action } => Job::StreamIteration { output, action, value, rejection },
         }
     }
 
@@ -30,6 +32,7 @@ impl Reaction {
         match self {
             Self::Then { .. } => 0,
             Self::Await(frame) => frame.retained_bytes(),
+            Self::StreamIteration { action, .. } => action.retained_bytes(),
         }
     }
 
@@ -42,6 +45,10 @@ impl Reaction {
                 }
             }
             Self::Await(frame) => frame.reachability_edges(add),
+            Self::StreamIteration { output, action } => {
+                add(Edge::Object(*output));
+                action.reachability_edges(add);
+            }
         }
     }
 
@@ -49,6 +56,7 @@ impl Reaction {
         match self {
             Self::Then { .. } => 5,
             Self::Await(frame) => frame.reachability_cost(),
+            Self::StreamIteration { .. } => 3,
         }
     }
 }

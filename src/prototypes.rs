@@ -192,7 +192,7 @@ impl Runtime {
             Builtin::Blob(operation) => operation.arity(),
             Builtin::FormData(operation) => operation.arity(),
             Builtin::Request(operation) => operation.arity(),
-            Builtin::FetchBodyStream(super::fetch_body_stream::Op::ReadInto | super::fetch_body_stream::Op::ReaderConstructor(_)) => 1,
+            Builtin::FetchBodyStream(super::fetch_body_stream::Op::ReadInto | super::fetch_body_stream::Op::IteratorReturn | super::fetch_body_stream::Op::ReaderConstructor(_)) => 1,
             Builtin::FetchBodyStream(_) => 0,
             Builtin::StreamStrategy(operation) => operation.arity(),
             Builtin::Rect(operation) => operation.arity(),

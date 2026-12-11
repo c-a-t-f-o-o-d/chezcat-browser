@@ -14,6 +14,7 @@ use std::time::Instant;
 #[path = "async_promise_reactions.rs"]
 mod async_reactions;
 use async_reactions::Reaction;
+use super::fetch_body_stream::IterationReaction as StreamIterationReaction;
 use super::async_execution::Activation;
 
 const MAX_DIAGNOSTICS: usize = 32;
@@ -56,6 +57,7 @@ pub(super) struct Data {
     reactions: Vec<Reaction>,
     handled: bool,
     defers_unpublished_rejection: bool,
+    internal_stream_result: bool,
     reported: bool,
     rejection_source: ClassicErrorVisibility,
     outstanding_rejection: bool,
@@ -187,6 +189,12 @@ enum Job {
         value: Value,
         rejection: Option<ClassicErrorVisibility>,
     },
+    StreamIteration {
+        output: usize,
+        action: StreamIterationReaction,
+        value: Value,
+        rejection: Option<ClassicErrorVisibility>,
+    },
     Callback(usize),
     Await { frame: Box<Activation>, value: Value, rejection: Option<ClassicErrorVisibility> },
     /// A native stable-state procedure owns no ECMAScript references. It runs
@@ -210,13 +218,14 @@ type QueuedJob = (JobRealm, Job);
 
 impl Job {
     fn allocation_kind(&self) -> usize {
-        match self { Self::Callback(_) | Self::Host(_) | Self::CancelledHost(_) | Self::MutationObservers => 0, Self::Reaction { .. } | Self::Await { .. } => 1, Self::Thenable { .. } => 2 }
+        match self { Self::Callback(_) | Self::Host(_) | Self::CancelledHost(_) | Self::MutationObservers => 0, Self::Reaction { .. } | Self::Await { .. } | Self::StreamIteration { .. } => 1, Self::Thenable { .. } => 2 }
     }
 
     fn payload_bytes(&self) -> usize {
         match self {
                 Self::Thenable { receiver, then, .. } => receiver.bytes() + then.bytes(),
                 Self::Await { frame, value, .. } => frame.retained_bytes() + value.bytes(),
+                Self::StreamIteration { action, value, .. } => action.retained_bytes() + value.bytes(),
                 Self::Reaction {
                     capability, value, ..
                 } => {
@@ -352,6 +361,11 @@ impl Arena {
                 }
                 Job::Thenable { promise, receiver, then, .. } => {
                     add(Edge::Object(*promise)); Edge::value(receiver, add); Edge::value(then, add);
+                }
+                Job::StreamIteration { output, action, value, .. } => {
+                    add(Edge::Object(*output));
+                    action.reachability_edges(add);
+                    Edge::value(value, add);
                 }
                 Job::Reaction { capability, handler, value, .. } => {
                     capability.reachability_edges(add);
@@ -498,6 +512,7 @@ impl Runtime {
             reactions: Vec::new(),
             handled: false,
             defers_unpublished_rejection: false,
+            internal_stream_result: false,
             reported: false,
             rejection_source: ClassicErrorVisibility::DiagnosticOnly,
             outstanding_rejection: false,
@@ -513,6 +528,34 @@ impl Runtime {
             self.objects[promise].promise.as_mut().unwrap().state = State::Fulfilled(Value::Undefined);
         }
         Ok(promise)
+    }
+
+    pub(super) fn mark_internal_stream_result(&mut self, promise: usize) {
+        let data = self.objects[promise].promise.as_mut().unwrap();
+        data.internal_stream_result = true;
+        data.handled = true;
+    }
+
+    pub(super) fn discard_internal_stream_result(&mut self, promise: usize) {
+        let Some(data) = self.objects.get_mut(promise).and_then(|object| object.promise.as_mut())
+        else { return };
+        if data.internal_stream_result && matches!(data.state, State::Pending) {
+            self.value_bytes -= data.reaction_storage_bytes();
+            self.promises.reactions -= data.reactions.len();
+            data.reactions = Vec::new();
+        }
+    }
+
+    // The private bridge carries native records. Only the iterator's exposed
+    // result Promise observes thenable resolution on its JavaScript record.
+    pub(super) fn resolve_stream_result(
+        &mut self, promise: usize, result: Value, host: &mut dyn Host,
+    ) -> Result<(), Fault> {
+        if self.objects[promise].promise.as_ref().unwrap().internal_stream_result {
+            self.promise_settle(promise, result, false)
+        } else {
+            self.resolve_promise(promise, result, host)
+        }
     }
 
     pub(super) fn stream_promise_pending(&self, promise: usize) -> bool {
@@ -969,6 +1012,7 @@ impl Runtime {
             Job::Reaction { handler: None, .. } => JobRealm::NoRealm,
             Job::Host(_) | Job::CancelledHost(_) | Job::MutationObservers => JobRealm::Designated(None),
             Job::Await { frame, .. } => JobRealm::Designated(frame.realm()),
+            Job::StreamIteration { output, .. } => JobRealm::Designated(self.objects[*output].realm),
             _ => JobRealm::Designated(callback.map_or(self.active_realm, |id| self.function_realms[id])),
         };
         self.promises.jobs.push_back((realm, job));
@@ -1371,6 +1415,46 @@ impl Runtime {
             ));
         }
         Ok(species)
+    }
+
+    // No author code runs here. On refusal, all retained state belongs to
+    // the newly staged Promises and their unpublished reaction storage.
+    pub(super) fn prepare_stream_iteration<T>(
+        &mut self, prepare: impl FnOnce(&mut Self) -> Result<T, Fault>,
+    ) -> Result<T, Fault> {
+        let (count, reactions) = (self.promises.count, self.promises.reactions);
+        let result = self.prepare_fetch_values(prepare);
+        if result.is_err() {
+            self.promises.count = count;
+            self.promises.reactions = reactions;
+        }
+        result
+    }
+
+    // Both ends are known native Promise identities. This never looks up
+    // species or then, and only the outward iterator record is assimilated.
+    pub(super) fn observe_stream_iteration(
+        &mut self, promise: usize, output: usize, action: StreamIterationReaction,
+    ) -> Result<(), Fault> {
+        self.observe_promise(promise, Reaction::StreamIteration { output, action })
+    }
+
+    pub(super) fn forward_stream_cancellation(
+        &mut self, promise: usize, output: usize,
+    ) -> Result<(), Fault> {
+        let data = self.objects[promise].promise.as_ref().unwrap();
+        let rejection = data.rejection_source;
+        match &data.state {
+            State::Pending => self.observe_stream_iteration(promise, output, StreamIterationReaction::Forward),
+            State::Fulfilled(_) => self.promise_settle(output, Value::Undefined, false),
+            State::Rejected(reason) => {
+                let reason = self.copy_value(&reason.clone())?;
+                self.mark_stream_closed_handled(promise);
+                self.with_promise_exception(rejection_fault(reason, rejection), |runtime, reason| {
+                    runtime.promise_settle(output, reason, true)
+                })
+            }
+        }
     }
 
     fn promise_then(
@@ -1923,6 +2007,7 @@ impl Runtime {
                     })?;
                     self.promise_invoke_then(promise, &[callback], host)
                 }
+
                 Closure::Element { element, reject } => {
                     self.promise_element(element, reject, value.clone(), host)
                 }
@@ -1964,6 +2049,15 @@ impl Runtime {
                     self.push_transient_root(Edge::Object(*promise))?;
                     self.push_transient_value(receiver)?;
                     self.push_transient_value(then)?;
+                }
+                Job::StreamIteration { output, action, value, .. } => {
+                    self.push_transient_root(Edge::Object(*output))?;
+                    let mut registered = Ok(());
+                    action.reachability_edges(&mut |edge| {
+                        if registered.is_ok() { registered = self.push_transient_root(edge); }
+                    });
+                    registered?;
+                    self.push_transient_value(value)?;
                 }
                 Job::Reaction { capability, handler, value, .. } => {
                     self.push_transient_value(&capability.promise)?;
@@ -2023,6 +2117,13 @@ impl Runtime {
             Job::CancelledHost(_) => return Err(Fault::new("Cancelled native microtask reached execution.")),
             Job::MutationObservers => self.notify_mutation_observers(host)?,
             Job::Await { frame, value, rejection } => self.resume_await_body(frame, value, rejection, host)?,
+            Job::StreamIteration { output, action, value, rejection } => {
+                if let Err(fault) = self.run_stream_iteration_reaction(action, output, value, rejection, host) {
+                    self.with_promise_exception(fault, |runtime, reason| {
+                        runtime.promise_settle(output, reason, true)
+                    })?;
+                }
+            }
             Job::Callback(function) => {
                 if let Err(fault) = self.call_value(Value::Function(function), &[], Value::Undefined, host) {
                     self.finish_main_microtask_exception(fault, host)?;
@@ -2224,6 +2325,7 @@ impl Runtime {
             }
         }
         self.promises.reactions = 0;
+        self.retire_pending_stream_iterations();
         self.cancel_mutation_observers();
     }
 
@@ -2596,6 +2698,56 @@ Promise.resolve(4).then(function(){return 5;});queueMicrotask(function(){jobHits
         assert!(runtime.native_promise_pending(&token).unwrap());
         assert!(runtime.settle_native_promise(&token,NativePromiseOutcome::Fulfill).unwrap());
         assert!(!runtime.native_promise_pending(&token).unwrap());
+    }
+
+    #[test]
+    fn stream_async_iterator_admission_refusal_refunds_unpublished_promises() {
+        use crate::javascript::fetch_body_stream::Op;
+        let mut runtime = Runtime::for_capacity_test();
+        runtime.execute(r#"
+            var stream = new Response('x').body, iterator = stream.values();
+            var last, read = false;
+            iterator.next().then(function(step) { read = !step.done && step.value[0] === 120; });
+        "#, &mut NoHost).unwrap();
+        let iterator = runtime.binding_value(runtime.global_environment, "iterator").unwrap();
+        let state = |runtime: &Runtime| (
+            runtime.objects.len(), runtime.value_bytes, runtime.promises.count, runtime.promises.reactions,
+        );
+        let before = state(&runtime);
+        let object_limit = runtime.limits.heap.objects;
+        // Admit the operation Promise but refuse the outward return Promise.
+        runtime.limits.heap.objects = runtime.objects.len() + 1;
+        let failure = runtime.fetch_body_stream_builtin(
+            Op::IteratorReturn, &[Value::Number(17.0)], iterator.clone(), &mut NoHost,
+        );
+        assert!(failure.is_err());
+        assert_eq!(state(&runtime), before);
+        runtime.limits.heap.objects = object_limit;
+        let promise_limit = runtime.limits.capacity.promises;
+        let unrelated = runtime.new_promise().unwrap();
+        let sink = runtime.new_promise().unwrap();
+        let limit = runtime.promises.count + 2;
+        while runtime.promises.reactions < limit - 1 {
+            runtime.observe_stream_iteration(unrelated, sink, StreamIterationReaction::Forward).unwrap();
+        }
+        let before = state(&runtime);
+        // Admit both identities and their local reaction but refuse admission
+        // to the earlier operation. The earlier operation must survive.
+        runtime.limits.capacity.promises = limit;
+        let failure = runtime.fetch_body_stream_builtin(
+            Op::IteratorReturn, &[Value::Number(17.0)], iterator, &mut NoHost,
+        ).unwrap_err();
+        assert!(failure.message.contains("Promise reaction limit"), "{}", failure.message);
+        assert_eq!(state(&runtime), before);
+        runtime.limits.capacity.promises = promise_limit;
+        runtime.execute(r#"
+            iterator.return(17).then(function(step) { last = step; });
+            if (!stream.locked) throw 'queued return released before the read';
+        "#, &mut NoHost).unwrap();
+        assert!(runtime.microtask_checkpoint(&mut NoHost).unwrap().is_empty());
+        runtime.execute(r#"
+            if (!read || !last.done || last.value !== 17 || stream.locked) throw 'retry lost an operation';
+        "#, &mut NoHost).unwrap();
     }
 
     #[test]

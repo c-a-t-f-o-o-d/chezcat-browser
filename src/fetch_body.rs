@@ -301,7 +301,7 @@ impl Runtime {
         &mut self, owner: Owner, headers: usize, kind: BodyValueKind, terminal: bool,
     ) -> Result<Value, Fault> {
         let realm = self.objects[owner.id()].realm;
-        self.queue_body_read(realm, |runtime| {
+        self.queue_body_read(realm, false, |runtime| {
             let body = runtime.buffered_body_mut(owner);
             let read = if terminal {
                 body.live_mut().expect("terminal response has a stream").disturbed = true;
@@ -314,8 +314,8 @@ impl Runtime {
         })
     }
 
-    pub(super) fn queue_blob_stream_read(&mut self, stream: usize, reader: usize) -> Result<Value, Fault> {
-        self.queue_body_read(self.objects[stream].realm, |_| ReadSource::Blob { stream, reader, into: None })
+    pub(super) fn queue_blob_stream_read(&mut self, stream: usize, reader: usize, internal: bool) -> Result<Value, Fault> {
+        self.queue_body_read(self.objects[stream].realm, internal, |_| ReadSource::Blob { stream, reader, into: None })
     }
 
     pub(super) fn queue_blob_read_into(
@@ -323,7 +323,7 @@ impl Runtime {
     ) -> Result<Value, Fault> {
         // The source is prepared only after reserving both the promise and the
         // task. A refusal before admission leaves the caller's buffer attached.
-        self.queue_body_read(self.objects[stream].realm, |runtime| ReadSource::Blob {
+        self.queue_body_read(self.objects[stream].realm, false, |runtime| ReadSource::Blob {
             stream,
             reader,
             into: Some(PullInto::take(runtime, view, minimum)),
@@ -333,7 +333,7 @@ impl Runtime {
     pub(super) fn queue_whole_blob_read(&mut self, blob: usize, output: WholeRead) -> Result<Value, Fault> {
         let realm = self.objects[blob].realm;
         self.with_intrinsic_realm(realm, |runtime| {
-            runtime.queue_body_read(realm, |_| ReadSource::BlobValue(ReadAll::new(blob, output)))
+            runtime.queue_body_read(realm, false, |_| ReadSource::BlobValue(ReadAll::new(blob, output)))
         })
     }
 
@@ -343,11 +343,14 @@ impl Runtime {
     }
 
     fn queue_body_read(
-        &mut self, realm: Option<usize>, prepare: impl FnOnce(&mut Self) -> ReadSource,
+        &mut self, realm: Option<usize>, internal: bool, prepare: impl FnOnce(&mut Self) -> ReadSource,
     ) -> Result<Value, Fault> {
         let generation = self.next_body_read_generation()?;
         let (token, promise) = self.new_unpublished_native_promise()?;
         let Value::Object(promise_id) = promise else { unreachable!() };
+        if internal {
+            self.mark_internal_stream_result(promise_id);
+        }
         if let Err(error) = self.reserve_fetch_body_read() {
             self.discard_unpublished_native_promise(&token);
             return Err(error);
@@ -514,6 +517,7 @@ impl Runtime {
                     if let ReadSource::Blob { into: Some(into), .. } = task.source {
                         into.discard(self);
                     }
+                    self.discard_internal_stream_result(task.promise);
                     self.retire_failed_fetch_promise(&task.token);
                 }
                 _ => self.body_read_tasks.pending.push_back(entry),
@@ -547,8 +551,10 @@ impl Runtime {
                     debug_assert!(result.is_ok());
                 }
                 ReadSource::BlobValue(read) => self.discard_whole_blob_read(read),
-                ReadSource::Blob { into, .. } => {
+                ReadSource::Blob { reader, into, .. } => {
                     if let Some(into) = into { into.discard(self); }
+                    self.discard_internal_stream_result(task.promise);
+                    self.detach_retired_iteration_reader(reader);
                 }
             }
         }
@@ -633,12 +639,16 @@ impl Runtime {
                 ReadSource::Blob { stream, reader, mut into } => {
                     return if inactive {
                         if let Some(into) = into { into.discard(self); }
+                        self.discard_internal_stream_result(task.promise);
+                        self.detach_retired_iteration_reader(reader);
                         Ok(())
                     } else {
                         let result = self.complete_blob_stream_read(stream, reader, task.promise, &mut into, host);
                         if let Some(into) = into { into.discard(self); }
                         if result.is_err() {
+                            self.discard_internal_stream_result(task.promise);
                             self.retire_blob_stream_after_refusal(stream, reader);
+                            self.detach_retired_iteration_reader(reader);
                         }
                         result
                     };

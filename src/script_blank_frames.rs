@@ -831,6 +831,115 @@ document.title='stream-strategies-ok';
     }
 
     #[test]
+    fn readable_stream_async_iterators_serialize_next_return_and_release_locks() {
+        let source = format!("{CREATE}{}", r#"
+var marks=[], response=new Response('R'), stream=response.body, optionReads=0;
+var options={get preventCancel(){optionReads++;return false;}};
+var iterator=stream.values(options), marker={};
+var proto=Object.getPrototypeOf(stream), ip=Object.getPrototypeOf(iterator);
+if(proto.values!==proto[Symbol.asyncIterator]||proto.values.length!==0||
+   ip.next.length!==0||ip.return.length!==1||iterator[Symbol.asyncIterator]()!==iterator||
+   Object.prototype.toString.call(iterator)!=='[object ReadableStream AsyncIterator]'||
+   !stream.locked||optionReads!==1)throw 'async iterator surface';
+var locked=false;try{stream.values(options);}catch(e){locked=e.name==='TypeError';}
+if(!locked||optionReads!==2)throw 'locked iterator factory';
+
+var first=iterator.next(), second=iterator.next(), end=iterator.return(marker);
+if(!(first instanceof Promise)||!(end instanceof Promise))throw 'iterator promise realm';
+first.then(function(result){
+    if(result.done||result.value[0]!==82)throw 'first chunk';
+    marks.push('read');
+});
+second.then(function(result){
+    if(!result.done||result.value!==undefined||stream.locked)throw 'EOF and release';
+    marks.push('eof');
+});
+end.then(function(result){
+    if(!result.done||result.value!==marker||stream.locked)throw 'queued return value';
+    return iterator.next();
+}).then(function(result){
+    if(!result.done||result.value!==undefined)throw 'permanent iterator completion';
+    marks.push('done');
+});
+ip.next.call({}).then(function(){throw 'forged iterator accepted';},function(e){
+    if(e.name!=='TypeError')throw e;
+    marks.push('brand');
+});
+var preserved=new Response('P'), keep=preserved.body.values({preventCancel:1});
+var kept=keep.return(17);
+if(preserved.body.locked||preserved.bodyUsed)throw 'preventCancel changed stream';
+kept.then(function(result){
+    if(result.value!==17||!result.done)throw 'preventCancel return value';
+    return preserved.body.getReader().read();
+}).then(function(result){
+    if(result.done||result.value[0]!==80)throw 'preserved chunk';
+    marks.push('preserved');
+});
+var cancelled=new Response('C'), drop=cancelled.body.values();
+drop.return().then(function(result){
+    if(!result.done||cancelled.body.locked||!cancelled.bodyUsed)throw 'ordinary return cancel';
+    marks.push('cancelled');
+});
+var borrowed=w.Response, foreign=new borrowed('F').body, foreignIterator=proto.values.call(foreign);
+foreignIterator.next().then(function(result){
+    if(result.done||result.value[0]!==70||!(result.value instanceof w.Uint8Array))throw 'borrowed byte realm';
+    return foreignIterator.return();
+}).then(function(){marks.push('foreign');});
+var loopStream=new Response('L').body;
+async function iterateLoop(){
+    for await(const chunk of loopStream){
+        if(chunk[0]!==76)throw 'for-await result';
+        break;
+    }
+    if(loopStream.locked)throw 'for-await closes on break';
+    marks.push('loop');
+}
+iterateLoop().catch(function(error){document.title=String(error);});
+"#);
+        let (mut doc, mut forms, mut page, outcome) = start(&source, &crate::csp::PolicySet::default());
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        assert!(!page.report().contains("Unhandled"), "{}", page.report());
+        // Inspect results through the page's runtime after its microtask checkpoint.
+        let result = page.console_eval(&mut doc, &mut forms, r#"
+if(marks.length!==8||marks.indexOf('read')>=marks.indexOf('eof')||
+   marks.indexOf('eof')>=marks.indexOf('done')||
+   !marks.includes('foreign')||!marks.includes('loop'))throw 'iteration completions '+marks;
+"#);
+        assert_eq!(result.errors, 0, "{}", page.report());
+    }
+
+    #[test]
+    fn readable_stream_async_iterator_does_not_adopt_through_public_promise_then() {
+        let source = format!("{CREATE}{}", r#"
+var stream=new Response('A').body, iterator=stream.values(), then=Promise.prototype.then;
+var lookups=0, sequence=[], returnValue={};
+Object.defineProperty(Promise.prototype,'then',{configurable:true,get:function(){
+    lookups++;
+    throw 'private Promise then was observed';
+}});
+then.call(iterator.next(),function(result){
+    if(result.done||result.value[0]!==65)throw 'first chunk';
+    sequence.push('next');
+});
+then.call(iterator.next(),function(result){
+    if(!result.done||result.value!==undefined)throw 'EOF';
+    sequence.push('done');
+});
+then.call(iterator.return(returnValue),function(result){
+    if(!result.done||result.value!==returnValue)throw 'return';
+    sequence.push('return');
+});
+"#);
+        let (mut doc, mut forms, mut page, outcome) = start(&source, &crate::csp::PolicySet::default());
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        let result = page.console_eval(&mut doc, &mut forms, r#"
+if(lookups||sequence.join(',')!=='next,done,return'||stream.locked)
+    throw 'private continuation '+lookups+':'+sequence;
+"#);
+        assert_eq!(result.errors, 0, "{}", page.report());
+    }
+
+    #[test]
     fn native_stream_reader_constructs_in_the_child_and_reads_from_the_parent() {
         let source = format!("{CREATE}{}", r#"
 var blobStream=new Blob(['Q']).stream(), observed=[];

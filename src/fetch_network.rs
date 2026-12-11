@@ -28,6 +28,7 @@ struct Feed {
 #[derive(Clone, Copy)]
 pub(super) enum WaitKind {
     Read,
+    InternalRead,
     ReadInto,
     Closed,
     Consume(Consumption),
@@ -316,6 +317,10 @@ impl Runtime {
         download.refuse();
         while let Some(mut waiter) = download.pop_retired_waiter() {
             waiter.discard_transfer(self);
+            if matches!(waiter.kind, WaitKind::InternalRead) {
+                self.discard_internal_stream_result(waiter.promise);
+                self.detach_live_iteration_reader(waiter.owner);
+            }
         }
     }
 
@@ -328,6 +333,10 @@ impl Runtime {
 
     fn retire_live_waiter(&mut self, mut waiter: Waiter) {
         waiter.discard_transfer(self);
+        if matches!(waiter.kind, WaitKind::InternalRead) {
+            self.discard_internal_stream_result(waiter.promise);
+            self.detach_live_iteration_reader(waiter.owner);
+        }
         // A synchronous read still owns its unpublished promise. Let it
         // reclaim the arena tail after unwinding the servicing call.
         if self.defers_unpublished_native_rejection(waiter.promise) {
@@ -340,6 +349,14 @@ impl Runtime {
             }
             runtime.promise_settle_admitted(waiter.promise, Value::Undefined, true)
         });
+    }
+
+    pub(super) fn discard_iteration_download_waiters(&mut self, owner: usize, download: &Download) {
+        while let Some(waiter) = download.take_waiter(|entry, _, _| {
+            Ok(entry.owner == owner && matches!(entry.kind, WaitKind::InternalRead | WaitKind::Closed))
+        }).expect("infallible iterator retirement predicate") {
+            self.discard_internal_stream_result(waiter.promise);
+        }
     }
 
     fn live_response_branch(&self, owner: usize) -> &super::fetch_body::LiveBranch {
@@ -409,11 +426,11 @@ impl Runtime {
         let mut reason = None;
         while let Some(waiter) = download.take_waiter(|waiter, _, _| {
             self.step()?;
-            Ok(waiter.owner == owner && matches!(waiter.kind, WaitKind::Read | WaitKind::ReadInto | WaitKind::Closed))
+            Ok(waiter.owner == owner && matches!(waiter.kind, WaitKind::Read | WaitKind::InternalRead | WaitKind::ReadInto | WaitKind::Closed))
         })? {
             let mut waiter = waiter;
             waiter.discard_transfer(self);
-            if matches!(waiter.kind, WaitKind::Read | WaitKind::ReadInto) {
+            if matches!(waiter.kind, WaitKind::Read | WaitKind::InternalRead | WaitKind::ReadInto) {
                 let settlement = (|| {
                     if reason.is_none() {
                         reason = Some(self.error_object("TypeError", Some("ReadableStream reader lock was released.".into()))?);
@@ -438,6 +455,9 @@ impl Runtime {
         let download = self.live_response_branch(owner).download.clone();
         let (pending, promise) = self.new_unpublished_native_promise()?;
         let Value::Object(id) = &promise else { unreachable!(); };
+        if matches!(kind, WaitKind::InternalRead) {
+            self.mark_internal_stream_result(*id);
+        }
         let marker = self.transient_marker();
         let admission = self.push_transient_value(&promise).and_then(|()| {
             download.add_waiter(Waiter::new(owner, *id, kind),
@@ -580,7 +600,7 @@ impl Runtime {
                         runtime.new_body_read_result(Value::Undefined, true)
                             .and_then(|value| {
                                 runtime.push_transient_value(&value)?;
-                                runtime.resolve_promise(waiter.promise, value, host)
+                                runtime.resolve_stream_result(waiter.promise, value, host)
                             })
                     }
                     PullEnd::Error(reason) => runtime.promise_settle(waiter.promise, Value::Object(reason), true),
@@ -673,14 +693,14 @@ impl Runtime {
                 }
                 Ok(eof || failed
                     || match waiter.kind {
-                        WaitKind::Read => cursor < bytes.len(),
+                        WaitKind::Read | WaitKind::InternalRead => cursor < bytes.len(),
                         WaitKind::Closed => false,
                         WaitKind::Consume(_) => closed,
                         WaitKind::Cancel | WaitKind::ReadInto => unreachable!(),
                     })
             })?;
             let Some(mut waiter) = ready else { return Ok(()); };
-            let realm = if matches!(waiter.kind, WaitKind::Read | WaitKind::ReadInto) {
+            let realm = if matches!(waiter.kind, WaitKind::Read | WaitKind::InternalRead | WaitKind::ReadInto) {
                 self.objects[waiter.promise].realm
             } else {
                 self.objects[waiter.owner].realm
@@ -721,7 +741,7 @@ impl Runtime {
                         return runtime.promise_settle(waiter.promise, Value::Undefined, false);
                     }
                     WaitKind::Consume(kind) => (kind, false),
-                    WaitKind::Read => (Consumption::Regular("bytes"), true),
+                    WaitKind::Read | WaitKind::InternalRead => (Consumption::Regular("bytes"), true),
                     WaitKind::ReadInto => unreachable!("BYOB waiter has transferred backing"),
                 };
                 let input = if read && ended { &[] } else if read { &bytes[cursor..] } else { bytes };
@@ -786,7 +806,7 @@ impl Runtime {
                     }
                     runtime.live_response_branch_mut(waiter.owner).cursor = bytes.len();
                 }
-                runtime.resolve_promise(waiter.promise, value, host)
+                runtime.resolve_stream_result(waiter.promise, value, host)
             });
             self.restore_transient_marker(marker);
             waiter.discard_transfer(self);
