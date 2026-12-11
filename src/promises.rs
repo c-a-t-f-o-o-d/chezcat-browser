@@ -1417,6 +1417,20 @@ impl Runtime {
         Ok(species)
     }
 
+    // No author code runs here. On refusal, all retained state belongs to
+    // the newly staged Promises and their unpublished reaction storage.
+    pub(super) fn prepare_stream_iteration<T>(
+        &mut self, prepare: impl FnOnce(&mut Self) -> Result<T, Fault>,
+    ) -> Result<T, Fault> {
+        let (count, reactions) = (self.promises.count, self.promises.reactions);
+        let result = self.prepare_fetch_values(prepare);
+        if result.is_err() {
+            self.promises.count = count;
+            self.promises.reactions = reactions;
+        }
+        result
+    }
+
     // Both ends are known native Promise identities. This never looks up
     // species or then, and only the outward iterator record is assimilated.
     pub(super) fn observe_stream_iteration(
@@ -2684,6 +2698,56 @@ Promise.resolve(4).then(function(){return 5;});queueMicrotask(function(){jobHits
         assert!(runtime.native_promise_pending(&token).unwrap());
         assert!(runtime.settle_native_promise(&token,NativePromiseOutcome::Fulfill).unwrap());
         assert!(!runtime.native_promise_pending(&token).unwrap());
+    }
+
+    #[test]
+    fn stream_async_iterator_admission_refusal_refunds_unpublished_promises() {
+        use crate::javascript::fetch_body_stream::Op;
+        let mut runtime = Runtime::for_capacity_test();
+        runtime.execute(r#"
+            var stream = new Response('x').body, iterator = stream.values();
+            var last, read = false;
+            iterator.next().then(function(step) { read = !step.done && step.value[0] === 120; });
+        "#, &mut NoHost).unwrap();
+        let iterator = runtime.binding_value(runtime.global_environment, "iterator").unwrap();
+        let state = |runtime: &Runtime| (
+            runtime.objects.len(), runtime.value_bytes, runtime.promises.count, runtime.promises.reactions,
+        );
+        let before = state(&runtime);
+        let object_limit = runtime.limits.heap.objects;
+        // Admit the operation Promise but refuse the outward return Promise.
+        runtime.limits.heap.objects = runtime.objects.len() + 1;
+        let failure = runtime.fetch_body_stream_builtin(
+            Op::IteratorReturn, &[Value::Number(17.0)], iterator.clone(), &mut NoHost,
+        );
+        assert!(failure.is_err());
+        assert_eq!(state(&runtime), before);
+        runtime.limits.heap.objects = object_limit;
+        let promise_limit = runtime.limits.capacity.promises;
+        let unrelated = runtime.new_promise().unwrap();
+        let sink = runtime.new_promise().unwrap();
+        let limit = runtime.promises.count + 2;
+        while runtime.promises.reactions < limit - 1 {
+            runtime.observe_stream_iteration(unrelated, sink, StreamIterationReaction::Forward).unwrap();
+        }
+        let before = state(&runtime);
+        // Admit both identities and their local reaction but refuse admission
+        // to the earlier operation. The earlier operation must survive.
+        runtime.limits.capacity.promises = limit;
+        let failure = runtime.fetch_body_stream_builtin(
+            Op::IteratorReturn, &[Value::Number(17.0)], iterator, &mut NoHost,
+        ).unwrap_err();
+        assert!(failure.message.contains("Promise reaction limit"), "{}", failure.message);
+        assert_eq!(state(&runtime), before);
+        runtime.limits.capacity.promises = promise_limit;
+        runtime.execute(r#"
+            iterator.return(17).then(function(step) { last = step; });
+            if (!stream.locked) throw 'queued return released before the read';
+        "#, &mut NoHost).unwrap();
+        assert!(runtime.microtask_checkpoint(&mut NoHost).unwrap().is_empty());
+        runtime.execute(r#"
+            if (!read || !last.done || last.value !== 17 || stream.locked) throw 'retry lost an operation';
+        "#, &mut NoHost).unwrap();
     }
 
     #[test]

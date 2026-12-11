@@ -116,25 +116,31 @@ impl Runtime {
         } else {
             None
         };
-        let output = self.new_stream_reader_promise(false)?;
-        let returned = if let Some(value) = returning.as_ref() {
-            let promise = self.new_stream_reader_promise(false)?;
-            let value = self.copy_value(value)?;
-            self.observe_stream_iteration(output, promise, IterationReaction::Return(value))?;
-            promise
-        } else {
-            output
-        };
         let previous = ongoing.filter(|&promise| self.stream_promise_pending(promise));
-        if let Some(previous) = previous {
-            self.observe_stream_iteration(
-                previous, output, IterationReaction::Start { iterator, caller, returning },
-            )?;
-            self.set_ongoing_stream_iteration(iterator, output);
-        } else {
-            // Live body servicing may settle other, public reads. Publish the
-            // pending operation before invoking anything that can call script.
-            self.set_ongoing_stream_iteration(iterator, output);
+        let (output, returned) = self.prepare_stream_iteration(|runtime| {
+            let output = runtime.new_stream_reader_promise(false)?;
+            let returned = if let Some(value) = returning.as_ref() {
+                let promise = runtime.new_stream_reader_promise(false)?;
+                let value = runtime.copy_value(value)?;
+                runtime.observe_stream_iteration(output, promise, IterationReaction::Return(value))?;
+                promise
+            } else {
+                output
+            };
+            if let Some(previous) = previous {
+                let returning = returning.as_ref().map(|value| runtime.copy_value(value)).transpose()?;
+                // Attaching to the prior pending Promise is the final admission
+                // step. Its queue is unchanged if reservation fails.
+                runtime.observe_stream_iteration(
+                    previous, output, IterationReaction::Start { iterator, caller, returning },
+                )?;
+            }
+            Ok((output, returned))
+        })?;
+        // Live body service can settle other, public reads. Record this operation
+        // before invoking anything that can call script or reenter the iterator.
+        self.set_ongoing_stream_iteration(iterator, output);
+        if previous.is_none() {
             if let Err(fault) = self.start_stream_iteration(iterator, caller, returning.as_ref(), output, host) {
                 self.with_promise_exception(fault, |runtime, reason| {
                     runtime.promise_settle(output, reason, true)
