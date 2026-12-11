@@ -214,6 +214,9 @@ Window Fetch requests with integrity metadata wait for the full decoded body
 before handing a response to script. The native worker uses the browser's
 existing strongest-digest verifier. A mismatch, null body, or opaque response
 rejects the fetch. The request retains its origin and cancellation checks.
+Window Fetch preserves valid extension method spelling in request lines,
+CORS preflight fields, and preflight cache comparisons. Redirects either
+replay the method and body or rewrite to GET under the existing status rules.
 Host-file producers use a separate path.
 Window FileReader reads an in-memory Blob or File as an ArrayBuffer, binary
 string, decoded text, or Base64 data URL through the document's file-reading

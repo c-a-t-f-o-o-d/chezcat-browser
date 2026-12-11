@@ -805,19 +805,10 @@ impl Runtime {
         use crate::http::{ScriptMethod, ScriptOriginHeader, script_referrer};
 
         let RequestParts {
-            owner, fields, source, inherited_body, inherited_headers, replacement_body,
+            owner, mut fields, source, inherited_body, inherited_headers, replacement_body,
             body_input, header_input, signal_source, guard, init_present, ..
         } = self.prepare_request_parts(args, None, host)?;
-        let method = match fields.method.as_str() {
-            "GET" => ScriptMethod::Get,
-            "HEAD" => ScriptMethod::Head,
-            "POST" => ScriptMethod::Post,
-            "PUT" => ScriptMethod::Put,
-            "PATCH" => ScriptMethod::Patch,
-            "DELETE" => ScriptMethod::Delete,
-            "OPTIONS" => ScriptMethod::Options,
-            _ => return Err(type_error("This Fetch request method is unavailable.")),
-        };
+        let method = ScriptMethod::from_fetch(std::mem::take(&mut fields.method));
         if !matches!(fields.mode, "same-origin" | "cors" | "no-cors")
             || fields.cache != "default"
             || fields.keepalive
@@ -871,6 +862,7 @@ impl Runtime {
             _ => 0,
         };
         let held = fields.storage()
+            .saturating_add(method.retained_bytes())
             .saturating_add(body_text)
             .saturating_add(header_input.as_ref().map(headers_api::bytes).transpose()?.unwrap_or(0));
         let (body, content_type) = self.headers_hold(held, |runtime| {
@@ -896,6 +888,7 @@ impl Runtime {
             Ok((body, content_type))
         })?;
         let held = fields.storage()
+            .saturating_add(method.retained_bytes())
             .saturating_add(body.capacity())
             .saturating_add(content_type_scratch(&content_type));
         let headers = self.headers_hold(held, |runtime| {
@@ -915,7 +908,8 @@ impl Runtime {
             }
         })?;
         let scratch = if matches!(&fields.integrity, Value::StringUnits(_)) {
-            fields.storage().saturating_add(body.capacity()).saturating_add(headers_api::bytes(&headers)?)
+            fields.storage().saturating_add(method.retained_bytes())
+                .saturating_add(body.capacity()).saturating_add(headers_api::bytes(&headers)?)
         } else {
             0
         };

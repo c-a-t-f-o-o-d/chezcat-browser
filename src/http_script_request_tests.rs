@@ -470,25 +470,25 @@ fn script_preflight_cache_grants_are_scoped_and_expire() {
     let authorization = ["authorization".to_owned()];
 
     cache.remember(key, &["PATCH"], &["*"], age, now);
-    assert!(cache.permits(key, ScriptMethod::Patch, &headers, false, now));
-    assert!(!cache.permits(key, ScriptMethod::Patch, &authorization, false, now));
-    assert!(!cache.permits(key, ScriptMethod::Put, &headers, false, now));
-    assert!(!cache.permits(key, ScriptMethod::Post, &headers, true, now));
-    assert!(!cache.permits(credentialed, ScriptMethod::Patch, &headers, false, now));
-    assert!(!cache.permits(PreflightKey { target: &other, ..key }, ScriptMethod::Patch, &headers, false, now));
-    assert!(!cache.permits(PreflightKey { origin: "http://127.0.0.1:8181", ..key }, ScriptMethod::Patch, &headers, false, now));
-    assert!(!PreflightCache::default().permits(key, ScriptMethod::Patch, &headers, false, now));
+    assert!(cache.permits(key, &ScriptMethod::Patch, &headers, false, now));
+    assert!(!cache.permits(key, &ScriptMethod::Patch, &authorization, false, now));
+    assert!(!cache.permits(key, &ScriptMethod::Put, &headers, false, now));
+    assert!(!cache.permits(key, &ScriptMethod::Post, &headers, true, now));
+    assert!(!cache.permits(credentialed, &ScriptMethod::Patch, &headers, false, now));
+    assert!(!cache.permits(PreflightKey { target: &other, ..key }, &ScriptMethod::Patch, &headers, false, now));
+    assert!(!cache.permits(PreflightKey { origin: "http://127.0.0.1:8181", ..key }, &ScriptMethod::Patch, &headers, false, now));
+    assert!(!PreflightCache::default().permits(key, &ScriptMethod::Patch, &headers, false, now));
 
     cache.remember(credentialed, &["PATCH"], &["*", "AuThorization"], age, now);
-    assert!(!cache.permits(credentialed, ScriptMethod::Patch, &headers, false, now));
-    assert!(cache.permits(credentialed, ScriptMethod::Patch, &authorization, false, now));
-    assert!(cache.permits(key, ScriptMethod::Patch, &headers, false, now + age - Duration::from_millis(1)));
-    assert!(!cache.permits(key, ScriptMethod::Patch, &headers, false, now + age));
+    assert!(!cache.permits(credentialed, &ScriptMethod::Patch, &headers, false, now));
+    assert!(cache.permits(credentialed, &ScriptMethod::Patch, &authorization, false, now));
+    assert!(cache.permits(key, &ScriptMethod::Patch, &headers, false, now + age - Duration::from_millis(1)));
+    assert!(!cache.permits(key, &ScriptMethod::Patch, &headers, false, now + age));
 
     cache.remember(key, &["PATCH"], &["X-Mixed"], age, now + age);
-    assert!(cache.permits(key, ScriptMethod::Patch, &headers, false, now + age));
+    assert!(cache.permits(key, &ScriptMethod::Patch, &headers, false, now + age));
     cache.remember(key, &["PATCH"], &["X-Mixed"], Duration::ZERO, now + age);
-    assert!(!cache.permits(key, ScriptMethod::Patch, &headers, false, now + age));
+    assert!(!cache.permits(key, &ScriptMethod::Patch, &headers, false, now + age));
 }
 
 #[test]
@@ -547,6 +547,46 @@ fn script_preflight_cache_reuses_valid_grants_and_recovers_after_refusal() {
     assert_eq!(server.count(), 6);
     assert_eq!(send(ScriptMethod::Put, "X-First", &allow).unwrap().body, b"first");
     assert_eq!(server.count(), 8);
+}
+
+#[test]
+fn script_request_extension_method_requires_an_exact_preflight_and_cache_grant() {
+    let owner = Site::new();
+    let server = Site::new();
+    let cors = format!("Access-Control-Allow-Origin: {}\r\n", owner.serialized());
+    let grants = format!("{cors}Access-Control-Allow-Methods: ProPFind\r\nAccess-Control-Max-Age: 120\r\n");
+    server.respond(Some("OPTIONS"), "/entry", 204, &grants, b"");
+    server.respond(Some("ProPFind"), "/entry", 200, &cors, b"accepted");
+    let trust = trust::Store::unconfigured();
+    let cancel = AtomicBool::new(false);
+    let cache = PreflightCache::default();
+    let trace = network_trace::Trace::default();
+    let pool = Pool::new(&cancel, &trust)
+        .with_script_preflight_cache(&cache)
+        .with_network_trace(trace.clone());
+    let target = server.url("/entry");
+    let policies = policy(&owner.origin, "connect-src *");
+    let send = |method| {
+        pool.fetch_script_request(
+            &target, &req(ScriptMethod::from_fetch(method), &[], b"payload"), 1024, &owner.origin,
+            ScriptCredentials::Omit, &policies, &allow,
+        )
+    };
+    assert_eq!(send("ProPFind".into()).unwrap().body, b"accepted");
+    assert_eq!(send("ProPFind".into()).unwrap().body, b"accepted");
+    assert!(send("PROPFIND".into()).unwrap_err().contains("method"));
+    assert!(send("a".repeat(MAX_LINE_BYTES + 1)).is_err());
+    let seen = server.seen.lock().unwrap();
+    assert_eq!(seen.len(), 4);
+    assert_eq!(field(&seen[0].0, "Access-Control-Request-Method"), Some("ProPFind"));
+    for (head, body) in &seen[1..3] {
+        assert!(head.starts_with("ProPFind /entry HTTP/1.1\r\n"));
+        assert_eq!(body, b"payload");
+    }
+    assert_eq!(field(&seen[3].0, "Access-Control-Request-Method"), Some("PROPFIND"));
+    let methods: Vec<_> = trace.snapshot().rows.into_iter().map(|row| row.method).collect();
+    assert!(methods.contains(&"EXTENSION"));
+    assert!(!methods.contains(&"ProPFind"));
 }
 
 #[test]
@@ -909,6 +949,9 @@ fn script_request_real_redirect_rewrites_post_body_and_keeps_other_native_method
     a.put("/jump", 303, "Location: /final\r\n", b"");
     a.put("/final", 200, "Content-Type: text/plain\r\n", b"real final");
     a.put("/put", 201, "", b"stored");
+    a.put("/replay", 307, "Location: /extension\r\n", b"");
+    a.respond(Some("ProPFind"), "/extension", 200, "", b"replayed");
+    a.put("/rewrite", 303, "Location: /final\r\n", b"");
     let cancel = AtomicBool::new(false);
     let trust = trust::Store::unconfigured();
     let pool = Pool::new(&cancel, &trust);
@@ -951,6 +994,15 @@ fn script_request_real_redirect_rewrites_post_body_and_keeps_other_native_method
         .status,
         201
     );
+    let request = req(ScriptMethod::from_fetch("ProPFind".into()),
+        &[("Content-Type", "text/plain")], b"extension data");
+    for (path, expected) in [("/replay", &b"replayed"[..]), ("/rewrite", &b"real final"[..])] {
+        let response = pool.fetch_script_request(
+            &a.url(path), &request, 4096, &a.origin, ScriptCredentials::SameOrigin, &p, &allow,
+        ).unwrap();
+        assert!(response.redirected);
+        assert_eq!(response.body, expected);
+    }
     let seen = a.seen.lock().unwrap();
     assert!(seen[0].0.starts_with("POST /jump"));
     assert_eq!(seen[0].1, b"actual body");
@@ -961,6 +1013,14 @@ fn script_request_real_redirect_rewrites_post_body_and_keeps_other_native_method
     assert_eq!(field(&seen[1].0, "X-Original"), Some("kept"));
     assert!(seen[2].0.starts_with("PUT /put"));
     assert_eq!(seen[2].1, b"{\"write\":true}");
+    assert!(seen[3].0.starts_with("ProPFind /replay"));
+    assert!(seen[4].0.starts_with("ProPFind /extension"));
+    assert_eq!(seen[4].1, b"extension data");
+    assert_eq!(field(&seen[4].0, "Content-Type"), Some("text/plain"));
+    assert!(seen[5].0.starts_with("ProPFind /rewrite"));
+    assert!(seen[6].0.starts_with("GET /final"));
+    assert!(seen[6].1.is_empty());
+    assert_eq!(field(&seen[6].0, "Content-Type"), None);
 }
 #[test]
 fn script_request_header_method_validation_and_response_wildcard_never_leak_cookie() {

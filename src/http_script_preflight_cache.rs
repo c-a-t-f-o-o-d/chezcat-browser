@@ -43,7 +43,7 @@ impl PreflightCache {
     pub(super) fn permits(
         &self,
         key: Key<'_>,
-        method: ScriptMethod,
+        method: &ScriptMethod,
         headers: &[String],
         force: bool,
         now: Instant,
@@ -135,7 +135,7 @@ fn copy_tokens(tokens: &[&str]) -> Result<Vec<String>, String> {
 }
 
 pub(super) fn method_granted(
-    method: ScriptMethod,
+    method: &ScriptMethod,
     grants: &[impl AsRef<str>],
     wildcard: bool,
 ) -> bool {
