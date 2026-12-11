@@ -640,15 +640,22 @@ impl Runtime {
         if bytes.try_reserve_exact(length).is_err() {
             return Ok(None);
         }
+        self.check_binary_storage(bytes.capacity())?;
+        bytes.resize(length, 0);
+        self.buffer_from_owned_bytes(bytes).map(Some)
+    }
+
+    // The caller has initialized the destination realm's ArrayBuffer
+    // intrinsic. The byte allocation becomes owned by the new buffer.
+    pub(super) fn buffer_from_owned_bytes(&mut self, bytes: Vec<u8>) -> Result<usize, Fault> {
         let allocated = bytes.capacity();
         self.check_binary_storage(allocated)?;
-        bytes.resize(length, 0);
         let id = self.new_object(None)?;
         self.objects[id].binary = Some(Data::Buffer(Some(bytes)));
         self.objects[id].prototype = self.binary_roots.buffer.map(Ordinary::Object);
         self.retained_binary += allocated;
         self.value_bytes += allocated;
-        Ok(Some(id))
+        Ok(id)
     }
     pub(super) fn new_typed_view(
         &mut self,

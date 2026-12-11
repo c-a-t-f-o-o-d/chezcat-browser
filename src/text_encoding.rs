@@ -560,27 +560,39 @@ impl Runtime {
     }
 
     pub(super) fn decode_form_utf8(&mut self, bytes: &[u8]) -> Result<String, Fault> {
+        self.decode_admitted_utf8(bytes, true)
+    }
+
+    pub(super) fn decode_blob_utf8(&mut self, bytes: &[u8]) -> Result<String, Fault> {
+        self.decode_admitted_utf8(bytes, false)
+    }
+
+    // The caller keeps the input admitted while the decoded output grows.
+    fn decode_admitted_utf8(&mut self, bytes: &[u8], ignore_bom: bool) -> Result<String, Fault> {
+        const DECODE_CHECK_BATCH: usize = 4096;
+        self.check_execution_time()?;
         self.work(bytes.len())?;
-        let mut decoder = Decoder::new(Encoding::UTF8, false, true);
-        let room = self.limits.heap.retained_values.saturating_sub(self.value_bytes);
-        let mut next_check = 0;
+        let mut decoder = Decoder::new(Encoding::UTF8, false, ignore_bom);
+        let limit = self.limits.capacity.string_bytes;
+        let room = self.limits.heap.retained_values.saturating_sub(self.value_bytes).min(limit);
+        let mut next_check = DECODE_CHECK_BATCH;
         // The UTF-8 decoder emits scalars or replacement immediately. Its
         // small pending prefix cannot bypass this output-side checkpoint.
         self.decode_text_bytes_with(&mut decoder, bytes, false, |runtime, output, text| {
             if output.len() >= next_check {
                 runtime.check_execution_time()?;
-                next_check = output.len().saturating_add(super::form_data_api::FORM_PARSE_BATCH);
+                next_check = output.len().saturating_add(DECODE_CHECK_BATCH);
             }
             let length = output.len().checked_add(text.len())
-                .ok_or_else(|| Fault::new("Form text size overflow."))?;
-            if length > runtime.limits.capacity.string_bytes {
+                .ok_or_else(|| Fault::new("Decoded text size overflow."))?;
+            if length > limit {
                 return runtime.append_string(output, text);
             }
             runtime.fetch_body_room(length)?;
             if length > output.capacity() {
                 let capacity = output.capacity().saturating_mul(2).min(room).max(length);
                 output.try_reserve_exact(capacity - output.len())
-                    .map_err(|_| Fault::new("Could not reserve decoded form text."))?;
+                    .map_err(|_| Fault::new("Could not reserve decoded text."))?;
                 runtime.fetch_body_room(output.capacity())?;
             }
             runtime.append_string(output, text)

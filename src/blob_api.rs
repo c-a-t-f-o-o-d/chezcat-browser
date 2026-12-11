@@ -1,6 +1,7 @@
 //! Native immutable Blob bytes and metadata.
 //! https://w3c.github.io/FileAPI/#blob-section
 use super::*;
+use super::blob_stream::WholeRead;
 use super::function_reachability::Edge;
 
 #[derive(Default)]
@@ -28,6 +29,7 @@ pub(super) enum Op {
     Type,
     Slice,
     Stream,
+    Read(WholeRead),
     FileConstructor,
     Name,
     LastModified,
@@ -147,8 +149,15 @@ impl Runtime {
         self.define_native_attribute(prototype, "type", Builtin::Blob(Op::Type), None)?;
         let slice = self.native_function(Builtin::Blob(Op::Slice), "slice")?;
         self.store_property(prototype, "slice".into(), slice, Some((true, true, true)))?;
-        let stream = self.native_function(Builtin::Blob(Op::Stream), "stream")?;
-        self.store_property(prototype, "stream".into(), stream, Some((true, true, true)))?;
+        for (name, operation) in [
+            ("stream", Op::Stream),
+            ("text", Op::Read(WholeRead::Text)),
+            ("arrayBuffer", Op::Read(WholeRead::ArrayBuffer)),
+            ("bytes", Op::Read(WholeRead::Bytes)),
+        ] {
+            let method = self.native_function(Builtin::Blob(operation), name)?;
+            self.store_property(prototype, name.into(), method, Some((true, true, true)))?;
+        }
         self.store_symbol_property(
             prototype,
             self.symbol_to_string_tag.unwrap(),
@@ -557,11 +566,17 @@ impl Runtime {
         if matches!(op, Op::Constructor | Op::FileConstructor) {
             return Err(Fault::exception("TypeError", format!("{} constructor requires new.", op.interface())));
         }
-        let Value::Object(id) = this else {
-            return Err(Fault::exception("TypeError", "Blob method has an incompatible receiver."));
+        let incompatible = || Fault::exception("TypeError", "Blob method has an incompatible receiver.");
+        let receiver = (|| {
+            let Value::Object(id) = this else { return Err(incompatible()); };
+            let data = self.object(id)?.blob.as_deref().ok_or_else(incompatible)?;
+            Ok((id, data))
+        })();
+        let (id, data) = match receiver {
+            Ok(receiver) => receiver,
+            Err(error) if matches!(op, Op::Read(_)) => return self.rejected_native_operation(error),
+            Err(error) => return Err(error),
         };
-        let data = self.object(id)?.blob.as_deref()
-            .ok_or_else(|| Fault::exception("TypeError", "Blob method has an incompatible receiver."))?;
         if matches!(op, Op::Name | Op::LastModified) && data.file.is_none() {
             return Err(Fault::exception("TypeError", "File getter has an incompatible receiver."));
         }
@@ -571,6 +586,7 @@ impl Runtime {
             Op::Name => self.blob_metadata_string(id, |data| &data.file.as_ref().unwrap().name),
             Op::LastModified => Ok(Value::Number(data.file.as_ref().unwrap().last_modified as f64)),
             Op::Stream => self.new_blob_stream(id),
+            Op::Read(output) => self.queue_whole_blob_read(id, output),
             Op::Slice => {
                 let start = self.blob_bound(args.first(), host)?;
                 let end = self.blob_bound(args.get(1), host)?;
