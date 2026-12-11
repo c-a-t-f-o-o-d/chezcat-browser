@@ -384,7 +384,14 @@ impl Runtime {
                         binary = Some(bytes);
                     }
                 }
-                if binary.is_none() && !matches!(value, Value::Null | Value::Undefined) {
+                // Preserve the native value for the request adapter's existing
+                // unsupported-body check and its GET/HEAD body handling.
+                let form_data = if let Value::Object(id) = value {
+                    self.object(id)?.form_data.as_deref().is_some_and(super::form_data_api::Data::is_entry_list)
+                } else {
+                    false
+                };
+                if binary.is_none() && !form_data && !matches!(value, Value::Null | Value::Undefined) {
                     if let Value::Host(handle) = value {
                         if host.tree_walker_node_type(handle) == Some(9) {
                             let error = Error::Exception(

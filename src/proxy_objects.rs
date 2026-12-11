@@ -31,6 +31,7 @@ impl Runtime {
             || object.headers.is_some()
             || object.response.is_some()
             || object.blob.is_some()
+            || object.form_data.is_some()
             || object.request.is_some()
             || object.fetch_body_stream.is_some()
             || object.rect.is_some()

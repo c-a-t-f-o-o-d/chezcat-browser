@@ -11,6 +11,7 @@ pub(super) const BINARY_GLOBALS: &[&str] = &["ArrayBuffer", "DataView", "Int8Arr
 pub(super) const RESPONSE_GLOBALS: &[&str] = &["Response"];
 pub(super) const BLOB_GLOBALS: &[&str] = &["Blob"];
 pub(super) const FILE_GLOBALS: &[&str] = &["File"];
+pub(super) const FORM_DATA_GLOBALS: &[&str] = &["FormData"];
 pub(super) const REQUEST_GLOBALS: &[&str] = &["Request", "fetch"];
 pub(super) const HEADERS_GLOBALS: &[&str] = &["Headers"];
 pub(super) const URL_GLOBALS: &[&str] = &["URL", "URLSearchParams"];
@@ -22,6 +23,7 @@ pub(super) const IMAGE_DATA_GLOBALS: &[&str] = &["ImageData"];
 const REQUEST: u16 = 256;
 const BLOB: u16 = 512;
 const FILE: u16 = 1024;
+const FORM_DATA: u16 = 2048;
 const RESPONSE: u16 = 128;
 const HEADERS: u16 = 64;
 const BINARY: u16 = 1;
@@ -30,10 +32,10 @@ const TEXT: u16 = 4;
 const RECT: u16 = 8;
 const DOM_EXCEPTION: u16 = 16;
 const IMAGE_DATA: u16 = 32;
-pub(super) const ALL_DEFERRED: u16 = BINARY | URL | TEXT | RECT | DOM_EXCEPTION | IMAGE_DATA | HEADERS | RESPONSE | REQUEST | BLOB | FILE;
+pub(super) const ALL_DEFERRED: u16 = BINARY | URL | TEXT | RECT | DOM_EXCEPTION | IMAGE_DATA | HEADERS | RESPONSE | REQUEST | BLOB | FILE | FORM_DATA;
 
 pub(super) const fn startup_deferred_families(defer_core: bool) -> u16 {
-    if defer_core { ALL_DEFERRED } else { RECT | DOM_EXCEPTION | IMAGE_DATA | HEADERS | RESPONSE | REQUEST | BLOB | FILE }
+    if defer_core { ALL_DEFERRED } else { RECT | DOM_EXCEPTION | IMAGE_DATA | HEADERS | RESPONSE | REQUEST | BLOB | FILE | FORM_DATA }
 }
 
 macro_rules! roots {
@@ -68,6 +70,7 @@ roots! {
     headers_roots: headers_api::Roots,
     response_roots: response_api::Roots,
     blob_roots: blob_api::Roots,
+    form_data_roots: form_data_api::Roots,
     request_roots: request_api::Roots,
     fetch_body_stream_roots: fetch_body_stream::Roots,
     rect_roots: rect_api::Roots,
@@ -162,6 +165,7 @@ impl Runtime {
                 roots.headers_roots.reachability_edges(add);
                 roots.response_roots.reachability_edges(add);
                 roots.blob_roots.reachability_edges(add);
+                roots.form_data_roots.reachability_edges(add);
                 roots.request_roots.reachability_edges(add);
                 roots.fetch_body_stream_roots.reachability_edges(add);
                 roots.rect_roots.reachability_edges(add);
@@ -203,6 +207,7 @@ impl Runtime {
             else if RESPONSE_GLOBALS.contains(&name) { (RESPONSE, RESPONSE_GLOBALS) }
             else if BLOB_GLOBALS.contains(&name) { (BLOB, BLOB_GLOBALS) }
             else if FILE_GLOBALS.contains(&name) { (FILE, FILE_GLOBALS) }
+            else if FORM_DATA_GLOBALS.contains(&name) { (FORM_DATA, FORM_DATA_GLOBALS) }
             else if HEADERS_GLOBALS.contains(&name) { (HEADERS, HEADERS_GLOBALS) }
             else if URL_GLOBALS.contains(&name) { (URL, URL_GLOBALS) }
             else if TEXT_GLOBALS.contains(&name) { (TEXT, TEXT_GLOBALS) }
@@ -224,6 +229,7 @@ impl Runtime {
                 RESPONSE => self.initialize_response_api()?,
                 BLOB => self.initialize_blob_api()?,
                 FILE => { self.ensure_global_intrinsics("Blob")?; self.initialize_file_api()?; }
+                FORM_DATA => self.initialize_form_data_api()?,
                 REQUEST => self.initialize_request_api()?,
                 TEXT => { self.ensure_global_intrinsics("Uint8Array")?; self.initialize_text_encoding()?; }
                 RECT => self.initialize_rect_api()?,

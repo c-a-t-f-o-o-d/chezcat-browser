@@ -556,6 +556,8 @@ mod response_api;
 mod fetch_body;
 #[path = "blob_api.rs"]
 mod blob_api;
+#[path = "form_data_api.rs"]
+mod form_data_api;
 #[path = "fetch_body_stream.rs"]
 mod fetch_body_stream;
 #[path = "fetch_network.rs"]
@@ -5045,6 +5047,7 @@ enum Builtin {
     Headers(headers_api::Op),
     Response(response_api::Op),
     Blob(blob_api::Op),
+    FormData(form_data_api::Op),
     Request(request_api::Op),
     FetchBodyStream(fetch_body_stream::Op),
     Rect(rect_api::Op),
@@ -5174,6 +5177,7 @@ struct Object {
     headers: Option<headers_api::Data>,
     response: Option<Box<response_api::Data>>,
     blob: Option<Box<blob_api::Data>>,
+    form_data: Option<Box<form_data_api::Data>>,
     request: Option<Box<request_api::Data>>,
     fetch_body_stream: Option<Box<fetch_body_stream::Data>>,
     rect: Option<rect_api::Data>,
@@ -5362,6 +5366,7 @@ pub struct Runtime {
     headers_roots: headers_api::Roots,
     response_roots: response_api::Roots,
     blob_roots: blob_api::Roots,
+    form_data_roots: form_data_api::Roots,
     request_roots: request_api::Roots,
     fetch_body_stream_roots: fetch_body_stream::Roots,
     body_blob_tasks: fetch_body::BlobTasks,
@@ -5543,6 +5548,7 @@ impl Runtime {
             headers_roots: headers_api::Roots::default(),
             response_roots: response_api::Roots::default(),
             blob_roots: blob_api::Roots::default(),
+            form_data_roots: form_data_api::Roots::default(),
             request_roots: request_api::Roots::default(),
             fetch_body_stream_roots: fetch_body_stream::Roots::default(),
             body_blob_tasks: fetch_body::BlobTasks::default(),
@@ -5700,6 +5706,7 @@ impl Runtime {
         self.reserve_deferred_global_orders(intrinsic_realms::REQUEST_GLOBALS)?;
         self.reserve_deferred_global_orders(intrinsic_realms::BLOB_GLOBALS)?;
         self.reserve_deferred_global_orders(intrinsic_realms::FILE_GLOBALS)?;
+        self.reserve_deferred_global_orders(intrinsic_realms::FORM_DATA_GLOBALS)?;
         for (name, value) in [
             ("undefined", Value::Undefined),
             ("NaN", Value::Number(f64::NAN)),
@@ -8053,6 +8060,7 @@ impl Runtime {
             request: None,
             fetch_body_stream: None,
             blob: None,
+            form_data: None,
             rect: None,
             dom_exception: None,
             primitive: None,
@@ -10465,6 +10473,9 @@ impl Runtime {
             Some(Function::Native(Builtin::Blob(op @ (blob_api::Op::Constructor | blob_api::Op::FileConstructor)))) => {
                 self.blob_construct(*op, args, new_target, host)
             }
+            Some(Function::Native(Builtin::FormData(form_data_api::Op::Constructor))) => {
+                self.form_data_construct(args, new_target, host)
+            }
             Some(Function::Native(Builtin::Headers(headers_api::Op::Constructor))) => {
                 self.headers_construct(args, host)
             }
@@ -12202,6 +12213,9 @@ impl Runtime {
             Some(Function::Native(Builtin::Blob(operation))) => {
                 return self.blob_builtin(*operation, args, this, host);
             }
+            Some(Function::Native(Builtin::FormData(operation))) => {
+                return self.form_data_builtin(*operation, args, this, host);
+            }
             Some(Function::Native(Builtin::Headers(operation))) => {
                 return self.headers_builtin(*operation, args, this, host);
             }
@@ -12819,6 +12833,7 @@ impl Runtime {
             | Builtin::Headers(_)
             | Builtin::Response(_)
             | Builtin::Blob(_)
+            | Builtin::FormData(_)
             | Builtin::Request(_)
             | Builtin::FetchBodyStream(_)
             | Builtin::Rect(_)
