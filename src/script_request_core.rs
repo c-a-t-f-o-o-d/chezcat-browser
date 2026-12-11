@@ -29,6 +29,7 @@ pub(crate) struct FetchStart {
     pub outgoing: http::ScriptRequest,
     pub credentials: http::ScriptCredentials,
     pub redirect: http::ScriptRedirect,
+    pub origin_header: http::ScriptOriginHeader,
 }
 
 pub(crate) struct Request {
@@ -39,6 +40,7 @@ pub(crate) struct Request {
     pub outgoing: http::ScriptRequest,
     pub credentials: http::ScriptCredentials,
     pub redirect: http::ScriptRedirect,
+    pub origin_header: http::ScriptOriginHeader,
     pub target_scope: TargetScope,
     pub policy: crate::csp::PolicySet,
     pub cancel: Arc<AtomicBool>,
@@ -87,6 +89,7 @@ impl Request {
             outgoing,
             credentials,
             redirect: http::ScriptRedirect::Follow,
+            origin_header: http::ScriptOriginHeader::Owner,
             target_scope: TargetScope::Cors,
             policy,
             cancel: Arc::new(AtomicBool::new(false)),
@@ -524,6 +527,7 @@ impl Worker {
                         &filter,
                         request.force_preflight,
                         request.redirect,
+                        request.origin_header,
                         Some(&mut observe),
                         request.observe_upload.then_some(&mut body_sent as &mut dyn FnMut()),
                     )

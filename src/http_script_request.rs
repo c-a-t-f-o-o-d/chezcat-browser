@@ -21,6 +21,12 @@ pub(crate) enum ScriptRedirect {
     Manual,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ScriptOriginHeader {
+    Owner,
+    Null,
+}
+
 // The HTTP parser accepts only status codes 100 through 599. This status
 // denotes a filtered manual redirect before it crosses into the document.
 pub(crate) const OPAQUE_REDIRECT_STATUS: u16 = 0;
@@ -408,6 +414,7 @@ impl<'a> Pool<'a> {
         let options = Request::Script {
             request: ScriptRequest { method: ScriptMethod::Options, headers: Vec::new(), body: Vec::new() },
             origin: copy_url(origin)?,
+            origin_header: ScriptOriginHeader::Owner,
         };
         let mut wire = request(target, &options, FetchMode::Normal)?;
         append_request_field(&mut wire, "Connection", "close")?;
@@ -468,7 +475,8 @@ impl<'a> Pool<'a> {
         guard: &ResourceFilter<'_>,
     ) -> Result<Response, String> {
         self.fetch_script_request_observed(
-            url, request, limit, origin, credentials, policy, guard, false, ScriptRedirect::Follow, None, None,
+            url, request, limit, origin, credentials, policy, guard, false,
+            ScriptRedirect::Follow, ScriptOriginHeader::Owner, None, None,
         )
     }
 
@@ -483,6 +491,7 @@ impl<'a> Pool<'a> {
         guard: &ResourceFilter<'_>,
         force_preflight: bool,
         redirect: ScriptRedirect,
+        origin_header: ScriptOriginHeader,
         mut on_response: Option<&mut dyn FnMut(ResponseUpdate<'_>)>,
         body_sent: Option<&mut dyn FnMut()>,
     ) -> Result<Response, String> {
@@ -498,6 +507,9 @@ impl<'a> Pool<'a> {
                 root: None,
             })?;
             if !origin.same_origin(target) {
+                if origin_header == ScriptOriginHeader::Null {
+                    return Err("This script Origin policy requires a same-origin target.".into());
+                }
                 crossed.store(true, Ordering::Release);
             }
             Ok(())
@@ -505,6 +517,7 @@ impl<'a> Pool<'a> {
         let outgoing = Request::Script {
             request: request.try_copy()?,
             origin: copy_url(origin)?,
+            origin_header,
         };
         let config = media_cors::Config {
             origin,

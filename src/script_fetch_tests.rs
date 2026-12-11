@@ -108,9 +108,9 @@ fn window_fetch_preserves_redirect_mode_with_native_admission_guards() {
 }
 
 #[test]
-fn window_fetch_refuses_inherited_post_in_unadmitted_mode_without_disturbing_its_body() {
+fn window_fetch_refuses_inherited_post_with_unknown_origin_policy_without_disturbing_its_body() {
     let (mut page, mut doc, mut forms) = fixture(r#"
-        var original = new Request('/preserved', {method:'POST',body:'kept',mode:'same-origin',referrerPolicy:'no-referrer'});
+        var original = new Request('/preserved', {method:'POST',body:'kept',mode:'same-origin',referrer:''});
         var before = original.body;
         var refused = false, consumed = false;
         fetch(original).catch(function(error){refused = error instanceof TypeError;});
@@ -119,6 +119,39 @@ fn window_fetch_refuses_inherited_post_in_unadmitted_mode_without_disturbing_its
     "#);
     assert_eq!(page.native_request_pending_count(), 0);
     inspect(&mut page, &mut doc, &mut forms, "if(!refused || !consumed) throw 'source unavailable';");
+}
+
+#[test]
+fn window_fetch_selects_native_origin_from_mode_and_keeps_authority() {
+    use crate::http::ScriptOriginHeader;
+
+    let (mut page, mut doc, mut forms) = fixture(r#"
+        var rejected = 0;
+        function reject(error){if(error instanceof TypeError) rejected++;}
+        var basic={method:'POST',body:'bytes',referrerPolicy:'no-referrer',credentials:'omit',
+            headers:{'Origin':'http://spoof.test','X-Private':'kept in request guard'}};
+        fetch('/own',{ ...basic, mode:'same-origin' });
+        fetch('/limited',{ ...basic, mode:'no-cors' });
+        fetch('/cors',{ ...basic, mode:'cors' });
+        fetch('/basic', {mode:'no-cors',referrer:''});
+        fetch('http://other.test/invalid',{ ...basic, mode:'no-cors' }).catch(reject);
+        fetch('/put',{ ...basic, mode:'no-cors', method:'PUT' }).catch(reject);
+    "#);
+    for (path, origin, author_header) in [
+        ("/own", ScriptOriginHeader::Null, true),
+        ("/limited", ScriptOriginHeader::Null, false),
+        ("/cors", ScriptOriginHeader::Owner, true),
+        ("/basic", ScriptOriginHeader::Owner, false),
+    ] {
+        let request = page.take_native_request().unwrap();
+        assert_eq!(request.target.path, path);
+        assert_eq!(request.origin_header, origin);
+        assert!(request.origin.same_origin(&request.target));
+        assert_eq!(request.outgoing.headers.iter().any(|(name, _)| name == "x-private"), author_header);
+        assert!(!request.outgoing.headers.iter().any(|(name, _)| name == "origin"));
+    }
+    assert!(page.take_native_request().is_none());
+    inspect(&mut page, &mut doc, &mut forms, "if(rejected!==2) throw 'lost policy guard';");
 }
 
 #[test]

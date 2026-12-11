@@ -136,7 +136,11 @@ default readable-stream readers. Each branch tracks its own lock and disturbance
 Reader results use the existing Promise queue, and consuming or canceling the
 last branch releases shared backing bytes. Main-window Fetch supports same-origin
 HTTP(S) GET and HEAD with explicit referrer suppression. The same path accepts
-POST, PUT, PATCH, DELETE and OPTIONS in Fetch's cors mode. Supported strings,
+POST, PUT, PATCH, DELETE and OPTIONS in Fetch's cors and same-origin modes.
+The no-cors mode accepts GET, HEAD and POST through its restricted request
+header guard. With an explicit no-referrer policy, non-GET and non-HEAD
+requests outside cors mode send the protected value null for Origin while
+retaining the real document origin for authorization. Supported strings,
 URLSearchParams and binary views become bounded upload snapshots. On successful
 snapshot admission, an inherited Request body becomes disturbed and its finite
 source pipe reaches EOF. A clone retains its own body. This snapshot path leaves

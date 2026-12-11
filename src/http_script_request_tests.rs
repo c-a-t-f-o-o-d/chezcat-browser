@@ -275,8 +275,8 @@ fn script_response_observer_only_receives_admitted_cross_origin_headers_and_byte
         };
         let result = pool.fetch_script_request_observed(
             &target.url(path), &req(ScriptMethod::Get, &[], b""), 4096,
-            &source.origin, ScriptCredentials::Omit, &policies, &allow, false, ScriptRedirect::Follow,
-            Some(&mut observe), None,
+            &source.origin, ScriptCredentials::Omit, &policies, &allow, false,
+            ScriptRedirect::Follow, ScriptOriginHeader::Owner, Some(&mut observe), None,
         );
         if allowed {
             assert_eq!(result.unwrap().body, b"allowed bytes");
