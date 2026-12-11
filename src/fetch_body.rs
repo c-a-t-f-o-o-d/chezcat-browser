@@ -1,6 +1,6 @@
 //! Shared buffered Body support for native Request and Response.
 use super::*;
-use super::blob_stream::{ReadAll, WholeRead};
+use super::blob_stream::{PullInto, ReadAll, WholeRead};
 use super::fetch_network::Download;
 use super::fetch_body_stream::Owner;
 use super::function_reachability::Edge;
@@ -66,7 +66,7 @@ impl QueuedRead {
 
 enum ReadSource {
     Fetch { owner: Owner, headers: usize, kind: BodyValueKind, read: BodyRead },
-    Blob { stream: usize, reader: usize },
+    Blob { stream: usize, reader: usize, into: Option<PullInto> },
     BlobValue(ReadAll),
 }
 
@@ -101,7 +101,7 @@ impl BodyReadTasks {
                     add(Edge::Object(owner.id()));
                     add(Edge::Object(*headers));
                 }
-                ReadSource::Blob { stream, reader } => {
+                ReadSource::Blob { stream, reader, .. } => {
                     add(Edge::Object(*stream));
                     add(Edge::Object(*reader));
                 }
@@ -274,7 +274,19 @@ impl Runtime {
     }
 
     pub(super) fn queue_blob_stream_read(&mut self, stream: usize, reader: usize) -> Result<Value, Fault> {
-        self.queue_body_read(self.objects[stream].realm, |_| ReadSource::Blob { stream, reader })
+        self.queue_body_read(self.objects[stream].realm, |_| ReadSource::Blob { stream, reader, into: None })
+    }
+
+    pub(super) fn queue_blob_read_into(
+        &mut self, stream: usize, reader: usize, view: binary_data::ReadIntoView, minimum: usize,
+    ) -> Result<Value, Fault> {
+        // The source is prepared only after reserving both the promise and the
+        // task. A refusal before admission leaves the caller's buffer attached.
+        self.queue_body_read(self.objects[stream].realm, |runtime| ReadSource::Blob {
+            stream,
+            reader,
+            into: Some(PullInto::take(runtime, view, minimum)),
+        })
     }
 
     pub(super) fn queue_whole_blob_read(&mut self, blob: usize, output: WholeRead) -> Result<Value, Fault> {
@@ -383,7 +395,7 @@ impl Runtime {
         reader: usize,
         host: &mut dyn Host,
         first: impl FnOnce(&mut Self, &mut dyn Host) -> Result<(), Fault>,
-        mut settle: impl FnMut(&mut Self, usize, &mut dyn Host) -> Result<(), Fault>,
+        mut settle: impl FnMut(&mut Self, usize, &mut Option<PullInto>, &mut dyn Host) -> Result<(), Fault>,
     ) -> Result<(), Fault> {
         let marker = self.transient_marker();
         let (tasks, bytes) = match self.claim_pending_blob_reads(reader) {
@@ -395,9 +407,13 @@ impl Runtime {
             }
         };
         let mut result = first(self, host);
-        for task in tasks {
+        for mut task in tasks {
+            let ReadSource::Blob { into, .. } = &mut task.source else { unreachable!() };
             if result.is_ok() {
-                result = settle(self, task.promise, host);
+                result = settle(self, task.promise, into, host);
+            }
+            if let Some(into) = into.take() {
+                into.discard(self);
             }
             if result.is_err() {
                 self.retire_failed_fetch_promise(&task.token);
@@ -453,7 +469,12 @@ impl Runtime {
         for _ in 0..self.body_read_tasks.pending.len() {
             let entry = self.body_read_tasks.pending.pop_front().unwrap();
             match entry {
-                QueuedRead::Body(task) if task.belongs_to_blob_reader(reader) => self.retire_failed_fetch_promise(&task.token),
+                QueuedRead::Body(task) if task.belongs_to_blob_reader(reader) => {
+                    if let ReadSource::Blob { into: Some(into), .. } = task.source {
+                        into.discard(self);
+                    }
+                    self.retire_failed_fetch_promise(&task.token);
+                }
                 _ => self.body_read_tasks.pending.push_back(entry),
             }
         }
@@ -485,7 +506,9 @@ impl Runtime {
                     debug_assert!(result.is_ok());
                 }
                 ReadSource::BlobValue(read) => self.discard_whole_blob_read(read),
-                ReadSource::Blob { .. } => {}
+                ReadSource::Blob { into, .. } => {
+                    if let Some(into) = into { into.discard(self); }
+                }
             }
         }
     }
@@ -566,11 +589,13 @@ impl Runtime {
         let result = (|| {
             let (owner, headers, kind, read) = match task.source {
                 ReadSource::Fetch { owner, headers, kind, read } => (owner, headers, kind, read),
-                ReadSource::Blob { stream, reader } => {
+                ReadSource::Blob { stream, reader, mut into } => {
                     return if inactive {
+                        if let Some(into) = into { into.discard(self); }
                         Ok(())
                     } else {
-                        let result = self.complete_blob_stream_read(stream, reader, task.promise, host);
+                        let result = self.complete_blob_stream_read(stream, reader, task.promise, &mut into, host);
+                        if let Some(into) = into { into.discard(self); }
                         if result.is_err() {
                             self.retire_blob_stream_after_refusal(stream, reader);
                         }

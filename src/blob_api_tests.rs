@@ -10,6 +10,56 @@ impl Host for NoHost {
 }
 
 #[test]
+fn blob_byob_close_refusal_refunds_active_and_sibling_transfers() {
+    let mut runtime = Runtime::for_capacity_test();
+    runtime.execute(r#"
+        var reader = new Blob(['x']).stream().getReader({mode: 'byob'});
+        var published = false;
+        reader.closed.then(function() {});
+        reader.read(new Uint8Array(8)).then(function() { published = true; });
+        reader.read(new Uint8Array(16));
+    "#, &mut NoHost).unwrap();
+    let charged = runtime.retained_binary;
+    let ticket = runtime.next_fetch_body_read().unwrap();
+    let limit = runtime.limits.capacity.promises;
+    runtime.limits.capacity.promises = 0;
+    let refusal = runtime.complete_fetch_body_read(ticket, &mut NoHost).unwrap_err();
+    runtime.limits.capacity.promises = limit;
+    assert!(refusal.contains("Microtask queue limit"), "{refusal}");
+    assert_eq!(runtime.retained_binary, charged - 24);
+    assert!(runtime.next_fetch_body_read().is_none());
+    runtime.complete_fetch_body_read(ticket, &mut NoHost).unwrap();
+    assert_eq!(runtime.retained_binary, charged - 24);
+    assert_eq!(runtime.execute("published;", &mut NoHost).unwrap().to_text(), "false");
+}
+
+#[test]
+fn blob_byob_result_seen_by_then_getter_keeps_storage_on_reaction_refusal() {
+    let mut runtime = Runtime::for_capacity_test();
+    runtime.execute(r#"
+        var reader = new Blob(['x']).stream().getReader({mode: 'byob'});
+        var seen;
+        reader.read(new Uint8Array(8)).then(function() {});
+        Object.defineProperty(Object.prototype, 'then', {configurable: true, get: function() {
+            seen = this;
+        }});
+    "#, &mut NoHost).unwrap();
+    let charged = runtime.retained_binary;
+    let ticket = runtime.next_fetch_body_read().unwrap();
+    let limit = runtime.limits.capacity.promises;
+    runtime.limits.capacity.promises = 0;
+    let refusal = runtime.complete_fetch_body_read(ticket, &mut NoHost).unwrap_err();
+    runtime.limits.capacity.promises = limit;
+    assert!(refusal.contains("Microtask queue limit"), "{refusal}");
+    assert_eq!(runtime.retained_binary, charged);
+    let checked = runtime.execute(r#"
+        delete Object.prototype.then;
+        !seen.done && seen.value[0] === 120 && seen.value.buffer.byteLength === 8;
+    "#, &mut NoHost).unwrap();
+    assert_eq!(checked.to_text(), "true");
+}
+
+#[test]
 fn blob_construction_copies_view_ranges_and_normalizes_only_text_parts() {
     let mut runtime = Runtime::for_test();
     let blob = runtime.execute(r#"

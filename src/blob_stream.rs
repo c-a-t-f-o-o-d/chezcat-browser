@@ -29,6 +29,93 @@ impl ReadAll {
     pub(super) fn loaded(&self) -> usize { self.bytes.len() }
 }
 
+pub(super) struct PullInto {
+    view: binary_data::ReadIntoView,
+    minimum_bytes: usize,
+    buffer: Vec<u8>,
+}
+
+pub(super) struct PreparedPullInto {
+    value: Value,
+    backing: usize,
+}
+
+impl PreparedPullInto {
+    pub(super) fn discard(self, runtime: &mut Runtime) {
+        let buffer = runtime.take_accounted_fixed_buffer(self.backing);
+        let capacity = buffer.capacity();
+        drop(buffer);
+        runtime.release_fixed_buffer_storage(capacity);
+    }
+
+    pub(super) fn resolve(
+        self, runtime: &mut Runtime, promise: usize, host: &mut dyn super::Host,
+    ) -> Result<(), Fault> {
+        let mut observed = false;
+        let resolved = runtime.resolve_promise_observing_value(promise, self.value.clone(), host, &mut observed);
+        if !observed {
+            self.discard(runtime);
+        }
+        resolved
+    }
+}
+
+impl PullInto {
+    pub(super) fn take(runtime: &mut Runtime, view: binary_data::ReadIntoView, minimum: usize) -> Self {
+        let buffer = runtime.take_accounted_fixed_buffer(view.buffer);
+        Self { view, minimum_bytes: minimum * view.element_size(), buffer }
+    }
+
+    pub(super) fn discard(self, runtime: &mut Runtime) {
+        let capacity = self.buffer.capacity();
+        drop(self);
+        runtime.release_fixed_buffer_storage(capacity);
+    }
+
+    pub(super) fn copy_from(
+        &mut self, runtime: &mut Runtime, blob: usize, offset: usize,
+    ) -> Result<(usize, bool, Source), Fault> {
+        let available = runtime.blob_stream_length(blob) - offset;
+        let offered = self.view.byte_length.min(available);
+        let element = self.view.element_size();
+        let length = offered - offered % element;
+        let done = length < self.minimum_bytes;
+        if done && length != available {
+            return Err(Fault::exception("TypeError", "Blob byte stream ended with an incomplete view element."));
+        }
+        let start = self.view.offset;
+        for (index, chunk) in self.buffer[start..start + length].chunks_mut(BODY_COPY_BATCH_BYTES).enumerate() {
+            runtime.check_execution_time()?;
+            let (copied, _) = runtime.copy_blob_chunk(blob, offset + index * BODY_COPY_BATCH_BYTES, chunk)?;
+            debug_assert_eq!(copied, chunk.len());
+        }
+        let next = if length == available {
+            Source::Closed
+        } else {
+            Source::Open { blob, offset: offset + length }
+        };
+        Ok((length, done, next))
+    }
+
+    pub(super) fn result(self, runtime: &mut Runtime, length: usize, done: bool) -> Result<PreparedPullInto, Fault> {
+        let Self { view, buffer, .. } = self;
+        let capacity = buffer.capacity();
+        let result = runtime.ensure_global_intrinsics(view.intrinsic())
+            .and_then(|()| runtime.prepare_fetch_values(|runtime| {
+                let target = runtime.new_object(None)?;
+                runtime.install_accounted_fixed_buffer(target, buffer);
+                let view = view.create(runtime, target, length)?;
+                let result = runtime.new_body_read_result(Value::Object(view), done)?;
+                runtime.push_transient_value(&result)?;
+                Ok(PreparedPullInto { value: result, backing: target })
+            }));
+        if result.is_err() {
+            runtime.release_fixed_buffer_storage(capacity);
+        }
+        result
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum Source {
     Open { blob: usize, offset: usize },
@@ -47,15 +134,19 @@ impl Source {
 }
 
 impl Runtime {
+    fn blob_stream_length(&self, blob: usize) -> usize {
+        self.objects[blob].blob.as_ref().expect("Blob read has a genuine source").bytes().len()
+    }
+
     // Copy from the shared immutable Blob cursor. File work budgets apply
     // before staging any bytes, whether the caller streams or reads them all.
     pub(super) fn copy_blob_chunk(
         &mut self,
         blob: usize,
         offset: usize,
-        chunk: &mut [u8; BODY_COPY_BATCH_BYTES],
+        chunk: &mut [u8],
     ) -> Result<(usize, bool), Fault> {
-        let size = self.objects[blob].blob.as_ref().expect("Blob read has a genuine source").bytes().len();
+        let size = self.blob_stream_length(blob);
         let end = offset.saturating_add(chunk.len()).min(size);
         let length = end - offset;
         if length != 0 {

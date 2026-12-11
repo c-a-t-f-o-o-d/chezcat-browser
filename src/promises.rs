@@ -1222,6 +1222,19 @@ impl Runtime {
         value: Value,
         host: &mut dyn Host,
     ) -> Result<(), Fault> {
+        self.resolve_promise_observing_value(promise, value, host, &mut false)
+    }
+
+    // A native producer can reclaim a fresh result only until script can see
+    // it or a promise or job takes ownership. Reaction enqueue can fail after
+    // the promise already owns the result.
+    pub(super) fn resolve_promise_observing_value(
+        &mut self,
+        promise: usize,
+        value: Value,
+        host: &mut dyn Host,
+        observed: &mut bool,
+    ) -> Result<(), Fault> {
         if matches!(value, Value::Object(id) if id == promise) {
             let reason = self.error_object(
                 "TypeError",
@@ -1235,13 +1248,15 @@ impl Runtime {
                     "Native host Promise assimilation is not enabled for this receiver.",
                 ));
             }
+            *observed = true;
             Some(self.read_reference(
                 &super::Reference::Property(value.clone(), "then".into()),
                 host,
             ))
         } else {
-            Ordinary::from_value(&value)
-                .map(|object| self.get_ordinary_property_with_host(object, "then", host))
+            Ordinary::from_value(&value).map(|object| {
+                self.get_ordinary_property_observing_receiver(object, "then", &value, host, observed)
+            })
         };
         if let Some(then) = then {
             let then = match then {
@@ -1253,16 +1268,24 @@ impl Runtime {
                 }
             };
             if matches!(then, Value::Function(_)) {
-                return self.promise_enqueue(Job::Thenable {
+                self.promise_enqueue(Job::Thenable {
                     promise,
                     receiver: value,
                     then,
                     source_floor: self.active_classic_source
                         .filter(|source| *source != ClassicErrorVisibility::Report),
-                });
+                })?;
+                *observed = true;
+                return Ok(());
             }
         }
-        self.promise_settle(promise, value, false)
+        let object = match &value { Value::Object(id) => Some(*id), _ => None };
+        let settled = self.promise_settle(promise, value, false);
+        *observed |= matches!(
+            &self.objects[promise].promise.as_ref().unwrap().state,
+            State::Fulfilled(Value::Object(id)) if object == Some(*id)
+        );
+        settled
     }
 
     fn promise_resolve(

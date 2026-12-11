@@ -20,6 +20,115 @@ fn inspect(page: &mut Page, doc: &mut Document, forms: &mut Forms, source: &str)
 }
 
 #[test]
+fn blob_byob_reads_transfer_full_buffers_and_preserve_view_shape_at_eof() {
+    let (mut page, mut doc, mut forms) = page_with_script(r#"
+        var stream=new Blob([new Uint8Array([1,2,3,4,5,6])]).stream(), trace=[];
+        var reader=stream.getReader({mode:'byob'}), first=new ArrayBuffer(8);
+        var bytes=new Uint8Array(first);
+        bytes[0]=77;bytes[7]=88;
+        if(!stream.locked||reader.read.length!==1||
+           Object.prototype.toString.call(reader)!=='[object ReadableStreamBYOBReader]')
+            throw 'BYOB brand or lock';
+        reader.read(new Uint16Array(first,2,2),{min:2}).then(function(result){
+            var view=result.value, copied=new Uint8Array(view.buffer);
+            if(result.done||!(view instanceof Uint16Array)||view.length!==2||view.byteOffset!==2||
+               copied[0]!==77||copied[2]!==1||copied[5]!==4||copied[7]!==88)
+                throw 'typed transfer range';
+            trace.push('typed');
+        });
+        if(!first.detached)throw 'input buffer still attached';
+        var second=new ArrayBuffer(6), third=new ArrayBuffer(2);
+        reader.read(new DataView(second,1,4),{min:3}).then(function(result){
+            if(!result.done||!(result.value instanceof DataView)||result.value.byteOffset!==1||
+               result.value.byteLength!==2||result.value.getUint8(0)!==5||result.value.getUint8(1)!==6)
+                throw 'partial aligned close';
+            trace.push('partial');
+        });
+        reader.read(new Uint8Array(third,1,1)).then(function(result){
+            if(!result.done||!(result.value instanceof Uint8Array)||result.value.byteOffset!==1||
+               result.value.byteLength!==0||result.value.buffer.byteLength!==2)
+                throw 'queued empty view';
+            trace.push('empty');
+        });
+        if(!second.detached||!third.detached)throw 'queued input buffers still attached';
+        Promise.resolve().then(function(){trace.push('microtask');});
+    "#);
+    inspect(&mut page, &mut doc, &mut forms, "if(trace.join()!=='microtask')throw trace.join();");
+    while let Some(ticket) = page.next_fetch_body_read() {
+        let result = page.complete_fetch_body_read(&mut doc, &mut forms, ticket).unwrap();
+        assert_eq!(result.errors, 0, "{}", page.report());
+    }
+    inspect(&mut page, &mut doc, &mut forms,
+        "if(trace.join()!=='microtask,typed,partial,empty')throw trace.join();");
+}
+
+#[test]
+fn blob_byob_refusal_and_release_do_not_consume_source_bytes() {
+    let (mut page, mut doc, mut forms) = page_with_script(r#"
+        var stream=new Blob(['Q']).stream(), reader=stream.getReader({mode:'byob'}), trace=[];
+        var refused=new Uint8Array(1), admitted=new Uint8Array(1), buffer=admitted.buffer;
+        reader.read(refused,{min:2}).catch(function(e){
+            if(!(e instanceof RangeError))throw e;
+            trace.push('range');
+        });
+        if(refused.buffer.detached)throw 'refusal detached';
+        reader.read(admitted).catch(function(e){
+            if(!(e instanceof TypeError))throw e;
+            trace.push('released');
+        });
+        if(!buffer.detached)throw 'admission did not detach';
+        reader.releaseLock();
+        stream.getReader().read().then(function(result){
+            if(result.done||result.value[0]!==81)throw 'released BYOB consumed bytes';
+            trace.push('replacement');
+        });
+    "#);
+    while let Some(ticket) = page.next_fetch_body_read() {
+        let result = page.complete_fetch_body_read(&mut doc, &mut forms, ticket).unwrap();
+        assert_eq!(result.errors, 0, "{}", page.report());
+    }
+    inspect(&mut page, &mut doc, &mut forms,
+        "if(trace.join()!=='range,released,replacement')throw trace.join();");
+}
+
+#[test]
+fn blob_byob_cancel_and_incomplete_element_retire_the_transferred_storage() {
+    let (mut page, mut doc, mut forms) = page_with_script(r#"
+        var trace=[], cancelled=new Blob(['keep private']).stream().getReader({mode:'byob'});
+        var pending=new Uint8Array(8), pendingBuffer=pending.buffer;
+        cancelled.read(pending).then(function(result){
+            if(!result.done||result.value!==undefined)throw 'cancel delivered a view';
+            trace.push('cancelled');
+        });
+        if(!pendingBuffer.detached)throw 'cancel input was not transferred';
+        cancelled.cancel().then(function(){trace.push('cancel returned');});
+        var short=new Blob(['x']).stream().getReader({mode:'byob'});
+        short.closed.catch(function(error){
+            if(!(error instanceof TypeError))throw error;
+            trace.push('closed error');
+        });
+        short.read(new Uint16Array(1)).catch(function(error){
+            if(!(error instanceof TypeError))throw error;
+            trace.push('element error');
+        });
+    "#);
+    let ticket = page.next_fetch_body_read().unwrap();
+    let result = page.complete_fetch_body_read(&mut doc, &mut forms, ticket).unwrap();
+    assert_eq!(result.errors, 0, "{}", page.report());
+    assert!(page.next_fetch_body_read().is_none());
+    inspect(&mut page, &mut doc, &mut forms, r#"
+        if(trace.join()!=='cancelled,cancel returned,closed error,element error')throw trace.join();
+        var remaining=new Uint8Array(1);
+        short.read(remaining).catch(function(error){
+            if(!(error instanceof TypeError))throw error;
+            trace.push('prior error');
+        });
+        if(remaining.buffer.detached)throw 'errored stream detached input';
+    "#);
+    inspect(&mut page, &mut doc, &mut forms, "if(trace[4]!=='prior error')throw trace.join();");
+}
+
+#[test]
 fn blob_stream_queues_independent_chunks_after_the_microtask_checkpoint() {
     let (mut page, mut doc, mut forms) = page_with_script(r#"
         var input=new Uint8Array(4097), trace=[];

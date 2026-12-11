@@ -76,6 +76,35 @@ pub(super) struct View {
     pub(super) offset: usize,
     pub(super) length: usize,
 }
+
+/// A genuine fixed ArrayBuffer view, captured without touching author
+/// properties. BYOB reads transfer the buffer and reconstruct this shape
+/// with the receiving realm's intrinsic view prototype.
+#[derive(Clone, Copy)]
+pub(super) struct ReadIntoView {
+    pub buffer: usize,
+    pub offset: usize,
+    pub byte_length: usize,
+    kind: Option<Kind>,
+}
+
+impl ReadIntoView {
+    pub fn element_size(self) -> usize {
+        self.kind.map_or(1, Kind::size)
+    }
+
+    pub fn intrinsic(self) -> &'static str {
+        self.kind.map_or("DataView", Kind::name)
+    }
+
+    pub fn create(self, runtime: &mut Runtime, buffer: usize, bytes: usize) -> Result<usize, Fault> {
+        match self.kind {
+            Some(kind) => runtime.new_typed_view(kind, buffer, self.offset, bytes / kind.size()),
+            None => runtime.new_data_view(buffer, self.offset, bytes),
+        }
+    }
+}
+
 pub(super) enum Data {
     Buffer(Option<Vec<u8>>),
     Typed(TypedView),
@@ -551,6 +580,38 @@ impl Runtime {
         };
         // The Web IDL byte-copy operation returns an empty sequence for detached storage.
         Ok(if self.buffer_is_detached(buffer) { (buffer, 0, 0) } else { (buffer, offset, length) })
+    }
+
+    pub(super) fn read_into_view(&self, input: &Value) -> Result<ReadIntoView, Fault> {
+        let wrong_view = || Fault::exception("TypeError", "A genuine ArrayBuffer view is required.");
+        let Value::Object(id) = input else { return Err(wrong_view()); };
+        let view = match self.object(*id)?.binary.as_ref() {
+            Some(Data::Typed(view)) => ReadIntoView {
+                buffer: view.buffer,
+                offset: view.offset,
+                byte_length: view.length * view.kind.size(),
+                kind: Some(view.kind),
+            },
+            Some(Data::View(view)) => ReadIntoView {
+                buffer: view.buffer,
+                offset: view.offset,
+                byte_length: view.length,
+                kind: None,
+            },
+            _ => return Err(wrong_view()),
+        };
+        Ok(view)
+    }
+
+    pub(super) fn validate_read_into_view(&self, view: ReadIntoView) -> Result<(), Fault> {
+        let available = self.buffer_bytes(view.buffer)?.len();
+        if view.byte_length == 0 {
+            return Err(Fault::exception("TypeError", "BYOB read requires a nonempty view."));
+        }
+        if view.offset.checked_add(view.byte_length).is_none_or(|end| end > available) {
+            return Err(Fault::new("BYOB view escaped its fixed ArrayBuffer."));
+        }
+        Ok(())
     }
 
     pub(super) fn binary_source_bytes(&self, range: (usize, usize, usize)) -> Result<&[u8], Fault> {
