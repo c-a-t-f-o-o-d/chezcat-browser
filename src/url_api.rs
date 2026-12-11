@@ -310,10 +310,30 @@ fn hex(b: u8) -> Option<u8> {
     }
 }
 fn percent_decode(input: &str, plus: bool) -> Vec<u8> {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
+    let mut out = Vec::with_capacity(input.len());
+    let result = percent_decode_bytes(input.as_bytes(), plus, &mut out, usize::MAX, || {
+        Ok::<(), std::convert::Infallible>(())
+    });
+    match result {
+        Ok(()) => out,
+        Err(impossible) => match impossible {},
+    }
+}
+
+pub(super) fn percent_decode_bytes<E>(
+    bytes: &[u8],
+    plus: bool,
+    out: &mut Vec<u8>,
+    batch: usize,
+    mut check: impl FnMut() -> Result<(), E>,
+) -> Result<(), E> {
     let mut i = 0;
+    let mut next_check = 0;
     while i < bytes.len() {
+        if i >= next_check {
+            check()?;
+            next_check = i.saturating_add(batch);
+        }
         if bytes[i] == b'%' && i + 2 < bytes.len() {
             if let (Some(a), Some(b)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
                 out.push(a * 16 + b);
@@ -328,7 +348,7 @@ fn percent_decode(input: &str, plus: bool) -> Vec<u8> {
         });
         i += 1;
     }
-    out
+    Ok(())
 }
 fn clean(input: &str, trim: bool) -> String {
     let input = if trim {

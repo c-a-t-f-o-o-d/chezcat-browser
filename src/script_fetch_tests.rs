@@ -617,7 +617,7 @@ fn window_fetch_refused_buffered_upload_does_not_transfer_or_send() {
 }
 
 #[test]
-fn fetch_blob_task_buffered_request_and_response_follow_existing_microtasks() {
+fn fetch_body_read_buffered_request_and_response_follow_existing_microtasks() {
     let (mut page, mut doc, mut forms) = fixture(r#"
         var stages=[], bytes=new Uint8Array([255,0,1]);
         var upstream=new Request('/upload',{method:'POST',body:bytes});
@@ -650,49 +650,87 @@ fn fetch_blob_task_buffered_request_and_response_follow_existing_microtasks() {
            upstream.body.locked||!upstream.bodyUsed) throw 'read admission or proxy release';
         Promise.resolve().then(function(){stages.push('microtask');});
     "#);
-    let first = page.next_fetch_blob_task().expect("first networking task");
-    assert!(page.complete_fetch_blob_task(&mut doc, &mut forms, first + 1).is_none());
+    let first = page.next_fetch_body_read().expect("first networking task");
+    assert!(page.complete_fetch_body_read(&mut doc, &mut forms, first + 1).is_none());
     inspect(&mut page, &mut doc, &mut forms,
         "if(stages.join(',')!=='null,unusable,microtask') throw stages.join(',');");
-    assert_eq!(page.complete_fetch_blob_task(&mut doc, &mut forms, first).unwrap().errors, 0, "{}", page.report());
-    let second = page.next_fetch_blob_task().expect("second networking task");
-    assert!(page.complete_fetch_blob_task(&mut doc, &mut forms, first).is_none());
+    assert_eq!(page.complete_fetch_body_read(&mut doc, &mut forms, first).unwrap().errors, 0, "{}", page.report());
+    let second = page.next_fetch_body_read().expect("second networking task");
+    assert!(page.complete_fetch_body_read(&mut doc, &mut forms, first).is_none());
     inspect(&mut page, &mut doc, &mut forms,
         "if(stages.join(',')!=='null,unusable,microtask,request,bytes') throw stages.join(',');");
-    assert_eq!(page.complete_fetch_blob_task(&mut doc, &mut forms, second).unwrap().errors, 0, "{}", page.report());
-    assert!(page.next_fetch_blob_task().is_none());
+    assert_eq!(page.complete_fetch_body_read(&mut doc, &mut forms, second).unwrap().errors, 0, "{}", page.report());
+    assert!(page.next_fetch_body_read().is_none());
     inspect(&mut page, &mut doc, &mut forms,
         "if(stages.join(',')!=='null,unusable,microtask,request,bytes,response') throw stages.join(',');");
 }
 
 #[test]
-fn fetch_blob_task_cancelled_ticket_cannot_deliver_replacement_or_retired_body() {
+fn fetch_formdata_buffered_request_and_response_share_exact_networking_order() {
+    let (mut page, mut doc, mut forms) = fixture(r#"
+        var stages=[], mime='application/x-www-form-urlencoded';
+        var headers={'Content-Type':mime};
+        var request=new Request('/form',{method:'POST',headers:headers,
+            body:'?tag=first&x=a+b&bare&&x=b%2Bc&broken=%C3%28&=empty&bad=%zz&sep=a=b'});
+        var response=new Response(new Uint8Array([239,187,191,107,61,255]),{headers:headers});
+        var copy=response.clone();
+        request.formData().then(function(data){
+            if(!(data instanceof FormData)||Array.from(data.keys()).join(',')!=='?tag,x,bare,x,broken,,bad,sep'||
+               data.get('?tag')!=='first'||data.getAll('x').join('/')!=='a b/b+c'||
+               data.get('broken')!=='\uFFFD('||data.get('bare')!==''||data.get('')!=='empty'||
+               data.get('bad')!=='%zz'||data.get('sep')!=='a=b')throw 'byte decoding';
+            stages.push('request');
+        });
+        response.formData().then(function(data){
+            if(data.get('\uFEFFk')!=='\uFFFD'||data.has('k'))throw 'BOM or invalid UTF-8';
+            stages.push('response');
+        });
+        response.formData().catch(function(error){
+            if(!(error instanceof TypeError))throw error;
+            stages.push('used');
+        });
+        if(!request.bodyUsed||!request.body.locked||!response.bodyUsed||!response.body.locked||
+           copy.bodyUsed)throw 'body ownership';
+        Promise.resolve().then(function(){stages.push('microtask');});
+    "#);
+    inspect(&mut page, &mut doc, &mut forms, "if(stages.join(',')!=='used,microtask')throw stages.join(',');");
+    for expected in ["used,microtask,request", "used,microtask,request,response"] {
+        let ticket = page.next_fetch_body_read().unwrap();
+        assert_eq!(page.complete_fetch_body_read(&mut doc, &mut forms, ticket).unwrap().errors, 0, "{}", page.report());
+        inspect(&mut page, &mut doc, &mut forms, &format!("if(stages.join(',')!=='{expected}')throw stages.join(',');"));
+    }
+    assert!(page.next_fetch_body_read().is_none());
+}
+
+#[test]
+fn fetch_body_read_cancelled_ticket_cannot_deliver_replacement_or_retired_body() {
     let (mut page, mut doc, mut forms) = fixture(r#"
         var callbacks=0;
         function delivered(){callbacks++;}
-        new Response('cancelled').blob().then(delivered, delivered);
+        var formType={'Content-Type':'application/x-www-form-urlencoded'};
+        new Response('name=cancelled',{headers:formType}).formData().then(delivered, delivered);
     "#);
-    let cancelled = page.next_fetch_blob_task().unwrap();
+    let cancelled = page.next_fetch_body_read().unwrap();
     page.clear_host_requests();
-    assert!(page.next_fetch_blob_task().is_none());
+    assert!(page.next_fetch_body_read().is_none());
 
     inspect(&mut page, &mut doc, &mut forms,
         "new Response('survives stale ticket').blob().then(delivered, delivered);");
-    let current = page.next_fetch_blob_task().unwrap();
+    let current = page.next_fetch_body_read().unwrap();
     assert_ne!(current, cancelled);
-    assert!(page.complete_fetch_blob_task(&mut doc, &mut forms, cancelled).is_none());
-    assert_eq!(page.complete_fetch_blob_task(&mut doc, &mut forms, current).unwrap().errors, 0);
+    assert!(page.complete_fetch_body_read(&mut doc, &mut forms, cancelled).is_none());
+    assert_eq!(page.complete_fetch_body_read(&mut doc, &mut forms, current).unwrap().errors, 0);
     inspect(&mut page, &mut doc, &mut forms,
-        "if(callbacks!==1) throw callbacks; new Response('retired').blob().then(delivered, delivered);");
-    let retired = page.next_fetch_blob_task().unwrap();
+        "if(callbacks!==1) throw callbacks; new Response('name=retired',{headers:formType}).formData().then(delivered, delivered);");
+    let retired = page.next_fetch_body_read().unwrap();
     page.retire_closed_document(&mut doc, &mut forms);
-    assert!(page.next_fetch_blob_task().is_none());
-    assert!(page.complete_fetch_blob_task(&mut doc, &mut forms, retired).is_none());
+    assert!(page.next_fetch_body_read().is_none());
+    assert!(page.complete_fetch_body_read(&mut doc, &mut forms, retired).is_none());
     inspect(&mut page, &mut doc, &mut forms, "if(callbacks!==1) throw 'retired body callback';");
 }
 
 #[test]
-fn window_fetch_blob_task_post_terminal_result_and_failure_wait_for_networking() {
+fn window_fetch_body_read_post_terminal_result_and_failure_wait_for_networking() {
     let (mut page, mut doc, mut forms) = fixture(r#"
         var closed, failed, stages=[], reason={origin:'exact'};
         var controller=new AbortController();
@@ -725,10 +763,10 @@ fn window_fetch_blob_task_post_terminal_result_and_failure_wait_for_networking()
     "#);
     inspect(&mut page, &mut doc, &mut forms, "if(stages.join(',')!=='microtask') throw stages.join(',');");
     for _ in 0..2 {
-        let ticket = page.next_fetch_blob_task().unwrap();
-        assert_eq!(page.complete_fetch_blob_task(&mut doc, &mut forms, ticket).unwrap().errors, 0, "{}", page.report());
+        let ticket = page.next_fetch_body_read().unwrap();
+        assert_eq!(page.complete_fetch_body_read(&mut doc, &mut forms, ticket).unwrap().errors, 0, "{}", page.report());
     }
-    assert!(page.next_fetch_blob_task().is_none());
+    assert!(page.next_fetch_body_read().is_none());
     inspect(&mut page, &mut doc, &mut forms,
         "if(stages.join(',')!=='microtask,closed,failed') throw stages.join(',');");
 }

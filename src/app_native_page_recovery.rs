@@ -92,7 +92,7 @@ impl App {
             if succeeded {
                 self.resume_native_resources(transition.source, ticket.origin);
                 if let Some(Command::DynamicScript { origin, .. } | Command::NetworkResult(origin, _) |
-                    Command::FetchBlobResult(origin, _)) = &mut self.native_page.pending_command {
+                    Command::FetchBodyReadResult(origin, _)) = &mut self.native_page.pending_command {
                     if *origin == transition.source { *origin = ticket.origin; }
                 }
             } else {

@@ -500,8 +500,8 @@ impl Runtime {
         }
         meter.charge(self.promises.reachability_cost())?;
         self.promises.reachability_edges(&mut |edge| graph.add(edge));
-        meter.charge(self.body_blob_tasks.len().saturating_mul(3))?;
-        self.body_blob_tasks.reachability_edges(&mut |edge| graph.add(edge));
+        meter.charge(self.body_read_tasks.len().saturating_mul(3))?;
+        self.body_read_tasks.reachability_edges(&mut |edge| graph.add(edge));
         meter.charge(self.mutations.reachability_cost())?;
         self.mutations.reachability_edges(&mut |edge| graph.add(edge));
         if let Some(prototype) = self.walkers.prototype {

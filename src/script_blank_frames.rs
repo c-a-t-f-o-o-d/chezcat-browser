@@ -689,33 +689,43 @@ q.then(function(blob){if(Object.getPrototypeOf(blob)!==Blob.prototype||blob.type
 
 
     #[test]
-    fn fetch_blob_task_does_not_revive_a_removed_receiver_realm() {
+    fn fetch_body_read_does_not_revive_a_removed_receiver_realm() {
         let source = format!("{CREATE}{}", r#"
-var RootPromise=Promise, ChildBlob=w.Blob, ChildPromise=w.Promise, phases=[];
+var RootPromise=Promise, ChildBlob=w.Blob, ChildFormData=w.FormData, phases=[];
+var headers={'Content-Type':'application/x-www-form-urlencoded'};
 var childResponse=new w.Response('child');
-var childRequest=new w.Request('http://child.test/item',{method:'POST',body:'child'});
+var childForm=new w.Response('name=child',{headers:headers});
+var childRequest=new w.Request('http://child.test/item',{method:'POST',body:'name=retired',headers:headers});
 var pending=Response.prototype.blob.call(childResponse);
-var pendingRequest=Request.prototype.blob.call(childRequest);
+var pendingForm=Response.prototype.formData.call(childForm);
+var pendingRequest=Request.prototype.formData.call(childRequest);
 if(Object.getPrototypeOf(pending)!==RootPromise.prototype||
+   Object.getPrototypeOf(pendingForm)!==RootPromise.prototype||
    Object.getPrototypeOf(pendingRequest)!==RootPromise.prototype) throw 'native Promise realm';
 pending.then(function(blob){
     if(Object.getPrototypeOf(blob)!==ChildBlob.prototype) throw 'receiver Blob realm';
     phases.push('live child');
+});
+pendingForm.then(function(data){
+    if(Object.getPrototypeOf(data)!==ChildFormData.prototype||data.get('name')!=='child')throw 'receiver FormData realm';
+    phases.push('child form');
 });
 pendingRequest.then(function(){phases.push('retired child');},function(){phases.push('retired failure');});
 Promise.resolve().then(function(){phases.push('microtask');});
 "#);
         let (mut doc, mut forms, mut page, outcome) = start(&source, &crate::csp::PolicySet::default());
         assert_eq!(outcome.errors, 0, "{}", page.report());
-        let first = page.next_fetch_blob_task().unwrap();
-        assert_eq!(page.complete_fetch_blob_task(&mut doc, &mut forms, first).unwrap().errors, 0, "{}", page.report());
+        let first = page.next_fetch_body_read().unwrap();
+        assert_eq!(page.complete_fetch_body_read(&mut doc, &mut forms, first).unwrap().errors, 0, "{}", page.report());
+        let form = page.next_fetch_body_read().unwrap();
+        assert_eq!(page.complete_fetch_body_read(&mut doc, &mut forms, form).unwrap().errors, 0, "{}", page.report());
         let result = page.console_eval(&mut doc, &mut forms,
-            "if(phases.join(',')!=='microtask,live child') throw phases.join(','); f.remove();");
+            "if(phases.join(',')!=='microtask,live child,child form') throw phases.join(','); f.remove();");
         assert_eq!(result.errors, 0, "{}", page.report());
-        let second = page.next_fetch_blob_task().unwrap();
-        assert_eq!(page.complete_fetch_blob_task(&mut doc, &mut forms, second).unwrap().errors, 0);
+        let second = page.next_fetch_body_read().unwrap();
+        assert_eq!(page.complete_fetch_body_read(&mut doc, &mut forms, second).unwrap().errors, 0);
         let result = page.console_eval(&mut doc, &mut forms,
-            "if(phases.join(',')!=='microtask,live child') throw phases.join(',');");
+            "if(phases.join(',')!=='microtask,live child,child form') throw phases.join(',');");
         assert_eq!(result.errors, 0, "{}", page.report());
     }
 

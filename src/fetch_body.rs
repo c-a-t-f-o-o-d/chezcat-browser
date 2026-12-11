@@ -13,7 +13,22 @@ mod mime;
 pub(super) type Backing = Rc<Vec<u8>>;
 pub(super) type ContentType = Cow<'static, str>;
 
-struct BlobTask {
+#[derive(Clone, Copy)]
+pub(super) enum BodyValueKind {
+    Blob,
+    FormData,
+}
+
+impl BodyValueKind {
+    pub(super) fn intrinsic(self) -> &'static str {
+        match self {
+            Self::Blob => "Blob",
+            Self::FormData => "FormData",
+        }
+    }
+}
+
+struct BodyReadTask {
     generation: u64,
     owner: Owner,
     headers: usize,
@@ -21,21 +36,22 @@ struct BlobTask {
     token: NativePromise,
     promise_realm: Option<usize>,
     destination: Option<u32>,
-    read: BlobRead,
+    kind: BodyValueKind,
+    read: BodyRead,
 }
 
-enum BlobRead {
+enum BodyRead {
     Buffered(Backing),
     Terminal,
 }
 
 #[derive(Default)]
-pub(super) struct BlobTasks {
+pub(super) struct BodyReadTasks {
     generation: u64,
-    pending: VecDeque<BlobTask>,
+    pending: VecDeque<BodyReadTask>,
 }
 
-impl BlobTasks {
+impl BodyReadTasks {
     pub(super) fn len(&self) -> usize {
         self.pending.len()
     }
@@ -173,34 +189,34 @@ fn body_storage(capacity: usize) -> Result<usize, Fault> {
 }
 
 impl Runtime {
-    pub(crate) fn next_fetch_blob_task(&self) -> Option<u64> {
-        self.body_blob_tasks.pending.front().map(|task| task.generation)
+    pub(crate) fn next_fetch_body_read(&self) -> Option<u64> {
+        self.body_read_tasks.pending.front().map(|task| task.generation)
     }
 
-    pub(super) fn take_buffered_blob(
-        &mut self, owner: Owner, headers: usize, host: &mut dyn Host,
+    pub(super) fn take_buffered_body_value(
+        &mut self, owner: Owner, headers: usize, kind: BodyValueKind, host: &mut dyn Host,
     ) -> Result<Value, Fault> {
         let realm = self.objects[owner.id()].realm;
-        self.with_intrinsic_realm(realm, |runtime| runtime.ensure_global_intrinsics("Blob"))?;
+        self.with_intrinsic_realm(realm, |runtime| runtime.ensure_global_intrinsics(kind.intrinsic()))?;
         if self.buffered_body(owner).is_null() {
-            return self.empty_body_blob(realm, headers, host);
+            return self.empty_body_value(realm, headers, kind, host);
         }
 
         self.prepare_buffered_proxy_finish(owner)?;
-        let promise = self.queue_fetch_blob_read(owner, headers, false)?;
+        let promise = self.queue_fetch_body_read(owner, headers, kind, false)?;
         self.finish_buffered_proxy(owner);
         Ok(promise)
     }
 
-    pub(super) fn queue_fetch_blob_read(
-        &mut self, owner: Owner, headers: usize, terminal: bool,
+    pub(super) fn queue_fetch_body_read(
+        &mut self, owner: Owner, headers: usize, kind: BodyValueKind, terminal: bool,
     ) -> Result<Value, Fault> {
         let realm = self.objects[owner.id()].realm;
-        let generation = self.body_blob_tasks.generation.checked_add(1)
-            .ok_or_else(|| Fault::new("Fetch Blob task generation exhausted."))?;
+        let generation = self.body_read_tasks.generation.checked_add(1)
+            .ok_or_else(|| Fault::new("Fetch body task generation exhausted."))?;
         let (token, promise) = self.new_unpublished_native_promise()?;
         let Value::Object(promise_id) = promise else { unreachable!() };
-        if let Err(error) = self.reserve_fetch_blob_task() {
+        if let Err(error) = self.reserve_fetch_body_read() {
             self.discard_unpublished_native_promise(&token);
             return Err(error);
         }
@@ -210,89 +226,89 @@ impl Runtime {
         let read = if terminal {
             body.live_mut().expect("terminal response has a stream").disturbed = true;
             body.internally_locked = true;
-            BlobRead::Terminal
+            BodyRead::Terminal
         } else {
-            BlobRead::Buffered(body.fully_read().expect("readable buffered body"))
+            BodyRead::Buffered(body.fully_read().expect("readable buffered body"))
         };
-        self.body_blob_tasks.generation = generation;
-        self.body_blob_tasks.pending.push_back(BlobTask {
+        self.body_read_tasks.generation = generation;
+        self.body_read_tasks.pending.push_back(BodyReadTask {
             generation, owner, headers, promise: promise_id, token,
-            promise_realm: self.active_realm, destination, read,
+            promise_realm: self.active_realm, destination, kind, read,
         });
         self.pin_exported_value(&promise);
         Ok(promise)
     }
 
-    fn reserve_fetch_blob_task(&mut self) -> Result<(), Fault> {
-        let old = self.body_blob_tasks.pending.capacity();
-        if self.body_blob_tasks.pending.len() < old {
+    fn reserve_fetch_body_read(&mut self) -> Result<(), Fault> {
+        let old = self.body_read_tasks.pending.capacity();
+        if self.body_read_tasks.pending.len() < old {
             return Ok(());
         }
         let capacity = old.checked_add(old.max(1))
-            .ok_or_else(|| Fault::new("Fetch Blob task capacity overflow."))?;
-        let slot = std::mem::size_of::<BlobTask>();
+            .ok_or_else(|| Fault::new("Fetch body task capacity overflow."))?;
+        let slot = std::mem::size_of::<BodyReadTask>();
         let bytes = capacity.checked_mul(slot)
-            .ok_or_else(|| Fault::new("Fetch Blob task storage overflow."))?;
+            .ok_or_else(|| Fault::new("Fetch body task storage overflow."))?;
         self.fetch_body_room(bytes)?;
         self.work(bytes)?;
         let mut queue = VecDeque::new();
         queue.try_reserve_exact(capacity)
-            .map_err(|_| Fault::new("Could not reserve a Fetch Blob task."))?;
+            .map_err(|_| Fault::new("Could not reserve a Fetch body task."))?;
         let actual = queue.capacity().checked_mul(slot)
-            .ok_or_else(|| Fault::new("Fetch Blob task storage overflow."))?;
+            .ok_or_else(|| Fault::new("Fetch body task storage overflow."))?;
         self.fetch_body_room(actual)?;
-        queue.append(&mut self.body_blob_tasks.pending);
-        self.body_blob_tasks.pending = queue;
+        queue.append(&mut self.body_read_tasks.pending);
+        self.body_read_tasks.pending = queue;
         self.value_bytes += actual - old * slot;
         Ok(())
     }
 
-    fn pop_fetch_blob_task(&mut self) -> Option<BlobTask> {
-        let task = self.body_blob_tasks.pending.pop_front()?;
-        if self.body_blob_tasks.pending.is_empty() {
-            self.value_bytes -= self.body_blob_tasks.pending.capacity() * std::mem::size_of::<BlobTask>();
-            self.body_blob_tasks.pending = VecDeque::new();
+    fn pop_fetch_body_read(&mut self) -> Option<BodyReadTask> {
+        let task = self.body_read_tasks.pending.pop_front()?;
+        if self.body_read_tasks.pending.is_empty() {
+            self.value_bytes -= self.body_read_tasks.pending.capacity() * std::mem::size_of::<BodyReadTask>();
+            self.body_read_tasks.pending = VecDeque::new();
         }
         Some(task)
     }
 
-    fn release_blob_read(&mut self, owner: Owner, read: BlobRead) -> Result<(), Fault> {
+    fn release_body_read(&mut self, owner: Owner, read: BodyRead) -> Result<(), Fault> {
         match read {
-            BlobRead::Buffered(backing) => self.release_body_backing(Some(backing)),
-            BlobRead::Terminal => {
-                self.finish_terminal_blob_read(owner.id());
+            BodyRead::Buffered(backing) => self.release_body_backing(Some(backing)),
+            BodyRead::Terminal => {
+                self.finish_terminal_body_read(owner.id());
                 Ok(())
             }
         }
     }
 
-    pub(crate) fn discard_fetch_blob_tasks(&mut self) {
-        while let Some(task) = self.pop_fetch_blob_task() {
-            let result = self.release_blob_read(task.owner, task.read);
+    pub(crate) fn discard_fetch_body_reads(&mut self) {
+        while let Some(task) = self.pop_fetch_body_read() {
+            let result = self.release_body_read(task.owner, task.read);
             debug_assert!(result.is_ok());
         }
     }
 
-    pub(crate) fn complete_fetch_blob_task(&mut self, generation: u64, host: &mut dyn Host) -> Result<(), String> {
-        if self.next_fetch_blob_task() != Some(generation) {
+    pub(crate) fn complete_fetch_body_read(&mut self, generation: u64, host: &mut dyn Host) -> Result<(), String> {
+        if self.next_fetch_body_read() != Some(generation) {
             return Ok(());
         }
-        let task = self.pop_fetch_blob_task().unwrap();
+        let task = self.pop_fetch_body_read().unwrap();
         let marker = self.transient_marker();
         let result = (|| {
             if task.destination.is_some_and(|window| !host.child_window_document_active(window)) {
-                return self.release_blob_read(task.owner, task.read);
+                return self.release_body_read(task.owner, task.read);
             }
             let prepare = self.push_transient_root(Edge::Object(task.promise)).and_then(|()| {
                 let realm = self.objects[task.owner.id()].realm;
                 match &task.read {
-                    BlobRead::Buffered(bytes) => self.create_rooted_body_blob(realm, bytes, task.headers),
-                    BlobRead::Terminal => self.prepare_terminal_body_blob(task.owner.id(), realm, task.headers),
+                    BodyRead::Buffered(bytes) => self.create_rooted_body_value(realm, bytes, task.headers, task.kind),
+                    BodyRead::Terminal => self.prepare_terminal_body_value(task.owner.id(), realm, task.headers, task.kind),
                 }
             });
-            self.release_blob_read(task.owner, task.read)?;
+            self.release_body_read(task.owner, task.read)?;
             self.with_intrinsic_realm(task.promise_realm, |runtime| match prepare {
-                Ok(blob) => runtime.resolve_promise(task.promise, blob, host),
+                Ok(value) => runtime.resolve_promise(task.promise, value, host),
                 Err(error) => runtime.finish_async_result(task.promise, Err(error), host),
             })
         })();
@@ -300,52 +316,79 @@ impl Runtime {
         self.finish_fetch_terminal_settlement(&task.token, result)
     }
 
-    pub(super) fn create_rooted_body_blob(&mut self, realm: Option<usize>, bytes: &[u8], headers: usize) -> Result<Value, Fault> {
+    pub(super) fn create_rooted_body_value(
+        &mut self, realm: Option<usize>, bytes: &[u8], headers: usize, kind: BodyValueKind,
+    ) -> Result<Value, Fault> {
         self.with_intrinsic_realm(realm, |runtime| runtime.prepare_fetch_values(|runtime| {
-            let blob = runtime.fetch_body_blob(bytes, headers)?;
-            runtime.push_transient_value(&blob)?;
-            Ok(blob)
+            let value = runtime.fetch_body_value(bytes, headers, kind)?;
+            runtime.push_transient_value(&value)?;
+            Ok(value)
         }))
     }
 
-    fn empty_body_blob(&mut self, realm: Option<usize>, headers: usize, host: &mut dyn Host) -> Result<Value, Fault> {
+    fn empty_body_value(
+        &mut self, realm: Option<usize>, headers: usize, kind: BodyValueKind, host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
         let (token, promise) = self.new_unpublished_native_promise()?;
         let Value::Object(promise_id) = promise else { unreachable!() };
         let marker = self.transient_marker();
         let result = self.push_transient_value(&promise)
-            .and_then(|()| self.create_rooted_body_blob(realm, &[], headers));
-        let result = match result {
-            Ok(blob) => self.resolve_promise(promise_id, blob, host).map(|()| {
-                self.pin_exported_value(&promise);
-                promise
-            }),
+            .and_then(|()| self.create_rooted_body_value(realm, &[], headers, kind));
+        let settled = match result {
+            Ok(value) => self.resolve_promise(promise_id, value, host),
             Err(error) => {
+                self.restore_transient_marker(marker);
                 self.discard_unpublished_native_promise(&token);
-                Err(error)
+                return match kind {
+                    BodyValueKind::Blob => Err(error),
+                    BodyValueKind::FormData => self.rejected_native_operation(error),
+                };
             }
         };
         self.restore_transient_marker(marker);
-        result
+        if settled.is_err() && matches!(kind, BodyValueKind::FormData) {
+            self.retire_failed_fetch_promise(&token);
+        }
+        settled.map(|()| {
+            self.pin_exported_value(&promise);
+            promise
+        })
     }
 
     // The selected guard-filtered header list is the only metadata source.
-    pub(super) fn fetch_body_blob(&mut self, input: &[u8], headers: usize) -> Result<Value, Fault> {
+    pub(super) fn fetch_body_value(
+        &mut self, input: &[u8], headers: usize, kind: BodyValueKind,
+    ) -> Result<Value, Fault> {
+        let media_type = self.fetch_body_mime(headers)?;
+        match kind {
+            BodyValueKind::Blob => {
+                let text = media_type.map(|mime| mime.serialize()).transpose().map_err(Fault::new)?
+                    .unwrap_or_default();
+                self.blob_from_native_bytes(input, text)
+            }
+            BodyValueKind::FormData => {
+                if media_type.is_some_and(|mime| mime.essence == "application/x-www-form-urlencoded") {
+                    return self.form_data_from_urlencoded(input);
+                }
+                Err(Fault::exception("TypeError", "Unsupported FormData body media type."))
+            }
+        }
+    }
+
+    fn fetch_body_mime(&mut self, headers: usize) -> Result<Option<mime::Mime>, Fault> {
         let length = self.native_content_type(headers).map_or(0, str::len);
         self.work(length)?;
-        let media_type = if let Some(value) = self.native_content_type(headers) {
+        if let Some(value) = self.native_content_type(headers) {
             // Charge the parser's temporary strings and parameter tables
             // before allocation. The output's actual capacity is checked
             // together with the immutable Blob bytes before publication.
             let parameter_slots = value.bytes().filter(|byte| *byte == b';').count();
             let scratch = length.saturating_mul(8).saturating_add(parameter_slots.saturating_mul(256));
             self.fetch_body_room(scratch)?;
-            mime::extract_content_type(value).map_err(Fault::new)?
-                .map(|media_type| media_type.serialize()).transpose().map_err(Fault::new)?
-                .unwrap_or_default()
+            mime::extract_content_type(value).map_err(Fault::new)
         } else {
-            String::new()
-        };
-        self.blob_from_native_bytes(input, media_type)
+            Ok(None)
+        }
     }
 
     // This scope stages unpublished identities without invoking author code.

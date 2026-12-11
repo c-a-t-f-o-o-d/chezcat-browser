@@ -16,7 +16,7 @@ pub(crate) struct BrowserRequests {
     pub(crate) images: Option<(std::collections::HashSet<usize>, std::collections::HashSet<usize>, std::collections::VecDeque<DynamicImage>)>,
     pub(crate) native: Option<(Arc<crate::script_request_core::Request>, Arc<AtomicUsize>, usize)>,
     pub(crate) more_native: bool,
-    pub(crate) fetch_blob_task: Option<u64>,
+    pub(crate) fetch_body_read: Option<u64>,
     pub(crate) focus: Option<usize>,
     pub(crate) validation: Option<Option<usize>>,
     pub(crate) navigation: Option<Navigation>,
@@ -146,7 +146,7 @@ impl Page {
             stylesheets: None, images: None,
             native: None,
             more_native: false,
-            fetch_blob_task: None,
+            fetch_body_read: None,
             focus: self.take_focus_request(),
             validation: self.take_validation_report(),
             navigation,
@@ -166,7 +166,7 @@ impl Page {
             requests.recollect_document_work |= !self.state.stylesheets.pending.is_empty()
                 || !self.state.stylesheets.removed.is_empty()
                 || self.state.images.has_changes()
-                || self.next_fetch_blob_task().is_some()
+                || self.next_fetch_body_read().is_some()
                 || self.native_request_pending_count() != 0;
             return requests;
         }
@@ -175,7 +175,7 @@ impl Page {
         }
         requests.stylesheets = Some((self.take_stylesheet_removals(), self.take_dynamic_stylesheets()));
         requests.images = Some(self.take_image_changes());
-        requests.fetch_blob_task = self.next_fetch_blob_task();
+        requests.fetch_body_read = self.next_fetch_body_read();
         if let Some(request) = self.take_native_request() {
             let (storage, limit) = self.native_request_storage();
             requests.native = Some((request, storage, limit));
@@ -228,7 +228,7 @@ impl Page {
     pub fn clear_host_requests(&mut self) {
         self.state.xhr.cancel();
         self.state.fetch.cancel_all();
-        self.runtime.discard_fetch_blob_tasks();
+        self.runtime.discard_fetch_body_reads();
         self.runtime.clear_rejection_notifications();
         self.clear_message_tasks();
         self.clear_history_tasks();
