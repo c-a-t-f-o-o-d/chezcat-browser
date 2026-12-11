@@ -388,6 +388,79 @@ if(child.contentWindow!==null)throw 'iframe remains connected';
     }
 
     #[test]
+    fn stream_piping_abort_uses_genuine_signal_and_drains_already_read_chunk() {
+        let (mut doc, mut forms, mut page, initial) = start(r#"
+var signal=new AbortController(), reason={}, controller, unlock, result;
+var chronology=[], cancelled, aborted;
+var source=new ReadableStream({
+    start(c){controller=c;},
+    cancel(e){chronology.push('cancel');cancelled=e;}
+}, {highWaterMark:0});
+var destination=new WritableStream({
+    write(value){chronology.push('write '+value);return new Promise(function(r){unlock=r;});},
+    abort(e){chronology.push('abort');aborted=e;}
+});
+source.pipeTo(destination,{signal:signal.signal}).catch(function(e){result=e;});
+signal.signal.addEventListener('abort',function(){chronology.push('signal');});
+"#);
+        assert_eq!(initial.errors, 0, "{}", page.report());
+        let queued = page.console_eval(&mut doc, &mut forms, "controller.enqueue(7);signal.abort(reason);");
+        assert_eq!(queued.errors, 0, "{}", page.report());
+        let pending = page.console_eval(&mut doc, &mut forms, r#"
+if(chronology.join()!=='signal,write 7'||!source.locked||!destination.locked||result!==undefined)
+    throw 'the abort dropped a previously read chunk';
+unlock();
+"#);
+        assert_eq!(pending.errors, 0, "{}", page.report());
+        let completed = page.console_eval(&mut doc, &mut forms, r#"
+if(chronology.join()!=='signal,write 7,abort,cancel'||source.locked||destination.locked||
+    result!==reason||aborted!==reason||cancelled!==reason)
+    throw 'abort ordering or exact reason';
+var pre=new AbortController(), cancelPre, abortPre, rejected;
+pre.abort(reason);
+var held=new ReadableStream({cancel(e){cancelPre=e;}},{highWaterMark:0});
+var unused=new WritableStream({abort(e){abortPre=e;},write(){throw 'read after preabort';}});
+held.pipeTo(unused,{signal:pre.signal,preventAbort:true}).catch(function(e){rejected=e;});
+"#);
+        assert_eq!(completed.errors, 0, "{}", page.report());
+        let preaborted = page.console_eval(&mut doc, &mut forms, r#"
+if(rejected!==reason||cancelPre!==reason||abortPre!==undefined||held.locked||unused.locked)
+    throw 'pre-aborted signal or preventAbort';
+document.title='stream piping abort verified';
+"#);
+        assert_eq!(preaborted.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "stream piping abort verified");
+    }
+
+    #[test]
+    fn stream_piping_retires_both_locks_when_child_sink_document_detaches() {
+        let (mut doc, mut forms, mut page, initial) = start(r#"
+var frame=document.createElement('iframe');
+frame.hidden=true;
+document.body.appendChild(frame);
+var ChildSink=frame.contentWindow.WritableStream;
+var calls=0, saved;
+var source=new ReadableStream({start(c){saved=c;}},{highWaterMark:0});
+var sink=new ChildSink({write(){calls++;}});
+source.pipeTo(sink).catch(function(){});
+if(!source.locked||!sink.locked)throw 'connection did not acquire both locks';
+"#);
+        assert_eq!(initial.errors, 0, "{}", page.report());
+        let removed = page.console_eval(&mut doc, &mut forms, "document.body.removeChild(frame);");
+        assert_eq!(removed.errors, 0, "{}", page.report());
+        let retired = page.console_eval(&mut doc, &mut forms, r#"
+if(source.locked||sink.locked)throw 'detached pipe still owns a lock';
+saved.enqueue(3);
+var reader=source.getReader();
+reader.read().then(function(step){if(step.value===3)document.title='replacement got chunk';});
+"#);
+        assert_eq!(retired.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "replacement got chunk");
+        let checked = page.console_eval(&mut doc, &mut forms, "if(calls)throw 'detached sink received new work';");
+        assert_eq!(checked.errors, 0, "{}", page.report());
+    }
+
+    #[test]
     fn script_abort_reason_and_event_admission_fail_without_committing_the_signal() {
         let (mut doc, mut forms, mut page, outcome) = start(
             r#"

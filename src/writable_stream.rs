@@ -429,6 +429,31 @@ impl Runtime {
         })
     }
 
+    pub(super) fn pipe_destination_can_drain(&self, writer: usize) -> bool {
+        let sink = self.sink(self.writer(writer).stream.unwrap());
+        sink.state == State::Writable && sink.close.is_none()
+    }
+
+    pub(super) fn pipe_destination_accepts_abort(&self, writer: usize) -> bool {
+        self.sink(self.writer(writer).stream.unwrap()).state == State::Writable
+    }
+
+    pub(super) fn pipe_destination_closed(&self, writer: usize) -> bool {
+        let sink = self.sink(self.writer(writer).stream.unwrap());
+        sink.state == State::Closed || sink.close.is_some()
+    }
+
+    pub(super) fn close_pipe_destination(&mut self, writer: usize, host: &mut dyn Host) -> Result<Value, Fault> {
+        let stream = self.writer(writer).stream.unwrap();
+        if self.pipe_destination_closed(writer) {
+            return self.new_stream_reader_promise(true).map(Value::Object);
+        }
+        if self.sink(stream).state == State::Errored {
+            return self.writable_rejected(stream);
+        }
+        self.writable_close(stream, host)
+    }
+
     pub(super) fn detach_stream_pipe_writer(&mut self, id: usize) {
         let mut writer = self.writer(id);
         let Some(stream) = writer.stream.take() else { return };

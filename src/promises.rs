@@ -591,6 +591,10 @@ impl Runtime {
         }
     }
 
+    pub(super) fn stream_promise_fulfilled(&self, promise: usize) -> bool {
+        matches!(self.objects[promise].promise.as_ref().unwrap().state, State::Fulfilled(_))
+    }
+
     pub(super) fn stream_promise_pending(&self, promise: usize) -> bool {
         matches!(self.objects[promise].promise.as_ref().unwrap().state, State::Pending)
     }
@@ -2334,6 +2338,7 @@ impl Runtime {
         self.promises.allocation_trace = AllocationTrace::default();
         let mut diagnostics = Vec::new();
         let result = (|| {
+            self.retire_inactive_stream_pipes(host)?;
             let mut executed = 0usize;
             while !self.promises.jobs.is_empty() {
                 #[cfg(test)]
