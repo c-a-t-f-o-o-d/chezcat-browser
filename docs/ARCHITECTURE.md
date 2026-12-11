@@ -111,10 +111,12 @@ The scripting Page owns one document realm. File/network work is handed to App
 through bounded requests rather than performed by page callbacks on arbitrary
 background threads. Main-document asynchronous XMLHttpRequest uses that native
 request path with cancellation, origin/CSP and credential checks. A foreign
-request with unsafe methods or headers, or an upload listener, first sends
-credential-free OPTIONS for the current destination. Its matching grants are
-required before actual request bytes are sent. Preflight grants are checked
-again as needed after redirects and are currently uncached. A single byte range
+request with unsafe methods or headers, or an upload listener, requires matching
+preflight grants before sending actual request bytes. A cache miss sends
+credential-free OPTIONS for the current destination. The native document worker
+can reuse unexpired grants for the same origin, exact URL and credential scope.
+Navigation retires those grants. Redirects still check local policy and either
+match their own grants or send a new preflight. A single byte range
 with an explicit start can use the CORS request-header safelist. Suffix,
 multiple, and malformed ranges require an explicit preflight grant. Native upload
 completion is queued when the transport finishes sending the request body.

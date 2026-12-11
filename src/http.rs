@@ -881,6 +881,7 @@ pub struct Pool<'a> {
     hop_timeout: Duration,
     overall_timeout: Duration,
     script_timeout: Option<&'a ScriptTimeout>,
+    script_preflight_cache: Option<&'a script_request::PreflightCache>,
 }
 
 type ResourceFilter<'a> = dyn Fn(&HttpUrl) -> Result<(), String> + Sync + 'a;
@@ -925,7 +926,13 @@ impl<'a> Pool<'a> {
             hop_timeout: REQUEST_TIMEOUT,
             overall_timeout: OVERALL_TIMEOUT,
             script_timeout: None,
+            script_preflight_cache: None,
         }
+    }
+
+    pub(crate) fn with_script_preflight_cache(mut self, cache: &'a script_request::PreflightCache) -> Self {
+        self.script_preflight_cache = Some(cache);
+        self
     }
 
     /// A script timeout can shorten, never relax, the transport's deadlines.

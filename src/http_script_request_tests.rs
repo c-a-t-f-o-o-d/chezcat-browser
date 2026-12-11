@@ -351,6 +351,98 @@ fn script_cors_response_grant_list_filters_live_and_final_headers() {
 }
 
 #[test]
+fn script_preflight_cache_grants_are_scoped_and_expire() {
+    let target = crate::url::parse("http://127.0.0.1:8123/write?key=one").unwrap().0;
+    let other = crate::url::parse("http://127.0.0.1:8123/write?key=two").unwrap().0;
+    let now = Instant::now();
+    let age = Duration::from_secs(5);
+    let cache = PreflightCache::default();
+    let key = PreflightKey { origin: "http://127.0.0.1:8180", target: &target, credentialed: false };
+    let credentialed = PreflightKey { credentialed: true, ..key };
+    let headers = ["x-mixed".to_owned()];
+    let authorization = ["authorization".to_owned()];
+
+    cache.remember(key, &["PATCH"], &["*"], age, now);
+    assert!(cache.permits(key, ScriptMethod::Patch, &headers, false, now));
+    assert!(!cache.permits(key, ScriptMethod::Patch, &authorization, false, now));
+    assert!(!cache.permits(key, ScriptMethod::Put, &headers, false, now));
+    assert!(!cache.permits(key, ScriptMethod::Post, &headers, true, now));
+    assert!(!cache.permits(credentialed, ScriptMethod::Patch, &headers, false, now));
+    assert!(!cache.permits(PreflightKey { target: &other, ..key }, ScriptMethod::Patch, &headers, false, now));
+    assert!(!cache.permits(PreflightKey { origin: "http://127.0.0.1:8181", ..key }, ScriptMethod::Patch, &headers, false, now));
+    assert!(!PreflightCache::default().permits(key, ScriptMethod::Patch, &headers, false, now));
+
+    cache.remember(credentialed, &["PATCH"], &["*", "AuThorization"], age, now);
+    assert!(!cache.permits(credentialed, ScriptMethod::Patch, &headers, false, now));
+    assert!(cache.permits(credentialed, ScriptMethod::Patch, &authorization, false, now));
+    assert!(cache.permits(key, ScriptMethod::Patch, &headers, false, now + age - Duration::from_millis(1)));
+    assert!(!cache.permits(key, ScriptMethod::Patch, &headers, false, now + age));
+
+    cache.remember(key, &["PATCH"], &["X-Mixed"], age, now + age);
+    assert!(cache.permits(key, ScriptMethod::Patch, &headers, false, now + age));
+    cache.remember(key, &["PATCH"], &["X-Mixed"], Duration::ZERO, now + age);
+    assert!(!cache.permits(key, ScriptMethod::Patch, &headers, false, now + age));
+}
+
+#[test]
+fn script_preflight_cache_max_age_uses_default_zero_and_ceiling() {
+    for (values, seconds) in [
+        (&[][..], 5),
+        (&["\t 0 "][..], 0),
+        (&["007"][..], 7),
+        (&["-1"][..], 5),
+        (&["0, 1"][..], 5),
+        (&["10", "10"][..], 5),
+        (&["123456789012345678901234567890"][..], 600),
+    ] {
+        let fields = values.iter().map(|value| ("Access-Control-Max-Age".to_owned(), (*value).to_owned())).collect::<Vec<_>>();
+        assert_eq!(max_age(&fields), Duration::from_secs(seconds));
+    }
+}
+
+#[test]
+fn script_preflight_cache_reuses_valid_grants_and_recovers_after_refusal() {
+    let owner = Site::new();
+    let server = Site::new();
+    let base = format!("Access-Control-Allow-Origin: {}\r\n", owner.serialized());
+    let permits = format!(
+        "{base}Access-Control-Allow-Methods: PUT, PATCH\r\nAccess-Control-Allow-Headers: X-First, X-Second\r\nAccess-Control-Max-Age: 120\r\n"
+    );
+    server.respond(Some("OPTIONS"), "/entry", 204, &permits, b"");
+    server.respond(Some("PUT"), "/entry", 200, &base, b"first");
+    server.respond(Some("PATCH"), "/entry", 200, &base, b"second");
+    let trust = trust::Store::unconfigured();
+    let cancel = AtomicBool::new(false);
+    let cache = PreflightCache::default();
+    let policies = policy(&owner.origin, "connect-src *");
+    let pool = Pool::new(&cancel, &trust).with_script_preflight_cache(&cache);
+    let target = server.url("/entry");
+
+    let send = |method, name, guard: &ResourceFilter<'_>| {
+        pool.fetch_script_request(
+            &target, &req(method, &[(name, "value")], b"body"), 1024, &owner.origin,
+            ScriptCredentials::Omit, &policies, guard,
+        )
+    };
+    assert_eq!(send(ScriptMethod::Put, "X-First", &allow).unwrap().body, b"first");
+    assert_eq!(send(ScriptMethod::Patch, "X-Second", &allow).unwrap().body, b"second");
+    assert_eq!(server.count(), 3);
+
+    let deny = |_: &HttpUrl| Err("resource policy refused".to_owned());
+    assert!(send(ScriptMethod::Patch, "X-Second", &deny).unwrap_err().contains("resource policy"));
+    assert_eq!(server.count(), 3);
+    assert_eq!(send(ScriptMethod::Put, "X-First", &allow).unwrap().body, b"first");
+    assert_eq!(server.count(), 5);
+
+    server.routes.lock().unwrap().retain(|(method, _, _)| *method != Some("PATCH"));
+    server.respond(Some("PATCH"), "/entry", 200, "", b"fixture response");
+    assert!(send(ScriptMethod::Patch, "X-Second", &allow).unwrap_err().contains("CORS"));
+    assert_eq!(server.count(), 6);
+    assert_eq!(send(ScriptMethod::Put, "X-First", &allow).unwrap().body, b"first");
+    assert_eq!(server.count(), 8);
+}
+
+#[test]
 fn script_cors_range_safelist_controls_the_wire_preflight() {
     let source = Site::new();
     let target = Site::new();

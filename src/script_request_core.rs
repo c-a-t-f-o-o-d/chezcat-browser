@@ -461,6 +461,9 @@ impl Worker {
             Condvar::new(),
         ));
         let shared = state.clone();
+        // This worker is retired with its document. A replacement worker
+        // never inherits the previous document's grants.
+        let preflight_cache = http::script_request::PreflightCache::default();
         std::thread::Builder::new()
             .name("script-requests".into())
             .spawn(move || loop {
@@ -500,6 +503,7 @@ impl Worker {
                     };
                     let pool = http::Pool::new(&request.cancel, &trust)
                         .with_script_timeout(&request.timeout)
+                        .with_script_preflight_cache(&preflight_cache)
                         .with_cookie_session(cookies.clone(), Some(request.origin.clone()))
                         .with_network_trace(job.network)
                         .with_resource_filter(&filter);
