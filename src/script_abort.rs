@@ -454,6 +454,34 @@ document.title='abort cutoff verified';
     }
 
     #[test]
+    fn stream_piping_abort_cutoff_inside_pull_preserves_only_already_read_chunks() {
+        let (mut doc, mut forms, mut page, initial) = start(r#"
+var writes=[], errors=0, reason={};
+function pipe(label, before){
+    var controller=new AbortController();
+    var source=new ReadableStream({pull(c){
+        if(before)c.enqueue(label);
+        controller.abort(reason);
+        if(!before)c.enqueue(label);
+    }},{highWaterMark:0});
+    var sink=new WritableStream({write(chunk){writes.push(chunk);}});
+    source.pipeTo(sink,{signal:controller.signal}).catch(function(e){
+        if(e===reason)errors++;
+    });
+}
+pipe('read before abort',true);
+pipe('read after abort',false);
+"#);
+        assert_eq!(initial.errors, 0, "{}", page.report());
+        let verified = page.console_eval(&mut doc, &mut forms, r#"
+if(writes.join()!=='read before abort'||errors!==2)throw writes.join()+': '+errors;
+document.title='reentrant pull abort cutoff verified';
+"#);
+        assert_eq!(verified.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "reentrant pull abort cutoff verified");
+    }
+
+    #[test]
     fn stream_piping_abort_preserves_signal_reason_when_source_errors() {
         let (mut doc, mut forms, mut page, initial) = start(r#"
 var stop=new AbortController(), reason={}, sourceError={}, rejected, duringAbort, rc;

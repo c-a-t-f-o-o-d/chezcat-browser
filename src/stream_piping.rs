@@ -58,6 +58,10 @@ pub(in super::super) struct Pipe {
 }
 
 impl Pipe {
+    pub(in super::super) fn reachability_cost(&self) -> usize {
+        5 + self.observers.len()
+    }
+
     pub(in super::super) fn reachability_edges(&self, add: &mut impl FnMut(Edge)) {
         for id in [self.output, self.reader, self.writer] {
             add(Edge::Object(id));
@@ -281,6 +285,13 @@ impl Runtime {
             self.writable_stream_builtin(WriteOp::Ready, &[], Value::Object(writer), host)?
         else { unreachable!() };
         self.observe_pipe_promise(output, ready, PipeStep::Ready)
+    }
+
+    pub(super) fn record_pipe_pending_read(&mut self, output: usize, promise: usize) -> Result<(), Fault> {
+        if let Some(index) = self.stream_pipe_index(output)? {
+            self.promises.pipes[index].read = Some(promise);
+        }
+        Ok(())
     }
 
     fn read_stream_pipe_chunk(&mut self, output: usize, host: &mut dyn Host) -> Result<(), Fault> {
@@ -561,6 +572,7 @@ impl Runtime {
     ) -> Result<(), Fault> {
         let Some(index) = self.active_pipe_index(output, host)? else { return Ok(()) };
         if let Some(promise) = promise {
+            self.work(self.promises.pipes[index].observers.len())?;
             let observers = &mut self.promises.pipes[index].observers;
             if let Some(position) = observers.iter().position(|&id| id == promise) {
                 observers.swap_remove(position);

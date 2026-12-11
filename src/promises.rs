@@ -336,7 +336,8 @@ impl Arena {
             _ => 5,
         }).sum();
         2 + self.pairs.len() + self.capabilities.len() * 2 + self.groups.len() * 4 + jobs
-            + self.pending_rejections.len() + self.rejection_notifications.len() + self.pipes.len() * 4
+            + self.pending_rejections.len() + self.rejection_notifications.len()
+            + self.pipes.iter().map(|pipe| pipe.reachability_cost()).sum::<usize>()
     }
 
     pub(super) fn reachability_is_inactive(&self) -> bool {
