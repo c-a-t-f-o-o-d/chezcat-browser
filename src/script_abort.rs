@@ -461,6 +461,32 @@ reader.read().then(function(step){if(step.value===3)document.title='replacement 
     }
 
     #[test]
+    fn stream_piping_rechecks_child_owner_after_sink_size_callback() {
+        let (mut doc, mut forms, mut page, initial) = start(r#"
+var frame=document.createElement('iframe');
+frame.hidden=true;
+document.body.appendChild(frame);
+var ChildSink=frame.contentWindow.WritableStream;
+var sizes=0, writes=0, saved;
+var source=new ReadableStream({start(c){saved=c;}},{highWaterMark:0});
+var sink=new ChildSink({write(){writes++;}},{size(){
+    sizes++;
+    document.body.removeChild(frame);
+    return 1;
+}});
+source.pipeTo(sink).catch(function(){});
+saved.enqueue(3);
+"#);
+        assert_eq!(initial.errors, 0, "{}", page.report());
+        let retired = page.console_eval(&mut doc, &mut forms, r#"
+if(sizes!==1||writes||source.locked||sink.locked)throw 'stale sink write or retained endpoint';
+document.title='reentrant sink detach verified';
+"#);
+        assert_eq!(retired.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "reentrant sink detach verified");
+    }
+
+    #[test]
     fn script_abort_reason_and_event_admission_fail_without_committing_the_signal() {
         let (mut doc, mut forms, mut page, outcome) = start(
             r#"

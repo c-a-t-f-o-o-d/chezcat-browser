@@ -591,6 +591,10 @@ impl Runtime {
         }
     }
 
+    pub(super) fn stream_promise_rejected(&self, promise: usize) -> bool {
+        matches!(self.objects[promise].promise.as_ref().unwrap().state, State::Rejected(_))
+    }
+
     pub(super) fn stream_promise_fulfilled(&self, promise: usize) -> bool {
         matches!(self.objects[promise].promise.as_ref().unwrap().state, State::Fulfilled(_))
     }

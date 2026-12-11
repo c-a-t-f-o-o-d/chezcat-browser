@@ -149,7 +149,6 @@ impl Runtime {
         let mut result=Ok(());
         for (index,step) in steps.iter().enumerate(){
             let settled = (|| {
-                self.notify_stream_pipes_aborted(step.signal, host)?;
                 while let Some(target) = host.take_aborted_fetch(step.signal) {
                     let settlement = host.call(step.signal, REASON, &[]).map_err(Fault::new)
                         .and_then(|reason| match &target {
@@ -183,6 +182,11 @@ impl Runtime {
                 }
                 result=Err(error);break;
             }
+        }
+        // Complete existing Fetch settlements and event delivery before attempting
+        // pipe job admission. Both run before the next Promise checkpoint.
+        if result.is_ok() {
+            result = steps.iter().try_for_each(|step| self.notify_stream_pipes_aborted(step.signal, host));
         }
         host.finish_abort_dispatches(steps);result
     }

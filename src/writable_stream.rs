@@ -590,8 +590,21 @@ impl Runtime {
         })
     }
 
+    pub(super) fn stream_pipe_write(
+        &mut self, pipe: usize, writer: usize, chunk: &Value, host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
+        let stream = self.writer(writer).stream.unwrap();
+        self.write_writable_stream(writer, stream, chunk, Some(pipe), host)
+    }
+
     fn writable_write(
         &mut self, writer: usize, stream: usize, chunk: &Value, host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
+        self.write_writable_stream(writer, stream, chunk, None, host)
+    }
+
+    fn write_writable_stream(
+        &mut self, writer: usize, stream: usize, chunk: &Value, pipe: Option<usize>, host: &mut dyn Host,
     ) -> Result<Value, Fault> {
         let size_callback = self.sink(stream).algorithms.as_ref().and_then(|sink| sink.size);
         let size = if let Some(callback) = size_callback {
@@ -602,6 +615,11 @@ impl Runtime {
         } else {
             Ok(1.0)
         };
+        if let Some(pipe) = pipe {
+            if !self.validate_stream_pipe_work(pipe, host)? {
+                return Ok(Value::Undefined);
+            }
+        }
         let size = match size {
             Ok(size) => size,
             Err(fault) => {
@@ -651,7 +669,20 @@ impl Runtime {
         self.writable_operation_result(stream, request, outcome)
     }
 
+    pub(super) fn stream_pipe_abort(
+        &mut self, pipe: usize, writer: usize, value: &Value, host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
+        let stream = self.writer(writer).stream.unwrap();
+        self.abort_writable_stream(stream, value, Some(pipe), host)
+    }
+
     fn writable_abort(&mut self, stream: usize, value: &Value, host: &mut dyn Host) -> Result<Value, Fault> {
+        self.abort_writable_stream(stream, value, None, host)
+    }
+
+    fn abort_writable_stream(
+        &mut self, stream: usize, value: &Value, pipe: Option<usize>, host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
         let sink = self.sink(stream);
         if matches!(sink.state, State::Closed | State::Errored) {
             return self.new_stream_reader_promise(true).map(Value::Object);
@@ -661,6 +692,11 @@ impl Runtime {
         if let Some((controller, _)) = controller.abort {
             self.abort_native_operation(controller, abort_interface::ABORT, std::slice::from_ref(value), host)
                 .expect("abort is a native dispatch operation")?;
+            if let Some(pipe) = pipe {
+                if !self.validate_stream_pipe_work(pipe, host)? {
+                    return Ok(Value::Undefined);
+                }
+            }
         }
         let sink = self.sink(stream);
         if matches!(sink.state, State::Closed | State::Errored) {

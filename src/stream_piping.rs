@@ -44,7 +44,7 @@ pub(in super::super) struct Pipe {
     caller: Option<u32>,
     options: Options,
     read: Option<usize>,
-    endpoint_windows: [Option<u32>; 2],
+    windows: [Option<u32>; 3],
     source_closed: bool,
     waiting_for_ready: bool,
     writes: usize,
@@ -144,10 +144,11 @@ impl Runtime {
         if self.writable_stream_locked(destination) != Some(false) {
             return Err(type_error("WritableStream is already locked."));
         }
-        let endpoint_windows = [
+        let windows = [
             self.stream_pipe_child_window(source)?, self.stream_pipe_child_window(destination)?,
+            caller.filter(|&window| host.window_context(window).is_some()),
         ];
-        if endpoint_windows.into_iter().flatten().any(|window| !host.child_window_document_active(window)) {
+        if windows.into_iter().flatten().any(|window| !host.child_window_document_active(window)) {
             return Err(type_error("Stream piping requires active endpoint documents."));
         }
         let reason = match options.signal {
@@ -186,7 +187,7 @@ impl Runtime {
             }
             growth.commit(&mut runtime.promises.pipes);
             runtime.promises.pipes.push(Pipe {
-                output, reader, writer, caller, options, read: None, endpoint_windows, source_closed: false,
+                output, reader, writer, caller, options, read: None, windows, source_closed: false,
                 waiting_for_ready: false, writes: 0, shutdown: None, failure: None,
                 finalizing: false, actions: 0,
             });
@@ -203,7 +204,9 @@ impl Runtime {
                 .and_then(|()| self.pump_stream_pipe(output, host))
         };
         if let Err(fault) = started {
-            self.retire_stream_pipe(output, false);
+            // An observer or already queued job can hold this output identity.
+            // Abandon it in place so that work cannot reach a reused object ID.
+            self.retire_stream_pipe(output, true);
             return Err(fault);
         }
         Ok(output)
@@ -227,6 +230,20 @@ impl Runtime {
             self.writable_stream_builtin(WriteOp::Closed, &[], Value::Object(writer), host)?
         else { unreachable!() };
         self.mark_stream_closed_handled(readable_closed);
+        // Inspect already terminal endpoints in propagation order before
+        // arming observers. A forward close can never hide a stored sink error.
+        let terminal = if self.stream_promise_rejected(readable_closed) {
+            Some((readable_closed, PipeStep::SourceClosed))
+        } else if self.stream_promise_rejected(writable_closed) {
+            Some((writable_closed, PipeStep::SinkClosed))
+        } else if self.stream_promise_fulfilled(readable_closed) {
+            Some((readable_closed, PipeStep::SourceClosed))
+        } else {
+            None
+        };
+        if let Some((promise, step)) = terminal {
+            return self.observe_stream_iteration(promise, output, IterationReaction::Pipe(step));
+        }
         self.observe_stream_iteration(readable_closed, output, IterationReaction::Pipe(PipeStep::SourceClosed))?;
         self.observe_stream_iteration(writable_closed, output, IterationReaction::Pipe(PipeStep::SinkClosed))
     }
@@ -256,6 +273,9 @@ impl Runtime {
         if self.pipe_destination_closed(writer) {
             return self.refuse_closed_pipe_destination(output, host);
         }
+        if !self.pipe_destination_can_drain(writer) {
+            return Ok(());
+        }
         let realm = self.objects[reader].realm;
         let Value::Object(read) = self.with_intrinsic_realm(realm, |runtime| {
             runtime.fetch_body_stream_builtin(Op::ReadInternal, &[], Value::Object(reader), host)
@@ -273,9 +293,10 @@ impl Runtime {
         let writer = pipe.writer;
         pipe.writes += 1;
         let realm = self.objects[writer].realm;
-        let Value::Object(write) = self.with_intrinsic_realm(realm, |runtime| {
-            runtime.writable_stream_builtin(WriteOp::Write, &[chunk], Value::Object(writer), host)
-        })? else { unreachable!() };
+        let write = self.with_intrinsic_realm(realm, |runtime| {
+            runtime.stream_pipe_write(output, writer, &chunk, host)
+        })?;
+        let Value::Object(write) = write else { return Ok(()) };
         self.mark_stream_closed_handled(write);
         self.observe_stream_iteration(write, output, IterationReaction::Pipe(PipeStep::Write))?;
         let Some(index) = self.stream_pipe_index(output)? else { return Ok(()) };
@@ -337,27 +358,23 @@ impl Runtime {
         }
 
         let (reader, writer) = (pipe.reader, pipe.writer);
-        let reason = pipe.failure.as_ref().map(|failure| failure.reason.clone()).unwrap_or(Value::Undefined);
         if close || abort {
-            let (operation, step) = if close {
-                (WriteOp::CloseWriter, PipeStep::Close)
-            } else {
-                (WriteOp::AbortWriter, PipeStep::Abort)
-            };
-            let reason = self.copy_value(&reason)?;
+            let step = if close { PipeStep::Close } else { PipeStep::Abort };
+            let reason = if abort { self.copy_pipe_shutdown_reason(output)? } else { Value::Undefined };
             let realm = self.objects[writer].realm;
-            let Value::Object(request) = self.with_intrinsic_realm(realm, |runtime| {
+            let request = self.with_intrinsic_realm(realm, |runtime| {
                 if close {
                     runtime.close_pipe_destination(writer, host)
                 } else {
-                    runtime.writable_stream_builtin(operation, &[reason], Value::Object(writer), host)
+                    runtime.stream_pipe_abort(output, writer, &reason, host)
                 }
-            })? else { unreachable!() };
+            })?;
+            let Value::Object(request) = request else { return Ok(()) };
             self.mark_stream_closed_handled(request);
             self.observe_stream_iteration(request, output, IterationReaction::Pipe(step))?;
         }
-        if cancel {
-            let reason = self.copy_value(&reason)?;
+        if cancel && self.validate_stream_pipe_work(output, host)? {
+            let reason = self.copy_pipe_shutdown_reason(output)?;
             let realm = self.objects[reader].realm;
             let Value::Object(request) = self.with_intrinsic_realm(realm, |runtime| {
                 runtime.fetch_body_stream_builtin(Op::CancelReader, &[reason], Value::Object(reader), host)
@@ -366,6 +383,13 @@ impl Runtime {
             self.observe_stream_iteration(request, output, IterationReaction::Pipe(PipeStep::Cancel))?;
         }
         Ok(())
+    }
+
+    fn copy_pipe_shutdown_reason(&mut self, output: usize) -> Result<Value, Fault> {
+        let Some(index) = self.stream_pipe_index(output)? else { return Ok(Value::Undefined) };
+        let Some(failure) = self.promises.pipes[index].failure.as_ref() else { return Ok(Value::Undefined) };
+        self.work_as(failure.reason.bytes(), WorkKind::ValueCopy)?;
+        Ok(self.promises.pipes[index].failure.as_ref().unwrap().reason.clone())
     }
 
     fn finish_stream_pipe(&mut self, output: usize, failure: Option<Failure>) -> Result<(), Fault> {
@@ -388,8 +412,11 @@ impl Runtime {
 
     fn detach_stream_pipe(&mut self, index: usize, abandon: bool) -> Pipe {
         let pipe = self.promises.pipes.remove(index);
-        self.detach_retired_iteration_reader(pipe.reader);
         self.detach_stream_pipe_writer(pipe.writer);
+        if let Some(Handle::Reader { closed, .. }) = self.body_handle(pipe.reader) {
+            self.detach_retired_iteration_reader(pipe.reader);
+            self.retire_abandoned_stream_promise(closed);
+        }
         if let Some(failure) = &pipe.failure {
             self.value_bytes -= failure.reason.bytes();
         }
@@ -421,7 +448,7 @@ impl Runtime {
     }
 
     fn pipe_endpoint_is_inactive(&self, index: usize, host: &dyn Host) -> bool {
-        self.promises.pipes[index].endpoint_windows.into_iter().flatten()
+        self.promises.pipes[index].windows.into_iter().flatten()
             .any(|window| !host.child_window_document_active(window))
     }
 
@@ -452,18 +479,28 @@ impl Runtime {
         Ok(())
     }
 
-    pub(in super::super) fn run_stream_pipe_reaction(
-        &mut self, step: PipeStep, output: usize, value: Value,
-        rejection: Option<ClassicErrorVisibility>, host: &mut dyn Host,
-    ) -> Result<(), Fault> {
-        let Some(index) = self.stream_pipe_index(output)? else { return Ok(()) };
+    fn active_pipe_index(&mut self, output: usize, host: &dyn Host) -> Result<Option<usize>, Fault> {
+        let Some(index) = self.stream_pipe_index(output)? else { return Ok(None) };
         let caller = self.promises.pipes[index].caller;
         if self.pipe_endpoint_is_inactive(index, host)
             || caller.is_some_and(|caller| host.validate_fetch_request_owner(caller).is_err())
         {
-            self.retire_stream_pipe(output, true);
-            return Ok(());
+            self.detach_stream_pipe(index, true);
+            return Ok(None);
         }
+        Ok(Some(index))
+    }
+
+    pub(in super::super) fn validate_stream_pipe_work(&mut self, output: usize, host: &dyn Host) -> Result<bool, Fault> {
+        self.active_pipe_index(output, host).map(|index| index.is_some())
+    }
+
+    pub(in super::super) fn run_stream_pipe_reaction(
+        &mut self, step: PipeStep, output: usize, value: Value,
+        rejection: Option<ClassicErrorVisibility>, host: &mut dyn Host,
+    ) -> Result<(), Fault> {
+        let Some(index) = self.active_pipe_index(output, host)? else { return Ok(()) };
+        let caller = self.promises.pipes[index].caller;
         let previous = self.native_access_caller.replace(caller);
         let result = self.complete_pipe_step(index, step, output, value, rejection, host);
         self.native_access_caller = previous;
@@ -620,6 +657,25 @@ mod tests {
             noClose.close();
         "#);
         run(&mut runtime, "if(events.join()!=='readable,writable,closed')throw 'sink was not writable after pipe';");
+    }
+
+    #[test]
+    fn stream_piping_prioritizes_stored_sink_failure_over_already_closed_source() {
+        let mut runtime = Runtime::for_test();
+        run(&mut runtime, r#"
+            var reason={}, observed, fulfilled=false;
+            var failed=new WritableStream({start(c){c.error(reason);}});
+            var closed=new ReadableStream({start(c){c.close();}});
+        "#);
+        run(&mut runtime, r#"
+            closed.pipeTo(failed,{preventClose:true}).then(
+                function(){fulfilled=true;},function(e){observed=e;}
+            );
+        "#);
+        run(&mut runtime, r#"
+            if(fulfilled||observed!==reason||closed.locked||failed.locked)
+                throw 'closed source hid existing sink error';
+        "#);
     }
 
     #[test]
