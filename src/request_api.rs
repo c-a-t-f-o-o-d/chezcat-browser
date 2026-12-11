@@ -803,7 +803,6 @@ impl Runtime {
         // serialization even when this concrete destination is same-origin.
         if !matches!(fields.mode, "same-origin" | "cors")
             || (fields.mode != "cors" && !matches!(method, ScriptMethod::Get | ScriptMethod::Head))
-            || fields.redirect != "follow"
             || fields.cache != "default"
             || fields.keepalive
             || !matches!(&fields.integrity, Value::String(value) if value.is_empty())
@@ -817,6 +816,11 @@ impl Runtime {
             "omit" => crate::http::ScriptCredentials::Omit,
             "include" => crate::http::ScriptCredentials::Include,
             _ => crate::http::ScriptCredentials::SameOrigin,
+        };
+        let redirect = match fields.redirect {
+            "error" => crate::http::ScriptRedirect::Error,
+            "manual" => crate::http::ScriptRedirect::Manual,
+            _ => crate::http::ScriptRedirect::Follow,
         };
         let target = crate::url::parse(&fields.url).map_err(|error| type_error(&error))?.0;
         let source_body = source.filter(|_| inherited_body && !replacement_body);
@@ -871,6 +875,7 @@ impl Runtime {
             target,
             outgoing: crate::http::ScriptRequest { method, headers, body },
             credentials,
+            redirect,
         }, source_body))
     }
 

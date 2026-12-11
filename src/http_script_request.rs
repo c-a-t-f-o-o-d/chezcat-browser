@@ -13,6 +13,17 @@ pub(crate) enum ScriptCredentials {
     SameOrigin,
     Include,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ScriptRedirect {
+    Follow,
+    Error,
+    Manual,
+}
+
+// The HTTP parser accepts only status codes 100 through 599. This status
+// denotes a filtered manual redirect before it crosses into the document.
+pub(crate) const OPAQUE_REDIRECT_STATUS: u16 = 0;
 pub(super) fn copy_url(url: &HttpUrl) -> Result<HttpUrl, String> {
     Ok(HttpUrl {
         secure: url.secure,
@@ -419,7 +430,8 @@ impl<'a> Pool<'a> {
         // response publication. Its socket closes after the final headers.
         let (message, _) = self.exchange(
             target, &options, &wire, BodyLimits::uniform(0), deadline, false,
-            events, "script-cors-preflight", false, None, None, None, true, None,
+            events, "script-cors-preflight", false, None, None, None, true,
+            ScriptRedirect::Follow, None,
         )?;
         cors.check_response(&message.headers)?;
         if !(200..=299).contains(&message.status) {
@@ -455,7 +467,9 @@ impl<'a> Pool<'a> {
         policy: &crate::csp::PolicySet,
         guard: &ResourceFilter<'_>,
     ) -> Result<Response, String> {
-        self.fetch_script_request_observed(url, request, limit, origin, credentials, policy, guard, false, None, None)
+        self.fetch_script_request_observed(
+            url, request, limit, origin, credentials, policy, guard, false, ScriptRedirect::Follow, None, None,
+        )
     }
 
     pub(crate) fn fetch_script_request_observed(
@@ -468,6 +482,7 @@ impl<'a> Pool<'a> {
         policy: &crate::csp::PolicySet,
         guard: &ResourceFilter<'_>,
         force_preflight: bool,
+        redirect: ScriptRedirect,
         mut on_response: Option<&mut dyn FnMut(ResponseUpdate<'_>)>,
         body_sent: Option<&mut dyn FnMut()>,
     ) -> Result<Response, String> {
@@ -512,6 +527,7 @@ impl<'a> Pool<'a> {
         let resource = ResourceFetch::Script {
             config,
             force_preflight,
+            redirect,
             response: observe.then_some(&mut publish as &mut dyn FnMut(ResponseUpdate<'_>)),
             body_sent,
         };
@@ -529,11 +545,19 @@ impl<'a> Pool<'a> {
             Some(&filter),
             Some(resource),
         )?;
-        filter_response_headers(
-            &mut response.headers,
-            crossed.load(Ordering::Acquire),
-            credentials,
-        );
+        if redirect == ScriptRedirect::Manual && is_redirect(response.status) {
+            response.status = OPAQUE_REDIRECT_STATUS;
+            response.status_text = String::new();
+            response.headers = Vec::new();
+            response.body = Vec::new();
+            response.encoded_body_bytes = 0;
+        } else {
+            filter_response_headers(
+                &mut response.headers,
+                crossed.load(Ordering::Acquire),
+                credentials,
+            );
+        }
         Ok(response)
     }
 }

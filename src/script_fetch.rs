@@ -124,6 +124,7 @@ impl Bridge<'_> {
         ).map_err(fatal)?;
         let config = Arc::get_mut(&mut request).unwrap();
         config.consumer = Consumer::Fetch;
+        config.redirect = start.redirect;
         config.target_scope = network::TargetScope::SameOrigin;
         let queue = self.prepare_script_request_queue().map_err(fatal)?;
         let pending = &mut self.state.fetch.pending;
@@ -248,7 +249,7 @@ impl Page {
         let promise = promise.clone();
         let head = reply.head.clone();
         let has_body = pending.request.outgoing.method != ScriptMethod::Head
-            && !matches!(head.status, 101 | 103 | 204 | 205 | 304);
+            && !matches!(head.status, crate::http::OPAQUE_REDIRECT_STATUS | 101 | 103 | 204 | 205 | 304);
         let download = if has_body {
             let charge = Lease::new(self.state.xhr.used.clone(), NativeFetchDownload::retained_size(), limit);
             let Ok(charge) = charge else {

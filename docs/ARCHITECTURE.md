@@ -141,11 +141,14 @@ URLSearchParams and binary views become bounded upload snapshots. On successful
 snapshot admission, an inherited Request body becomes disturbed and its finite
 source pipe reaches EOF. A clone retains its own body. This snapshot path leaves
 the source intact on pre-abort or local admission refusal. Each redirect passes
-the same-origin and document policy checks. The shared
-transport applies method and header rewrites when required and replays buffered
-bytes for a permitted method-preserving redirect. The owning document settles a
-native Promise with an immutable response header list. HEAD has a null body.
-For supported response bodies, a worker
+the same-origin and document policy checks. In follow mode the shared transport
+applies method and header rewrites and replays buffered bytes for a permitted
+method-preserving redirect. Error mode rejects redirect responses. Manual mode
+returns a filtered opaque-redirect response with the original URL, status 0,
+empty headers and status message, and a null body. Both modes stop before
+contacting any redirect destination. The owning document settles a native
+Promise with an immutable response header list. HEAD has a null body. For
+supported response bodies, a worker
 queues the header task separately and transfers charged byte snapshots to the
 owning document. Default readers consume available identity-coded bytes in order
 and wait for subsequent bytes. Whole-body operations wait for the terminal body.

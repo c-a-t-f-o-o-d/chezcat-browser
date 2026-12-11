@@ -80,6 +80,34 @@ fn window_fetch_denies_unavailable_paths_without_queueing_and_cancels_on_clear()
 }
 
 #[test]
+fn window_fetch_preserves_redirect_mode_with_native_admission_guards() {
+    use crate::http::ScriptRedirect;
+
+    let (mut page, mut doc, mut forms) = fixture(r#"
+        var denied=0;
+        function reject(error) { if(error instanceof TypeError) denied++; }
+        fetch('/manual', {redirect:'manual',referrer:''});
+        var request = new Request('/error',{method:'POST',body:'native',redirect:'error',referrer:''});
+        fetch(request);
+        fetch('/default', {referrer:''});
+        fetch('http://other.test/foreign', {redirect:'manual',referrer:''}).catch(reject);
+        fetch('/missing-referrer-provenance', {redirect:'error'}).catch(reject);
+        if(!request.bodyUsed) throw 'upload was not admitted';
+    "#);
+    for (path, redirect) in [
+        ("/manual", ScriptRedirect::Manual),
+        ("/error", ScriptRedirect::Error),
+        ("/default", ScriptRedirect::Follow),
+    ] {
+        let request = page.take_native_request().expect("admitted Fetch");
+        assert_eq!(request.redirect, redirect);
+        assert_eq!(request.target.path, path);
+    }
+    assert!(page.take_native_request().is_none());
+    inspect(&mut page, &mut doc, &mut forms, "if(denied!==2) throw 'lost admission guard';");
+}
+
+#[test]
 fn window_fetch_refuses_inherited_post_in_unadmitted_mode_without_disturbing_its_body() {
     let (mut page, mut doc, mut forms) = fixture(r#"
         var original = new Request('/preserved', {method:'POST',body:'kept',mode:'same-origin',referrerPolicy:'no-referrer'});
