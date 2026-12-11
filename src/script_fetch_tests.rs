@@ -62,7 +62,7 @@ fn window_fetch_denies_unavailable_paths_without_queueing_and_cancels_on_clear()
         var denied = 0;
         function reject(error) { if(error instanceof TypeError) denied++; }
         fetch('/no-referrer-provenance', {method:'HEAD'}).catch(reject);
-        fetch('http://other.test/foreign', {method:'HEAD',referrerPolicy:'no-referrer'}).catch(reject);
+        fetch('http://other.test/foreign', {method:'HEAD',mode:'same-origin',referrerPolicy:'no-referrer'}).catch(reject);
         fetch('/unsupported-method', {method:'patch',referrerPolicy:'no-referrer'}).catch(reject);
         var stopped = AbortSignal.abort('pre-aborted');
         fetch('/pre-aborted', {method:'HEAD',referrerPolicy:'no-referrer',signal:stopped})
@@ -90,7 +90,7 @@ fn window_fetch_preserves_redirect_mode_with_native_admission_guards() {
         var request = new Request('/error',{method:'POST',body:'native',redirect:'error',referrer:''});
         fetch(request);
         fetch('/default', {referrer:''});
-        fetch('http://other.test/foreign', {redirect:'manual',referrer:''}).catch(reject);
+        fetch('http://other.test/foreign', {redirect:'manual',credentials:'include',referrer:''}).catch(reject);
         fetch('/missing-referrer-provenance', {redirect:'error'}).catch(reject);
         if(!request.bodyUsed) throw 'upload was not admitted';
     "#);
@@ -155,7 +155,7 @@ fn window_fetch_selects_native_origin_from_mode_and_keeps_authority() {
 }
 
 #[test]
-fn window_fetch_limits_foreign_cors_admission_to_credentialless_reads() {
+fn window_fetch_admits_buffered_cors_with_guarded_credentials() {
     use crate::http::{ScriptCredentials, ScriptMethod, ScriptOriginHeader};
 
     let (mut page, mut doc, mut forms) = fixture(r#"
@@ -167,22 +167,30 @@ fn window_fetch_limits_foreign_cors_admission_to_credentialless_reads() {
         fetch(url + 'head',{...options,method:'HEAD'});
         fetch(url + 'same',{...options,mode:'same-origin'}).catch(reject);
         fetch(url + 'no-cors',{...options,mode:'no-cors'}).catch(reject);
-        fetch(url + 'send',{...options,method:'POST',body:'refused'}).catch(reject);
+        fetch(url + 'send',{...options,method:'POST',body:'copied'});
+        fetch(url + 'patch',{...options,method:'PATCH',body:'changed',credentials:'same-origin'});
         fetch(url + 'credentialed',{...options,credentials:'include'}).catch(reject);
-        fetch(url + 'default-credentials',{mode:'cors',referrer:''}).catch(reject);
+        fetch(url + 'default-credentials',{mode:'cors',referrer:''});
         fetch(url + 'unsuppressed',{mode:'cors',credentials:'omit'}).catch(reject);
     "#);
-    for (path, method) in [("/get", ScriptMethod::Get), ("/head", ScriptMethod::Head)] {
+    for (path, method, credentials, body) in [
+        ("/get", ScriptMethod::Get, ScriptCredentials::Omit, ""),
+        ("/head", ScriptMethod::Head, ScriptCredentials::Omit, ""),
+        ("/send", ScriptMethod::Post, ScriptCredentials::Omit, "copied"),
+        ("/patch", ScriptMethod::Patch, ScriptCredentials::SameOrigin, "changed"),
+        ("/default-credentials", ScriptMethod::Get, ScriptCredentials::SameOrigin, ""),
+    ] {
         let request = page.take_native_request().unwrap();
         assert_eq!(request.target.path, path);
         assert_eq!(request.outgoing.method, method);
         assert_eq!(request.target_scope, network::TargetScope::Cors);
-        assert_eq!(request.credentials, ScriptCredentials::Omit);
+        assert_eq!(request.credentials, credentials);
+        assert_eq!(request.outgoing.body, body.as_bytes());
         assert_eq!(request.origin_header, ScriptOriginHeader::Owner);
         assert!(!request.origin.same_origin(&request.target));
     }
     assert!(page.take_native_request().is_none());
-    inspect(&mut page, &mut doc, &mut forms, "if(rejected!==6) throw 'lost cross-origin admission guard';");
+    inspect(&mut page, &mut doc, &mut forms, "if(rejected!==4) throw 'lost cross-origin admission guard';");
 }
 
 #[test]
@@ -443,7 +451,7 @@ fn window_fetch_refused_buffered_upload_does_not_transfer_or_send() {
         var results=[];
         function record(name) {return function(error){results.push(name);};}
         var opts = {method:'POST',referrerPolicy:'no-referrer',body:'retained'};
-        var cross = new Request('http://other.test/upload', opts);
+        var cross = new Request('http://other.test/upload', {...opts,mode:'same-origin'});
         fetch(cross).catch(record('cross'));
         var abort = new AbortController();
         var onAbort = new Request('/aborted', { ...opts, signal:abort.signal });

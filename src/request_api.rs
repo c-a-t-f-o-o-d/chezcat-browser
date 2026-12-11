@@ -823,10 +823,9 @@ impl Runtime {
             "include" => crate::http::ScriptCredentials::Include,
             _ => crate::http::ScriptCredentials::SameOrigin,
         };
-        let target_scope = if fields.mode == "cors"
-            && credentials == crate::http::ScriptCredentials::Omit
-            && matches!(method, ScriptMethod::Get | ScriptMethod::Head)
-        {
+        // The same-origin credentials policy can admit a CORS hop: native
+        // transport omits credentials after the chain leaves the owner.
+        let target_scope = if fields.mode == "cors" && credentials != crate::http::ScriptCredentials::Include {
             crate::script_request_core::TargetScope::Cors
         } else {
             crate::script_request_core::TargetScope::SameOrigin
