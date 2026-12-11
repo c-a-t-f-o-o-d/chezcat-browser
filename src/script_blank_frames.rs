@@ -663,7 +663,7 @@ mod tests {
 var ChildResponse=w.Response, ChildHeaders=w.Headers, childRedirect=ChildResponse.redirect;
 var descriptor=Object.getOwnPropertyDescriptor(Response,'redirect');
 if(Response.redirect.name!=='redirect'||Response.redirect.length!==1||
-   descriptor.enumerable||!descriptor.writable||!descriptor.configurable)throw 'redirect metadata';
+   !descriptor.enumerable||!descriptor.writable||!descriptor.configurable)throw 'redirect metadata';
 var marks='',marker={},input={toString:function(){marks+='u';return './next?x=1#section';}};
 var status={valueOf:function(){marks+='s';return 65536+307.9;}};
 var result=childRedirect.call({unrelated:true},input,status);
