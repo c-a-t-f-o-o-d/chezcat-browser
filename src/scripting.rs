@@ -2534,7 +2534,7 @@ impl Page {
         // Terminal listeners and their checkpoints may have queued more work.
         // This document will never get another ordinary task.
         self.state.fetch.cancel_all();
-        self.runtime.discard_fetch_blob_tasks();
+        self.runtime.discard_fetch_body_reads();
         self.discard_scheduled_callbacks();
         self.discard_script_load_tasks();
         self.state.retirement_scroll_mode.unwrap_or(mode)

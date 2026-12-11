@@ -190,24 +190,24 @@ impl Bridge<'_> {
 }
 
 impl Page {
-    pub(crate) fn next_fetch_blob_task(&self) -> Option<u64> {
+    pub(crate) fn next_fetch_body_read(&self) -> Option<u64> {
         if self.state.retiring || !self.state.enabled {
             return None;
         }
-        self.runtime.next_fetch_blob_task()
+        self.runtime.next_fetch_body_read()
     }
 
-    pub(crate) fn complete_fetch_blob_task(
+    pub(crate) fn complete_fetch_body_read(
         &mut self, doc: &mut Document, forms: &mut Forms, generation: u64,
     ) -> Option<Outcome> {
-        if !doc.scripting_enabled || self.next_fetch_blob_task() != Some(generation) {
+        if !doc.scripting_enabled || self.next_fetch_body_read() != Some(generation) {
             return None;
         }
         let before = self.state.errors;
         self.begin_job();
         let result = {
             let mut host = Bridge { doc, forms, state: &mut self.state };
-            self.runtime.complete_fetch_blob_task(generation, &mut host)
+            self.runtime.complete_fetch_body_read(generation, &mut host)
         };
         if let Err(error) = result {
             self.state.error("Fetch Blob completion", &error);

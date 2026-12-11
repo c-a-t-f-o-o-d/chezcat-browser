@@ -310,8 +310,12 @@ fn hex(b: u8) -> Option<u8> {
     }
 }
 fn percent_decode(input: &str, plus: bool) -> Vec<u8> {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
+    let mut out = Vec::with_capacity(input.len());
+    percent_decode_bytes(input.as_bytes(), plus, &mut out);
+    out
+}
+
+pub(super) fn percent_decode_bytes(bytes: &[u8], plus: bool, out: &mut Vec<u8>) {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' && i + 2 < bytes.len() {
@@ -328,7 +332,6 @@ fn percent_decode(input: &str, plus: bool) -> Vec<u8> {
         });
         i += 1;
     }
-    out
 }
 fn clean(input: &str, trim: bool) -> String {
     let input = if trim {

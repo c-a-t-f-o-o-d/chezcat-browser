@@ -1,6 +1,6 @@
 //! Native Fetch Request values. Constructing a value never starts network work.
 //! https://fetch.spec.whatwg.org/#request-class
-use super::fetch_body::{content_type_scratch, Backing, BufferedBody, Input};
+use super::fetch_body::{content_type_scratch, Backing, BodyValueKind, BufferedBody, Input};
 use super::fetch_body_stream::Owner;
 use super::function_reachability::Edge;
 use super::headers_api::{self, Guard, Pair};
@@ -146,6 +146,7 @@ pub(super) enum Op {
     Get(&'static str),
     Clone,
     Consume(&'static str),
+    ReadValue(BodyValueKind),
 }
 
 impl Op {
@@ -239,12 +240,15 @@ impl Runtime {
                 (true, true),
             )?;
         }
-        for name in ["clone", "text", "json", "arrayBuffer", "bytes", "blob"] {
-            let op = if name == "clone" {
-                Op::Clone
-            } else {
-                Op::Consume(name)
-            };
+        for (name, op) in [
+            ("clone", Op::Clone),
+            ("text", Op::Consume("text")),
+            ("json", Op::Consume("json")),
+            ("arrayBuffer", Op::Consume("arrayBuffer")),
+            ("bytes", Op::Consume("bytes")),
+            ("blob", Op::ReadValue(BodyValueKind::Blob)),
+            ("formData", Op::ReadValue(BodyValueKind::FormData)),
+        ] {
             let function = self.native_function(Builtin::Request(op), name)?;
             self.store_property(prototype, name.into(), function, Some((true, true, true)))?;
         }
@@ -991,7 +995,7 @@ impl Runtime {
             Op::Constructor => Err(type_error("Request requires new.")),
             Op::Fetch => unreachable!("fetch dispatches with its argument list"),
             Op::Clone => self.request_clone(self.request_id(&this, host)?, host),
-            Op::Consume("blob") => {
+            Op::ReadValue(kind) => {
                 let id = match self.request_id(&this, host) {
                     Ok(id) => id,
                     Err(error) => return self.rejected_native_operation(error),
@@ -1001,7 +1005,7 @@ impl Runtime {
                     return self.rejected_native_operation(type_error("Request body is disturbed or locked."));
                 }
                 let headers = self.objects[id].request.as_ref().unwrap().headers;
-                self.take_buffered_blob(owner, headers, host)
+                self.take_buffered_body_value(owner, headers, kind, host)
             }
             Op::Consume(kind) => {
                 let result = self.request_consume(&this, kind, host);

@@ -76,7 +76,7 @@ impl App {
     pub(super) fn native_script_result_ready(&self) -> bool {
         !self.native_script_results_paused()
             && (self.script_requests.as_ref().is_some_and(Worker::has_completed)
-                || self.scripting.as_ref().and_then(crate::scripting::Page::next_fetch_blob_task).is_some())
+                || self.scripting.as_ref().and_then(crate::scripting::Page::next_fetch_body_read).is_some())
     }
 
     pub(super) fn poll_native_script_requests(&mut self) -> bool {
@@ -85,8 +85,8 @@ impl App {
         }
         let Some(completion) = self.script_requests.as_ref().and_then(Worker::poll) else {
             let Some(page) = &mut self.scripting else { return false };
-            let Some(generation) = page.next_fetch_blob_task() else { return false };
-            let Some(outcome) = page.complete_fetch_blob_task(&mut self.document, &mut self.forms, generation) else { return false };
+            let Some(generation) = page.next_fetch_body_read() else { return false };
+            let Some(outcome) = page.complete_fetch_body_read(&mut self.document, &mut self.forms, generation) else { return false };
             self.apply_network_script_outcome(outcome);
             return true;
         };

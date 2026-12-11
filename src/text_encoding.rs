@@ -502,8 +502,18 @@ impl Runtime {
         bytes: &[u8],
         stream: bool,
     ) -> Result<String, Fault> {
+        self.decode_text_bytes_with(decoder, bytes, stream, Self::append_string)
+    }
+
+    fn decode_text_bytes_with(
+        &mut self,
+        decoder: &mut Decoder,
+        bytes: &[u8],
+        stream: bool,
+        mut append: impl FnMut(&mut Self, &mut String, &str) -> Result<(), Fault>,
+    ) -> Result<String, Fault> {
         let mut output = String::new();
-        decoder.decode_to(bytes, stream, |text| self.append_string(&mut output, text))
+        decoder.decode_to(bytes, stream, |text| append(self, &mut output, text))
             .map_err(|error| match error {
                 DecodeError::Invalid => Fault::exception(
                     "TypeError", "The encoded input is not valid for this TextDecoder.",
@@ -547,5 +557,26 @@ impl Runtime {
         self.work(bytes.len())?;
         let mut decoder = Decoder::new(Encoding::UTF8, false, false);
         self.decode_text_bytes(&mut decoder,bytes,false)
+    }
+
+    pub(super) fn decode_form_utf8(&mut self, bytes: &[u8]) -> Result<String, Fault> {
+        self.work(bytes.len())?;
+        let mut decoder = Decoder::new(Encoding::UTF8, false, true);
+        let room = self.limits.heap.retained_values.saturating_sub(self.value_bytes);
+        self.decode_text_bytes_with(&mut decoder, bytes, false, |runtime, output, text| {
+            let length = output.len().checked_add(text.len())
+                .ok_or_else(|| Fault::new("Form text size overflow."))?;
+            if length > runtime.limits.capacity.string_bytes {
+                return runtime.append_string(output, text);
+            }
+            runtime.fetch_body_room(length)?;
+            if length > output.capacity() {
+                let capacity = output.capacity().saturating_mul(2).min(room).max(length);
+                output.try_reserve_exact(capacity - output.len())
+                    .map_err(|_| Fault::new("Could not reserve decoded form text."))?;
+                runtime.fetch_body_room(output.capacity())?;
+            }
+            runtime.append_string(output, text)
+        })
     }
 }

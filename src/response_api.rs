@@ -1,7 +1,7 @@
 //! Native buffered Response values and genuine intrinsic Body promises.
 //! Live network body completion supplies native bytes to Response consumers.
 //! https://fetch.spec.whatwg.org/#response-class
-use super::fetch_body::{content_type_scratch, Backing, BufferedBody, ContentType, Input};
+use super::fetch_body::{content_type_scratch, Backing, BodyValueKind, BufferedBody, ContentType, Input};
 use super::fetch_body_stream::Owner;
 use super::function_reachability::Edge;
 use super::headers_api::{self, Guard};
@@ -41,6 +41,7 @@ pub(super) enum Op {
     Get(&'static str),
     Clone,
     Consume(&'static str),
+    ReadValue(BodyValueKind),
     Error,
     Json,
 }
@@ -96,8 +97,15 @@ impl Runtime {
                 (true, true),
             )?;
         }
-        for name in ["text", "json", "arrayBuffer", "bytes", "blob"] {
-            let f = self.native_function(Builtin::Response(Op::Consume(name)), name)?;
+        for (name, op) in [
+            ("text", Op::Consume("text")),
+            ("json", Op::Consume("json")),
+            ("arrayBuffer", Op::Consume("arrayBuffer")),
+            ("bytes", Op::Consume("bytes")),
+            ("blob", Op::ReadValue(BodyValueKind::Blob)),
+            ("formData", Op::ReadValue(BodyValueKind::FormData)),
+        ] {
+            let f = self.native_function(Builtin::Response(op), name)?;
             self.store_property(prototype, name.into(), f, Some((true, true, true)))?;
         }
         let clone = self.native_function(Builtin::Response(Op::Clone), "clone")?;
@@ -395,7 +403,9 @@ impl Runtime {
         self.fetch_body_consume(body, self.objects[id].realm, kind, host)
     }
 
-    fn response_blob(&mut self, this: &Value, host: &mut dyn Host) -> Result<Value, Fault> {
+    fn response_body_value(
+        &mut self, this: &Value, kind: BodyValueKind, host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
         let id = match self.response_id(this) {
             Ok(id) => id,
             Err(error) => return self.rejected_native_operation(error),
@@ -408,13 +418,14 @@ impl Runtime {
         if let Some(branch) = data.body.live() {
             let receiving = matches!(branch.download.snapshot().0, super::fetch_network::DownloadState::Receiving);
             let realm = self.objects[id].realm;
-            self.with_intrinsic_realm(realm, |runtime| runtime.ensure_global_intrinsics("Blob"))?;
+            self.with_intrinsic_realm(realm, |runtime| runtime.ensure_global_intrinsics(kind.intrinsic()))?;
             if receiving {
-                return self.start_live_body_operation(id, super::fetch_network::WaitKind::Consume("blob"), host);
+                return self.start_live_body_operation(id,
+                    super::fetch_network::WaitKind::Consume(super::fetch_network::Consumption::Native(kind)), host);
             }
-            return self.queue_fetch_blob_read(Owner::Response(id), headers, true);
+            return self.queue_fetch_body_read(Owner::Response(id), headers, kind, true);
         }
-        self.take_buffered_blob(Owner::Response(id), headers, host)
+        self.take_buffered_body_value(Owner::Response(id), headers, kind, host)
     }
     pub(super) fn response_builtin(
         &mut self,
@@ -464,14 +475,14 @@ impl Runtime {
                 })?;
                 self.response_finish(init, body, Some("application/json".into()), storage)
             }
-            Op::Consume("blob") => self.response_blob(&this, host),
+            Op::ReadValue(kind) => self.response_body_value(&this, kind, host),
             Op::Consume(kind) => {
                 if let Ok(id) = self.response_id(&this) {
                     if self.objects[id].response.as_ref().unwrap().body.live().is_some()
                         && !self.fetch_body_unusable(Owner::Response(id))
                     {
                         return self.start_live_body_operation(id,
-                            super::fetch_network::WaitKind::Consume(kind), host);
+                            super::fetch_network::WaitKind::Consume(super::fetch_network::Consumption::Regular(kind)), host);
                     }
                 }
                 let result = self.response_consume(this, kind, host);

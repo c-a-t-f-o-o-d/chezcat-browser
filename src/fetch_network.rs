@@ -1,5 +1,6 @@
 //! Native Fetch response bytes retained by a document and its Body branches.
 use super::*;
+use super::fetch_body::BodyValueKind;
 use super::function_reachability::Edge;
 use crate::script_request_core::BodySnapshot;
 use crate::script_storage::Lease;
@@ -27,8 +28,14 @@ struct Feed {
 pub(super) enum WaitKind {
     Read,
     Closed,
-    Consume(&'static str),
+    Consume(Consumption),
     Cancel,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Consumption {
+    Regular(&'static str),
+    Native(BodyValueKind),
 }
 
 #[derive(Clone, Copy)]
@@ -287,7 +294,7 @@ impl Runtime {
         }
     }
 
-    pub(super) fn finish_terminal_blob_read(&mut self, owner: usize) {
+    pub(super) fn finish_terminal_body_read(&mut self, owner: usize) {
         let branch = self.live_response_branch_mut(owner);
         if !std::mem::replace(&mut branch.ended, true) {
             let was_receiving = branch.download.detach_branch();
@@ -295,18 +302,18 @@ impl Runtime {
         }
     }
 
-    pub(super) fn prepare_terminal_body_blob(
-        &mut self, owner: usize, realm: Option<usize>, headers: usize,
+    pub(super) fn prepare_terminal_body_value(
+        &mut self, owner: usize, realm: Option<usize>, headers: usize, kind: BodyValueKind,
     ) -> Result<Value, Fault> {
         let (state, data) = self.live_response_branch(owner).download.snapshot();
         match state {
             DownloadState::Closed => {
                 let bytes = data.as_ref().map_or(&[][..], |snapshot| snapshot.bytes());
-                self.create_rooted_body_blob(realm, bytes, headers)
+                self.create_rooted_body_value(realm, bytes, headers, kind)
             }
             DownloadState::Failed(reason) => Err(Fault::thrown(self.copy_value(&reason)?)),
             DownloadState::Refused => Err(Fault::thrown(Value::Undefined)),
-            DownloadState::Receiving => Err(Fault::new("A terminal Fetch Blob task lost its stream state.")),
+            DownloadState::Receiving => Err(Fault::new("A terminal Fetch body task lost its stream state.")),
         }
     }
 
@@ -452,24 +459,26 @@ impl Runtime {
                         return runtime.promise_settle(waiter.promise, Value::Undefined, false);
                     }
                     WaitKind::Consume(kind) => (kind, false),
-                    WaitKind::Read => ("bytes", true),
+                    WaitKind::Read => (Consumption::Regular("bytes"), true),
                 };
                 let input = if read && ended { &[] } else if read { &bytes[cursor..] } else { bytes };
                 let done = read && input.is_empty();
-                if !done && matches!(kind, "arrayBuffer" | "bytes") {
+                if !done && matches!(kind, Consumption::Regular("arrayBuffer" | "bytes")) {
                     runtime.ensure_global_intrinsics("Uint8Array")?;
                 }
                 let (objects, properties, retained, binary) = (
                     runtime.objects.len(), runtime.properties, runtime.value_bytes, runtime.retained_binary,
                 );
                 let result = runtime.prepare_fetch_values(|runtime| {
-                    let value = if done {
-                        Value::Undefined
-                    } else if kind == "blob" {
-                        let headers = runtime.objects[waiter.owner].response.as_ref().unwrap().headers;
-                        runtime.fetch_body_blob(input, headers)?
-                    } else {
-                        runtime.fetch_body_consume_bytes(input, realm, kind, host)?
+                    let value = match kind {
+                        _ if done => Value::Undefined,
+                        Consumption::Native(kind) => {
+                            let headers = runtime.objects[waiter.owner].response.as_ref().unwrap().headers;
+                            runtime.fetch_body_value(input, headers, kind)?
+                        }
+                        Consumption::Regular(kind) => {
+                            runtime.fetch_body_consume_bytes(input, realm, kind, host)?
+                        }
                     };
                     let value = if read { runtime.new_body_read_result(value, done)? } else { value };
                     runtime.push_transient_value(&value)?;
@@ -593,7 +602,9 @@ mod tests {
         runtime.objects[owner].response.as_mut().unwrap().body =
             super::super::fetch_body::BufferedBody::from_download(download.clone());
         let promise = runtime.new_stream_reader_promise(false).unwrap();
-        download.add_waiter(Waiter { owner, promise, kind: WaitKind::Consume(kind) }, usize::MAX).unwrap();
+        download.add_waiter(
+            Waiter { owner, promise, kind: WaitKind::Consume(Consumption::Regular(kind)) }, usize::MAX,
+        ).unwrap();
         (runtime, download, used, promise)
     }
 

@@ -107,22 +107,80 @@ Response.prototype.blob.call({}).catch(function(error){
 }
 
 #[test]
-fn fetch_blob_task_fatal_storage_refusal_does_not_run_author_jobs_and_releases_backing() {
+fn fetch_response_formdata_null_and_wrong_media_use_native_promises() {
+    succeeds(r#"
+var count=0, reads=0, NativeFormData=FormData;
+var response=new Response(null,{headers:[['Content-Type','invalid, */*, Application/X-WWW-Form-Urlencoded;note="A,B"']]});
+Object.defineProperty(response.headers,'get',{get(){reads++;throw 'author getter';}});
+FormData=function(){throw 'author constructor';};
+var promise=response.formData();
+if(!(promise instanceof Promise)||response.bodyUsed||Response.prototype.formData.length!==0)throw 'null method';
+promise.then(function(data){
+    if(!(data instanceof NativeFormData)||Array.from(data).length||response.bodyUsed)throw 'empty native form';
+    count++;
+});
+for(var wrong of [new Response(), new Response(null,{headers:{'Content-Type':'multipart/form-data; boundary=abc'}}), {}]){
+    Response.prototype.formData.call(wrong).then(
+        function(){throw 'unexpected form';},
+        function(error){if(!(error instanceof TypeError))throw error;count++;}
+    );
+}
+if (count) throw 'synchronous handlers';
+"#, "if(count!==4||reads)throw 'native FormData promises';'ok';");
+}
+
+#[test]
+fn fetch_response_formdata_late_decode_refusal_releases_staging_and_body() {
+    let mut runtime = Runtime::for_test();
+    runtime.execute(r#"
+var called=0;
+var content={'Content-Type':'application/x-www-form-urlencoded'};
+var response=new Response('first=one&late='+'%ff'.repeat(200),{headers:content});
+response.formData().then(function(){called++;},function(){called++;});
+"#, &mut NoHost).unwrap();
+    let ticket = runtime.next_fetch_body_read().unwrap();
+    let limit = runtime.limits.capacity.string_bytes;
+    let before = (runtime.objects.len(), runtime.properties, runtime.value_bytes);
+    runtime.limits.capacity.string_bytes = 128;
+    runtime.begin_job();
+    assert!(runtime.complete_fetch_body_read(ticket, &mut NoHost).unwrap_err().contains("String limit"));
+    assert!(runtime.invocation_failed_fatally());
+    assert!(runtime.next_fetch_body_read().is_none());
+    assert_eq!((runtime.objects.len(), runtime.properties), (before.0, before.1));
+    assert!(runtime.value_bytes <= before.2 - 600);
+
+    runtime.limits.capacity.string_bytes = limit;
+    runtime.execute(r#"
+if(called||!response.bodyUsed)throw 'late refusal';
+new Response('ok=yes',{headers:content}).formData().then(function(result){
+    if(result.get('ok')!=='yes')throw 'recovery result';called++;
+});
+"#, &mut NoHost).unwrap();
+    let next = runtime.next_fetch_body_read().unwrap();
+    assert_ne!(ticket, next);
+    runtime.begin_job();
+    runtime.complete_fetch_body_read(next, &mut NoHost).unwrap();
+    assert!(runtime.microtask_checkpoint(&mut NoHost).unwrap().is_empty());
+    assert_eq!(runtime.execute("called;", &mut NoHost).unwrap().to_text(), "1");
+}
+
+#[test]
+fn fetch_body_read_fatal_storage_refusal_does_not_run_author_jobs_and_releases_backing() {
     let mut runtime = Runtime::for_test();
     runtime.execute(r#"
 var callbacks=0;
 var response=new Response('a'.repeat(4096));
 response.blob().then(function(){callbacks++;},function(){callbacks++;});
 "#, &mut NoHost).unwrap();
-    let ticket = runtime.next_fetch_blob_task().unwrap();
+    let ticket = runtime.next_fetch_body_read().unwrap();
     let limit = runtime.limits.heap.retained_values;
     let used = runtime.value_bytes;
     runtime.limits.heap.retained_values = used;
     runtime.begin_job();
-    assert!(runtime.complete_fetch_blob_task(ticket, &mut NoHost).unwrap_err()
+    assert!(runtime.complete_fetch_body_read(ticket, &mut NoHost).unwrap_err()
         .contains("retained storage"));
     assert!(runtime.invocation_failed_fatally());
-    assert!(runtime.next_fetch_blob_task().is_none());
+    assert!(runtime.next_fetch_body_read().is_none());
     assert!(runtime.value_bytes <= used - 4096, "the consumed backing is no longer retained");
     assert!(runtime.microtask_checkpoint(&mut NoHost).unwrap().is_empty());
 
@@ -134,10 +192,10 @@ new Response('recover').blob().then(function(blob){
     callbacks++;
 });
 "#, &mut NoHost).unwrap();
-    let next = runtime.next_fetch_blob_task().unwrap();
+    let next = runtime.next_fetch_body_read().unwrap();
     assert_ne!(ticket, next);
     runtime.begin_job();
-    runtime.complete_fetch_blob_task(next, &mut NoHost).unwrap();
+    runtime.complete_fetch_body_read(next, &mut NoHost).unwrap();
     assert!(runtime.microtask_checkpoint(&mut NoHost).unwrap().is_empty());
     assert_eq!(runtime.execute("callbacks;", &mut NoHost).unwrap().to_text(), "1");
 }

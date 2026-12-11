@@ -202,6 +202,47 @@ impl Runtime {
         Ok(Value::Object(id))
     }
 
+    // The URL parser takes bytes, preserves duplicates and does not interpret
+    // an initial question mark or a UTF-8 BOM as framing.
+    pub(super) fn form_data_from_urlencoded(&mut self, input: &[u8]) -> Result<Value, Fault> {
+        self.prepare_fetch_values(|runtime| {
+            runtime.work(input.len())?;
+            let fields = input.split(|&byte| byte == b'&').filter(|field| !field.is_empty());
+            let count = fields.clone().count();
+            let slot = std::mem::size_of::<Entry>();
+            runtime.form_data_room(count.checked_mul(slot).ok_or_else(overflow)?)?;
+            let mut entries = Vec::new();
+            entries.try_reserve_exact(count)
+                .map_err(|_| Fault::new("Could not reserve URL-encoded form entries."))?;
+            runtime.value_bytes = runtime.form_data_room(
+                entries.capacity().checked_mul(slot).ok_or_else(overflow)?,
+            )?;
+            for field in fields {
+                let (name, value) = match field.iter().position(|&byte| byte == b'=') {
+                    Some(at) => (&field[..at], &field[at + 1..]),
+                    None => (field, &[][..]),
+                };
+                let name = runtime.form_urlencoded_component(name)?;
+                let value = runtime.form_urlencoded_component(value)?;
+                entries.push(Entry { name, value: EntryValue::Text(value) });
+            }
+            let prototype = runtime.form_data_roots.prototype.map(Ordinary::Object);
+            runtime.publish_form_data(State::Entries(entries), prototype)
+        })
+    }
+
+    fn form_urlencoded_component(&mut self, input: &[u8]) -> Result<String, Fault> {
+        self.work(input.len())?;
+        self.form_data_room(input.len())?;
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(input.len())
+            .map_err(|_| Fault::new("Could not reserve URL-encoded form bytes."))?;
+        super::url_api::percent_decode_bytes(input, true, &mut bytes);
+        let decoded = self.headers_hold(bytes.capacity(), |runtime| runtime.decode_form_utf8(&bytes))?;
+        self.value_bytes = self.form_data_room(decoded.capacity())?;
+        Ok(decoded)
+    }
+
     pub(super) fn form_data_construct(
         &mut self, args: &[Value], new_target: Option<usize>, host: &mut dyn Host,
     ) -> Result<Value, Fault> {

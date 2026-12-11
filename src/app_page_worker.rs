@@ -80,7 +80,7 @@ pub(crate) enum Command<C> {
     Media(Origin, super::media_ui::PageMediaCommand),
     Resource(Origin, Box<super::page_resource_events::ResourceCommand>),
     NetworkResult(Origin, crate::script_request_core::Completion),
-    FetchBlobResult(Origin, u64),
+    FetchBodyReadResult(Origin, u64),
     DynamicScript {
         origin: Origin,
         request: crate::scripting::DynamicScript,
@@ -126,7 +126,7 @@ impl<C> Command<C> {
             StartAdmitted { .. } => "send StartAdmitted", InstallNavigation(_) => "send InstallNavigation",
             CollectRequests(_) => "send CollectRequests", Background(..) => "send Background",
             Media(..) => "send Media", Resource(..) => "send Resource", NetworkResult(..) => "send NetworkResult",
-            FetchBlobResult(..) => "send FetchBlobResult",
+            FetchBodyReadResult(..) => "send FetchBodyReadResult",
             DynamicScript { .. } => "send DynamicScript", Keyboard(..) => "send Keyboard",
             Inspector(..) => "send Inspector", NativeInput(..) => "send NativeInput", PasswordFill(..) => "send PasswordFill", Resume(_) => "send Resume",
             ResumeCommitted(_) => "send ResumeCommitted", ObserveDocument(..) => "send ObserveDocument",
@@ -767,7 +767,7 @@ impl<C, P> PageWorker<C, P> {
             | Command::Visibility(origin, _) | Command::CollectRequests(origin)
             | Command::Present(origin) | Command::BeforeUnload(origin, _)
             | Command::ValidateBeforeUnloadHistory(origin, _)
-            | Command::NetworkResult(origin, _) | Command::FetchBlobResult(origin, _)
+            | Command::NetworkResult(origin, _) | Command::FetchBodyReadResult(origin, _)
             | Command::DynamicScript { origin, .. } | Command::SelectHistory(origin, _)
             | Command::Background(Ticket { origin, .. }, _) | Command::Resource(origin, _) | Command::Media(origin, _)
             | Command::ScriptHistory(origin, _, _) | Command::TraverseSameDocument(origin, _, _)
@@ -1167,9 +1167,9 @@ fn run<C>(
             let outcome = doc.scripting.as_mut().map(|page| page.complete_native_request(&mut doc.document, &mut doc.forms, result));
             Ok(Completion::NetworkResult(outcome))
         }
-        Command::FetchBlobResult(_, generation) => {
+        Command::FetchBodyReadResult(_, generation) => {
             let outcome = doc.scripting.as_mut().and_then(|page|
-                page.complete_fetch_blob_task(&mut doc.document, &mut doc.forms, generation));
+                page.complete_fetch_body_read(&mut doc.document, &mut doc.forms, generation));
             Ok(Completion::NetworkResult(outcome))
         }
         Command::DynamicScript { request, result, storage, .. } => {
