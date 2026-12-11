@@ -3,7 +3,9 @@
 //! https://www.rfc-editor.org/rfc/rfc7578#section-4
 use super::{EntryValue, Fault, Host, Runtime, FORM_PARSE_BATCH};
 use super::super::fetch_body::body_storage;
-use crate::form_multipart_boundary::{MultipartBoundary, MEDIA_PREFIX};
+use crate::form_multipart_boundary::{
+    escaped_parameter_byte, MultipartBoundary, FIELD_HEADER, MEDIA_PREFIX,
+};
 
 fn overflow() -> Fault {
     Fault::new("Multipart form body size overflow.")
@@ -34,12 +36,10 @@ impl Component {
             b'\n' => at == 0 || input[at - 1] != b'\r',
             _ => false,
         };
-        let encoded = match (escape, lone_newline, byte) {
-            (true, true, _) => &b"%0D%0A"[..],
-            (false, true, _) => b"\r\n",
-            (true, false, b'\r') => b"%0D",
-            (true, false, b'\n') => b"%0A",
-            (true, false, b'"') => b"%22",
+        let encoded = match (escape, lone_newline) {
+            (true, true) => &b"%0D%0A"[..],
+            (false, true) => b"\r\n",
+            (true, false) => escaped_parameter_byte(byte).unwrap_or(&input[at..at + 1]),
             _ => &input[at..at + 1],
         };
         push(encoded);
@@ -114,14 +114,9 @@ impl Output {
         runtime.work(input.len())?;
         for (index, chunk) in input.chunks(FORM_PARSE_BATCH).enumerate() {
             runtime.check_execution_time()?;
-            for (position, byte) in chunk.iter().enumerate() {
-                if *byte != b'-' {
-                    continue;
-                }
+            for position in 0..chunk.len() {
                 let at = index * FORM_PARSE_BATCH + position;
-                if (at == 0 || (at >= 2 && &input[at - 2..at] == b"\r\n"))
-                    && input[at..].strip_prefix(b"--").is_some_and(|suffix| suffix.starts_with(boundary.as_bytes()))
-                {
+                if boundary.starts_delimiter_at(input, at) {
                     return Ok(true);
                 }
             }
@@ -189,7 +184,7 @@ impl Runtime {
     ) -> Result<bool, Fault> {
         for index in 0..self.form_data_entries(form).len() {
             self.step()?;
-            out.delimiter(boundary, b"\r\nContent-Disposition: form-data; name=\"", self)?;
+            out.delimiter(boundary, FIELD_HEADER, self)?;
             self.write_multipart_component(form, index, Component::Name, out)?;
             let file = matches!(self.form_data_entries(form)[index].value, EntryValue::File(_));
             let body = if file {

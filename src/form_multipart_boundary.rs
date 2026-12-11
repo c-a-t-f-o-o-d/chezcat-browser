@@ -3,6 +3,16 @@
 const PREFIX: &[u8] = b"----ChezCatFormData";
 const BOUNDARY_LEN: usize = PREFIX.len() + 32;
 pub(crate) const MEDIA_PREFIX: &str = "multipart/form-data; boundary=";
+pub(crate) const FIELD_HEADER: &[u8] = b"\r\nContent-Disposition: form-data; name=\"";
+
+pub(crate) fn escaped_parameter_byte(byte: u8) -> Option<&'static [u8]> {
+    match byte {
+        b'\r' => Some(b"%0D"),
+        b'\n' => Some(b"%0A"),
+        b'"' => Some(b"%22"),
+        _ => None,
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct MultipartBoundary([u8; BOUNDARY_LEN]);
@@ -27,5 +37,12 @@ impl MultipartBoundary {
 
     pub(crate) fn as_str(&self) -> &str {
         std::str::from_utf8(&self.0).expect("multipart boundary is ASCII")
+    }
+
+    pub(crate) fn starts_delimiter_at(&self, input: &[u8], at: usize) -> bool {
+        if input[at] != b'-' || (at != 0 && (at < 2 || &input[at - 2..at] != b"\r\n")) {
+            return false;
+        }
+        input[at..].strip_prefix(b"--").is_some_and(|suffix| suffix.starts_with(self.as_bytes()))
     }
 }
