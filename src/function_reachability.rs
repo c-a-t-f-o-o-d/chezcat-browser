@@ -419,7 +419,7 @@ impl Runtime {
     }
 
     fn plain_array_storage(object: &Object) -> bool {
-        object.date.is_none() && object.headers.is_none() && object.response.is_none() && object.blob.is_none() && object.request.is_none() && object.fetch_body_stream.is_none() && object.url.is_none() && object.rect.is_none() && object.dom_exception.is_none() && object.primitive.is_none()
+        object.date.is_none() && object.headers.is_none() && object.response.is_none() && object.blob.is_none() && object.form_data.is_none() && object.request.is_none() && object.fetch_body_stream.is_none() && object.url.is_none() && object.rect.is_none() && object.dom_exception.is_none() && object.primitive.is_none()
             && object.promise.is_none() && object.arguments.is_none() && object.binary.is_none() && object.collection.is_none()
             && object.iterator.is_none() && object.generator.is_none() && object.text.is_none() && object.regexp.is_none() && object.error_name.is_none()
             && object.proxy.is_none()
@@ -566,6 +566,7 @@ impl Runtime {
                         + object.collection.as_ref().map_or(0, collections::Data::reachability_cost)
                         + object.promise.as_ref().map_or(0, promises::Data::reachability_cost)
                         + object.generator.as_ref().map_or(0, generator_functions::State::reachability_cost)
+                        + object.form_data.as_deref().map_or(0, form_data_api::Data::reachability_cost)
                         + if object.proxy.is_some() { 2 } else { 0 })?;
                     if let Some(filter) = self.walkers.filter_value(id) {
                         meter.charge(1)?;
@@ -597,6 +598,7 @@ impl Runtime {
                     if let Some(generator) = &object.generator { generator.reachability_edges(&mut add); }
                     if let Some(url) = &object.url { url.reachability_edges(&mut add); }
                     if let Some(headers) = &object.headers { headers.reachability_edges(&mut add); }
+                    if let Some(form_data) = &object.form_data { form_data.reachability_edges(&mut add); }
                     if let Some(response) = &object.response { response.reachability_edges(&mut add); }
                     if let Some(request) = &object.request { request.reachability_edges(&mut add); }
                     if let Some(stream) = &object.fetch_body_stream { stream.reachability_edges(&mut add); }

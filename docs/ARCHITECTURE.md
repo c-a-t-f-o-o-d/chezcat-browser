@@ -142,6 +142,9 @@ budget. The constructor and slice carry their own normalized media type.
 Script-created File values inherit Blob and add a read-only name and modified
 time. The name is script data and grants no access to host files. Slicing a
 File produces a Blob without file metadata.
+Script-created FormData retains ordered duplicate names, text values, and
+native File entries. Blob entries create an in-memory File when needed.
+The entry list supports mutations and live iteration.
 Native Request, Response, and supported Window Fetch uploads accept genuine Blob
 values as immutable bytes with their optional media type. Request.blob and
 Response.blob create native results in the receiver's realm from the available

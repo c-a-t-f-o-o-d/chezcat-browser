@@ -170,7 +170,7 @@ impl Runtime {
         )
     }
 
-    fn blob_string(&mut self, value: Value, host: &mut dyn Host) -> Result<String, Fault> {
+    pub(super) fn blob_string(&mut self, value: Value, host: &mut dyn Host) -> Result<String, Fault> {
         let text = match self.primitive_with_hint(value, true, host)? {
             Value::StringUnits(units) => {
                 self.work(units.len())?;
@@ -375,6 +375,37 @@ impl Runtime {
         let mut bytes = self.blob_reserve_bytes(input.len(), storage)?;
         bytes.extend_from_slice(input);
         self.publish_blob(Data { bytes, media_type, file: None }, None)
+    }
+
+    pub(super) fn file_for_form_data(
+        &mut self, source: usize, name: Option<String>, host: &mut dyn Host,
+    ) -> Result<usize, Fault> {
+        let source_data = self.object(source)?.blob.as_deref().unwrap();
+        if name.is_none() && source_data.file.is_some() {
+            return Ok(source);
+        }
+        let timestamp = source_data.file.as_ref().map(|file| file.last_modified);
+        let length = source_data.bytes.len();
+        let name = name.unwrap_or_else(|| String::from("blob"));
+        self.headers_hold(name.capacity(), |runtime| runtime.ensure_global_intrinsics("File"))?;
+        let fixed = std::mem::size_of::<Data>()
+            .checked_add(std::mem::size_of::<FileMetadata>())
+            .and_then(|bytes| bytes.checked_add(name.capacity()))
+            .ok_or_else(overflow)?;
+        let Value::String(media_type) = self.headers_hold(fixed, |runtime| {
+            runtime.blob_metadata_string(source, |data| &data.media_type)
+        })? else { unreachable!() };
+        let storage = fixed.checked_add(media_type.capacity()).ok_or_else(overflow)?;
+        let mut bytes = self.blob_reserve_bytes(length, storage)?;
+        bytes.extend_from_slice(&self.objects[source].blob.as_deref().unwrap().bytes);
+        let last_modified = match timestamp {
+            Some(value) => value,
+            None => file_timestamp(host.date_now().map_err(Fault::new)?),
+        };
+        let data = Data { bytes, media_type, file: Some(Box::new(FileMetadata { name, last_modified })) };
+        let prototype = self.blob_interface_prototype(Op::FileConstructor);
+        let Value::Object(file) = self.publish_blob(data, prototype)? else { unreachable!() };
+        Ok(file)
     }
 
     pub(super) fn blob_construct(

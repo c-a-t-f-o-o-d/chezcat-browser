@@ -412,6 +412,9 @@ impl Runtime {
             if self.objects[id].blob.is_some() {
                 return Ok(Input::Blob(id));
             }
+            if self.objects[id].form_data.as_deref().is_some_and(form_data_api::Data::is_entry_list) {
+                return Err(Fault::exception("TypeError", "FormData upload is not implemented."));
+            }
             if self.is_fetch_body_stream(id) {
                 return Err(Fault::new("Streaming Fetch BodyInit is not implemented."));
             }
