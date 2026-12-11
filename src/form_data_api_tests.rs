@@ -179,13 +179,14 @@ data;
         assert!(runtime.new_ordinary_proxy(&Value::Object(native_id), &Value::Object(plain)).is_err());
         assert!(runtime.new_ordinary_proxy(&Value::Object(plain), &Value::Object(native_id)).is_err());
     }
-    assert!(runtime.fetch_body_input(Value::Object(id), &mut NoHost).is_err());
+    let body = runtime.fetch_body_input(Value::Object(id), &mut NoHost).unwrap();
+    assert!(matches!(body, super::super::fetch_body::Input::FormData(actual) if actual == id));
+    let before = (runtime.objects.len(), runtime.properties, runtime.value_bytes);
+    let error = runtime.fetch_body_extract(body, &mut NoHost).unwrap_err();
+    assert!(error.display().contains("Multipart entropy is not available"));
+    assert_eq!((runtime.objects.len(), runtime.properties, runtime.value_bytes), before);
     runtime.execute(r#"
-var refusals = 0;
-try { new Request('https://example.test/', {method:'POST', body:data}); }
-catch(e) { if(e instanceof TypeError) refusals++; }
-try { new Response(data); } catch(e) { if(e instanceof TypeError) refusals++; }
-if (hits || refusals !== 2 || data.get('key') !== 'value') throw 'native admission';
+if (hits || data.get('key') !== 'value') throw 'native admission';
 "#, &mut NoHost).unwrap();
 }
 

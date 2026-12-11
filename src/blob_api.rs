@@ -62,6 +62,10 @@ impl Data {
         &self.media_type
     }
 
+    pub(super) fn file_name(&self) -> Option<&str> {
+        self.file.as_ref().map(|file| file.name.as_str())
+    }
+
     fn retained_bytes(&self) -> Result<usize, Fault> {
         std::mem::size_of::<Self>()
             .checked_add(self.bytes.capacity())

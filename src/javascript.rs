@@ -1570,6 +1570,10 @@ pub trait Host {
     fn random(&mut self) -> Result<f64, String> {
         Err("Math.random is not available in this host.".into())
     }
+    /// Supplies bytes for a native multipart boundary without entering script.
+    fn multipart_boundary_entropy(&mut self, _bytes: &mut [u8; 16]) -> Result<(), String> {
+        Err("Multipart entropy is not available in this host.".into())
+    }
     /// Reserve native Window properties even when the corresponding operation
     /// is unavailable. They must never become ordinary script expandos.
     fn owns_global_property(&self, _property: &str) -> bool {

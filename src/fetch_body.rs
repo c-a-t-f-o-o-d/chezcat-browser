@@ -186,9 +186,10 @@ pub(super) enum Input {
     Text(String),
     Binary(Value),
     Params(usize),
+    FormData(usize),
 }
 
-fn body_storage(capacity: usize) -> Result<usize, Fault> {
+pub(super) fn body_storage(capacity: usize) -> Result<usize, Fault> {
     capacity
         .checked_add(std::mem::size_of::<Vec<u8>>() + 2 * std::mem::size_of::<usize>())
         .ok_or_else(|| Fault::new("Fetch body backing overflow."))
@@ -505,7 +506,7 @@ impl Runtime {
                 return Ok(Input::Blob(id));
             }
             if self.objects[id].form_data.as_deref().is_some_and(form_data_api::Data::is_entry_list) {
-                return Err(Fault::exception("TypeError", "FormData upload is not implemented."));
+                return Ok(Input::FormData(id));
             }
             if self.is_fetch_body_stream(id) {
                 return Err(Fault::new("Streaming Fetch BodyInit is not implemented."));
@@ -571,6 +572,10 @@ impl Runtime {
                     text.into_bytes(),
                     Some(Cow::Borrowed("application/x-www-form-urlencoded;charset=UTF-8")),
                 )
+            }
+            Input::FormData(id) => {
+                let (bytes, media_type) = self.snapshot_multipart_form_data(id, host)?;
+                (bytes, Some(Cow::Owned(media_type)))
             }
             Input::Binary(value) => {
                 let range = self.binary_source_range(&value)?;
