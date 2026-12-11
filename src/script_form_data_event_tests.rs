@@ -2,7 +2,11 @@
 use super::*;
 
 fn fixture(source: &str) -> (Document, Forms, Page) {
-    let mut document = crate::html::parse("<html><body><form id=owner></form></body></html>");
+    fixture_with_markup("<html><body><form id=owner></form></body></html>", source)
+}
+
+fn fixture_with_markup(markup: &str, source: &str) -> (Document, Forms, Page) {
+    let mut document = crate::html::parse(markup);
     document.scripting_enabled = true;
     let mut forms = Forms::new(&document);
     let mut page = Page::new();
@@ -118,4 +122,110 @@ fn form_data_event_storage_refusal_preserves_event_records_and_recovers() {
          if(event.formData.get('key')!=='retained')throw 'recovery identity';");
     assert_eq!(outcome.errors, 0, "{}", page.report());
     assert_eq!(page.state.created_events.len(), count + 1);
+}
+
+#[test]
+fn form_data_document_uses_current_successful_controls_and_listener_entries() {
+    let (_, _, page) = fixture_with_markup(
+        "<input form=owner name=dup value=outer><form id=owner>\
+         <input id=live name=dup value=old><input name=required required>\
+         <input name=no value=disabled disabled><input type=checkbox name=off>\
+         <input type=checkbox name=on checked><select name=choice>\
+         <option value=first>First</option><option value=second selected>Second</option></select>\
+         <textarea name=lines cols=3 wrap=hard>abcdef</textarea>\
+         <input type=hidden name=_charset_ value=old><button id=send name=submit value=go>Submit</button>\
+         <button name=other value=no>Other</button></form>",
+        r#"
+var form=document.getElementById('owner'),send=document.getElementById('send');
+document.getElementById('live').value='current';
+var observed,calls=0,file=new File(['bytes'],'entry.txt');
+form.addEventListener('formdata',function(e){
+  if(!(e instanceof FormDataEvent)||!e.isTrusted||!e.bubbles||e.cancelable||e.target!==form||
+    e.formData.getAll('dup').join(',')!=='outer,current'||e.formData.get('submit')!=='go')throw 'event contract';
+  observed=e.formData;
+  observed.append('file',file);
+  observed.append('dup','listener');
+  calls++;
+});
+var result=new FormData(form,send);
+if(calls!==1||result===observed||result.getAll('dup').join(',')!=='outer,current,listener'||result.get('file')!==file
+  ||result.get('required')!==''||result.has('no')||result.has('off')||result.has('other')||
+  result.get('on')!=='on'||result.get('choice')!=='second'||result.get('lines')!=='abc\ndef'||
+  result.get('_charset_')!=='UTF-8')throw 'successful entries';
+observed.set('dup','late');
+if(result.get('dup')!=='outer')throw 'result aliases event entry list';
+document.title='formdata-current';
+"#,
+    );
+    assert_eq!(page.state.synthetic_dispatches.len(), 0);
+}
+
+#[test]
+fn form_data_document_rejects_invalid_submitters_and_recovers_after_recursive_calls() {
+    fixture_with_markup(
+        "<form id=owner><button id=plain type=button>Plain</button>\
+         <button id=disabled name=disabled value=no disabled>Disabled</button></form>\
+         <form id=other><button id=foreign name=s value=ok>Foreign</button></form>",
+        r#"
+var form=document.getElementById('owner'),other=document.getElementById('other'),calls=0,refused=0;
+var plain=document.getElementById('plain'),foreign=document.getElementById('foreign'),disabled=document.getElementById('disabled');
+function onData(e){
+  calls++;
+  try{new FormData(form);}catch(x){if(x.name==='InvalidStateError')refused++;}
+  var nested=new FormData(other,foreign);
+  if(nested.get('s')!=='ok')throw 'unrelated form';
+  e.formData.set('ready','yes');
+}
+form.addEventListener('formdata',onData);
+function reject(formArg,button,kind){
+  try{new FormData(formArg,button);}catch(e){if(e.name===kind)return;}
+  throw 'expected '+kind;
+}
+reject({},null,'TypeError');
+reject(form,plain,'TypeError');
+reject(form,foreign,'NotFoundError');
+if(calls!==0)throw 'validation should precede event';
+var first=new FormData(form,disabled);
+if(first.has('disabled')||first.get('ready')!=='yes'||calls!==1||refused!==1)throw 'disabled/reentrancy';
+form.removeEventListener('formdata',onData);
+if(new FormData(form).has('ready')||calls!==1)throw 'construction did not recover';
+"#,
+    );
+}
+
+#[test]
+fn form_data_document_dispatch_refusal_and_unobserved_records_are_recoverable() {
+    let (mut doc, mut forms, mut page) = fixture("var form=document.getElementById('owner');");
+    page.state.limits.test_entry_arenas = true;
+    let original_limit = page.state.limits.host.created_events;
+    let records = page.state.created_events.len();
+    page.state.limits.host.created_events = records;
+    let rejected = page.console_eval(&mut doc, &mut forms, "new FormData(form);");
+    assert_eq!(rejected.errors, 1);
+    assert_eq!(page.state.created_events.len(), records);
+    assert!(page.state.synthetic_dispatches.is_empty());
+
+    page.state.limits.host.created_events = original_limit;
+    let recovered = page.console_eval(&mut doc, &mut forms,
+        "if(!(new FormData(form) instanceof FormData))throw 'recovery'; new FormData(form);");
+    assert_eq!(recovered.errors, 0, "{}", page.report());
+    assert_eq!(page.state.created_events.len(), records);
+    assert!(page.state.synthetic_dispatches.is_empty());
+}
+
+#[test]
+fn form_data_document_copies_multibyte_listener_entries_across_batches() {
+    fixture(r#"
+var form=document.getElementById('owner'), saved;
+var key='a'.repeat(4095)+'\u6c34'+'z';
+var text='b'.repeat(4094)+'\uD83D\uDE03'+'z'.repeat(4096);
+form.addEventListener('formdata',function(e){
+  saved=e.formData;
+  saved.append(key,text);
+});
+var result=new FormData(form);
+if(result===saved||result.get(key)!==text)throw 'listener string changed while copying';
+saved.delete(key);
+if(result.get(key)!==text)throw 'copy retained an entry-list alias';
+"#);
 }

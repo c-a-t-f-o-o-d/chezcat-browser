@@ -201,18 +201,25 @@ impl Forms {
     }
 
     pub(super) fn control_tree_order(&self, doc: &Document, roots: &[usize]) -> Result<Vec<usize>, String> {
+        self.control_tree_order_with_poll(doc, roots, || Ok(()))
+    }
+
+    pub(crate) fn control_tree_order_with_poll(
+        &self, doc: &Document, roots: &[usize], mut poll: impl FnMut() -> Result<(), String>,
+    ) -> Result<Vec<usize>, String> {
         if roots.len()>doc.nodes.len() || roots.iter().any(|&root|root>=doc.nodes.len()) {
             return Err("Native control tree root is invalid; no values were changed.".into());
         }
         let mut order = Vec::new();
-        order.try_reserve(self.controls.len()).map_err(|_| "Submission order reservation failed.")?;
+        order.try_reserve_exact(self.controls.len()).map_err(|_| "Submission order reservation failed.")?;
         let mut seen = Vec::new();
-        seen.try_reserve(doc.nodes.len()).map_err(|_| "Submission topology reservation failed.")?;
+        seen.try_reserve_exact(doc.nodes.len()).map_err(|_| "Submission topology reservation failed.")?;
         seen.resize(doc.nodes.len(), false);
         let mut stack = Vec::new();
-        stack.try_reserve(doc.nodes.len()).map_err(|_| "Submission walk reservation failed.")?;
+        stack.try_reserve_exact(doc.nodes.len()).map_err(|_| "Submission walk reservation failed.")?;
         stack.extend(roots.iter().rev().copied());
         while let Some(node) = stack.pop() {
+            poll()?;
             if node >= doc.nodes.len() || seen[node] { return Err("Submission topology is invalid; nothing was submitted.".into()); }
             seen[node] = true;
             if self.controls.contains_key(&node) { order.push(node); }

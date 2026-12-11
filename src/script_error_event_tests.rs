@@ -157,7 +157,7 @@ addEventListener('error', function(event) { captures++; event.preventDefault(); 
     assert_eq!(bridge.state.created_events.len(), count + 1);
     bridge.state.retained_limit = bridge.state.retained;
     assert!(bridge.next_synthetic_callback(token).is_err());
-    assert!(bridge.finish_tracked_window_dispatch(token, false).unwrap());
+    assert!(bridge.finish_tracked_dispatch(token, false).unwrap());
     assert_eq!(bridge.state.created_events.len(), count);
     assert!(bridge.state.synthetic_dispatches.is_empty());
     bridge.state.retained_limit = limit;

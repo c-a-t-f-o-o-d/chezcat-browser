@@ -1264,7 +1264,7 @@ impl Bridge<'_> {
         Ok(())
     }
 
-    fn begin_trusted_event(&mut self, target: u32, event: u32) -> Result<usize, String> {
+    pub(super) fn begin_trusted_event(&mut self, target: u32, event: u32) -> Result<usize, String> {
         let token = match self.begin_synthetic_dispatch(target, &[Value::Host(event)]) {
             Ok(token) => token,
             Err(error) => {
