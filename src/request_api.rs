@@ -823,9 +823,9 @@ impl Runtime {
             "include" => crate::http::ScriptCredentials::Include,
             _ => crate::http::ScriptCredentials::SameOrigin,
         };
-        // The same-origin credentials policy can admit a CORS hop: native
-        // transport omits credentials after the chain leaves the owner.
-        let target_scope = if fields.mode == "cors" && credentials != crate::http::ScriptCredentials::Include {
+        // The native CORS path applies credential selection and the cookie
+        // partition policy independently of whether it admits a destination.
+        let target_scope = if fields.mode == "cors" {
             crate::script_request_core::TargetScope::Cors
         } else {
             crate::script_request_core::TargetScope::SameOrigin
