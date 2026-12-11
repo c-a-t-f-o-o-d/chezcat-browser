@@ -523,7 +523,19 @@ impl Runtime {
     }
 
     pub(super) fn mark_internal_stream_result(&mut self, promise: usize) {
-        self.objects[promise].promise.as_mut().unwrap().internal_stream_result = true;
+        let data = self.objects[promise].promise.as_mut().unwrap();
+        data.internal_stream_result = true;
+        data.handled = true;
+    }
+
+    pub(super) fn discard_internal_stream_result(&mut self, promise: usize) {
+        let Some(data) = self.objects.get_mut(promise).and_then(|object| object.promise.as_mut())
+        else { return };
+        if data.internal_stream_result && matches!(data.state, State::Pending) {
+            self.value_bytes -= data.reaction_storage_bytes();
+            self.promises.reactions -= data.reactions.len();
+            data.reactions = Vec::new();
+        }
     }
 
     // The private bridge carries native records. Only the iterator's exposed
@@ -2277,6 +2289,7 @@ impl Runtime {
             }
         }
         self.promises.reactions = 0;
+        self.retire_pending_stream_iterations();
         self.cancel_mutation_observers();
     }
 

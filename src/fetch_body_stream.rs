@@ -43,6 +43,7 @@ enum Handle {
         stream: Option<usize>,
         closed: usize,
         byob: bool,
+        iteration: Option<usize>,
     },
 }
 
@@ -70,11 +71,14 @@ impl Data {
                     add(Edge::Object(object));
                 }
             }
-            Handle::Reader { stream, closed, .. } => {
+            Handle::Reader { stream, closed, iteration, .. } => {
                 if let Some(stream) = stream {
                     add(Edge::Object(stream));
                 }
                 add(Edge::Object(closed));
+                if let Some(iterator) = iteration {
+                    add(Edge::Object(iterator));
+                }
             }
         }
     }
@@ -482,7 +486,7 @@ impl Runtime {
         };
         let reader = self.prepare_fetch_values(|runtime| {
             let reader = runtime.new_body_handle(
-                Handle::Reader { stream: None, closed: 0, byob },
+                Handle::Reader { stream: None, closed: 0, byob, iteration: None },
                 None,
             )?;
             runtime.objects[reader].prototype = prototype;
@@ -526,7 +530,7 @@ impl Runtime {
                 }
             }
             runtime.objects[reader].fetch_body_stream.as_mut().unwrap().0 =
-                Handle::Reader { stream: Some(stream), closed, byob };
+                Handle::Reader { stream: Some(stream), closed, byob, iteration: None };
             Ok(reader)
         })?;
         self.objects[stream].fetch_body_stream.as_mut().unwrap().0 = Handle::Stream {
@@ -683,6 +687,7 @@ impl Runtime {
                 stream: None,
                 closed,
                 byob,
+                iteration: None,
             };
             runtime.objects[stream]
                 .fetch_body_stream
@@ -733,7 +738,7 @@ impl Runtime {
         }
         let (reader, closed) = self.prepare_fetch_values(|runtime| {
             let reader = runtime.new_body_handle(
-                Handle::Reader { stream: None, closed: 0, byob },
+                Handle::Reader { stream: None, closed: 0, byob, iteration: None },
                 None,
             )?;
             runtime.objects[reader].prototype = prototype;
@@ -748,7 +753,7 @@ impl Runtime {
             Ok((reader, closed))
         })?;
         self.objects[reader].fetch_body_stream.as_mut().unwrap().0 =
-            Handle::Reader { stream: Some(stream), closed, byob };
+            Handle::Reader { stream: Some(stream), closed, byob, iteration: None };
         self.set_blob_stream_source(stream, source, Some(reader));
         Ok(Value::Object(reader))
     }
@@ -774,7 +779,7 @@ impl Runtime {
             }
             runtime.set_blob_stream_source(stream, source, None);
             runtime.objects[reader].fetch_body_stream.as_mut().unwrap().0 =
-                Handle::Reader { stream: None, closed, byob };
+                Handle::Reader { stream: None, closed, byob, iteration: None };
             if let Err(error) = result {
                 runtime.retire_pending_blob_reads(reader);
                 return Err(error);
@@ -933,7 +938,7 @@ impl Runtime {
             if minimum > view.byte_length / view.element_size() {
                 return Err(Fault::exception("RangeError", "BYOB minimum exceeds the view."));
             }
-            let Some(Handle::Reader { stream: Some(stream), closed, byob: true }) = self.body_handle(reader) else {
+            let Some(Handle::Reader { stream: Some(stream), closed, byob: true, .. }) = self.body_handle(reader) else {
                 return Err(type_error("ReadableStream BYOB reader has no stream lock."));
             };
             Ok((stream, closed, view, minimum))

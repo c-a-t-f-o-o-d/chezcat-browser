@@ -317,6 +317,10 @@ impl Runtime {
         download.refuse();
         while let Some(mut waiter) = download.pop_retired_waiter() {
             waiter.discard_transfer(self);
+            if matches!(waiter.kind, WaitKind::InternalRead) {
+                self.discard_internal_stream_result(waiter.promise);
+                self.detach_live_iteration_reader(waiter.owner);
+            }
         }
     }
 
@@ -329,6 +333,10 @@ impl Runtime {
 
     fn retire_live_waiter(&mut self, mut waiter: Waiter) {
         waiter.discard_transfer(self);
+        if matches!(waiter.kind, WaitKind::InternalRead) {
+            self.discard_internal_stream_result(waiter.promise);
+            self.detach_live_iteration_reader(waiter.owner);
+        }
         // A synchronous read still owns its unpublished promise. Let it
         // reclaim the arena tail after unwinding the servicing call.
         if self.defers_unpublished_native_rejection(waiter.promise) {
@@ -341,6 +349,14 @@ impl Runtime {
             }
             runtime.promise_settle_admitted(waiter.promise, Value::Undefined, true)
         });
+    }
+
+    pub(super) fn discard_iteration_download_waiters(&mut self, owner: usize, download: &Download) {
+        while let Some(waiter) = download.take_waiter(|entry, _, _| {
+            Ok(entry.owner == owner && matches!(entry.kind, WaitKind::InternalRead | WaitKind::Closed))
+        }).expect("infallible iterator retirement predicate") {
+            self.discard_internal_stream_result(waiter.promise);
+        }
     }
 
     fn live_response_branch(&self, owner: usize) -> &super::fetch_body::LiveBranch {

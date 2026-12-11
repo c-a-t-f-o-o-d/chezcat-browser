@@ -87,6 +87,12 @@ impl Runtime {
                 runtime.acquire_stream_reader(stream, false, prototype, host)
             })?;
             let Value::Object(reader) = reader else { unreachable!() };
+            let Handle::Reader { closed, iteration, .. } =
+                &mut runtime.objects[reader].fetch_body_stream.as_mut().unwrap().0
+            else { unreachable!() };
+            *iteration = Some(iterator);
+            let closed = *closed;
+            runtime.mark_stream_closed_handled(closed);
             runtime.objects[iterator].fetch_body_stream.as_mut().unwrap().0 =
                 Handle::Iterator { reader: Some(reader), ongoing: None, prevent_cancel };
             Ok(Value::Object(iterator))
@@ -167,15 +173,22 @@ impl Runtime {
                 }
                 return self.fulfilled_stream_iterator_promise(Value::Undefined, host);
             }
-            let Value::Object(read) = self.fetch_body_stream_builtin(
-                Op::ReadInternal, &[], Value::Object(reader), host,
-            )? else { unreachable!() };
+            let realm = self.objects[reader].realm;
+            let read = self.with_intrinsic_realm(realm, |runtime| {
+                runtime.fetch_body_stream_builtin(Op::ReadInternal, &[], Value::Object(reader), host)
+            })?;
+            let Value::Object(read) = read else { unreachable!() };
             self.then_for_stream_iteration(
                 read, IterationReaction::Read { iterator, caller, rejected: false },
                 Some(IterationReaction::Read { iterator, caller, rejected: true }), false, host,
             )
         })();
         self.native_access_caller = previous;
+        if output.is_err() {
+            if let Some(reader) = reader {
+                self.detach_retired_iteration_reader(reader);
+            }
+        }
         output
     }
 
@@ -196,6 +209,62 @@ impl Runtime {
         Ok(())
     }
 
+    // A retired private reader has no author-visible closed Promise. Unlink
+    // the exact lock without allocating or running code in a retired realm.
+    pub(in super::super) fn detach_retired_iteration_reader(&mut self, reader: usize) {
+        let Some(Handle::Reader { stream: Some(stream), closed, byob, iteration: Some(iterator) }) =
+            self.body_handle(reader)
+        else { return };
+        match self.body_handle(stream) {
+            Some(Handle::Stream { owner, reader: Some(locked) }) if locked == reader => {
+                self.objects[stream].fetch_body_stream.as_mut().unwrap().0 =
+                    Handle::Stream { owner, reader: None };
+                if let Some(Owner::Response(owner)) = owner {
+                    if let Some(download) = self.buffered_body(Owner::Response(owner)).live()
+                        .map(|branch| branch.download.clone())
+                    {
+                        self.discard_iteration_download_waiters(owner, &download);
+                    }
+                }
+            }
+            Some(Handle::BlobStream { source, reader: Some(locked) }) if locked == reader => {
+                self.set_blob_stream_source(stream, source, None);
+                self.retire_pending_blob_reads(reader);
+            }
+            _ => {}
+        }
+        self.objects[reader].fetch_body_stream.as_mut().unwrap().0 =
+            Handle::Reader { stream: None, closed, byob, iteration: None };
+        if let Some(Handle::Iterator { reader: Some(locked), prevent_cancel, .. }) =
+            self.body_handle(iterator)
+        {
+            if locked == reader {
+                self.objects[iterator].fetch_body_stream.as_mut().unwrap().0 =
+                    Handle::Iterator { reader: None, ongoing: None, prevent_cancel };
+            }
+        }
+    }
+
+    pub(in super::super) fn detach_live_iteration_reader(&mut self, owner: usize) {
+        if let Some(stream) = self.buffered_body(Owner::Response(owner)).stream {
+            if let Some(Handle::Stream { reader: Some(reader), .. }) = self.body_handle(stream) {
+                self.detach_retired_iteration_reader(reader);
+            }
+        }
+    }
+
+    pub(in super::super) fn retire_pending_stream_iterations(&mut self) {
+        for iterator in 0..self.objects.len() {
+            if let Some(Handle::Iterator { reader: Some(reader), ongoing: Some(promise), .. }) =
+                self.body_handle(iterator)
+            {
+                if self.stream_promise_pending(promise) {
+                    self.detach_retired_iteration_reader(reader);
+                }
+            }
+        }
+    }
+
     pub(in super::super) fn run_stream_iteration_reaction(
         &mut self, action: IterationReaction, value: &Value, host: &mut dyn Host,
     ) -> Result<Value, Fault> {
@@ -212,6 +281,9 @@ impl Runtime {
                     let previous = self.native_access_caller.replace(caller);
                     let result = self.release_stream_iterator_reader(iterator, reader, host);
                     self.native_access_caller = previous;
+                    if result.is_err() {
+                        self.detach_retired_iteration_reader(reader);
+                    }
                     result?;
                 }
                 if rejected {

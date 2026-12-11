@@ -886,14 +886,15 @@ foreignIterator.next().then(function(result){
     return foreignIterator.return();
 }).then(function(){marks.push('foreign');});
 var loopStream=new Response('L').body;
-(async function(){
-    for await(var chunk of loopStream){
+async function iterateLoop(){
+    for await(const chunk of loopStream){
         if(chunk[0]!==76)throw 'for-await result';
         break;
     }
     if(loopStream.locked)throw 'for-await closes on break';
     marks.push('loop');
-})();
+}
+iterateLoop().catch(function(error){document.title=String(error);});
 "#);
         let (mut doc, mut forms, mut page, outcome) = start(&source, &crate::csp::PolicySet::default());
         assert_eq!(outcome.errors, 0, "{}", page.report());

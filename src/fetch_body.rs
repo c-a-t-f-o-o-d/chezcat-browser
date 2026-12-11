@@ -517,6 +517,7 @@ impl Runtime {
                     if let ReadSource::Blob { into: Some(into), .. } = task.source {
                         into.discard(self);
                     }
+                    self.discard_internal_stream_result(task.promise);
                     self.retire_failed_fetch_promise(&task.token);
                 }
                 _ => self.body_read_tasks.pending.push_back(entry),
@@ -550,8 +551,10 @@ impl Runtime {
                     debug_assert!(result.is_ok());
                 }
                 ReadSource::BlobValue(read) => self.discard_whole_blob_read(read),
-                ReadSource::Blob { into, .. } => {
+                ReadSource::Blob { reader, into, .. } => {
                     if let Some(into) = into { into.discard(self); }
+                    self.discard_internal_stream_result(task.promise);
+                    self.detach_retired_iteration_reader(reader);
                 }
             }
         }
@@ -636,12 +639,16 @@ impl Runtime {
                 ReadSource::Blob { stream, reader, mut into } => {
                     return if inactive {
                         if let Some(into) = into { into.discard(self); }
+                        self.discard_internal_stream_result(task.promise);
+                        self.detach_retired_iteration_reader(reader);
                         Ok(())
                     } else {
                         let result = self.complete_blob_stream_read(stream, reader, task.promise, &mut into, host);
                         if let Some(into) = into { into.discard(self); }
                         if result.is_err() {
+                            self.discard_internal_stream_result(task.promise);
                             self.retire_blob_stream_after_refusal(stream, reader);
+                            self.detach_retired_iteration_reader(reader);
                         }
                         result
                     };

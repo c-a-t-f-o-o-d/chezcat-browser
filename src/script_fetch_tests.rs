@@ -664,6 +664,31 @@ fn window_fetch_live_blob_preserves_abort_reason_and_ignores_late_delivery() {
 }
 
 #[test]
+fn window_fetch_live_async_iterator_preserves_abort_reason_and_retires_its_reader() {
+    let (mut page, mut doc, mut forms) = fixture(r#"
+        var response, iterator, failure, done, bodies=0;
+        var controller=new AbortController(), reason={exact:'abort'};
+        fetch('/iterator', {referrerPolicy:'no-referrer',signal:controller.signal}).then(function(value) {
+            response=value;
+            iterator=response.body.values();
+            iterator.next().then(function(){bodies++;}, function(error){failure=error;});
+            iterator.next().then(function(step){done=step.done;});
+        });
+    "#);
+    let request = page.take_native_request().unwrap();
+    let delivery = live_delivery(&page, &request, &[], 0);
+    assert_eq!(page.complete_native_request(&mut doc, &mut forms, delivery).errors, 0);
+    inspect(&mut page, &mut doc, &mut forms,
+        "if(!response.body.locked||failure||done||bodies)throw 'iterator did not wait for live source';");
+    inspect(&mut page, &mut doc, &mut forms, "controller.abort(reason);");
+    inspect(&mut page, &mut doc, &mut forms,
+        "if(response.body.locked||failure!==reason||!done||bodies)throw 'abort reason or retirement';");
+    let late = live_delivery(&page, &request, b"late", 2);
+    assert_eq!(page.complete_native_request(&mut doc, &mut forms, late).errors, 0);
+    assert!(!page.has_native_script_requests());
+}
+
+#[test]
 fn window_fetch_live_body_abort_rejects_body_without_rejecting_delivered_response() {
     let (mut page, mut doc, mut forms) = fixture(r#"
         var cameBack = false, discharged = false, aborted = false;

@@ -199,6 +199,13 @@ native branding, while a primitive new-target prototype falls back to the
 interface prototype in the new target's realm. Fetch metadata and associated
 objects still belong to the constructor's realm.
 
+Supported native readable streams use their existing reader lock during async
+iteration. Each iterator serializes next and return through intrinsic Promise
+reactions. An early return releases the reader and cancels by default.
+The preventCancel option releases the reader while preserving the source.
+Native task retirement unlinks the private reader and discards stale read
+reactions.
+
 CountQueuingStrategy and ByteLengthQueuingStrategy preserve their converted
 high-water marks and return size functions from the strategy's realm. Count
 sizing returns one; byte sizing reads the chunk's ordinary byteLength property.

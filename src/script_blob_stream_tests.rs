@@ -20,6 +20,38 @@ fn inspect(page: &mut Page, doc: &mut Document, forms: &mut Forms, source: &str)
 }
 
 #[test]
+fn blob_stream_async_iterator_serializes_source_tasks_and_discards_retired_reads() {
+    let (mut page, mut doc, mut forms) = page_with_script(r#"
+        var source=new Blob(['B']).stream(), iterator=source.values({preventCancel:true}), result=[];
+        iterator.next().then(function(step){
+            if(step.done||step.value[0]!==66)throw 'Blob bytes';
+            result.push('next');
+        });
+        iterator.return(19).then(function(step){
+            if(!step.done||step.value!==19||source.locked)throw 'Blob return did not release';
+            result.push('return');
+        });
+    "#);
+    let first = page.next_fetch_body_read().unwrap();
+    inspect(&mut page, &mut doc, &mut forms, "if(result.length||!source.locked)throw 'queued before source task';");
+    assert!(page.complete_fetch_body_read(&mut doc, &mut forms, first + 1).is_none());
+    let outcome = page.complete_fetch_body_read(&mut doc, &mut forms, first).unwrap();
+    assert_eq!(outcome.errors, 0, "{}", page.report());
+    inspect(&mut page, &mut doc, &mut forms, "if(result.join()!=='next,return')throw result.join();");
+
+    inspect(&mut page, &mut doc, &mut forms, r#"
+        var retiredStream=new Blob(['unused']).stream(), abandoned=retiredStream.values();
+        abandoned.next().then(function(){result.push('stale');},function(){result.push('stale');});
+    "#);
+    let retired = page.next_fetch_body_read().unwrap();
+    page.retire_closed_document(&mut doc, &mut forms);
+    assert!(page.next_fetch_body_read().is_none());
+    assert!(page.complete_fetch_body_read(&mut doc, &mut forms, retired).is_none());
+    inspect(&mut page, &mut doc, &mut forms,
+        "if(retiredStream.locked||result.includes('stale'))throw 'retired iterator retained authority';");
+}
+
+#[test]
 fn native_stream_reader_constructors_share_the_blob_lock_and_reader_prototypes() {
     let (mut page, mut doc, mut forms) = page_with_script(r#"
         var DefaultReader=globalThis.ReadableStreamDefaultReader;
