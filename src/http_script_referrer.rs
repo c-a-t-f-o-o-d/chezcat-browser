@@ -57,6 +57,16 @@ impl Policy {
             _ => Detail::Full,
         }
     }
+
+    // Both source and destination have already been constrained to HTTPS.
+    fn secure_foreign_detail(self) -> Detail {
+        match self {
+            Self::NoReferrer | Self::SameOrigin => Detail::Omit,
+            Self::Origin | Self::StrictOrigin | Self::OriginWhenCrossOrigin
+            | Self::StrictOriginWhenCrossOrigin => Detail::Origin,
+            Self::NoReferrerWhenDowngrade | Self::UnsafeUrl => Detail::Full,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -78,7 +88,7 @@ pub(crate) struct Spec {
 enum SourceAuthority {
     SameOrigin,
     // From the native Document's effective explicit policy on Fetch admission.
-    SecureDocumentOrigin,
+    SecureDocument,
 }
 
 impl Spec {
@@ -99,12 +109,12 @@ impl Spec {
         Self { policy, source_authority: SourceAuthority::SameOrigin, explicit_url: Some(referrer) }
     }
 
-    pub(crate) fn from_secure_document_origin(policy: Policy) -> Option<Self> {
-        matches!(policy, Policy::Origin | Policy::StrictOrigin).then_some(Self {
+    pub(crate) fn from_secure_document(policy: Policy) -> Self {
+        Self {
             policy,
-            source_authority: SourceAuthority::SecureDocumentOrigin,
+            source_authority: SourceAuthority::SecureDocument,
             explicit_url: None,
-        })
+        }
     }
 
     pub(crate) fn owned_bytes(&self) -> usize {
@@ -115,7 +125,10 @@ impl Spec {
         Hops {
             owner,
             explicit_url: self.explicit_url.as_deref(),
-            source_authority: self.source_authority,
+            authorized_policy: match self.source_authority {
+                SourceAuthority::SameOrigin => None,
+                SourceAuthority::SecureDocument => Some(self.policy),
+            },
             policy: self.policy,
             remaining: self.policy.same_origin_detail(),
         }
@@ -125,7 +138,7 @@ impl Spec {
 pub(super) struct Hops<'a> {
     owner: &'a HttpUrl,
     explicit_url: Option<&'a str>,
-    source_authority: SourceAuthority,
+    authorized_policy: Option<Policy>,
     policy: Policy,
     remaining: Detail,
 }
@@ -139,12 +152,13 @@ impl Hops<'_> {
     }
 
     pub(super) fn append(&mut self, target: &HttpUrl, request: &mut String) -> Result<(), String> {
-        // Scheme is part of origin identity. The origin-only grant requires
-        // HTTPS on both ends, even when HTTP would be potentially trustworthy.
+        // An unsecured hop cannot use a secure source, including on loopback.
+        // The captured source grant and the current redirect policy can each
+        // lower the detail. Neither can restore detail lost on a previous hop.
         if !self.owner.same_origin(target) {
-            let ceiling = match self.source_authority {
-                SourceAuthority::SecureDocumentOrigin if self.owner.secure && target.secure
-                    && self.policy != Policy::SameOrigin => Detail::Origin,
+            let ceiling = match self.authorized_policy {
+                Some(policy) if self.owner.secure && target.secure =>
+                    policy.secure_foreign_detail().min(self.policy.secure_foreign_detail()),
                 _ => Detail::Omit,
             };
             self.remaining = self.remaining.min(ceiling);
@@ -275,7 +289,7 @@ mod tests {
         let (foreign, _) = parse("https://127.0.0.1:9443/foreign").unwrap();
         let (plain, _) = parse("http://127.0.0.1:9443/loopback").unwrap();
         for policy in [Policy::Origin, Policy::StrictOrigin] {
-            let spec = Spec::from_secure_document_origin(policy).unwrap();
+            let spec = Spec::from_secure_document(policy);
             let mut state = spec.hops(&owner);
             for target in [&owner, &foreign] {
                 let request = wire(&mut state, target);
@@ -291,9 +305,53 @@ mod tests {
             state.redirect(&[("Referrer-Policy".into(), "unsafe-url".into())]);
             assert!(!wire(&mut state, &owner).contains("Referer:"));
         }
-        assert!(Spec::from_secure_document_origin(Policy::UnsafeUrl).is_none());
         let request = Spec::from_request(Policy::Origin, "about:client".into());
         assert!(!wire(&mut request.hops(&owner), &foreign).contains("Referer:"));
+    }
+
+    #[test]
+    fn script_referrer_resolves_the_secure_document_keyword_and_redirect_together() {
+        let (owner, _) = parse("https://owner.test/doc?data=one#fragment").unwrap();
+        let (foreign, _) = parse("https://other.test/read").unwrap();
+        let (plain, _) = parse("http://127.0.0.1/read").unwrap();
+        let origin = "\r\nReferer: https://owner.test/\r\n";
+        let full = "\r\nReferer: https://owner.test/doc?data=one\r\n";
+        for (policy, local, cross) in [
+            (Policy::NoReferrer, None, None),
+            (Policy::NoReferrerWhenDowngrade, Some(full), Some(full)),
+            (Policy::Origin, Some(origin), Some(origin)),
+            (Policy::OriginWhenCrossOrigin, Some(full), Some(origin)),
+            (Policy::SameOrigin, Some(full), None),
+            (Policy::StrictOrigin, Some(origin), Some(origin)),
+            (Policy::StrictOriginWhenCrossOrigin, Some(full), Some(origin)),
+            (Policy::UnsafeUrl, Some(full), Some(full)),
+        ] {
+            let spec = Spec::from_secure_document(policy);
+            let mut state = spec.hops(&owner);
+            for (target, expected) in [(&owner, local), (&foreign, cross), (&owner, cross)] {
+                let request = wire(&mut state, target);
+                assert_eq!(request.contains("Referer:"), expected.is_some(), "{policy:?}");
+                if let Some(value) = expected {
+                    assert!(request.contains(value), "{policy:?}: {request}");
+                }
+                state.redirect(&[("Referrer-Policy".into(), "future-token".into())]);
+            }
+            let mut state = spec.hops(&owner);
+            state.redirect(&[("Referrer-Policy".into(), "unsafe-url".into())]);
+            let request = wire(&mut state, &foreign);
+            assert_eq!(request.contains("Referer:"), cross.is_some(), "{policy:?}");
+            if let Some(value) = cross {
+                assert!(request.contains(value), "{policy:?}: {request}");
+            }
+            assert!(!wire(&mut state, &plain).contains("Referer:"));
+            assert!(!wire(&mut state, &foreign).contains("Referer:"));
+        }
+        let spec = Spec::from_secure_document(Policy::UnsafeUrl);
+        let mut state = spec.hops(&owner);
+        state.redirect(&[("Referrer-Policy".into(), "strict-origin-when-cross-origin".into())]);
+        assert!(wire(&mut state, &foreign).contains(origin));
+        state.redirect(&[("Referrer-Policy".into(), "unsafe-url".into())]);
+        assert!(wire(&mut state, &owner).contains(origin));
     }
 
     #[test]
