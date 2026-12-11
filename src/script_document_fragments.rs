@@ -179,7 +179,7 @@ impl Bridge<'_> {
         self.commit_details_insertions(details);
         self.state.dom_committed();self.state.dirty=true;
         if connected {
-            self.doc.meta_referrer_policy = referrer_policy.or(self.doc.meta_referrer_policy);
+            self.apply_referrer_meta_change(referrer_policy);
         }
         if connected {self.state.layout_changed();}
         if connected && !scripts_staged {

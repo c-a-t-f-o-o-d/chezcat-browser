@@ -127,7 +127,7 @@ pub struct ScriptLabel {
     text: String,
     error_visibility: crate::javascript::ClassicErrorVisibility,
     network: bool,
-    pub(crate) meta_referrer_policy: Option<http::script_referrer::Policy>,
+    pub(crate) meta_referrer_policy: Option<html::MetaReferrerPolicy>,
 }
 
 impl ScriptLabel {
@@ -1983,7 +1983,7 @@ fn load_critical_resources(
 
 fn parser_referrer_policies(
     doc: &Document, order: &[usize], inert: &[bool], cancel: &AtomicBool,
-) -> Result<Vec<Option<http::script_referrer::Policy>>, String> {
+) -> Result<Vec<Option<html::MetaReferrerPolicy>>, String> {
     use http::script_referrer::Policy;
 
     let mut policies = Vec::new();
@@ -2007,7 +2007,7 @@ fn parser_referrer_policies(
                 .map_err(|_| "Could not reserve parser referrer policy metadata.")?;
             policies.resize(doc.nodes.len(), None);
         }
-        policies[node] = Some(policy);
+        policies[node] = Some(html::MetaReferrerPolicy::Parsed { node, policy });
     }
     // Original node IDs represent creation order, even when foster parenting
     // moves a later declaration ahead of an earlier script in the final DOM.
@@ -3824,6 +3824,26 @@ throw new Error('hidden detail');
                         "/script-nav-cross" => { status=302; extra=format!("Location: http://localhost:{port}/fresh\r\n"); String::new() },
                         "/referrer-redirect" => { status=302; extra="Location: /referrer-final\r\nReferrer-Policy: unsafe-url\r\n".into(); String::new() },
                         "/referrer-discard" => { status=302; extra="Location: /fresh\r\nReferrer-Policy: no-referrer\r\n".into(); String::new() },
+                        "/parser-live-referrer" => r#"
+                            <meta id=earlier name=referrer content=always>
+                            <script>
+                                var denials = 0;
+                                function reject(error) { if (error instanceof TypeError) denials++; }
+                                fetch('/original').catch(reject);
+                                document.getElementById('earlier').content = 'never';
+                                fetch('/changed');
+                                Promise.resolve().then(function() { fetch('/microtask'); });
+                            </script>
+                            <script>fetch('/same-token');</script>
+                            <meta id=later name=referrer content=always>
+                            <script>
+                                fetch('/new-token').catch(reject);
+                                document.getElementById('later').getAttributeNode('content').value = 'no-referrer';
+                                document.addEventListener('readystatechange', function() {
+                                    if (document.readyState === 'interactive') fetch('/interactive');
+                                });
+                            </script>
+                        "#.into(),
                         "/parser-referrer" => {
                             extra = "Referrer-Policy: no-referrer\r\n".into();
                             r#"<script>
@@ -3929,7 +3949,8 @@ throw new Error('hidden detail');
         let site = Site::new();
         let mut loaded = site.load("/parser-referrer", http::FetchMode::Normal, true);
         assert_eq!(loaded.document.response_referrer_policy, Some(Policy::NoReferrer));
-        assert_eq!(loaded.document.meta_referrer_policy, Some(Policy::StrictOriginWhenCrossOrigin));
+        assert_eq!(loaded.document.meta_referrer_policy.map(html::MetaReferrerPolicy::policy),
+            Some(Policy::StrictOriginWhenCrossOrigin));
         let mut page = crate::scripting::Page::new();
         page.set_location(&loaded.location);
         page.set_resource_base(&loaded.base);
@@ -3942,7 +3963,28 @@ throw new Error('hidden detail');
         assert_eq!(paths, ["/initial-header", "/under-error", "/after-fostered-meta"]);
         let result = page.console_eval(&mut loaded.document, &mut forms, "if(denials!==5) throw denials;");
         assert_eq!(result.errors, 0, "{}", page.report());
-        assert_eq!(loaded.document.meta_referrer_policy, Some(Policy::StrictOriginWhenCrossOrigin));
+        assert_eq!(loaded.document.meta_referrer_policy.map(html::MetaReferrerPolicy::policy),
+            Some(Policy::StrictOriginWhenCrossOrigin));
+    }
+
+    #[test]
+    fn document_referrer_policy_preserves_parser_active_writes_until_new_declarations() {
+        use crate::http::script_referrer::Policy;
+        let site = Site::new();
+        let mut loaded = site.load("/parser-live-referrer", http::FetchMode::Normal, true);
+        let mut page = crate::scripting::Page::new();
+        page.set_location(&loaded.location);
+        page.set_resource_base(&loaded.base);
+        let mut forms = crate::forms::Forms::new(&loaded.document);
+        let result = page.start(&mut loaded.document, &mut forms, &loaded.scripts);
+        assert_eq!(result.errors, 0, "{}", page.report());
+        let paths: Vec<_> = std::iter::from_fn(|| page.take_native_request())
+            .map(|request| request.target.path.clone()).collect();
+        assert_eq!(paths, ["/changed", "/microtask", "/same-token", "/interactive"]);
+        assert_eq!(loaded.document.meta_referrer_policy,
+            Some(html::MetaReferrerPolicy::Changed(Policy::NoReferrer)));
+        let result = page.console_eval(&mut loaded.document, &mut forms, "if(denials!==2) throw denials;");
+        assert_eq!(result.errors, 0, "{}", page.report());
     }
 
     #[test]

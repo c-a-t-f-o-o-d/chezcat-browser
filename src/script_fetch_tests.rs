@@ -780,7 +780,8 @@ fn window_fetch_referrer_tracks_connected_meta_writes_and_removal() {
         meta.removeAttribute('name');
         fetch('/name-removed');
     "#);
-    assert_eq!(doc.meta_referrer_policy, Some(crate::http::script_referrer::Policy::NoReferrer));
+    assert_eq!(doc.meta_referrer_policy.map(crate::html::MetaReferrerPolicy::policy),
+        Some(crate::http::script_referrer::Policy::NoReferrer));
     let paths: Vec<_> = std::iter::from_fn(|| page.take_native_request())
         .map(|request| request.target.path.clone()).collect();
     assert_eq!(paths, ["/connected", "/attr-value", "/name-removed"]);
@@ -836,7 +837,8 @@ fn window_fetch_referrer_applies_committed_meta_subtrees_in_insertion_order() {
         if (bad.isConnected) throw 'pragma moved';
         fetch('/after-refusal');
     "#);
-    assert_eq!(doc.meta_referrer_policy, Some(crate::http::script_referrer::Policy::NoReferrer));
+    assert_eq!(doc.meta_referrer_policy.map(crate::html::MetaReferrerPolicy::policy),
+        Some(crate::http::script_referrer::Policy::NoReferrer));
     let paths: Vec<_> = std::iter::from_fn(|| page.take_native_request())
         .map(|request| request.target.path.clone()).collect();
     assert_eq!(paths, ["/self-inserted", "/reinserted", "/removed", "/after-refusal"]);

@@ -76,13 +76,14 @@ impl Bridge<'_> {
         let new_name = if name.html_is("name") { value.map(DomString::as_str) } else { old_name };
         let active = |value: &str| ["viewport", "color-scheme", "theme-color"]
             .iter().any(|name| value.eq_ignore_ascii_case(name));
-        let referrer = is_referrer_name(old_name) || is_referrer_name(new_name);
+        let new_referrer = is_referrer_name(new_name);
+        let referrer = is_referrer_name(old_name) || new_referrer;
         if (name.html_is("name") || name.html_is("content") || name.html_is("media"))
             && (old_name.is_some_and(active) || new_name.is_some_and(active)
-                || referrer && (name.html_is("media") || !self.referrer_mutations_ready())) {
+                || referrer && (name.html_is("media") || !self.referrer_attributes_ready(node)?)) {
             return Err("Changing active connected document metadata requires document processing.".into());
         }
-        if (name.html_is("name") || name.html_is("content")) && is_referrer_name(new_name) {
+        if (name.html_is("name") || name.html_is("content")) && new_referrer {
             let content = if name.html_is("content") {
                 value.map(DomString::as_str)
             } else {
@@ -95,6 +96,33 @@ impl Bridge<'_> {
 
     fn referrer_mutations_ready(&self) -> bool {
         self.state.ready != "loading" && !self.state.retiring
+    }
+
+    fn referrer_attributes_ready(&mut self, node: usize) -> Result<bool, String> {
+        if self.referrer_mutations_ready() {
+            return Ok(true);
+        }
+        let Some(cursor) = self.state.parser_referrer_cursor.filter(|_| !self.state.retiring) else {
+            return Ok(false);
+        };
+        // The loader represents the final tree. A later parser node or
+        // later ancestor may already be in the arena without being visible
+        // at this callback. Only admit already created parser metadata.
+        let mut ancestor = Some(node);
+        while let Some(index) = ancestor {
+            self.state.work(1)?;
+            if index >= cursor {
+                return Ok(false);
+            }
+            ancestor = self.state.tree.parents[index];
+        }
+        Ok(true)
+    }
+
+    pub(super) fn apply_referrer_meta_change(&mut self, policy: Option<Policy>) {
+        if let Some(policy) = policy {
+            self.doc.meta_referrer_policy = Some(crate::html::MetaReferrerPolicy::Changed(policy));
+        }
     }
 
     pub(super) fn connected_referrer_self_insertion(
