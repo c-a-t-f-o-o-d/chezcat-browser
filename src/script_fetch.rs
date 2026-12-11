@@ -14,6 +14,7 @@ struct Pending {
 enum Phase {
     Waiting(NativePromise),
     Delivering(NativeFetchDownload),
+    DrainingOpaque,
 }
 
 #[derive(Default)]
@@ -49,13 +50,16 @@ impl Requests {
     }
 
     pub(super) fn abort_signal(&mut self, signal: u32) -> Option<FetchAbortTarget> {
-        let index = self.pending.iter().position(|pending| pending.signal == Some(signal))?;
-        let pending = self.remove(index);
-        pending.request.abort();
-        Some(match pending.phase {
-            Phase::Waiting(promise) => FetchAbortTarget::Response(promise),
-            Phase::Delivering(download) => FetchAbortTarget::Body(download),
-        })
+        while let Some(index) = self.pending.iter().position(|pending| pending.signal == Some(signal)) {
+            let pending = self.remove(index);
+            pending.request.abort();
+            match pending.phase {
+                Phase::Waiting(promise) => return Some(FetchAbortTarget::Response(promise)),
+                Phase::Delivering(download) => return Some(FetchAbortTarget::Body(download)),
+                Phase::DrainingOpaque => {}
+            }
+        }
+        None
     }
 
     pub(super) fn retire_download(&mut self, target: &NativeFetchDownload) {
@@ -178,6 +182,12 @@ impl Page {
         if matches!(completion.delivery, Delivery::UploadSent) {
             return Outcome::default();
         }
+        if matches!(self.state.fetch.pending[index].phase, Phase::DrainingOpaque) {
+            if matches!(completion.delivery, Delivery::Finished(..)) {
+                self.state.fetch.remove(index);
+            }
+            return Outcome::default();
+        }
         self.begin_job();
         let result = self.apply_fetch_delivery(doc, forms, index, completion.delivery);
         if let Err(error) = result {
@@ -250,7 +260,7 @@ impl Page {
         let promise = promise.clone();
         let head = reply.head.clone();
         let has_body = pending.request.outgoing.method != ScriptMethod::Head
-            && !matches!(head.status, crate::http::OPAQUE_REDIRECT_STATUS | 101 | 103 | 204 | 205 | 304);
+            && !matches!(head.status, crate::http::OPAQUE_STATUS | 101 | 103 | 204 | 205 | 304);
         let download = if has_body {
             let charge = Lease::new(self.state.xhr.used.clone(), NativeFetchDownload::retained_size(), limit);
             let Ok(charge) = charge else {
@@ -269,7 +279,12 @@ impl Page {
             }
             Some(download)
         } else {
-            self.state.fetch.remove(index);
+            if terminal.is_none() && head.kind == crate::http::script_request::ScriptResponseKind::Opaque {
+                // Retain cancellation authority without creating a script body.
+                self.state.fetch.pending[index].phase = Phase::DrainingOpaque;
+            } else {
+                self.state.fetch.remove(index);
+            }
             None
         };
         self.runtime.settle_fetch_response_head(&promise, &head, download,

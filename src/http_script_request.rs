@@ -16,6 +16,7 @@ pub(crate) enum ResponseUpdate<'a> {
 pub(crate) enum ScriptResponseKind {
     Basic,
     Cors,
+    Opaque,
     OpaqueRedirect,
 }
 
@@ -40,8 +41,8 @@ pub(crate) enum ScriptOriginHeader {
 }
 
 // The HTTP parser accepts only status codes 100 through 599. This status
-// denotes a filtered manual redirect before it crosses into the document.
-pub(crate) const OPAQUE_REDIRECT_STATUS: u16 = 0;
+// denotes an opaque or opaque-redirect response delivered into the document.
+pub(crate) const OPAQUE_STATUS: u16 = 0;
 pub(super) fn copy_url(url: &HttpUrl) -> Result<HttpUrl, String> {
     Ok(HttpUrl {
         secure: url.secure,
@@ -491,7 +492,7 @@ impl<'a> Pool<'a> {
         guard: &ResourceFilter<'_>,
     ) -> Result<Response, String> {
         self.fetch_script_request_observed(
-            url, request, limit, origin, credentials, policy, guard, false,
+            url, request, limit, origin, credentials, policy, guard, false, false,
             ScriptRedirect::Follow, ScriptOriginHeader::Owner, None, None,
         ).map(|(response, _)| response)
     }
@@ -506,6 +507,7 @@ impl<'a> Pool<'a> {
         policy: &crate::csp::PolicySet,
         guard: &ResourceFilter<'_>,
         force_preflight: bool,
+        no_cors: bool,
         redirect: ScriptRedirect,
         origin_header: ScriptOriginHeader,
         mut on_response: Option<&mut dyn FnMut(ScriptResponseKind, ResponseUpdate<'_>)>,
@@ -513,17 +515,34 @@ impl<'a> Pool<'a> {
     ) -> Result<(Response, ScriptResponseKind), String> {
         // Admission validates even fields not needed by the selected CORS path.
         request.wire_headers()?;
+        if no_cors && !request.method.cors_safelisted() {
+            return Err("The native no-cors request method is outside the safelist.".into());
+        }
+        if no_cors && request.method == ScriptMethod::Post && origin_header != ScriptOriginHeader::Null {
+            return Err("A no-cors POST requires a suppressed Origin.".into());
+        }
         let crossed = std::sync::atomic::AtomicBool::new(false);
         let filter = |target: &HttpUrl| {
             guard(target)?;
-            policy.allows_connect(&crate::navigation::Location {
+            let location = crate::navigation::Location {
                 url: Some(target.clone()),
                 path: None,
                 fragment: None,
                 root: None,
-            })?;
+            };
+            if no_cors {
+                policy.allows_no_cors_connect(&location)?;
+            } else {
+                policy.allows_connect(&location)?;
+            }
             if !origin.same_origin(target) {
-                if origin_header == ScriptOriginHeader::Null {
+                if no_cors && redirect != ScriptRedirect::Follow {
+                    return Err("A foreign no-cors request requires follow redirect mode.".into());
+                }
+                if no_cors && !request.cors_unsafe_header_names()?.is_empty() {
+                    return Err("The foreign no-cors request headers are outside the safelist.".into());
+                }
+                if !no_cors && origin_header == ScriptOriginHeader::Null {
                     return Err("This script Origin policy requires a same-origin target.".into());
                 }
                 crossed.store(true, Ordering::Release);
@@ -546,12 +565,22 @@ impl<'a> Pool<'a> {
         };
         let observe = on_response.is_some();
         let response_kind = || {
-            if crossed.load(Ordering::Acquire) { ScriptResponseKind::Cors } else { ScriptResponseKind::Basic }
+            if !crossed.load(Ordering::Acquire) {
+                ScriptResponseKind::Basic
+            } else if no_cors {
+                ScriptResponseKind::Opaque
+            } else {
+                ScriptResponseKind::Cors
+            }
         };
         let mut publish = |mut update: ResponseUpdate<'_>| {
             let kind = response_kind();
-            if let ResponseUpdate::Headers(response) = &mut update {
-                filter_response_headers(&mut response.headers, kind == ScriptResponseKind::Cors, credentials);
+            match &mut update {
+                ResponseUpdate::Headers(response) if kind != ScriptResponseKind::Opaque => {
+                    filter_response_headers(&mut response.headers, kind == ScriptResponseKind::Cors, credentials);
+                }
+                ResponseUpdate::Body(..) if kind == ScriptResponseKind::Opaque => return,
+                _ => {}
             }
             if let Some(on_response) = on_response.as_deref_mut() {
                 on_response(kind, update);
@@ -560,6 +589,7 @@ impl<'a> Pool<'a> {
         let resource = ResourceFetch::Script {
             config,
             force_preflight,
+            no_cors,
             redirect,
             response: observe.then_some(&mut publish as &mut dyn FnMut(ResponseUpdate<'_>)),
             body_sent,
@@ -578,28 +608,34 @@ impl<'a> Pool<'a> {
             Some(&filter),
             Some(resource),
         ).inspect_err(|_| {
-            if let Some(cache) = self.script_preflight_cache {
+            if let Some(cache) = self.script_preflight_cache.filter(|_| !no_cors) {
                 // Conservatively evict the document's grants on exchange
                 // failure, including a refusal after reusing a cached grant.
                 cache.clear();
             }
         })?;
         let kind = if redirect == ScriptRedirect::Manual && is_redirect(response.status) {
-            response.status = OPAQUE_REDIRECT_STATUS;
+            ScriptResponseKind::OpaqueRedirect
+        } else {
+            response_kind()
+        };
+        if matches!(kind, ScriptResponseKind::Opaque | ScriptResponseKind::OpaqueRedirect) {
+            response.status = OPAQUE_STATUS;
             response.status_text = String::new();
             response.headers = Vec::new();
             response.body = Vec::new();
             response.encoded_body_bytes = 0;
-            ScriptResponseKind::OpaqueRedirect
+            if kind == ScriptResponseKind::Opaque {
+                response.redirected = false;
+                response.fragment = None;
+            }
         } else {
-            let kind = response_kind();
             filter_response_headers(
                 &mut response.headers,
                 kind == ScriptResponseKind::Cors,
                 credentials,
             );
-            kind
-        };
+        }
         Ok((response, kind))
     }
 }

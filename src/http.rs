@@ -48,7 +48,7 @@ pub(crate) use stylesheet::{check_request as check_stylesheet_request, Styleshee
 #[path = "http_script_request.rs"]
 pub(crate) mod script_request;
 pub(crate) use script_request::{
-    OPAQUE_REDIRECT_STATUS, ScriptCredentials, ScriptMethod, ScriptOriginHeader, ScriptRedirect,
+    OPAQUE_STATUS, ScriptCredentials, ScriptMethod, ScriptOriginHeader, ScriptRedirect,
     ScriptRequest,
 };
 
@@ -59,6 +59,7 @@ enum ResourceFetch<'origin, 'state, 'upload> {
     Script {
         config: media_cors::Config<'origin>,
         force_preflight: bool,
+        no_cors: bool,
         redirect: ScriptRedirect,
         response: Option<&'state mut dyn FnMut(script_request::ResponseUpdate<'_>)>,
         body_sent: Option<&'upload mut dyn FnMut()>,
@@ -346,6 +347,7 @@ fn fetch_in_pool(
         pool.cookie_origin.as_ref(),
         pool.cookie_context,
     );
+    let script_no_cors = matches!(&resource, Some(ResourceFetch::Script { no_cors: true, .. }));
     let (mut cors, mut stylesheet, resource_document, mut script_response, script_preflight,
         mut body_sent, redirect) = match resource {
         Some(ResourceFetch::Cors(config)) => (
@@ -355,9 +357,9 @@ fn fetch_in_pool(
             let origin = state.origin();
             (None, Some(state), Some(origin), None, None, None, ScriptRedirect::Follow)
         }
-        Some(ResourceFetch::Script { config, force_preflight, response, body_sent, redirect }) => (
+        Some(ResourceFetch::Script { config, force_preflight, no_cors, response, body_sent, redirect }) => (
             Some(media_cors::State::new(config)?), None, Some(config.origin), response,
-            Some(force_preflight), body_sent, redirect,
+            (!no_cors).then_some(force_preflight), body_sent, redirect,
         ),
         None => (None, None, same_origin.or(classic_origin), None, None, None, ScriptRedirect::Follow),
     };
@@ -438,7 +440,10 @@ fn fetch_in_pool(
                 return Err("Cross-origin script navigation or redirect was blocked.".into());
             }
             let mut request = request(&current, &outgoing, mode)?;
-            let resource_origin = cors.as_ref().and_then(media_cors::State::request_origin)
+            let cors_origin = cors.as_ref().and_then(media_cors::State::request_origin);
+            let opaque = script_no_cors && cors_origin.is_some();
+            let corp_origin = resource_document.filter(|_| opaque);
+            let resource_origin = cors_origin.filter(|_| !script_no_cors)
                 .or_else(|| stylesheet.as_deref().and_then(stylesheet::State::request_origin));
             if let Some(origin) = resource_origin {
                 append_request_field(&mut request, "Origin", origin)?;
@@ -533,29 +538,31 @@ fn fetch_in_pool(
                 ));
                 // An ineligible response must never enter the script queue.
                 // The completed exchange reports its network error normally.
-                if cors.as_ref().is_some_and(|cors| cors.check_response(headers).is_err()) {
+                if (!script_no_cors && cors.as_ref().is_some_and(|cors| cors.check_response(headers).is_err()))
+                    || corp_origin.is_some_and(|origin| check_classic_script_corp(origin, &current, headers).is_err())
+                {
                     return;
                 }
                 let snapshot = || -> Result<Response, String> {
                     Ok(Response {
                         document_timing: None,
                         url: script_request::copy_url(&current)?,
-                        redirected: redirects != 0,
+                        redirected: !opaque && redirects != 0,
                         fragment: None,
-                        status,
-                        status_text: script_request::copy_text(status_text)?,
+                        status: if opaque { OPAQUE_STATUS } else { status },
+                        status_text: if opaque { String::new() } else { script_request::copy_text(status_text)? },
                         encoded_body_bytes: 0,
                         protocol: None,
                         request_is_post: outgoing.is_post(),
                         cookie_same_site,
-                        headers: script_request::copy_headers(headers)?,
+                        headers: if opaque { Vec::new() } else { script_request::copy_headers(headers)? },
                         body: Vec::new(),
                         events: Vec::new(),
                     })
                 };
                 // Preview allocation refusal leaves the terminal exchange available.
                 if let Ok(response) = snapshot() {
-                    body_admitted = true;
+                    body_admitted = !opaque;
                     observe(script_request::ResponseUpdate::Headers(response));
                 }
             };
@@ -601,7 +608,12 @@ fn fetch_in_pool(
             }
             // Eligible cookie effects are processed before the CORS verdict.
             // CORS may deny response use after eligible cookie effects.
-            if let Some(cors) = &cors { cors.check_response(&message.headers)?; }
+            if let Some(origin) = corp_origin {
+                check_classic_script_corp(origin, &current, &message.headers)?;
+            }
+            if let Some(cors) = cors.as_ref().filter(|_| !script_no_cors) {
+                cors.check_response(&message.headers)?;
+            }
             if let Some(stylesheet) = stylesheet.as_deref() {
                 stylesheet.check_response(&current, &message.headers)?;
             }

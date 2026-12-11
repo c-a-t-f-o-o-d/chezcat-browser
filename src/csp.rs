@@ -445,6 +445,18 @@ impl PolicySet {
         Ok(())
     }
 
+    pub(crate) fn allows_no_cors_connect(&self, target: &Location) -> Result<(), String> {
+        if self.restrict_cross_origin_resources
+            && self.origin.as_ref().is_none_or(|origin| match (&origin.url, &target.url) {
+                (Some(origin), Some(target)) => !origin.same_origin(target),
+                _ => origin != target,
+            })
+        {
+            return Err("Cross-Origin-Embedder-Policy blocked this foreign no-cors request.".into());
+        }
+        self.allows_connect(target)
+    }
+
     pub fn allows_media(&self, node: usize, target: &Location) -> Result<(), String> {
         for policy in self.active(node)? {
             if let Some(list) = policy.media.as_ref().or(policy.default.as_ref()) {

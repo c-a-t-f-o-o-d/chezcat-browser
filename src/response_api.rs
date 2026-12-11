@@ -275,7 +275,11 @@ impl Runtime {
         self.ensure_global_intrinsics("Headers")?;
         self.ensure_global_intrinsics("Response")?;
         let status_text = self.response_copy(&head.status_text)?;
-        let url = head.url.display();
+        let url = if head.kind == crate::http::script_request::ScriptResponseKind::Opaque {
+            String::new()
+        } else {
+            head.url.display()
+        };
         let mut fields = Vec::new();
         fields
             .try_reserve_exact(head.headers.len())
@@ -301,6 +305,7 @@ impl Runtime {
                     kind: match head.kind {
                         crate::http::script_request::ScriptResponseKind::Basic => "basic",
                         crate::http::script_request::ScriptResponseKind::Cors => "cors",
+                        crate::http::script_request::ScriptResponseKind::Opaque => "opaque",
                         crate::http::script_request::ScriptResponseKind::OpaqueRedirect => "opaqueredirect",
                     },
                     redirected: head.redirected,

@@ -14,6 +14,7 @@ pub(crate) struct Id {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TargetScope {
     Cors,
+    NoCors,
     SameOrigin,
 }
 
@@ -537,6 +538,7 @@ impl Worker {
                         &request.policy,
                         &filter,
                         request.force_preflight,
+                        request.target_scope == TargetScope::NoCors,
                         request.redirect,
                         request.origin_header,
                         Some(&mut observe),
