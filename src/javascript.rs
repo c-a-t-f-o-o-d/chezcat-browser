@@ -1191,6 +1191,21 @@ pub trait Host {
     }
     fn peek_native_promise_effect(&self)->Option<(NativePromise,Option<(&'static str,&'static str)>)> {None}
     fn finish_native_promise_effect(&mut self) {}
+    fn form_data_form(&self, _form: u32) -> Result<(), (&'static str, String)> {
+        Err(("TypeError", "FormData requires a genuine HTMLFormElement.".into()))
+    }
+    fn form_data_submitter(&self, _submitter: &Value) -> Result<(), (&'static str, String)> {
+        Err(("TypeError", "FormData submitter requires a genuine HTMLElement.".into()))
+    }
+    fn collect_form_data(
+        &mut self, _form: u32, _submitter: Option<&Value>,
+        _entry: &mut crate::forms::FormEntryVisitor<'_>,
+    ) -> Result<(), (&'static str, String)> {
+        Err(("NotSupportedError", "Native form data collection is unavailable.".into()))
+    }
+    fn begin_form_data_event(&mut self, _form: u32, _data: usize) -> Result<usize, String> {
+        Err("Native formdata dispatch is unavailable.".into())
+    }
     fn begin_form_request(&mut self,_object:u32,_args:&[Value])->Result<Option<usize>,String>{Err("Form submission is not authorized by this host.".into())}
     fn form_request_validation(&mut self,_token:usize)->Result<Option<usize>,(&'static str,String)>{Err(("Error","Form validation is unavailable.".into()))}
     fn form_request_event(&mut self,_token:usize)->Result<usize,String>{Err("Form submission is unavailable.".into())}
@@ -1261,7 +1276,7 @@ pub trait Host {
     /// Always called after successful begin, including a fatal interpreter fault.
     /// Cleanup must not depend on an unexhausted work/allocation allowance.
     fn finish_event_dispatch(&mut self,_token:usize)->bool {false}
-    fn finish_queued_message_dispatch(&mut self, token: usize, _observed: bool) -> Result<bool, String> {
+    fn finish_payload_dispatch(&mut self, token: usize, _observed: bool) -> Result<bool, String> {
         Ok(self.finish_event_dispatch(token))
     }
     fn message_event_port(&self, _handle: u32) -> bool { false }
@@ -11210,11 +11225,11 @@ impl Runtime {
     #[inline(never)]
     fn dispatch_event_callbacks(
         &mut self, token: usize, host: &mut dyn Host, reported_error: Option<&Value>,
-        mut message: Option<(&Value, &mut bool)>,
+        mut payload: Option<(&Value, &mut bool)>,
     ) -> Result<bool, Fault> {
         let mut observed = false;
         let result = (|| {
-            if message.is_some() {
+            if payload.is_some() {
                 check_interrupt(self.execution_interrupt.as_ref())?;
             }
             loop {
@@ -11231,7 +11246,7 @@ impl Runtime {
                     continue;
                 }
                 let main_listener = self.event_listener_in_main_window(&callback.callback);
-                if let Some((value, seen)) = message.as_mut() {
+                if let Some((value, seen)) = payload.as_mut() {
                     if !**seen {
                         // A native event may be the only owner of its heap value.
                         // Root it before a listener can expose or mutate that value.
@@ -11262,8 +11277,8 @@ impl Runtime {
                 }
             }
         })();
-        let accepted = if let Some((_, seen)) = message {
-            host.finish_queued_message_dispatch(token, *seen).map_err(Fault::new)?
+        let accepted = if let Some((_, seen)) = payload {
+            host.finish_payload_dispatch(token, *seen).map_err(Fault::new)?
         } else if reported_error.is_some() {
             host.finish_main_script_error(token, observed).map_err(Fault::new)?
         } else {

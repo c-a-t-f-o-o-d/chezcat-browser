@@ -288,19 +288,160 @@ impl Runtime {
     pub(super) fn form_data_construct(
         &mut self, args: &[Value], new_target: Option<usize>, host: &mut dyn Host,
     ) -> Result<Value, Fault> {
-        if args.first().is_some_and(|value| !matches!(value, Value::Undefined))
-            || args.get(1).is_some_and(|value| !matches!(value, Value::Undefined | Value::Null))
-        {
-            return Err(invalid("Constructing FormData with a form or submitter is unavailable."));
-        }
         self.check_native_call_stack("FormData constructor")?;
         self.call_depth += 1;
-        let result = self.construct_empty_form_data(new_target, host);
+        let marker = self.inhibit_transient_collection();
+        let result = self.construct_native_form_data(args, new_target, host);
+        self.restore_transient_marker(marker);
         self.call_depth -= 1;
         result
     }
 
-    fn construct_empty_form_data(&mut self, new_target: Option<usize>, host: &mut dyn Host) -> Result<Value, Fault> {
+    fn construct_native_form_data(
+        &mut self, args: &[Value], new_target: Option<usize>, host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
+        let caller = self.native_access_caller.unwrap_or_else(|| self.browser_global.map(|(window, _)| window));
+        host.native_operation_caller(caller);
+        let form = match args.first() {
+            None | Some(Value::Undefined) => None,
+            Some(Value::Host(form)) => {
+                if let Err((kind, message)) = host.form_data_form(*form) {
+                    return Err(self.form_data_constructor_error(kind, &message)?);
+                }
+                Some(*form)
+            }
+            _ => return Err(invalid("FormData requires a genuine HTMLFormElement.")),
+        };
+        let submitter = args.get(1).filter(|value| !matches!(value, Value::Undefined | Value::Null));
+        if let Some(submitter) = submitter {
+            if let Err((kind, message)) = host.form_data_submitter(submitter) {
+                return Err(self.form_data_constructor_error(kind, &message)?);
+            }
+        }
+        let prototype = self.form_data_constructor_prototype(new_target, host)?;
+        let Some(form) = form else {
+            return self.publish_form_data(State::Entries(Vec::new()), prototype);
+        };
+        // The selected native form backend belongs to the main document.
+        let event_prototype = self.with_intrinsic_realm(None, |runtime| {
+            runtime.ensure_global_intrinsics("FormData")?;
+            Ok(runtime.form_data_roots.prototype.map(Ordinary::Object))
+        })?;
+        host.native_operation_caller(caller);
+        let mut native_failure = None;
+        let payload = self.prepare_fetch_values(|runtime| {
+            let mut entries = Vec::new();
+            let mut stopped = None;
+            let collection = host.collect_form_data(form, submitter, &mut |name, value| {
+                match runtime.copy_form_control_entry(&mut entries, name, value) {
+                    Ok(()) => Ok(()),
+                    Err(fault) => {
+                        stopped = Some(fault);
+                        Err("Form data entry collection stopped.".into())
+                    }
+                }
+            });
+            if let Some(fault) = stopped {
+                return Err(fault);
+            }
+            // Leave ordinary fault materialization until after unpublished
+            // entry buffers are dropped and the allocation counters restored.
+            match collection {
+                Ok(()) => runtime.publish_form_data(State::Entries(entries), event_prototype),
+                Err(error) => {
+                    native_failure = Some(error);
+                    Err(Fault::new("Native form data collection refused."))
+                }
+            }
+        });
+        if let Some((kind, message)) = native_failure {
+            return Err(self.form_data_constructor_error(kind, &message)?);
+        }
+        let payload = payload?;
+        let Value::Object(source) = payload else { unreachable!() };
+        host.prepare_event_dispatch().map_err(Fault::new)?;
+        let token = host.begin_form_data_event(form, source).map_err(Fault::new)?;
+        let mut observed = false;
+        self.dispatch_event_callbacks(token, host, None, Some((&payload, &mut observed)))?;
+        self.copy_form_data_list(source, prototype)
+    }
+
+    fn form_data_constructor_error(&mut self, kind: &'static str, message: &str) -> Result<Fault, Fault> {
+        Ok(match kind {
+            "TypeError" => invalid(message),
+            "Error" => Fault::new(message),
+            _ => Fault::thrown(self.native_dom_exception(kind, message)?),
+        })
+    }
+
+    fn copy_form_control_entry(
+        &mut self, entries: &mut Vec<Entry>, name: &str, value: crate::forms::FormEntryValue<'_>,
+    ) -> Result<(), Fault> {
+        self.reserve_form_data_entry(entries)?;
+        self.work(name.len())?;
+        let name = self.copy_form_entry_string(name)?;
+        let bytes = value.with_chars(|chars| {
+            let mut bytes = 0usize;
+            for (i, scalar) in chars.enumerate() {
+                if i % FORM_PARSE_BATCH == 0 {
+                    self.check_execution_time()?;
+                }
+                bytes = bytes.checked_add(scalar.len_utf8()).ok_or_else(overflow)?;
+            }
+            Ok::<usize, Fault>(bytes)
+        })?;
+        self.work(bytes.saturating_mul(2))?;
+        self.form_data_room(bytes)?;
+        let mut text = String::new();
+        text.try_reserve_exact(bytes).map_err(|_| overflow())?;
+        value.with_chars(|chars| {
+            for (i, scalar) in chars.enumerate() {
+                if i % FORM_PARSE_BATCH == 0 {
+                    self.check_execution_time()?;
+                }
+                text.push(scalar);
+            }
+            Ok::<(), Fault>(())
+        })?;
+        self.value_bytes = self.form_data_room(text.capacity())?;
+        entries.push(Entry { name, value: EntryValue::Text(text) });
+        Ok(())
+    }
+
+    fn copy_form_entry_string(&mut self, input: &str) -> Result<String, Fault> {
+        self.form_data_room(input.len())?;
+        let text = try_copy_form_entry_string(input)?;
+        self.value_bytes = self.form_data_room(text.capacity())?;
+        Ok(text)
+    }
+
+    fn copy_form_data_list(&mut self, source: usize, prototype: Option<Ordinary>) -> Result<Value, Fault> {
+        self.prepare_fetch_values(|runtime| {
+            let mut entries = Vec::new();
+            for index in 0..runtime.form_data_entries(source).len() {
+                runtime.step()?;
+                runtime.reserve_form_data_entry(&mut entries)?;
+                let entry = &runtime.form_data_entries(source)[index];
+                let bytes = entry.text_storage();
+                runtime.work(bytes)?;
+                runtime.form_data_room(bytes)?;
+                let entry = &runtime.form_data_entries(source)[index];
+                let name = try_copy_form_entry_string(&entry.name)?;
+                let value = match &entry.value {
+                    EntryValue::Text(text) => EntryValue::Text(try_copy_form_entry_string(text)?),
+                    EntryValue::File(id) => EntryValue::File(*id),
+                };
+                let copy = Entry { name, value };
+                runtime.value_bytes = runtime.form_data_room(copy.text_storage())?;
+                entries.push(copy);
+            }
+            runtime.publish_form_data(State::Entries(entries), prototype)
+        })
+    }
+
+    fn form_data_constructor_prototype(
+        &mut self, new_target: Option<usize>, host: &mut dyn Host,
+    ) -> Result<Option<Ordinary>, Fault> {
         let prototype = if let Some(target) = new_target {
             let value = self.get_ordinary_property_with_host(Ordinary::Function(target), "prototype", host)?;
             if matches!(value, Value::Host(_)) {
@@ -323,10 +464,17 @@ impl Runtime {
         } else {
             self.form_data_roots.prototype.map(Ordinary::Object)
         };
-        self.publish_form_data(State::Entries(Vec::new()), prototype)
+        Ok(prototype)
     }
 }
 
+
+fn try_copy_form_entry_string(input: &str) -> Result<String, Fault> {
+    let mut text = String::new();
+    text.try_reserve_exact(input.len()).map_err(|_| overflow())?;
+    text.push_str(input);
+    Ok(text)
+}
 
 enum EntryInput {
     Text(String),

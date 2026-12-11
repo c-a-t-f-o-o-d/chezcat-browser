@@ -513,13 +513,6 @@ impl Control {
     pub fn focusable(&self) -> bool {
         !self.disabled && !matches!(self.kind, Kind::Hidden | Kind::Unsupported)
     }
-    fn submitted_value(&self) -> String {
-        if matches!(self.kind, Kind::Text | Kind::TextArea | Kind::Select) {
-            self.value.text()
-        } else {
-            self.initial.clone()
-        }
-    }
     fn set_selection(&mut self, selected: Option<usize>) -> bool {
         let state = self
             .select
@@ -1356,65 +1349,14 @@ impl Forms {
             self.validate_submission(doc, owner, submitter)?;
         }
         let mut query = String::new();
-        for node in self.submission_order(doc)? {
-            let control = &self.controls[&node];
-            if control.owner != Some(owner) || control.disabled {
-                continue;
+        self.visit_successful_controls(doc, owner, submitter, self.submission_order(doc)?, |name, value| {
+            if !query.is_empty() {
+                query.push('&');
             }
-            // An image contributes only its selected coordinates, and only
-            // when it is the submitter. Even an unnamed image contributes x/y.
-            if control.kind == Kind::Image {
-                if Some(node) == submitter {
-                    for (axis, value) in
-                        [("x", control.image_point.0), ("y", control.image_point.1)]
-                    {
-                        let name = if control.name.is_empty() {
-                            axis.to_owned()
-                        } else {
-                            format!("{}.{axis}", control.name)
-                        };
-                        append_entry(&name, &value.to_string(), &mut query, encoded_limit)?;
-                    }
-                }
-                continue;
-            }
-            if control.kind == Kind::Select {
-                if !control.name.is_empty() {
-                    if let Some(option) = control
-                        .select
-                        .as_ref()
-                        .and_then(|state| state.selected.and_then(|index| state.options.get(index)))
-                        .filter(|option| !option.disabled)
-                    {
-                        append_entry(&control.name, &option.value, &mut query, encoded_limit)?;
-                    }
-                }
-                continue;
-            }
-            if control.name.is_empty() {
-                continue;
-            }
-            if control.kind == Kind::Unsupported {
-                return Err(format!(
-                    "A named {} control is not implemented; nothing was submitted.",
-                    tag(doc, node)
-                ));
-            }
-            if matches!(control.kind, Kind::Button | Kind::Reset)
-                || control.kind == Kind::Submit && Some(node) != submitter
-                || matches!(control.kind, Kind::Checkbox | Kind::Radio) && !control.checked
-            {
-                continue;
-            }
-            if control.kind==Kind::TextArea{textarea_wrap::append_textarea_entry(doc,node,control,&mut query,encoded_limit)?;continue;}
-            let value =
-                if control.kind == Kind::Hidden && control.name.eq_ignore_ascii_case("_charset_") {
-                    "UTF-8".to_owned()
-                } else {
-                    control.submitted_value()
-                };
-            append_entry(&control.name, &value, &mut query, encoded_limit)?;
-        }
+            encode_into(name, &mut query, encoded_limit)?;
+            query.push('=');
+            value.with_chars(|chars| encode_chars(chars, &mut query, encoded_limit))
+        })?;
         let request = if post {
             // A POST action keeps its existing query; successful controls form
             // the request body. Origin belongs to the document, never <base>.
@@ -1434,6 +1376,78 @@ impl Forms {
             location: target,
             request,
         })
+    }
+
+    pub(crate) fn visit_successful_controls(
+        &self,
+        doc: &Document,
+        owner: usize,
+        submitter: Option<usize>,
+        order: impl IntoIterator<Item = usize>,
+        mut entry: impl FnMut(&str, FormEntryValue<'_>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        if self.limited {
+            return Err("This page exceeds the native form value/control limits.".into());
+        }
+        for node in order {
+            let control = &self.controls[&node];
+            if control.owner != Some(owner) || control.disabled {
+                continue;
+            }
+            // An image contributes only its selected coordinates, and only
+            // when it is the submitter. Even an unnamed image contributes x/y.
+            if control.kind == Kind::Image {
+                if Some(node) == submitter {
+                    for (axis, value) in
+                        [("x", control.image_point.0), ("y", control.image_point.1)]
+                    {
+                        let name = if control.name.is_empty() {
+                            axis.to_owned()
+                        } else {
+                            format!("{}.{axis}", control.name)
+                        };
+                        entry(&name, FormEntryValue::Text(&value.to_string()))?;
+                    }
+                }
+                continue;
+            }
+            if control.kind == Kind::Select {
+                if !control.name.is_empty() {
+                    if let Some(option) = control
+                        .select
+                        .as_ref()
+                        .and_then(|state| state.selected.and_then(|index| state.options.get(index)))
+                        .filter(|option| !option.disabled)
+                    {
+                        entry(&control.name, FormEntryValue::Text(&option.value))?;
+                    }
+                }
+                continue;
+            }
+            if control.name.is_empty() {
+                continue;
+            }
+            if control.kind == Kind::Unsupported {
+                return Err(format!(
+                    "A named {} control is not implemented; nothing was submitted.",
+                    tag(doc, node)
+                ));
+            }
+            if matches!(control.kind, Kind::Button | Kind::Reset)
+                || control.kind == Kind::Submit && Some(node) != submitter
+                || matches!(control.kind, Kind::Checkbox | Kind::Radio) && !control.checked
+            {
+                continue;
+            }
+            let value = match control.kind {
+                Kind::TextArea => FormEntryValue::TextArea { doc, node, control },
+                Kind::Text => FormEntryValue::Scalars(&control.value.chars),
+                Kind::Hidden if control.name.eq_ignore_ascii_case("_charset_") => FormEntryValue::Text("UTF-8"),
+                _ => FormEntryValue::Text(&control.initial),
+            };
+            entry(&control.name, value)?;
+        }
+        Ok(())
     }
 
     #[cfg(test)]
@@ -1533,13 +1547,22 @@ pub(crate) fn disabled_with_work(
     None
 }
 
-fn append_entry(name: &str, value: &str, output: &mut String, limit: usize) -> Result<(), String> {
-    if !output.is_empty() {
-        output.push('&');
+pub type FormEntryVisitor<'a> = dyn FnMut(&str, FormEntryValue<'_>) -> Result<(), String> + 'a;
+
+pub enum FormEntryValue<'a> {
+    Text(&'a str),
+    Scalars(&'a [char]),
+    TextArea { doc: &'a Document, node: usize, control: &'a Control },
+}
+
+impl FormEntryValue<'_> {
+    pub(crate) fn with_chars<T>(&self, consume: impl FnOnce(&mut dyn Iterator<Item = char>) -> T) -> T {
+        match self {
+            Self::Text(value) => consume(&mut value.chars()),
+            Self::Scalars(value) => consume(&mut value.iter().copied()),
+            Self::TextArea { doc, node, control } => textarea_wrap::with_chars(doc, *node, control, consume),
+        }
     }
-    encode_into(name, output, limit)?;
-    output.push('=');
-    encode_into(value, output, limit)
 }
 
 pub fn encode_query_component(text: &str, limit: usize) -> Result<String,String> {

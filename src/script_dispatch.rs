@@ -15,6 +15,10 @@ pub(super) struct Dispatch {
 }
 
 impl Dispatch {
+    pub(super) fn is_trusted_form_data_for(&self, target: u32, events: &[script_created_events::CreatedEvent]) -> bool {
+        self.path.first() == Some(&target) && self.name == "formdata" && events[self.event].trusted
+    }
+
     pub(super) fn storage_bytes(&self)->usize {
         self.name.capacity()+self.path.capacity()*std::mem::size_of::<u32>()
             +self.visits.capacity()*std::mem::size_of::<(u32,bool,u8)>()
@@ -590,9 +594,9 @@ impl Bridge<'_> {
         !event.prevented
     }
 
-    pub(super) fn finish_tracked_window_dispatch(&mut self, token: usize, observed: bool) -> Result<bool, String> {
+    pub(super) fn finish_tracked_dispatch(&mut self, token: usize, observed: bool) -> Result<bool, String> {
         if token.checked_add(1) != Some(self.state.synthetic_dispatches.len()) {
-            return Err("Tracked Window event dispatch stack mismatch.".into());
+            return Err("Tracked event dispatch stack mismatch.".into());
         }
         let event = self.state.synthetic_dispatches[token].event;
         let accepted = self.finish_synthetic_dispatch(token);

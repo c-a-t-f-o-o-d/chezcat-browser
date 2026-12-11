@@ -2735,7 +2735,7 @@ impl Page {
         }
         let mut bridge = Bridge { doc, forms, state: &mut self.state };
         if tracked {
-            bridge.finish_tracked_window_dispatch(token, payload.is_none())
+            bridge.finish_tracked_dispatch(token, payload.is_none())
         } else {
             Ok(bridge.finish_synthetic_dispatch(token))
         }
@@ -7898,6 +7898,23 @@ impl Host for Bridge<'_> {
         }
         Err("Deleting this native host property is not implemented.".into())
     }
+    fn form_data_form(&self, form: u32) -> Result<(), (&'static str, String)> {
+        if !self.form_length_receiver(form) {
+            return Err(("TypeError", "FormData requires a genuine HTMLFormElement.".into()));
+        }
+        self.native_node_access(form)
+    }
+    fn form_data_submitter(&self, submitter: &Value) -> Result<(), (&'static str, String)> {
+        self.submit_event_argument(WINDOW, Some(submitter)).map(|_| ())
+    }
+    fn collect_form_data(
+        &mut self, form: u32, submitter: Option<&Value>, entry: &mut crate::forms::FormEntryVisitor<'_>,
+    ) -> Result<(), (&'static str, String)> {
+        self.collect_native_form_data(form, submitter, entry)
+    }
+    fn begin_form_data_event(&mut self, form: u32, data: usize) -> Result<usize, String> {
+        self.begin_native_form_data_event(form, data)
+    }
     fn begin_form_request(&mut self,object:u32,args:&[Value])->Result<Option<usize>,String>{self.begin_native_form_request(object,args)}
     fn form_request_validation(&mut self,token:usize)->Result<Option<usize>,(&'static str,String)>{self.native_form_request_validation(token)}
     fn form_request_event(&mut self,token:usize)->Result<usize,String>{self.native_form_request_event(token)}
@@ -8001,7 +8018,7 @@ impl Host for Bridge<'_> {
         self.synthetic_window_error_handler(token)
     }
     fn finish_main_script_error(&mut self, token: usize, observed: bool) -> Result<bool, String> {
-        self.finish_tracked_window_dispatch(token, observed)
+        self.finish_tracked_dispatch(token, observed)
     }
     fn window_error_handler_arguments(&mut self, event: u32) -> Result<[Value; 5], String> {
         let mut field = |name| self.created_event_get(event, name)
@@ -8014,8 +8031,8 @@ impl Host for Bridge<'_> {
     }
     fn event_callback_error(&mut self,token:usize,message:&str){self.synthetic_callback_error(token,message);}
     fn finish_event_dispatch(&mut self,token:usize)->bool{self.finish_synthetic_dispatch(token)}
-    fn finish_queued_message_dispatch(&mut self, token: usize, observed: bool) -> Result<bool, String> {
-        self.finish_tracked_window_dispatch(token, observed)
+    fn finish_payload_dispatch(&mut self, token: usize, observed: bool) -> Result<bool, String> {
+        self.finish_tracked_dispatch(token, observed)
     }
     fn dictionary_argument(
         &self,
@@ -14456,3 +14473,6 @@ mod script_input_multiple;
 #[cfg(test)]
 #[path="script_grid_track_tests.rs"]
 mod grid_track_tests;
+
+#[path = "script_form_data.rs"]
+mod script_form_data;

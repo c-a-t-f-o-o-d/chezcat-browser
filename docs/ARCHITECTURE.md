@@ -152,6 +152,12 @@ time. The name is script data and grants no access to host files. Slicing a
 File produces a Blob without file metadata.
 Script-created FormData retains ordered duplicate names, text values, and
 native File entries. Blob entries create an in-memory File when needed.
+The main-document FormData constructor collects current values from supported
+successful controls without navigation or interactive validation. It fires a trusted
+bubbling formdata event and copies the resulting entries into the returned
+FormData, preserving the identity of File entries. Recursive collection from
+the same form is refused until dispatch finishes.
+
 Window FormDataEvent construction requires a genuine FormData payload and
 exposes the same object through the read-only formData attribute. Construction
 does not dispatch the event. Native form entry collection and trusted formdata
