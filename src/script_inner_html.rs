@@ -9,6 +9,8 @@ mod output;
 pub(super) use output::Markup;
 pub(super) const REQUEST_TEMPLATE_UNAVAILABLE: &str =
     "HTML request serialization of template contents is unavailable.";
+pub(super) const REQUEST_SVG_UNAVAILABLE: &str =
+    "HTML request serialization of inline SVG is unavailable.";
 
 pub(super) fn raw_text(name: &str, scripting: bool) -> bool {
     matches!(name, "script" | "style" | "xmp" | "iframe" | "noembed" | "noframes" | "plaintext") || name == "noscript" && scripting
@@ -77,7 +79,12 @@ impl Bridge<'_> {
                     continue;
                 }
             };
-            if self.doc.nodes[node].namespace==crate::html::Namespace::Svg{self.validate_svg_node(node)?;}
+            if self.doc.nodes[node].namespace == crate::html::Namespace::Svg {
+                if matches!(out, Markup::Request(_)) {
+                    return Err(REQUEST_SVG_UNAVAILABLE.into());
+                }
+                self.validate_svg_node(node)?;
+            }
             let item = &self.doc.nodes[node];
             match &item.kind {
                 NodeKind::DocumentType(data)=>{out.wrapped(self.state, "<!DOCTYPE ", &data.name, ">")?;},

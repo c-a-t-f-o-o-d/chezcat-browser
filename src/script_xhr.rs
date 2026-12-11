@@ -748,7 +748,9 @@ impl Bridge<'_> {
             return Err(exception("NotSupportedError", "Only the current HTML Document can be serialized for XHR."));
         }
         self.serialize_html_request(room).map_err(|message| {
-            if message == script_inner_html::REQUEST_TEMPLATE_UNAVAILABLE {
+            if matches!(message.as_str(),
+                script_inner_html::REQUEST_TEMPLATE_UNAVAILABLE | script_inner_html::REQUEST_SVG_UNAVAILABLE)
+            {
                 Error::Exception("NotSupportedError", message)
             } else {
                 message.into()

@@ -1,8 +1,10 @@
 //! Original real request state, native notifications, conversions and owners.
 use super::*;
 fn fixture(source: &str) -> (Document, Forms, Page) {
-    let mut doc =
-        crate::html::parse("<html><head></head><body><p id=out>original</p></body></html>");
+    fixture_with_markup("<html><head></head><body><p id=out>original</p></body></html>", source)
+}
+fn fixture_with_markup(markup: &str, source: &str) -> (Document, Forms, Page) {
+    let mut doc = crate::html::parse(markup);
     doc.scripting_enabled = true;
     let mut forms = Forms::new(&doc);
     let mut page = Page::with_limits(crate::javascript::limits::BROWSER);
@@ -183,6 +185,24 @@ fn xhr_html_document_request_size_refusal_leaves_the_request_open() {
     page.state.limits.host.string_bytes = limit;
     run(&mut doc, &mut forms, &mut page, "r.send(document);");
     assert_eq!(page.state.xhr.pending.len(), 1);
+}
+
+#[test]
+fn xhr_html_document_request_defers_template_and_svg_without_sending() {
+    for markup in [
+        "<html><body><template><p>cold content</p></template></body></html>",
+        "<html><body><svg><circle r='1'/></svg></body></html>",
+    ] {
+        let (_, _, page) = fixture_with_markup(markup, r#"
+var r=new XMLHttpRequest(),starts=0;r.open('POST','/retry');
+r.onloadstart=function(){starts++;};
+try{r.send(document);throw 'unsupported markup sent';}catch(e){if(e.name!=='NotSupportedError')throw e;}
+if(r.readyState!==1||starts!==0)throw 'refusal changed request';
+r.send('fresh');if(starts!==1)throw 'opened request did not recover';
+"#);
+        assert_eq!(page.state.xhr.pending.len(), 1);
+        assert_eq!(page.state.xhr.pending[0].outgoing.body, b"fresh");
+    }
 }
 
 #[test]
