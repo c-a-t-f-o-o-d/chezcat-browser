@@ -574,10 +574,18 @@ impl Runtime {
     pub(super) fn resolve_stream_result(
         &mut self, promise: usize, result: Value, host: &mut dyn Host,
     ) -> Result<(), Fault> {
+        self.resolve_stream_result_observing(promise, result, host, &mut false)
+    }
+
+    pub(super) fn resolve_stream_result_observing(
+        &mut self, promise: usize, result: Value, host: &mut dyn Host, observed: &mut bool,
+    ) -> Result<(), Fault> {
         if self.objects[promise].promise.as_ref().unwrap().internal_stream_result {
-            self.promise_settle(promise, result, false)
+            let outcome = self.promise_settle(promise, result, false);
+            *observed |= !self.stream_promise_pending(promise);
+            outcome
         } else {
-            self.resolve_promise(promise, result, host)
+            self.resolve_promise_observing_value(promise, result, host, observed)
         }
     }
 
@@ -1462,13 +1470,27 @@ impl Runtime {
     pub(super) fn prepare_stream_iteration<T>(
         &mut self, prepare: impl FnOnce(&mut Self) -> Result<T, Fault>,
     ) -> Result<T, Fault> {
+        self.stage_stream_values(|runtime, retain| {
+            let result = prepare(runtime);
+            *retain = result.is_ok();
+            result
+        })
+    }
+
+    // Rollback is permitted until existing state changes or author code
+    // can observe a staged value.
+    pub(super) fn stage_stream_values<T>(
+        &mut self, stage: impl FnOnce(&mut Self, &mut bool) -> Result<T, Fault>,
+    ) -> Result<T, Fault> {
         let (count, reactions) = (self.promises.count, self.promises.reactions);
-        let result = self.prepare_fetch_values(prepare);
-        if result.is_err() {
-            self.promises.count = count;
-            self.promises.reactions = reactions;
-        }
-        result
+        self.stage_native_values(|runtime, retain| {
+            let result = stage(runtime, retain);
+            if !*retain {
+                runtime.promises.count = count;
+                runtime.promises.reactions = reactions;
+            }
+            result
+        })
     }
 
     // Both ends are known native Promise identities. This never looks up

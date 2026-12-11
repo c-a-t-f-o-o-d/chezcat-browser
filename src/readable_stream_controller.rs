@@ -368,10 +368,14 @@ impl Runtime {
             let result = (|| {
                 self.push_transient_value(&Value::Object(promise))?;
                 self.work(self.programmable_source(stream).reads.len())?;
-                let result = self.prepare_programmable_read_result(promise, value, false)?;
-                self.programmable_source_mut(stream).reads.remove(0);
-                let outcome = self.resolve_stream_result(promise, result, host);
-                if outcome.is_err() {
+                let mut claimed = false;
+                let outcome = self.stage_native_values(|runtime, observed| {
+                    let result = runtime.prepare_programmable_read_result(promise, value, false)?;
+                    runtime.programmable_source_mut(stream).reads.remove(0);
+                    claimed = true;
+                    runtime.resolve_stream_result_observing(promise, result, host, observed)
+                });
+                if claimed && outcome.is_err() {
                     self.retire_abandoned_stream_promise(promise);
                 }
                 outcome
@@ -470,6 +474,13 @@ impl Runtime {
     fn finish_programmable_stream(
         &mut self, stream: usize, reason: Option<(Value, ClassicErrorVisibility)>, host: &mut dyn Host,
     ) -> Result<(), Fault> {
+        self.commit_programmable_finish(stream, reason, &mut true, host)
+    }
+
+    fn commit_programmable_finish(
+        &mut self, stream: usize, reason: Option<(Value, ClassicErrorVisibility)>,
+        retain: &mut bool, host: &mut dyn Host,
+    ) -> Result<(), Fault> {
         let source = self.programmable_source(stream);
         if !matches!(source.status, Status::Readable) {
             return Ok(());
@@ -484,6 +495,7 @@ impl Runtime {
         self.work(work)?;
         let Some(Handle::ScriptStream { reader, .. }) = self.body_handle(stream) else { unreachable!() };
         self.with_programmable_reads(stream, |_| Ok(()), |runtime, (), reads| {
+            *retain = true;
             runtime.value_bytes = runtime.value_bytes - bytes - algorithms + retained;
             let source = runtime.programmable_source_mut(stream);
             source.queue = Vec::new();
@@ -513,8 +525,10 @@ impl Runtime {
                     runtime.reject_stream_promise(promise, reason, *visibility)?;
                 } else {
                     let marker = runtime.transient_marker();
-                    let outcome = runtime.prepare_programmable_read_result(promise, &Value::Undefined, true)
-                        .and_then(|value| runtime.resolve_stream_result(promise, value, host));
+                    let outcome = runtime.stage_native_values(|runtime, observed| {
+                        let value = runtime.prepare_programmable_read_result(promise, &Value::Undefined, true)?;
+                        runtime.resolve_stream_result_observing(promise, value, host, observed)
+                    });
                     runtime.restore_transient_marker(marker);
                     outcome?;
                 }
@@ -566,8 +580,8 @@ impl Runtime {
             Chunk(Value),
         }
         let marker = self.transient_marker();
-        let result = (|| {
-            let (promise, read) = self.prepare_stream_iteration(|runtime| {
+        let result = self.stage_stream_values(|runtime, retain| {
+            let (promise, read) = {
                 let promise = runtime.new_stream_reader_promise(false)?;
                 runtime.push_transient_value(&Value::Object(promise))?;
                 if internal {
@@ -592,6 +606,7 @@ impl Runtime {
                         let available = runtime.limits.heap.retained_values.saturating_sub(runtime.value_bytes);
                         let growth = super::super::limits::prepare_retained_growth(reads, 1, available)?;
                         runtime.work(if growth.added == 0 { 1 } else { reads.len().saturating_add(1) })?;
+                        *retain = true;
                         runtime.value_bytes += growth.added;
                         let reads = &mut runtime.programmable_source_mut(stream).reads;
                         growth.commit(reads);
@@ -599,36 +614,40 @@ impl Runtime {
                         Read::Pending
                     }
                 };
-                Ok((promise, read))
-            })?;
+                (promise, read)
+            };
             let outcome = (|| {
                 match read {
-                    Read::Pending => self.pull_programmable_stream(stream, host)?,
-                    Read::Closed(record) => self.resolve_stream_result(promise, record, host)?,
-                    Read::Errored(reason, visibility) => self.reject_stream_promise(promise, reason, visibility)?,
+                    Read::Pending => runtime.pull_programmable_stream(stream, host)?,
+                    Read::Closed(record) => {
+                        runtime.resolve_stream_result_observing(promise, record, host, retain)?;
+                    }
+                    Read::Errored(reason, visibility) => runtime.reject_stream_promise(promise, reason, visibility)?,
                     Read::Chunk(record) => {
-                        let source = self.programmable_source_mut(stream);
+                        let source = runtime.programmable_source_mut(stream);
                         if source.close_requested && source.queue.len() == 1 {
                             // Closing owns the last chunk. If close admission
                             // fails, the chunk stays available for a later read.
-                            self.finish_programmable_stream(stream, None, host)?;
+                            runtime.commit_programmable_finish(stream, None, retain, host)?;
                         } else {
+                            *retain = true;
                             let chunk = source.queue.remove(0);
                             source.queued_payload -= chunk.value.bytes();
                             source.total_size = if source.queue.is_empty() { 0.0 } else { (source.total_size - chunk.size).max(0.0) };
-                            self.value_bytes -= chunk.value.bytes();
-                            self.pull_programmable_stream(stream, host)?;
+                            runtime.value_bytes -= chunk.value.bytes();
+                            runtime.pull_programmable_stream(stream, host)?;
                         }
-                        self.resolve_stream_result(promise, record, host)?;
+                        runtime.resolve_stream_result(promise, record, host)?;
                     }
                 }
+                *retain = true;
                 Ok(Value::Object(promise))
             })();
-            if outcome.is_err() {
-                self.retire_abandoned_stream_promise(promise);
+            if *retain && outcome.is_err() {
+                runtime.retire_abandoned_stream_promise(promise);
             }
             outcome
-        })();
+        });
         self.restore_transient_marker(marker);
         result
     }
@@ -692,8 +711,8 @@ impl Runtime {
             Open(Option<(usize, Value, Value)>),
         }
         let marker = self.transient_marker();
-        let result = (|| {
-            let (promise, cancel) = self.prepare_stream_iteration(|runtime| {
+        let result = self.stage_stream_values(|runtime, retain| {
+            let (promise, cancel) = {
                 let promise = runtime.new_stream_reader_promise(false)?;
                 runtime.push_transient_value(&Value::Object(promise))?;
                 let source = runtime.programmable_source(stream);
@@ -718,30 +737,31 @@ impl Runtime {
                         }
                     }
                 };
-                Ok((promise, cancel))
-            })?;
+                (promise, cancel)
+            };
             let outcome = (|| {
                 match cancel {
-                    Cancel::Closed => self.promise_settle(promise, Value::Undefined, false)?,
-                    Cancel::Errored(reason, visibility) => self.reject_stream_promise(promise, reason, visibility)?,
+                    Cancel::Closed => runtime.promise_settle(promise, Value::Undefined, false)?,
+                    Cancel::Errored(reason, visibility) => runtime.reject_stream_promise(promise, reason, visibility)?,
                     Cancel::Open(callback) => {
-                        self.finish_programmable_stream(stream, None, host)?;
+                        runtime.commit_programmable_finish(stream, None, retain, host)?;
                         let completion = if let Some((cancel, receiver, reason)) = callback {
-                            self.call_value(Value::Function(cancel), &[reason], receiver, host)
+                            runtime.call_value(Value::Function(cancel), &[reason], receiver, host)
                         } else {
                             Ok(Value::Undefined)
                         };
-                        let outcome = self.programmable_callback_promise(completion, host)?;
-                        self.observe_stream_iteration(outcome, promise, IterationReaction::Forward)?;
+                        let outcome = runtime.programmable_callback_promise(completion, host)?;
+                        runtime.observe_stream_iteration(outcome, promise, IterationReaction::Forward)?;
                     }
                 }
+                *retain = true;
                 Ok(Value::Object(promise))
             })();
-            if outcome.is_err() {
-                self.retire_abandoned_stream_promise(promise);
+            if *retain && outcome.is_err() {
+                runtime.retire_abandoned_stream_promise(promise);
             }
             outcome
-        })();
+        });
         self.restore_transient_marker(marker);
         result
     }
@@ -1014,6 +1034,81 @@ mod tests {
         runtime.limits.heap.objects = limit;
         source(&mut runtime, "var chunk;r.read().then(function(result){chunk=result.value;});");
         source(&mut runtime, "if(chunk!=='chunk')throw 'immediate read could not retry';");
+    }
+
+    #[test]
+    fn programmable_stream_rolls_back_read_and_cancel_when_close_admission_fails() {
+        for cancel in [false, true] {
+            let mut runtime = Runtime::for_capacity_test();
+            source(&mut runtime, r#"
+                var s=new ReadableStream({start(c){c.enqueue('chunk');c.close();}}), r=s.getReader();
+            "#);
+            let Value::Object(stream) = runtime.binding_value(runtime.global_environment, "s").unwrap()
+            else { unreachable!() };
+            runtime.begin_job();
+            let marker = runtime.transient_marker();
+            let available = runtime.copy_bytes;
+            runtime.stage_stream_values(|runtime, _| {
+                let promise = runtime.new_stream_reader_promise(false)?;
+                runtime.push_transient_value(&Value::Object(promise))?;
+                if !cancel {
+                    let value = runtime.programmable_source(stream).queue[0].value.clone();
+                    runtime.work(1)?;
+                    runtime.prepare_programmable_read_result(promise, &value, false)?;
+                }
+                Ok(())
+            }).unwrap();
+            let needed = available - runtime.copy_bytes;
+            runtime.restore_transient_marker(marker);
+            runtime.begin_job();
+            runtime.copy_bytes = needed;
+            let before = (runtime.objects.len(), runtime.properties, runtime.value_bytes);
+            let refused = if cancel {
+                runtime.cancel_programmable_stream(stream, &Value::Undefined, &mut NoHost)
+            } else {
+                runtime.read_programmable_stream(stream, false, &mut NoHost)
+            };
+            assert!(refused.is_err());
+            assert_eq!(runtime.copy_bytes, 0, "failure must reach close admission");
+            assert_eq!((runtime.objects.len(), runtime.properties, runtime.value_bytes), before);
+            assert!(matches!(runtime.programmable_source(stream).status, Status::Readable));
+            assert_eq!(runtime.programmable_source(stream).queue.len(), 1);
+            source(&mut runtime, "var chunk;r.read().then(function(result){chunk=result.value;});");
+            source(&mut runtime, "if(chunk!=='chunk')throw 'refused close lost the final chunk';");
+        }
+    }
+
+    #[test]
+    fn programmable_stream_refunds_unobserved_record_after_a_published_read_is_claimed() {
+        let mut runtime = Runtime::for_capacity_test();
+        source(&mut runtime, r#"
+            var s=new ReadableStream({}, {highWaterMark:0}), r=s.getReader(), pending=r.read();
+        "#);
+        let Value::Object(stream) = runtime.binding_value(runtime.global_environment, "s").unwrap()
+        else { unreachable!() };
+        let promise = runtime.programmable_source(stream).reads[0];
+        runtime.begin_job();
+        let marker = runtime.transient_marker();
+        let available = runtime.steps;
+        runtime.stage_stream_values(|runtime, _| {
+            runtime.push_transient_value(&Value::Object(promise))?;
+            runtime.work(1)?;
+            runtime.prepare_programmable_read_result(promise, &Value::Number(5.0), false)?;
+            Ok(())
+        }).unwrap();
+        let needed = available - runtime.steps;
+        runtime.restore_transient_marker(marker);
+        runtime.begin_job();
+        runtime.steps = needed;
+        let before = (runtime.objects.len(), runtime.properties, runtime.value_bytes);
+        assert!(runtime.enqueue_programmable_stream(stream, &Value::Number(5.0), &mut NoHost).is_err());
+        assert!(runtime.programmable_source(stream).reads.is_empty());
+        assert!(!runtime.stream_promise_pending(promise));
+        assert_eq!((runtime.objects.len(), runtime.properties, runtime.value_bytes), before);
+        source(&mut runtime, "var value;r.read().then(function(result){value=result.value;});");
+        runtime.enqueue_programmable_stream(stream, &Value::Number(6.0), &mut NoHost).unwrap();
+        source(&mut runtime, "");
+        source(&mut runtime, "if(value!==6)throw 'refused record prevented a later read';");
     }
 
     #[test]
