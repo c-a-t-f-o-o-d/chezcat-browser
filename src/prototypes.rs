@@ -194,6 +194,7 @@ impl Runtime {
             Builtin::Request(operation) => operation.arity(),
             Builtin::FetchBodyStream(super::fetch_body_stream::Op::ReadInto | super::fetch_body_stream::Op::ReaderConstructor(_)) => 1,
             Builtin::FetchBodyStream(_) => 0,
+            Builtin::StreamStrategy(operation) => operation.arity(),
             Builtin::Rect(operation) => operation.arity(),
             Builtin::ImageData(super::image_data_api::Op::Constructor) => 2,
             Builtin::ImageData(_) => 0,

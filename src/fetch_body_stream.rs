@@ -417,27 +417,12 @@ impl Runtime {
         self.call_depth += 1;
         let result = (|| {
             let stream = self.checked_reader_stream(args.first().unwrap_or(&Value::Undefined), host)?;
-            let prototype = if let Some(target) = new_target {
-                let value = self.get_ordinary_property_with_host(Ordinary::Function(target), "prototype", host)?;
-                if let Some(prototype) = Ordinary::from_value(&value) {
-                    Some(prototype)
-                } else if matches!(value, Value::Host(_)) {
-                    return Err(Fault::new("Native host object class prototypes are not implemented."));
-                } else {
-                    let mut target = target;
-                    while let Some(Function::Bound(bound)) = self.functions.get(target) {
-                        let next = bound.target;
-                        self.step()?;
-                        target = next;
-                    }
-                    self.with_intrinsic_realm(self.function_realms[target], |runtime| {
-                        runtime.ensure_fetch_body_streams()?;
-                        Ok(runtime.stream_reader_prototype(byob))
-                    })?
-                }
-            } else {
-                self.stream_reader_prototype(byob)
-            };
+            let prototype = self.deferred_instance_prototype(
+                new_target,
+                "ReadableStreamDefaultReader",
+                |runtime| runtime.stream_reader_prototype(byob),
+                host,
+            )?;
             self.acquire_stream_reader(stream, byob, prototype, host)
         })();
         self.call_depth -= 1;

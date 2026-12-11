@@ -658,6 +658,67 @@ mod tests {
     const CREATE: &str = "var f=document.createElement('iframe');f.hidden=true;document.body.appendChild(f);var w=f.contentWindow;";
 
     #[test]
+    fn stream_queuing_strategies_use_branded_marks_and_realm_local_size_algorithms() {
+        let source = format!("{CREATE}{}", r#"
+var count=new CountQueuingStrategy({highWaterMark:-0}), byte=new ByteLengthQueuingStrategy({highWaterMark:'2.5'});
+var ChildCount=w.CountQueuingStrategy, ChildByte=w.ByteLengthQueuingStrategy;
+var childCount=new ChildCount({highWaterMark:Infinity}), childByte=new ChildByte({highWaterMark:NaN});
+var countGetter=Object.getOwnPropertyDescriptor(CountQueuingStrategy.prototype,'size').get;
+var byteGetter=Object.getOwnPropertyDescriptor(ChildByte.prototype,'size').get;
+if(countGetter.call(childCount)!==childCount.size||byteGetter.call(byte)!==byte.size||
+   count.size===childCount.size||byte.size===childByte.size||
+   count.size!==new CountQueuingStrategy({highWaterMark:0}).size)throw 'size realm identity';
+if(Object.getPrototypeOf(childCount.size)!==w.Function.prototype||
+   childCount.highWaterMark!==Infinity||!isNaN(childByte.highWaterMark)||
+   !Object.is(count.highWaterMark,-0)||byte.highWaterMark!==2.5)throw 'realm and unrestricted numbers';
+var marker={},calls=0,init=Object.create({get highWaterMark(){
+    calls++;return {valueOf:function(){calls++;return -3;}};
+}});
+class DerivedCount extends CountQueuingStrategy {}
+var derived=new DerivedCount(init);
+if(!(derived instanceof DerivedCount)||derived.size!==count.size||derived.highWaterMark!==-3||calls!==2)throw 'derived and conversion';
+function Other(){}
+var alternate=Reflect.construct(ByteLengthQueuingStrategy,[{highWaterMark:1}],Other);
+if(Object.getPrototypeOf(alternate)!==Other.prototype||byteGetter.call(alternate)!==byte.size)throw 'new target and realm';
+var foreign=w.eval('(function Target(){})');foreign.prototype=0;
+var fallback=Reflect.construct(ByteLengthQueuingStrategy,[{highWaterMark:1}],foreign);
+if(Object.getPrototypeOf(fallback)!==ChildByte.prototype||fallback.size!==byte.size)throw 'cross-realm fallback';
+var chunk={get byteLength(){if(this!==chunk)throw 'chunk receiver';return marker;}};
+if(count.size.call(null)!==1||count.size.name!=='size'||count.size.length!==0||
+   byte.size.length!==1||byte.size.name!=='size'||byte.size(chunk)!==marker||
+   byte.size(123)!==undefined||byte.size(new Uint16Array(3))!==6)throw 'size algorithms';
+Object.defineProperty(Number.prototype,'byteLength',{configurable:true,get:function(){'use strict';return this;}});
+if(byte.size(17)!==17)throw 'primitive receiver';
+delete Number.prototype.byteLength;
+function typeError(fn){try{fn();}catch(e){return e.name==='TypeError';}return false;}
+for(var ctor of [CountQueuingStrategy,ByteLengthQueuingStrategy]){
+    var p=ctor.prototype, d=Object.getOwnPropertyDescriptor(p,'highWaterMark');
+    var global=Object.getOwnPropertyDescriptor(window,ctor.name);
+    if(ctor.length!==1||!global.writable||global.enumerable||!global.configurable||
+       !d.enumerable||!d.configurable||d.set!==undefined||
+       Object.prototype.toString.call(new ctor({highWaterMark:1}))!=='[object '+ctor.name+']')throw 'IDL metadata';
+    for(var bad of [undefined,null,5,{}, {highWaterMark:Symbol()}, {highWaterMark:1n}]){
+        if(!typeError(function(){new ctor(bad);}))throw 'required dictionary member';
+    }
+    if(!typeError(function(){ctor(init);})||calls!==2)throw 'call must refuse before conversion';
+}
+if(!typeError(function(){countGetter.call(byte);})||!typeError(function(){byteGetter.call(Object.create(ChildByte.prototype));})||
+   !typeError(function(){new (count.size)();})||!typeError(function(){new (byte.size)();})||
+   !typeError(function(){byte.size(null);})||!typeError(function(){byte.size();}))throw 'getter and callback refusal';
+var caught=false;
+try{new CountQueuingStrategy({get highWaterMark(){throw marker;}});}catch(e){caught=e===marker;}
+if(!caught)throw 'dictionary abrupt identity';
+caught=false;
+try{byte.size({get byteLength(){throw marker;}});}catch(e){caught=e===marker;}
+if(!caught||new CountQueuingStrategy({highWaterMark:8}).highWaterMark!==8)throw 'size abrupt identity and recovery';
+document.title='stream-strategies-ok';
+"#);
+        let (doc, _, page, outcome) = start(&source, &crate::csp::PolicySet::default());
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "stream-strategies-ok");
+    }
+
+    #[test]
     fn native_stream_reader_constructs_in_the_child_and_reads_from_the_parent() {
         let source = format!("{CREATE}{}", r#"
 var blobStream=new Blob(['Q']).stream(), observed=[];
