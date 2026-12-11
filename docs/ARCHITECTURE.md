@@ -157,7 +157,11 @@ serialized URL exceeds 4096 units. Admitted redirect responses can reduce
 or suppress the next value. Later hops cannot restore discarded detail.
 GET and HEAD in same-origin mode can inherit an established document policy
 when the request leaves it unspecified. CORS and no-CORS GET and HEAD can
-inherit an established no-referrer policy across origins. The final response supplies
+inherit an established no-referrer policy across origins. HTTPS CORS GET and HEAD
+using the referring document URL can also inherit an established `origin` or
+`strict-origin` document policy. The captured policy permits only the source origin
+on HTTPS hops, and redirect policies can narrow or suppress that value.
+The final response supplies
 the initial policy. Parser-inserted HTML referrer metadata updates it for subsequent
 parser startup callbacks. During ordered startup callbacks, eligible name and
 content changes to already parsed connected metadata apply on commit. Their
@@ -166,7 +170,7 @@ later parser declaration takes effect. Remaining parser declarations apply
 before interactive readiness. After parsing, eligible connected name and
 content changes and checked tree insertions apply referrer metadata on commit.
 Detached metadata and removals leave the document policy in effect.
-Parser-active insertions and cross-origin referrer disclosure remain future work.
+Parser-active insertions and other cross-origin referrer policy paths remain future work.
 Cross-origin requests using these methods are available in cors
 mode. With same-origin credentials the native transport stops sending and
 accepting cookies once the chain leaves the document origin, including if it
