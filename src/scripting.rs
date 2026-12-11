@@ -7912,6 +7912,12 @@ impl Host for Bridge<'_> {
         }
         Ok(())
     }
+    fn explicit_fetch_referrer_document(&self, owner: u32) -> Option<u64> {
+        let location = self.state.location.as_ref()?.source.url.as_ref()?;
+        let document = self.state.history.document;
+        (owner == WINDOW && self.state.navigation_incumbent == Some(WINDOW)
+            && location.secure && document != 0).then_some(document)
+    }
     fn fetch_request_environment(&mut self, owner: u32) -> Result<(String, String), String> {
         self.validate_fetch_request_owner(owner)?;
         let (base, origin) = if owner == WINDOW {

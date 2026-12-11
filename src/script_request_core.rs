@@ -27,7 +27,17 @@ pub(crate) enum Consumer {
 pub(crate) enum FetchReferrer {
     Omit,
     Explicit(http::script_referrer::Spec),
+    ExplicitWithOwner {
+        policy: http::script_referrer::Policy,
+        source: String,
+        owner: ReferrerOwner,
+    },
     InheritFromDocument(String),
+}
+
+pub(crate) struct ReferrerOwner {
+    pub document: u64,
+    pub origin: String,
 }
 
 impl FetchReferrer {
@@ -35,6 +45,8 @@ impl FetchReferrer {
         match self {
             Self::Omit => 0,
             Self::Explicit(spec) => spec.owned_bytes(),
+            Self::ExplicitWithOwner { source, owner, .. } =>
+                source.capacity().saturating_add(owner.origin.capacity()),
             Self::InheritFromDocument(source) => source.capacity(),
         }
     }

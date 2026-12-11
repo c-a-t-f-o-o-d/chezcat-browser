@@ -103,6 +103,16 @@ impl Bridge<'_> {
         let referrer = match start.referrer {
             network::FetchReferrer::Omit => None,
             network::FetchReferrer::Explicit(spec) => Some(spec),
+            network::FetchReferrer::ExplicitWithOwner { policy, source, owner } => {
+                let matches_origin = crate::url::parse(&owner.origin)
+                    .is_ok_and(|(bound, _)| bound.same_origin(origin));
+                if !matches_origin || owner.document != self.state.history.document
+                    || !origin.secure || !start.target.secure
+                {
+                    return Err(deny("Fetch referrer policy belongs to an unavailable source."));
+                }
+                Some(crate::http::script_referrer::Spec::from_secure_request(policy, source))
+            }
             network::FetchReferrer::InheritFromDocument(source) => {
                 use crate::http::script_referrer::{Policy, Spec};
                 let policy = self.doc.meta_referrer_policy.map(crate::html::MetaReferrerPolicy::policy)
