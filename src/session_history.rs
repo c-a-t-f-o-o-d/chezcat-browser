@@ -104,6 +104,7 @@ pub(crate) enum StateNodeKind {
     RegExp(Box<crate::javascript::regexp::Regex>),
     Error { name: &'static str, message: Option<StateText> },
     ArrayBuffer(Vec<u8>),
+    Blob(Box<crate::javascript::blob_api::Data>),
     // Only synchronous structuredClone supplies receiver identities for these slots.
     TransferredArrayBuffer(usize),
     TypedArray { buffer: usize, offset: usize, length: usize, kind: crate::javascript::binary_data::Kind },
@@ -125,6 +126,7 @@ impl StateNodeKind {
             Self::RegExp(matcher) => size_of::<crate::javascript::regexp::Regex>().saturating_add(matcher.retained_bytes),
             Self::Error { message, .. } => message.as_ref().map_or(0, StateText::payload_bytes),
             Self::ArrayBuffer(bytes) => bytes.capacity(),
+            Self::Blob(snapshot) => snapshot.snapshot_payload_bytes(),
             Self::DomException(data) => size_of::<StateDomException>()
                 .saturating_add(data.name.capacity())
                 .saturating_add(data.message.capacity()),

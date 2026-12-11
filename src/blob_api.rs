@@ -45,15 +45,35 @@ impl Op {
     }
 }
 
-pub(super) struct Data {
+pub(crate) struct Data {
     bytes: Vec<u8>,
     media_type: String,
     file: Option<Box<FileMetadata>>,
 }
 
+impl std::fmt::Debug for Data {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("BlobData").field("length", &self.bytes.len()).finish_non_exhaustive()
+    }
+}
+
 struct FileMetadata {
     name: String,
     last_modified: i64,
+}
+
+pub(super) enum SnapshotSource<'a> {
+    Object(usize),
+    Graph(&'a Data),
+}
+
+impl SnapshotSource<'_> {
+    fn data<'a>(&'a self, runtime: &'a Runtime) -> &'a Data {
+        match self {
+            Self::Object(id) => runtime.objects[*id].blob.as_deref().expect("admitted Blob snapshot source"),
+            Self::Graph(data) => data,
+        }
+    }
 }
 
 impl Data {
@@ -69,16 +89,25 @@ impl Data {
         self.file.as_ref().map(|file| file.name.as_str())
     }
 
-    fn retained_bytes(&self) -> Result<usize, Fault> {
+    fn storage_bytes(bytes: usize, media_type: usize, name: Option<usize>) -> Result<usize, Fault> {
         std::mem::size_of::<Self>()
-            .checked_add(self.bytes.capacity())
-            .and_then(|size| size.checked_add(self.media_type.capacity()))
-            .and_then(|size| match &self.file {
-                Some(file) => size.checked_add(std::mem::size_of::<FileMetadata>())?
-                    .checked_add(file.name.capacity()),
+            .checked_add(bytes)
+            .and_then(|size| size.checked_add(media_type))
+            .and_then(|size| match name {
+                Some(length) => size.checked_add(std::mem::size_of::<FileMetadata>())?
+                    .checked_add(length),
                 None => Some(size),
             })
             .ok_or_else(|| Fault::new("Blob retained storage overflow."))
+    }
+
+    pub(super) fn retained_bytes(&self) -> Result<usize, Fault> {
+        Self::storage_bytes(self.bytes.capacity(), self.media_type.capacity(),
+            self.file.as_ref().map(|file| file.name.capacity()))
+    }
+
+    pub(crate) fn snapshot_payload_bytes(&self) -> usize {
+        self.retained_bytes().unwrap_or(usize::MAX)
     }
 }
 
@@ -380,6 +409,65 @@ impl Runtime {
         self.objects[id].blob = Some(Box::new(data));
         self.value_bytes = retained;
         Ok(Value::Object(id))
+    }
+
+    // Copy a genuine in-memory snapshot without consulting author properties.
+    // The caller admits the surrounding graph before exposing the new value.
+    pub(super) fn copy_blob_snapshot(&mut self, source: SnapshotSource<'_>, room: usize) -> Result<Data, Fault> {
+        use super::fetch_body::BODY_COPY_BATCH_BYTES;
+        let data = source.data(self);
+        let length = data.bytes.len();
+        let media_length = data.media_type.len();
+        let file = data.file.as_ref().map(|file| (file.name.len(), file.last_modified));
+        let needed = Data::storage_bytes(length, media_length, file.map(|(name, _)| name))?;
+        let refuse = || Fault::new("Blob snapshot storage allowance exceeded.");
+        if needed > room { return Err(refuse()); }
+        self.check_execution_time()?;
+        self.work(needed)?;
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(length).map_err(|_| refuse())?;
+        let mut media_type = String::new();
+        media_type.try_reserve_exact(media_length).map_err(|_| refuse())?;
+        let mut name = String::new();
+        if let Some((length, _)) = file {
+            name.try_reserve_exact(length).map_err(|_| refuse())?;
+        }
+        let capacity = Data::storage_bytes(bytes.capacity(), media_type.capacity(), file.map(|_| name.capacity()))?;
+        if capacity > room { return Err(refuse()); }
+        for start in (0..length).step_by(BODY_COPY_BATCH_BYTES) {
+            self.check_execution_time()?;
+            let end = start.saturating_add(BODY_COPY_BATCH_BYTES).min(length);
+            bytes.extend_from_slice(&source.data(self).bytes[start..end]);
+        }
+        self.copy_blob_snapshot_text(&source, &mut media_type, Data::media_type)?;
+        if file.is_some() {
+            self.copy_blob_snapshot_text(&source, &mut name, |data| data.file_name().expect("File snapshot"))?;
+        }
+        let file = file.map(|(_, last_modified)| Box::new(FileMetadata { name, last_modified }));
+        Ok(Data { bytes, media_type, file })
+    }
+
+    fn copy_blob_snapshot_text(
+        &mut self, source: &SnapshotSource<'_>, output: &mut String, field: fn(&Data) -> &str,
+    ) -> Result<(), Fault> {
+        use super::fetch_body::BODY_COPY_BATCH_BYTES;
+        let length = field(source.data(self)).len();
+        while output.len() < length {
+            self.check_execution_time()?;
+            let text = field(source.data(self));
+            let end = text.floor_char_boundary(output.len().saturating_add(BODY_COPY_BATCH_BYTES).min(length));
+            output.push_str(&text[output.len()..end]);
+        }
+        Ok(())
+    }
+
+    pub(super) fn restore_blob_snapshot(&mut self, snapshot: &Data) -> Result<Value, Fault> {
+        let room = self.limits.heap.retained_values.saturating_sub(self.value_bytes);
+        let data = self.copy_blob_snapshot(SnapshotSource::Graph(snapshot), room)?;
+        let operation = if data.file.is_some() { Op::FileConstructor } else { Op::Constructor };
+        let prototype = self.blob_interface_prototype(operation)
+            .ok_or_else(|| Fault::new("Blob snapshot receiver intrinsic unavailable."))?;
+        self.publish_blob(data, Some(prototype))
     }
 
     // The consumer selects and initializes the genuine receiver's realm

@@ -195,7 +195,11 @@ releases its source. Releasing a reader rejects pending reads and leaves
 unconsumed bytes available to a replacement reader. Blob.text, Blob.arrayBuffer,
 and Blob.bytes consume that immutable source over successive file-reading
 tasks. Text uses UTF-8 with BOM handling and replacement. Binary results own
-fresh storage in the Blob realm. BYOB and host-file producers remain separate.
+fresh storage in the Blob realm. Structured clone copies native Blob and File
+snapshots through the shared graph used by inter-window messages, message ports
+and session history. It preserves File metadata and graph identity and uses
+native prototypes in the receiving realm. BYOB and host-file producers remain
+separate.
 Main-window Fetch supports same-origin
 HTTP(S) GET, HEAD, POST, PUT, PATCH, DELETE and OPTIONS with explicit referrer
 suppression. GET and HEAD in same-origin mode also accept an explicit
