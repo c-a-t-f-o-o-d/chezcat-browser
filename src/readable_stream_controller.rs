@@ -12,7 +12,7 @@ pub(in super::super) enum ControllerStep {
 enum Status {
     Readable,
     Closed,
-    Errored(Value),
+    Errored(Value, ClassicErrorVisibility),
 }
 
 struct Chunk {
@@ -68,7 +68,7 @@ impl Source {
     }
 
     pub(super) fn reachability_edges(&self, add: &mut impl FnMut(Edge)) {
-        if let Status::Errored(reason) = &self.status {
+        if let Status::Errored(reason, _) = &self.status {
             Edge::value(reason, add);
         }
         if let Some(algorithms) = &self.algorithms {
@@ -86,7 +86,7 @@ impl Source {
         match self.status {
             Status::Readable => Value::Number(self.high_water_mark - self.total_size),
             Status::Closed => Value::Number(0.0),
-            Status::Errored(_) => Value::Null,
+            Status::Errored(..) => Value::Null,
         }
     }
 
@@ -264,12 +264,15 @@ impl Runtime {
         let completion = result.and_then(|value| self.promise_for_await(value, host));
         match completion {
             Ok(promise) => Ok(promise),
-            Err(error) => self.with_promise_exception(error, |runtime, reason| {
-                let promise = runtime.new_stream_reader_promise(false)?;
-                runtime.mark_stream_closed_handled(promise);
-                runtime.promise_settle(promise, reason, true)?;
-                Ok(promise)
-            }),
+            Err(error) => {
+                let source = error.classic_visibility.unwrap_or_else(|| self.stream_rejection_source());
+                self.with_promise_exception(error, |runtime, reason| {
+                    let promise = runtime.new_stream_reader_promise(false)?;
+                    runtime.mark_stream_closed_handled(promise);
+                    runtime.reject_stream_promise(promise, reason, source)?;
+                    Ok(promise)
+                })
+            }
         }
     }
 
@@ -296,7 +299,7 @@ impl Runtime {
     }
 
     pub(in super::super) fn continue_programmable_readable_stream(
-        &mut self, stream: usize, action: ControllerStep, rejection: Option<Value>, host: &mut dyn Host,
+        &mut self, stream: usize, action: ControllerStep, rejection: Option<(Value, ClassicErrorVisibility)>, host: &mut dyn Host,
     ) -> Result<(), Fault> {
         let source = self.programmable_source_mut(stream);
         if !matches!(source.status, Status::Readable) {
@@ -333,7 +336,7 @@ impl Runtime {
             Op::ControllerError => {
                 if matches!(self.programmable_source(stream).status, Status::Readable) {
                     let reason = self.copy_value(value)?;
-                    self.finish_programmable_stream(stream, Some(reason), host)?;
+                    self.finish_programmable_stream(stream, Some((reason, self.stream_rejection_source())), host)?;
                 }
             }
             Op::ControllerClose => {
@@ -364,11 +367,14 @@ impl Runtime {
             let marker = self.transient_marker();
             let result = (|| {
                 self.push_transient_value(&Value::Object(promise))?;
-                let result = self.prepare_programmable_read_result(promise, value, false)?;
-                self.push_transient_value(&result)?;
                 self.work(self.programmable_source(stream).reads.len())?;
+                let result = self.prepare_programmable_read_result(promise, value, false)?;
                 self.programmable_source_mut(stream).reads.remove(0);
-                self.resolve_stream_result(promise, result, host)
+                let outcome = self.resolve_stream_result(promise, result, host);
+                if outcome.is_err() {
+                    self.retire_abandoned_stream_promise(promise);
+                }
+                outcome
             })();
             self.restore_transient_marker(marker);
             result?;
@@ -391,10 +397,11 @@ impl Runtime {
             let size = match size {
                 Ok(size) => size,
                 Err(fault) => {
+                    let visibility = fault.classic_visibility.unwrap_or_else(|| self.stream_rejection_source());
                     return self.with_promise_exception(fault, |runtime, reason| {
                         let thrown = runtime.copy_value(&reason)?;
-                        runtime.finish_programmable_stream(stream, Some(reason), host)?;
-                        Err(Fault::thrown(thrown))
+                        runtime.finish_programmable_stream(stream, Some((reason, visibility)), host)?;
+                        Err(Fault::thrown(thrown).through_classic_source(visibility))
                     });
                 }
             };
@@ -424,7 +431,11 @@ impl Runtime {
         let realm = self.objects[promise].realm;
         self.with_intrinsic_realm(realm, |runtime| {
             let value = runtime.copy_value(value)?;
-            runtime.prepare_fetch_values(|runtime| runtime.new_body_read_result(value, done))
+            runtime.prepare_fetch_values(|runtime| {
+                let record = runtime.new_body_read_result(value, done)?;
+                runtime.push_transient_value(&record)?;
+                Ok(record)
+            })
         })
     }
 
@@ -442,6 +453,13 @@ impl Runtime {
             let admission = prepare(self)?;
             let reads = std::mem::take(&mut self.programmable_source_mut(stream).reads);
             let result = settle(self, admission, &reads);
+            if result.is_err() {
+                // Ownership has transferred out of the source. A fatal
+                // refusal must retire even the reads not yet visited.
+                for &promise in &reads {
+                    self.retire_abandoned_stream_promise(promise);
+                }
+            }
             self.value_bytes -= reads.capacity() * size_of::<usize>();
             result
         })();
@@ -450,7 +468,7 @@ impl Runtime {
     }
 
     fn finish_programmable_stream(
-        &mut self, stream: usize, reason: Option<Value>, host: &mut dyn Host,
+        &mut self, stream: usize, reason: Option<(Value, ClassicErrorVisibility)>, host: &mut dyn Host,
     ) -> Result<(), Fault> {
         let source = self.programmable_source(stream);
         if !matches!(source.status, Status::Readable) {
@@ -458,7 +476,7 @@ impl Runtime {
         }
         let bytes = source.queue_bytes();
         let algorithms = source.algorithms.as_ref().map_or(0, |value| value.receiver.bytes());
-        let retained = reason.as_ref().map_or(0, Value::bytes);
+        let retained = reason.as_ref().map_or(0, |(value, _)| value.bytes());
         let work = source.queue.len().saturating_add(retained);
         if self.value_bytes - bytes - algorithms + retained > self.limits.heap.retained_values {
             return Err(Fault::new("ReadableStream error reason exceeds retained allowance."));
@@ -473,22 +491,32 @@ impl Runtime {
             source.queued_payload = 0;
             source.algorithms = None;
             source.pull_again = false;
-            source.status = reason.clone().map_or(Status::Closed, Status::Errored);
+            source.status = match &reason {
+                Some((value, visibility)) => Status::Errored(value.clone(), *visibility),
+                None => Status::Closed,
+            };
             if let Some(Handle::Reader { closed, .. }) = reader.and_then(|id| runtime.body_handle(id)) {
-                let value = reason.as_ref().unwrap_or(&Value::Undefined);
-                let value = runtime.copy_value(value)?;
-                if reason.is_some() {
+                let outcome = if let Some((reason, visibility)) = &reason {
                     runtime.mark_stream_closed_handled(closed);
+                    runtime.copy_value(reason).and_then(|reason| runtime.reject_stream_promise(closed, reason, *visibility))
+                } else {
+                    runtime.promise_settle(closed, Value::Undefined, false)
+                };
+                if outcome.is_err() {
+                    runtime.retire_abandoned_stream_promise(closed);
                 }
-                runtime.promise_settle(closed, value, reason.is_some())?;
+                outcome?;
             }
             for &promise in reads {
-                if let Some(reason) = &reason {
+                if let Some((reason, visibility)) = &reason {
                     let reason = runtime.copy_value(reason)?;
-                    runtime.promise_settle(promise, reason, true)?;
+                    runtime.reject_stream_promise(promise, reason, *visibility)?;
                 } else {
-                    let value = runtime.prepare_programmable_read_result(promise, &Value::Undefined, true)?;
-                    runtime.resolve_stream_result(promise, value, host)?;
+                    let marker = runtime.transient_marker();
+                    let outcome = runtime.prepare_programmable_read_result(promise, &Value::Undefined, true)
+                        .and_then(|value| runtime.resolve_stream_result(promise, value, host));
+                    runtime.restore_transient_marker(marker);
+                    outcome?;
                 }
             }
             Ok(())
@@ -508,11 +536,11 @@ impl Runtime {
             )?;
             let status = &runtime.programmable_source(stream).status;
             let closed_now = matches!(status, Status::Closed);
-            let reason = match status { Status::Errored(reason) => Some(reason.clone()), _ => None };
+            let reason = match status { Status::Errored(reason, visibility) => Some((reason.clone(), *visibility)), _ => None };
             let closed = runtime.new_stream_reader_promise(closed_now)?;
-            if let Some(reason) = reason {
+            if let Some((reason, visibility)) = reason {
                 runtime.mark_stream_closed_handled(closed);
-                let result = runtime.copy_value(&reason).and_then(|reason| runtime.promise_settle(closed, reason, true));
+                let result = runtime.copy_value(&reason).and_then(|reason| runtime.reject_stream_promise(closed, reason, visibility));
                 if let Err(error) = result {
                     runtime.discard_unexposed_stream_promise(closed);
                     return Err(error);
@@ -531,64 +559,75 @@ impl Runtime {
     fn read_programmable_stream(
         &mut self, stream: usize, internal: bool, host: &mut dyn Host,
     ) -> Result<Value, Fault> {
+        enum Read {
+            Pending,
+            Closed(Value),
+            Errored(Value, ClassicErrorVisibility),
+            Chunk(Value),
+        }
         let marker = self.transient_marker();
         let result = (|| {
-            let source = self.programmable_source(stream);
-            let waiting = matches!(source.status, Status::Readable) && source.queue.is_empty();
-            let promise = self.prepare_stream_iteration(|runtime| {
+            let (promise, read) = self.prepare_stream_iteration(|runtime| {
                 let promise = runtime.new_stream_reader_promise(false)?;
                 runtime.push_transient_value(&Value::Object(promise))?;
                 if internal {
                     runtime.mark_internal_stream_result(promise);
                 }
-                if waiting {
-                    let reads = &runtime.programmable_source(stream).reads;
-                    let available = runtime.limits.heap.retained_values.saturating_sub(runtime.value_bytes);
-                    let growth = super::super::limits::prepare_retained_growth(reads, 1, available)?;
-                    runtime.work(if growth.added == 0 { 1 } else { reads.len().saturating_add(1) })?;
-                    runtime.value_bytes += growth.added;
-                    let reads = &mut runtime.programmable_source_mut(stream).reads;
-                    growth.commit(reads);
-                    reads.push(promise);
-                }
-                Ok(promise)
-            })?;
-            if waiting {
-                self.pull_programmable_stream(stream, host)?;
-                return Ok(Value::Object(promise));
-            }
-            let source = self.programmable_source(stream);
-            match &source.status {
-                Status::Closed => {
-                    let result = self.prepare_programmable_read_result(promise, &Value::Undefined, true)?;
-                    self.resolve_stream_result(promise, result, host)?;
-                }
-                Status::Errored(reason) => {
-                    let reason = reason.clone();
-                    let reason = self.copy_value(&reason)?;
-                    self.promise_settle(promise, reason, true)?;
-                }
-                Status::Readable => {
-                    let chunk = source.queue.first().expect("A readable nonwaiting stream has a chunk");
-                    let value = chunk.value.clone();
-                    let result = self.prepare_programmable_read_result(promise, &value, false)?;
-                    self.push_transient_value(&result)?;
-                    self.work(self.programmable_source(stream).queue.len())?;
-                    let source = self.programmable_source_mut(stream);
-                    let chunk = source.queue.remove(0);
-                    source.queued_payload -= chunk.value.bytes();
-                    source.total_size = if source.queue.is_empty() { 0.0 } else { (source.total_size - chunk.size).max(0.0) };
-                    let close = source.queue.is_empty() && source.close_requested;
-                    self.value_bytes -= chunk.value.bytes();
-                    if close {
-                        self.finish_programmable_stream(stream, None, host)?;
-                    } else {
-                        self.pull_programmable_stream(stream, host)?;
+                let source = runtime.programmable_source(stream);
+                let read = match &source.status {
+                    Status::Closed => Read::Closed(runtime.prepare_programmable_read_result(
+                        promise, &Value::Undefined, true,
+                    )?),
+                    Status::Errored(reason, visibility) => {
+                        let (reason, visibility) = (reason.clone(), *visibility);
+                        Read::Errored(runtime.copy_value(&reason)?, visibility)
                     }
-                    self.resolve_stream_result(promise, result, host)?;
+                    Status::Readable if !source.queue.is_empty() => {
+                        let value = source.queue[0].value.clone();
+                        runtime.work(source.queue.len())?;
+                        Read::Chunk(runtime.prepare_programmable_read_result(promise, &value, false)?)
+                    }
+                    Status::Readable => {
+                        let reads = &source.reads;
+                        let available = runtime.limits.heap.retained_values.saturating_sub(runtime.value_bytes);
+                        let growth = super::super::limits::prepare_retained_growth(reads, 1, available)?;
+                        runtime.work(if growth.added == 0 { 1 } else { reads.len().saturating_add(1) })?;
+                        runtime.value_bytes += growth.added;
+                        let reads = &mut runtime.programmable_source_mut(stream).reads;
+                        growth.commit(reads);
+                        reads.push(promise);
+                        Read::Pending
+                    }
+                };
+                Ok((promise, read))
+            })?;
+            let outcome = (|| {
+                match read {
+                    Read::Pending => self.pull_programmable_stream(stream, host)?,
+                    Read::Closed(record) => self.resolve_stream_result(promise, record, host)?,
+                    Read::Errored(reason, visibility) => self.reject_stream_promise(promise, reason, visibility)?,
+                    Read::Chunk(record) => {
+                        let source = self.programmable_source_mut(stream);
+                        if source.close_requested && source.queue.len() == 1 {
+                            // Closing owns the last chunk. If close admission
+                            // fails, the chunk stays available for a later read.
+                            self.finish_programmable_stream(stream, None, host)?;
+                        } else {
+                            let chunk = source.queue.remove(0);
+                            source.queued_payload -= chunk.value.bytes();
+                            source.total_size = if source.queue.is_empty() { 0.0 } else { (source.total_size - chunk.size).max(0.0) };
+                            self.value_bytes -= chunk.value.bytes();
+                            self.pull_programmable_stream(stream, host)?;
+                        }
+                        self.resolve_stream_result(promise, record, host)?;
+                    }
                 }
+                Ok(Value::Object(promise))
+            })();
+            if outcome.is_err() {
+                self.retire_abandoned_stream_promise(promise);
             }
-            Ok(Value::Object(promise))
+            outcome
         })();
         self.restore_transient_marker(marker);
         result
@@ -603,30 +642,42 @@ impl Runtime {
         debug_assert_eq!(locked, reader);
         let realm = self.objects[reader].realm;
         self.with_programmable_reads(stream, |runtime| {
-            runtime.with_intrinsic_realm(realm, |runtime| {
-                if runtime.stream_promise_pending(closed) {
-                    let outcome = runtime.reject_handled_stream_promise(closed);
-                    if runtime.stream_promise_pending(closed) {
-                        return outcome.map(|()| (closed, Ok(())));
-                    }
-                    Ok((closed, outcome))
+            runtime.with_intrinsic_realm(realm, |runtime| runtime.prepare_stream_iteration(|runtime| {
+                let released_error = || type_error("ReadableStream reader lock was released.");
+                let reason = if runtime.programmable_source(stream).reads.is_empty() {
+                    Value::Undefined
                 } else {
-                    let closed = runtime.prepare_fetch_values(Self::new_released_stream_promise)?;
-                    Ok((closed, Ok(())))
+                    runtime.with_promise_exception(released_error(), |runtime, reason| {
+                        runtime.push_transient_value(&reason)?;
+                        Ok(reason)
+                    })?
+                };
+                if runtime.stream_promise_pending(closed) {
+                    let closed_reason = runtime.with_promise_exception(released_error(), |runtime, reason| {
+                        runtime.push_transient_value(&reason)?;
+                        Ok(reason)
+                    })?;
+                    Ok((closed, Some(closed_reason), reason))
+                } else {
+                    let closed = runtime.new_released_stream_promise()?;
+                    Ok((closed, None, reason))
                 }
-            })
-        }, |runtime, (closed, outcome), reads| {
+            }))
+        }, |runtime, (closed, closed_reason, reason), reads| {
             runtime.objects[stream].fetch_body_stream.as_mut().unwrap().0 =
                 Handle::ScriptStream { controller, reader: None };
             runtime.objects[reader].fetch_body_stream.as_mut().unwrap().0 =
                 Handle::Reader { stream: None, closed, byob: false, iteration: None };
-            outcome?;
+            if let Some(closed_reason) = closed_reason {
+                runtime.mark_stream_closed_handled(closed);
+                let outcome = runtime.promise_settle(closed, closed_reason, true);
+                if outcome.is_err() {
+                    runtime.retire_abandoned_stream_promise(closed);
+                }
+                outcome?;
+            }
             for &promise in reads {
-                let realm = runtime.objects[promise].realm;
-                runtime.with_intrinsic_realm(realm, |runtime| {
-                    let fault = type_error("ReadableStream reader lock was released.");
-                    runtime.with_promise_exception(fault, |runtime, reason| runtime.promise_settle(promise, reason, true))
-                })?;
+                runtime.promise_settle(promise, reason.clone(), true)?;
             }
             Ok(Value::Undefined)
         })
@@ -635,39 +686,61 @@ impl Runtime {
     fn cancel_programmable_stream(
         &mut self, stream: usize, reason: &Value, host: &mut dyn Host,
     ) -> Result<Value, Fault> {
+        enum Cancel {
+            Closed,
+            Errored(Value, ClassicErrorVisibility),
+            Open(Option<(usize, Value, Value)>),
+        }
         let marker = self.transient_marker();
         let result = (|| {
-            let promise = self.new_stream_reader_promise(false)?;
-            self.push_transient_value(&Value::Object(promise))?;
-            let source = self.programmable_source(stream);
-            match &source.status {
-                Status::Closed => self.promise_settle(promise, Value::Undefined, false)?,
-                Status::Errored(reason) => {
-                    let reason = reason.clone();
-                    let reason = self.copy_value(&reason)?;
-                    self.promise_settle(promise, reason, true)?;
-                }
-                Status::Readable => {
-                    let algorithms = source.algorithms.as_ref().unwrap();
-                    let cancel = algorithms.cancel;
-                    let receiver = algorithms.receiver.clone();
-                    let receiver = self.copy_value(&receiver)?;
-                    if let Some(cancel) = cancel {
-                        self.push_transient_root(Edge::Function(cancel))?;
-                        self.push_transient_value(&receiver)?;
+            let (promise, cancel) = self.prepare_stream_iteration(|runtime| {
+                let promise = runtime.new_stream_reader_promise(false)?;
+                runtime.push_transient_value(&Value::Object(promise))?;
+                let source = runtime.programmable_source(stream);
+                let cancel = match &source.status {
+                    Status::Closed => Cancel::Closed,
+                    Status::Errored(reason, visibility) => {
+                        let (reason, visibility) = (reason.clone(), *visibility);
+                        Cancel::Errored(runtime.copy_value(&reason)?, visibility)
                     }
-                    self.finish_programmable_stream(stream, None, host)?;
-                    let completion = if let Some(cancel) = cancel {
-                        let reason = self.copy_value(reason)?;
-                        self.call_value(Value::Function(cancel), &[reason], receiver, host)
-                    } else {
-                        Ok(Value::Undefined)
-                    };
-                    let outcome = self.programmable_callback_promise(completion, host)?;
-                    self.observe_stream_iteration(outcome, promise, IterationReaction::Forward)?;
+                    Status::Readable => {
+                        let algorithms = source.algorithms.as_ref().unwrap();
+                        if let Some(cancel) = algorithms.cancel {
+                            let receiver = algorithms.receiver.clone();
+                            let receiver = runtime.copy_value(&receiver)?;
+                            let reason = runtime.copy_value(reason)?;
+                            runtime.push_transient_root(Edge::Function(cancel))?;
+                            runtime.push_transient_value(&receiver)?;
+                            runtime.push_transient_value(&reason)?;
+                            Cancel::Open(Some((cancel, receiver, reason)))
+                        } else {
+                            Cancel::Open(None)
+                        }
+                    }
+                };
+                Ok((promise, cancel))
+            })?;
+            let outcome = (|| {
+                match cancel {
+                    Cancel::Closed => self.promise_settle(promise, Value::Undefined, false)?,
+                    Cancel::Errored(reason, visibility) => self.reject_stream_promise(promise, reason, visibility)?,
+                    Cancel::Open(callback) => {
+                        self.finish_programmable_stream(stream, None, host)?;
+                        let completion = if let Some((cancel, receiver, reason)) = callback {
+                            self.call_value(Value::Function(cancel), &[reason], receiver, host)
+                        } else {
+                            Ok(Value::Undefined)
+                        };
+                        let outcome = self.programmable_callback_promise(completion, host)?;
+                        self.observe_stream_iteration(outcome, promise, IterationReaction::Forward)?;
+                    }
                 }
+                Ok(Value::Object(promise))
+            })();
+            if outcome.is_err() {
+                self.retire_abandoned_stream_promise(promise);
             }
-            Ok(Value::Object(promise))
+            outcome
         })();
         self.restore_transient_marker(marker);
         result
@@ -713,13 +786,13 @@ impl Runtime {
         source.queued_payload = 0;
         source.pulling = false;
         source.pull_again = false;
-        source.status = Status::Errored(Value::Undefined);
+        source.status = Status::Errored(Value::Undefined, ClassicErrorVisibility::Muted);
         self.value_bytes -= queue_bytes + algorithms + reads.capacity() * size_of::<usize>();
         for &promise in &reads {
-            self.retire_stream_promise_after_global_cancellation(promise);
+            self.retire_abandoned_stream_promise(promise);
         }
         if let Some(Handle::Reader { closed, .. }) = reader.and_then(|reader| self.body_handle(reader)) {
-            self.retire_stream_promise_after_global_cancellation(closed);
+            self.retire_abandoned_stream_promise(closed);
         }
     }
 
@@ -903,6 +976,72 @@ mod tests {
     }
 
     #[test]
+    fn programmable_stream_retires_remaining_reads_on_late_close_refusal() {
+        let mut runtime = Runtime::for_capacity_test();
+        source(&mut runtime, r#"
+            var s=new ReadableStream({}, {highWaterMark:0}), r=s.getReader(), fulfilled=0, stale=0;
+            r.read().then(function(result){if(result.done)fulfilled++;});
+            r.read().then(function(){stale++;}, function(){stale++;});
+        "#);
+        let Value::Object(stream) = runtime.binding_value(runtime.global_environment, "s").unwrap()
+        else { unreachable!() };
+        let reads = runtime.programmable_source(stream).reads.clone();
+        let limit = runtime.limits.heap.objects;
+        runtime.limits.heap.objects = runtime.objects.len() + 1;
+        assert!(runtime.finish_programmable_stream(stream, None, &mut NoHost).is_err());
+        assert!(matches!(runtime.programmable_source(stream).status, Status::Closed));
+        assert!(runtime.programmable_source(stream).reads.is_empty());
+        assert!(reads.into_iter().all(|promise| !runtime.stream_promise_pending(promise)));
+        runtime.limits.heap.objects = limit;
+        source(&mut runtime, "if(stale)throw 'abandoned read reacted';");
+        source(&mut runtime, "if(fulfilled!==1||stale)throw 'read retirement changed successful settlement';");
+    }
+
+    #[test]
+    fn programmable_stream_rolls_back_unpublished_immediate_read() {
+        let mut runtime = Runtime::for_capacity_test();
+        source(&mut runtime, r#"
+            var s=new ReadableStream({start(c){c.enqueue('chunk');}}), r=s.getReader();
+        "#);
+        let Value::Object(stream) = runtime.binding_value(runtime.global_environment, "s").unwrap()
+        else { unreachable!() };
+        let before = (runtime.objects.len(), runtime.properties, runtime.value_bytes);
+        let limit = runtime.limits.heap.objects;
+        runtime.limits.heap.objects = before.0 + 1;
+        assert!(runtime.read_programmable_stream(stream, false, &mut NoHost).is_err());
+        assert_eq!((runtime.objects.len(), runtime.properties, runtime.value_bytes), before);
+        assert_eq!(runtime.programmable_source(stream).queue.len(), 1);
+        runtime.limits.heap.objects = limit;
+        source(&mut runtime, "var chunk;r.read().then(function(result){chunk=result.value;});");
+        source(&mut runtime, "if(chunk!=='chunk')throw 'immediate read could not retry';");
+    }
+
+    #[test]
+    fn programmable_stream_preserves_muted_rejection_across_later_read_and_cancel() {
+        let mut runtime = Runtime::for_test();
+        runtime.active_classic_source = Some(ClassicErrorVisibility::Muted);
+        source(&mut runtime, r#"
+            var secret={value:'private'};
+            var s=new ReadableStream({start(){return Promise.reject(secret);}}), r=s.getReader();
+        "#);
+        let Value::Object(stream) = runtime.binding_value(runtime.global_environment, "s").unwrap()
+        else { unreachable!() };
+        assert!(matches!(runtime.programmable_source(stream).status, Status::Errored(_, ClassicErrorVisibility::Muted)));
+        runtime.active_classic_source = Some(ClassicErrorVisibility::Report);
+        runtime.begin_job();
+        runtime.execute_owned_classic(r#"
+            var readError, cancelError;
+            r.read().catch(function(reason){readError=reason;});
+            r.cancel().catch(function(reason){cancelError=reason;});
+            r.read();
+            r.cancel();
+        "#, ClassicErrorVisibility::Report, None, &mut NoHost).unwrap();
+        let diagnostics = runtime.microtask_checkpoint(&mut NoHost).unwrap();
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        source(&mut runtime, "if(readError!==secret||cancelError!==secret)throw 'changed explicit reason';");
+    }
+
+    #[test]
     fn programmable_stream_releases_pending_reader_and_recovers_with_new_reader() {
         let mut runtime = Runtime::for_test();
         source(&mut runtime, r#"
@@ -910,14 +1049,16 @@ mod tests {
             var s=new ReadableStream({start(c){controller=c;}},{highWaterMark:0});
             var r=s.getReader();
             r.closed.catch(function(e){refused.push(e.name);});
-            r.read().catch(function(e){refused.push(e.name);});
+            var reasons=[];
+            r.read().catch(function(e){refused.push(e.name);reasons.push(e);});
+            r.read().catch(function(e){refused.push(e.name);reasons.push(e);});
             r.releaseLock();
             var fresh=s.getReader();
             fresh.read().then(function(step){received=step.value;});
             controller.enqueue('again');
         "#);
         source(&mut runtime, r#"
-            if(refused.join(',')!=='TypeError,TypeError'||received!=='again'||!s.locked)
+            if(refused.join(',')!=='TypeError,TypeError,TypeError'||reasons[0]!==reasons[1]||received!=='again'||!s.locked)
                 throw 'reader replacement lost settlement';
         "#);
     }

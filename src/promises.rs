@@ -547,10 +547,12 @@ impl Runtime {
         data.handled = true;
     }
 
-    pub(super) fn retire_stream_promise_after_global_cancellation(&mut self, promise: usize) {
+    pub(super) fn retire_abandoned_stream_promise(&mut self, promise: usize) {
         let data = self.objects[promise].promise.as_mut().unwrap();
-        debug_assert!(data.reactions.is_empty());
         if matches!(data.state, State::Pending) {
+            self.value_bytes -= data.reaction_storage_bytes();
+            self.promises.reactions -= data.reactions.len();
+            data.reactions = Vec::new();
             data.handled = true;
             data.reported = true;
             data.state = State::Rejected(Value::Undefined);
@@ -1084,7 +1086,24 @@ impl Runtime {
         self.promise_settle_admitted(promise, value, reject)
     }
 
+    pub(super) fn stream_rejection_source(&self) -> ClassicErrorVisibility {
+        self.active_classic_source.unwrap_or(ClassicErrorVisibility::DiagnosticOnly)
+    }
+
+    pub(super) fn reject_stream_promise(
+        &mut self, promise: usize, reason: Value, source: ClassicErrorVisibility,
+    ) -> Result<(), Fault> {
+        self.step()?;
+        self.settle_promise_with_source(promise, reason, Some(source.restrict(self.stream_rejection_source())))
+    }
+
     pub(super) fn promise_settle_admitted(&mut self, promise: usize, value: Value, reject: bool) -> Result<(), Fault> {
+        self.settle_promise_with_source(promise, value, reject.then(|| self.stream_rejection_source()))
+    }
+
+    fn settle_promise_with_source(
+        &mut self, promise: usize, value: Value, rejection: Option<ClassicErrorVisibility>,
+    ) -> Result<(), Fault> {
         if !matches!(
             self.objects[promise].promise.as_ref().unwrap().state,
             State::Pending
@@ -1095,8 +1114,7 @@ impl Runtime {
             return Err(Fault::new(format!("String limit reached ({} KiB).", self.limits.capacity.string_bytes / 1024)));
         }
         self.promise_retain(value.bytes())?;
-        let rejection = reject.then(|| {
-            let source = self.active_classic_source.unwrap_or(ClassicErrorVisibility::DiagnosticOnly);
+        let rejection = rejection.map(|source| {
             if self.active_realm.is_some() || self.objects[promise].realm.is_some() {
                 source.restrict(ClassicErrorVisibility::DiagnosticOnly)
             } else {
@@ -2150,12 +2168,13 @@ impl Runtime {
             Job::MutationObservers => self.notify_mutation_observers(host)?,
             Job::Await { frame, value, rejection } => self.resume_await_body(frame, value, rejection, host)?,
             Job::StreamController { stream, action, value, rejection } => {
-                self.continue_programmable_readable_stream(stream, action, rejection.map(|_| value), host)?;
+                self.continue_programmable_readable_stream(stream, action, rejection.map(|source| (value, source)), host)?;
             }
             Job::StreamIteration { output, action, value, rejection } => {
                 if let Err(fault) = self.run_stream_iteration_reaction(action, output, value, rejection, host) {
+                    let source = fault.classic_visibility.unwrap_or_else(|| self.stream_rejection_source());
                     self.with_promise_exception(fault, |runtime, reason| {
-                        runtime.promise_settle(output, reason, true)
+                        runtime.reject_stream_promise(output, reason, source)
                     })?;
                 }
             }
