@@ -1415,7 +1415,7 @@ impl Bridge<'_> {
             self.commit_details_insertions(details);
             self.state.dom_committed();self.state.dirty=true;
             if connected {
-                self.doc.meta_referrer_policy = referrer_policy.or(self.doc.meta_referrer_policy);
+                self.apply_referrer_meta_change(referrer_policy);
             }
             if focus_removed || connected { self.state.layout_changed(); }
             if connected && !scripts_staged {
@@ -1491,7 +1491,7 @@ impl Bridge<'_> {
         self.state.dom_committed();
         self.state.dirty = true;
         if connected {
-            self.doc.meta_referrer_policy = referrer_policy.or(self.doc.meta_referrer_policy);
+            self.apply_referrer_meta_change(referrer_policy);
         }
         if changed_layout { self.state.layout_changed(); }
         if connected && !scripts_staged {
@@ -1714,7 +1714,7 @@ impl Bridge<'_> {
         self.commit_details_insertions(details);
         self.state.dom_committed();
         if connected {
-            self.doc.meta_referrer_policy = referrer_policy.or(self.doc.meta_referrer_policy);
+            self.apply_referrer_meta_change(referrer_policy);
         }
         if let Some(at) = order_slot.filter(|_| !self.state.dirty) {
             let tree = &mut self.state.tree;

@@ -136,7 +136,21 @@ impl DocumentTypeData {
 pub(crate) struct ParserScriptFailure {
     pub(crate) node: usize,
     pub(crate) delivery: ParserScriptFailureDelivery,
-    pub(crate) meta_referrer_policy: Option<crate::http::script_referrer::Policy>,
+    pub(crate) meta_referrer_policy: Option<MetaReferrerPolicy>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MetaReferrerPolicy {
+    Parsed { node: usize, policy: crate::http::script_referrer::Policy },
+    Changed(crate::http::script_referrer::Policy),
+}
+
+impl MetaReferrerPolicy {
+    pub(crate) fn policy(self) -> crate::http::script_referrer::Policy {
+        match self {
+            Self::Parsed { policy, .. } | Self::Changed(policy) => policy,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -170,7 +184,7 @@ pub struct Document {
     pub(crate) response_referrer_policy: Option<crate::http::script_referrer::Policy>,
     /// The loader delivers the end-of-parse value. Startup replays the preceding
     /// values at classic callback boundaries before installing that final value.
-    pub(crate) meta_referrer_policy: Option<crate::http::script_referrer::Policy>,
+    pub(crate) meta_referrer_policy: Option<MetaReferrerPolicy>,
     pub nodes: Vec<Node>,
     /// Captured parser scripting setting. Enabled loaded HTML tokenizes native
     /// noscript as raw text; disabled and inert parses retain fallback markup.

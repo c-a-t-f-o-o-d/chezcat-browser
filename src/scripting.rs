@@ -556,7 +556,7 @@ enum LoadEvent {
 
 enum StartupStep {
     Classic { index: usize, notify_load: bool },
-    ExternalError { node: usize, meta_referrer_policy: Option<crate::http::script_referrer::Policy> },
+    ExternalError { node: usize, meta_referrer_policy: Option<crate::html::MetaReferrerPolicy> },
     Interactive,
 }
 
@@ -675,6 +675,7 @@ struct State {
     executed: usize,
     enabled: bool,
     ready: &'static str,
+    parser_referrer_cursor: Option<usize>,
     startup_complete: bool,
     content_ready_due: Option<Instant>,
     parser_preparation_tasks: Option<ParserPreparationTasks>,
@@ -791,6 +792,7 @@ impl State {
             executed: 0,
             enabled: false,
             ready: "loading",
+            parser_referrer_cursor: None,
             startup_complete: false,
             content_ready_due: None,
             parser_preparation_tasks: None,
@@ -2191,7 +2193,7 @@ impl Page {
         };
         // Capture the loader-admitted order before any script can change the
         // DOM attributes of a later source.
-        let (sequence, mut preparation_errors) = match self.startup_sequence(doc, sources) {
+        let (sequence, mut preparation_errors, ordered_parser_steps) = match self.startup_sequence(doc, sources) {
             Ok(startup) => startup,
             Err(error) => {
                 self.state.error("JavaScript startup", &error);
@@ -2207,6 +2209,15 @@ impl Page {
             node: failure.node, meta_referrer_policy: failure.meta_referrer_policy,
         });
         let final_meta_referrer_policy = doc.meta_referrer_policy.take();
+        let mut parser_snapshot = None;
+        let mut apply_parser_snapshot = |doc: &mut Document, snapshot| {
+            // A new declaration replaces a script mutation even if the new
+            // token originally selected the same policy as an earlier token.
+            if !ordered_parser_steps || parser_snapshot != snapshot {
+                doc.meta_referrer_policy = snapshot;
+            }
+            parser_snapshot = snapshot;
+        };
         for step in sequence.into_iter().chain(inline_error_steps) {
             if self.execution_interrupted() {
                 break;
@@ -2219,7 +2230,8 @@ impl Page {
                 StartupStep::Classic { index, notify_load } => {
                     let source = &sources[index];
                     if self.state.ready == "loading" {
-                        doc.meta_referrer_policy = source.label.meta_referrer_policy;
+                        apply_parser_snapshot(doc, source.label.meta_referrer_policy);
+                        self.state.parser_referrer_cursor = ordered_parser_steps.then_some(source.node);
                     }
                     self.run_classic_script(doc, forms, source, None);
                     if notify_load && !self.execution_interrupted() {
@@ -2228,21 +2240,23 @@ impl Page {
                 }
                 StartupStep::ExternalError { node, meta_referrer_policy } => {
                     if self.state.ready == "loading" {
-                        doc.meta_referrer_policy = meta_referrer_policy;
+                        apply_parser_snapshot(doc, meta_referrer_policy);
+                        self.state.parser_referrer_cursor = ordered_parser_steps.then_some(node);
                     }
                     self.dispatch_to(doc, forms, node_handle(node), "error", false, false);
                 }
                 StartupStep::Interactive => {
-                    doc.meta_referrer_policy = final_meta_referrer_policy;
+                    apply_parser_snapshot(doc, final_meta_referrer_policy);
                     self.update_readiness(doc, forms, "interactive");
                 }
             }
+            self.state.parser_referrer_cursor = None;
             self.charge_startup_job(&mut budget, host_copy, host_work);
         }
         // An interrupted startup turn can leave the same document installed
         // for a later turn. It must never keep a parser callback's snapshot.
         if self.state.ready == "loading" {
-            doc.meta_referrer_policy = final_meta_referrer_policy;
+            apply_parser_snapshot(doc, final_meta_referrer_policy);
         }
         if self.execution_interrupted() {
             return Outcome::default();
@@ -2347,14 +2361,14 @@ impl Page {
         self.state.execution_interrupt.as_ref().is_some_and(|signal| signal.is_cancelled())
     }
 
-    fn startup_sequence(&mut self, doc: &mut Document, sources: &[Script]) -> Result<(Vec<StartupStep>, Vec<crate::html::ParserScriptFailure>), String> {
+    fn startup_sequence(&mut self, doc: &mut Document, sources: &[Script]) -> Result<(Vec<StartupStep>, Vec<crate::html::ParserScriptFailure>, bool), String> {
         use crate::html::ParserScriptFailureDelivery::{Acquisition, PreparationTask};
         let mut failures = std::mem::take(&mut doc.parser_script_failures);
         let count = sources.len().checked_add(failures.len()).and_then(|count| count.checked_add(1))
             .ok_or("Classic startup sequence size overflow.")?;
         let bytes = count.checked_mul(std::mem::size_of::<StartupStep>())
             .ok_or("Classic startup sequence backing overflow.")?;
-        self.state.work(count.saturating_mul(2).saturating_add(failures.len()))?;
+        self.state.work(count.saturating_mul(3).saturating_add(failures.len()))?;
         self.state.copies(bytes)?;
         let mut sequence = Vec::new();
         sequence.try_reserve_exact(count).map_err(|_| "Could not reserve the classic startup sequence.")?;
@@ -2388,8 +2402,16 @@ impl Page {
                 sequence.push(StartupStep::Interactive);
             }
         }
+        // Until the parser and runtime share a live token stream, expose
+        // mutations only when the admitted blocking callbacks follow arena
+        // creation order. Keep the existing per-source policy on other paths.
+        let ordered_parser_steps = sequence.iter().map_while(|step| match *step {
+            StartupStep::Classic { index, .. } => Some(sources[index].node),
+            StartupStep::ExternalError { node, .. } => Some(node),
+            StartupStep::Interactive => None,
+        }).is_sorted();
         failures.retain(|failure| matches!(failure.delivery, PreparationTask));
-        Ok((sequence, failures))
+        Ok((sequence, failures, ordered_parser_steps))
     }
 
     fn update_readiness(&mut self, doc: &mut Document, forms: &mut Forms, ready: &'static str) {
@@ -3582,9 +3604,7 @@ impl Bridge<'_> {
             self.state.canvas_contexts.commit_resize(node, canvas_resize);
             self.state.dom_committed();
         }
-        if let Some(policy) = referrer_policy {
-            self.doc.meta_referrer_policy = Some(policy);
-        }
+        self.apply_referrer_meta_change(referrer_policy);
         if repaint_sheet || self.state.tree.active.get(node).copied().unwrap_or(false) {
             self.state.layout_changed();
         }
@@ -10834,7 +10854,7 @@ mod tests {
         let mut doc = html::parse("<title>Interrupted</title>");
         doc.scripting_enabled = true;
         doc.response_referrer_policy = Some(Policy::NoReferrer);
-        doc.meta_referrer_policy = Some(Policy::UnsafeUrl);
+        doc.meta_referrer_policy = Some(html::MetaReferrerPolicy::Changed(Policy::UnsafeUrl));
         let mut forms = Forms::new(&doc);
         let mut limits = crate::javascript::limits::BROWSER;
         // Keep this tiny document inside one host-work slice so cancellation
@@ -10850,7 +10870,8 @@ mod tests {
         let result = page.start_native_page(&mut doc, &mut forms, &[], &crate::csp::PolicySet::default());
         assert_eq!(result.errors, 0, "{}", page.report());
         assert_eq!(page.state.ready, "loading");
-        assert_eq!(doc.meta_referrer_policy, Some(Policy::UnsafeUrl));
+        assert_eq!(doc.meta_referrer_policy.map(html::MetaReferrerPolicy::policy),
+            Some(Policy::UnsafeUrl));
 
         page.set_execution_interrupt(lifetime.for_turn(&interrupted, 2));
         let result = page.console_eval(&mut doc, &mut forms, r#"
