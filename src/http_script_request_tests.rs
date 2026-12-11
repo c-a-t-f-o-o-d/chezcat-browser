@@ -293,6 +293,64 @@ fn script_response_observer_only_receives_admitted_cross_origin_headers_and_byte
 }
 
 #[test]
+fn script_cors_response_grant_list_filters_live_and_final_headers() {
+    let source = Site::new();
+    let target = Site::new();
+    let fields = format!(
+        "Access-Control-Allow-Origin: {}\r\nAccess-Control-Allow-Credentials: true\r\n\
+         Content-Type: text/plain\r\nX-Listed: one\r\nX-Second: two\r\nX-Unlisted: other\r\n\
+         Set-Cookie: observed=one; Path=/\r\nSet-Cookie2: observed=two; Path=/\r\n",
+        source.serialized()
+    );
+    for (path, grants) in [
+        ("/repeated", "Access-Control-Expose-Headers: x-LISTED, ,\r\nAccess-Control-Expose-Headers: X-Second\r\n"),
+        ("/wildcard", "Access-Control-Expose-Headers: X-Listed, X-Second, *, Set-Cookie, Set-Cookie2\r\n"),
+        ("/invalid", "Access-Control-Expose-Headers: X-Listed, X-Second, *\r\nAccess-Control-Expose-Headers: unexpected value\r\n"),
+    ] {
+        target.put(path, 200, &format!("{fields}{grants}"), b"response");
+    }
+    let cancel = AtomicBool::new(false);
+    let trust = trust::Store::unconfigured();
+    let pool = Pool::new(&cancel, &trust);
+    let policies = policy(&source.origin, "connect-src *");
+    let request = req(ScriptMethod::Get, &[], b"");
+
+    for (path, credentials, listed, unlisted) in [
+        ("/repeated", ScriptCredentials::Omit, true, false),
+        ("/wildcard", ScriptCredentials::Omit, true, true),
+        ("/wildcard", ScriptCredentials::Include, true, false),
+        ("/invalid", ScriptCredentials::Omit, false, false),
+        ("/invalid", ScriptCredentials::Include, false, false),
+    ] {
+        let verify_headers = |response: &Response| {
+            assert_eq!(response.header("content-type"), Some("text/plain"));
+            assert_eq!(response.header("x-listed"), listed.then_some("one"));
+            assert_eq!(response.header("x-second"), listed.then_some("two"));
+            assert_eq!(response.header("x-unlisted"), unlisted.then_some("other"));
+            assert_eq!(response.header("set-cookie"), None);
+            assert_eq!(response.header("set-cookie2"), None);
+        };
+        let mut live_headers = 0;
+        let mut observe = |kind, update: ResponseUpdate<'_>| {
+            assert_eq!(kind, ScriptResponseKind::Cors);
+            if let ResponseUpdate::Headers(head) = update {
+                verify_headers(&head);
+                live_headers += 1;
+            }
+        };
+        let (response, kind) = pool.fetch_script_request_observed(
+            &target.url(path), &request, 4096, &source.origin, credentials, &policies,
+            &allow, false, ScriptRedirect::Follow, ScriptOriginHeader::Owner,
+            Some(&mut observe), None,
+        ).unwrap();
+        assert_eq!(kind, ScriptResponseKind::Cors);
+        assert_eq!(live_headers, 1);
+        verify_headers(&response);
+        assert_eq!(response.body, b"response");
+    }
+}
+
+#[test]
 fn script_cors_range_safelist_controls_the_wire_preflight() {
     let source = Site::new();
     let target = Site::new();
