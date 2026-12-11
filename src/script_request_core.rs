@@ -61,6 +61,7 @@ pub(crate) struct FetchStart {
     pub redirect: http::ScriptRedirect,
     pub origin_header: http::ScriptOriginHeader,
     pub target_scope: TargetScope,
+    pub integrity: String,
     pub referrer: FetchReferrer,
 }
 
@@ -76,6 +77,7 @@ pub(crate) struct Request {
     pub target_scope: TargetScope,
     pub policy: crate::csp::PolicySet,
     referrer: Option<http::script_referrer::Spec>,
+    integrity: String,
     pub cancel: Arc<AtomicBool>,
     pub timeout: http::ScriptTimeout,
     pub response_limit: usize,
@@ -85,7 +87,37 @@ pub(crate) struct Request {
 }
 impl Request {
     fn reserves_header_delivery(&self) -> bool {
-        self.consumer == Consumer::Fetch && self.outgoing.method != http::ScriptMethod::Head
+        self.consumer == Consumer::Fetch
+            && self.integrity.is_empty()
+            && self.outgoing.method != http::ScriptMethod::Head
+    }
+
+    pub(crate) fn fetch_response_has_body(&self, status: u16) -> bool {
+        self.outgoing.method != http::ScriptMethod::Head
+            && !matches!(status, http::OPAQUE_STATUS | 101 | 103 | 204 | 205 | 304)
+    }
+
+    fn verify_fetch_integrity(
+        &self,
+        response: &http::Response,
+        kind: ScriptResponseKind,
+        deadline: Instant,
+        used: Arc<AtomicUsize>,
+        limit: usize,
+    ) -> Result<(usize, Lease), Failure> {
+        let eligible = matches!(kind, ScriptResponseKind::Basic | ScriptResponseKind::Cors)
+            && self.fetch_response_has_body(response.status);
+        let bytes = Reply::terminal_bytes(response.body.capacity(), response.fragment.as_ref())?;
+        let storage = Lease::new(used, bytes, limit).map_err(|_| Failure::Storage)?;
+        let check = || {
+            if self.cancel.load(Ordering::Acquire) || self.timeout.expired() || Instant::now() >= deadline {
+                return Err("Fetch integrity verification was interrupted.".into());
+            }
+            Ok(())
+        };
+        crate::subresource_integrity::verify(&self.integrity, eligible, &response.body, &check)
+            .map_err(Failure::Network)?;
+        Ok((bytes, storage))
     }
 
     pub(crate) fn prepare(
@@ -126,6 +158,7 @@ impl Request {
             target_scope: TargetScope::Cors,
             policy,
             referrer: None,
+            integrity: String::new(),
             cancel: Arc::new(AtomicBool::new(false)),
             timeout: http::ScriptTimeout::new(timeout_ms),
             response_limit,
@@ -148,6 +181,12 @@ impl Request {
 
     pub(crate) fn abort(&self) {
         self.cancel.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn set_integrity(&mut self, integrity: String, limit: usize) -> Result<(), String> {
+        self._storage.replace(self.integrity.capacity(), integrity.capacity(), limit)?;
+        self.integrity = integrity;
+        Ok(())
     }
 
     fn authorize_target(&self, target: &HttpUrl) -> Result<(), String> {
@@ -278,6 +317,10 @@ impl BodySnapshot {
 }
 
 impl Reply {
+    fn terminal_bytes(body_capacity: usize, fragment: Option<&String>) -> Result<usize, Failure> {
+        body_capacity.checked_add(fragment.map_or(0, String::capacity)).ok_or(Failure::Storage)
+    }
+
     pub(crate) fn into_body_snapshot(self, mut storage: Lease, limit: usize) -> Result<BodySnapshot, Failure> {
         // Replace the worker's fragment charge with the document's shared
         // snapshot record. The JS Response already owns its exposed URL.
@@ -295,6 +338,7 @@ impl Reply {
         used: Arc<AtomicUsize>,
         limit: usize,
     ) -> Result<(Self, Lease), Failure> {
+        let bytes = Self::terminal_bytes(response.body.capacity(), response.fragment.as_ref())?;
         let body = std::mem::take(&mut response.body);
         let encoded_body_bytes = response.encoded_body_bytes;
         let fragment = response.fragment.take();
@@ -302,8 +346,6 @@ impl Reply {
             Some(head) => head,
             None => ResponseHead::retain(response, kind, used.clone(), limit)?,
         };
-        let bytes = body.capacity().checked_add(fragment.as_ref().map_or(0, String::capacity))
-            .ok_or(Failure::Storage)?;
         let storage = match terminal {
             Some((reserved, mut storage)) => {
                 storage.replace(reserved, bytes, limit).map_err(|_| Failure::Storage)?;
@@ -572,6 +614,10 @@ impl Worker {
                         }
                     };
                     let mut body_sent = || publish_upload(&shared, job.epoch, request);
+                    // Start the same overall HTTP budget before the transport
+                    // so digest work after download cannot extend that budget.
+                    let integrity_deadline = (!request.integrity.is_empty())
+                        .then(|| pool.new_overall_deadline());
                     pool.fetch_script_request_observed(
                         &request.target,
                         &request.outgoing,
@@ -585,10 +631,25 @@ impl Worker {
                         request.redirect,
                         request.origin_header,
                         request.referrer.as_ref(),
-                        Some(&mut observe),
+                        request.integrity.is_empty().then_some(
+                            &mut observe as &mut dyn FnMut(ScriptResponseKind, http::script_request::ResponseUpdate<'_>),
+                        ),
                         request.observe_upload.then_some(&mut body_sent as &mut dyn FnMut()),
                     )
                     .map_err(Failure::Network)
+                    .and_then(|(response, kind)| {
+                        // Integrity handover is terminal. No response header or
+                        // decoded prefix has been queued for script yet.
+                        if let Some(deadline) = integrity_deadline {
+                            let deadline = deadline.map_err(Failure::Network)?;
+                            let (used, limit) = {
+                                let state = shared.0.lock().unwrap();
+                                (state.used.clone(), state.limit)
+                            };
+                            terminal = Some(request.verify_fetch_integrity(&response, kind, deadline, used, limit)?);
+                        }
+                        Ok((response, kind))
+                    })
                 };
                 if request.timeout.expired() {
                     result = Err(Failure::Timeout);
@@ -792,6 +853,72 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1));
         }
     }
+
+    #[test]
+    fn script_request_fetch_integrity_refusal_preserves_snapshot_storage() {
+        let used = Arc::new(AtomicUsize::new(0));
+        let url = crate::url::parse("http://fetch.test/verified").unwrap().0;
+        let mut request = spec(used.clone(), &url, 1, 0);
+        let initial = used.load(Ordering::Acquire);
+        let config = Arc::get_mut(&mut request).unwrap();
+        config.consumer = Consumer::Fetch;
+        assert!(config.reserves_header_delivery());
+
+        let metadata = "sha256-snapshot".to_owned();
+        let total = initial + metadata.capacity();
+        assert!(config.set_integrity(metadata.clone(), initial).is_err());
+        assert!(config.integrity.is_empty());
+        assert!(config.reserves_header_delivery());
+        assert_eq!(used.load(Ordering::Acquire), initial);
+
+        config.set_integrity(metadata, total).unwrap();
+        assert!(!config.reserves_header_delivery());
+        assert_eq!(used.load(Ordering::Acquire), total);
+        let once = config.integrity.clone();
+        assert!(config.set_integrity("sha512-longer-snapshot".into(), total).is_err());
+        assert_eq!(config.integrity, once);
+        assert_eq!(used.load(Ordering::Acquire), total);
+        drop(request);
+        assert_eq!(used.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn script_request_fetch_integrity_holds_terminal_storage_through_handover() {
+        let used = Arc::new(AtomicUsize::new(0));
+        let url = crate::url::parse("http://fetch.test/verified").unwrap().0;
+        let mut request = spec(used.clone(), &url, 1, 0);
+        Arc::get_mut(&mut request).unwrap().set_integrity(
+            "sha256-ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0=".into(), usize::MAX,
+        ).unwrap();
+        let initial = used.load(Ordering::Acquire);
+        let mut response = http::Response {
+            document_timing: None, url, redirected: false, fragment: Some("verified".into()),
+            status: 200, status_text: "OK".into(), encoded_body_bytes: 3, protocol: None,
+            request_is_post: false, cookie_same_site: true, headers: Vec::new(),
+            body: b"abc".to_vec(), events: Vec::new(),
+        };
+        let kind = ScriptResponseKind::Basic;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        assert!(matches!(request.verify_fetch_integrity(&response, kind, deadline, used.clone(), initial),
+            Err(Failure::Storage)));
+        assert!(matches!(request.verify_fetch_integrity(&response, kind, Instant::now(), used.clone(), usize::MAX),
+            Err(Failure::Network(_))));
+        response.body[0] = b'z';
+        assert!(matches!(request.verify_fetch_integrity(&response, kind, deadline, used.clone(), usize::MAX),
+            Err(Failure::Network(_))));
+        assert_eq!(used.load(Ordering::Acquire), initial);
+        response.body[0] = b'a';
+        let terminal = request.verify_fetch_integrity(&response, kind, deadline, used.clone(), usize::MAX).unwrap();
+        assert_eq!(used.load(Ordering::Acquire), initial + terminal.0);
+        let (reply, storage) = Reply::finish(response, kind, None, Some(terminal), used.clone(), usize::MAX).unwrap();
+        assert_eq!(reply.body, b"abc");
+        drop(reply);
+        drop(storage);
+        assert_eq!(used.load(Ordering::Acquire), initial);
+        drop(request);
+        assert_eq!(used.load(Ordering::Acquire), 0);
+    }
+
     #[test]
     fn script_request_same_origin_policy_rechecks_redirect_before_wire_contact() {
         let local = TcpListener::bind("127.0.0.1:0").unwrap();

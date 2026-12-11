@@ -821,7 +821,6 @@ impl Runtime {
         if !matches!(fields.mode, "same-origin" | "cors" | "no-cors")
             || fields.cache != "default"
             || fields.keepalive
-            || !matches!(&fields.integrity, Value::String(value) if value.is_empty())
         {
             return Err(type_error("The requested Fetch options are unavailable."));
         }
@@ -915,6 +914,32 @@ impl Runtime {
                 Ok(pairs)
             }
         })?;
+        let scratch = if matches!(&fields.integrity, Value::StringUnits(_)) {
+            fields.storage().saturating_add(body.capacity()).saturating_add(headers_api::bytes(&headers)?)
+        } else {
+            0
+        };
+        let integrity = match fields.integrity {
+            Value::String(text) => text,
+            Value::StringUnits(units) => {
+                // Keep the original DOMString on Request. For this private
+                // ASCII grammar, other code units only invalidate their token.
+                let mut text = String::new();
+                self.fetch_body_room(scratch.saturating_add(units.len()))?;
+                text.try_reserve_exact(units.len())
+                    .map_err(|_| Fault::new("Could not reserve Fetch integrity metadata."))?;
+                self.fetch_body_room(scratch.saturating_add(text.capacity()))?;
+                for batch in units.chunks(4096) {
+                    self.step()?;
+                    self.work(batch.len())?;
+                    text.extend(batch.iter().map(|&unit| {
+                        if unit <= 0x7f { char::from(unit as u8) } else { '\0' }
+                    }));
+                }
+                text
+            }
+            _ => unreachable!("Request integrity is a converted DOMString"),
+        };
         Ok((crate::script_request_core::FetchStart {
             owner,
             signal: signal_source,
@@ -924,6 +949,7 @@ impl Runtime {
             redirect,
             origin_header,
             target_scope,
+            integrity,
             referrer: match (referrer_policy, fields.referrer_owner) {
                 (Some(policy), Some(owner)) if target_scope != crate::script_request_core::TargetScope::SameOrigin =>
                     crate::script_request_core::FetchReferrer::ExplicitWithOwner { policy, source: fields.referrer, owner },
@@ -946,6 +972,7 @@ impl Runtime {
             Err(error) => return self.rejected_native_operation(error),
         };
         let snapshot_bytes = request.outgoing.payload_bytes()
+            .saturating_add(request.integrity.capacity())
             .saturating_add(request.target.host.capacity())
             .saturating_add(request.target.path.capacity())
             .saturating_add(request.target.query.as_ref().map_or(0, String::capacity))

@@ -352,9 +352,7 @@ fn fetch_in_pool(
     if initial.body().len() > body_limit {
         return Err(if matches!(initial,Request::Script {..}) {"Script request body exceeds the HTTP body policy."}else{"HTTP form request body exceeds 128 KiB."}.into());
     }
-    let overall_deadline = Instant::now()
-        .checked_add(pool.overall_timeout)
-        .ok_or("HTTP overall deadline is out of range.")?;
+    let overall_deadline = pool.new_overall_deadline()?;
     let mut current = url.clone();
     let mut outgoing = match initial {
         Request::Script { request, origin, origin_header } => Request::Script {
@@ -992,6 +990,12 @@ impl<'a> Pool<'a> {
             script_timeout: None,
             script_preflight_cache: None,
         }
+    }
+
+    pub(crate) fn new_overall_deadline(&self) -> Result<Instant, String> {
+        Instant::now()
+            .checked_add(self.overall_timeout)
+            .ok_or_else(|| "HTTP overall deadline is out of range.".into())
     }
 
     pub(crate) fn with_script_preflight_cache(mut self, cache: &'a script_request::PreflightCache) -> Self {

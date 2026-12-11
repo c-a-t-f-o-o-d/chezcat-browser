@@ -34,11 +34,99 @@ fn inspect(page: &mut Page, doc: &mut Document, forms: &mut Forms, source: &str)
 }
 
 #[test]
+fn window_fetch_integrity_hands_over_only_verified_terminal_responses() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+    use std::time::{Duration, Instant};
+
+    const MATCH: &str = "sha256-ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0=";
+    const WRONG: &str = "sha512-wrong";
+    const GZIP_ABC: &[u8] = b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x02\xff\x4b\x4c\x4a\x06\x00\xc2\x41\x24\x35\x03\x00\x00\x00";
+    for (name, foreign, mode, method, status, headers, length, body, expected) in [
+        ("basic", false, "same-origin", "GET", 200, "", 3, &b"abc"[..], "basic:200:abc"),
+        ("strongest", false, "same-origin", "GET", 200, "", 3, &b"abc"[..], "network-error"),
+        ("decoded-cors", true, "cors", "GET", 404,
+            "Access-Control-Allow-Origin: *\r\nContent-Encoding: gzip\r\n", GZIP_ABC.len(), GZIP_ABC, "cors:404:abc"),
+        ("opaque", true, "no-cors", "GET", 200, "", 3, &b"abc"[..], "network-error"),
+        ("head", false, "same-origin", "HEAD", 200, "", 3, &b""[..], "network-error"),
+        ("null-body", false, "same-origin", "GET", 204, "", 0, &b""[..], "network-error"),
+        ("truncated", false, "same-origin", "GET", 200, "", 4, &b"abc"[..], "network-error"),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let owner = if foreign { "127.0.0.1:1".into() } else { address.to_string() };
+        let extra = if name == "strongest" { WRONG } else { "" };
+        let (mut page, mut doc, mut forms) = fixture_at(&format!("http://{owner}/document"), &format!(r#"
+            var state = 'pending';
+            var request = new Request('http://{address}/integrity', {{
+                referrer:'', method:'{method}', mode:'{mode}',
+                integrity:'\ud800ignored {MATCH} {extra}'
+            }});
+            fetch(request).then(function(response) {{
+                state = 'exposed';
+                return response.text().then(function(text) {{
+                    state = response.type + ':' + response.status + ':' + text;
+                }});
+            }}, function(error) {{
+                state = error instanceof TypeError ? 'network-error' : 'unexpected error';
+            }});
+        "#));
+        let request = page.take_native_request().expect("integrity Fetch admitted");
+        let (sent, prefix_sent) = std::sync::mpsc::channel();
+        let (finish, finish_body) = std::sync::mpsc::channel();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let mut input = BufReader::new(&stream);
+            let mut line = String::new();
+            input.read_line(&mut line).unwrap();
+            assert_eq!(line, format!("{method} /integrity HTTP/1.1\r\n"));
+            while line != "\r\n" {
+                line.clear();
+                assert_ne!(input.read_line(&mut line).unwrap(), 0);
+            }
+            let prefix = body.len().min(1);
+            write!(stream, "HTTP/1.1 {status} Test\r\nContent-Length: {length}\r\n{headers}Connection: close\r\n\r\n").unwrap();
+            stream.write_all(&body[..prefix]).unwrap();
+            sent.send(()).unwrap();
+            finish_body.recv_timeout(Duration::from_secs(3)).unwrap();
+            stream.write_all(&body[prefix..]).unwrap();
+        });
+        let worker = network::Worker::new(
+            Arc::new(|| {}),
+            Arc::new(crate::trust::Store::unconfigured()),
+            Arc::new(crate::cookies::Session::default()),
+            page.state.xhr.used.clone(),
+            page.state.limits.capacity.script_storage_bytes,
+        ).unwrap();
+        worker.submit(1, request, Arc::new(crate::blocking::Policy::default()),
+            crate::network_trace::Trace::default()).unwrap();
+        prefix_sent.recv_timeout(Duration::from_secs(3)).unwrap();
+        inspect(&mut page, &mut doc, &mut forms, "if(state!=='pending') throw state;");
+        finish.send(()).unwrap();
+        server.join().unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let completion = loop {
+            if let Some(completion) = worker.poll() { break completion; }
+            assert!(Instant::now() < deadline, "{name}: terminal response deadline");
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        assert!(matches!(completion.delivery, Delivery::Finished(..)), "{name}: leaked a response preview");
+        let result = page.complete_native_request(&mut doc, &mut forms, completion);
+        assert_eq!(result.errors, 0, "{name}: {}", page.report());
+        inspect(&mut page, &mut doc, &mut forms, &format!("if(state!=='{expected}') throw '{name}: '+state;"));
+        assert!(worker.poll().is_none(), "{name}: duplicate delivery");
+    }
+}
+
+#[test]
 fn window_fetch_admission_abort_and_late_completion_stay_with_the_owner() {
     let (mut page, mut doc, mut forms) = fixture(r#"
         var signalOwner = new AbortController(), reason = {source:'caller'}, seen = [];
         var request = new Request('/resource', {method:'HEAD',mode:'same-origin',
-            referrerPolicy:'no-referrer',credentials:'omit',signal:signalOwner.signal});
+            referrerPolicy:'no-referrer',credentials:'omit',signal:signalOwner.signal,
+            integrity:'sha256-never-published'});
         fetch(request).then(function(){seen.push('late success');},
             function(error){seen.push(error === reason ? 'abort' : 'bad reason');});
         signalOwner.abort(reason);

@@ -210,6 +210,10 @@ Downloaded response streams also accept fixed-buffer BYOB reads. The oldest
 pending BYOB read for each branch waits for its minimum or terminal delivery.
 Reader release, cancellation, abort, and document retirement release pending
 transfers while leaving unrelated branches under their own ownership.
+Window Fetch requests with integrity metadata wait for the full decoded body
+before handing a response to script. The native worker uses the browser's
+existing strongest-digest verifier. A mismatch, null body, or opaque response
+rejects the fetch. The request retains its origin and cancellation checks.
 Host-file producers use a separate path.
 Window FileReader reads an in-memory Blob or File as an ArrayBuffer, binary
 string, decoded text, or Base64 data URL through the document's file-reading
