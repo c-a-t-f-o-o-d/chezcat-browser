@@ -232,6 +232,9 @@ impl Runtime {
                     }
                 }
             }
+            Some(Handle::ScriptStream { controller, reader: Some(locked) }) if locked == reader => {
+                self.discard_programmable_stream_reads(stream, controller);
+            }
             Some(Handle::BlobStream { source, reader: Some(locked) }) if locked == reader => {
                 self.set_blob_stream_source(stream, source, None);
                 self.retire_pending_blob_reads(reader);

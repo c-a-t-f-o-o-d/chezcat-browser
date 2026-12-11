@@ -14,7 +14,7 @@ use std::time::Instant;
 #[path = "async_promise_reactions.rs"]
 mod async_reactions;
 use async_reactions::Reaction;
-use super::fetch_body_stream::IterationReaction as StreamIterationReaction;
+use super::fetch_body_stream::{ControllerStep, IterationReaction as StreamIterationReaction};
 use super::async_execution::Activation;
 
 const MAX_DIAGNOSTICS: usize = 32;
@@ -195,6 +195,12 @@ enum Job {
         value: Value,
         rejection: Option<ClassicErrorVisibility>,
     },
+    StreamController {
+        stream: usize,
+        action: ControllerStep,
+        value: Value,
+        rejection: Option<ClassicErrorVisibility>,
+    },
     Callback(usize),
     Await { frame: Box<Activation>, value: Value, rejection: Option<ClassicErrorVisibility> },
     /// A native stable-state procedure owns no ECMAScript references. It runs
@@ -218,7 +224,7 @@ type QueuedJob = (JobRealm, Job);
 
 impl Job {
     fn allocation_kind(&self) -> usize {
-        match self { Self::Callback(_) | Self::Host(_) | Self::CancelledHost(_) | Self::MutationObservers => 0, Self::Reaction { .. } | Self::Await { .. } | Self::StreamIteration { .. } => 1, Self::Thenable { .. } => 2 }
+        match self { Self::Callback(_) | Self::Host(_) | Self::CancelledHost(_) | Self::MutationObservers => 0, Self::Reaction { .. } | Self::Await { .. } | Self::StreamIteration { .. } | Self::StreamController { .. } => 1, Self::Thenable { .. } => 2 }
     }
 
     fn payload_bytes(&self) -> usize {
@@ -226,6 +232,7 @@ impl Job {
                 Self::Thenable { receiver, then, .. } => receiver.bytes() + then.bytes(),
                 Self::Await { frame, value, .. } => frame.retained_bytes() + value.bytes(),
                 Self::StreamIteration { action, value, .. } => action.retained_bytes() + value.bytes(),
+                Self::StreamController { value, .. } => value.bytes(),
                 Self::Reaction {
                     capability, value, ..
                 } => {
@@ -361,6 +368,10 @@ impl Arena {
                 }
                 Job::Thenable { promise, receiver, then, .. } => {
                     add(Edge::Object(*promise)); Edge::value(receiver, add); Edge::value(then, add);
+                }
+                Job::StreamController { stream, value, .. } => {
+                    add(Edge::Object(*stream));
+                    Edge::value(value, add);
                 }
                 Job::StreamIteration { output, action, value, .. } => {
                     add(Edge::Object(*output));
@@ -1013,6 +1024,7 @@ impl Runtime {
             Job::Host(_) | Job::CancelledHost(_) | Job::MutationObservers => JobRealm::Designated(None),
             Job::Await { frame, .. } => JobRealm::Designated(frame.realm()),
             Job::StreamIteration { output, .. } => JobRealm::Designated(self.objects[*output].realm),
+            Job::StreamController { stream, .. } => JobRealm::Designated(self.objects[*stream].realm),
             _ => JobRealm::Designated(callback.map_or(self.active_realm, |id| self.function_realms[id])),
         };
         self.promises.jobs.push_back((realm, job));
@@ -1437,6 +1449,12 @@ impl Runtime {
         &mut self, promise: usize, output: usize, action: StreamIterationReaction,
     ) -> Result<(), Fault> {
         self.observe_promise(promise, Reaction::StreamIteration { output, action })
+    }
+
+    pub(super) fn observe_stream_controller(
+        &mut self, promise: usize, stream: usize, action: ControllerStep,
+    ) -> Result<(), Fault> {
+        self.observe_promise(promise, Reaction::StreamController { stream, action })
     }
 
     pub(super) fn forward_stream_cancellation(
@@ -2050,6 +2068,10 @@ impl Runtime {
                     self.push_transient_value(receiver)?;
                     self.push_transient_value(then)?;
                 }
+                Job::StreamController { stream, value, .. } => {
+                    self.push_transient_root(Edge::Object(*stream))?;
+                    self.push_transient_value(value)?;
+                }
                 Job::StreamIteration { output, action, value, .. } => {
                     self.push_transient_root(Edge::Object(*output))?;
                     let mut registered = Ok(());
@@ -2117,6 +2139,9 @@ impl Runtime {
             Job::CancelledHost(_) => return Err(Fault::new("Cancelled native microtask reached execution.")),
             Job::MutationObservers => self.notify_mutation_observers(host)?,
             Job::Await { frame, value, rejection } => self.resume_await_body(frame, value, rejection, host)?,
+            Job::StreamController { stream, action, value, rejection } => {
+                self.continue_programmable_readable_stream(stream, action, rejection.map(|_| value), host)?;
+            }
             Job::StreamIteration { output, action, value, rejection } => {
                 if let Err(fault) = self.run_stream_iteration_reaction(action, output, value, rejection, host) {
                     self.with_promise_exception(fault, |runtime, reason| {

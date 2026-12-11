@@ -10545,6 +10545,12 @@ impl Runtime {
             Some(Function::Native(Builtin::Response(response_api::Op::Constructor))) => {
                 self.response_construct(args, new_target, host)
             }
+            Some(Function::Native(Builtin::FetchBodyStream(fetch_body_stream::Op::StreamConstructor))) => {
+                self.construct_programmable_readable_stream(args, new_target, host)
+            }
+            Some(Function::Native(Builtin::FetchBodyStream(fetch_body_stream::Op::ControllerConstructor))) => {
+                Err(Fault::exception("TypeError", "Illegal ReadableStreamDefaultController constructor."))
+            }
             Some(Function::Native(Builtin::FetchBodyStream(fetch_body_stream::Op::ReaderConstructor(byob)))) => {
                 self.construct_stream_reader(*byob, args, new_target, host)
             }

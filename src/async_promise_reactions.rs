@@ -12,6 +12,7 @@ pub(super) enum Reaction {
     },
     Await(Box<Activation>),
     StreamIteration { output: usize, action: StreamIterationReaction },
+    StreamController { stream: usize, action: ControllerStep },
 }
 
 impl Reaction {
@@ -25,12 +26,13 @@ impl Reaction {
             },
             Self::Await(frame) => Job::Await { frame, value, rejection },
             Self::StreamIteration { output, action } => Job::StreamIteration { output, action, value, rejection },
+            Self::StreamController { stream, action } => Job::StreamController { stream, action, value, rejection },
         }
     }
 
     pub(super) fn payload_bytes(&self) -> usize {
         match self {
-            Self::Then { .. } => 0,
+            Self::Then { .. } | Self::StreamController { .. } => 0,
             Self::Await(frame) => frame.retained_bytes(),
             Self::StreamIteration { action, .. } => action.retained_bytes(),
         }
@@ -45,6 +47,7 @@ impl Reaction {
                 }
             }
             Self::Await(frame) => frame.reachability_edges(add),
+            Self::StreamController { stream, .. } => add(Edge::Object(*stream)),
             Self::StreamIteration { output, action } => {
                 add(Edge::Object(*output));
                 action.reachability_edges(add);
@@ -57,6 +60,7 @@ impl Reaction {
             Self::Then { .. } => 5,
             Self::Await(frame) => frame.reachability_cost(),
             Self::StreamIteration { .. } => 3,
+            Self::StreamController { .. } => 1,
         }
     }
 }
