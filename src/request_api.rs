@@ -810,10 +810,10 @@ impl Runtime {
             return Err(type_error("The requested Fetch options are unavailable."));
         }
         let read = matches!(method, ScriptMethod::Get | ScriptMethod::Head);
-        let require_document_referrer_suppression =
+        let inherit_document_referrer =
             read && !fields.referrer.is_empty() && fields.referrer_policy.is_empty();
         let referrer_policy = if fields.referrer.is_empty() || fields.referrer_policy == "no-referrer"
-            || require_document_referrer_suppression
+            || inherit_document_referrer
         {
             None
         } else if fields.mode == "same-origin" && read {
@@ -908,8 +908,13 @@ impl Runtime {
             redirect,
             origin_header,
             target_scope,
-            referrer: referrer_policy.map(|policy| script_referrer::Spec::from_request(policy, fields.referrer)),
-            require_document_referrer_suppression,
+            referrer: match referrer_policy {
+                Some(policy) => crate::script_request_core::FetchReferrer::Explicit(
+                    script_referrer::Spec::from_request(policy, fields.referrer)),
+                None if inherit_document_referrer =>
+                    crate::script_request_core::FetchReferrer::InheritFromDocument(fields.referrer),
+                None => crate::script_request_core::FetchReferrer::Omit,
+            },
         }, source_body))
     }
 
@@ -926,7 +931,7 @@ impl Runtime {
             .saturating_add(request.target.host.capacity())
             .saturating_add(request.target.path.capacity())
             .saturating_add(request.target.query.as_ref().map_or(0, String::capacity))
-            .saturating_add(request.referrer.as_ref().map_or(0, crate::http::script_referrer::Spec::owned_bytes));
+            .saturating_add(request.referrer.owned_bytes());
         let (token, promise, marker, admission) = self.headers_hold(snapshot_bytes, |runtime| {
             let (token, promise) = runtime.new_unpublished_native_promise()?;
             let marker = runtime.transient_marker();

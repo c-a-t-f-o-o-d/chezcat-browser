@@ -97,22 +97,33 @@ impl Bridge<'_> {
             .as_ref()
             .and_then(|view| view.source.url.as_ref())
             .ok_or_else(|| deny("Fetch requires an HTTP(S) document."))?;
-        if start.target_scope == network::TargetScope::SameOrigin && !origin.same_origin(&start.target) {
+        let target_is_local = origin.same_origin(&start.target);
+        if start.target_scope == network::TargetScope::SameOrigin && !target_is_local {
             return Err(deny("This Fetch path requires a same-origin target."));
         }
-        if start.require_document_referrer_suppression
-            && (!origin.same_origin(&start.target)
-                || self.doc.meta_referrer_policy.map(crate::html::MetaReferrerPolicy::policy)
-                    .or(self.doc.response_referrer_policy)
-                    != Some(crate::http::script_referrer::Policy::NoReferrer))
-        {
-            return Err(deny("This Fetch path requires an explicit referrer policy."));
-        }
+        let referrer = match start.referrer {
+            network::FetchReferrer::Omit => None,
+            network::FetchReferrer::Explicit(spec) => Some(spec),
+            network::FetchReferrer::InheritFromDocument(source) => {
+                use crate::http::script_referrer::{Policy, Spec};
+                if !target_is_local {
+                    return Err(deny("This Fetch path requires an explicit referrer policy."));
+                }
+                let policy = self.doc.meta_referrer_policy.map(crate::html::MetaReferrerPolicy::policy)
+                    .or(self.doc.response_referrer_policy);
+                match policy {
+                    Some(Policy::NoReferrer) => None,
+                    Some(policy) if start.target_scope == network::TargetScope::SameOrigin =>
+                        Some(Spec::from_request(policy, source)),
+                    _ => return Err(deny("This Fetch path requires an explicit referrer policy.")),
+                }
+            }
+        };
         let origin = origin.clone();
         let policy = self.state.dynamic.policy.clone();
         let copied = start.outgoing.payload_bytes()
             .checked_add(policy.owned_bytes())
-            .and_then(|bytes| bytes.checked_add(start.referrer.as_ref()
+            .and_then(|bytes| bytes.checked_add(referrer.as_ref()
                 .map_or(0, crate::http::script_referrer::Spec::owned_bytes)))
             .and_then(|bytes| bytes.checked_add(start.target.host.len() + start.target.path.len()
                 + start.target.query.as_ref().map_or(0, String::len)))
@@ -141,7 +152,7 @@ impl Bridge<'_> {
         config.redirect = start.redirect;
         config.origin_header = start.origin_header;
         config.target_scope = start.target_scope;
-        config.set_referrer(start.referrer, limit).map_err(fatal)?;
+        config.set_referrer(referrer, limit).map_err(fatal)?;
         let queue = self.prepare_script_request_queue().map_err(fatal)?;
         let pending = &mut self.state.fetch.pending;
         if pending.len() == pending.capacity() {

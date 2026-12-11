@@ -24,6 +24,22 @@ pub(crate) enum Consumer {
     Fetch,
 }
 
+pub(crate) enum FetchReferrer {
+    Omit,
+    Explicit(http::script_referrer::Spec),
+    InheritFromDocument(String),
+}
+
+impl FetchReferrer {
+    pub(crate) fn owned_bytes(&self) -> usize {
+        match self {
+            Self::Omit => 0,
+            Self::Explicit(spec) => spec.owned_bytes(),
+            Self::InheritFromDocument(source) => source.capacity(),
+        }
+    }
+}
+
 pub(crate) struct FetchStart {
     pub owner: u32,
     pub signal: Option<u32>,
@@ -33,8 +49,7 @@ pub(crate) struct FetchStart {
     pub redirect: http::ScriptRedirect,
     pub origin_header: http::ScriptOriginHeader,
     pub target_scope: TargetScope,
-    pub referrer: Option<http::script_referrer::Spec>,
-    pub require_document_referrer_suppression: bool,
+    pub referrer: FetchReferrer,
 }
 
 pub(crate) struct Request {

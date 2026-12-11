@@ -760,6 +760,35 @@ fn window_fetch_referrer_inherits_committed_suppression_for_local_reads() {
 }
 
 #[test]
+fn window_fetch_referrer_limits_inherited_disclosure_to_same_origin_mode_reads() {
+    use crate::http::script_referrer::Policy;
+    let (mut page, mut doc, mut forms) = fixture("");
+    doc.response_referrer_policy = Some(Policy::Origin);
+    inspect(&mut page, &mut doc, &mut forms, r#"
+        var denied = 0;
+        function reject(error) { if (error instanceof TypeError) denied++; }
+        var request = new Request('/origin', {mode:'same-origin', method:'HEAD'});
+        fetch(request);
+        if (request.referrerPolicy !== '') throw 'inherited policy became explicit';
+        fetch('/cors').catch(reject);
+        fetch('/no-cors', {mode:'no-cors'}).catch(reject);
+        fetch('http://foreign.test/read', {mode:'same-origin'}).catch(reject);
+        fetch('/write', {mode:'same-origin', method:'POST'}).catch(reject);
+        fetch('/explicit-omission', {mode:'same-origin', referrerPolicy:'no-referrer'});
+    "#);
+    doc.response_referrer_policy = None;
+    inspect(&mut page, &mut doc, &mut forms,
+        "fetch('/no-document-policy', {mode:'same-origin'}).catch(reject);");
+    let requests: Vec<_> = std::iter::from_fn(|| page.take_native_request())
+        .map(|request| (request.target.path.clone(), request.outgoing.method)).collect();
+    assert_eq!(requests, [
+        ("/origin".to_owned(), crate::http::ScriptMethod::Head),
+        ("/explicit-omission".to_owned(), crate::http::ScriptMethod::Get),
+    ]);
+    inspect(&mut page, &mut doc, &mut forms, "if (denied !== 5) throw 'wrong request refusals';");
+}
+
+#[test]
 fn window_fetch_referrer_tracks_connected_meta_writes_and_removal() {
     let (mut page, mut doc, mut forms) = fixture("");
     inspect(&mut page, &mut doc, &mut forms, r#"

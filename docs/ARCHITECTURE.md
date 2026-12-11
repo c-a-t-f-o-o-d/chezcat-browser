@@ -155,9 +155,10 @@ URL as the source. The native transport writes Referer separately from
 author headers. The value omits credentials and fragments and uses the origin when the
 serialized URL exceeds 4096 units. Admitted redirect responses can reduce
 or suppress the next value. Later hops cannot restore discarded detail.
-Same-origin GET and HEAD can inherit suppression from the document when a
-request leaves its policy unspecified. The final response supplies the initial
-policy. Parser-inserted HTML referrer metadata updates it for subsequent
+GET and HEAD in same-origin mode can inherit an established document policy
+when the request leaves it unspecified. Other supported modes can inherit
+suppression for reads to the document origin. The final response supplies
+the initial policy. Parser-inserted HTML referrer metadata updates it for subsequent
 parser startup callbacks. During ordered startup callbacks, eligible name and
 content changes to already parsed connected metadata apply on commit. Their
 effect persists through repeated snapshots of the same declaration until a
@@ -165,7 +166,7 @@ later parser declaration takes effect. Remaining parser declarations apply
 before interactive readiness. After parsing, eligible connected name and
 content changes and checked tree insertions apply referrer metadata on commit.
 Detached metadata and removals leave the document policy in effect.
-Parser-active insertions and inherited referrer disclosure remain future work.
+Parser-active insertions and cross-origin referrer disclosure remain future work.
 Cross-origin requests using these methods are available in cors
 mode. With same-origin credentials the native transport stops sending and
 accepting cookies once the chain leaves the document origin, including if it
