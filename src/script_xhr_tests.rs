@@ -111,6 +111,85 @@ r.onloadstart=null;var got=false;r.addEventListener('loadstart',function(e){if(e
     assert!(page.state.synthetic_dispatches.is_empty());
 }
 #[test]
+fn xhr_native_body_brands_snapshot_bytes_and_select_content_type() {
+    let (_, _, page) = fixture(
+        r#"
+function post(path,body,type){
+    var request=new XMLHttpRequest();
+    request.open('POST',path);
+    if(type)request.setRequestHeader('Content-Type',type);
+    request.send(body);
+}
+var file=new File([new Uint8Array([0,255,13,10])],'data.bin',{type:'APPLICATION/X-FILE'});
+file.toString=function(){throw 'File was coerced';};
+post('/file',file);post('/blob',new Blob(['x']));
+var params=new URLSearchParams('key=%E2%82%AC&key=hello+world');
+params.toString=function(){throw 'URLSearchParams was coerced';};
+post('/params',params);post('/override',params,'application/json; charset=latin1');
+params.set('key','changed');
+var form=new FormData();
+form.append('item','one');form.append('item',file);
+form.entries=function(){throw 'author entries';};
+form.toString=function(){throw 'FormData was coerced';};
+post('/form',form);
+post('/custom',form,'application/custom; charset=latin1');
+form.set('item','changed');
+"#,
+    );
+    let requests = &page.state.xhr.pending;
+    assert_eq!(requests.len(), 6);
+    let content_type = |index: usize| {
+        requests[index].outgoing.headers.iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+            .map(|(_, value)| value.as_str())
+    };
+    assert_eq!(requests[0].outgoing.body, [0, 255, 13, 10]);
+    assert_eq!(content_type(0), Some("application/x-file"));
+    assert_eq!(requests[1].outgoing.body, b"x");
+    assert_eq!(content_type(1), None);
+    assert_eq!(requests[2].outgoing.body, b"key=%E2%82%AC&key=hello+world");
+    assert_eq!(content_type(2), Some("application/x-www-form-urlencoded;charset=UTF-8"));
+    assert_eq!(requests[3].outgoing.body, requests[2].outgoing.body);
+    assert_eq!(content_type(3), Some("application/json;charset=UTF-8"));
+    let boundary = content_type(4).unwrap().strip_prefix("multipart/form-data; boundary=").unwrap();
+    let mut body = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"item\"\r\n\r\none\r\n\
+         --{boundary}\r\nContent-Disposition: form-data; name=\"item\"; filename=\"data.bin\"\r\n\
+         Content-Type: application/x-file\r\n\r\n"
+    ).into_bytes();
+    body.extend_from_slice(&[0, 255, 13, 10]);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    assert_eq!(requests[4].outgoing.body, body);
+    assert_eq!(content_type(5), Some("application/custom; charset=latin1"));
+}
+
+#[test]
+fn xhr_ignores_native_body_for_get_and_head_without_running_author_methods() {
+    let (_, _, page) = fixture(
+        r#"
+var form=new FormData();
+form.append('value','ignored');
+form.toString=function(){throw 'FormData was coerced';};
+var inactive=new XMLHttpRequest();
+try { inactive.send(form); throw 'accepted an unopened request'; }
+catch (error) { if(error.name!=='InvalidStateError')throw error; }
+for(var method of ['GET','HEAD']){
+    var request=new XMLHttpRequest();
+    request.upload.onloadstart=function(){throw 'reported ignored upload';};
+    request.open(method,'/ignored');
+    request.send(form);
+}
+"#,
+    );
+    assert_eq!(page.state.xhr.pending.len(), 2);
+    for request in &page.state.xhr.pending {
+        assert!(request.outgoing.body.is_empty());
+        assert!(request.outgoing.headers.is_empty());
+        assert!(!request.observe_upload);
+    }
+}
+
+#[test]
 fn xhr_header_body_and_setter_conversion_failures_leave_native_request_state_real() {
     let (mut doc, mut forms, mut page) = fixture(
         r#"

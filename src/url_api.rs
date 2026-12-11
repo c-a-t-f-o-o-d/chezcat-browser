@@ -268,18 +268,7 @@ fn encode_byte(b: u8, set: Encode) -> bool {
     }
 }
 fn encode(input: &str, set: Encode, max: usize) -> Result<String, ParseError> {
-    let len = input
-        .bytes()
-        .map(|b| {
-            if matches!(set, Encode::Form) && b == b' ' {
-                1
-            } else if encode_byte(b, set) {
-                3
-            } else {
-                1
-            }
-        })
-        .sum::<usize>();
+    let len = encoded_length(input.as_bytes(), set);
     if len > max {
         return Err(ParseError::Limit(if matches!(set, Encode::Form) {
             "URLSearchParams byte limit reached (64 KiB)."
@@ -288,7 +277,24 @@ fn encode(input: &str, set: Encode, max: usize) -> Result<String, ParseError> {
         }));
     }
     let mut out = String::with_capacity(len);
-    for b in input.bytes() {
+    write_encoded_bytes(&mut out, input.as_bytes(), set);
+    Ok(out)
+}
+
+fn encoded_length(input: &[u8], set: Encode) -> usize {
+    input.iter().map(|&byte| {
+        if matches!(set, Encode::Form) && byte == b' ' {
+            1
+        } else if encode_byte(byte, set) {
+            3
+        } else {
+            1
+        }
+    }).sum()
+}
+
+fn write_encoded_bytes(out: &mut String, input: &[u8], set: Encode) {
+    for &b in input {
         if matches!(set, Encode::Form) && b == b' ' {
             out.push('+');
         } else if encode_byte(b, set) {
@@ -299,8 +305,8 @@ fn encode(input: &str, set: Encode, max: usize) -> Result<String, ParseError> {
             out.push(b as char);
         }
     }
-    Ok(out)
 }
+
 fn hex(b: u8) -> Option<u8> {
     match b {
         b'0'..=b'9' => Some(b - b'0'),
@@ -879,6 +885,72 @@ fn serialize_pairs(pairs: &[Pair]) -> Result<String, Fault> {
 }
 
 impl Runtime {
+    pub(super) fn serialize_params_body(&mut self, id: usize) -> Result<String, Fault> {
+        let pairs = self.params_data(id)?.0;
+        let separators = if pairs.is_empty() { 0 } else { 2 * pairs.len() - 1 };
+        let scan = pair_text_bytes(pairs).saturating_mul(2).saturating_add(separators);
+        self.work(scan)?;
+        let mut length = separators;
+        // Measure without allocating encoded components. A body can be refused
+        // even when the URLSearchParams object itself is within its own limits.
+        self.visit_params_body(id, |bytes, escape| {
+            if escape {
+                length += encoded_length(bytes, Encode::Form);
+            }
+        })?;
+        if length > MAX_PARAMS_BYTES {
+            return Err(Fault::new("URLSearchParams byte limit reached (64 KiB)."));
+        }
+        self.url_string_size(length)?;
+        self.fetch_body_room(super::fetch_body::body_storage(length)?)?;
+        self.work(length)?;
+        self.check_execution_time()?;
+        let mut output = String::new();
+        output.try_reserve_exact(length)
+            .map_err(|_| Fault::new("Could not reserve URLSearchParams body."))?;
+        self.fetch_body_room(super::fetch_body::body_storage(output.capacity())?)?;
+        self.visit_params_body(id, |bytes, escape| {
+            if escape {
+                write_encoded_bytes(&mut output, bytes, Encode::Form);
+            } else {
+                output.push(bytes[0] as char);
+            }
+        })?;
+        Ok(output)
+    }
+
+    fn visit_params_body(
+        &mut self,
+        id: usize,
+        mut visit: impl FnMut(&[u8], bool),
+    ) -> Result<(), Fault> {
+        use super::fetch_body::BODY_COPY_BATCH_BYTES;
+        let pair_count = self.params_data(id)?.0.len();
+        for index in 0..pair_count {
+            self.check_execution_time()?;
+            if index != 0 {
+                visit(b"&", false);
+            }
+            for name in [true, false] {
+                let get = |pair: &Pair| -> usize {
+                    if name { pair.0.len() } else { pair.1.len() }
+                };
+                let length = get(&self.params_data(id)?.0[index]);
+                for start in (0..length).step_by(BODY_COPY_BATCH_BYTES) {
+                    let end = (start + BODY_COPY_BATCH_BYTES).min(length);
+                    self.check_execution_time()?;
+                    let pair = &self.params_data(id)?.0[index];
+                    let text = if name { &pair.0 } else { &pair.1 };
+                    visit(&text.as_bytes()[start..end], true);
+                }
+                if name {
+                    visit(b"=", false);
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn fetch_request_url(
         &mut self,
         raw: &str,
@@ -1680,6 +1752,33 @@ impl Runtime {
         self.call_depth -= 1;
         result
     }
+}
+
+#[cfg(test)]
+#[test]
+fn params_body_admits_exact_output_and_recovers_after_refusal() {
+    let mut runtime = Runtime::for_test();
+    runtime.ensure_global_intrinsics("URLSearchParams").unwrap();
+    let raw = "a b+é".repeat(1000);
+    let expected = format!("query={}&query=", "a+b%2B%C3%A9".repeat(1000));
+    let Value::Object(id) = runtime.new_params_value(vec![
+        ("query".into(), raw),
+        ("query".into(), String::new()),
+    ]).unwrap() else { panic!("expected native URLSearchParams") };
+    let baseline = runtime.value_bytes;
+    let exact = super::fetch_body::body_storage(expected.len()).unwrap();
+    runtime.limits.heap.retained_values = baseline + exact - 1;
+    assert!(runtime.serialize_params_body(id).is_err());
+    assert_eq!(runtime.value_bytes, baseline);
+    runtime.limits.heap.retained_values = baseline + exact;
+    let stop = super::ExecutionInterrupt::new();
+    stop.cancel();
+    runtime.execution_interrupt = Some(stop);
+    assert!(runtime.serialize_params_body(id).is_err());
+    assert_eq!(runtime.value_bytes, baseline);
+    runtime.execution_interrupt = None;
+    assert_eq!(runtime.serialize_params_body(id).unwrap(), expected);
+    assert_eq!(runtime.value_bytes, baseline);
 }
 
 #[cfg(test)]

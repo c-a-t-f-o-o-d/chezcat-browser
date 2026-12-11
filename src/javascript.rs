@@ -1127,7 +1127,10 @@ pub trait Host {
     /// access is granted to the host; unrelated native calls keep original args.
     fn console_message_limit(&self,_object:u32,_method:&str)->Option<usize>{None}
     fn print_console(&mut self,_object:u32,_method:&str,_message:&str)->Result<Value,String>{Err("Native console printing is unavailable.".into())}
-    fn prepare_request_call(&mut self,_object:u32,_method:&str,_args:&[Value],_binary:Option<Vec<u8>>)->Result<xhr_interface::Call,xhr_interface::Error>{Err(xhr_interface::Error::Exception("NotSupportedError","Script requests are unavailable.".into()))}
+    fn request_needs_body(&mut self, _object: u32) -> Result<bool, xhr_interface::Error> {
+        Err(xhr_interface::Error::Exception("NotSupportedError", "Script requests are unavailable.".into()))
+    }
+    fn prepare_request_call(&mut self,_object:u32,_method:&str,_args:&[Value],_body:Option<xhr_interface::SendBody>)->Result<xhr_interface::Call,xhr_interface::Error>{Err(xhr_interface::Error::Exception("NotSupportedError","Script requests are unavailable.".into()))}
     fn request_response_data(&self,_object:u32)->Option<xhr_interface::ResponseData<'_>>{None}
     fn cache_request_response(&mut self,_object:u32,_value:Option<Value>)->Result<(),String>{Err("Native request responses are unavailable.".into())}
     fn begin_request_notification(&mut self,_notification:xhr_interface::Notification)->Result<Option<usize>,String>{Ok(None)}

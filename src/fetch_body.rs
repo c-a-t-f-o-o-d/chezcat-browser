@@ -12,6 +12,7 @@ mod mime;
 
 pub(super) type Backing = Rc<Vec<u8>>;
 pub(super) type ContentType = Cow<'static, str>;
+pub(super) const BODY_COPY_BATCH_BYTES: usize = 4096;
 
 #[derive(Clone, Copy)]
 pub(super) enum BodyValueKind {
@@ -502,38 +503,53 @@ impl Runtime {
             return Ok(Input::Null);
         }
         if let Value::Object(id) = value {
-            if self.objects[id].blob.is_some() {
-                return Ok(Input::Blob(id));
-            }
-            if self.objects[id].form_data.as_deref().is_some_and(form_data_api::Data::is_entry_list) {
-                return Ok(Input::FormData(id));
+            if let Some(input) = self.native_body_input(id)? {
+                return Ok(input);
             }
             if self.is_fetch_body_stream(id) {
                 return Err(Fault::new("Streaming Fetch BodyInit is not implemented."));
             }
-            if matches!(
-                self.objects[id].binary,
-                Some(
-                    binary_data::Data::Buffer(_)
-                        | binary_data::Data::Typed(_)
-                        | binary_data::Data::View(_)
-                )
-            ) {
-                return Ok(Input::Binary(value));
-            }
-            if matches!(self.objects[id].url, Some(url_api::Data::Params { .. })) {
-                return Ok(Input::Params(id));
-            }
         }
         Ok(Input::Text(self.fetch_usv(value, host)?))
     }
+    pub(super) fn native_body_input(&self, id: usize) -> Result<Option<Input>, Fault> {
+        let object = self.object(id)?;
+        Ok(if object.blob.is_some() {
+            Some(Input::Blob(id))
+        } else if object.form_data.as_deref().is_some_and(form_data_api::Data::is_entry_list) {
+            Some(Input::FormData(id))
+        } else if matches!(
+            object.binary,
+            Some(binary_data::Data::Buffer(_) | binary_data::Data::Typed(_) | binary_data::Data::View(_))
+        ) {
+            Some(Input::Binary(Value::Object(id)))
+        } else if matches!(object.url, Some(url_api::Data::Params { .. })) {
+            Some(Input::Params(id))
+        } else {
+            None
+        })
+    }
+
     pub(super) fn fetch_body_extract(
         &mut self,
         input: Input,
         host: &mut dyn Host,
     ) -> Result<(Option<Backing>, Option<ContentType>, usize), Fault> {
+        if matches!(input, Input::Null) {
+            return Ok((None, None, 0));
+        }
+        let (bytes, content_type) = self.snapshot_body_input(input, host)?;
+        let storage = body_storage(bytes.capacity())?;
+        Ok((Some(Rc::new(bytes)), content_type, storage))
+    }
+
+    pub(super) fn snapshot_body_input(
+        &mut self,
+        input: Input,
+        host: &mut dyn Host,
+    ) -> Result<(Vec<u8>, Option<ContentType>), Fault> {
         let (bytes, content_type) = match input {
-            Input::Null => return Ok((None, None, 0)),
+            Input::Null => return Err(Fault::new("Cannot snapshot an absent request body.")),
             Input::Blob(id) => {
                 let blob = self.objects[id].blob.as_ref().unwrap();
                 let length = blob.bytes().len();
@@ -544,6 +560,7 @@ impl Runtime {
                 };
                 self.work(length.saturating_add(type_length))?;
                 self.fetch_body_room(combined(length, type_length)?)?;
+                self.check_execution_time()?;
                 let mut bytes = Vec::new();
                 bytes.try_reserve_exact(length)
                     .map_err(|_| Fault::new("Could not reserve Fetch Blob body bytes."))?;
@@ -552,22 +569,25 @@ impl Runtime {
                 media_type.try_reserve_exact(type_length)
                     .map_err(|_| Fault::new("Could not reserve Fetch Blob media type."))?;
                 self.fetch_body_room(combined(bytes.capacity(), media_type.capacity())?)?;
-                let blob = self.objects[id].blob.as_ref().unwrap();
-                bytes.extend_from_slice(blob.bytes());
-                media_type.push_str(blob.media_type());
+                for start in (0..length).step_by(BODY_COPY_BATCH_BYTES) {
+                    self.check_execution_time()?;
+                    let end = (start + BODY_COPY_BATCH_BYTES).min(length);
+                    let blob = self.objects[id].blob.as_ref().unwrap();
+                    bytes.extend_from_slice(&blob.bytes()[start..end]);
+                }
+                let mut start = 0;
+                while start < type_length {
+                    self.check_execution_time()?;
+                    let source = self.objects[id].blob.as_ref().unwrap().media_type();
+                    let end = source.floor_char_boundary((start + BODY_COPY_BATCH_BYTES).min(type_length));
+                    media_type.push_str(&source[start..end]);
+                    start = end;
+                }
                 (bytes, (!media_type.is_empty()).then_some(Cow::Owned(media_type)))
             }
             Input::Text(text) => (text.into_bytes(), Some(Cow::Borrowed("text/plain;charset=UTF-8"))),
             Input::Params(id) => {
-                let text = self.url_builtin(
-                    url_api::Op::Params("toString"),
-                    &[],
-                    Value::Object(id),
-                    host,
-                )?;
-                let Value::String(text) = text else {
-                    unreachable!()
-                };
+                let text = self.serialize_params_body(id)?;
                 (
                     text.into_bytes(),
                     Some(Cow::Borrowed("application/x-www-form-urlencoded;charset=UTF-8")),
@@ -581,18 +601,23 @@ impl Runtime {
                 let range = self.binary_source_range(&value)?;
                 let (_, _, length) = range;
                 self.work(length)?;
-                self.fetch_body_room(length)?;
+                self.fetch_body_room(body_storage(length)?)?;
+                self.check_execution_time()?;
                 let mut bytes = Vec::new();
                 bytes
                     .try_reserve_exact(length)
                     .map_err(|_| Fault::new("Could not reserve Fetch body bytes."))?;
-                bytes.extend_from_slice(self.binary_source_bytes(range)?);
+                self.fetch_body_room(body_storage(bytes.capacity())?)?;
+                for start in (0..length).step_by(BODY_COPY_BATCH_BYTES) {
+                    self.check_execution_time()?;
+                    let end = (start + BODY_COPY_BATCH_BYTES).min(length);
+                    bytes.extend_from_slice(&self.binary_source_bytes(range)?[start..end]);
+                }
                 (bytes, None)
             }
         };
-        let storage = body_storage(bytes.capacity())?;
-        self.fetch_body_room(storage)?;
-        Ok((Some(Rc::new(bytes)), content_type, storage))
+        self.fetch_body_room(body_storage(bytes.capacity())?)?;
+        Ok((bytes, content_type))
     }
     pub(super) fn fetch_body_consume(
         &mut self,

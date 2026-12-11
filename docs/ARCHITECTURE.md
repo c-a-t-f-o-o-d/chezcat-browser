@@ -110,7 +110,10 @@ Node/Element ancestry does not fabricate every specialized immediate prototype.
 The scripting Page owns one document realm. File/network work is handed to App
 through bounded requests rather than performed by page callbacks on arbitrary
 background threads. Main-document asynchronous XMLHttpRequest uses that native
-request path with cancellation, origin/CSP and credential checks. A foreign
+request path with cancellation, origin/CSP and credential checks. It shares
+the native buffered body encoders for Blob/File, URLSearchParams, and FormData.
+GET and HEAD skip native body snapshots. Author Content-Type values are retained
+subject to XHR charset normalization for string and URLSearchParams bodies. A foreign
 request with unsafe methods or headers, or an upload listener, requires matching
 preflight grants before sending actual request bytes. A cache miss sends
 credential-free OPTIONS for the current destination. The native document worker
