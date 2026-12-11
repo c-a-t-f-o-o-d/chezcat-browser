@@ -671,6 +671,23 @@ copy.text().then(function(text){if(text!=='native')throw 'native copied bytes';c
     }
 
     #[test]
+    fn fetch_response_blob_borrowed_callee_promise_and_receiver_blob_realms() {
+        let source=format!("{CREATE}{}",r#"
+var child=new w.Response(null,{headers:{'Content-Type':'text/plain'}}), count=0;
+var childBlob=w.Blob, childPromise=w.Promise, parentPromise=Promise;
+var borrowed=Response.prototype.blob, ownChild=w.Response.prototype.blob;
+var parent=new Response();
+var p=borrowed.call(child), q=ownChild.call(parent);
+if(Object.getPrototypeOf(p)!==parentPromise.prototype||Object.getPrototypeOf(q)!==childPromise.prototype)throw 'promise realm';
+p.then(function(blob){if(Object.getPrototypeOf(blob)!==childBlob.prototype||blob.type!=='text/plain')throw 'child Blob realm';count++;});
+q.then(function(blob){if(Object.getPrototypeOf(blob)!==Blob.prototype||blob.type!=='')throw 'parent Blob realm';count++;});
+"#);
+        let (mut doc,mut forms,mut page,outcome)=start(&source,&crate::csp::PolicySet::default());
+        assert_eq!(outcome.errors,0,"{}",page.report());
+        assert_eq!(page.console_eval(&mut doc,&mut forms,"if(count!==2)throw 'native Blob settlement realm';").errors,0,"{}",page.report());
+    }
+
+    #[test]
     fn fetch_headers_native_values_have_independent_child_realm_roots_and_saved_methods() {
         let source=format!("{CREATE}{}",r#"
 var main=new Headers({x:'main'}),child=new w.Headers({x:'child'}),get=w.Headers.prototype.get;

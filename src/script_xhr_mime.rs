@@ -107,6 +107,44 @@ pub(super) fn parse(source: &str) -> Result<Option<Mime>, String> {
         parameters,
     }))
 }
+
+// Fetch combines repeated Content-Type fields with commas. Quoted parameters
+// can contain commas and escaped quotes, so only top-level commas split values.
+pub(super) fn extract_content_type(value: &str) -> Result<Option<Mime>, String> {
+    let mut quoted = false;
+    let mut escaped = false;
+    let values = value.split(|character| {
+        if escaped {
+            escaped = false;
+        } else if quoted && character == '\\' {
+            escaped = true;
+        } else if character == '"' {
+            quoted = !quoted;
+        } else if character == ',' && !quoted {
+            return true;
+        }
+        false
+    });
+    let mut result: Option<Mime> = None;
+    let mut charset = None;
+    for value in values {
+        let Some(parsed) = parse(value)?.filter(|mime| mime.essence != "*/*") else {
+            continue;
+        };
+        if result.as_ref().is_none_or(|previous| previous.essence != parsed.essence) {
+            charset = parsed.charset().map(copy).transpose()?;
+        }
+        result = Some(parsed);
+    }
+    if let Some((mime, charset)) = result.as_mut().zip(charset) {
+        if mime.charset().is_none() {
+            mime.parameters.try_reserve(1).map_err(|_| "Could not reserve MIME charset entry.")?;
+            mime.parameters.push((copy("charset")?, charset));
+        }
+    }
+    Ok(result)
+}
+
 impl Mime {
     pub(super) fn charset(&self) -> Option<&str> {
         self.parameters

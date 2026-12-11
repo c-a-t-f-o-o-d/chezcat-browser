@@ -576,6 +576,12 @@ impl Runtime {
             _ => unreachable!(),
         }
     }
+
+    pub(super) fn native_content_type(&self, id: usize) -> Option<&str> {
+        let pairs = self.headers_pairs(id);
+        pairs.binary_search_by(|(name, _)| name.as_str().cmp("content-type"))
+            .ok().map(|index| pairs[index].1.as_str())
+    }
     fn headers_pair_copy(&mut self, id: usize, index: usize) -> Result<Option<Pair>, Fault> {
         self.step()?;
         let Some((name, value)) = self.headers_pairs(id).get(index) else {

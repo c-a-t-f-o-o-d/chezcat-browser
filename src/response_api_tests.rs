@@ -71,6 +71,47 @@ var params=new URLSearchParams({a:'before'});params.toString=function(){throw 'a
     );
 }
 #[test]
+fn fetch_response_blob_null_body_uses_guarded_mime_headers_and_fresh_results() {
+    succeeds(r#"
+var reads=0, first, count=0;
+var originalBlob=Blob;
+var response=new Response(null,{headers:[
+    ['Content-Type','text/plain;CharSet=ISO-8859-1'],
+    ['Content-Type','invalid, */*, Text/Plain;MeTa="A,B";meta=ignored']
+]});
+var fake=Blob.prototype;
+Object.defineProperty(response.headers,'get',{get(){reads++;throw 'author Headers.get';}});
+Blob=function(){throw 'author Blob';};
+var firstPromise=response.blob();
+if(!(firstPromise instanceof Promise)||response.bodyUsed)throw 'null call state';
+firstPromise.then(function(blob){
+    if(!(blob instanceof originalBlob)||Object.getPrototypeOf(blob)!==fake||blob.size!==0||
+       blob.type!=='text/plain;meta="a,b";charset=iso-8859-1')throw 'native typed result';
+    first=blob;
+    count++;
+});
+response.headers.set('content-type','text/html;charset=utf-8, application/json');
+response.blob().then(function(blob){
+    if(blob===first||blob.type!=='application/json'||response.bodyUsed)throw 'fresh metadata and blob';
+    count++;
+});
+Response.error().blob().then(function(blob){
+    if(blob.size!==0||blob.type!=='')throw 'missing MIME';
+    count++;
+});
+Response.prototype.blob.call({}).catch(function(error){
+    if(!(error instanceof TypeError))throw 'genuine receiver';
+    count++;
+});
+var buffered=new Response('still available');
+buffered.blob().catch(function(error){
+    if(!(error instanceof TypeError)||buffered.bodyUsed)throw 'unavailable scheduling disturbed body';
+    count++;
+});
+"#, "if(count!==5||reads)throw 'native Blob completions';'ok';");
+}
+
+#[test]
 fn fetch_response_blob_input_uses_immutable_bytes_and_internal_media_type() {
     succeeds(r#"
 var bytes = new Uint8Array([10, 65, 0, 255, 30]), resolved = 0;
