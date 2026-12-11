@@ -155,6 +155,37 @@ fn window_fetch_selects_native_origin_from_mode_and_keeps_authority() {
 }
 
 #[test]
+fn window_fetch_limits_foreign_cors_admission_to_credentialless_reads() {
+    use crate::http::{ScriptCredentials, ScriptMethod, ScriptOriginHeader};
+
+    let (mut page, mut doc, mut forms) = fixture(r#"
+        var rejected = 0;
+        function reject(error){if(error instanceof TypeError) rejected++;}
+        var url = 'http://other.test/';
+        var options = {mode:'cors', credentials:'omit', referrerPolicy:'no-referrer'};
+        fetch(url + 'get',options);
+        fetch(url + 'head',{...options,method:'HEAD'});
+        fetch(url + 'same',{...options,mode:'same-origin'}).catch(reject);
+        fetch(url + 'no-cors',{...options,mode:'no-cors'}).catch(reject);
+        fetch(url + 'send',{...options,method:'POST',body:'refused'}).catch(reject);
+        fetch(url + 'credentialed',{...options,credentials:'include'}).catch(reject);
+        fetch(url + 'default-credentials',{mode:'cors',referrer:''}).catch(reject);
+        fetch(url + 'unsuppressed',{mode:'cors',credentials:'omit'}).catch(reject);
+    "#);
+    for (path, method) in [("/get", ScriptMethod::Get), ("/head", ScriptMethod::Head)] {
+        let request = page.take_native_request().unwrap();
+        assert_eq!(request.target.path, path);
+        assert_eq!(request.outgoing.method, method);
+        assert_eq!(request.target_scope, network::TargetScope::Cors);
+        assert_eq!(request.credentials, ScriptCredentials::Omit);
+        assert_eq!(request.origin_header, ScriptOriginHeader::Owner);
+        assert!(!request.origin.same_origin(&request.target));
+    }
+    assert!(page.take_native_request().is_none());
+    inspect(&mut page, &mut doc, &mut forms, "if(rejected!==6) throw 'lost cross-origin admission guard';");
+}
+
+#[test]
 fn window_fetch_cancels_all_requests_using_the_same_signal() {
     let (mut page, mut doc, mut forms) = fixture(r#"
         var controller = new AbortController(), exact = 0, reason = {};
@@ -193,7 +224,8 @@ fn live_delivery(
         body: body.to_vec(),
         events: Vec::new(),
     };
-    let (reply, charge) = network::Reply::finish(response, None, None,
+    let (reply, charge) = network::Reply::finish(
+        response, crate::http::script_request::ScriptResponseKind::Basic, None, None,
         page.state.xhr.used.clone(), page.state.limits.capacity.script_storage_bytes).unwrap();
     let delivery = match stage {
         0 => Delivery::Headers(reply, charge),

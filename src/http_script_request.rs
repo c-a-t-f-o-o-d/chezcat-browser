@@ -8,6 +8,13 @@ pub(crate) enum ResponseUpdate<'a> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ScriptResponseKind {
+    Basic,
+    Cors,
+    OpaqueRedirect,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ScriptCredentials {
     Omit,
     SameOrigin,
@@ -477,7 +484,7 @@ impl<'a> Pool<'a> {
         self.fetch_script_request_observed(
             url, request, limit, origin, credentials, policy, guard, false,
             ScriptRedirect::Follow, ScriptOriginHeader::Owner, None, None,
-        )
+        ).map(|(response, _)| response)
     }
 
     pub(crate) fn fetch_script_request_observed(
@@ -492,9 +499,9 @@ impl<'a> Pool<'a> {
         force_preflight: bool,
         redirect: ScriptRedirect,
         origin_header: ScriptOriginHeader,
-        mut on_response: Option<&mut dyn FnMut(ResponseUpdate<'_>)>,
+        mut on_response: Option<&mut dyn FnMut(ScriptResponseKind, ResponseUpdate<'_>)>,
         body_sent: Option<&mut dyn FnMut()>,
-    ) -> Result<Response, String> {
+    ) -> Result<(Response, ScriptResponseKind), String> {
         // Admission validates even fields not needed by the selected CORS path.
         request.wire_headers()?;
         let crossed = std::sync::atomic::AtomicBool::new(false);
@@ -529,12 +536,16 @@ impl<'a> Pool<'a> {
             omit: credentials == ScriptCredentials::Omit,
         };
         let observe = on_response.is_some();
+        let response_kind = || {
+            if crossed.load(Ordering::Acquire) { ScriptResponseKind::Cors } else { ScriptResponseKind::Basic }
+        };
         let mut publish = |mut update: ResponseUpdate<'_>| {
+            let kind = response_kind();
             if let ResponseUpdate::Headers(response) = &mut update {
-                filter_response_headers(&mut response.headers, crossed.load(Ordering::Acquire), credentials);
+                filter_response_headers(&mut response.headers, kind == ScriptResponseKind::Cors, credentials);
             }
             if let Some(on_response) = on_response.as_deref_mut() {
-                on_response(update);
+                on_response(kind, update);
             }
         };
         let resource = ResourceFetch::Script {
@@ -558,20 +569,23 @@ impl<'a> Pool<'a> {
             Some(&filter),
             Some(resource),
         )?;
-        if redirect == ScriptRedirect::Manual && is_redirect(response.status) {
+        let kind = if redirect == ScriptRedirect::Manual && is_redirect(response.status) {
             response.status = OPAQUE_REDIRECT_STATUS;
             response.status_text = String::new();
             response.headers = Vec::new();
             response.body = Vec::new();
             response.encoded_body_bytes = 0;
+            ScriptResponseKind::OpaqueRedirect
         } else {
+            let kind = response_kind();
             filter_response_headers(
                 &mut response.headers,
-                crossed.load(Ordering::Acquire),
+                kind == ScriptResponseKind::Cors,
                 credentials,
             );
-        }
-        Ok(response)
+            kind
+        };
+        Ok((response, kind))
     }
 }
 #[cfg(test)]

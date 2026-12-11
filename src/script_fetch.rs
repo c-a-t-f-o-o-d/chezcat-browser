@@ -93,7 +93,7 @@ impl Bridge<'_> {
             .as_ref()
             .and_then(|view| view.source.url.as_ref())
             .ok_or_else(|| deny("Fetch requires an HTTP(S) document."))?;
-        if !origin.same_origin(&start.target) {
+        if start.target_scope == network::TargetScope::SameOrigin && !origin.same_origin(&start.target) {
             return Err(deny("This Fetch path requires a same-origin target."));
         }
         let origin = origin.clone();
@@ -126,7 +126,7 @@ impl Bridge<'_> {
         config.consumer = Consumer::Fetch;
         config.redirect = start.redirect;
         config.origin_header = start.origin_header;
-        config.target_scope = network::TargetScope::SameOrigin;
+        config.target_scope = start.target_scope;
         let queue = self.prepare_script_request_queue().map_err(fatal)?;
         let pending = &mut self.state.fetch.pending;
         if pending.len() == pending.capacity() {
