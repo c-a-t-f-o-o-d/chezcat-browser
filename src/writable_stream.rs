@@ -641,7 +641,7 @@ impl Runtime {
         &mut self, stream: usize, request: usize, outcome: Result<(), Fault>,
     ) -> Result<Value, Fault> {
         if let Err(fault) = outcome {
-            self.retire_writable_sink_except(stream, Some(request));
+            self.retire_writable_sink_now(stream, Some(request));
             self.reclaim_unexposed_stream_promise(request);
             return Err(fault);
         }
@@ -959,6 +959,17 @@ impl Runtime {
         host: &mut dyn Host,
     ) -> Result<(), Fault> {
         let failure = rejection.map(|(reason, visibility)| Failure { reason, visibility });
+        let outcome = self.complete_writable_step(stream, step, failure, host);
+        if outcome.is_err() {
+            // The callback has completed and its settlement cannot be retried.
+            self.retire_writable_sink_now(stream, None);
+        }
+        outcome
+    }
+
+    fn complete_writable_step(
+        &mut self, stream: usize, step: Step, failure: Option<Failure>, host: &mut dyn Host,
+    ) -> Result<(), Fault> {
         if step == Step::Start {
             let sink = self.sink_mut(stream);
             if sink.started {
@@ -992,10 +1003,6 @@ impl Runtime {
     }
 
     pub(super) fn retire_writable_sink(&mut self, stream: usize) {
-        self.retire_writable_sink_except(stream, None);
-    }
-
-    fn retire_writable_sink_except(&mut self, stream: usize, unexposed: Option<usize>) {
         let Some(Handle::Sink(sink)) = self.writable_handle(stream) else { return };
         let writer = self.sink_writer(stream);
         let terminal_pending = sink.state == State::Errored
@@ -1006,6 +1013,11 @@ impl Runtime {
         {
             return;
         }
+        self.retire_writable_sink_now(stream, None);
+    }
+
+    fn retire_writable_sink_now(&mut self, stream: usize, unexposed: Option<usize>) {
+        let writer = self.sink_writer(stream);
         self.clear_writable_algorithms(stream);
         let sink = self.sink_mut(stream);
         let writes = std::mem::take(&mut sink.queue);
@@ -1196,6 +1208,39 @@ mod tests {
         assert!(runtime.sink(stream).state == State::Writable);
         run(&mut runtime, "writer.write(1);");
         run(&mut runtime, "if(calls!==1)throw 'lost sink callback';");
+    }
+
+    #[test]
+    fn writable_stream_retires_after_irreversible_rejection_admission_refuses() {
+        let mut runtime = Runtime::for_capacity_test();
+        run(&mut runtime, r#"
+            var calls=0;
+            var starting=new WritableStream({
+                start(){return new Promise(function(){});}, write(){calls++;}
+            }), startWriter=starting.getWriter();
+            var writing=new WritableStream({write(){return new Promise(function(){});}});
+            var writeWriter=writing.getWriter(), pending=writeWriter.write(1);
+        "#);
+        let Value::Object(starting) = runtime.binding_value(runtime.global_environment, "starting").unwrap()
+        else { unreachable!() };
+        let Value::Object(writing) = runtime.binding_value(runtime.global_environment, "writing").unwrap()
+        else { unreachable!() };
+        let failure = || Some((Value::String("refused stored reason".into()), ClassicErrorVisibility::DiagnosticOnly));
+        for (stream, step, allowance) in [(starting, Step::Start, 0), (writing, Step::Write, 1)] {
+            runtime.copy_bytes = allowance;
+            assert!(runtime.continue_writable_sink(stream, step, failure(), &mut NoHost).is_err());
+            assert!(runtime.sink(stream).state == State::Errored);
+            assert!(runtime.sink(stream).in_flight.is_none());
+            assert!(runtime.sink(stream).queue.is_empty());
+            assert!(!runtime.stream_promise_pending(runtime.sink_writer(stream).unwrap().closed));
+        }
+        runtime.cancel_microtasks();
+        run(&mut runtime, r#"
+            pending.catch(function(){});
+            startWriter.write(2).catch(function(){});
+            writeWriter.write(2).catch(function(){});
+            if(calls)throw 'failed sink ran again';
+        "#);
     }
 
     #[test]

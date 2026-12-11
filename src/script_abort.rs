@@ -257,10 +257,15 @@ mod tests {
     use super::*;
 
     fn start(source: &str) -> (Document, Forms, Page, Outcome) {
-        let mut doc = crate::html::parse("<!doctype html><title>Cancellation fixture</title>");
+        let mut doc = crate::html::parse("<!doctype html><html><head><title>Cancellation fixture</title></head><body></body></html>");
         doc.scripting_enabled = true;
         let mut forms = Forms::new(&doc);
         let mut page = Page::for_test();
+        let origin = crate::navigation::Location {
+            url: Some(crate::url::parse("https://example.test/parent").unwrap().0),
+            path: None, fragment: None, root: None,
+        };
+        page.set_location(&origin);
         let outcome = page.start(
             &mut doc,
             &mut forms,
@@ -363,12 +368,9 @@ document.title='writable signal verified';
 
     #[test]
     fn writable_stream_refuses_new_native_signal_for_detached_child_window() {
-        let mut doc = crate::html::parse("<!doctype html><html><head><title>Cancellation fixture</title></head><body></body></html>");
-        doc.scripting_enabled = true;
-        let mut forms = Forms::new(&doc);
-        let mut page = Page::for_test();
-        let active = page.console_eval(&mut doc, &mut forms, r#"
+        let (mut doc, mut forms, mut page, active) = start(r#"
 var child=document.createElement('iframe');
+child.hidden=true;
 document.body.appendChild(child);
 var childWindow=child.contentWindow, ChildStream=childWindow.WritableStream;
 var childSignal;
