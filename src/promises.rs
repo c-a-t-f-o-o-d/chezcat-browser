@@ -547,6 +547,16 @@ impl Runtime {
         data.handled = true;
     }
 
+    pub(super) fn retire_stream_promise_after_global_cancellation(&mut self, promise: usize) {
+        let data = self.objects[promise].promise.as_mut().unwrap();
+        debug_assert!(data.reactions.is_empty());
+        if matches!(data.state, State::Pending) {
+            data.handled = true;
+            data.reported = true;
+            data.state = State::Rejected(Value::Undefined);
+        }
+    }
+
     pub(super) fn discard_internal_stream_result(&mut self, promise: usize) {
         let Some(data) = self.objects.get_mut(promise).and_then(|object| object.promise.as_mut())
         else { return };
