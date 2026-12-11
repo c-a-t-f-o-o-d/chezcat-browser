@@ -79,7 +79,7 @@ impl Runtime {
                     | Builtin::Url(super::url_api::Op::Constructor(_))
                     | Builtin::Headers(super::headers_api::Op::Constructor)
                     | Builtin::Response(super::response_api::Op::Constructor)
-                    | Builtin::Blob(super::blob_api::Op::Constructor)
+                    | Builtin::Blob(super::blob_api::Op::Constructor | super::blob_api::Op::FileConstructor)
                     | Builtin::Request(super::request_api::Op::Constructor)
                     | Builtin::Rect(super::rect_api::Op::Constructor(_))
                     | Builtin::ImageData(super::image_data_api::Op::Constructor)

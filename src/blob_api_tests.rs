@@ -6,6 +6,7 @@ impl Host for NoHost {
     fn get(&mut self, _: u32, _: &str) -> Result<Value, String> { Err("No host read".into()) }
     fn set(&mut self, _: u32, _: &str, _: Value) -> Result<(), String> { Err("No host write".into()) }
     fn call(&mut self, _: u32, _: &str, _: &[Value]) -> Result<Value, String> { Err("No host call".into()) }
+    fn date_now(&mut self) -> Result<f64, String> { Ok(1_700_000_000_123.0) }
 }
 
 #[test]
@@ -122,7 +123,7 @@ fn blob_storage_refusal_does_not_publish_bytes_and_a_fresh_job_recovers() {
     let bytes_before = runtime.value_bytes;
     let objects_before = runtime.objects.len();
     runtime.limits.heap.retained_values = bytes_before + 8;
-    let failure = runtime.blob_construct(&[], None, &mut NoHost).unwrap_err();
+    let failure = runtime.blob_construct(blob_api::Op::Constructor, &[], None, &mut NoHost).unwrap_err();
     assert!(failure.display().contains("Blob retained storage"));
     assert_eq!(runtime.value_bytes, bytes_before);
     assert_eq!(runtime.objects.len(), objects_before);
@@ -157,4 +158,130 @@ copied;
 "#, &mut NoHost).unwrap();
     let Value::Object(id) = result else { panic!("no Blob result"); };
     assert_eq!(runtime.objects[id].blob.as_ref().unwrap().bytes, b"realm bytes");
+}
+
+
+#[test]
+fn file_construction_preserves_name_timestamp_and_blob_snapshot() {
+    let mut runtime = Runtime::for_test();
+    let file = runtime.execute(r#"
+var NativeBlob = Blob;
+Blob = function Replacement() {};
+if (Object.getPrototypeOf(File) !== NativeBlob ||
+    Object.getPrototypeOf(File.prototype) !== NativeBlob.prototype || File.length !== 2) throw 'inheritance';
+var bytes = new Uint8Array([4, 5]);
+var file = new File([new NativeBlob(['A']), bytes, 'β'], 'C:/missing/name\uD800', {
+    type:'TEXT/PLAIN', lastModified:-1.75
+});
+bytes[0] = 99;
+if (!(file instanceof File) || !(file instanceof NativeBlob) || file.size !== 5 ||
+    file.type !== 'text/plain' || file.lastModified !== -1 ||
+    file.name !== 'C:/missing/name\uFFFD' ||
+    Object.prototype.toString.call(file) !== '[object File]') throw 'file metadata';
+var sliced = file.slice(1, 3);
+if (!(sliced instanceof NativeBlob) || sliced instanceof File || sliced.size !== 2) throw 'slice';
+if (new File([file], undefined).name !== 'undefined' ||
+    new File([], 'clock').lastModified !== 1700000000123 ||
+    new File([], '', {lastModified:undefined}).lastModified !== 1700000000123 ||
+    new File([], '', {lastModified:Infinity}).lastModified !== 0 ||
+    new File([], '', {lastModified:9223372036854775808}).lastModified !== -9223372036854775808 ||
+    new File([], '', {lastModified:18446744073709551616}).lastModified !== 0) throw 'timestamp';
+file;
+"#, &mut NoHost).unwrap();
+    let Value::Object(id) = file else { panic!("no File result"); };
+    assert_eq!(runtime.objects[id].blob.as_ref().unwrap().bytes, b"A\x04\x05\xce\xb2");
+}
+
+#[test]
+fn file_converts_bindings_in_order_and_rejects_forged_receivers() {
+    let mut runtime = Runtime::for_test();
+    let file = runtime.execute(r#"
+var trace = '', bytes = new Uint8Array([11]);
+var part = {toString(){trace += 'p'; return 'A';}};
+var name = {toString(){trace += 'n'; return 'file';}};
+var options = {
+    get endings(){trace += 'e';return 'transparent';},
+    get type(){trace += 't';return 'TEST/X';},
+    get lastModified(){trace += 'm';return {valueOf(){trace += 'v';return 42;}};}
+};
+function Target() {}
+var bound = Target.bind(null);
+Object.defineProperty(bound, 'prototype', {
+    get(){trace += 'r'; bytes[0] = 77; return File.prototype;}
+});
+var file = Reflect.construct(File, [[part,bytes], name, options], bound);
+if (trace !== 'pnetmvr' || file.name !== 'file' || file.lastModified !== 42) throw trace;
+var nameGetter = Object.getOwnPropertyDescriptor(File.prototype, 'name');
+var dateGetter = Object.getOwnPropertyDescriptor(File.prototype, 'lastModified');
+if (!nameGetter.enumerable || !dateGetter.configurable || nameGetter.set !== undefined ||
+    dateGetter.set !== undefined) throw 'readonly';
+var rejected = 0, marker = {};
+try { File([], 'name'); } catch(e) { if(e instanceof TypeError) rejected++; }
+try { new File([part]); } catch(e) { if(e instanceof TypeError) rejected++; }
+try { new File(undefined, name); } catch(e) { if(e instanceof TypeError) rejected++; }
+try { nameGetter.get.call(new Blob()); } catch(e) { if(e instanceof TypeError) rejected++; }
+try { dateGetter.get.call(Object.create(File.prototype)); } catch(e) { if(e instanceof TypeError) rejected++; }
+try { new File([], name, {get lastModified(){throw marker;}}); } catch(e) { if(e===marker) rejected++; }
+if (rejected !== 6 || trace !== 'pnetmvrn') throw 'rejection order';
+file;
+"#, &mut NoHost).unwrap();
+    let Value::Object(id) = file else { panic!("no File result"); };
+    assert_eq!(runtime.objects[id].blob.as_ref().unwrap().bytes, b"AM");
+}
+
+#[test]
+fn file_realms_use_native_inheritance_and_the_new_target_fallback() {
+    let mut runtime = Runtime::for_capacity_test();
+    let realm = runtime.allocate_intrinsic_realm().unwrap();
+    let (foreign, file_constructor, blob_constructor, target) = runtime.with_intrinsic_realm(Some(realm), |runtime| {
+        let foreign = runtime.execute("new File(['other realm'], 'foreign', {lastModified:3});", &mut NoHost).unwrap();
+        let file_constructor = runtime.execute("File;", &mut NoHost).unwrap();
+        let blob_constructor = runtime.execute("Blob;", &mut NoHost).unwrap();
+        let target = runtime.execute("function Target() {} Target.prototype = 3; Target;", &mut NoHost).unwrap();
+        Ok((foreign, file_constructor, blob_constructor, target))
+    }).unwrap();
+    runtime.define_global("foreignFile", foreign).unwrap();
+    runtime.define_global("ForeignFile", file_constructor).unwrap();
+    runtime.define_global("ForeignBlob", blob_constructor).unwrap();
+    runtime.define_global("ForeignTarget", target).unwrap();
+    let copied = runtime.execute(r#"
+if (!(foreignFile instanceof ForeignFile) || !(foreignFile instanceof ForeignBlob) ||
+    foreignFile instanceof File || Object.getPrototypeOf(ForeignFile) !== ForeignBlob) throw 'realm';
+var getter = Object.getOwnPropertyDescriptor(File.prototype, 'name').get;
+if (getter.call(foreignFile) !== 'foreign') throw 'foreign brand';
+var copied = Reflect.construct(File, [[foreignFile], 'renamed'], ForeignTarget);
+if (Object.getPrototypeOf(copied) !== ForeignFile.prototype || copied.name !== 'renamed') throw 'fallback';
+copied;
+"#, &mut NoHost).unwrap();
+    let Value::Object(id) = copied else { panic!("no File result"); };
+    assert_eq!(runtime.objects[id].blob.as_ref().unwrap().bytes, b"other realm");
+}
+
+
+#[test]
+fn file_storage_refusal_does_not_publish_and_fresh_job_recovers() {
+    let mut runtime = Runtime::for_test();
+    runtime.ensure_global_intrinsics("File").unwrap();
+    let part_source = runtime.execute("['payload']", &mut NoHost).unwrap();
+    let previous_limit = runtime.limits.heap.retained_values;
+    let bytes_before = runtime.value_bytes;
+    let name = "file".repeat(512);
+    let name_len = name.len();
+    let inputs = [part_source, Value::String(name)];
+    runtime.limits.heap.retained_values = bytes_before + 512;
+    let message = runtime.blob_construct(blob_api::Op::FileConstructor, &inputs, None, &mut NoHost)
+        .unwrap_err().display();
+    assert!(message.contains("retained storage"), "{message}");
+    // The array iterator may independently charge its result properties.
+    assert!(runtime.value_bytes < bytes_before + name_len);
+    assert!(runtime.objects.iter().all(|object| {
+        object.blob.as_ref().is_none_or(|data| data.file.is_none())
+    }));
+    runtime.limits.heap.retained_values = previous_limit;
+    runtime.begin_job();
+    let file = runtime.blob_construct(blob_api::Op::FileConstructor, &inputs, None, &mut NoHost).unwrap();
+    let Value::Object(id) = file else { panic!("no File result"); };
+    let data = runtime.objects[id].blob.as_ref().unwrap();
+    assert_eq!(data.bytes, b"payload");
+    assert_eq!(data.file.as_ref().unwrap().name.len(), name_len);
 }

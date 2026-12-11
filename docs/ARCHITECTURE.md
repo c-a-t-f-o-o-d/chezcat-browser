@@ -139,6 +139,9 @@ Reader results use the existing Promise queue, and consuming or canceling the
 last branch releases shared backing bytes. Native Blob values hold immutable
 byte snapshots of string, buffer-view and Blob parts in the script storage
 budget. The constructor and slice carry their own normalized media type.
+Script-created File values inherit Blob and add a read-only name and modified
+time. The name is script data and grants no access to host files. Slicing a
+File produces a Blob without file metadata.
 Native Request, Response, and supported Window Fetch uploads accept genuine Blob
 values as immutable bytes with their optional media type. Request.blob and
 Response.blob create native results in the receiver's realm from the available
