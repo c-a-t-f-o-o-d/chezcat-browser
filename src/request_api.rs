@@ -45,6 +45,7 @@ struct Fields {
     method: String,
     referrer: String,
     referrer_policy: &'static str,
+    referrer_owner: Option<crate::script_request_core::ReferrerOwner>,
     mode: &'static str,
     credentials: &'static str,
     cache: &'static str,
@@ -60,6 +61,7 @@ impl Fields {
             method: "GET".into(),
             referrer: "about:client".into(),
             referrer_policy: "",
+            referrer_owner: None,
             mode: "cors",
             credentials: "same-origin",
             cache: "default",
@@ -74,6 +76,7 @@ impl Fields {
             .capacity()
             .saturating_add(self.method.capacity())
             .saturating_add(self.referrer.capacity())
+            .saturating_add(self.referrer_owner.as_ref().map_or(0, |owner| owner.origin.capacity()))
             .saturating_add(self.integrity.bytes())
     }
 }
@@ -406,22 +409,25 @@ impl Runtime {
         self.work(bytes)?;
         self.request_room(bytes)?;
         let fields = &self.objects[id].request.as_ref().unwrap().fields;
-        let mut text = [String::new(), String::new(), String::new()];
+        let source_origin = fields.referrer_owner.as_ref().map_or("", |owner| owner.origin.as_str());
+        let mut text = [String::new(), String::new(), String::new(), String::new()];
         for (output, value) in text
             .iter_mut()
-            .zip([&fields.url, &fields.method, &fields.referrer])
+            .zip([fields.url.as_str(), fields.method.as_str(), fields.referrer.as_str(), source_origin])
         {
             output
                 .try_reserve_exact(value.len())
                 .map_err(|_| Fault::new("Could not copy Request field."))?;
             output.push_str(value);
         }
-        let [url, method, referrer] = text;
+        let [url, method, referrer, origin] = text;
         Ok(Fields {
             url,
             method,
             referrer,
             referrer_policy: fields.referrer_policy,
+            referrer_owner: fields.referrer_owner.as_ref().map(|owner|
+                crate::script_request_core::ReferrerOwner { document: owner.document, origin }),
             mode: fields.mode,
             credentials: fields.credentials,
             cache: fields.cache,
@@ -562,6 +568,7 @@ impl Runtime {
         if init.present {
             fields.referrer = "about:client".into();
             fields.referrer_policy = "";
+            fields.referrer_owner = None;
         }
         if let Some(referrer) = &init.referrer {
             fields.referrer = if referrer.is_empty() {
@@ -574,6 +581,10 @@ impl Runtime {
         }
         if let Some(policy) = init.referrer_policy {
             fields.referrer_policy = policy;
+            if !fields.referrer.is_empty() && !matches!(policy, "" | "no-referrer") {
+                fields.referrer_owner = host.explicit_fetch_referrer_document(owner).map(|document|
+                    crate::script_request_core::ReferrerOwner { document, origin });
+            }
         }
         if let Some(mode) = init.mode {
             fields.mode = mode;
@@ -816,7 +827,7 @@ impl Runtime {
             || inherit_document_referrer
         {
             None
-        } else if fields.mode == "same-origin" && read {
+        } else if read && (fields.mode == "same-origin" || fields.referrer_owner.is_some()) {
             Some(script_referrer::Policy::parse(fields.referrer_policy)
                 .ok_or_else(|| type_error("This Fetch path requires an explicit referrer policy."))?)
         } else {
@@ -908,12 +919,14 @@ impl Runtime {
             redirect,
             origin_header,
             target_scope,
-            referrer: match referrer_policy {
-                Some(policy) => crate::script_request_core::FetchReferrer::Explicit(
+            referrer: match (referrer_policy, fields.referrer_owner) {
+                (Some(policy), Some(owner)) if target_scope != crate::script_request_core::TargetScope::SameOrigin =>
+                    crate::script_request_core::FetchReferrer::ExplicitWithOwner { policy, source: fields.referrer, owner },
+                (Some(policy), _) => crate::script_request_core::FetchReferrer::Explicit(
                     script_referrer::Spec::from_request(policy, fields.referrer)),
-                None if inherit_document_referrer =>
+                (None, _) if inherit_document_referrer =>
                     crate::script_request_core::FetchReferrer::InheritFromDocument(fields.referrer),
-                None => crate::script_request_core::FetchReferrer::Omit,
+                (None, _) => crate::script_request_core::FetchReferrer::Omit,
             },
         }, source_body))
     }

@@ -1209,6 +1209,9 @@ pub trait Host {
     fn fetch_request_environment(&mut self, _owner: u32) -> Result<(String, String), String> {
         Err("Fetch Request URL settings are unavailable in this host.".into())
     }
+    fn explicit_fetch_referrer_document(&self, _owner: u32) -> Option<u64> {
+        None
+    }
     fn admit_fetch(
         &mut self,
         _request: crate::script_request_core::FetchStart,

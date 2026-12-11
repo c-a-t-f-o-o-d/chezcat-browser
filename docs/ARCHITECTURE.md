@@ -172,7 +172,12 @@ later parser declaration takes effect. Remaining parser declarations apply
 before interactive readiness. After parsing, eligible connected name and
 content changes and checked tree insertions apply referrer metadata on commit.
 Detached metadata and removals leave the document policy in effect.
-Parser-active insertions and Referrer-Policy delivery through other cross-origin request sources remain future work.
+Eligible HTTPS CORS and no-CORS reads can also use an explicit Request or
+RequestInit referrer policy from the active initiating document. The native
+request keeps that authority across clones and checks the document generation
+and origin at Fetch admission. A RequestInit reset discards the old authority.
+An explicit URL must resolve to the initiating origin to supply its own value.
+Parser-active insertions and referrer policy delivery through other sources remain future work.
 Cross-origin requests using these methods are available in cors
 mode. With same-origin credentials the native transport stops sending and
 accepting cookies once the chain leaves the document origin, including if it

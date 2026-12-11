@@ -844,6 +844,43 @@ fn window_fetch_referrer_admits_cors_and_no_cors_reads_from_the_secure_document(
 }
 
 #[test]
+fn window_fetch_referrer_copies_explicit_policy_for_one_document_and_rejects_stale_owners() {
+    let (mut page, mut doc, mut forms) = fixture_at("https://fetch.test/document?private=1", "");
+    page.state.history.document = 17;
+    inspect(&mut page, &mut doc, &mut forms, r#"
+        var denied = 0;
+        function reject(error) { if (error instanceof TypeError) denied++; }
+        var request = new Request('https://foreign.test/copied', {
+            referrer:'/selected?value=1#hidden', referrerPolicy:'unsafe-url'
+        });
+        var clone = request.clone();
+        if (clone.referrerPolicy !== 'unsafe-url') throw 'wrong clone policy';
+        fetch(clone);
+        fetch(new Request(request));
+        fetch('https://foreign.test/direct', {mode:'no-cors', method:'HEAD', referrerPolicy:'origin'});
+        fetch(request, {credentials:'omit'}).catch(reject);
+        fetch(new Request(request, {referrerPolicy:''})).catch(reject);
+        fetch('http://localhost/downgrade', {referrerPolicy:'unsafe-url'}).catch(reject);
+    "#);
+    for path in ["/copied", "/copied", "/direct"] {
+        assert_eq!(page.take_native_request().unwrap().target.path, path);
+    }
+    assert!(page.take_native_request().is_none());
+    inspect(&mut page, &mut doc, &mut forms, "if (denied !== 3) throw denied;");
+
+    page.state.history.document = 18;
+    inspect(&mut page, &mut doc, &mut forms, "fetch(request).catch(reject);");
+    assert!(page.take_native_request().is_none());
+    page.state.history.document = 17;
+    let changed = crate::navigation::address("https://different.test/document",
+        &crate::navigation::Location::home()).unwrap();
+    page.set_location(&changed);
+    inspect(&mut page, &mut doc, &mut forms, "fetch(clone).catch(reject);");
+    assert!(page.take_native_request().is_none());
+    inspect(&mut page, &mut doc, &mut forms, "if (denied !== 5) throw denied;");
+}
+
+#[test]
 fn window_fetch_referrer_tracks_connected_meta_writes_and_removal() {
     let (mut page, mut doc, mut forms) = fixture("");
     inspect(&mut page, &mut doc, &mut forms, r#"

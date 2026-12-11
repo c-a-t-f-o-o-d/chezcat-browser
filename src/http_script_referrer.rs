@@ -87,8 +87,9 @@ pub(crate) struct Spec {
 #[derive(Clone, Copy)]
 enum SourceAuthority {
     SameOrigin,
-    // From the native Document's effective explicit policy on Fetch admission.
-    SecureDocument,
+    // Captured from the native source, either through the Document's effective
+    // policy or through a matching initiating document's Request policy.
+    SecureSource,
 }
 
 impl Spec {
@@ -112,9 +113,15 @@ impl Spec {
     pub(crate) fn from_secure_document(policy: Policy) -> Self {
         Self {
             policy,
-            source_authority: SourceAuthority::SecureDocument,
+            source_authority: SourceAuthority::SecureSource,
             explicit_url: None,
         }
+    }
+
+    pub(crate) fn from_secure_request(policy: Policy, referrer: String) -> Self {
+        let mut spec = Self::from_request(policy, referrer);
+        spec.source_authority = SourceAuthority::SecureSource;
+        spec
     }
 
     pub(crate) fn owned_bytes(&self) -> usize {
@@ -127,7 +134,7 @@ impl Spec {
             explicit_url: self.explicit_url.as_deref(),
             authorized_policy: match self.source_authority {
                 SourceAuthority::SameOrigin => None,
-                SourceAuthority::SecureDocument => Some(self.policy),
+                SourceAuthority::SecureSource => Some(self.policy),
             },
             policy: self.policy,
             remaining: self.policy.same_origin_detail(),
@@ -352,6 +359,22 @@ mod tests {
         assert!(wire(&mut state, &foreign).contains(origin));
         state.redirect(&[("Referrer-Policy".into(), "unsafe-url".into())]);
         assert!(wire(&mut state, &owner).contains(origin));
+    }
+
+    #[test]
+    fn script_referrer_secure_request_checks_the_selected_url_before_wire() {
+        let (owner, _) = parse("https://owner.test/document?private=1").unwrap();
+        let (foreign, _) = parse("https://other.test/read").unwrap();
+        let chosen = "https://name:secret@owner.test/selected?visible=1#fragment";
+        let spec = Spec::from_secure_request(Policy::UnsafeUrl, chosen.into());
+        let value = wire(&mut spec.hops(&owner), &foreign);
+        assert!(value.contains("\r\nReferer: https://owner.test/selected?visible=1\r\n"));
+        assert!(!value.contains("secret") && !value.contains("private") && !value.contains("fragment"));
+
+        let spec = Spec::from_secure_request(Policy::Origin, chosen.into());
+        assert!(wire(&mut spec.hops(&owner), &foreign).contains("\r\nReferer: https://owner.test/\r\n"));
+        let spec = Spec::from_secure_request(Policy::UnsafeUrl, "https://different.test/private".into());
+        assert!(!wire(&mut spec.hops(&owner), &foreign).contains("Referer:"));
     }
 
     #[test]
