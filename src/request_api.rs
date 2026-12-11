@@ -782,7 +782,7 @@ impl Runtime {
         args: &[Value],
         host: &mut dyn Host,
     ) -> Result<(crate::script_request_core::FetchStart, Option<usize>), Fault> {
-        use crate::http::ScriptMethod;
+        use crate::http::{ScriptMethod, ScriptOriginHeader};
 
         let RequestParts {
             owner, fields, source, inherited_body, inherited_headers, replacement_body,
@@ -798,11 +798,7 @@ impl Runtime {
             "OPTIONS" => ScriptMethod::Options,
             _ => return Err(type_error("This Fetch request method is unavailable.")),
         };
-        // The existing script transport serializes the owning tuple Origin
-        // for these methods. The selected Fetch CORS mode permits that
-        // serialization even when this concrete destination is same-origin.
-        if !matches!(fields.mode, "same-origin" | "cors")
-            || (fields.mode != "cors" && !matches!(method, ScriptMethod::Get | ScriptMethod::Head))
+        if !matches!(fields.mode, "same-origin" | "cors" | "no-cors")
             || fields.cache != "default"
             || fields.keepalive
             || !matches!(&fields.integrity, Value::String(value) if value.is_empty())
@@ -812,6 +808,16 @@ impl Runtime {
         if !fields.referrer.is_empty() && fields.referrer_policy != "no-referrer" {
             return Err(type_error("This Fetch path requires a no-referrer request."));
         }
+        let origin_header = if fields.mode != "cors" && !matches!(method, ScriptMethod::Get | ScriptMethod::Head) {
+            // Referrer suppression by an empty URL does not determine the
+            // policy that Fetch uses to serialize Origin.
+            if fields.referrer_policy != "no-referrer" {
+                return Err(type_error("This Fetch mode requires an explicit no-referrer policy for Origin."));
+            }
+            ScriptOriginHeader::Null
+        } else {
+            ScriptOriginHeader::Owner
+        };
         let credentials = match fields.credentials {
             "omit" => crate::http::ScriptCredentials::Omit,
             "include" => crate::http::ScriptCredentials::Include,
@@ -876,6 +882,7 @@ impl Runtime {
             outgoing: crate::http::ScriptRequest { method, headers, body },
             credentials,
             redirect,
+            origin_header,
         }, source_body))
     }
 

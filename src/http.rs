@@ -48,7 +48,8 @@ pub(crate) use stylesheet::{check_request as check_stylesheet_request, Styleshee
 #[path = "http_script_request.rs"]
 pub(crate) mod script_request;
 pub(crate) use script_request::{
-    OPAQUE_REDIRECT_STATUS, ScriptCredentials, ScriptMethod, ScriptRedirect, ScriptRequest,
+    OPAQUE_REDIRECT_STATUS, ScriptCredentials, ScriptMethod, ScriptOriginHeader, ScriptRedirect,
+    ScriptRequest,
 };
 
 // Other callers retain the existing transport and exact-origin arguments.
@@ -143,7 +144,7 @@ pub enum FetchMode {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
     Get,
-    Script { request: ScriptRequest, origin: HttpUrl },
+    Script { request: ScriptRequest, origin: HttpUrl, origin_header: ScriptOriginHeader },
     FormPost {
         body: Vec<u8>,
         /// A local document has an opaque origin, serialized as `null`.
@@ -331,7 +332,11 @@ fn fetch_in_pool(
         .ok_or("HTTP overall deadline is out of range.")?;
     let mut current = url.clone();
     let mut outgoing = match initial {
-        Request::Script {request,origin}=>Request::Script {request:request.try_copy()?,origin:script_request::copy_url(origin)?},
+        Request::Script { request, origin, origin_header } => Request::Script {
+            request: request.try_copy()?,
+            origin: script_request::copy_url(origin)?,
+            origin_header: *origin_header,
+        },
         _=>initial.clone(),
     };
     let mut fragment = None;
@@ -437,17 +442,22 @@ fn fetch_in_pool(
                 .or_else(|| stylesheet.as_deref().and_then(stylesheet::State::request_origin));
             if let Some(origin) = resource_origin {
                 append_request_field(&mut request, "Origin", origin)?;
-            }
-            else if let Request::Script {origin,request:script}= &outgoing {
-                if !matches!(script.method,ScriptMethod::Get|ScriptMethod::Head) {
-                    append_request_field(&mut request,"Origin",&format!("{}://{}",if origin.secure {"https"}else{"http"},checked_host(origin)?))?;
+            } else if let Request::Script { origin, request: script, origin_header } = &outgoing {
+                if !matches!(script.method, ScriptMethod::Get | ScriptMethod::Head) {
+                    match origin_header {
+                        ScriptOriginHeader::Null => append_request_field(&mut request, "Origin", "null")?,
+                        ScriptOriginHeader::Owner => append_request_field(
+                            &mut request, "Origin",
+                            &format!("{}://{}", if origin.secure { "https" } else { "http" }, checked_host(origin)?),
+                        )?,
+                    }
                 }
             }
             let address = current.display();
             if !visited.insert((outgoing.method(), address.clone())) {
                 return Err("HTTP redirect loop detected.".into());
             }
-            if let (Some(force), Some(cors), Request::Script { request, origin }) =
+            if let (Some(force), Some(cors), Request::Script { request, origin, .. }) =
                 (script_preflight, &cors, &outgoing)
             {
                 pool.preflight_script_hop(&current, request, origin, cors, force, deadline, &mut events)?;

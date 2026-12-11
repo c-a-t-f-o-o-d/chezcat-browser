@@ -933,7 +933,7 @@ mod tests {
 #[test]
 fn script_subresource_requests_are_never_copied_or_replayed_as_navigation() {
     let origin=crate::url::parse("https://owned-script.test/source").unwrap().0;
-    let request=Request::Script {origin,request:crate::http::ScriptRequest {method:crate::http::ScriptMethod::Post,headers:Vec::new(),body:b"original body".to_vec()}};
+    let request=Request::Script {origin,origin_header:crate::http::ScriptOriginHeader::Owner,request:crate::http::ScriptRequest {method:crate::http::ScriptMethod::Post,headers:Vec::new(),body:b"original body".to_vec()}};
     assert!(request_copy_work(&request).is_err());
     assert!(copy_request(&request).is_err());
 }

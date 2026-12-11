@@ -125,6 +125,7 @@ impl Bridge<'_> {
         let config = Arc::get_mut(&mut request).unwrap();
         config.consumer = Consumer::Fetch;
         config.redirect = start.redirect;
+        config.origin_header = start.origin_header;
         config.target_scope = network::TargetScope::SameOrigin;
         let queue = self.prepare_script_request_queue().map_err(fatal)?;
         let pending = &mut self.state.fetch.pending;
