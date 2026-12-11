@@ -1,5 +1,6 @@
-//! Default readers for original buffered Fetch bodies.
+//! Default readers for original Fetch and Blob byte streams.
 //! https://streams.spec.whatwg.org/#rs-default-reader-class
+use super::blob_stream;
 use super::fetch_body::BufferedBody;
 use super::fetch_network::{DownloadState, WaitKind, Waiter};
 use super::function_reachability::Edge;
@@ -25,6 +26,10 @@ enum Handle {
         owner: Option<Owner>,
         reader: Option<usize>,
     },
+    BlobStream {
+        source: blob_stream::Source,
+        reader: Option<usize>,
+    },
     Reader {
         stream: Option<usize>,
         closed: usize,
@@ -40,6 +45,12 @@ impl Data {
                 if let Some(owner) = owner {
                     add(Edge::Object(owner.id()));
                 }
+                if let Some(reader) = reader {
+                    add(Edge::Object(reader));
+                }
+            }
+            Handle::BlobStream { source, reader } => {
+                source.reachability_edges(add);
                 if let Some(reader) = reader {
                     add(Edge::Object(reader));
                 }
@@ -172,7 +183,7 @@ impl Runtime {
     }
 
     pub(super) fn is_fetch_body_stream(&self, id: usize) -> bool {
-        matches!(self.body_handle(id), Some(Handle::Stream { .. }))
+        matches!(self.body_handle(id), Some(Handle::Stream { .. } | Handle::BlobStream { .. }))
     }
 
     fn new_body_handle(
@@ -193,6 +204,21 @@ impl Runtime {
         self.objects[id].fetch_body_stream = Some(Box::new(Data(handle)));
         self.objects[id].prototype = prototype.map(Ordinary::Object);
         Ok(id)
+    }
+
+    pub(super) fn new_blob_stream(&mut self, blob: usize) -> Result<Value, Fault> {
+        let realm = self.objects[blob].realm;
+        self.with_intrinsic_realm(realm, |runtime| {
+            runtime.ensure_fetch_body_streams()?;
+            let stream = runtime.new_body_handle(
+                Handle::BlobStream {
+                    source: blob_stream::Source::Open { blob, offset: 0 },
+                    reader: None,
+                },
+                runtime.fetch_body_stream_roots.stream,
+            )?;
+            Ok(Value::Object(stream))
+        })
     }
 
     pub(super) fn get_fetch_body_stream(&mut self, owner: Owner) -> Result<Value, Fault> {
@@ -291,13 +317,12 @@ impl Runtime {
         ))
     }
 
-    fn get_buffered_reader(
+    fn check_default_reader_options(
         &mut self,
-        this: &Value,
         options: &Value,
+        byob_message: &str,
         host: &mut dyn Host,
-    ) -> Result<Value, Fault> {
-        self.checked_body_stream(this, host)?;
+    ) -> Result<(), Fault> {
         if !matches!(options, Value::Undefined | Value::Null) {
             if Ordinary::from_value(options).is_none() && !matches!(options, Value::Host(_)) {
                 return Err(type_error(
@@ -308,12 +333,23 @@ impl Runtime {
             if !matches!(mode, Value::Undefined) {
                 let mode = self.fetch_usv(mode, host)?;
                 return Err(if mode == "byob" {
-                    type_error("BYOB readers for Fetch bodies are not implemented.")
+                    type_error(byob_message)
                 } else {
                     type_error("Invalid ReadableStream reader mode.")
                 });
             }
         }
+        Ok(())
+    }
+
+    fn get_buffered_reader(
+        &mut self,
+        this: &Value,
+        options: &Value,
+        host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
+        self.checked_body_stream(this, host)?;
+        self.check_default_reader_options(options, "BYOB readers for Fetch bodies are not implemented.", host)?;
         let (stream, owner, reader) = self.checked_body_stream(this, host)?;
         let Some(owner) = owner.filter(|&owner| !self.body_stream_locked(Some(owner), reader))
         else {
@@ -556,6 +592,298 @@ impl Runtime {
         })
     }
 
+    fn blob_stream_source(&self, id: usize) -> Option<(blob_stream::Source, Option<usize>)> {
+        match self.body_handle(id)? {
+            Handle::BlobStream { source, reader } => Some((source, reader)),
+            _ => None,
+        }
+    }
+
+    fn set_blob_stream_source(
+        &mut self,
+        id: usize,
+        source: blob_stream::Source,
+        reader: Option<usize>,
+    ) {
+        self.objects[id].fetch_body_stream.as_mut().unwrap().0 =
+            Handle::BlobStream { source, reader };
+    }
+
+    fn get_blob_reader(
+        &mut self,
+        stream: usize,
+        options: &Value,
+        host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
+        self.check_default_reader_options(options, "BYOB readers for Blob streams are not implemented.", host)?;
+        let (source, reader) = self.blob_stream_source(stream).unwrap();
+        if reader.is_some() {
+            return Err(type_error("ReadableStream is already locked."));
+        }
+        let realm = self.objects[stream].realm;
+        self.with_intrinsic_realm(realm, |runtime| {
+            let (reader, closed) = runtime.prepare_fetch_values(|runtime| {
+                let reader = runtime.new_body_handle(
+                    Handle::Reader { stream: None, closed: 0 },
+                    runtime.fetch_body_stream_roots.reader,
+                )?;
+                let closed = runtime.new_stream_reader_promise(matches!(source, blob_stream::Source::Closed))?;
+                if let blob_stream::Source::Errored { reason } = source {
+                    runtime.mark_stream_closed_handled(closed);
+                    runtime.promise_settle(closed, reason.map_or(Value::Undefined, Value::Object), true)?;
+                }
+                Ok((reader, closed))
+            })?;
+            runtime.objects[reader].fetch_body_stream.as_mut().unwrap().0 =
+                Handle::Reader { stream: Some(stream), closed };
+            runtime.set_blob_stream_source(stream, source, Some(reader));
+            Ok(Value::Object(reader))
+        })
+    }
+
+    fn release_blob_reader(
+        &mut self,
+        stream: usize,
+        reader: usize,
+        host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
+        let (source, owner) = self.blob_stream_source(stream).unwrap();
+        debug_assert_eq!(owner, Some(reader));
+        let Some(Handle::Reader { closed, .. }) = self.body_handle(reader) else { unreachable!() };
+        let realm = self.objects[stream].realm;
+        self.with_intrinsic_realm(realm, |runtime| {
+            let (closed, result) = if runtime.stream_promise_pending(closed) {
+                (closed, runtime.reject_handled_stream_promise(closed))
+            } else {
+                (runtime.prepare_fetch_values(Self::new_released_stream_promise)?, Ok(()))
+            };
+            if result.is_err() && runtime.stream_promise_pending(closed) {
+                return result.map(|()| Value::Undefined);
+            }
+            runtime.set_blob_stream_source(stream, source, None);
+            runtime.objects[reader].fetch_body_stream.as_mut().unwrap().0 =
+                Handle::Reader { stream: None, closed };
+            if let Err(error) = result {
+                runtime.retire_pending_blob_reads(reader);
+                return Err(error);
+            }
+            runtime.settle_pending_blob_reads(reader, host, |_, _| Ok(()), |runtime, promise, _| {
+                runtime.reject_blob_read_lock(promise)
+            })?;
+            Ok(Value::Undefined)
+        })
+    }
+
+    fn reject_blob_read_lock(&mut self, promise: usize) -> Result<(), Fault> {
+        self.with_promise_exception(type_error("ReadableStream reader lock was released."), |runtime, reason| {
+            runtime.promise_settle(promise, reason, true)
+        })
+    }
+
+    fn settled_blob_read(
+        &mut self,
+        stream: usize,
+        source: blob_stream::Source,
+        read: bool,
+        host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
+        let realm = self.objects[stream].realm;
+        self.with_intrinsic_realm(realm, |runtime| {
+            let (token, output) = runtime.new_unpublished_native_promise()?;
+            let Value::Object(promise) = output else { unreachable!() };
+            let result = if let blob_stream::Source::Errored { reason } = source {
+                runtime.promise_settle(promise, reason.map_or(Value::Undefined, Value::Object), true)
+            } else if read {
+                runtime.resolve_blob_read(promise, Value::Undefined, true, host)
+            } else {
+                runtime.promise_settle(promise, Value::Undefined, false)
+            };
+            if let Err(error) = result {
+                runtime.retire_failed_fetch_promise(&token);
+                return Err(error);
+            }
+            runtime.pin_exported_value(&output);
+            Ok(output)
+        })
+    }
+
+    fn cancel_blob_stream(
+        &mut self,
+        stream: usize,
+        reader: Option<usize>,
+        host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
+        let (source, _) = self.blob_stream_source(stream).unwrap();
+        let marker = self.root_marker();
+        let cancelled = (|| {
+            self.push_transient_root(Edge::Object(stream))?;
+            if matches!(source, blob_stream::Source::Open { .. }) {
+                self.set_blob_stream_source(stream, blob_stream::Source::Closed, reader);
+                if let Some(reader) = reader {
+                    let Some(Handle::Reader { closed, .. }) = self.body_handle(reader) else { unreachable!() };
+                    let realm = self.objects[stream].realm;
+                    let result = self.with_intrinsic_realm(realm, |runtime| {
+                        runtime.settle_pending_blob_reads(reader, host, |runtime, _| {
+                            runtime.promise_settle(closed, Value::Undefined, false)
+                        }, Self::resolve_blob_eof)
+                    });
+                    if let Err(error) = result {
+                        self.retire_blob_stream_after_refusal(stream, reader);
+                        return Err(error);
+                    }
+                }
+            }
+            self.settled_blob_read(stream, source, false, host)
+        })();
+        self.restore_root_marker(marker);
+        cancelled
+    }
+
+    fn resolve_blob_read(
+        &mut self,
+        promise: usize,
+        value: Value,
+        done: bool,
+        host: &mut dyn Host,
+    ) -> Result<(), Fault> {
+        let marker = self.transient_marker();
+        let settled = (|| {
+            self.push_transient_root(Edge::Object(promise))?;
+            let result = self.prepare_fetch_values(|runtime| {
+                let result = runtime.new_body_read_result(value, done)?;
+                runtime.push_transient_value(&result)?;
+                Ok(result)
+            })?;
+            self.resolve_promise(promise, result, host)
+        })();
+        self.restore_transient_marker(marker);
+        settled
+    }
+
+    fn resolve_blob_eof(&mut self, promise: usize, host: &mut dyn Host) -> Result<(), Fault> {
+        self.resolve_blob_read(promise, Value::Undefined, true, host)
+    }
+
+    fn error_blob_stream(
+        &mut self,
+        stream: usize,
+        reader: usize,
+        closed: usize,
+        promise: usize,
+        error: Fault,
+        host: &mut dyn Host,
+    ) -> Result<(), Fault> {
+        // A resource refusal still retires the source and any pending reads.
+        self.set_blob_stream_source(stream, blob_stream::Source::Errored { reason: None }, Some(reader));
+        self.mark_stream_closed_handled(closed);
+        if error.exception.is_none() {
+            let _ = self.promise_settle_admitted(closed, Value::Undefined, true);
+            self.retire_pending_blob_reads(reader);
+            return Err(error);
+        }
+        self.with_promise_exception(error, |runtime, reason| {
+            let Value::Object(reason_id) = reason else { unreachable!("Blob read produces native exceptions") };
+            runtime.set_blob_stream_source(stream, blob_stream::Source::Errored { reason: Some(reason_id) }, Some(reader));
+            runtime.settle_pending_blob_reads(reader, host, |runtime, _| {
+                runtime.promise_settle(closed, Value::Object(reason_id), true)?;
+                runtime.promise_settle(promise, Value::Object(reason_id), true)
+            }, |runtime, promise, _| {
+                runtime.promise_settle(promise, Value::Object(reason_id), true)
+            })
+        })
+    }
+
+    pub(super) fn retire_blob_stream_after_refusal(&mut self, stream: usize, reader: usize) {
+        if let Some((source, Some(owner))) = self.blob_stream_source(stream) {
+            if owner == reader {
+                let Some(Handle::Reader { closed, .. }) = self.body_handle(reader) else { unreachable!() };
+                if matches!(source, blob_stream::Source::Open { .. }) || self.stream_promise_pending(closed) {
+                    self.set_blob_stream_source(stream, blob_stream::Source::Errored { reason: None }, Some(reader));
+                    self.mark_stream_closed_handled(closed);
+                    let _ = self.promise_settle_admitted(closed, Value::Undefined, true);
+                }
+            }
+        }
+        self.retire_pending_blob_reads(reader);
+    }
+
+    pub(super) fn complete_blob_stream_read(
+        &mut self,
+        stream: usize,
+        reader: usize,
+        promise: usize,
+        host: &mut dyn Host,
+    ) -> Result<(), Fault> {
+        for id in [stream, reader, promise] {
+            self.push_transient_root(Edge::Object(id))?;
+        }
+        let realm = self.objects[stream].realm;
+        self.with_intrinsic_realm(realm, |runtime| {
+            let (source, owner) = runtime.blob_stream_source(stream).unwrap();
+            if owner != Some(reader) {
+                return runtime.reject_blob_read_lock(promise);
+            }
+            let blob_stream::Source::Open { blob, offset } = source else {
+                return match source {
+                    blob_stream::Source::Closed => runtime.resolve_blob_read(promise, Value::Undefined, true, host),
+                    blob_stream::Source::Errored { reason } => {
+                        runtime.promise_settle(promise, reason.map_or(Value::Undefined, Value::Object), true)
+                    }
+                    _ => unreachable!(),
+                };
+            };
+            let prepared = runtime.ensure_global_intrinsics("Uint8Array").and_then(|()| {
+                runtime.prepare_fetch_values(|runtime| {
+                    let (value, done, next) = runtime.read_blob_stream_chunk(blob, offset)?;
+                    let result = runtime.new_body_read_result(value, done)?;
+                    runtime.push_transient_value(&result)?;
+                    Ok((result, next))
+                })
+            });
+            let Some(Handle::Reader { closed, .. }) = runtime.body_handle(reader) else { unreachable!() };
+            match prepared {
+                Ok((result, next)) => {
+                    runtime.set_blob_stream_source(stream, next, Some(reader));
+                    if matches!(next, blob_stream::Source::Closed) {
+                        runtime.settle_pending_blob_reads(reader, host, |runtime, host| {
+                            runtime.promise_settle(closed, Value::Undefined, false)?;
+                            runtime.resolve_promise(promise, result, host)
+                        }, Self::resolve_blob_eof)
+                    } else {
+                        runtime.resolve_promise(promise, result, host)
+                    }
+                }
+                Err(error) => runtime.error_blob_stream(stream, reader, closed, promise, error, host),
+            }
+        })
+    }
+
+    fn blob_stream_operation(
+        &mut self,
+        stream: usize,
+        operation: Op,
+        this: &Value,
+        args: &[Value],
+        host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
+        let (source, reader) = self.blob_stream_source(stream).unwrap();
+        match operation {
+            Op::Locked => Ok(Value::Bool(reader.is_some())),
+            Op::GetReader => self.get_blob_reader(stream, args.first().unwrap_or(&Value::Undefined), host),
+            Op::CancelStream if reader.is_some() => {
+                self.rejected_native_operation(type_error("Cannot cancel a locked ReadableStream."))
+            }
+            Op::CancelStream | Op::CancelReader => self.cancel_blob_stream(stream, reader, host),
+            Op::Closed => self.checked_body_reader(this).map(|(_, _, closed)| Value::Object(closed)),
+            Op::Release => self.release_blob_reader(stream, reader.unwrap(), host),
+            Op::Read if matches!(source, blob_stream::Source::Open { .. }) => {
+                let realm = self.objects[stream].realm;
+                self.with_intrinsic_realm(realm, |runtime| runtime.queue_blob_stream_read(stream, reader.unwrap()))
+            }
+            Op::Read => self.settled_blob_read(stream, source, true, host),
+        }
+    }
+
     pub(super) fn fetch_body_stream_builtin(
         &mut self,
         operation: Op,
@@ -563,6 +891,16 @@ impl Runtime {
         this: Value,
         host: &mut dyn Host,
     ) -> Result<Value, Fault> {
+        if let Value::Object(id) = this {
+            let stream = match (operation, self.body_handle(id)) {
+                (Op::Locked | Op::GetReader | Op::CancelStream, Some(Handle::BlobStream { .. })) => Some(id),
+                (Op::Closed | Op::Release | Op::Read | Op::CancelReader, Some(Handle::Reader { stream, .. })) => stream,
+                _ => None,
+            };
+            if let Some(stream) = stream.filter(|id| self.blob_stream_source(*id).is_some()) {
+                return self.blob_stream_operation(stream, operation, &this, args, host);
+            }
+        }
         match operation {
             Op::Locked => {
                 let (_, owner, reader) = self.checked_body_stream(&this, host)?;

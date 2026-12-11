@@ -27,6 +27,7 @@ pub(super) enum Op {
     Size,
     Type,
     Slice,
+    Stream,
     FileConstructor,
     Name,
     LastModified,
@@ -146,6 +147,8 @@ impl Runtime {
         self.define_native_attribute(prototype, "type", Builtin::Blob(Op::Type), None)?;
         let slice = self.native_function(Builtin::Blob(Op::Slice), "slice")?;
         self.store_property(prototype, "slice".into(), slice, Some((true, true, true)))?;
+        let stream = self.native_function(Builtin::Blob(Op::Stream), "stream")?;
+        self.store_property(prototype, "stream".into(), stream, Some((true, true, true)))?;
         self.store_symbol_property(
             prototype,
             self.symbol_to_string_tag.unwrap(),
@@ -567,6 +570,7 @@ impl Runtime {
             Op::Type => self.blob_metadata_string(id, |data| &data.media_type),
             Op::Name => self.blob_metadata_string(id, |data| &data.file.as_ref().unwrap().name),
             Op::LastModified => Ok(Value::Number(data.file.as_ref().unwrap().last_modified as f64)),
+            Op::Stream => self.new_blob_stream(id),
             Op::Slice => {
                 let start = self.blob_bound(args.first(), host)?;
                 let end = self.blob_bound(args.get(1), host)?;

@@ -779,7 +779,7 @@ impl Runtime {
         Ok((resolve, reject))
     }
 
-    fn with_promise_exception<T>(
+    pub(super) fn with_promise_exception<T>(
         &mut self, fault: Fault, settle: impl FnOnce(&mut Self, Value) -> Result<T, Fault>,
     ) -> Result<T, Fault> {
         if fault.exception.is_none() {

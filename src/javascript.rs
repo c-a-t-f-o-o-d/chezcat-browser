@@ -562,6 +562,8 @@ mod blob_api;
 mod form_data_api;
 #[path = "fetch_body_stream.rs"]
 mod fetch_body_stream;
+#[path = "blob_stream.rs"]
+mod blob_stream;
 #[path = "fetch_network.rs"]
 mod fetch_network;
 pub(crate) use fetch_network::{Download as NativeFetchDownload, FetchAbortTarget};

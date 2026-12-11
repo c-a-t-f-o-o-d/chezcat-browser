@@ -187,7 +187,13 @@ bytes and guarded Content-Type. Null bodies convert immediately. Receiving
 responses finish on the terminal delivery task. Buffered and already-terminal
 bodies lock when the read is admitted and complete on a later document
 networking task. Retirement discards pending tasks and releases their input.
-Standalone Blob reading and serialization remain future work.
+Blob.stream creates a fresh byte stream for an in-memory Blob or File.
+Default readers receive independent bounded chunks through document-owned
+file-reading work. The browser shares host dispatch with buffered body
+reads, while each stream keeps its own lock and cursor. Canceling a stream
+releases its source. Releasing a reader rejects pending reads and leaves
+unconsumed bytes available to a replacement reader. BYOB readers, standalone
+whole-Blob methods, and host-file access are outside this implementation.
 Main-window Fetch supports same-origin
 HTTP(S) GET, HEAD, POST, PUT, PATCH, DELETE and OPTIONS with explicit referrer
 suppression. GET and HEAD in same-origin mode also accept an explicit
