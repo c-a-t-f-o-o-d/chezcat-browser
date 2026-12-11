@@ -5,6 +5,7 @@ pub(crate) const CALL_PREFIX: &str = "\0XHR.call.";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ResponseKind {
     ArrayBuffer,
+    Blob,
     Json,
 }
 /// A borrowed native response never crosses into a worker or copies its bytes
@@ -312,29 +313,56 @@ impl Runtime {
         let realm = self.window_realms.get(&owner).copied()
             .ok_or_else(|| Fault::new("Request response owner realm is unavailable."))?;
         let value = self.with_intrinsic_realm(realm, |runtime| {
-            let Some(ResponseData::Bytes { bytes, .. }) = host.request_response_data(object) else {
-                return Err(Fault::new("Native request response changed during materialization."));
-            };
-            match kind {
-                ResponseKind::ArrayBuffer => {
-                    // Real allocation failure is an XHR response failure. Work,
-                    // storage and other interpreter refusals remain fatal.
-                    let Some(buffer) = runtime.try_new_buffer(bytes.len())? else {
-                        return Ok(None);
-                    };
-                    runtime.buffer_bytes_mut(buffer)?.copy_from_slice(bytes);
-                    Ok(Some(Value::Object(buffer)))
+            if kind == ResponseKind::Blob {
+                runtime.ensure_global_intrinsics("Blob")?;
+            }
+            let mut materialize = |runtime: &mut Runtime| {
+                let media_type = if kind == ResponseKind::Blob {
+                    let storage_room = runtime.limits.heap.retained_values.saturating_sub(runtime.value_bytes);
+                    Some(host.request_blob_media_type(object, storage_room).map_err(Fault::new)?)
+                } else {
+                    None
+                };
+                let Some(ResponseData::Bytes { kind: actual, bytes, .. }) = host.request_response_data(object) else {
+                    return Err(Fault::new("Native request response changed during materialization."));
+                };
+                if actual != kind {
+                    return Err(Fault::new("Native response type changed during materialization."));
                 }
-                ResponseKind::Json => {
-                    let text = runtime.decode_body_utf8(bytes)?;
-                    // This intrinsic path ignores replaced global JSON.parse
-                    // and performs no author conversion or reviver callback.
-                    match runtime.json_parse_builtin(&[Value::String(text)], host) {
-                        Ok(value) => Ok(Some(value)),
-                        Err(error) if error.exception.is_some() => Ok(Some(Value::Null)),
-                        Err(error) => Err(error),
+                match kind {
+                    ResponseKind::ArrayBuffer => {
+                        // Real allocation failure is an XHR response failure. Work,
+                        // storage and other interpreter refusals remain fatal.
+                        let Some(buffer) = runtime.try_new_buffer(bytes.len())? else {
+                            return Ok(None);
+                        };
+                        runtime.buffer_bytes_mut(buffer)?.copy_from_slice(bytes);
+                        Ok(Some(Value::Object(buffer)))
+                    }
+                    ResponseKind::Blob => {
+                        let media_type = media_type.ok_or_else(|| Fault::new("Native Blob response MIME is unavailable."))?;
+                        let value = runtime.blob_from_native_bytes(bytes, media_type)?;
+                        host.cache_request_response(object, Some(value.clone())).map_err(Fault::new)?;
+                        runtime.pin_exported_value(&value);
+                        Ok(Some(value))
+                    }
+                    ResponseKind::Json => {
+                        let text = runtime.decode_body_utf8(bytes)?;
+                        // This intrinsic path ignores replaced global JSON.parse
+                        // and performs no author conversion or reviver callback.
+                        match runtime.json_parse_builtin(&[Value::String(text)], host) {
+                            Ok(value) => Ok(Some(value)),
+                            Err(error) if error.exception.is_some() => Ok(Some(Value::Null)),
+                            Err(error) => Err(error),
+                        }
                     }
                 }
+            };
+            if kind == ResponseKind::Blob {
+                // Keep the new object unpublished until its cache is ready.
+                runtime.prepare_fetch_values(materialize)
+            } else {
+                materialize(runtime)
             }
         })?;
         match value {
@@ -343,6 +371,7 @@ impl Runtime {
                 Ok(Value::Null)
             }
             Some(Value::Null) => Ok(Value::Null),
+            Some(value) if kind == ResponseKind::Blob => Ok(value),
             Some(value) => {
                 let returned = self.copy_value(&value)?;
                 host.cache_request_response(object, Some(value)).map_err(Fault::new)?;
@@ -475,6 +504,7 @@ mod tests {
         bytes: Vec<u8>,
         cache: Option<Value>,
         failed: bool,
+        refuse_cache: bool,
     }
     impl Host for ResponseHost {
         fn get(&mut self,_:u32,_:&str)->Result<Value,String>{Err("Unexpected host getter".into())}
@@ -483,14 +513,24 @@ mod tests {
         fn request_response_data(&self,_:u32)->Option<ResponseData<'_>> {
             Some(if self.failed {ResponseData::Empty} else if let Some(value)=&self.cache {ResponseData::Cached(value)} else {ResponseData::Bytes{owner:1,kind:self.kind,bytes:&self.bytes}})
         }
+        fn request_blob_media_type(&mut self, _: u32, room: usize) -> Result<String, String> {
+            let media_type = "application/x-response";
+            if media_type.len() > room {
+                return Err("Blob MIME storage refusal".into());
+            }
+            Ok(media_type.into())
+        }
         fn cache_request_response(&mut self,_:u32,value:Option<Value>)->Result<(),String> {
+            if self.refuse_cache {
+                return Err("Refused response cache".into());
+            }
             self.failed=value.is_none();self.cache=value;Ok(())
         }
     }
     #[test]
     fn xhr_binary_safety_refusal_stays_fatal_and_does_not_cache_or_fabricate_success() {
         let mut runtime=Runtime::for_test();runtime.window_realms.insert(1,None);
-        let mut host=ResponseHost{kind:ResponseKind::ArrayBuffer,bytes:vec![0,255,128,65],cache:None,failed:false};
+        let mut host=ResponseHost{kind:ResponseKind::ArrayBuffer,bytes:vec![0,255,128,65],cache:None,failed:false,refuse_cache:false};
         runtime.ensure_global_intrinsics("ArrayBuffer").unwrap();
         let limit=runtime.limits.heap.retained_values;
         runtime.limits.heap.retained_values=runtime.value_bytes+3;
@@ -504,9 +544,45 @@ mod tests {
         assert!(matches!(runtime.get_request_response(7,&mut host).unwrap(),Value::Object(cached) if cached==id));
     }
     #[test]
+    fn xhr_blob_storage_and_cache_refusal_leave_no_object_and_allow_retry() {
+        let mut runtime = Runtime::for_test();
+        runtime.window_realms.insert(1, None);
+        runtime.ensure_global_intrinsics("Blob").unwrap();
+        let mut host = ResponseHost {
+            kind: ResponseKind::Blob,
+            bytes: vec![255; 4097],
+            cache: None,
+            failed: false,
+            refuse_cache: false,
+        };
+        let allowance = runtime.limits.heap.retained_values;
+        let retained = runtime.value_bytes;
+        let objects = runtime.objects.len();
+        runtime.limits.heap.retained_values = retained + 64;
+        assert!(runtime.get_request_response(7, &mut host).is_err());
+        assert!(host.cache.is_none());
+        assert_eq!(runtime.objects.len(), objects);
+        assert_eq!(runtime.value_bytes, retained);
+
+        runtime.limits.heap.retained_values = allowance;
+        host.refuse_cache = true;
+        assert!(runtime.get_request_response(7, &mut host).is_err());
+        assert!(host.cache.is_none());
+        assert_eq!(runtime.objects.len(), objects);
+        assert_eq!(runtime.value_bytes, retained);
+
+        host.refuse_cache = false;
+        let Value::Object(id) = runtime.get_request_response(7, &mut host).unwrap() else {
+            panic!("Expected a native Blob");
+        };
+        assert_eq!(runtime.objects[id].blob.as_ref().unwrap().bytes(), &host.bytes);
+        assert!(matches!(runtime.get_request_response(7, &mut host).unwrap(), Value::Object(cached) if cached == id));
+    }
+
+    #[test]
     fn xhr_json_syntax_returns_null_but_work_and_storage_failures_remain_fatal() {
         let mut runtime=Runtime::for_test();runtime.window_realms.insert(1,None);
-        let mut host=ResponseHost{kind:ResponseKind::Json,bytes:b"{invalid}".to_vec(),cache:None,failed:false};
+        let mut host=ResponseHost{kind:ResponseKind::Json,bytes:b"{invalid}".to_vec(),cache:None,failed:false,refuse_cache:false};
         assert!(matches!(runtime.get_request_response(7,&mut host).unwrap(),Value::Null));assert!(host.cache.is_none());
         host.bytes=b"{\"body\":[1,2,3]}".to_vec();
         let limit=runtime.limits.heap.retained_values;runtime.limits.heap.retained_values=runtime.value_bytes;

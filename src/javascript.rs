@@ -1132,6 +1132,9 @@ pub trait Host {
     }
     fn prepare_request_call(&mut self,_object:u32,_method:&str,_args:&[Value],_body:Option<xhr_interface::SendBody>)->Result<xhr_interface::Call,xhr_interface::Error>{Err(xhr_interface::Error::Exception("NotSupportedError","Script requests are unavailable.".into()))}
     fn request_response_data(&self,_object:u32)->Option<xhr_interface::ResponseData<'_>>{None}
+    fn request_blob_media_type(&mut self, _object: u32, _storage_room: usize) -> Result<String, String> {
+        Err("Native request Blob MIME is unavailable.".into())
+    }
     fn cache_request_response(&mut self,_object:u32,_value:Option<Value>)->Result<(),String>{Err("Native request responses are unavailable.".into())}
     fn begin_request_notification(&mut self,_notification:xhr_interface::Notification)->Result<Option<usize>,String>{Ok(None)}
     fn finish_request_abort(&mut self,_target:u32,_generation:u64){}

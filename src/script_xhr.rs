@@ -172,6 +172,7 @@ impl Bridge<'_> {
         let record = &self.state.xhr.records[id];
         let kind = match record.response_type.as_str() {
             "arraybuffer" => ResponseKind::ArrayBuffer,
+            "blob" => ResponseKind::Blob,
             "json" => ResponseKind::Json,
             _ => return None,
         };
@@ -191,10 +192,105 @@ impl Bridge<'_> {
         })
     }
 
+    fn xhr_response_header_value(&mut self, id: usize, name: &str) -> Result<Option<String>, String> {
+        let Some(received) = self.state.xhr.records[id].response.as_ref() else {
+            return Ok(None);
+        };
+        let headers = &received.response.head.headers;
+        let scan = headers.iter().map(|(key, _)| key.len()).sum();
+        let copied = headers.iter()
+            .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.len() + 2)
+            .sum();
+        self.state.work(scan)?;
+        self.state.copies(copied)?;
+        let mut value = String::new();
+        value.try_reserve_exact(copied)
+            .map_err(|_| "Could not reserve response header value.".to_string())?;
+        let mut found = false;
+        if let Some(received) = self.state.xhr.records[id].response.as_ref() {
+            for (key, part) in &received.response.head.headers {
+                if key.eq_ignore_ascii_case(name) {
+                    if found {
+                        value.push_str(", ");
+                    }
+                    value.push_str(part);
+                    found = true;
+                }
+            }
+        }
+        Ok(found.then_some(value))
+    }
+
+    pub(super) fn xhr_blob_media_type(&mut self, object: u32, storage_room: usize) -> Result<String, String> {
+        let (id, upload) = self.xhr_index(object).ok_or("Request response receiver is invalid.")?;
+        let record = &self.state.xhr.records[id];
+        if upload || record.ready != 4 || record.response_type != "blob" {
+            return Err("Native request Blob response is unavailable.".into());
+        }
+        let require_room = |bytes| {
+            if bytes > storage_room {
+                Err("Native Blob response MIME storage allowance exhausted.".to_string())
+            } else {
+                Ok(())
+            }
+        };
+        let override_bytes = record.mime.len();
+        if override_bytes != 0 {
+            require_room(override_bytes)?;
+            self.state.copies(override_bytes)?;
+            let source = &self.state.xhr.records[id].mime;
+            let check = || {
+                if self.state.execution_interrupt.as_ref().is_some_and(|signal| signal.is_cancelled()) {
+                    Err("XHR Blob MIME copy was cancelled.".to_string())
+                } else if self.state.execution_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                    Err("XHR Blob MIME copy time limit reached.".to_string())
+                } else {
+                    Ok(())
+                }
+            };
+            check()?;
+            let mut media_type = String::new();
+            media_type.try_reserve_exact(override_bytes)
+                .map_err(|_| "Could not reserve Blob MIME override.".to_string())?;
+            require_room(media_type.capacity())?;
+            let mut start = 0;
+            while start < source.len() {
+                check()?;
+                let end = source.floor_char_boundary((start + 4096).min(source.len()));
+                media_type.push_str(&source[start..end]);
+                start = end;
+            }
+            return Ok(media_type);
+        }
+        if let Some(received) = record.response.as_ref() {
+            let mut header_bytes: usize = 0;
+            let mut parameter_slots: usize = 0;
+            for (_, value) in received.response.head.headers.iter()
+                .filter(|(name, _)| name.eq_ignore_ascii_case("Content-Type"))
+            {
+                header_bytes = header_bytes.saturating_add(value.len()).saturating_add(2);
+                parameter_slots = parameter_slots.saturating_add(value.bytes().filter(|&b| b == b';').count());
+            }
+            // Include combined header storage as well as the parser's bounded
+            // temporary strings and parameter table before constructing either.
+            require_room(header_bytes.saturating_mul(9)
+                .saturating_add(parameter_slots.saturating_mul(256)))?;
+            if let Some(content_type) = self.xhr_response_header_value(id, "Content-Type")? {
+                self.state.work(content_type.len())?;
+                if let Some(parsed) = mime::extract_content_type(&content_type)? {
+                    return parsed.serialize();
+                }
+            }
+        }
+        require_room("text/xml".len())?;
+        copy_text("text/xml")
+    }
+
     pub(super) fn xhr_cache_response(&mut self, object: u32, value: Option<Value>) -> Result<(), String> {
         let (id, upload) = self.xhr_index(object).ok_or("Request response receiver is invalid.")?;
         let record = &self.state.xhr.records[id];
-        if upload || record.ready != 4 || !matches!(record.response_type.as_str(), "arraybuffer" | "json")
+        if upload || record.ready != 4 || !matches!(record.response_type.as_str(), "arraybuffer" | "blob" | "json")
             || record.cached_response.is_some() || record.response_failed
         {
             return Err("Native request response is not awaiting materialization.".into());
@@ -316,7 +412,7 @@ impl Bridge<'_> {
             if name == "responseXML" {
                 return Ok(Value::Null);
             }
-            if name == "response" && matches!(record.response_type.as_str(), "arraybuffer" | "json") {
+            if name == "response" && matches!(record.response_type.as_str(), "arraybuffer" | "blob" | "json") {
                 let value = if record.ready == 4 && !record.response_failed {
                     record.cached_response.as_ref().map(|cached| &cached.value)
                 } else { None };
@@ -528,7 +624,7 @@ impl Bridge<'_> {
                     "responseType cannot change during loading or after completion.".into(),
                 ));
             }
-            if !matches!(kind.as_str(), "" | "text" | "arraybuffer" | "json" | "document") {
+            if !matches!(kind.as_str(), "" | "text" | "arraybuffer" | "blob" | "json" | "document") {
                 return Err((
                     "NotSupportedError",
                     "This response type has no implemented request adapter yet.".into(),
@@ -1069,46 +1165,8 @@ impl Bridge<'_> {
                     if !crate::http::script_request::token(name) {
                         return Ok(Call::value(Value::Null));
                     }
-                    let headers = &self.state.xhr.records[id]
-                        .response
-                        .as_ref()
-                        .unwrap()
-                        .response
-                        .head
-                        .headers;
-                    let copied: usize = headers
-                        .iter()
-                        .filter(|(key, _)| key.eq_ignore_ascii_case(name))
-                        .map(|(_, value)| value.len() + 2)
-                        .sum();
-                    let scan: usize = headers.iter().map(|(key, _)| key.len()).sum();
-                    self.state.work(scan)?;
-                    self.state.copies(copied)?;
-                    let mut text = String::new();
-                    text.try_reserve_exact(copied)
-                        .map_err(|_| "Could not reserve response header value.".to_string())?;
-                    let mut found = false;
-                    for (key, value) in &self.state.xhr.records[id]
-                        .response
-                        .as_ref()
-                        .unwrap()
-                        .response
-                        .head
-                        .headers
-                    {
-                        if key.eq_ignore_ascii_case(name) {
-                            if found {
-                                text.push_str(", ");
-                            }
-                            text.push_str(value);
-                            found = true;
-                        }
-                    }
-                    return Ok(Call::value(if found {
-                        Value::String(text)
-                    } else {
-                        Value::Null
-                    }));
+                    let value = self.xhr_response_header_value(id, name)?;
+                    return Ok(Call::value(value.map_or(Value::Null, Value::String)));
                 }
                 let copied: usize = self.state.xhr.records[id]
                     .response
@@ -1367,7 +1425,7 @@ impl Page {
     }
     fn decode_xhr_response(&mut self, id: usize, storage_limit: usize) -> Result<(), core::Failure> {
         let record = &self.state.xhr.records[id];
-        if matches!(record.response_type.as_str(), "arraybuffer" | "json" | "document") {
+        if matches!(record.response_type.as_str(), "arraybuffer" | "blob" | "json" | "document") {
             return Ok(());
         }
         let received = record.response.as_ref().ok_or(core::Failure::Storage)?;

@@ -372,12 +372,28 @@ impl Runtime {
 
     // The consumer selects and initializes the genuine receiver's realm
     // before entering its unpublished-value preparation scope.
-    pub(super) fn blob_from_native_bytes(&mut self, input: &[u8], media_type: String) -> Result<Value, Fault> {
+    pub(super) fn blob_from_native_bytes(&mut self, input: &[u8], mut media_type: String) -> Result<Value, Fault> {
+        use super::fetch_body::BODY_COPY_BATCH_BYTES;
         self.work(media_type.len())?;
-        let media_type = normalize_type(media_type);
+        self.blob_room(media_type.capacity())?;
+        for start in (0..media_type.len()).step_by(BODY_COPY_BATCH_BYTES) {
+            self.check_execution_time()?;
+            let end = (start + BODY_COPY_BATCH_BYTES).min(media_type.len());
+            let bytes = &media_type.as_bytes()[start..end];
+            if !bytes.iter().all(|byte| (b' '..=b'~').contains(byte)) {
+                media_type = String::new();
+                break;
+            }
+            // The previous and current batches are ASCII and end at valid boundaries.
+            media_type[start..end].make_ascii_lowercase();
+        }
         let storage = media_type.capacity().checked_add(std::mem::size_of::<Data>()).ok_or_else(overflow)?;
+        self.check_execution_time()?;
         let mut bytes = self.blob_reserve_bytes(input.len(), storage)?;
-        bytes.extend_from_slice(input);
+        for chunk in input.chunks(super::fetch_body::BODY_COPY_BATCH_BYTES) {
+            self.check_execution_time()?;
+            bytes.extend_from_slice(chunk);
+        }
         self.publish_blob(Data { bytes, media_type, file: None }, None)
     }
 

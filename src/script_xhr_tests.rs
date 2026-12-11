@@ -196,7 +196,7 @@ fn xhr_header_body_and_setter_conversion_failures_leave_native_request_state_rea
 var r=new XMLHttpRequest(),converted=0;r.open('POST','/text');r.setRequestHeader('X-Original',' first ');r.setRequestHeader('x-original',{toString:function(){converted++;return 'second';}});r.setRequestHeader('Cookie','forbidden=not-sent');
 try{r.setRequestHeader('bad name','value');throw 'invalid header';}catch(e){if(!(e instanceof DOMException)||e.name!=='SyntaxError')throw e;}
 r.timeout={valueOf:function(){converted++;return 4294967297;}};r.withCredentials=true;if(r.timeout!==1||!r.withCredentials)throw 'typed setters';
-try{r.responseType='blob';throw 'unsupported response';}catch(e){if(!(e instanceof DOMException)||e.name!=='NotSupportedError')throw e;}if(r.responseType!=='')throw 'refused response type changed';
+try{r.responseType='invalid';throw 'invalid response type';}catch(e){if(e.name!=='TypeError')throw e;}if(r.responseType!=='')throw 'refused response type changed';
 r.timeout=0;r.send({toString:function(){converted++;return 'a\uD800b';}});if(converted!==3||r.readyState!==1)throw 'body conversion';
 "#,
     );
@@ -740,6 +740,89 @@ if(conversions!==2||r.responseType!=='arraybuffer')throw 'conversion order/state
 try{borrowed.call({});throw 'unbranded response';}catch(e){if(e.name!=='TypeError')throw e;}
 "#);
     assert!(page.state.xhr.records[0].cached_response.is_some());
+}
+
+#[test]
+fn xhr_blob_response_is_lazy_and_keeps_exact_identity_and_owner_realm() {
+    let (mut doc, mut forms, mut page) = fixture(r#"
+var r=new XMLHttpRequest(), NativeBlob=Blob, states='';
+r.responseType='blob';
+if(r.response!==null)throw 'UNSENT Blob response';
+r.onreadystatechange=function(){
+    states+=r.readyState+';';
+    if(r.readyState<4 && r.response!==null)throw 'premature Blob response';
+    if(r.readyState===2){
+        r.overrideMimeType('Application/X-Final; Charset=UTF-16LE');
+    }
+};
+Blob=function(){throw 'called user Blob';};
+r.open('GET','/blob');r.send();
+"#);
+    let bytes = [0, 255, 128, 65, 13, 10];
+    let report = complete_charset_response(
+        &mut doc, &mut forms, &mut page, "text/plain;charset=utf-8", &bytes,
+    );
+    assert_eq!(report.errors, 0, "{}", page.report());
+    let record = &page.state.xhr.records[0];
+    assert!(record.cached_response.is_none());
+    let received = record.response.as_ref().unwrap();
+    assert_eq!(received.response.body, bytes);
+    assert!(received.text.is_empty());
+    run(&mut doc, &mut forms, &mut page, r#"
+var frame=document.createElement('iframe');frame.hidden=true;document.body.appendChild(frame);
+var getter=Object.getOwnPropertyDescriptor(frame.contentWindow.XMLHttpRequest.prototype,'response').get;
+var data=getter.call(r);
+if(!(data instanceof NativeBlob)||Object.getPrototypeOf(data)!==NativeBlob.prototype||
+   data!==r.response||data.size!==6||data.type!=='application/x-final;charset=utf-16le')
+    throw 'native identity, MIME, or realm';
+if(states!=='1;2;3;4;')throw states;
+try{r.responseText;throw 'read Blob as responseText';}catch(e){if(e.name!=='InvalidStateError')throw e;}
+r.open('GET','/replacement');
+if(r.response!==null||data.size!==6||data.type!=='application/x-final;charset=utf-16le')
+    throw 'generation did not retire its cache';
+"#);
+    assert!(page.state.xhr.records[0].cached_response.is_none());
+}
+
+#[test]
+fn xhr_blob_mime_override_copy_honors_stop_and_recovers() {
+    let (mut doc, mut forms, mut page) = fixture(
+        "var r=new XMLHttpRequest();r.open('GET','/blob');r.responseType='blob';r.overrideMimeType('application/x-large; tag='+'A'.repeat(9000));r.send();",
+    );
+    let object = page.state.xhr.pending.front().unwrap().id.receiver;
+    let report = complete_charset_response(
+        &mut doc, &mut forms, &mut page, "text/plain", b"response",
+    );
+    assert_eq!(report.errors, 0, "{}", page.report());
+
+    let stop = crate::javascript::ExecutionInterrupt::new();
+    stop.cancel();
+    page.state.execution_interrupt = Some(stop);
+    let mut bridge = Bridge { doc: &mut doc, forms: &mut forms, state: &mut page.state };
+    let error = bridge.xhr_blob_media_type(object, 65536).unwrap_err();
+    assert!(error.contains("cancelled"), "{error}");
+    assert!(bridge.state.xhr.records[0].cached_response.is_none());
+    bridge.state.execution_interrupt = None;
+    let result = bridge.xhr_blob_media_type(object, 65536).unwrap();
+    assert_eq!(result, format!("application/x-large;tag={}", "A".repeat(9000)));
+    run(&mut doc, &mut forms, &mut page, "if(r.response.type!=='application/x-large;tag='+'a'.repeat(9000)||r.response.size!==8)throw 'large MIME recovery';");
+}
+
+#[test]
+fn xhr_blob_retains_header_fallback_and_distinguishes_empty_from_pending() {
+    for (header, expected) in [
+        ("application/x-response; Charset=UTF-8", "application/x-response;charset=utf-8"),
+        ("not a mime type", "text/xml"),
+    ] {
+        let (mut doc, mut forms, mut page) = fixture(
+            "var r=new XMLHttpRequest();r.open('GET','/empty');r.responseType='blob';r.send();",
+        );
+        let report = complete_charset_response(&mut doc, &mut forms, &mut page, header, b"");
+        assert_eq!(report.errors, 0, "{}", page.report());
+        run(&mut doc, &mut forms, &mut page, &format!(
+            "var data=r.response;if(!(data instanceof Blob)||data.size!==0||data!==r.response||data.type!=={expected:?})throw 'empty Blob';"
+        ));
+    }
 }
 
 #[test]
