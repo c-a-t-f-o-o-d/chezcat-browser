@@ -68,6 +68,33 @@ impl Site {
                                     let script = if path == "/prevent" { "<script>document.getElementById('f').onsubmit=function(event){event.preventDefault();document.title='Stayed here';};</script>" } else { "" };
                                     format!("<title>POST form</title><link rel=stylesheet href='/style.css'><form id=f action='{action}' method=post><input id=q name=q value=seed><input type=hidden name=token value=fixture><button id=send name=action value=proceed>Send</button></form>{script}")
                                 }
+                                ("GET", "/formdata-post" | "/formdata-navigation" | "/formdata-detach" | "/formdata-policy") => {
+                                    let body = r#"<title>Native form data</title>
+<form id=f action='/not-used' method=post><input name=q value=seed><button id=send name=go value=chosen>Send</button></form>"#;
+                                    if path == "/formdata-policy" {
+                                        extra = "Content-Security-Policy: form-action 'none'\r\n";
+                                    }
+                                    let script = if path == "/formdata-navigation" {
+                                        "<script>document.getElementById('f').onformdata = function() { location.assign('/next'); };</script>"
+                                    } else if path == "/formdata-detach" {
+                                        "<script>document.getElementById('f').onformdata = function() { this.remove(); document.title='Form removed'; };</script>"
+                                    } else {
+                                        r#"<script>
+var form = document.getElementById('f'), submitted = false;
+form.onsubmit = function(e) { submitted = e.isTrusted && e.submitter === document.getElementById('send'); };
+form.addEventListener('formdata', function(e) {
+    if (!submitted || !e.isTrusted || e.cancelable || !(e instanceof FormDataEvent)) throw 'trusted dispatch order';
+    queueMicrotask(function() { e.formData.set('q', 'microtask &'); });
+});
+document.addEventListener('formdata', function(e) {
+    if (e.formData.get('q') !== 'microtask &' || e.formData.get('go') !== 'chosen') throw 'listener checkpoint';
+    e.formData.append('file', new File(['not sent'], 'a b.txt'));
+    form.setAttribute('action', '/submit?keep=yes');
+});
+</script>"#
+                                    };
+                                    format!("{body}{script}")
+                                }
                                 ("GET", "/history-survivor.js") => {
                                     mime = "text/javascript";
                                     "document.title='Surviving script';".into()
@@ -176,6 +203,55 @@ fn loaded_post(site: &Site) -> App {
     assert!(!app.failed, "{}", app.status);
     site.take();
     app
+}
+
+#[test]
+fn native_formdata_post_applies_listener_microtasks_and_preserves_origin() {
+    let site = Site::new();
+    let mut app = App::new();
+    app.set_javascript_enabled(true);
+    site.open(&mut app, "/formdata-post");
+    site.take();
+    submit(&mut app);
+    app.wait_for_load();
+    assert_eq!(app.document.title, "POST result", "{}", app.status);
+    let requests = site.take();
+    let posts: Vec<_> = requests.iter().filter(|request| request.method == "POST").collect();
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0].path, "/submit?keep=yes");
+    assert_eq!(posts[0].body, "q=microtask+%26&go=chosen&file=a+b.txt");
+    assert!(posts[0].headers.lines().any(|line| line.strip_prefix("Origin: ") == Some(site.base.as_str())));
+}
+
+#[test]
+fn native_formdata_navigation_suppresses_the_competing_default_request() {
+    let site = Site::new();
+    let mut app = App::new();
+    app.set_javascript_enabled(true);
+    site.open(&mut app, "/formdata-navigation");
+    site.take();
+    submit(&mut app);
+    app.wait_for_load();
+    assert_eq!(app.document.title, "Next page", "{}", app.status);
+    let requests = site.take();
+    assert!(requests.iter().any(|request| request.method == "GET" && request.path == "/next"));
+    assert!(requests.iter().all(|request| request.method != "POST"));
+}
+
+#[test]
+fn native_formdata_refuses_unsupported_removal_and_form_action_policy() {
+    for (path, expected) in [("/formdata-detach", "DOM tree mutation of controls"), ("/formdata-policy", "form-action")] {
+        let site = Site::new();
+        let mut app = App::new();
+        app.set_javascript_enabled(true);
+        site.open(&mut app, path);
+        site.take();
+        submit(&mut app);
+        app.wait_for_load();
+        assert_eq!(app.document.title, "Native form data", "{}", app.status);
+        assert!(site.take().iter().all(|request| request.method != "POST"));
+        assert!(app.status.contains(expected), "{}", app.status);
+    }
 }
 
 #[test]

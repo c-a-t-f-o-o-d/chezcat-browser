@@ -12,6 +12,13 @@ mod multipart_upload;
 
 pub(super) const FORM_PARSE_BATCH: usize = 4096;
 
+#[derive(Clone, Copy)]
+enum EntryListUse {
+    Constructor,
+    ScriptSubmit,
+    UserSubmit,
+}
+
 #[derive(Default)]
 pub(super) struct Roots {
     prototype: Option<usize>,
@@ -322,7 +329,7 @@ impl Runtime {
         let Some(form) = form else {
             return self.publish_form_data(State::Entries(Vec::new()), prototype);
         };
-        self.with_native_form_data(form, submitter, caller, host, true, |runtime, source, observed, _| {
+        self.with_native_form_data(form, submitter, caller, host, EntryListUse::Constructor, |runtime, source, observed, _| {
             if observed {
                 runtime.copy_form_data_list(source, prototype)
             } else {
@@ -336,7 +343,7 @@ impl Runtime {
 
     fn with_native_form_data<T>(
         &mut self, form: u32, submitter: Option<&Value>, caller: Option<u32>, host: &mut dyn Host,
-        retain_unobserved: bool, consume: impl FnOnce(&mut Self, usize, bool, &mut dyn Host) -> Result<T, Fault>,
+        usage: EntryListUse, consume: impl FnOnce(&mut Self, usize, bool, &mut dyn Host) -> Result<T, Fault>,
     ) -> Result<T, Fault> {
         // The selected native form backend belongs to the main document.
         let event_prototype = self.with_intrinsic_realm(None, |runtime| {
@@ -369,12 +376,14 @@ impl Runtime {
             host.prepare_event_dispatch().map_err(Fault::new)?;
             let token = host.begin_form_data_event(form, source).map_err(Fault::new)?;
             let mut observed = false;
-            let result = runtime.dispatch_event_callbacks(token, host, None, Some((&payload, &mut observed)));
+            let result = runtime.dispatch_event_callbacks_in_job(
+                token, host, None, Some((&payload, &mut observed)), matches!(usage, EntryListUse::UserSubmit),
+            );
             *retain = observed;
             result?;
             host.native_operation_caller(caller);
             let output = consume(runtime, source, observed, host)?;
-            *retain |= retain_unobserved;
+            *retain |= matches!(usage, EntryListUse::Constructor);
             Ok(output)
         });
 
@@ -395,17 +404,41 @@ impl Runtime {
         self.call_depth += 1;
         let marker = self.inhibit_transient_collection();
         let submitter_value = submitter.map(Value::Host);
-        let result = self.with_native_form_data(form, submitter_value.as_ref(), caller, host, false, |runtime, list, _, host| {
-            let Some((target, current)) = host.script_form_submission_target(form, submitter).map_err(Fault::new)?
-            else { return Ok(()); };
-            let query = runtime.encode_form_submission(list, target.encoded_limit())?;
-            let submission = target.finish(query, &current).map_err(Fault::new)?;
-            runtime.check_execution_time()?;
-            host.queue_script_form_navigation(submission, &current).map_err(Fault::new)
-        });
+        let result = self.with_native_form_data(
+            form, submitter_value.as_ref(), caller, host, EntryListUse::ScriptSubmit,
+            |runtime, list, _, host| {
+                let Some((target, current)) = host.script_form_submission_target(form, submitter).map_err(Fault::new)?
+                else { return Ok(()); };
+                let query = runtime.encode_form_submission(list, target.encoded_limit())?;
+                let submission = target.finish(query, &current).map_err(Fault::new)?;
+                runtime.check_execution_time()?;
+                host.queue_script_form_navigation(submission, &current).map_err(Fault::new)
+            },
+        );
         self.restore_transient_marker(marker);
         self.call_depth -= 1;
         result
+    }
+
+    pub(crate) fn invoke_user_form_entries(
+        &mut self, form: u32, submitter: Option<u32>, window: u32, host: &mut dyn Host,
+    ) -> Result<String, String> {
+        self.flush_native_microtask_cancellations(host);
+        let mut query = None;
+        // This native entry has no author stack. Keep the staging marker live
+        // but leave the depths clear so listener microtasks can checkpoint.
+        let marker = self.inhibit_transient_collection();
+        let submitter = submitter.map(Value::Host);
+        let result = self.with_native_form_data(
+            form, submitter.as_ref(), Some(window), host, EntryListUse::UserSubmit,
+            |runtime, list, _, _| {
+                query = Some(runtime.encode_form_submission(list, crate::http::MAX_FORM_BYTES)?);
+                Ok(Value::Undefined)
+            },
+        );
+        self.restore_transient_marker(marker);
+        self.finish_invocation(result, host)?;
+        query.ok_or_else(|| "Native form submission produced no entry list.".into())
     }
 
     fn encode_form_submission(&mut self, list: usize, limit: usize) -> Result<String, Fault> {

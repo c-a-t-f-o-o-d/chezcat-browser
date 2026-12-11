@@ -284,23 +284,61 @@ pub fn capture(
     submission: &Submission,
     user_initiated: bool,
 ) -> Option<Candidate> {
-    if !user_initiated || !matches!(submission.request, crate::http::Request::FormPost { .. }) {
+    if !user_initiated {
         return None;
     }
+    let crate::http::Request::FormPost { body, .. } = &submission.request else {
+        return None;
+    };
     let target = inspect(doc, forms, visible_nodes, current, base, owner, submitter).ok()?;
     if secure_origin(&submission.location).ok()? != target.origin
         || submission.location.display() != target.action {
         return None;
     }
     let password = &forms.controls[&target.password_node].value.chars;
-    if password.is_empty() || password.contains(&'\0') {
+    if password.is_empty() || password.contains(&'\0')
+        || !submitted_field_matches(body, &target.password_name, password)
+    {
         return None;
     }
-    let username = target.username_node.map(|node| forms.controls[&node].value.text()).unwrap_or_default();
+    let username = match (target.username_node, target.username_name.as_deref()) {
+        (Some(node), Some(name)) => {
+            let value = &forms.controls[&node].value;
+            if !submitted_field_matches(body, name, &value.chars) {
+                return None;
+            }
+            value.text()
+        }
+        _ => String::new(),
+    };
     if username.contains('\0') {
         return None;
     }
     Some(Candidate { origin: target.origin, username, secret: password.iter().collect::<String>().into_bytes() })
+}
+
+// Only a unique matching entry can confirm the visible credential. Compare
+// against the final URL-encoded POST without constructing a second secret.
+fn submitted_field_matches(body: &[u8], name: &str, value: &[char]) -> bool {
+    let Ok(encoded_name) = crate::forms::encode_query_component(name, body.len()) else {
+        return false;
+    };
+    let mut fields = body.split(|byte| *byte == b'&').filter_map(|part| {
+        part.strip_prefix(encoded_name.as_bytes()).filter(|entry| entry.first() == Some(&b'='))
+    });
+    let Some(mut field) = fields.next().map(|entry| entry.iter().copied()) else {
+        return false;
+    };
+    if fields.next().is_some() {
+        return false;
+    }
+    crate::forms::visit_encoded_form_entry("", value.iter().copied(), false, || Ok(()), |ch| {
+        if field.next() == Some(ch as u8) {
+            Ok(())
+        } else {
+            Err("Submitted credential did not match its native control.".into())
+        }
+    }).is_ok() && field.next().is_none()
 }
 
 pub(crate) fn displayed_fill_target(
@@ -408,6 +446,33 @@ mod tests {
             fixture.forms.script_set_value(fixture.node("p"), "secret").unwrap();
             assert!(fixture.capture(true).is_none());
             assert!(fixture.fill("https://login.example.test", "alice").is_err());
+        }
+    }
+
+    #[test]
+    fn capture_requires_unique_matching_fields_in_the_transmitted_post() {
+        let mut fixture = Fixture::new(LOGIN);
+        let (name, password, owner) = (fixture.node("u"), fixture.node("p"), fixture.node("f"));
+        fixture.forms.script_set_value(name, "a+b@example.test").unwrap();
+        fixture.forms.script_set_value(password, "p&=é word").unwrap();
+        assert!(fixture.capture(true).is_some());
+        for body in [
+            b"user=a%2Bb%40example.test&pass=replaced".as_slice(),
+            b"user=a%2Bb%40example.test",
+            b"user=a%2Bb%40example.test&pass=p%26%3D%C3%A9+word&pass=other",
+            b"user=someone&pass=p%26%3D%C3%A9+word",
+        ] {
+            let mut submission = fixture.forms.submit_request(
+                &fixture.doc, owner, None, &fixture.current, &fixture.base,
+            ).unwrap();
+            let crate::http::Request::FormPost { body: sent, .. } = &mut submission.request else {
+                panic!("expected fixture POST");
+            };
+            *sent = body.to_vec();
+            assert!(capture(
+                &fixture.doc, &fixture.forms, &fixture.visible, &fixture.current, &fixture.base,
+                owner, None, &submission, true,
+            ).is_none());
         }
     }
 

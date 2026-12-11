@@ -2496,14 +2496,23 @@ impl App {
         if self.script_event_with_submitter(owner, "submit", true, submitter) {
             return;
         }
-        match self.forms.validated_submit_request(
-            &self.document,
-            owner,
-            submitter,
-            &self.location,
-            &self.base_location,
-        ) {
-            Ok(submission) => {
+        let epoch = self.script_epoch;
+        let submission = if let Some(page) = &mut self.scripting {
+            let (outcome, submission) = page.prepare_user_form_submission(
+                &mut self.document, &mut self.forms, owner, submitter, &self.location, &self.base_location,
+            );
+            self.apply_native_event_outcome(outcome);
+            if self.script_epoch != epoch {
+                return;
+            }
+            submission
+        } else {
+            self.forms.validated_submit_request(
+                &self.document, owner, submitter, &self.location, &self.base_location,
+            ).map(Some)
+        };
+        match submission {
+            Ok(Some(submission)) => {
                 if let Err(error) = self
                     .document_policy
                     .allows_form_action(&submission.location)
@@ -2522,6 +2531,7 @@ impl App {
                 );
                 self.queue_password_offer(password_candidate);
             }
+            Ok(None) => {}
             Err(error) => self.error(error),
         }
     }
