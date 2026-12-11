@@ -741,16 +741,18 @@ impl Bridge<'_> {
         Self::send_accepts_body(&self.state.xhr.records[id])
     }
 
-    pub(super) fn xhr_document_markup(&mut self, document: u32) -> Result<Value, Error> {
+    pub(super) fn xhr_document_body(&mut self, document: u32, room: usize) -> Result<Vec<u8>, Error> {
         self.native_node_access(document)
             .map_err(|(name, message)| Error::Exception(name, message))?;
         if document != DOCUMENT || self.doc.kind != crate::html::DocumentKind::Html {
             return Err(exception("NotSupportedError", "Only the current HTML Document can be serialized for XHR."));
         }
-        let markup = self.serialize_html_markup(0, false)?;
-        Ok(match markup {
-            script_inner_html::Markup::Scalar(text) => Value::String(text),
-            script_inner_html::Markup::Units(units) => Value::StringUnits(units),
+        self.serialize_html_request(room).map_err(|message| {
+            if message == script_inner_html::REQUEST_TEMPLATE_UNAVAILABLE {
+                Error::Exception("NotSupportedError", message)
+            } else {
+                message.into()
+            }
         })
     }
 

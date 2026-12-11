@@ -176,7 +176,7 @@ fn xhr_html_document_request_size_refusal_leaves_the_request_open() {
     let error = page.runtime.execute("r.send(document);", &mut Bridge {
         doc: &mut doc, forms: &mut forms, state: &mut page.state,
     }).unwrap_err();
-    assert!(error.contains("HTML serialization exceeds"), "{error}");
+    assert!(error.contains("HTML request serialization exceeds"), "{error}");
     assert!(page.state.xhr.pending.is_empty());
     assert_eq!(page.state.xhr.records[0].ready, 1);
     assert!(!page.state.xhr.records[0].sent);

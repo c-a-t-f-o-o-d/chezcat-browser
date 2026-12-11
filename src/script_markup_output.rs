@@ -5,7 +5,7 @@ use crate::dom_string::DomStringRef;
 
 const SERIALIZATION_BATCH: usize = 4096;
 
-fn poll(state: &State) -> Result<(), String> {
+pub(super) fn poll(state: &State) -> Result<(), String> {
     script_text_content::deadline(state)?;
     if state.execution_interrupt.as_ref().is_some_and(|signal| signal.is_cancelled()) {
         return Err("Script execution cancelled.".into());
@@ -16,6 +16,94 @@ fn poll(state: &State) -> Result<(), String> {
 pub(in crate::scripting) enum Markup {
     Scalar(String),
     Units(Vec<u16>),
+    Request(RequestMarkup),
+}
+
+pub(in crate::scripting) struct RequestMarkup {
+    bytes: Option<Vec<u8>>,
+    length: usize,
+    limit: usize,
+    high_surrogate: Option<u16>,
+}
+
+impl RequestMarkup {
+    pub(super) fn measure(limit: usize) -> Self {
+        Self { bytes: None, length: 0, limit, high_surrogate: None }
+    }
+
+    pub(super) fn write(length: usize, room: usize) -> Result<Self, String> {
+        if length > room {
+            return Err("HTML request serialization exceeds its storage allowance.".into());
+        }
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(length).map_err(|_| "Cannot reserve HTML request bytes.")?;
+        if bytes.capacity() > room {
+            return Err("HTML request serialization exceeds its storage allowance.".into());
+        }
+        Ok(Self { bytes: Some(bytes), length: 0, limit: length, high_surrogate: None })
+    }
+
+    fn push(&mut self, bytes: &[u8]) -> Result<(), String> {
+        self.length = self.length.checked_add(bytes.len()).filter(|&length| length <= self.limit)
+            .ok_or("HTML request serialization exceeds the host string or storage limit.")?;
+        if let Some(output) = &mut self.bytes {
+            output.extend_from_slice(bytes);
+        }
+        Ok(())
+    }
+
+    fn flush_surrogate(&mut self) -> Result<(), String> {
+        if self.high_surrogate.take().is_some() {
+            self.push("�".as_bytes())?;
+        }
+        Ok(())
+    }
+
+    fn append(&mut self, state: &mut State, value: DomStringRef<'_>) -> Result<(), String> {
+        state.work(value.logical_bytes())?;
+        match value {
+            DomStringRef::Scalar(text) => {
+                self.flush_surrogate()?;
+                self.push(text.as_bytes())
+            }
+            DomStringRef::Raw(units) => {
+                for &unit in units {
+                    let scalar = match (self.high_surrogate.take(), unit) {
+                        (Some(high), 0xDC00..=0xDFFF) => {
+                            let code = 0x10000 + ((u32::from(high) - 0xD800) << 10)
+                                + (u32::from(unit) - 0xDC00);
+                            char::from_u32(code).expect("paired UTF-16 surrogates")
+                        }
+                        (pending, unit) => {
+                            if pending.is_some() {
+                                self.push("�".as_bytes())?;
+                            }
+                            if (0xD800..=0xDBFF).contains(&unit) {
+                                self.high_surrogate = Some(unit);
+                                continue;
+                            }
+                            char::from_u32(u32::from(unit)).unwrap_or(char::REPLACEMENT_CHARACTER)
+                        }
+                    };
+                    self.push(scalar.encode_utf8(&mut [0; 4]).as_bytes())?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    pub(super) fn measured(mut self) -> Result<usize, String> {
+        self.flush_surrogate()?;
+        Ok(self.length)
+    }
+
+    pub(super) fn finish(mut self) -> Result<Vec<u8>, String> {
+        self.flush_surrogate()?;
+        if self.length != self.limit {
+            return Err("HTML request serialization size changed.".into());
+        }
+        self.bytes.ok_or("HTML request markup buffer is unavailable.".into())
+    }
 }
 
 impl Markup {
@@ -33,6 +121,9 @@ impl Markup {
     }
 
     pub(in crate::scripting) fn append(&mut self, state: &mut State, value: DomStringRef<'_>) -> Result<(), String> {
+        if !matches!(self, Self::Request(_)) {
+            return self.append_part(state, value);
+        }
         match value {
             DomStringRef::Scalar(text) => {
                 let mut start = 0;
@@ -56,6 +147,7 @@ impl Markup {
     fn append_part(&mut self, state: &mut State, value: DomStringRef<'_>) -> Result<(), String> {
         if value.is_empty() { return Ok(()); }
         match (self, value) {
+            (Self::Request(out), value) => out.append(state, value)?,
             (Self::Scalar(out), DomStringRef::Scalar(text)) => {
                 Self::admit(state, out.len(), text.len())?;
                 if text.len() > out.capacity() - out.len() { state.copies(out.len())?; }
@@ -65,25 +157,11 @@ impl Markup {
             (output @ Self::Scalar(_), DomStringRef::Raw(raw)) => {
                 let Self::Scalar(prefix) = output else { unreachable!() };
                 state.work(prefix.len())?;
-                let mut count = raw.len();
-                let mut offset = 0;
-                while offset < prefix.len() {
-                    poll(state)?;
-                    let end = prefix.floor_char_boundary((offset + SERIALIZATION_BATCH).min(prefix.len()));
-                    count = count.checked_add(prefix[offset..end].encode_utf16().count())
-                        .ok_or("HTML serialization size overflow.")?;
-                    offset = end;
-                }
+                let count = prefix.encode_utf16().count().checked_add(raw.len()).ok_or("HTML serialization size overflow.")?;
                 Self::admit(state, 0, count.checked_mul(2).ok_or("HTML serialization size overflow.")?)?;
                 let mut units = Vec::new();
                 units.try_reserve_exact(count).map_err(|_| "Cannot reserve HTML serialization units.")?;
-                let mut offset = 0;
-                while offset < prefix.len() {
-                    poll(state)?;
-                    let end = prefix.floor_char_boundary((offset + SERIALIZATION_BATCH).min(prefix.len()));
-                    units.extend(prefix[offset..end].encode_utf16());
-                    offset = end;
-                }
+                units.extend(prefix.encode_utf16());
                 units.extend_from_slice(raw);
                 *output = Self::Units(units);
             }
@@ -105,6 +183,7 @@ impl Markup {
     pub(in crate::scripting) fn escaped(&mut self, state: &mut State, value: DomStringRef<'_>, attribute: bool, raw: bool) -> Result<(), String> {
         state.work(value.logical_bytes())?;
         if raw { return self.append(state, value); }
+        let polled = matches!(self, Self::Request(_));
         let entity = |ch: u32| match ch {
             38 => Some("&amp;"), 160 => Some("&nbsp;"), 60 => Some("&lt;"), 62 => Some("&gt;"),
             34 if attribute => Some("&quot;"), _ => None,
@@ -113,7 +192,7 @@ impl Markup {
         match value {
             DomStringRef::Scalar(s) => {
                 for (count, (index, ch)) in s.char_indices().enumerate() {
-                    if count % SERIALIZATION_BATCH == 0 { poll(state)?; }
+                    if polled && count % SERIALIZATION_BATCH == 0 { poll(state)?; }
                     if let Some(replacement) = entity(ch as u32) {
                         self.push(state, &s[start..index])?;
                         self.push(state, replacement)?;
@@ -124,7 +203,7 @@ impl Markup {
             }
             DomStringRef::Raw(units) => {
                 for (index, &unit) in units.iter().enumerate() {
-                    if index % (SERIALIZATION_BATCH / size_of::<u16>()) == 0 { poll(state)?; }
+                    if polled && index % (SERIALIZATION_BATCH / size_of::<u16>()) == 0 { poll(state)?; }
                     if let Some(replacement) = entity(u32::from(unit)) {
                         self.append(state, DomStringRef::Raw(&units[start..index]))?;
                         self.push(state, replacement)?;
@@ -143,6 +222,7 @@ impl Markup {
                 state.work(units.len())?;
                 Value::from_host_string_units(units, state.limits.host.string_bytes, |bytes| state.copies(bytes))
             }
+            Self::Request(_) => Err("Request markup cannot be returned as a DOMString.".into()),
         }
     }
 

@@ -2,10 +2,13 @@
 //! before publishing children; old arena nodes and their native identities live
 //! until document teardown. Unsupported contexts never commit a parsed prefix.
 use super::*;
+use output::RequestMarkup;
 
 #[path = "script_markup_output.rs"]
 mod output;
 pub(super) use output::Markup;
+pub(super) const REQUEST_TEMPLATE_UNAVAILABLE: &str =
+    "HTML request serialization of template contents is unavailable.";
 
 pub(super) fn raw_text(name: &str, scripting: bool) -> bool {
     matches!(name, "script" | "style" | "xmp" | "iframe" | "noembed" | "noframes" | "plaintext") || name == "noscript" && scripting
@@ -18,42 +21,68 @@ pub(super) fn serializes_as_void(name: &str) -> bool {
 impl Bridge<'_> {
     // https://html.spec.whatwg.org/multipage/dynamic-markup-insertion.html#dom-element-outerhtml
     pub(super) fn serialize_html(&mut self, node: usize, include_element: bool) -> Result<Value, String> {
-        self.serialize_html_markup(node, include_element)?.finish(self.state)
+        let mut markup = Markup::new();
+        self.serialize_html_into(node, include_element, &mut markup)?;
+        markup.finish(self.state)
     }
 
-    pub(super) fn serialize_html_markup(&mut self, node: usize, include_element: bool) -> Result<Markup, String> {
+    pub(super) fn serialize_html_request(&mut self, room: usize) -> Result<Vec<u8>, String> {
+        let room = room.min(self.state.limits.host.string_bytes)
+            .min(self.state.retained_limit.saturating_sub(self.state.retained));
+        let mut markup = Markup::Request(RequestMarkup::measure(room));
+        self.serialize_html_into(0, false, &mut markup)?;
+        let Markup::Request(measured) = markup else { unreachable!() };
+        let length = measured.measured()?;
+        self.state.copies(length)?;
+        output::poll(self.state)?;
+        let mut markup = Markup::Request(RequestMarkup::write(length, room)?);
+        self.serialize_html_into(0, false, &mut markup)?;
+        let Markup::Request(written) = markup else { unreachable!() };
+        output::poll(self.state)?;
+        written.finish()
+    }
+
+    fn serialize_html_into(&mut self, node: usize, include_element: bool, out: &mut Markup) -> Result<(), String> {
         // The synthetic Document root has no element namespace.
         let html = self.doc.nodes[node].namespace == crate::html::Namespace::Html
             || node == 0 && !include_element && self.doc.kind == crate::html::DocumentKind::Html;
         if !html&&self.doc.nodes[node].namespace!=crate::html::Namespace::Svg{return Err("HTML serialization requires known HTML or supported SVG namespace provenance.".into());}
         if !html{self.validate_svg_node(node)?;}
-        let mut out = Markup::new();
         if !include_element && html && tag(self.doc, node) == "template" {
-            self.template_html_into(node_handle(node), &mut out)?;
-            return Ok(out);
+            return self.template_html_into(node_handle(node), out);
         }
-        if !include_element && html && serializes_as_void(tag(self.doc, node)) { return Ok(out); }
+        if !include_element && html && serializes_as_void(tag(self.doc, node)) { return Ok(()); }
+        enum Visit {
+            Node(usize, bool, bool),
+            Children { node: usize, next: usize, raw: bool },
+        }
         let mut stack = Vec::new();
+        stack.try_reserve(1).map_err(|_| "Cannot reserve HTML traversal.")?;
         if include_element {
-            stack.try_reserve(1).map_err(|_| "Cannot reserve HTML traversal.")?;
-            stack.push((node, false, false));
+            stack.push(Visit::Node(node, false, false));
         } else {
-            let children = &self.doc.nodes[node].children;
-            self.state.work(children.len())?;
-            stack.try_reserve(children.len()).map_err(|_| "Cannot reserve HTML traversal.")?;
             let raw = html && raw_text(tag(self.doc, node), self.doc.scripting_enabled);
-            stack.extend(children.iter().rev().map(|&child| (child, false, raw)));
+            stack.push(Visit::Children { node, next: 0, raw });
         }
-        while let Some((node, end, raw)) = stack.pop() {
+        while let Some(visit) = stack.pop() {
             self.state.work(1)?;
+            let (node, end, raw) = match visit {
+                Visit::Node(node, end, raw) => (node, end, raw),
+                Visit::Children { node, next, raw } => {
+                    if let Some(&child) = self.doc.nodes[node].children.get(next) {
+                        stack.try_reserve(2).map_err(|_| "Cannot reserve HTML traversal.")?;
+                        stack.push(Visit::Children { node, next: next + 1, raw });
+                        stack.push(Visit::Node(child, false, raw));
+                    }
+                    continue;
+                }
+            };
             if self.doc.nodes[node].namespace==crate::html::Namespace::Svg{self.validate_svg_node(node)?;}
             let item = &self.doc.nodes[node];
             match &item.kind {
                 NodeKind::DocumentType(data)=>{out.wrapped(self.state, "<!DOCTYPE ", &data.name, ">")?;},
                 NodeKind::DocumentFragment => {
-                    self.state.work(item.children.len())?;
-                    stack.try_reserve(item.children.len()).map_err(|_| "Cannot reserve HTML traversal.")?;
-                    stack.extend(item.children.iter().rev().map(|&child| (child, false, raw)));
+                    stack.push(Visit::Children { node, next: 0, raw });
                 }
                 NodeKind::Text(text) | NodeKind::Cdata(text) => out.escaped(self.state, text.view(), false, raw)?,
                 NodeKind::Comment(data) => {
@@ -66,23 +95,25 @@ impl Bridge<'_> {
                     if end { out.close_tag(self.state, local)?; continue; }
                     out.open_tag(self.state, local, attrs)?;
                     if item.namespace==crate::html::Namespace::Html && tag=="template" {
+                        if matches!(out, Markup::Request(_)) {
+                            return Err(REQUEST_TEMPLATE_UNAVAILABLE.into());
+                        }
                         // Contents belong to the appropriate inert owner, not
                         // the loaded source's hidden children. Share total output.
-                        self.template_html_into(node_handle(node), &mut out)?;
+                        self.template_html_into(node_handle(node), out)?;
                         out.close_tag(self.state, crate::dom_string::DomStringRef::Scalar("template"))?;
                         continue;
                     }
                     if item.namespace!=crate::html::Namespace::Html || !serializes_as_void(tag) {
-                        self.state.work(item.children.len())?;
-                        stack.try_reserve(item.children.len() + 1).map_err(|_| "Cannot reserve HTML traversal.")?;
-                        stack.push((node, true, false));
+                        stack.try_reserve(2).map_err(|_| "Cannot reserve HTML traversal.")?;
+                        stack.push(Visit::Node(node, true, false));
                         let raw = item.namespace==crate::html::Namespace::Html && raw_text(tag, self.doc.scripting_enabled);
-                        stack.extend(item.children.iter().rev().map(|&child| (child, false, raw)));
+                        stack.push(Visit::Children { node, next: 0, raw });
                     }
                 }
             }
         }
-        Ok(out)
+        Ok(())
     }
 
     pub(super) fn set_inner_html(&mut self,node:usize,source:&str)->Result<(),String>{

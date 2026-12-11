@@ -265,55 +265,6 @@ impl Runtime {
             }
         })
     }
-    fn request_document_bytes(&mut self, markup: Value) -> Result<Vec<u8>, Fault> {
-        use super::fetch_body::body_storage;
-        const CHECK_INTERVAL: usize = 2048;
-
-        let units = match markup {
-            Value::String(text) => {
-                self.work(text.len())?;
-                self.fetch_body_room(body_storage(text.capacity())?)?;
-                self.check_execution_time()?;
-                return Ok(text.into_bytes());
-            }
-            Value::StringUnits(units) => units,
-            _ => return Err(Fault::new("Document serialization did not produce markup.")),
-        };
-        let unit_storage = units.capacity().checked_mul(size_of::<u16>())
-            .ok_or_else(|| Fault::new("Document request markup storage overflow."))?;
-        let room = |runtime: &Self, bytes| {
-            let total = unit_storage.checked_add(body_storage(bytes)?)
-                .ok_or_else(|| Fault::new("Document request storage overflow."))?;
-            runtime.fetch_body_room(total)
-        };
-        self.work(units.len().saturating_mul(2))?;
-        let scalars = || char::decode_utf16(units.iter().copied())
-            .map(|unit| unit.unwrap_or(char::REPLACEMENT_CHARACTER));
-        let mut length = 0usize;
-        for (index, scalar) in scalars().enumerate() {
-            if index % CHECK_INTERVAL == 0 {
-                self.check_execution_time()?;
-            }
-            length = length.checked_add(scalar.len_utf8())
-                .ok_or_else(|| Fault::new("Document request byte length overflow."))?;
-        }
-        room(self, length)?;
-        self.work(length)?;
-        self.check_execution_time()?;
-        let mut bytes = Vec::new();
-        bytes.try_reserve_exact(length)
-            .map_err(|_| Fault::new("Cannot reserve Document request bytes."))?;
-        room(self, bytes.capacity())?;
-        for (index, scalar) in scalars().enumerate() {
-            if index % CHECK_INTERVAL == 0 {
-                self.check_execution_time()?;
-            }
-            bytes.extend_from_slice(scalar.encode_utf8(&mut [0; 4]).as_bytes());
-        }
-        self.check_execution_time()?;
-        Ok(bytes)
-    }
-
     fn request_string(
         &mut self,
         value: Value,
@@ -497,11 +448,14 @@ impl Runtime {
                 None
             } else if let Some(document) = document_body {
                 self.check_execution_time()?;
-                let markup = match host.request_document_markup(document) {
+                let overhead = super::fetch_body::body_storage(0)?;
+                self.fetch_body_room(overhead)?;
+                let room = self.limits.heap.retained_values - self.value_bytes - overhead;
+                let bytes = match host.request_document_body(document, room) {
                     Ok(markup) => markup,
                     Err(error) => return Err(self.request_fault(error)?),
                 };
-                let bytes = self.request_document_bytes(markup)?;
+                self.check_execution_time()?;
                 Some(SendBody {
                     bytes,
                     content_type: Some(std::borrow::Cow::Borrowed("text/html;charset=UTF-8")),

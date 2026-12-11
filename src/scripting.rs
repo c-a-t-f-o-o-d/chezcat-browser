@@ -4463,8 +4463,8 @@ impl Host for Bridge<'_> {
     fn request_needs_body(&mut self, object: u32) -> Result<bool, crate::javascript::xhr_interface::Error> {
         self.xhr_needs_body(object)
     }
-    fn request_document_markup(&mut self, document: u32) -> Result<Value, crate::javascript::xhr_interface::Error> {
-        self.xhr_document_markup(document)
+    fn request_document_body(&mut self, document: u32, room: usize) -> Result<Vec<u8>, crate::javascript::xhr_interface::Error> {
+        self.xhr_document_body(document, room)
     }
     fn prepare_request_call(&mut self,object:u32,method:&str,args:&[Value],body:Option<crate::javascript::xhr_interface::SendBody>)->Result<crate::javascript::xhr_interface::Call,crate::javascript::xhr_interface::Error>{self.xhr_call(object,method,args,body)}
     fn request_response_data(&self,object:u32)->Option<crate::javascript::xhr_interface::ResponseData<'_>>{self.xhr_response_data(object)}
