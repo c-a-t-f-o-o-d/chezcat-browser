@@ -33,6 +33,7 @@ pub(crate) struct FetchStart {
     pub redirect: http::ScriptRedirect,
     pub origin_header: http::ScriptOriginHeader,
     pub target_scope: TargetScope,
+    pub referrer: Option<http::script_referrer::Spec>,
 }
 
 pub(crate) struct Request {
@@ -46,6 +47,7 @@ pub(crate) struct Request {
     pub origin_header: http::ScriptOriginHeader,
     pub target_scope: TargetScope,
     pub policy: crate::csp::PolicySet,
+    referrer: Option<http::script_referrer::Spec>,
     pub cancel: Arc<AtomicBool>,
     pub timeout: http::ScriptTimeout,
     pub response_limit: usize,
@@ -95,6 +97,7 @@ impl Request {
             origin_header: http::ScriptOriginHeader::Owner,
             target_scope: TargetScope::Cors,
             policy,
+            referrer: None,
             cancel: Arc::new(AtomicBool::new(false)),
             timeout: http::ScriptTimeout::new(timeout_ms),
             response_limit,
@@ -103,6 +106,18 @@ impl Request {
             _storage: storage,
         }))
     }
+    pub(crate) fn set_referrer(
+        &mut self,
+        referrer: Option<http::script_referrer::Spec>,
+        limit: usize,
+    ) -> Result<(), String> {
+        let previous = self.referrer.as_ref().map_or(0, http::script_referrer::Spec::owned_bytes);
+        let next = referrer.as_ref().map_or(0, http::script_referrer::Spec::owned_bytes);
+        self._storage.replace(previous, next, limit)?;
+        self.referrer = referrer;
+        Ok(())
+    }
+
     pub(crate) fn abort(&self) {
         self.cancel.store(true, Ordering::Release);
     }
@@ -541,6 +556,7 @@ impl Worker {
                         request.target_scope == TargetScope::NoCors,
                         request.redirect,
                         request.origin_header,
+                        request.referrer.as_ref(),
                         Some(&mut observe),
                         request.observe_upload.then_some(&mut body_sent as &mut dyn FnMut()),
                     )

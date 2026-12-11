@@ -8880,7 +8880,7 @@ impl Host for Bridge<'_> {
                 "readyState" => Ok(Value::String(self.state.ready.into())),
                 "hidden" | "visibilityState" => Ok(self.document_visibility_value(object, property == "hidden")),
                 "defaultView" => Ok(Value::Host(WINDOW)),
-                // This browser does not send Referer or populate a document
+                // Document navigation does not yet populate an incoming
                 // referrer. Expose the actual empty value of that policy.
                 "referrer" => Ok(Value::String(String::new())),
                 // Report the actual native document mode. Full quirks layout

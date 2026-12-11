@@ -47,6 +47,8 @@ pub(crate) use stylesheet::{check_request as check_stylesheet_request, Styleshee
 
 #[path = "http_script_request.rs"]
 pub(crate) mod script_request;
+#[path = "http_script_referrer.rs"]
+pub(crate) mod script_referrer;
 pub(crate) use script_request::{
     OPAQUE_STATUS, ScriptCredentials, ScriptMethod, ScriptOriginHeader, ScriptRedirect,
     ScriptRequest,
@@ -61,6 +63,7 @@ enum ResourceFetch<'origin, 'state, 'upload> {
         force_preflight: bool,
         no_cors: bool,
         redirect: ScriptRedirect,
+        referrer: Option<script_referrer::Hops<'origin>>,
         response: Option<&'state mut dyn FnMut(script_request::ResponseUpdate<'_>)>,
         body_sent: Option<&'upload mut dyn FnMut()>,
     },
@@ -349,19 +352,19 @@ fn fetch_in_pool(
     );
     let script_no_cors = matches!(&resource, Some(ResourceFetch::Script { no_cors: true, .. }));
     let (mut cors, mut stylesheet, resource_document, mut script_response, script_preflight,
-        mut body_sent, redirect) = match resource {
+        mut body_sent, redirect, mut referrer) = match resource {
         Some(ResourceFetch::Cors(config)) => (
-            Some(media_cors::State::new(config)?), None, Some(config.origin), None, None, None, ScriptRedirect::Follow,
+            Some(media_cors::State::new(config)?), None, Some(config.origin), None, None, None, ScriptRedirect::Follow, None,
         ),
         Some(ResourceFetch::Stylesheet(state)) => {
             let origin = state.origin();
-            (None, Some(state), Some(origin), None, None, None, ScriptRedirect::Follow)
+            (None, Some(state), Some(origin), None, None, None, ScriptRedirect::Follow, None)
         }
-        Some(ResourceFetch::Script { config, force_preflight, no_cors, response, body_sent, redirect }) => (
+        Some(ResourceFetch::Script { config, force_preflight, no_cors, response, body_sent, redirect, referrer }) => (
             Some(media_cors::State::new(config)?), None, Some(config.origin), response,
-            (!no_cors).then_some(force_preflight), body_sent, redirect,
+            (!no_cors).then_some(force_preflight), body_sent, redirect, referrer,
         ),
-        None => (None, None, same_origin.or(classic_origin), None, None, None, ScriptRedirect::Follow),
+        None => (None, None, same_origin.or(classic_origin), None, None, None, ScriptRedirect::Follow, None),
     };
     // Once a classic-script redirect leaves its document origin, credentials
     // remain omitted for the rest of the chain, even when it returns.
@@ -440,6 +443,9 @@ fn fetch_in_pool(
                 return Err("Cross-origin script navigation or redirect was blocked.".into());
             }
             let mut request = request(&current, &outgoing, mode)?;
+            if let Some(referrer) = &mut referrer {
+                referrer.append(&current, &mut request)?;
+            }
             let cors_origin = cors.as_ref().and_then(media_cors::State::request_origin);
             let opaque = script_no_cors && cors_origin.is_some();
             let corp_origin = resource_document.filter(|_| opaque);
@@ -628,6 +634,9 @@ fn fetch_in_pool(
                     let (next, next_fragment) = current.resolve(location)?;
                     let was_post = outgoing.is_post();
                     outgoing.redirect(message.status, &current, &next)?;
+                    if let Some(referrer) = &mut referrer {
+                        referrer.redirect(&message.headers);
+                    }
                     if next_fragment.is_some() {
                         fragment = next_fragment;
                     }
