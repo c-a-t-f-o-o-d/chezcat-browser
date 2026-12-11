@@ -576,8 +576,8 @@ impl Runtime {
             return self.writable_rejected(stream);
         }
         let request = self.queue_writable_chunk(stream, chunk, size)?;
-        self.advance_writable_sink(stream, host)?;
-        Ok(Value::Object(request))
+        let outcome = self.advance_writable_sink(stream, host);
+        self.writable_operation_result(stream, request, outcome)
     }
 
     fn writable_close(&mut self, stream: usize, host: &mut dyn Host) -> Result<Value, Fault> {
@@ -587,13 +587,15 @@ impl Runtime {
         }
         let request = self.new_stream_reader_promise(false)?;
         self.sink_mut(stream).close = Some(request);
-        if let Some(writer) = self.sink_writer(stream) {
-            if self.sink(stream).state == State::Writable {
-                self.promise_settle(writer.ready, Value::Undefined, false)?;
+        let outcome = (|| {
+            if let Some(writer) = self.sink_writer(stream) {
+                if self.sink(stream).state == State::Writable {
+                    self.promise_settle(writer.ready, Value::Undefined, false)?;
+                }
             }
-        }
-        self.advance_writable_sink(stream, host)?;
-        Ok(Value::Object(request))
+            self.advance_writable_sink(stream, host)
+        })();
+        self.writable_operation_result(stream, request, outcome)
     }
 
     fn writable_abort(&mut self, stream: usize, value: &Value, host: &mut dyn Host) -> Result<Value, Fault> {
@@ -624,8 +626,24 @@ impl Runtime {
             runtime.sink_mut(stream).abort = Some(Abort { request, reason, already_erroring });
             Ok(request)
         })?;
-        if !already_erroring {
-            self.start_writable_error(stream, failure, host)?;
+        // The signal listeners have returned before the request exists. A
+        // sink abort algorithm runs only after the stream becomes Errored,
+        // when reentrant abort resolves without returning this request.
+        let outcome = if already_erroring {
+            Ok(())
+        } else {
+            self.start_writable_error(stream, failure, false, host)
+        };
+        self.writable_operation_result(stream, request, outcome)
+    }
+
+    fn writable_operation_result(
+        &mut self, stream: usize, request: usize, outcome: Result<(), Fault>,
+    ) -> Result<Value, Fault> {
+        if let Err(fault) = outcome {
+            self.retire_writable_sink_except(stream, Some(request));
+            self.reclaim_unexposed_stream_promise(request);
+            return Err(fault);
         }
         Ok(Value::Object(request))
     }
@@ -690,8 +708,7 @@ impl Runtime {
                         reason: self.copy_value(value)?,
                         visibility: self.stream_rejection_source(),
                     };
-                    self.clear_writable_algorithms(stream);
-                    self.start_writable_error(stream, failure, host)?;
+                    self.start_writable_error(stream, failure, true, host)?;
                 }
                 Ok(Value::Undefined)
             }
@@ -712,7 +729,7 @@ impl Runtime {
     }
 
     fn start_writable_error(
-        &mut self, stream: usize, failure: Failure, host: &mut dyn Host,
+        &mut self, stream: usize, failure: Failure, clear_algorithms: bool, host: &mut dyn Host,
     ) -> Result<(), Fault> {
         if self.sink(stream).state != State::Writable {
             return Ok(());
@@ -743,6 +760,9 @@ impl Runtime {
         let sink = self.sink_mut(stream);
         sink.state = State::Erroring;
         sink.failure = Some(failure.clone());
+        if clear_algorithms {
+            self.clear_writable_algorithms(stream);
+        }
         if let Some((writer, ready)) = replacement {
             self.writer_mut(writer).ready = ready;
         } else if let Some(writer) = writer {
@@ -752,11 +772,11 @@ impl Runtime {
     }
 
     fn writable_exception(&mut self, stream: usize, fault: Fault, host: &mut dyn Host) -> Result<(), Fault> {
+        let visibility = fault.classic_visibility.unwrap_or_else(|| self.stream_rejection_source());
         self.with_promise_exception(fault, |runtime, reason| {
             if runtime.sink(stream).state == State::Writable {
-                runtime.clear_writable_algorithms(stream);
-                let failure = Failure { reason, visibility: runtime.stream_rejection_source() };
-                runtime.start_writable_error(stream, failure, host)?;
+                let failure = Failure { reason, visibility };
+                runtime.start_writable_error(stream, failure, true, host)?;
             }
             Ok(())
         })
@@ -885,9 +905,8 @@ impl Runtime {
         self.value_bytes -= bytes;
         if let Some(failure) = failure {
             if self.sink(stream).state == State::Writable {
-                self.clear_writable_algorithms(stream);
                 self.sink_mut(stream).in_flight = None;
-                return self.start_writable_error(stream, failure, host);
+                return self.start_writable_error(stream, failure, true, host);
             }
         } else {
             let sink = self.sink(stream);
@@ -919,7 +938,7 @@ impl Runtime {
         if let Some(failure) = failure {
             self.sink_mut(stream).in_flight = None;
             if self.sink(stream).state == State::Writable {
-                return self.start_writable_error(stream, failure, host);
+                return self.start_writable_error(stream, failure, false, host);
             }
             return self.advance_writable_sink(stream, host);
         }
@@ -929,9 +948,9 @@ impl Runtime {
         let sink = self.sink_mut(stream);
         sink.state = State::Closed;
         sink.in_flight = None;
-        if let Some(failure) = sink.failure.take() {
-            self.value_bytes -= failure.reason.bytes();
-        }
+        let queue_capacity = std::mem::take(&mut sink.queue).capacity() * size_of::<Write>();
+        let failure_bytes = sink.failure.take().map_or(0, |failure| failure.reason.bytes());
+        self.value_bytes -= queue_capacity + failure_bytes;
         Ok(())
     }
 
@@ -948,8 +967,7 @@ impl Runtime {
             sink.started = true;
             if let Some(failure) = failure {
                 if self.sink(stream).state == State::Writable {
-                    self.clear_writable_algorithms(stream);
-                    return self.start_writable_error(stream, failure, host);
+                    return self.start_writable_error(stream, failure, true, host);
                 }
             }
             return self.advance_writable_sink(stream, host);
@@ -974,6 +992,10 @@ impl Runtime {
     }
 
     pub(super) fn retire_writable_sink(&mut self, stream: usize) {
+        self.retire_writable_sink_except(stream, None);
+    }
+
+    fn retire_writable_sink_except(&mut self, stream: usize, unexposed: Option<usize>) {
         let Some(Handle::Sink(sink)) = self.writable_handle(stream) else { return };
         let writer = self.sink_writer(stream);
         let terminal_pending = sink.state == State::Errored
@@ -999,13 +1021,17 @@ impl Runtime {
         });
         self.value_bytes -= bytes;
         for write in writes {
-            self.retire_abandoned_stream_promise(write.request);
+            if Some(write.request) != unexposed {
+                self.retire_abandoned_stream_promise(write.request);
+            }
         }
         if let Some(abort) = abort {
             self.value_bytes -= abort.reason.bytes();
-            self.retire_abandoned_stream_promise(abort.request);
+            if Some(abort.request) != unexposed {
+                self.retire_abandoned_stream_promise(abort.request);
+            }
         }
-        if let Some(close) = close {
+        if let Some(close) = close.filter(|request| Some(*request) != unexposed) {
             self.retire_abandoned_stream_promise(close);
         }
         if let Some(writer) = writer {
@@ -1129,6 +1155,79 @@ mod tests {
             next.write(t);
         "#);
         run(&mut runtime, "if(chunks.length!==1||chunks[0]!==t)throw 'replacement lost stream';");
+    }
+
+    #[test]
+    fn writable_stream_preserves_muted_strategy_fault_through_reportable_write() {
+        let mut runtime = Runtime::for_test();
+        runtime.begin_job();
+        runtime.execute_owned_classic(r#"
+            var secret={value:'private'};
+            var stream=new WritableStream({}, {size(){throw secret;}}), writer=stream.getWriter();
+        "#, ClassicErrorVisibility::Muted, None, &mut NoHost).unwrap();
+        assert!(runtime.microtask_checkpoint(&mut NoHost).unwrap().is_empty());
+        runtime.active_classic_source = Some(ClassicErrorVisibility::Report);
+        runtime.begin_job();
+        runtime.execute_owned_classic(r#"
+            var seen;
+            writer.write(1).catch(function(reason){seen=reason;});
+            writer.write(2);
+        "#, ClassicErrorVisibility::Report, None, &mut NoHost).unwrap();
+        assert!(runtime.microtask_checkpoint(&mut NoHost).unwrap().is_empty());
+        let Value::Object(stream) = runtime.binding_value(runtime.global_environment, "stream").unwrap()
+        else { unreachable!() };
+        assert!(matches!(runtime.sink(stream).failure.as_ref().unwrap().visibility, ClassicErrorVisibility::Muted));
+        run(&mut runtime, "if(seen!==secret)throw 'lost explicit reason';");
+    }
+
+    #[test]
+    fn writable_stream_preserves_sink_when_error_admission_refuses() {
+        let mut runtime = Runtime::for_capacity_test();
+        run(&mut runtime, r#"
+            var calls=0;
+            var stream=new WritableStream({write(){calls++;}}), writer=stream.getWriter();
+        "#);
+        let Value::Object(stream) = runtime.binding_value(runtime.global_environment, "stream").unwrap()
+        else { unreachable!() };
+        runtime.copy_bytes = 0;
+        let failure = Failure { reason: Value::String("large".into()), visibility: ClassicErrorVisibility::Report };
+        assert!(runtime.start_writable_error(stream, failure, true, &mut NoHost).is_err());
+        runtime.cancel_microtasks();
+        assert!(runtime.sink(stream).state == State::Writable);
+        run(&mut runtime, "writer.write(1);");
+        run(&mut runtime, "if(calls!==1)throw 'lost sink callback';");
+    }
+
+    #[test]
+    fn writable_stream_reclaims_unpublished_requests_after_late_refusal() {
+        let mut runtime = Runtime::for_capacity_test();
+        run(&mut runtime, r#"
+            var marker;
+            var written=new WritableStream({write(){marker={saved:1};}}, {highWaterMark:2});
+            var writer=written.getWriter(), closed=new WritableStream();
+        "#);
+        let Value::Object(written) = runtime.binding_value(runtime.global_environment, "written").unwrap()
+        else { unreachable!() };
+        let Value::Object(closed) = runtime.binding_value(runtime.global_environment, "closed").unwrap()
+        else { unreachable!() };
+        let writer = runtime.sink(written).writer.unwrap();
+        let limits = runtime.limits.heap.objects;
+        let first = runtime.objects.len();
+        runtime.limits.heap.objects = first + 2;
+        assert!(runtime.writable_write(writer, written, &Value::Number(1.0), &mut NoHost).is_err());
+        assert!(runtime.sink(written).queue.is_empty());
+        assert!(runtime.sink(written).state == State::Errored);
+        assert_eq!(runtime.objects.len(), first + 2);
+        assert!(runtime.objects[first].promise.is_none());
+        assert!(matches!(runtime.binding_value(runtime.global_environment, "marker").unwrap(), Value::Object(id) if id == first + 1));
+        let before = (runtime.objects.len(), runtime.properties, runtime.value_bytes);
+        runtime.limits.heap.objects = before.0 + 1;
+        assert!(runtime.writable_close(closed, &mut NoHost).is_err());
+        assert!(runtime.sink(closed).close.is_none());
+        assert!(runtime.sink(closed).state == State::Errored);
+        assert_eq!((runtime.objects.len(), runtime.properties, runtime.value_bytes), before);
+        runtime.limits.heap.objects = limits;
+        run(&mut runtime, "if(marker.saved!==1)throw 'lost reentrant allocation';");
     }
 
     #[test]

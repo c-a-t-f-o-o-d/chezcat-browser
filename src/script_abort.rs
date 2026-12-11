@@ -104,6 +104,9 @@ impl Bridge<'_> {
 
     pub(super) fn create_writable_abort_pair(&mut self, owner: u32) -> Result<(u32, u32), String> {
         self.window_relationship_access(owner)?;
+        if owner != WINDOW {
+            self.contains_child_document(owner)?;
+        }
         let controller = self.create_abort_record(owner, true, Value::Undefined)?;
         Ok((controller, controller - CONTROLLER_BASE + SIGNAL_BASE))
     }
@@ -356,6 +359,30 @@ document.title='writable signal verified';
 "#);
         assert_eq!(outcome.errors, 0, "{}", page.report());
         assert_eq!(doc.title, "writable signal verified");
+    }
+
+    #[test]
+    fn writable_stream_refuses_new_native_signal_for_detached_child_window() {
+        let mut doc = crate::html::parse("<!doctype html><html><head><title>Cancellation fixture</title></head><body></body></html>");
+        doc.scripting_enabled = true;
+        let mut forms = Forms::new(&doc);
+        let mut page = Page::for_test();
+        let active = page.console_eval(&mut doc, &mut forms, r#"
+var child=document.createElement('iframe');
+document.body.appendChild(child);
+var childWindow=child.contentWindow, ChildStream=childWindow.WritableStream;
+var childSignal;
+new ChildStream({start(c){childSignal=c.signal;}});
+if(!(childSignal instanceof childWindow.AbortSignal))throw 'missing child signal';
+document.body.removeChild(child);
+if(child.contentWindow!==null)throw 'iframe remains connected';
+"#);
+        assert_eq!(active.errors, 0, "{}", page.report());
+        let detached = page.console_eval(&mut doc, &mut forms,
+            "new ChildStream({start(){document.title='stale signal allocated';}});");
+        assert_eq!(doc.title, "Cancellation fixture");
+        assert_eq!(page.state.abort_signals.len(), 1, "{}", page.report());
+        assert_eq!(detached.errors, 1, "{}", page.report());
     }
 
     #[test]

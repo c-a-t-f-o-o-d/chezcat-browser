@@ -599,6 +599,16 @@ impl Runtime {
         self.promises.count -= 1;
     }
 
+    pub(super) fn reclaim_unexposed_stream_promise(&mut self, promise: usize) {
+        self.discard_unexposed_stream_promise(promise);
+        if promise + 1 == self.objects.len() {
+            self.objects.pop();
+        } else {
+            self.objects[promise].promise = None;
+        }
+        self.value_bytes -= std::mem::size_of::<Data>();
+    }
+
     pub(super) fn mark_stream_closed_handled(&mut self, promise: usize) {
         self.objects[promise].promise.as_mut().unwrap().handled = true;
     }
