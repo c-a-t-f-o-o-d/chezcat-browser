@@ -1130,6 +1130,9 @@ pub trait Host {
     fn request_needs_body(&mut self, _object: u32) -> Result<bool, xhr_interface::Error> {
         Err(xhr_interface::Error::Exception("NotSupportedError", "Script requests are unavailable.".into()))
     }
+    fn request_document_markup(&mut self, _document: u32) -> Result<Value, xhr_interface::Error> {
+        Err(xhr_interface::Error::Exception("NotSupportedError", "Document request bodies are unavailable.".into()))
+    }
     fn prepare_request_call(&mut self,_object:u32,_method:&str,_args:&[Value],_body:Option<xhr_interface::SendBody>)->Result<xhr_interface::Call,xhr_interface::Error>{Err(xhr_interface::Error::Exception("NotSupportedError","Script requests are unavailable.".into()))}
     fn request_response_data(&self,_object:u32)->Option<xhr_interface::ResponseData<'_>>{None}
     fn request_blob_media_type(&mut self, _object: u32, _storage_room: usize) -> Result<String, String> {

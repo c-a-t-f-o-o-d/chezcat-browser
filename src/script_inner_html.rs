@@ -18,20 +18,32 @@ pub(super) fn serializes_as_void(name: &str) -> bool {
 impl Bridge<'_> {
     // https://html.spec.whatwg.org/multipage/dynamic-markup-insertion.html#dom-element-outerhtml
     pub(super) fn serialize_html(&mut self, node: usize, include_element: bool) -> Result<Value, String> {
-        let html=self.doc.nodes[node].namespace==crate::html::Namespace::Html;
+        self.serialize_html_markup(node, include_element)?.finish(self.state)
+    }
+
+    pub(super) fn serialize_html_markup(&mut self, node: usize, include_element: bool) -> Result<Markup, String> {
+        // The synthetic Document root has no element namespace.
+        let html = self.doc.nodes[node].namespace == crate::html::Namespace::Html
+            || node == 0 && !include_element && self.doc.kind == crate::html::DocumentKind::Html;
         if !html&&self.doc.nodes[node].namespace!=crate::html::Namespace::Svg{return Err("HTML serialization requires known HTML or supported SVG namespace provenance.".into());}
         if !html{self.validate_svg_node(node)?;}
-        if html && tag(self.doc, node) == "template" && !include_element { return self.template_html(node_handle(node)); }
-        if !include_element && html && serializes_as_void(tag(self.doc, node)) { return Ok(Value::String(String::new())); }
-        let mut stack: Vec<_> = if include_element {
-            vec![(node, false, false)]
+        let mut out = Markup::new();
+        if !include_element && html && tag(self.doc, node) == "template" {
+            self.template_html_into(node_handle(node), &mut out)?;
+            return Ok(out);
+        }
+        if !include_element && html && serializes_as_void(tag(self.doc, node)) { return Ok(out); }
+        let mut stack = Vec::new();
+        if include_element {
+            stack.try_reserve(1).map_err(|_| "Cannot reserve HTML traversal.")?;
+            stack.push((node, false, false));
         } else {
             let children = &self.doc.nodes[node].children;
             self.state.work(children.len())?;
+            stack.try_reserve(children.len()).map_err(|_| "Cannot reserve HTML traversal.")?;
             let raw = html && raw_text(tag(self.doc, node), self.doc.scripting_enabled);
-            children.iter().rev().map(|&child| (child, false, raw)).collect()
-        };
-        let mut out = Markup::new();
+            stack.extend(children.iter().rev().map(|&child| (child, false, raw)));
+        }
         while let Some((node, end, raw)) = stack.pop() {
             self.state.work(1)?;
             if self.doc.nodes[node].namespace==crate::html::Namespace::Svg{self.validate_svg_node(node)?;}
@@ -40,6 +52,7 @@ impl Bridge<'_> {
                 NodeKind::DocumentType(data)=>{out.wrapped(self.state, "<!DOCTYPE ", &data.name, ">")?;},
                 NodeKind::DocumentFragment => {
                     self.state.work(item.children.len())?;
+                    stack.try_reserve(item.children.len()).map_err(|_| "Cannot reserve HTML traversal.")?;
                     stack.extend(item.children.iter().rev().map(|&child| (child, false, raw)));
                 }
                 NodeKind::Text(text) | NodeKind::Cdata(text) => out.escaped(self.state, text.view(), false, raw)?,
@@ -61,6 +74,7 @@ impl Bridge<'_> {
                     }
                     if item.namespace!=crate::html::Namespace::Html || !serializes_as_void(tag) {
                         self.state.work(item.children.len())?;
+                        stack.try_reserve(item.children.len() + 1).map_err(|_| "Cannot reserve HTML traversal.")?;
                         stack.push((node, true, false));
                         let raw = item.namespace==crate::html::Namespace::Html && raw_text(tag, self.doc.scripting_enabled);
                         stack.extend(item.children.iter().rev().map(|&child| (child, false, raw)));
@@ -68,7 +82,7 @@ impl Bridge<'_> {
                 }
             }
         }
-        out.finish(self.state)
+        Ok(out)
     }
 
     pub(super) fn set_inner_html(&mut self,node:usize,source:&str)->Result<(),String>{

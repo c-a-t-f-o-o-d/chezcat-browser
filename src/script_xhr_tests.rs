@@ -111,6 +111,81 @@ r.onloadstart=null;var got=false;r.addEventListener('loadstart',function(e){if(e
     assert!(page.state.synthetic_dispatches.is_empty());
 }
 #[test]
+fn xhr_html_document_request_serializes_native_markup_and_rewrites_charset() {
+    let (_, _, page) = fixture(
+        r#"
+var p=document.getElementById('out');p.setAttribute('data-x','"&<>');
+p.textContent='a&<>é\ud800z';
+Object.defineProperty(document,'toString',{value:function(){throw 'author coercion';}});
+var a=new XMLHttpRequest();a.open('POST','/first');a.send(document);
+p.textContent='changed';
+var b=new XMLHttpRequest();b.open('POST','/second');
+b.setRequestHeader('Content-Type','text/example;charset=iso-8859-1;tag=kept');b.send(document);
+"#,
+    );
+    let mut requests = page.state.xhr.pending.iter();
+    let first = &requests.next().unwrap().outgoing;
+    let second = &requests.next().unwrap().outgoing;
+    assert!(requests.next().is_none());
+    assert_eq!(
+        first.body,
+        "<html><head></head><body><p id=\"out\" data-x=\"&quot;&amp;&lt;&gt;\">a&amp;&lt;&gt;é\u{fffd}z</p></body></html>".as_bytes()
+    );
+    assert_eq!(
+        second.body,
+        b"<html><head></head><body><p id=\"out\" data-x=\"&quot;&amp;&lt;&gt;\">changed</p></body></html>"
+    );
+    let first_type = first.headers.iter().find(|(key, _)| key.eq_ignore_ascii_case("content-type")).unwrap();
+    let second_type = second.headers.iter().find(|(key, _)| key.eq_ignore_ascii_case("content-type")).unwrap();
+    assert_eq!(first_type.1, "text/html;charset=UTF-8");
+    assert_eq!(second_type.1, "text/example;charset=UTF-8;tag=kept");
+}
+
+#[test]
+fn xhr_html_document_request_admits_state_before_serialization_and_recovers() {
+    let (_, _, page) = fixture(
+        r#"
+var xml=new Document(),r=new XMLHttpRequest(),starts=0;
+try{r.send(xml);throw 'unexpected send';}catch(e){if(e.name!=='InvalidStateError')throw e;}
+r.open('POST','/retry');r.onloadstart=function(){starts++;};
+try{r.send(xml);throw 'unexpected XML';}catch(e){if(e.name!=='NotSupportedError')throw e;}
+if(r.readyState!==1||starts!==0)throw 'refusal changed native state';
+r.send(document);if(starts!==1)throw 'opened request did not recover';
+for(var method of ['GET','HEAD']){
+  var skip=new XMLHttpRequest();skip.open(method,'/skip');skip.send(xml);
+}
+"#,
+    );
+    let pending = &page.state.xhr.pending;
+    assert_eq!(pending.len(), 3);
+    assert!(!pending[0].outgoing.body.is_empty());
+    for request in pending.iter().skip(1) {
+        assert!(request.outgoing.body.is_empty());
+        assert!(!request.outgoing.headers.iter().any(|(key, _)| key.eq_ignore_ascii_case("content-type")));
+    }
+}
+
+#[test]
+fn xhr_html_document_request_size_refusal_leaves_the_request_open() {
+    let (mut doc, mut forms, mut page) = fixture(
+        "var r=new XMLHttpRequest();r.open('POST','/retry');",
+    );
+    let limit = page.state.limits.host.string_bytes;
+    page.begin_job();
+    page.state.limits.host.string_bytes = 20;
+    let error = page.runtime.execute("r.send(document);", &mut Bridge {
+        doc: &mut doc, forms: &mut forms, state: &mut page.state,
+    }).unwrap_err();
+    assert!(error.contains("HTML serialization exceeds"), "{error}");
+    assert!(page.state.xhr.pending.is_empty());
+    assert_eq!(page.state.xhr.records[0].ready, 1);
+    assert!(!page.state.xhr.records[0].sent);
+    page.state.limits.host.string_bytes = limit;
+    run(&mut doc, &mut forms, &mut page, "r.send(document);");
+    assert_eq!(page.state.xhr.pending.len(), 1);
+}
+
+#[test]
 fn xhr_native_body_brands_snapshot_bytes_and_select_content_type() {
     let (_, _, page) = fixture(
         r#"

@@ -265,6 +265,55 @@ impl Runtime {
             }
         })
     }
+    fn request_document_bytes(&mut self, markup: Value) -> Result<Vec<u8>, Fault> {
+        use super::fetch_body::body_storage;
+        const CHECK_INTERVAL: usize = 2048;
+
+        let units = match markup {
+            Value::String(text) => {
+                self.work(text.len())?;
+                self.fetch_body_room(body_storage(text.capacity())?)?;
+                self.check_execution_time()?;
+                return Ok(text.into_bytes());
+            }
+            Value::StringUnits(units) => units,
+            _ => return Err(Fault::new("Document serialization did not produce markup.")),
+        };
+        let unit_storage = units.capacity().checked_mul(size_of::<u16>())
+            .ok_or_else(|| Fault::new("Document request markup storage overflow."))?;
+        let room = |runtime: &Self, bytes| {
+            let total = unit_storage.checked_add(body_storage(bytes)?)
+                .ok_or_else(|| Fault::new("Document request storage overflow."))?;
+            runtime.fetch_body_room(total)
+        };
+        self.work(units.len().saturating_mul(2))?;
+        let scalars = || char::decode_utf16(units.iter().copied())
+            .map(|unit| unit.unwrap_or(char::REPLACEMENT_CHARACTER));
+        let mut length = 0usize;
+        for (index, scalar) in scalars().enumerate() {
+            if index % CHECK_INTERVAL == 0 {
+                self.check_execution_time()?;
+            }
+            length = length.checked_add(scalar.len_utf8())
+                .ok_or_else(|| Fault::new("Document request byte length overflow."))?;
+        }
+        room(self, length)?;
+        self.work(length)?;
+        self.check_execution_time()?;
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(length)
+            .map_err(|_| Fault::new("Cannot reserve Document request bytes."))?;
+        room(self, bytes.capacity())?;
+        for (index, scalar) in scalars().enumerate() {
+            if index % CHECK_INTERVAL == 0 {
+                self.check_execution_time()?;
+            }
+            bytes.extend_from_slice(scalar.encode_utf8(&mut [0; 4]).as_bytes());
+        }
+        self.check_execution_time()?;
+        Ok(bytes)
+    }
+
     fn request_string(
         &mut self,
         value: Value,
@@ -397,22 +446,19 @@ impl Runtime {
         }
         let operation = operation(method).unwrap_or("");
         let mut native_body = None;
+        let mut document_body = None;
         if operation == "send" {
             if let Some(value) = converted.first().cloned() {
                 if let Value::Object(id) = value {
                     native_body = self.native_body_input(id)?;
                 }
                 if native_body.is_none() && !matches!(value, Value::Null | Value::Undefined) {
-                    if let Value::Host(handle) = value {
-                        if host.tree_walker_node_type(handle) == Some(9) {
-                            let error = Error::Exception(
-                                "NotSupportedError",
-                                "Document request serialization is not implemented.".into(),
-                            );
-                            return Err(self.request_fault(error)?);
+                    match value {
+                        Value::Host(handle) if host.tree_walker_node_type(handle) == Some(9) => {
+                            document_body = Some(handle);
                         }
+                        _ => converted[0] = self.request_string(value, false, host)?,
                     }
-                    converted[0] = self.request_string(value, false, host)?;
                 }
             }
         } else {
@@ -442,12 +488,26 @@ impl Runtime {
                 .unwrap_or_else(|| self.browser_global.map(|(window, _)| window)),
         );
         self.validate_native_access(object, host)?;
-        let body = if let Some(input) = native_body {
+        let body = if native_body.is_some() || document_body.is_some() {
             let needs_body = match host.request_needs_body(object) {
                 Ok(needs_body) => needs_body,
                 Err(error) => return Err(self.request_fault(error)?),
             };
-            if needs_body {
+            if !needs_body {
+                None
+            } else if let Some(document) = document_body {
+                self.check_execution_time()?;
+                let markup = match host.request_document_markup(document) {
+                    Ok(markup) => markup,
+                    Err(error) => return Err(self.request_fault(error)?),
+                };
+                let bytes = self.request_document_bytes(markup)?;
+                Some(SendBody {
+                    bytes,
+                    content_type: Some(std::borrow::Cow::Borrowed("text/html;charset=UTF-8")),
+                    force_utf8: true,
+                })
+            } else if let Some(input) = native_body {
                 let force_utf8 = matches!(input, super::fetch_body::Input::Params(_));
                 let (bytes, content_type) = self.snapshot_body_input(input, host)?;
                 Some(SendBody { bytes, content_type, force_utf8 })

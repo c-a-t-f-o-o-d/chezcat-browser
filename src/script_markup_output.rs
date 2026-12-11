@@ -3,6 +3,16 @@
 use super::*;
 use crate::dom_string::DomStringRef;
 
+const SERIALIZATION_BATCH: usize = 4096;
+
+fn poll(state: &State) -> Result<(), String> {
+    script_text_content::deadline(state)?;
+    if state.execution_interrupt.as_ref().is_some_and(|signal| signal.is_cancelled()) {
+        return Err("Script execution cancelled.".into());
+    }
+    Ok(())
+}
+
 pub(in crate::scripting) enum Markup {
     Scalar(String),
     Units(Vec<u16>),
@@ -23,6 +33,27 @@ impl Markup {
     }
 
     pub(in crate::scripting) fn append(&mut self, state: &mut State, value: DomStringRef<'_>) -> Result<(), String> {
+        match value {
+            DomStringRef::Scalar(text) => {
+                let mut start = 0;
+                while start < text.len() {
+                    poll(state)?;
+                    let end = text.floor_char_boundary((start + SERIALIZATION_BATCH).min(text.len()));
+                    self.append_part(state, DomStringRef::Scalar(&text[start..end]))?;
+                    start = end;
+                }
+            }
+            DomStringRef::Raw(units) => {
+                for part in units.chunks(SERIALIZATION_BATCH / size_of::<u16>()) {
+                    poll(state)?;
+                    self.append_part(state, DomStringRef::Raw(part))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn append_part(&mut self, state: &mut State, value: DomStringRef<'_>) -> Result<(), String> {
         if value.is_empty() { return Ok(()); }
         match (self, value) {
             (Self::Scalar(out), DomStringRef::Scalar(text)) => {
@@ -34,11 +65,25 @@ impl Markup {
             (output @ Self::Scalar(_), DomStringRef::Raw(raw)) => {
                 let Self::Scalar(prefix) = output else { unreachable!() };
                 state.work(prefix.len())?;
-                let count = prefix.encode_utf16().count().checked_add(raw.len()).ok_or("HTML serialization size overflow.")?;
+                let mut count = raw.len();
+                let mut offset = 0;
+                while offset < prefix.len() {
+                    poll(state)?;
+                    let end = prefix.floor_char_boundary((offset + SERIALIZATION_BATCH).min(prefix.len()));
+                    count = count.checked_add(prefix[offset..end].encode_utf16().count())
+                        .ok_or("HTML serialization size overflow.")?;
+                    offset = end;
+                }
                 Self::admit(state, 0, count.checked_mul(2).ok_or("HTML serialization size overflow.")?)?;
                 let mut units = Vec::new();
                 units.try_reserve_exact(count).map_err(|_| "Cannot reserve HTML serialization units.")?;
-                units.extend(prefix.encode_utf16());
+                let mut offset = 0;
+                while offset < prefix.len() {
+                    poll(state)?;
+                    let end = prefix.floor_char_boundary((offset + SERIALIZATION_BATCH).min(prefix.len()));
+                    units.extend(prefix[offset..end].encode_utf16());
+                    offset = end;
+                }
                 units.extend_from_slice(raw);
                 *output = Self::Units(units);
             }
@@ -67,7 +112,8 @@ impl Markup {
         let mut start = 0;
         match value {
             DomStringRef::Scalar(s) => {
-                for (index, ch) in s.char_indices() {
+                for (count, (index, ch)) in s.char_indices().enumerate() {
+                    if count % SERIALIZATION_BATCH == 0 { poll(state)?; }
                     if let Some(replacement) = entity(ch as u32) {
                         self.push(state, &s[start..index])?;
                         self.push(state, replacement)?;
@@ -78,6 +124,7 @@ impl Markup {
             }
             DomStringRef::Raw(units) => {
                 for (index, &unit) in units.iter().enumerate() {
+                    if index % (SERIALIZATION_BATCH / size_of::<u16>()) == 0 { poll(state)?; }
                     if let Some(replacement) = entity(u32::from(unit)) {
                         self.append(state, DomStringRef::Raw(&units[start..index]))?;
                         self.push(state, replacement)?;
