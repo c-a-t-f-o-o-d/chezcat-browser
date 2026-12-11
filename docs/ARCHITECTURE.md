@@ -206,6 +206,13 @@ The preventCancel option releases the reader while preserving the source.
 Native task retirement unlinks the private reader and discards stale read
 reactions.
 
+The programmable ReadableStream path accepts JavaScript value sources. Its
+default controller owns a bounded queue and starts further pulls according to
+the high-water mark or a pending read. The source callbacks run through the
+existing JavaScript engine and Promise queue. Default readers and async
+iterators share the stream's native lock and cancellation state. Programmable
+byte controllers and Fetch streaming uploads are outside this path.
+
 CountQueuingStrategy and ByteLengthQueuingStrategy preserve their converted
 high-water marks and return size functions from the strategy's realm. Count
 sizing returns one; byte sizing reads the chunk's ordinary byteLength property.

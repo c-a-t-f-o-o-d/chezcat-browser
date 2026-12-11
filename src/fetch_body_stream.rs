@@ -9,6 +9,9 @@ use super::*;
 #[path = "fetch_stream_iteration.rs"]
 mod stream_iteration;
 pub(super) use stream_iteration::IterationReaction;
+#[path = "readable_stream_controller.rs"]
+mod readable_controller;
+pub(super) use readable_controller::ControllerStep;
 
 #[derive(Clone, Copy)]
 pub(super) enum Owner {
@@ -34,6 +37,13 @@ enum Handle {
         source: blob_stream::Source,
         reader: Option<usize>,
     },
+    ScriptStream {
+        controller: usize,
+        reader: Option<usize>,
+    },
+    DefaultController {
+        stream: usize,
+    },
     Iterator {
         reader: Option<usize>,
         ongoing: Option<usize>,
@@ -47,7 +57,7 @@ enum Handle {
     },
 }
 
-pub(super) struct Data(Handle);
+pub(super) struct Data(Handle, Option<Box<readable_controller::Source>>);
 
 impl Data {
     pub(super) fn reachability_edges(&self, add: &mut impl FnMut(Edge)) {
@@ -66,6 +76,13 @@ impl Data {
                     add(Edge::Object(reader));
                 }
             }
+            Handle::ScriptStream { controller, reader } => {
+                add(Edge::Object(controller));
+                if let Some(reader) = reader {
+                    add(Edge::Object(reader));
+                }
+            }
+            Handle::DefaultController { stream } => add(Edge::Object(stream)),
             Handle::Iterator { reader, ongoing, .. } => {
                 for object in [reader, ongoing].into_iter().flatten() {
                     add(Edge::Object(object));
@@ -81,6 +98,9 @@ impl Data {
                 }
             }
         }
+        if let Some(source) = &self.1 {
+            source.reachability_edges(add);
+        }
     }
 }
 
@@ -90,11 +110,12 @@ pub(super) struct Roots {
     reader: Option<usize>,
     byob_reader: Option<usize>,
     async_iterator: Option<usize>,
+    default_controller: Option<usize>,
 }
 
 impl Roots {
     pub(super) fn reachability_edges(&self, add: &mut impl FnMut(Edge)) {
-        for id in [self.stream, self.reader, self.byob_reader, self.async_iterator].into_iter().flatten() {
+        for id in [self.stream, self.reader, self.byob_reader, self.async_iterator, self.default_controller].into_iter().flatten() {
             add(Edge::Object(id));
         }
     }
@@ -103,6 +124,12 @@ impl Roots {
 #[derive(Clone, Copy)]
 pub(super) enum Op {
     ReaderConstructor(bool),
+    StreamConstructor,
+    ControllerConstructor,
+    ControllerDesiredSize,
+    ControllerEnqueue,
+    ControllerClose,
+    ControllerError,
     Locked,
     GetReader,
     CancelStream,
@@ -226,11 +253,13 @@ impl Runtime {
             self.put_binding(self.global_environment, name.into(), Some(constructor), Declaration::Var, false)?;
             self.constructor_prototype(name, Value::Object(prototype))?;
         }
+        let default_controller = self.initialize_readable_default_controller(stream)?;
         self.fetch_body_stream_roots = Roots {
             stream: Some(stream),
             reader: Some(reader),
             byob_reader: Some(byob_reader),
             async_iterator: Some(self.initialize_stream_iteration(stream)?),
+            default_controller: Some(default_controller),
         };
         Ok(())
     }
@@ -258,7 +287,7 @@ impl Runtime {
     }
 
     pub(super) fn is_fetch_body_stream(&self, id: usize) -> bool {
-        matches!(self.body_handle(id), Some(Handle::Stream { .. } | Handle::BlobStream { .. }))
+        matches!(self.body_handle(id), Some(Handle::Stream { .. } | Handle::BlobStream { .. } | Handle::ScriptStream { .. }))
     }
 
     fn new_body_handle(
@@ -276,7 +305,7 @@ impl Runtime {
                 return Err(error);
             }
         };
-        self.objects[id].fetch_body_stream = Some(Box::new(Data(handle)));
+        self.objects[id].fetch_body_stream = Some(Box::new(Data(handle, None)));
         self.objects[id].prototype = prototype.map(Ordinary::Object);
         Ok(id)
     }
@@ -424,7 +453,7 @@ impl Runtime {
 
     fn checked_reader_stream(&self, value: &Value, host: &mut dyn Host) -> Result<usize, Fault> {
         if let Value::Object(id) = value {
-            if self.blob_stream_source(*id).is_some() {
+            if matches!(self.body_handle(*id), Some(Handle::BlobStream { .. } | Handle::ScriptStream { .. })) {
                 return Ok(*id);
             }
         }
@@ -478,6 +507,9 @@ impl Runtime {
     ) -> Result<Value, Fault> {
         if let Some((source, reader)) = self.blob_stream_source(stream) {
             return self.acquire_blob_reader(stream, source, reader, byob, prototype);
+        }
+        if matches!(self.body_handle(stream), Some(Handle::ScriptStream { .. })) {
+            return self.acquire_programmable_reader(stream, byob, prototype);
         }
         let (_, owner, reader) = self.checked_body_stream(&Value::Object(stream), host)?;
         let Some(owner) = owner.filter(|&owner| !self.body_stream_locked(Some(owner), reader))
@@ -1207,7 +1239,9 @@ impl Runtime {
                 let realm = self.objects[reader.unwrap()].realm;
                 self.settled_blob_read(realm, source, true, matches!(operation, Op::ReadInternal), host)
             }
-            Op::ReaderConstructor(_) | Op::GetReader | Op::ReadInto | Op::Values | Op::IteratorIdentity | Op::IteratorNext | Op::IteratorReturn => {
+            Op::StreamConstructor | Op::ControllerConstructor | Op::ControllerDesiredSize | Op::ControllerEnqueue
+            | Op::ControllerClose | Op::ControllerError | Op::ReaderConstructor(_) | Op::GetReader
+            | Op::ReadInto | Op::Values | Op::IteratorIdentity | Op::IteratorNext | Op::IteratorReturn => {
                 unreachable!("Reader acquisition and BYOB reads are dispatched separately")
             }
         }
@@ -1220,8 +1254,14 @@ impl Runtime {
         this: Value,
         host: &mut dyn Host,
     ) -> Result<Value, Fault> {
-        if matches!(operation, Op::ReaderConstructor(_)) {
-            return Err(type_error("ReadableStream reader constructors require new."));
+        match operation {
+            Op::ReaderConstructor(_) => return Err(type_error("ReadableStream reader constructors require new.")),
+            Op::StreamConstructor => return Err(type_error("ReadableStream requires new.")),
+            Op::ControllerConstructor => return Err(type_error("Illegal ReadableStreamDefaultController constructor.")),
+            Op::ControllerDesiredSize | Op::ControllerEnqueue | Op::ControllerClose | Op::ControllerError => {
+                return self.readable_default_controller_builtin(operation, args, this, host);
+            }
+            _ => {}
         }
         if matches!(operation, Op::GetReader) {
             return self.get_stream_reader(&this, args.first().unwrap_or(&Value::Undefined), host);
@@ -1247,12 +1287,17 @@ impl Runtime {
                 return self.rejected_native_operation(type_error("Default read requires a genuine default reader."));
             }
             let stream = match (operation, self.body_handle(id)) {
-                (Op::Locked | Op::CancelStream, Some(Handle::BlobStream { .. })) => Some(id),
+                (Op::Locked | Op::CancelStream, Some(Handle::BlobStream { .. } | Handle::ScriptStream { .. })) => Some(id),
                 (Op::Closed | Op::Release | Op::Read | Op::ReadInternal | Op::CancelReader, Some(Handle::Reader { stream, .. })) => stream,
                 _ => None,
             };
-            if let Some(stream) = stream.filter(|id| self.blob_stream_source(*id).is_some()) {
-                return self.blob_stream_operation(stream, operation, &this, host);
+            if let Some(stream) = stream {
+                if self.blob_stream_source(stream).is_some() {
+                    return self.blob_stream_operation(stream, operation, &this, host);
+                }
+                if matches!(self.body_handle(stream), Some(Handle::ScriptStream { .. })) {
+                    return self.programmable_stream_operation(stream, operation, args, id, host);
+                }
             }
         }
         match operation {
@@ -1261,7 +1306,9 @@ impl Runtime {
                 let (_, owner, reader) = self.checked_body_stream(&this, host)?;
                 Ok(Value::Bool(self.body_stream_locked(owner, reader)))
             }
-            Op::ReaderConstructor(_) | Op::GetReader | Op::Values | Op::IteratorIdentity | Op::IteratorNext | Op::IteratorReturn => unreachable!("Stream iterator and reader acquisition were dispatched above"),
+            Op::StreamConstructor | Op::ControllerConstructor | Op::ControllerDesiredSize | Op::ControllerEnqueue
+            | Op::ControllerClose | Op::ControllerError | Op::ReaderConstructor(_) | Op::GetReader
+            | Op::Values | Op::IteratorIdentity | Op::IteratorNext | Op::IteratorReturn => unreachable!("Stream and reader binding was dispatched above"),
             Op::Closed => {
                 let (_, stream, closed) = self.checked_body_reader(&this)?;
                 if stream.is_some() {

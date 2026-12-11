@@ -232,6 +232,9 @@ impl Runtime {
                     }
                 }
             }
+            Some(Handle::ScriptStream { controller, reader: Some(locked) }) if locked == reader => {
+                self.discard_programmable_stream_reads(stream, controller);
+            }
             Some(Handle::BlobStream { source, reader: Some(locked) }) if locked == reader => {
                 self.set_blob_stream_source(stream, source, None);
                 self.retire_pending_blob_reads(reader);
@@ -260,6 +263,9 @@ impl Runtime {
 
     pub(in super::super) fn retire_pending_stream_iterations(&mut self) {
         for iterator in 0..self.objects.len() {
+            if let Some(Handle::ScriptStream { reader, .. }) = self.body_handle(iterator) {
+                self.retire_programmable_stream_work(iterator, reader);
+            }
             if let Some(Handle::Iterator { reader: Some(reader), ongoing: Some(promise), .. }) =
                 self.body_handle(iterator)
             {

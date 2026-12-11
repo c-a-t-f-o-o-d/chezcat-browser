@@ -14,7 +14,7 @@ use std::time::Instant;
 #[path = "async_promise_reactions.rs"]
 mod async_reactions;
 use async_reactions::Reaction;
-use super::fetch_body_stream::IterationReaction as StreamIterationReaction;
+use super::fetch_body_stream::{ControllerStep, IterationReaction as StreamIterationReaction};
 use super::async_execution::Activation;
 
 const MAX_DIAGNOSTICS: usize = 32;
@@ -195,6 +195,12 @@ enum Job {
         value: Value,
         rejection: Option<ClassicErrorVisibility>,
     },
+    StreamController {
+        stream: usize,
+        action: ControllerStep,
+        value: Value,
+        rejection: Option<ClassicErrorVisibility>,
+    },
     Callback(usize),
     Await { frame: Box<Activation>, value: Value, rejection: Option<ClassicErrorVisibility> },
     /// A native stable-state procedure owns no ECMAScript references. It runs
@@ -218,7 +224,7 @@ type QueuedJob = (JobRealm, Job);
 
 impl Job {
     fn allocation_kind(&self) -> usize {
-        match self { Self::Callback(_) | Self::Host(_) | Self::CancelledHost(_) | Self::MutationObservers => 0, Self::Reaction { .. } | Self::Await { .. } | Self::StreamIteration { .. } => 1, Self::Thenable { .. } => 2 }
+        match self { Self::Callback(_) | Self::Host(_) | Self::CancelledHost(_) | Self::MutationObservers => 0, Self::Reaction { .. } | Self::Await { .. } | Self::StreamIteration { .. } | Self::StreamController { .. } => 1, Self::Thenable { .. } => 2 }
     }
 
     fn payload_bytes(&self) -> usize {
@@ -226,6 +232,7 @@ impl Job {
                 Self::Thenable { receiver, then, .. } => receiver.bytes() + then.bytes(),
                 Self::Await { frame, value, .. } => frame.retained_bytes() + value.bytes(),
                 Self::StreamIteration { action, value, .. } => action.retained_bytes() + value.bytes(),
+                Self::StreamController { value, .. } => value.bytes(),
                 Self::Reaction {
                     capability, value, ..
                 } => {
@@ -361,6 +368,10 @@ impl Arena {
                 }
                 Job::Thenable { promise, receiver, then, .. } => {
                     add(Edge::Object(*promise)); Edge::value(receiver, add); Edge::value(then, add);
+                }
+                Job::StreamController { stream, value, .. } => {
+                    add(Edge::Object(*stream));
+                    Edge::value(value, add);
                 }
                 Job::StreamIteration { output, action, value, .. } => {
                     add(Edge::Object(*output));
@@ -536,6 +547,18 @@ impl Runtime {
         data.handled = true;
     }
 
+    pub(super) fn retire_abandoned_stream_promise(&mut self, promise: usize) {
+        let data = self.objects[promise].promise.as_mut().unwrap();
+        if matches!(data.state, State::Pending) {
+            self.value_bytes -= data.reaction_storage_bytes();
+            self.promises.reactions -= data.reactions.len();
+            data.reactions = Vec::new();
+            data.handled = true;
+            data.reported = true;
+            data.state = State::Rejected(Value::Undefined);
+        }
+    }
+
     pub(super) fn discard_internal_stream_result(&mut self, promise: usize) {
         let Some(data) = self.objects.get_mut(promise).and_then(|object| object.promise.as_mut())
         else { return };
@@ -551,10 +574,18 @@ impl Runtime {
     pub(super) fn resolve_stream_result(
         &mut self, promise: usize, result: Value, host: &mut dyn Host,
     ) -> Result<(), Fault> {
+        self.resolve_stream_result_observing(promise, result, host, &mut false)
+    }
+
+    pub(super) fn resolve_stream_result_observing(
+        &mut self, promise: usize, result: Value, host: &mut dyn Host, observed: &mut bool,
+    ) -> Result<(), Fault> {
         if self.objects[promise].promise.as_ref().unwrap().internal_stream_result {
-            self.promise_settle(promise, result, false)
+            let outcome = self.promise_settle(promise, result, false);
+            *observed |= !self.stream_promise_pending(promise);
+            outcome
         } else {
-            self.resolve_promise(promise, result, host)
+            self.resolve_promise_observing_value(promise, result, host, observed)
         }
     }
 
@@ -1013,6 +1044,7 @@ impl Runtime {
             Job::Host(_) | Job::CancelledHost(_) | Job::MutationObservers => JobRealm::Designated(None),
             Job::Await { frame, .. } => JobRealm::Designated(frame.realm()),
             Job::StreamIteration { output, .. } => JobRealm::Designated(self.objects[*output].realm),
+            Job::StreamController { stream, .. } => JobRealm::Designated(self.objects[*stream].realm),
             _ => JobRealm::Designated(callback.map_or(self.active_realm, |id| self.function_realms[id])),
         };
         self.promises.jobs.push_back((realm, job));
@@ -1062,7 +1094,24 @@ impl Runtime {
         self.promise_settle_admitted(promise, value, reject)
     }
 
+    pub(super) fn stream_rejection_source(&self) -> ClassicErrorVisibility {
+        self.active_classic_source.unwrap_or(ClassicErrorVisibility::DiagnosticOnly)
+    }
+
+    pub(super) fn reject_stream_promise(
+        &mut self, promise: usize, reason: Value, source: ClassicErrorVisibility,
+    ) -> Result<(), Fault> {
+        self.step()?;
+        self.settle_promise_with_source(promise, reason, Some(source.restrict(self.stream_rejection_source())))
+    }
+
     pub(super) fn promise_settle_admitted(&mut self, promise: usize, value: Value, reject: bool) -> Result<(), Fault> {
+        self.settle_promise_with_source(promise, value, reject.then(|| self.stream_rejection_source()))
+    }
+
+    fn settle_promise_with_source(
+        &mut self, promise: usize, value: Value, rejection: Option<ClassicErrorVisibility>,
+    ) -> Result<(), Fault> {
         if !matches!(
             self.objects[promise].promise.as_ref().unwrap().state,
             State::Pending
@@ -1073,8 +1122,7 @@ impl Runtime {
             return Err(Fault::new(format!("String limit reached ({} KiB).", self.limits.capacity.string_bytes / 1024)));
         }
         self.promise_retain(value.bytes())?;
-        let rejection = reject.then(|| {
-            let source = self.active_classic_source.unwrap_or(ClassicErrorVisibility::DiagnosticOnly);
+        let rejection = rejection.map(|source| {
             if self.active_realm.is_some() || self.objects[promise].realm.is_some() {
                 source.restrict(ClassicErrorVisibility::DiagnosticOnly)
             } else {
@@ -1422,13 +1470,27 @@ impl Runtime {
     pub(super) fn prepare_stream_iteration<T>(
         &mut self, prepare: impl FnOnce(&mut Self) -> Result<T, Fault>,
     ) -> Result<T, Fault> {
+        self.stage_stream_values(|runtime, retain| {
+            let result = prepare(runtime);
+            *retain = result.is_ok();
+            result
+        })
+    }
+
+    // Rollback is permitted until existing state changes or author code
+    // can observe a staged value.
+    pub(super) fn stage_stream_values<T>(
+        &mut self, stage: impl FnOnce(&mut Self, &mut bool) -> Result<T, Fault>,
+    ) -> Result<T, Fault> {
         let (count, reactions) = (self.promises.count, self.promises.reactions);
-        let result = self.prepare_fetch_values(prepare);
-        if result.is_err() {
-            self.promises.count = count;
-            self.promises.reactions = reactions;
-        }
-        result
+        self.stage_native_values(|runtime, retain| {
+            let result = stage(runtime, retain);
+            if !*retain {
+                runtime.promises.count = count;
+                runtime.promises.reactions = reactions;
+            }
+            result
+        })
     }
 
     // Both ends are known native Promise identities. This never looks up
@@ -1437,6 +1499,12 @@ impl Runtime {
         &mut self, promise: usize, output: usize, action: StreamIterationReaction,
     ) -> Result<(), Fault> {
         self.observe_promise(promise, Reaction::StreamIteration { output, action })
+    }
+
+    pub(super) fn observe_stream_controller(
+        &mut self, promise: usize, stream: usize, action: ControllerStep,
+    ) -> Result<(), Fault> {
+        self.observe_promise(promise, Reaction::StreamController { stream, action })
     }
 
     pub(super) fn forward_stream_cancellation(
@@ -2050,6 +2118,10 @@ impl Runtime {
                     self.push_transient_value(receiver)?;
                     self.push_transient_value(then)?;
                 }
+                Job::StreamController { stream, value, .. } => {
+                    self.push_transient_root(Edge::Object(*stream))?;
+                    self.push_transient_value(value)?;
+                }
                 Job::StreamIteration { output, action, value, .. } => {
                     self.push_transient_root(Edge::Object(*output))?;
                     let mut registered = Ok(());
@@ -2117,10 +2189,14 @@ impl Runtime {
             Job::CancelledHost(_) => return Err(Fault::new("Cancelled native microtask reached execution.")),
             Job::MutationObservers => self.notify_mutation_observers(host)?,
             Job::Await { frame, value, rejection } => self.resume_await_body(frame, value, rejection, host)?,
+            Job::StreamController { stream, action, value, rejection } => {
+                self.continue_programmable_readable_stream(stream, action, rejection.map(|source| (value, source)), host)?;
+            }
             Job::StreamIteration { output, action, value, rejection } => {
                 if let Err(fault) = self.run_stream_iteration_reaction(action, output, value, rejection, host) {
+                    let source = fault.classic_visibility.unwrap_or_else(|| self.stream_rejection_source());
                     self.with_promise_exception(fault, |runtime, reason| {
-                        runtime.promise_settle(output, reason, true)
+                        runtime.reject_stream_promise(output, reason, source)
                     })?;
                 }
             }
