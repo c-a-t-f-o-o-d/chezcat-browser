@@ -90,7 +90,7 @@ fn window_fetch_preserves_redirect_mode_with_native_admission_guards() {
         var request = new Request('/error',{method:'POST',body:'native',redirect:'error',referrer:''});
         fetch(request);
         fetch('/default', {referrer:''});
-        fetch('http://other.test/foreign', {redirect:'manual',credentials:'include',referrer:''}).catch(reject);
+        fetch('http://other.test/foreign', {redirect:'manual',mode:'same-origin',referrer:''}).catch(reject);
         fetch('/missing-referrer-provenance', {redirect:'error'}).catch(reject);
         if(!request.bodyUsed) throw 'upload was not admitted';
     "#);
@@ -169,7 +169,8 @@ fn window_fetch_admits_buffered_cors_with_guarded_credentials() {
         fetch(url + 'no-cors',{...options,mode:'no-cors'}).catch(reject);
         fetch(url + 'send',{...options,method:'POST',body:'copied'});
         fetch(url + 'patch',{...options,method:'PATCH',body:'changed',credentials:'same-origin'});
-        fetch(url + 'credentialed',{...options,credentials:'include'}).catch(reject);
+        fetch(url + 'credentialed',{...options,credentials:'include'});
+        fetch(url + 'no-cors-include',{...options,mode:'no-cors',credentials:'include'}).catch(reject);
         fetch(url + 'default-credentials',{mode:'cors',referrer:''});
         fetch(url + 'unsuppressed',{mode:'cors',credentials:'omit'}).catch(reject);
     "#);
@@ -178,6 +179,7 @@ fn window_fetch_admits_buffered_cors_with_guarded_credentials() {
         ("/head", ScriptMethod::Head, ScriptCredentials::Omit, ""),
         ("/send", ScriptMethod::Post, ScriptCredentials::Omit, "copied"),
         ("/patch", ScriptMethod::Patch, ScriptCredentials::SameOrigin, "changed"),
+        ("/credentialed", ScriptMethod::Get, ScriptCredentials::Include, ""),
         ("/default-credentials", ScriptMethod::Get, ScriptCredentials::SameOrigin, ""),
     ] {
         let request = page.take_native_request().unwrap();
