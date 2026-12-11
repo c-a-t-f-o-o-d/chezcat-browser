@@ -63,7 +63,7 @@ impl Runtime {
         let native = host.window_properties(handle).map_err(Fault::new)?;
         // Deferred families are real nonenumerable own globals. Materialize
         // before snapshotting; deleted initialized names are never recreated.
-        for family in ["Uint8Array", "URL", "TextEncoder", "DOMRect", "ImageData"] { self.ensure_global_intrinsics(family)?; }
+        for family in ["Uint8Array", "URL", "TextEncoder", "DOMRect", "ImageData", "Blob"] { self.ensure_global_intrinsics(family)?; }
         self.ensure_param_constructor()?;
         self.ensure_datalist_constructor()?;
         self.ensure_option_constructor()?;
