@@ -2543,7 +2543,7 @@ impl Page {
         self.dispatch_retained_event(doc, forms, "unload", |bridge| bridge.begin_unload());
         // Terminal listeners and their checkpoints may have queued more work.
         // This document will never get another ordinary task.
-        self.state.fetch.cancel_all();
+        self.state.fetch.cancel_all(&mut self.runtime);
         self.runtime.discard_fetch_body_reads();
         self.runtime.retire_file_reader_results(self.state.file_readers.handles());
         self.discard_scheduled_callbacks();

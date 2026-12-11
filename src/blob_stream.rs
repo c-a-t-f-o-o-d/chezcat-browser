@@ -72,11 +72,15 @@ impl PullInto {
         runtime.release_fixed_buffer_storage(capacity);
     }
 
+    pub(super) fn minimum_ready(&self, available: usize) -> bool {
+        available >= self.minimum_bytes
+    }
+
     pub(super) fn copy_from(
         &mut self, runtime: &mut Runtime, blob: usize, offset: usize,
     ) -> Result<(usize, bool, Source), Fault> {
         let available = runtime.blob_stream_length(blob) - offset;
-        let (length, done) = self.fill_final(runtime, available, |runtime, copied, chunk| {
+        let (length, done) = self.fill_ready(runtime, available, |runtime, copied, chunk| {
             let (length, _) = runtime.copy_blob_chunk(blob, offset + copied, chunk)?;
             debug_assert_eq!(length, chunk.len());
             Ok(())
@@ -89,7 +93,9 @@ impl PullInto {
         Ok((length, done, next))
     }
 
-    pub(super) fn fill_final(
+    // A progressive source first waits for minimum_ready. A terminal source
+    // can provide an aligned short result or report an incomplete element.
+    pub(super) fn fill_ready(
         &mut self,
         runtime: &mut Runtime,
         available: usize,

@@ -206,7 +206,11 @@ native prototypes in the receiving realm. Buffered Request and Response body
 streams also support BYOB reads into fixed ArrayBuffer views. A partial read
 disturbs the body and advances its cursor. If the reader releases its lock, a
 replacement reader starts at that cursor. Cloned bodies keep independent cursors.
-Live downloads and host-file producers use separate paths.
+Downloaded response streams also accept fixed-buffer BYOB reads. The oldest
+pending BYOB read for each branch waits for its minimum or terminal delivery.
+Reader release, cancellation, abort, and document retirement release pending
+transfers while leaving unrelated branches under their own ownership.
+Host-file producers use a separate path.
 Window FileReader reads an in-memory Blob or File as an ArrayBuffer, binary
 string, decoded text, or Base64 data URL through the document's file-reading
 queue. Text honors a BOM, then a recognized supplied encoding or MIME charset,

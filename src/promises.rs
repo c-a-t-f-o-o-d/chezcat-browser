@@ -55,6 +55,7 @@ pub(super) struct Data {
     state: State,
     reactions: Vec<Reaction>,
     handled: bool,
+    defers_unpublished_rejection: bool,
     reported: bool,
     rejection_source: ClassicErrorVisibility,
     outstanding_rejection: bool,
@@ -496,6 +497,7 @@ impl Runtime {
             state: State::Pending,
             reactions: Vec::new(),
             handled: false,
+            defers_unpublished_rejection: false,
             reported: false,
             rejection_source: ClassicErrorVisibility::DiagnosticOnly,
             outstanding_rejection: false,
@@ -625,6 +627,24 @@ impl Runtime {
             self.objects[token.object].promise.as_mut().unwrap().handled = true;
             self.retire_failed_fetch_promise(token);
         }
+    }
+
+    pub(super) fn defer_unpublished_native_rejection(&mut self, token: &NativePromise) {
+        debug_assert_eq!(self.native_promise_pending(token), Ok(true));
+        self.objects[token.object].promise.as_mut().unwrap().defers_unpublished_rejection = true;
+    }
+
+    pub(super) fn defers_unpublished_native_rejection(&self, object: usize) -> bool {
+        self.objects[object].promise.as_ref().unwrap().defers_unpublished_rejection
+    }
+
+    pub(super) fn publish_deferred_native_rejection(&mut self, token: &NativePromise) -> Result<(), Fault> {
+        let data = self.objects[token.object].promise.as_mut().unwrap();
+        data.defers_unpublished_rejection = false;
+        if matches!(data.state, State::Rejected(_)) {
+            self.track_promise_rejection(token.object)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn native_promise_pending(&self, token: &NativePromise) -> Result<bool, String> {
@@ -1058,7 +1078,8 @@ impl Runtime {
     fn track_promise_rejection(&mut self, promise: usize) -> Result<(), Fault> {
         let object = &self.objects[promise];
         let data = object.promise.as_ref().unwrap();
-        if data.handled || data.rejection_source != ClassicErrorVisibility::Report
+        if data.handled || data.defers_unpublished_rejection
+            || data.rejection_source != ClassicErrorVisibility::Report
             || !self.can_notify_main_window_rejection()
         {
             return Ok(());

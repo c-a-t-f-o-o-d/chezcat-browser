@@ -132,6 +132,7 @@ pub(super) struct LiveBranch {
     pub(super) cursor: usize,
     pub(super) disturbed: bool,
     pub(super) ended: bool,
+    pub(super) read_error: Option<usize>,
 }
 
 pub(super) struct BufferedBody {
@@ -158,6 +159,7 @@ impl BufferedBody {
                 cursor: 0,
                 disturbed: false,
                 ended: false,
+                read_error: None,
             }),
             stream: None,
             internally_locked: false,
@@ -185,6 +187,9 @@ impl BufferedBody {
         }
         if let Some(branch) = self.live() {
             branch.download.reachability_edges(add);
+            if let Some(reason) = branch.read_error {
+                add(Edge::Object(reason));
+            }
         }
     }
 

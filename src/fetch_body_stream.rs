@@ -403,9 +403,6 @@ impl Runtime {
         else {
             return Err(type_error("ReadableStream is already locked."));
         };
-        if byob && self.buffered_body(owner).live().is_some() {
-            return Err(type_error("BYOB readers for live Fetch bodies are not implemented."));
-        }
         let realm = self.objects[stream].realm;
         self.with_intrinsic_realm(realm, |runtime| {
             let checkpoint = (
@@ -425,9 +422,9 @@ impl Runtime {
                         && branch.cursor == snapshot.as_ref().map_or(0, |bytes| bytes.bytes().len()));
                     (branch.download.clone(), state, closed)
                 });
-                let error = body.buffered_error();
-                let already_closed = live.as_ref()
-                    .map_or_else(|| body.buffered_ended() && error.is_none(), |entry| entry.2);
+                let error = body.buffered_error().or_else(|| body.live().and_then(|branch| branch.read_error));
+                let already_closed = error.is_none() && live.as_ref()
+                    .map_or_else(|| body.buffered_ended(), |entry| entry.2);
                 let closed = runtime.new_stream_reader_promise(already_closed)?;
                 if let Some(reason) = error {
                     runtime.mark_stream_closed_handled(closed);
@@ -447,7 +444,7 @@ impl Runtime {
                             runtime.promise_settle(closed, reason, true)
                         } else {
                             download.add_waiter(
-                                Waiter { owner: owner.id(), promise: closed, kind: WaitKind::Closed },
+                                Waiter::new(owner.id(), closed, WaitKind::Closed),
                                 runtime.limits.capacity.script_storage_bytes,
                             ).map_err(Fault::new)
                         }
@@ -896,7 +893,12 @@ impl Runtime {
             };
             let realm = self.objects[stream].realm;
             return self.with_intrinsic_realm(realm, |runtime| {
-                runtime.read_buffered_into(owner, closed, view, minimum, host)
+                match owner {
+                    Owner::Response(owner) if runtime.buffered_body(Owner::Response(owner)).live().is_some() => {
+                        runtime.start_live_body_pull(owner, view, minimum, host)
+                    }
+                    _ => runtime.read_buffered_into(owner, closed, view, minimum, host),
+                }
             });
         };
         debug_assert_eq!(owner, Some(reader));
@@ -954,7 +956,7 @@ impl Runtime {
         let data = self.buffered_body(owner).buffered_read_data();
         let input = data.as_ref().map_or(&[][..], |(backing, cursor)| &backing[*cursor..]);
         let available = input.len();
-        let fill = into.fill_final(self, available, |runtime, copied, chunk| {
+        let fill = into.fill_ready(self, available, |runtime, copied, chunk| {
             runtime.work(chunk.len())?;
             chunk.copy_from_slice(&input[copied..copied + chunk.len()]);
             Ok(())
@@ -1212,6 +1214,9 @@ impl Runtime {
                         if self.buffered_body(Owner::Response(owner)).live().is_some() =>
                     {
                         if matches!(operation, Op::Read) {
+                            if let Some(reason) = self.buffered_body(Owner::Response(owner)).live().unwrap().read_error {
+                                return self.rejected_native_operation(Fault::thrown(Value::Object(reason)));
+                            }
                             self.start_live_body_operation(owner, WaitKind::Read, host)
                         } else {
                             self.cancel_live_body(owner, host)

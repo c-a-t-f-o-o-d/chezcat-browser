@@ -370,6 +370,125 @@ fn window_fetch_live_body_resolves_headers_first_and_delivers_independent_branch
 }
 
 #[test]
+fn window_fetch_live_byob_keeps_fifo_and_claims_terminal_reads_before_reentry() {
+    let (mut page, mut doc, mut forms) = fixture(r#"
+        var steps=[], stream, reader;
+        fetch('/live-into',{referrerPolicy:'no-referrer'}).then(function(response){
+            response.clone().text().then(function(text){if(text!=='abcde')throw text;steps.push('clone');});
+            stream=response.body;
+            reader=stream.getReader({mode:'byob'});
+            reader.closed.then(function(){steps.push('closed');});
+            var input=new ArrayBuffer(6);
+            reader.read(new Uint16Array(input,2,2),{min:2}).then(function(result){
+                if(result.done||result.value.length!==2||result.value.byteOffset!==2||
+                   new Uint8Array(result.value.buffer).join()!=='0,0,97,98,99,100') throw 'first';
+                steps.push('first');
+            });
+            reader.read(new Uint8Array(1)).then(function(result){
+                if(result.done||result.value[0]!==101)throw 'tail';
+                steps.push('tail');
+            });
+            reader.read(new DataView(new ArrayBuffer(4),1,2)).then(function(result){
+                if(!result.done||!(result.value instanceof DataView)||result.value.byteLength!==0||
+                   result.value.byteOffset!==1)throw 'queued EOF';
+                steps.push('eof');
+            });
+            if(!input.detached||!response.bodyUsed)throw 'admission';
+            steps.push('headers');
+        });
+    "#);
+    let request = page.take_native_request().unwrap();
+    for (stage, prefix, expected) in [(0, &b""[..], "headers"), (1, &b"ab"[..], "headers"), (1, &b"abcd"[..], "headers,first")] {
+        let delivery = live_delivery(&page, &request, prefix, stage);
+        assert_eq!(page.complete_native_request(&mut doc, &mut forms, delivery).errors, 0, "{}", page.report());
+        inspect(&mut page, &mut doc, &mut forms,
+            &format!("if(steps.join()!=='{expected}')throw steps.join();"));
+    }
+    inspect(&mut page, &mut doc, &mut forms, r#"
+        Object.defineProperty(Object.prototype,'then',{configurable:true,get:function(){
+            if(stream.locked && this.value instanceof Uint8Array && this.value[0]===101) {
+                reader.releaseLock();
+                steps.push('released');
+            }
+        }});
+    "#);
+    let final_delivery = live_delivery(&page, &request, b"abcde", 2);
+    assert_eq!(page.complete_native_request(&mut doc, &mut forms, final_delivery).errors, 0, "{}", page.report());
+    inspect(&mut page, &mut doc, &mut forms, r#"
+        delete Object.prototype.then;
+        if(stream.locked || steps.join()!=='headers,first,released,clone,closed,tail,eof')throw steps.join();
+    "#);
+    assert!(!page.has_native_script_requests());
+}
+
+#[test]
+fn window_fetch_live_byob_alignment_error_is_branch_local() {
+    let (mut page, mut doc, mut forms) = fixture(r#"
+        var hits=0, response, reader, error;
+        fetch('/misaligned',{referrerPolicy:'no-referrer'}).then(function(value){
+            response=value;
+            response.clone().text().then(function(text){if(text!=='abc')throw text;hits++;});
+            reader=response.body.getReader({mode:'byob'});
+            reader.closed.catch(function(reason){if(!(reason instanceof TypeError))throw reason;error=reason;hits++;});
+            reader.read(new Uint16Array(2),{min:2}).catch(function(reason){if(error!==reason)throw reason;hits++;});
+        });
+    "#);
+    let request = page.take_native_request().unwrap();
+    for (stage, prefix) in [(0, &b""[..]), (2, &b"abc"[..])] {
+        let delivery = live_delivery(&page, &request, prefix, stage);
+        assert_eq!(page.complete_native_request(&mut doc, &mut forms, delivery).errors, 0, "{}", page.report());
+    }
+    inspect(&mut page, &mut doc, &mut forms, r#"
+        if(hits!==3 || !response.bodyUsed)throw hits;
+        reader.releaseLock();
+        var fallback=response.body.getReader();
+        fallback.read().catch(function(reason){if(reason!==error)throw reason;hits++;});
+    "#);
+    inspect(&mut page, &mut doc, &mut forms, "if(hits!==4)throw hits;");
+}
+
+#[test]
+fn window_fetch_live_byob_release_cancel_abort_and_retirement_leave_no_stale_reads() {
+    let (mut page, mut doc, mut forms) = fixture(r#"
+        var cancelled, retiring, aborter=new AbortController(), abortReason={}, hits=[];
+        fetch('/cancel',{referrerPolicy:'no-referrer'}).then(function(response){
+            var dropped=response.body.getReader({mode:'byob'});
+            dropped.read(new Uint8Array(2),{min:2}).catch(function(e){if(!(e instanceof TypeError))throw e;hits.push('released');});
+            dropped.releaseLock();
+            cancelled=response.body.getReader({mode:'byob'});
+            cancelled.read(new Uint8Array(3),{min:3}).then(function(result){
+                if(!result.done||result.value!==undefined)throw 'cancel returned a view';
+                hits.push('cancelled');
+            });
+        });
+        fetch('/abort',{referrerPolicy:'no-referrer',signal:aborter.signal}).then(function(response){
+            var reader=response.body.getReader({mode:'byob'});
+            reader.read(new Uint8Array(2)).catch(function(e){if(e!==abortReason)throw e;hits.push('aborted');});
+        });
+        fetch('/retire',{referrerPolicy:'no-referrer'}).then(function(response){
+            retiring=response.body.getReader({mode:'byob'});
+            function stale(){hits.push('stale');}
+            retiring.read(new Uint8Array(2)).then(stale,stale);
+        });
+    "#);
+    let cancel = page.take_native_request().unwrap();
+    let abort = page.take_native_request().unwrap();
+    let retire = page.take_native_request().unwrap();
+    for request in [&cancel, &abort, &retire] {
+        let headers = live_delivery(&page, request, &[], 0);
+        assert_eq!(page.complete_native_request(&mut doc, &mut forms, headers).errors, 0, "{}", page.report());
+    }
+    inspect(&mut page, &mut doc, &mut forms, "cancelled.cancel(); aborter.abort(abortReason);");
+    page.retire_closed_document(&mut doc, &mut forms);
+    for request in [&cancel, &abort, &retire] {
+        assert!(request.cancel.load(std::sync::atomic::Ordering::Acquire));
+        let late = live_delivery(&page, request, b"late", 2);
+        assert_eq!(page.complete_native_request(&mut doc, &mut forms, late).errors, 0, "{}", page.report());
+    }
+    inspect(&mut page, &mut doc, &mut forms, "if(hits.join()!=='released,cancelled,aborted')throw hits.join();");
+}
+
+#[test]
 fn window_fetch_live_blob_finishes_on_the_network_task_with_exact_bytes() {
     let (mut page, mut doc, mut forms) = fixture(r#"
         var phases=[], stored, originalBlob=Blob;
