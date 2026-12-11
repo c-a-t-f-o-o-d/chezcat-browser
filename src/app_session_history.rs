@@ -640,7 +640,7 @@ mod native_history_tests {
         let mut app = App::new();
         let saved = navigation::address("https://history.test/saved", &Location::home()).unwrap();
         let current = navigation::address("https://history.test/now", &Location::home()).unwrap();
-        let post = Request::FormPost { body: b"form=retained".to_vec(), origin: saved.url.clone() };
+        let post = Request::FormPost { encoding: crate::http::FormPostEncoding::UrlEncoded, body: b"form=retained".to_vec(), origin: saved.url.clone() };
         let mut stack = Stack::new(BYTE_ALLOWANCE);
         stack.update(Entry { scroll_restoration: Default::default(), location: saved.clone(), request: post.clone(), document: 2, scroll: 9, data: Data::Null }, false).unwrap();
         stack.update(Entry { scroll_restoration: Default::default(), location: current.clone(), request: Request::Get, document: 3, scroll: 18, data: Data::Null }, false).unwrap();
@@ -683,7 +683,7 @@ mod native_history_tests {
         app.attach_native_page_owner(tab, page_worker::PageWorkers::new(1).unwrap());
         let previous = navigation::address("https://history.test/prior", &Location::home()).unwrap();
         let location = navigation::address("https://history.test/page", &Location::home()).unwrap();
-        let post = Request::FormPost { body: b"history=retained".to_vec(), origin: previous.url.clone() };
+        let post = Request::FormPost { encoding: crate::http::FormPostEncoding::UrlEncoded, body: b"history=retained".to_vec(), origin: previous.url.clone() };
         app.history.local().unwrap().borrow_mut().update(Entry {
             scroll_restoration: Default::default(),
             location: previous.clone(), request: post, document: 1, scroll: 0, data: Data::Null,
@@ -693,7 +693,7 @@ mod native_history_tests {
         loaded.location = location.clone();
         loaded.base = location.clone();
         loaded.base_is_document_url = true;
-        loaded.request = Request::FormPost { body: b"history=current".to_vec(), origin: location.url.clone() };
+        loaded.request = Request::FormPost { encoding: crate::http::FormPostEncoding::UrlEncoded, body: b"history=current".to_vec(), origin: location.url.clone() };
         let raw = "<title>History</title>";
         loaded.document = html::parse_loaded_document_with_scripting(raw, true, &|| Ok(())).unwrap();
         loaded.raw = raw.into();

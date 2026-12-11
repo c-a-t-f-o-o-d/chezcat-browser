@@ -1063,6 +1063,7 @@ fn reload_of_a_displayed_post_redirect_uses_the_final_get_without_resubmission()
         NavigationKind::New,
         crate::http::FetchMode::Normal,
         crate::http::Request::FormPost {
+            encoding: crate::http::FormPostEncoding::UrlEncoded,
             body: b"q=one".to_vec(),
             origin: None,
         },

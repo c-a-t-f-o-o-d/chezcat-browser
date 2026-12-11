@@ -64,6 +64,12 @@ pub(super) struct HistoryState {
     pub pending: bool,
     traversals: VecDeque<i32>,
 }
+
+impl HistoryState {
+    pub(super) fn has_traversals(&self) -> bool {
+        !self.traversals.is_empty()
+    }
+}
 pub(super) fn scroll_restoration_mode(value: &Value) -> Option<ScrollRestoration> {
     match value {
         Value::String(mode) if mode == "auto" => Some(ScrollRestoration::Auto),
@@ -86,7 +92,7 @@ pub(super) fn history_method_length(method: &str) -> Option<usize> {
 
 impl Page {
     pub(super) fn has_history_traversals(&self) -> bool {
-        !self.state.history.traversals.is_empty()
+        self.state.history.has_traversals()
     }
 
     pub(super) fn take_history_traversal(&mut self) -> Option<i32> {
@@ -816,6 +822,7 @@ mod tests {
         let shared = page.state.history.active.as_ref().unwrap().clone();
         let mut entry = shared.borrow().current().unwrap().clone();
         entry.request = crate::http::Request::FormPost {
+            encoding: crate::http::FormPostEncoding::UrlEncoded,
             body: vec![b'x'; 4096],
             origin: location.url.clone(),
         };

@@ -373,11 +373,39 @@ saved.set('q', 'too late');
         assert_eq!(page.error_count(), 0, "{}", page.report());
         let navigation = page.take_navigation().unwrap();
         assert_eq!(navigation.target.display(), "https://example.test/receive?token=keep");
-        let crate::http::Request::FormPost { body, origin } = navigation.request else {
+        let crate::http::Request::FormPost { body, origin, .. } = navigation.request else {
             panic!("Expected an actual URL-encoded POST request");
         };
         assert_eq!(body, b"q=after+%26&blob=c+d.txt");
         assert_eq!(origin.unwrap().display(), "https://example.test/home");
+    }
+
+    #[test]
+    fn plain_text_form_submission_uses_the_event_edited_list_for_both_methods() {
+        use crate::http::{FormPostEncoding, Request};
+        for method in ["submit", "requestSubmit"] {
+            let mut page = run(
+                "<form name=f method=post action='/receive?keep=yes'><input name=q value=seed></form>",
+                &format!(r#"
+var f = document.f, saved;
+f.onformdata = function(e) {{
+    saved = e.formData;
+    saved.set('q', 'café + &');
+    saved.append('q', 'two\rthree');
+    f.enctype = 'text/plain';
+}};
+f.{method}();
+saved.delete('q');
+"#),
+                "",
+            );
+            assert_eq!(page.error_count(), 0, "{}", page.report());
+            let navigation = page.take_navigation().unwrap();
+            assert_eq!(navigation.target.display(), "https://example.test/receive?keep=yes");
+            let Request::FormPost { body, encoding, .. } = navigation.request else { panic!("POST") };
+            assert_eq!(encoding, FormPostEncoding::PlainText);
+            assert_eq!(body, "q=café + &\r\nq=two\r\nthree\r\n".as_bytes());
+        }
     }
 
     #[test]

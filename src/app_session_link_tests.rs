@@ -500,7 +500,7 @@ fn session_link_shared_factory_uses_original_top_cookie_origin_and_get_chain_aft
         let mut initial = App::new();
         let source = navigation::address(&site.source(), &Location::home()).unwrap();
         initial.start_network_request(source.clone(), NavigationKind::New, crate::http::FetchMode::Normal,
-            crate::http::Request::FormPost { body: b"original=source-only".to_vec(), origin: source.url.clone() });
+            crate::http::Request::FormPost { encoding: crate::http::FormPostEncoding::UrlEncoded, body: b"original=source-only".to_vec(), origin: source.url.clone() });
         initial.wait_for_load();
         assert!(!initial.failed, "{}", initial.status);
         assert_eq!(initial.document.title, "POST source");

@@ -68,6 +68,19 @@ impl Site {
                                     let script = if path == "/prevent" { "<script>document.getElementById('f').onsubmit=function(event){event.preventDefault();document.title='Stayed here';};</script>" } else { "" };
                                     format!("<title>POST form</title><link rel=stylesheet href='/style.css'><form id=f action='{action}' method=post><input id=q name=q value=seed><input type=hidden name=token value=fixture><button id=send name=action value=proceed>Send</button></form>{script}")
                                 }
+                                ("GET", "/formdata-plain") => r#"<title>Plain form data</title>
+<form id=f action='/submit?keep=yes' method=post>
+<textarea name=q>seed</textarea><button id=send name=go value=chosen>Send</button>
+</form><script>
+var form = document.getElementById('f');
+form.onformdata = function(e) {
+    queueMicrotask(function() {
+        document.getElementById('send').formEnctype = 'TEXT/PLAIN';
+        e.formData.set('q', 'é+\n&');
+        e.formData.append('file', new File(['bytes stay local'], 'a b.txt'));
+    });
+};
+</script>"#.into(),
                                 ("GET", "/formdata-post" | "/formdata-navigation" | "/formdata-detach" | "/formdata-policy") => {
                                     let body = r#"<title>Native form data</title>
 <form id=f action='/not-used' method=post><input name=q value=seed><button id=send name=go value=chosen>Send</button></form>"#;
@@ -236,6 +249,27 @@ fn native_formdata_navigation_suppresses_the_competing_default_request() {
     let requests = site.take();
     assert!(requests.iter().any(|request| request.method == "GET" && request.path == "/next"));
     assert!(requests.iter().all(|request| request.method != "POST"));
+}
+
+#[test]
+fn plain_text_formdata_post_sends_final_encoding_and_contents() {
+    let site = Site::new();
+    let mut app = App::new();
+    app.set_javascript_enabled(true);
+    site.open(&mut app, "/formdata-plain");
+    site.take();
+    submit(&mut app);
+    app.wait_for_load();
+    assert_eq!(app.document.title, "POST result", "{}", app.status);
+    let requests = site.take();
+    let posts: Vec<_> = requests.iter().filter(|request| request.method == "POST").collect();
+    assert_eq!(posts.len(), 1);
+    let post = posts[0];
+    assert_eq!(post.path, "/submit?keep=yes");
+    assert_eq!(post.body, "q=é+\r\n&\r\ngo=chosen\r\nfile=a b.txt\r\n");
+    assert!(post.headers.lines().any(|line| line == "Content-Type: text/plain"));
+    assert!(post.headers.lines().any(|line| line.strip_prefix("Origin: ") == Some(site.base.as_str())));
+    assert_eq!(crate::session_history::copy_request(&app.current_request).unwrap(), app.current_request);
 }
 
 #[test]

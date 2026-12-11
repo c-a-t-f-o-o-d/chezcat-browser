@@ -409,7 +409,7 @@ impl Runtime {
             |runtime, list, _, host| {
                 let Some((target, current)) = host.script_form_submission_target(form, submitter).map_err(Fault::new)?
                 else { return Ok(()); };
-                let query = runtime.encode_form_submission(list, target.encoded_limit())?;
+                let query = runtime.encode_form_submission(list, target.encoding(), target.encoded_limit())?;
                 let submission = target.finish(query, &current).map_err(Fault::new)?;
                 runtime.check_execution_time()?;
                 host.queue_script_form_navigation(submission, &current).map_err(Fault::new)
@@ -420,35 +420,49 @@ impl Runtime {
         result
     }
 
-    pub(crate) fn invoke_user_form_entries(
+    pub(crate) fn invoke_user_form_submission(
         &mut self, form: u32, submitter: Option<u32>, window: u32, host: &mut dyn Host,
-    ) -> Result<String, String> {
+        current: &crate::navigation::Location, base: &crate::navigation::Location,
+    ) -> Result<Option<crate::forms::Submission>, String> {
         self.flush_native_microtask_cancellations(host);
-        let mut query = None;
+        let mut submission = Ok(None);
         // This native entry has no author stack. Keep the staging marker live
         // but leave the depths clear so listener microtasks can checkpoint.
         let marker = self.inhibit_transient_collection();
-        let submitter = submitter.map(Value::Host);
+        let submitter_value = submitter.map(Value::Host);
         let result = self.with_native_form_data(
-            form, submitter.as_ref(), Some(window), host, EntryListUse::UserSubmit,
-            |runtime, list, _, _| {
-                query = Some(runtime.encode_form_submission(list, crate::http::MAX_FORM_BYTES)?);
+            form, submitter_value.as_ref(), Some(window), host, EntryListUse::UserSubmit,
+            |runtime, list, _, host| {
+                // Read the current action and encoding after event listeners and
+                // their checkpoints, while the final entry list is still live.
+                match host.user_form_submission_target(form, submitter, current, base) {
+                    Ok(Some(target)) => {
+                        // Leave the smaller GET URL limit to the native target
+                        // so exceeding it remains a host submission refusal.
+                        let encoded = runtime.encode_form_submission(
+                            list, target.encoding(), crate::http::MAX_FORM_BYTES,
+                        )?;
+                        submission = target.finish(encoded, current).map(Some);
+                    }
+                    Ok(None) => {}
+                    Err(error) => submission = Err(error),
+                }
                 Ok(Value::Undefined)
             },
         );
         self.restore_transient_marker(marker);
         self.finish_invocation(result, host)?;
-        query.ok_or_else(|| "Native form submission produced no entry list.".into())
+        submission
     }
 
-    fn encode_form_submission(&mut self, list: usize, limit: usize) -> Result<String, Fault> {
+    fn encode_form_submission(
+        &mut self, list: usize, encoding: crate::http::FormPostEncoding, limit: usize,
+    ) -> Result<String, Fault> {
         let limit = limit.min(self.limits.heap.retained_values.saturating_sub(self.value_bytes));
-        let mut size = 0;
-        self.visit_form_submission_bytes(list, limit, |_| {
-            if size == limit {
-                return Err("Encoded form values exceed this browser's request limit.".into());
-            }
-            size += 1;
+        let mut size = 0usize;
+        self.visit_form_submission_chars(list, limit, encoding, |ch| {
+            size = size.checked_add(ch.len_utf8()).filter(|size| *size <= limit)
+                .ok_or("Encoded form values exceed this browser's request limit.")?;
             Ok(())
         })?;
         // The entry list cannot change between these two native passes. An
@@ -458,8 +472,8 @@ impl Runtime {
         encoded.try_reserve_exact(size)
             .map_err(|_| Fault::new("Cannot reserve encoded form values."))?;
         self.form_data_room(encoded.capacity())?;
-        self.visit_form_submission_bytes(list, size, |ch| {
-            if encoded.len() == size {
+        self.visit_form_submission_chars(list, size, encoding, |ch| {
+            if ch.len_utf8() > size - encoded.len() {
                 return Err("Encoded form size changed while writing.".into());
             }
             encoded.push(ch);
@@ -468,8 +482,9 @@ impl Runtime {
         Ok(encoded)
     }
 
-    fn visit_form_submission_bytes(
-        &mut self, list: usize, limit: usize, mut write: impl FnMut(char) -> Result<(), String>,
+    fn visit_form_submission_chars(
+        &mut self, list: usize, limit: usize, encoding: crate::http::FormPostEncoding,
+        mut write: impl FnMut(char) -> Result<(), String>,
     ) -> Result<(), Fault> {
         self.check_execution_time()?;
         for index in 0..self.form_data_entries(list).len() {
@@ -479,7 +494,7 @@ impl Runtime {
             self.work(entry.name.len().saturating_add(value_len).min(limit.saturating_add(1)))?;
             let entry = &self.form_data_entries(list)[index];
             let value = self.form_submission_value(entry)?;
-            let result = crate::forms::visit_encoded_form_entry(&entry.name, value.chars(), index != 0, || {
+            let result = crate::forms::visit_submission_entry(encoding, &entry.name, value.chars(), index != 0, || {
                 if self.execution_interrupt.as_ref().is_some_and(|stop| stop.is_cancelled()) {
                     return Err("Script execution cancelled.".into());
                 }

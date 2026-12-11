@@ -874,7 +874,7 @@ fn worker_commits_later_traversal_restores_script_state_and_retags_same_document
     let mut target = previous.clone();
     target.fragment = Some("target".into());
     let current = navigation::address("https://history.example.test/current", &Location::home()).unwrap();
-    let post = Request::FormPost { body: b"kept=once".to_vec(), origin: current.url.clone() };
+    let post = Request::FormPost { encoding: crate::http::FormPostEncoding::UrlEncoded, body: b"kept=once".to_vec(), origin: current.url.clone() };
     let mut stack = Stack::new(BYTE_ALLOWANCE);
     for (location, epoch, request, data) in [
         (previous.clone(), 10, Request::Get, Data::Null),
@@ -1219,7 +1219,7 @@ fn page_worker_selects_a_history_target_without_scripting_or_replaying_a_post() 
     app.script_epoch = 9;
     let context = app.page_startup(None, Default::default(), false).into_owned();
     let mut stack = Stack::new(BYTE_ALLOWANCE);
-    let post = Request::FormPost { body: b"original=post".to_vec(), origin: address.url.clone() };
+    let post = Request::FormPost { encoding: crate::http::FormPostEncoding::UrlEncoded, body: b"original=post".to_vec(), origin: address.url.clone() };
     stack.update(Entry {
         scroll_restoration: Default::default(),
         location: previous.clone(), request: post.clone(), scroll: 12, document: 8, data: Data::Null,

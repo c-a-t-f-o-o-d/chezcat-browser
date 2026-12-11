@@ -305,6 +305,7 @@ fn script_request_real_post_non_success_body_headers_and_large_payload_keep_form
     assert!(super::super::request(
         &site.url("/post"),
         &Request::FormPost {
+            encoding: crate::http::FormPostEncoding::UrlEncoded,
             body: body.into_bytes(),
             origin: Some(site.origin.clone())
         },

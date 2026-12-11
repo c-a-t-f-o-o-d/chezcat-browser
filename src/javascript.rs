@@ -1220,6 +1220,12 @@ pub trait Host {
     ) -> Result<Option<(crate::forms::SubmissionTarget, crate::navigation::Location)>, String> {
         Err("Form submission is unavailable.".into())
     }
+    fn user_form_submission_target(
+        &mut self, _form: u32, _submitter: Option<u32>,
+        _current: &crate::navigation::Location, _base: &crate::navigation::Location,
+    ) -> Result<Option<crate::forms::SubmissionTarget>, String> {
+        Err("Native user form submission is unavailable.".into())
+    }
     fn queue_script_form_navigation(
         &mut self, _submission: crate::forms::Submission, _current: &crate::navigation::Location,
     ) -> Result<(), String> {
