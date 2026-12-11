@@ -442,6 +442,9 @@ impl Runtime {
                 let result = runtime.prepare_fetch_values(|runtime| {
                     let value = if done {
                         Value::Undefined
+                    } else if kind == "blob" {
+                        let headers = runtime.objects[waiter.owner].response.as_ref().unwrap().headers;
+                        runtime.fetch_body_blob(input, headers)?
                     } else {
                         runtime.fetch_body_consume_bytes(input, realm, kind, host)?
                     };

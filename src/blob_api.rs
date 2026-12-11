@@ -287,6 +287,17 @@ impl Runtime {
         Ok(Value::Object(id))
     }
 
+    // The consumer selects and initializes the genuine receiver's realm
+    // before entering its unpublished-value preparation scope.
+    pub(super) fn blob_from_native_bytes(&mut self, input: &[u8], media_type: String) -> Result<Value, Fault> {
+        self.work(media_type.len())?;
+        let media_type = normalize_type(media_type);
+        let storage = media_type.capacity().checked_add(std::mem::size_of::<Data>()).ok_or_else(overflow)?;
+        let mut bytes = self.blob_reserve_bytes(input.len(), storage)?;
+        bytes.extend_from_slice(input);
+        self.publish_blob(Data { bytes, media_type }, None)
+    }
+
     pub(super) fn blob_construct(&mut self, args: &[Value], new_target: Option<usize>, host: &mut dyn Host) -> Result<Value, Fault> {
         self.check_native_call_stack("Blob constructor")?;
         self.call_depth += 1;

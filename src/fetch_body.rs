@@ -5,6 +5,9 @@ use super::function_reachability::Edge;
 use std::borrow::Cow;
 use std::rc::Rc;
 
+#[path = "script_xhr_mime.rs"]
+mod mime;
+
 pub(super) type Backing = Rc<Vec<u8>>;
 pub(super) type ContentType = Cow<'static, str>;
 
@@ -132,6 +135,26 @@ fn body_storage(capacity: usize) -> Result<usize, Fault> {
 }
 
 impl Runtime {
+    // The selected guard-filtered header list is the only metadata source.
+    pub(super) fn fetch_body_blob(&mut self, input: &[u8], headers: usize) -> Result<Value, Fault> {
+        let length = self.native_content_type(headers).map_or(0, str::len);
+        self.work(length)?;
+        let media_type = if let Some(value) = self.native_content_type(headers) {
+            // Charge the parser's temporary strings and parameter tables
+            // before allocation. The output's actual capacity is checked
+            // together with the immutable Blob bytes before publication.
+            let parameter_slots = value.bytes().filter(|byte| *byte == b';').count();
+            let scratch = length.saturating_mul(8).saturating_add(parameter_slots.saturating_mul(256));
+            self.fetch_body_room(scratch)?;
+            mime::extract_content_type(value).map_err(Fault::new)?
+                .map(|media_type| media_type.serialize()).transpose().map_err(Fault::new)?
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        self.blob_from_native_bytes(input, media_type)
+    }
+
     // This scope stages unpublished identities without invoking author code.
     // Callers initialize needed realm intrinsics before entering it.
     pub(super) fn prepare_fetch_values<T>(

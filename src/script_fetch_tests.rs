@@ -366,6 +366,61 @@ fn window_fetch_live_body_resolves_headers_first_and_delivers_independent_branch
 }
 
 #[test]
+fn window_fetch_live_blob_finishes_on_the_network_task_with_exact_bytes() {
+    let (mut page, mut doc, mut forms) = fixture(r#"
+        var phases=[], stored, originalBlob=Blob;
+        fetch('/live-blob',{referrerPolicy:'no-referrer'}).then(function(response) {
+            phases.push('headers');
+            var promise=response.blob();
+            if(!(promise instanceof Promise)||!response.bodyUsed||!response.body.locked) throw 'body admission';
+            promise.then(function(blob){
+                if(!(blob instanceof originalBlob)||blob.type!=='text/plain'||blob.size!==3) throw 'native metadata';
+                stored=blob;
+                phases.push('blob');
+            });
+            response.blob().catch(function(error){if(error instanceof TypeError)phases.push('locked');});
+        });
+    "#);
+    let request = page.take_native_request().unwrap();
+    for (stage, bytes, expected) in [
+        (0, &b""[..], "headers,locked"),
+        (1, &b"\xff\x00"[..], "headers,locked"),
+        (2, &b"\xff\x00\x01"[..], "headers,locked,blob"),
+    ] {
+        let delivery = live_delivery(&page, &request, bytes, stage);
+        let result = page.complete_native_request(&mut doc, &mut forms, delivery);
+        assert_eq!(result.errors, 0, "{}", page.report());
+        inspect(&mut page, &mut doc, &mut forms,
+            &format!("if(phases.join(',')!=='{expected}') throw phases.join(',');"));
+    }
+    inspect(&mut page, &mut doc, &mut forms, r#"
+        new Response(stored).bytes().then(function(bytes){
+            if(bytes[0]===255&&bytes[1]===0&&bytes[2]===1)phases.push('exact');
+        });
+    "#);
+    inspect(&mut page, &mut doc, &mut forms, "if(phases[3]!=='exact') throw 'incorrect Blob bytes';");
+    assert!(!page.has_native_script_requests());
+}
+
+#[test]
+fn window_fetch_live_blob_preserves_abort_reason_and_ignores_late_delivery() {
+    let (mut page, mut doc, mut forms) = fixture(r#"
+        var exposures=0, rejected=0, reason={kind:'exact'}, controller=new AbortController();
+        fetch('/abort-blob',{referrerPolicy:'no-referrer',signal:controller.signal}).then(function(response){
+            response.blob().then(function(){exposures++;},function(error){if(error===reason)rejected++;});
+        });
+    "#);
+    let request = page.take_native_request().unwrap();
+    let delivery = live_delivery(&page, &request, &[], 0);
+    assert_eq!(page.complete_native_request(&mut doc, &mut forms, delivery).errors, 0);
+    inspect(&mut page, &mut doc, &mut forms, "controller.abort(reason);");
+    let late = live_delivery(&page, &request, b"late", 2);
+    assert_eq!(page.complete_native_request(&mut doc, &mut forms, late).errors, 0);
+    inspect(&mut page, &mut doc, &mut forms, "if(exposures||rejected!==1)throw 'Blob lifetime or abort identity';");
+    assert!(!page.has_native_script_requests());
+}
+
+#[test]
 fn window_fetch_live_body_abort_rejects_body_without_rejecting_delivered_response() {
     let (mut page, mut doc, mut forms) = fixture(r#"
         var cameBack = false, discharged = false, aborted = false;
