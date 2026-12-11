@@ -48,7 +48,7 @@ pub(crate) struct Request {
 }
 impl Request {
     fn reserves_header_delivery(&self) -> bool {
-        self.consumer == Consumer::Fetch && matches!(self.outgoing.method, http::ScriptMethod::Get)
+        self.consumer == Consumer::Fetch && self.outgoing.method != http::ScriptMethod::Head
     }
 
     pub(crate) fn prepare(
@@ -720,11 +720,12 @@ mod tests {
         let weak = Arc::downgrade(&worker.state);
         drop(worker);
         let deadline = Instant::now() + Duration::from_secs(2);
-        while weak.upgrade().is_some() {
-            assert!(Instant::now() < deadline, "native worker retirement");
+        // A Weak upgrade can fail before the final Arc destructor has
+        // finished dropping the state and its storage lease.
+        while weak.upgrade().is_some() || used.load(Ordering::Acquire) != 0 {
+            assert!(Instant::now() < deadline, "native worker retirement and storage reclamation");
             std::thread::sleep(Duration::from_millis(1));
         }
-        assert_eq!(used.load(Ordering::Acquire), 0);
     }
     #[test]
     fn script_request_same_origin_policy_rechecks_redirect_before_wire_contact() {

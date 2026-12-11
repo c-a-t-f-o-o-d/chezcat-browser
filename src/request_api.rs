@@ -781,16 +781,28 @@ impl Runtime {
         &mut self,
         args: &[Value],
         host: &mut dyn Host,
-    ) -> Result<crate::script_request_core::FetchStart, Fault> {
+    ) -> Result<(crate::script_request_core::FetchStart, Option<usize>), Fault> {
+        use crate::http::ScriptMethod;
+
         let RequestParts {
-            owner, fields, inherited_headers, header_input, signal_source, guard, init_present, ..
+            owner, fields, source, inherited_body, inherited_headers, replacement_body,
+            body_input, header_input, signal_source, guard, init_present, ..
         } = self.prepare_request_parts(args, None, host)?;
         let method = match fields.method.as_str() {
-            "HEAD" => crate::http::ScriptMethod::Head,
-            "GET" => crate::http::ScriptMethod::Get,
-            _ => return Err(type_error("This Fetch path requires a GET or HEAD request.")),
+            "GET" => ScriptMethod::Get,
+            "HEAD" => ScriptMethod::Head,
+            "POST" => ScriptMethod::Post,
+            "PUT" => ScriptMethod::Put,
+            "PATCH" => ScriptMethod::Patch,
+            "DELETE" => ScriptMethod::Delete,
+            "OPTIONS" => ScriptMethod::Options,
+            _ => return Err(type_error("This Fetch request method is unavailable.")),
         };
+        // The existing script transport serializes the owning tuple Origin
+        // for these methods. The selected Fetch CORS mode permits that
+        // serialization even when this concrete destination is same-origin.
         if !matches!(fields.mode, "same-origin" | "cors")
+            || (fields.mode != "cors" && !matches!(method, ScriptMethod::Get | ScriptMethod::Head))
             || fields.redirect != "follow"
             || fields.cache != "default"
             || fields.keepalive
@@ -807,7 +819,37 @@ impl Runtime {
             _ => crate::http::ScriptCredentials::SameOrigin,
         };
         let target = crate::url::parse(&fields.url).map_err(|error| type_error(&error))?.0;
-        let headers = self.headers_hold(fields.storage(), |runtime| {
+        let source_body = source.filter(|_| inherited_body && !replacement_body);
+        let body_text = match &body_input {
+            Input::Text(text) => text.capacity(),
+            _ => 0,
+        };
+        let held = fields.storage()
+            .saturating_add(body_text)
+            .saturating_add(header_input.as_ref().map(headers_api::bytes).transpose()?.unwrap_or(0));
+        let (body, content_type) = self.headers_hold(held, |runtime| {
+            if let Some(source) = source_body {
+                runtime.prepare_buffered_proxy_finish(Owner::Request(source))?;
+                let backing = runtime.objects[source].request.as_ref().unwrap().body.backing()
+                    .cloned()
+                    .ok_or_else(|| type_error("Fetch requires an available buffered request body."))?;
+                let length = backing.len();
+                runtime.work(length)?;
+                runtime.fetch_body_room(length)?;
+                let mut bytes = Vec::new();
+                bytes.try_reserve_exact(length)
+                    .map_err(|_| Fault::new("Could not reserve the Fetch upload snapshot."))?;
+                runtime.fetch_body_room(bytes.capacity())?;
+                bytes.extend_from_slice(&backing);
+                return Ok((bytes, None));
+            }
+            let (backing, content_type, _) = runtime.fetch_body_extract(body_input, host)?;
+            let body = backing.map_or_else(Vec::new, |bytes| {
+                std::rc::Rc::try_unwrap(bytes).expect("new Fetch body owned by request admission")
+            });
+            Ok((body, content_type))
+        })?;
+        let headers = self.headers_hold(fields.storage().saturating_add(body.capacity()), |runtime| {
             let pairs = match header_input {
                 Some(pairs) => pairs,
                 None => match inherited_headers {
@@ -815,25 +857,21 @@ impl Runtime {
                     None => Vec::new(),
                 },
             };
-            if init_present {
+            if init_present || content_type.is_some() {
                 runtime.headers_hold(headers_api::bytes(&pairs)?, |runtime| {
-                    runtime.guard_converted_headers(pairs, guard, None)
+                    runtime.guard_converted_headers(pairs, guard, content_type)
                 })
             } else {
                 Ok(pairs)
             }
         })?;
-        Ok(crate::script_request_core::FetchStart {
+        Ok((crate::script_request_core::FetchStart {
             owner,
             signal: signal_source,
             target,
-            outgoing: crate::http::ScriptRequest {
-                method,
-                headers,
-                body: Vec::new(),
-            },
+            outgoing: crate::http::ScriptRequest { method, headers, body },
             credentials,
-        })
+        }, source_body))
     }
 
     pub(super) fn window_fetch(
@@ -841,17 +879,34 @@ impl Runtime {
         args: &[Value],
         host: &mut dyn Host,
     ) -> Result<Value, Fault> {
-        let request = match self.prepare_native_fetch(args, host) {
+        let (request, source_body) = match self.prepare_native_fetch(args, host) {
             Ok(request) => request,
             Err(error) => return self.rejected_native_operation(error),
         };
-        let (token, promise) = self.new_unpublished_native_promise()?;
-        let marker = self.transient_marker();
-        let admission = self.push_transient_value(&promise).map(|()| host.admit_fetch(request, token.clone()));
+        let snapshot_bytes = request.outgoing.payload_bytes()
+            .saturating_add(request.target.host.capacity())
+            .saturating_add(request.target.path.capacity())
+            .saturating_add(request.target.query.as_ref().map_or(0, String::capacity));
+        let (token, promise, marker, admission) = self.headers_hold(snapshot_bytes, |runtime| {
+            let (token, promise) = runtime.new_unpublished_native_promise()?;
+            let marker = runtime.transient_marker();
+            let admission = runtime.push_transient_value(&promise)
+                .map(|()| host.admit_fetch(request, token.clone()));
+            Ok((token, promise, marker, admission))
+        })?;
         let settle = match admission {
             Err(error) => Err(error),
             Ok(Ok(Some(reason))) => self.reject_fetch_with_reason(&token, reason),
-            Ok(Ok(None)) => Ok(()),
+            Ok(Ok(None)) => {
+                if let Some(source) = source_body {
+                    // The finite source pipe has finished when the worker owns its snapshot.
+                    let body = self.objects[source].request.as_mut().unwrap().body.take();
+                    self.finish_buffered_proxy(Owner::Request(source));
+                    self.release_body_backing(body)
+                } else {
+                    Ok(())
+                }
+            },
             Ok(Err(NativePromiseFailure::Dom(name, message))) => {
                 self.restore_transient_marker(marker);
                 self.discard_unpublished_native_promise(&token);
