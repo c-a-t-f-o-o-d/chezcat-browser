@@ -566,6 +566,8 @@ pub(crate) mod blob_api;
 mod form_data_api;
 #[path = "fetch_body_stream.rs"]
 mod fetch_body_stream;
+#[path = "writable_stream.rs"]
+mod writable_stream;
 #[path = "stream_queuing_strategies.rs"]
 mod stream_queuing_strategies;
 #[path = "blob_stream.rs"]
@@ -1259,6 +1261,9 @@ pub trait Host {
     /// Unconditional pending-plan cleanup, including exhausted job allowances.
     fn finish_form_reset(&mut self,_object:u32){}
     fn synchronous_event_dispatch(&self,_object:u32,_method:&str)->bool {false}
+    fn new_writable_abort_pair(&mut self, _owner: u32) -> Result<(u32, u32), String> {
+        Err("WritableStream AbortSignal creation is not authorized by this host.".into())
+    }
     fn begin_abort_dispatch(&mut self, _controller: u32, _reason: Value) -> Result<Vec<abort_interface::Dispatch>, String> {
         Err("Abort dispatch is not authorized by this host.".into())
     }
@@ -5114,6 +5119,7 @@ enum Builtin {
     FormData(form_data_api::Op),
     Request(request_api::Op),
     FetchBodyStream(fetch_body_stream::Op),
+    WritableStream(writable_stream::Op),
     StreamStrategy(stream_queuing_strategies::Op),
     Rect(rect_api::Op),
     ImageData(image_data_api::Op),
@@ -5246,6 +5252,7 @@ struct Object {
     form_data: Option<Box<form_data_api::Data>>,
     request: Option<Box<request_api::Data>>,
     fetch_body_stream: Option<Box<fetch_body_stream::Data>>,
+    writable_stream: Option<Box<writable_stream::Data>>,
     stream_strategy: Option<Box<stream_queuing_strategies::Data>>,
     rect: Option<rect_api::Data>,
     dom_exception: Option<Box<dom_exception::Data>>,
@@ -5437,6 +5444,7 @@ pub struct Runtime {
     form_data_roots: form_data_api::Roots,
     request_roots: request_api::Roots,
     fetch_body_stream_roots: fetch_body_stream::Roots,
+    writable_stream_roots: writable_stream::Roots,
     stream_strategy_roots: stream_queuing_strategies::Roots,
     body_read_tasks: fetch_body::BodyReadTasks,
     rect_roots: rect_api::Roots,
@@ -5620,6 +5628,7 @@ impl Runtime {
             form_data_roots: form_data_api::Roots::default(),
             request_roots: request_api::Roots::default(),
             fetch_body_stream_roots: fetch_body_stream::Roots::default(),
+            writable_stream_roots: writable_stream::Roots::default(),
             stream_strategy_roots: stream_queuing_strategies::Roots::default(),
             body_read_tasks: fetch_body::BodyReadTasks::default(),
             rect_roots: rect_api::Roots::default(),
@@ -5779,6 +5788,7 @@ impl Runtime {
         self.reserve_deferred_global_orders(intrinsic_realms::FILE_GLOBALS)?;
         self.reserve_deferred_global_orders(intrinsic_realms::FORM_DATA_GLOBALS)?;
         self.reserve_deferred_global_orders(intrinsic_realms::STREAM_READER_GLOBALS)?;
+        self.reserve_deferred_global_orders(intrinsic_realms::WRITABLE_STREAM_GLOBALS)?;
         self.reserve_deferred_global_orders(intrinsic_realms::STREAM_STRATEGY_GLOBALS)?;
         for (name, value) in [
             ("undefined", Value::Undefined),
@@ -8132,6 +8142,7 @@ impl Runtime {
             response: None,
             request: None,
             fetch_body_stream: None,
+            writable_stream: None,
             stream_strategy: None,
             blob: None,
             file_reader: None,
@@ -10554,6 +10565,9 @@ impl Runtime {
             Some(Function::Native(Builtin::FetchBodyStream(fetch_body_stream::Op::ReaderConstructor(byob)))) => {
                 self.construct_stream_reader(*byob, args, new_target, host)
             }
+            Some(Function::Native(Builtin::WritableStream(operation))) => {
+                self.construct_writable_interface(*operation, args, new_target, host)
+            }
             Some(Function::Native(Builtin::StreamStrategy(stream_queuing_strategies::Op::Constructor(kind)))) => {
                 self.construct_stream_strategy(*kind, args, new_target, host)
             }
@@ -12355,6 +12369,9 @@ impl Runtime {
             Some(Function::Native(Builtin::FetchBodyStream(operation))) => {
                 return self.fetch_body_stream_builtin(*operation, args, this, host);
             }
+            Some(Function::Native(Builtin::WritableStream(operation))) => {
+                return self.writable_stream_builtin(*operation, args, this, host);
+            }
             Some(Function::Native(Builtin::StreamStrategy(operation))) => {
                 return self.stream_strategy_builtin(*operation, args, this, host);
             }
@@ -12987,6 +13004,7 @@ impl Runtime {
             | Builtin::FormData(_)
             | Builtin::Request(_)
             | Builtin::FetchBodyStream(_)
+            | Builtin::WritableStream(_)
             | Builtin::StreamStrategy(_)
             | Builtin::Rect(_)
             | Builtin::ImageData(_)

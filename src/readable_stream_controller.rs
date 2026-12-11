@@ -7,6 +7,7 @@ use std::mem::size_of;
 pub(in super::super) enum ControllerStep {
     Start,
     Pull,
+    Writable(super::super::writable_stream::Step),
 }
 
 enum Status {
@@ -258,24 +259,6 @@ impl Runtime {
         self.observe_stream_controller(promise, stream, ControllerStep::Start)
     }
 
-    fn programmable_callback_promise(
-        &mut self, result: Result<Value, Fault>, host: &mut dyn Host,
-    ) -> Result<usize, Fault> {
-        let completion = result.and_then(|value| self.promise_for_await(value, host));
-        match completion {
-            Ok(promise) => Ok(promise),
-            Err(error) => {
-                let source = error.classic_visibility.unwrap_or_else(|| self.stream_rejection_source());
-                self.with_promise_exception(error, |runtime, reason| {
-                    let promise = runtime.new_stream_reader_promise(false)?;
-                    runtime.mark_stream_closed_handled(promise);
-                    runtime.reject_stream_promise(promise, reason, source)?;
-                    Ok(promise)
-                })
-            }
-        }
-    }
-
     fn pull_programmable_stream(&mut self, stream: usize, host: &mut dyn Host) -> Result<(), Fault> {
         let source = self.programmable_source_mut(stream);
         if !source.should_pull() {
@@ -294,7 +277,7 @@ impl Runtime {
         let completion = self.call_value(Value::Function(pull), &[Value::Object(controller)], receiver, host);
         // Callback exceptions become Promise rejection. The error reaction
         // runs from the same FIFO as successful pull continuations.
-        let promise = self.programmable_callback_promise(completion, host)?;
+        let promise = self.stream_callback_promise(completion, host)?;
         self.observe_stream_controller(promise, stream, ControllerStep::Pull)
     }
 
@@ -314,6 +297,7 @@ impl Runtime {
                 source.pulling = false;
                 std::mem::take(&mut source.pull_again)
             }
+            ControllerStep::Writable(_) => unreachable!(),
         };
         if check_again {
             self.pull_programmable_stream(stream, host)?;
@@ -772,7 +756,7 @@ impl Runtime {
                         } else {
                             Ok(Value::Undefined)
                         };
-                        let outcome = runtime.programmable_callback_promise(completion, host)?;
+                        let outcome = runtime.stream_callback_promise(completion, host)?;
                         runtime.observe_stream_iteration(outcome, promise, IterationReaction::Forward)?;
                     }
                 }

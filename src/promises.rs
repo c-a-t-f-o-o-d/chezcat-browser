@@ -599,6 +599,16 @@ impl Runtime {
         self.promises.count -= 1;
     }
 
+    pub(super) fn reclaim_unexposed_stream_promise(&mut self, promise: usize) {
+        self.discard_unexposed_stream_promise(promise);
+        if promise + 1 == self.objects.len() {
+            self.objects.pop();
+        } else {
+            self.objects[promise].promise = None;
+        }
+        self.value_bytes -= std::mem::size_of::<Data>();
+    }
+
     pub(super) fn mark_stream_closed_handled(&mut self, promise: usize) {
         self.objects[promise].promise.as_mut().unwrap().handled = true;
     }
@@ -1507,6 +1517,30 @@ impl Runtime {
         self.observe_promise(promise, Reaction::StreamController { stream, action })
     }
 
+    pub(super) fn stream_callback_promise(
+        &mut self, result: Result<Value, Fault>, host: &mut dyn Host,
+    ) -> Result<usize, Fault> {
+        let completion = result.and_then(|value| self.promise_for_await(value, host));
+        match completion {
+            Ok(promise) => Ok(promise),
+            Err(error) => {
+                let source = error.classic_visibility.unwrap_or_else(|| self.stream_rejection_source());
+                self.with_promise_exception(error, |runtime, reason| {
+                    let promise = runtime.new_stream_reader_promise(false)?;
+                    runtime.mark_stream_closed_handled(promise);
+                    runtime.reject_stream_promise(promise, reason, source)?;
+                    Ok(promise)
+                })
+            }
+        }
+    }
+
+    pub(super) fn observe_writable_sink(
+        &mut self, promise: usize, stream: usize, step: super::writable_stream::Step,
+    ) -> Result<(), Fault> {
+        self.observe_stream_controller(promise, stream, ControllerStep::Writable(step))
+    }
+
     pub(super) fn forward_stream_cancellation(
         &mut self, promise: usize, output: usize,
     ) -> Result<(), Fault> {
@@ -2190,7 +2224,11 @@ impl Runtime {
             Job::MutationObservers => self.notify_mutation_observers(host)?,
             Job::Await { frame, value, rejection } => self.resume_await_body(frame, value, rejection, host)?,
             Job::StreamController { stream, action, value, rejection } => {
-                self.continue_programmable_readable_stream(stream, action, rejection.map(|source| (value, source)), host)?;
+                let rejection = rejection.map(|source| (value, source));
+                match action {
+                    ControllerStep::Writable(step) => self.continue_writable_sink(stream, step, rejection, host)?,
+                    _ => self.continue_programmable_readable_stream(stream, action, rejection, host)?,
+                }
             }
             Job::StreamIteration { output, action, value, rejection } => {
                 if let Err(fault) = self.run_stream_iteration_reaction(action, output, value, rejection, host) {

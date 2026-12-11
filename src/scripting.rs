@@ -7988,6 +7988,9 @@ impl Host for Bridge<'_> {
     fn complete_form_reset(&mut self,object:u32)->Result<(),String>{self.complete_native_form_reset(object)}
     fn finish_form_reset(&mut self,object:u32){self.finish_native_form_reset(object);}
     fn synchronous_event_dispatch(&self,object:u32,method:&str)->bool {method=="dispatchEvent"&&self.dispatch_receiver(object)}
+    fn new_writable_abort_pair(&mut self, owner: u32) -> Result<(u32, u32), String> {
+        self.create_writable_abort_pair(owner)
+    }
     fn begin_abort_dispatch(&mut self, controller: u32, reason: Value) -> Result<Vec<crate::javascript::abort_interface::Dispatch>, String> {
         self.commit_abort_dispatch(controller, reason)
     }
