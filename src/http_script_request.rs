@@ -344,19 +344,17 @@ fn filter_response_headers(
     cors: bool,
     credentials: ScriptCredentials,
 ) {
-    let mut exposed = Vec::new();
-    if cors {
-        for (_, value) in headers
-            .iter()
-            .filter(|(name, _)| name.eq_ignore_ascii_case("access-control-expose-headers"))
-        {
-            exposed.extend(
-                value
-                    .split(',')
-                    .map(|name| name.trim().to_ascii_lowercase()),
-            );
-        }
-    }
+    let exposed = if cors {
+        // A malformed field invalidates the entire grant list. Safelisted fields
+        // are still visible on an otherwise admitted CORS response.
+        cors_grant_tokens(headers, "Access-Control-Expose-Headers")
+            .unwrap_or_default()
+            .into_iter()
+            .map(str::to_ascii_lowercase)
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
     let wildcard =
         credentials != ScriptCredentials::Include && exposed.iter().any(|name| name == "*");
     headers.retain(|(name, _)| {
@@ -378,7 +376,7 @@ fn filter_response_headers(
     });
 }
 
-fn preflight_grants<'a>(
+fn cors_grant_tokens<'a>(
     headers: &'a [(String, String)],
     field: &str,
 ) -> Result<Vec<&'a str>, String> {
@@ -389,9 +387,9 @@ fn preflight_grants<'a>(
                 continue;
             }
             if !token(value) {
-                return Err(format!("Invalid {field} token in CORS preflight response."));
+                return Err(format!("Invalid {field} token in CORS response."));
             }
-            grants.try_reserve(1).map_err(|_| "Could not retain CORS preflight grants.")?;
+            grants.try_reserve(1).map_err(|_| "Could not retain CORS grants.")?;
             grants.push(value);
         }
     }
@@ -451,8 +449,8 @@ impl<'a> Pool<'a> {
         if !(200..=299).contains(&message.status) {
             return Err("CORS preflight response status was not successful.".into());
         }
-        let methods = preflight_grants(&message.headers, "Access-Control-Allow-Methods")?;
-        let headers = preflight_grants(&message.headers, "Access-Control-Allow-Headers")?;
+        let methods = cors_grant_tokens(&message.headers, "Access-Control-Allow-Methods")?;
+        let headers = cors_grant_tokens(&message.headers, "Access-Control-Allow-Headers")?;
         if !actual.method.cors_safelisted()
             && !methods.contains(&actual.method.name())
             && !(cors.permits_wildcard() && methods.contains(&"*"))
