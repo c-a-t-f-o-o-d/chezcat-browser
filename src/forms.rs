@@ -1261,13 +1261,13 @@ impl Forms {
         current: &Location,
         base: &Location,
     ) -> Result<Submission, String> {
-        self.serialize_submission(doc, owner, submitter, current, base, true, false)
+        self.serialize_submission(doc, owner, submitter, current, base, SubmissionMode::ValidateNative)
     }
 
     /// The native host has already completed interactive validation. Listener
     /// changes must not trigger a second validation pass during serialization.
     pub(crate) fn validated_submit_request(&self,doc:&Document,owner:usize,submitter:Option<usize>,current:&Location,base:&Location)->Result<Submission,String>{
-        self.serialize_submission(doc,owner,submitter,current,base,false,true)
+        self.serialize_submission(doc, owner, submitter, current, base, SubmissionMode::ValidatedNative)
     }
 
     /// HTMLFormElement.submit() bypasses interactive constraint validation and
@@ -1280,7 +1280,7 @@ impl Forms {
         current: &Location,
         base: &Location,
     ) -> Result<Submission, String> {
-        self.serialize_submission(doc, owner, None, current, base, false, false)
+        self.serialize_submission(doc, owner, None, current, base, SubmissionMode::Script)
     }
 
     fn serialize_submission(
@@ -1290,15 +1290,20 @@ impl Forms {
         submitter: Option<usize>,
         current: &Location,
         base: &Location,
-        validate: bool,
-        allow_disabled_submitter:bool,
+        mode: SubmissionMode,
     ) -> Result<Submission, String> {
+        let allow_disabled_submitter = matches!(mode, SubmissionMode::ValidatedNative);
         let target = self.submission_target(doc, owner, submitter, current, base, allow_disabled_submitter)?;
-        let encoding = target.text_encoding()
-            .ok_or("multipart/form-data form POST requires the supported main-document scripting path.")?;
-        if validate {
+        if matches!(mode, SubmissionMode::ValidateNative) {
             self.validate_submission(doc, owner, submitter)?;
         }
+        let Some(encoding) = target.text_encoding() else {
+            if matches!(mode, SubmissionMode::Script) || doc.scripting_enabled {
+                return Err("multipart/form-data form POST requires the supported main-document scripting path.".into());
+            }
+            let (body, boundary) = self.native_multipart_body(doc, owner, submitter, |bytes| crate::random::fill(bytes))?;
+            return target.finish_multipart(body, boundary, current);
+        };
         let mut encoded = String::new();
         self.visit_successful_controls(doc, owner, submitter, self.submission_order(doc)?, |name, value| {
             value.with_chars(|chars| {
@@ -1550,6 +1555,12 @@ pub struct SubmissionTarget {
     format: SubmissionFormat,
 }
 
+enum SubmissionMode {
+    ValidateNative,
+    ValidatedNative,
+    Script,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum TextFormEncoding {
     UrlEncoded,
@@ -1752,6 +1763,9 @@ fn visit_crlf_normalized(
 
 #[path = "forms_select_fragments.rs"]
 mod select_fragments;
+
+#[path = "forms_multipart.rs"]
+mod multipart;
 
 #[path = "forms_hidden_inputs.rs"]
 mod hidden_inputs;
@@ -2336,10 +2350,6 @@ mod tests {
         let current = location("https://example.test/form");
         for (attributes, expected) in [
             ("formaction='http://example.test/send'", "HTTPS form"),
-            (
-                "formmethod=post formenctype=multipart/form-data",
-                "multipart/form-data",
-            ),
             ("formmethod=dialog", "DIALOG"),
         ] {
             let doc = html::parse(&format!(
@@ -2353,6 +2363,24 @@ mod tests {
                 .unwrap_err()
                 .contains(expected));
         }
+        let doc = html::parse(
+            "<form><input id=picture type=image name=point formmethod=post \
+             formenctype=multipart/form-data></form>"
+        );
+        let mut forms = Forms::new(&doc);
+        let image = node_id(&doc, "picture");
+        let owner = forms.controls[&image].owner.unwrap();
+        forms.select_image_point(image, 3, 7).unwrap();
+        let request = forms.submit_request(&doc, owner, Some(image), &current, &current).unwrap().request;
+        let crate::http::Request::FormPost {
+            body, encoding: crate::http::FormPostEncoding::Multipart(boundary), ..
+        } = request else { panic!("Expected a typed multipart POST") };
+        let expected = format!(
+            "--{0}\r\nContent-Disposition: form-data; name=\"point.x\"\r\n\r\n3\r\n\
+             --{0}\r\nContent-Disposition: form-data; name=\"point.y\"\r\n\r\n7\r\n--{0}--\r\n",
+            boundary.as_str()
+        );
+        assert_eq!(body, expected.as_bytes());
     }
 
     #[test]
@@ -2693,10 +2721,6 @@ mod tests {
         let current = location("https://example.test/form");
         for (attributes, expected) in [
             (
-                "method=post enctype=multipart/form-data",
-                "multipart/form-data",
-            ),
-            (
                 "method=post action='http://example.test/send'",
                 "HTTPS form",
             ),
@@ -2716,6 +2740,10 @@ mod tests {
                 .unwrap_err()
                 .contains(expected));
         }
+        let doc = html::parse("<form id=f method=post enctype=multipart/form-data><input name=q value=ok></form>");
+        let forms = Forms::new(&doc);
+        assert!(forms.script_submit_request(&doc, node_id(&doc, "f"), &current, &current)
+            .unwrap_err().contains("supported main-document scripting path"));
         let doc=html::parse("<form method=get><input name=q value=ok><button formmethod=post formaction='https://other.test/receive?keep=yes'>Go</button></form>");
         let forms = Forms::new(&doc);
         let (&button, c) = forms

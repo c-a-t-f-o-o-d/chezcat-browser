@@ -2011,6 +2011,60 @@ form.onformdata = function(e) {
     }
 
     #[test]
+    fn native_page_form_without_scripting_builds_multipart_post_after_validation() {
+        let html = "<form method='post' action='/send?keep=yes' enctype='multipart/form-data'>\
+                    <input required name='q'><button name='go' value='yes'>Go</button></form>";
+        let document =
+            crate::html::parse_loaded_document_with_scripting(html, false, &|| Ok(())).unwrap();
+        let mut doc = PageDocument::new(document);
+        let field = (0..doc.document.nodes.len())
+            .find(|&node| doc.document.attr(node, "name") == Some("q")).unwrap();
+        let go = (0..doc.document.nodes.len())
+            .find(|&node| doc.document.attr(node, "name") == Some("go")).unwrap();
+        let origin = owner();
+        let location = crate::navigation::address(
+            "https://example.test/start",
+            &crate::navigation::Location::home(),
+        ).unwrap();
+        let mut state = InputState::default();
+        let mut send = |doc: &mut PageDocument, sequence| {
+            doc.document.native_focus.set(Some(go));
+            let input = KeyboardInput {
+                down: true,
+                key: "Enter".into(),
+                key_code: 0x0d,
+                ..Default::default()
+            };
+            state.execute(
+                doc,
+                InputId { origin, sequence },
+                PageInput::Key(input, None, Some(Box::new(FormContext {
+                    current: location.clone(),
+                    base: location.clone(),
+                    policy: crate::csp::PolicySet::default(),
+                    generation: None,
+                    visible: None,
+                }))),
+            ).effect
+        };
+        assert!(matches!(send(&mut doc, 1), Some(Effect::Validation(Some(_)))));
+        doc.forms.controls.get_mut(&field).unwrap().insert("value");
+        let Some(Effect::Submit(form)) = send(&mut doc, 2) else { panic!("Expected a multipart submission") };
+        assert_eq!(form.submission.location.display(), "https://example.test/send?keep=yes");
+        assert!(form.candidate.is_none());
+        let crate::http::Request::FormPost {
+            body, origin: request_origin, encoding: crate::http::FormPostEncoding::Multipart(boundary),
+        } = form.submission.request else { panic!("Expected a typed multipart POST") };
+        assert_eq!(request_origin, location.url);
+        let boundary = boundary.as_str();
+        let expected = format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"q\"\r\n\r\nvalue\r\n\
+             --{boundary}\r\nContent-Disposition: form-data; name=\"go\"\r\n\r\nyes\r\n--{boundary}--\r\n"
+        );
+        assert_eq!(body, expected.as_bytes());
+    }
+
+    #[test]
     fn native_page_select_keeps_disabled_rows_and_checks_option_identity_before_change() {
         let html="<!doctype html><select id='picker'><option value='one'>One</option><optgroup label='More'><option disabled>Closed</option><option value='two'>Two</option></optgroup></select>";
         let document =
