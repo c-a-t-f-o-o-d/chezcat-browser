@@ -132,7 +132,8 @@ impl Bridge<'_> {
         let origin = origin.clone();
         let policy = self.state.dynamic.policy.clone();
         let copied = start.outgoing.payload_bytes()
-            .checked_add(policy.owned_bytes())
+            .checked_add(start.integrity.len())
+            .and_then(|bytes| bytes.checked_add(policy.owned_bytes()))
             .and_then(|bytes| bytes.checked_add(referrer.as_ref()
                 .map_or(0, crate::http::script_referrer::Spec::owned_bytes)))
             .and_then(|bytes| bytes.checked_add(start.target.host.len() + start.target.path.len()
@@ -163,6 +164,7 @@ impl Bridge<'_> {
         config.origin_header = start.origin_header;
         config.target_scope = start.target_scope;
         config.set_referrer(referrer, limit).map_err(fatal)?;
+        config.set_integrity(start.integrity, limit).map_err(fatal)?;
         let queue = self.prepare_script_request_queue().map_err(fatal)?;
         let pending = &mut self.state.fetch.pending;
         if pending.len() == pending.capacity() {
@@ -278,7 +280,6 @@ impl Page {
         index: usize,
         delivery: Delivery,
     ) -> Result<(), String> {
-        use crate::http::ScriptMethod;
 
         let limit = self.state.limits.capacity.script_storage_bytes;
         if let Phase::Delivering(download) = &self.state.fetch.pending[index].phase {
@@ -321,8 +322,7 @@ impl Page {
         let Phase::Waiting(promise) = &pending.phase else { unreachable!() };
         let promise = promise.clone();
         let head = reply.head.clone();
-        let has_body = pending.request.outgoing.method != ScriptMethod::Head
-            && !matches!(head.status, crate::http::OPAQUE_STATUS | 101 | 103 | 204 | 205 | 304);
+        let has_body = pending.request.fetch_response_has_body(head.status);
         let download = if has_body {
             let charge = Lease::new(self.state.xhr.used.clone(), NativeFetchDownload::retained_size(), limit);
             let Ok(charge) = charge else {
