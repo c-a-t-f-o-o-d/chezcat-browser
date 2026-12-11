@@ -327,11 +327,12 @@ impl Runtime {
     ) -> Result<Value, Fault> {
         self.with_intrinsic_realm(realm, |runtime| {
             let format = runtime.fetch_body_format(headers, kind)?;
-            if let BodyValueFormat::Multipart(boundary) = &format
-                && !bytes.is_empty()
-            {
-                // Realm roots must never be created inside the rollback scope.
-                runtime.headers_hold(boundary.capacity(), |runtime| runtime.ensure_global_intrinsics("File"))?;
+            match &format {
+                BodyValueFormat::Multipart(boundary) if !bytes.is_empty() => {
+                    // Realm roots must never be created inside the rollback scope.
+                    runtime.headers_hold(boundary.capacity(), |runtime| runtime.ensure_global_intrinsics("File"))?;
+                }
+                _ => {}
             }
             runtime.prepare_fetch_values(|runtime| {
                 let value = match format {
