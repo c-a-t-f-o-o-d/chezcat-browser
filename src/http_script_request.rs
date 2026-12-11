@@ -2,6 +2,11 @@
 //! request lifecycle; HTTP owns real sockets, TLS, cookies and cancellation.
 use super::*;
 
+#[path = "http_script_preflight_cache.rs"]
+mod preflight_cache;
+pub(crate) use preflight_cache::PreflightCache;
+use preflight_cache::{Key as PreflightKey, header_granted, max_age, method_granted};
+
 pub(crate) enum ResponseUpdate<'a> {
     Headers(Response),
     Body(&'a [u8], usize),
@@ -415,6 +420,17 @@ impl<'a> Pool<'a> {
         if !force && actual.method.cors_safelisted() && unsafe_names.is_empty() {
             return Ok(());
         }
+        let wildcard = cors.permits_wildcard();
+        // Redirect-tainted requests have opaque wire authority. They always
+        // perform their own OPTIONS exchange and never share a cached grant.
+        let cached = self.script_preflight_cache.filter(|_| serialized_origin != "null").map(|cache| {
+            (cache, PreflightKey { origin: serialized_origin, target, credentialed: !wildcard })
+        });
+        if cached.is_some_and(|(cache, key)| {
+            cache.permits(key, actual.method, &unsafe_names, force, Instant::now())
+        }) {
+            return Ok(());
+        }
 
         let options = Request::Script {
             request: ScriptRequest { method: ScriptMethod::Options, headers: Vec::new(), body: Vec::new() },
@@ -451,19 +467,14 @@ impl<'a> Pool<'a> {
         }
         let methods = cors_grant_tokens(&message.headers, "Access-Control-Allow-Methods")?;
         let headers = cors_grant_tokens(&message.headers, "Access-Control-Allow-Headers")?;
-        if !actual.method.cors_safelisted()
-            && !methods.contains(&actual.method.name())
-            && !(cors.permits_wildcard() && methods.contains(&"*"))
-        {
+        if !actual.method.cors_safelisted() && !method_granted(actual.method, &methods, wildcard) {
             return Err("CORS preflight did not grant the request method.".into());
         }
-        let wildcard_headers = cors.permits_wildcard() && headers.contains(&"*");
-        for name in unsafe_names {
-            if !(wildcard_headers && name != "authorization"
-                || headers.iter().any(|grant| grant.eq_ignore_ascii_case(&name)))
-            {
-                return Err("CORS preflight did not grant an unsafe request header.".into());
-            }
+        if !unsafe_names.iter().all(|name| header_granted(name, &headers, wildcard)) {
+            return Err("CORS preflight did not grant an unsafe request header.".into());
+        }
+        if let Some((cache, key)) = cached {
+            cache.remember(key, &methods, &headers, max_age(&message.headers), Instant::now());
         }
         Ok(())
     }
@@ -566,7 +577,13 @@ impl<'a> Pool<'a> {
             None,
             Some(&filter),
             Some(resource),
-        )?;
+        ).inspect_err(|_| {
+            if let Some(cache) = self.script_preflight_cache {
+                // Conservatively evict the document's grants on exchange
+                // failure, including a refusal after reusing a cached grant.
+                cache.clear();
+            }
+        })?;
         let kind = if redirect == ScriptRedirect::Manual && is_redirect(response.status) {
             response.status = OPAQUE_REDIRECT_STATUS;
             response.status_text = String::new();
