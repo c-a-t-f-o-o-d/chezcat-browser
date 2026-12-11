@@ -32,6 +32,7 @@ impl Data {
         if let Some(stream) = self.body.stream {
             add(Edge::Object(stream));
         }
+        self.body.reachability_edges(add);
     }
 }
 #[derive(Clone, Copy)]
@@ -342,10 +343,16 @@ impl Runtime {
             return Err(type_error("Response body is disturbed or locked."));
         }
         let realm = self.objects[id].realm;
+        let download = self.objects[id].response.as_ref().unwrap().body.live()
+            .map(|branch| branch.download.clone());
         let clone = self.with_intrinsic_realm(realm, |runtime| {
             let data = runtime.objects[id].response.as_ref().unwrap();
             let status = data.status;
-            let body = data.body.backing().cloned();
+            let body = if let Some(branch) = data.body.live() {
+                BufferedBody::from_download(branch.download.clone())
+            } else {
+                BufferedBody::from_backing(data.body.backing().cloned())
+            };
             let kind = data.kind;
             let redirected = data.redirected;
             let headers = data.headers;
@@ -359,7 +366,7 @@ impl Runtime {
                     status,
                     status_text: text,
                     headers,
-                    body: BufferedBody::from_backing(body),
+                    body,
                     url,
                     kind,
                     redirected,
@@ -367,6 +374,9 @@ impl Runtime {
                 0,
             )
         })?;
+        if let Some(download) = download {
+            download.attach_branch();
+        }
         self.tee_buffered_body(Owner::Response(id));
         Ok(clone)
     }
@@ -432,6 +442,14 @@ impl Runtime {
                 self.response_finish(init, body, Some("application/json"), storage)
             }
             Op::Consume(kind) => {
+                if let Ok(id) = self.response_id(&this) {
+                    if self.objects[id].response.as_ref().unwrap().body.live().is_some()
+                        && !self.fetch_body_unusable(Owner::Response(id))
+                    {
+                        return self.start_live_body_operation(id,
+                            super::fetch_network::WaitKind::Consume(kind), host);
+                    }
+                }
                 let result = self.response_consume(this, kind, host);
                 self.resolved_native_operation(result, host)
             }

@@ -149,11 +149,14 @@ impl Runtime {
         let mut result=Ok(());
         for (index,step) in steps.iter().enumerate(){
             let settled = (|| {
-                while let Some(promise) = host.take_aborted_fetch(step.signal) {
+                while let Some(target) = host.take_aborted_fetch(step.signal) {
                     let settlement = host.call(step.signal, REASON, &[]).map_err(Fault::new)
-                        .and_then(|reason| self.reject_fetch_with_reason(&promise, reason));
+                        .and_then(|reason| match &target {
+                            super::FetchAbortTarget::Response(promise) => self.reject_fetch_with_reason(promise, reason),
+                            super::FetchAbortTarget::Body(download) => self.reject_live_download(download, Some(reason), host),
+                        });
                     if let Err(error) = settlement {
-                        self.retire_failed_fetch_promise(&promise);
+                        self.retire_fetch_abort_target(target);
                         return Err(error);
                     }
                 }
@@ -161,8 +164,8 @@ impl Runtime {
             })();
             if let Err(error) = settled {
                 for pending in &steps[index..] {
-                    while let Some(promise) = host.take_aborted_fetch(pending.signal) {
-                        self.retire_failed_fetch_promise(&promise);
+                    while let Some(target) = host.take_aborted_fetch(pending.signal) {
+                        self.retire_fetch_abort_target(target);
                     }
                     host.finish_event_dispatch(pending.token.unwrap());
                 }
@@ -172,8 +175,8 @@ impl Runtime {
             host.abort_dispatch_step(step.signal,step.event);
             if let Err(error)=self.dispatch_native_event(step.token.unwrap(),host){
                 for pending in &steps[index+1..] {
-                    while let Some(promise) = host.take_aborted_fetch(pending.signal) {
-                        self.retire_failed_fetch_promise(&promise);
+                    while let Some(target) = host.take_aborted_fetch(pending.signal) {
+                        self.retire_fetch_abort_target(target);
                     }
                     host.finish_event_dispatch(pending.token.unwrap());
                 }
@@ -181,6 +184,12 @@ impl Runtime {
             }
         }
         host.finish_abort_dispatches(steps);result
+    }
+    fn retire_fetch_abort_target(&mut self, target: super::FetchAbortTarget) {
+        match target {
+            super::FetchAbortTarget::Response(promise) => self.retire_failed_fetch_promise(&promise),
+            super::FetchAbortTarget::Body(download) => self.retire_live_download(&download),
+        }
     }
     pub(crate) fn invoke_abort_dispatches(&mut self,steps:Vec<Dispatch>,host:&mut dyn Host)->Result<(),String>{
         self.flush_native_microtask_cancellations(host);

@@ -523,10 +523,14 @@ impl Runtime {
         self.promises.count -= 1;
     }
 
+    pub(super) fn mark_stream_closed_handled(&mut self, promise: usize) {
+        self.objects[promise].promise.as_mut().unwrap().handled = true;
+    }
+
     pub(super) fn reject_handled_stream_promise(&mut self, promise: usize) -> Result<(), Fault> {
         let fault = Fault::exception("TypeError", "ReadableStream reader lock was released.");
         self.with_promise_exception(fault, |runtime, reason| {
-            runtime.objects[promise].promise.as_mut().unwrap().handled = true;
+            runtime.mark_stream_closed_handled(promise);
             runtime.promise_settle(promise, reason, true)
         })
     }
@@ -647,6 +651,7 @@ impl Runtime {
         &mut self,
         token: &NativePromise,
         head: &crate::script_request_core::ResponseHead,
+        download: Option<super::fetch_network::Download>,
         host: &mut dyn Host,
     ) -> Result<bool, String> {
         if !self.native_promise_pending(token)? {
@@ -657,10 +662,9 @@ impl Runtime {
         }
         let marker = self.root_marker();
         let result = self.with_intrinsic_realm(token.realm, |runtime| {
-            let response = runtime.prepare_rooted_network_response(
-                head,
-                super::fetch_body::BufferedBody::from_backing(None),
-            )?;
+            let body = download.map_or_else(|| super::fetch_body::BufferedBody::from_backing(None),
+                super::fetch_body::BufferedBody::from_download);
+            let response = runtime.prepare_rooted_network_response(head, body)?;
             if let Err(error) = runtime.resolve_promise(token.object, response, host) {
                 runtime.with_promise_exception(error, |runtime, reason| {
                     runtime.promise_settle(token.object, reason, true)
@@ -980,7 +984,7 @@ impl Runtime {
         self.promise_settle_admitted(promise, value, reject)
     }
 
-    fn promise_settle_admitted(&mut self, promise: usize, value: Value, reject: bool) -> Result<(), Fault> {
+    pub(super) fn promise_settle_admitted(&mut self, promise: usize, value: Value, reject: bool) -> Result<(), Fault> {
         if !matches!(
             self.objects[promise].promise.as_ref().unwrap().state,
             State::Pending

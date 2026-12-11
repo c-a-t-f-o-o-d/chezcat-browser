@@ -556,6 +556,9 @@ mod response_api;
 mod fetch_body;
 #[path = "fetch_body_stream.rs"]
 mod fetch_body_stream;
+#[path = "fetch_network.rs"]
+mod fetch_network;
+pub(crate) use fetch_network::{Download as NativeFetchDownload, FetchAbortTarget};
 #[path = "request_api.rs"]
 mod request_api;
 pub(crate) use url_api::{project as anchor_url_project, mutate as anchor_url_mutate};
@@ -1215,9 +1218,10 @@ pub trait Host {
         Err("Dependent AbortSignal creation is not authorized by this host.".into())
     }
     fn abort_dispatch_step(&mut self,_signal:u32,_event:u32){}
-    fn take_aborted_fetch(&mut self, _signal: u32) -> Option<NativePromise> {
+    fn take_aborted_fetch(&mut self, _signal: u32) -> Option<FetchAbortTarget> {
         None
     }
+    fn retire_fetch_download(&mut self, _download: &NativeFetchDownload) {}
     fn finish_abort_dispatches(&mut self,_steps:Vec<abort_interface::Dispatch>){}
     fn new_timeout_signal(&mut self,_owner:u32,_milliseconds:u64)->Result<u32,String>{
         Err("AbortSignal timeout scheduling is not authorized by this host.".into())

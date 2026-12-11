@@ -2492,6 +2492,7 @@ impl Page {
         self.dispatch_retained_event(doc, forms, "unload", |bridge| bridge.begin_unload());
         // Terminal listeners and their checkpoints may have queued more work.
         // This document will never get another ordinary task.
+        self.state.fetch.cancel_all();
         self.discard_scheduled_callbacks();
         self.discard_script_load_tasks();
         self.state.retirement_scroll_mode.unwrap_or(mode)
@@ -7900,8 +7901,11 @@ impl Host for Bridge<'_> {
     ) -> Result<Option<Value>, crate::javascript::NativePromiseFailure> {
         self.start_window_fetch(request, promise)
     }
-    fn take_aborted_fetch(&mut self, signal: u32) -> Option<crate::javascript::NativePromise> {
+    fn take_aborted_fetch(&mut self, signal: u32) -> Option<crate::javascript::FetchAbortTarget> {
         self.state.fetch.abort_signal(signal)
+    }
+    fn retire_fetch_download(&mut self, download: &crate::javascript::NativeFetchDownload) {
+        self.state.fetch.retire_download(download);
     }
     fn abort_dispatch_step(&mut self,signal:u32,event:u32){
         self.remove_aborted_signal_listeners(signal);

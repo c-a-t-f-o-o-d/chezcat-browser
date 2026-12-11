@@ -785,9 +785,11 @@ impl Runtime {
         let RequestParts {
             owner, fields, inherited_headers, header_input, signal_source, guard, init_present, ..
         } = self.prepare_request_parts(args, None, host)?;
-        if fields.method != "HEAD" {
-            return Err(type_error("This Fetch path currently supports HEAD requests only."));
-        }
+        let method = match fields.method.as_str() {
+            "HEAD" => crate::http::ScriptMethod::Head,
+            "GET" => crate::http::ScriptMethod::Get,
+            _ => return Err(type_error("This Fetch path requires a GET or HEAD request.")),
+        };
         if !matches!(fields.mode, "same-origin" | "cors")
             || fields.redirect != "follow"
             || fields.cache != "default"
@@ -826,7 +828,7 @@ impl Runtime {
             signal: signal_source,
             target,
             outgoing: crate::http::ScriptRequest {
-                method: crate::http::ScriptMethod::Head,
+                method,
                 headers,
                 body: Vec::new(),
             },
