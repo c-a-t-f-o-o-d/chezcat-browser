@@ -715,6 +715,61 @@ if(childRelative.headers.get('location')!=='https://example.test/assets/next'||
     }
 
     #[test]
+    fn fetch_constructor_new_target_preserves_brands_and_constructor_realms() {
+        let source = format!("{CREATE}{}", r#"
+class ExtraHeaders extends Headers {}
+class ExtraRequest extends Request { constructor(url) { super(url); this.extra=1; } }
+class ExtraResponse extends Response {}
+var headers=new ExtraHeaders({'x-test':'one'});
+var request=new ExtraRequest('/item');
+var response=new ExtraResponse('body',{status:201});
+if(!(headers instanceof ExtraHeaders)||headers.get('x-test')!=='one'||
+   !(request instanceof ExtraRequest)||request.extra!==1||request.url!=='https://example.test/item'||
+   !(response instanceof ExtraResponse)||response.status!==201||
+   Object.getPrototypeOf(response.clone())!==Response.prototype)throw 'derived brands or native clone';
+
+var foreign=w.eval('(function Target(){})'), bound=foreign.bind(null);
+var foreignHeaders=w.Headers, foreignRequest=w.Request, foreignResponse=w.Response;
+var h=Reflect.construct(Headers,[{'x-test':'two'}],bound);
+var q=Reflect.construct(Request,['/other'],bound);
+var r=Reflect.construct(Response,[null,{status:202}],bound);
+if(Object.getPrototypeOf(h)!==foreignHeaders.prototype||h.get('x-test')!=='two'||
+   Object.getPrototypeOf(q)!==foreignRequest.prototype||
+   Object.getPrototypeOf(r)!==foreignResponse.prototype||r.status!==202||
+   Object.getPrototypeOf(q.headers)!==Headers.prototype||
+   Object.getPrototypeOf(q.signal)!==AbortSignal.prototype||
+   Object.getPrototypeOf(r.headers)!==Headers.prototype)throw 'fallback prototype and callee realm';
+
+function Local() {}
+var child=Reflect.construct(foreignRequest,['next'],Local);
+var url=Object.getOwnPropertyDescriptor(Request.prototype,'url').get;
+var requestHeaders=Object.getOwnPropertyDescriptor(Request.prototype,'headers').get;
+if(Object.getPrototypeOf(child)!==Local.prototype||
+   url.call(child)!=='https://example.test/assets/next'||
+   Object.getPrototypeOf(requestHeaders.call(child))!==foreignHeaders.prototype)throw 'borrowed constructor realm';
+
+var marker={}, order='', alternate=Local.bind(null);
+Object.defineProperty(alternate,'prototype',{get:function(){order+='p';throw marker;}});
+function check(fn, expected) {
+    order='';
+    var same=false;
+    try{fn();}catch(e){same=e===marker;}
+    if(!same||order!==expected)throw 'constructor abrupt and order '+order;
+}
+check(function(){Reflect.construct(Headers,[{get a(){order+='h';return 'v';}}],alternate);},'hp');
+check(function(){Reflect.construct(Request,[{toString:function(){order+='u';return '/item';}},
+    {get method(){order+='m';return 'GET';}}],alternate);},'ump');
+check(function(){Reflect.construct(Response,[null,{get status(){order+='s';return 10;}}],alternate);},'sp');
+check(function(){Reflect.construct(Response,[null,{get status(){order+='s';throw marker;}}],alternate);},'s');
+if(new Response(null,{status:203}).status!==203)throw 'recovery';
+document.title='fetch-new-target-ok';
+"#);
+        let (doc, _, page, outcome) = start(&source, &crate::csp::PolicySet::default());
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "fetch-new-target-ok");
+    }
+
+    #[test]
     fn stream_queuing_strategies_use_branded_marks_and_realm_local_size_algorithms() {
         let source = format!("{CREATE}{}", r#"
 var count=new CountQueuingStrategy({highWaterMark:-0}), byte=new ByteLengthQueuingStrategy({highWaterMark:'2.5'});

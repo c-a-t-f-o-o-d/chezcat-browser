@@ -361,7 +361,7 @@ fn fetch_response_blob_copy_refusal_does_not_disable_lazy_headers() {
     let limit = runtime.limits.heap.retained_values;
     let body_storage = 4096 + std::mem::size_of::<Vec<u8>>() + 2 * std::mem::size_of::<usize>();
     runtime.limits.heap.retained_values = runtime.value_bytes + body_storage;
-    let failure = runtime.response_construct(&[blob], &mut NoHost).unwrap_err();
+    let failure = runtime.response_construct(&[blob], None, &mut NoHost).unwrap_err();
     assert!(failure.display().contains("Fetch body retained storage"));
     runtime.limits.heap.retained_values = limit;
     runtime.begin_job();

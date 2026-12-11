@@ -319,6 +319,7 @@ impl Runtime {
     pub(super) fn response_construct(
         &mut self,
         args: &[Value],
+        new_target: Option<usize>,
         host: &mut dyn Host,
     ) -> Result<Value, Fault> {
         let value = self.copy_value(args.first().unwrap_or(&Value::Null))?;
@@ -329,16 +330,24 @@ impl Runtime {
             0
         };
         let init = self.copy_value(args.get(1).unwrap_or(&Value::Undefined))?;
-        let (init, body, kind, storage) = self.headers_hold(held, |runtime| {
+        let (init, prototype, body, kind, storage) = self.headers_hold(held, |runtime| {
             let init = runtime.response_init(&init, host)?;
             let init_storage = headers_api::bytes(&init.headers)?.saturating_add(init.status_text.capacity());
-            let (body, kind, storage) = runtime.headers_hold(init_storage, |runtime| {
+            let (prototype, body, kind, storage) = runtime.headers_hold(init_storage, |runtime| {
+                let prototype = runtime.deferred_instance_prototype(new_target, "Response", |realm| {
+                    realm.response_roots.prototype.map(Ordinary::Object)
+                }, host)?;
                 runtime.ensure_global_intrinsics("Headers")?;
-                runtime.fetch_body_extract(input, host)
+                let (body, kind, storage) = runtime.fetch_body_extract(input, host)?;
+                Ok((prototype, body, kind, storage))
             })?;
-            Ok((init, body, kind, storage))
+            Ok((init, prototype, body, kind, storage))
         })?;
-        self.response_finish(init, body, kind, storage)
+        let result = self.response_finish(init, body, kind, storage)?;
+        if let (Value::Object(id), Some(prototype)) = (&result, prototype) {
+            self.objects[*id].prototype = Some(prototype);
+        }
+        Ok(result)
     }
     fn response_id(&self, value: &Value) -> Result<usize, Fault> {
         if let Value::Object(id) = value {
