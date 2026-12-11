@@ -213,6 +213,12 @@ existing JavaScript engine and Promise queue. Default readers and async
 iterators share the stream's native lock and cancellation state. Programmable
 byte controllers and Fetch streaming uploads are outside this path.
 
+WritableStream queues value writes with a bounded high-water-mark strategy.
+Its default writer owns the stream lock and uses native ready and closed
+Promises. Sink callbacks start and complete through the browser Promise
+queue in write order. The controller exposes a Window-owned AbortSignal,
+and pending requests retire when their runtime discards asynchronous work.
+
 CountQueuingStrategy and ByteLengthQueuingStrategy preserve their converted
 high-water marks and return size functions from the strategy's realm. Count
 sizing returns one; byte sizing reads the chunk's ordinary byteLength property.

@@ -1017,7 +1017,8 @@ impl Runtime {
             Some(Function::Script { .. }
                 | Function::Native(Builtin::Number | Builtin::RegExp | Builtin::Collection(collections::Op::Constructor(_)) | Builtin::Error(_) | Builtin::Promise(super::promises::Op::AggregateError))) => Ok(true),
             Some(Function::Native(Builtin::FetchBodyStream(super::fetch_body_stream::Op::ReaderConstructor(_))))
-            | Some(Function::Native(Builtin::StreamStrategy(super::stream_queuing_strategies::Op::Constructor(_)))) => Ok(true),
+            | Some(Function::Native(Builtin::StreamStrategy(super::stream_queuing_strategies::Op::Constructor(_))))
+            | Some(Function::Native(Builtin::WritableStream(super::writable_stream::Op::Stream | super::writable_stream::Op::Writer))) => Ok(true),
             Some(Function::Native(
                 Builtin::Headers(super::headers_api::Op::Constructor)
                 | Builtin::Request(super::request_api::Op::Constructor)

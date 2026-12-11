@@ -1016,6 +1016,7 @@ impl Runtime {
             || object.form_data.is_some()
             || object.request.is_some()
             || object.fetch_body_stream.is_some()
+            || object.writable_stream.is_some()
             || object.stream_strategy.is_some()
             || object.promise.is_some()
             || object.iterator.is_some() || object.generator.is_some()

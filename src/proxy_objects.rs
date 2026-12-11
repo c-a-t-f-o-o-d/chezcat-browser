@@ -34,6 +34,7 @@ impl Runtime {
             || object.form_data.is_some()
             || object.request.is_some()
             || object.fetch_body_stream.is_some()
+            || object.writable_stream.is_some()
             || object.rect.is_some()
             || object.dom_exception.is_some()
             || object.primitive.is_some()

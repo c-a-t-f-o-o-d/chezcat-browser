@@ -263,6 +263,7 @@ impl Runtime {
 
     pub(in super::super) fn retire_pending_stream_iterations(&mut self) {
         for iterator in 0..self.objects.len() {
+            self.retire_writable_sink(iterator);
             if let Some(Handle::ScriptStream { reader, .. }) = self.body_handle(iterator) {
                 self.retire_programmable_stream_work(iterator, reader);
             }

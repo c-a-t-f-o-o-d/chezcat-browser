@@ -102,6 +102,12 @@ impl Bridge<'_> {
             })
     }
 
+    pub(super) fn create_writable_abort_pair(&mut self, owner: u32) -> Result<(u32, u32), String> {
+        self.window_relationship_access(owner)?;
+        let controller = self.create_abort_record(owner, true, Value::Undefined)?;
+        Ok((controller, controller - CONTROLLER_BASE + SIGNAL_BASE))
+    }
+
     pub(super) fn abort_call(
         &mut self,
         receiver: u32,
@@ -314,6 +320,42 @@ document.title='abort-controller-ok';
         );
         assert_eq!(outcome.errors, 0, "{}", page.report());
         assert_eq!(doc.title, "abort-controller-ok");
+    }
+
+    #[test]
+    fn writable_stream_controller_signal_is_window_owned_and_dispatches_before_sink_abort() {
+        let (mut doc, mut forms, mut page, outcome) = start(r#"
+var c, reason={}, order=[], signal, finished=false;
+var sink={
+    start(controller){c=controller;signal=c.signal;},
+    abort(value){
+        if(this!==sink||value!==reason||signal.reason!==reason||!signal.aborted)throw 'sink abort promise';
+        order.push('sink');
+    }
+};
+var stream=new WritableStream(sink), writer=stream.getWriter();
+if(!(signal instanceof AbortSignal)||signal!==c.signal||signal.aborted)throw 'genuine signal required';
+signal.addEventListener('abort',function(event){
+    if(this!==signal||event.target!==signal||!event.isTrusted||signal.reason!==reason||!signal.aborted)
+        throw 'signal event';
+    order.push('listener');
+});
+writer.closed.catch(function(value){if(value!==reason)throw 'closed reason';order.push('closed');});
+"#);
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        let outcome = page.console_eval(&mut doc, &mut forms, r#"
+writer.abort(reason).then(function(){order.push('resolved');});
+if(order.join(',')!=='listener,sink')throw 'abort dispatch is not synchronous';
+"#);
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        let outcome = page.console_eval(&mut doc, &mut forms, r#"
+if(order.join(',')!=='listener,sink,resolved,closed')throw order.join(',');
+writer.abort('ignored');
+if(signal.reason!==reason)throw 'retired signal changed';
+document.title='writable signal verified';
+"#);
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "writable signal verified");
     }
 
     #[test]
