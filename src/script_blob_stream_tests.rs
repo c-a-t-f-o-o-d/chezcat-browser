@@ -141,3 +141,83 @@ fn blob_stream_terminal_reads_survive_reentrant_release_and_keep_unrelated_work(
     assert!(page.next_fetch_body_read().is_none());
     inspect(&mut page, &mut doc, &mut forms, "if(trace.join()!=='getter,first,second,unrelated') throw trace.join();");
 }
+
+#[test]
+fn blob_whole_read_methods_share_file_task_order_and_independent_results() {
+    let (mut page, mut doc, mut forms) = page_with_script(r#"
+        var trace=[], input=new Uint8Array(4100), firstBytes, buffer;
+        input.fill(65);
+        input[0]=239; input[1]=187; input[2]=191;
+        input[4095]=226; input[4096]=130; input[4097]=172; input[4098]=255;
+        var blob=new File([input],'chunk.bin',{type:'text/plain; charset=windows-1252'});
+        input[4095]=17;
+        blob.stream=function(){throw 'author stream override';};
+        Blob.prototype.text.call({}).catch(function(error){
+            if(!(error instanceof TypeError)) throw error;
+            trace.push('brand');
+        });
+        blob.text().then(function(text){
+            if(text.length!==4095||text.charCodeAt(4092)!==8364||text.charCodeAt(4093)!==65533)
+                throw 'UTF-8 across chunks';
+            trace.push('text');
+        });
+        new Response('fetch').blob().then(function(result){
+            if(result.size!==5) throw 'Fetch result';
+            trace.push('fetch');
+        });
+        blob.bytes().then(function(bytes){
+            if(!(bytes instanceof Uint8Array)||bytes.length!==4100||bytes[4095]!==226)
+                throw 'Uint8Array result';
+            firstBytes=bytes;
+            firstBytes[4095]=73;
+            trace.push('bytes');
+        });
+        blob.arrayBuffer().then(function(result){
+            if(!(result instanceof ArrayBuffer)||result.byteLength!==4100||
+                result===firstBytes.buffer||new Uint8Array(result)[4095]!==226)
+                throw 'independent ArrayBuffer';
+            buffer=result;
+            trace.push('buffer');
+        });
+        new Blob().bytes().then(function(bytes){
+            if(!(bytes instanceof Uint8Array)||bytes.length!==0) throw 'empty bytes';
+            trace.push('empty');
+        });
+        Promise.resolve().then(function(){trace.push('microtask');});
+    "#);
+    inspect(&mut page, &mut doc, &mut forms, "if(trace.join()!=='brand,microtask') throw trace.join();");
+    let first = page.next_fetch_body_read().unwrap();
+    let result = page.complete_fetch_body_read(&mut doc, &mut forms, first).unwrap();
+    assert_eq!(result.errors, 0, "{}", page.report());
+    assert!(page.complete_fetch_body_read(&mut doc, &mut forms, first).is_none());
+    inspect(&mut page, &mut doc, &mut forms, "if(trace.join()!=='brand,microtask') throw trace.join();");
+    for _ in 0..7 {
+        let ticket = page.next_fetch_body_read().unwrap();
+        let result = page.complete_fetch_body_read(&mut doc, &mut forms, ticket).unwrap();
+        assert_eq!(result.errors, 0, "{}", page.report());
+    }
+    assert!(page.next_fetch_body_read().is_none());
+    inspect(&mut page, &mut doc, &mut forms, r#"
+        if(trace.join()!=='brand,microtask,fetch,empty,text,bytes,buffer') throw trace.join();
+        if(firstBytes[4095]!==73||new Uint8Array(buffer)[4095]!==226) throw 'storage alias';
+    "#);
+}
+
+#[test]
+fn blob_whole_read_retirement_discards_partially_read_file() {
+    let (mut page, mut doc, mut forms) = page_with_script(r#"
+        var trace=[];
+        new File([new Uint8Array(4097)],'retired.bin').bytes().then(
+            function(){trace.push('resolved');}, function(){trace.push('rejected');});
+    "#);
+    let first = page.next_fetch_body_read().unwrap();
+    let result = page.complete_fetch_body_read(&mut doc, &mut forms, first).unwrap();
+    assert_eq!(result.errors, 0, "{}", page.report());
+    let remaining = page.next_fetch_body_read().unwrap();
+    assert_ne!(first, remaining);
+    page.retire_closed_document(&mut doc, &mut forms);
+    assert!(page.next_fetch_body_read().is_none());
+    assert!(page.complete_fetch_body_read(&mut doc, &mut forms, first).is_none());
+    assert!(page.complete_fetch_body_read(&mut doc, &mut forms, remaining).is_none());
+    inspect(&mut page, &mut doc, &mut forms, "if(trace.length) throw trace.join();");
+}

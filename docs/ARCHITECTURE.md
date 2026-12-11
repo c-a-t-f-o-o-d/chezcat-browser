@@ -192,8 +192,10 @@ Default readers receive independent bounded chunks through document-owned
 file-reading work. The browser shares host dispatch with buffered body
 reads, while each stream keeps its own lock and cursor. Canceling a stream
 releases its source. Releasing a reader rejects pending reads and leaves
-unconsumed bytes available to a replacement reader. BYOB readers, standalone
-whole-Blob methods, and host-file access are outside this implementation.
+unconsumed bytes available to a replacement reader. Blob.text, Blob.arrayBuffer,
+and Blob.bytes consume that immutable source over successive file-reading
+tasks. Text uses UTF-8 with BOM handling and replacement. Binary results own
+fresh storage in the Blob realm. BYOB and host-file producers remain separate.
 Main-window Fetch supports same-origin
 HTTP(S) GET, HEAD, POST, PUT, PATCH, DELETE and OPTIONS with explicit referrer
 suppression. GET and HEAD in same-origin mode also accept an explicit

@@ -320,6 +320,120 @@ fn blob_stream_early_root_refusal_retires_sibling_reads_without_retiring_fetch()
 }
 
 #[test]
+fn blob_whole_read_keeps_promise_and_binary_result_in_the_blob_realm() {
+    let mut runtime = Runtime::for_capacity_test();
+    let realm = runtime.allocate_intrinsic_realm().unwrap();
+    let (blob, promise, buffer) = runtime.with_intrinsic_realm(Some(realm), |runtime| {
+        Ok((
+            runtime.execute("new Blob(['R']);", &mut NoHost).unwrap(),
+            runtime.execute("Promise;", &mut NoHost).unwrap(),
+            runtime.execute("ArrayBuffer;", &mut NoHost).unwrap(),
+        ))
+    }).unwrap();
+    runtime.define_global("foreignBlob", blob).unwrap();
+    runtime.define_global("ForeignPromise", promise).unwrap();
+    runtime.define_global("ForeignArrayBuffer", buffer).unwrap();
+    runtime.execute(r#"
+        var delivered=false;
+        var read=Blob.prototype.arrayBuffer.call(foreignBlob);
+        if(!(read instanceof ForeignPromise)||read instanceof Promise) throw 'wrong Promise realm';
+        read.then(function(buffer){
+            delivered=buffer instanceof ForeignArrayBuffer&&!(buffer instanceof ArrayBuffer)&&
+                new Uint8Array(buffer)[0]===82;
+        });
+    "#, &mut NoHost).unwrap();
+    let generation = runtime.next_fetch_body_read().unwrap();
+    runtime.begin_job();
+    runtime.complete_fetch_body_read(generation, &mut NoHost).unwrap();
+    assert!(runtime.microtask_checkpoint(&mut NoHost).unwrap().is_empty());
+    assert!(matches!(runtime.execute("delivered;", &mut NoHost).unwrap(), Value::Bool(true)));
+}
+
+#[test]
+fn blob_whole_read_late_work_refusal_releases_exact_input_and_recovers() {
+    let mut runtime = Runtime::for_capacity_test();
+    runtime.execute(r#"
+        var callbacks=0;
+        var blob=new Blob([new Uint8Array(4097)]);
+        function delivered(){callbacks++;}
+        blob.bytes().then(delivered,delivered);
+    "#, &mut NoHost).unwrap();
+    let first = runtime.next_fetch_body_read().unwrap();
+    runtime.begin_job();
+    runtime.complete_fetch_body_read(first, &mut NoHost).unwrap();
+    let resumed = runtime.next_fetch_body_read().unwrap();
+    assert_ne!(first, resumed);
+    let bytes = runtime.value_bytes;
+    let binary = runtime.retained_binary;
+    let limit = runtime.limits.copy_bytes;
+    runtime.limits.copy_bytes = 0;
+    runtime.begin_job();
+    let failure = runtime.complete_fetch_body_read(resumed, &mut NoHost).unwrap_err();
+    assert!(failure.contains("String/copy work limit"), "{failure}");
+    assert!(runtime.invocation_failed_fatally());
+    assert!(runtime.next_fetch_body_read().is_none());
+    assert!(runtime.value_bytes <= bytes - 4097);
+    assert_eq!(runtime.retained_binary, binary);
+    assert!(runtime.microtask_checkpoint(&mut NoHost).unwrap().is_empty());
+
+    runtime.limits.copy_bytes = limit;
+    runtime.begin_job();
+    runtime.execute(r#"
+        if(callbacks!==0) throw 'callback after refusal';
+        new Blob(['recover']).text().then(function(text){
+            if(text!=='recover') throw 'unexpected result';
+            callbacks++;
+        });
+    "#, &mut NoHost).unwrap();
+    let recovery = runtime.next_fetch_body_read().unwrap();
+    runtime.begin_job();
+    runtime.complete_fetch_body_read(resumed, &mut NoHost).unwrap();
+    assert_eq!(runtime.next_fetch_body_read(), Some(recovery));
+    runtime.complete_fetch_body_read(recovery, &mut NoHost).unwrap();
+    assert!(runtime.microtask_checkpoint(&mut NoHost).unwrap().is_empty());
+    assert_eq!(runtime.execute("callbacks;", &mut NoHost).unwrap().to_number(), 1.0);
+}
+
+#[test]
+fn blob_whole_read_text_admits_decoded_output_while_input_is_live() {
+    let mut runtime = Runtime::for_capacity_test();
+    runtime.execute(r#"
+        var result;
+        var source=new Uint8Array(4097);
+        source.fill(255);
+        var textBlob=new Blob([source]);
+        textBlob.text().then(function(value){result=value;},function(){result='rejected';});
+    "#, &mut NoHost).unwrap();
+    let first = runtime.next_fetch_body_read().unwrap();
+    runtime.begin_job();
+    runtime.complete_fetch_body_read(first, &mut NoHost).unwrap();
+    let resumed = runtime.next_fetch_body_read().unwrap();
+
+    let original_limit = runtime.limits.heap.retained_values;
+    let live_bytes = runtime.value_bytes;
+    // The replacement string has 12,291 UTF-8 bytes. It fits once the
+    // 4,097-byte input is freed, but the two must fit together during decoding.
+    runtime.limits.heap.retained_values = live_bytes + 10_240;
+    runtime.begin_job();
+    let failure = runtime.complete_fetch_body_read(resumed, &mut NoHost).unwrap_err();
+    assert!(failure.contains("retained storage allowance"), "{failure}");
+    assert!(runtime.next_fetch_body_read().is_none());
+    assert!(runtime.value_bytes <= live_bytes - 4097);
+
+    runtime.limits.heap.retained_values = original_limit;
+    runtime.begin_job();
+    assert!(matches!(runtime.execute("result;", &mut NoHost).unwrap(), Value::Undefined));
+    runtime.execute("textBlob.text().then(function(value){result=value;});", &mut NoHost).unwrap();
+    for _ in 0..2 {
+        let ticket = runtime.next_fetch_body_read().unwrap();
+        runtime.begin_job();
+        runtime.complete_fetch_body_read(ticket, &mut NoHost).unwrap();
+        assert!(runtime.microtask_checkpoint(&mut NoHost).unwrap().is_empty());
+    }
+    assert_eq!(runtime.execute("result.length;", &mut NoHost).unwrap().to_number(), 4097.0);
+}
+
+#[test]
 fn file_converts_bindings_in_order_and_rejects_forged_receivers() {
     let mut runtime = Runtime::for_test();
     let file = runtime.execute(r#"
