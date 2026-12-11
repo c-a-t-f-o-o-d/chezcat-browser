@@ -376,8 +376,12 @@ impl Runtime {
         self.work(media_type.len())?;
         let media_type = normalize_type(media_type);
         let storage = media_type.capacity().checked_add(std::mem::size_of::<Data>()).ok_or_else(overflow)?;
+        self.check_execution_time()?;
         let mut bytes = self.blob_reserve_bytes(input.len(), storage)?;
-        bytes.extend_from_slice(input);
+        for chunk in input.chunks(super::fetch_body::BODY_COPY_BATCH_BYTES) {
+            self.check_execution_time()?;
+            bytes.extend_from_slice(chunk);
+        }
         self.publish_blob(Data { bytes, media_type, file: None }, None)
     }
 
