@@ -809,9 +809,14 @@ impl Runtime {
         {
             return Err(type_error("The requested Fetch options are unavailable."));
         }
-        let referrer_policy = if fields.referrer.is_empty() || fields.referrer_policy == "no-referrer" {
+        let read = matches!(method, ScriptMethod::Get | ScriptMethod::Head);
+        let require_document_referrer_suppression =
+            read && !fields.referrer.is_empty() && fields.referrer_policy.is_empty();
+        let referrer_policy = if fields.referrer.is_empty() || fields.referrer_policy == "no-referrer"
+            || require_document_referrer_suppression
+        {
             None
-        } else if fields.mode == "same-origin" && matches!(method, ScriptMethod::Get | ScriptMethod::Head) {
+        } else if fields.mode == "same-origin" && read {
             Some(script_referrer::Policy::parse(fields.referrer_policy)
                 .ok_or_else(|| type_error("This Fetch path requires an explicit referrer policy."))?)
         } else {
@@ -904,6 +909,7 @@ impl Runtime {
             origin_header,
             target_scope,
             referrer: referrer_policy.map(|policy| script_referrer::Spec::from_request(policy, fields.referrer)),
+            require_document_referrer_suppression,
         }, source_body))
     }
 

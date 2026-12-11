@@ -1075,11 +1075,13 @@ fn load_request_progressively(
         (!options.javascript).then(|| "JavaScript disabled by user.".to_owned());
     let mut csp_headers = Vec::new();
     let mut embedder_headers = Vec::new();
+    let mut response_referrer_policy = None;
     let raw = if let Some(url) = &initial.url {
         progress(format!("Loading {}", url.display()));
         let response = pool.fetch_document(url, request, mode)?;
         document_timing=response.document_timing;
         document_redirected = response.redirected;
+        response_referrer_policy = http::script_referrer::Policy::from_headers(&response.headers);
         final_cookie_same_site = response.cookie_same_site;
         if response
             .header("content-disposition")
@@ -1256,6 +1258,7 @@ fn load_request_progressively(
         (item.namespace==html::Namespace::Html && matches!(&item.kind,NodeKind::Element {tag,..} if tag=="img") && document.attr(node,"id")==Some("media-frame")).then_some(node)));
     document.content_type = document_type;
     document.encoding = document_encoding;
+    document.response_referrer_policy = response_referrer_policy;
     let mut csp = csp::PolicySet::new(&location);
     for value in csp_headers {
         csp.add_header(&value);
@@ -3769,6 +3772,9 @@ throw new Error('hidden detail');
                         "/empty-fragment-next" => { status=302; extra="Location: /fresh\r\n".into(); String::new() },
                         "/script-nav-redirect" => { status=302; extra="Location: /fresh\r\n".into(); String::new() },
                         "/script-nav-cross" => { status=302; extra=format!("Location: http://localhost:{port}/fresh\r\n"); String::new() },
+                        "/referrer-redirect" => { status=302; extra="Location: /referrer-final\r\nReferrer-Policy: unsafe-url\r\n".into(); String::new() },
+                        "/referrer-discard" => { status=302; extra="Location: /fresh\r\nReferrer-Policy: no-referrer\r\n".into(); String::new() },
+                        "/referrer-final" => { extra="Referrer-Policy: same-origin, strict-origin\r\nReferrer-Policy: no-referrer, future-token\r\n".into(); "<title>Final referrer policy</title>".into() },
                         "/repeat-resources" => format!("<link rel=stylesheet href=/post-style.css><style>p{{color:#abcdef}}</style><link rel=stylesheet href='./post-style.css#again'><p id=result>Repeat</p>{}{}<img src='/post-image.ppm#after-many-references'><script src=/ok.js></script><script src=/ok.js></script>", "<img src=/post-image.ppm>".repeat(40), "<img src=/unsupported.gif>".repeat(60)),
                         "/unsupported.gif" => { mime="image/gif"; "GIF89a-not-an-implemented-format".into() },
                         "/post-image.ppm" | "/post-image-2.ppm" | "/post-image-3.ppm" | "/image-csp-forbidden.ppm" | "/held.ppm" => { mime="image/x-portable-pixmap"; "P3\n1 1\n255\n255 0 0\n".into() },
@@ -3820,6 +3826,23 @@ throw new Error('hidden detail');
             }
         }
         }
+    }
+
+    #[test]
+    fn document_referrer_policy_belongs_to_the_final_response() {
+        use crate::http::script_referrer::Policy;
+
+        let site = Site::new();
+        let loaded = site.load("/referrer-redirect", http::FetchMode::Normal, true);
+        assert!(loaded.document_redirected);
+        assert_eq!(loaded.location.url.as_ref().unwrap().path, "/referrer-final");
+        assert_eq!(loaded.document.response_referrer_policy, Some(Policy::NoReferrer));
+
+        let fresh = site.load("/referrer-discard", http::FetchMode::Normal, true);
+        assert!(fresh.document_redirected);
+        assert_eq!(fresh.location.url.as_ref().unwrap().path, "/fresh");
+        assert_eq!(fresh.document.response_referrer_policy, None);
+        assert_eq!(html::parse("<title>Local parser</title>").response_referrer_policy, None);
     }
 
     #[test]

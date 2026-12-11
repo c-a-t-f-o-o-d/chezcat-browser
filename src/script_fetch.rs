@@ -100,6 +100,12 @@ impl Bridge<'_> {
         if start.target_scope == network::TargetScope::SameOrigin && !origin.same_origin(&start.target) {
             return Err(deny("This Fetch path requires a same-origin target."));
         }
+        if start.require_document_referrer_suppression
+            && (!origin.same_origin(&start.target)
+                || self.doc.response_referrer_policy != Some(crate::http::script_referrer::Policy::NoReferrer))
+        {
+            return Err(deny("This Fetch path requires an explicit referrer policy."));
+        }
         let origin = origin.clone();
         let policy = self.state.dynamic.policy.clone();
         let copied = start.outgoing.payload_bytes()

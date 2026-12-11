@@ -722,6 +722,25 @@ fn store_response_cookies(
     (accepted, declined)
 }
 
+// Commas within HTTP quoted strings belong to their field member.
+// Keep the quoted bytes in the member so each caller can apply its own grammar.
+pub(crate) fn comma_separated_field_members(value: &str) -> impl Iterator<Item = &str> {
+    let mut quoted = false;
+    let mut escaped = false;
+    value.split(move |character| {
+        if escaped {
+            escaped = false;
+        } else if quoted && character == '\\' {
+            escaped = true;
+        } else if character == '"' {
+            quoted = !quoted;
+        } else if character == ',' && !quoted {
+            return true;
+        }
+        false
+    })
+}
+
 fn append_request_field(request: &mut String, name: &str, value: &str) -> Result<(), String> {
     let field = name.len().checked_add(2).and_then(|size| size.checked_add(value.len()))
         .ok_or("HTTP request field length overflow.")?;

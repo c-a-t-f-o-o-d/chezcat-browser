@@ -730,6 +730,36 @@ fn window_fetch_blob_task_post_terminal_result_and_failure_wait_for_networking()
 }
 
 #[test]
+fn window_fetch_referrer_inherits_committed_suppression_for_local_reads() {
+    use crate::http::script_referrer::Policy;
+    let (mut page, mut doc, mut forms) = fixture("");
+    doc.response_referrer_policy = Some(Policy::NoReferrer);
+    inspect(&mut page, &mut doc, &mut forms, r#"
+        var denied=0;
+        function reject(error) { if(error instanceof TypeError) denied++; }
+        var request=new Request('/default-read');
+        if (request.referrerPolicy!=='') throw 'changed reflected policy';
+        fetch(request);
+        fetch('/same-origin-head', {mode:'same-origin',method:'HEAD'});
+        fetch('http://foreign.test/other').catch(reject);
+        fetch('/unsupported-write', {method:'POST'}).catch(reject);
+    "#);
+    let read = page.take_native_request().expect("admitted default-mode local read");
+    assert_eq!(read.target.path, "/default-read");
+    let head = page.take_native_request().expect("admitted same-origin HEAD");
+    assert_eq!(head.target.path, "/same-origin-head");
+    assert!(page.take_native_request().is_none());
+    inspect(&mut page, &mut doc, &mut forms, "if(denied!==2) throw 'incorrect admission: '+denied;");
+    for policy in [None, Some(Policy::Origin), Some(Policy::UnsafeUrl)] {
+        doc.response_referrer_policy = policy;
+        inspect(&mut page, &mut doc, &mut forms,
+            "denied=0; fetch('/without-supported-policy').catch(reject);");
+        assert!(page.take_native_request().is_none());
+        inspect(&mut page, &mut doc, &mut forms, "if(denied!==1) throw 'unsupported policy admitted';");
+    }
+}
+
+#[test]
 fn window_fetch_referrer_admits_only_the_supported_owned_source() {
     let (mut page, mut doc, mut forms) = fixture(r#"
         var denied=0;

@@ -155,8 +155,10 @@ URL as the source. The native transport writes Referer separately from
 author headers. The value omits credentials and fragments and uses the origin when the
 serialized URL exceeds 4096 units. Admitted redirect responses can reduce
 or suppress the next value. Later hops cannot restore discarded detail.
-Document policy inheritance and foreign referrer disclosure remain future
-work. Cross-origin requests using these methods are available in cors
+When the final document response declares no-referrer, the same-origin GET and
+HEAD paths can inherit suppression without an explicit request policy. Other
+implicit referrer decisions, HTML metadata policy updates, and foreign referrer
+disclosure remain future work. Cross-origin requests using these methods are available in cors
 mode. With same-origin credentials the native transport stops sending and
 accepting cookies once the chain leaves the document origin, including if it
 later returns. Include uses the same cookie policy. To expose an include CORS response, the server must
