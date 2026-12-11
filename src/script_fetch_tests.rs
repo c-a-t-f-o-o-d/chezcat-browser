@@ -611,3 +611,120 @@ fn window_fetch_refused_buffered_upload_does_not_transfer_or_send() {
     inspect(&mut page, &mut doc, &mut forms,
         "if(results.join(',')!=='cross,abort,locked') throw results.join(',');");
 }
+
+#[test]
+fn fetch_blob_task_buffered_request_and_response_follow_existing_microtasks() {
+    let (mut page, mut doc, mut forms) = fixture(r#"
+        var stages=[], bytes=new Uint8Array([255,0,1]);
+        var upstream=new Request('/upload',{method:'POST',body:bytes});
+        var request=new Request(upstream);
+        var response=new Response('',{headers:{'content-type':'text/initial'}});
+        var blank=new Request('/no-body',{headers:{'content-type':'text/empty'}});
+        if(!upstream.body.locked) throw 'upstream proxy lock';
+        request.blob().then(function(blob){
+            if(blob.size!==3||blob.type!==''||Object.getPrototypeOf(blob)!==Blob.prototype) throw 'request Blob';
+            stages.push('request');
+            return new Response(blob).bytes();
+        }).then(function(copy){
+            if(copy[0]!==255||copy[1]!==0||copy[2]!==1) throw 'binary content';
+            stages.push('bytes');
+        });
+        response.blob().then(function(blob){
+            if(blob.size!==0||blob.type!=='text/final') throw 'empty non-null stream';
+            stages.push('response');
+        });
+        response.headers.set('content-type','text/final');
+        blank.blob().then(function(blob){
+            if(blob.size!==0||blob.type!=='text/empty'||blank.bodyUsed) throw 'null request';
+            stages.push('null');
+        });
+        request.blob().catch(function(error){
+            if(!(error instanceof TypeError)) throw 'already used';
+            stages.push('unusable');
+        });
+        if(!request.bodyUsed||!request.body.locked||!response.bodyUsed||!response.body.locked||
+           upstream.body.locked||!upstream.bodyUsed) throw 'read admission or proxy release';
+        Promise.resolve().then(function(){stages.push('microtask');});
+    "#);
+    let first = page.next_fetch_blob_task().expect("first networking task");
+    assert!(page.complete_fetch_blob_task(&mut doc, &mut forms, first + 1).is_none());
+    inspect(&mut page, &mut doc, &mut forms,
+        "if(stages.join(',')!=='null,unusable,microtask') throw stages.join(',');");
+    assert_eq!(page.complete_fetch_blob_task(&mut doc, &mut forms, first).unwrap().errors, 0, "{}", page.report());
+    let second = page.next_fetch_blob_task().expect("second networking task");
+    assert!(page.complete_fetch_blob_task(&mut doc, &mut forms, first).is_none());
+    inspect(&mut page, &mut doc, &mut forms,
+        "if(stages.join(',')!=='null,unusable,microtask,request,bytes') throw stages.join(',');");
+    assert_eq!(page.complete_fetch_blob_task(&mut doc, &mut forms, second).unwrap().errors, 0, "{}", page.report());
+    assert!(page.next_fetch_blob_task().is_none());
+    inspect(&mut page, &mut doc, &mut forms,
+        "if(stages.join(',')!=='null,unusable,microtask,request,bytes,response') throw stages.join(',');");
+}
+
+#[test]
+fn fetch_blob_task_cancelled_ticket_cannot_deliver_replacement_or_retired_body() {
+    let (mut page, mut doc, mut forms) = fixture(r#"
+        var callbacks=0;
+        function delivered(){callbacks++;}
+        new Response('cancelled').blob().then(delivered, delivered);
+    "#);
+    let cancelled = page.next_fetch_blob_task().unwrap();
+    page.clear_host_requests();
+    assert!(page.next_fetch_blob_task().is_none());
+
+    inspect(&mut page, &mut doc, &mut forms,
+        "new Response('survives stale ticket').blob().then(delivered, delivered);");
+    let current = page.next_fetch_blob_task().unwrap();
+    assert_ne!(current, cancelled);
+    assert!(page.complete_fetch_blob_task(&mut doc, &mut forms, cancelled).is_none());
+    assert_eq!(page.complete_fetch_blob_task(&mut doc, &mut forms, current).unwrap().errors, 0);
+    inspect(&mut page, &mut doc, &mut forms,
+        "if(callbacks!==1) throw callbacks; new Response('retired').blob().then(delivered, delivered);");
+    let retired = page.next_fetch_blob_task().unwrap();
+    page.retire_closed_document(&mut doc, &mut forms);
+    assert!(page.next_fetch_blob_task().is_none());
+    assert!(page.complete_fetch_blob_task(&mut doc, &mut forms, retired).is_none());
+    inspect(&mut page, &mut doc, &mut forms, "if(callbacks!==1) throw 'retired body callback';");
+}
+
+#[test]
+fn window_fetch_blob_task_post_terminal_result_and_failure_wait_for_networking() {
+    let (mut page, mut doc, mut forms) = fixture(r#"
+        var closed, failed, stages=[], reason={origin:'exact'};
+        var controller=new AbortController();
+        fetch('/closed',{referrerPolicy:'no-referrer'}).then(function(response){closed=response;});
+        fetch('/failed',{referrerPolicy:'no-referrer',signal:controller.signal}).then(function(response){failed=response;});
+    "#);
+    let closed = page.take_native_request().unwrap();
+    let failed = page.take_native_request().unwrap();
+    for delivery in [live_delivery(&page, &closed, &[], 0), live_delivery(&page, &failed, &[], 0),
+        live_delivery(&page, &closed, &[255, 0, 1], 2)]
+    {
+        assert_eq!(page.complete_native_request(&mut doc, &mut forms, delivery).errors, 0);
+    }
+    inspect(&mut page, &mut doc, &mut forms, r#"
+        controller.abort(reason);
+        closed.blob().then(function(blob){
+            if(blob.type!=='text/plain'||blob.size!==3) throw 'closed result';
+            return new Response(blob).bytes();
+        }).then(function(bytes){
+            if(bytes[0]!==255||bytes[1]!==0||bytes[2]!==1) throw 'closed binary';
+            stages.push('closed');
+        });
+        failed.blob().catch(function(error){
+            if(error!==reason) throw 'failed read lost exact abort identity';
+            stages.push('failed');
+        });
+        if(!closed.bodyUsed||!closed.body.locked||!failed.bodyUsed||!failed.body.locked)
+            throw 'terminal reads were not admitted';
+        Promise.resolve().then(function(){stages.push('microtask');});
+    "#);
+    inspect(&mut page, &mut doc, &mut forms, "if(stages.join(',')!=='microtask') throw stages.join(',');");
+    for _ in 0..2 {
+        let ticket = page.next_fetch_blob_task().unwrap();
+        assert_eq!(page.complete_fetch_blob_task(&mut doc, &mut forms, ticket).unwrap().errors, 0, "{}", page.report());
+    }
+    assert!(page.next_fetch_blob_task().is_none());
+    inspect(&mut page, &mut doc, &mut forms,
+        "if(stages.join(',')!=='microtask,closed,failed') throw stages.join(',');");
+}

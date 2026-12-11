@@ -703,7 +703,7 @@ impl Runtime {
         self.finish_fetch_terminal_settlement(token, result)
     }
 
-    fn finish_fetch_terminal_settlement<T>(
+    pub(super) fn finish_fetch_terminal_settlement<T>(
         &mut self,
         token: &NativePromise,
         result: Result<T, Fault>,

@@ -149,14 +149,14 @@ impl Runtime {
         Ok(())
     }
 
-    fn buffered_body(&self, owner: Owner) -> &BufferedBody {
+    pub(super) fn buffered_body(&self, owner: Owner) -> &BufferedBody {
         match owner {
             Owner::Request(id) => &self.objects[id].request.as_ref().unwrap().body,
             Owner::Response(id) => &self.objects[id].response.as_ref().unwrap().body,
         }
     }
 
-    fn buffered_body_mut(&mut self, owner: Owner) -> &mut BufferedBody {
+    pub(super) fn buffered_body_mut(&mut self, owner: Owner) -> &mut BufferedBody {
         match owner {
             Owner::Request(id) => &mut self.objects[id].request.as_mut().unwrap().body,
             Owner::Response(id) => &mut self.objects[id].response.as_mut().unwrap().body,

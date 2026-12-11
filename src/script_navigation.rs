@@ -37,6 +37,7 @@ impl Page {
             return false;
         }
         self.has_media_promise_effects() || self.has_media_tasks() || self.has_media_selection() || self.has_navigation_request()
+            || self.next_fetch_blob_task().is_some()
             || self.state.history.pending
             || !self.state.dynamic.pending.is_empty()
             || !self.state.stylesheets.pending.is_empty()

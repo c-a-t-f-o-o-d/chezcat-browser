@@ -287,6 +287,29 @@ impl Runtime {
         }
     }
 
+    pub(super) fn finish_terminal_blob_read(&mut self, owner: usize) {
+        let branch = self.live_response_branch_mut(owner);
+        if !std::mem::replace(&mut branch.ended, true) {
+            let was_receiving = branch.download.detach_branch();
+            debug_assert!(!was_receiving, "queued terminal reader held an active download");
+        }
+    }
+
+    pub(super) fn prepare_terminal_body_blob(
+        &mut self, owner: usize, realm: Option<usize>, headers: usize,
+    ) -> Result<Value, Fault> {
+        let (state, data) = self.live_response_branch(owner).download.snapshot();
+        match state {
+            DownloadState::Closed => {
+                let bytes = data.as_ref().map_or(&[][..], |snapshot| snapshot.bytes());
+                self.create_rooted_body_blob(realm, bytes, headers)
+            }
+            DownloadState::Failed(reason) => Err(Fault::thrown(self.copy_value(&reason)?)),
+            DownloadState::Refused => Err(Fault::thrown(Value::Undefined)),
+            DownloadState::Receiving => Err(Fault::new("A terminal Fetch Blob task lost its stream state.")),
+        }
+    }
+
     pub(super) fn cancel_live_body(&mut self, owner: usize, host: &mut dyn Host) -> Result<Value, Fault> {
         let branch = self.live_response_branch(owner);
         let ended = branch.ended;

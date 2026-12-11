@@ -140,11 +140,13 @@ last branch releases shared backing bytes. Native Blob values hold immutable
 byte snapshots of string, buffer-view and Blob parts in the script storage
 budget. The constructor and slice carry their own normalized media type.
 Native Request, Response, and supported Window Fetch uploads accept genuine Blob
-values as immutable bytes with their optional media type. Response.blob creates
-a native result for null bodies and responses still receiving network data when
-called. Live results wait for the terminal network task and use the receiving
-Response's realm and guarded Content-Type. Calls on other non-null bodies,
-Request.blob, standalone Blob reading, and serialization remain future work.
+values as immutable bytes with their optional media type. Request.blob and
+Response.blob create native results in the receiver's realm from the available
+bytes and guarded Content-Type. Null bodies convert immediately. Receiving
+responses finish on the terminal delivery task. Buffered and already-terminal
+bodies lock when the read is admitted and complete on a later document
+networking task. Retirement discards pending tasks and releases their input.
+Standalone Blob reading and serialization remain future work.
 Main-window Fetch supports same-origin
 HTTP(S) GET, HEAD, POST, PUT, PATCH, DELETE and OPTIONS with explicit referrer
 suppression. Cross-origin requests using these methods are available in cors

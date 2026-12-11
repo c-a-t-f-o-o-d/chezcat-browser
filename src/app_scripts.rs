@@ -559,7 +559,7 @@ impl App {
     pub(super) fn apply_browser_requests(&mut self, batch: crate::scripting::BrowserRequests) -> bool {
         let crate::scripting::BrowserRequests {
             focus, validation: validation_report, navigation, history_delta, more_history,
-            scripts: requests, recollect_document_work, native, more_native, stylesheets, images,
+            scripts: requests, recollect_document_work, native, more_native, fetch_blob_task, stylesheets, images,
         } = batch;
         let mut changed = focus.is_some() || validation_report.is_some() || navigation.is_some() || !requests.is_empty() || native.is_some();
         if more_history { self.collect_native_page_effects(); }
@@ -621,6 +621,17 @@ impl App {
         if let Some((removed, requests)) = stylesheets { self.admit_stylesheet_requests(removed, requests); }
         if let Some((changed, removed, requests)) = images { self.admit_image_requests(changed, removed, requests); }
         if more_native { self.collect_native_page_effects(); }
+        if let Some(generation) = fetch_blob_task {
+            if history_delta.is_some() || self.script_jobs_paused() {
+                self.collect_native_page_effects();
+            } else if let Some(origin) = self.native_page_origin() {
+                if self.queue_native_completion(super::page_worker::Command::FetchBlobResult(origin, generation)) {
+                    changed = true;
+                } else {
+                    self.collect_native_page_effects();
+                }
+            }
+        }
         if self.native_page_active() {
             self.admit_native_scripts(requests);
         } else {

@@ -687,6 +687,38 @@ q.then(function(blob){if(Object.getPrototypeOf(blob)!==Blob.prototype||blob.type
         assert_eq!(page.console_eval(&mut doc,&mut forms,"if(count!==2)throw 'native Blob settlement realm';").errors,0,"{}",page.report());
     }
 
+
+    #[test]
+    fn fetch_blob_task_does_not_revive_a_removed_receiver_realm() {
+        let source = format!("{CREATE}{}", r#"
+var RootPromise=Promise, ChildBlob=w.Blob, ChildPromise=w.Promise, phases=[];
+var childResponse=new w.Response('child');
+var childRequest=new w.Request('http://child.test/item',{method:'POST',body:'child'});
+var pending=Response.prototype.blob.call(childResponse);
+var pendingRequest=Request.prototype.blob.call(childRequest);
+if(Object.getPrototypeOf(pending)!==RootPromise.prototype||
+   Object.getPrototypeOf(pendingRequest)!==RootPromise.prototype) throw 'native Promise realm';
+pending.then(function(blob){
+    if(Object.getPrototypeOf(blob)!==ChildBlob.prototype) throw 'receiver Blob realm';
+    phases.push('live child');
+});
+pendingRequest.then(function(){phases.push('retired child');},function(){phases.push('retired failure');});
+Promise.resolve().then(function(){phases.push('microtask');});
+"#);
+        let (mut doc, mut forms, mut page, outcome) = start(&source, &crate::csp::PolicySet::default());
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        let first = page.next_fetch_blob_task().unwrap();
+        assert_eq!(page.complete_fetch_blob_task(&mut doc, &mut forms, first).unwrap().errors, 0, "{}", page.report());
+        let result = page.console_eval(&mut doc, &mut forms,
+            "if(phases.join(',')!=='microtask,live child') throw phases.join(','); f.remove();");
+        assert_eq!(result.errors, 0, "{}", page.report());
+        let second = page.next_fetch_blob_task().unwrap();
+        assert_eq!(page.complete_fetch_blob_task(&mut doc, &mut forms, second).unwrap().errors, 0);
+        let result = page.console_eval(&mut doc, &mut forms,
+            "if(phases.join(',')!=='microtask,live child') throw phases.join(',');");
+        assert_eq!(result.errors, 0, "{}", page.report());
+    }
+
     #[test]
     fn fetch_headers_native_values_have_independent_child_realm_roots_and_saved_methods() {
         let source=format!("{CREATE}{}",r#"

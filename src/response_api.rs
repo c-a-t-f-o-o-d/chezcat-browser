@@ -403,47 +403,18 @@ impl Runtime {
         if self.fetch_body_unusable(Owner::Response(id)) {
             return self.rejected_native_operation(type_error("Response body is disturbed or locked."));
         }
-        let realm = self.objects[id].realm;
         let data = self.objects[id].response.as_ref().unwrap();
         let headers = data.headers;
-        let null = data.body.is_null();
-        let receiving = data.body.live().is_some_and(|branch| {
-            matches!(branch.download.snapshot().0, super::fetch_network::DownloadState::Receiving)
-        });
-        if !null && !receiving {
-            return self.rejected_native_operation(type_error("Blob consumption for this completed body is unavailable."));
-        }
-        self.with_intrinsic_realm(realm, |runtime| runtime.ensure_global_intrinsics("Blob"))?;
-        if receiving {
-            return self.start_live_body_operation(id, super::fetch_network::WaitKind::Consume("blob"), host);
-        }
-
-        // Allocate in the native method's realm before producing the result
-        // in the genuine Response's realm. Null bodies stay undisturbed.
-        let (token, promise) = self.new_unpublished_native_promise()?;
-        let Value::Object(promise_id) = promise else { unreachable!() };
-        let marker = self.transient_marker();
-        let result = self.push_transient_value(&promise).and_then(|()| {
-            self.with_intrinsic_realm(realm, |runtime| {
-                runtime.prepare_fetch_values(|runtime| {
-                    let blob = runtime.fetch_body_blob(&[], headers)?;
-                    runtime.push_transient_value(&blob)?;
-                    Ok(blob)
-                })
-            })
-        });
-        let result = match result {
-            Ok(blob) => self.resolve_promise(promise_id, blob, host).map(|()| {
-                self.pin_exported_value(&promise);
-                promise
-            }),
-            Err(error) => {
-                self.discard_unpublished_native_promise(&token);
-                Err(error)
+        if let Some(branch) = data.body.live() {
+            let receiving = matches!(branch.download.snapshot().0, super::fetch_network::DownloadState::Receiving);
+            let realm = self.objects[id].realm;
+            self.with_intrinsic_realm(realm, |runtime| runtime.ensure_global_intrinsics("Blob"))?;
+            if receiving {
+                return self.start_live_body_operation(id, super::fetch_network::WaitKind::Consume("blob"), host);
             }
-        };
-        self.restore_transient_marker(marker);
-        result
+            return self.queue_fetch_blob_read(Owner::Response(id), headers, true);
+        }
+        self.take_buffered_blob(Owner::Response(id), headers, host)
     }
     pub(super) fn response_builtin(
         &mut self,
