@@ -47,7 +47,9 @@ pub(crate) use stylesheet::{check_request as check_stylesheet_request, Styleshee
 
 #[path = "http_script_request.rs"]
 pub(crate) mod script_request;
-pub(crate) use script_request::{ScriptCredentials, ScriptMethod, ScriptRequest};
+pub(crate) use script_request::{
+    OPAQUE_REDIRECT_STATUS, ScriptCredentials, ScriptMethod, ScriptRedirect, ScriptRequest,
+};
 
 // Other callers retain the existing transport and exact-origin arguments.
 enum ResourceFetch<'origin, 'state, 'upload> {
@@ -56,9 +58,18 @@ enum ResourceFetch<'origin, 'state, 'upload> {
     Script {
         config: media_cors::Config<'origin>,
         force_preflight: bool,
+        redirect: ScriptRedirect,
         response: Option<&'state mut dyn FnMut(script_request::ResponseUpdate<'_>)>,
         body_sent: Option<&'upload mut dyn FnMut()>,
     },
+}
+
+#[derive(Clone, Copy)]
+enum RedirectBody {
+    #[cfg(test)]
+    Read,
+    SkipWithLocation,
+    SkipAll,
 }
 
 enum ResponseRead<'a> {
@@ -330,16 +341,20 @@ fn fetch_in_pool(
         pool.cookie_origin.as_ref(),
         pool.cookie_context,
     );
-    let (mut cors, mut stylesheet, resource_document, mut script_response, script_preflight, mut body_sent) = match resource {
-        Some(ResourceFetch::Cors(config)) => (Some(media_cors::State::new(config)?), None, Some(config.origin), None, None, None),
+    let (mut cors, mut stylesheet, resource_document, mut script_response, script_preflight,
+        mut body_sent, redirect) = match resource {
+        Some(ResourceFetch::Cors(config)) => (
+            Some(media_cors::State::new(config)?), None, Some(config.origin), None, None, None, ScriptRedirect::Follow,
+        ),
         Some(ResourceFetch::Stylesheet(state)) => {
             let origin = state.origin();
-            (None, Some(state), Some(origin), None, None, None)
+            (None, Some(state), Some(origin), None, None, None, ScriptRedirect::Follow)
         }
-        Some(ResourceFetch::Script { config, force_preflight, response, body_sent }) => (
-            Some(media_cors::State::new(config)?), None, Some(config.origin), response, Some(force_preflight), body_sent,
+        Some(ResourceFetch::Script { config, force_preflight, response, body_sent, redirect }) => (
+            Some(media_cors::State::new(config)?), None, Some(config.origin), response,
+            Some(force_preflight), body_sent, redirect,
         ),
-        None => (None, None, same_origin.or(classic_origin), None, None, None),
+        None => (None, None, same_origin.or(classic_origin), None, None, None, ScriptRedirect::Follow),
     };
     // Once a classic-script redirect leaves its document origin, credentials
     // remain omitted for the rest of the chain, even when it returns.
@@ -548,10 +563,11 @@ fn fetch_in_pool(
                 stylesheet.as_deref_mut(),
                 observe_script_response.then_some(&mut on_response),
                 false,
+                redirect,
                 body_sent.take(),
             )?;
             events.push(
-                if is_redirect(message.status) && header(&message.headers, "location").is_some() {
+                if message.redirect_body_skipped {
                     format!(
                         "HTTP framing: {}; redirect body intentionally skipped.",
                         message.framing.description()
@@ -579,7 +595,10 @@ fn fetch_in_pool(
             if let Some(stylesheet) = stylesheet.as_deref() {
                 stylesheet.check_response(&current, &message.headers)?;
             }
-            if is_redirect(message.status) {
+            if is_redirect(message.status) && redirect == ScriptRedirect::Error {
+                return Err("Fetch rejected a redirect response.".into());
+            }
+            if is_redirect(message.status) && redirect == ScriptRedirect::Follow {
                 if let Some(location) = unique_header(&message.headers, "location")? {
                     if redirects == MAX_REDIRECTS {
                         return Err("HTTP redirect limit reached (5).".into());
@@ -1273,6 +1292,7 @@ impl<'a> Pool<'a> {
         mut stylesheet: Option<&mut stylesheet::State<'_>>,
         mut on_response: Option<&mut ResponseObserver<'_>>,
         discard_response_body: bool,
+        redirect: ScriptRedirect,
         mut body_sent: Option<&mut dyn FnMut()>,
     ) -> Result<(Message, Option<&'static str>), String> {
         for attempt in 0..2 {
@@ -1319,7 +1339,11 @@ impl<'a> Pool<'a> {
                     limits,
                     self.cancel,
                     deadline,
-                    true,
+                    if redirect == ScriptRedirect::Follow {
+                        RedirectBody::SkipWithLocation
+                    } else {
+                        RedirectBody::SkipAll
+                    },
                     Some(&trace),
                     document,
                     outgoing.method() == "HEAD" || discard_response_body,
@@ -1328,8 +1352,7 @@ impl<'a> Pool<'a> {
             })();
             match result {
                 Ok(message) => {
-                    let redirect = is_redirect(message.status)
-                        && header(&message.headers, "location").is_some();
+                    let redirect = message.redirect_body_skipped;
                     trace.complete(
                         message.status,
                         (!redirect).then_some(message.encoded_bytes),
@@ -1944,6 +1967,7 @@ struct Message {
     encoded_bytes: usize,
     codings: Vec<ContentCoding>,
     framing: Framing,
+    redirect_body_skipped: bool,
     reusable: bool,
 }
 
@@ -2038,7 +2062,8 @@ fn read_response_traced<R: Read>(
     document: bool,
     head_response: bool,
 ) -> Result<Message, ResponseFailure> {
-    read_response_observed(source, limits, cancel, deadline, skip_redirect_body, trace, document, head_response, None)
+    let redirect_body = if skip_redirect_body { RedirectBody::SkipWithLocation } else { RedirectBody::Read };
+    read_response_observed(source, limits, cancel, deadline, redirect_body, trace, document, head_response, None)
 }
 
 fn read_response_observed<'a, R: Read>(
@@ -2046,7 +2071,7 @@ fn read_response_observed<'a, R: Read>(
     limits: BodyLimits,
     cancel: &AtomicBool,
     deadline: impl Into<Deadline<'a>>,
-    skip_redirect_body: bool,
+    redirect_body: RedirectBody,
     trace: Option<&network_trace::Ticket>,
     document: bool,
     head_response: bool,
@@ -2089,11 +2114,20 @@ fn read_response_observed<'a, R: Read>(
             let framing = framing(status, version_10, &headers)?;
             let framing=if head_response {Framing::Empty}else{framing};
             input.framing = Some(framing);
-            let redirect = is_redirect(status) && unique_header(&headers, "location")?.is_some();
+            let redirect_body_skipped = if !is_redirect(status) {
+                false
+            } else if matches!(redirect_body, RedirectBody::SkipAll) {
+                // The Fetch mode has settled the redirect without inspecting
+                // Location, forwarding fields, or asking the body observer.
+                true
+            } else {
+                let has_location = unique_header(&headers, "location")?.is_some();
+                matches!(redirect_body, RedirectBody::SkipWithLocation) && has_location
+            };
             let mut body = Vec::new();
             let mut encoded_bytes = 0;
             let mut codings = Vec::new();
-            if !matches!(framing, Framing::Empty) && !(skip_redirect_body && redirect) {
+            if !matches!(framing, Framing::Empty) && !redirect_body_skipped {
                 // 205 must have zero content even if representation metadata is
                 // present. As with 204/304, there is no encoded body to decompress.
                 if status != 205 {
@@ -2166,7 +2200,7 @@ fn read_response_observed<'a, R: Read>(
                         format!("HTTP {} content decoding failed: {error}", coding.name())
                     })?;
                 }
-            } else if !(skip_redirect_body && redirect) {
+            } else if !redirect_body_skipped {
                 if let Some(observe) = on_response.as_deref_mut() {
                     check(cancel, deadline)?;
                     observe(ResponseRead::Headers { status, text: &status_text, fields: &headers });
@@ -2181,7 +2215,7 @@ fn read_response_observed<'a, R: Read>(
                     || header(&headers, "transfer-encoding").is_some());
             let reusable = connection_persistent
                 && !matches!(framing, Framing::Close)
-                && !(skip_redirect_body && redirect)
+                && !redirect_body_skipped
                 && input.position == input.filled
                 && !empty_has_framing;
             return Ok(Message {
@@ -2193,6 +2227,7 @@ fn read_response_observed<'a, R: Read>(
                 encoded_bytes,
                 codings,
                 framing,
+                redirect_body_skipped,
                 reusable,
             });
         }
@@ -3059,6 +3094,29 @@ mod tests {
     }
 
     #[test]
+    fn script_redirect_stop_skips_body_and_observer_without_interpreting_location() {
+        let cancel = AtomicBool::new(false);
+        for wire in [
+            b"HTTP/1.1 302 Found\r\nContent-Length: 9000\r\n\r\n".as_slice(),
+            b"HTTP/1.1 307 Redirect\r\nLocation: /once\r\nLocation: /again\r\nContent-Length: 9000\r\n\r\n".as_slice(),
+        ] {
+            let mut unexpected = |_: ResponseRead<'_>| panic!("stopped redirect reached the body observer");
+            let message = read_response_observed(
+                wire,
+                BodyLimits::uniform(128),
+                &cancel,
+                Instant::now() + Duration::from_secs(1),
+                RedirectBody::SkipAll,
+                None, false, false, Some(&mut unexpected),
+            ).unwrap();
+            assert!(message.redirect_body_skipped);
+            assert!(!message.reusable);
+            assert!(message.body.is_empty());
+            assert_eq!(message.encoded_bytes, 0);
+        }
+    }
+
+    #[test]
     fn body_observer_publishes_identity_payload_without_chunk_metadata() {
         let cancel = AtomicBool::new(false);
         let mut observations = Vec::new();
@@ -3074,7 +3132,7 @@ mod tests {
             BodyLimits::uniform(128),
             &cancel,
             Instant::now() + Duration::from_secs(1),
-            true, None, false, false, Some(&mut observe),
+            RedirectBody::SkipWithLocation, None, false, false, Some(&mut observe),
         ).unwrap();
         assert_eq!(observations, [Vec::new(), b"ab".to_vec(), b"abcd".to_vec()]);
         assert_eq!(message.body, b"abcd");
@@ -3112,7 +3170,7 @@ mod tests {
                 BodyLimits::uniform(128),
                 &AtomicBool::new(false),
                 Instant::now() + Duration::from_secs(1),
-                true, None, false, false, Some(&mut observe),
+                RedirectBody::SkipWithLocation, None, false, false, Some(&mut observe),
             ).unwrap();
             assert!(headers_seen);
             assert_eq!(message.body, b"hello");

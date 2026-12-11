@@ -298,7 +298,7 @@ impl Runtime {
                     headers,
                     body,
                     url,
-                    kind: "basic",
+                    kind: if head.status == crate::http::OPAQUE_REDIRECT_STATUS { "opaqueredirect" } else { "basic" },
                     redirected: head.redirected,
                 },
                 0,
