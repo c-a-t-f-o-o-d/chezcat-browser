@@ -329,7 +329,7 @@ impl Runtime {
         })?;
         host.native_operation_caller(caller);
         let mut native_failure = None;
-        let payload = self.prepare_fetch_values(|runtime| {
+        let dispatched = self.prepare_fetch_values(|runtime| {
             let mut entries = Vec::new();
             let mut stopped = None;
             let collection = host.collect_form_data(form, submitter, &mut |name, value| {
@@ -344,26 +344,38 @@ impl Runtime {
             if let Some(fault) = stopped {
                 return Err(fault);
             }
-            // Leave ordinary fault materialization until after unpublished
-            // entry buffers are dropped and the allocation counters restored.
-            match collection {
-                Ok(()) => runtime.publish_form_data(State::Entries(entries), event_prototype),
-                Err(error) => {
-                    native_failure = Some(error);
-                    Err(Fault::new("Native form data collection refused."))
-                }
+            if let Err(error) = collection {
+                native_failure = Some(error);
+                return Err(Fault::new("Native form data collection refused."));
+            }
+            let payload = runtime.publish_form_data(State::Entries(entries), event_prototype)?;
+            let Value::Object(source) = payload else { unreachable!() };
+            host.prepare_event_dispatch().map_err(Fault::new)?;
+            let token = host.begin_form_data_event(form, source).map_err(Fault::new)?;
+            let mut observed = false;
+            let result = runtime.dispatch_event_callbacks(token, host, None, Some((&payload, &mut observed)));
+            // Dispatch marks observation before entering author code. Keep
+            // observable objects and listener mutations even on a later fault.
+            if observed {
+                Ok((source, true, result))
+            } else {
+                result?;
+                // The tracked dispatch released the unobserved event. Reuse
+                // its unescaped entry list as the constructor's result.
+                runtime.objects[source].prototype = prototype;
+                Ok((source, false, Ok(true)))
             }
         });
         if let Some((kind, message)) = native_failure {
             return Err(self.form_data_constructor_error(kind, &message)?);
         }
-        let payload = payload?;
-        let Value::Object(source) = payload else { unreachable!() };
-        host.prepare_event_dispatch().map_err(Fault::new)?;
-        let token = host.begin_form_data_event(form, source).map_err(Fault::new)?;
-        let mut observed = false;
-        self.dispatch_event_callbacks(token, host, None, Some((&payload, &mut observed)))?;
-        self.copy_form_data_list(source, prototype)
+        let (source, observed, result) = dispatched?;
+        result?;
+        if observed {
+            self.copy_form_data_list(source, prototype)
+        } else {
+            Ok(Value::Object(source))
+        }
     }
 
     fn form_data_constructor_error(&mut self, kind: &'static str, message: &str) -> Result<Fault, Fault> {
@@ -408,10 +420,40 @@ impl Runtime {
         Ok(())
     }
 
-    fn copy_form_entry_string(&mut self, input: &str) -> Result<String, Fault> {
-        self.form_data_room(input.len())?;
-        let text = try_copy_form_entry_string(input)?;
+    fn reserve_form_entry_string(&mut self, bytes: usize) -> Result<String, Fault> {
+        self.form_data_room(bytes)?;
+        let mut text = String::new();
+        text.try_reserve_exact(bytes).map_err(|_| overflow())?;
         self.value_bytes = self.form_data_room(text.capacity())?;
+        Ok(text)
+    }
+
+    fn copy_form_entry_string(&mut self, input: &str) -> Result<String, Fault> {
+        let mut text = self.reserve_form_entry_string(input.len())?;
+        let mut offset = 0;
+        while offset < input.len() {
+            self.check_execution_time()?;
+            let end = input.floor_char_boundary(offset.saturating_add(FORM_PARSE_BATCH));
+            text.push_str(&input[offset..end]);
+            offset = end;
+        }
+        Ok(text)
+    }
+
+    fn copy_retained_form_entry_string(
+        &mut self, source: usize, index: usize, field: fn(&Entry) -> &str,
+    ) -> Result<String, Fault> {
+        let bytes = field(&self.form_data_entries(source)[index]).len();
+        self.work(bytes)?;
+        let mut text = self.reserve_form_entry_string(bytes)?;
+        let mut offset = 0;
+        while offset < bytes {
+            self.check_execution_time()?;
+            let input = field(&self.form_data_entries(source)[index]);
+            let end = input.floor_char_boundary(offset.saturating_add(FORM_PARSE_BATCH));
+            text.push_str(&input[offset..end]);
+            offset = end;
+        }
         Ok(text)
     }
 
@@ -421,19 +463,15 @@ impl Runtime {
             for index in 0..runtime.form_data_entries(source).len() {
                 runtime.step()?;
                 runtime.reserve_form_data_entry(&mut entries)?;
-                let entry = &runtime.form_data_entries(source)[index];
-                let bytes = entry.text_storage();
-                runtime.work(bytes)?;
-                runtime.form_data_room(bytes)?;
-                let entry = &runtime.form_data_entries(source)[index];
-                let name = try_copy_form_entry_string(&entry.name)?;
-                let value = match &entry.value {
-                    EntryValue::Text(text) => EntryValue::Text(try_copy_form_entry_string(text)?),
+                let name = runtime.copy_retained_form_entry_string(source, index, |entry| &entry.name)?;
+                let value = match &runtime.form_data_entries(source)[index].value {
+                    EntryValue::Text(_) => EntryValue::Text(runtime.copy_retained_form_entry_string(source, index, |entry| {
+                        let EntryValue::Text(text) = &entry.value else { unreachable!() };
+                        text
+                    })?),
                     EntryValue::File(id) => EntryValue::File(*id),
                 };
-                let copy = Entry { name, value };
-                runtime.value_bytes = runtime.form_data_room(copy.text_storage())?;
-                entries.push(copy);
+                entries.push(Entry { name, value });
             }
             runtime.publish_form_data(State::Entries(entries), prototype)
         })
@@ -468,13 +506,6 @@ impl Runtime {
     }
 }
 
-
-fn try_copy_form_entry_string(input: &str) -> Result<String, Fault> {
-    let mut text = String::new();
-    text.try_reserve_exact(input.len()).map_err(|_| overflow())?;
-    text.push_str(input);
-    Ok(text)
-}
 
 enum EntryInput {
     Text(String),
@@ -755,3 +786,76 @@ impl Runtime {
 #[cfg(test)]
 #[path = "form_data_api_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod document_entry_storage_tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct FormHost {
+        refuse_begin: bool,
+        refuse_delivery: bool,
+        finished: usize,
+    }
+
+    impl Host for FormHost {
+        fn get(&mut self, _: u32, _: &str) -> Result<Value, String> { unreachable!() }
+        fn set(&mut self, _: u32, _: &str, _: Value) -> Result<(), String> { unreachable!() }
+        fn call(&mut self, _: u32, _: &str, _: &[Value]) -> Result<Value, String> { unreachable!() }
+
+        fn form_data_form(&self, _: u32) -> Result<(), (&'static str, String)> { Ok(()) }
+
+        fn collect_form_data(
+            &mut self, _: u32, _: Option<&Value>, entry: &mut crate::forms::FormEntryVisitor<'_>,
+        ) -> Result<(), (&'static str, String)> {
+            entry("name", crate::forms::FormEntryValue::Text("value")).map_err(|message| ("Error", message))
+        }
+
+        fn prepare_event_dispatch(&mut self) -> Result<(), String> { Ok(()) }
+
+        fn begin_form_data_event(&mut self, _: u32, _: usize) -> Result<usize, String> {
+            if self.refuse_begin { return Err("Fixture refused event admission.".into()); }
+            Ok(0)
+        }
+
+        fn next_event_callback(&mut self, _: usize) -> Result<Option<super::super::EventCallback>, String> {
+            if self.refuse_delivery { return Err("Fixture refused event delivery.".into()); }
+            Ok(None)
+        }
+
+        fn finish_payload_dispatch(&mut self, _: usize, observed: bool) -> Result<bool, String> {
+            assert!(!observed);
+            self.finished += 1;
+            Ok(true)
+        }
+    }
+
+    #[test]
+    fn form_data_document_releases_unpublished_payload_and_keeps_one_unobserved_result() {
+        let mut runtime = Runtime::for_test();
+        runtime.ensure_global_intrinsics("FormData").unwrap();
+        let original_objects = runtime.objects.len();
+        let original_bytes = runtime.value_bytes;
+        let mut host = FormHost { refuse_begin: true, ..FormHost::default() };
+        let args = [Value::Host(42)];
+
+        assert!(runtime.form_data_construct(&args, None, &mut host).is_err());
+        assert_eq!((runtime.objects.len(), runtime.value_bytes), (original_objects, original_bytes));
+        assert_eq!(host.finished, 0);
+
+        host.refuse_begin = false;
+        host.refuse_delivery = true;
+        assert!(runtime.form_data_construct(&args, None, &mut host).is_err());
+        assert_eq!((runtime.objects.len(), runtime.value_bytes), (original_objects, original_bytes));
+        assert_eq!(host.finished, 1);
+
+        host.refuse_delivery = false;
+        let result = runtime.form_data_construct(&args, None, &mut host).unwrap();
+        let list = runtime.form_data_entries(runtime.form_data_id(&result, false).unwrap());
+        assert_eq!(list.len(), 1);
+        let retained = list.capacity() * std::mem::size_of::<Entry>()
+            + list[0].text_storage() + std::mem::size_of::<Data>();
+        assert_eq!((runtime.objects.len(), runtime.value_bytes), (original_objects + 1, original_bytes + retained));
+        assert_eq!(host.finished, 2);
+    }
+}

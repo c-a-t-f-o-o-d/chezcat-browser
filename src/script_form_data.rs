@@ -23,7 +23,7 @@ impl Bridge<'_> {
         }
         let mut root = node;
         while let Some(parent) = self.state.tree.parents[root] {
-            script_text_content::deadline(self.state).map_err(native_error)?;
+            poll_form_data(self.state).map_err(native_error)?;
             self.state.work(1).map_err(native_error)?;
             root = parent;
         }
@@ -36,9 +36,9 @@ impl Bridge<'_> {
         }
         self.state.work(count).map_err(native_error)?;
         self.state.copies(bound).map_err(native_error)?;
-        script_text_content::deadline(self.state).map_err(native_error)?;
+        poll_form_data(self.state).map_err(native_error)?;
         let mut order = self.forms.control_tree_order_with_poll(self.doc, &[root], || {
-            script_text_content::deadline(self.state)
+            poll_form_data(self.state)
         }).map_err(native_error)?;
         let mut kept = 0;
         for i in 0..order.len() {
@@ -49,7 +49,7 @@ impl Bridge<'_> {
             let mut excluded = false;
             let mut parent = self.state.tree.parents[control];
             while let Some(ancestor) = parent {
-                script_text_content::deadline(self.state).map_err(native_error)?;
+                poll_form_data(self.state).map_err(native_error)?;
                 self.state.work(1).map_err(native_error)?;
                 if self.doc.nodes[ancestor].namespace == crate::html::Namespace::Html && tag(self.doc, ancestor) == "datalist" {
                     excluded = true;
@@ -63,16 +63,23 @@ impl Bridge<'_> {
             }
         }
         order.truncate(kept);
-        script_text_content::deadline(self.state).map_err(native_error)?;
+        poll_form_data(self.state).map_err(native_error)?;
         self.forms.visit_successful_controls(self.doc, node, submitter, order, entry).map_err(native_error)
     }
 
     pub(super) fn begin_native_form_data_event(&mut self, form: u32, data: usize) -> Result<usize, String> {
         self.native_node_access(form).map_err(|(_, error)| error)?;
-        script_text_content::deadline(self.state)?;
+        poll_form_data(self.state)?;
         let fields = [("bubbles", Value::Bool(true)), ("formData", Value::Object(data))];
         let Value::Host(event) = self.construct_form_data_event(WINDOW, &[Value::String("formdata".into())], Some(&fields))?
         else { unreachable!() };
         self.begin_trusted_event(form, event)
     }
+}
+
+fn poll_form_data(state: &State) -> Result<(), String> {
+    if state.execution_interrupt.as_ref().is_some_and(|signal| signal.is_cancelled()) {
+        return Err("Script execution cancelled.".into());
+    }
+    script_text_content::deadline(state)
 }

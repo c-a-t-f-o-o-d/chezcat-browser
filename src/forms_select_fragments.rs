@@ -200,7 +200,7 @@ impl Forms {
         self.control_tree_order(doc,if doc.nodes.is_empty() {&[]} else {&[0]})
     }
 
-    pub(crate) fn control_tree_order(&self, doc: &Document, roots: &[usize]) -> Result<Vec<usize>, String> {
+    pub(super) fn control_tree_order(&self, doc: &Document, roots: &[usize]) -> Result<Vec<usize>, String> {
         self.control_tree_order_with_poll(doc, roots, || Ok(()))
     }
 

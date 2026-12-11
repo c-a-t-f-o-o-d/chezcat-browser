@@ -212,3 +212,20 @@ fn form_data_document_dispatch_refusal_and_unobserved_records_are_recoverable() 
     assert_eq!(page.state.created_events.len(), records);
     assert!(page.state.synthetic_dispatches.is_empty());
 }
+
+#[test]
+fn form_data_document_copies_multibyte_listener_entries_across_batches() {
+    fixture(r#"
+var form=document.getElementById('owner'), saved;
+var key='a'.repeat(4095)+'\u6c34'+'z';
+var text='b'.repeat(4094)+'\uD83D\uDE03'+'z'.repeat(4096);
+form.addEventListener('formdata',function(e){
+  saved=e.formData;
+  saved.append(key,text);
+});
+var result=new FormData(form);
+if(result===saved||result.get(key)!==text)throw 'listener string changed while copying';
+saved.delete(key);
+if(result.get(key)!==text)throw 'copy retained an entry-list alias';
+"#);
+}
