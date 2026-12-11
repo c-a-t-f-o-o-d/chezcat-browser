@@ -493,7 +493,7 @@ impl<'a> Pool<'a> {
     ) -> Result<Response, String> {
         self.fetch_script_request_observed(
             url, request, limit, origin, credentials, policy, guard, false, false,
-            ScriptRedirect::Follow, ScriptOriginHeader::Owner, None, None,
+            ScriptRedirect::Follow, ScriptOriginHeader::Owner, None, None, None,
         ).map(|(response, _)| response)
     }
 
@@ -510,6 +510,7 @@ impl<'a> Pool<'a> {
         no_cors: bool,
         redirect: ScriptRedirect,
         origin_header: ScriptOriginHeader,
+        referrer: Option<&super::script_referrer::Spec>,
         mut on_response: Option<&mut dyn FnMut(ScriptResponseKind, ResponseUpdate<'_>)>,
         body_sent: Option<&mut dyn FnMut()>,
     ) -> Result<(Response, ScriptResponseKind), String> {
@@ -591,6 +592,7 @@ impl<'a> Pool<'a> {
             force_preflight,
             no_cors,
             redirect,
+            referrer: referrer.map(|spec| spec.hops(origin)),
             response: observe.then_some(&mut publish as &mut dyn FnMut(ResponseUpdate<'_>)),
             body_sent,
         };

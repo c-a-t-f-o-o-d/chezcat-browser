@@ -786,7 +786,7 @@ impl Runtime {
         args: &[Value],
         host: &mut dyn Host,
     ) -> Result<(crate::script_request_core::FetchStart, Option<usize>), Fault> {
-        use crate::http::{ScriptMethod, ScriptOriginHeader};
+        use crate::http::{ScriptMethod, ScriptOriginHeader, script_referrer};
 
         let RequestParts {
             owner, fields, source, inherited_body, inherited_headers, replacement_body,
@@ -809,9 +809,14 @@ impl Runtime {
         {
             return Err(type_error("The requested Fetch options are unavailable."));
         }
-        if !fields.referrer.is_empty() && fields.referrer_policy != "no-referrer" {
+        let referrer_policy = if fields.referrer.is_empty() || fields.referrer_policy == "no-referrer" {
+            None
+        } else if fields.mode == "same-origin" && matches!(method, ScriptMethod::Get | ScriptMethod::Head) {
+            Some(script_referrer::Policy::parse(fields.referrer_policy)
+                .ok_or_else(|| type_error("This Fetch path requires an explicit referrer policy."))?)
+        } else {
             return Err(type_error("This Fetch path requires a no-referrer request."));
-        }
+        };
         let origin_header = if fields.mode != "cors" && !matches!(method, ScriptMethod::Get | ScriptMethod::Head) {
             // Referrer suppression by an empty URL does not determine the
             // policy that Fetch uses to serialize Origin.
@@ -870,7 +875,9 @@ impl Runtime {
             });
             Ok((body, content_type))
         })?;
-        let held = fields.storage().saturating_add(body.capacity()).saturating_add(content_type_scratch(&content_type));
+        let held = fields.storage()
+            .saturating_add(body.capacity())
+            .saturating_add(content_type_scratch(&content_type));
         let headers = self.headers_hold(held, |runtime| {
             let pairs = match header_input {
                 Some(pairs) => pairs,
@@ -896,6 +903,7 @@ impl Runtime {
             redirect,
             origin_header,
             target_scope,
+            referrer: referrer_policy.map(|policy| script_referrer::Spec::from_request(policy, fields.referrer)),
         }, source_body))
     }
 
@@ -911,7 +919,8 @@ impl Runtime {
         let snapshot_bytes = request.outgoing.payload_bytes()
             .saturating_add(request.target.host.capacity())
             .saturating_add(request.target.path.capacity())
-            .saturating_add(request.target.query.as_ref().map_or(0, String::capacity));
+            .saturating_add(request.target.query.as_ref().map_or(0, String::capacity))
+            .saturating_add(request.referrer.as_ref().map_or(0, crate::http::script_referrer::Spec::owned_bytes));
         let (token, promise, marker, admission) = self.headers_hold(snapshot_bytes, |runtime| {
             let (token, promise) = runtime.new_unpublished_native_promise()?;
             let marker = runtime.transient_marker();

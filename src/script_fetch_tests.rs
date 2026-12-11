@@ -728,3 +728,34 @@ fn window_fetch_blob_task_post_terminal_result_and_failure_wait_for_networking()
     inspect(&mut page, &mut doc, &mut forms,
         "if(stages.join(',')!=='microtask,closed,failed') throw stages.join(',');");
 }
+
+#[test]
+fn window_fetch_referrer_admits_only_the_supported_owned_source() {
+    let (mut page, mut doc, mut forms) = fixture(r#"
+        var denied=0;
+        function reject(error) { if(error instanceof TypeError) denied++; }
+        fetch('/owned', {mode:'same-origin',method:'HEAD',referrerPolicy:'origin'});
+        fetch('/explicit', {mode:'same-origin',referrer:'/selected?q=1#ignored',
+            referrerPolicy:'same-origin',headers:{Referer:'http://foreign.test/spoof'}});
+        fetch('/unsupported-scope', {mode:'cors',referrerPolicy:'unsafe-url'}).catch(reject);
+        fetch('/unsupported-verb', {mode:'same-origin',method:'POST',referrerPolicy:'origin'}).catch(reject);
+        fetch('/missing-policy', {mode:'same-origin'}).catch(reject);
+        var client = new Request('/client-fallback', {mode:'same-origin',
+            referrer:'http://foreign.test/private',referrerPolicy:'unsafe-url'});
+        if (client.referrer !== 'about:client') throw 'foreign source must use client';
+        fetch(client);
+        fetch('/malformed-source', {mode:'same-origin',referrer:'http://',
+            referrerPolicy:'unsafe-url'}).catch(reject);
+    "#);
+    let owned = page.take_native_request().expect("owned Window referrer");
+    assert_eq!(owned.target.path, "/owned");
+    assert_eq!(owned.origin.path, "/document");
+    assert_eq!(owned.outgoing.method, crate::http::ScriptMethod::Head);
+    let explicit = page.take_native_request().expect("explicit same-origin referrer");
+    assert_eq!(explicit.target.path, "/explicit");
+    assert!(explicit.outgoing.headers.is_empty());
+    let fallback = page.take_native_request().expect("fallback to the owned Window referrer");
+    assert_eq!(fallback.target.path, "/client-fallback");
+    assert!(page.take_native_request().is_none());
+    inspect(&mut page, &mut doc, &mut forms, "if(denied!==4) throw 'incorrect admission: '+denied;");
+}

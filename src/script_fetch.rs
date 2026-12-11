@@ -104,6 +104,8 @@ impl Bridge<'_> {
         let policy = self.state.dynamic.policy.clone();
         let copied = start.outgoing.payload_bytes()
             .checked_add(policy.owned_bytes())
+            .and_then(|bytes| bytes.checked_add(start.referrer.as_ref()
+                .map_or(0, crate::http::script_referrer::Spec::owned_bytes)))
             .and_then(|bytes| bytes.checked_add(start.target.host.len() + start.target.path.len()
                 + start.target.query.as_ref().map_or(0, String::len)))
             .and_then(|bytes| bytes.checked_add(origin.host.len() + origin.path.len()
@@ -131,6 +133,7 @@ impl Bridge<'_> {
         config.redirect = start.redirect;
         config.origin_header = start.origin_header;
         config.target_scope = start.target_scope;
+        config.set_referrer(start.referrer, limit).map_err(fatal)?;
         let queue = self.prepare_script_request_queue().map_err(fatal)?;
         let pending = &mut self.state.fetch.pending;
         if pending.len() == pending.capacity() {
