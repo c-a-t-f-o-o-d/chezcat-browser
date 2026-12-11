@@ -448,14 +448,28 @@ impl Runtime {
         &mut self,
         prepare: impl FnOnce(&mut Self) -> Result<T, Fault>,
     ) -> Result<T, Fault> {
+        self.stage_native_values(|runtime, retain| {
+            let result = prepare(runtime);
+            *retain = result.is_ok();
+            result
+        })
+    }
+
+    // Mark retention before exposing staged values to author code. An
+    // unobserved result may also be consumed natively and then discarded.
+    pub(super) fn stage_native_values<T>(
+        &mut self,
+        prepare: impl FnOnce(&mut Self, &mut bool) -> Result<T, Fault>,
+    ) -> Result<T, Fault> {
         let (objects, properties, values, binary) = (
             self.objects.len(),
             self.properties,
             self.value_bytes,
             self.retained_binary,
         );
-        let result = prepare(self);
-        if result.is_err() {
+        let mut retain = false;
+        let result = prepare(self, &mut retain);
+        if !retain {
             self.objects.truncate(objects);
             self.properties = properties;
             self.value_bytes = values;

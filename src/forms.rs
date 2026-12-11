@@ -1293,6 +1293,26 @@ impl Forms {
         validate: bool,
         allow_disabled_submitter:bool,
     ) -> Result<Submission, String> {
+        let target = self.submission_target(doc, owner, submitter, current, base, allow_disabled_submitter)?;
+        if validate {
+            self.validate_submission(doc, owner, submitter)?;
+        }
+        let mut query = String::new();
+        self.visit_successful_controls(doc, owner, submitter, self.submission_order(doc)?, |name, value| {
+            value.with_chars(|chars| append_submission_entry(name, chars, &mut query, target.encoded_limit(), || Ok(())))
+        })?;
+        target.finish(query, current)
+    }
+
+    pub(crate) fn submission_target(
+        &self,
+        doc: &Document,
+        owner: usize,
+        submitter: Option<usize>,
+        current: &Location,
+        base: &Location,
+        allow_disabled_submitter: bool,
+    ) -> Result<SubmissionTarget, String> {
         if owner >= doc.nodes.len() || tag(doc, owner) != "form" {
             return Err("Submission requires an existing form.".into());
         }
@@ -1328,54 +1348,19 @@ impl Forms {
         {
             return Err("POST currently supports application/x-www-form-urlencoded only; multipart and text/plain forms are not implemented.".into());
         }
-        let encoded_limit = if post {
-            crate::http::MAX_FORM_BYTES
-        } else {
-            MAX_QUERY
-        };
         let action = override_attr("formaction", "action").unwrap_or("");
-        let mut target = if action.is_empty() {
+        let target = if action.is_empty() {
             current.clone()
         } else {
             navigation::resolve(action, base)?
         };
-        let url = target.url.as_mut().ok_or(
+        let url = target.url.as_ref().ok_or(
             "Forms need an HTTP or HTTPS action; local-file submissions are not supported.",
         )?;
         if current.url.as_ref().is_some_and(|origin| origin.secure) && !url.secure {
             return Err("HTTPS form submission to unencrypted HTTP was blocked.".into());
         }
-        if validate {
-            self.validate_submission(doc, owner, submitter)?;
-        }
-        let mut query = String::new();
-        self.visit_successful_controls(doc, owner, submitter, self.submission_order(doc)?, |name, value| {
-            if !query.is_empty() {
-                query.push('&');
-            }
-            encode_into(name, &mut query, encoded_limit)?;
-            query.push('=');
-            value.with_chars(|chars| encode_chars(chars, &mut query, encoded_limit))
-        })?;
-        let request = if post {
-            // A POST action keeps its existing query; successful controls form
-            // the request body. Origin belongs to the document, never <base>.
-            crate::http::Request::FormPost {
-                body: query.into_bytes(),
-                origin: current.url.clone(),
-            }
-        } else {
-            // The HTML GET algorithm replaces the action query.
-            url.query = Some(query);
-            crate::http::Request::Get
-        };
-        if url.request_target().len() > 8176 || url.display().len() > 16 * 1024 {
-            return Err("The form creates a URL longer than this browser's request limit.".into());
-        }
-        Ok(Submission {
-            location: target,
-            request,
-        })
+        Ok(SubmissionTarget { location: target, post })
     }
 
     pub(crate) fn visit_successful_controls(
@@ -1547,6 +1532,69 @@ pub(crate) fn disabled_with_work(
     None
 }
 
+pub struct SubmissionTarget {
+    location: Location,
+    post: bool,
+}
+
+impl SubmissionTarget {
+    pub(crate) fn encoded_limit(&self) -> usize {
+        if self.post { crate::http::MAX_FORM_BYTES } else { MAX_QUERY }
+    }
+
+    pub(crate) fn finish(mut self, query: String, current: &Location) -> Result<Submission, String> {
+        if query.len() > self.encoded_limit() {
+            return Err("Encoded form values exceed this browser's request limit.".into());
+        }
+        let url = self.location.url.as_mut().ok_or("Form target must use HTTP or HTTPS.")?;
+        let request = if self.post {
+            // A POST action keeps its query. Origin comes from the document.
+            crate::http::Request::FormPost { body: query.into_bytes(), origin: current.url.clone() }
+        } else {
+            // GET replaces the action's existing query.
+            url.query = Some(query);
+            crate::http::Request::Get
+        };
+        if url.request_target().len() > 8176 || url.display().len() > 16 * 1024 {
+            return Err("The form creates a URL longer than this browser's request limit.".into());
+        }
+        Ok(Submission { location: self.location, request })
+    }
+}
+
+pub(crate) fn append_submission_entry(
+    name: &str, value: impl Iterator<Item = char>, output: &mut String, limit: usize,
+    poll: impl FnMut() -> Result<(), String>,
+) -> Result<(), String> {
+    visit_encoded_form_entry(name, value, !output.is_empty(), poll, |ch| {
+        reserve_form_query(output, 1, limit)?;
+        output.push(ch);
+        Ok(())
+    })
+}
+
+pub(crate) fn visit_encoded_form_entry(
+    name: &str, value: impl Iterator<Item = char>, separator: bool,
+    mut poll: impl FnMut() -> Result<(), String>, mut write: impl FnMut(char) -> Result<(), String>,
+) -> Result<(), String> {
+    if separator {
+        write('&')?;
+    }
+    encode_chars(name.chars(), &mut poll, &mut write)?;
+    write('=')?;
+    encode_chars(value, &mut poll, &mut write)
+}
+
+fn reserve_form_query(output: &mut String, extra: usize, limit: usize) -> Result<(), String> {
+    let next = output.len().checked_add(extra).filter(|next| *next <= limit)
+        .ok_or("Encoded form values exceed this browser's request limit.")?;
+    if next > output.capacity() {
+        let capacity = output.capacity().max(16).saturating_mul(2).max(next).min(limit);
+        output.try_reserve_exact(capacity - output.len()).map_err(|_| "Cannot reserve encoded form values.")?;
+    }
+    Ok(())
+}
+
 pub type FormEntryVisitor<'a> = dyn FnMut(&str, FormEntryValue<'_>) -> Result<(), String> + 'a;
 
 pub enum FormEntryValue<'a> {
@@ -1573,13 +1621,25 @@ pub fn encode_query_component(text: &str, limit: usize) -> Result<String,String>
 }
 
 fn encode_into(text: &str, output: &mut String, limit: usize) -> Result<(), String> {
-    encode_chars(text.chars(),output,limit)
+    encode_chars(text.chars(), &mut || Ok(()), &mut |ch| {
+        reserve_form_query(output, 1, limit)?;
+        output.push(ch);
+        Ok(())
+    })
 }
 
-fn encode_chars<I:Iterator<Item=char>>(chars:I,output:&mut String,limit:usize)->Result<(),String>{
+fn encode_chars(
+    chars: impl Iterator<Item = char>, poll: &mut impl FnMut() -> Result<(), String>,
+    write: &mut impl FnMut(char) -> Result<(), String>,
+) -> Result<(), String> {
     // Convert lone CR/LF to CRLF before UTF-8 application/x-www-form-urlencoded.
     let mut chars = chars.peekable();
+    let mut scalars = 0usize;
     while let Some(ch) = chars.next() {
+        if scalars % 4096 == 0 {
+            poll()?;
+        }
+        scalars += 1;
         let mut utf8 = [0u8; 4];
         let bytes = if ch == '\r' {
             if chars.peek() == Some(&'\n') {
@@ -1594,23 +1654,17 @@ fn encode_chars<I:Iterator<Item=char>>(chars:I,output:&mut String,limit:usize)->
         for &byte in bytes {
             match byte {
                 b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'*' | b'-' | b'.' | b'_' => {
-                    output.push(byte as char)
+                    write(byte as char)?;
                 }
-                b' ' => output.push('+'),
+                b' ' => write('+')?,
                 _ => {
                     const HEX: &[u8; 16] = b"0123456789ABCDEF";
-                    output.push('%');
-                    output.push(HEX[(byte >> 4) as usize] as char);
-                    output.push(HEX[(byte & 15) as usize] as char);
+                    write('%')?;
+                    write(HEX[(byte >> 4) as usize] as char)?;
+                    write(HEX[(byte & 15) as usize] as char)?;
                 }
             }
         }
-        if output.len() > limit {
-            return Err("Encoded form values exceed this browser's request limit.".into());
-        }
-    }
-    if output.len() > limit {
-        return Err("Encoded form values exceed this browser's request limit.".into());
     }
     Ok(())
 }

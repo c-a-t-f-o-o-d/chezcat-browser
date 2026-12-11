@@ -3,6 +3,15 @@
 use super::*;
 
 impl Bridge<'_> {
+    pub(super) fn form_entry_list_active(&mut self, form: u32) -> Result<bool, String> {
+        self.state.work(self.state.synthetic_dispatches.len())?;
+        // Collection cannot call script. During listener execution the
+        // tracked event represents the per-form construction guard.
+        Ok(self.state.synthetic_dispatches.iter().any(|dispatch| {
+            dispatch.is_trusted_form_data_for(form, &self.state.created_events)
+        }))
+    }
+
     pub(super) fn collect_native_form_data(
         &mut self,
         form: u32,
@@ -13,12 +22,7 @@ impl Bridge<'_> {
         self.state.rebuild(self.doc).map_err(native_error)?;
         let submitter = self.validate_form_request(form, submitter.map(std::slice::from_ref).unwrap_or(&[]))?;
         let node = self.node(form).map_err(native_error)?;
-        self.state.work(self.state.synthetic_dispatches.len()).map_err(native_error)?;
-        // Collection cannot call script. The tracked dispatch frame represents
-        // the active entry-list guard while listeners can reenter the host.
-        if self.state.synthetic_dispatches.iter().any(|dispatch| {
-            dispatch.is_trusted_form_data_for(form, &self.state.created_events)
-        }) {
+        if self.form_entry_list_active(form).map_err(native_error)? {
             return Err(("InvalidStateError", "The form is already constructing its entry list.".into()));
         }
         let mut root = node;

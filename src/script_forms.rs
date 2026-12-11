@@ -3,6 +3,7 @@
 //! requestSubmit shares this serializer and queue after synchronous validation
 //! and trusted submit-event delivery in the current caller job.
 use super::*;
+use crate::navigation::Location;
 
 impl Bridge<'_> {
     pub(super) fn form_receiver(&self, object: u32) -> bool {
@@ -36,44 +37,70 @@ impl Bridge<'_> {
         if tag(self.doc, form) != "form" {
             return Err("submit() requires a form receiver.".into());
         }
-        self.queue_form_submission(form,None,false)
+        self.queue_form_submission(form)
     }
 
-    pub(super) fn queue_form_submission(&mut self,form:usize,submitter:Option<usize>,validated:bool)->Result<Value,String>{
+    pub(super) fn native_script_form_submission_available(&mut self, form: u32) -> Result<bool, String> {
+        self.native_node_access(form).map_err(|(_, error)| error)?;
+        let owner = self.node(form)?;
         if self.state.retiring || self.state.beforeunload_dispatching {
-            return Ok(Value::Undefined);
+            return Ok(false);
         }
-        if !self.state.dom.connected.get(form).copied().unwrap_or(false) {
-            return Ok(Value::Undefined); // A detached form cannot navigate.
+        self.state.rebuild(self.doc)?;
+        if !self.state.dom.connected.get(owner).copied().unwrap_or(false) || self.form_entry_list_active(form)? {
+            return Ok(false);
         }
         if self.state.navigation_requests >= 16 {
             return Err("Script navigation request limit reached (16 per document).".into());
         }
-        let current = self
-            .state
-            .location
-            .as_ref()
-            .ok_or("Script form submission requires a committed document URL.")?
-            .source
-            .clone();
-        let origin = current
-            .url
-            .as_ref()
-            .ok_or("Script form submission requires an HTTP or HTTPS document.")?;
-        let base = self.state.dynamic.base.as_ref().unwrap_or(&current).clone();
+        self.script_form_location()?;
+        Ok(true)
+    }
+
+    fn script_form_location(&self) -> Result<&Location, String> {
+        let current = &self.state.location.as_ref()
+            .ok_or("Script form submission requires a committed document URL.")?.source;
+        if current.url.is_none() {
+            return Err("Script form submission requires an HTTP or HTTPS document.".into());
+        }
+        Ok(current)
+    }
+
+    pub(super) fn native_script_form_submission_target(
+        &mut self, form: u32, submitter: Option<u32>,
+    ) -> Result<Option<(crate::forms::SubmissionTarget, Location)>, String> {
+        if !self.native_script_form_submission_available(form)? {
+            return Ok(None);
+        }
+        let owner = self.node(form)?;
+        let submitter = submitter.map(|button| self.node(button)).transpose()?;
+        let current = self.script_form_location()?.clone();
+        let base = self.state.dynamic.base.as_ref().unwrap_or(&current);
+        let target = self.forms.submission_target(self.doc, owner, submitter, &current, base, true)?;
+        self.state.copies(64 * 1024)?;
+        Ok(Some((target, current)))
+    }
+
+    fn queue_form_submission(&mut self, form: usize) -> Result<Value, String> {
+        if !self.native_script_form_submission_available(node_handle(form))? {
+            return Ok(Value::Undefined);
+        }
+        let current = self.script_form_location()?.clone();
         self.state.work(self.forms.controls.len())?;
         let copy_work = self.forms.controls.values().fold(0usize, |total, control| {
-            total
-                .saturating_add(control.name.len())
-                .saturating_add(control.value.chars.len().saturating_mul(4))
+            total.saturating_add(control.name.len()).saturating_add(control.value.chars.len().saturating_mul(4))
         });
-        // Serialization percent-encodes at most three output bytes per input
-        // byte. Charge its bounded work and the maximum CSP snapshot together.
-        self.state
-            .copies(copy_work.saturating_mul(3).saturating_add(64 * 1024))?;
-        let submission=if validated{
-            self.forms.validated_submit_request(self.doc,form,submitter,&current,&base)?
-        }else{self.forms.script_submit_request(self.doc,form,&current,&base)?};
+        self.state.copies(copy_work.saturating_mul(3).saturating_add(64 * 1024))?;
+        let base = self.state.dynamic.base.as_ref().unwrap_or(&current);
+        let submission = self.forms.script_submit_request(self.doc, form, &current, base)?;
+        self.queue_form_navigation(submission, &current)?;
+        Ok(Value::Undefined)
+    }
+
+    pub(super) fn queue_form_navigation(
+        &mut self, submission: crate::forms::Submission, current: &Location,
+    ) -> Result<(), String> {
+        let origin = current.url.as_ref().ok_or("Script form submission requires an HTTP or HTTPS document.")?;
         if submission
             .location
             .url
@@ -86,6 +113,10 @@ impl Bridge<'_> {
             .dynamic
             .policy
             .allows_form_action(&submission.location)?;
+        if self.state.execution_interrupt.as_ref().is_some_and(|stop| stop.is_cancelled()) {
+            return Err("Script execution cancelled.".into());
+        }
+        script_text_content::deadline(self.state)?;
         self.state.navigation_requests += 1;
         self.state.navigation = Some(Navigation {
             target: submission.location,
@@ -95,7 +126,7 @@ impl Bridge<'_> {
             reload: false,
             fragment_navigation: false,
         });
-        Ok(Value::Undefined)
+        Ok(())
     }
 }
 
@@ -104,7 +135,10 @@ mod tests {
     use super::*;
 
     fn run(html:&str,source:&str,policy:&str)->Page{run_with_page(html,source,policy,Page::for_test())}
-    fn run_with_page(html: &str, source: &str, policy: &str,mut page:Page) -> Page {
+    fn run_with_page(html: &str, source: &str, policy: &str, page: Page) -> Page {
+        run_fixture(html, source, policy, page).2
+    }
+    fn run_fixture(html: &str, source: &str, policy: &str, mut page: Page) -> (Document, Forms, Page) {
         let mut doc = crate::html::parse(html);
         doc.scripting_enabled = true;
         let mut forms = Forms::new(&doc);
@@ -129,7 +163,7 @@ mod tests {
             }],
             &policies,
         );
-        page
+        (doc, forms, page)
     }
 
     #[test]
@@ -224,4 +258,159 @@ delete window.HTMLFormElement;if(!(other instanceof C)||P.constructor!==C||f.con
         assert!(page.report().contains("HTTP or HTTPS document"));
         assert!(page.take_navigation().is_none());
     }
+
+    #[test]
+    fn form_submission_entry_list_runs_after_submit_and_encodes_listener_edits() {
+        let mut page = run(
+            "<form name=f action='/original'><input name=q value=before><button name=go value=send>Send</button></form><form name=other></form>",
+            r#"
+var f = document.f, button = f.go, order = '', saved;
+f.addEventListener('submit', function(e) {
+    if (!e.isTrusted || e.submitter !== button) throw Error('submitter');
+    order += 'submit;';
+    f.q.value = 'from submit';
+});
+f.addEventListener('formdata', function(e) {
+    order += 'formdata;';
+    if (!e.isTrusted || !e.bubbles || e.cancelable ||
+        !(e instanceof FormDataEvent) || e.target !== f) throw Error('formdata event');
+    saved = e.formData;
+    if (saved.get('q') !== 'from submit' || saved.get('go') !== 'send') throw Error('entry snapshot');
+    f.submit();
+    f.requestSubmit(button);
+    var refused = false;
+    try { new FormData(f); } catch (error) { refused = error.name === 'InvalidStateError'; }
+    if (!refused || !(new FormData(document.other) instanceof FormData)) throw Error('entry guard');
+    saved.set('q', 'after &');
+    saved.append('upload', new File(['file contents'], 'a b.txt'));
+    saved.append('line', 'x\ny');
+    f.setAttribute('action', '/modified?discard');
+});
+f.requestSubmit(button);
+if (order !== 'submit;formdata;') throw Error(order);
+saved.set('q', 'too late');
+"#,
+            "",
+        );
+        assert_eq!(page.error_count(), 0, "{}", page.report());
+        let navigation = page.take_navigation().unwrap();
+        assert_eq!(
+            navigation.target.display(),
+            "https://example.test/modified?q=after+%26&go=send&upload=a+b.txt&line=x%0D%0Ay"
+        );
+        assert!(!navigation.request.is_post());
+    }
+
+    #[test]
+    fn form_submission_entry_list_submit_bypasses_validation_and_reads_formdata_handler() {
+        let mut page = run(
+            "<form name=f action='/send'><input name=needed required><button name=go value=send>Send</button></form>",
+            r#"
+var f = document.f, count = 0;
+f.onsubmit = function() { throw Error('unexpected submit event'); };
+f.onformdata = function(e) {
+    count++;
+    if (!e.isTrusted || e.formData.has('go')) throw Error('wrong submit entry list');
+    e.formData.set('needed', 'edited');
+};
+f.requestSubmit(f.go);
+if (count !== 0) throw Error('invalid form submitted');
+f.submit();
+f.submit();
+if (count !== 2) throw Error('entry guard was not cleared');
+"#,
+            "",
+        );
+        assert_eq!(page.error_count(), 0, "{}", page.report());
+        assert_eq!(page.take_navigation().unwrap().target.display(), "https://example.test/send?needed=edited");
+    }
+
+    #[test]
+    fn form_submission_entry_list_preserves_cancellation_and_final_policy() {
+        let html = "<form name=f action='/safe'><button name=go>Send</button></form>";
+        let mut page = run(html, r#"
+var f = document.f;
+f.onsubmit = function(e) { e.preventDefault(); };
+f.onformdata = function() { throw Error('cancelled entry list'); };
+f.requestSubmit(f.go);
+"#, "");
+        assert_eq!(page.error_count(), 0, "{}", page.report());
+        assert!(page.take_navigation().is_none());
+
+        for (action, policy, diagnostic) in [
+            ("https://other.test/destination", "", "scheme, host and port"),
+            ("http://example.test/destination", "", "unencrypted HTTP"),
+            ("/blocked", "form-action https://example.test/safe", "form-action"),
+        ] {
+            let source = format!(
+                "var f = document.f; f.onformdata = function() {{ f.setAttribute('action', '{action}'); }}; f.submit();"
+            );
+            let mut page = run(html, &source, policy);
+            assert_eq!(page.error_count(), 1, "{}", page.report());
+            assert!(page.report().contains(diagnostic), "{}", page.report());
+            assert!(page.take_navigation().is_none());
+        }
+    }
+
+
+    #[test]
+    fn form_submission_entry_list_post_keeps_action_query_and_document_origin() {
+        let mut page = run(
+            "<form name=f method=post action='/original'><input name=q value=initial></form>",
+            r#"
+var f = document.f, saved;
+f.onformdata = function(e) {
+    saved = e.formData;
+    saved.set('q', 'after &');
+    saved.append('blob', new File(['not transferred'], 'c d.txt'));
+    f.setAttribute('action', '/receive?token=keep');
+};
+f.submit();
+saved.set('q', 'too late');
+"#,
+            "",
+        );
+        assert_eq!(page.error_count(), 0, "{}", page.report());
+        let navigation = page.take_navigation().unwrap();
+        assert_eq!(navigation.target.display(), "https://example.test/receive?token=keep");
+        let crate::http::Request::FormPost { body, origin } = navigation.request else {
+            panic!("Expected an actual URL-encoded POST request");
+        };
+        assert_eq!(body, b"q=after+%26&blob=c+d.txt");
+        assert_eq!(origin.unwrap().display(), "https://example.test/home");
+    }
+
+    #[test]
+    fn form_submission_entry_list_recovers_after_encoded_size_refusal() {
+        let (mut doc, mut forms, mut page) = run_fixture(
+            "<form name=f method=post action='/send'></form>",
+            r#"
+var f = document.f, saved;
+f.onformdata = function(e) {
+    saved = e.formData;
+    saved.append('q', '&'.repeat(50000));
+};
+f.submit();
+"#,
+            "",
+            Page::for_test(),
+        );
+        assert_eq!(page.error_count(), 1, "{}", page.report());
+        assert!(page.report().contains("request limit"), "{}", page.report());
+        assert!(page.take_navigation().is_none());
+        assert!(page.state.synthetic_dispatches.is_empty());
+        let recovery = page.console_eval(&mut doc, &mut forms, r#"
+if (saved.get('q').length !== 50000) throw Error('observed payload was lost');
+f.onformdata = null;
+f.submit();
+"#);
+        assert_eq!(recovery.errors, 0, "{}", page.report());
+        assert_eq!(page.state.navigation_requests, 1);
+        let navigation = page.take_navigation().unwrap();
+        let crate::http::Request::FormPost { body, .. } = navigation.request else {
+            panic!("Expected an empty POST after recovery");
+        };
+        assert!(body.is_empty());
+    }
+
 }

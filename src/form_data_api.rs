@@ -322,6 +322,22 @@ impl Runtime {
         let Some(form) = form else {
             return self.publish_form_data(State::Entries(Vec::new()), prototype);
         };
+        self.with_native_form_data(form, submitter, caller, host, true, |runtime, source, observed, _| {
+            if observed {
+                runtime.copy_form_data_list(source, prototype)
+            } else {
+                // The tracked dispatch reclaimed the event, so its unescaped
+                // list can become the constructor result.
+                runtime.objects[source].prototype = prototype;
+                Ok(Value::Object(source))
+            }
+        })
+    }
+
+    fn with_native_form_data<T>(
+        &mut self, form: u32, submitter: Option<&Value>, caller: Option<u32>, host: &mut dyn Host,
+        retain_unobserved: bool, consume: impl FnOnce(&mut Self, usize, bool, &mut dyn Host) -> Result<T, Fault>,
+    ) -> Result<T, Fault> {
         // The selected native form backend belongs to the main document.
         let event_prototype = self.with_intrinsic_realm(None, |runtime| {
             runtime.ensure_global_intrinsics("FormData")?;
@@ -329,7 +345,7 @@ impl Runtime {
         })?;
         host.native_operation_caller(caller);
         let mut native_failure = None;
-        let dispatched = self.prepare_fetch_values(|runtime| {
+        let staged = self.stage_native_values(|runtime, retain| {
             let mut entries = Vec::new();
             let mut stopped = None;
             let collection = host.collect_form_data(form, submitter, &mut |name, value| {
@@ -354,27 +370,102 @@ impl Runtime {
             let token = host.begin_form_data_event(form, source).map_err(Fault::new)?;
             let mut observed = false;
             let result = runtime.dispatch_event_callbacks(token, host, None, Some((&payload, &mut observed)));
-            // Dispatch marks observation before entering author code. Keep
-            // observable objects and listener mutations even on a later fault.
-            if observed {
-                Ok((source, true, result))
-            } else {
-                result?;
-                // The tracked dispatch released the unobserved event. Reuse
-                // its unescaped entry list as the constructor's result.
-                runtime.objects[source].prototype = prototype;
-                Ok((source, false, Ok(true)))
-            }
+            *retain = observed;
+            result?;
+            host.native_operation_caller(caller);
+            let output = consume(runtime, source, observed, host)?;
+            *retain |= retain_unobserved;
+            Ok(output)
         });
+
         if let Some((kind, message)) = native_failure {
             return Err(self.form_data_constructor_error(kind, &message)?);
         }
-        let (source, observed, result) = dispatched?;
-        result?;
-        if observed {
-            self.copy_form_data_list(source, prototype)
-        } else {
-            Ok(Value::Object(source))
+        staged
+    }
+
+    pub(super) fn submit_native_form_data(
+        &mut self, form: u32, submitter: Option<u32>, caller: Option<u32>, host: &mut dyn Host,
+    ) -> Result<(), Fault> {
+        host.native_operation_caller(caller);
+        if !host.script_form_submission_available(form).map_err(Fault::new)? {
+            return Ok(());
+        }
+        self.check_native_call_stack("Form submission entry list")?;
+        self.call_depth += 1;
+        let marker = self.inhibit_transient_collection();
+        let submitter_value = submitter.map(Value::Host);
+        let result = self.with_native_form_data(form, submitter_value.as_ref(), caller, host, false, |runtime, list, _, host| {
+            let Some((target, current)) = host.script_form_submission_target(form, submitter).map_err(Fault::new)?
+            else { return Ok(()); };
+            let query = runtime.encode_form_submission(list, target.encoded_limit())?;
+            let submission = target.finish(query, &current).map_err(Fault::new)?;
+            runtime.check_execution_time()?;
+            host.queue_script_form_navigation(submission, &current).map_err(Fault::new)
+        });
+        self.restore_transient_marker(marker);
+        self.call_depth -= 1;
+        result
+    }
+
+    fn encode_form_submission(&mut self, list: usize, limit: usize) -> Result<String, Fault> {
+        let limit = limit.min(self.limits.heap.retained_values.saturating_sub(self.value_bytes));
+        let mut size = 0;
+        self.visit_form_submission_bytes(list, limit, |_| {
+            if size == limit {
+                return Err("Encoded form values exceed this browser's request limit.".into());
+            }
+            size += 1;
+            Ok(())
+        })?;
+        // The entry list cannot change between these two native passes. An
+        // exact allocation avoids relocating the encoded prefix or holding
+        // the old and replacement buffers at the same time.
+        let mut encoded = String::new();
+        encoded.try_reserve_exact(size)
+            .map_err(|_| Fault::new("Cannot reserve encoded form values."))?;
+        self.form_data_room(encoded.capacity())?;
+        self.visit_form_submission_bytes(list, size, |ch| {
+            if encoded.len() == size {
+                return Err("Encoded form size changed while writing.".into());
+            }
+            encoded.push(ch);
+            Ok(())
+        })?;
+        Ok(encoded)
+    }
+
+    fn visit_form_submission_bytes(
+        &mut self, list: usize, limit: usize, mut write: impl FnMut(char) -> Result<(), String>,
+    ) -> Result<(), Fault> {
+        self.check_execution_time()?;
+        for index in 0..self.form_data_entries(list).len() {
+            self.step()?;
+            let entry = &self.form_data_entries(list)[index];
+            let value_len = self.form_submission_value(entry)?.len();
+            self.work(entry.name.len().saturating_add(value_len).min(limit.saturating_add(1)))?;
+            let entry = &self.form_data_entries(list)[index];
+            let value = self.form_submission_value(entry)?;
+            let result = crate::forms::visit_encoded_form_entry(&entry.name, value.chars(), index != 0, || {
+                if self.execution_interrupt.as_ref().is_some_and(|stop| stop.is_cancelled()) {
+                    return Err("Script execution cancelled.".into());
+                }
+                if std::time::Instant::now() >= self.job_deadline {
+                    return Err("Form submission ran out of execution time.".into());
+                }
+                Ok(())
+            }, &mut write);
+            self.check_execution_time()?;
+            result.map_err(Fault::new)?;
+        }
+        Ok(())
+    }
+
+    fn form_submission_value<'a>(&'a self, entry: &'a Entry) -> Result<&'a str, Fault> {
+        match &entry.value {
+            EntryValue::Text(text) => Ok(text),
+            EntryValue::File(id) => self.object(*id)?.blob.as_deref().and_then(|file| file.file_name())
+                .ok_or_else(|| Fault::new("Form submission File entry is unavailable.")),
         }
     }
 

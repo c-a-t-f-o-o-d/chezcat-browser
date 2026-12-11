@@ -2107,6 +2107,7 @@ impl Page {
                 "oninput",
                 "onchange",
                 "onsubmit",
+                "onformdata",
                 "onreset",
                 "oninvalid",
                 "onload",
@@ -2125,7 +2126,7 @@ impl Page {
                 "onerror","onloadstart","onabort","onemptied","ondurationchange","onloadedmetadata","onloadeddata",
                 "oncanplay","oncanplaythrough","onplay","onplaying","onwaiting","onpause","onseeking","onseeked","ontimeupdate","onended",
             ] {
-                if !matches!(name,"onclick"|"onauxclick"|"oninput"|"onchange"|"onsubmit"|"onreset"|"oninvalid"|"onload"|"onpageshow"|"onpagehide"|"onunload"|"onbeforeunload"|"onpopstate"|"onhashchange"|"ontoggle"|"onkeydown"|"onkeyup"|"onfocus"|"onblur")
+                if !matches!(name,"onclick"|"onauxclick"|"oninput"|"onchange"|"onsubmit"|"onformdata"|"onreset"|"oninvalid"|"onload"|"onpageshow"|"onpagehide"|"onunload"|"onbeforeunload"|"onpopstate"|"onhashchange"|"ontoggle"|"onkeydown"|"onkeyup"|"onfocus"|"onblur")
                     && !((script_element || window_error_element) && name == "onerror")
                     && !(window_error_element && matches!(name, "onunhandledrejection" | "onrejectionhandled"))
                     && !self.state.embedded_video.as_ref().is_some_and(|video|video.node==node) {continue;}
@@ -3859,7 +3860,7 @@ impl Bridge<'_> {
                     || self.message_port_owner(handle).is_some() || self.broadcast_owner(handle).is_some())
             || self.media_element_receiver(handle) && script_media::event_name(event) || matches!(
             event,
-            "click" | "auxclick" | "input" | "change" | "submit" | "reset" | "invalid" | "keydown" | "keyup" | "focus" | "blur" | "focusin" | "focusout" | "toggle"
+            "click" | "auxclick" | "input" | "change" | "submit" | "reset" | "formdata" | "invalid" | "keydown" | "keyup" | "focus" | "blur" | "focusin" | "focusout" | "toggle"
         ) || event == "DOMContentLoaded" && matches!(handle, DOCUMENT | WINDOW)
             || event == "visibilitychange" && handle == DOCUMENT
             || matches!(event, "load" | "error" | "pageshow" | "pagehide" | "beforeunload" | "unload"
@@ -7918,7 +7919,22 @@ impl Host for Bridge<'_> {
     fn begin_form_request(&mut self,object:u32,args:&[Value])->Result<Option<usize>,String>{self.begin_native_form_request(object,args)}
     fn form_request_validation(&mut self,token:usize)->Result<Option<usize>,(&'static str,String)>{self.native_form_request_validation(token)}
     fn form_request_event(&mut self,token:usize)->Result<usize,String>{self.native_form_request_event(token)}
-    fn complete_form_request(&mut self,token:usize)->Result<(),String>{self.complete_native_form_request(token)}
+    fn form_request_controls(&mut self, token: usize) -> Result<(u32, Option<u32>), String> {
+        self.native_form_request_controls(token)
+    }
+    fn script_form_submission_available(&mut self, form: u32) -> Result<bool, String> {
+        self.native_script_form_submission_available(form)
+    }
+    fn script_form_submission_target(
+        &mut self, form: u32, submitter: Option<u32>,
+    ) -> Result<Option<(crate::forms::SubmissionTarget, crate::navigation::Location)>, String> {
+        self.native_script_form_submission_target(form, submitter)
+    }
+    fn queue_script_form_navigation(
+        &mut self, submission: crate::forms::Submission, current: &crate::navigation::Location,
+    ) -> Result<(), String> {
+        self.queue_form_navigation(submission, current)
+    }
     fn finish_form_request(&mut self,token:usize){self.finish_native_form_request(token);}
     fn begin_control_validation(&mut self,object:u32,report:Option<bool>)->Result<crate::javascript::NativeControlValidation,(&'static str,String)>{self.prepare_native_control_validation(object,report)}
     fn begin_form_validation(&mut self,object:u32,report:bool)->Result<usize,String>{self.begin_native_form_validation(object,report)}
@@ -8275,7 +8291,7 @@ impl Host for Bridge<'_> {
             return Ok(&[("window", true), ("self", true), ("globalThis", false),
                 ("document", true), ("console", true), ("navigator", true),
                 ("clientInformation", true), ("location", true), ("performance", true),
-                ("onclick", true), ("onauxclick", true), ("oninput", true), ("onchange", true), ("onsubmit", true),
+                ("onclick", true), ("onauxclick", true), ("oninput", true), ("onchange", true), ("onsubmit", true), ("onformdata", true),
                 ("onreset", true), ("oninvalid", true), ("onload", true), ("onpageshow", true), ("onpagehide", true), ("onunload", true), ("onbeforeunload", true), ("onpopstate", true), ("onhashchange", true), ("onkeydown", true), ("onkeyup", true),
                 ("onfocus",true),("onblur",true),("ontoggle",true),("onerror",true),
                 ("onunhandledrejection", true), ("onrejectionhandled", true), ("onmessage", true), ("onmessageerror", true)]);
@@ -10504,7 +10520,7 @@ fn history_event_getter(method: &str) -> Option<(bool, &'static str)> {
 
 fn handler_event(property: &str) -> Option<&str> {
     match property {
-        "onclick" | "onauxclick" | "oninput" | "onchange" | "onsubmit" | "onreset" | "oninvalid" | "onload" | "onkeydown"
+        "onclick" | "onauxclick" | "oninput" | "onchange" | "onsubmit" | "onformdata" | "onreset" | "oninvalid" | "onload" | "onkeydown"
         | "onkeyup" | "onerror" | "onfocus" | "onblur" | "onpageshow" | "onpagehide" | "onunload" | "onbeforeunload"
         | "onpopstate" | "onhashchange" | "ontoggle" | "onunhandledrejection" | "onrejectionhandled" => Some(&property[2..]),
         _ => None,
