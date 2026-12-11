@@ -5,6 +5,9 @@ use std::time::{Duration, Instant};
 
 pub(crate) const INTERFACE: &str = "FileReader";
 pub(crate) const READ_ARRAY_BUFFER: &str = "\0FileReader.call.readAsArrayBuffer";
+const READ_BINARY_STRING: &str = "\0FileReader.call.readAsBinaryString";
+const READ_TEXT: &str = "\0FileReader.call.readAsText";
+const READ_DATA_URL: &str = "\0FileReader.call.readAsDataURL";
 pub(crate) const ABORT: &str = "\0FileReader.call.abort";
 pub(crate) const EMPTY: u8 = 0;
 pub(crate) const LOADING: u8 = 1;
@@ -23,6 +26,10 @@ pub(crate) fn getter(operation: &str) -> Option<&str> {
     operation.strip_prefix("\0FileReader.get.")
 }
 
+pub(crate) fn read_operation(operation: &str) -> bool {
+    matches!(operation, READ_ARRAY_BUFFER | READ_BINARY_STRING | READ_TEXT | READ_DATA_URL)
+}
+
 pub(crate) fn handler_setter(operation: &str) -> Option<&'static str> {
     HANDLERS.iter().find_map(|&(name, _, setter)| (setter == operation).then_some(name))
 }
@@ -31,6 +38,7 @@ enum State {
     Loading,
     Done,
     Result(usize),
+    Text(String),
     Error(usize),
 }
 
@@ -79,13 +87,22 @@ impl Runtime {
         };
         let realm = self.window_realms.get(&window).copied().flatten();
         match operation {
-            READ_ARRAY_BUFFER => {
+            READ_ARRAY_BUFFER | READ_BINARY_STRING | READ_TEXT | READ_DATA_URL => {
                 let Some(Value::Object(blob)) = args.first() else {
                     return Err(Fault::exception("TypeError", "FileReader requires a Blob or File."));
                 };
                 let data = self.object(*blob)?.blob.as_ref()
                     .ok_or_else(|| Fault::exception("TypeError", "FileReader requires a Blob or File."))?;
                 let total = data.bytes().len();
+                // Web IDL converts the optional label before the read operation checks
+                // state. Conversion can run author code and start or abort a read.
+                let output = match operation {
+                    READ_ARRAY_BUFFER => WholeRead::ArrayBuffer,
+                    READ_BINARY_STRING => WholeRead::BinaryString,
+                    READ_DATA_URL => WholeRead::DataUrl,
+                    READ_TEXT => WholeRead::FileText(self.file_read_encoding(args.get(1), host)?),
+                    _ => unreachable!(),
+                };
                 if !host.file_reader_window_active(window)
                     || self.objects[backing].file_reader.as_ref().is_some_and(|reader| matches!(reader.state, State::Loading))
                 {
@@ -106,13 +123,14 @@ impl Runtime {
                     }
                 };
                 let reader = Reader { serial: ticket, total, state: State::Loading };
+                self.clear_file_reader_text(backing);
                 match &mut self.objects[backing].file_reader {
                     Some(prior) => **prior = reader,
                     slot @ None => *slot = Some(Box::new(reader)),
                 }
                 self.push_file_read(FileRead {
                     ticket, serial: ticket, backing, target, window, realm, total,
-                    read: ReadAll::new(*blob, WholeRead::ArrayBuffer), phase: Phase::Start,
+                    read: ReadAll::new(*blob, output), phase: Phase::Start,
                     last_progress: Instant::now(),
                 });
                 Ok(Value::Undefined)
@@ -129,7 +147,10 @@ impl Runtime {
                         let loaded = self.retire_file_read(serial);
                         self.send_file_reader_terminal(backing, serial, target, window, "abort", (loaded, total), host)?;
                     }
-                    State::Result(_) => self.objects[backing].file_reader.as_mut().unwrap().state = State::Done,
+                    State::Result(_) | State::Text(_) => {
+                        self.clear_file_reader_text(backing);
+                        self.objects[backing].file_reader.as_mut().unwrap().state = State::Done;
+                    }
                     _ => {}
                 }
                 Ok(Value::Undefined)
@@ -142,11 +163,70 @@ impl Runtime {
                     (Some("readyState"), Some(_)) => Value::Number(f64::from(DONE)),
                     (Some("result"), Some(State::Result(id))) |
                     (Some("error"), Some(State::Error(id))) => Value::Object(*id),
+                    (Some("result"), Some(State::Text(text))) => {
+                        return self.copy_file_reader_text(backing, text.len());
+                    }
                     _ => Value::Null,
                 };
                 Ok(value)
             }
         }
+    }
+
+    fn file_read_encoding(
+        &mut self, argument: Option<&Value>, host: &mut dyn Host,
+    ) -> Result<Option<&'static str>, Fault> {
+        let converted;
+        let primitive = match argument {
+            Some(value @ (Value::Object(_) | Value::Host(_) | Value::Function(_))) => {
+                let value = self.copy_value(value)?;
+                converted = self.primitive_with_hint(value, true, host)?;
+                &converted
+            }
+            Some(value) => value,
+            None => return Ok(None),
+        };
+        primitive.primitive()?;
+        // The remaining primitives stringify to spellings outside Encoding's
+        // label table. StringUnits necessarily contains an unpaired surrogate.
+        if let Value::String(label) = primitive {
+            self.work(label.len())?;
+            return Ok(self.file_encoding_label(label)?.map(crate::text_codec::Encoding::name));
+        }
+        Ok(None)
+    }
+
+    fn clear_file_reader_text(&mut self, backing: usize) {
+        if let Some(reader) = &mut self.objects[backing].file_reader {
+            if let State::Text(text) = &reader.state {
+                self.value_bytes -= text.capacity();
+                reader.state = State::Done;
+            }
+        }
+    }
+
+    pub(crate) fn retire_file_reader_results(&mut self, handles: impl IntoIterator<Item = u32>) {
+        // Only irreversible document retirement releases completed results.
+        // A saved FileReader can still expose its result after its frame detaches.
+        for handle in handles {
+            if let Some(&backing) = self.host_objects.get(&handle) {
+                self.clear_file_reader_text(backing);
+            }
+        }
+    }
+
+    fn copy_file_reader_text(&mut self, backing: usize, length: usize) -> Result<Value, Fault> {
+        self.work(length)?;
+        self.fetch_body_room(length)?;
+        let mut copy = String::new();
+        copy.try_reserve_exact(length)
+            .map_err(|_| Fault::new("Could not copy the FileReader result."))?;
+        self.fetch_body_room(copy.capacity())?;
+        let State::Text(text) = &self.objects[backing].file_reader.as_ref().unwrap().state else {
+            unreachable!("FileReader string result is unchanged during a native copy")
+        };
+        copy.push_str(text);
+        Ok(Value::String(copy))
     }
 
     fn file_read_current(&self, backing: usize, serial: u64) -> bool {
@@ -250,7 +330,12 @@ impl Runtime {
     ) -> Result<(), Fault> {
         let (event, state) = match result {
             Ok(Value::Object(id)) => ("load", State::Result(id)),
-            Ok(_) => unreachable!("FileReader ArrayBuffer result"),
+            Ok(Value::String(text)) => {
+                self.fetch_body_room(text.capacity())?;
+                self.value_bytes += text.capacity();
+                ("load", State::Text(text))
+            }
+            Ok(_) => unreachable!("FileReader result type"),
             Err(mut error) => {
                 let Some(exception) = error.exception.take() else { return Err(error); };
                 let value = self.with_intrinsic_realm(realm, |runtime| match *exception {
@@ -304,7 +389,14 @@ impl Runtime {
             for &(name, get, set) in HANDLERS {
                 self.define_host_attribute(prototype, window, name, get, Some(set))?;
             }
-            self.deferred_host_method(prototype, window, "readAsArrayBuffer", READ_ARRAY_BUFFER, 1)?;
+            for (name, operation) in [
+                ("readAsArrayBuffer", READ_ARRAY_BUFFER),
+                ("readAsBinaryString", READ_BINARY_STRING),
+                ("readAsText", READ_TEXT),
+                ("readAsDataURL", READ_DATA_URL),
+            ] {
+                self.deferred_host_method(prototype, window, name, operation, 1)?;
+            }
             self.deferred_host_method(prototype, window, "abort", ABORT, 0)?;
             self.native_constructor_prototypes.insert((window, INTERFACE), prototype);
             self.put_binding(self.global_environment, INTERFACE.into(), Some(constructor), Declaration::Var, false)?;

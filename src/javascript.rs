@@ -558,6 +558,8 @@ mod headers_api;
 mod response_api;
 #[path = "fetch_body.rs"]
 mod fetch_body;
+#[path = "script_xhr_mime.rs"]
+mod mime;
 #[path = "blob_api.rs"]
 pub(crate) mod blob_api;
 #[path = "form_data_api.rs"]
@@ -11885,7 +11887,7 @@ impl Runtime {
         let mut script_candidates = DynamicScriptCandidates::default();
         let result=if let Some(limit)=host.console_message_limit(object,method) {
             self.console_message(args,limit,host).and_then(|message|host.print_console(object,method,&message).map_err(Fault::new))
-        } else if matches!(method, file_reader_interface::READ_ARRAY_BUFFER | file_reader_interface::ABORT)
+        } else if file_reader_interface::read_operation(method) || method == file_reader_interface::ABORT
             || matches!(file_reader_interface::getter(method), Some("readyState" | "result" | "error"))
         {
             self.call_file_reader(object, method, args, host)

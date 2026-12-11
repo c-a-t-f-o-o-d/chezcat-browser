@@ -2545,6 +2545,7 @@ impl Page {
         // This document will never get another ordinary task.
         self.state.fetch.cancel_all();
         self.runtime.discard_fetch_body_reads();
+        self.runtime.retire_file_reader_results(self.state.file_readers.handles());
         self.discard_scheduled_callbacks();
         self.discard_script_load_tasks();
         self.state.retirement_scroll_mode.unwrap_or(mode)
@@ -6436,7 +6437,7 @@ impl Host for Bridge<'_> {
     }
 
     fn required_arguments(&self, object: u32, method: &str) -> usize {
-        if method == crate::javascript::file_reader_interface::READ_ARRAY_BUFFER { return 1; }
+        if crate::javascript::file_reader_interface::read_operation(method) { return 1; }
         if matches!(method, crate::javascript::message_channel_interface::EVENT | crate::javascript::message_channel_interface::INIT) {
             return 1;
         }

@@ -567,6 +567,66 @@ impl Runtime {
         self.decode_admitted_utf8(bytes, false)
     }
 
+    pub(super) fn file_encoding_label(&mut self, label: &str) -> Result<Option<Encoding>, Fault> {
+        const BATCH: usize = 4096;
+        let space = |byte| matches!(byte, b' ' | b'\t' | b'\n' | b'\r' | 0x0c);
+        let mut start = 0;
+        for batch in label.as_bytes().chunks(BATCH) {
+            self.check_execution_time()?;
+            let spaces = batch.iter().take_while(|&&byte| space(byte)).count();
+            start += spaces;
+            if spaces != batch.len() {
+                break;
+            }
+        }
+        let mut end = label.len();
+        for batch in label.as_bytes()[start..].rchunks(BATCH) {
+            self.check_execution_time()?;
+            let spaces = batch.iter().rev().take_while(|&&byte| space(byte)).count();
+            end -= spaces;
+            if spaces != batch.len() {
+                break;
+            }
+        }
+        Ok(Encoding::label(&label[start..end]))
+    }
+
+    pub(super) fn decode_file_text(
+        &mut self, blob: usize, bytes: &[u8], label: Option<&'static str>,
+    ) -> Result<String, Fault> {
+        let encoding = match Encoding::bom(bytes).or_else(|| label.and_then(Encoding::label)) {
+            Some(encoding) => encoding,
+            None => {
+                let mime = self.file_blob_mime(blob)?;
+                if let Some(charset) = mime.as_ref().and_then(|mime| mime.charset()) {
+                    self.file_encoding_label(charset)?.unwrap_or(Encoding::UTF8)
+                } else {
+                    Encoding::UTF8
+                }
+            }
+        };
+        // The resource codec walks the input twice to reserve its exact output
+        // and checks cancellation even when the decoder emits no characters.
+        self.work(bytes.len().saturating_mul(2))?;
+        self.check_execution_time()?;
+        let limit = self.limits.heap.retained_values.saturating_sub(self.value_bytes)
+            .min(self.limits.capacity.string_bytes);
+        let deadline = self.job_deadline;
+        let interrupt = self.execution_interrupt.clone();
+        let decoded = crate::text_codec::decode(bytes, encoding, limit, &|| {
+            super::check_interrupt(interrupt.as_ref()).map_err(Fault::display)?;
+            if std::time::Instant::now() >= deadline {
+                return Err("Execution time limit reached while decoding FileReader text.".into());
+            }
+            Ok(())
+        });
+        self.check_execution_time()?;
+        let decoded = decoded.map_err(Fault::new)?;
+        self.fetch_body_room(decoded.capacity())?;
+        self.work(decoded.len())?;
+        Ok(decoded)
+    }
+
     // The caller keeps the input admitted while the decoded output grows.
     fn decode_admitted_utf8(&mut self, bytes: &[u8], ignore_bom: bool) -> Result<String, Fault> {
         const DECODE_CHECK_BATCH: usize = 4096;
