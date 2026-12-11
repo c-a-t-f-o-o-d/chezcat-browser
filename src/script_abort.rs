@@ -55,6 +55,23 @@ impl Bridge<'_> {
         retained_storage::copy_value(&self.abort_record(signal).unwrap().0.reason).map(Some)
     }
 
+    pub(super) fn copy_abort_reason_for_pipe(&mut self, signal: u32) -> Result<Value, String> {
+        let Some((record, true)) = self.abort_record(signal) else {
+            return Err("Missing native AbortSignal for pipe dispatch.".into());
+        };
+        if matches!(record.reason, Value::Undefined) {
+            return Err("Stream pipe abort reason has not committed.".into());
+        }
+        let bytes = record.reason.bytes();
+        if bytes > self.state.copy_work {
+            // Refusing this additional consumer must preserve the allowance
+            // needed by Fetch and trusted events from the same abort batch.
+            return Err("DOM string work limit reached while copying a stream pipe abort reason.".into());
+        }
+        self.state.copies(bytes)?;
+        retained_storage::copy_value(&self.abort_record(signal).unwrap().0.reason)
+    }
+
     pub(super) fn matches_abort_receiver(&self, receiver: u32, method: &str) -> bool {
         let Some((_, interface)) = self.abort_instance(receiver) else {
             return false;
@@ -385,6 +402,211 @@ if(child.contentWindow!==null)throw 'iframe remains connected';
         assert_eq!(doc.title, "Cancellation fixture");
         assert_eq!(page.state.abort_signals.len(), 1, "{}", page.report());
         assert_eq!(detached.errors, 1, "{}", page.report());
+    }
+
+    #[test]
+    fn stream_piping_abort_uses_genuine_signal_and_drains_already_read_chunk() {
+        let (mut doc, mut forms, mut page, initial) = start(r#"
+var signal=new AbortController(), reason={}, controller, unlock, result;
+var chronology=[], cancelled, aborted;
+var source=new ReadableStream({
+    start(c){controller=c;},
+    cancel(e){chronology.push('cancel');cancelled=e;}
+}, {highWaterMark:0});
+var destination=new WritableStream({
+    write(value){chronology.push('write '+value);return new Promise(function(r){unlock=r;});},
+    abort(e){chronology.push('abort');aborted=e;}
+});
+source.pipeTo(destination,{signal:signal.signal}).catch(function(e){result=e;});
+signal.signal.addEventListener('abort',function(){chronology.push('signal');});
+"#);
+        assert_eq!(initial.errors, 0, "{}", page.report());
+        let queued = page.console_eval(&mut doc, &mut forms, "controller.enqueue(7);signal.abort(reason);");
+        assert_eq!(queued.errors, 0, "{}", page.report());
+        let pending = page.console_eval(&mut doc, &mut forms, r#"
+if(chronology.join()!=='signal,write 7'||!source.locked||!destination.locked||result!==undefined)
+    throw 'the abort dropped a previously read chunk';
+unlock();
+"#);
+        assert_eq!(pending.errors, 0, "{}", page.report());
+        let completed = page.console_eval(&mut doc, &mut forms, r#"
+if(chronology.join()!=='signal,write 7,abort,cancel'||source.locked||destination.locked||
+    result!==reason||aborted!==reason||cancelled!==reason)
+    throw 'abort ordering or exact reason';
+var pre=new AbortController(), cancelPre, abortPre, rejected;
+pre.abort(reason);
+var held=new ReadableStream({cancel(e){cancelPre=e;}},{highWaterMark:0});
+var unused=new WritableStream({abort(e){abortPre=e;},write(){throw 'read after preabort';}});
+held.pipeTo(unused,{signal:pre.signal,preventAbort:true}).catch(function(e){rejected=e;});
+"#);
+        assert_eq!(completed.errors, 0, "{}", page.report());
+        let preaborted = page.console_eval(&mut doc, &mut forms, r#"
+if(rejected!==reason||cancelPre!==reason||abortPre!==undefined||held.locked||unused.locked)
+    throw 'pre-aborted signal or preventAbort';
+document.title='stream piping abort verified';
+"#);
+        assert_eq!(preaborted.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "stream piping abort verified");
+    }
+
+    #[test]
+    fn stream_piping_abort_reason_host_copy_refusal_preserves_unused_work() {
+        let (mut doc, mut forms, mut page, initial) = start("var signal=AbortSignal.abort('too long');");
+        assert_eq!(initial.errors, 0, "{}", page.report());
+        assert_eq!(page.state.abort_signals.len(), 1);
+        page.state.copy_work = 2;
+        let mut bridge = Bridge { doc: &mut doc, forms: &mut forms, state: &mut page.state };
+        assert!(bridge.copy_abort_reason_for_pipe(SIGNAL_BASE).is_err());
+        assert_eq!(bridge.state.copy_work, 2);
+        bridge.state.copies(1).unwrap();
+        assert_eq!(bridge.state.copy_work, 1);
+    }
+
+    #[test]
+    fn stream_piping_abort_listener_cannot_extend_the_read_cutoff() {
+        let (mut doc, mut forms, mut page, initial) = start(r#"
+var stop=new AbortController(), rc, writes=0, rejected, reason={}, cancelled;
+var source=new ReadableStream({start(c){rc=c;},cancel(e){cancelled=e;}},{highWaterMark:0});
+var sink=new WritableStream({write(){writes++;}});
+source.pipeTo(sink,{signal:stop.signal}).catch(function(e){rejected=e;});
+stop.signal.addEventListener('abort',function(){rc.enqueue('after commit');});
+"#);
+        assert_eq!(initial.errors, 0, "{}", page.report());
+        let aborted = page.console_eval(&mut doc, &mut forms, "stop.abort(reason);");
+        assert_eq!(aborted.errors, 0, "{}", page.report());
+        let verified = page.console_eval(&mut doc, &mut forms, r#"
+if(writes||source.locked||sink.locked||rejected!==reason||cancelled!==reason)
+    throw 'abort listener extended the read cutoff';
+document.title='abort cutoff verified';
+"#);
+        assert_eq!(verified.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "abort cutoff verified");
+    }
+
+    #[test]
+    fn stream_piping_abort_cutoff_inside_pull_preserves_only_already_read_chunks() {
+        let (mut doc, mut forms, mut page, initial) = start(r#"
+var writes=[], errors=0, reason={};
+function pipe(label, before){
+    var controller=new AbortController();
+    var source=new ReadableStream({pull(c){
+        if(before)c.enqueue(label);
+        controller.abort(reason);
+        if(!before)c.enqueue(label);
+    }},{highWaterMark:0});
+    var sink=new WritableStream({write(chunk){writes.push(chunk);}});
+    source.pipeTo(sink,{signal:controller.signal}).catch(function(e){
+        if(e===reason)errors++;
+    });
+}
+pipe('read before abort',true);
+pipe('read after abort',false);
+"#);
+        assert_eq!(initial.errors, 0, "{}", page.report());
+        let verified = page.console_eval(&mut doc, &mut forms, r#"
+if(writes.join()!=='read before abort'||errors!==2)throw writes.join()+': '+errors;
+document.title='reentrant pull abort cutoff verified';
+"#);
+        assert_eq!(verified.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "reentrant pull abort cutoff verified");
+    }
+
+    #[test]
+    fn stream_piping_abort_preserves_signal_reason_when_source_errors() {
+        let (mut doc, mut forms, mut page, initial) = start(r#"
+var stop=new AbortController(), reason={}, sourceError={}, rejected, duringAbort, rc;
+stop.abort(reason);
+var source=new ReadableStream({start(c){c.error(sourceError);}});
+var sink=new WritableStream();
+source.pipeTo(sink,{signal:stop.signal}).catch(function(e){rejected=e;});
+var otherStop=new AbortController();
+var otherSource=new ReadableStream({start(c){rc=c;}},{highWaterMark:0});
+var otherSink=new WritableStream({abort(){rc.error(sourceError);}});
+otherSource.pipeTo(otherSink,{signal:otherStop.signal}).catch(function(e){duringAbort=e;});
+otherStop.abort(reason);
+"#);
+        assert_eq!(initial.errors, 0, "{}", page.report());
+        let verified = page.console_eval(&mut doc, &mut forms, r#"
+if(rejected!==reason||duringAbort!==reason||source.locked||otherSource.locked)
+    throw 'source error replaced the signal reason';
+document.title='abort precedence verified';
+"#);
+        assert_eq!(verified.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "abort precedence verified");
+    }
+
+    #[test]
+    fn stream_piping_abort_without_a_drain_runs_cancel_before_the_signal_event() {
+        let (mut doc, mut forms, mut page, initial) = start(r#"
+var stop=new AbortController(), events=[], wc;
+var source=new ReadableStream({cancel(){events.push('cancel');}},{highWaterMark:0});
+var sink=new WritableStream({start(c){wc=c;}});
+source.pipeTo(sink,{signal:stop.signal}).catch(function(){});
+stop.signal.addEventListener('abort',function(){events.push('event');});
+"#);
+        assert_eq!(initial.errors, 0, "{}", page.report());
+        let verified = page.console_eval(&mut doc, &mut forms, r#"
+wc.error('sink already failed');
+stop.abort('stop');
+if(events.join()!=='cancel,event')throw events.join();
+document.title='no-drain abort verified';
+"#);
+        assert_eq!(verified.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "no-drain abort verified");
+    }
+
+    #[test]
+    fn stream_piping_retires_both_locks_when_child_sink_document_detaches() {
+        let (mut doc, mut forms, mut page, initial) = start(r#"
+var frame=document.createElement('iframe');
+frame.hidden=true;
+document.body.appendChild(frame);
+var ChildSink=frame.contentWindow.WritableStream;
+var calls=0, saved;
+var source=new ReadableStream({start(c){saved=c;}},{highWaterMark:0});
+var sink=new ChildSink({write(){calls++;}});
+source.pipeTo(sink).catch(function(){});
+if(!source.locked||!sink.locked)throw 'connection did not acquire both locks';
+"#);
+        assert_eq!(initial.errors, 0, "{}", page.report());
+        let removed = page.console_eval(&mut doc, &mut forms, "document.body.removeChild(frame);");
+        assert_eq!(removed.errors, 0, "{}", page.report());
+        let retired = page.console_eval(&mut doc, &mut forms, r#"
+if(source.locked||sink.locked)throw 'detached pipe still owns a lock';
+saved.enqueue(3);
+var reader=source.getReader();
+reader.read().then(function(step){if(step.value===3)document.title='replacement got chunk';});
+"#);
+        assert_eq!(retired.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "replacement got chunk");
+        let checked = page.console_eval(&mut doc, &mut forms, "if(calls)throw 'detached sink received new work';");
+        assert_eq!(checked.errors, 0, "{}", page.report());
+    }
+
+    #[test]
+    fn stream_piping_rechecks_child_owner_after_sink_size_callback() {
+        let (mut doc, mut forms, mut page, initial) = start(r#"
+var frame=document.createElement('iframe');
+frame.hidden=true;
+document.body.appendChild(frame);
+var ChildSink=frame.contentWindow.WritableStream;
+var sizes=0, writes=0, saved;
+var source=new ReadableStream({start(c){saved=c;}},{highWaterMark:0});
+var sink=new ChildSink({write(){writes++;}},{size(){
+    sizes++;
+    document.body.removeChild(frame);
+    return 1;
+}});
+source.pipeTo(sink).catch(function(){});
+saved.enqueue(3);
+"#);
+        assert_eq!(initial.errors, 0, "{}", page.report());
+        let retired = page.console_eval(&mut doc, &mut forms, r#"
+if(sizes!==1||writes||source.locked||sink.locked)throw 'stale sink write or retained endpoint';
+document.title='reentrant sink detach verified';
+"#);
+        assert_eq!(retired.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "reentrant sink detach verified");
     }
 
     #[test]

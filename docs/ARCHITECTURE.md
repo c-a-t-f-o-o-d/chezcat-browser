@@ -219,6 +219,11 @@ Promises. Sink callbacks start and complete through the browser Promise
 queue in write order. The controller exposes a Window-owned AbortSignal,
 and pending requests retire when their runtime discards asynchronous work.
 
+Window readable streams can pipe into writable sinks with their native reader
+and writer operations. Piping holds both locks, observes sink backpressure,
+and propagates close, errors, or an AbortSignal using the selected pipe options.
+Pipe continuations retire when an endpoint document detaches.
+
 CountQueuingStrategy and ByteLengthQueuingStrategy preserve their converted
 high-water marks and return size functions from the strategy's realm. Count
 sizing returns one; byte sizing reads the chunk's ordinary byteLength property.

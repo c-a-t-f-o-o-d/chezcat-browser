@@ -604,7 +604,17 @@ impl Runtime {
             let mut discarded = false;
             let outcome = (|| {
                 match read {
-                    Read::Pending => runtime.pull_programmable_stream(stream, host)?,
+                    Read::Pending => {
+                        if internal {
+                            let Some(Handle::ScriptStream { reader, .. }) = runtime.body_handle(stream) else { unreachable!() };
+                            if let Some(Handle::Reader { iteration: Some(output), .. }) =
+                                reader.and_then(|id| runtime.body_handle(id))
+                            {
+                                runtime.record_pipe_pending_read(output, promise)?;
+                            }
+                        }
+                        runtime.pull_programmable_stream(stream, host)?;
+                    }
                     Read::Closed(record) => {
                         runtime.resolve_stream_result_observing(promise, record, host, retain)?;
                     }

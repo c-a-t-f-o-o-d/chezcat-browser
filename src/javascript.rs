@@ -1289,6 +1289,9 @@ pub trait Host {
     fn new_dependent_signal(&mut self,_owner:u32,_signals:&[u32])->Result<u32,String>{
         Err("Dependent AbortSignal creation is not authorized by this host.".into())
     }
+    fn stream_pipe_abort_reason(&mut self, _signal: u32) -> Result<Value, String> {
+        Err("Stream pipe abort reasons are unavailable in this host.".into())
+    }
     fn abort_dispatch_step(&mut self,_signal:u32,_event:u32){}
     fn take_aborted_fetch(&mut self, _signal: u32) -> Option<FetchAbortTarget> {
         None
@@ -5492,6 +5495,7 @@ pub struct Runtime {
     execution_interrupt: Option<ExecutionInterrupt>,
     job_allowance: (usize, usize, usize),
     copy_bytes: usize,
+    pipe_abort_admission: bool,
     work_attribution: work_attribution::Tracker,
     eval_depth: usize,
     evaluation_frames: usize,
@@ -5678,6 +5682,7 @@ impl Runtime {
             execution_interrupt: None,
             job_allowance: (limits.steps, limits.copy_bytes, limits.regexp_work),
             copy_bytes: limits.copy_bytes,
+            pipe_abort_admission: false,
             work_attribution: work_attribution::Tracker::new(limits.copy_bytes),
             eval_depth: 0,
             evaluation_frames: 0,
@@ -7081,7 +7086,9 @@ impl Runtime {
     fn work_as(&mut self, bytes: usize, kind: WorkKind) -> Result<(), Fault> {
         if bytes > self.copy_bytes {
             let remaining = self.copy_bytes;
-            self.copy_bytes = 0;
+            if !self.pipe_abort_admission {
+                self.copy_bytes = 0;
+            }
             self.work_attribution.reject(kind, bytes, remaining, self.job_allowance.1);
             return Err(Fault::new(format!(
                 "String/copy work limit reached ({} MiB per job).",

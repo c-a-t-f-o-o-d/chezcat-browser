@@ -267,6 +267,7 @@ pub(super) struct Arena {
     capabilities: Vec<CapabilitySlot>,
     groups: Vec<Group>,
     elements: Vec<Element>,
+    pub(super) pipes: Vec<super::fetch_body_stream::Pipe>,
     jobs: VecDeque<QueuedJob>,
     pending_rejections: Vec<usize>,
     rejection_notifications: VecDeque<RejectionNotification>,
@@ -336,6 +337,7 @@ impl Arena {
         }).sum();
         2 + self.pairs.len() + self.capabilities.len() * 2 + self.groups.len() * 4 + jobs
             + self.pending_rejections.len() + self.rejection_notifications.len()
+            + self.pipes.iter().map(|pipe| pipe.reachability_cost()).sum::<usize>()
     }
 
     pub(super) fn reachability_is_inactive(&self) -> bool {
@@ -358,6 +360,7 @@ impl Arena {
         for group in &self.groups { group.capability.reachability_edges(add); add(Edge::Object(group.values)); }
         for &promise in &self.pending_rejections { add(Edge::Object(promise)); }
         for task in &self.rejection_notifications { add(Edge::Object(task.promise)); }
+        for pipe in &self.pipes { pipe.reachability_edges(add); }
         for (_, job) in &self.jobs {
             match job {
                 Job::Host(_) | Job::CancelledHost(_) | Job::MutationObservers => {},
@@ -587,6 +590,14 @@ impl Runtime {
         } else {
             self.resolve_promise_observing_value(promise, result, host, observed)
         }
+    }
+
+    pub(super) fn stream_promise_rejected(&self, promise: usize) -> bool {
+        matches!(self.objects[promise].promise.as_ref().unwrap().state, State::Rejected(_))
+    }
+
+    pub(super) fn stream_promise_fulfilled(&self, promise: usize) -> bool {
+        matches!(self.objects[promise].promise.as_ref().unwrap().state, State::Fulfilled(_))
     }
 
     pub(super) fn stream_promise_pending(&self, promise: usize) -> bool {
@@ -1511,6 +1522,29 @@ impl Runtime {
         self.observe_promise(promise, Reaction::StreamIteration { output, action })
     }
 
+    pub(super) fn unlink_stream_pipe_observer(&mut self, promise: usize, output: usize) {
+        let data = self.objects[promise].promise.as_mut().unwrap();
+        let before = data.reactions.len();
+        data.reactions.retain(|reaction| !matches!(reaction,
+            Reaction::StreamIteration { output: owner, action: StreamIterationReaction::Pipe(..) }
+                if *owner == output
+        ));
+        self.promises.reactions -= before - data.reactions.len();
+        if data.reactions.is_empty() {
+            self.value_bytes -= data.reaction_storage_bytes();
+            data.reactions = Vec::new();
+        }
+    }
+
+    pub(super) fn enqueue_pipe_shutdown(&mut self, output: usize) -> Result<(), Fault> {
+        self.promise_enqueue(Job::StreamIteration {
+            output,
+            action: StreamIterationReaction::Pipe(super::fetch_body_stream::PipeStep::Signal, None),
+            value: Value::Undefined,
+            rejection: None,
+        })
+    }
+
     pub(super) fn observe_stream_controller(
         &mut self, promise: usize, stream: usize, action: ControllerStep,
     ) -> Result<(), Fault> {
@@ -2231,6 +2265,9 @@ impl Runtime {
                 }
             }
             Job::StreamIteration { output, action, value, rejection } => {
+                if let StreamIterationReaction::Pipe(step, promise) = action {
+                    return self.run_stream_pipe_reaction(step, output, promise, value, rejection, host);
+                }
                 if let Err(fault) = self.run_stream_iteration_reaction(action, output, value, rejection, host) {
                     let source = fault.classic_visibility.unwrap_or_else(|| self.stream_rejection_source());
                     self.with_promise_exception(fault, |runtime, reason| {
@@ -2320,6 +2357,7 @@ impl Runtime {
         self.promises.allocation_trace = AllocationTrace::default();
         let mut diagnostics = Vec::new();
         let result = (|| {
+            self.retire_inactive_stream_pipes(host)?;
             let mut executed = 0usize;
             while !self.promises.jobs.is_empty() {
                 #[cfg(test)]
@@ -2439,6 +2477,7 @@ impl Runtime {
             }
         }
         self.promises.reactions = 0;
+        self.retire_stream_pipes();
         self.retire_pending_stream_iterations();
         self.cancel_mutation_observers();
     }

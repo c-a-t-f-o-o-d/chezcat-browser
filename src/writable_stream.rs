@@ -412,6 +412,59 @@ impl Runtime {
         self.sink(stream).writer.map(|writer| self.writer(writer))
     }
 
+    pub(super) fn writable_stream_locked(&self, stream: usize) -> Option<bool> {
+        match self.writable_handle(stream) {
+            Some(Handle::Sink(sink)) => Some(sink.writer.is_some()),
+            _ => None,
+        }
+    }
+
+    pub(super) fn acquire_stream_pipe_writer(&mut self, stream: usize) -> Result<usize, Fault> {
+        let realm = self.objects[stream].realm;
+        self.with_intrinsic_realm(realm, |runtime| {
+            let prototype = runtime.writable_stream_roots.writer.map(Ordinary::Object);
+            let Value::Object(writer) = runtime.acquire_writable_writer(stream, prototype)?
+            else { unreachable!() };
+            Ok(writer)
+        })
+    }
+
+    pub(super) fn pipe_destination_can_drain(&self, writer: usize) -> bool {
+        let sink = self.sink(self.writer(writer).stream.unwrap());
+        sink.state == State::Writable && sink.close.is_none()
+    }
+
+    pub(super) fn pipe_destination_accepts_abort(&self, writer: usize) -> bool {
+        self.sink(self.writer(writer).stream.unwrap()).state == State::Writable
+    }
+
+    pub(super) fn pipe_destination_closed(&self, writer: usize) -> bool {
+        let sink = self.sink(self.writer(writer).stream.unwrap());
+        sink.state == State::Closed || sink.close.is_some()
+    }
+
+    pub(super) fn close_pipe_destination(&mut self, writer: usize, host: &mut dyn Host) -> Result<Value, Fault> {
+        let stream = self.writer(writer).stream.unwrap();
+        if self.pipe_destination_closed(writer) {
+            return self.new_stream_reader_promise(true).map(Value::Object);
+        }
+        if self.sink(stream).state == State::Errored {
+            return self.writable_rejected(stream);
+        }
+        self.writable_close(stream, host)
+    }
+
+    pub(super) fn detach_stream_pipe_writer(&mut self, id: usize) {
+        let mut writer = self.writer(id);
+        let Some(stream) = writer.stream.take() else { return };
+        if self.sink(stream).writer == Some(id) {
+            self.sink_mut(stream).writer = None;
+        }
+        *self.writer_mut(id) = writer;
+        self.retire_abandoned_stream_promise(writer.ready);
+        self.retire_abandoned_stream_promise(writer.closed);
+    }
+
     fn acquire_writable_writer(
         &mut self, stream: usize, prototype: Option<Ordinary>,
     ) -> Result<Value, Fault> {
@@ -537,8 +590,21 @@ impl Runtime {
         })
     }
 
+    pub(super) fn stream_pipe_write(
+        &mut self, pipe: usize, writer: usize, chunk: &Value, host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
+        let stream = self.writer(writer).stream.unwrap();
+        self.write_writable_stream(writer, stream, chunk, Some(pipe), host)
+    }
+
     fn writable_write(
         &mut self, writer: usize, stream: usize, chunk: &Value, host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
+        self.write_writable_stream(writer, stream, chunk, None, host)
+    }
+
+    fn write_writable_stream(
+        &mut self, writer: usize, stream: usize, chunk: &Value, pipe: Option<usize>, host: &mut dyn Host,
     ) -> Result<Value, Fault> {
         let size_callback = self.sink(stream).algorithms.as_ref().and_then(|sink| sink.size);
         let size = if let Some(callback) = size_callback {
@@ -549,6 +615,11 @@ impl Runtime {
         } else {
             Ok(1.0)
         };
+        if let Some(pipe) = pipe {
+            if !self.validate_stream_pipe_work(pipe, host)? {
+                return Ok(Value::Undefined);
+            }
+        }
         let size = match size {
             Ok(size) => size,
             Err(fault) => {
@@ -598,7 +669,20 @@ impl Runtime {
         self.writable_operation_result(stream, request, outcome)
     }
 
+    pub(super) fn stream_pipe_abort(
+        &mut self, pipe: usize, writer: usize, value: &Value, host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
+        let stream = self.writer(writer).stream.unwrap();
+        self.abort_writable_stream(stream, value, Some(pipe), host)
+    }
+
     fn writable_abort(&mut self, stream: usize, value: &Value, host: &mut dyn Host) -> Result<Value, Fault> {
+        self.abort_writable_stream(stream, value, None, host)
+    }
+
+    fn abort_writable_stream(
+        &mut self, stream: usize, value: &Value, pipe: Option<usize>, host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
         let sink = self.sink(stream);
         if matches!(sink.state, State::Closed | State::Errored) {
             return self.new_stream_reader_promise(true).map(Value::Object);
@@ -608,6 +692,11 @@ impl Runtime {
         if let Some((controller, _)) = controller.abort {
             self.abort_native_operation(controller, abort_interface::ABORT, std::slice::from_ref(value), host)
                 .expect("abort is a native dispatch operation")?;
+            if let Some(pipe) = pipe {
+                if !self.validate_stream_pipe_work(pipe, host)? {
+                    return Ok(Value::Undefined);
+                }
+            }
         }
         let sink = self.sink(stream);
         if matches!(sink.state, State::Closed | State::Errored) {

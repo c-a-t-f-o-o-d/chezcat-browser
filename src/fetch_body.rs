@@ -139,6 +139,7 @@ pub(super) struct BufferedBody {
     state: BufferedState,
     pub(super) stream: Option<usize>,
     pub(super) internally_locked: bool,
+    pub(super) pipe_disturbed: bool,
     pub(super) request_source: Option<usize>,
 }
 
@@ -148,6 +149,7 @@ impl BufferedBody {
             state: backing.map_or(BufferedState::Null, |backing| BufferedState::Readable { backing, cursor: 0 }),
             stream: None,
             internally_locked: false,
+            pipe_disturbed: false,
             request_source: None,
         }
     }
@@ -163,6 +165,7 @@ impl BufferedBody {
             }),
             stream: None,
             internally_locked: false,
+            pipe_disturbed: false,
             request_source: None,
         }
     }
@@ -198,7 +201,7 @@ impl BufferedBody {
     }
 
     pub(super) fn disturbed(&self) -> bool {
-        self.buffered_ended()
+        self.pipe_disturbed || self.buffered_ended()
             || matches!(self.state, BufferedState::Readable { cursor: 1.., .. })
             || self.live().is_some_and(|branch| branch.disturbed)
     }

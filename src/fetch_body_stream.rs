@@ -12,6 +12,9 @@ pub(super) use stream_iteration::IterationReaction;
 #[path = "readable_stream_controller.rs"]
 mod readable_controller;
 pub(super) use readable_controller::ControllerStep;
+#[path = "stream_piping.rs"]
+mod stream_piping;
+pub(super) use stream_piping::{Pipe, PipeStep};
 
 #[derive(Clone, Copy)]
 pub(super) enum Owner {
@@ -134,6 +137,8 @@ pub(super) enum Op {
     GetReader,
     CancelStream,
     Values,
+    PipeTo,
+    PipeThrough,
     IteratorIdentity,
     IteratorNext,
     IteratorReturn,
@@ -235,6 +240,8 @@ impl Runtime {
         for (prototype, name, operation) in [
             (stream, "getReader", Op::GetReader),
             (stream, "cancel", Op::CancelStream),
+            (stream, "pipeTo", Op::PipeTo),
+            (stream, "pipeThrough", Op::PipeThrough),
             (reader, "read", Op::Read),
             (reader, "cancel", Op::CancelReader),
             (reader, "releaseLock", Op::Release),
@@ -1241,7 +1248,7 @@ impl Runtime {
             }
             Op::StreamConstructor | Op::ControllerConstructor | Op::ControllerDesiredSize | Op::ControllerEnqueue
             | Op::ControllerClose | Op::ControllerError | Op::ReaderConstructor(_) | Op::GetReader
-            | Op::ReadInto | Op::Values | Op::IteratorIdentity | Op::IteratorNext | Op::IteratorReturn => {
+            | Op::ReadInto | Op::Values | Op::PipeTo | Op::PipeThrough | Op::IteratorIdentity | Op::IteratorNext | Op::IteratorReturn => {
                 unreachable!("Reader acquisition and BYOB reads are dispatched separately")
             }
         }
@@ -1268,6 +1275,12 @@ impl Runtime {
         }
         match operation {
             Op::Values => return self.create_stream_iterator(&this, args, host),
+            Op::PipeTo | Op::PipeThrough => {
+                let marker = self.transient_marker();
+                let outcome = self.stream_pipe_builtin(operation, this, args, host);
+                self.restore_transient_marker(marker);
+                return outcome;
+            }
             Op::IteratorIdentity => return Ok(this),
             Op::IteratorNext | Op::IteratorReturn => {
                 return self.stream_iterate(this, operation, args, host);
@@ -1308,7 +1321,7 @@ impl Runtime {
             }
             Op::StreamConstructor | Op::ControllerConstructor | Op::ControllerDesiredSize | Op::ControllerEnqueue
             | Op::ControllerClose | Op::ControllerError | Op::ReaderConstructor(_) | Op::GetReader
-            | Op::Values | Op::IteratorIdentity | Op::IteratorNext | Op::IteratorReturn => unreachable!("Stream and reader binding was dispatched above"),
+            | Op::Values | Op::PipeTo | Op::PipeThrough | Op::IteratorIdentity | Op::IteratorNext | Op::IteratorReturn => unreachable!("Stream and reader binding was dispatched above"),
             Op::Closed => {
                 let (_, stream, closed) = self.checked_body_reader(&this)?;
                 if stream.is_some() {
