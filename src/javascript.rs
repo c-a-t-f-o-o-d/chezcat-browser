@@ -11237,10 +11237,18 @@ impl Runtime {
         self.dispatch_event_callbacks(token, host, None, None)
     }
 
-    #[inline(never)]
+    #[inline]
     fn dispatch_event_callbacks(
         &mut self, token: usize, host: &mut dyn Host, reported_error: Option<&Value>,
-        mut payload: Option<(&Value, &mut bool)>,
+        payload: Option<(&Value, &mut bool)>,
+    ) -> Result<bool, Fault> {
+        self.dispatch_event_callbacks_in_job(token, host, reported_error, payload, false)
+    }
+
+    #[inline(never)]
+    fn dispatch_event_callbacks_in_job(
+        &mut self, token: usize, host: &mut dyn Host, reported_error: Option<&Value>,
+        mut payload: Option<(&Value, &mut bool)>, checkpoint_between_callbacks: bool,
     ) -> Result<bool, Fault> {
         let mut observed = false;
         let result = (|| {
@@ -11269,7 +11277,7 @@ impl Runtime {
                         **seen = true;
                     }
                 }
-                // This is nested within the author's current job and realm.
+                // Invoke in the listener's realm, within the current job.
                 let result = match host.legacy_window_error_handler(token) {
                     Some(event) => self.call_legacy_window_error_handler(callback, event, reported_error, &mut observed, host),
                     None => {
@@ -11289,6 +11297,11 @@ impl Runtime {
                         self.report_event_listener_failure(token, fault, main_listener, host)?;
                     }
                     Err(fault) => return Err(fault),
+                }
+                if checkpoint_between_callbacks {
+                    for error in self.microtask_checkpoint(host).map_err(Fault::new)? {
+                        host.event_callback_error(token, &error);
+                    }
                 }
             }
         })();

@@ -536,13 +536,20 @@ fn submit(
                 return Ok(Some(Effect::Validation(None)));
             }
         }
-        let submission = doc.forms.validated_submit_request(
-            &doc.document,
-            owner,
-            submitter,
-            &context.current,
-            &context.base,
-        )?;
+        let submission = if let Some(page) = &mut doc.scripting {
+            let (outcome, submission) = page.prepare_user_form_submission(
+                &mut doc.document, &mut doc.forms, owner, submitter, &context.current, &context.base,
+            );
+            merge(out, outcome);
+            let Some(submission) = submission? else {
+                return Ok(Some(Effect::Validation(None)));
+            };
+            submission
+        } else {
+            doc.forms.validated_submit_request(
+                &doc.document, owner, submitter, &context.current, &context.base,
+            )?
+        };
         context.policy.allows_form_action(&submission.location)?;
         let generation_matches = doc
             .scripting
@@ -1926,7 +1933,20 @@ mod tests {
         };
         let (field, go) = (node("field"), node("go"));
         let script=crate::loader::Script{node:0,label:"Submit listener".into(),source:
-            "var calls=0;document.querySelector('form').addEventListener('submit', function(e){if(!e.isTrusted||e.submitter!==document.getElementById('go'))throw 'submit event';calls++;if(calls===1)e.preventDefault();});".into()};
+            r#"
+var calls=0, form=document.querySelector('form');
+form.addEventListener('submit', function(e) {
+    if (!e.isTrusted || e.submitter !== document.getElementById('go')) throw 'submit event';
+    calls++;
+    if (calls === 1) e.preventDefault();
+});
+form.onformdata = function(e) {
+    if (calls !== 2 || !e.isTrusted || e.formData.get('q') !== 'value') throw 'entry list';
+    e.formData.set('q', 'listener');
+    queueMicrotask(function() { e.formData.append('extra', 'worker'); });
+    form.setAttribute('action', '/updated?token=keep');
+};
+"#.into()};
         assert_eq!(
             doc.turn()
                 .start_before_load(
@@ -1978,10 +1998,10 @@ mod tests {
                 (3, Some(Effect::Submit(form))) => {
                     assert_eq!(
                         form.submission.location.display(),
-                        "https://example.test/send"
+                        "https://example.test/updated?token=keep"
                     );
                     assert!(
-                        matches!(form.submission.request,crate::http::Request::FormPost{body,..} if body==b"q=value&go=yes")
+                        matches!(form.submission.request,crate::http::Request::FormPost{body,..} if body==b"q=listener&go=yes&extra=worker")
                     );
                     assert!(form.candidate.is_none());
                 }

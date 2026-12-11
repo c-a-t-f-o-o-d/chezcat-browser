@@ -2,7 +2,71 @@
 //! https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#constructing-the-entry-list
 use super::*;
 
+impl Page {
+    pub(crate) fn prepare_user_form_submission(
+        &mut self, doc: &mut Document, forms: &mut Forms, owner: usize, submitter: Option<usize>,
+        current: &crate::navigation::Location, base: &crate::navigation::Location,
+    ) -> (Outcome, Result<Option<crate::forms::Submission>, String>) {
+        if !self.state.enabled || !doc.scripting_enabled {
+            let submission = forms.validated_submit_request(doc, owner, submitter, current, base).map(Some);
+            return (Outcome::default(), submission);
+        }
+        let before = self.state.errors;
+        let previous_caller = self.state.navigation_incumbent.replace(WINDOW);
+        let result = (|| {
+            if self.has_navigation_request() || self.runtime.invocation_failed_fatally() {
+                return Ok(None);
+            }
+            let query = {
+                let mut bridge = Bridge { doc, forms, state: &mut self.state };
+                if !bridge.user_form_submission_live(owner)? {
+                    return Ok(None);
+                }
+                self.runtime.invoke_user_form_entries(
+                    node_handle(owner), submitter.map(node_handle), WINDOW, &mut bridge,
+                )?
+            };
+            // A listener or its checkpoint can remove the form or replace the
+            // native default action with its own queued navigation.
+            if self.has_navigation_request() {
+                return Ok(None);
+            }
+            let mut bridge = Bridge { doc, forms, state: &mut self.state };
+            if !bridge.user_form_submission_live(owner)? {
+                return Ok(None);
+            }
+            bridge.state.copies(64 * 1024)?;
+            let base = bridge.state.dynamic.base.as_ref().unwrap_or(base);
+            let target = bridge.forms.submission_target(bridge.doc, owner, submitter, current, base, false)?;
+            let submission = target.finish(query, current)?;
+            bridge.state.dynamic.policy.allows_form_action(&submission.location)?;
+            poll_form_data(bridge.state)?;
+            Ok(Some(submission))
+        })();
+        self.state.navigation_incumbent = previous_caller;
+        let outcome = Outcome {
+            layout_changed: std::mem::take(&mut self.state.changed),
+            errors: self.state.errors.saturating_sub(before),
+            ..Outcome::default()
+        };
+        (outcome, result)
+    }
+}
+
 impl Bridge<'_> {
+    fn user_form_submission_live(&mut self, owner: usize) -> Result<bool, String> {
+        poll_form_data(self.state)?;
+        if self.state.retiring || self.state.beforeunload_dispatching {
+            return Ok(false);
+        }
+        self.state.rebuild(self.doc)?;
+        if !self.state.dom.connected.get(owner).copied().unwrap_or(false) {
+            return Ok(false);
+        }
+        self.native_node_access(node_handle(owner)).map_err(|(_, error)| error)?;
+        Ok(!self.form_entry_list_active(node_handle(owner))?)
+    }
+
     pub(super) fn form_entry_list_active(&mut self, form: u32) -> Result<bool, String> {
         self.state.work(self.state.synthetic_dispatches.len())?;
         // Collection cannot call script. During listener execution the
