@@ -74,7 +74,9 @@ impl App {
     }
 
     pub(super) fn native_script_result_ready(&self) -> bool {
-        !self.native_script_results_paused() && self.script_requests.as_ref().is_some_and(Worker::has_completed)
+        !self.native_script_results_paused()
+            && (self.script_requests.as_ref().is_some_and(Worker::has_completed)
+                || self.scripting.as_ref().and_then(crate::scripting::Page::next_fetch_blob_task).is_some())
     }
 
     pub(super) fn poll_native_script_requests(&mut self) -> bool {
@@ -82,7 +84,11 @@ impl App {
             return false;
         }
         let Some(completion) = self.script_requests.as_ref().and_then(Worker::poll) else {
-            return false;
+            let Some(page) = &mut self.scripting else { return false };
+            let Some(generation) = page.next_fetch_blob_task() else { return false };
+            let Some(outcome) = page.complete_fetch_blob_task(&mut self.document, &mut self.forms, generation) else { return false };
+            self.apply_network_script_outcome(outcome);
+            return true;
         };
         if completion.epoch != self.script_epoch {
             return false;
@@ -99,6 +105,10 @@ impl App {
             return;
         };
         let outcome = page.complete_native_request(&mut self.document, &mut self.forms, completion);
+        self.apply_network_script_outcome(outcome);
+    }
+
+    fn apply_network_script_outcome(&mut self, outcome: crate::scripting::Outcome) {
         self.apply_history_replacement();
         if outcome.layout_changed {
             self.reflow();

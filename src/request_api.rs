@@ -236,7 +236,7 @@ impl Runtime {
                 (true, true),
             )?;
         }
-        for name in ["clone", "text", "json", "arrayBuffer", "bytes"] {
+        for name in ["clone", "text", "json", "arrayBuffer", "bytes", "blob"] {
             let op = if name == "clone" {
                 Op::Clone
             } else {
@@ -958,6 +958,18 @@ impl Runtime {
             Op::Constructor => Err(type_error("Request requires new.")),
             Op::Fetch => unreachable!("fetch dispatches with its argument list"),
             Op::Clone => self.request_clone(self.request_id(&this, host)?, host),
+            Op::Consume("blob") => {
+                let id = match self.request_id(&this, host) {
+                    Ok(id) => id,
+                    Err(error) => return self.rejected_native_operation(error),
+                };
+                let owner = Owner::Request(id);
+                if self.fetch_body_unusable(owner) {
+                    return self.rejected_native_operation(type_error("Request body is disturbed or locked."));
+                }
+                let headers = self.objects[id].request.as_ref().unwrap().headers;
+                self.take_buffered_blob(owner, headers, host)
+            }
             Op::Consume(kind) => {
                 let result = self.request_consume(&this, kind, host);
                 self.resolved_native_operation(result, host)

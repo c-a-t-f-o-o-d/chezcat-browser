@@ -103,12 +103,43 @@ Response.prototype.blob.call({}).catch(function(error){
     if(!(error instanceof TypeError))throw 'genuine receiver';
     count++;
 });
-var buffered=new Response('still available');
-buffered.blob().catch(function(error){
-    if(!(error instanceof TypeError)||buffered.bodyUsed)throw 'unavailable scheduling disturbed body';
-    count++;
+"#, "if(count!==4||reads)throw 'native Blob completions';'ok';");
+}
+
+#[test]
+fn fetch_blob_task_fatal_storage_refusal_does_not_run_author_jobs_and_releases_backing() {
+    let mut runtime = Runtime::for_test();
+    runtime.execute(r#"
+var callbacks=0;
+var response=new Response('a'.repeat(4096));
+response.blob().then(function(){callbacks++;},function(){callbacks++;});
+"#, &mut NoHost).unwrap();
+    let ticket = runtime.next_fetch_blob_task().unwrap();
+    let limit = runtime.limits.heap.retained_values;
+    let used = runtime.value_bytes;
+    runtime.limits.heap.retained_values = used;
+    runtime.begin_job();
+    assert!(runtime.complete_fetch_blob_task(ticket, &mut NoHost).unwrap_err()
+        .contains("retained storage"));
+    assert!(runtime.invocation_failed_fatally());
+    assert!(runtime.next_fetch_blob_task().is_none());
+    assert!(runtime.value_bytes <= used - 4096, "the consumed backing is no longer retained");
+    assert!(runtime.microtask_checkpoint(&mut NoHost).unwrap().is_empty());
+
+    runtime.limits.heap.retained_values = limit;
+    runtime.execute(r#"
+if(callbacks!==0||!response.bodyUsed) throw 'fatal reaction or lost read state';
+new Response('recover').blob().then(function(blob){
+    if(blob.size!==7) throw 'recovered result';
+    callbacks++;
 });
-"#, "if(count!==5||reads)throw 'native Blob completions';'ok';");
+"#, &mut NoHost).unwrap();
+    let next = runtime.next_fetch_blob_task().unwrap();
+    assert_ne!(ticket, next);
+    runtime.begin_job();
+    runtime.complete_fetch_blob_task(next, &mut NoHost).unwrap();
+    assert!(runtime.microtask_checkpoint(&mut NoHost).unwrap().is_empty());
+    assert_eq!(runtime.execute("callbacks;", &mut NoHost).unwrap().to_text(), "1");
 }
 
 #[test]
