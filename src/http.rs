@@ -147,13 +147,18 @@ pub enum FetchMode {
 pub enum FormPostEncoding {
     UrlEncoded,
     PlainText,
+    Multipart(crate::form_multipart_boundary::MultipartBoundary),
 }
 
-impl FormPostEncoding {
-    fn content_type(self) -> &'static str {
+impl std::fmt::Display for FormPostEncoding {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::UrlEncoded => "application/x-www-form-urlencoded",
-            Self::PlainText => "text/plain",
+            Self::UrlEncoded => formatter.write_str("application/x-www-form-urlencoded"),
+            Self::PlainText => formatter.write_str("text/plain"),
+            Self::Multipart(boundary) => {
+                formatter.write_str(crate::form_multipart_boundary::MEDIA_PREFIX)?;
+                formatter.write_str(boundary.as_str())
+            }
         }
     }
 }
@@ -910,8 +915,8 @@ fn request(url: &HttpUrl, outgoing: &Request, mode: FetchMode) -> Result<String,
                 None => "null".to_owned(),
             };
             format!(
-                "Content-Type: {}\r\nContent-Length: {}\r\nOrigin: {origin}\r\n",
-                encoding.content_type(), body.len()
+                "Content-Type: {encoding}\r\nContent-Length: {}\r\nOrigin: {origin}\r\n",
+                body.len()
             )
         }
     };

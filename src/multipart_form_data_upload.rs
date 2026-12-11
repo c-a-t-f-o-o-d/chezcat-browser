@@ -3,28 +3,16 @@
 //! https://www.rfc-editor.org/rfc/rfc7578#section-4
 use super::{EntryValue, Fault, Host, Runtime, FORM_PARSE_BATCH};
 use super::super::fetch_body::body_storage;
-
-const BOUNDARY_PREFIX: &[u8] = b"----ChezCatFormData";
-const BOUNDARY_LEN: usize = BOUNDARY_PREFIX.len() + 32;
-const MEDIA_PREFIX: &str = "multipart/form-data; boundary=";
-
-type Boundary = [u8; BOUNDARY_LEN];
+use crate::form_multipart_boundary::{MultipartBoundary, MEDIA_PREFIX};
 
 fn overflow() -> Fault {
     Fault::new("Multipart form body size overflow.")
 }
 
-fn new_boundary(host: &mut dyn Host) -> Result<Boundary, Fault> {
+fn new_boundary(host: &mut dyn Host) -> Result<MultipartBoundary, Fault> {
     let mut entropy = [0; 16];
     host.multipart_boundary_entropy(&mut entropy).map_err(Fault::new)?;
-    let mut boundary = [0; BOUNDARY_LEN];
-    boundary[..BOUNDARY_PREFIX.len()].copy_from_slice(BOUNDARY_PREFIX);
-    let digits = b"0123456789abcdef";
-    for (byte, pair) in entropy.into_iter().zip(boundary[BOUNDARY_PREFIX.len()..].chunks_exact_mut(2)) {
-        pair[0] = digits[(byte >> 4) as usize];
-        pair[1] = digits[(byte & 15) as usize];
-    }
-    Ok(boundary)
+    Ok(MultipartBoundary::from_entropy(entropy))
 }
 
 #[derive(Clone, Copy)]
@@ -58,15 +46,36 @@ impl Component {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Destination {
+    BodyInit,
+    Navigation,
+}
+
+impl Destination {
+    fn check_room(self, bytes: usize, runtime: &Runtime) -> Result<(), Fault> {
+        match self {
+            Self::BodyInit => runtime.fetch_body_room(body_storage(bytes)?),
+            Self::Navigation => {
+                if bytes > crate::http::MAX_FORM_BYTES {
+                    return Err(Fault::new("Encoded multipart form values exceed this browser's request limit."));
+                }
+                runtime.form_data_room(bytes)?;
+                Ok(())
+            }
+        }
+    }
+}
+
 enum Output {
-    Measure(usize),
+    Measure { length: usize, destination: Destination },
     Emit(Vec<u8>),
 }
 
 impl Output {
     fn len(&self) -> usize {
         match self {
-            Self::Measure(length) => *length,
+            Self::Measure { length, .. } => *length,
             Self::Emit(bytes) => bytes.len(),
         }
     }
@@ -74,8 +83,8 @@ impl Output {
     fn advance(&mut self, added: usize, runtime: &Runtime) -> Result<Option<&mut Vec<u8>>, Fault> {
         let length = self.len().checked_add(added).ok_or_else(overflow)?;
         match self {
-            Self::Measure(measured) => {
-                runtime.fetch_body_room(body_storage(length)?)?;
+            Self::Measure { length: measured, destination } => {
+                destination.check_room(length, runtime)?;
                 *measured = length;
                 Ok(None)
             }
@@ -91,14 +100,14 @@ impl Output {
         Ok(())
     }
 
-    fn delimiter(&mut self, boundary: &Boundary, suffix: &[u8], runtime: &Runtime) -> Result<(), Fault> {
+    fn delimiter(&mut self, boundary: &MultipartBoundary, suffix: &[u8], runtime: &Runtime) -> Result<(), Fault> {
         self.append(b"--", runtime)?;
-        self.append(boundary, runtime)?;
+        self.append(boundary.as_bytes(), runtime)?;
         self.append(suffix, runtime)
     }
 
     fn collides(
-        &self, offset: usize, boundary: &Boundary, runtime: &mut Runtime,
+        &self, offset: usize, boundary: &MultipartBoundary, runtime: &mut Runtime,
     ) -> Result<bool, Fault> {
         let Self::Emit(bytes) = self else { return Ok(false) };
         let input = &bytes[offset..];
@@ -111,7 +120,7 @@ impl Output {
                 }
                 let at = index * FORM_PARSE_BATCH + position;
                 if (at == 0 || (at >= 2 && &input[at - 2..at] == b"\r\n"))
-                    && input[at..].strip_prefix(b"--").is_some_and(|suffix| suffix.starts_with(boundary))
+                    && input[at..].strip_prefix(b"--").is_some_and(|suffix| suffix.starts_with(boundary.as_bytes()))
                 {
                     return Ok(true);
                 }
@@ -126,45 +135,57 @@ impl Runtime {
         &mut self, form: usize, host: &mut dyn Host,
     ) -> Result<(Vec<u8>, String), Fault> {
         let mut media_type = String::new();
-        let type_length = MEDIA_PREFIX.len() + BOUNDARY_LEN;
+        let type_length = MEDIA_PREFIX.len() + MultipartBoundary::LEN;
         self.fetch_body_room(type_length)?;
         media_type.try_reserve_exact(type_length)
             .map_err(|_| Fault::new("Could not reserve multipart form media type."))?;
         self.headers_hold(media_type.capacity(), |runtime| {
-            // Both passes read the same native list synchronously without
-            // author callbacks. Boundary length is independent of entropy.
-            let mut measurement = Output::Measure(0);
-            runtime.write_multipart_form_data(form, &[0; BOUNDARY_LEN], &mut measurement)?;
-            let length = measurement.len();
-            runtime.step()?;
-            let mut boundary = new_boundary(host)?;
-            let mut bytes = Vec::new();
-            bytes.try_reserve_exact(length)
-                .map_err(|_| Fault::new("Could not reserve multipart form body bytes."))?;
-            runtime.fetch_body_room(body_storage(bytes.capacity())?)?;
-            let mut output = Output::Emit(bytes);
-            loop {
-                if runtime.write_multipart_form_data(form, &boundary, &mut output)? {
-                    let Output::Emit(bytes) = output else { unreachable!() };
-                    if bytes.len() != length {
-                        return Err(Fault::new("Multipart encoding did not match its measured body size."));
-                    }
-                    media_type.push_str(MEDIA_PREFIX);
-                    for byte in boundary {
-                        media_type.push(char::from(byte));
-                    }
-                    return Ok((bytes, media_type));
-                }
-                let Output::Emit(bytes) = &mut output else { unreachable!() };
-                bytes.clear();
-                runtime.step()?;
-                boundary = new_boundary(host)?;
-            }
+            let (bytes, boundary) = runtime.encode_multipart(form, host, Destination::BodyInit)?;
+            media_type.push_str(MEDIA_PREFIX);
+            media_type.push_str(boundary.as_str());
+            Ok((bytes, media_type))
         })
     }
 
+    pub(super) fn snapshot_multipart_form_navigation(
+        &mut self, form: usize, host: &mut dyn Host,
+    ) -> Result<(Vec<u8>, MultipartBoundary), Fault> {
+        self.encode_multipart(form, host, Destination::Navigation)
+    }
+
+    fn encode_multipart(
+        &mut self, form: usize, host: &mut dyn Host, destination: Destination,
+    ) -> Result<(Vec<u8>, MultipartBoundary), Fault> {
+        // The two passes read the same native list without author callbacks.
+        // Only the boundary length matters during measurement.
+        let mut measurement = Output::Measure { length: 0, destination };
+        self.write_multipart_form_data(form, &MultipartBoundary::from_entropy([0; 16]), &mut measurement)?;
+        let length = measurement.len();
+        self.step()?;
+        let mut boundary = new_boundary(host)?;
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(length)
+            .map_err(|_| Fault::new("Could not reserve multipart form body bytes."))?;
+        destination.check_room(bytes.capacity(), self)?;
+        let mut output = Output::Emit(bytes);
+        loop {
+            if self.write_multipart_form_data(form, &boundary, &mut output)? {
+                let Output::Emit(bytes) = output else { unreachable!() };
+                if bytes.len() != length {
+                    return Err(Fault::new("Multipart encoding did not match its measured body size."));
+                }
+                self.check_execution_time()?;
+                return Ok((bytes, boundary));
+            }
+            let Output::Emit(bytes) = &mut output else { unreachable!() };
+            bytes.clear();
+            self.step()?;
+            boundary = new_boundary(host)?;
+        }
+    }
+
     fn write_multipart_form_data(
-        &mut self, form: usize, boundary: &Boundary, out: &mut Output,
+        &mut self, form: usize, boundary: &MultipartBoundary, out: &mut Output,
     ) -> Result<bool, Fault> {
         for index in 0..self.form_data_entries(form).len() {
             self.step()?;
@@ -266,7 +287,8 @@ mod tests {
     fn multipart_upload_retries_boundary_prefix_collision_and_preserves_source_on_refusal() {
         let mut runtime = Runtime::for_test();
         let mut host = Entropy { calls: 0 };
-        let first = String::from_utf8(new_boundary(&mut host).unwrap().to_vec()).unwrap();
+        let first = new_boundary(&mut host).unwrap();
+        let first = first.as_str();
         let source = format!(
             "var data=new FormData(); data.append('one','start\\n--{first}tail'); data;"
         );
@@ -291,6 +313,35 @@ mod tests {
              start\r\n--{first}tail\r\n--{boundary}--\r\n"
         );
         assert_eq!(bytes, expected.as_bytes());
+        assert_eq!((runtime.objects.len(), runtime.properties, runtime.value_bytes), before);
+    }
+
+    #[test]
+    fn multipart_navigation_refuses_wire_overhead_before_entropy_and_preserves_bodyinit() {
+        let mut runtime = Runtime::for_test();
+        // Install the fixture through native entry admission so script string
+        // construction cannot hit its own limit before the wire check.
+        let mut host = Entropy { calls: 0 };
+        let Value::Object(id) = runtime.execute("new FormData();", &mut host).unwrap() else { unreachable!() };
+        runtime.put_form_data_entry(
+            id,
+            false,
+            "q".into(),
+            super::super::EntryInput::Text("x".repeat(crate::http::MAX_FORM_BYTES)),
+            &mut host,
+        ).unwrap();
+        // This focused test makes two serializer passes over a large text entry.
+        runtime.limits.steps = 1_048_576;
+        let before = (runtime.objects.len(), runtime.properties, runtime.value_bytes);
+        runtime.begin_job();
+        let error = runtime.snapshot_multipart_form_navigation(id, &mut host).unwrap_err();
+        assert!(error.message.contains("request limit"), "{}", error.message);
+        assert_eq!(host.calls, 0);
+        runtime.begin_job();
+        let (bytes, media) = runtime.snapshot_multipart_form_data(id, &mut host).unwrap();
+        assert_eq!(host.calls, 1);
+        assert!(bytes.len() > crate::http::MAX_FORM_BYTES);
+        assert!(media.starts_with(MEDIA_PREFIX));
         assert_eq!((runtime.objects.len(), runtime.properties, runtime.value_bytes), before);
     }
 }

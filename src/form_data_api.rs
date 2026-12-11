@@ -409,8 +409,9 @@ impl Runtime {
             |runtime, list, _, host| {
                 let Some((target, current)) = host.script_form_submission_target(form, submitter).map_err(Fault::new)?
                 else { return Ok(()); };
-                let query = runtime.encode_form_submission(list, target.encoding(), target.encoded_limit())?;
-                let submission = target.finish(query, &current).map_err(Fault::new)?;
+                let limit = target.encoded_limit();
+                let submission = runtime.encode_form_navigation(list, target, &current, host, limit)?
+                    .map_err(Fault::new)?;
                 runtime.check_execution_time()?;
                 host.queue_script_form_navigation(submission, &current).map_err(Fault::new)
             },
@@ -439,10 +440,9 @@ impl Runtime {
                     Ok(Some(target)) => {
                         // Leave the smaller GET URL limit to the native target
                         // so exceeding it remains a host submission refusal.
-                        let encoded = runtime.encode_form_submission(
-                            list, target.encoding(), crate::http::MAX_FORM_BYTES,
-                        )?;
-                        submission = target.finish(encoded, current).map(Some);
+                        submission = runtime.encode_form_navigation(
+                            list, target, current, host, crate::http::MAX_FORM_BYTES,
+                        )?.map(Some);
                     }
                     Ok(None) => {}
                     Err(error) => submission = Err(error),
@@ -455,8 +455,24 @@ impl Runtime {
         submission
     }
 
+    fn encode_form_navigation(
+        &mut self, list: usize, target: crate::forms::SubmissionTarget,
+        current: &crate::navigation::Location, host: &mut dyn Host, text_limit: usize,
+    ) -> Result<Result<crate::forms::Submission, String>, Fault> {
+        // A native host can refuse a target without turning that refusal
+        // into a fatal JavaScript job failure.
+        let submission = if let Some(encoding) = target.text_encoding() {
+            let encoded = self.encode_form_submission(list, encoding, text_limit)?;
+            target.finish_text(encoded, current)
+        } else {
+            let (body, boundary) = self.snapshot_multipart_form_navigation(list, host)?;
+            target.finish_multipart(body, boundary, current)
+        };
+        Ok(submission)
+    }
+
     fn encode_form_submission(
-        &mut self, list: usize, encoding: crate::http::FormPostEncoding, limit: usize,
+        &mut self, list: usize, encoding: crate::forms::TextFormEncoding, limit: usize,
     ) -> Result<String, Fault> {
         let limit = limit.min(self.limits.heap.retained_values.saturating_sub(self.value_bytes));
         let mut size = 0usize;
@@ -483,7 +499,7 @@ impl Runtime {
     }
 
     fn visit_form_submission_chars(
-        &mut self, list: usize, limit: usize, encoding: crate::http::FormPostEncoding,
+        &mut self, list: usize, limit: usize, encoding: crate::forms::TextFormEncoding,
         mut write: impl FnMut(char) -> Result<(), String>,
     ) -> Result<(), Fault> {
         self.check_execution_time()?;
