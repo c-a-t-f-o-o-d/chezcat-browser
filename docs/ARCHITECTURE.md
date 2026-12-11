@@ -187,6 +187,9 @@ bytes and guarded Content-Type. Null bodies convert immediately. Receiving
 responses finish on the terminal delivery task. Buffered and already-terminal
 bodies lock when the read is admitted and complete on a later document
 networking task. Retirement discards pending tasks and releases their input.
+Response.redirect builds an inert response with immutable Location using the
+factory realm's current API base URL and the native HTTP(S) URL parser.
+Response.error uses the same bounded allocation path for its empty headers.
 Blob.stream creates a fresh byte stream for an in-memory Blob or File.
 The native default and BYOB reader constructors acquire the same stream
 lock as getReader for Blob, Request and Response streams.

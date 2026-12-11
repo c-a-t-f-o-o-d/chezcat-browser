@@ -957,8 +957,7 @@ impl Runtime {
         base: &str,
         referrer_origin: Option<&str>,
     ) -> Result<String, Fault> {
-        self.work(raw.len().saturating_add(base.len()))?;
-        let parsed = parse_projected_url(raw, Some(base)).map_err(ParseError::fault)?;
+        let parsed = self.parse_settings_url(raw, base)?;
         if let Some(origin) = referrer_origin {
             if parsed.origin() != origin {
                 return Ok("about:client".into());
@@ -966,9 +965,19 @@ impl Runtime {
         } else if !parsed.username.is_empty() || !parsed.password.is_empty() {
             return Err(Fault::exception("TypeError", "Request URL must not include credentials."));
         }
-        self.work(parsed.serialized_len())?;
-        self.url_string_size(parsed.serialized_len())?;
-        Ok(parsed.href())
+        self.serialize_settings_url(&parsed)
+    }
+
+    pub(super) fn parse_settings_url(&mut self, raw: &str, base: &str) -> Result<Url, Fault> {
+        self.work(raw.len().saturating_add(base.len()))?;
+        parse_projected_url(raw, Some(base)).map_err(ParseError::fault)
+    }
+
+    pub(super) fn serialize_settings_url(&mut self, url: &Url) -> Result<String, Fault> {
+        let bytes = url.serialized_len();
+        self.work(bytes)?;
+        self.url_string_size(bytes)?;
+        Ok(url.href())
     }
 
     pub(super) fn initialize_url_api(&mut self) -> Result<(), Fault> {
@@ -1066,7 +1075,7 @@ impl Runtime {
     ) -> Result<(), Fault> {
         self.define_native_attribute(owner, name, Builtin::Url(get), set.map(Builtin::Url))
     }
-    fn url_string(&mut self, value: &Value, host: &mut dyn Host) -> Result<String, Fault> {
+    pub(super) fn url_string(&mut self, value: &Value, host: &mut dyn Host) -> Result<String, Fault> {
         let input = self.copy_value(value)?;
         let primitive = self.primitive_with_hint(input, true, host)?;
         let text = match primitive {

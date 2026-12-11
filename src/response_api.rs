@@ -43,11 +43,12 @@ pub(super) enum Op {
     Consume(&'static str),
     ReadValue(BodyValueKind),
     Error,
+    Redirect,
     Json,
 }
 impl Op {
     pub(super) fn arity(self) -> usize {
-        if matches!(self, Self::Json) { 1 } else { 0 }
+        usize::from(matches!(self, Self::Redirect | Self::Json))
     }
 }
 struct Init {
@@ -117,7 +118,7 @@ impl Runtime {
             Some((false, false, true)),
         )?;
         let constructor = self.ordinary_id(Ordinary::from_value(&constructor).unwrap())?;
-        for (name, op) in [("error", Op::Error), ("json", Op::Json)] {
+        for (name, op) in [("error", Op::Error), ("redirect", Op::Redirect), ("json", Op::Json)] {
             let f = self.native_function(Builtin::Response(op), name)?;
             self.store_property(constructor, name.into(), f, Some((true, true, true)))?;
         }
@@ -154,6 +155,20 @@ impl Runtime {
         text.push_str(if url { &data.url } else { &data.status_text });
         Ok(text)
     }
+    fn response_status(&mut self, value: Value, default: u16, host: &mut dyn Host) -> Result<u16, Fault> {
+        if matches!(value, Value::Undefined) {
+            return Ok(default);
+        }
+        let primitive = self.primitive_with_hint(value, false, host)?;
+        self.work(primitive.bytes())?;
+        let number = primitive.script_number()?;
+        Ok(if number.is_finite() {
+            number.trunc().rem_euclid(65536.0) as u16
+        } else {
+            0
+        })
+    }
+
     fn response_member(
         &mut self,
         init: &Value,
@@ -175,18 +190,7 @@ impl Runtime {
         let headers = self.headers_input(value, host)?;
         self.headers_hold(headers_api::bytes(&headers)?, |runtime| {
             let value = runtime.response_member(init, "status", host)?;
-            let status = if matches!(value, Value::Undefined) {
-                200
-            } else {
-                let primitive = runtime.primitive_with_hint(value, false, host)?;
-                runtime.work(primitive.bytes())?;
-                let value = primitive.script_number()?;
-                if !value.is_finite() || value == 0.0 {
-                    0
-                } else {
-                    value.trunc().rem_euclid(65536.0) as u16
-                }
-            };
+            let status = runtime.response_status(value, 200, host)?;
             let value = runtime.response_member(init, "statusText", host)?;
             let status_text = if matches!(value, Value::Undefined) {
                 String::new()
@@ -427,6 +431,64 @@ impl Runtime {
         }
         self.take_buffered_body_value(Owner::Response(id), headers, kind, host)
     }
+    fn immutable_empty_response(
+        &mut self,
+        status: u16,
+        kind: &'static str,
+        location: Option<String>,
+    ) -> Result<Value, Fault> {
+        self.ensure_global_intrinsics("Headers")?;
+        self.ensure_global_intrinsics("Response")?;
+        self.prepare_fetch_values(|runtime| {
+            let fields = location.map_or_else(Vec::new, |location| vec![("location".into(), location)]);
+            let Value::Object(headers) = runtime.headers_from_converted(fields, Guard::Immutable)? else {
+                unreachable!()
+            };
+            runtime.response_new(
+                Data {
+                    status,
+                    status_text: String::new(),
+                    headers,
+                    body: BufferedBody::from_backing(None),
+                    url: String::new(),
+                    kind,
+                    redirected: false,
+                },
+                0,
+            )
+        })
+    }
+
+    fn response_redirect(&mut self, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
+        self.check_native_call_stack("Response.redirect")?;
+        self.call_depth += 1;
+        let result = (|| {
+            let input = args.first().ok_or_else(|| type_error("Response.redirect requires a URL."))?;
+            let raw = self.url_string(input, host)?;
+            let status = self.headers_hold(raw.capacity(), |runtime| {
+                let status = runtime.copy_value(args.get(1).unwrap_or(&Value::Undefined))?;
+                runtime.response_status(status, 302, host)
+            })?;
+
+            // The active realm owns the settings. Keep the initiating Window as
+            // the caller for the existing host checks on borrowed functions.
+            let owner = self.browser_global.map(|(owner, _)| owner)
+                .ok_or_else(|| Fault::new("Response.redirect requires an active browser settings object."))?;
+            host.native_operation_caller(self.native_access_caller.unwrap_or(Some(owner)));
+            let (base, _) = host.fetch_request_environment(owner).map_err(Fault::new)?;
+            let url = self.parse_settings_url(&raw, &base)?;
+            if !matches!(status, 301 | 302 | 303 | 307 | 308) {
+                return Err(Fault::exception("RangeError", "Response.redirect requires a redirect status."));
+            }
+            // The existing HTTP(S) serializer emits ASCII, which is already
+            // the isomorphic encoding required by the native header list.
+            let location = self.serialize_settings_url(&url)?;
+            self.immutable_empty_response(status, "default", Some(location))
+        })();
+        self.call_depth -= 1;
+        result
+    }
+
     pub(super) fn response_builtin(
         &mut self,
         operation: Op,
@@ -436,25 +498,8 @@ impl Runtime {
     ) -> Result<Value, Fault> {
         match operation {
             Op::Constructor => Err(type_error("Response requires new.")),
-            Op::Error => {
-                let Value::Object(headers) =
-                    self.headers_from_converted(Vec::new(), Guard::Immutable)?
-                else {
-                    unreachable!()
-                };
-                self.response_new(
-                    Data {
-                        status: 0,
-                        status_text: String::new(),
-                        headers,
-                        body: BufferedBody::from_backing(None),
-                        url: String::new(),
-                        kind: "error",
-                        redirected: false,
-                    },
-                    0,
-                )
-            }
+            Op::Error => self.immutable_empty_response(0, "error", None),
+            Op::Redirect => self.response_redirect(args, host),
             Op::Json => {
                 if args.is_empty() {
                     return Err(type_error("Response.json requires a data argument."));
