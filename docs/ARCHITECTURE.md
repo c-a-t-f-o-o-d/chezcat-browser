@@ -202,8 +202,11 @@ tasks. Text uses UTF-8 with BOM handling and replacement. Binary results own
 fresh storage in the Blob realm. Structured clone copies native Blob and File
 snapshots through the shared graph used by inter-window messages, message ports
 and session history. It preserves File metadata and graph identity and uses
-native prototypes in the receiving realm. Fetch BYOB and host-file producers
-remain separate.
+native prototypes in the receiving realm. Buffered Request and Response body
+streams also support BYOB reads into fixed ArrayBuffer views. A partial read
+disturbs the body and advances its cursor. If the reader releases its lock, a
+replacement reader starts at that cursor. Cloned bodies keep independent cursors.
+Live downloads and host-file producers use separate paths.
 Window FileReader reads an in-memory Blob or File as an ArrayBuffer, binary
 string, decoded text, or Base64 data URL through the document's file-reading
 queue. Text honors a BOM, then a recognized supplied encoding or MIME charset,

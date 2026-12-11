@@ -76,25 +76,38 @@ impl PullInto {
         &mut self, runtime: &mut Runtime, blob: usize, offset: usize,
     ) -> Result<(usize, bool, Source), Fault> {
         let available = runtime.blob_stream_length(blob) - offset;
-        let offered = self.view.byte_length.min(available);
-        let element = self.view.element_size();
-        let length = offered - offered % element;
-        let done = length < self.minimum_bytes;
-        if done && length != available {
-            return Err(Fault::exception("TypeError", "Blob byte stream ended with an incomplete view element."));
-        }
-        let start = self.view.offset;
-        for (index, chunk) in self.buffer[start..start + length].chunks_mut(BODY_COPY_BATCH_BYTES).enumerate() {
-            runtime.check_execution_time()?;
-            let (copied, _) = runtime.copy_blob_chunk(blob, offset + index * BODY_COPY_BATCH_BYTES, chunk)?;
-            debug_assert_eq!(copied, chunk.len());
-        }
+        let (length, done) = self.fill_final(runtime, available, |runtime, copied, chunk| {
+            let (length, _) = runtime.copy_blob_chunk(blob, offset + copied, chunk)?;
+            debug_assert_eq!(length, chunk.len());
+            Ok(())
+        })?;
         let next = if length == available {
             Source::Closed
         } else {
             Source::Open { blob, offset: offset + length }
         };
         Ok((length, done, next))
+    }
+
+    pub(super) fn fill_final(
+        &mut self,
+        runtime: &mut Runtime,
+        available: usize,
+        mut copy: impl FnMut(&mut Runtime, usize, &mut [u8]) -> Result<(), Fault>,
+    ) -> Result<(usize, bool), Fault> {
+        let offered = self.view.byte_length.min(available);
+        let element = self.view.element_size();
+        let length = offered - offered % element;
+        let done = length < self.minimum_bytes;
+        if done && length != available {
+            return Err(Fault::exception("TypeError", "Byte stream ended with an incomplete view element."));
+        }
+        let start = self.view.offset;
+        for (index, chunk) in self.buffer[start..start + length].chunks_mut(BODY_COPY_BATCH_BYTES).enumerate() {
+            runtime.check_execution_time()?;
+            copy(runtime, index * BODY_COPY_BATCH_BYTES, chunk)?;
+        }
+        Ok((length, done))
     }
 
     pub(super) fn result(self, runtime: &mut Runtime, length: usize, done: bool) -> Result<PreparedPullInto, Fault> {

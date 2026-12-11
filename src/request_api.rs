@@ -37,6 +37,7 @@ impl Data {
         if let Some(source) = self.body.request_source {
             add(Edge::Object(source));
         }
+        self.body.reachability_edges(add);
     }
 }
 

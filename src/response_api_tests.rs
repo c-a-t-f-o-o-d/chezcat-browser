@@ -381,6 +381,110 @@ stream.cancel().then(function(){throw 'locked cancel';},function(error){if(!(err
 }
 
 #[test]
+fn fetch_buffered_byob_response_preserves_clone_and_default_reader_continuation() {
+    succeeds(r#"
+var response = new Response(new Uint8Array([11,12,13,14,15]));
+var clone = response.clone(), stream = response.body, seen = [];
+var reader = stream.getReader({mode:'byob'}), backing = new ArrayBuffer(8);
+new Uint8Array(backing)[0] = 91;
+if (response.bodyUsed || !stream.locked) throw 'reader lock changed bodyUsed';
+reader.closed.catch(function(error) { if (!(error instanceof TypeError)) throw error; seen.push('release'); });
+reader.read(new Uint16Array(backing,2,2), {min:2}).then(function(result) {
+    if (result.done || result.value.length !== 2 || result.value.byteOffset !== 2 ||
+        new Uint8Array(result.value.buffer).join() !== '91,0,11,12,13,14,0,0') throw 'transferred range';
+    seen.push('partial');
+});
+if (!backing.detached || !response.bodyUsed || clone.bodyUsed) throw 'transfer or disturbance';
+reader.releaseLock();
+var refused = new Uint8Array(1);
+reader.read(refused).catch(function(error) {
+    if (!(error instanceof TypeError) || refused.buffer.detached) throw 'released reader transfer';
+    seen.push('unbound');
+});
+var fallback = stream.getReader();
+fallback.closed.then(function(){ seen.push('closed'); });
+fallback.read().then(function(result) {
+    if (result.done || result.value.join() !== '15') throw 'remaining byte';
+    seen.push('tail');
+});
+clone.arrayBuffer().then(function(result){
+    if (new Uint8Array(result).join() !== '11,12,13,14,15') throw 'clone cursor';
+    seen.push('clone');
+});
+"#, "if(seen.join()!=='partial,release,unbound,closed,tail,clone')throw seen.join();'ok';");
+}
+
+#[test]
+fn fetch_buffered_byob_response_eof_and_view_error_share_closed_state() {
+    succeeds(r#"
+var reader = new Response(new Uint8Array([6,7])).body.getReader({mode:'byob'}), hits=0;
+reader.read(new DataView(new ArrayBuffer(8),2,4), {min:3}).then(function(result) {
+    if (!result.done || !(result.value instanceof DataView) || result.value.byteLength !== 2 ||
+        result.value.byteOffset !== 2 || result.value.getUint8(1) !== 7) throw 'aligned EOF';
+    hits++;
+});
+var last = new ArrayBuffer(9);
+reader.read(new Uint8Array(last,4,2)).then(function(result) {
+    if (!result.done || result.value.byteLength !== 0 || result.value.byteOffset !== 4 ||
+        result.value.buffer.byteLength !== 9) throw 'closed stream view';
+    hits++;
+});
+if (!last.detached) throw 'closed stream did not transfer';
+var response = new Response(new Uint8Array([1,2,3])), copy = response.clone(), stream = response.body;
+var broken = stream.getReader({mode:'byob'}), error;
+broken.closed.catch(function(reason) { if (!(reason instanceof TypeError)) throw reason; error=reason; hits++; });
+var input = new Uint16Array(2);
+broken.read(input, {min:2}).catch(function(reason) {
+    if (reason!==error || !input.buffer.detached) throw 'alignment error identity';
+    hits++;
+});
+if (!response.bodyUsed || copy.bodyUsed) throw 'failed stream disturbance';
+broken.releaseLock();
+var stillAttached = new Uint8Array(1), replacement = stream.getReader({mode:'byob'});
+replacement.read(stillAttached).catch(function(reason) {
+    if (reason!==error || stillAttached.buffer.detached) throw 'errored stream detached';
+    hits++;
+});
+copy.arrayBuffer().then(function(result){
+    if(new Uint8Array(result).join() !== '1,2,3') throw 'failed branch changed clone';
+    hits++;
+});
+"#, "if(hits!==6)throw hits;'ok';");
+}
+
+#[test]
+fn fetch_buffered_byob_result_allocation_refusal_refunds_transfer_and_keeps_source() {
+    use super::super::fetch_body_stream::Op as StreamOp;
+
+    let mut runtime = Runtime::for_test();
+    runtime.execute(r#"
+        var response = new Response('xyz');
+        var reader = response.body.getReader({mode:'byob'});
+        var input = new Uint8Array(8);
+    "#, &mut NoHost).unwrap();
+    let reader = runtime.binding_value(runtime.global_environment, "reader").unwrap();
+    let input = runtime.binding_value(runtime.global_environment, "input").unwrap();
+    let charged = runtime.retained_binary;
+    let limit = runtime.limits.heap.objects;
+    // Admit the promise, then refuse the first result object after transfer.
+    runtime.limits.heap.objects = runtime.objects.len() + 1;
+    let refusal = runtime.fetch_body_stream_builtin(StreamOp::ReadInto, &[input], reader, &mut NoHost).unwrap_err();
+    runtime.limits.heap.objects = limit;
+    assert!(refusal.exception.is_none());
+    assert_eq!(runtime.retained_binary, charged - 8);
+
+    runtime.execute(r#"
+        if (!input.buffer.detached || response.bodyUsed) throw 'refusal changed the source';
+        var recovered = false;
+        reader.read(new Uint8Array(3)).then(function(result){
+            recovered = !result.done && result.value.join() === '120,121,122';
+        });
+    "#, &mut NoHost).unwrap();
+    assert!(runtime.microtask_checkpoint(&mut NoHost).unwrap().is_empty());
+    assert_eq!(runtime.execute("recovered;", &mut NoHost).unwrap().to_text(), "true");
+}
+
+#[test]
 fn fetch_response_resource_refusal_is_fatal_and_never_a_successful_or_rejected_promise() {
     let mut runtime = Runtime::for_test();
     runtime

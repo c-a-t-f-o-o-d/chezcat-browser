@@ -613,6 +613,20 @@ impl Runtime {
         }
     }
 
+    pub(super) fn retire_unpublished_native_promise(&mut self, token: &NativePromise) {
+        if self.native_promise_pending(token) != Ok(true) {
+            return;
+        }
+        if token.object + 1 == self.objects.len() {
+            self.discard_unpublished_native_promise(token);
+        } else {
+            // A partly prepared result may have left objects after the
+            // promise. Retire it in place without reporting a script rejection.
+            self.objects[token.object].promise.as_mut().unwrap().handled = true;
+            self.retire_failed_fetch_promise(token);
+        }
+    }
+
     pub(crate) fn native_promise_pending(&self, token: &NativePromise) -> Result<bool, String> {
         if !Arc::ptr_eq(&token.owner, &self.promises.native_owner) {
             return Err("Native Promise belongs to another Runtime.".into());
