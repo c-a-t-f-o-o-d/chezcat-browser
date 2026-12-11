@@ -37,14 +37,16 @@ enum BodyValueFormat {
 
 struct BodyReadTask {
     generation: u64,
-    owner: Owner,
-    headers: usize,
     promise: usize,
     token: NativePromise,
     promise_realm: Option<usize>,
     destination: Option<u32>,
-    kind: BodyValueKind,
-    read: BodyRead,
+    source: ReadSource,
+}
+
+enum ReadSource {
+    Fetch { owner: Owner, headers: usize, kind: BodyValueKind, read: BodyRead },
+    Blob { stream: usize, reader: usize },
 }
 
 enum BodyRead {
@@ -65,8 +67,12 @@ impl BodyReadTasks {
 
     pub(super) fn reachability_edges(&self, add: &mut impl FnMut(Edge)) {
         for task in &self.pending {
-            add(Edge::Object(task.owner.id()));
-            add(Edge::Object(task.headers));
+            let (source, dependent) = match task.source {
+                ReadSource::Fetch { owner, headers, .. } => (owner.id(), headers),
+                ReadSource::Blob { stream, reader } => (stream, reader),
+            };
+            add(Edge::Object(source));
+            add(Edge::Object(dependent));
             add(Edge::Object(task.promise));
         }
     }
@@ -220,6 +226,26 @@ impl Runtime {
         &mut self, owner: Owner, headers: usize, kind: BodyValueKind, terminal: bool,
     ) -> Result<Value, Fault> {
         let realm = self.objects[owner.id()].realm;
+        self.queue_body_read(realm, |runtime| {
+            let body = runtime.buffered_body_mut(owner);
+            let read = if terminal {
+                body.live_mut().expect("terminal response has a stream").disturbed = true;
+                body.internally_locked = true;
+                BodyRead::Terminal
+            } else {
+                BodyRead::Buffered(body.fully_read().expect("readable buffered body"))
+            };
+            ReadSource::Fetch { owner, headers, kind, read }
+        })
+    }
+
+    pub(super) fn queue_blob_stream_read(&mut self, stream: usize, reader: usize) -> Result<Value, Fault> {
+        self.queue_body_read(self.objects[stream].realm, |_| ReadSource::Blob { stream, reader })
+    }
+
+    fn queue_body_read(
+        &mut self, realm: Option<usize>, prepare: impl FnOnce(&mut Self) -> ReadSource,
+    ) -> Result<Value, Fault> {
         let generation = self.body_read_tasks.generation.checked_add(1)
             .ok_or_else(|| Fault::new("Fetch body task generation exhausted."))?;
         let (token, promise) = self.new_unpublished_native_promise()?;
@@ -230,18 +256,11 @@ impl Runtime {
         }
         let destination = realm.and_then(|realm| self.window_realms.iter()
             .find_map(|(&window, &key)| (key == Some(realm)).then_some(window)));
-        let body = self.buffered_body_mut(owner);
-        let read = if terminal {
-            body.live_mut().expect("terminal response has a stream").disturbed = true;
-            body.internally_locked = true;
-            BodyRead::Terminal
-        } else {
-            BodyRead::Buffered(body.fully_read().expect("readable buffered body"))
-        };
+        let source = prepare(self);
         self.body_read_tasks.generation = generation;
         self.body_read_tasks.pending.push_back(BodyReadTask {
-            generation, owner, headers, promise: promise_id, token,
-            promise_realm: self.active_realm, destination, kind, read,
+            generation, promise: promise_id, token,
+            promise_realm: self.active_realm, destination, source,
         });
         self.pin_exported_value(&promise);
         Ok(promise)
@@ -273,11 +292,100 @@ impl Runtime {
 
     fn pop_fetch_body_read(&mut self) -> Option<BodyReadTask> {
         let task = self.body_read_tasks.pending.pop_front()?;
+        self.release_empty_body_read_queue();
+        Some(task)
+    }
+
+    fn release_empty_body_read_queue(&mut self) {
         if self.body_read_tasks.pending.is_empty() {
             self.value_bytes -= self.body_read_tasks.pending.capacity() * std::mem::size_of::<BodyReadTask>();
             self.body_read_tasks.pending = VecDeque::new();
         }
-        Some(task)
+    }
+
+    pub(super) fn settle_pending_blob_reads(
+        &mut self,
+        reader: usize,
+        host: &mut dyn Host,
+        first: impl FnOnce(&mut Self, &mut dyn Host) -> Result<(), Fault>,
+        mut settle: impl FnMut(&mut Self, usize, &mut dyn Host) -> Result<(), Fault>,
+    ) -> Result<(), Fault> {
+        let marker = self.transient_marker();
+        let (tasks, bytes) = match self.claim_pending_blob_reads(reader) {
+            Ok(claimed) => claimed,
+            Err(error) => {
+                self.restore_transient_marker(marker);
+                self.retire_pending_blob_reads(reader);
+                return Err(error);
+            }
+        };
+        let mut result = first(self, host);
+        for task in tasks {
+            if result.is_ok() {
+                result = settle(self, task.promise, host);
+            }
+            if result.is_err() {
+                self.retire_failed_fetch_promise(&task.token);
+            }
+        }
+        self.value_bytes -= bytes;
+        self.restore_transient_marker(marker);
+        result
+    }
+
+    fn claim_pending_blob_reads(&mut self, reader: usize) -> Result<(Vec<BodyReadTask>, usize), Fault> {
+        let len = self.body_read_tasks.pending.len();
+        self.work(len)?;
+        let count = self.body_read_tasks.pending.iter().filter(|task| task.belongs_to_blob_reader(reader)).count();
+        if count == 0 {
+            return Ok((Vec::new(), 0));
+        }
+        let slot = std::mem::size_of::<BodyReadTask>();
+        let size = |count: usize| count.checked_mul(slot)
+            .ok_or_else(|| Fault::new("Blob read settlement storage overflow."));
+        self.fetch_body_room(size(count)?)?;
+        self.work(len.saturating_add(count))?;
+        let mut tasks = Vec::new();
+        tasks.try_reserve_exact(count).map_err(|_| Fault::new("Could not reserve Blob read settlement storage."))?;
+        let bytes = size(tasks.capacity())?;
+        self.fetch_body_room(bytes)?;
+        self.value_bytes += bytes;
+        for index in 0..len {
+            let task = &self.body_read_tasks.pending[index];
+            if task.belongs_to_blob_reader(reader) {
+                let promise = task.promise;
+                if let Err(error) = self.push_transient_root(Edge::Object(promise)) {
+                    self.value_bytes -= bytes;
+                    return Err(error);
+                }
+            }
+        }
+        // Detach every claimed request before resolution can run a then getter.
+        // Synchronous reentry only sees the unrelated records in their original order.
+        for _ in 0..len {
+            let task = self.body_read_tasks.pending.pop_front().unwrap();
+            if task.belongs_to_blob_reader(reader) {
+                tasks.push(task);
+            } else {
+                self.body_read_tasks.pending.push_back(task);
+            }
+        }
+        self.release_empty_body_read_queue();
+        Ok((tasks, bytes))
+    }
+
+    pub(super) fn retire_pending_blob_reads(&mut self, reader: usize) {
+        // The existing queue storage suffices for this terminal sweep, even
+        // after a work, storage or transient-root refusal.
+        for _ in 0..self.body_read_tasks.pending.len() {
+            let task = self.body_read_tasks.pending.pop_front().unwrap();
+            if task.belongs_to_blob_reader(reader) {
+                self.retire_failed_fetch_promise(&task.token);
+            } else {
+                self.body_read_tasks.pending.push_back(task);
+            }
+        }
+        self.release_empty_body_read_queue();
     }
 
     fn release_body_read(&mut self, owner: Owner, read: BodyRead) -> Result<(), Fault> {
@@ -292,8 +400,10 @@ impl Runtime {
 
     pub(crate) fn discard_fetch_body_reads(&mut self) {
         while let Some(task) = self.pop_fetch_body_read() {
-            let result = self.release_body_read(task.owner, task.read);
-            debug_assert!(result.is_ok());
+            if let ReadSource::Fetch { owner, read, .. } = task.source {
+                let result = self.release_body_read(owner, read);
+                debug_assert!(result.is_ok());
+            }
         }
     }
 
@@ -303,18 +413,33 @@ impl Runtime {
         }
         let task = self.pop_fetch_body_read().unwrap();
         let marker = self.transient_marker();
+        let inactive = task.destination.is_some_and(|window| !host.child_window_document_active(window));
         let result = (|| {
-            if task.destination.is_some_and(|window| !host.child_window_document_active(window)) {
-                return self.release_body_read(task.owner, task.read);
+            let (owner, headers, kind, read) = match task.source {
+                ReadSource::Fetch { owner, headers, kind, read } => (owner, headers, kind, read),
+                ReadSource::Blob { stream, reader } => {
+                    return if inactive {
+                        Ok(())
+                    } else {
+                        let result = self.complete_blob_stream_read(stream, reader, task.promise, host);
+                        if result.is_err() {
+                            self.retire_blob_stream_after_refusal(stream, reader);
+                        }
+                        result
+                    };
+                }
+            };
+            if inactive {
+                return self.release_body_read(owner, read);
             }
             let prepare = self.push_transient_root(Edge::Object(task.promise)).and_then(|()| {
-                let realm = self.objects[task.owner.id()].realm;
-                match &task.read {
-                    BodyRead::Buffered(bytes) => self.create_rooted_body_value(realm, bytes, task.headers, task.kind, host),
-                    BodyRead::Terminal => self.prepare_terminal_body_value(task.owner.id(), realm, task.headers, task.kind, host),
+                let realm = self.objects[owner.id()].realm;
+                match &read {
+                    BodyRead::Buffered(bytes) => self.create_rooted_body_value(realm, bytes, headers, kind, host),
+                    BodyRead::Terminal => self.prepare_terminal_body_value(owner.id(), realm, headers, kind, host),
                 }
             });
-            self.release_body_read(task.owner, task.read)?;
+            self.release_body_read(owner, read)?;
             self.with_intrinsic_realm(task.promise_realm, |runtime| match prepare {
                 Ok(value) => runtime.resolve_promise(task.promise, value, host),
                 Err(error) => runtime.finish_async_result(task.promise, Err(error), host),
@@ -678,5 +803,11 @@ impl Runtime {
         } else {
             self.checked_value(Value::String(text))
         }
+    }
+}
+
+impl BodyReadTask {
+    fn belongs_to_blob_reader(&self, reader: usize) -> bool {
+        matches!(self.source, ReadSource::Blob { reader: owner, .. } if owner == reader)
     }
 }

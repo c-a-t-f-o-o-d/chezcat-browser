@@ -197,6 +197,9 @@ mod script_resources;
 mod script_xhr;
 #[path="script_fetch.rs"]
 mod script_fetch;
+#[cfg(test)]
+#[path = "script_blob_stream_tests.rs"]
+mod script_blob_stream_tests;
 pub use script_resources::DynamicScript;
 pub(crate) use script_resources::{BrowserRequests, ScriptBatch, ScriptBatchIter};
 #[cfg(test)]

@@ -193,6 +193,133 @@ file;
 }
 
 #[test]
+fn blob_stream_allocates_the_reader_promises_and_bytes_in_the_blob_realm() {
+    let mut runtime = Runtime::for_capacity_test();
+    let realm = runtime.allocate_intrinsic_realm().unwrap();
+    let (blob, promise, view) = runtime.with_intrinsic_realm(Some(realm), |runtime| {
+        let blob = runtime.execute("new Blob(['realm']);", &mut NoHost).unwrap();
+        let promise = runtime.execute("Promise;", &mut NoHost).unwrap();
+        let view = runtime.execute("Uint8Array;", &mut NoHost).unwrap();
+        Ok((blob, promise, view))
+    }).unwrap();
+    runtime.define_global("foreignBlob", blob).unwrap();
+    runtime.define_global("ForeignPromise", promise).unwrap();
+    runtime.define_global("ForeignUint8Array", view).unwrap();
+    runtime.execute(r#"
+        var received=false;
+        var stream=Blob.prototype.stream.call(foreignBlob);
+        var reader=stream.getReader(), read=reader.read();
+        if (!(read instanceof ForeignPromise)||!(reader.closed instanceof ForeignPromise)||
+            read instanceof Promise) throw 'promise realm';
+        read.then(function(result){
+            received=!result.done&&result.value instanceof ForeignUint8Array&&
+                !(result.value instanceof Uint8Array)&&result.value[0]===114;
+        });
+    "#, &mut NoHost).unwrap();
+    let ticket = runtime.next_fetch_body_read().unwrap();
+    runtime.begin_job();
+    runtime.complete_fetch_body_read(ticket, &mut NoHost).unwrap();
+    assert!(runtime.microtask_checkpoint(&mut NoHost).unwrap().is_empty());
+    assert!(matches!(runtime.execute("received;", &mut NoHost).unwrap(), Value::Bool(true)));
+
+    // The same realm now belongs to an inactive child document. NoHost
+    // reports this handle inactive at the file-reading task boundary.
+    runtime.window_realms.insert(90, Some(realm));
+    runtime.execute(r#"
+        var stale=false;
+        foreignBlob.stream().getReader().read().then(
+            function(){stale=true;}, function(){stale=true;});
+    "#, &mut NoHost).unwrap();
+    let inactive = runtime.next_fetch_body_read().unwrap();
+    runtime.begin_job();
+    runtime.complete_fetch_body_read(inactive, &mut NoHost).unwrap();
+    assert!(runtime.next_fetch_body_read().is_none());
+    assert!(runtime.microtask_checkpoint(&mut NoHost).unwrap().is_empty());
+    assert!(matches!(runtime.execute("stale;", &mut NoHost).unwrap(), Value::Bool(false)));
+}
+
+#[test]
+fn blob_stream_refusal_retires_reads_and_leaves_fresh_streams_available() {
+    let mut runtime = Runtime::for_capacity_test();
+    runtime.execute(r#"
+        var called=0;
+        var stream=new Blob([new Uint8Array(4096)]).stream(), reader=stream.getReader();
+        function count(){called++;}
+        reader.read().then(count,count);
+        reader.read().then(count,count);
+    "#, &mut NoHost).unwrap();
+    let ticket = runtime.next_fetch_body_read().unwrap();
+    let limit = runtime.limits.heap.retained_values;
+    let used = runtime.value_bytes;
+    let binary = runtime.retained_binary;
+    runtime.limits.heap.retained_values = used;
+    runtime.begin_job();
+    let failure = runtime.complete_fetch_body_read(ticket, &mut NoHost).unwrap_err();
+    assert!(failure.contains("Retained value limit"), "{failure}");
+    assert!(runtime.invocation_failed_fatally());
+    assert!(runtime.next_fetch_body_read().is_none());
+    assert_eq!(runtime.retained_binary, binary);
+    assert!(runtime.microtask_checkpoint(&mut NoHost).unwrap().is_empty());
+
+    runtime.limits.heap.retained_values = limit;
+    runtime.execute(r#"
+        if(called!==0) throw 'callback after fatal file read';
+        new Blob(['R']).stream().getReader().read().then(function(result){
+            if(result.done||result.value[0]!==82) throw 'recovery bytes';
+            called++;
+        });
+    "#, &mut NoHost).unwrap();
+    let next = runtime.next_fetch_body_read().unwrap();
+    assert_ne!(next, ticket);
+    runtime.begin_job();
+    runtime.complete_fetch_body_read(next, &mut NoHost).unwrap();
+    assert!(runtime.microtask_checkpoint(&mut NoHost).unwrap().is_empty());
+    assert_eq!(runtime.execute("called;", &mut NoHost).unwrap().to_number(), 1.0);
+}
+
+#[test]
+fn blob_stream_early_root_refusal_retires_sibling_reads_without_retiring_fetch() {
+    let mut runtime = Runtime::for_capacity_test();
+    runtime.execute(r#"
+        var blobCallbacks=0, fetchCallbacks=0;
+        var reader=new Blob(['pending']).stream().getReader();
+        function delivered(){blobCallbacks++;}
+        reader.read().then(delivered,delivered);
+        var fetchBody=new Response('independent').blob();
+        fetchBody.then(function(){fetchCallbacks=-1;});
+        reader.read().then(delivered,delivered);
+    "#, &mut NoHost).unwrap();
+    let first = runtime.next_fetch_body_read().unwrap();
+    runtime.begin_job();
+    let previous = runtime.limits.heap.retained_values;
+    // Exercise the production root allowance. Capacity fixtures normally
+    // derive a separate root ceiling from the test-only call-depth limit.
+    let previous_depth = runtime.limits.test_call_depth.take();
+    runtime.limits.heap.retained_values = 0;
+    let refusal = runtime.complete_fetch_body_read(first, &mut NoHost).unwrap_err();
+    assert!(refusal.contains("Transient root-reference limit"), "{refusal}");
+    assert!(runtime.invocation_failed_fatally());
+    runtime.limits.heap.retained_values = previous;
+    runtime.limits.test_call_depth = previous_depth;
+
+    // A fatal checkpoint clears previously registered reactions. Observe the
+    // preserved Fetch promise from a fresh job before completing its ticket.
+    runtime.execute(r#"
+        fetchBody.then(function(result){if(result.size===11) fetchCallbacks++;});
+    "#, &mut NoHost).unwrap();
+    let unrelated = runtime.next_fetch_body_read().unwrap();
+    assert_ne!(unrelated, first);
+    runtime.begin_job();
+    runtime.complete_fetch_body_read(unrelated, &mut NoHost).unwrap();
+    assert!(runtime.next_fetch_body_read().is_none());
+    assert!(runtime.microtask_checkpoint(&mut NoHost).unwrap().is_empty());
+    assert_eq!(
+        runtime.execute("blobCallbacks+','+fetchCallbacks;", &mut NoHost).unwrap().to_text(),
+        "0,1"
+    );
+}
+
+#[test]
 fn file_converts_bindings_in_order_and_rejects_forged_receivers() {
     let mut runtime = Runtime::for_test();
     let file = runtime.execute(r#"
