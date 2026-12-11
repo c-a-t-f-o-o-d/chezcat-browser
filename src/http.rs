@@ -182,12 +182,18 @@ impl Request {
         matches!(self, Self::FormPost { .. } | Self::Script {request:ScriptRequest {method:ScriptMethod::Post,..},..})
     }
 
-    fn method(&self) -> &'static str {
-        if let Self::Script {request,..}=self {return request.method.name();}
-        if self.is_post() {
-            "POST"
-        } else {
-            "GET"
+    fn method(&self) -> &str {
+        match self {
+            Self::Script { request, .. } => request.method.name(),
+            other => other.trace_method(),
+        }
+    }
+
+    fn trace_method(&self) -> &'static str {
+        match self {
+            Self::Get => "GET",
+            Self::FormPost { .. } => "POST",
+            Self::Script { request, .. } => request.method.trace_name(),
         }
     }
 
@@ -484,7 +490,7 @@ fn fetch_in_pool(
                 }
             }
             let address = current.display();
-            if !visited.insert((outgoing.method(), address.clone())) {
+            if !visited.insert((script_request::copy_text(outgoing.method())?, address.clone())) {
                 return Err("HTTP redirect loop detected.".into());
             }
             if let (Some(force), Some(cors), Request::Script { request, origin, .. }) =
@@ -493,7 +499,7 @@ fn fetch_in_pool(
                 pool.preflight_script_hop(&current, request, origin, cors, force, deadline, &mut events)?;
                 check(cancel, deadline)?;
             }
-            events.push(format!("{} {address}", outgoing.method()));
+            events.push(format!("{} {address}", outgoing.trace_method()));
             let cookie_same_site = if let Some(cors) = &cors {
                 cors.same_site(&current)
             } else if let Some(stylesheet) = stylesheet.as_deref() {
@@ -919,6 +925,9 @@ fn request(url: &HttpUrl, outgoing: &Request, mode: FetchMode) -> Result<String,
         }
     };
     let method = outgoing.method();
+    if method.len().saturating_add(target.len()).saturating_add("  HTTP/1.1".len()) > MAX_LINE_BYTES {
+        return Err("HTTP request line exceeds its allowed size.".into());
+    }
     let accept=if matches!(outgoing,Request::Script {request,..} if request.headers.iter().any(|(name,_)|name.eq_ignore_ascii_case("accept"))) {""}else{"Accept: */*\r\n"};
     Ok(format!(
         "{method} {target} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: {USER_AGENT}\r\n{accept}Accept-Encoding: gzip, deflate\r\n{cache_headers}{form_headers}\r\n"
@@ -1381,7 +1390,7 @@ impl<'a> Pool<'a> {
         mut body_sent: Option<&mut dyn FnMut()>,
     ) -> Result<(Message, Option<&'static str>), String> {
         for attempt in 0..2 {
-            let trace = self.network.begin(outgoing.method(), &url.display(), kind);
+            let trace = self.network.begin(outgoing.trace_method(), &url.display(), kind);
             let mut lease =
                 match self.acquire(url, deadline, attempt == 0 && retain, events, &trace) {
                     Ok(lease) => lease,

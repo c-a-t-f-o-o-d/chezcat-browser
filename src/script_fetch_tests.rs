@@ -155,7 +155,7 @@ fn window_fetch_denies_unavailable_paths_without_queueing_and_cancels_on_clear()
         function reject(error) { if(error instanceof TypeError) denied++; }
         fetch('/no-referrer-provenance', {method:'HEAD'}).catch(reject);
         fetch('http://other.test/foreign', {method:'HEAD',mode:'same-origin',referrerPolicy:'no-referrer'}).catch(reject);
-        fetch('/unsupported-method', {method:'patch',referrerPolicy:'no-referrer'}).catch(reject);
+        fetch('/forbidden-method', {method:'trAce',referrerPolicy:'no-referrer'}).catch(reject);
         var stopped = AbortSignal.abort('pre-aborted');
         fetch('/pre-aborted', {method:'HEAD',referrerPolicy:'no-referrer',signal:stopped})
             .catch(function(error){ if(error==='pre-aborted') denied++; });
@@ -169,6 +169,29 @@ fn window_fetch_denies_unavailable_paths_without_queueing_and_cancels_on_clear()
     page.clear_host_requests();
     assert!(!page.has_native_script_requests());
     assert!(request.cancel.load(std::sync::atomic::Ordering::Acquire));
+}
+
+#[test]
+fn window_fetch_admits_extension_method_spelling_and_rejects_invalid_paths() {
+    let (mut page, mut doc, mut forms) = fixture(r#"
+        var denied = 0;
+        function reject(e) { if (e instanceof TypeError) denied++; }
+        var inherited = new Request('/custom', {
+            method:'ProPFind', body:'payload', mode:'same-origin', referrerPolicy:'no-referrer'
+        });
+        fetch(inherited);
+        fetch('/lower-patch', {method:'patch',referrerPolicy:'no-referrer'});
+        fetch('/no-cors', {method:'ProPFind',mode:'no-cors',referrerPolicy:'no-referrer'}).catch(reject);
+        fetch('/bad-token', {method:'has space',referrerPolicy:'no-referrer'}).catch(reject);
+        fetch('/forbidden', {method:'CoNnEcT',referrerPolicy:'no-referrer'}).catch(reject);
+        if (!inherited.bodyUsed || inherited.method !== 'ProPFind') throw 'request identity';
+    "#);
+    let inherited = page.take_native_request().unwrap();
+    assert_eq!(inherited.outgoing.method.name(), "ProPFind");
+    assert_eq!(inherited.outgoing.body, b"payload");
+    assert_eq!(page.take_native_request().unwrap().outgoing.method.name(), "patch");
+    assert!(page.take_native_request().is_none());
+    inspect(&mut page, &mut doc, &mut forms, "if (denied !== 3) throw denied;");
 }
 
 #[test]
@@ -1195,7 +1218,7 @@ fn window_fetch_referrer_limits_inherited_disclosure_from_http_to_same_origin_mo
     inspect(&mut page, &mut doc, &mut forms,
         "fetch('/no-document-policy', {mode:'same-origin'}).catch(reject);");
     let requests: Vec<_> = std::iter::from_fn(|| page.take_native_request())
-        .map(|request| (request.target.path.clone(), request.outgoing.method)).collect();
+        .map(|request| (request.target.path.clone(), request.outgoing.method.clone())).collect();
     assert_eq!(requests, [
         ("/origin".to_owned(), crate::http::ScriptMethod::Head),
         ("/explicit-omission".to_owned(), crate::http::ScriptMethod::Get),

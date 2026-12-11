@@ -52,7 +52,7 @@ pub(super) fn copy_url(url: &HttpUrl) -> Result<HttpUrl, String> {
         query: url.query.as_deref().map(copy_text).transpose()?,
     })
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ScriptMethod {
     Get,
     Head,
@@ -61,13 +61,21 @@ pub(crate) enum ScriptMethod {
     Patch,
     Delete,
     Options,
+    Extension(String),
 }
 impl ScriptMethod {
-    fn cors_safelisted(self) -> bool {
+    fn cors_safelisted(&self) -> bool {
         matches!(self, Self::Get | Self::Head | Self::Post)
     }
 
-    pub(crate) fn name(self) -> &'static str {
+    pub(crate) fn name(&self) -> &str {
+        match self {
+            Self::Extension(name) => name,
+            standard => standard.trace_name(),
+        }
+    }
+
+    pub(super) fn trace_name(&self) -> &'static str {
         match self {
             Self::Get => "GET",
             Self::Head => "HEAD",
@@ -76,6 +84,28 @@ impl ScriptMethod {
             Self::Patch => "PATCH",
             Self::Delete => "DELETE",
             Self::Options => "OPTIONS",
+            // Trace rows are fixed-size and do not retain author method text.
+            Self::Extension(_) => "EXTENSION",
+        }
+    }
+
+    pub(crate) fn from_fetch(name: String) -> Self {
+        match name.as_str() {
+            "GET" => Self::Get,
+            "HEAD" => Self::Head,
+            "POST" => Self::Post,
+            "PUT" => Self::Put,
+            "PATCH" => Self::Patch,
+            "DELETE" => Self::Delete,
+            "OPTIONS" => Self::Options,
+            _ => Self::Extension(name),
+        }
+    }
+
+    pub(crate) fn retained_bytes(&self) -> usize {
+        match self {
+            Self::Extension(name) => name.capacity(),
+            _ => 0,
         }
     }
     pub(crate) fn parse(name: &str) -> Result<Self, (&'static str, &'static str)> {
@@ -126,13 +156,17 @@ impl ScriptRequest {
             .map_err(|_| "Could not reserve script request body.")?;
         body.extend_from_slice(&self.body);
         Ok(Self {
-            method: self.method,
+            method: match &self.method {
+                ScriptMethod::Extension(name) => ScriptMethod::Extension(copy_text(name)?),
+                standard => standard.clone(),
+            },
             headers,
             body,
         })
     }
     pub(crate) fn payload_bytes(&self) -> usize {
-        self.body.capacity()
+        self.method.retained_bytes()
+            + self.body.capacity()
             + self.headers.capacity() * std::mem::size_of::<(String, String)>()
             + self
                 .headers
@@ -141,6 +175,11 @@ impl ScriptRequest {
                 .sum::<usize>()
     }
     pub(super) fn wire_headers(&self) -> Result<String, String> {
+        if let ScriptMethod::Extension(name) = &self.method {
+            if name.len() > MAX_LINE_BYTES || !token(name) || forbidden_fetch_method(name) {
+                return Err("Script HTTP extension method is invalid or exceeds the line allowance.".into());
+            }
+        }
         if matches!(self.method, ScriptMethod::Get | ScriptMethod::Head) && !self.body.is_empty() {
             return Err("GET/HEAD script requests cannot carry a body.".into());
         }
@@ -428,7 +467,7 @@ impl<'a> Pool<'a> {
             (cache, PreflightKey { origin: serialized_origin, target, credentialed: !wildcard })
         });
         if cached.is_some_and(|(cache, key)| {
-            cache.permits(key, actual.method, &unsafe_names, force, Instant::now())
+            cache.permits(key, &actual.method, &unsafe_names, force, Instant::now())
         }) {
             return Ok(());
         }
@@ -468,7 +507,7 @@ impl<'a> Pool<'a> {
         }
         let methods = cors_grant_tokens(&message.headers, "Access-Control-Allow-Methods")?;
         let headers = cors_grant_tokens(&message.headers, "Access-Control-Allow-Headers")?;
-        if !actual.method.cors_safelisted() && !method_granted(actual.method, &methods, wildcard) {
+        if !actual.method.cors_safelisted() && !method_granted(&actual.method, &methods, wildcard) {
             return Err("CORS preflight did not grant the request method.".into());
         }
         if !unsafe_names.iter().all(|name| header_granted(name, &headers, wildcard)) {
