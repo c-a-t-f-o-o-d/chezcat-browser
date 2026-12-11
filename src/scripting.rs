@@ -4460,7 +4460,10 @@ impl Host for Bridge<'_> {
         self.state.log(&format!("console.{method}: {message}"));
         Ok(Value::Undefined)
     }
-    fn prepare_request_call(&mut self,object:u32,method:&str,args:&[Value],binary:Option<Vec<u8>>)->Result<crate::javascript::xhr_interface::Call,crate::javascript::xhr_interface::Error>{self.xhr_call(object,method,args,binary)}
+    fn request_needs_body(&mut self, object: u32) -> Result<bool, crate::javascript::xhr_interface::Error> {
+        self.xhr_needs_body(object)
+    }
+    fn prepare_request_call(&mut self,object:u32,method:&str,args:&[Value],body:Option<crate::javascript::xhr_interface::SendBody>)->Result<crate::javascript::xhr_interface::Call,crate::javascript::xhr_interface::Error>{self.xhr_call(object,method,args,body)}
     fn request_response_data(&self,object:u32)->Option<crate::javascript::xhr_interface::ResponseData<'_>>{self.xhr_response_data(object)}
     fn cache_request_response(&mut self,object:u32,value:Option<Value>)->Result<(),String>{self.xhr_cache_response(object,value)}
     fn begin_request_notification(&mut self,notification:crate::javascript::xhr_interface::Notification)->Result<Option<usize>,String>{self.xhr_notification(notification)}

@@ -31,6 +31,12 @@ pub struct Notification {
     pub event: &'static str,
     pub progress: Option<Progress>,
 }
+pub struct SendBody {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) content_type: Option<std::borrow::Cow<'static, str>>,
+    pub(crate) force_utf8: bool,
+}
+
 pub struct Call {
     pub value: Value,
     pub notifications: [Option<Notification>; 5],
@@ -361,37 +367,13 @@ impl Runtime {
             converted.push(self.copy_value(value)?);
         }
         let operation = operation(method).unwrap_or("");
-        let mut binary = None;
+        let mut native_body = None;
         if operation == "send" {
             if let Some(value) = converted.first().cloned() {
                 if let Value::Object(id) = value {
-                    if matches!(
-                        self.object(id)?.binary,
-                        Some(
-                            super::binary_data::Data::Buffer(_)
-                                | super::binary_data::Data::Typed(_)
-                                | super::binary_data::Data::View(_)
-                        )
-                    ) {
-                        let range = self.binary_source_range(&value)?;
-                        let (_, _, length) = range;
-                        self.work(length)?;
-                        let mut bytes = Vec::new();
-                        bytes
-                            .try_reserve_exact(length)
-                            .map_err(|_| Fault::new("Could not reserve request body snapshot."))?;
-                        bytes.extend_from_slice(self.binary_source_bytes(range)?);
-                        binary = Some(bytes);
-                    }
+                    native_body = self.native_body_input(id)?;
                 }
-                // Preserve the native value for the request adapter's existing
-                // unsupported-body check and its GET/HEAD body handling.
-                let form_data = if let Value::Object(id) = value {
-                    self.object(id)?.form_data.as_deref().is_some_and(super::form_data_api::Data::is_entry_list)
-                } else {
-                    false
-                };
-                if binary.is_none() && !form_data && !matches!(value, Value::Null | Value::Undefined) {
+                if native_body.is_none() && !matches!(value, Value::Null | Value::Undefined) {
                     if let Value::Host(handle) = value {
                         if host.tree_walker_node_type(handle) == Some(9) {
                             let error = Error::Exception(
@@ -431,7 +413,22 @@ impl Runtime {
                 .unwrap_or_else(|| self.browser_global.map(|(window, _)| window)),
         );
         self.validate_native_access(object, host)?;
-        let call = match host.prepare_request_call(object, method, args, binary) {
+        let body = if let Some(input) = native_body {
+            let needs_body = match host.request_needs_body(object) {
+                Ok(needs_body) => needs_body,
+                Err(error) => return Err(self.request_fault(error)?),
+            };
+            if needs_body {
+                let force_utf8 = matches!(input, super::fetch_body::Input::Params(_));
+                let (bytes, content_type) = self.snapshot_body_input(input, host)?;
+                Some(SendBody { bytes, content_type, force_utf8 })
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let call = match host.prepare_request_call(object, method, args, body) {
             Ok(call) => call,
             Err(error) => return Err(self.request_fault(error)?),
         };

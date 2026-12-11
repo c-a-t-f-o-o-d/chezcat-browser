@@ -1,6 +1,6 @@
 //! Genuine XMLHttpRequest state and original document-owned request snapshots.
 use super::*;
-use crate::javascript::xhr_interface::{Call, Error, Notification, Progress, ResponseData, ResponseKind};
+use crate::javascript::xhr_interface::{Call, Error, Notification, Progress, ResponseData, ResponseKind, SendBody};
 use crate::script_request_core as core;
 use crate::script_storage::Lease;
 use std::collections::VecDeque;
@@ -635,12 +635,35 @@ impl Bridge<'_> {
             }
         }
     }
+    pub(super) fn xhr_needs_body(&self, object: u32) -> Result<bool, Error> {
+        let (id, upload) = self
+            .xhr_index(object)
+            .ok_or_else(|| exception("TypeError", "XMLHttpRequest requires a genuine receiver."))?;
+        if upload {
+            return Err(exception("TypeError", "Upload targets have no request operations."));
+        }
+        Self::send_accepts_body(&self.state.xhr.records[id])
+    }
+
+    fn send_accepts_body(record: &Record) -> Result<bool, Error> {
+        if record.ready != 1 || record.sent {
+            return Err(exception("InvalidStateError", "send requires an opened, unsent request."));
+        }
+        if record.owner != WINDOW {
+            return Err(exception("NotSupportedError", "Child-window XHR dispatch is not implemented."));
+        }
+        Ok(!matches!(
+            record.outgoing.method,
+            crate::http::ScriptMethod::Get | crate::http::ScriptMethod::Head
+        ))
+    }
+
     pub(super) fn xhr_call(
         &mut self,
         object: u32,
         method: &str,
         args: &[Value],
-        binary: Option<Vec<u8>>,
+        body: Option<SendBody>,
     ) -> Result<Call, Error> {
         let (id, upload) = self
             .xhr_index(object)
@@ -827,18 +850,7 @@ impl Bridge<'_> {
             }
             "send" => {
                 let record = &self.state.xhr.records[id];
-                if record.ready != 1 || record.sent {
-                    return Err(exception(
-                        "InvalidStateError",
-                        "send requires an opened, unsent request.",
-                    ));
-                }
-                if record.owner != WINDOW {
-                    return Err(exception(
-                        "NotSupportedError",
-                        "Child-window XHR dispatch is not implemented.",
-                    ));
-                }
+                let accepts_body = Self::send_accepts_body(record)?;
                 let origin = self
                     .state
                     .location
@@ -848,28 +860,27 @@ impl Bridge<'_> {
                         exception("NotSupportedError", "XHR requires a web document origin.")
                     })?;
                 let mut outgoing = record.outgoing.try_copy()?;
-                let ignored = matches!(
-                    outgoing.method,
-                    crate::http::ScriptMethod::Get | crate::http::ScriptMethod::Head
-                );
-                let has_body = !ignored
-                    && (binary.is_some()
-                        || args
-                            .first()
-                            .is_some_and(|value| !matches!(value, Value::Null | Value::Undefined)));
-                let text_body = binary.is_none() && has_body;
-                if !ignored {
-                    outgoing.body = match binary {
-                        Some(bytes) => bytes,
+                let has_body = accepts_body
+                    && (body.is_some()
+                        || args.first().is_some_and(|value| {
+                            !matches!(value, Value::Null | Value::Undefined)
+                        }));
+                let mut force_utf8 = false;
+                if has_body {
+                    let (bytes, content_type, rewrite_charset) = match body {
+                        Some(SendBody {
+                            bytes,
+                            content_type,
+                            force_utf8,
+                        }) => (bytes, content_type, force_utf8),
                         None => match args.first() {
                             Some(Value::String(text)) => {
-                                let mut body = Vec::new();
-                                body.try_reserve_exact(text.len())
+                                let mut bytes = Vec::new();
+                                bytes.try_reserve_exact(text.len())
                                     .map_err(|_| "Could not reserve request body.".to_string())?;
-                                body.extend_from_slice(text.as_bytes());
-                                body
+                                bytes.extend_from_slice(text.as_bytes());
+                                (bytes, Some(std::borrow::Cow::Borrowed("text/plain;charset=UTF-8")), true)
                             }
-                            None | Some(Value::Null | Value::Undefined) => Vec::new(),
                             _ => {
                                 return Err(exception(
                                     "NotSupportedError",
@@ -878,20 +889,15 @@ impl Bridge<'_> {
                             }
                         },
                     };
-                }
-                if text_body
-                    && !outgoing
-                        .headers
-                        .iter()
-                        .any(|(name, _)| name.eq_ignore_ascii_case("content-type"))
-                {
-                    outgoing
-                        .headers
-                        .try_reserve(1)
-                        .map_err(|_| "Could not reserve body content type.".to_string())?;
-                    outgoing
-                        .headers
-                        .push(("Content-Type".into(), "text/plain;charset=UTF-8".into()));
+                    outgoing.body = bytes;
+                    let has_content_type = outgoing.headers.iter()
+                        .any(|(name, _)| name.eq_ignore_ascii_case("content-type"));
+                    force_utf8 = rewrite_charset && has_content_type;
+                    if let Some(content_type) = content_type.filter(|_| !has_content_type) {
+                        outgoing.headers.try_reserve(1)
+                            .map_err(|_| "Could not reserve body content type.".to_string())?;
+                        outgoing.headers.push(("Content-Type".into(), content_type.into_owned()));
+                    }
                 }
                 let policy = self.state.dynamic.policy.clone();
                 let target = record
@@ -909,7 +915,7 @@ impl Bridge<'_> {
                 } else {
                     crate::http::ScriptCredentials::SameOrigin
                 };
-                if text_body {
+                if force_utf8 {
                     if let Some((_, value)) = outgoing
                         .headers
                         .iter_mut()
