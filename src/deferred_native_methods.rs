@@ -200,7 +200,7 @@ impl Runtime {
                         let illegal = interface == "BeforeUnloadEvent";
                         let length = match interface {
                             "BeforeUnloadEvent" => 0,
-                            "PromiseRejectionEvent" => 2,
+                            "PromiseRejectionEvent" | "FormDataEvent" => 2,
                             _ => 1,
                         };
                         let allocation=runtime.allocate_host_function_with_length(window,interface,length).map_err(Fault::new)?;

@@ -384,6 +384,8 @@ mod host_objects;
 mod event_interface;
 #[path="submit_event_interface.rs"]
 mod submit_event_interface;
+#[path = "form_data_event_interface.rs"]
+pub(crate) mod form_data_event_interface;
 #[path="xhr_interface.rs"]
 pub(crate) mod xhr_interface;
 #[path = "event_listener.rs"]
@@ -11504,7 +11506,7 @@ impl Runtime {
         // Event payloads pin only values actually published to native records.
         use message_channel_interface::{EVENT as MESSAGE_EVENT, INIT as MESSAGE_INIT, PORTS as MESSAGE_PORTS};
         let history_graph_limit = host.history_graph_write_limit(object, method);
-        if !matches!(method, canvas_readback::METHOD | "PromiseRejectionEvent" | MESSAGE_EVENT | MESSAGE_INIT | MESSAGE_PORTS)
+        if !matches!(method, canvas_readback::METHOD | "PromiseRejectionEvent" | "FormDataEvent" | MESSAGE_EVENT | MESSAGE_INIT | MESSAGE_PORTS)
             && !(history_graph_limit.is_some() && matches!(args.first(), Some(Value::Object(_))))
         {
             for value in args { self.pin_exported_value(value); }
@@ -11786,7 +11788,15 @@ impl Runtime {
             if method==DOCUMENT_IMPORT_NODE&&kind=="NotSupportedError" || method==range_interface::STATIC&&kind!="TypeError" {return Err(Fault::thrown(self.native_dom_exception(kind,&message)?));}
             return Err(Fault::exception(kind,message));
         }
-        if method != "PromiseRejectionEvent" {
+        if method == "FormDataEvent" {
+            let form_data = fields.iter().flatten().find(|(name, _)| *name == "formData")
+                .map(|(_, value)| value)
+                .ok_or_else(|| Fault::exception("TypeError", "FormDataEventInit.formData is required."))?;
+            self.form_data_id(form_data, false).map_err(|_| {
+                Fault::exception("TypeError", "FormDataEventInit.formData requires a genuine FormData.")
+            })?;
+        }
+        if !matches!(method, "PromiseRejectionEvent" | "FormDataEvent") {
             if let Some(fields) = &fields { for (_, value) in fields { self.pin_exported_value(value); } }
         }
         if method==range_interface::SURROUND_CONTENTS{return self.surround_native_range(object,args,host);}
@@ -11819,9 +11829,9 @@ impl Runtime {
             self.finish_new_event_result(object,method,value,host)?;
             // The call inhibits transient collection during dictionary access.
             // Only a successfully retained event exports these payload values.
-            if method == "PromiseRejectionEvent" {
+            if matches!(method, "PromiseRejectionEvent" | "FormDataEvent") {
                 for (name, field) in fields.iter().flatten() {
-                    if matches!(*name, "promise" | "reason") {
+                    if matches!(*name, "promise" | "reason" | "formData") {
                         self.pin_exported_value(field);
                     }
                 }

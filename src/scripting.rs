@@ -1479,6 +1479,7 @@ impl Page {
         runtime.define_keyboard_event_interface(WINDOW).expect("fixed KeyboardEvent interface");
         runtime.define_focus_event_interface(WINDOW).expect("fixed FocusEvent interface");
         runtime.define_submit_event_interface(WINDOW).expect("fixed SubmitEvent interface");
+        runtime.define_form_data_event_interface(WINDOW).expect("fixed FormDataEvent interface");
         runtime.define_progress_event_interface(WINDOW).expect("fixed ProgressEvent interface");
         runtime.define_page_transition_event_interface(WINDOW).expect("fixed PageTransitionEvent interface");
         runtime.define_beforeunload_event_interface(WINDOW).expect("fixed BeforeUnloadEvent interface");
@@ -4797,6 +4798,7 @@ impl Host for Bridge<'_> {
                 else if self.keyboard_receiver(object) {"KeyboardEvent"}
                 else if self.focus_receiver(object) {"FocusEvent"}
                 else if self.submit_event_receiver(object) {"SubmitEvent"}
+                else if self.form_data_event_receiver(object) {"FormDataEvent"}
                 else if self.error_event_receiver(object) {"ErrorEvent"}
                 else if self.promise_rejection_event_receiver(object) {"PromiseRejectionEvent"}
                 else if self.animation_receiver(object) {"AnimationEvent"}
@@ -5709,7 +5711,7 @@ impl Host for Bridge<'_> {
         if method==crate::javascript::range_interface::CONTEXTUAL_FRAGMENT {return index==0;}
         if processing_instruction_interface::operation(method).is_some(){return processing_instruction_interface::conversions(method).iter().any(|(i,string)|*i==index&&*string);}
         if index==0&&(self.listener_receiver(object)&&matches!(method,"addEventListener"|"removeEventListener")
-            ||self.event_target_interface(object)&&matches!(method,"Event"|"CustomEvent"|"UIEvent"|"MouseEvent"|"WheelEvent"|"KeyboardEvent"|"FocusEvent"|"SubmitEvent"|"ProgressEvent"|"PageTransitionEvent"|"PopStateEvent"|"HashChangeEvent"|"ToggleEvent"|"AnimationEvent"|"ErrorEvent"|"PromiseRejectionEvent")
+            ||self.event_target_interface(object)&&matches!(method,"Event"|"CustomEvent"|"UIEvent"|"MouseEvent"|"WheelEvent"|"KeyboardEvent"|"FocusEvent"|"SubmitEvent"|"FormDataEvent"|"ProgressEvent"|"PageTransitionEvent"|"PopStateEvent"|"HashChangeEvent"|"ToggleEvent"|"AnimationEvent"|"ErrorEvent"|"PromiseRejectionEvent")
             ||self.event_receiver(object)&&matches!(method,"initEvent"|"initCustomEvent"|"initUIEvent"|"initMouseEvent")){return true;}
         if index==0&&(crate::javascript::control_custom_validity_interface(method).is_some()||matches!(method,script_output_validity_state::SET|script_output_validity_state::FIELD_SET)){return true;}
         if index==0&&method==crate::javascript::DOCUMENT_GET_ELEMENTS_NAME{return true;}
@@ -5954,7 +5956,7 @@ impl Host for Bridge<'_> {
         if script_element_selectors::operation(method).is_some() && self.selector_operation_receiver(object,method) {
             return if self.is_frame_handle(object) {&[]} else {&[(0,true)]};
         }
-        if matches!(method,"Event"|"UIEvent"|"MouseEvent"|"WheelEvent"|"KeyboardEvent"|"FocusEvent"|"SubmitEvent"|"ProgressEvent"|"PageTransitionEvent"|"PopStateEvent"|"HashChangeEvent"|"ToggleEvent"|"AnimationEvent"|"ErrorEvent"|"PromiseRejectionEvent"|"CustomEvent")&&self.event_target_interface(object) {return &[(0,true)];}
+        if matches!(method,"Event"|"UIEvent"|"MouseEvent"|"WheelEvent"|"KeyboardEvent"|"FocusEvent"|"SubmitEvent"|"FormDataEvent"|"ProgressEvent"|"PageTransitionEvent"|"PopStateEvent"|"HashChangeEvent"|"ToggleEvent"|"AnimationEvent"|"ErrorEvent"|"PromiseRejectionEvent"|"CustomEvent")&&self.event_target_interface(object) {return &[(0,true)];}
         if method=="getModifierState"&&self.mouse_receiver(object) || method=="\0KeyboardEvent.getModifierState"&&self.keyboard_receiver(object) {return &[(0,true)];}
         if object==WINDOW && method=="cancelAnimationFrame" {return &[(0,false)];}
         if object == HISTORY && method == "go" { return &[(0, false)]; }
@@ -6297,6 +6299,7 @@ impl Host for Bridge<'_> {
         if self.event_target_interface(object)&&method.starts_with("\0KeyboardEvent.") {return Some(object);}
         if self.event_target_interface(object)&&method.starts_with("\0FocusEvent.") {return Some(object);}
         if self.event_target_interface(object)&&method.starts_with("\0SubmitEvent.") {return Some(object);}
+        if self.event_target_interface(object) && method == crate::javascript::form_data_event_interface::GET_FORM_DATA {return Some(object);}
         if self.event_target_interface(object)&&method.starts_with("\0WheelEvent.") {return Some(object);}
         if self.event_target_interface(object)&&method.starts_with("\0ErrorEvent.") {return Some(object);}
         if self.event_target_interface(object)&&method.starts_with("\0PromiseRejectionEvent.") {return Some(object);}
@@ -6312,7 +6315,7 @@ impl Host for Bridge<'_> {
     }
 
     fn unpublished_base_event_owner(&self,object:u32,method:&str,result:u32)->Option<u32> {
-        if !(object==DOCUMENT&&method=="createEvent"||self.event_target_interface(object)&&matches!(method,"Event"|"UIEvent"|"MouseEvent"|"WheelEvent"|"KeyboardEvent"|"FocusEvent"|"SubmitEvent"|"ProgressEvent"|"PageTransitionEvent"|"PopStateEvent"|"HashChangeEvent"|"ToggleEvent"|"AnimationEvent"|"ErrorEvent"|"PromiseRejectionEvent"|"CustomEvent"|"MessageEvent")) {
+        if !(object==DOCUMENT&&method=="createEvent"||self.event_target_interface(object)&&matches!(method,"Event"|"UIEvent"|"MouseEvent"|"WheelEvent"|"KeyboardEvent"|"FocusEvent"|"SubmitEvent"|"FormDataEvent"|"ProgressEvent"|"PageTransitionEvent"|"PopStateEvent"|"HashChangeEvent"|"ToggleEvent"|"AnimationEvent"|"ErrorEvent"|"PromiseRejectionEvent"|"CustomEvent"|"MessageEvent")) {
             return None;
         }
         if self.state.created_events.last().is_none_or(|event|event.handle!=result) {return None;}
@@ -6453,7 +6456,7 @@ impl Host for Bridge<'_> {
             return match method { "setProperty" => 2, "getPropertyValue" | "removeProperty" => 1, _ => 0 };
         }
         if script_element_selectors::operation(method).is_some() && self.selector_operation_receiver(object,method) {return 1;}
-        if method=="PromiseRejectionEvent"&&self.event_target_interface(object) {return 2;}
+        if matches!(method,"PromiseRejectionEvent"|"FormDataEvent")&&self.event_target_interface(object) {return 2;}
         if matches!(method,"Event"|"UIEvent"|"MouseEvent"|"WheelEvent"|"KeyboardEvent"|"FocusEvent"|"SubmitEvent"|"ProgressEvent"|"PageTransitionEvent"|"PopStateEvent"|"HashChangeEvent"|"ToggleEvent"|"AnimationEvent"|"ErrorEvent"|"CustomEvent")&&self.event_target_interface(object) {return 1;}
         if method=="getModifierState"&&self.mouse_receiver(object) || method=="\0KeyboardEvent.getModifierState"&&self.keyboard_receiver(object) {return 1;}
         if object==WINDOW && matches!(method,"requestAnimationFrame"|"cancelAnimationFrame") {return 1;}
@@ -6843,7 +6846,7 @@ impl Host for Bridge<'_> {
         if matches!(method,"load"|"pause")&&self.media_interface_receiver(object)&&!self.media_element_receiver(object) {
             return Err(("NotSupportedError","This media element has no implemented player binding.".into()));
         }
-        if matches!(method,"Event"|"UIEvent"|"MouseEvent"|"WheelEvent"|"KeyboardEvent"|"FocusEvent"|"SubmitEvent"|"ProgressEvent"|"PageTransitionEvent"|"PopStateEvent"|"HashChangeEvent"|"ToggleEvent"|"AnimationEvent"|"ErrorEvent"|"PromiseRejectionEvent"|"CustomEvent")&&self.event_target_interface(object) {
+        if matches!(method,"Event"|"UIEvent"|"MouseEvent"|"WheelEvent"|"KeyboardEvent"|"FocusEvent"|"SubmitEvent"|"FormDataEvent"|"ProgressEvent"|"PageTransitionEvent"|"PopStateEvent"|"HashChangeEvent"|"ToggleEvent"|"AnimationEvent"|"ErrorEvent"|"PromiseRejectionEvent"|"CustomEvent")&&self.event_target_interface(object) {
             if !self.state.enabled||!self.doc.scripting_enabled {return Err(("InvalidStateError","Event construction is disabled.".into()));}
             if args.get(1).is_some_and(|value|!matches!(value,Value::Undefined|Value::Null|Value::Object(_)|Value::Function(_)|Value::Host(_))) {
                 return Err(("TypeError",format!("{method}Init requires an object, null or undefined.")));
@@ -6879,6 +6882,9 @@ impl Host for Bridge<'_> {
         if method.starts_with("\0ProgressEvent.")&&!self.progress_receiver(object) {return Err(("TypeError","ProgressEvent operation requires a genuine ProgressEvent.".into()));}
         if method.starts_with("\0FocusEvent.")&&!self.focus_receiver(object) {return Err(("TypeError","FocusEvent operation requires a genuine FocusEvent.".into()));}
         if method.starts_with("\0SubmitEvent.")&&!self.submit_event_receiver(object) {return Err(("TypeError","SubmitEvent operation requires a genuine SubmitEvent.".into()));}
+        if method == crate::javascript::form_data_event_interface::GET_FORM_DATA && !self.form_data_event_receiver(object) {
+            return Err(("TypeError", "FormDataEvent getter requires a genuine receiver.".into()));
+        }
         if method.starts_with("\0KeyboardEvent.")&&!self.keyboard_receiver(object) {
             return Err(("TypeError","KeyboardEvent operation requires a genuine KeyboardEvent.".into()));
         }
@@ -7589,6 +7595,7 @@ impl Host for Bridge<'_> {
         if self.event_target_interface(object)&&method.starts_with("\0KeyboardEvent.") {return self.keyboard_receiver(receiver);}
         if self.event_target_interface(object)&&method.starts_with("\0FocusEvent.") {return self.focus_receiver(receiver);}
         if self.event_target_interface(object)&&method.starts_with("\0SubmitEvent.") {return self.submit_event_receiver(receiver);}
+        if self.event_target_interface(object) && method == crate::javascript::form_data_event_interface::GET_FORM_DATA {return self.form_data_event_receiver(receiver);}
         if self.event_target_interface(object)&&method.starts_with("\0WheelEvent.") {return self.wheel_receiver(receiver);}
         if self.event_target_interface(object)&&method.starts_with("\0ErrorEvent.") {return self.error_event_receiver(receiver);}
         if self.event_target_interface(object)&&method.starts_with("\0PromiseRejectionEvent.") {return self.promise_rejection_event_receiver(receiver);}
@@ -8030,6 +8037,9 @@ impl Host for Bridge<'_> {
         if method=="UIEvent"&&self.event_target_interface(object) {return Some((1,&["bubbles","cancelable","composed","detail","view"]));}
         if method=="FocusEvent"&&self.event_target_interface(object) {return Some((1,&["bubbles","cancelable","composed","detail","view","relatedTarget"]));}
         if method=="SubmitEvent"&&self.event_target_interface(object) {return Some((1,&["bubbles","cancelable","composed","submitter"]));}
+        if method == "FormDataEvent" && self.event_target_interface(object) {
+            return Some((1, &["bubbles", "cancelable", "composed", "formData"]));
+        }
         if method=="ErrorEvent"&&self.event_target_interface(object) {return Some((1,&["bubbles","cancelable","composed","colno","error","filename","lineno","message"]));}
         if method == "PromiseRejectionEvent" && self.event_target_interface(object) {
             return Some((1, &["bubbles", "cancelable", "composed", "promise", "reason"]));
@@ -8150,6 +8160,9 @@ impl Host for Bridge<'_> {
         if method=="KeyboardEvent"&&self.event_target_interface(object) {return self.construct_keyboard_event(object,args,fields);}
         if method=="FocusEvent"&&self.event_target_interface(object) {return self.construct_focus_event(object,args,fields);}
         if method=="SubmitEvent"&&self.event_target_interface(object) {return self.construct_submit_event(object,args,fields);}
+        if method == "FormDataEvent" && self.event_target_interface(object) {
+            return self.construct_form_data_event(object, args, fields);
+        }
         if method=="ErrorEvent"&&self.event_target_interface(object) {return self.construct_error_event(object,args,fields);}
         if method == "PromiseRejectionEvent" && self.event_target_interface(object) {
             return self.construct_promise_rejection_event(object, args, fields);
@@ -8761,6 +8774,9 @@ impl Host for Bridge<'_> {
         if script_named_map::element(object).is_some() { return self.named_map_get(object, property); }
         if script_class_list::element(object).is_some() { return self.class_list_get(object,property); }
         if property=="submitter"&&self.submit_event_receiver(object){return self.submit_event_value(object);}
+        if property == "formData" && self.form_data_event_receiver(object) {
+            return self.form_data_event_value(object);
+        }
         if let Some(result) = self.created_event_get(object, property) { return result; }
         if script_attr::index(object).is_some() { return self.attr_get(object, property); }
         if self.frame_context(object).is_some() && self.message_handler_event(object, property).is_some() {
@@ -10041,6 +10057,9 @@ impl Host for Bridge<'_> {
         if let Some(property)=method.strip_prefix("\0KeyboardEvent.get.") {return self.get(object,property);}
         if let Some(property)=method.strip_prefix("\0FocusEvent.get.") {return self.get(object,property);}
         if method=="\0SubmitEvent.get.submitter" {return self.submit_event_value(object);}
+        if method == crate::javascript::form_data_event_interface::GET_FORM_DATA {
+            return self.form_data_event_value(object);
+        }
         if let Some(property)=method.strip_prefix("\0WheelEvent.get.") {return self.get(object,property);}
         if let Some(property)=method.strip_prefix("\0ErrorEvent.get.") {return self.get(object,property);}
         if let Some(property)=method.strip_prefix("\0PromiseRejectionEvent.get.") {return self.get(object,property);}
@@ -14145,6 +14164,10 @@ mod form_reset_output_tests;
 #[cfg(test)]
 #[path="script_submit_event_tests.rs"]
 mod submit_event_tests;
+
+#[cfg(test)]
+#[path = "script_form_data_event_tests.rs"]
+mod form_data_event_tests;
 
 #[cfg(test)]
 #[path="script_invalid_event_tests.rs"]

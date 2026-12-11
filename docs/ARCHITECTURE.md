@@ -152,6 +152,10 @@ time. The name is script data and grants no access to host files. Slicing a
 File produces a Blob without file metadata.
 Script-created FormData retains ordered duplicate names, text values, and
 native File entries. Blob entries create an in-memory File when needed.
+Window FormDataEvent construction requires a genuine FormData payload and
+exposes the same object through the read-only formData attribute. Construction
+does not dispatch the event. Native form entry collection and trusted formdata
+dispatch remain separate work.
 Request and Response body reads produce native FormData from URL-encoded and
 multipart form data using the same document-owned read lifecycle as Blob.
 Multipart receiving reads the guarded native Content-Type and applies

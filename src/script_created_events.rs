@@ -482,6 +482,7 @@ enum UiRecord {
     Keyboard(UiData,KeyboardData),
     Focus(UiData,Option<u32>),
     Submit(Option<u32>),
+    FormData(usize),
     Progress(crate::javascript::xhr_interface::Progress),
     PageTransition(bool),
     BeforeUnload(Value),
@@ -770,6 +771,31 @@ impl Bridge<'_> {
     pub(super) fn submit_event_receiver(&self,object:u32)->bool{
         self.created_event_index(object).is_some_and(|id|matches!(self.state.created_events[id].data,UiRecord::Submit(_)))
             ||self.state.event.as_ref().is_some_and(|e|e.handle==object&&e.submitter.is_some())
+    }
+    pub(super) fn construct_form_data_event(
+        &mut self, owner: u32, args: &[Value], fields: Option<&[(&str, Value)]>,
+    ) -> Result<Value, String> {
+        let Some(&Value::Object(form_data)) = event_dictionary_member(fields, "formData") else {
+            return Err("FormDataEvent requires a genuine FormData payload.".into());
+        };
+        let Value::Host(handle) = self.construct_base_event(owner, args, fields)? else { unreachable!() };
+        let index = self.created_event_index(handle).unwrap();
+        self.state.created_events[index].data = UiRecord::FormData(form_data);
+        Ok(Value::Host(handle))
+    }
+
+    pub(super) fn form_data_event_receiver(&self, handle: u32) -> bool {
+        self.created_event_index(handle)
+            .is_some_and(|index| matches!(self.state.created_events[index].data, UiRecord::FormData(_)))
+    }
+
+    pub(super) fn form_data_event_value(&mut self, handle: u32) -> Result<Value, String> {
+        self.state.work(self.state.event_lookup_work(8))?;
+        let index = self.created_event_index(handle).ok_or("FormDataEvent is unavailable.")?;
+        let UiRecord::FormData(form_data) = self.state.created_events[index].data else {
+            return Err("FormDataEvent requires a genuine receiver.".into());
+        };
+        Ok(Value::Object(form_data))
     }
     pub(super) fn submit_event_value(&mut self,object:u32)->Result<Value,String>{
         self.state.work(self.state.event_lookup_work(8))?;
