@@ -200,8 +200,11 @@ snapshots through the shared graph used by inter-window messages, message ports
 and session history. It preserves File metadata and graph identity and uses
 native prototypes in the receiving realm. BYOB and host-file producers remain
 separate.
-Window FileReader reads an in-memory Blob or File as an ArrayBuffer through
-the document's file-reading queue. Each reader owns its state, pending read
+Window FileReader reads an in-memory Blob or File as an ArrayBuffer, binary
+string, decoded text, or Base64 data URL through the document's file-reading
+queue. Text honors a BOM, then a recognized supplied encoding or MIME charset,
+and defaults to UTF-8. Data URLs serialize valid Blob MIME metadata and escape
+parameter values. Each reader owns its state, pending read
 and result. Trusted progress events use normal EventTarget dispatch. Abort
 and document retirement discard that reader's pending work and release its
 staged bytes. Reentrant reads advance the reader's identity so obsolete

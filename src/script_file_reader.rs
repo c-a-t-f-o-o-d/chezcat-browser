@@ -18,6 +18,10 @@ impl Readers {
     pub(super) fn len(&self) -> usize {
         self.owners.len()
     }
+
+    pub(super) fn handles(&self) -> impl Iterator<Item = u32> + '_ {
+        (0..self.owners.len()).map(|index| BASE + index as u32)
+    }
 }
 
 impl Bridge<'_> {

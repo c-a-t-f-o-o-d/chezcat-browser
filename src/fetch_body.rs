@@ -9,9 +9,6 @@ use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::rc::Rc;
 
-#[path = "script_xhr_mime.rs"]
-mod mime;
-
 pub(super) type Backing = Rc<Vec<u8>>;
 pub(super) type ContentType = Cow<'static, str>;
 pub(super) const BODY_COPY_BATCH_BYTES: usize = 4096;

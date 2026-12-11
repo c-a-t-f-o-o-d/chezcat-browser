@@ -50,12 +50,17 @@ impl Runtime {
             }
             bytes.push(character as u8);
         }
-        let length = bytes.len().div_ceil(3) * 4;
+        let length = base64_length(bytes.len())?;
         if length > self.limits.capacity.string_bytes {
             return Err(Fault::new(format!("String limit reached ({} KiB).", self.limits.capacity.string_bytes / 1024)));
         }
         self.work(length)?;
         let mut output = String::with_capacity(length);
+        self.append_base64(&bytes, &mut output)?;
+        Ok(output)
+    }
+
+    pub(super) fn append_base64(&mut self, bytes: &[u8], output: &mut String) -> Result<(), Fault> {
         for chunk in bytes.chunks(3) {
             self.step()?;
             let bits = (usize::from(chunk[0]) << 16)
@@ -74,7 +79,7 @@ impl Runtime {
                 '='
             });
         }
-        Ok(output)
+        Ok(())
     }
 
     fn base64_decode(&mut self, text: &str) -> Result<String, Fault> {
@@ -122,6 +127,10 @@ impl Runtime {
         // Forgiving decode discards the unused low bits, even if nonzero.
         Ok(output)
     }
+}
+
+pub(super) fn base64_length(bytes: usize) -> Result<usize, Fault> {
+    bytes.div_ceil(3).checked_mul(4).ok_or_else(|| Fault::new("Base64 output size overflow."))
 }
 
 #[cfg(test)]
