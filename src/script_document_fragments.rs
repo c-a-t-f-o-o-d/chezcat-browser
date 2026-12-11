@@ -83,9 +83,11 @@ impl Bridge<'_> {
         self.state.work(self.doc.nodes.len())?;
         self.state.copies(self.doc.nodes.len().checked_mul(8*std::mem::size_of::<usize>()).ok_or("Fragment staging copy overflow.")?)?;
         seen.try_reserve(self.doc.nodes.len()).map_err(|_|"Fragment topology reservation failed.")?;
+        let mut referrer_policy = None;
         for &root in &roots {
             if root>=self.doc.nodes.len() || fragment&&self.state.tree.parents[root]!=Some(donor) {return Err("Fragment donor child identity mismatch.".into());}
-            let(nodes,depth)=self.mutation_subtree_with_styles(root)?;
+            let (nodes, depth, policy) = self.mutation_subtree_with_styles(root)?;
+            referrer_policy = policy.or(referrer_policy);
             maximum_depth=maximum_depth.max(depth);
             incoming.try_reserve(nodes.len()).map_err(|_|"Fragment descendant reservation failed.")?;
             for node in nodes {
@@ -176,6 +178,9 @@ impl Bridge<'_> {
         form_plan.commit(self.forms);self.commit_image_connections(images);self.commit_inline_sheet_batch(sheets);
         self.commit_details_insertions(details);
         self.state.dom_committed();self.state.dirty=true;
+        if connected {
+            self.doc.meta_referrer_policy = referrer_policy.or(self.doc.meta_referrer_policy);
+        }
         if connected {self.state.layout_changed();}
         if connected && !scripts_staged {
             self.queue_inserted_dynamic_scripts(&incoming, parent)?;

@@ -760,6 +760,90 @@ fn window_fetch_referrer_inherits_committed_suppression_for_local_reads() {
 }
 
 #[test]
+fn window_fetch_referrer_tracks_connected_meta_writes_and_removal() {
+    let (mut page, mut doc, mut forms) = fixture("");
+    inspect(&mut page, &mut doc, &mut forms, r#"
+        var refused = 0;
+        function reject(error) { if (error instanceof TypeError) refused++; }
+        var meta = document.createElement('meta');
+        meta.name = 'ReFeRrEr';
+        meta.setAttribute('content', 'NeVeR');
+        fetch('/detached').catch(reject);
+        document.body.appendChild(meta);
+        fetch('/connected');
+        meta.content = 'always';
+        fetch('/relaxed').catch(reject);
+        meta.content = ' no-referrer';
+        fetch('/invalid').catch(reject);
+        meta.getAttributeNode('content').value = 'no-referrer';
+        fetch('/attr-value');
+        meta.removeAttribute('name');
+        fetch('/name-removed');
+    "#);
+    assert_eq!(doc.meta_referrer_policy, Some(crate::http::script_referrer::Policy::NoReferrer));
+    let paths: Vec<_> = std::iter::from_fn(|| page.take_native_request())
+        .map(|request| request.target.path.clone()).collect();
+    assert_eq!(paths, ["/connected", "/attr-value", "/name-removed"]);
+    inspect(&mut page, &mut doc, &mut forms, "if (refused !== 3) throw refused;");
+}
+
+#[test]
+fn window_fetch_referrer_applies_committed_meta_subtrees_in_insertion_order() {
+    let (mut page, mut doc, mut forms) = fixture("");
+    inspect(&mut page, &mut doc, &mut forms, r#"
+        var refused = 0;
+        function reject(error) { if (error instanceof TypeError) refused++; }
+        function policy(content) {
+            var meta = document.createElement('meta');
+            meta.name = 'referrer';
+            meta.content = content;
+            return meta;
+        }
+        var first = policy('never'), last = policy('always'), batch = document.createDocumentFragment();
+        batch.appendChild(first);
+        batch.appendChild(last);
+        fetch('/before-batch').catch(reject);
+        document.body.appendChild(batch);
+        fetch('/after-batch').catch(reject);
+        var watch = new MutationObserver(function () {});
+        watch.observe(document.body, {childList: true});
+        var before = first.previousSibling;
+        document.body.insertBefore(first, first);
+        var records = watch.takeRecords();
+        watch.disconnect();
+        if (records.length !== 2 || records[0].target !== document.body ||
+            records[1].target !== document.body || records[0].removedNodes.length !== 1 ||
+            records[0].removedNodes[0] !== first || records[0].addedNodes.length !== 0 ||
+            records[1].removedNodes.length !== 0 || records[1].addedNodes.length !== 1 ||
+            records[1].addedNodes[0] !== first || records[0].previousSibling !== before ||
+            records[1].previousSibling !== before || records[0].nextSibling !== last ||
+            records[1].nextSibling !== last || first.nextSibling !== last)
+            throw 'self-insertion records';
+        fetch('/self-inserted');
+        last.content = 'always';
+        fetch('/reset').catch(reject);
+        document.body.replaceChild(first, first);
+        fetch('/reinserted');
+        document.body.removeChild(first);
+        fetch('/removed');
+        var bad = policy('always');
+        bad.httpEquiv = 'content-security-policy';
+    "#);
+    let denied = page.console_eval(&mut doc, &mut forms, "document.body.appendChild(bad);");
+    assert_eq!(denied.errors, 1, "{}", page.report());
+    assert!(page.report().contains("metadata requires document processing"));
+    inspect(&mut page, &mut doc, &mut forms, r#"
+        if (bad.isConnected) throw 'pragma moved';
+        fetch('/after-refusal');
+    "#);
+    assert_eq!(doc.meta_referrer_policy, Some(crate::http::script_referrer::Policy::NoReferrer));
+    let paths: Vec<_> = std::iter::from_fn(|| page.take_native_request())
+        .map(|request| request.target.path.clone()).collect();
+    assert_eq!(paths, ["/self-inserted", "/reinserted", "/removed", "/after-refusal"]);
+    inspect(&mut page, &mut doc, &mut forms, "if (refused !== 3) throw refused;");
+}
+
+#[test]
 fn window_fetch_referrer_admits_only_the_supported_owned_source() {
     let (mut page, mut doc, mut forms) = fixture(r#"
         var denied=0;

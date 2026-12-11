@@ -64,7 +64,10 @@ impl Bridge<'_> {
             _ => None,
         };
         let old_parent = self.state.tree.parents[source];
-        if method=="replaceChild"&&reference==Some(source)&&old_parent==Some(parent) {
+        if reference == Some(source) && old_parent == Some(parent)
+            && (method == "replaceChild" || method == "insertBefore"
+                && self.connected_referrer_self_insertion(parent, source)?)
+        {
             let siblings=&self.doc.nodes[parent].children;let length=siblings.len();
             let position=siblings.iter().position(|&node|node==source).ok_or("Self replacement observer child link is unavailable.")?;
             let previous=position.checked_sub(1).and_then(|at|siblings.get(at)).copied().map(node_handle);
