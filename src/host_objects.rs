@@ -1018,6 +1018,11 @@ impl Runtime {
                 | Function::Native(Builtin::Number | Builtin::RegExp | Builtin::Collection(collections::Op::Constructor(_)) | Builtin::Error(_) | Builtin::Promise(super::promises::Op::AggregateError))) => Ok(true),
             Some(Function::Native(Builtin::FetchBodyStream(super::fetch_body_stream::Op::ReaderConstructor(_))))
             | Some(Function::Native(Builtin::StreamStrategy(super::stream_queuing_strategies::Op::Constructor(_)))) => Ok(true),
+            Some(Function::Native(
+                Builtin::Headers(super::headers_api::Op::Constructor)
+                | Builtin::Request(super::request_api::Op::Constructor)
+                | Builtin::Response(super::response_api::Op::Constructor)
+            )) => Ok(true),
             Some(Function::Host {
                 object, constructible:true, illegal_interface_constructor:true, ..
             }) => {

@@ -193,6 +193,12 @@ Response.error uses the same bounded allocation path for its empty headers.
 Blob.stream creates a fresh byte stream for an in-memory Blob or File.
 The native default and BYOB reader constructors acquire the same stream
 lock as getReader for Blob, Request and Response streams.
+Headers, Request, and Response process the constructor arguments before
+selecting the instance prototype. Subclasses and Reflect.construct retain
+native branding, while a primitive new-target prototype falls back to the
+interface prototype in the new target's realm. Fetch metadata and associated
+objects still belong to the constructor's realm.
+
 CountQueuingStrategy and ByteLengthQueuingStrategy preserve their converted
 high-water marks and return size functions from the strategy's realm. Count
 sizing returns one; byte sizing reads the chunk's ordinary byteLength property.

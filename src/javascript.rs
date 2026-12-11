@@ -10543,7 +10543,7 @@ impl Runtime {
                 self.request_construct(args, new_target, host)
             }
             Some(Function::Native(Builtin::Response(response_api::Op::Constructor))) => {
-                self.response_construct(args,host)
+                self.response_construct(args, new_target, host)
             }
             Some(Function::Native(Builtin::FetchBodyStream(fetch_body_stream::Op::ReaderConstructor(byob)))) => {
                 self.construct_stream_reader(*byob, args, new_target, host)
@@ -10558,7 +10558,7 @@ impl Runtime {
                 self.form_data_construct(args, new_target, host)
             }
             Some(Function::Native(Builtin::Headers(headers_api::Op::Constructor))) => {
-                self.headers_construct(args, host)
+                self.headers_construct(args, new_target, host)
             }
             Some(Function::Native(Builtin::Url(url_api::Op::Constructor(kind)))) => {
                 self.url_construct(*kind, args, host)

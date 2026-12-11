@@ -539,14 +539,9 @@ impl Runtime {
         let prototype = self.headers_hold(
             init.storage()?
                 .saturating_add(raw.as_ref().map_or(0, String::capacity)),
-            |runtime| match new_target {
-                Some(target) => {
-                    let value =
-                        runtime.read_property(&Value::Function(target), "prototype", host)?;
-                    Ok(Ordinary::from_value(&value))
-                }
-                None => Ok(None),
-            },
+            |runtime| runtime.deferred_instance_prototype(new_target, "Request", |realm| {
+                realm.request_roots.prototype.map(Ordinary::Object)
+            }, host),
         )?;
         host.native_operation_caller(caller);
         let (base, origin) = host.fetch_request_environment(owner).map_err(Fault::new)?;

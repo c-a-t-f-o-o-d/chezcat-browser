@@ -449,11 +449,21 @@ impl Runtime {
     pub(super) fn headers_construct(
         &mut self,
         args: &[Value],
+        new_target: Option<usize>,
         host: &mut dyn Host,
     ) -> Result<Value, Fault> {
         let input = self.copy_value(args.first().unwrap_or(&Value::Undefined))?;
         let input = self.headers_input(input, host)?;
-        self.headers_from_converted(input, Guard::None)
+        let prototype = self.headers_hold(bytes(&input)?, |runtime| {
+            runtime.deferred_instance_prototype(new_target, "Headers", |realm| {
+                realm.headers_roots.prototype.map(Ordinary::Object)
+            }, host)
+        })?;
+        let result = self.headers_from_converted(input, Guard::None)?;
+        if let (Value::Object(id), Some(prototype)) = (&result, prototype) {
+            self.objects[*id].prototype = Some(prototype);
+        }
+        Ok(result)
     }
     pub(super) fn headers_from_converted(
         &mut self,
