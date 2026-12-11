@@ -6,12 +6,17 @@ use super::function_reachability::Edge;
 #[derive(Default)]
 pub(super) struct Roots {
     prototype: Option<usize>,
+    constructor: Option<usize>,
+    file_prototype: Option<usize>,
 }
 
 impl Roots {
     pub(super) fn reachability_edges(&self, add: &mut impl FnMut(Edge)) {
-        if let Some(id) = self.prototype {
+        for id in [self.prototype, self.file_prototype].into_iter().flatten() {
             add(Edge::Object(id));
+        }
+        if let Some(id) = self.constructor {
+            add(Edge::Function(id));
         }
     }
 }
@@ -22,15 +27,30 @@ pub(super) enum Op {
     Size,
     Type,
     Slice,
+    FileConstructor,
+    Name,
+    LastModified,
 }
 
 impl Op {
-    pub(super) fn arity(self) -> usize { 0 }
+    pub(super) fn arity(self) -> usize {
+        if matches!(self, Self::FileConstructor) { 2 } else { 0 }
+    }
+
+    fn interface(self) -> &'static str {
+        if matches!(self, Self::FileConstructor) { "File" } else { "Blob" }
+    }
 }
 
 pub(super) struct Data {
     bytes: Vec<u8>,
     media_type: String,
+    file: Option<Box<FileMetadata>>,
+}
+
+struct FileMetadata {
+    name: String,
+    last_modified: i64,
 }
 
 impl Data {
@@ -46,6 +66,11 @@ impl Data {
         std::mem::size_of::<Self>()
             .checked_add(self.bytes.capacity())
             .and_then(|size| size.checked_add(self.media_type.capacity()))
+            .and_then(|size| match &self.file {
+                Some(file) => size.checked_add(std::mem::size_of::<FileMetadata>())?
+                    .checked_add(file.name.capacity()),
+                None => Some(size),
+            })
             .ok_or_else(|| Fault::new("Blob retained storage overflow."))
     }
 }
@@ -56,6 +81,23 @@ fn normalize_type(mut media_type: String) -> String {
     }
     media_type.make_ascii_lowercase();
     media_type
+}
+
+// Unannotated Web IDL long long conversion truncates and wraps to signed 64 bits.
+fn file_timestamp(value: f64) -> i64 {
+    if !value.is_finite() {
+        return 0;
+    }
+    const SIGN: f64 = 9_223_372_036_854_775_808.0;
+    const MODULUS: f64 = 2.0 * SIGN;
+    let truncated = value.trunc() % MODULUS;
+    if truncated >= SIGN {
+        (truncated - MODULUS) as i64
+    } else if truncated < -SIGN {
+        (truncated + MODULUS) as i64
+    } else {
+        truncated as i64
+    }
 }
 
 fn relative_offset(value: f64, size: usize) -> usize {
@@ -92,6 +134,8 @@ impl Runtime {
         let prototype = self.new_object(None)?;
         self.blob_roots.prototype = Some(prototype);
         let constructor = self.native_function(Builtin::Blob(Op::Constructor), "Blob")?;
+        let Value::Function(id) = constructor else { unreachable!() };
+        self.blob_roots.constructor = Some(id);
         self.put_binding(self.global_environment, "Blob".into(), Some(constructor), Declaration::Var, false)?;
         self.constructor_prototype("Blob", Value::Object(prototype))?;
         self.define_native_attribute(prototype, "size", Builtin::Blob(Op::Size), None)?;
@@ -102,6 +146,26 @@ impl Runtime {
             prototype,
             self.symbol_to_string_tag.unwrap(),
             Value::String("Blob".into()),
+            Some((false, false, true)),
+        )
+    }
+
+    pub(super) fn initialize_file_api(&mut self) -> Result<(), Fault> {
+        let prototype = self.blob_roots.prototype.unwrap();
+        let constructor = self.blob_roots.constructor.unwrap();
+        let file_prototype = self.new_object(None)?;
+        self.set_prototype(Ordinary::Object(file_prototype), Some(Ordinary::Object(prototype)))?;
+        self.blob_roots.file_prototype = Some(file_prototype);
+        let file = self.native_function(Builtin::Blob(Op::FileConstructor), "File")?;
+        self.set_prototype(Ordinary::from_value(&file).unwrap(), Some(Ordinary::Function(constructor)))?;
+        self.put_binding(self.global_environment, "File".into(), Some(file), Declaration::Var, false)?;
+        self.constructor_prototype("File", Value::Object(file_prototype))?;
+        self.define_native_attribute(file_prototype, "name", Builtin::Blob(Op::Name), None)?;
+        self.define_native_attribute(file_prototype, "lastModified", Builtin::Blob(Op::LastModified), None)?;
+        self.store_symbol_property(
+            file_prototype,
+            self.symbol_to_string_tag.unwrap(),
+            Value::String("File".into()),
             Some((false, false, true)),
         )
     }
@@ -209,14 +273,17 @@ impl Runtime {
         }
     }
 
-    fn blob_options(&mut self, value: Value, host: &mut dyn Host) -> Result<(bool, String), Fault> {
+    fn blob_options(
+        &mut self, value: Value, file: bool, host: &mut dyn Host,
+    ) -> Result<(bool, String, Option<i64>), Fault> {
         if matches!(value, Value::Undefined | Value::Null) {
-            return Ok((false, String::new()));
+            return Ok((false, String::new(), None));
         }
         if !matches!(value, Value::Object(_) | Value::Function(_) | Value::Host(_)) {
             return Err(Fault::exception("TypeError", "Blob options must be a dictionary."));
         }
-        // Web IDL converts dictionary members in lexicographic order.
+        // Web IDL converts inherited members first, then each dictionary's
+        // members in lexicographic order.
         let endings = self.read_property(&value, "endings", host)?;
         let native = if matches!(endings, Value::Undefined) {
             false
@@ -229,7 +296,19 @@ impl Runtime {
         };
         let kind = self.read_property(&value, "type", host)?;
         let kind = if matches!(kind, Value::Undefined) { String::new() } else { self.blob_string(kind, host)? };
-        Ok((native, normalize_type(kind)))
+        let kind = normalize_type(kind);
+        let mut timestamp = None;
+        if file {
+            timestamp = self.headers_hold(kind.capacity(), |runtime| {
+                let value = runtime.read_property(&value, "lastModified", host)?;
+                if matches!(value, Value::Undefined) {
+                    return Ok(None);
+                }
+                let number = runtime.primitive_with_hint(value, false, host)?.script_number()?;
+                Ok(Some(file_timestamp(number)))
+            })?;
+        }
+        Ok((native, kind, timestamp))
     }
 
     fn blob_part_bytes<'a>(&'a self, part: &'a Part) -> Result<&'a [u8], Fault> {
@@ -295,19 +374,32 @@ impl Runtime {
         let storage = media_type.capacity().checked_add(std::mem::size_of::<Data>()).ok_or_else(overflow)?;
         let mut bytes = self.blob_reserve_bytes(input.len(), storage)?;
         bytes.extend_from_slice(input);
-        self.publish_blob(Data { bytes, media_type }, None)
+        self.publish_blob(Data { bytes, media_type, file: None }, None)
     }
 
-    pub(super) fn blob_construct(&mut self, args: &[Value], new_target: Option<usize>, host: &mut dyn Host) -> Result<Value, Fault> {
+    pub(super) fn blob_construct(
+        &mut self, op: Op, args: &[Value], new_target: Option<usize>, host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
         self.check_native_call_stack("Blob constructor")?;
         self.call_depth += 1;
-        let result = self.blob_construct_parts(args, new_target, host);
+        let result = self.blob_construct_parts(op, args, new_target, host);
         self.call_depth -= 1;
         result
     }
 
-    fn blob_prototype(&mut self, new_target: Option<usize>, host: &mut dyn Host) -> Result<Option<Ordinary>, Fault> {
-        let Some(target) = new_target else { return Ok(self.blob_roots.prototype.map(Ordinary::Object)); };
+    fn blob_interface_prototype(&self, op: Op) -> Option<Ordinary> {
+        let prototype = if matches!(op, Op::FileConstructor) {
+            self.blob_roots.file_prototype
+        } else {
+            self.blob_roots.prototype
+        };
+        prototype.map(Ordinary::Object)
+    }
+
+    fn blob_prototype(
+        &mut self, op: Op, new_target: Option<usize>, host: &mut dyn Host,
+    ) -> Result<Option<Ordinary>, Fault> {
+        let Some(target) = new_target else { return Ok(self.blob_interface_prototype(op)); };
         let prototype = self.get_ordinary_property_with_host(Ordinary::Function(target), "prototype", host)?;
         if let Some(prototype) = Ordinary::from_value(&prototype) {
             return Ok(Some(prototype));
@@ -322,24 +414,54 @@ impl Runtime {
             constructor = target;
         }
         self.with_intrinsic_realm(self.function_realms[constructor], |runtime| {
-            runtime.ensure_global_intrinsics("Blob")?;
-            Ok(runtime.blob_roots.prototype.map(Ordinary::Object))
+            runtime.ensure_global_intrinsics(op.interface())?;
+            Ok(runtime.blob_interface_prototype(op))
         })
     }
 
-    fn blob_construct_parts(&mut self, args: &[Value], new_target: Option<usize>, host: &mut dyn Host) -> Result<Value, Fault> {
+    fn blob_construct_parts(
+        &mut self, op: Op, args: &[Value], new_target: Option<usize>, host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
+        let is_file = matches!(op, Op::FileConstructor);
+        if is_file && (args.len() < 2 || matches!(args[0], Value::Undefined)) {
+            return Err(Fault::exception("TypeError", "File requires an iterable and a name."));
+        }
         let part_input = self.copy_value(args.first().unwrap_or(&Value::Undefined))?;
         let (parts, held) = self.blob_parts(part_input, host)?;
-        let (native, media_type) = self.headers_hold(held, |runtime| {
-            let options = runtime.copy_value(args.get(1).unwrap_or(&Value::Undefined))?;
-            runtime.blob_options(options, host)
-        })?;
-        let prototype_storage = held.checked_add(media_type.capacity()).ok_or_else(overflow)?;
-        let prototype = self.headers_hold(prototype_storage, |runtime| runtime.blob_prototype(new_target, host))?;
-        let storage = media_type.capacity().checked_add(std::mem::size_of::<Data>()).ok_or_else(overflow)?;
-        let bytes = self.headers_hold(held, |runtime| runtime.process_blob_parts(&parts, native, storage))?;
+        let name = if is_file {
+            Some(self.headers_hold(held, |runtime| {
+                let name = runtime.copy_value(&args[1])?;
+                runtime.blob_string(name, host)
+            })?)
+        } else {
+            None
+        };
+        let name_storage = name.as_ref().map_or(0, String::capacity);
+        let (native, media_type, timestamp) = self.headers_hold(
+            held.checked_add(name_storage).ok_or_else(overflow)?, |runtime| {
+                let options = runtime.copy_value(args.get(if is_file { 2 } else { 1 }).unwrap_or(&Value::Undefined))?;
+                runtime.blob_options(options, is_file, host)
+            },
+        )?;
+        let text_storage = media_type.capacity().checked_add(name_storage).ok_or_else(overflow)?;
+        let prototype_storage = held.checked_add(text_storage).ok_or_else(overflow)?;
+        let prototype = self.headers_hold(prototype_storage, |runtime| runtime.blob_prototype(op, new_target, host))?;
+        let metadata_storage = text_storage.checked_add(std::mem::size_of::<Data>())
+            .and_then(|size| size.checked_add(if is_file { std::mem::size_of::<FileMetadata>() } else { 0 }))
+            .ok_or_else(overflow)?;
+        let bytes = self.headers_hold(held, |runtime| runtime.process_blob_parts(&parts, native, metadata_storage))?;
         drop(parts);
-        self.publish_blob(Data { bytes, media_type }, prototype)
+        let file = match name {
+            Some(name) => {
+                let last_modified = match timestamp {
+                    Some(timestamp) => timestamp,
+                    None => file_timestamp(host.date_now().map_err(Fault::new)?),
+                };
+                Some(Box::new(FileMetadata { name, last_modified }))
+            }
+            None => None,
+        };
+        self.publish_blob(Data { bytes, media_type, file }, prototype)
     }
 
     fn blob_bound(&mut self, arg: Option<&Value>, host: &mut dyn Host) -> Result<Option<f64>, Fault> {
@@ -348,28 +470,34 @@ impl Runtime {
         self.primitive_with_hint(value, false, host)?.script_number().map(Some)
     }
 
+    fn blob_metadata_string(&mut self, id: usize, get: impl Fn(&Data) -> &str) -> Result<Value, Fault> {
+        let length = get(self.objects[id].blob.as_deref().unwrap()).len();
+        self.work(length)?;
+        self.blob_room(length)?;
+        let mut copy = String::new();
+        copy.try_reserve_exact(length).map_err(|_| Fault::new("Could not copy Blob metadata."))?;
+        self.blob_room(copy.capacity())?;
+        copy.push_str(get(self.objects[id].blob.as_deref().unwrap()));
+        Ok(Value::String(copy))
+    }
+
     pub(super) fn blob_builtin(&mut self, op: Op, args: &[Value], this: Value, host: &mut dyn Host) -> Result<Value, Fault> {
-        if matches!(op, Op::Constructor) {
-            return Err(Fault::exception("TypeError", "Blob constructor requires new."));
+        if matches!(op, Op::Constructor | Op::FileConstructor) {
+            return Err(Fault::exception("TypeError", format!("{} constructor requires new.", op.interface())));
         }
         let Value::Object(id) = this else {
             return Err(Fault::exception("TypeError", "Blob method has an incompatible receiver."));
         };
-        if self.object(id)?.blob.is_none() {
-            return Err(Fault::exception("TypeError", "Blob method has an incompatible receiver."));
+        let data = self.object(id)?.blob.as_deref()
+            .ok_or_else(|| Fault::exception("TypeError", "Blob method has an incompatible receiver."))?;
+        if matches!(op, Op::Name | Op::LastModified) && data.file.is_none() {
+            return Err(Fault::exception("TypeError", "File getter has an incompatible receiver."));
         }
         match op {
             Op::Size => Ok(Value::Number(self.objects[id].blob.as_ref().unwrap().bytes.len() as f64)),
-            Op::Type => {
-                let length = self.objects[id].blob.as_ref().unwrap().media_type.len();
-                self.work(length)?;
-                self.blob_room(length)?;
-                let mut copy = String::new();
-                copy.try_reserve_exact(length).map_err(|_| Fault::new("Could not copy Blob type."))?;
-                self.blob_room(copy.capacity())?;
-                copy.push_str(&self.objects[id].blob.as_ref().unwrap().media_type);
-                Ok(Value::String(copy))
-            }
+            Op::Type => self.blob_metadata_string(id, |data| &data.media_type),
+            Op::Name => self.blob_metadata_string(id, |data| &data.file.as_ref().unwrap().name),
+            Op::LastModified => Ok(Value::Number(data.file.as_ref().unwrap().last_modified as f64)),
             Op::Slice => {
                 let start = self.blob_bound(args.first(), host)?;
                 let end = self.blob_bound(args.get(1), host)?;
@@ -386,9 +514,9 @@ impl Runtime {
                 let storage = media_type.capacity().checked_add(std::mem::size_of::<Data>()).ok_or_else(overflow)?;
                 let mut bytes = self.blob_reserve_bytes(end - start, storage)?;
                 bytes.extend_from_slice(&self.objects[id].blob.as_ref().unwrap().bytes[start..end]);
-                self.publish_blob(Data { bytes, media_type }, None)
+                self.publish_blob(Data { bytes, media_type, file: None }, None)
             }
-            Op::Constructor => unreachable!(),
+            Op::Constructor | Op::FileConstructor => unreachable!(),
         }
     }
 }

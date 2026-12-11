@@ -5699,6 +5699,7 @@ impl Runtime {
         self.reserve_deferred_global_orders(intrinsic_realms::RESPONSE_GLOBALS)?;
         self.reserve_deferred_global_orders(intrinsic_realms::REQUEST_GLOBALS)?;
         self.reserve_deferred_global_orders(intrinsic_realms::BLOB_GLOBALS)?;
+        self.reserve_deferred_global_orders(intrinsic_realms::FILE_GLOBALS)?;
         for (name, value) in [
             ("undefined", Value::Undefined),
             ("NaN", Value::Number(f64::NAN)),
@@ -10461,8 +10462,8 @@ impl Runtime {
             Some(Function::Native(Builtin::Response(response_api::Op::Constructor))) => {
                 self.response_construct(args,host)
             }
-            Some(Function::Native(Builtin::Blob(blob_api::Op::Constructor))) => {
-                self.blob_construct(args, new_target, host)
+            Some(Function::Native(Builtin::Blob(op @ (blob_api::Op::Constructor | blob_api::Op::FileConstructor)))) => {
+                self.blob_construct(*op, args, new_target, host)
             }
             Some(Function::Native(Builtin::Headers(headers_api::Op::Constructor))) => {
                 self.headers_construct(args, host)
