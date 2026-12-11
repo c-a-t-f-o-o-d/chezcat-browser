@@ -689,6 +689,41 @@ fn window_fetch_live_async_iterator_preserves_abort_reason_and_retires_its_reade
 }
 
 #[test]
+fn window_fetch_live_async_iterator_queues_return_during_sibling_read_settlement() {
+    let (mut page, mut doc, mut forms) = fixture(r#"
+        var response, iterator, reads=0, first, last, lockedAtReturn;
+        fetch('/iterator', {referrerPolicy:'no-referrer'}).then(function(value) {
+            response=value;
+            var a=response.clone().body.getReader(), b=response.clone().body.getReader();
+            iterator=response.body.values();
+            Object.defineProperty(Object.prototype,'then',{configurable:true,get:function(){
+                if(!Object.prototype.hasOwnProperty.call(this,'done'))return undefined;
+                if(++reads===1){
+                    iterator.next().then(function(step){first=step;});
+                }else if(reads===2){
+                    iterator.return(17).then(function(step){last=step;});
+                    lockedAtReturn=response.body.locked;
+                }
+                return undefined;
+            }});
+            a.read();
+            b.read();
+        });
+    "#);
+    let request = page.take_native_request().unwrap();
+    let headers = live_delivery(&page, &request, &[], 0);
+    assert_eq!(page.complete_native_request(&mut doc, &mut forms, headers).errors, 0);
+    let data = live_delivery(&page, &request, b"x", 2);
+    assert_eq!(page.complete_native_request(&mut doc, &mut forms, data).errors, 0, "{}", page.report());
+    inspect(&mut page, &mut doc, &mut forms, r#"
+        delete Object.prototype.then;
+        if(reads!==4||!lockedAtReturn||!first||first.done||first.value[0]!==120||
+           !last||!last.done||last.value!==17||response.body.locked)
+            throw 'reentrant iterator return '+reads+':'+lockedAtReturn+':'+!!first+':'+!!last;
+    "#);
+}
+
+#[test]
 fn window_fetch_live_body_abort_rejects_body_without_rejecting_delivered_response() {
     let (mut page, mut doc, mut forms) = fixture(r#"
         var cameBack = false, discharged = false, aborted = false;

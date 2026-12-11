@@ -14,6 +14,7 @@ use std::time::Instant;
 #[path = "async_promise_reactions.rs"]
 mod async_reactions;
 use async_reactions::Reaction;
+use super::fetch_body_stream::IterationReaction as StreamIterationReaction;
 use super::async_execution::Activation;
 
 const MAX_DIAGNOSTICS: usize = 32;
@@ -152,9 +153,6 @@ pub(super) enum Closure {
         value: Value,
         rejection: Option<ClassicErrorVisibility>,
     },
-    StreamIteration {
-        action: super::fetch_body_stream::IterationReaction,
-    },
     Element {
         element: usize,
         reject: bool,
@@ -166,7 +164,6 @@ impl Closure {
     pub(super) fn retained_bytes(&self) -> usize {
         match self {
             Self::FinallyValue { value, .. } => value.bytes(),
-            Self::StreamIteration { action } => action.retained_bytes(),
             _ => 0,
         }
     }
@@ -189,6 +186,12 @@ enum Job {
     Reaction {
         capability: Capability,
         handler: Option<usize>,
+        value: Value,
+        rejection: Option<ClassicErrorVisibility>,
+    },
+    StreamIteration {
+        output: usize,
+        action: StreamIterationReaction,
         value: Value,
         rejection: Option<ClassicErrorVisibility>,
     },
@@ -215,13 +218,14 @@ type QueuedJob = (JobRealm, Job);
 
 impl Job {
     fn allocation_kind(&self) -> usize {
-        match self { Self::Callback(_) | Self::Host(_) | Self::CancelledHost(_) | Self::MutationObservers => 0, Self::Reaction { .. } | Self::Await { .. } => 1, Self::Thenable { .. } => 2 }
+        match self { Self::Callback(_) | Self::Host(_) | Self::CancelledHost(_) | Self::MutationObservers => 0, Self::Reaction { .. } | Self::Await { .. } | Self::StreamIteration { .. } => 1, Self::Thenable { .. } => 2 }
     }
 
     fn payload_bytes(&self) -> usize {
         match self {
                 Self::Thenable { receiver, then, .. } => receiver.bytes() + then.bytes(),
                 Self::Await { frame, value, .. } => frame.retained_bytes() + value.bytes(),
+                Self::StreamIteration { action, value, .. } => action.retained_bytes() + value.bytes(),
                 Self::Reaction {
                     capability, value, ..
                 } => {
@@ -305,7 +309,6 @@ impl Closure {
         match self {
             Self::Finally { handler, constructor, .. } => { add(Edge::Function(*handler)); add(Edge::Function(*constructor)); }
             Self::FinallyValue { value, .. } => Edge::value(value, add),
-            Self::StreamIteration { action } => action.reachability_edges(add),
             // Pair/slot/group metadata are conservatively rooted by Arena.
             _ => {}
         }
@@ -358,6 +361,11 @@ impl Arena {
                 }
                 Job::Thenable { promise, receiver, then, .. } => {
                     add(Edge::Object(*promise)); Edge::value(receiver, add); Edge::value(then, add);
+                }
+                Job::StreamIteration { output, action, value, .. } => {
+                    add(Edge::Object(*output));
+                    action.reachability_edges(add);
+                    Edge::value(value, add);
                 }
                 Job::Reaction { capability, handler, value, .. } => {
                     capability.reachability_edges(add);
@@ -1004,6 +1012,7 @@ impl Runtime {
             Job::Reaction { handler: None, .. } => JobRealm::NoRealm,
             Job::Host(_) | Job::CancelledHost(_) | Job::MutationObservers => JobRealm::Designated(None),
             Job::Await { frame, .. } => JobRealm::Designated(frame.realm()),
+            Job::StreamIteration { output, .. } => JobRealm::Designated(self.objects[*output].realm),
             _ => JobRealm::Designated(callback.map_or(self.active_realm, |id| self.function_realms[id])),
         };
         self.promises.jobs.push_back((realm, job));
@@ -1408,31 +1417,30 @@ impl Runtime {
         Ok(species)
     }
 
-    // Stream iteration runs the Web IDL steps with intrinsic continuations.
-    // Registration must not read the public Promise's then or species.
-    pub(super) fn then_for_stream_iteration(
-        &mut self,
-        promise: usize,
-        fulfilled: super::fetch_body_stream::IterationReaction,
-        rejected: Option<super::fetch_body_stream::IterationReaction>,
-        both: bool,
-        host: &mut dyn Host,
-    ) -> Result<usize, Fault> {
-        let intrinsic = self.promises.constructor
-            .ok_or_else(|| Fault::new("Missing intrinsic Promise constructor."))?;
-        let capability = self.new_promise_capability(Value::Function(intrinsic), host)?;
-        let Value::Object(result) = capability.promise else { unreachable!() };
-        let Value::Function(fulfill) = self.promise_function(Closure::StreamIteration { action: fulfilled })?
-        else { unreachable!() };
-        let reject = if let Some(action) = rejected {
-            let Value::Function(function) = self.promise_function(Closure::StreamIteration { action })?
-            else { unreachable!() };
-            Some(function)
-        } else {
-            both.then_some(fulfill)
-        };
-        self.observe_promise(promise, Reaction::Then { capability, fulfill: Some(fulfill), reject })?;
-        Ok(result)
+    // Both ends are known native Promise identities. This never looks up
+    // species or then, and only the outward iterator record is assimilated.
+    pub(super) fn observe_stream_iteration(
+        &mut self, promise: usize, output: usize, action: StreamIterationReaction,
+    ) -> Result<(), Fault> {
+        self.observe_promise(promise, Reaction::StreamIteration { output, action })
+    }
+
+    pub(super) fn forward_stream_cancellation(
+        &mut self, promise: usize, output: usize,
+    ) -> Result<(), Fault> {
+        let data = self.objects[promise].promise.as_ref().unwrap();
+        let rejection = data.rejection_source;
+        match &data.state {
+            State::Pending => self.observe_stream_iteration(promise, output, StreamIterationReaction::Forward),
+            State::Fulfilled(_) => self.promise_settle(output, Value::Undefined, false),
+            State::Rejected(reason) => {
+                let reason = self.copy_value(&reason.clone())?;
+                self.mark_stream_closed_handled(promise);
+                self.with_promise_exception(rejection_fault(reason, rejection), |runtime, reason| {
+                    runtime.promise_settle(output, reason, true)
+                })
+            }
+        }
     }
 
     fn promise_then(
@@ -1985,9 +1993,7 @@ impl Runtime {
                     })?;
                     self.promise_invoke_then(promise, &[callback], host)
                 }
-                Closure::StreamIteration { action } => {
-                    self.run_stream_iteration_reaction(action, value, host)
-                }
+
                 Closure::Element { element, reject } => {
                     self.promise_element(element, reject, value.clone(), host)
                 }
@@ -2029,6 +2035,15 @@ impl Runtime {
                     self.push_transient_root(Edge::Object(*promise))?;
                     self.push_transient_value(receiver)?;
                     self.push_transient_value(then)?;
+                }
+                Job::StreamIteration { output, action, value, .. } => {
+                    self.push_transient_root(Edge::Object(*output))?;
+                    let mut registered = Ok(());
+                    action.reachability_edges(&mut |edge| {
+                        if registered.is_ok() { registered = self.push_transient_root(edge); }
+                    });
+                    registered?;
+                    self.push_transient_value(value)?;
                 }
                 Job::Reaction { capability, handler, value, .. } => {
                     self.push_transient_value(&capability.promise)?;
@@ -2088,6 +2103,13 @@ impl Runtime {
             Job::CancelledHost(_) => return Err(Fault::new("Cancelled native microtask reached execution.")),
             Job::MutationObservers => self.notify_mutation_observers(host)?,
             Job::Await { frame, value, rejection } => self.resume_await_body(frame, value, rejection, host)?,
+            Job::StreamIteration { output, action, value, rejection } => {
+                if let Err(fault) = self.run_stream_iteration_reaction(action, output, value, rejection, host) {
+                    self.with_promise_exception(fault, |runtime, reason| {
+                        runtime.promise_settle(output, reason, true)
+                    })?;
+                }
+            }
             Job::Callback(function) => {
                 if let Err(fault) = self.call_value(Value::Function(function), &[], Value::Undefined, host) {
                     self.finish_main_microtask_exception(fault, host)?;

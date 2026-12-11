@@ -909,6 +909,37 @@ if(marks.length!==8||marks.indexOf('read')>=marks.indexOf('eof')||
     }
 
     #[test]
+    fn readable_stream_async_iterator_does_not_adopt_through_public_promise_then() {
+        let source = format!("{CREATE}{}", r#"
+var stream=new Response('A').body, iterator=stream.values(), then=Promise.prototype.then;
+var lookups=0, sequence=[], returnValue={};
+Object.defineProperty(Promise.prototype,'then',{configurable:true,get:function(){
+    lookups++;
+    throw 'private Promise then was observed';
+}});
+then.call(iterator.next(),function(result){
+    if(result.done||result.value[0]!==65)throw 'first chunk';
+    sequence.push('next');
+});
+then.call(iterator.next(),function(result){
+    if(!result.done||result.value!==undefined)throw 'EOF';
+    sequence.push('done');
+});
+then.call(iterator.return(returnValue),function(result){
+    if(!result.done||result.value!==returnValue)throw 'return';
+    sequence.push('return');
+});
+"#);
+        let (mut doc, mut forms, mut page, outcome) = start(&source, &crate::csp::PolicySet::default());
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        let result = page.console_eval(&mut doc, &mut forms, r#"
+if(lookups||sequence.join(',')!=='next,done,return'||stream.locked)
+    throw 'private continuation '+lookups+':'+sequence;
+"#);
+        assert_eq!(result.errors, 0, "{}", page.report());
+    }
+
+    #[test]
     fn native_stream_reader_constructs_in_the_child_and_reads_from_the_parent() {
         let source = format!("{CREATE}{}", r#"
 var blobStream=new Blob(['Q']).stream(), observed=[];

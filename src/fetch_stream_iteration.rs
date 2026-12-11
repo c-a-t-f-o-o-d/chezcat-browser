@@ -12,9 +12,9 @@ pub(in super::super) enum IterationReaction {
     Read {
         iterator: usize,
         caller: Option<u32>,
-        rejected: bool,
     },
     Return(Value),
+    Forward,
 }
 
 impl IterationReaction {
@@ -35,6 +35,7 @@ impl IterationReaction {
             }
             Self::Read { iterator, .. } => add(Edge::Object(*iterator)),
             Self::Return(value) => Edge::value(value, add),
+            Self::Forward => {}
         }
     }
 }
@@ -115,87 +116,85 @@ impl Runtime {
         } else {
             None
         };
-        let output = if let Some(previous) = ongoing.filter(|&promise| self.stream_promise_pending(promise)) {
-            let queued_return = returning.as_ref().map(|value| self.copy_value(value)).transpose()?;
-            self.then_for_stream_iteration(
-                previous,
-                IterationReaction::Start {
-                    iterator, caller,
-                    returning: queued_return,
-                },
-                None, true, host,
-            )?
+        let output = self.new_stream_reader_promise(false)?;
+        let returned = if let Some(value) = returning.as_ref() {
+            let promise = self.new_stream_reader_promise(false)?;
+            let value = self.copy_value(value)?;
+            self.observe_stream_iteration(output, promise, IterationReaction::Return(value))?;
+            promise
         } else {
-            self.start_stream_iteration(iterator, caller, returning.as_ref(), host)?
+            output
         };
+        let previous = ongoing.filter(|&promise| self.stream_promise_pending(promise));
+        if let Some(previous) = previous {
+            self.observe_stream_iteration(
+                previous, output, IterationReaction::Start { iterator, caller, returning },
+            )?;
+            self.set_ongoing_stream_iteration(iterator, output);
+        } else {
+            // Live body servicing may settle other, public reads. Publish the
+            // pending operation before invoking anything that can call script.
+            self.set_ongoing_stream_iteration(iterator, output);
+            if let Err(fault) = self.start_stream_iteration(iterator, caller, returning.as_ref(), output, host) {
+                self.with_promise_exception(fault, |runtime, reason| {
+                    runtime.promise_settle(output, reason, true)
+                })?;
+            }
+        }
+        Ok(Value::Object(returned))
+    }
+
+    fn set_ongoing_stream_iteration(&mut self, iterator: usize, promise: usize) {
         let Handle::Iterator { ongoing, .. } =
             &mut self.objects[iterator].fetch_body_stream.as_mut().unwrap().0
         else { unreachable!() };
-        *ongoing = Some(output);
-        if let Some(value) = returning {
-            let promise = self.then_for_stream_iteration(
-                output, IterationReaction::Return(value), None, false, host,
-            )?;
-            Ok(Value::Object(promise))
-        } else {
-            Ok(Value::Object(output))
-        }
+        *ongoing = Some(promise);
     }
 
     fn start_stream_iteration(
         &mut self, iterator: usize, caller: Option<u32>, returning: Option<&Value>,
-        host: &mut dyn Host,
-    ) -> Result<usize, Fault> {
+        output: usize, host: &mut dyn Host,
+    ) -> Result<(), Fault> {
         let Some(Handle::Iterator { reader, prevent_cancel, .. }) = self.body_handle(iterator)
         else { unreachable!() };
         let previous = self.native_access_caller.replace(caller);
-        let output = (|| {
+        let result = (|| {
             let Some(reader) = reader else {
                 return if returning.is_some() {
-                    self.fulfilled_stream_iterator_promise(Value::Undefined, host)
+                    self.promise_settle(output, Value::Undefined, false)
                 } else {
                     let result = self.new_body_read_result(Value::Undefined, true)?;
-                    self.fulfilled_stream_iterator_promise(result, host)
+                    self.resolve_promise(output, result, host)
                 };
             };
             if let Some(reason) = returning {
-                let reader_value = Value::Object(reader);
                 let result = if prevent_cancel {
                     None
                 } else {
                     Some(self.fetch_body_stream_builtin(
-                        Op::CancelReader, std::slice::from_ref(reason), reader_value.clone(), host,
+                        Op::CancelReader, std::slice::from_ref(reason), Value::Object(reader), host,
                     )?)
                 };
                 self.release_stream_iterator_reader(iterator, reader, host)?;
                 if let Some(Value::Object(promise)) = result {
-                    return Ok(promise);
+                    return self.forward_stream_cancellation(promise, output);
                 }
-                return self.fulfilled_stream_iterator_promise(Value::Undefined, host);
+                return self.promise_settle(output, Value::Undefined, false);
             }
             let realm = self.objects[reader].realm;
             let read = self.with_intrinsic_realm(realm, |runtime| {
                 runtime.fetch_body_stream_builtin(Op::ReadInternal, &[], Value::Object(reader), host)
             })?;
             let Value::Object(read) = read else { unreachable!() };
-            self.then_for_stream_iteration(
-                read, IterationReaction::Read { iterator, caller, rejected: false },
-                Some(IterationReaction::Read { iterator, caller, rejected: true }), false, host,
-            )
+            self.observe_stream_iteration(read, output, IterationReaction::Read { iterator, caller })
         })();
         self.native_access_caller = previous;
-        if output.is_err() {
+        if result.is_err() {
             if let Some(reader) = reader {
                 self.detach_retired_iteration_reader(reader);
             }
         }
-        output
-    }
-
-    fn fulfilled_stream_iterator_promise(&mut self, value: Value, host: &mut dyn Host) -> Result<usize, Fault> {
-        let promise = self.new_stream_reader_promise(false)?;
-        self.resolve_promise(promise, value, host)?;
-        Ok(promise)
+        result
     }
 
     fn release_stream_iterator_reader(
@@ -266,17 +265,29 @@ impl Runtime {
     }
 
     pub(in super::super) fn run_stream_iteration_reaction(
-        &mut self, action: IterationReaction, value: &Value, host: &mut dyn Host,
-    ) -> Result<Value, Fault> {
-        match action {
+        &mut self, action: IterationReaction, output: usize, value: Value,
+        rejection: Option<ClassicErrorVisibility>, host: &mut dyn Host,
+    ) -> Result<(), Fault> {
+        let result = match action {
             IterationReaction::Start { iterator, caller, returning } => {
-                self.start_stream_iteration(iterator, caller, returning.as_ref(), host).map(Value::Object)
+                return self.start_stream_iteration(iterator, caller, returning.as_ref(), output, host);
             }
-            IterationReaction::Return(value) => self.new_body_read_result(value, true),
-            IterationReaction::Read { iterator, caller, rejected } => {
+            IterationReaction::Forward => {
+                return match rejection {
+                    Some(source) => Err(Fault::thrown(value).through_classic_source(source)),
+                    None => self.promise_settle(output, Value::Undefined, false),
+                };
+            }
+            IterationReaction::Return(result) => {
+                if let Some(source) = rejection {
+                    return Err(Fault::thrown(value).through_classic_source(source));
+                }
+                self.new_body_read_result(result, true)?
+            }
+            IterationReaction::Read { iterator, caller } => {
                 let Some(Handle::Iterator { reader: Some(reader), .. }) = self.body_handle(iterator)
                 else { return Err(Fault::new("Missing active readable stream reader.")) };
-                let done = if rejected { true } else { self.read_property(value, "done", host)?.truthy() };
+                let done = rejection.is_some() || self.read_property(&value, "done", host)?.truthy();
                 if done {
                     let previous = self.native_access_caller.replace(caller);
                     let result = self.release_stream_iterator_reader(iterator, reader, host);
@@ -286,12 +297,13 @@ impl Runtime {
                     }
                     result?;
                 }
-                if rejected {
-                    return Err(Fault::thrown(self.copy_value(value)?));
+                if let Some(source) = rejection {
+                    return Err(Fault::thrown(value).through_classic_source(source));
                 }
-                let value = self.read_property(value, "value", host)?;
-                self.new_body_read_result(value, done)
+                let value = self.read_property(&value, "value", host)?;
+                self.new_body_read_result(value, done)?
             }
-        }
+        };
+        self.resolve_promise(output, result, host)
     }
 }
