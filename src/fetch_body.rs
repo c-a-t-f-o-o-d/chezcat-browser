@@ -28,6 +28,12 @@ impl BodyValueKind {
     }
 }
 
+enum BodyValueFormat {
+    Blob(String),
+    UrlEncoded,
+    Multipart(String),
+}
+
 struct BodyReadTask {
     generation: u64,
     owner: Owner,
@@ -302,8 +308,8 @@ impl Runtime {
             let prepare = self.push_transient_root(Edge::Object(task.promise)).and_then(|()| {
                 let realm = self.objects[task.owner.id()].realm;
                 match &task.read {
-                    BodyRead::Buffered(bytes) => self.create_rooted_body_value(realm, bytes, task.headers, task.kind),
-                    BodyRead::Terminal => self.prepare_terminal_body_value(task.owner.id(), realm, task.headers, task.kind),
+                    BodyRead::Buffered(bytes) => self.create_rooted_body_value(realm, bytes, task.headers, task.kind, host),
+                    BodyRead::Terminal => self.prepare_terminal_body_value(task.owner.id(), realm, task.headers, task.kind, host),
                 }
             });
             self.release_body_read(task.owner, task.read)?;
@@ -317,13 +323,26 @@ impl Runtime {
     }
 
     pub(super) fn create_rooted_body_value(
-        &mut self, realm: Option<usize>, bytes: &[u8], headers: usize, kind: BodyValueKind,
+        &mut self, realm: Option<usize>, bytes: &[u8], headers: usize, kind: BodyValueKind, host: &mut dyn Host,
     ) -> Result<Value, Fault> {
-        self.with_intrinsic_realm(realm, |runtime| runtime.prepare_fetch_values(|runtime| {
-            let value = runtime.fetch_body_value(bytes, headers, kind)?;
-            runtime.push_transient_value(&value)?;
-            Ok(value)
-        }))
+        self.with_intrinsic_realm(realm, |runtime| {
+            let format = runtime.fetch_body_format(headers, kind)?;
+            if let BodyValueFormat::Multipart(boundary) = &format {
+                // Realm roots must never be created inside the rollback scope.
+                runtime.headers_hold(boundary.capacity(), |runtime| runtime.ensure_global_intrinsics("File"))?;
+            }
+            runtime.prepare_fetch_values(|runtime| {
+                let value = match format {
+                    BodyValueFormat::Blob(media_type) => runtime.blob_from_native_bytes(bytes, media_type)?,
+                    BodyValueFormat::UrlEncoded => runtime.form_data_from_urlencoded(bytes)?,
+                    BodyValueFormat::Multipart(boundary) => runtime.headers_hold(boundary.capacity(), |runtime| {
+                        runtime.form_data_from_multipart(bytes, boundary.as_bytes(), host)
+                    })?,
+                };
+                runtime.push_transient_value(&value)?;
+                Ok(value)
+            })
+        })
     }
 
     fn empty_body_value(
@@ -333,7 +352,7 @@ impl Runtime {
         let Value::Object(promise_id) = promise else { unreachable!() };
         let marker = self.transient_marker();
         let result = self.push_transient_value(&promise)
-            .and_then(|()| self.create_rooted_body_value(realm, &[], headers, kind));
+            .and_then(|()| self.create_rooted_body_value(realm, &[], headers, kind, host));
         let settled = match result {
             Ok(value) => self.resolve_promise(promise_id, value, host),
             Err(error) => {
@@ -356,23 +375,53 @@ impl Runtime {
     }
 
     // The selected guard-filtered header list is the only metadata source.
-    pub(super) fn fetch_body_value(
-        &mut self, input: &[u8], headers: usize, kind: BodyValueKind,
-    ) -> Result<Value, Fault> {
+    fn fetch_body_format(&mut self, headers: usize, kind: BodyValueKind) -> Result<BodyValueFormat, Fault> {
         let media_type = self.fetch_body_mime(headers)?;
         match kind {
             BodyValueKind::Blob => {
                 let text = media_type.map(|mime| mime.serialize()).transpose().map_err(Fault::new)?
                     .unwrap_or_default();
-                self.blob_from_native_bytes(input, text)
+                Ok(BodyValueFormat::Blob(text))
             }
-            BodyValueKind::FormData => {
-                if media_type.is_some_and(|mime| mime.essence == "application/x-www-form-urlencoded") {
-                    return self.form_data_from_urlencoded(input);
+            BodyValueKind::FormData => match media_type {
+                Some(mime) if mime.essence == "application/x-www-form-urlencoded" => Ok(BodyValueFormat::UrlEncoded),
+                Some(mime) if mime.essence == "multipart/form-data" => {
+                    let boundary = mime.parameters.into_iter().find_map(|(name, value)| (name == "boundary").then_some(value))
+                        .ok_or_else(|| Fault::exception("TypeError", "Missing multipart form data boundary."))?;
+                    Ok(BodyValueFormat::Multipart(boundary))
                 }
-                Err(Fault::exception("TypeError", "Unsupported FormData body media type."))
+                _ => Err(Fault::exception("TypeError", "Unsupported FormData body media type.")),
+            },
+        }
+    }
+
+    pub(super) fn multipart_file_type(&mut self, input: &[u8]) -> Result<String, Fault> {
+        self.work(input.len())?;
+        self.fetch_body_room(input.len())?;
+        let mut normalized = String::new();
+        normalized.try_reserve_exact(input.len())
+            .map_err(|_| Fault::new("Could not reserve multipart File type."))?;
+        self.fetch_body_room(normalized.capacity())?;
+        let mut parameters = 0usize;
+        for chunk in input.chunks(super::form_data_api::FORM_PARSE_BATCH) {
+            self.check_execution_time()?;
+            for &byte in chunk {
+                if !(b' '..=b'~').contains(&byte) {
+                    return Ok(String::new());
+                }
+                parameters += usize::from(byte == b';');
+                normalized.push(char::from(byte.to_ascii_lowercase()));
             }
         }
+        if !normalized.is_empty() {
+            let scratch = input.len().saturating_mul(8).saturating_add(parameters.saturating_mul(256));
+            self.fetch_body_room(normalized.capacity().saturating_add(scratch))?;
+            if mime::parse(&normalized).map_err(Fault::new)?.is_none() {
+                return Ok(String::new());
+            }
+            self.check_execution_time()?;
+        }
+        Ok(normalized)
     }
 
     fn fetch_body_mime(&mut self, headers: usize) -> Result<Option<mime::Mime>, Fault> {

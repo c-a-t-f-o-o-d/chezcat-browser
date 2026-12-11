@@ -377,6 +377,24 @@ impl Runtime {
         self.publish_blob(Data { bytes, media_type, file: None }, None)
     }
 
+    pub(super) fn file_from_native_bytes(
+        &mut self, input: &[u8], name: String, media_type: String, host: &mut dyn Host,
+    ) -> Result<usize, Fault> {
+        let metadata = std::mem::size_of::<Data>() + std::mem::size_of::<FileMetadata>();
+        let storage = metadata.checked_add(name.capacity())
+            .and_then(|bytes| bytes.checked_add(media_type.capacity())).ok_or_else(overflow)?;
+        let mut bytes = self.blob_reserve_bytes(input.len(), storage)?;
+        for chunk in input.chunks(super::form_data_api::FORM_PARSE_BATCH) {
+            self.check_execution_time()?;
+            bytes.extend_from_slice(chunk);
+        }
+        let last_modified = file_timestamp(host.date_now().map_err(Fault::new)?);
+        let file = Some(Box::new(FileMetadata { name, last_modified }));
+        let prototype = self.blob_interface_prototype(Op::FileConstructor);
+        let Value::Object(id) = self.publish_blob(Data { bytes, media_type, file }, prototype)? else { unreachable!() };
+        Ok(id)
+    }
+
     pub(super) fn file_for_form_data(
         &mut self, source: usize, name: Option<String>, host: &mut dyn Host,
     ) -> Result<usize, Fault> {
