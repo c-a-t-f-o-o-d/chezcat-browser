@@ -16,18 +16,30 @@ pub(crate) enum Policy {
 }
 
 impl Policy {
+    const KEYWORDS: [(&'static str, Self); 8] = [
+        ("no-referrer", Self::NoReferrer),
+        ("no-referrer-when-downgrade", Self::NoReferrerWhenDowngrade),
+        ("origin", Self::Origin),
+        ("origin-when-cross-origin", Self::OriginWhenCrossOrigin),
+        ("same-origin", Self::SameOrigin),
+        ("strict-origin", Self::StrictOrigin),
+        ("strict-origin-when-cross-origin", Self::StrictOriginWhenCrossOrigin),
+        ("unsafe-url", Self::UnsafeUrl),
+    ];
+
     pub(crate) fn parse(value: &str) -> Option<Self> {
-        match value {
-            "no-referrer" => Some(Self::NoReferrer),
-            "no-referrer-when-downgrade" => Some(Self::NoReferrerWhenDowngrade),
-            "origin" => Some(Self::Origin),
-            "origin-when-cross-origin" => Some(Self::OriginWhenCrossOrigin),
-            "same-origin" => Some(Self::SameOrigin),
-            "strict-origin" => Some(Self::StrictOrigin),
-            "strict-origin-when-cross-origin" => Some(Self::StrictOriginWhenCrossOrigin),
-            "unsafe-url" => Some(Self::UnsafeUrl),
-            _ => None,
-        }
+        Self::KEYWORDS.into_iter().find_map(|(keyword, policy)| (value == keyword).then_some(policy))
+    }
+
+    pub(crate) fn from_meta_content(value: &str) -> Option<Self> {
+        let legacy = [
+            ("never", Self::NoReferrer),
+            ("default", Self::StrictOriginWhenCrossOrigin),
+            ("always", Self::UnsafeUrl),
+            ("origin-when-crossorigin", Self::OriginWhenCrossOrigin),
+        ];
+        Self::KEYWORDS.into_iter().chain(legacy)
+            .find_map(|(keyword, policy)| value.eq_ignore_ascii_case(keyword).then_some(policy))
     }
 
     pub(crate) fn from_headers(fields: &[(String, String)]) -> Option<Self> {
