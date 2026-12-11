@@ -806,7 +806,7 @@ fn window_fetch_referrer_limits_inherited_disclosure_from_http_to_same_origin_mo
 }
 
 #[test]
-fn window_fetch_referrer_admits_origin_only_cors_from_the_secure_document() {
+fn window_fetch_referrer_admits_cors_and_no_cors_reads_from_the_secure_document() {
     use crate::http::script_referrer::Policy;
     let (mut page, mut doc, mut forms) = fixture_at("https://fetch.test/document?private=1", "");
     doc.response_referrer_policy = Some(Policy::Origin);
@@ -815,7 +815,7 @@ fn window_fetch_referrer_admits_origin_only_cors_from_the_secure_document() {
         function reject(error) { if (error instanceof TypeError) rejected++; }
         fetch('https://foreign.test/response');
         fetch('https://foreign.test/other-source', {referrer:'/other'}).catch(reject);
-        fetch('https://foreign.test/opaque', {mode:'no-cors'}).catch(reject);
+        fetch('https://foreign.test/opaque', {mode:'no-cors'});
         fetch('http://localhost/insecure').catch(reject);
         fetch('https://foreign.test/strict-scope', {mode:'same-origin'}).catch(reject);
         var meta = document.createElement('meta');
@@ -824,19 +824,23 @@ fn window_fetch_referrer_admits_origin_only_cors_from_the_secure_document() {
         document.body.appendChild(meta);
         fetch('https://foreign.test/meta', {method:'HEAD'});
         meta.content = 'unsafe-url';
-        fetch('https://foreign.test/wide').catch(reject);
+        fetch('https://foreign.test/wide');
         meta.content = 'no-referrer';
         fetch('https://foreign.test/omit');
     "#);
-    for (path, method) in [("/response", crate::http::ScriptMethod::Get),
-        ("/meta", crate::http::ScriptMethod::Head), ("/omit", crate::http::ScriptMethod::Get)] {
+    use crate::http::ScriptMethod::{Get, Head};
+    use network::TargetScope::{Cors, NoCors};
+    for (path, method, scope) in [
+        ("/response", Get, Cors), ("/opaque", Get, NoCors), ("/meta", Head, Cors),
+        ("/wide", Get, Cors), ("/omit", Get, Cors),
+    ] {
         let request = page.take_native_request().unwrap();
         assert_eq!(request.target.path, path);
-        assert_eq!(request.target_scope, network::TargetScope::Cors);
+        assert_eq!(request.target_scope, scope);
         assert_eq!(request.outgoing.method, method);
     }
     assert!(page.take_native_request().is_none());
-    inspect(&mut page, &mut doc, &mut forms, "if (rejected !== 5) throw rejected;");
+    inspect(&mut page, &mut doc, &mut forms, "if (rejected !== 3) throw rejected;");
 }
 
 #[test]
