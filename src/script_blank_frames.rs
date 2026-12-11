@@ -658,6 +658,63 @@ mod tests {
     const CREATE: &str = "var f=document.createElement('iframe');f.hidden=true;document.body.appendChild(f);var w=f.contentWindow;";
 
     #[test]
+    fn response_redirect_factory_uses_its_window_settings_and_immutable_location() {
+        let source = format!("{CREATE}{}", r#"
+var ChildResponse=w.Response, ChildHeaders=w.Headers, childRedirect=ChildResponse.redirect;
+var descriptor=Object.getOwnPropertyDescriptor(Response,'redirect');
+if(Response.redirect.name!=='redirect'||Response.redirect.length!==1||
+   !descriptor.enumerable||!descriptor.writable||!descriptor.configurable)throw 'redirect metadata';
+var marks='',marker={},input={toString:function(){marks+='u';return './next?x=1#section';}};
+var status={valueOf:function(){marks+='s';return 65536+307.9;}};
+var result=childRedirect.call({unrelated:true},input,status);
+if(marks!=='us'||!(result instanceof ChildResponse)||!(result.headers instanceof ChildHeaders)||
+   result.status!==307||result.type!=='default'||result.statusText!==''||result.url!==''||
+   result.ok||result.redirected||result.body!==null||result.bodyUsed||
+   result.headers.get('location')!=='https://example.test/assets/next?x=1#section')throw 'redirect metadata or conversion';
+var fresh=ChildResponse.redirect('./next?x=1#section',307),copy=result.clone();
+if(fresh===result||fresh.headers===result.headers||copy.headers===result.headers||
+   copy.headers.get('Location')!==result.headers.get('location'))throw 'fresh immutable headers';
+function redirectError(fn,name){try{fn();}catch(e){return e.name===name;}return false;}
+if(!redirectError(function(){result.headers.set('location','/changed');},'TypeError')||
+   !redirectError(function(){copy.headers.delete('location');},'TypeError')||
+   !redirectError(function(){new (Response.redirect)('/next');},'TypeError')||
+   !redirectError(function(){Response.redirect();},'TypeError'))throw 'static callable and immutable guard';
+for(var code of [301,302,303,307,308]){
+    if(Response.redirect('/target',code).status!==code)throw 'valid redirect status';
+}
+for(var bad of [200,304,399,NaN,Infinity,null]){
+    if(!redirectError(function(){Response.redirect('/target',bad);},'RangeError'))throw 'invalid redirect status';
+}
+if(!redirectError(function(){Response.redirect('https://[',200);},'TypeError'))throw 'URL parse before status check';
+var caught=false;
+try{Response.redirect('https://[',{valueOf:function(){throw marker;}});}catch(e){caught=e===marker;}
+if(!caught)throw 'all conversions precede the URL parser';
+if(Response.redirect('/\ud800',undefined).headers.get('location')!=='https://example.test/%EF%BF%BD'||
+   Response.redirect(undefined).headers.get('location')!==new URL('undefined',document.baseURI).href||
+   Response.redirect('https://name:password@example.test/').headers.get('location')!=='https://name:password@example.test/')throw 'USVString, default arguments, or inert URL serialization';
+document.title='redirect-factory-ok';
+"#);
+        let (mut doc, mut forms, mut page, outcome) = start(&source, &crate::csp::PolicySet::default());
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "redirect-factory-ok");
+
+        let base = crate::navigation::Location {
+            url: Some(crate::url::parse("https://example.test/updated/").unwrap().0),
+            path: None,
+            fragment: None,
+            root: None,
+        };
+        page.set_resource_base(&base);
+        let result = page.console_eval(&mut doc, &mut forms, r#"
+var childRelative=childRedirect.call(Response,'next'),parentRelative=Response.redirect.call(ChildResponse,'next');
+if(childRelative.headers.get('location')!=='https://example.test/assets/next'||
+   parentRelative.headers.get('location')!=='https://example.test/updated/next'||
+   !(childRelative instanceof ChildResponse)||!(parentRelative instanceof Response))throw 'factory realm settings';
+"#);
+        assert_eq!(result.errors, 0, "{}", page.report());
+    }
+
+    #[test]
     fn stream_queuing_strategies_use_branded_marks_and_realm_local_size_algorithms() {
         let source = format!("{CREATE}{}", r#"
 var count=new CountQueuingStrategy({highWaterMark:-0}), byte=new ByteLengthQueuingStrategy({highWaterMark:'2.5'});

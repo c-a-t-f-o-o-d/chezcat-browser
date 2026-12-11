@@ -40,6 +40,30 @@ for(var text of ['bad\r\ntext','\u007f','\u0100']){caught=false;try{new Response
     );
 }
 #[test]
+fn response_error_factory_rolls_back_unpublished_headers_on_object_refusal() {
+    let mut runtime = Runtime::for_test();
+    let factory = runtime.execute("Response.error;", &mut NoHost).unwrap();
+    runtime.ensure_global_intrinsics("Headers").unwrap();
+    let objects = runtime.objects.len();
+    let properties = runtime.properties;
+    let retained = runtime.value_bytes;
+    let limit = runtime.limits.heap.objects;
+    runtime.limits.heap.objects = objects + 1;
+    let error = runtime.invoke(factory.clone(), &[], Value::Undefined, &mut NoHost).unwrap_err();
+    assert!(error.contains("Object identity limit"), "{error}");
+    assert_eq!(runtime.objects.len(), objects);
+    assert_eq!(runtime.properties, properties);
+    assert_eq!(runtime.value_bytes, retained);
+
+    runtime.limits.heap.objects = limit;
+    runtime.begin_job();
+    let result = runtime.invoke(factory, &[], Value::Undefined, &mut NoHost).unwrap();
+    let Value::Object(id) = result else { panic!("expected a native Response"); };
+    assert!(runtime.objects[id].response.is_some());
+    assert_eq!(runtime.objects.len(), objects + 2);
+}
+
+#[test]
 fn fetch_response_body_clone_single_use_null_body_and_intrinsic_promises() {
     succeeds(
         r#"
