@@ -239,7 +239,29 @@ impl Bridge<'_> {
         if override_bytes != 0 {
             require_room(override_bytes)?;
             self.state.copies(override_bytes)?;
-            return copy_text(&self.state.xhr.records[id].mime);
+            let source = &self.state.xhr.records[id].mime;
+            let check = || {
+                if self.state.execution_interrupt.as_ref().is_some_and(|signal| signal.is_cancelled()) {
+                    Err("XHR Blob MIME copy was cancelled.".to_string())
+                } else if self.state.execution_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                    Err("XHR Blob MIME copy time limit reached.".to_string())
+                } else {
+                    Ok(())
+                }
+            };
+            check()?;
+            let mut media_type = String::new();
+            media_type.try_reserve_exact(override_bytes)
+                .map_err(|_| "Could not reserve Blob MIME override.".to_string())?;
+            require_room(media_type.capacity())?;
+            let mut start = 0;
+            while start < source.len() {
+                check()?;
+                let end = source.floor_char_boundary((start + 4096).min(source.len()));
+                media_type.push_str(&source[start..end]);
+                start = end;
+            }
+            return Ok(media_type);
         }
         if let Some(received) = record.response.as_ref() {
             let mut header_bytes: usize = 0;

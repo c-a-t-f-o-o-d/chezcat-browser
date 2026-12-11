@@ -785,6 +785,30 @@ if(r.response!==null||data.size!==6||data.type!=='application/x-final;charset=ut
 }
 
 #[test]
+fn xhr_blob_mime_override_copy_honors_stop_and_recovers() {
+    let (mut doc, mut forms, mut page) = fixture(
+        "var r=new XMLHttpRequest();r.open('GET','/blob');r.responseType='blob';r.overrideMimeType('application/x-large; tag='+'A'.repeat(9000));r.send();",
+    );
+    let object = page.state.xhr.pending.front().unwrap().id.receiver;
+    let report = complete_charset_response(
+        &mut doc, &mut forms, &mut page, "text/plain", b"response",
+    );
+    assert_eq!(report.errors, 0, "{}", page.report());
+
+    let stop = crate::javascript::ExecutionInterrupt::new();
+    stop.cancel();
+    page.state.execution_interrupt = Some(stop);
+    let mut bridge = Bridge { doc: &mut doc, forms: &mut forms, state: &mut page.state };
+    let error = bridge.xhr_blob_media_type(object, 65536).unwrap_err();
+    assert!(error.contains("cancelled"), "{error}");
+    assert!(bridge.state.xhr.records[0].cached_response.is_none());
+    bridge.state.execution_interrupt = None;
+    let result = bridge.xhr_blob_media_type(object, 65536).unwrap();
+    assert_eq!(result, format!("application/x-large;tag={}", "A".repeat(9000)));
+    run(&mut doc, &mut forms, &mut page, "if(r.response.type!=='application/x-large;tag='+'a'.repeat(9000)||r.response.size!==8)throw 'large MIME recovery';");
+}
+
+#[test]
 fn xhr_blob_retains_header_fallback_and_distinguishes_empty_from_pending() {
     for (header, expected) in [
         ("application/x-response; Charset=UTF-8", "application/x-response;charset=utf-8"),
