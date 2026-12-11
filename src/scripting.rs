@@ -556,7 +556,7 @@ enum LoadEvent {
 
 enum StartupStep {
     Classic { index: usize, notify_load: bool },
-    ExternalError(usize),
+    ExternalError { node: usize, meta_referrer_policy: Option<crate::http::script_referrer::Policy> },
     Interactive,
 }
 
@@ -2203,10 +2203,13 @@ impl Page {
         } else {
             std::mem::take(&mut preparation_errors)
         };
-        let inline_error_steps = inline_errors.into_iter().map(|failure| StartupStep::ExternalError(failure.node));
+        let inline_error_steps = inline_errors.into_iter().map(|failure| StartupStep::ExternalError {
+            node: failure.node, meta_referrer_policy: failure.meta_referrer_policy,
+        });
+        let final_meta_referrer_policy = doc.meta_referrer_policy.take();
         for step in sequence.into_iter().chain(inline_error_steps) {
             if self.execution_interrupted() {
-                return Outcome::default();
+                break;
             }
             // Each startup entry has its own job within the shared allowance.
             // A failed entry cannot poison the next job or reset realm caps.
@@ -2215,18 +2218,30 @@ impl Page {
             match step {
                 StartupStep::Classic { index, notify_load } => {
                     let source = &sources[index];
+                    if self.state.ready == "loading" {
+                        doc.meta_referrer_policy = source.label.meta_referrer_policy;
+                    }
                     self.run_classic_script(doc, forms, source, None);
                     if notify_load && !self.execution_interrupted() {
                         self.dispatch_to(doc, forms, node_handle(source.node), "load", false, false);
                     }
                 }
-                StartupStep::ExternalError(node) => {
+                StartupStep::ExternalError { node, meta_referrer_policy } => {
+                    if self.state.ready == "loading" {
+                        doc.meta_referrer_policy = meta_referrer_policy;
+                    }
                     self.dispatch_to(doc, forms, node_handle(node), "error", false, false);
                 }
-                StartupStep::Interactive => self.update_readiness(doc, forms, "interactive"),
+                StartupStep::Interactive => {
+                    doc.meta_referrer_policy = final_meta_referrer_policy;
+                    self.update_readiness(doc, forms, "interactive");
+                }
             }
             self.charge_startup_job(&mut budget, host_copy, host_work);
         }
+        // An interrupted startup turn can leave the same document installed
+        // for a later turn. It must never keep a parser callback's snapshot.
+        doc.meta_referrer_policy = final_meta_referrer_policy;
         if self.execution_interrupted() {
             return Outcome::default();
         }
@@ -2349,13 +2364,15 @@ impl Page {
         };
         for after_parse in [false, true] {
             let mut pending = failures.iter().filter_map(|failure| match failure.delivery {
-                Acquisition { before_source } => Some((failure.node, before_source)),
+                Acquisition { before_source } => Some((failure, before_source)),
                 PreparationTask => None,
             }).peekable();
             for index in 0..=sources.len() {
-                while let Some((node, _)) = pending.next_if(|(_, before_source)| *before_source == index) {
-                    if deferred(node) == after_parse {
-                        sequence.push(StartupStep::ExternalError(node));
+                while let Some((failure, _)) = pending.next_if(|(_, before_source)| *before_source == index) {
+                    if deferred(failure.node) == after_parse {
+                        sequence.push(StartupStep::ExternalError {
+                            node: failure.node, meta_referrer_policy: failure.meta_referrer_policy,
+                        });
                     }
                 }
                 if let Some(source) = sources.get(index).filter(|source| deferred(source.node) == after_parse) {
@@ -10804,6 +10821,46 @@ mod tests {
     }
 
     #[test]
+    fn document_referrer_policy_survives_an_interrupted_startup_turn() {
+        use crate::http::script_referrer::Policy;
+        use crate::javascript::ExecutionInterrupt;
+        use std::sync::{Arc, atomic::AtomicU64};
+
+        let mut doc = html::parse("<title>Interrupted</title>");
+        doc.scripting_enabled = true;
+        doc.response_referrer_policy = Some(Policy::NoReferrer);
+        doc.meta_referrer_policy = Some(Policy::UnsafeUrl);
+        let mut forms = Forms::new(&doc);
+        let mut limits = crate::javascript::limits::BROWSER;
+        // Keep this tiny document inside one host-work slice so cancellation
+        // is first observed at the startup dispatch boundary.
+        limits.host_work = (limits.host_work / 4096) * 4096 + 2048;
+        let mut page = Page::with_limits(limits);
+        let location = crate::navigation::address("http://referrer.test/page", &crate::navigation::Location::home()).unwrap();
+        page.set_location(&location);
+        page.set_resource_base(&location);
+        let lifetime = ExecutionInterrupt::new();
+        let interrupted = Arc::new(AtomicU64::new(1));
+        page.set_execution_interrupt(lifetime.for_turn(&interrupted, 1));
+        let result = page.start_native_page(&mut doc, &mut forms, &[], &crate::csp::PolicySet::default());
+        assert_eq!(result.errors, 0, "{}", page.report());
+        assert_eq!(page.state.ready, "loading");
+        assert_eq!(doc.meta_referrer_policy, Some(Policy::UnsafeUrl));
+
+        page.set_execution_interrupt(lifetime.for_turn(&interrupted, 2));
+        let result = page.console_eval(&mut doc, &mut forms, r#"
+            var refused = false;
+            fetch('/must-not-use-the-earlier-policy').catch(function(error) {
+                refused = error instanceof TypeError;
+            });
+        "#);
+        assert_eq!(result.errors, 0, "{}", page.report());
+        assert!(page.take_native_request().is_none());
+        let result = page.console_eval(&mut doc, &mut forms, "if(!refused) throw 'Expected refusal';");
+        assert_eq!(result.errors, 0, "{}", page.report());
+    }
+
+    #[test]
     fn retired_document_discards_unadmitted_startup_without_completing_load() {
         let mut doc = html::parse("<title>Waiting</title>");
         doc.scripting_enabled = true;
@@ -10882,6 +10939,7 @@ mod tests {
                 doc.parser_script_failures.push(ParserScriptFailure {
                     node,
                     delivery: ParserScriptFailureDelivery::PreparationTask,
+                    meta_referrer_policy: None,
                 });
             }
             let mut forms = Forms::new(&doc);

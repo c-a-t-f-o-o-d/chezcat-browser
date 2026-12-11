@@ -102,7 +102,8 @@ impl Bridge<'_> {
         }
         if start.require_document_referrer_suppression
             && (!origin.same_origin(&start.target)
-                || self.doc.response_referrer_policy != Some(crate::http::script_referrer::Policy::NoReferrer))
+                || self.doc.meta_referrer_policy.or(self.doc.response_referrer_policy)
+                    != Some(crate::http::script_referrer::Policy::NoReferrer))
         {
             return Err(deny("This Fetch path requires an explicit referrer policy."));
         }

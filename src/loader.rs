@@ -127,17 +127,18 @@ pub struct ScriptLabel {
     text: String,
     error_visibility: crate::javascript::ClassicErrorVisibility,
     network: bool,
+    pub(crate) meta_referrer_policy: Option<http::script_referrer::Policy>,
 }
 
 impl ScriptLabel {
     fn parser_inline(text: String) -> Self {
-        Self { text, error_visibility: crate::javascript::ClassicErrorVisibility::Report, network: false }
+        Self { text, error_visibility: crate::javascript::ClassicErrorVisibility::Report, network: false, meta_referrer_policy: None }
     }
 
     pub(crate) fn network(url: &crate::url::HttpUrl, muted_errors: bool) -> Self {
         use crate::javascript::ClassicErrorVisibility::{Muted, Report};
         let error_visibility = if muted_errors { Muted } else { Report };
-        Self { text: url.display(), error_visibility, network: true }
+        Self { text: url.display(), error_visibility, network: true, meta_referrer_policy: None }
     }
 
     pub(crate) fn error_filename(&self) -> Option<&str> {
@@ -156,7 +157,7 @@ impl ScriptLabel {
 
 impl From<String> for ScriptLabel {
     fn from(text: String) -> Self {
-        Self { text, error_visibility: crate::javascript::ClassicErrorVisibility::DiagnosticOnly, network: false }
+        Self { text, error_visibility: crate::javascript::ClassicErrorVisibility::DiagnosticOnly, network: false, meta_referrer_policy: None }
     }
 }
 
@@ -1551,7 +1552,9 @@ fn load_critical_resources(
     let mut css_usage=css::StylesheetUsage::default();
     let mut script_bytes=loaded.scripts.iter().map(|script|script.source.len()).sum::<usize>();
     let mut script_payload=loaded.scripts.iter().map(Script::payload_bytes).sum::<usize>();
-    for node in css::document_order(&loaded.document) {
+    let order = css::document_order(&loaded.document);
+    let referrer_policies = parser_referrer_policies(&loaded.document, &order, &inert, cancel)?;
+    for node in order {
         let item=&loaded.document.nodes[node];
         check_cancel(cancel)?;
         if inert[node] {
@@ -1601,6 +1604,7 @@ fn load_critical_resources(
             .and_then(|location| location.url)
             .map(|url| url.display());
         let mut trace_attempted = false;
+        let before_source = loaded.scripts.len();
         let mut result = (|| -> Result<String, String> {
             let script_limit = capacity.source_bytes.min(capacity.retained_source.saturating_sub(script_bytes));
             let integrity = if reference.is_some() {
@@ -1924,6 +1928,10 @@ fn load_critical_resources(
                 ))
             }
         })();
+        let meta_referrer_policy = referrer_policies.get(node).copied().flatten();
+        if let Some(source) = loaded.scripts.get_mut(before_source) {
+            source.label.meta_referrer_policy = meta_referrer_policy;
+        }
         if parser_async && (result.is_ok() || policy_refused) {
             check_cancel(cancel)?;
             let entry = ParserAsyncScript { node, policy_refused };
@@ -1944,7 +1952,7 @@ fn load_critical_resources(
         if loaded.document.nodes[node].namespace == html::Namespace::Html {
             if let (Some(delivery), Err(reason)) = (parser_script_failure, &mut result) {
                 check_cancel(cancel)?;
-                let failure = html::ParserScriptFailure { node, delivery };
+                let failure = html::ParserScriptFailure { node, delivery, meta_referrer_policy };
                 if let Err(error) = retain_parser_script_failure(loaded, failure, script_payload, capacity.script_storage_bytes) {
                     reason.push(' ');
                     reason.push_str(&error);
@@ -1967,9 +1975,51 @@ fn load_critical_resources(
         }
         stats.record(kind, &label, was_reused, result, &mut loaded.events);
     }
+    loaded.document.meta_referrer_policy = referrer_policies.last().copied().flatten();
     load_fonts(loaded, &style_bases, stats, cancel, progress, pool, mode)?;
     loaded.style_bases = style_bases;
     Ok(())
+}
+
+fn parser_referrer_policies(
+    doc: &Document, order: &[usize], inert: &[bool], cancel: &AtomicBool,
+) -> Result<Vec<Option<http::script_referrer::Policy>>, String> {
+    use http::script_referrer::Policy;
+
+    let mut policies = Vec::new();
+    for (index, &node) in order.iter().enumerate() {
+        if index % 256 == 0 {
+            check_cancel(cancel)?;
+        }
+        if inert[node] || doc.nodes[node].namespace != html::Namespace::Html
+            || !matches!(&doc.nodes[node].kind, NodeKind::Element { tag, .. } if tag == "meta")
+            || !doc.attr(node, "name").is_some_and(|name| name.eq_ignore_ascii_case("referrer"))
+        {
+            continue;
+        }
+        let Some(policy) = doc.attr(node, "content").and_then(Policy::from_meta_content) else {
+            continue;
+        };
+        if policies.is_empty() {
+            // The checked parser bounds the arena. Use one fixed-width slot per
+            // existing node only when the document has a recognized declaration.
+            policies.try_reserve_exact(doc.nodes.len())
+                .map_err(|_| "Could not reserve parser referrer policy metadata.")?;
+            policies.resize(doc.nodes.len(), None);
+        }
+        policies[node] = Some(policy);
+    }
+    // Original node IDs represent creation order, even when foster parenting
+    // moves a later declaration ahead of an earlier script in the final DOM.
+    let mut active = None;
+    for (index, slot) in policies.iter_mut().enumerate() {
+        if index % 256 == 0 {
+            check_cancel(cancel)?;
+        }
+        active = (*slot).or(active);
+        *slot = active;
+    }
+    Ok(policies)
 }
 
 fn used_font_characters(loaded: &mut Loaded) -> HashMap<String, BTreeSet<u32>> {
@@ -3774,6 +3824,33 @@ throw new Error('hidden detail');
                         "/script-nav-cross" => { status=302; extra=format!("Location: http://localhost:{port}/fresh\r\n"); String::new() },
                         "/referrer-redirect" => { status=302; extra="Location: /referrer-final\r\nReferrer-Policy: unsafe-url\r\n".into(); String::new() },
                         "/referrer-discard" => { status=302; extra="Location: /fresh\r\nReferrer-Policy: no-referrer\r\n".into(); String::new() },
+                        "/parser-referrer" => {
+                            extra = "Referrer-Policy: no-referrer\r\n".into();
+                            r#"<script>
+                                var denials = 0;
+                                function reject(error) { if (error instanceof TypeError) denials++; }
+                                fetch('/initial-header');
+                                document.addEventListener('readystatechange', function() {
+                                    if (document.readyState === 'interactive') fetch('/after-parse').catch(reject);
+                                });
+                            </script>
+                            <meta name=referrer content=always>
+                            <script>fetch('/relaxed').catch(reject);</script>
+                            <template><meta name=referrer content=no-referrer></template>
+                            <script>fetch('/template').catch(reject);</script>
+                            <meta name=REFERRER content=NeVeR>
+                            <script src="/missing-script" onerror="fetch('/under-error')"></script>
+                            <meta name=referrer content=default>
+                            <meta name=referrer content=" no-referrer">
+                            <meta name=referrer content=''>
+                            <script>fetch('/before-interactive').catch(reject);</script>
+                            <table><script>fetch('/before-fostered-meta').catch(reject);</script>
+                            <meta name=referrer content=never>
+                            <tr><td>Cell</td></tr></table>
+                            <script>fetch('/after-fostered-meta');</script>
+                            <meta name=referrer content=default>"#.into()
+                        },
+                        "/missing-script" => { status=404; mime="application/javascript"; String::new() },
                         "/referrer-final" => { extra="Referrer-Policy: same-origin, strict-origin\r\nReferrer-Policy: no-referrer, future-token\r\n".into(); "<title>Final referrer policy</title>".into() },
                         "/repeat-resources" => format!("<link rel=stylesheet href=/post-style.css><style>p{{color:#abcdef}}</style><link rel=stylesheet href='./post-style.css#again'><p id=result>Repeat</p>{}{}<img src='/post-image.ppm#after-many-references'><script src=/ok.js></script><script src=/ok.js></script>", "<img src=/post-image.ppm>".repeat(40), "<img src=/unsupported.gif>".repeat(60)),
                         "/unsupported.gif" => { mime="image/gif"; "GIF89a-not-an-implemented-format".into() },
@@ -3843,6 +3920,29 @@ throw new Error('hidden detail');
         assert_eq!(fresh.location.url.as_ref().unwrap().path, "/fresh");
         assert_eq!(fresh.document.response_referrer_policy, None);
         assert_eq!(html::parse("<title>Local parser</title>").response_referrer_policy, None);
+    }
+
+    #[test]
+    fn document_referrer_policy_follows_parser_startup_callbacks() {
+        use crate::http::script_referrer::Policy;
+
+        let site = Site::new();
+        let mut loaded = site.load("/parser-referrer", http::FetchMode::Normal, true);
+        assert_eq!(loaded.document.response_referrer_policy, Some(Policy::NoReferrer));
+        assert_eq!(loaded.document.meta_referrer_policy, Some(Policy::StrictOriginWhenCrossOrigin));
+        let mut page = crate::scripting::Page::new();
+        page.set_location(&loaded.location);
+        page.set_resource_base(&loaded.base);
+        let mut forms = crate::forms::Forms::new(&loaded.document);
+        let result = page.start(&mut loaded.document, &mut forms, &loaded.scripts);
+        assert_eq!(result.errors, 0, "{}", page.report());
+
+        let paths: Vec<_> = std::iter::from_fn(|| page.take_native_request())
+            .map(|request| request.target.path.clone()).collect();
+        assert_eq!(paths, ["/initial-header", "/under-error", "/after-fostered-meta"]);
+        let result = page.console_eval(&mut loaded.document, &mut forms, "if(denials!==5) throw denials;");
+        assert_eq!(result.errors, 0, "{}", page.report());
+        assert_eq!(loaded.document.meta_referrer_policy, Some(Policy::StrictOriginWhenCrossOrigin));
     }
 
     #[test]

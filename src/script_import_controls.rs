@@ -106,6 +106,7 @@ impl Bridge<'_> {
             content_type: String::new(),
             encoding: self.doc.encoding,
             response_referrer_policy: None,
+            meta_referrer_policy: None,
             nodes,
             scripting_enabled: false,
             nonce_unsafe_nodes: HashSet::new(),
