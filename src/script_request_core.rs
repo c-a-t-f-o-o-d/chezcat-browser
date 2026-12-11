@@ -34,6 +34,7 @@ pub(crate) struct FetchStart {
     pub origin_header: http::ScriptOriginHeader,
     pub target_scope: TargetScope,
     pub referrer: Option<http::script_referrer::Spec>,
+    pub require_document_referrer_suppression: bool,
 }
 
 pub(crate) struct Request {

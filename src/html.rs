@@ -165,6 +165,8 @@ pub struct Document {
     /// retain the source type; plain parser callers create HTML documents.
     pub content_type: String,
     pub(crate) encoding: crate::text_codec::Encoding,
+    /// Initial policy from the final committed document response.
+    pub(crate) response_referrer_policy: Option<crate::http::script_referrer::Policy>,
     pub nodes: Vec<Node>,
     /// Captured parser scripting setting. Enabled loaded HTML tokenizes native
     /// noscript as raw text; disabled and inert parses retain fallback markup.
@@ -714,6 +716,7 @@ fn parse_internal_with_svg(
         title: String::new(),
         content_type: "text/html".into(),
         encoding: crate::text_codec::Encoding::UTF8,
+        response_referrer_policy: None,
         scripting_enabled: false,
         nonce_unsafe_nodes: HashSet::new(),
         withheld_inline_styles: HashSet::new(),

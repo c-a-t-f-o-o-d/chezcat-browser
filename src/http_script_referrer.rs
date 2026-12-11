@@ -3,24 +3,55 @@ use super::{append_request_field, checked_host};
 use crate::url::HttpUrl;
 use std::fmt::Write as _;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Policy {
-    None,
+    NoReferrer,
+    NoReferrerWhenDowngrade,
     Origin,
-    Full,
+    OriginWhenCrossOrigin,
+    SameOrigin,
+    StrictOrigin,
+    StrictOriginWhenCrossOrigin,
+    UnsafeUrl,
 }
 
 impl Policy {
     pub(crate) fn parse(value: &str) -> Option<Self> {
-        // Only the same-origin consequence of each policy is admitted here.
         match value {
-            "no-referrer" => Some(Self::None),
-            "origin" | "strict-origin" => Some(Self::Origin),
-            "same-origin" | "origin-when-cross-origin" | "strict-origin-when-cross-origin"
-            | "no-referrer-when-downgrade" | "unsafe-url" => Some(Self::Full),
+            "no-referrer" => Some(Self::NoReferrer),
+            "no-referrer-when-downgrade" => Some(Self::NoReferrerWhenDowngrade),
+            "origin" => Some(Self::Origin),
+            "origin-when-cross-origin" => Some(Self::OriginWhenCrossOrigin),
+            "same-origin" => Some(Self::SameOrigin),
+            "strict-origin" => Some(Self::StrictOrigin),
+            "strict-origin-when-cross-origin" => Some(Self::StrictOriginWhenCrossOrigin),
+            "unsafe-url" => Some(Self::UnsafeUrl),
             _ => None,
         }
     }
+
+    pub(crate) fn from_headers(fields: &[(String, String)]) -> Option<Self> {
+        fields.iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("referrer-policy"))
+            .flat_map(|(_, value)| super::comma_separated_field_members(value))
+            .filter_map(|value| Self::parse(value.trim_matches([' ', '\t'])))
+            .last()
+    }
+
+    fn same_origin_detail(self) -> Detail {
+        match self {
+            Self::NoReferrer => Detail::Omit,
+            Self::Origin | Self::StrictOrigin => Detail::Origin,
+            _ => Detail::Full,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Detail {
+    Omit,
+    Origin,
+    Full,
 }
 
 pub(crate) struct Spec {
@@ -53,29 +84,20 @@ impl Spec {
     }
 
     pub(super) fn hops<'a>(&'a self, owner: &'a HttpUrl) -> Hops<'a> {
-        Hops { owner, explicit_url: self.explicit_url.as_deref(), remaining: self.policy }
+        Hops { owner, explicit_url: self.explicit_url.as_deref(), remaining: self.policy.same_origin_detail() }
     }
 }
 
 pub(super) struct Hops<'a> {
     owner: &'a HttpUrl,
     explicit_url: Option<&'a str>,
-    remaining: Policy,
+    remaining: Detail,
 }
 
 impl Hops<'_> {
     pub(super) fn redirect(&mut self, fields: &[(String, String)]) {
-        let policy = fields.iter()
-            .filter(|(name, _)| name.eq_ignore_ascii_case("referrer-policy"))
-            .flat_map(|(_, value)| value.split(','))
-            .filter_map(|value| Policy::parse(value.trim_matches([' ', '\t'])))
-            .next_back();
-        if let Some(policy) = policy {
-            self.remaining = match (self.remaining, policy) {
-                (Policy::None, _) | (_, Policy::None) => Policy::None,
-                (Policy::Origin, _) | (_, Policy::Origin) => Policy::Origin,
-                (Policy::Full, Policy::Full) => Policy::Full,
-            };
+        if let Some(policy) = Policy::from_headers(fields) {
+            self.remaining = self.remaining.min(policy.same_origin_detail());
         }
     }
 
@@ -83,9 +105,9 @@ impl Hops<'_> {
         // Scheme is part of origin identity, including when the target is HTTP
         // loopback. Leaving the source origin permanently suppresses the field.
         if !self.owner.same_origin(target) {
-            self.remaining = Policy::None;
+            self.remaining = Detail::Omit;
         }
-        if matches!(self.remaining, Policy::None) {
+        if matches!(self.remaining, Detail::Omit) {
             return Ok(());
         }
         let authority = checked_host(self.owner)?;
@@ -98,21 +120,21 @@ impl Hops<'_> {
                 .and_then(|url| url.strip_prefix(authority.as_str()))
                 .is_some_and(|path| path.starts_with('/'));
             if !same_origin {
-                self.remaining = Policy::None;
+                self.remaining = Detail::Omit;
                 return Ok(());
             }
-            if explicit.len() <= 4096 && matches!(self.remaining, Policy::Full) {
+            if explicit.len() <= 4096 && matches!(self.remaining, Detail::Full) {
                 return append_request_field(request, "Referer", explicit);
             }
-            self.remaining = Policy::Origin;
+            self.remaining = Detail::Origin;
         }
         // Parser-produced paths and queries are ASCII after percent encoding.
         let full_len = root_len - 1 + self.owner.path.len()
             + self.owner.query.as_ref().map_or(0, |query| 1 + query.len());
         if full_len > 4096 {
-            self.remaining = Policy::Origin;
+            self.remaining = Detail::Origin;
         }
-        let use_path = matches!(self.remaining, Policy::Full);
+        let use_path = matches!(self.remaining, Detail::Full);
         let mut value = String::new();
         value.try_reserve_exact(if use_path { full_len } else { root_len })
             .map_err(|_| "Could not reserve the HTTP referrer field.")?;
@@ -140,15 +162,35 @@ mod tests {
     }
 
     #[test]
+    fn script_referrer_header_keeps_the_last_exact_policy() {
+        assert_eq!(Policy::from_headers(&[
+            ("Referrer-Policy".into(), "origin, no-referrer".into()),
+            ("other".into(), "unsafe-url".into()),
+            ("referrer-policy".into(), " , strict-origin, origin-when-cross-origin, FUTURE".into()),
+        ]), Some(Policy::OriginWhenCrossOrigin));
+        assert_eq!(Policy::from_headers(&[
+            ("referrer-policy".into(), " '' , , ORIGIN, future ".into()),
+        ]), None);
+        assert_eq!(Policy::from_headers(&[
+            ("Referrer-Policy".into(), r#""future, no-referrer, token""#.into()),
+        ]), None);
+        assert_eq!(Policy::from_headers(&[
+            ("Referrer-Policy".into(), r#"same-origin, "x\", no-referrer, extension", strict-origin"#.into()),
+        ]), Some(Policy::StrictOrigin));
+        assert_ne!(Policy::parse("origin"), Policy::parse("strict-origin"));
+        assert_ne!(Policy::parse("same-origin"), Policy::parse("strict-origin-when-cross-origin"));
+    }
+
+    #[test]
     fn script_referrer_uses_owned_source_and_leaves_fragment_out() {
         let (owner, _) = parse("https://[::1]:8443/doc?owner=one#private").unwrap();
-        let spec = Spec::from_request(Policy::Full,
+        let spec = Spec::from_request(Policy::UnsafeUrl,
             "https://name:secret@[::1]:8443/chosen?value=%0D%0A#private".into());
         let target = owner.resolve("/next").unwrap().0;
         let value = wire(&mut spec.hops(&owner), &target);
         assert!(value.contains("\r\nReferer: https://[::1]:8443/chosen?value=%0D%0A\r\n"));
         assert!(!value.contains("private") && !value.contains("owner=one") && !value.contains("secret"));
-        let spec = Spec::from_request(Policy::Full, "https://[::1]:84430/path".into());
+        let spec = Spec::from_request(Policy::UnsafeUrl, "https://[::1]:84430/path".into());
         assert!(!wire(&mut spec.hops(&owner), &target).contains("Referer:"));
     }
 
@@ -156,7 +198,7 @@ mod tests {
     fn script_referrer_redirect_uses_last_recognized_policy_and_cannot_restore_detail() {
         let (owner, _) = parse("http://example.test/doc?first=1").unwrap();
         let target = owner.resolve("/next").unwrap().0;
-        let spec = Spec { policy: Policy::Full, explicit_url: None };
+        let spec = Spec { policy: Policy::UnsafeUrl, explicit_url: None };
         let mut state = spec.hops(&owner);
         state.redirect(&[("Referrer-Policy".into(), "future-token, ,".into())]);
         assert!(wire(&mut state, &target).contains("Referer: http://example.test/doc?first=1\r\n"));
@@ -175,7 +217,7 @@ mod tests {
     #[test]
     fn script_referrer_never_sends_to_plain_http_or_foreign_origins_after_https() {
         let (owner, _) = parse("https://127.0.0.1:8080/doc?private=1").unwrap();
-        let spec = Spec { policy: Policy::Full, explicit_url: None };
+        let spec = Spec { policy: Policy::UnsafeUrl, explicit_url: None };
         for destination in ["http://127.0.0.1:8080/loopback", "https://127.0.0.1:8443/foreign"] {
             let (destination, _) = parse(destination).unwrap();
             let mut state = spec.hops(&owner);
@@ -190,7 +232,7 @@ mod tests {
         let origin = "http://example.test/";
         let path = "a".repeat(4096 - origin.len());
         let (owner, _) = parse(&format!("{origin}{path}")).unwrap();
-        let spec = Spec { policy: Policy::Full, explicit_url: None };
+        let spec = Spec { policy: Policy::UnsafeUrl, explicit_url: None };
         let value = wire(&mut spec.hops(&owner), &owner);
         assert!(value.contains(&format!("Referer: {origin}{path}\r\n")));
         let (owner, _) = parse(&format!("{origin}{path}?")).unwrap();

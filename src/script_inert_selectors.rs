@@ -313,6 +313,7 @@ impl Bridge<'_> {
             title: String::new(),
             content_type: String::new(),
             encoding: crate::text_codec::Encoding::UTF8,
+            response_referrer_policy: None,
             nodes,
             scripting_enabled: false,
             nonce_unsafe_nodes: HashSet::new(),

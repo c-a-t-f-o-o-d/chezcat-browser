@@ -111,20 +111,7 @@ pub(super) fn parse(source: &str) -> Result<Option<Mime>, String> {
 // Fetch combines repeated Content-Type fields with commas. Quoted parameters
 // can contain commas and escaped quotes, so only top-level commas split values.
 pub(super) fn extract_content_type(value: &str) -> Result<Option<Mime>, String> {
-    let mut quoted = false;
-    let mut escaped = false;
-    let values = value.split(|character| {
-        if escaped {
-            escaped = false;
-        } else if quoted && character == '\\' {
-            escaped = true;
-        } else if character == '"' {
-            quoted = !quoted;
-        } else if character == ',' && !quoted {
-            return true;
-        }
-        false
-    });
+    let values = crate::http::comma_separated_field_members(value);
     let mut result: Option<Mime> = None;
     let mut charset = None;
     for value in values {

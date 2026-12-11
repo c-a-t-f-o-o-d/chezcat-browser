@@ -1043,7 +1043,7 @@ fn script_request_referrer_follows_admitted_hops_with_decreasing_detail() {
     let trust = trust::Store::unconfigured();
     let pool = Pool::new(&cancel, &trust);
     let policies = policy(&owner, "connect-src 'self'");
-    let referrer = Spec::from_request(Policy::Full, "about:client".into());
+    let referrer = Spec::from_request(Policy::UnsafeUrl, "about:client".into());
     let (response, kind) = pool.fetch_script_request_observed(
         &site.url("/choose-origin"), &req(ScriptMethod::Head, &[], b""), 4096,
         &owner, ScriptCredentials::Omit, &policies, &allow, false, false,
