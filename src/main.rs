@@ -32,6 +32,7 @@ mod font;
 mod fonts;
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 mod forms;
+mod form_multipart_boundary;
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 mod history;
 mod session_history;

@@ -68,6 +68,19 @@ impl Site {
                                     let script = if path == "/prevent" { "<script>document.getElementById('f').onsubmit=function(event){event.preventDefault();document.title='Stayed here';};</script>" } else { "" };
                                     format!("<title>POST form</title><link rel=stylesheet href='/style.css'><form id=f action='{action}' method=post><input id=q name=q value=seed><input type=hidden name=token value=fixture><button id=send name=action value=proceed>Send</button></form>{script}")
                                 }
+                                ("GET", "/formdata-multipart") => r#"<title>Multipart form data</title>
+<form id=f action='/submit?keep=yes' method=post>
+<input name=q value=seed><button id=send name=go value=chosen>Send</button>
+</form><script>
+var form = document.getElementById('f');
+form.onformdata = function(e) {
+    queueMicrotask(function() {
+        form.enctype = 'multipart/form-data';
+        e.formData.set('q', 'café\n&');
+        e.formData.append('file', new File(['hello\u0000✓'], 'a"b.txt', {type:'text/plain'}));
+    });
+};
+</script>"#.into(),
                                 ("GET", "/formdata-plain") => r#"<title>Plain form data</title>
 <form id=f action='/submit?keep=yes' method=post>
 <textarea name=q>seed</textarea><button id=send name=go value=chosen>Send</button>
@@ -269,6 +282,35 @@ fn plain_text_formdata_post_sends_final_encoding_and_contents() {
     assert_eq!(post.body, "q=é+\r\n&\r\ngo=chosen\r\nfile=a b.txt\r\n");
     assert!(post.headers.lines().any(|line| line == "Content-Type: text/plain"));
     assert!(post.headers.lines().any(|line| line.strip_prefix("Origin: ") == Some(site.base.as_str())));
+    assert_eq!(crate::session_history::copy_request(&app.current_request).unwrap(), app.current_request);
+}
+
+#[test]
+fn multipart_formdata_post_sends_the_final_file_and_matching_boundary() {
+    let site = Site::new();
+    let mut app = App::new();
+    app.set_javascript_enabled(true);
+    site.open(&mut app, "/formdata-multipart");
+    site.take();
+    submit(&mut app);
+    app.wait_for_load();
+    assert_eq!(app.document.title, "POST result", "{}", app.status);
+    let requests = site.take();
+    let posts: Vec<_> = requests.iter().filter(|request| request.method == "POST").collect();
+    assert_eq!(posts.len(), 1);
+    let post = posts[0];
+    let boundary = post.headers.lines().find_map(|line| {
+        line.strip_prefix("Content-Type: multipart/form-data; boundary=")
+    }).unwrap();
+    assert_eq!(post.path, "/submit?keep=yes");
+    assert!(post.headers.lines().any(|line| line.strip_prefix("Origin: ") == Some(site.base.as_str())));
+    let expected = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"q\"\r\n\r\ncafé\r\n&\r\n\
+         --{boundary}\r\nContent-Disposition: form-data; name=\"go\"\r\n\r\nchosen\r\n\
+         --{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a%22b.txt\"\r\n\
+         Content-Type: text/plain\r\n\r\nhello\0✓\r\n--{boundary}--\r\n"
+    );
+    assert_eq!(post.body, expected);
     assert_eq!(crate::session_history::copy_request(&app.current_request).unwrap(), app.current_request);
 }
 

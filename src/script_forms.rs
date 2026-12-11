@@ -409,6 +409,43 @@ saved.delete('q');
     }
 
     #[test]
+    fn multipart_form_submission_keeps_memory_file_bytes_for_both_methods() {
+        use crate::http::{FormPostEncoding, Request};
+        for method in ["submit", "requestSubmit"] {
+            let mut page = run(
+                "<form name=f method=post action='/receive?keep=yes'><input name=q value=seed></form>",
+                &format!(r#"
+var f = document.f, saved;
+f.onformdata = function(e) {{
+    saved = e.formData;
+    saved.set('q', 'one\rtwo');
+    saved.append('data', new File([new Uint8Array([255, 0, 1])], 'value.bin'));
+    f.enctype = 'multipart/form-data';
+}};
+f.{method}();
+saved.delete('q');
+"#),
+                "",
+            );
+            assert_eq!(page.error_count(), 0, "{}", page.report());
+            let navigation = page.take_navigation().unwrap();
+            assert_eq!(navigation.target.display(), "https://example.test/receive?keep=yes");
+            let Request::FormPost {
+                body, encoding: FormPostEncoding::Multipart(boundary), ..
+            } = navigation.request else { panic!("multipart POST") };
+            let boundary = boundary.as_str();
+            let mut expected = format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"q\"\r\n\r\none\r\ntwo\r\n\
+                 --{boundary}\r\nContent-Disposition: form-data; name=\"data\"; filename=\"value.bin\"\r\n\
+                 Content-Type: application/octet-stream\r\n\r\n"
+            ).into_bytes();
+            expected.extend_from_slice(&[255, 0, 1]);
+            expected.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+            assert_eq!(body, expected);
+        }
+    }
+
+    #[test]
     fn form_submission_entry_list_recovers_after_encoded_size_refusal() {
         let (mut doc, mut forms, mut page) = run_fixture(
             "<form name=f method=post action='/send'></form>",

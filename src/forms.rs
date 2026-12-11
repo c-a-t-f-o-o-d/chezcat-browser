@@ -1294,6 +1294,8 @@ impl Forms {
         allow_disabled_submitter:bool,
     ) -> Result<Submission, String> {
         let target = self.submission_target(doc, owner, submitter, current, base, allow_disabled_submitter)?;
+        let encoding = target.text_encoding()
+            .ok_or("multipart/form-data form POST requires the supported main-document scripting path.")?;
         if validate {
             self.validate_submission(doc, owner, submitter)?;
         }
@@ -1301,14 +1303,14 @@ impl Forms {
         self.visit_successful_controls(doc, owner, submitter, self.submission_order(doc)?, |name, value| {
             value.with_chars(|chars| {
                 let separator = !encoded.is_empty();
-                visit_submission_entry(target.encoding(), name, chars, separator, || Ok(()), |ch| {
+                visit_submission_entry(encoding, name, chars, separator, || Ok(()), |ch| {
                     reserve_form_query(&mut encoded, ch.len_utf8(), target.encoded_limit())?;
                     encoded.push(ch);
                     Ok(())
                 })
             })
         })?;
-        target.finish(encoded, current)
+        target.finish_text(encoded, current)
     }
 
     pub(crate) fn submission_target(
@@ -1348,17 +1350,16 @@ impl Forms {
         }
         let enctype =
             override_attr("formenctype", "enctype").unwrap_or("application/x-www-form-urlencoded");
-        let post = if method.eq_ignore_ascii_case("post") {
+        let format = if method.eq_ignore_ascii_case("post") {
             if enctype.eq_ignore_ascii_case("multipart/form-data") {
-                return Err("multipart/form-data form POST is not implemented.".into());
-            }
-            Some(if enctype.eq_ignore_ascii_case("text/plain") {
-                crate::http::FormPostEncoding::PlainText
+                SubmissionFormat::MultipartPost
+            } else if enctype.eq_ignore_ascii_case("text/plain") {
+                SubmissionFormat::TextPost(TextFormEncoding::PlainText)
             } else {
-                crate::http::FormPostEncoding::UrlEncoded
-            })
+                SubmissionFormat::TextPost(TextFormEncoding::UrlEncoded)
+            }
         } else {
-            None
+            SubmissionFormat::Get
         };
         let action = override_attr("formaction", "action").unwrap_or("");
         let target = if action.is_empty() {
@@ -1372,7 +1373,7 @@ impl Forms {
         if current.url.as_ref().is_some_and(|origin| origin.secure) && !url.secure {
             return Err("HTTPS form submission to unencrypted HTTP was blocked.".into());
         }
-        Ok(SubmissionTarget { location: target, post })
+        Ok(SubmissionTarget { location: target, format })
     }
 
     pub(crate) fn visit_successful_controls(
@@ -1546,35 +1547,79 @@ pub(crate) fn disabled_with_work(
 
 pub struct SubmissionTarget {
     location: Location,
-    post: Option<crate::http::FormPostEncoding>,
+    format: SubmissionFormat,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum TextFormEncoding {
+    UrlEncoded,
+    PlainText,
+}
+
+enum SubmissionFormat {
+    Get,
+    TextPost(TextFormEncoding),
+    MultipartPost,
 }
 
 impl SubmissionTarget {
     pub(crate) fn encoded_limit(&self) -> usize {
-        if self.post.is_some() { crate::http::MAX_FORM_BYTES } else { MAX_QUERY }
+        match self.format {
+            SubmissionFormat::Get => MAX_QUERY,
+            _ => crate::http::MAX_FORM_BYTES,
+        }
     }
 
-    pub(crate) fn encoding(&self) -> crate::http::FormPostEncoding {
-        self.post.unwrap_or(crate::http::FormPostEncoding::UrlEncoded)
+    pub(crate) fn text_encoding(&self) -> Option<TextFormEncoding> {
+        match self.format {
+            SubmissionFormat::Get => Some(TextFormEncoding::UrlEncoded),
+            SubmissionFormat::TextPost(encoding) => Some(encoding),
+            SubmissionFormat::MultipartPost => None,
+        }
     }
 
-    pub(crate) fn finish(mut self, encoded: String, current: &Location) -> Result<Submission, String> {
+    pub(crate) fn finish_text(mut self, encoded: String, current: &Location) -> Result<Submission, String> {
         if encoded.len() > self.encoded_limit() {
             return Err("Encoded form values exceed this browser's request limit.".into());
         }
-        let url = self.location.url.as_mut().ok_or("Form target must use HTTP or HTTPS.")?;
-        let request = if let Some(encoding) = self.post {
-            // A POST action keeps its query. Origin comes from the document.
-            crate::http::Request::FormPost {
-                body: encoded.into_bytes(),
-                origin: current.url.clone(),
-                encoding,
+        match self.format {
+            SubmissionFormat::Get => {
+                // GET replaces the action's existing query.
+                self.location.url.as_mut().ok_or("Form target must use HTTP or HTTPS.")?.query = Some(encoded);
+                self.finish(crate::http::Request::Get)
             }
-        } else {
-            // GET replaces the action's existing query.
-            url.query = Some(encoded);
-            crate::http::Request::Get
-        };
+            SubmissionFormat::TextPost(encoding) => {
+                let encoding = match encoding {
+                    TextFormEncoding::UrlEncoded => crate::http::FormPostEncoding::UrlEncoded,
+                    TextFormEncoding::PlainText => crate::http::FormPostEncoding::PlainText,
+                };
+                self.finish_post(encoded.into_bytes(), encoding, current)
+            }
+            SubmissionFormat::MultipartPost => Err("A multipart POST requires a multipart form body.".into()),
+        }
+    }
+
+    pub(crate) fn finish_multipart(
+        self, body: Vec<u8>, boundary: crate::form_multipart_boundary::MultipartBoundary, current: &Location,
+    ) -> Result<Submission, String> {
+        if !matches!(self.format, SubmissionFormat::MultipartPost) {
+            return Err("A multipart form body requires a multipart POST target.".into());
+        }
+        self.finish_post(body, crate::http::FormPostEncoding::Multipart(boundary), current)
+    }
+
+    fn finish_post(
+        self, body: Vec<u8>, encoding: crate::http::FormPostEncoding, current: &Location,
+    ) -> Result<Submission, String> {
+        if body.len() > crate::http::MAX_FORM_BYTES {
+            return Err("Encoded form values exceed this browser's request limit.".into());
+        }
+        // A POST action keeps its query. Origin comes from the document.
+        self.finish(crate::http::Request::FormPost { body, origin: current.url.clone(), encoding })
+    }
+
+    fn finish(self, request: crate::http::Request) -> Result<Submission, String> {
+        let url = self.location.url.as_ref().ok_or("Form target must use HTTP or HTTPS.")?;
         if url.request_target().len() > 8176 || url.display().len() > 16 * 1024 {
             return Err("The form creates a URL longer than this browser's request limit.".into());
         }
@@ -1583,14 +1628,13 @@ impl SubmissionTarget {
 }
 
 pub(crate) fn visit_submission_entry(
-    encoding: crate::http::FormPostEncoding, name: &str, value: impl Iterator<Item = char>,
+    encoding: TextFormEncoding, name: &str, value: impl Iterator<Item = char>,
     separator: bool, mut poll: impl FnMut() -> Result<(), String>,
     mut write: impl FnMut(char) -> Result<(), String>,
 ) -> Result<(), String> {
-    use crate::http::FormPostEncoding;
     match encoding {
-        FormPostEncoding::UrlEncoded => visit_encoded_form_entry(name, value, separator, poll, write),
-        FormPostEncoding::PlainText => {
+        TextFormEncoding::UrlEncoded => visit_encoded_form_entry(name, value, separator, poll, write),
+        TextFormEncoding::PlainText => {
             // HTML plain text form data uses normalized names and values
             // followed by a CRLF for every pair, including the last.
             visit_crlf_normalized(name.chars(), &mut poll, &mut write)?;
@@ -2699,7 +2743,7 @@ mod tests {
     fn plain_text_form_entry_normalizes_crlf_without_escaping() {
         let mut output = String::new();
         visit_submission_entry(
-            crate::http::FormPostEncoding::PlainText,
+            TextFormEncoding::PlainText,
             "field\rname",
             "é+ &\nline\r\ntrail\r".chars(),
             false,
