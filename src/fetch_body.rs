@@ -12,6 +12,7 @@ mod mime;
 
 pub(super) type Backing = Rc<Vec<u8>>;
 pub(super) type ContentType = Cow<'static, str>;
+pub(super) const BODY_COPY_BATCH_BYTES: usize = 4096;
 
 #[derive(Clone, Copy)]
 pub(super) enum BodyValueKind {
@@ -559,6 +560,7 @@ impl Runtime {
                 };
                 self.work(length.saturating_add(type_length))?;
                 self.fetch_body_room(combined(length, type_length)?)?;
+                self.check_execution_time()?;
                 let mut bytes = Vec::new();
                 bytes.try_reserve_exact(length)
                     .map_err(|_| Fault::new("Could not reserve Fetch Blob body bytes."))?;
@@ -567,22 +569,25 @@ impl Runtime {
                 media_type.try_reserve_exact(type_length)
                     .map_err(|_| Fault::new("Could not reserve Fetch Blob media type."))?;
                 self.fetch_body_room(combined(bytes.capacity(), media_type.capacity())?)?;
-                let blob = self.objects[id].blob.as_ref().unwrap();
-                bytes.extend_from_slice(blob.bytes());
-                media_type.push_str(blob.media_type());
+                for start in (0..length).step_by(BODY_COPY_BATCH_BYTES) {
+                    self.check_execution_time()?;
+                    let end = (start + BODY_COPY_BATCH_BYTES).min(length);
+                    let blob = self.objects[id].blob.as_ref().unwrap();
+                    bytes.extend_from_slice(&blob.bytes()[start..end]);
+                }
+                let mut start = 0;
+                while start < type_length {
+                    self.check_execution_time()?;
+                    let source = self.objects[id].blob.as_ref().unwrap().media_type();
+                    let end = source.floor_char_boundary((start + BODY_COPY_BATCH_BYTES).min(type_length));
+                    media_type.push_str(&source[start..end]);
+                    start = end;
+                }
                 (bytes, (!media_type.is_empty()).then_some(Cow::Owned(media_type)))
             }
             Input::Text(text) => (text.into_bytes(), Some(Cow::Borrowed("text/plain;charset=UTF-8"))),
             Input::Params(id) => {
-                let text = self.url_builtin(
-                    url_api::Op::Params("toString"),
-                    &[],
-                    Value::Object(id),
-                    host,
-                )?;
-                let Value::String(text) = text else {
-                    unreachable!()
-                };
+                let text = self.serialize_params_body(id)?;
                 (
                     text.into_bytes(),
                     Some(Cow::Borrowed("application/x-www-form-urlencoded;charset=UTF-8")),
@@ -596,12 +601,18 @@ impl Runtime {
                 let range = self.binary_source_range(&value)?;
                 let (_, _, length) = range;
                 self.work(length)?;
-                self.fetch_body_room(length)?;
+                self.fetch_body_room(body_storage(length)?)?;
+                self.check_execution_time()?;
                 let mut bytes = Vec::new();
                 bytes
                     .try_reserve_exact(length)
                     .map_err(|_| Fault::new("Could not reserve Fetch body bytes."))?;
-                bytes.extend_from_slice(self.binary_source_bytes(range)?);
+                self.fetch_body_room(body_storage(bytes.capacity())?)?;
+                for start in (0..length).step_by(BODY_COPY_BATCH_BYTES) {
+                    self.check_execution_time()?;
+                    let end = (start + BODY_COPY_BATCH_BYTES).min(length);
+                    bytes.extend_from_slice(&self.binary_source_bytes(range)?[start..end]);
+                }
                 (bytes, None)
             }
         };
