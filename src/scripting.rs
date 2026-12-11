@@ -195,6 +195,8 @@ mod script_control_eligibility;
 mod script_resources;
 #[path="script_xhr.rs"]
 mod script_xhr;
+#[path="script_file_reader.rs"]
+mod script_file_reader;
 #[path="script_fetch.rs"]
 mod script_fetch;
 #[cfg(test)]
@@ -644,6 +646,7 @@ struct State {
     history_events: script_history::HistoryEvents,
     details_toggles: script_details_toggle::ToggleTasks,
     xhr:script_xhr::State,
+    file_readers: script_file_reader::Readers,
     fetch: script_fetch::Requests,
     media_queries: Vec<String>,
     abort_signals: Vec<script_abort::Record>,
@@ -763,6 +766,7 @@ impl State {
             history_events: script_history::HistoryEvents::default(),
             details_toggles: script_details_toggle::ToggleTasks::default(),
             xhr:script_xhr::State::default(),
+            file_readers: script_file_reader::Readers::default(),
             fetch: script_fetch::Requests::default(),
             media_queries: Vec::new(),
             abort_signals: Vec::new(),
@@ -1470,6 +1474,7 @@ impl Page {
             .expect("fixed image constructor");
         state.native_functions.insert("Image", image);
         runtime.define_event_target_interface(WINDOW).expect("fixed EventTarget interface");
+        runtime.define_file_reader_interface(WINDOW).expect("fixed FileReader interface");
         runtime.define_media_query_interface(WINDOW).expect("fixed MediaQueryList interface");
         runtime.define_abort_interfaces(WINDOW).expect("fixed abort interfaces");
         runtime.define_dom_parser_interface(WINDOW, script_inert_documents::parser::PARSE).expect("fixed DOMParser interface");
@@ -3858,6 +3863,7 @@ impl Bridge<'_> {
     fn handler_event_target(&mut self, handle: u32, event: &str) -> Result<(), String> {
         // Custom names are available through add/removeEventListener.
         let allowed = self.xhr_index(handle).is_some() && matches!(event,"readystatechange"|"loadstart"|"progress"|"abort"|"error"|"load"|"timeout"|"loadend") || event == "abort" && self.abort_signal_owner(handle).is_some()
+            || self.file_reader_owner(handle).is_some() && matches!(event, "loadstart" | "progress" | "load" | "abort" | "error" | "loadend")
             || matches!(event, "message" | "messageerror")
                 && (handle == WINDOW || self.frame_context(handle).is_some()
                     || self.message_port_owner(handle).is_some() || self.broadcast_owner(handle).is_some())
@@ -3878,6 +3884,7 @@ impl Bridge<'_> {
     fn handler(&mut self, object: u32, property: &str) -> Result<Option<Value>, String> {
         let Some(event) = (property == "onabort" && self.abort_signal_owner(object).is_some())
             .then_some("abort").or_else(||self.xhr_handler_event(object,property)).or_else(|| self.media_handler_event(object,property))
+            .or_else(|| self.file_reader_handler_event(object, property))
             .or_else(|| self.message_handler_event(object, property)) else {
             return Ok(None);
         };
@@ -3896,12 +3903,14 @@ impl Bridge<'_> {
     fn set_handler(&mut self, object: u32, property: &str, value: Value) -> Result<bool, String> {
         let Some(event) = (property == "onabort" && self.abort_signal_owner(object).is_some())
             .then_some("abort").or_else(||self.xhr_handler_event(object,property)).or_else(|| self.media_handler_event(object,property))
+            .or_else(|| self.file_reader_handler_event(object, property))
             .or_else(|| self.message_handler_event(object, property)) else {
             return Ok(false);
         };
         let object = self.handler_target(object, event);
         self.handler_event_target(object, event)?;
         let null_for_primitive = object == WINDOW && event == "error"
+            || self.file_reader_owner(object).is_some()
             || matches!(event, "message" | "messageerror") && self.frame_context(object).is_some();
         let value = if null_for_primitive
             && !matches!(value, Value::Object(_) | Value::Function(_) | Value::Host(_))
@@ -4366,6 +4375,16 @@ impl Bridge<'_> {
 }
 
 impl Host for Bridge<'_> {
+    fn file_reader_owner(&self, object: u32) -> Option<u32> {
+        Bridge::file_reader_owner(self, object)
+    }
+    fn file_reader_window_active(&self, window: u32) -> bool {
+        self.doc.scripting_enabled && self.state.enabled && !self.state.retiring
+            && (window == WINDOW || self.child_frame_document_active(window))
+    }
+    fn begin_file_reader_event(&mut self, target: u32, name: &'static str, loaded: usize, total: usize) -> Result<usize, String> {
+        Bridge::begin_file_reader_event(self, target, name, loaded, total)
+    }
     fn begin_dynamic_script_candidates(&mut self) {
         if self.state.navigation_incumbent == Some(WINDOW) && !self.state.retiring {
             self.state.dynamic.mutation_candidates = Some(crate::javascript::DynamicScriptCandidates::default());
@@ -4823,6 +4842,10 @@ impl Host for Bridge<'_> {
             return Some(crate::javascript::NativeAncestry {window:WINDOW,constructor:Some((WINDOW,MEDIA_QUERY_LIST))});
         }
         if let Some((window, interface)) = self.abort_instance(object) {
+            return Some(crate::javascript::NativeAncestry { window, constructor: Some((window, interface)) });
+        }
+        if let Some(window) = self.file_reader_owner(object) {
+            let interface = crate::javascript::file_reader_interface::INTERFACE;
             return Some(crate::javascript::NativeAncestry { window, constructor: Some((window, interface)) });
         }
         if let Some(window)=self.standalone_target_owner(object) {
@@ -5660,6 +5683,9 @@ impl Host for Bridge<'_> {
         if matches!(method,ELEMENT_STYLE_SET|SVG_STYLE_SET)&&self.style_interface_receiver(object,method==SVG_STYLE_SET)&&!self.is_frame_handle(object)&&self.inert_node_type(object).is_none(){return Some("style");}
         if matches!(placeholder::operation(method),Some((interface,true)) if self.placeholder_interface(object)==Some(interface)){return Some("placeholder");}
         if self.xhr_index(object).is_some(){return crate::javascript::xhr_interface::setter(method).map(|name|match name {"timeout"=>"timeout","withCredentials"=>"withCredentials","responseType"=>"responseType","onreadystatechange"=>"onreadystatechange","onloadstart"=>"onloadstart","onprogress"=>"onprogress","onabort"=>"onabort","onerror"=>"onerror","onload"=>"onload","ontimeout"=>"ontimeout","onloadend"=>"onloadend",_=>unreachable!()});}
+        if self.file_reader_owner(object).is_some() {
+            return crate::javascript::file_reader_interface::handler_setter(method);
+        }
 
         if method == ELEMENT_INNER_HTML_SET && (self.attr_element_receiver(object) || self.template_receiver(object)) {
             return Some("innerHTML");
@@ -6410,6 +6436,7 @@ impl Host for Bridge<'_> {
     }
 
     fn required_arguments(&self, object: u32, method: &str) -> usize {
+        if method == crate::javascript::file_reader_interface::READ_ARRAY_BUFFER { return 1; }
         if matches!(method, crate::javascript::message_channel_interface::EVENT | crate::javascript::message_channel_interface::INIT) {
             return 1;
         }
@@ -7334,6 +7361,9 @@ impl Host for Bridge<'_> {
         if processing_instruction_interface::operation(method).is_some(){return self.event_target_interface(object)&&self.pi_receiver(receiver);}
         if character_data_interface::operation(method).is_some(){return self.event_target_interface(object)&&self.character_data_receiver(receiver);}
         if let Some((interface,_))=placeholder::operation(method){if self.event_target_interface(object){return self.placeholder_interface(receiver)==Some(interface);}}
+        if self.event_target_interface(object) && method.starts_with("\0FileReader.") {
+            return self.file_reader_owner(receiver).is_some();
+        }
         if self.event_target_interface(object)&&method.starts_with("\0XHR.") {
             let Some((_,upload))=self.xhr_index(receiver) else{return false};
             let name=crate::javascript::xhr_interface::getter(method).or_else(||crate::javascript::xhr_interface::setter(method));
@@ -9197,6 +9227,9 @@ impl Host for Bridge<'_> {
     fn prepare_character_data_edit(&mut self,target:u32,method:&str,args:&[Value])->Result<crate::javascript::NativeCharacterDataEdit,String>{self.native_character_edit(target,method,args)}
     fn set_character_data_splice(&mut self,target:u32,value:Value,offset:usize,removed:usize,inserted:usize)->Result<(),String>{self.write_character_splice(target,value,offset,removed,inserted)}
     fn set(&mut self, object: u32, property: &str, value: Value) -> Result<(), String> {
+        if self.file_reader_handler_event(object, property).is_some() {
+            return self.set_handler(object, property, value).map(|_| ());
+        }
         if object == HISTORY && property == "scrollRestoration" {
             return self.history_set_scroll_restoration(&value);
         }
@@ -9672,6 +9705,13 @@ impl Host for Bridge<'_> {
         if let Some((name,_,setter))=crate::javascript::aria_reflection_interface::operation(method){return if setter{Err("ARIA setters require the native conversion transaction.".into())}else{self.aria_reflection_get(object,name)};}
         if let Some((name,setter))=crate::javascript::html_reflection_interface::operation(method){return if setter{Err("HTML reflection setters require the native conversion transaction.".into())}else{self.html_reflection_get(object,name)};}
         if method=="XMLHttpRequest"&&self.event_target_interface(object){return self.xhr_new(object);}
+        if method == crate::javascript::file_reader_interface::INTERFACE && self.event_target_interface(object) {
+            return self.create_file_reader(object);
+        }
+        if let Some(property) = crate::javascript::file_reader_interface::getter(method) {
+            return self.handler(object, property)
+                .and_then(|value| value.ok_or_else(|| "FileReader handler receiver is invalid.".into()));
+        }
         if let Some(property)=crate::javascript::xhr_interface::getter(method){return self.xhr_get(object,property).unwrap_or_else(||Err("XHR receiver is invalid.".into()));}
 
         let method=if method==crate::javascript::HTML_FORM_SUBMIT {"submit"}else{method};
@@ -12729,6 +12769,9 @@ mod range_tests;
 #[cfg(test)]
 #[path="script_xhr_tests.rs"]
 mod script_xhr_tests;
+#[cfg(test)]
+#[path="script_file_reader_tests.rs"]
+mod script_file_reader_tests;
 
 #[cfg(test)]
 #[path="script_animation_event_tests.rs"]

@@ -21,6 +21,8 @@ impl ReadAll {
     pub(super) fn new(blob: usize, output: WholeRead) -> Self {
         Self { blob, output, bytes: Vec::new() }
     }
+
+    pub(super) fn loaded(&self) -> usize { self.bytes.len() }
 }
 
 #[derive(Clone, Copy)]

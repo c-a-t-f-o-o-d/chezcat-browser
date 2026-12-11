@@ -593,6 +593,10 @@ impl Runtime {
                         if !arguments.mapped.is_empty() { add(Edge::Environment(arguments.environment)); }
                     }
                     if let Some(binary) = &object.binary { binary.reachability_edges(&mut add); }
+                    if let Some(reader) = &object.file_reader {
+                        meter.charge(1)?;
+                        if let Some(value) = reader.completed_object() { add(Edge::Object(value)); }
+                    }
                     if let Some(collection) = &object.collection { collection.reachability_edges(&mut add); }
                     if let Some(iterator) = &object.iterator { iterator.reachability_edges(&mut add); }
                     if let Some(generator) = &object.generator { generator.reachability_edges(&mut add); }
