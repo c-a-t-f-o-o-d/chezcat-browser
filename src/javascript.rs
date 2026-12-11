@@ -566,6 +566,8 @@ pub(crate) mod blob_api;
 mod form_data_api;
 #[path = "fetch_body_stream.rs"]
 mod fetch_body_stream;
+#[path = "stream_queuing_strategies.rs"]
+mod stream_queuing_strategies;
 #[path = "blob_stream.rs"]
 mod blob_stream;
 #[path = "fetch_network.rs"]
@@ -5112,6 +5114,7 @@ enum Builtin {
     FormData(form_data_api::Op),
     Request(request_api::Op),
     FetchBodyStream(fetch_body_stream::Op),
+    StreamStrategy(stream_queuing_strategies::Op),
     Rect(rect_api::Op),
     ImageData(image_data_api::Op),
     DomException(dom_exception::Op),
@@ -5243,6 +5246,7 @@ struct Object {
     form_data: Option<Box<form_data_api::Data>>,
     request: Option<Box<request_api::Data>>,
     fetch_body_stream: Option<Box<fetch_body_stream::Data>>,
+    stream_strategy: Option<Box<stream_queuing_strategies::Data>>,
     rect: Option<rect_api::Data>,
     dom_exception: Option<Box<dom_exception::Data>>,
     primitive: Option<primitive_wrappers::Data>,
@@ -5433,6 +5437,7 @@ pub struct Runtime {
     form_data_roots: form_data_api::Roots,
     request_roots: request_api::Roots,
     fetch_body_stream_roots: fetch_body_stream::Roots,
+    stream_strategy_roots: stream_queuing_strategies::Roots,
     body_read_tasks: fetch_body::BodyReadTasks,
     rect_roots: rect_api::Roots,
     image_data_prototype: Option<usize>,
@@ -5615,6 +5620,7 @@ impl Runtime {
             form_data_roots: form_data_api::Roots::default(),
             request_roots: request_api::Roots::default(),
             fetch_body_stream_roots: fetch_body_stream::Roots::default(),
+            stream_strategy_roots: stream_queuing_strategies::Roots::default(),
             body_read_tasks: fetch_body::BodyReadTasks::default(),
             rect_roots: rect_api::Roots::default(),
             image_data_prototype: None,
@@ -5773,6 +5779,7 @@ impl Runtime {
         self.reserve_deferred_global_orders(intrinsic_realms::FILE_GLOBALS)?;
         self.reserve_deferred_global_orders(intrinsic_realms::FORM_DATA_GLOBALS)?;
         self.reserve_deferred_global_orders(intrinsic_realms::STREAM_READER_GLOBALS)?;
+        self.reserve_deferred_global_orders(intrinsic_realms::STREAM_STRATEGY_GLOBALS)?;
         for (name, value) in [
             ("undefined", Value::Undefined),
             ("NaN", Value::Number(f64::NAN)),
@@ -8125,6 +8132,7 @@ impl Runtime {
             response: None,
             request: None,
             fetch_body_stream: None,
+            stream_strategy: None,
             blob: None,
             file_reader: None,
             form_data: None,
@@ -10540,6 +10548,9 @@ impl Runtime {
             Some(Function::Native(Builtin::FetchBodyStream(fetch_body_stream::Op::ReaderConstructor(byob)))) => {
                 self.construct_stream_reader(*byob, args, new_target, host)
             }
+            Some(Function::Native(Builtin::StreamStrategy(stream_queuing_strategies::Op::Constructor(kind)))) => {
+                self.construct_stream_strategy(*kind, args, new_target, host)
+            }
             Some(Function::Native(Builtin::Blob(op @ (blob_api::Op::Constructor | blob_api::Op::FileConstructor)))) => {
                 self.blob_construct(*op, args, new_target, host)
             }
@@ -10665,6 +10676,32 @@ impl Runtime {
         // A primitive prototype selects the corresponding intrinsic of
         // newTarget's realm, which can differ from the builtin's realm.
         self.with_intrinsic_realm(self.function_realms[target], |runtime| Ok(intrinsic(runtime)))
+    }
+
+    fn deferred_instance_prototype(
+        &mut self,
+        new_target: Option<usize>,
+        global: &'static str,
+        intrinsic: impl FnOnce(&Self) -> Option<Ordinary>,
+        host: &mut dyn Host,
+    ) -> Result<Option<Ordinary>, Fault> {
+        let Some(mut target) = new_target else { return Ok(intrinsic(self)); };
+        let prototype = self.get_ordinary_property_with_host(Ordinary::Function(target), "prototype", host)?;
+        if let Some(prototype) = Ordinary::from_value(&prototype) {
+            return Ok(Some(prototype));
+        }
+        if matches!(prototype, Value::Host(_)) {
+            return Err(Fault::new("Native host object class prototypes are not implemented."));
+        }
+        while let Some(Function::Bound(bound)) = self.functions.get(target) {
+            let next = bound.target;
+            self.step()?;
+            target = next;
+        }
+        self.with_intrinsic_realm(self.function_realms[target], |runtime| {
+            runtime.ensure_global_intrinsics(global)?;
+            Ok(intrinsic(runtime))
+        })
     }
 
     fn script_constructor_receiver(&mut self, constructor: usize, host: &mut dyn Host) -> Result<usize, Fault> {
@@ -12312,6 +12349,9 @@ impl Runtime {
             Some(Function::Native(Builtin::FetchBodyStream(operation))) => {
                 return self.fetch_body_stream_builtin(*operation, args, this, host);
             }
+            Some(Function::Native(Builtin::StreamStrategy(operation))) => {
+                return self.stream_strategy_builtin(*operation, args, this, host);
+            }
             Some(Function::Native(Builtin::Response(operation))) => {
                 return self.response_builtin(*operation,args,this,host);
             }
@@ -12941,6 +12981,7 @@ impl Runtime {
             | Builtin::FormData(_)
             | Builtin::Request(_)
             | Builtin::FetchBodyStream(_)
+            | Builtin::StreamStrategy(_)
             | Builtin::Rect(_)
             | Builtin::ImageData(_)
             | Builtin::DomException(_)

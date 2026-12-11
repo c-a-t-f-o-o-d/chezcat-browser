@@ -190,6 +190,9 @@ networking task. Retirement discards pending tasks and releases their input.
 Blob.stream creates a fresh byte stream for an in-memory Blob or File.
 The native default and BYOB reader constructors acquire the same stream
 lock as getReader for Blob, Request and Response streams.
+CountQueuingStrategy and ByteLengthQueuingStrategy preserve their converted
+high-water marks and return size functions from the strategy's realm. Count
+sizing returns one; byte sizing reads the chunk's ordinary byteLength property.
 Default readers receive independent bounded chunks through document-owned
 file-reading work. The browser shares host dispatch with buffered body
 reads, while each stream keeps its own lock and cursor. Canceling a stream

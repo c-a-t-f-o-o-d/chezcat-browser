@@ -14,6 +14,8 @@ pub(super) const FILE_GLOBALS: &[&str] = &["File"];
 pub(super) const FORM_DATA_GLOBALS: &[&str] = &["FormData"];
 pub(super) const STREAM_READER_GLOBALS: &[&str] =
     &["ReadableStreamDefaultReader", "ReadableStreamBYOBReader"];
+pub(super) const STREAM_STRATEGY_GLOBALS: &[&str] =
+    &["CountQueuingStrategy", "ByteLengthQueuingStrategy"];
 pub(super) const REQUEST_GLOBALS: &[&str] = &["Request", "fetch"];
 pub(super) const HEADERS_GLOBALS: &[&str] = &["Headers"];
 pub(super) const URL_GLOBALS: &[&str] = &["URL", "URLSearchParams"];
@@ -27,6 +29,7 @@ const BLOB: u16 = 512;
 const FILE: u16 = 1024;
 const FORM_DATA: u16 = 2048;
 const STREAM_READERS: u16 = 4096;
+const STREAM_STRATEGIES: u16 = 8192;
 const RESPONSE: u16 = 128;
 const HEADERS: u16 = 64;
 const BINARY: u16 = 1;
@@ -35,10 +38,10 @@ const TEXT: u16 = 4;
 const RECT: u16 = 8;
 const DOM_EXCEPTION: u16 = 16;
 const IMAGE_DATA: u16 = 32;
-pub(super) const ALL_DEFERRED: u16 = BINARY | URL | TEXT | RECT | DOM_EXCEPTION | IMAGE_DATA | HEADERS | RESPONSE | REQUEST | BLOB | FILE | FORM_DATA | STREAM_READERS;
+pub(super) const ALL_DEFERRED: u16 = BINARY | URL | TEXT | RECT | DOM_EXCEPTION | IMAGE_DATA | HEADERS | RESPONSE | REQUEST | BLOB | FILE | FORM_DATA | STREAM_READERS | STREAM_STRATEGIES;
 
 pub(super) const fn startup_deferred_families(defer_core: bool) -> u16 {
-    if defer_core { ALL_DEFERRED } else { RECT | DOM_EXCEPTION | IMAGE_DATA | HEADERS | RESPONSE | REQUEST | BLOB | FILE | FORM_DATA | STREAM_READERS }
+    if defer_core { ALL_DEFERRED } else { RECT | DOM_EXCEPTION | IMAGE_DATA | HEADERS | RESPONSE | REQUEST | BLOB | FILE | FORM_DATA | STREAM_READERS | STREAM_STRATEGIES }
 }
 
 macro_rules! roots {
@@ -76,6 +79,7 @@ roots! {
     form_data_roots: form_data_api::Roots,
     request_roots: request_api::Roots,
     fetch_body_stream_roots: fetch_body_stream::Roots,
+    stream_strategy_roots: stream_queuing_strategies::Roots,
     rect_roots: rect_api::Roots,
     image_data_prototype: Option<usize>,
     dom_exception_roots: dom_exception::Roots,
@@ -171,6 +175,7 @@ impl Runtime {
                 roots.form_data_roots.reachability_edges(add);
                 roots.request_roots.reachability_edges(add);
                 roots.fetch_body_stream_roots.reachability_edges(add);
+                roots.stream_strategy_roots.reachability_edges(add);
                 roots.rect_roots.reachability_edges(add);
                 if let Some(id) = roots.image_data_prototype { add(Edge::Object(id)); }
                 roots.dom_exception_roots.reachability_edges(add);
@@ -213,6 +218,7 @@ impl Runtime {
             else if FILE_GLOBALS.contains(&name) { (FILE, FILE_GLOBALS) }
             else if FORM_DATA_GLOBALS.contains(&name) { (FORM_DATA, FORM_DATA_GLOBALS) }
             else if STREAM_READER_GLOBALS.contains(&name) { (STREAM_READERS, STREAM_READER_GLOBALS) }
+            else if STREAM_STRATEGY_GLOBALS.contains(&name) { (STREAM_STRATEGIES, STREAM_STRATEGY_GLOBALS) }
             else if HEADERS_GLOBALS.contains(&name) { (HEADERS, HEADERS_GLOBALS) }
             else if URL_GLOBALS.contains(&name) { (URL, URL_GLOBALS) }
             else if TEXT_GLOBALS.contains(&name) { (TEXT, TEXT_GLOBALS) }
@@ -236,6 +242,7 @@ impl Runtime {
                 FILE => { self.ensure_global_intrinsics("Blob")?; self.initialize_file_api()?; }
                 FORM_DATA => self.initialize_form_data_api()?,
                 STREAM_READERS => self.initialize_fetch_body_streams()?,
+                STREAM_STRATEGIES => self.initialize_stream_queuing_strategies()?,
                 REQUEST => self.initialize_request_api()?,
                 TEXT => { self.ensure_global_intrinsics("Uint8Array")?; self.initialize_text_encoding()?; }
                 RECT => self.initialize_rect_api()?,
