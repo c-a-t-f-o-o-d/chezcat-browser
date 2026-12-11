@@ -135,11 +135,13 @@ native AbortSignals. Request and Response share buffered Body operations and
 default readable-stream readers. Each branch tracks its own lock and disturbance.
 Reader results use the existing Promise queue, and consuming or canceling the
 last branch releases shared backing bytes. Main-window Fetch supports same-origin
-HTTP(S) GET and HEAD with explicit referrer suppression. Cross-origin GET and
-HEAD are available in cors mode with credentials omitted. Native CORS and
-preflight checks apply per hop, and script receives the filtered headers and
-CORS response type from the same native decision. The same-origin path also
-accepts POST, PUT, PATCH, DELETE and OPTIONS in Fetch's cors and same-origin modes.
+HTTP(S) GET, HEAD, POST, PUT, PATCH, DELETE and OPTIONS with explicit referrer
+suppression. Cross-origin requests using these methods are available in cors
+mode with omit or same-origin credentials. With same-origin credentials the
+native transport stops sending and accepting cookies once the chain leaves the
+document origin, including if it later returns. Native CORS and preflight checks
+apply per hop, and script receives the filtered headers and CORS response type
+from the same native decision.
 The no-cors mode accepts GET, HEAD and POST through its restricted request
 header guard. With an explicit no-referrer policy, non-GET and non-HEAD
 requests outside cors mode send the protected value null for Origin while
