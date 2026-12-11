@@ -327,7 +327,9 @@ impl Runtime {
     ) -> Result<Value, Fault> {
         self.with_intrinsic_realm(realm, |runtime| {
             let format = runtime.fetch_body_format(headers, kind)?;
-            if let BodyValueFormat::Multipart(boundary) = &format {
+            if let BodyValueFormat::Multipart(boundary) = &format
+                && !bytes.is_empty()
+            {
                 // Realm roots must never be created inside the rollback scope.
                 runtime.headers_hold(boundary.capacity(), |runtime| runtime.ensure_global_intrinsics("File"))?;
             }
@@ -402,24 +404,21 @@ impl Runtime {
         normalized.try_reserve_exact(input.len())
             .map_err(|_| Fault::new("Could not reserve multipart File type."))?;
         self.fetch_body_room(normalized.capacity())?;
-        let mut parameters = 0usize;
         for chunk in input.chunks(super::form_data_api::FORM_PARSE_BATCH) {
             self.check_execution_time()?;
             for &byte in chunk {
                 if !(b' '..=b'~').contains(&byte) {
                     return Ok(String::new());
                 }
-                parameters += usize::from(byte == b';');
                 normalized.push(char::from(byte.to_ascii_lowercase()));
             }
         }
-        if !normalized.is_empty() {
-            let scratch = input.len().saturating_mul(8).saturating_add(parameters.saturating_mul(256));
-            self.fetch_body_room(normalized.capacity().saturating_add(scratch))?;
-            if mime::parse(&normalized).map_err(Fault::new)?.is_none() {
-                return Ok(String::new());
-            }
-            self.check_execution_time()?;
+        // The part header lane already trims edge whitespace. Printable
+        // ASCII excludes other whitespace that native MIME parsing trims.
+        if !normalized.is_empty()
+            && mime::inspect_trimmed_essence(&normalized, || self.check_execution_time())?.is_none()
+        {
+            return Ok(String::new());
         }
         Ok(normalized)
     }
