@@ -4,6 +4,7 @@ use super::blob_stream::{ReadAll, WholeRead};
 use super::fetch_network::Download;
 use super::fetch_body_stream::Owner;
 use super::function_reachability::Edge;
+use super::file_reader_interface::FileRead;
 use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::rc::Rc;
@@ -45,6 +46,27 @@ struct BodyReadTask {
     source: ReadSource,
 }
 
+enum QueuedRead {
+    Body(BodyReadTask),
+    File(FileRead),
+}
+
+impl QueuedRead {
+    fn generation(&self) -> u64 {
+        match self {
+            Self::Body(task) => task.generation,
+            Self::File(task) => task.ticket,
+        }
+    }
+
+    fn blob_task(&self, reader: usize) -> Option<&BodyReadTask> {
+        match self {
+            Self::Body(task) if task.belongs_to_blob_reader(reader) => Some(task),
+            _ => None,
+        }
+    }
+}
+
 enum ReadSource {
     Fetch { owner: Owner, headers: usize, kind: BodyValueKind, read: BodyRead },
     Blob { stream: usize, reader: usize },
@@ -59,7 +81,7 @@ enum BodyRead {
 #[derive(Default)]
 pub(super) struct BodyReadTasks {
     generation: u64,
-    pending: VecDeque<BodyReadTask>,
+    pending: VecDeque<QueuedRead>,
 }
 
 impl BodyReadTasks {
@@ -68,7 +90,15 @@ impl BodyReadTasks {
     }
 
     pub(super) fn reachability_edges(&self, add: &mut impl FnMut(Edge)) {
-        for task in &self.pending {
+        for entry in &self.pending {
+            let task = match entry {
+                QueuedRead::Body(task) => task,
+                QueuedRead::File(task) => {
+                    add(Edge::Object(task.backing));
+                    add(Edge::Object(task.read.blob));
+                    continue;
+                }
+            };
             match &task.source {
                 ReadSource::Fetch { owner, headers, .. } => {
                     add(Edge::Object(owner.id()));
@@ -211,7 +241,7 @@ pub(super) fn body_storage(capacity: usize) -> Result<usize, Fault> {
 
 impl Runtime {
     pub(crate) fn next_fetch_body_read(&self) -> Option<u64> {
-        self.body_read_tasks.pending.front().map(|task| task.generation)
+        self.body_read_tasks.pending.front().map(QueuedRead::generation)
     }
 
     pub(super) fn take_buffered_body_value(
@@ -276,10 +306,10 @@ impl Runtime {
             .find_map(|(&window, &key)| (key == Some(realm)).then_some(window)));
         let source = prepare(self);
         self.body_read_tasks.generation = generation;
-        self.body_read_tasks.pending.push_back(BodyReadTask {
+        self.body_read_tasks.pending.push_back(QueuedRead::Body(BodyReadTask {
             generation, promise: promise_id, token,
             promise_realm: self.active_realm, destination, source,
-        });
+        }));
         self.pin_exported_value(&promise);
         Ok(promise)
     }
@@ -291,7 +321,7 @@ impl Runtime {
         }
         let capacity = old.checked_add(old.max(1))
             .ok_or_else(|| Fault::new("Fetch body task capacity overflow."))?;
-        let slot = std::mem::size_of::<BodyReadTask>();
+        let slot = std::mem::size_of::<QueuedRead>();
         let bytes = capacity.checked_mul(slot)
             .ok_or_else(|| Fault::new("Fetch body task storage overflow."))?;
         self.fetch_body_room(bytes)?;
@@ -308,7 +338,7 @@ impl Runtime {
         Ok(())
     }
 
-    fn pop_fetch_body_read(&mut self) -> Option<BodyReadTask> {
+    fn pop_fetch_body_read(&mut self) -> Option<QueuedRead> {
         let task = self.body_read_tasks.pending.pop_front()?;
         self.release_empty_body_read_queue();
         Some(task)
@@ -316,9 +346,39 @@ impl Runtime {
 
     fn release_empty_body_read_queue(&mut self) {
         if self.body_read_tasks.pending.is_empty() {
-            self.value_bytes -= self.body_read_tasks.pending.capacity() * std::mem::size_of::<BodyReadTask>();
+            self.value_bytes -= self.body_read_tasks.pending.capacity() * std::mem::size_of::<QueuedRead>();
             self.body_read_tasks.pending = VecDeque::new();
         }
+    }
+
+    pub(super) fn reserve_file_read(&mut self) -> Result<u64, Fault> {
+        let ticket = self.next_body_read_generation()?;
+        self.reserve_fetch_body_read()?;
+        Ok(ticket)
+    }
+
+    pub(super) fn push_file_read(&mut self, task: FileRead) {
+        self.body_read_tasks.generation = task.ticket;
+        self.body_read_tasks.pending.push_back(QueuedRead::File(task));
+    }
+
+    pub(super) fn prepare_file_read_abort(&mut self) -> Result<(), Fault> {
+        // The author-facing path pays for searching and moving queue entries
+        // before exposing new state. Fatal dispatch cleanup still drains its
+        // own record when the remaining job allowance cannot fund a scan.
+        self.work(self.body_read_tasks.pending.len().saturating_mul(2))
+    }
+
+    pub(super) fn retire_file_read(&mut self, serial: u64) -> usize {
+        let queue = &mut self.body_read_tasks.pending;
+        let index = queue.iter().position(|entry| matches!(entry, QueuedRead::File(task) if task.serial == serial));
+        let Some(QueuedRead::File(task)) = index.and_then(|index| queue.remove(index)) else {
+            return 0;
+        };
+        let loaded = task.read.loaded();
+        self.discard_whole_blob_read(task.read);
+        self.release_empty_body_read_queue();
+        loaded
     }
 
     pub(super) fn settle_pending_blob_reads(
@@ -354,7 +414,7 @@ impl Runtime {
     fn claim_pending_blob_reads(&mut self, reader: usize) -> Result<(Vec<BodyReadTask>, usize), Fault> {
         let len = self.body_read_tasks.pending.len();
         self.work(len)?;
-        let count = self.body_read_tasks.pending.iter().filter(|task| task.belongs_to_blob_reader(reader)).count();
+        let count = self.body_read_tasks.pending.iter().filter(|entry| entry.blob_task(reader).is_some()).count();
         if count == 0 {
             return Ok((Vec::new(), 0));
         }
@@ -369,8 +429,7 @@ impl Runtime {
         self.fetch_body_room(bytes)?;
         self.value_bytes += bytes;
         for index in 0..len {
-            let task = &self.body_read_tasks.pending[index];
-            if task.belongs_to_blob_reader(reader) {
+            if let Some(task) = self.body_read_tasks.pending[index].blob_task(reader) {
                 let promise = task.promise;
                 if let Err(error) = self.push_transient_root(Edge::Object(promise)) {
                     self.value_bytes -= bytes;
@@ -381,11 +440,10 @@ impl Runtime {
         // Detach every claimed request before resolution can run a then getter.
         // Synchronous reentry only sees the unrelated records in their original order.
         for _ in 0..len {
-            let task = self.body_read_tasks.pending.pop_front().unwrap();
-            if task.belongs_to_blob_reader(reader) {
-                tasks.push(task);
-            } else {
-                self.body_read_tasks.pending.push_back(task);
+            let entry = self.body_read_tasks.pending.pop_front().unwrap();
+            match entry {
+                QueuedRead::Body(task) if task.belongs_to_blob_reader(reader) => tasks.push(task),
+                _ => self.body_read_tasks.pending.push_back(entry),
             }
         }
         self.release_empty_body_read_queue();
@@ -396,11 +454,10 @@ impl Runtime {
         // The existing queue storage suffices for this terminal sweep, even
         // after a work, storage or transient-root refusal.
         for _ in 0..self.body_read_tasks.pending.len() {
-            let task = self.body_read_tasks.pending.pop_front().unwrap();
-            if task.belongs_to_blob_reader(reader) {
-                self.retire_failed_fetch_promise(&task.token);
-            } else {
-                self.body_read_tasks.pending.push_back(task);
+            let entry = self.body_read_tasks.pending.pop_front().unwrap();
+            match entry {
+                QueuedRead::Body(task) if task.belongs_to_blob_reader(reader) => self.retire_failed_fetch_promise(&task.token),
+                _ => self.body_read_tasks.pending.push_back(entry),
             }
         }
         self.release_empty_body_read_queue();
@@ -417,7 +474,14 @@ impl Runtime {
     }
 
     pub(crate) fn discard_fetch_body_reads(&mut self) {
-        while let Some(task) = self.pop_fetch_body_read() {
+        while let Some(entry) = self.pop_fetch_body_read() {
+            let task = match entry {
+                QueuedRead::Body(task) => task,
+                QueuedRead::File(task) => {
+                    self.discard_file_read(task);
+                    continue;
+                }
+            };
             match task.source {
                 ReadSource::Fetch { owner, read, .. } => {
                     let result = self.release_body_read(owner, read);
@@ -450,7 +514,7 @@ impl Runtime {
                 Ok(generation) => {
                     self.body_read_tasks.generation = generation;
                     task.generation = generation;
-                    self.body_read_tasks.pending.push_back(task);
+                    self.body_read_tasks.pending.push_back(QueuedRead::Body(task));
                     return Ok(());
                 }
                 Err(error) => Err(error),
@@ -490,7 +554,13 @@ impl Runtime {
         if self.next_fetch_body_read() != Some(generation) {
             return Ok(());
         }
-        let task = self.pop_fetch_body_read().unwrap();
+        let task = match self.pop_fetch_body_read().unwrap() {
+            QueuedRead::Body(task) => task,
+            QueuedRead::File(task) => {
+                let result = self.complete_file_read(task, host).map(|()| Value::Undefined);
+                return self.finish_invocation(result, host).map(|_| ());
+            }
+        };
         let inactive = task.destination.is_some_and(|window| !host.child_window_document_active(window));
         if matches!(task.source, ReadSource::BlobValue(_)) {
             return self.complete_blob_value_task(task, inactive, host);

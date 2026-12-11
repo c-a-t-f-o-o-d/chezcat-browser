@@ -302,6 +302,7 @@ impl Bridge<'_> {
             .or_else(|| self.broadcast_owner(handle))
             .or_else(|| self.media_query_owner(handle))
             .or_else(|| self.xhr_owner(handle))
+            .or_else(|| self.file_reader_owner(handle))
     }
 
     pub(super) fn event_target_count(&self) -> usize {
@@ -310,6 +311,7 @@ impl Bridge<'_> {
             .saturating_add(self.state.message_channels.port_count())
             .saturating_add(self.state.message_channels.broadcast_count())
             .saturating_add(self.state.media_queries.len())
+            .saturating_add(self.state.file_readers.len())
     }
     pub(super) fn event_target_count_refused(&self,additional:usize)->bool {
         let count=self.event_target_count();

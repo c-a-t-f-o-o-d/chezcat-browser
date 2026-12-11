@@ -967,6 +967,68 @@ document.title='MessageEvent initialization completed';
 }
 
 #[test]
+fn window_file_reader_dispatches_native_events_and_honors_reentrant_reads() {
+    let body = r#"<html><head><title>waiting</title></head><body><script>
+var reader=new FileReader(), trace=[], bytes=new Uint8Array(4097), rounds=0, saved, startEvent;
+bytes[0]=255; bytes[4096]=91;
+var input=new File([bytes],'sample.bin');
+bytes[0]=0;
+function fail(error){document.title='Failed: '+error;throw error;}
+if(!(reader instanceof EventTarget)||Object.getPrototypeOf(reader)!==FileReader.prototype||
+   Object.getPrototypeOf(FileReader)!==EventTarget||reader.readyState!==FileReader.EMPTY||
+   reader.result!==null||reader.error!==null||reader.onload!==null||
+   FileReader.prototype.readAsArrayBuffer.length!==1)fail('interface');
+function refuse(call,name){
+    try{call();}catch(error){if(error.name===name)return;fail(error.name);}
+    fail('missing '+name);
+}
+refuse(function(){FileReader();},'TypeError');
+refuse(function(){reader.readAsArrayBuffer.call(new EventTarget(),input);},'TypeError');
+refuse(function(){reader.readAsArrayBuffer(Object.create(Blob.prototype));},'TypeError');
+reader.addEventListener('loadstart',function(e){
+    if(this!==reader||e.target!==reader||!(e instanceof ProgressEvent)||!e.isTrusted||
+       e.bubbles||e.cancelable||e.loaded!==0||reader.readyState!==reader.LOADING||reader.result!==null)
+        fail('loadstart');
+    startEvent=e;
+    trace.push('start');
+    Promise.resolve().then(function(){trace.push('start-microtask');});
+});
+reader.onprogress=function(e){
+    if(reader.readyState!==reader.LOADING||!e.lengthComputable||e.total!==4097||e.loaded>e.total)
+        fail('progress');
+};
+reader.onload=function(){
+    if(!(reader.result instanceof ArrayBuffer)||reader.readyState!==reader.DONE||reader.error!==null||
+       startEvent.currentTarget!==null||startEvent.target!==reader)
+        fail('load state');
+    if(++rounds===1) {
+        var result=new Uint8Array(reader.result);
+        if(result[0]!==255||result[4096]!==91||trace.join()!=='microtask,start,start-microtask')
+            fail('first result '+trace.join());
+        saved=reader.result;
+        if(reader.result!==saved)fail('stable result');
+        Promise.resolve().then(function(){
+            reader.readAsArrayBuffer(new Blob([]));
+            if(reader.result!==null)fail('result reset');
+        });
+    } else if(reader.result===saved||reader.result.byteLength!==0)fail('empty read');
+};
+reader.onloadend=function(){
+    if(rounds!==2||reader.readyState!==reader.DONE)fail('obsolete loadend');
+    reader.abort();
+    if(reader.result!==null||reader.readyState!==reader.DONE)fail('terminal abort');
+    document.title='Window FileReader delivered';
+};
+reader.onerror=function(){fail('read error');};
+reader.readAsArrayBuffer(input);
+if(trace.length||reader.readyState!==reader.LOADING)fail('scheduling');
+refuse(function(){reader.readAsArrayBuffer(input);},'InvalidStateError');
+Promise.resolve().then(function(){trace.push('microtask');});
+</script></body></html>"#;
+    assert_window_event_report(body, "Window FileReader delivered");
+}
+
+#[test]
 fn structured_clone_rebuilds_error_causes_in_the_receiving_realm_and_history() {
     let body = r#"<!doctype html><html><body><script>
 var detail={value:17}, error=new TypeError('message',{cause:detail});

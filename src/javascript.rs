@@ -388,6 +388,8 @@ mod submit_event_interface;
 pub(crate) mod form_data_event_interface;
 #[path="xhr_interface.rs"]
 pub(crate) mod xhr_interface;
+#[path = "file_reader_interface.rs"]
+pub(crate) mod file_reader_interface;
 #[path = "event_listener.rs"]
 mod event_listener;
 #[path = "media_interface.rs"]
@@ -1133,6 +1135,11 @@ pub trait Host {
     fn print_console(&mut self,_object:u32,_method:&str,_message:&str)->Result<Value,String>{Err("Native console printing is unavailable.".into())}
     fn request_needs_body(&mut self, _object: u32) -> Result<bool, xhr_interface::Error> {
         Err(xhr_interface::Error::Exception("NotSupportedError", "Script requests are unavailable.".into()))
+    }
+    fn file_reader_owner(&self, _object: u32) -> Option<u32> { None }
+    fn file_reader_window_active(&self, _window: u32) -> bool { false }
+    fn begin_file_reader_event(&mut self, _target: u32, _name: &'static str, _loaded: usize, _total: usize) -> Result<usize, String> {
+        Err("FileReader dispatch is unavailable.".into())
     }
     fn request_document_body(&mut self, _document: u32, _room: usize) -> Result<Vec<u8>, xhr_interface::Error> {
         Err(xhr_interface::Error::Exception("NotSupportedError", "Document request bodies are unavailable.".into()))
@@ -5230,6 +5237,7 @@ struct Object {
     headers: Option<headers_api::Data>,
     response: Option<Box<response_api::Data>>,
     blob: Option<Box<blob_api::Data>>,
+    file_reader: Option<Box<file_reader_interface::Reader>>,
     form_data: Option<Box<form_data_api::Data>>,
     request: Option<Box<request_api::Data>>,
     fetch_body_stream: Option<Box<fetch_body_stream::Data>>,
@@ -8115,6 +8123,7 @@ impl Runtime {
             request: None,
             fetch_body_stream: None,
             blob: None,
+            file_reader: None,
             form_data: None,
             rect: None,
             dom_exception: None,
@@ -11252,13 +11261,15 @@ impl Runtime {
         &mut self, token: usize, host: &mut dyn Host, reported_error: Option<&Value>,
         payload: Option<(&Value, &mut bool)>,
     ) -> Result<bool, Fault> {
-        self.dispatch_event_callbacks_in_job(token, host, reported_error, payload, false)
+        self.dispatch_event_callbacks_in_job(
+            token, host, reported_error, payload.map(|(value, seen)| (Some(value), seen)), false,
+        )
     }
 
     #[inline(never)]
     fn dispatch_event_callbacks_in_job(
         &mut self, token: usize, host: &mut dyn Host, reported_error: Option<&Value>,
-        mut payload: Option<(&Value, &mut bool)>, checkpoint_between_callbacks: bool,
+        mut payload: Option<(Option<&Value>, &mut bool)>, checkpoint_between_callbacks: bool,
     ) -> Result<bool, Fault> {
         let mut observed = false;
         let result = (|| {
@@ -11283,7 +11294,7 @@ impl Runtime {
                     if !**seen {
                         // A native event may be the only owner of its heap value.
                         // Root it before a listener can expose or mutate that value.
-                        self.pin_exported_value(value);
+                        if let Some(value) = value { self.pin_exported_value(value); }
                         **seen = true;
                     }
                 }
@@ -11874,6 +11885,10 @@ impl Runtime {
         let mut script_candidates = DynamicScriptCandidates::default();
         let result=if let Some(limit)=host.console_message_limit(object,method) {
             self.console_message(args,limit,host).and_then(|message|host.print_console(object,method,&message).map_err(Fault::new))
+        } else if matches!(method, file_reader_interface::READ_ARRAY_BUFFER | file_reader_interface::ABORT)
+            || matches!(file_reader_interface::getter(method), Some("readyState" | "result" | "error"))
+        {
+            self.call_file_reader(object, method, args, host)
         } else if xhr_interface::operation(method).is_some(){self.call_request_operation(object,method,args,host)}else if xhr_interface::getter(method)==Some("response"){self.get_request_response(object,host)}else{
             host.begin_dynamic_script_candidates();
             let result = host.call_with_dictionary(object, method, args, fields.as_deref()).map_err(Fault::new);

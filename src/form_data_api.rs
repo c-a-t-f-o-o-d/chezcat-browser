@@ -377,7 +377,7 @@ impl Runtime {
             let token = host.begin_form_data_event(form, source).map_err(Fault::new)?;
             let mut observed = false;
             let result = runtime.dispatch_event_callbacks_in_job(
-                token, host, None, Some((&payload, &mut observed)), matches!(usage, EntryListUse::UserSubmit),
+                token, host, None, Some((Some(&payload), &mut observed)), matches!(usage, EntryListUse::UserSubmit),
             );
             *retain = observed;
             result?;
