@@ -135,10 +135,17 @@ native AbortSignals. Request and Response share buffered Body operations and
 default readable-stream readers. Each branch tracks its own lock and disturbance.
 Reader results use the existing Promise queue, and consuming or canceling the
 last branch releases shared backing bytes. Main-window Fetch supports same-origin
-HTTP(S) GET and HEAD requests with explicit referrer suppression. It uses the shared
-script transport and requires each redirect to pass the same-origin and document
-policy checks. The owning document settles a native Promise with an immutable
-response header list. HEAD has a null body. For supported GET responses, a worker
+HTTP(S) GET and HEAD with explicit referrer suppression. The same path accepts
+POST, PUT, PATCH, DELETE and OPTIONS in Fetch's cors mode. Supported strings,
+URLSearchParams and binary views become bounded upload snapshots. On successful
+snapshot admission, an inherited Request body becomes disturbed and its finite
+source pipe reaches EOF. A clone retains its own body. This snapshot path leaves
+the source intact on pre-abort or local admission refusal. Each redirect passes
+the same-origin and document policy checks. The shared
+transport applies method and header rewrites when required and replays buffered
+bytes for a permitted method-preserving redirect. The owning document settles a
+native Promise with an immutable response header list. HEAD has a null body.
+For supported response bodies, a worker
 queues the header task separately and transfers charged byte snapshots to the
 owning document. Default readers consume available identity-coded bytes in order
 and wait for subsequent bytes. Whole-body operations wait for the terminal body.

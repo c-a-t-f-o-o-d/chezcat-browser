@@ -247,7 +247,7 @@ impl Page {
         let Phase::Waiting(promise) = &pending.phase else { unreachable!() };
         let promise = promise.clone();
         let head = reply.head.clone();
-        let has_body = matches!(pending.request.outgoing.method, ScriptMethod::Get)
+        let has_body = pending.request.outgoing.method != ScriptMethod::Head
             && !matches!(head.status, 101 | 103 | 204 | 205 | 304);
         let download = if has_body {
             let charge = Lease::new(self.state.xhr.used.clone(), NativeFetchDownload::retained_size(), limit);

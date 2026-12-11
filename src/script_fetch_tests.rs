@@ -63,7 +63,7 @@ fn window_fetch_denies_unavailable_paths_without_queueing_and_cancels_on_clear()
         function reject(error) { if(error instanceof TypeError) denied++; }
         fetch('/no-referrer-provenance', {method:'HEAD'}).catch(reject);
         fetch('http://other.test/foreign', {method:'HEAD',referrerPolicy:'no-referrer'}).catch(reject);
-        fetch('/unsupported-method', {method:'POST',referrerPolicy:'no-referrer'}).catch(reject);
+        fetch('/unsupported-method', {method:'patch',referrerPolicy:'no-referrer'}).catch(reject);
         var stopped = AbortSignal.abort('pre-aborted');
         fetch('/pre-aborted', {method:'HEAD',referrerPolicy:'no-referrer',signal:stopped})
             .catch(function(error){ if(error==='pre-aborted') denied++; });
@@ -80,9 +80,9 @@ fn window_fetch_denies_unavailable_paths_without_queueing_and_cancels_on_clear()
 }
 
 #[test]
-fn window_fetch_refuses_inherited_post_without_disturbing_its_body() {
+fn window_fetch_refuses_inherited_post_in_unadmitted_mode_without_disturbing_its_body() {
     let (mut page, mut doc, mut forms) = fixture(r#"
-        var original = new Request('/preserved', {method:'POST',body:'kept'});
+        var original = new Request('/preserved', {method:'POST',body:'kept',mode:'same-origin',referrerPolicy:'no-referrer'});
         var before = original.body;
         var refused = false, consumed = false;
         fetch(original).catch(function(error){refused = error instanceof TypeError;});
@@ -300,4 +300,71 @@ fn window_fetch_live_reader_closed_is_handled_before_and_after_error() {
         current.closed.catch(function(error){ if(error===reason) handled++; });
     "#);
     inspect(&mut page, &mut doc, &mut forms, "if(handled!==2) throw 'lost exact closed reason';");
+}
+
+#[test]
+fn window_fetch_buffered_upload_owns_bytes_and_applies_body_headers() {
+    use crate::http::ScriptMethod;
+
+    let (mut page, mut doc, mut forms) = fixture(r#"
+        var opts = {method:'POST', referrerPolicy:'no-referrer', credentials:'omit'};
+        var upstream = new Request('/inherited', {method:'POST',
+            body:new URLSearchParams('a=two+words'), referrerPolicy:'no-referrer', credentials:'omit'});
+        var sibling = upstream.clone();
+        var source = new Request(upstream);
+        var stream = source.body;
+        if(!upstream.body.locked) throw 'request proxy lock missing';
+        fetch(source);
+        if(!source.bodyUsed || stream.locked || upstream.body.locked || sibling.bodyUsed)
+            throw 'upload did not finish its source branch';
+        var result, eof;
+        stream.getReader().read().then(function(value){eof=value.done;});
+        sibling.text().then(function(value){result=value;});
+        fetch('/text', { ...opts, body:'hello' });
+        var view = new Uint8Array([9, 8, 7, 6]);
+        fetch('/binary', { ...opts, method:'PUT', body:view.subarray(1,3),
+            headers:{'Content-Type':'application/fetch-test','Origin':'https://ignored.test',
+                     'Referer':'https://ignored.test','Cookie':'auth=ignored'} });
+        view[1] = 0;
+    "#);
+    let expected = [
+        ("/inherited", ScriptMethod::Post, &b"a=two+words"[..], "application/x-www-form-urlencoded;charset=UTF-8"),
+        ("/text", ScriptMethod::Post, &b"hello"[..], "text/plain;charset=UTF-8"),
+        ("/binary", ScriptMethod::Put, &[8, 7][..], "application/fetch-test"),
+    ];
+    for (path, method, bytes, content_type) in expected {
+        let request = page.take_native_request().expect("admitted upload");
+        assert_eq!(request.target.path, path);
+        assert_eq!(request.outgoing.method, method);
+        assert_eq!(request.outgoing.body, bytes);
+        assert_eq!(request.outgoing.headers, [("content-type".into(), content_type.into())]);
+    }
+    assert!(page.take_native_request().is_none());
+    inspect(&mut page, &mut doc, &mut forms,
+        "if(result!=='a=two+words' || !eof || !source.bodyUsed) throw 'clone or source EOF lost';");
+}
+
+#[test]
+fn window_fetch_refused_buffered_upload_does_not_transfer_or_send() {
+    let (mut page, mut doc, mut forms) = fixture(r#"
+        var results=[];
+        function record(name) {return function(error){results.push(name);};}
+        var opts = {method:'POST',referrerPolicy:'no-referrer',body:'retained'};
+        var cross = new Request('http://other.test/upload', opts);
+        fetch(cross).catch(record('cross'));
+        var abort = new AbortController();
+        var onAbort = new Request('/aborted', { ...opts, signal:abort.signal });
+        abort.abort('exact');
+        fetch(onAbort).catch(function(error){if(error==='exact') results.push('abort');});
+        if(cross.bodyUsed || cross.body.locked || onAbort.bodyUsed || onAbort.body.locked)
+            throw 'refused body transferred';
+        var locked = new Request('/locked', opts);
+        locked.body.getReader();
+        fetch(locked).catch(record('locked'));
+        if(locked.bodyUsed || !locked.body.locked) throw 'existing lock changed';
+    "#);
+    assert!(!page.has_native_script_requests());
+    assert!(page.take_native_request().is_none());
+    inspect(&mut page, &mut doc, &mut forms,
+        "if(results.join(',')!=='cross,abort,locked') throw results.join(',');");
 }
