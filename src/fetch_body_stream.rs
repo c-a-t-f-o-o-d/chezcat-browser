@@ -6,6 +6,10 @@ use super::fetch_network::{DownloadState, WaitKind, Waiter};
 use super::function_reachability::Edge;
 use super::*;
 
+#[path = "fetch_stream_iteration.rs"]
+mod stream_iteration;
+pub(super) use stream_iteration::IterationReaction;
+
 #[derive(Clone, Copy)]
 pub(super) enum Owner {
     Request(usize),
@@ -29,6 +33,11 @@ enum Handle {
     BlobStream {
         source: blob_stream::Source,
         reader: Option<usize>,
+    },
+    Iterator {
+        reader: Option<usize>,
+        ongoing: Option<usize>,
+        prevent_cancel: bool,
     },
     Reader {
         stream: Option<usize>,
@@ -56,6 +65,11 @@ impl Data {
                     add(Edge::Object(reader));
                 }
             }
+            Handle::Iterator { reader, ongoing, .. } => {
+                for object in [reader, ongoing].into_iter().flatten() {
+                    add(Edge::Object(object));
+                }
+            }
             Handle::Reader { stream, closed, .. } => {
                 if let Some(stream) = stream {
                     add(Edge::Object(stream));
@@ -71,11 +85,12 @@ pub(super) struct Roots {
     stream: Option<usize>,
     reader: Option<usize>,
     byob_reader: Option<usize>,
+    async_iterator: Option<usize>,
 }
 
 impl Roots {
     pub(super) fn reachability_edges(&self, add: &mut impl FnMut(Edge)) {
-        for id in [self.stream, self.reader, self.byob_reader].into_iter().flatten() {
+        for id in [self.stream, self.reader, self.byob_reader, self.async_iterator].into_iter().flatten() {
             add(Edge::Object(id));
         }
     }
@@ -87,8 +102,13 @@ pub(super) enum Op {
     Locked,
     GetReader,
     CancelStream,
+    Values,
+    IteratorIdentity,
+    IteratorNext,
+    IteratorReturn,
     Closed,
     Read,
+    ReadInternal,
     ReadInto,
     CancelReader,
     Release,
@@ -206,6 +226,7 @@ impl Runtime {
             stream: Some(stream),
             reader: Some(reader),
             byob_reader: Some(byob_reader),
+            async_iterator: Some(self.initialize_stream_iteration(stream)?),
         };
         Ok(())
     }
@@ -568,6 +589,7 @@ impl Runtime {
         owner: Owner,
         closed: Option<usize>,
         read: bool,
+        internal: bool,
         host: &mut dyn Host,
     ) -> Result<Value, Fault> {
         if let Some(reason) = self.buffered_body(owner).buffered_error() {
@@ -598,6 +620,9 @@ impl Runtime {
                 };
                 runtime.push_transient_value(&result)?;
                 let promise = runtime.new_stream_reader_promise(false)?;
+                if internal {
+                    runtime.mark_internal_stream_result(promise);
+                }
                 if let Err(error) = runtime.push_transient_value(&Value::Object(promise)) {
                     runtime.discard_unexposed_stream_promise(promise);
                     return Err(error);
@@ -617,7 +642,7 @@ impl Runtime {
                 self.retained_binary -= staged_binary;
                 return Err(error);
             }
-            self.resolve_promise(promise, result, host)?;
+            self.resolve_stream_result(promise, result, host)?;
             let output = Value::Object(promise);
             self.pin_exported_value(&output);
             Ok(output)
@@ -772,11 +797,15 @@ impl Runtime {
         realm: Option<usize>,
         source: blob_stream::Source,
         read: bool,
+        internal: bool,
         host: &mut dyn Host,
     ) -> Result<Value, Fault> {
         self.with_intrinsic_realm(realm, |runtime| {
             let (token, output) = runtime.new_unpublished_native_promise()?;
             let Value::Object(promise) = output else { unreachable!() };
+            if internal {
+                runtime.mark_internal_stream_result(promise);
+            }
             let result = if let blob_stream::Source::Errored { reason } = source {
                 runtime.promise_settle(promise, reason.map_or(Value::Undefined, Value::Object), true)
             } else if read {
@@ -819,7 +848,7 @@ impl Runtime {
                     }
                 }
             }
-            self.settled_blob_read(realm, source, false, host)
+            self.settled_blob_read(realm, source, false, false, host)
         })();
         self.restore_root_marker(marker);
         cancelled
@@ -840,7 +869,7 @@ impl Runtime {
                 runtime.push_transient_value(&result)?;
                 Ok(result)
             })?;
-            self.resolve_promise(promise, result, host)
+            self.resolve_stream_result(promise, result, host)
         })();
         self.restore_transient_marker(marker);
         settled
@@ -930,7 +959,7 @@ impl Runtime {
         };
         debug_assert_eq!(owner, Some(reader));
         if let blob_stream::Source::Errored { .. } = source {
-            return self.settled_blob_read(realm, source, true, host);
+            return self.settled_blob_read(realm, source, true, false, host);
         }
         self.with_intrinsic_realm(realm, |runtime| {
             if matches!(source, blob_stream::Source::Open { .. }) {
@@ -1137,10 +1166,10 @@ impl Runtime {
                     if matches!(next, blob_stream::Source::Closed) {
                         runtime.settle_pending_blob_reads(reader, host, |runtime, host| {
                             runtime.promise_settle(closed, Value::Undefined, false)?;
-                            runtime.resolve_promise(promise, result, host)
+                            runtime.resolve_stream_result(promise, result, host)
                         }, Self::settle_blob_eof)
                     } else {
-                        runtime.resolve_promise(promise, result, host)
+                        runtime.resolve_stream_result(promise, result, host)
                     }
                 }
                 Err(error) => runtime.error_blob_stream(stream, reader, closed, promise, error, host),
@@ -1164,16 +1193,16 @@ impl Runtime {
             Op::CancelStream | Op::CancelReader => self.cancel_blob_stream(stream, reader, host),
             Op::Closed => self.checked_body_reader(this).map(|(_, _, closed)| Value::Object(closed)),
             Op::Release => self.release_blob_reader(stream, reader.unwrap(), host),
-            Op::Read if matches!(source, blob_stream::Source::Open { .. }) => {
+            Op::Read | Op::ReadInternal if matches!(source, blob_stream::Source::Open { .. }) => {
                 let reader = reader.unwrap();
                 let realm = self.objects[reader].realm;
-                self.with_intrinsic_realm(realm, |runtime| runtime.queue_blob_stream_read(stream, reader))
+                self.with_intrinsic_realm(realm, |runtime| runtime.queue_blob_stream_read(stream, reader, matches!(operation, Op::ReadInternal)))
             }
-            Op::Read => {
+            Op::Read | Op::ReadInternal => {
                 let realm = self.objects[reader.unwrap()].realm;
-                self.settled_blob_read(realm, source, true, host)
+                self.settled_blob_read(realm, source, true, matches!(operation, Op::ReadInternal), host)
             }
-            Op::ReaderConstructor(_) | Op::GetReader | Op::ReadInto => {
+            Op::ReaderConstructor(_) | Op::GetReader | Op::ReadInto | Op::Values | Op::IteratorIdentity | Op::IteratorNext | Op::IteratorReturn => {
                 unreachable!("Reader acquisition and BYOB reads are dispatched separately")
             }
         }
@@ -1192,6 +1221,14 @@ impl Runtime {
         if matches!(operation, Op::GetReader) {
             return self.get_stream_reader(&this, args.first().unwrap_or(&Value::Undefined), host);
         }
+        match operation {
+            Op::Values => return self.create_stream_iterator(&this, args, host),
+            Op::IteratorIdentity => return Ok(this),
+            Op::IteratorNext | Op::IteratorReturn => {
+                return self.stream_iterate(this, operation, args, host);
+            }
+            _ => {}
+        }
         if matches!(operation, Op::ReadInto) {
             if let Value::Object(id) = this {
                 if matches!(self.body_handle(id), Some(Handle::Reader { byob: true, .. })) {
@@ -1206,7 +1243,7 @@ impl Runtime {
             }
             let stream = match (operation, self.body_handle(id)) {
                 (Op::Locked | Op::CancelStream, Some(Handle::BlobStream { .. })) => Some(id),
-                (Op::Closed | Op::Release | Op::Read | Op::CancelReader, Some(Handle::Reader { stream, .. })) => stream,
+                (Op::Closed | Op::Release | Op::Read | Op::ReadInternal | Op::CancelReader, Some(Handle::Reader { stream, .. })) => stream,
                 _ => None,
             };
             if let Some(stream) = stream.filter(|id| self.blob_stream_source(*id).is_some()) {
@@ -1219,7 +1256,7 @@ impl Runtime {
                 let (_, owner, reader) = self.checked_body_stream(&this, host)?;
                 Ok(Value::Bool(self.body_stream_locked(owner, reader)))
             }
-            Op::ReaderConstructor(_) | Op::GetReader => unreachable!("Reader acquisition was dispatched above"),
+            Op::ReaderConstructor(_) | Op::GetReader | Op::Values | Op::IteratorIdentity | Op::IteratorNext | Op::IteratorReturn => unreachable!("Stream iterator and reader acquisition were dispatched above"),
             Op::Closed => {
                 let (_, stream, closed) = self.checked_body_reader(&this)?;
                 if stream.is_some() {
@@ -1228,7 +1265,7 @@ impl Runtime {
                 Ok(Value::Object(closed))
             }
             Op::Release => self.release_buffered_reader(&this, host),
-            Op::CancelStream | Op::CancelReader | Op::Read => {
+            Op::CancelStream | Op::CancelReader | Op::Read | Op::ReadInternal => {
                 let source = (|| {
                     if matches!(operation, Op::CancelStream) {
                         let (_, owner, reader) = self.checked_body_stream(&this, host)?;
@@ -1247,11 +1284,16 @@ impl Runtime {
                     Ok((Owner::Response(owner), _))
                         if self.buffered_body(Owner::Response(owner)).live().is_some() =>
                     {
-                        if matches!(operation, Op::Read) {
+                        if matches!(operation, Op::Read | Op::ReadInternal) {
                             if let Some(reason) = self.buffered_body(Owner::Response(owner)).live().unwrap().read_error {
                                 return self.rejected_native_operation(Fault::thrown(Value::Object(reason)));
                             }
-                            self.start_live_body_operation(owner, WaitKind::Read, host)
+                            let read = if matches!(operation, Op::ReadInternal) {
+                                WaitKind::InternalRead
+                            } else {
+                                WaitKind::Read
+                            };
+                            self.start_live_body_operation(owner, read, host)
                         } else {
                             self.cancel_live_body(owner, host)
                         }
@@ -1259,7 +1301,8 @@ impl Runtime {
                     Ok((owner, closed)) => self.run_buffered_read_or_cancel(
                         owner,
                         closed,
-                        matches!(operation, Op::Read),
+                        matches!(operation, Op::Read | Op::ReadInternal),
+                        matches!(operation, Op::ReadInternal),
                         host,
                     ),
                     Err(error) => self.rejected_native_operation(error),

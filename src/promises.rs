@@ -56,6 +56,7 @@ pub(super) struct Data {
     reactions: Vec<Reaction>,
     handled: bool,
     defers_unpublished_rejection: bool,
+    internal_stream_result: bool,
     reported: bool,
     rejection_source: ClassicErrorVisibility,
     outstanding_rejection: bool,
@@ -151,6 +152,9 @@ pub(super) enum Closure {
         value: Value,
         rejection: Option<ClassicErrorVisibility>,
     },
+    StreamIteration {
+        action: super::fetch_body_stream::IterationReaction,
+    },
     Element {
         element: usize,
         reject: bool,
@@ -162,6 +166,7 @@ impl Closure {
     pub(super) fn retained_bytes(&self) -> usize {
         match self {
             Self::FinallyValue { value, .. } => value.bytes(),
+            Self::StreamIteration { action } => action.retained_bytes(),
             _ => 0,
         }
     }
@@ -300,6 +305,7 @@ impl Closure {
         match self {
             Self::Finally { handler, constructor, .. } => { add(Edge::Function(*handler)); add(Edge::Function(*constructor)); }
             Self::FinallyValue { value, .. } => Edge::value(value, add),
+            Self::StreamIteration { action } => action.reachability_edges(add),
             // Pair/slot/group metadata are conservatively rooted by Arena.
             _ => {}
         }
@@ -498,6 +504,7 @@ impl Runtime {
             reactions: Vec::new(),
             handled: false,
             defers_unpublished_rejection: false,
+            internal_stream_result: false,
             reported: false,
             rejection_source: ClassicErrorVisibility::DiagnosticOnly,
             outstanding_rejection: false,
@@ -513,6 +520,22 @@ impl Runtime {
             self.objects[promise].promise.as_mut().unwrap().state = State::Fulfilled(Value::Undefined);
         }
         Ok(promise)
+    }
+
+    pub(super) fn mark_internal_stream_result(&mut self, promise: usize) {
+        self.objects[promise].promise.as_mut().unwrap().internal_stream_result = true;
+    }
+
+    // The private bridge carries native records. Only the iterator's exposed
+    // result Promise observes thenable resolution on its JavaScript record.
+    pub(super) fn resolve_stream_result(
+        &mut self, promise: usize, result: Value, host: &mut dyn Host,
+    ) -> Result<(), Fault> {
+        if self.objects[promise].promise.as_ref().unwrap().internal_stream_result {
+            self.promise_settle(promise, result, false)
+        } else {
+            self.resolve_promise(promise, result, host)
+        }
     }
 
     pub(super) fn stream_promise_pending(&self, promise: usize) -> bool {
@@ -1373,6 +1396,33 @@ impl Runtime {
         Ok(species)
     }
 
+    // Stream iteration runs the Web IDL steps with intrinsic continuations.
+    // Registration must not read the public Promise's then or species.
+    pub(super) fn then_for_stream_iteration(
+        &mut self,
+        promise: usize,
+        fulfilled: super::fetch_body_stream::IterationReaction,
+        rejected: Option<super::fetch_body_stream::IterationReaction>,
+        both: bool,
+        host: &mut dyn Host,
+    ) -> Result<usize, Fault> {
+        let intrinsic = self.promises.constructor
+            .ok_or_else(|| Fault::new("Missing intrinsic Promise constructor."))?;
+        let capability = self.new_promise_capability(Value::Function(intrinsic), host)?;
+        let Value::Object(result) = capability.promise else { unreachable!() };
+        let Value::Function(fulfill) = self.promise_function(Closure::StreamIteration { action: fulfilled })?
+        else { unreachable!() };
+        let reject = if let Some(action) = rejected {
+            let Value::Function(function) = self.promise_function(Closure::StreamIteration { action })?
+            else { unreachable!() };
+            Some(function)
+        } else {
+            both.then_some(fulfill)
+        };
+        self.observe_promise(promise, Reaction::Then { capability, fulfill: Some(fulfill), reject })?;
+        Ok(result)
+    }
+
     fn promise_then(
         &mut self,
         receiver: Value,
@@ -1922,6 +1972,9 @@ impl Runtime {
                         ),
                     })?;
                     self.promise_invoke_then(promise, &[callback], host)
+                }
+                Closure::StreamIteration { action } => {
+                    self.run_stream_iteration_reaction(action, value, host)
                 }
                 Closure::Element { element, reject } => {
                     self.promise_element(element, reject, value.clone(), host)

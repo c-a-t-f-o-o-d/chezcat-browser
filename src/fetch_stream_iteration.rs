@@ -1,0 +1,225 @@
+//! Internal async iterator binding for the native readable streams.
+//! https://streams.spec.whatwg.org/#rs-asynciterator
+use super::*;
+
+#[derive(Clone)]
+pub(in super::super) enum IterationReaction {
+    Start {
+        iterator: usize,
+        caller: Option<u32>,
+        returning: Option<Value>,
+    },
+    Read {
+        iterator: usize,
+        caller: Option<u32>,
+        rejected: bool,
+    },
+    Return(Value),
+}
+
+impl IterationReaction {
+    pub(in super::super) fn retained_bytes(&self) -> usize {
+        match self {
+            Self::Start { returning: Some(value), .. } | Self::Return(value) => value.bytes(),
+            _ => 0,
+        }
+    }
+
+    pub(in super::super) fn reachability_edges(&self, add: &mut impl FnMut(Edge)) {
+        match self {
+            Self::Start { iterator, returning, .. } => {
+                add(Edge::Object(*iterator));
+                if let Some(value) = returning {
+                    Edge::value(value, add);
+                }
+            }
+            Self::Read { iterator, .. } => add(Edge::Object(*iterator)),
+            Self::Return(value) => Edge::value(value, add),
+        }
+    }
+}
+
+impl Runtime {
+    pub(super) fn initialize_stream_iteration(&mut self, stream: usize) -> Result<usize, Fault> {
+        let values = self.native_function(Builtin::FetchBodyStream(Op::Values), "values")?;
+        self.store_property(stream, "values".into(), values.clone(), Some((true, true, true)))?;
+        let symbol = self.symbol_async_iterator.unwrap();
+        self.store_symbol_property(stream, symbol, values, Some((false, true, true)))?;
+
+        let base = self.new_object(None)?;
+        let identity = self.native_function(
+            Builtin::FetchBodyStream(Op::IteratorIdentity), "[Symbol.asyncIterator]",
+        )?;
+        self.store_symbol_property(base, symbol, identity, Some((false, true, true)))?;
+        let prototype = self.new_object(None)?;
+        self.objects[prototype].prototype = Some(Ordinary::Object(base));
+        self.store_symbol_property(
+            prototype, self.symbol_to_string_tag.unwrap(),
+            Value::String("ReadableStream AsyncIterator".into()), Some((false, false, true)),
+        )?;
+        for (name, op) in [("next", Op::IteratorNext), ("return", Op::IteratorReturn)] {
+            let method = self.native_function(Builtin::FetchBodyStream(op), name)?;
+            self.store_property(prototype, name.into(), method, Some((true, true, true)))?;
+        }
+        Ok(prototype)
+    }
+
+    pub(super) fn create_stream_iterator(
+        &mut self, this: &Value, args: &[Value], host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
+        let stream = self.checked_reader_stream(this, host)?;
+        let options = args.first().unwrap_or(&Value::Undefined);
+        let prevent_cancel = match options {
+            Value::Null | Value::Undefined => false,
+            Value::Object(_) | Value::Function(_) | Value::Host(_) => {
+                self.read_property(options, "preventCancel", host)?.truthy()
+            }
+            _ => return Err(type_error("ReadableStream iterator options must be a dictionary.")),
+        };
+        let prototype = self.fetch_body_stream_roots.async_iterator;
+        self.prepare_fetch_values(|runtime| {
+            let iterator = runtime.new_body_handle(Handle::Iterator {
+                reader: None, ongoing: None, prevent_cancel,
+            }, prototype)?;
+            let realm = runtime.objects[stream].realm;
+            let reader = runtime.with_intrinsic_realm(realm, |runtime| {
+                let prototype = runtime.stream_reader_prototype(false);
+                runtime.acquire_stream_reader(stream, false, prototype, host)
+            })?;
+            let Value::Object(reader) = reader else { unreachable!() };
+            runtime.objects[iterator].fetch_body_stream.as_mut().unwrap().0 =
+                Handle::Iterator { reader: Some(reader), ongoing: None, prevent_cancel };
+            Ok(Value::Object(iterator))
+        })
+    }
+
+    pub(super) fn stream_iterate(
+        &mut self, this: Value, op: Op, args: &[Value], host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
+        let Value::Object(iterator) = this else {
+            return self.rejected_native_operation(type_error("Expected a ReadableStream async iterator."));
+        };
+        let Some(Handle::Iterator { ongoing, .. }) = self.body_handle(iterator) else {
+            return self.rejected_native_operation(type_error("Expected a ReadableStream async iterator."));
+        };
+        let caller = self.native_access_caller
+            .unwrap_or_else(|| self.browser_global.map(|(window, _)| window));
+        let returning = if matches!(op, Op::IteratorReturn) {
+            Some(self.copy_value(args.first().unwrap_or(&Value::Undefined))?)
+        } else {
+            None
+        };
+        let output = if let Some(previous) = ongoing.filter(|&promise| self.stream_promise_pending(promise)) {
+            let queued_return = returning.as_ref().map(|value| self.copy_value(value)).transpose()?;
+            self.then_for_stream_iteration(
+                previous,
+                IterationReaction::Start {
+                    iterator, caller,
+                    returning: queued_return,
+                },
+                None, true, host,
+            )?
+        } else {
+            self.start_stream_iteration(iterator, caller, returning.as_ref(), host)?
+        };
+        let Handle::Iterator { ongoing, .. } =
+            &mut self.objects[iterator].fetch_body_stream.as_mut().unwrap().0
+        else { unreachable!() };
+        *ongoing = Some(output);
+        if let Some(value) = returning {
+            let promise = self.then_for_stream_iteration(
+                output, IterationReaction::Return(value), None, false, host,
+            )?;
+            Ok(Value::Object(promise))
+        } else {
+            Ok(Value::Object(output))
+        }
+    }
+
+    fn start_stream_iteration(
+        &mut self, iterator: usize, caller: Option<u32>, returning: Option<&Value>,
+        host: &mut dyn Host,
+    ) -> Result<usize, Fault> {
+        let Some(Handle::Iterator { reader, prevent_cancel, .. }) = self.body_handle(iterator)
+        else { unreachable!() };
+        let previous = self.native_access_caller.replace(caller);
+        let output = (|| {
+            let Some(reader) = reader else {
+                return if returning.is_some() {
+                    self.fulfilled_stream_iterator_promise(Value::Undefined, host)
+                } else {
+                    let result = self.new_body_read_result(Value::Undefined, true)?;
+                    self.fulfilled_stream_iterator_promise(result, host)
+                };
+            };
+            if let Some(reason) = returning {
+                let reader_value = Value::Object(reader);
+                let result = if prevent_cancel {
+                    None
+                } else {
+                    Some(self.fetch_body_stream_builtin(
+                        Op::CancelReader, std::slice::from_ref(reason), reader_value.clone(), host,
+                    )?)
+                };
+                self.release_stream_iterator_reader(iterator, reader, host)?;
+                if let Some(Value::Object(promise)) = result {
+                    return Ok(promise);
+                }
+                return self.fulfilled_stream_iterator_promise(Value::Undefined, host);
+            }
+            let Value::Object(read) = self.fetch_body_stream_builtin(
+                Op::ReadInternal, &[], Value::Object(reader), host,
+            )? else { unreachable!() };
+            self.then_for_stream_iteration(
+                read, IterationReaction::Read { iterator, caller, rejected: false },
+                Some(IterationReaction::Read { iterator, caller, rejected: true }), false, host,
+            )
+        })();
+        self.native_access_caller = previous;
+        output
+    }
+
+    fn fulfilled_stream_iterator_promise(&mut self, value: Value, host: &mut dyn Host) -> Result<usize, Fault> {
+        let promise = self.new_stream_reader_promise(false)?;
+        self.resolve_promise(promise, value, host)?;
+        Ok(promise)
+    }
+
+    fn release_stream_iterator_reader(
+        &mut self, iterator: usize, reader: usize, host: &mut dyn Host,
+    ) -> Result<(), Fault> {
+        self.fetch_body_stream_builtin(Op::Release, &[], Value::Object(reader), host)?;
+        let Handle::Iterator { reader, .. } =
+            &mut self.objects[iterator].fetch_body_stream.as_mut().unwrap().0
+        else { unreachable!() };
+        *reader = None;
+        Ok(())
+    }
+
+    pub(in super::super) fn run_stream_iteration_reaction(
+        &mut self, action: IterationReaction, value: &Value, host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
+        match action {
+            IterationReaction::Start { iterator, caller, returning } => {
+                self.start_stream_iteration(iterator, caller, returning.as_ref(), host).map(Value::Object)
+            }
+            IterationReaction::Return(value) => self.new_body_read_result(value, true),
+            IterationReaction::Read { iterator, caller, rejected } => {
+                let Some(Handle::Iterator { reader: Some(reader), .. }) = self.body_handle(iterator)
+                else { return Err(Fault::new("Missing active readable stream reader.")) };
+                let done = if rejected { true } else { self.read_property(value, "done", host)?.truthy() };
+                if done {
+                    let previous = self.native_access_caller.replace(caller);
+                    let result = self.release_stream_iterator_reader(iterator, reader, host);
+                    self.native_access_caller = previous;
+                    result?;
+                }
+                if rejected {
+                    return Err(Fault::thrown(self.copy_value(value)?));
+                }
+                let value = self.read_property(value, "value", host)?;
+                self.new_body_read_result(value, done)
+            }
+        }
+    }
+}
