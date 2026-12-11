@@ -581,6 +581,7 @@ impl Runtime {
         }
         let marker = self.transient_marker();
         let result = self.stage_stream_values(|runtime, retain| {
+            let before = (runtime.objects.len(), runtime.properties, runtime.value_bytes);
             let (promise, read) = {
                 let promise = runtime.new_stream_reader_promise(false)?;
                 runtime.push_transient_value(&Value::Object(promise))?;
@@ -616,6 +617,7 @@ impl Runtime {
                 };
                 (promise, read)
             };
+            let mut discarded = false;
             let outcome = (|| {
                 match read {
                     Read::Pending => runtime.pull_programmable_stream(stream, host)?,
@@ -624,26 +626,46 @@ impl Runtime {
                     }
                     Read::Errored(reason, visibility) => runtime.reject_stream_promise(promise, reason, visibility)?,
                     Read::Chunk(record) => {
-                        let source = runtime.programmable_source_mut(stream);
-                        if source.close_requested && source.queue.len() == 1 {
-                            // Closing owns the last chunk. If close admission
-                            // fails, the chunk stays available for a later read.
-                            runtime.commit_programmable_finish(stream, None, retain, host)?;
-                        } else {
-                            *retain = true;
-                            let chunk = source.queue.remove(0);
-                            source.queued_payload -= chunk.value.bytes();
-                            source.total_size = if source.queue.is_empty() { 0.0 } else { (source.total_size - chunk.size).max(0.0) };
-                            runtime.value_bytes -= chunk.value.bytes();
-                            runtime.pull_programmable_stream(stream, host)?;
+                        let end = runtime.objects.len();
+                        let staged_properties = runtime.properties - before.1;
+                        let staged_bytes = runtime.value_bytes - before.2;
+                        let mut observed = false;
+                        let settlement = (|| {
+                            let source = runtime.programmable_source_mut(stream);
+                            if source.close_requested && source.queue.len() == 1 {
+                                runtime.commit_programmable_finish(stream, None, retain, host)?;
+                            } else {
+                                *retain = true;
+                                let chunk = source.queue.remove(0);
+                                source.queued_payload -= chunk.value.bytes();
+                                source.total_size = if source.queue.is_empty() { 0.0 } else { (source.total_size - chunk.size).max(0.0) };
+                                runtime.value_bytes -= chunk.value.bytes();
+                                runtime.pull_programmable_stream(stream, host)?;
+                            }
+                            runtime.resolve_stream_result_observing(promise, record.clone(), host, &mut observed)
+                        })();
+                        if settlement.is_err() && *retain && !observed {
+                            runtime.discard_unexposed_stream_promise(promise);
+                            if runtime.objects.len() == end {
+                                runtime.objects.truncate(before.0);
+                            } else {
+                                // Pull may have published later object IDs. Keep
+                                // those stable and refund the two unused payloads.
+                                let Value::Object(record) = record else { unreachable!() };
+                                runtime.objects[record].properties = StringProperties::new();
+                                runtime.objects[promise].promise = None;
+                            }
+                            runtime.properties -= staged_properties;
+                            runtime.value_bytes -= staged_bytes;
+                            discarded = true;
                         }
-                        runtime.resolve_stream_result(promise, record, host)?;
+                        settlement?;
                     }
                 }
                 *retain = true;
                 Ok(Value::Object(promise))
             })();
-            if *retain && outcome.is_err() {
+            if *retain && outcome.is_err() && !discarded {
                 runtime.retire_abandoned_stream_promise(promise);
             }
             outcome
@@ -1076,6 +1098,43 @@ mod tests {
             source(&mut runtime, "var chunk;r.read().then(function(result){chunk=result.value;});");
             source(&mut runtime, "if(chunk!=='chunk')throw 'refused close lost the final chunk';");
         }
+    }
+
+    #[test]
+    fn programmable_stream_refunds_unobserved_read_after_final_chunk_commits() {
+        let mut runtime = Runtime::for_capacity_test();
+        source(&mut runtime, r#"
+            var s=new ReadableStream({start(c){c.enqueue('chunk');c.close();}}), r=s.getReader();
+        "#);
+        let Value::Object(stream) = runtime.binding_value(runtime.global_environment, "s").unwrap()
+        else { unreachable!() };
+        let Value::Object(reader) = runtime.binding_value(runtime.global_environment, "r").unwrap()
+        else { unreachable!() };
+        let Some(Handle::Reader { closed, .. }) = runtime.body_handle(reader) else { unreachable!() };
+        runtime.begin_job();
+        let marker = runtime.transient_marker();
+        let available = runtime.steps;
+        runtime.stage_stream_values(|runtime, _| {
+            let promise = runtime.new_stream_reader_promise(false)?;
+            runtime.push_transient_value(&Value::Object(promise))?;
+            let value = runtime.programmable_source(stream).queue[0].value.clone();
+            runtime.work(1)?;
+            runtime.prepare_programmable_read_result(promise, &value, false)?;
+            Ok(())
+        }).unwrap();
+        let needed = available - runtime.steps;
+        runtime.restore_transient_marker(marker);
+        runtime.begin_job();
+        runtime.steps = needed + 1; // Allow the existing reader.closed settlement.
+        let source_state = runtime.programmable_source(stream);
+        let released = source_state.queue_bytes() + source_state.algorithms.as_ref().unwrap().receiver.bytes();
+        let expected = (runtime.objects.len(), runtime.properties, runtime.value_bytes - released);
+        assert!(runtime.read_programmable_stream(stream, false, &mut NoHost).is_err());
+        assert!(matches!(runtime.programmable_source(stream).status, Status::Closed));
+        assert!(!runtime.stream_promise_pending(closed));
+        assert_eq!((runtime.objects.len(), runtime.properties, runtime.value_bytes), expected);
+        source(&mut runtime, "var done;r.read().then(function(result){done=result.done;});");
+        source(&mut runtime, "if(done!==true)throw 'refused result changed committed close';");
     }
 
     #[test]
