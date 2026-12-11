@@ -1209,7 +1209,22 @@ pub trait Host {
     fn begin_form_request(&mut self,_object:u32,_args:&[Value])->Result<Option<usize>,String>{Err("Form submission is not authorized by this host.".into())}
     fn form_request_validation(&mut self,_token:usize)->Result<Option<usize>,(&'static str,String)>{Err(("Error","Form validation is unavailable.".into()))}
     fn form_request_event(&mut self,_token:usize)->Result<usize,String>{Err("Form submission is unavailable.".into())}
-    fn complete_form_request(&mut self,_token:usize)->Result<(),String>{Err("Form submission is unavailable.".into())}
+    fn form_request_controls(&mut self, _token: usize) -> Result<(u32, Option<u32>), String> {
+        Err("Form submission is unavailable.".into())
+    }
+    fn script_form_submission_available(&mut self, _form: u32) -> Result<bool, String> {
+        Err("Form submission is unavailable.".into())
+    }
+    fn script_form_submission_target(
+        &mut self, _form: u32, _submitter: Option<u32>,
+    ) -> Result<Option<(crate::forms::SubmissionTarget, crate::navigation::Location)>, String> {
+        Err("Form submission is unavailable.".into())
+    }
+    fn queue_script_form_navigation(
+        &mut self, _submission: crate::forms::Submission, _current: &crate::navigation::Location,
+    ) -> Result<(), String> {
+        Err("Form submission is unavailable.".into())
+    }
     fn finish_form_request(&mut self,_token:usize){}
     fn begin_control_validation(&mut self,_object:u32,_report:Option<bool>)->Result<NativeControlValidation,(&'static str,String)>{Err(("NotSupportedError","Control validation is unavailable.".into()))}
     fn begin_form_validation(&mut self,_object:u32,_report:bool)->Result<usize,String>{Err("Form validation is not authorized by this host.".into())}
@@ -11662,6 +11677,11 @@ impl Runtime {
             let token=host.begin_form_validation(object,report).map_err(Fault::new)?;
             return self.drive_form_validation(token,caller,host).map(Value::Bool);
         }
+        if method == HTML_FORM_SUBMIT {
+            let caller = self.native_access_caller.unwrap_or_else(|| self.browser_global.map(|(window, _)| window));
+            self.submit_native_form_data(object, None, caller, host)?;
+            return Ok(Value::Undefined);
+        }
         if method==HTML_FORM_REQUEST{
             let caller=self.native_access_caller.unwrap_or_else(||self.browser_global.map(|(window,_)|window));
             host.native_operation_caller(caller);
@@ -11679,7 +11699,10 @@ impl Runtime {
                 let event=host.form_request_event(token).map_err(Fault::new)?;
                 let accepted=self.dispatch_native_event(event,host)?;
                 host.native_operation_caller(caller);
-                if accepted{host.complete_form_request(token).map_err(Fault::new)?;}
+                if accepted {
+                    let (form, submitter) = host.form_request_controls(token).map_err(Fault::new)?;
+                    self.submit_native_form_data(form, submitter, caller, host)?;
+                }
                 Ok(Value::Undefined)
             })();
             host.finish_form_request(token);return result;

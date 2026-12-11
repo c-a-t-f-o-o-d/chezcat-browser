@@ -160,8 +160,9 @@ same form is refused until dispatch finishes.
 
 Window FormDataEvent construction requires a genuine FormData payload and
 exposes the same object through the read-only formData attribute. Construction
-does not dispatch the event. Form submission still uses its own path for
-collecting request entries.
+does not dispatch the event. Script-initiated URL-encoded form submission
+dispatches trusted formdata before encoding the resulting entry list. Native
+UI submission still collects entries through its existing path.
 Request and Response body reads produce native FormData from URL-encoded and
 multipart form data using the same document-owned read lifecycle as Blob.
 Multipart receiving reads the guarded native Content-Type and applies

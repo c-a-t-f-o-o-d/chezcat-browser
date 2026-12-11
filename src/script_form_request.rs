@@ -28,7 +28,8 @@ impl Bridge<'_>{
         self.state.work(self.state.form_requests.len().saturating_add(1))?;script_text_content::deadline(self.state)?;
         self.state.rebuild(self.doc)?;let owner=self.node(object)?;
         if !self.state.dom.connected.get(owner).copied().unwrap_or(false)
-            ||self.state.native_submission==Some(owner)||self.state.form_requests.iter().any(|p|p.form==object){return Ok(None);}
+            ||self.state.native_submission==Some(owner)||self.state.form_requests.iter().any(|p|p.form==object)
+            ||self.form_entry_list_active(object)?{return Ok(None);}
         let before=self.state.form_requests.capacity();let slot=std::mem::size_of::<Pending>();
         let (replacement,growth)=if before==self.state.form_requests.len(){
             let available=self.state.retained_limit.saturating_sub(self.state.retained).checked_sub(before.checked_mul(slot).ok_or("Submission storage overflow.")?).ok_or("Submission frame storage allowance exhausted.")?;
@@ -64,11 +65,11 @@ impl Bridge<'_>{
         let dispatch=match self.begin_synthetic_dispatch(form,&[Value::Host(event)]){Ok(token)=>token,Err(error)=>{self.rollback_base_event(event)?;return Err(error);}};
         let index=self.created_event_index(event).unwrap();self.state.created_events[index].trusted=true;Ok(dispatch)
     }
-    pub(super) fn complete_native_form_request(&mut self,token:usize)->Result<(),String>{
-        let p=&self.state.form_requests[self.request_index(token)?];let form=p.form;let submitter=p.submitter;
-        self.request_authority(form).map_err(|(_,e)|e)?;script_text_content::deadline(self.state)?;
-        self.state.rebuild(self.doc)?;
-        self.queue_form_submission(node_index(form).unwrap(),submitter,true)?;Ok(())
+    pub(super) fn native_form_request_controls(&mut self, token: usize) -> Result<(u32, Option<u32>), String> {
+        let pending = &self.state.form_requests[self.request_index(token)?];
+        self.request_authority(pending.form).map_err(|(_, error)| error)?;
+        script_text_content::deadline(self.state)?;
+        Ok((pending.form, pending.submitter.map(node_handle)))
     }
     pub(super) fn finish_native_form_request(&mut self,token:usize){
         if token.checked_add(1)==Some(self.state.form_requests.len()){self.state.form_requests.pop();}
