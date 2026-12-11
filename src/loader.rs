@@ -4611,6 +4611,7 @@ throw new Error('hidden detail');
     fn post_document_metadata_tracks_redirects_while_assets_always_use_get() {
         let site = Site::new();
         let request = http::Request::FormPost {
+            encoding: crate::http::FormPostEncoding::UrlEncoded,
             body: b"1=private-token&12=++++Proceed++++".to_vec(),
             origin: site.location.url.clone(),
         };
@@ -4631,7 +4632,7 @@ throw new Error('hidden detail');
             )
             .unwrap();
             assert_eq!(loaded.request.is_post(), final_post);
-            if let http::Request::FormPost { body, origin } = &loaded.request {
+            if let http::Request::FormPost { body, origin, .. } = &loaded.request {
                 assert_eq!(body, b"1=private-token&12=++++Proceed++++");
                 assert!(origin
                     .as_ref()
@@ -4686,6 +4687,7 @@ throw new Error('hidden detail');
         let folder = Folder::new();
         let page = folder.page("<title>Local</title><p>Read me</p>");
         let request = http::Request::FormPost {
+            encoding: crate::http::FormPostEncoding::UrlEncoded,
             body: b"field=value".to_vec(),
             origin: None,
         };
@@ -4718,6 +4720,7 @@ throw new Error('hidden detail');
             http::FetchMode::Normal,
             false,
             http::Request::FormPost {
+                encoding: crate::http::FormPostEncoding::UrlEncoded,
                 body: b"name=worker".to_vec(),
                 origin: None,
             },

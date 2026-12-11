@@ -415,7 +415,7 @@ mod tests {
                 });
                 app.poll_load();
             } else {
-                let request = Request::FormPost { body: Vec::new(), origin: location.url.clone() };
+                let request = Request::FormPost { encoding: crate::http::FormPostEncoding::UrlEncoded, body: Vec::new(), origin: location.url.clone() };
                 app.ask_resubmission(location, request, NavigationKind::New, FetchMode::Normal);
                 let (token, _) = app.take_resubmission_prompt().unwrap();
                 assert!(!app.native_script_result_ready());
@@ -575,7 +575,7 @@ mod tests {
                 assert!(app.native_resource_delivery_ready());
 
                 if resubmission {
-                    let request = Request::FormPost { body: Vec::new(), origin: location.url.clone() };
+                    let request = Request::FormPost { encoding: crate::http::FormPostEncoding::UrlEncoded, body: Vec::new(), origin: location.url.clone() };
                     app.ask_resubmission(location, request, NavigationKind::New, FetchMode::Normal);
                     let (token, _) = app.take_resubmission_prompt().unwrap();
                     assert!(!app.native_resource_delivery_ready());
@@ -649,7 +649,7 @@ mod tests {
             }));
 
             // Decline the reload so the original native document really survives.
-            app.current_request = Request::FormPost { body: Vec::new(), origin: location.url.clone() };
+            app.current_request = Request::FormPost { encoding: crate::http::FormPostEncoding::UrlEncoded, body: Vec::new(), origin: location.url.clone() };
             app.set_javascript_enabled(false);
             let (token, _) = app.take_resubmission_prompt().unwrap();
             app.confirm_resubmission(token, false);
@@ -697,7 +697,7 @@ mod tests {
         let window = session.window_ids().next().unwrap();
         session.with_active(window, |app| {
             let location = install_page_waiting_for_load(app);
-            let request = Request::FormPost { body: Vec::new(), origin: location.url.clone() };
+            let request = Request::FormPost { encoding: crate::http::FormPostEncoding::UrlEncoded, body: Vec::new(), origin: location.url.clone() };
             app.ask_resubmission(location, request, NavigationKind::New, FetchMode::Normal);
             let (token, _) = app.take_resubmission_prompt().unwrap();
             app.finish_native_page();
@@ -743,7 +743,7 @@ mod tests {
             assert!(!app.native_page.finish);
             assert_eq!(app.test_page_read(|document, _, _| document.title.clone()), "interactive");
 
-            let request = Request::FormPost { body: Vec::new(), origin: location.url.clone() };
+            let request = Request::FormPost { encoding: crate::http::FormPostEncoding::UrlEncoded, body: Vec::new(), origin: location.url.clone() };
             app.ask_resubmission(location, request, NavigationKind::New, FetchMode::Normal);
             let (token, _) = app.take_resubmission_prompt().unwrap();
             app.pending_backgrounds.clear();

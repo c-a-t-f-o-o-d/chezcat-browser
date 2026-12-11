@@ -160,10 +160,12 @@ same form is refused until dispatch finishes.
 
 Window FormDataEvent construction requires a genuine FormData payload and
 exposes the same object through the read-only formData attribute. Construction
-does not dispatch the event. Script-initiated and native user URL-encoded
-submission dispatch trusted formdata before encoding the resulting entries.
-The native user path delivers listener microtask checkpoints before sealing
-the request. A password offer requires matching, unique submitted fields.
+does not dispatch the event. Script-initiated and native user submissions
+dispatch trusted formdata before encoding the resulting entries for URL-encoded
+GET and POST or plain-text POST. Plain text uses UTF-8 and normalizes names and
+values to CRLF. The native user path delivers listener microtask checkpoints
+before sealing the request. A password offer requires matching, unique fields
+in a URL-encoded POST.
 Request and Response body reads produce native FormData from URL-encoded and
 multipart form data using the same document-owned read lifecycle as Blob.
 Multipart receiving reads the guarded native Content-Type and applies

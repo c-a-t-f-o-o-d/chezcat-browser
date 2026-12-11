@@ -287,7 +287,11 @@ pub fn capture(
     if !user_initiated {
         return None;
     }
-    let crate::http::Request::FormPost { body, .. } = &submission.request else {
+    let crate::http::Request::FormPost {
+        body,
+        encoding: crate::http::FormPostEncoding::UrlEncoded,
+        ..
+    } = &submission.request else {
         return None;
     };
     let target = inspect(doc, forms, visible_nodes, current, base, owner, submitter).ok()?;
@@ -439,6 +443,11 @@ mod tests {
         assert_eq!(candidate.origin, "https://login.example.test");
         assert_eq!(candidate.username, "alice");
         assert_eq!(candidate.password(), "correct secret");
+        let plain = LOGIN.replace("method=post", "method=post enctype=text/plain");
+        let mut fixture = Fixture::new(&plain);
+        fixture.forms.script_set_value(fixture.node("u"), "alice").unwrap();
+        fixture.forms.script_set_value(fixture.node("p"), "secret").unwrap();
+        assert!(fixture.capture(true).is_none());
         for source in [LOGIN.replace("method=post", "method=get"),
             LOGIN.replace("action=/login", "action=https://other.example.test/login"),
             LOGIN.replace("action=/login", "action=http://login.example.test/login")] {

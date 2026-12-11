@@ -143,6 +143,21 @@ pub enum FetchMode {
     FullReload,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FormPostEncoding {
+    UrlEncoded,
+    PlainText,
+}
+
+impl FormPostEncoding {
+    fn content_type(self) -> &'static str {
+        match self {
+            Self::UrlEncoded => "application/x-www-form-urlencoded",
+            Self::PlainText => "text/plain",
+        }
+    }
+}
+
 /// Navigation payloads are explicit; resource requests continue to use GET.
 /// No submitted values are written to the activity report.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -153,6 +168,7 @@ pub enum Request {
         body: Vec<u8>,
         /// A local document has an opaque origin, serialized as `null`.
         origin: Option<HttpUrl>,
+        encoding: FormPostEncoding,
     },
 }
 
@@ -881,7 +897,7 @@ fn request(url: &HttpUrl, outgoing: &Request, mode: FetchMode) -> Result<String,
     let form_headers = match outgoing {
         Request::Get => String::new(),
         Request::Script {request,..}=>request.wire_headers()?,
-        Request::FormPost { body, origin } => {
+        Request::FormPost { body, origin, encoding } => {
             if body.len() > MAX_FORM_BYTES {
                 return Err("HTTP form request body exceeds 128 KiB.".into());
             }
@@ -893,7 +909,10 @@ fn request(url: &HttpUrl, outgoing: &Request, mode: FetchMode) -> Result<String,
                 ),
                 None => "null".to_owned(),
             };
-            format!("Content-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nOrigin: {origin}\r\n", body.len())
+            format!(
+                "Content-Type: {}\r\nContent-Length: {}\r\nOrigin: {origin}\r\n",
+                encoding.content_type(), body.len()
+            )
         }
     };
     let method = outgoing.method();
@@ -3480,6 +3499,7 @@ mod tests {
             fetch_request(
                 &url,
                 &Request::FormPost {
+                    encoding: crate::http::FormPostEncoding::UrlEncoded,
                     body: b"message=private%0D%0Avalue&choice=%E2%82%AC&choice=two".to_vec(),
                     origin: Some(self.url.clone()),
                 },
@@ -3527,6 +3547,7 @@ mod tests {
             .fetch_document(
                 &target,
                 &Request::FormPost {
+                    encoding: crate::http::FormPostEncoding::UrlEncoded,
                     body: b"q=kept".to_vec(),
                     origin: Some(site.url.clone()),
                 },
@@ -3552,6 +3573,7 @@ mod tests {
         assert!(crate::cookies::same_site(&source, &sibling));
         assert!(!source.same_origin(&sibling));
         let mut post = Request::FormPost {
+            encoding: crate::http::FormPostEncoding::UrlEncoded,
             body: b"private=value".to_vec(),
             origin: Some(source.clone()),
         };
@@ -3624,6 +3646,7 @@ mod tests {
                 .fetch_document(
                     &site.url,
                     &Request::FormPost {
+                        encoding: crate::http::FormPostEncoding::UrlEncoded,
                         body: b"x=one".to_vec(),
                         origin: Some(site.url.clone()),
                     },
@@ -3751,6 +3774,7 @@ mod tests {
             .unwrap()
             .0;
         let mut post = Request::FormPost {
+            encoding: crate::http::FormPostEncoding::UrlEncoded,
             body: b"message=one+two".to_vec(),
             origin: Some(origin.clone()),
         };
@@ -3778,6 +3802,7 @@ mod tests {
         }
         assert!(request(&url, &post, FetchMode::Normal).is_err());
         let full = Request::FormPost {
+            encoding: crate::http::FormPostEncoding::UrlEncoded,
             body: vec![b'x'; MAX_FORM_BYTES],
             origin: None,
         };
@@ -3785,6 +3810,7 @@ mod tests {
             .unwrap()
             .contains("Content-Length: 131072\r\n"));
         let too_large = Request::FormPost {
+            encoding: crate::http::FormPostEncoding::UrlEncoded,
             body: vec![b'x'; MAX_FORM_BYTES + 1],
             origin: None,
         };
@@ -3912,6 +3938,7 @@ mod tests {
             .contains("http://"));
         assert_eq!(site.take().len(), 1);
         let request = Request::FormPost {
+            encoding: crate::http::FormPostEncoding::UrlEncoded,
             body: b"x=secret".to_vec(),
             origin: None,
         };

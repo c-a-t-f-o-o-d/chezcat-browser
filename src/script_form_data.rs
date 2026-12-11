@@ -17,13 +17,13 @@ impl Page {
             if self.has_navigation_request() || self.runtime.invocation_failed_fatally() {
                 return Ok(None);
             }
-            let query = {
+            let submission = {
                 let mut bridge = Bridge { doc, forms, state: &mut self.state };
                 if !bridge.user_form_submission_live(owner)? {
                     return Ok(None);
                 }
-                self.runtime.invoke_user_form_entries(
-                    node_handle(owner), submitter.map(node_handle), WINDOW, &mut bridge,
+                self.runtime.invoke_user_form_submission(
+                    node_handle(owner), submitter.map(node_handle), WINDOW, &mut bridge, current, base,
                 )?
             };
             // A listener or its checkpoint can remove the form or replace the
@@ -31,17 +31,11 @@ impl Page {
             if self.has_navigation_request() {
                 return Ok(None);
             }
-            let mut bridge = Bridge { doc, forms, state: &mut self.state };
-            if !bridge.user_form_submission_live(owner)? {
-                return Ok(None);
+            if let Some(submission) = &submission {
+                self.state.dynamic.policy.allows_form_action(&submission.location)?;
+                poll_form_data(&self.state)?;
             }
-            bridge.state.copies(64 * 1024)?;
-            let base = bridge.state.dynamic.base.as_ref().unwrap_or(base);
-            let target = bridge.forms.submission_target(bridge.doc, owner, submitter, current, base, false)?;
-            let submission = target.finish(query, current)?;
-            bridge.state.dynamic.policy.allows_form_action(&submission.location)?;
-            poll_form_data(bridge.state)?;
-            Ok(Some(submission))
+            Ok(submission)
         })();
         self.state.navigation_incumbent = previous_caller;
         let outcome = Outcome {
@@ -54,6 +48,23 @@ impl Page {
 }
 
 impl Bridge<'_> {
+    pub(super) fn native_user_form_submission_target(
+        &mut self, form: u32, submitter: Option<u32>,
+        current: &crate::navigation::Location, base: &crate::navigation::Location,
+    ) -> Result<Option<crate::forms::SubmissionTarget>, String> {
+        if self.state.navigation.is_some() || self.state.history.has_traversals() {
+            return Ok(None);
+        }
+        let owner = self.node(form)?;
+        if !self.user_form_submission_live(owner)? {
+            return Ok(None);
+        }
+        let submitter = submitter.map(|button| self.node(button)).transpose()?;
+        self.state.copies(64 * 1024)?;
+        let base = self.state.dynamic.base.as_ref().unwrap_or(base);
+        self.forms.submission_target(self.doc, owner, submitter, current, base, false).map(Some)
+    }
+
     fn user_form_submission_live(&mut self, owner: usize) -> Result<bool, String> {
         poll_form_data(self.state)?;
         if self.state.retiring || self.state.beforeunload_dispatching {

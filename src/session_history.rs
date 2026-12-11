@@ -250,7 +250,7 @@ impl Entry {
         let request = match &self.request {
             Request::Get => 0,
             Request::Script {..}=>return Err("Script subresource requests cannot be stored as session navigation.".into()),
-            Request::FormPost { body, origin } => {
+            Request::FormPost { body, origin, .. } => {
                 let url = origin.as_ref().map_or(0, |url| {
                     url.host
                         .capacity()
@@ -281,7 +281,7 @@ pub(crate) fn request_copy_work(request: &Request) -> Result<usize, String> {
     match request {
         Request::Get => Ok(0),
         Request::Script {..}=>Err("Script subresource requests cannot be copied into session navigation.".into()),
-        Request::FormPost { body, origin } => {
+        Request::FormPost { body, origin, .. } => {
             let text = origin.as_ref().map_or(0, |url| {
                 url.host
                     .len()
@@ -298,7 +298,7 @@ pub(crate) fn copy_request(request: &Request) -> Result<Request, String> {
     Ok(match request {
         Request::Get => Request::Get,
         Request::Script {..}=>return Err("Script subresource requests cannot be replayed as session navigation.".into()),
-        Request::FormPost { body, origin } => {
+        Request::FormPost { body, origin, encoding } => {
             let mut next = Vec::new();
             next.try_reserve_exact(body.len())
                 .map_err(|_| "Could not reserve session POST data.")?;
@@ -315,7 +315,7 @@ pub(crate) fn copy_request(request: &Request) -> Result<Request, String> {
                     })
                 })
                 .transpose()?;
-            Request::FormPost { body: next, origin }
+            Request::FormPost { body: next, origin, encoding: *encoding }
         }
     })
 }
@@ -887,6 +887,7 @@ mod tests {
         let mut body = Vec::with_capacity(80);
         body.extend_from_slice(b"q=a");
         post.request = Request::FormPost {
+            encoding: crate::http::FormPostEncoding::UrlEncoded,
             body,
             origin: post.location.url.clone(),
         };

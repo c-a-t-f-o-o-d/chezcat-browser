@@ -7930,6 +7930,12 @@ impl Host for Bridge<'_> {
     ) -> Result<Option<(crate::forms::SubmissionTarget, crate::navigation::Location)>, String> {
         self.native_script_form_submission_target(form, submitter)
     }
+    fn user_form_submission_target(
+        &mut self, form: u32, submitter: Option<u32>,
+        current: &crate::navigation::Location, base: &crate::navigation::Location,
+    ) -> Result<Option<crate::forms::SubmissionTarget>, String> {
+        self.native_user_form_submission_target(form, submitter, current, base)
+    }
     fn queue_script_form_navigation(
         &mut self, submission: crate::forms::Submission, current: &crate::navigation::Location,
     ) -> Result<(), String> {

@@ -1297,11 +1297,18 @@ impl Forms {
         if validate {
             self.validate_submission(doc, owner, submitter)?;
         }
-        let mut query = String::new();
+        let mut encoded = String::new();
         self.visit_successful_controls(doc, owner, submitter, self.submission_order(doc)?, |name, value| {
-            value.with_chars(|chars| append_submission_entry(name, chars, &mut query, target.encoded_limit(), || Ok(())))
+            value.with_chars(|chars| {
+                let separator = !encoded.is_empty();
+                visit_submission_entry(target.encoding(), name, chars, separator, || Ok(()), |ch| {
+                    reserve_form_query(&mut encoded, ch.len_utf8(), target.encoded_limit())?;
+                    encoded.push(ch);
+                    Ok(())
+                })
+            })
         })?;
-        target.finish(query, current)
+        target.finish(encoded, current)
     }
 
     pub(crate) fn submission_target(
@@ -1339,15 +1346,20 @@ impl Forms {
         if method.eq_ignore_ascii_case("dialog") {
             return Err("Form method DIALOG is not implemented.".into());
         }
-        let post = method.eq_ignore_ascii_case("post");
         let enctype =
             override_attr("formenctype", "enctype").unwrap_or("application/x-www-form-urlencoded");
-        if post
-            && (enctype.eq_ignore_ascii_case("multipart/form-data")
-                || enctype.eq_ignore_ascii_case("text/plain"))
-        {
-            return Err("POST currently supports application/x-www-form-urlencoded only; multipart and text/plain forms are not implemented.".into());
-        }
+        let post = if method.eq_ignore_ascii_case("post") {
+            if enctype.eq_ignore_ascii_case("multipart/form-data") {
+                return Err("multipart/form-data form POST is not implemented.".into());
+            }
+            Some(if enctype.eq_ignore_ascii_case("text/plain") {
+                crate::http::FormPostEncoding::PlainText
+            } else {
+                crate::http::FormPostEncoding::UrlEncoded
+            })
+        } else {
+            None
+        };
         let action = override_attr("formaction", "action").unwrap_or("");
         let target = if action.is_empty() {
             current.clone()
@@ -1534,25 +1546,33 @@ pub(crate) fn disabled_with_work(
 
 pub struct SubmissionTarget {
     location: Location,
-    post: bool,
+    post: Option<crate::http::FormPostEncoding>,
 }
 
 impl SubmissionTarget {
     pub(crate) fn encoded_limit(&self) -> usize {
-        if self.post { crate::http::MAX_FORM_BYTES } else { MAX_QUERY }
+        if self.post.is_some() { crate::http::MAX_FORM_BYTES } else { MAX_QUERY }
     }
 
-    pub(crate) fn finish(mut self, query: String, current: &Location) -> Result<Submission, String> {
-        if query.len() > self.encoded_limit() {
+    pub(crate) fn encoding(&self) -> crate::http::FormPostEncoding {
+        self.post.unwrap_or(crate::http::FormPostEncoding::UrlEncoded)
+    }
+
+    pub(crate) fn finish(mut self, encoded: String, current: &Location) -> Result<Submission, String> {
+        if encoded.len() > self.encoded_limit() {
             return Err("Encoded form values exceed this browser's request limit.".into());
         }
         let url = self.location.url.as_mut().ok_or("Form target must use HTTP or HTTPS.")?;
-        let request = if self.post {
+        let request = if let Some(encoding) = self.post {
             // A POST action keeps its query. Origin comes from the document.
-            crate::http::Request::FormPost { body: query.into_bytes(), origin: current.url.clone() }
+            crate::http::Request::FormPost {
+                body: encoded.into_bytes(),
+                origin: current.url.clone(),
+                encoding,
+            }
         } else {
             // GET replaces the action's existing query.
-            url.query = Some(query);
+            url.query = Some(encoded);
             crate::http::Request::Get
         };
         if url.request_target().len() > 8176 || url.display().len() > 16 * 1024 {
@@ -1562,15 +1582,24 @@ impl SubmissionTarget {
     }
 }
 
-pub(crate) fn append_submission_entry(
-    name: &str, value: impl Iterator<Item = char>, output: &mut String, limit: usize,
-    poll: impl FnMut() -> Result<(), String>,
+pub(crate) fn visit_submission_entry(
+    encoding: crate::http::FormPostEncoding, name: &str, value: impl Iterator<Item = char>,
+    separator: bool, mut poll: impl FnMut() -> Result<(), String>,
+    mut write: impl FnMut(char) -> Result<(), String>,
 ) -> Result<(), String> {
-    visit_encoded_form_entry(name, value, !output.is_empty(), poll, |ch| {
-        reserve_form_query(output, 1, limit)?;
-        output.push(ch);
-        Ok(())
-    })
+    use crate::http::FormPostEncoding;
+    match encoding {
+        FormPostEncoding::UrlEncoded => visit_encoded_form_entry(name, value, separator, poll, write),
+        FormPostEncoding::PlainText => {
+            // HTML plain text form data uses normalized names and values
+            // followed by a CRLF for every pair, including the last.
+            visit_crlf_normalized(name.chars(), &mut poll, &mut write)?;
+            write('=')?;
+            visit_crlf_normalized(value, &mut poll, &mut write)?;
+            write('\r')?;
+            write('\n')
+        }
+    }
 }
 
 pub(crate) fn visit_encoded_form_entry(
@@ -1632,26 +1661,9 @@ fn encode_chars(
     chars: impl Iterator<Item = char>, poll: &mut impl FnMut() -> Result<(), String>,
     write: &mut impl FnMut(char) -> Result<(), String>,
 ) -> Result<(), String> {
-    // Convert lone CR/LF to CRLF before UTF-8 application/x-www-form-urlencoded.
-    let mut chars = chars.peekable();
-    let mut scalars = 0usize;
-    while let Some(ch) = chars.next() {
-        if scalars % 4096 == 0 {
-            poll()?;
-        }
-        scalars += 1;
+    visit_crlf_normalized(chars, poll, &mut |ch| {
         let mut utf8 = [0u8; 4];
-        let bytes = if ch == '\r' {
-            if chars.peek() == Some(&'\n') {
-                chars.next();
-            }
-            &b"\r\n"[..]
-        } else if ch == '\n' {
-            &b"\r\n"[..]
-        } else {
-            ch.encode_utf8(&mut utf8).as_bytes()
-        };
-        for &byte in bytes {
+        for &byte in ch.encode_utf8(&mut utf8).as_bytes() {
             match byte {
                 b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'*' | b'-' | b'.' | b'_' => {
                     write(byte as char)?;
@@ -1664,6 +1676,31 @@ fn encode_chars(
                     write(HEX[(byte & 15) as usize] as char)?;
                 }
             }
+        }
+        Ok(())
+    })
+}
+
+fn visit_crlf_normalized(
+    chars: impl Iterator<Item = char>, poll: &mut impl FnMut() -> Result<(), String>,
+    write: &mut impl FnMut(char) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut chars = chars.peekable();
+    let mut scalars = 0;
+    while let Some(ch) = chars.next() {
+        if scalars % 4096 == 0 {
+            poll()?;
+        }
+        scalars += 1;
+        match ch {
+            '\r' | '\n' => {
+                if ch == '\r' && chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                write('\r')?;
+                write('\n')?;
+            }
+            _ => write(ch)?,
         }
     }
     Ok(())
@@ -2190,7 +2227,7 @@ mod tests {
                     sent.location.display(),
                     "https://example.test/send?keep=1#done"
                 );
-                let crate::http::Request::FormPost { body, origin } = sent.request else {
+                let crate::http::Request::FormPost { body, origin, .. } = sent.request else {
                     panic!("expected POST")
                 };
                 assert_eq!(
@@ -2257,7 +2294,7 @@ mod tests {
             ("formaction='http://example.test/send'", "HTTPS form"),
             (
                 "formmethod=post formenctype=multipart/form-data",
-                "application/x-www-form-urlencoded",
+                "multipart/form-data",
             ),
             ("formmethod=dialog", "DIALOG"),
         ] {
@@ -2597,7 +2634,7 @@ mod tests {
             sent.location.display(),
             "https://example.test/send?token=target#result"
         );
-        let crate::http::Request::FormPost { body, origin } = sent.request else {
+        let crate::http::Request::FormPost { body, origin, .. } = sent.request else {
             panic!("expected POST")
         };
         assert_eq!(
@@ -2613,11 +2650,7 @@ mod tests {
         for (attributes, expected) in [
             (
                 "method=post enctype=multipart/form-data",
-                "application/x-www-form-urlencoded",
-            ),
-            (
-                "method=post enctype=text/plain",
-                "application/x-www-form-urlencoded",
+                "multipart/form-data",
             ),
             (
                 "method=post action='http://example.test/send'",
@@ -2660,6 +2693,20 @@ mod tests {
             crate::http::Request::FormPost { origin: None, .. }
         ));
         assert!(sent.location.display().ends_with("/receive?keep=yes"));
+    }
+
+    #[test]
+    fn plain_text_form_entry_normalizes_crlf_without_escaping() {
+        let mut output = String::new();
+        visit_submission_entry(
+            crate::http::FormPostEncoding::PlainText,
+            "field\rname",
+            "é+ &\nline\r\ntrail\r".chars(),
+            false,
+            || Ok(()),
+            |ch| { output.push(ch); Ok(()) },
+        ).unwrap();
+        assert_eq!(output, "field\r\nname=é+ &\r\nline\r\ntrail\r\n\r\n");
     }
 
     #[test]

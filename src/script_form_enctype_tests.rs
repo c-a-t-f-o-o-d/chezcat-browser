@@ -8,7 +8,40 @@ fn form_enctype_canonical_aliases_known_keywords_once_and_raw_attribute(){let(mu
 #[test]
 fn form_enctype_inert_exact_namespace_and_independent_copy(){let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var x=(new Document()).createElementNS('http://www.w3.org/1999/xhtml','form');x.setAttributeNS('urn:foreign','enctype','text/plain');x.setAttributeNS(null,'ENCTYPE','text/plain');x.setAttributeNS(null,'encoding','text/plain');if(x.enctype!=='application/x-www-form-urlencoded'||x.encoding!==x.enctype)throw 'exact attribute';x.encoding='MULTIPART/FORM-DATA';var copy=x.cloneNode(false);copy.enctype='TEXT/PLAIN';if(x.enctype!=='multipart/form-data'||copy.encoding!=='text/plain'||x.getAttributeNS(null,'enctype')!=='MULTIPART/FORM-DATA'||copy.getAttributeNS(null,'enctype')!=='TEXT/PLAIN')throw 'independent';");}
 #[test]
-fn form_enctype_native_urlencoded_and_preserved_unsupported_post_refusal(){let(mut d,mut f,mut p)=fixture();let owner=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("form")).unwrap();let l=crate::navigation::address("https://form-enctype.test/source",&crate::navigation::Location::home()).unwrap();for key in ["enctype","encoding"]{for raw in ["MULTIPART/FORM-DATA","TEXT/PLAIN"]{p.begin_job();run(&mut d,&mut f,&mut p,&format!("var x=document.getElementById('form');x.{key}='{raw}';"));let before=format!("{:?}",d.nodes);let error=f.submit_request(&d,owner,None,&l,&l).err().unwrap();assert!(error.contains("multipart and text/plain forms are not implemented"),"{error}");assert_eq!(format!("{:?}",d.nodes),before);}for raw in [URL,"invalid"," text/plain "]{p.begin_job();run(&mut d,&mut f,&mut p,&format!("x.{key}='{raw}';if(x.enctype!=='{URL}'||x.encoding!=='{URL}')throw 'fallback';"));let result=f.submit_request(&d,owner,None,&l,&l).unwrap();let crate::http::Request::FormPost{body,..}=result.request else{panic!("POST")};assert_eq!(body,b"q=Seed");}}}
+
+fn form_enctype_native_serializers_and_preserved_multipart_refusal() {
+    use crate::http::{FormPostEncoding, Request};
+    let (mut doc, mut forms, mut page) = fixture();
+    let owner = (0..doc.nodes.len()).find(|&n| doc.attr(n, "id") == Some("form")).unwrap();
+    let location = crate::navigation::address(
+        "https://form-enctype.test/source", &crate::navigation::Location::home(),
+    ).unwrap();
+    for key in ["enctype", "encoding"] {
+        page.begin_job();
+        run(&mut doc, &mut forms, &mut page, &format!(
+            "var x=document.getElementById('form');x.{key}='MULTIPART/FORM-DATA';"
+        ));
+        let before = format!("{:?}", doc.nodes);
+        assert!(forms.submit_request(&doc, owner, None, &location, &location)
+            .unwrap_err().contains("multipart/form-data"));
+        assert_eq!(format!("{:?}", doc.nodes), before);
+        for (raw, canonical, expected_encoding, expected_body) in [
+            ("TEXT/PLAIN", "text/plain", FormPostEncoding::PlainText, b"q=Seed\r\n".as_slice()),
+            (URL, URL, FormPostEncoding::UrlEncoded, b"q=Seed".as_slice()),
+            ("invalid", URL, FormPostEncoding::UrlEncoded, b"q=Seed".as_slice()),
+            (" text/plain ", URL, FormPostEncoding::UrlEncoded, b"q=Seed".as_slice()),
+        ] {
+            page.begin_job();
+            run(&mut doc, &mut forms, &mut page, &format!(
+                "x.{key}='{raw}';if(x.enctype!=='{canonical}'||x.encoding!=='{canonical}')throw 'encoding';"
+            ));
+            let sent = forms.submit_request(&doc, owner, None, &location, &location).unwrap();
+            let Request::FormPost { body, encoding, .. } = sent.request else { panic!("POST") };
+            assert_eq!(encoding, expected_encoding);
+            assert_eq!(body, expected_body);
+        }
+    }
+}
 
 #[test]
 fn form_enctype_authority_brands_and_abrupt_once_conversion(){let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var x=document.getElementById('form'),P=HTMLFormElement.prototype,a=Object.getOwnPropertyDescriptor(P,'enctype'),calls=0;for(var bad of [{},document,document.body,Object.create(P)]){try{a.set.call(bad,{toString:function(){calls++;return 'application/x-www-form-urlencoded';}});throw 'missing brand';}catch(e){if(!(e instanceof TypeError))throw e;}}if(calls)throw 'brand converted';x.enctype={toString:function(){calls++;x.enctype='multipart/form-data';return ' EMAIL ';}};if(calls!==1||x.enctype!=='application/x-www-form-urlencoded')throw 'outer conversion';var marker={};try{x.enctype={toString:function(){x.setAttribute('data-side','kept');throw marker;}};throw 'missing abrupt';}catch(e){if(e!==marker)throw e;}if(x.enctype!=='application/x-www-form-urlencoded'||x.getAttribute('data-side')!=='kept')throw 'abrupt state';Object.defineProperty(P,'enctype',{get:function(){return 'author';},set:function(v){this.setAttribute('data-author',v);},configurable:true});x.enctype='override';a.set.call(x,'APPLICATION/X-WWW-FORM-URLENCODED');if(x.enctype!=='author'||a.get.call(x)!=='application/x-www-form-urlencoded')throw 'saved authority';delete P.enctype;if(x.enctype!==undefined)throw 'hidden member';Object.defineProperty(P,'enctype',a);var C=HTMLFormElement;delete window.HTMLFormElement;if(!(x instanceof C)||a.get.call(x)!=='application/x-www-form-urlencoded')throw 'saved constructor';");}
