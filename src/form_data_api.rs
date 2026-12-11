@@ -7,6 +7,9 @@ use super::{Builtin, Declaration, Fault, Function, Host, Ordinary, Runtime, Valu
 #[path = "multipart_form_data.rs"]
 mod multipart;
 
+#[path = "multipart_form_data_upload.rs"]
+mod multipart_upload;
+
 pub(super) const FORM_PARSE_BATCH: usize = 4096;
 
 #[derive(Default)]

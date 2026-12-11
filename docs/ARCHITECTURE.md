@@ -151,8 +151,11 @@ byte-level boundary and part-header parsing. It converts text as UTF-8 and
 preserves File bytes and entry order. A malformed part rejects the read
 without exposing staged entries.
 The entry list supports mutations and live iteration.
-Native Request, Response, and supported Window Fetch uploads accept genuine Blob
-values as immutable bytes with their optional media type. Request.blob and
+Native Request, Response, and supported Window Fetch uploads snapshot native
+Blob and FormData inputs. FormData uses original UTF-8 multipart encoding with
+ordered entries, CRLF and field-name escaping, and exact File bytes. The browser
+chooses a fresh boundary and checks for collisions with the payload. A supplied
+Content-Type stays subject to the existing header guard. Request.blob and
 Response.blob create native results in the receiver's realm from the available
 bytes and guarded Content-Type. Null bodies convert immediately. Receiving
 responses finish on the terminal delivery task. Buffered and already-terminal

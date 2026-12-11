@@ -8197,6 +8197,11 @@ impl Host for Bridge<'_> {
         crate::random::fill(&mut bytes)?;
         Ok((u64::from_le_bytes(bytes) >> 11) as f64 / 9_007_199_254_740_992.0)
     }
+    fn multipart_boundary_entropy(&mut self, bytes: &mut [u8; 16]) -> Result<(), String> {
+        self.state.work(bytes.len())?;
+        crate::random::fill(bytes)
+    }
+
     fn allow_eval(&mut self) -> Result<bool, String> {
         self.state.work(1)?;
         if !self.state.enabled {

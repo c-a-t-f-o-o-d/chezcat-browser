@@ -592,6 +592,64 @@ fn window_fetch_buffered_upload_owns_bytes_and_applies_body_headers() {
 }
 
 #[test]
+fn window_form_data_bodyinit_serializes_a_native_snapshot_in_request_response_and_fetch() {
+    use crate::http::ScriptMethod;
+
+    let (mut page, mut doc, mut forms) = fixture(r#"
+        var calls=0, snapshots=[], form=new FormData();
+        form.append('é"\rx\n','left\rright\nlast\r\n');
+        form.append('k',new File([new Uint8Array([0,255,13,10,66])],'a"\rb\nz'));
+        form.append('k',new File(['tail'],'photo.txt',{type:'TEXT/PLAIN'}));
+        form.toString=function(){calls++;throw 'author toString';};
+        form[Symbol.iterator]=function(){calls++;throw 'author iterator';};
+        form.entries=function(){calls++;throw 'author entries';};
+        var request=new Request('/buffered',{method:'POST',body:form});
+        var response=new Response(form);
+        var override=new Response(form,{headers:{'Content-Type':'application/custom'}});
+        var requestType=request.headers.get('content-type'), responseType=response.headers.get('content-type');
+        if(!requestType.startsWith('multipart/form-data; boundary=')||
+           !responseType.startsWith('multipart/form-data; boundary=')||requestType===responseType||
+           override.headers.get('content-type')!=='application/custom')
+            throw 'multipart metadata';
+        request.text().then(function(text){snapshots.push(text);});
+        response.text().then(function(text){snapshots.push(text);});
+        fetch('/multipart',{method:'POST',body:form,credentials:'omit',referrerPolicy:'no-referrer'});
+        form.set('k','changed after snapshots');
+        if(calls)throw 'author FormData methods called';
+    "#);
+    let upload = page.take_native_request().expect("admitted native multipart upload");
+    assert_eq!(upload.target.path, "/multipart");
+    assert_eq!(upload.outgoing.method, ScriptMethod::Post);
+    assert_eq!(upload.outgoing.headers.len(), 1);
+    let (name, value) = &upload.outgoing.headers[0];
+    assert_eq!(name, "content-type");
+    let boundary = value.strip_prefix("multipart/form-data; boundary=").unwrap();
+    assert!((1..=70).contains(&boundary.len()));
+    assert!(boundary.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
+    let mut expected = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"é%22%0D%0Ax%0D%0A\"\r\n\r\n\
+         left\r\nright\r\nlast\r\n\r\n\
+         --{boundary}\r\nContent-Disposition: form-data; name=\"k\"; filename=\"a%22%0Db%0Az\"\r\n\
+         Content-Type: application/octet-stream\r\n\r\n"
+    ).into_bytes();
+    expected.extend_from_slice(&[0, 255, 13, 10, 66]);
+    expected.extend_from_slice(format!(
+        "\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"k\"; filename=\"photo.txt\"\r\n\
+         Content-Type: text/plain\r\n\r\ntail\r\n--{boundary}--\r\n"
+    ).as_bytes());
+    assert_eq!(upload.outgoing.body, expected);
+    assert!(page.take_native_request().is_none());
+
+    inspect(&mut page, &mut doc, &mut forms, r#"
+        if (calls || snapshots.length!==2) throw 'buffered multipart completion';
+        for(var text of snapshots){
+            if(!text.includes('name="k"; filename="photo.txt"')||text.includes('changed after snapshots'))
+                throw 'live FormData leaked into snapshot';
+        }
+    "#);
+}
+
+#[test]
 fn window_fetch_refused_buffered_upload_does_not_transfer_or_send() {
     let (mut page, mut doc, mut forms) = fixture(r#"
         var results=[];
