@@ -8048,6 +8048,9 @@ impl Host for Bridge<'_> {
     fn retire_fetch_download(&mut self, download: &crate::javascript::NativeFetchDownload) {
         self.state.fetch.retire_download(download);
     }
+    fn stream_pipe_abort_reason(&mut self, signal: u32) -> Result<Value, String> {
+        self.copy_abort_reason_for_pipe(signal)
+    }
     fn abort_dispatch_step(&mut self,signal:u32,event:u32){
         self.remove_aborted_signal_listeners(signal);
         let index=self.created_event_index(event).expect("Admitted native abort Event");

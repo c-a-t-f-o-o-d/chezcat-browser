@@ -55,6 +55,23 @@ impl Bridge<'_> {
         retained_storage::copy_value(&self.abort_record(signal).unwrap().0.reason).map(Some)
     }
 
+    pub(super) fn copy_abort_reason_for_pipe(&mut self, signal: u32) -> Result<Value, String> {
+        let Some((record, true)) = self.abort_record(signal) else {
+            return Err("Missing native AbortSignal for pipe dispatch.".into());
+        };
+        if matches!(record.reason, Value::Undefined) {
+            return Err("Stream pipe abort reason has not committed.".into());
+        }
+        let bytes = record.reason.bytes();
+        if bytes > self.state.copy_work {
+            // Refusing this additional consumer must preserve the allowance
+            // needed by Fetch and trusted events from the same abort batch.
+            return Err("DOM string work limit reached while copying a stream pipe abort reason.".into());
+        }
+        self.state.copies(bytes)?;
+        retained_storage::copy_value(&self.abort_record(signal).unwrap().0.reason)
+    }
+
     pub(super) fn matches_abort_receiver(&self, receiver: u32, method: &str) -> bool {
         let Some((_, interface)) = self.abort_instance(receiver) else {
             return false;
@@ -430,6 +447,19 @@ document.title='stream piping abort verified';
 "#);
         assert_eq!(preaborted.errors, 0, "{}", page.report());
         assert_eq!(doc.title, "stream piping abort verified");
+    }
+
+    #[test]
+    fn stream_piping_abort_reason_host_copy_refusal_preserves_unused_work() {
+        let (mut doc, mut forms, mut page, initial) = start("var signal=AbortSignal.abort('too long');");
+        assert_eq!(initial.errors, 0, "{}", page.report());
+        assert_eq!(page.state.abort_signals.len(), 1);
+        page.state.copy_work = 2;
+        let mut bridge = Bridge { doc: &mut doc, forms: &mut forms, state: &mut page.state };
+        assert!(bridge.copy_abort_reason_for_pipe(SIGNAL_BASE).is_err());
+        assert_eq!(bridge.state.copy_work, 2);
+        bridge.state.copies(1).unwrap();
+        assert_eq!(bridge.state.copy_work, 1);
     }
 
     #[test]

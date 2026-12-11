@@ -288,6 +288,11 @@ impl Runtime {
     }
 
     pub(super) fn record_pipe_pending_read(&mut self, output: usize, promise: usize) -> Result<(), Fault> {
+        // Async iteration shares ReadInternal, but its reader association
+        // identifies an iterator rather than a pipe's native result Promise.
+        if matches!(self.body_handle(output), Some(Handle::Iterator { .. })) {
+            return Ok(());
+        }
         if let Some(index) = self.stream_pipe_index(output)? {
             self.promises.pipes[index].read = Some(promise);
         }
@@ -532,7 +537,7 @@ impl Runtime {
             ) else { return Ok(()) };
             let output = self.promises.pipes[index].output;
             let Some(index) = self.active_pipe_index(output, host)? else { continue };
-            let reason = host.call(signal, abort_interface::REASON, &[]).map_err(Fault::new)?;
+            let reason = host.stream_pipe_abort_reason(signal).map_err(Fault::new)?;
             let bytes = reason.bytes();
             self.fetch_body_room(bytes)?;
             self.value_bytes += bytes;

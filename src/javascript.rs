@@ -1289,6 +1289,9 @@ pub trait Host {
     fn new_dependent_signal(&mut self,_owner:u32,_signals:&[u32])->Result<u32,String>{
         Err("Dependent AbortSignal creation is not authorized by this host.".into())
     }
+    fn stream_pipe_abort_reason(&mut self, _signal: u32) -> Result<Value, String> {
+        Err("Stream pipe abort reasons are unavailable in this host.".into())
+    }
     fn abort_dispatch_step(&mut self,_signal:u32,_event:u32){}
     fn take_aborted_fetch(&mut self, _signal: u32) -> Option<FetchAbortTarget> {
         None
