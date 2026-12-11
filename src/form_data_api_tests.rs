@@ -1,12 +1,20 @@
 use super::*;
 
 struct NoHost;
+const TEST_REQUEST_OWNER: u32 = 9;
 
 impl Host for NoHost {
     fn get(&mut self, _: u32, _: &str) -> Result<Value, String> { Err("No host read".into()) }
     fn set(&mut self, _: u32, _: &str, _: Value) -> Result<(), String> { Err("No host write".into()) }
     fn call(&mut self, _: u32, _: &str, _: &[Value]) -> Result<Value, String> { Err("No host call".into()) }
     fn date_now(&mut self) -> Result<f64, String> { Ok(1_700_000_000_123.0) }
+    fn validate_fetch_request_owner(&self, owner: u32) -> Result<(), String> {
+        if owner == TEST_REQUEST_OWNER {
+            Ok(())
+        } else {
+            Err("Unknown test Request owner".into())
+        }
+    }
 }
 
 #[test]
@@ -154,6 +162,7 @@ fn form_data_refuses_growth_without_mutating_published_entries_and_recovers() {
 #[test]
 fn form_data_native_objects_refuse_unsupported_adapters_without_author_coercion() {
     let mut runtime = Runtime::for_test();
+    runtime.bind_browser_global(TEST_REQUEST_OWNER).unwrap();
     let data = runtime.execute(r#"
 var hits = 0, data = new FormData();
 data.append('key', 'value');
