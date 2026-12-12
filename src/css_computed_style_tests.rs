@@ -191,6 +191,7 @@ fn computed_custom_readback_incomplete_snapshot_is_indeterminate_and_names_share
     assert_eq!(snapshot.read(0, "--absent"), Err(ComputedStyleUnavailable));
     assert_eq!(snapshot.read_overflow(0), Err(ComputedStyleUnavailable));
     assert_eq!(snapshot.read_font_size(0), Err(ComputedStyleUnavailable));
+    assert!(matches!(snapshot.read_presentation(0), Err(ComputedStyleUnavailable)));
     assert_eq!(snapshot.read_position(0), Err(ComputedStyleUnavailable));
     assert_eq!(snapshot.read_transform(0), Err(ComputedStyleUnavailable));
     assert_eq!(snapshot.canvas_foreground(0), Err(ComputedStyleUnavailable));
@@ -256,4 +257,36 @@ fn computed_custom_variable_budget_keeps_local_ceiling_and_debits_each_operation
         (66, 0),
         "copy refusal preserves the actual preceding work debit"
     );
+}
+
+#[test]
+fn computed_whitespace_snapshot_retains_all_native_component_states() {
+    for (source,collapse,wrap) in [
+        ("normal","collapse","wrap"),("nowrap","collapse","nowrap"),
+        ("pre","preserve","nowrap"),("pre-wrap","preserve","wrap"),
+        ("pre-line","preserve-breaks","wrap"),("preserve-breaks nowrap","preserve-breaks","nowrap"),
+        ("break-spaces","break-spaces","wrap"),("break-spaces nowrap","break-spaces","nowrap"),
+    ] {
+        let d=crate::html::parse(&format!("<div id=target style='white-space:{source}'>a  b</div>"));
+        let out=compute_with_environment_and_properties(&d,&HashMap::new(),None,None);
+        let n=node(&d,"target");assert!(out.computed_properties.has_presentation());
+        let value=out.computed_properties.read_presentation(n).unwrap().unwrap();
+        assert_eq!(value.white_space,out.styles[n].white_space);
+        assert_eq!(whitespace_components(value.white_space),(collapse,wrap),"{source}");
+        assert!(matches!(out.computed_properties.read_presentation(usize::MAX),Err(ComputedStyleUnavailable)));
+        assert!(matches!(out.computed_properties.read_presentation(d.nodes.iter().position(|entry| matches!(&entry.kind, crate::html::NodeKind::Text(_))).unwrap()),Ok(None)));
+    }
+}
+#[test]
+fn computed_whitespace_snapshot_backing_retains_sizeof_work_copy_guards() {
+    let size=std::mem::size_of::<computed_style::ComputedPresentation>();
+    let(mut work,mut copies)=(1,size);
+    assert!(CssBudget::new(&mut work,&mut copies).presentation(1).is_ok());
+    assert_eq!((work,copies),(0,0));
+    let(mut work,mut copies)=(1,size-1);
+    assert!(CssBudget::new(&mut work,&mut copies).presentation(1).is_err());
+    assert_eq!(copies,0);
+    let(mut work,mut copies)=(0,size);
+    assert!(CssBudget::new(&mut work,&mut copies).presentation(1).is_err());
+    assert_eq!(work,0);
 }
