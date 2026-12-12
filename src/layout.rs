@@ -3282,7 +3282,7 @@ impl<'a> Engine<'a> {
                     minimum: if style.white_space == WhiteSpace::Pre {
                         preferred
                     } else {
-                        longest.max(word).min(MAX_WIDTH)
+                        longest.max(word).min(preferred)
                     },
                 }
             }

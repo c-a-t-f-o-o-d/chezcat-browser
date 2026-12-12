@@ -24,3 +24,13 @@ fn preserved_metric_middle_and_boundary_lines_compose_with_adjacent_inlines() {
 fn preserved_metric_bounded_runs_restart_at_the_placement_boundary() {
  let text="A".repeat(4_097);for mode in ["pre","pre-wrap","break-spaces"] {let(w,p,f)=measure(&text,mode,17.0);let expected=f.measure(&text[..4_096])+f.measure("A");assert_eq!(w,expected.min(MAX_WIDTH),"{mode}");assert_eq!(p.runs.iter().map(|r|r.pixel_width).sum::<i32>(),expected);}
 }
+#[test]
+fn preserved_metric_minimum_never_exceeds_corrected_preferred_in_narrow_consumers() {
+ let mut fonts=Book::empty();fonts.add("Geometry".into(),400,false,std::sync::Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();let font=FontSpec::new(&fonts,&["Geometry".into()],400,false,17.0).unwrap();
+ // Whole-node rounding across the newline previously estimated 93px for
+ // the final word, while its independently placed line is only 92px.
+ assert_eq!(font.measure("AAAAAAAA"),92);
+ for mode in ["pre-wrap","break-spaces"] {for parent in ["width:1px","display:flex;width:1px","display:grid;grid-template-columns:auto;width:1px"] {
+  let d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:17px Geometry;white-space:{mode}}}</style><body><div style='{parent}'><span id=box style='display:inline-block'>AA\nAAAAAAAA</span></div></body>"));let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("box")).unwrap();let p=build_viewport_with_fonts(&d,600,480,1.0,&HashMap::new(),&HashMap::new(),None,&fonts);assert_eq!(p.border_rects[n].unwrap().width,92,"{mode}/{parent}");
+ }}
+}
