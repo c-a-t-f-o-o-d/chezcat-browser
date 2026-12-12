@@ -689,6 +689,7 @@ enum AtomKind {
 }
 
 struct Atom {
+    hanging_barrier_after: bool,
     kind: AtomKind,
     x: i32,
     y: i32,
@@ -4490,6 +4491,7 @@ impl<'a> Engine<'a> {
         self.move_span(span, x, y);
         self.used_margins.insert(index,margin);
         self.atoms.push(Atom {
+            hanging_barrier_after: false,
             kind: AtomKind::InlineBlock(span),
             x,
             y,
@@ -4519,6 +4521,7 @@ impl<'a> Engine<'a> {
         let border = self.border(style, available);
         let before = self.layout.items.len();
         let start = self.atoms.len();
+        if padding[3] != 0 || border[3] != 0 { self.hanging_edge_barrier(); }
         self.flow.x = self
             .flow
             .x
@@ -4530,6 +4533,7 @@ impl<'a> Engine<'a> {
                 break;
             }
         }
+        if padding[1] != 0 || border[1] != 0 { self.hanging_edge_barrier(); }
         self.flow.x = self
             .flow
             .x
@@ -4876,6 +4880,7 @@ impl<'a> Engine<'a> {
         let ascent = self.layout.runs[run].ascent();
         let text_height = self.layout.runs[run].height();
         self.atoms.push(Atom {
+            hanging_barrier_after: false,
             kind: AtomKind::Text(run),
             x: self.flow.x,
             y: self.flow.y,
@@ -5000,6 +5005,7 @@ impl<'a> Engine<'a> {
         self.used_margins.insert(node,margin);
         self.layout.items.push(PaintItem::Control(index));
         self.atoms.push(Atom {
+            hanging_barrier_after: false,
             kind: AtomKind::Control(index),
             x,
             y,
@@ -5137,6 +5143,7 @@ impl<'a> Engine<'a> {
         self.used_margins.insert(node,margin);
         self.layout.items.push(PaintItem::Control(index));
         self.atoms.push(Atom {
+            hanging_barrier_after: false,
             kind: AtomKind::Control(index),
             x,
             y,
@@ -5356,6 +5363,7 @@ impl<'a> Engine<'a> {
         });
         self.used_margins.insert(node,margin);
         self.atoms.push(Atom {
+            hanging_barrier_after: false,
             kind: AtomKind::Image { item, node },
             x,
             y,
@@ -5402,11 +5410,18 @@ impl<'a> Engine<'a> {
         }
     }
 
+    fn hanging_edge_barrier(&mut self) {
+        if let Some(&index) = self.flow.atoms.last() {
+            self.atoms[index].hanging_barrier_after = true;
+        }
+    }
+
     fn trailing_pre_wrap_advance(&self) -> i32 {
         let mut edge = self.flow.x;
         let mut hanging = 0i32;
         for &index in self.flow.atoms.iter().rev() {
             let atom = &self.atoms[index];
+            if atom.hanging_barrier_after { break; }
             // Inline padding, borders or other intervening advances prevent
             // the whitespace from reaching the line edge.
             if atom.x.saturating_add(atom.width) != edge { break; }

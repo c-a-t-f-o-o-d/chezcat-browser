@@ -37,3 +37,17 @@ fn hanging_space_non_preserved_tail_and_atomic_inline_are_barriers() {
  let a=a();let p=page("a <span style='white-space:pre'> </span>","pre-wrap","right",8*a);assert_eq!(point(&p,"a").0,5*a);
  let p=page("a <span style='display:inline-block;width:8px;height:8px'></span>","pre-wrap","right",8*a);assert_eq!(point(&p,"a").0,6*a-8);
 }
+
+#[test]
+fn hanging_space_uses_authored_font_advances_and_keeps_forced_line_metrics() {
+ let mut fonts=Book::empty();fonts.add("Geometry".into(),400,false,std::sync::Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();let font=FontSpec::new(&fonts,&["Geometry".into()],400,false,16.0).unwrap();
+ for (text,first_x) in [("A  ",100-font.measure("A")),("A\t",100-font.measure("A")),("A  \nA",100-font.measure("A  "))] {
+ let doc=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:20px;white-space:pre-wrap;text-align:right;width:100px;tab-size:19px}}</style><body>{text}</body>"));let p=build_viewport_with_fonts(&doc,400,480,1.0,&HashMap::new(),&HashMap::new(),None,&fonts);assert_eq!(point(&p,"A").0,first_x,"{text:?}");assert_eq!(plain(&p),text);if text.contains('\n') {let last=p.runs.last().unwrap();assert_eq!(last.y,font.line_height().max(20));assert_eq!(last.x,100-font.measure("A"));}
+ }
+}
+
+#[test]
+fn hanging_space_nonzero_edges_remain_barriers_when_margins_cancel_their_advance() {
+ let a=a();for edge in ["padding-right:3px;margin-right:-3px","border-right:3px solid red;margin-right:-3px"] {let p=page(&format!("<span style='{edge}'>a  </span>"),"pre-wrap","right",8*a);assert_eq!(point(&p,"a").0,5*a,"{edge}");}
+ for edge in ["padding-left:3px;margin-left:-3px","border-left:3px solid red;margin-left:-3px"] {let p=page(&format!("a <span style='{edge}'> </span>"),"pre-wrap","right",8*a);assert_eq!(point(&p,"a").0,6*a,"{edge}");let p=page(&format!("a <span style='{edge}'></span>"),"pre-wrap","right",8*a);assert_eq!(point(&p,"a").0,6*a,"empty {edge}");}
+}
