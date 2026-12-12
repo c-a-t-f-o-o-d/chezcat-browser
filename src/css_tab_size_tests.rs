@@ -85,7 +85,7 @@ fn tab_size_length_math_budget_refusal_is_distinct_and_fresh_application_recover
 
 #[test]
 fn tab_size_number_math_preserves_space_counts_and_inheritance() {
- for (source,expected) in [("calc(2)",2.0),("calc(1.5 * 2)",3.0),("calc(12 / 4 + 1)",4.0),("calc(-2)",0.0),("calc(1e2 / 4)",25.0)] {for declaration in [format!("tab-size:{source}"),format!("--tab:{source};tab-size:var(--tab)")] {let(p,c)=styles(&format!("font-size:20px;{declaration}"),"font-size:10px");assert_eq!(p.tab_size,TabSize::Spaces(expected),"{source}");assert_eq!(c.tab_size,p.tab_size);assert_eq!(inline_declaration_names(&declaration,&["tab-size"],None).unwrap(),vec!["tab-size"]);}}
+ for (source,expected) in [("calc(2)",2.0),("calc(1.5 * 2)",3.0),("calc(12 / 4 + 1)",4.0),("calc(-2)",0.0),("calc(1e2 / 4)",25.0)] {for declaration in [format!("tab-size:{source}"),format!("--tab:{source};tab-size:var(--tab)")] {let(p,c)=styles(&format!("font-size:20px;{declaration}"),"font-size:10px");assert_eq!(p.tab_size,TabSize::Spaces(expected),"{source}");assert_eq!(c.tab_size,p.tab_size);let expected_names=if declaration.starts_with("--tab:"){vec!["--tab","tab-size"]}else{vec!["tab-size"]};assert_eq!(inline_declaration_names(&declaration,&["tab-size"],None).unwrap(),expected_names);}}
 }
 #[test]
 fn tab_size_number_math_keeps_length_types_and_other_property_grammars() {
