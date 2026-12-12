@@ -489,6 +489,7 @@ pub struct Style {
     pub line_height: LineHeight,
     pub white_space: WhiteSpace,
     pub tab_size: TabSize,
+    pub tab_size_known: bool,
     pub list_style: ListStyle,
     pub margin: [Length; 4],
     pub padding: [Length; 4],
@@ -562,6 +563,7 @@ impl Default for Style {
             line_height: LineHeight::Normal,
             white_space: WhiteSpace::Normal,
             tab_size: TabSize::Spaces(8.0),
+            tab_size_known: true,
             list_style: ListStyle::Disc,
             margin: [Length::Px(0.0); 4],
             padding: [Length::Px(0.0); 4],
@@ -619,6 +621,7 @@ impl Style {
             line_height: parent.line_height,
             white_space: parent.white_space,
             tab_size: parent.tab_size,
+            tab_size_known: parent.tab_size_known,
             list_style: parent.list_style,
             border_spacing: parent.border_spacing,
             ..Self::default()
@@ -1495,6 +1498,12 @@ fn compute_cascade(
         }
         style.line_height = line_height::computed(style.line_height,style.font_size,style.root_font_size);
         if let TabSize::Length(length) = style.tab_size {
+            style.tab_size_known &= match length {
+                Length::Em(value)=>value==0.0||font_known,
+                Length::Rem(value)=>value==0.0||root_font_known,
+                Length::Calc(value)=>(value.coefficients[2]==0.0||font_known)&&(value.coefficients[3]==0.0||root_font_known),
+                _=>true,
+            };
             let length = sizing_math::resolve_viewport(length, environment);
             let computed = length.resolve(0.0, style.font_size, style.root_font_size)
                 .map(|value| Length::Px(value.max(0.0)))
@@ -1505,6 +1514,7 @@ fn compute_cascade(
                     value => value,
                 });
             style.tab_size = TabSize::Length(computed);
+            style.tab_size_known &= matches!(computed,Length::Px(_));
         }
         if paint_needed.get(index)==Some(&true) {
             let paint=|budget:&mut custom_properties::Budget|svg_paint::compute(doc,index,&parent,applicable.iter().map(|(_,d)|*d),&variables[index],budget);
@@ -1631,7 +1641,7 @@ fn compute_cascade(
         presentation.try_reserve_exact(computed.len()).map_err(|_|"Computed presentation snapshot reservation failed.")?;
         let extra=presentation.capacity().checked_sub(computed.len()).and_then(|n|n.checked_mul(std::mem::size_of::<computed_style::ComputedPresentation>())).ok_or("Computed presentation extra backing overflow.")?;
         if extra!=0{if let Some(meter)=meter.as_deref_mut(){meter.copies(extra)?;}}
-        presentation.extend(computed.iter().map(|style|computed_style::ComputedPresentation{display:computed_style::style_display(style),color:style.color,visible:style.visible,skip_contents:style.skip_contents,pointer_events:style.pointer_events,z_index:style.z_index.clone(),order:style.order.clone(),white_space:style.white_space}));
+        presentation.extend(computed.iter().map(|style|computed_style::ComputedPresentation{display:computed_style::style_display(style),color:style.color,visible:style.visible,skip_contents:style.skip_contents,pointer_events:style.pointer_events,z_index:style.z_index.clone(),order:style.order.clone(),white_space:style.white_space,tab_size:style.tab_size_known.then_some(style.tab_size)}));
     }
     Ok(CascadeOutput { has_hover:prepared.has_hover,styles: computed, computed_properties: ComputedProperties::new(variables, eligible, complete, overflows, positions, transforms, has_transform_geometry, canvas_foregrounds, opacities, touch_actions, font_sizes, presentation, svg_geometry), stylesheet_cache:prepared.cache })
 }

@@ -329,6 +329,7 @@ enum ComputedProperty {
     PointerEvents,
     ZIndex,
     Order,
+    TabSize,
     WhiteSpaceCollapse,
     TextWrapMode,
     FontSize,
@@ -350,6 +351,7 @@ impl ComputedProperty {
             "pointerEvents"=>Some(Self::PointerEvents),
             "zIndex"=>Some(Self::ZIndex),
             "order"=>Some(Self::Order),
+            "tabSize" => Some(Self::TabSize),
             "whiteSpaceCollapse" => Some(Self::WhiteSpaceCollapse),
             "textWrapMode" => Some(Self::TextWrapMode),
             "fontSize" => Some(Self::FontSize),
@@ -364,6 +366,7 @@ impl ComputedProperty {
         }
     }
     fn css_name(name: &str) -> Option<Self> {
+        if name.eq_ignore_ascii_case("tab-size") { return Some(Self::TabSize); }
         if name.eq_ignore_ascii_case("white-space-collapse") { return Some(Self::WhiteSpaceCollapse); }
         if name.eq_ignore_ascii_case("text-wrap-mode") { return Some(Self::TextWrapMode); }
         if name.eq_ignore_ascii_case("content-visibility") { return Some(Self::ContentVisibility); }
@@ -605,9 +608,15 @@ impl Bridge<'_> {
             return self.computed_transform_value(node);
         }
         let geometry=self.state.geometry.as_mut().ok_or("Computed style requires the actual document renderer.")?;
-        let snapshot=if matches!(property,ComputedProperty::Display|ComputedProperty::Color|ComputedProperty::Visibility|ComputedProperty::ContentVisibility|ComputedProperty::PointerEvents|ComputedProperty::ZIndex|ComputedProperty::Order|ComputedProperty::WhiteSpaceCollapse|ComputedProperty::TextWrapMode){geometry.presentation_snapshot(self.doc,self.forms,&mut self.state.host_work,&mut self.state.copy_work)?}else{geometry.computed_snapshot(self.doc,self.forms,&mut self.state.host_work,&mut self.state.copy_work)?};
-        if matches!(property,ComputedProperty::Display|ComputedProperty::Color|ComputedProperty::Visibility|ComputedProperty::ContentVisibility|ComputedProperty::PointerEvents|ComputedProperty::ZIndex|ComputedProperty::Order|ComputedProperty::WhiteSpaceCollapse|ComputedProperty::TextWrapMode){
+        let snapshot=if matches!(property,ComputedProperty::Display|ComputedProperty::Color|ComputedProperty::Visibility|ComputedProperty::ContentVisibility|ComputedProperty::PointerEvents|ComputedProperty::ZIndex|ComputedProperty::Order|ComputedProperty::TabSize|ComputedProperty::WhiteSpaceCollapse|ComputedProperty::TextWrapMode){geometry.presentation_snapshot(self.doc,self.forms,&mut self.state.host_work,&mut self.state.copy_work)?}else{geometry.computed_snapshot(self.doc,self.forms,&mut self.state.host_work,&mut self.state.copy_work)?};
+        if matches!(property,ComputedProperty::Display|ComputedProperty::Color|ComputedProperty::Visibility|ComputedProperty::ContentVisibility|ComputedProperty::PointerEvents|ComputedProperty::ZIndex|ComputedProperty::Order|ComputedProperty::TabSize|ComputedProperty::WhiteSpaceCollapse|ComputedProperty::TextWrapMode){
             let Some(presentation)=snapshot.read_presentation(node).map_err(|_|"Computed presentation unavailable within CSS cascade limits.")?else{return Ok(Value::String(String::new()));};
+            if matches!(property,ComputedProperty::TabSize){
+                self.state.work(64)?;
+                let text=tab_size_text(presentation.tab_size)?;
+                self.state.copies(text.text().len())?;
+                let mut value=String::new();value.try_reserve_exact(text.text().len()).map_err(|_|"Computed tab-size serialization reservation failed.")?;value.push_str(text.text());return Ok(Value::String(value));
+            }
             let keyword=match property{ComputedProperty::Display=>Some(presentation.display),ComputedProperty::Visibility=>Some(if presentation.visible{"visible"}else{"hidden"}),ComputedProperty::ContentVisibility=>Some(if presentation.skip_contents{"hidden"}else{"visible"}),ComputedProperty::PointerEvents=>Some(if presentation.pointer_events{"auto"}else{"none"}),ComputedProperty::ZIndex=>Some(presentation.z_index.as_ref().map_or("auto",|value|value.text())),ComputedProperty::Order=>Some(presentation.order.text()),ComputedProperty::WhiteSpaceCollapse=>Some(crate::css::whitespace_components(presentation.white_space).0),ComputedProperty::TextWrapMode=>Some(crate::css::whitespace_components(presentation.white_space).1),_=>None};
             if let Some(text)=keyword{self.state.copies(text.len())?;let mut value=String::new();value.try_reserve_exact(text.len()).map_err(|_|"Computed display serialization reservation failed.")?;value.push_str(text);return Ok(Value::String(value));}
             self.state.work(64)?;let mut text=transform::NumberText::new();let color=presentation.color;
@@ -637,7 +646,7 @@ impl Bridge<'_> {
             return Ok(Value::String(result));
         }
         let (first, second) = match property {
-            ComputedProperty::Display|ComputedProperty::Color|ComputedProperty::Visibility|ComputedProperty::ContentVisibility|ComputedProperty::PointerEvents|ComputedProperty::ZIndex|ComputedProperty::Order|ComputedProperty::WhiteSpaceCollapse|ComputedProperty::TextWrapMode=>unreachable!("presentation has dedicated native serialization"),
+            ComputedProperty::Display|ComputedProperty::Color|ComputedProperty::Visibility|ComputedProperty::ContentVisibility|ComputedProperty::PointerEvents|ComputedProperty::ZIndex|ComputedProperty::Order|ComputedProperty::TabSize|ComputedProperty::WhiteSpaceCollapse|ComputedProperty::TextWrapMode=>unreachable!("presentation has dedicated native serialization"),
             ComputedProperty::FontSize => unreachable!("font-size uses actual native pixel serialization"),
             ComputedProperty::TouchAction => {
                 let value=snapshot.read_touch_action(node).map_err(|_|"Computed touch-action unavailable within CSS cascade limits.")?;
@@ -680,3 +689,20 @@ impl Bridge<'_> {
 #[cfg(test)]
 #[path="script_computed_storage_tests.rs"]
 mod storage_tests;
+
+fn tab_size_text(value:Option<crate::css::TabSize>)->Result<transform::NumberText,String>{
+    let value=value.ok_or("Computed tab-size source is unavailable within CSS cascade limits.")?;
+    let (number,unit)=match value{
+        crate::css::TabSize::Spaces(number)=>(number,""),
+        crate::css::TabSize::Length(crate::css::Length::Px(number))=>(number,"px"),
+        _=>return Err("Computed tab-size requires an actual resolved absolute length.".into()),
+    };
+    if !number.is_finite()||number<0.0{return Err("Computed tab-size is not a finite nonnegative value.".into());}
+    let number=if number==0.0{0.0}else{number};
+    let mut text=transform::NumberText::new();
+    std::fmt::write(&mut text,format_args!("{number}{unit}")).map_err(|_|"Computed tab-size serialization overflow.")?;
+    Ok(text)
+}
+#[cfg(test)]
+#[path="script_computed_tab_size_tests.rs"]
+mod tab_size_tests;

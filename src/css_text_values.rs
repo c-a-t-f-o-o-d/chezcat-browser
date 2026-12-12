@@ -133,7 +133,7 @@ fn reset(style: &mut Style, parent: Option<&Style>, name: &str) {
             let inherited = parent.map_or("wrap", |parent| wrap_name(parent.white_space));
             if let Some(space) = wrap(style.white_space, inherited) { style.white_space = space; }
         }
-        "tab-size" => style.tab_size = parent.map_or(TabSize::Spaces(8.0), |parent| parent.tab_size),
+        "tab-size" => {style.tab_size = parent.map_or(TabSize::Spaces(8.0), |parent| parent.tab_size);style.tab_size_known=parent.is_none_or(|parent|parent.tab_size_known);},
         _ => {}
     }
 }
@@ -149,7 +149,7 @@ pub(super) fn literal(style: &mut Style, parent: Option<&Style>, name: &str, val
             style.legacy_align = None;
             true
         }),
-        "tab-size" => tab_size(value).is_some_and(|size| { style.tab_size = size; true }),
+        "tab-size" => tab_size(value).is_some_and(|size| { style.tab_size = size; style.tab_size_known=true; true }),
         "text-wrap-mode" => wrap(style.white_space, value).is_some_and(|space| {
             style.white_space = space;
             true
@@ -190,6 +190,7 @@ pub(super) fn apply(style: &mut Style, parent: &Style, declaration: &Declaration
                 let (_, _, work_refused, copy_refused) = budget.usage();
                 if work_refused || copy_refused { return Err(()); }
                 reset(style, parent, name);
+                if name=="tab-size" {style.tab_size_known=false;}
                 return Ok(true);
             }
         };
