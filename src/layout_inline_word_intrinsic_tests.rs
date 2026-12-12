@@ -210,7 +210,7 @@ fn preserved_single_tab_preferred_nested_and_punctuation_prefixes(){
 fn preserved_single_tab_preferred_common_interval_and_forced_scope(){
  for mode in ["pre-wrap","break-spaces"] {
  let(d,p)=page("ab<span>cd\t e\tf</span>","display:flex;width:400px","tab-size:40px",mode);assert_eq!(width(&d,&p),132,"{mode}");
- let(d,p)=page("ab<span>cd\t\ne</span>","display:flex;width:400px","tab-size:40px",mode);assert_eq!(width(&d,&p),if mode=="pre-wrap" {64}else{80},"{mode}");
+ let(d,p)=page("ab<span>cd\t\ne</span>","display:flex;width:400px","tab-size:40px",mode);assert_eq!(width(&d,&p),80,"{mode}");
  }
 }
 #[test]
@@ -324,5 +324,38 @@ fn zero_tab_preferred_native_effective_stop_font_endpoint_and_link(){
  for mode in ["pre-wrap","break-spaces"] {
  let build=|wide:bool|{let rules=if wide {"#box{width:1000px}"}else{"#row{display:flex;width:1000px}"};let d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;white-space:{mode}}}{rules}</style><body><div id=row><div id=box>Ao<a href='zero-tab-destination' style='font-size:24px;tab-size:0'>A o\tA<span style='font-size:16px;tab-size:26px'>\to</span></a></div></div></body>"));let p=build_viewport_with_fonts(&d,1200,480,1.0,&HashMap::new(),&HashMap::new(),None,&fonts);(d,p)};
  let(_,wide)=build(true);let expected=wide.runs.iter().map(|r|r.x+r.width()).max().unwrap();let(d,p)=build(false);assert_eq!(width(&d,&p),expected,"{mode}");assert_eq!(p.runs.iter().map(|r|r.x+r.width()).max().unwrap(),expected);let a=p.runs.iter().find(|r|r.link.is_none()).unwrap();let b=p.runs.iter().find(|r|r.link.is_some()&&r.text!="\t").unwrap();assert_eq!(a.y+a.ascent(),b.y+b.ascent());assert_eq!(b.x,a.x+a.width());assert_eq!(p.link_at(b.x+1,b.y+1),Some("zero-tab-destination"));
+ }
+}
+
+#[test]
+fn first_forced_tab_preferred_prefix_origin_threshold_zero_and_numeric(){
+ for mode in ["pre-wrap","break-spaces"] {for(tab,expected) in [("40px",104),("24px",96),("26px",102),("0",72),("2",96)] {
+ let(d,p)=page("ab<span>cd\t e\nf</span>","display:flex;width:400px",&format!("tab-size:{tab}"),mode);assert_eq!(width(&d,&p),expected,"{mode}/{tab}");assert_eq!(p.runs.iter().map(|r|r.x+r.width()).max().unwrap(),expected);
+ }}
+}
+#[test]
+fn first_forced_tab_preferred_nested_raw_and_explicit_break(){
+ for mode in ["pre-wrap","break-spaces"] {for text in ["ab<span><em>cd\t e\nf</em></span>","ab<span>cd\t e<br>f</span>","ab<span></span><!--empty--><em>cd\t e\nf</em>"] {
+ let(d,p)=page(text,"display:flex;width:400px","tab-size:40px",mode);assert_eq!(width(&d,&p),104,"{mode}/{text}");assert_eq!(p.runs.iter().map(|r|r.x+r.width()).max().unwrap(),104);
+ }}
+}
+#[test]
+fn first_forced_tab_preferred_keeps_middle_and_last_line_maxima(){
+ for mode in ["pre-wrap","break-spaces"] {for(text,expected) in [("ab<span>cd\t e\nabcdefghijkl</span>",144),("ab<span>cd\t e\ngh\t i\nj</span>",104)] {
+ let(d,p)=page(text,"display:flex;width:400px","tab-size:40px",mode);assert_eq!(width(&d,&p),expected,"{mode}/{text}");assert_eq!(p.runs.iter().map(|r|r.x+r.width()).max().unwrap(),expected);
+ }}
+}
+#[test]
+fn first_forced_tab_preferred_authored_constraints(){
+ for mode in ["pre-wrap","break-spaces"] {for(rule,expected) in [("",104),("max-width:90px",90),("width:120px",120)] {
+ let(d,p)=page("ab<span>cd\t e\nf</span>","display:flex;width:400px",&format!("tab-size:40px;{rule}"),mode);assert_eq!(width(&d,&p),expected,"{mode}/{rule}");
+ }}
+}
+#[test]
+fn first_forced_tab_preferred_native_first_line_font_endpoint_and_link(){
+ let mut fonts=Book::empty();fonts.add("Geometry".into(),400,false,std::sync::Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();
+ for mode in ["pre-wrap","break-spaces"] {
+ let build=|wide:bool|{let rules=if wide {"#box{width:1000px}"}else{"#row{display:flex;width:1000px}"};let d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;white-space:{mode}}}{rules}</style><body><div id=row><div id=box>Ao<a href='first-forced-tab-destination' style='font-size:24px;tab-size:26px'>Ao\t A\no</a></div></div></body>"));let p=build_viewport_with_fonts(&d,1200,480,1.0,&HashMap::new(),&HashMap::new(),None,&fonts);(d,p)};
+ let(_,wide)=build(true);let expected=wide.runs.iter().map(|r|r.x+r.width()).max().unwrap();let(d,p)=build(false);assert_eq!(width(&d,&p),expected,"{mode}");assert_eq!(p.runs.iter().map(|r|r.x+r.width()).max().unwrap(),expected);let a=p.runs.iter().find(|r|r.link.is_none()).unwrap();let b=p.runs.iter().find(|r|r.link.is_some()&&r.text!="\t").unwrap();assert_eq!(a.y+a.ascent(),b.y+b.ascent());assert_eq!(b.x,a.x+a.width());assert_eq!(p.link_at(b.x+1,b.y+1),Some("first-forced-tab-destination"));
  }
 }
