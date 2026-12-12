@@ -131,6 +131,8 @@ struct IntrinsicInline {
     last_content: bool,
     middle: i32,
     ascii_word: bool,
+    ascii_head: i32,
+    ascii_tail: i32,
 }
 
 #[derive(Clone, Copy)]
@@ -3178,11 +3180,17 @@ impl<'a> Engine<'a> {
         // Keep the original whole-node shaping ceiling above across all lines.
         for line in text.split_inclusive(|c| matches!(style.white_space, WhiteSpace::PreLine | WhiteSpace::PreLineNoWrap) && matches!(c, '\r' | '\n')) {
             let (mut line_width, mut seen_word) = (0i32, false);
+            inline.ascii_tail = 0;
             for word in line.split_ascii_whitespace() {
                 let width = font.as_ref().map_or_else(
                     || (word.chars().count().min(MAX_HEIGHT as usize) as i32).saturating_mul(advance),
                     |font| font.measure(word),
                 );
+                let ascii_word = word.bytes().all(|c| c.is_ascii_alphanumeric());
+                if first_line && !seen_word && !line.starts_with([' ', '\t', '\u{000c}', '\r', '\n']) {
+                    inline.ascii_head = if ascii_word { width.min(MAX_WIDTH) } else { 0 };
+                }
+                inline.ascii_tail = if ascii_word { width.min(MAX_WIDTH) } else { 0 };
                 if seen_word { line_width = line_width.saturating_add(advance); }
                 line_width = line_width.saturating_add(width);
                 minimum = minimum.max(width);
@@ -3200,6 +3208,7 @@ impl<'a> Engine<'a> {
             inline.last_content = !forced && seen_word;
             inline.last = if forced { 0 } else { line_width.min(MAX_WIDTH) };
             inline.trailing_space = !forced && line.ends_with([' ', '\t', '\u{000c}', '\r', '\n']);
+            if forced || inline.trailing_space { inline.ascii_tail = 0; }
             preferred = preferred.max(line_width);
         }
         let preferred = preferred.min(MAX_WIDTH);
@@ -3322,6 +3331,8 @@ impl<'a> Engine<'a> {
                     last_content: line_content,
                     middle: middle.clamp(0, MAX_WIDTH),
                     ascii_word,
+                    ascii_head: if ascii_word { line.clamp(0, MAX_WIDTH) } else { 0 },
+                    ascii_tail: if ascii_word { line.clamp(0, MAX_WIDTH) } else { 0 },
                 });
                 Intrinsic {
                     preferred,
@@ -3431,6 +3442,8 @@ impl<'a> Engine<'a> {
                         (0i32, 0i32, 0i32, 0usize);
                     let mut all_ascii_word = !style.display.flex_container() && style.display != Display::Grid;
                     let mut has_ascii_word = false;
+                    let (mut ascii_head, mut ascii_tail) = (0i32, 0i32);
+                    let mut ascii_head_open = true;
                     let mut first_line = None;
                     let mut first_line_content = false;
                     let mut line_content = false;
@@ -3459,6 +3472,8 @@ impl<'a> Engine<'a> {
                         if matches!(&self.doc.nodes[child].kind, NodeKind::Element { tag, .. } if tag == "br")
                         {
                             all_ascii_word = false;
+                            ascii_head_open = false;
+                            ascii_tail = 0;
                             if first_line.is_none() { first_line = Some(line); first_line_content = line_content; }
                             else { middle = middle.max(line); }
                             preferred = preferred.max(line);
@@ -3497,6 +3512,8 @@ impl<'a> Engine<'a> {
                         let child_min = dimensions.minimum.saturating_add(margin[1] + margin[3]);
                         if row {
                             all_ascii_word = false;
+                            ascii_head_open = false;
+                            ascii_tail = 0;
                             preferred = preferred.saturating_add(outer);
                             minimum = if style.flex_wrap {
                                 minimum.max(child_min)
@@ -3509,11 +3526,32 @@ impl<'a> Engine<'a> {
                                 && matches!(self.doc.nodes[child].kind, NodeKind::Element { .. }))
                         {
                             all_ascii_word = false;
+                            ascii_head_open = false;
+                            ascii_tail = 0;
                             preferred = preferred.max(line).max(outer);
                             line = 0;
                             minimum = minimum.max(child_min);
                         } else {
-                            if let Some(fragment) = self.intrinsic_inline.get(&child).copied() {
+                            if let Some(mut fragment) = self.intrinsic_inline.get(&child).copied() {
+                                if margin[1] != 0 || margin[3] != 0 {
+                                    fragment.ascii_head = 0;
+                                    fragment.ascii_tail = 0;
+                                }
+                                let empty = !fragment.first_content && !fragment.last_content
+                                    && !fragment.breaks && !fragment.leading_space
+                                    && !fragment.trailing_space && outer == 0;
+                                if !empty {
+                                    let head = if fragment.leading_space { 0 } else { fragment.ascii_head };
+                                    if ascii_tail > 0 && head > 0 {
+                                        minimum = minimum.max(ascii_tail.saturating_add(head));
+                                    }
+                                    if ascii_head_open {
+                                        ascii_head = ascii_head.saturating_add(head);
+                                        ascii_head_open = fragment.ascii_word;
+                                    }
+                                    ascii_tail = if fragment.ascii_word { ascii_tail.saturating_add(outer) }
+                                        else if fragment.trailing_space { 0 } else { fragment.ascii_tail };
+                                }
                                 all_ascii_word &= fragment.ascii_word
                                     || (!fragment.first_content && !fragment.last_content
                                         && !fragment.breaks && !fragment.leading_space
@@ -3565,7 +3603,11 @@ impl<'a> Engine<'a> {
                                         || self.inline_svg(child) || forms::kind(self.doc, child).is_some(),
                                     _ => false,
                                 };
-                                if content || outer != 0 { all_ascii_word = false; }
+                                if content || outer != 0 {
+                                    all_ascii_word = false;
+                                    ascii_head_open = false;
+                                    ascii_tail = 0;
+                                }
                                 if pending_space && line_content && content {
                                     line = line.saturating_add(pending_space_width);
                                 }
@@ -3594,6 +3636,8 @@ impl<'a> Engine<'a> {
                             last_content: line_content,
                             middle: middle.clamp(0, MAX_WIDTH),
                             ascii_word,
+                            ascii_head: ascii_head.clamp(0, MAX_WIDTH),
+                            ascii_tail: ascii_tail.clamp(0, MAX_WIDTH),
                         });
                     }
                     if row {
@@ -3649,6 +3693,7 @@ impl<'a> Engine<'a> {
             value.preferred = (desired.ceil() as i32).saturating_add(edges).min(MAX_WIDTH);
         }
         if matches!(self.doc.nodes[node].kind, NodeKind::Element { .. }) {
+            let undecorated_preferred = value.preferred;
             let padding = self.edges(style.padding, 0, &style, false);
             let border = self.border(&style, 0);
             let kind = forms::kind(self.doc,node);
@@ -3680,6 +3725,16 @@ impl<'a> Engine<'a> {
             value.preferred = value.preferred.saturating_add(edges).min(MAX_WIDTH);
             value.minimum = value.minimum.saturating_add(edges).min(MAX_WIDTH);
             if let Some(inline) = &mut inline_info {
+                if inline.ascii_word {
+                    inline.ascii_head = value.preferred;
+                    inline.ascii_tail = value.preferred;
+                }
+                // Mixed-content edge metrics only cross transparent wrappers.
+                // Decorated or resized mixed boxes retain their prior minima.
+                if !inline.ascii_word && (edges != 0 || value.preferred != undecorated_preferred) {
+                    inline.ascii_head = 0;
+                    inline.ascii_tail = 0;
+                }
                 inline.first = inline.first.saturating_add(padding[3] + border[3]).min(MAX_WIDTH);
                 inline.last = inline.last.saturating_add(padding[1] + border[1]).min(MAX_WIDTH);
                 if inline.breaks {
