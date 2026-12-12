@@ -32,7 +32,7 @@ style.whiteSpace='normal';style.whiteSpace='';if(style.whiteSpace!==''||saved.wh
 "#);
  let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("target")).unwrap();let before=d.attr(n,"style").unwrap().to_owned();
  for source in ["\u{2003}white-space:pre","white-space\u{00a0}:pre","whiteSpace:pre","white-space:pre!\u{00a0}important","white-space:pre!important\u{2003}"] {
-  p.begin_job();let commits=p.state.dom_commits;let mut b=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state};assert!(b.attribute(n,"style",Some(source.to_owned())).is_err(),"raw attribute {source:?}");assert_eq!(b.doc.attr(n,"style"),Some(before.as_str()));assert_eq!(b.state.dom_commits,commits);
+  p.begin_job();let commits=p.state.dom_commits;let mut b=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state};assert!(b.public_attribute(n,crate::html::AttributeName::unqualified("style".into()),Some(source.to_owned())).is_err(),"raw attribute {source:?}");assert_eq!(b.doc.attr(n,"style"),Some(before.as_str()));assert_eq!(b.state.dom_commits,commits);
  }
 
 }
