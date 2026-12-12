@@ -2469,6 +2469,9 @@ impl<'a> Engine<'a> {
                 if !style.skip_contents && (tag == "img" || self.video(index) || self.canvas(index) || self.inline_svg(index)) {
                     if style.display.block_level() {
                         self.finish_line(false, 0);
+                        // This item is a block, not an occupied inline line.
+                        // finish_line restores the containing inline floor after it.
+                        self.flow.line_height = 0;
                         self.separate("\n");
                     }
                     if let Some(id) = self.anchor_label(index) {
@@ -3536,9 +3539,17 @@ impl<'a> Engine<'a> {
                             minimum = minimum.saturating_add(gaps);
                         }
                     }
+                    let preferred = preferred.max(line).clamp(0, MAX_WIDTH);
+                    // Inline no-wrap joins the full forced line. It does not
+                    // suppress flex-item wrapping or independent grid/table
+                    // intrinsic algorithms.
+                    let inline_no_wrap = !style.display.flex_container()
+                        && !matches!(style.display, Display::Grid | Display::Table)
+                        && matches!(style.white_space, WhiteSpace::Pre | WhiteSpace::NoWrap
+                            | WhiteSpace::PreLineNoWrap | WhiteSpace::BreakSpacesNoWrap);
                     Intrinsic {
-                        preferred: preferred.max(line).clamp(0, MAX_WIDTH),
-                        minimum: minimum.clamp(0, MAX_WIDTH),
+                        preferred,
+                        minimum: if inline_no_wrap { preferred } else { minimum.clamp(0, MAX_WIDTH) },
                     }
                 }
             }
@@ -3570,11 +3581,6 @@ impl<'a> Engine<'a> {
             }
             value.minimum = minimum.saturating_add(edges).min(MAX_WIDTH);
             value.preferred = (desired.ceil() as i32).saturating_add(edges).min(MAX_WIDTH);
-        }
-        // No-wrap applies to the composed forced line, including fragments
-        // that cross inline descendants, rather than each leaf in isolation.
-        if matches!(style.white_space, WhiteSpace::Pre | WhiteSpace::NoWrap | WhiteSpace::PreLineNoWrap | WhiteSpace::BreakSpacesNoWrap) {
-            value.minimum = value.preferred;
         }
         if matches!(self.doc.nodes[node].kind, NodeKind::Element { .. }) {
             let padding = self.edges(style.padding, 0, &style, false);
