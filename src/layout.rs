@@ -4567,6 +4567,7 @@ impl<'a> Engine<'a> {
             self.pre_text(text, style, link);
             return;
         }
+        if !text.is_empty() { self.flow.preserved_break_after = false; }
         let mut word = String::new();
         let mut characters = text.chars().peekable();
         while let Some(character) = characters.next() {
@@ -4648,6 +4649,13 @@ impl<'a> Engine<'a> {
     }
 
     fn pre_text(&mut self, text: &str, style: &Style, link: Option<usize>) {
+        if !text.is_ascii() {
+            // Preserve the existing non-ASCII character path until the native
+            // Unicode line-break producer is available for this consumer.
+            self.flow.preserved_break_after = false;
+            self.unwrapped_pre_text(text, style, link);
+            return;
+        }
         if !matches!(style.white_space, WhiteSpace::PreWrap | WhiteSpace::BreakSpaces) {
             self.flow.preserved_break_after = false;
             self.unwrapped_pre_text(text, style, link);
@@ -4693,8 +4701,19 @@ impl<'a> Engine<'a> {
                         {
                             self.finish_line(false, 0);
                         }
-                        let count = ((self.flow.right - self.flow.x) / advance).max(1) as usize;
-                        let count = count.min(remaining).min(4_096);
+                        let available = self.flow.right - self.flow.x;
+                        let font = self.font_spec(style);
+                        let mut pen = crate::text::Pen::default();
+                        let mut count = 0;
+                        while count < remaining.min(4_096) {
+                            let width = font.as_ref().map_or_else(
+                                || ((count + 1) as i32).saturating_mul(advance),
+                                |font| font.advance_pen(&mut pen, ' '),
+                            );
+                            if width > available && count > 0 { break; }
+                            count += 1;
+                            if width > available { break; }
+                        }
                         self.unwrapped_pre_text(&tail[..count], style, link);
                         remaining -= count;
                         self.flow.preserved_break_after = true;
@@ -4729,6 +4748,7 @@ impl<'a> Engine<'a> {
                 engine.place_text(std::mem::take(chunk), style, link);
             }
         };
+        let wrap = !text.is_ascii() && matches!(style.white_space, WhiteSpace::PreWrap | WhiteSpace::BreakSpaces);
         let mut characters = text.chars().peekable();
         while let Some(character) = characters.next() {
             if self.finished() {
@@ -4769,9 +4789,15 @@ impl<'a> Engine<'a> {
                 self.flow.x = self.flow.x.saturating_add(gap).min(MAX_HEIGHT);
                 continue;
             }
-            let next_width = font.as_ref().map_or(chunk_width + advance, |font| {
+            let mut next_width = font.as_ref().map_or(chunk_width + advance, |font| {
                 font.advance_pen(&mut pen, character)
             });
+            if wrap && self.flow.x.saturating_add(next_width) > self.flow.right {
+                flush(self, &mut chunk);
+                pen = crate::text::Pen::default();
+                next_width = font.as_ref().map_or(advance, |font| font.advance_pen(&mut pen, character));
+                self.finish_line(false, 0);
+            }
             chunk.push(character);
             chunk_width = next_width;
             // Bound a run and prevent quadratic recounting on long preserved lines.

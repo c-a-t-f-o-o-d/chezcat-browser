@@ -44,3 +44,19 @@ fn preserved_wrap_storage_chunks_do_not_create_soft_breaks_or_expand_tabs() {
  let text="a".repeat(9000);let p=page(&text,"pre-wrap",8);assert_eq!(p.runs.len(),3);assert!(p.runs.iter().all(|r|r.y==0 && r.text.len()<=4096));assert_eq!(plain(&p),text);
  let p=page("a\tb","break-spaces",1);assert!(p.runs.len()<=3);assert_eq!(plain(&p),"a\tb");
 }
+
+#[test]
+fn preserved_wrap_normal_text_consumes_the_prior_space_opportunity() {
+ let a=advance();for mode in ["pre-wrap","break-spaces"] {let p=page("a <span style='white-space:normal'>b</span>c",mode,3*a);assert_eq!(run(&p,"b").y,0);assert_eq!(run(&p,"c").y,0);assert_eq!(plain(&p),"a bc");let p=page("a <span style='white-space:normal'></span>bb",mode,3*a);assert_eq!(run(&p,"bb").y,20);}
+}
+#[test]
+fn preserved_wrap_fractional_font_spaces_fit_the_actual_shaped_batch() {
+ let mut fonts=Book::empty();fonts.add("Geometry".into(),400,false,std::sync::Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();
+ let font=FontSpec::new(&fonts,&["Geometry".into()],400,false,16.0).unwrap();let width=font.measure("   ");assert!(width<3*font.measure(" "));
+ let doc=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:20px;white-space:break-spaces;width:{width}px}}</style><body>    </body>"));
+ let p=build_viewport_with_fonts(&doc,400,480,1.0,&HashMap::new(),&HashMap::new(),None,&fonts);assert_eq!(run(&p,"   ").y,0);assert_eq!(run(&p,"   ").width(),width);assert_eq!(run(&p," ").y,20);assert_eq!(plain(&p),"    ");
+}
+#[test]
+fn preserved_wrap_mixed_non_ascii_fragments_retain_legacy_character_wrapping() {
+ let a=advance();for mode in ["pre-wrap","break-spaces"] {let p=page("abcdefé",mode,2*a);assert!(p.runs.iter().any(|r|r.y>0));assert_eq!(plain(&p),"abcdefé");}
+}
