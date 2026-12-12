@@ -73,3 +73,28 @@ fn pre_line_intrinsic_width_uses_the_longest_collapsed_line() {
     assert_eq!(box_of(&doc, &actual), box_of(&refdoc, &expected));
     assert!(run(&actual,"ccc").y > run(&actual,"a").y);
 }
+
+#[test]
+fn pre_line_intrinsic_carries_breaks_across_inline_children() {
+    for body in ["aaaa\n<span>b</span>", "<span>aaaa\n<span>b</span></span>", "<span>aaaa\n</span>b"] {
+        let (doc, actual) = page(&format!("<span id=box style='display:inline-block'>{body}</span>"), "pre-line", 400);
+        let node = (0..doc.nodes.len()).find(|&n| doc.attr(n,"id") == Some("box")).unwrap();
+        assert_eq!(actual.border_rects[node].unwrap().width, run(&actual,"aaaa").width(), "{body}");
+    }
+}
+
+#[test]
+fn pre_line_intrinsic_retains_the_last_line_for_following_siblings() {
+    let (doc, actual) = page("<span id=box style='display:inline-block'><span>aaaa\nb</span><span>cccc</span></span>", "pre-line", 400);
+    let node = (0..doc.nodes.len()).find(|&n| doc.attr(n,"id") == Some("box")).unwrap();
+    assert_eq!(actual.border_rects[node].unwrap().width, run(&actual,"b").width()+run(&actual,"cccc").width());
+}
+
+#[test]
+fn pre_line_intrinsic_carries_collapsed_space_through_empty_inline_text() {
+    let (doc, actual) = page("<span id=box style='display:inline-block'>a<span> \t </span>b</span>", "pre-line", 400);
+    let node = (0..doc.nodes.len()).find(|&n| doc.attr(n,"id") == Some("box")).unwrap();
+    let rect=actual.border_rects[node].unwrap();
+    assert_eq!(run(&actual,"a").y,run(&actual,"b").y);
+    assert_eq!(rect.width, run(&actual,"b").x+run(&actual,"b").width()-rect.x);
+}

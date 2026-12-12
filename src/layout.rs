@@ -113,6 +113,17 @@ struct Intrinsic {
     minimum: i32,
 }
 
+// Only the first and last line join adjacent inline contributions. The
+// preferred width already accounts for the complete intervening lines.
+#[derive(Clone, Copy, Default)]
+struct IntrinsicInline {
+    first: i32,
+    last: i32,
+    breaks: bool,
+    leading_space: bool,
+    trailing_space: bool,
+}
+
 #[derive(Clone, Copy)]
 struct Mark {
     runs: usize,
@@ -770,6 +781,7 @@ struct Engine<'a> {
     labels: HashMap<usize, usize>,
     active_label: Option<usize>,
     intrinsics: Vec<Option<Intrinsic>>,
+    intrinsic_inline: HashMap<usize, IntrinsicInline>,
     canvas_sizes: HashMap<usize, (crate::html_canvas::NaturalDimension, crate::html_canvas::NaturalDimension)>,
     measure_visits: usize,
     boxes: Vec<Option<BoxRecord>>,
@@ -1166,6 +1178,7 @@ fn format_viewport(
         labels: forms::label_targets(doc),
         active_label: None,
         intrinsics: vec![None; doc.nodes.len()],
+        intrinsic_inline: HashMap::new(),
         canvas_sizes,
         measure_visits: 0,
         boxes: (0..doc.nodes.len()).map(|_| None).collect(),
@@ -3062,6 +3075,10 @@ impl<'a> Engine<'a> {
     }
 
     fn collapsed_text_intrinsic(&self, text: &str, style: &Style) -> Intrinsic {
+        self.collapsed_text_inline_intrinsic(text, style).0
+    }
+
+    fn collapsed_text_inline_intrinsic(&self, text: &str, style: &Style) -> (Intrinsic, IntrinsicInline) {
         // Keep the font's one-million-character shaping ceiling across the
         // complete text node, rather than restarting it for every word.
         let text = if text.len() > crate::text::MAX_SHAPED_CHARACTERS {
@@ -3075,35 +3092,38 @@ impl<'a> Engine<'a> {
         let advance = self.space_width(style);
         let font = self.font_spec(style);
         let (mut preferred, mut minimum) = (0i32, 0i32);
-        // text()/word() shape each collapsed word independently and round its
-        // advance before adding a separately rounded space. Differences of
-        // rounded positions in a whole-string shape can be one pixel shorter,
-        // making a shrink-to-fit box wrap its own max-content estimate.
+        let mut inline = IntrinsicInline::default();
+        let mut first_line = true;
+        // Shape each collapsed word independently, as word() does during layout.
+        // Keep the original whole-node shaping ceiling above across all lines.
         for line in text.split_inclusive(|c| style.white_space == WhiteSpace::PreLine && matches!(c, '\r' | '\n')) {
-          let (mut line_width, mut seen_word) = (0i32, false);
-          for word in line.split_ascii_whitespace() {
-            let width = font.as_ref().map_or_else(
-                || (word.chars().count().min(MAX_HEIGHT as usize) as i32).saturating_mul(advance),
-                |font| font.measure(word),
-            );
-            if seen_word {
-                line_width = line_width.saturating_add(advance);
+            let (mut line_width, mut seen_word) = (0i32, false);
+            for word in line.split_ascii_whitespace() {
+                let width = font.as_ref().map_or_else(
+                    || (word.chars().count().min(MAX_HEIGHT as usize) as i32).saturating_mul(advance),
+                    |font| font.measure(word),
+                );
+                if seen_word { line_width = line_width.saturating_add(advance); }
+                line_width = line_width.saturating_add(width);
+                minimum = minimum.max(width);
+                seen_word = true;
             }
-            line_width = line_width.saturating_add(width);
-            minimum = minimum.max(width);
-            seen_word = true;
-          }
-          preferred = preferred.max(line_width);
+            if first_line {
+                inline.first = line_width.min(MAX_WIDTH);
+                inline.leading_space = line.starts_with([' ', '\t', '\u{000c}']);
+                first_line = false;
+            }
+            let forced = style.white_space == WhiteSpace::PreLine && line.ends_with(['\r', '\n']);
+            inline.breaks |= forced;
+            inline.last = if forced { 0 } else { line_width.min(MAX_WIDTH) };
+            inline.trailing_space = !forced && line.ends_with([' ', '\t', '\u{000c}']);
+            preferred = preferred.max(line_width);
         }
         let preferred = preferred.min(MAX_WIDTH);
-        Intrinsic {
+        (Intrinsic {
             preferred,
-            minimum: if style.white_space == WhiteSpace::NoWrap {
-                preferred
-            } else {
-                minimum.min(MAX_WIDTH)
-            },
-        }
+            minimum: if style.white_space == WhiteSpace::NoWrap { preferred } else { minimum.min(MAX_WIDTH) },
+        }, inline)
     }
 
     /// Intrinsic widths are cached once per node. This is a bounded approximation
@@ -3126,10 +3146,13 @@ impl<'a> Engine<'a> {
         if style.display == Display::None || forms::kind(self.doc, node) == Some(Kind::Hidden) {
             return Intrinsic::default();
         }
+        let mut inline_info = None;
         let mut value = match &self.doc.nodes[node].kind {
             NodeKind::Comment(_) | NodeKind::ProcessingInstruction { .. } | NodeKind::DocumentFragment | NodeKind::DocumentType(_) => Intrinsic::default(),
             NodeKind::Text(text) | NodeKind::Cdata(text) if matches!(style.white_space, WhiteSpace::Normal | WhiteSpace::NoWrap | WhiteSpace::PreLine) => {
-                self.collapsed_text_intrinsic(text, &style)
+                let (value, inline) = self.collapsed_text_inline_intrinsic(text, &style);
+                if style.white_space == WhiteSpace::PreLine { inline_info = Some(inline); }
+                value
             }
             NodeKind::Text(text) | NodeKind::Cdata(text) => {
                 let advance = self.space_width(&style);
@@ -3265,6 +3288,11 @@ impl<'a> Engine<'a> {
                         );
                     let (mut line, mut preferred, mut minimum, mut count) =
                         (0i32, 0i32, 0i32, 0usize);
+                    let mut first_line = None;
+                    let mut pending_space = false;
+                    let mut leading_space = false;
+                    let mut started = false;
+                    let mut pre_line_context = style.white_space == WhiteSpace::PreLine;
                     for &child in self.layout_children(node) {
                         if self.styles[child].display == Display::None
                             || forms::kind(self.doc, child) == Some(Kind::Hidden)
@@ -3282,8 +3310,11 @@ impl<'a> Engine<'a> {
                         }
                         if matches!(&self.doc.nodes[child].kind, NodeKind::Element { tag, .. } if tag == "br")
                         {
+                            first_line.get_or_insert(line);
                             preferred = preferred.max(line);
                             line = 0;
+                            pending_space = false;
+                            started = true;
                             continue;
                         }
                         let dimensions = self.intrinsic(child, depth + 1);
@@ -3329,9 +3360,44 @@ impl<'a> Engine<'a> {
                             line = 0;
                             minimum = minimum.max(child_min);
                         } else {
-                            line = line.saturating_add(outer);
+                            if let Some(fragment) = self.intrinsic_inline.get(&child).copied() {
+                                pre_line_context = true;
+                                if !started { leading_space |= fragment.leading_space; }
+                                let joins = if fragment.breaks { fragment.first } else { outer };
+                                let gap = if line > 0 && joins > 0 && (pending_space || fragment.leading_space) {
+                                    self.space_width(child_style)
+                                } else { 0 };
+                                if fragment.breaks {
+                                    let joined = line.saturating_add(gap).saturating_add(fragment.first).saturating_add(margin[3]);
+                                    first_line.get_or_insert(joined);
+                                    preferred = preferred.max(joined).max(outer);
+                                    line = fragment.last.saturating_add(margin[1]);
+                                    pending_space = fragment.trailing_space;
+                                    started = true;
+                                } else {
+                                    line = line.saturating_add(gap).saturating_add(outer);
+                                    pending_space = if outer > 0 { fragment.trailing_space }
+                                        else { pending_space || fragment.leading_space || fragment.trailing_space };
+                                    started |= outer > 0;
+                                }
+                            } else {
+                                if pending_space && line > 0 && outer > 0 {
+                                    line = line.saturating_add(self.space_width(child_style));
+                                }
+                                line = line.saturating_add(outer);
+                                if outer > 0 { pending_space = false; started = true; }
+                            }
                             minimum = minimum.max(child_min);
                         }
+                    }
+                    if pre_line_context && style.display == Display::Inline {
+                        inline_info = Some(IntrinsicInline {
+                            first: first_line.unwrap_or(line).clamp(0, MAX_WIDTH),
+                            last: line.clamp(0, MAX_WIDTH),
+                            breaks: first_line.is_some(),
+                            leading_space,
+                            trailing_space: pending_space,
+                        });
                     }
                     if row {
                         let gap = self.length(style.gap[1], 0, &style).unwrap_or(0).max(0);
@@ -3411,9 +3477,14 @@ impl<'a> Engine<'a> {
             );
             value.preferred = value.preferred.saturating_add(edges).min(MAX_WIDTH);
             value.minimum = value.minimum.saturating_add(edges).min(MAX_WIDTH);
+            if let Some(inline) = &mut inline_info {
+                inline.first = inline.first.saturating_add(padding[3] + border[3]).min(MAX_WIDTH);
+                inline.last = inline.last.saturating_add(padding[1] + border[1]).min(MAX_WIDTH);
+            }
         }
         if !self.grid_budget.measuring || self.grid_budget.measurement_complete {
             self.intrinsics[node] = Some(value);
+            if let Some(inline) = inline_info { self.intrinsic_inline.insert(node, inline); }
         }
         value
     }
