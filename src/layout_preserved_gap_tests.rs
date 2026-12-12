@@ -17,7 +17,7 @@ fn preserved_gap_transition_keeps_distinct_preserved_spaces_and_tab_origin(){
 }
 #[test]
 fn preserved_gap_empty_raw_text_does_not_consume_pending_collapsed_metric(){
- let mut d=document("<span style='font-size:32px'>a </span><span style='white-space:pre'>X</span><span style='font-size:8px'>b</span>");let n=d.nodes.iter().position(|n|matches!(&n.kind,NodeKind::Text(s) if s=="X")).unwrap();d.nodes[n].kind=NodeKind::Text(String::new());let p=layout(&d);assert_eq!(run(&p,"b").x,48);assert_eq!(plain(&p),"a b");assert!(matches!(&d.nodes[n].kind,NodeKind::Text(s) if s.is_empty()));
+ let mut d=document("<span style='font-size:32px'>a </span><span style='white-space:pre'>X</span><span style='font-size:8px'>b</span>");let n=d.nodes.iter().position(|n|matches!(&n.kind,NodeKind::Text(s) if s=="X")).unwrap();d.nodes[n].kind=NodeKind::Text(String::new().into());let p=layout(&d);assert_eq!(run(&p,"b").x,48);assert_eq!(plain(&p),"a b");assert!(matches!(&d.nodes[n].kind,NodeKind::Text(s) if s.is_empty()));
 }
 #[test]
 fn preserved_gap_transition_leading_forced_break_trims_without_rewriting_dom(){
