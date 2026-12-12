@@ -58,5 +58,10 @@ fn preserved_wrap_fractional_font_spaces_fit_the_actual_shaped_batch() {
 }
 #[test]
 fn preserved_wrap_mixed_non_ascii_fragments_retain_legacy_character_wrapping() {
- let a=advance();for mode in ["pre-wrap","break-spaces"] {let p=page("abcdefé",mode,2*a);assert!(p.runs.iter().any(|r|r.y>0));assert_eq!(plain(&p),"abcdefé");}
+ let a=advance();for mode in ["pre-wrap","break-spaces"] {let p=page("abcdef\u{e9}",mode,2*a);assert!(p.runs.iter().any(|r|r.y>0));assert_eq!(plain(&p),"abcdef\u{e9}");}
+}
+
+#[test]
+fn preserved_wrap_collapsed_whitespace_does_not_erase_a_preserved_opportunity() {
+ let a=advance();for mode in ["pre-wrap","break-spaces"] {for collapsed in ["normal","nowrap"] {let p=page(&format!("a <span style='white-space:{collapsed}'> </span>bb"),mode,3*a);assert_eq!(run(&p,"bb").y,20,"{mode}/{collapsed}");}}
 }

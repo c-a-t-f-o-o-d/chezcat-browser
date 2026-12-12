@@ -4567,7 +4567,6 @@ impl<'a> Engine<'a> {
             self.pre_text(text, style, link);
             return;
         }
-        if !text.is_empty() { self.flow.preserved_break_after = false; }
         let mut word = String::new();
         let mut characters = text.chars().peekable();
         while let Some(character) = characters.next() {
@@ -4604,6 +4603,7 @@ impl<'a> Engine<'a> {
     }
 
     fn word(&mut self, word: &str, style: &Style, link: Option<usize>) {
+        self.flow.preserved_break_after = false;
         let advance = self.space_width(style);
         let shaped = self.font_spec(style).map(|font| font.shape(word));
         let characters: Vec<char> = word.chars().collect();
