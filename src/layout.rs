@@ -3291,8 +3291,8 @@ impl<'a> Engine<'a> {
                 let mut preferred_tab = None;
                 let mut first_preferred_tab = None;
                 let mut first_tab_free = false;
-                // Bitmap fallback has fixed advances, so an ASCII first-line
-                // prefix is independent of Unicode on a later forced line.
+                // Bitmap fallback uses the same fixed advance for every Unicode
+                // scalar, so its tab phases share the existing ASCII summaries.
                 let mut preferred_tab_allowed = (ascii || font.is_none()) && matches!(style.white_space, WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::BreakSpaces | WhiteSpace::BreakSpacesNoWrap);
                 let (mut ascii_head_open, mut ascii_fragment) = (true, true);
                 let mut pen = crate::text::Pen::default();
@@ -3304,7 +3304,6 @@ impl<'a> Engine<'a> {
                 let mut line_content = false;
                 let mut middle = 0;
                 for (i, character) in text.chars().enumerate() {
-                    preferred_tab_allowed &= character.is_ascii();
                     if character == '\t' { tabs = (tabs + 1).min(2); }
                     ascii_word &= character.is_ascii_alphanumeric();
                     if character == '\u{000c}' { break_spaces_ascii = false; preferred_tab_allowed = false; }
