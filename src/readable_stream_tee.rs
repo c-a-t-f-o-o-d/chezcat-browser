@@ -5,6 +5,7 @@ use std::mem::size_of;
 
 #[derive(Clone, Copy)]
 pub(in super::super) enum TeeStep {
+    Start,
     SourceClosed,
     Read,
     Cancel,
@@ -62,54 +63,57 @@ impl Runtime {
             return Err(type_error("ReadableStream tee requires an active source document."));
         }
         let marker = self.transient_marker();
-        let result = (|| {
-            let (reader, branches, controllers, output) = self.prepare_stream_iteration(|runtime| {
-                let (first, first_controller) = runtime.allocate_default_tee_branch()?;
-                let (second, second_controller) = runtime.allocate_default_tee_branch()?;
-                let branch_window = runtime.stream_endpoint_child_window(first)?;
-                if branch_window.is_some_and(|window| !host.child_window_document_active(window)) {
-                    return Err(type_error("ReadableStream tee requires an active branch document."));
-                }
-                let output = runtime.array_from_values(&[Value::Object(first), Value::Object(second)])?;
-                runtime.push_transient_value(&output)?;
-                let cancel = runtime.new_stream_reader_promise(false)?;
-                runtime.push_transient_value(&Value::Object(cancel))?;
-                let available = runtime.limits.heap.retained_values.saturating_sub(runtime.value_bytes);
-                let growth = limits::prepare_retained_growth(&runtime.promises.tees, 1, available)?;
-                let bytes = size_of::<Tee>() + growth.added;
-                runtime.fetch_body_room(bytes)?;
-                let slots = if growth.added == 0 { 1 } else { runtime.promises.tees.len() + 1 };
-                runtime.work(size_of::<Tee>().saturating_add(slots.saturating_mul(size_of::<usize>())))?;
-                runtime.value_bytes += bytes;
-                let realm = runtime.objects[source].realm;
-                let Value::Object(reader) = runtime.with_intrinsic_realm(realm, |runtime| {
-                    let prototype = runtime.stream_reader_prototype(false);
-                    runtime.acquire_programmable_reader(source, false, prototype)
-                })? else { unreachable!() };
-                let Some(Handle::Reader { closed, .. }) = runtime.body_handle(reader) else { unreachable!() };
-                let index = runtime.promises.tees.len();
-                growth.commit(&mut runtime.promises.tees);
-                runtime.promises.tees.push(reader);
-                runtime.objects[reader].fetch_body_stream.as_mut().unwrap().2 = Some(Box::new(Tee {
-                    branches: [first, second], cancel, closed: Some(closed), read: None, cancel_source: None,
-                    reasons: [None, None], reading: false, caller,
-                    windows: [source_window, branch_window], index,
-                }));
-                Ok((reader, [first, second], [first_controller, second_controller], output))
-            })?;
-            let closed = self.default_tee(reader).unwrap().closed.unwrap();
-            let started = (|| {
-                self.observe_stream_iteration(closed, reader, IterationReaction::Tee(TeeStep::SourceClosed))?;
-                for (index, (branch, controller)) in branches.into_iter().zip(controllers).enumerate() {
-                    self.start_default_tee_branch(branch, controller, reader, index, host)?;
-                }
-                Ok(output)
-            })();
-            if started.is_err() {
-                self.abandon_default_stream_tee(reader);
+        let result = self.prepare_stream_iteration(|runtime| {
+            let first = runtime.allocate_default_tee_branch()?;
+            let second = runtime.allocate_default_tee_branch()?;
+            let branch_window = runtime.stream_endpoint_child_window(first)?;
+            if branch_window.is_some_and(|window| !host.child_window_document_active(window)) {
+                return Err(type_error("ReadableStream tee requires an active branch document."));
             }
-            started
-        })();
+            let output = runtime.array_from_values(&[Value::Object(first), Value::Object(second)])?;
+            runtime.push_transient_value(&output)?;
+            let cancel = runtime.new_stream_reader_promise(false)?;
+            runtime.push_transient_value(&Value::Object(cancel))?;
+            let available = runtime.limits.heap.retained_values.saturating_sub(runtime.value_bytes);
+            let growth = limits::prepare_retained_growth(&runtime.promises.tees, 1, available)?;
+            let bytes = size_of::<Tee>() + growth.added;
+            runtime.fetch_body_room(bytes)?;
+            let slots = if growth.added == 0 { 1 } else { runtime.promises.tees.len() + 1 };
+            runtime.work(size_of::<Tee>().saturating_add(slots.saturating_mul(size_of::<usize>())))?;
+            runtime.value_bytes += bytes;
+            let realm = runtime.objects[source].realm;
+            let Value::Object(reader) = runtime.with_intrinsic_realm(realm, |runtime| {
+                let prototype = runtime.stream_reader_prototype(false);
+                runtime.acquire_programmable_reader(source, false, prototype)
+            })? else { unreachable!() };
+            let Some(Handle::Reader { closed, .. }) = runtime.body_handle(reader) else { unreachable!() };
+            let pending = runtime.stream_promise_pending(closed);
+            let failed = runtime.stream_promise_rejected(closed).then_some(closed);
+            let admission = (|| {
+                if pending {
+                    runtime.observe_stream_iteration(closed, reader, IterationReaction::Tee(TeeStep::SourceClosed))?;
+                }
+                // An observer on the fresh pending Promise rolls back with it.
+                // Admit one job, then commit without another fallible operation.
+                runtime.enqueue_readable_tee_start(reader, failed)
+            })();
+            if let Err(fault) = admission {
+                runtime.detach_private_stream_reader(reader);
+                return Err(fault);
+            }
+            let index = runtime.promises.tees.len();
+            growth.commit(&mut runtime.promises.tees);
+            runtime.promises.tees.push(reader);
+            runtime.objects[reader].fetch_body_stream.as_mut().unwrap().2 = Some(Box::new(Tee {
+                branches: [first, second], cancel, closed: pending.then_some(closed),
+                read: None, cancel_source: None,
+                reasons: [None, None], reading: false, caller,
+                windows: [source_window, branch_window], index,
+            }));
+            runtime.attach_default_tee_branch(first, reader, 0);
+            runtime.attach_default_tee_branch(second, reader, 1);
+            Ok(output)
+        });
         self.restore_transient_marker(marker);
         result
     }
@@ -146,7 +150,8 @@ impl Runtime {
             let Value::Object(read) = self.with_intrinsic_realm(realm, |runtime| {
                 runtime.fetch_body_stream_builtin(Op::ReadInternal, &[], Value::Object(reader), host)
             })? else { unreachable!() };
-            if let Some(tee) = self.default_tee_mut(reader) {
+            if self.validate_default_stream_tee(reader, host) {
+                let tee = self.default_tee_mut(reader).unwrap();
                 tee.read = Some(read);
                 self.mark_stream_closed_handled(read);
                 self.observe_stream_iteration(read, reader, IterationReaction::Tee(TeeStep::Read))?;
@@ -163,9 +168,9 @@ impl Runtime {
 
     pub(super) fn cancel_default_tee_branch(
         &mut self, reader: usize, branch: usize, reason: Value, host: &mut dyn Host,
-    ) -> Result<usize, Fault> {
+    ) -> Result<Option<usize>, Fault> {
         if !self.validate_default_stream_tee(reader, host) {
-            return Err(Fault::new("ReadableStream tee has no active document."));
+            return Ok(None);
         }
         let cancel = self.default_tee(reader).unwrap().cancel;
         let result = (|| {
@@ -174,16 +179,29 @@ impl Runtime {
             self.value_bytes += reason.bytes();
             let tee = self.default_tee_mut(reader).unwrap();
             tee.reasons[branch] = Some(reason);
-            let [Some(first), Some(second)] = &tee.reasons else { return Ok(cancel) };
-            let values = [first.clone(), second.clone()];
+            if tee.reasons.iter().any(Option::is_none) {
+                return Ok(Some(cancel));
+            }
+            // Move the already charged values. The reason array admits its
+            // own copies while the originals still count against the budget.
+            let values = tee.reasons.each_mut().map(|slot| slot.replace(Value::Undefined).unwrap());
+            let values_bytes = values.iter().map(Value::bytes).sum::<usize>();
             let caller = tee.caller;
             let read = tee.read.take();
             let closed = tee.closed.take();
             for promise in [closed, read].into_iter().flatten() {
                 self.unlink_stream_native_observer(promise, reader);
             }
-            self.check_native_call_stack("ReadableStream tee cancellation")?;
-            let pair = self.array_from_values(&values)?;
+            let pair = (|| {
+                self.check_native_call_stack("ReadableStream tee cancellation")?;
+                for value in &values {
+                    self.push_transient_value(value)?;
+                }
+                self.prepare_fetch_values(|runtime| runtime.array_from_values(&values))
+            })();
+            drop(values);
+            self.value_bytes -= values_bytes;
+            let pair = pair?;
             self.push_transient_value(&pair)?;
             let previous = self.native_access_caller.replace(caller);
             let realm = self.objects[reader].realm;
@@ -194,11 +212,13 @@ impl Runtime {
             self.call_depth -= 1;
             self.native_access_caller = previous;
             let Value::Object(outcome) = outcome? else { unreachable!() };
-            if let Some(tee) = self.default_tee_mut(reader) {
-                tee.cancel_source = Some(outcome);
-                self.observe_stream_iteration(outcome, reader, IterationReaction::Tee(TeeStep::Cancel))?;
+            if !self.validate_default_stream_tee(reader, host) {
+                return Ok(None);
             }
-            Ok(cancel)
+            let tee = self.default_tee_mut(reader).unwrap();
+            tee.cancel_source = Some(outcome);
+            self.observe_stream_iteration(outcome, reader, IterationReaction::Tee(TeeStep::Cancel))?;
+            Ok(Some(cancel))
         })();
         if result.is_err() {
             self.abandon_default_stream_tee(reader);
@@ -276,6 +296,13 @@ impl Runtime {
     ) -> Result<(), Fault> {
         let tee = self.default_tee_mut(reader).unwrap();
         let cancel = tee.cancel;
+        if matches!(step, TeeStep::Start) {
+            let branches = tee.branches;
+            for branch in branches {
+                self.activate_default_tee_branch(branch);
+            }
+            return self.pull_default_stream_tee(reader, host);
+        }
         if matches!(step, TeeStep::Cancel) {
             match rejection {
                 Some(visibility) => self.reject_stream_promise(cancel, value, visibility)?,
@@ -291,11 +318,18 @@ impl Runtime {
             return Ok(());
         }
         let branches = tee.branches;
-        let canceled = tee.reasons.each_ref().map(Option::is_some);
         let failure = rejection.map(|visibility| (&value, visibility));
         if failure.is_some() || self.read_property(&value, "done", host)?.truthy() {
-            for (branch, _) in branches.into_iter().zip(canceled).filter(|(_, canceled)| !canceled) {
-                self.finish_default_tee_branch(branch, failure, host)?;
+            for (index, branch) in branches.into_iter().enumerate() {
+                if !self.validate_default_stream_tee(reader, host) {
+                    return Ok(());
+                }
+                if self.default_tee(reader).unwrap().reasons[index].is_none() {
+                    self.finish_default_tee_branch(branch, failure, host)?;
+                }
+            }
+            if !self.validate_default_stream_tee(reader, host) {
+                return Ok(());
             }
             self.promise_settle(cancel, Value::Undefined, false)?;
             self.detach_default_stream_tee(reader);
@@ -303,12 +337,19 @@ impl Runtime {
         }
         let chunk = self.read_property(&value, "value", host)?;
         for (index, branch) in branches.into_iter().enumerate() {
-            let Some(tee) = self.default_tee(reader) else { return Ok(()) };
-            if tee.reasons[index].is_none() {
+            // Resolving an author-facing branch read can call an inherited
+            // `then` getter. Revalidate before exposing anything to its sibling.
+            if !self.validate_default_stream_tee(reader, host) {
+                return Ok(());
+            }
+            if self.default_tee(reader).unwrap().reasons[index].is_none() {
                 self.enqueue_programmable_stream(branch, &chunk, host)?;
             }
         }
-        let Some(tee) = self.default_tee_mut(reader) else { return Ok(()) };
+        if !self.validate_default_stream_tee(reader, host) {
+            return Ok(());
+        }
+        let tee = self.default_tee_mut(reader).unwrap();
         tee.read = None;
         tee.reading = false;
         if branches.into_iter().any(|branch| self.default_tee_branch_needs_chunk(branch)) {

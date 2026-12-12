@@ -104,6 +104,29 @@ fn readable_stream_tee_forwards_source_error_and_settles_single_cancel() {
 }
 
 #[test]
+fn readable_stream_tee_starts_from_already_terminal_sources() {
+    let (mut page, mut doc, mut forms) = page_with_script(r#"
+        var seen = [], failure = {};
+        var closed = new ReadableStream({start(c){c.close();}}).tee();
+        var errored = new ReadableStream({start(c){c.error(failure);}}).tee();
+        function verifyEnd(result) {
+            if (!result.done || result.value !== undefined) throw 'unexpected end record';
+            seen.push('closed');
+        }
+        function verifyError(reason) {
+            if (reason !== failure) throw 'wrong initial rejection';
+            seen.push('errored');
+        }
+        for (var i = 0; i < 2; i++) {
+            closed[i].getReader().read().then(verifyEnd);
+            errored[i].getReader().read().catch(verifyError);
+        }
+    "#);
+    inspect(&mut page, &mut doc, &mut forms,
+        "if (seen.sort().join() !== 'closed,closed,errored,errored') throw seen.join();");
+}
+
+#[test]
 fn readable_stream_tee_retires_pending_demand_on_document_close() {
     let (mut page, mut doc, mut forms) = page_with_script(r#"
         var retained = new ReadableStream(), seen = [];

@@ -253,19 +253,20 @@ impl Runtime {
         self.objects[stream].fetch_body_stream.as_mut().unwrap().1.as_deref_mut().unwrap()
     }
 
-    pub(super) fn allocate_default_tee_branch(&mut self) -> Result<(usize, usize), Fault> {
+    pub(super) fn allocate_default_tee_branch(&mut self) -> Result<usize, Fault> {
         let algorithms = Algorithms {
             receiver: Value::Undefined, pull: None, cancel: None, size: None, tee: None,
         };
         let prototype = self.fetch_body_stream_roots.stream.map(Ordinary::Object);
-        self.allocate_default_readable_stream(algorithms, 1.0, prototype)
+        self.allocate_default_readable_stream(algorithms, 1.0, prototype).map(|(stream, _)| stream)
     }
 
-    pub(super) fn start_default_tee_branch(
-        &mut self, stream: usize, controller: usize, reader: usize, index: usize, host: &mut dyn Host,
-    ) -> Result<(), Fault> {
+    pub(super) fn attach_default_tee_branch(&mut self, stream: usize, reader: usize, index: usize) {
         self.programmable_source_mut(stream).algorithms.as_mut().unwrap().tee = Some((reader, index));
-        self.start_programmable_readable_stream(stream, controller, None, host)
+    }
+
+    pub(super) fn activate_default_tee_branch(&mut self, stream: usize) {
+        self.programmable_source_mut(stream).started = true;
     }
 
     pub(super) fn default_tee_branch_needs_chunk(&self, stream: usize) -> bool {
@@ -829,8 +830,11 @@ impl Runtime {
                     }
                     Cancel::Tee { reader, branch, reason } => {
                         runtime.commit_programmable_finish(stream, None, retain, host)?;
-                        let completion = runtime.cancel_default_tee_branch(reader, branch, reason, host)?;
-                        runtime.observe_stream_iteration(completion, promise, IterationReaction::Forward)?;
+                        if let Some(completion) = runtime.cancel_default_tee_branch(reader, branch, reason, host)? {
+                            runtime.observe_stream_iteration(completion, promise, IterationReaction::Forward)?;
+                        } else {
+                            runtime.retire_abandoned_stream_promise(promise);
+                        }
                     }
                 }
                 *retain = true;
@@ -1091,22 +1095,31 @@ mod tests {
         "#);
         let value = runtime.binding_value(runtime.global_environment, "upstream").unwrap();
         let Value::Object(stream) = value else { unreachable!() };
-        let objects = runtime.objects.len();
-        let limit = runtime.limits.heap.objects;
-        // Two branches and controllers, their result array and cancel Promise,
-        // and the upstream reader and closed Promise fit. Starting a branch needs another Promise.
-        runtime.limits.heap.objects = objects + 8;
-        assert!(runtime.start_default_stream_tee(&value, &mut NoHost).is_err());
-        assert!(runtime.objects.len() > objects, "refused before acquiring the private reader");
+        runtime.execute(r#"
+            var queued = 0;
+            function countQueued(){queued++;}
+            for(var i=0;i<16;i++)queueMicrotask(countQueued);
+        "#, &mut NoHost).unwrap();
+        let before = (runtime.objects.len(), runtime.properties, runtime.value_bytes);
+        let limit = runtime.limits.capacity.promises;
+        runtime.limits.capacity.promises = 16;
+        let refusal = runtime.start_default_stream_tee(&value, &mut NoHost).unwrap_err();
+        assert!(refusal.message.contains("Microtask queue limit"), "{refusal:?}");
+        assert_eq!((runtime.objects.len(), runtime.properties, runtime.value_bytes), before);
         assert!(runtime.promises.tees.is_empty());
         assert!(matches!(runtime.body_handle(stream), Some(Handle::ScriptStream { reader: None, .. })));
         assert_eq!(runtime.programmable_source(stream).queue.len(), 1);
-        runtime.limits.heap.objects = limit;
+        runtime.limits.capacity.promises = limit;
         source(&mut runtime, r#"
-            var recovered;
-            upstream.getReader().read().then(function(result){recovered=result.value;});
+            var recovered = [];
+            var branches = upstream.tee();
+            branches[0].getReader().read().then(function(result){recovered.push(result.value);});
+            branches[1].getReader().read().then(function(result){recovered.push(result.value);});
         "#);
-        source(&mut runtime, "if(recovered!=='preserved')throw 'tee refusal consumed queued data';");
+        source(&mut runtime, r#"
+            if(queued !== 16 || recovered.join() !== 'preserved,preserved')
+                throw 'tee refusal changed queued work or consumed source data';
+        "#);
     }
 
     #[test]

@@ -995,6 +995,36 @@ read.then(function(result){
     }
 
     #[test]
+    fn readable_stream_tee_rechecks_detachment_between_branch_publications() {
+        for command in ["sourceController.enqueue(chunk);", "sourceController.close();"] {
+            let source = format!("{CREATE}{}", r#"
+                var sourceController, chunk = {}, sibling = 0, detached = false;
+                var upstream = new ReadableStream({start:function(c){sourceController = c;}});
+                var branches = w.ReadableStream.prototype.tee.call(upstream);
+                var first = branches[0].getReader(), second = branches[1].getReader();
+                first.read();
+                second.read().then(function(){sibling++;},function(){sibling++;});
+                var childPrototype = w.Object.prototype;
+                Object.defineProperty(childPrototype, 'then', {configurable:true,get:function(){
+                    if (this.done || this.value === chunk) {
+                        delete childPrototype.then;
+                        first.cancel('detach');
+                        document.body.removeChild(f);
+                        detached = true;
+                    }
+                }});
+            "#);
+            let (mut doc, mut forms, mut page, outcome) = start(&source, &crate::csp::PolicySet::default());
+            assert_eq!(outcome.errors, 0, "{}", page.report());
+            let delivered = page.console_eval(&mut doc, &mut forms, command);
+            assert_eq!(delivered.errors, 0, "{}", page.report());
+            let checked = page.console_eval(&mut doc, &mut forms,
+                "if(!detached||upstream.locked||sibling)throw 'tee published after synchronous detachment';");
+            assert_eq!(checked.errors, 0, "{command}: {}", page.report());
+        }
+    }
+
+    #[test]
     fn fetch_response_relevant_realm_clone_binary_results_and_borrowed_promises_are_real() {
         let source=format!("{CREATE}{}",r#"
 var child=new w.Response('native'),copy=Response.prototype.clone.call(child),count=0;

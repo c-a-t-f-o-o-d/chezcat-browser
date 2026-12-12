@@ -6,7 +6,7 @@
 
 use super::{
     Accessors, Builtin, ClassicErrorVisibility, Declaration, Exception, Fault, Function, Host, Ordinary, Runtime,
-    Value,
+    Value, WorkKind,
 };
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -1546,6 +1546,27 @@ impl Runtime {
             action: StreamIterationReaction::Pipe(super::fetch_body_stream::PipeStep::Signal, None),
             value: Value::Undefined,
             rejection: None,
+        })
+    }
+
+    pub(super) fn enqueue_readable_tee_start(&mut self, reader: usize, failed: Option<usize>) -> Result<(), Fault> {
+        use super::fetch_body_stream::TeeStep;
+        let (step, value, rejection) = if let Some(closed) = failed {
+            let State::Rejected(reason) = &self.objects[closed].promise.as_ref().unwrap().state else { unreachable!() };
+            let bytes = reason.bytes();
+            self.fetch_body_room(bytes)?;
+            self.work_as(bytes, WorkKind::ValueCopy)?;
+            let data = self.objects[closed].promise.as_ref().unwrap();
+            let State::Rejected(reason) = &data.state else { unreachable!() };
+            (TeeStep::SourceClosed, reason.clone(), Some(data.rejection_source))
+        } else {
+            (TeeStep::Start, Value::Undefined, None)
+        };
+        self.promise_enqueue(Job::StreamIteration {
+            output: reader,
+            action: StreamIterationReaction::Tee(step),
+            value,
+            rejection,
         })
     }
 
