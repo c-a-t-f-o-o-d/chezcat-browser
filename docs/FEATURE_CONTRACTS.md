@@ -204,3 +204,5 @@ The tab-size arithmetic evaluator also admits in, cm, mm and q into its existing
 Collapsing normal/pre-line text preserves uninterrupted ASCII letter/digit words as overflow when they exceed a line. Represented whitespace opportunities still move the following word, and storage runs remain bounded without adding line breaks. Punctuation, Unicode opportunities and cross-fragment word construction remain partial.
 
 Adjacent ASCII letter/digit fragments across inline markup keep word continuity when no collapsed space, preserved opportunity or atomic boundary intervenes. Existing real opportunities remain active. Retroactive whole-word movement across fragments, punctuation and Unicode classification remain partial.
+
+Collapsed space placement and intrinsic joins retain the surviving first space font advance across inline style boundaries. Later collapsed spaces do not replace that metric; real wraps and forced breaks still trim the pending gap, and atomic consumers use the same retained advance. Native shaping, resource and geometry bounds remain in effect.

@@ -122,7 +122,8 @@ struct IntrinsicInline {
     breaks: bool,
     leading_space: bool,
     trailing_space: bool,
-    joining_space: i32,
+    leading_space_width: i32,
+    trailing_space_width: i32,
     first_content: bool,
     last_content: bool,
     middle: i32,
@@ -729,6 +730,7 @@ struct Flow {
     descent: i32,
     atoms: Vec<usize>,
     space_pending: bool,
+    pending_space_width: i32,
     preserved_break_after: bool,
     align: Align,
     white_space: WhiteSpace,
@@ -747,6 +749,7 @@ impl Flow {
             descent: 0,
             atoms: Vec::new(),
             space_pending: false,
+            pending_space_width: 0,
             preserved_break_after: false,
             align,
             white_space,
@@ -3165,7 +3168,7 @@ impl<'a> Engine<'a> {
         let advance = self.space_width(style);
         let font = self.font_spec(style);
         let (mut preferred, mut minimum) = (0i32, 0i32);
-        let mut inline = IntrinsicInline { joining_space: advance, ..IntrinsicInline::default() };
+        let mut inline = IntrinsicInline { leading_space_width: advance, trailing_space_width: advance, ..IntrinsicInline::default() };
         let mut first_line = true;
         // Shape each collapsed word independently, as word() does during layout.
         // Keep the original whole-node shaping ceiling above across all lines.
@@ -3307,7 +3310,8 @@ impl<'a> Engine<'a> {
                     breaks: first_line.is_some(),
                     leading_space: false,
                     trailing_space: false,
-                    joining_space: advance,
+                    leading_space_width: 0,
+                    trailing_space_width: 0,
                     first_content: if first_line.is_some() { first_line_content } else { line_content },
                     last_content: line_content,
                     middle: middle.clamp(0, MAX_WIDTH),
@@ -3423,8 +3427,9 @@ impl<'a> Engine<'a> {
                     let mut line_content = false;
                     let mut middle = 0;
                     let mut pending_space = false;
+                    let mut pending_space_width = 0;
                     let mut leading_space = false;
-                    let mut joining_space = 0;
+                    let mut leading_space_width = 0;
                     let mut started = false;
                     let mut collapsed_context = matches!(style.white_space, WhiteSpace::PreLine | WhiteSpace::PreLineNoWrap);
                     for &child in self.layout_children(node) {
@@ -3498,10 +3503,14 @@ impl<'a> Engine<'a> {
                         } else {
                             if let Some(fragment) = self.intrinsic_inline.get(&child).copied() {
                                 collapsed_context = true;
-                                if !started { leading_space |= fragment.leading_space; }
-                                if !started && fragment.first_content { joining_space = fragment.joining_space; }
-                                let gap = if line_content && fragment.first_content && (pending_space || fragment.leading_space) {
-                                    fragment.joining_space
+                                if !started && !leading_space && fragment.leading_space {
+                                    leading_space = true;
+                                    leading_space_width = fragment.leading_space_width;
+                                }
+                                let gap = if line_content && fragment.first_content {
+                                    if pending_space { pending_space_width }
+                                    else if fragment.leading_space { fragment.leading_space_width }
+                                    else { 0 }
                                 } else { 0 };
                                 if fragment.breaks {
                                     let joined = line.saturating_add(gap).saturating_add(fragment.first).saturating_add(margin[3]);
@@ -3514,11 +3523,18 @@ impl<'a> Engine<'a> {
                                     line = fragment.last.saturating_add(margin[1]);
                                     line_content = fragment.last_content;
                                     pending_space = fragment.trailing_space;
+                                    pending_space_width = fragment.trailing_space_width;
                                     started = true;
                                 } else {
                                     line = line.saturating_add(gap).saturating_add(outer);
-                                    pending_space = if fragment.last_content { fragment.trailing_space }
-                                        else { pending_space || fragment.leading_space || fragment.trailing_space };
+                                    if fragment.last_content {
+                                        pending_space = fragment.trailing_space;
+                                        pending_space_width = fragment.trailing_space_width;
+                                    } else if !pending_space && (fragment.leading_space || fragment.trailing_space) {
+                                        pending_space = true;
+                                        pending_space_width = if fragment.leading_space { fragment.leading_space_width }
+                                            else { fragment.trailing_space_width };
+                                    }
                                     line_content |= fragment.last_content;
                                     started |= fragment.first_content;
                                 }
@@ -3532,9 +3548,8 @@ impl<'a> Engine<'a> {
                                         || self.inline_svg(child) || forms::kind(self.doc, child).is_some(),
                                     _ => false,
                                 };
-                                if !started && content { joining_space = self.space_width(child_style); }
                                 if pending_space && line_content && content {
-                                    line = line.saturating_add(self.space_width(child_style));
+                                    line = line.saturating_add(pending_space_width);
                                 }
                                 line = line.saturating_add(outer);
                                 line_content |= content;
@@ -3550,7 +3565,8 @@ impl<'a> Engine<'a> {
                             breaks: first_line.is_some(),
                             leading_space,
                             trailing_space: pending_space,
-                            joining_space,
+                            leading_space_width,
+                            trailing_space_width: pending_space_width,
                             first_content: if first_line.is_some() { first_line_content } else { line_content },
                             last_content: line_content,
                             middle: middle.clamp(0, MAX_WIDTH),
@@ -4511,7 +4527,7 @@ impl<'a> Engine<'a> {
             .min(MAX_WIDTH);
         let outer_width = width + horizontal;
         let gap = if self.flow.space_pending && !self.flow.atoms.is_empty() {
-            self.space_width(style)
+            self.flow.pending_space_width
         } else {
             0
         };
@@ -4693,6 +4709,7 @@ impl<'a> Engine<'a> {
                     self.word(&word, style, link);
                     word.clear();
                 }
+                if !self.flow.space_pending { self.flow.pending_space_width = self.space_width(style); }
                 self.flow.space_pending = true;
                 self.separate(" ");
                 if self.finished() {
@@ -4724,7 +4741,7 @@ impl<'a> Engine<'a> {
         let shaped = self.font_spec(style).map(|font| font.shape(word));
         let characters: Vec<char> = word.chars().collect();
         let gap = if self.flow.space_pending && !self.flow.atoms.is_empty() {
-            advance
+            self.flow.pending_space_width
         } else {
             0
         };
@@ -5074,7 +5091,7 @@ impl<'a> Engine<'a> {
             return;
         }
         let gap = if self.flow.space_pending && !self.flow.atoms.is_empty() {
-            self.space_width(style)
+            self.flow.pending_space_width
         } else {
             0
         };
@@ -5210,7 +5227,7 @@ impl<'a> Engine<'a> {
             }
         }
         let gap = if self.flow.space_pending && !self.flow.atoms.is_empty() {
-            self.space_width(style)
+            self.flow.pending_space_width
         } else {
             0
         };
@@ -5434,7 +5451,7 @@ impl<'a> Engine<'a> {
             }
         }
         let gap = if self.flow.space_pending && !self.flow.atoms.is_empty() {
-            self.space_width(style)
+            self.flow.pending_space_width
         } else {
             0
         };
@@ -7285,3 +7302,7 @@ mod text_wrap_mode_tests;
 #[cfg(test)]
 #[path="layout_collapsed_word_tests.rs"]
 mod collapsed_word_tests;
+
+#[cfg(test)]
+#[path="layout_collapsed_space_metric_tests.rs"]
+mod collapsed_space_metric_tests;
