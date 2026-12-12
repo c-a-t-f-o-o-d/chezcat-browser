@@ -623,6 +623,7 @@ fn text_pre_line_inheritance_keywords_and_invalid_variable_use_parent_mode() {
 }
 
 const WHITE_SPACE_COMPONENTS: &[(&str,WhiteSpace)] = &[
+ ("preserve-breaks nowrap",WhiteSpace::PreLineNoWrap),("nowrap preserve-breaks",WhiteSpace::PreLineNoWrap),
  ("wrap",WhiteSpace::Normal),("collapse",WhiteSpace::Normal),("preserve",WhiteSpace::PreWrap),("preserve-breaks",WhiteSpace::PreLine),
  ("collapse wrap",WhiteSpace::Normal),("wrap collapse",WhiteSpace::Normal),("collapse nowrap",WhiteSpace::NoWrap),("nowrap collapse",WhiteSpace::NoWrap),
  ("preserve wrap",WhiteSpace::PreWrap),("wrap preserve",WhiteSpace::PreWrap),("preserve nowrap",WhiteSpace::Pre),("nowrap preserve",WhiteSpace::Pre),
@@ -634,7 +635,7 @@ fn white_space_components_literals_and_variables_share_the_normative_mode_mappin
 }
 #[test]
 fn white_space_components_reject_duplicate_conflicting_and_unrepresented_values() {
- for source in ["preserve preserve","wrap wrap","wrap nowrap","normal wrap","pre wrap","preserve nowrap wrap","preserve-spaces","discard","preserve-breaks nowrap","break-spaces nowrap","preserve\u{00a0}nowrap"] {target(&format!("white-space:{source}"),CHILD_VALUE);target(&format!("--space:{source};white-space:var(--space)"),TextValue{space:WhiteSpace::Pre,..CHILD_VALUE});names(&format!("white-space:{source}"),&[]);}
+ for source in ["preserve preserve","wrap wrap","wrap nowrap","normal wrap","pre wrap","preserve nowrap wrap","preserve-spaces","discard","break-spaces nowrap","preserve\u{00a0}nowrap"] {target(&format!("white-space:{source}"),CHILD_VALUE);target(&format!("--space:{source};white-space:var(--space)"),TextValue{space:WhiteSpace::Pre,..CHILD_VALUE});names(&format!("white-space:{source}"),&[]);}
 }
 #[test]
 fn white_space_components_respect_priority_and_inherited_wide_values() {
@@ -653,7 +654,7 @@ fn white_space_no_trim_all_component_positions_keep_existing_modes() {
 }
 #[test]
 fn white_space_no_trim_rejects_duplicate_legacy_and_unrepresented_components() {
- for source in ["none none","none none none","none normal","pre none","none pre-wrap","pre-line none","none preserve-breaks nowrap","break-spaces none nowrap","none preserve-spaces","discard none","none discard-before","preserve wrap none none","none wrap nowrap","none preserve preserve","none preserve\u{00a0}nowrap"] {target(&format!("white-space:{source}"),CHILD_VALUE);target(&format!("--space:{source};white-space:var(--space)"),TextValue{space:WhiteSpace::Pre,..CHILD_VALUE});names(&format!("white-space:{source}"),&[]);}
+ for source in ["none none","none none none","none normal","pre none","none pre-wrap","pre-line none","break-spaces none nowrap","none preserve-spaces","discard none","none discard-before","preserve wrap none none","none wrap nowrap","none preserve preserve","none preserve\u{00a0}nowrap"] {target(&format!("white-space:{source}"),CHILD_VALUE);target(&format!("--space:{source};white-space:var(--space)"),TextValue{space:WhiteSpace::Pre,..CHILD_VALUE});names(&format!("white-space:{source}"),&[]);}
 }
 #[test]
 fn white_space_no_trim_defaults_priority_and_wide_inheritance_are_distinct() {

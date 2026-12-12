@@ -46,6 +46,7 @@ fn whitespace(value: &str) -> Option<WhiteSpace> {
         ("preserve", Some("wrap")) | ("wrap", Some("preserve")) => Some(WhiteSpace::PreWrap),
         ("preserve", Some("nowrap")) | ("nowrap", Some("preserve")) => Some(WhiteSpace::Pre),
         ("preserve-breaks", Some("wrap")) | ("wrap", Some("preserve-breaks")) => Some(WhiteSpace::PreLine),
+        ("preserve-breaks", Some("nowrap")) | ("nowrap", Some("preserve-breaks")) => Some(WhiteSpace::PreLineNoWrap),
         ("break-spaces", Some("wrap")) | ("wrap", Some("break-spaces")) => Some(WhiteSpace::BreakSpaces),
         _ => None,
     }

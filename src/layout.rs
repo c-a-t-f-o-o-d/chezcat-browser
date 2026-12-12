@@ -3141,7 +3141,7 @@ impl<'a> Engine<'a> {
         let mut first_line = true;
         // Shape each collapsed word independently, as word() does during layout.
         // Keep the original whole-node shaping ceiling above across all lines.
-        for line in text.split_inclusive(|c| style.white_space == WhiteSpace::PreLine && matches!(c, '\r' | '\n')) {
+        for line in text.split_inclusive(|c| matches!(style.white_space, WhiteSpace::PreLine | WhiteSpace::PreLineNoWrap) && matches!(c, '\r' | '\n')) {
             let (mut line_width, mut seen_word) = (0i32, false);
             for word in line.split_ascii_whitespace() {
                 let width = font.as_ref().map_or_else(
@@ -3159,7 +3159,7 @@ impl<'a> Engine<'a> {
                 inline.leading_space = line.starts_with([' ', '\t', '\u{000c}', '\r', '\n']);
                 first_line = false;
             }
-            let forced = style.white_space == WhiteSpace::PreLine && line.ends_with(['\r', '\n']);
+            let forced = matches!(style.white_space, WhiteSpace::PreLine | WhiteSpace::PreLineNoWrap) && line.ends_with(['\r', '\n']);
             if inline.breaks && forced { inline.middle = inline.middle.max(line_width.min(MAX_WIDTH)); }
             inline.breaks |= forced;
             inline.last_content = !forced && seen_word;
@@ -3170,7 +3170,7 @@ impl<'a> Engine<'a> {
         let preferred = preferred.min(MAX_WIDTH);
         (Intrinsic {
             preferred,
-            minimum: if style.white_space == WhiteSpace::NoWrap { preferred } else { minimum.min(MAX_WIDTH) },
+            minimum: if matches!(style.white_space, WhiteSpace::NoWrap | WhiteSpace::PreLineNoWrap) { preferred } else { minimum.min(MAX_WIDTH) },
         }, inline)
     }
 
@@ -3197,7 +3197,7 @@ impl<'a> Engine<'a> {
         let mut inline_info = None;
         let mut value = match &self.doc.nodes[node].kind {
             NodeKind::Comment(_) | NodeKind::ProcessingInstruction { .. } | NodeKind::DocumentFragment | NodeKind::DocumentType(_) => Intrinsic::default(),
-            NodeKind::Text(text) | NodeKind::Cdata(text) if matches!(style.white_space, WhiteSpace::Normal | WhiteSpace::NoWrap | WhiteSpace::PreLine) => {
+            NodeKind::Text(text) | NodeKind::Cdata(text) if matches!(style.white_space, WhiteSpace::Normal | WhiteSpace::NoWrap | WhiteSpace::PreLine | WhiteSpace::PreLineNoWrap) => {
                 let (value, inline) = self.collapsed_text_inline_intrinsic(text, &style);
                 inline_info = Some(inline);
                 value
@@ -3397,7 +3397,7 @@ impl<'a> Engine<'a> {
                     let mut leading_space = false;
                     let mut joining_space = 0;
                     let mut started = false;
-                    let mut collapsed_context = style.white_space == WhiteSpace::PreLine;
+                    let mut collapsed_context = matches!(style.white_space, WhiteSpace::PreLine | WhiteSpace::PreLineNoWrap);
                     for &child in self.layout_children(node) {
                         if self.styles[child].display == Display::None
                             || forms::kind(self.doc, child) == Some(Kind::Hidden)
@@ -3571,7 +3571,7 @@ impl<'a> Engine<'a> {
             value.minimum = minimum.saturating_add(edges).min(MAX_WIDTH);
             value.preferred = (desired.ceil() as i32).saturating_add(edges).min(MAX_WIDTH);
         }
-        if style.white_space == WhiteSpace::NoWrap {
+        if matches!(style.white_space, WhiteSpace::NoWrap | WhiteSpace::PreLineNoWrap) {
             value.minimum = value.preferred;
         }
         if matches!(self.doc.nodes[node].kind, NodeKind::Element { .. }) {
@@ -4481,7 +4481,7 @@ impl<'a> Engine<'a> {
         } else {
             0
         };
-        if !matches!(self.flow.white_space, WhiteSpace::NoWrap | WhiteSpace::Pre)
+        if !matches!(self.flow.white_space, WhiteSpace::NoWrap | WhiteSpace::PreLineNoWrap | WhiteSpace::Pre)
             && !self.flow.atoms.is_empty()
             && self.flow.x + gap + margin[3] + outer_width + margin[1] > self.flow.right
         {
@@ -4641,7 +4641,7 @@ impl<'a> Engine<'a> {
         let mut word = String::new();
         let mut characters = text.chars().peekable();
         while let Some(character) = characters.next() {
-            if style.white_space == WhiteSpace::PreLine && matches!(character, '\r' | '\n') {
+            if matches!(style.white_space, WhiteSpace::PreLine | WhiteSpace::PreLineNoWrap) && matches!(character, '\r' | '\n') {
                 if character == '\r' && characters.peek() == Some(&'\n') {
                     characters.next();
                 }
@@ -4687,7 +4687,7 @@ impl<'a> Engine<'a> {
             || (characters.len().min(MAX_HEIGHT as usize) as i32).saturating_mul(advance),
             Shape::width,
         );
-        if style.white_space != WhiteSpace::NoWrap
+        if !matches!(style.white_space, WhiteSpace::NoWrap | WhiteSpace::PreLineNoWrap)
             && !self.flow.atoms.is_empty()
             && self.flow.x.saturating_add(gap).saturating_add(word_width) > self.flow.right
         {
@@ -4696,7 +4696,7 @@ impl<'a> Engine<'a> {
             self.flow.x = self.flow.x.saturating_add(gap);
         }
         self.flow.space_pending = false;
-        if style.white_space == WhiteSpace::NoWrap {
+        if matches!(style.white_space, WhiteSpace::NoWrap | WhiteSpace::PreLineNoWrap) {
             self.place_text(word.to_owned(), style, link);
             return;
         }
@@ -5023,7 +5023,7 @@ impl<'a> Engine<'a> {
         } else {
             0
         };
-        if !matches!(self.flow.white_space, WhiteSpace::NoWrap | WhiteSpace::Pre)
+        if !matches!(self.flow.white_space, WhiteSpace::NoWrap | WhiteSpace::PreLineNoWrap | WhiteSpace::Pre)
             && !self.flow.atoms.is_empty()
             && self.flow.x + gap + margin[3] + width + margin[1] > self.flow.right
         {
@@ -5159,7 +5159,7 @@ impl<'a> Engine<'a> {
         } else {
             0
         };
-        if !matches!(self.flow.white_space, WhiteSpace::NoWrap | WhiteSpace::Pre)
+        if !matches!(self.flow.white_space, WhiteSpace::NoWrap | WhiteSpace::PreLineNoWrap | WhiteSpace::Pre)
             && !self.flow.atoms.is_empty()
             && self.flow.x + gap + margin[3] + width + margin[1] > self.flow.right
         {
@@ -5383,7 +5383,7 @@ impl<'a> Engine<'a> {
         } else {
             0
         };
-        if !matches!(self.flow.white_space, WhiteSpace::NoWrap | WhiteSpace::Pre)
+        if !matches!(self.flow.white_space, WhiteSpace::NoWrap | WhiteSpace::PreLineNoWrap | WhiteSpace::Pre)
             && !self.flow.atoms.is_empty()
             && self.flow.x + gap + margin[3] + width + horizontal + margin[1] > self.flow.right
         {
@@ -7210,3 +7210,7 @@ mod line_height_normal_tests;
 #[cfg(test)]
 #[path = "layout_line_height_floor_tests.rs"]
 mod line_height_floor_tests;
+
+#[cfg(test)]
+#[path = "layout_preserve_breaks_nowrap_tests.rs"]
+mod preserve_breaks_nowrap_tests;
