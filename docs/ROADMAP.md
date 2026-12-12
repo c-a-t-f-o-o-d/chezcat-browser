@@ -74,7 +74,7 @@ These integration milestones build on the document foundation and their required
 | :--- | :--- | :--- |
 | **P1 · DOM and components** | Existing partial implementation; broader integration follows the foundation | Dynamic documents and native controls that preserve identity, focus, observers and resource behavior |
 | **P2 · Layout, CSSOM and input** | Partial | Responsive layouts, accurate geometry, consistent rendering and usable pointer/keyboard interaction |
-| **P3 · Requests and response bodies** | Partial | Fetch, broader response types, streaming and cross-origin request behavior |
+| **P3 · Requests and response bodies** | Partial; native request/response bodies, readable/writable streams and piping are integrated | Broader request modes and contexts, streaming uploads, and integrated cross-origin request behavior |
 | **P4 · History and navigation state** | Partial | Structured history state, traversal events and reliable application navigation |
 | **P5 · Resources and scrolling** | Planned integration; image/font decoders and selected geometry already exist | Resource updates, scrolling and hit targets that stay consistent with layout |
 | **P6 · Streaming media and playback** | Planned integration; finite VP8/PCM/Matroska playback already exists | Streaming APIs and a verified original audio/video path with synchronized playback and seeking |
