@@ -210,23 +210,9 @@ impl Runtime {
                 runtime.fetch_body_stream_roots.stream.map(Ordinary::Object)
             }, host)?;
             let receiver = self.copy_value(receiver)?;
+            let algorithms = Algorithms { receiver, pull, cancel, size };
             let (stream, controller) = self.prepare_fetch_values(|runtime| {
-                let stream = runtime.new_body_handle(Handle::ScriptStream { controller: 0, reader: None }, None)?;
-                let controller = runtime.new_body_handle(
-                    Handle::DefaultController { stream }, runtime.fetch_body_stream_roots.default_controller,
-                )?;
-                let bytes = size_of::<Source>() + receiver.bytes();
-                runtime.fetch_body_room(bytes)?;
-                runtime.work(bytes)?;
-                let data = runtime.objects[stream].fetch_body_stream.as_mut().unwrap();
-                data.0 = Handle::ScriptStream { controller, reader: None };
-                data.1 = Some(Box::new(Source::new(
-                    Algorithms { receiver, pull, cancel, size }, high_water_mark,
-                )));
-                runtime.objects[stream].prototype = prototype;
-                runtime.value_bytes += bytes;
-                runtime.push_transient_value(&Value::Object(stream))?;
-                Ok((stream, controller))
+                runtime.allocate_default_readable_stream(algorithms, high_water_mark, prototype)
             })?;
             self.start_programmable_readable_stream(stream, controller, start, host)?;
             Ok(Value::Object(stream))
@@ -234,6 +220,25 @@ impl Runtime {
         self.restore_transient_marker(marker);
         self.call_depth -= 1;
         result
+    }
+
+    fn allocate_default_readable_stream(
+        &mut self, algorithms: Algorithms, high_water_mark: f64, prototype: Option<Ordinary>,
+    ) -> Result<(usize, usize), Fault> {
+        let stream = self.new_body_handle(Handle::ScriptStream { controller: 0, reader: None }, None)?;
+        let controller = self.new_body_handle(
+            Handle::DefaultController { stream }, self.fetch_body_stream_roots.default_controller,
+        )?;
+        let bytes = size_of::<Source>() + algorithms.receiver.bytes();
+        self.fetch_body_room(bytes)?;
+        self.work(bytes)?;
+        let data = self.objects[stream].fetch_body_stream.as_mut().unwrap();
+        data.0 = Handle::ScriptStream { controller, reader: None };
+        data.1 = Some(Box::new(Source::new(algorithms, high_water_mark)));
+        self.objects[stream].prototype = prototype;
+        self.value_bytes += bytes;
+        self.push_transient_value(&Value::Object(stream))?;
+        Ok((stream, controller))
     }
 
     fn programmable_source(&self, stream: usize) -> &Source {

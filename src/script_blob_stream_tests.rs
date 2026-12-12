@@ -20,6 +20,64 @@ fn inspect(page: &mut Page, doc: &mut Document, forms: &mut Forms, source: &str)
 }
 
 #[test]
+fn readable_stream_tee_preserves_chunk_identity_and_source_lock() {
+    let (mut page, mut doc, mut forms) = page_with_script(r#"
+        var chunk = {answer:42}, observed = [];
+        var source = new ReadableStream({start:function(controller) {
+            controller.enqueue(chunk);
+            controller.close();
+        }});
+        source.getReader = function(){throw 'author reader override';};
+        var branches = source.tee();
+        if (!source.locked || !Array.isArray(branches) || branches.length !== 2 ||
+            branches[0] === branches[1]) throw 'tee shape';
+        for (var branch of branches) {
+            var reader = branch.getReader();
+            reader.read().then(function(step) {
+                if (step.done || step.value !== chunk) throw 'tee chunk identity';
+                observed.push('chunk');
+            });
+            reader.read().then(function(step) {
+                if (!step.done || step.value !== undefined) throw 'tee close';
+                observed.push('closed');
+            });
+        }
+    "#);
+    inspect(&mut page, &mut doc, &mut forms, r#"
+        if (observed.join() !== 'chunk,chunk,closed,closed' || !source.locked)
+            throw observed.join();
+    "#);
+}
+
+#[test]
+fn readable_stream_tee_waits_for_both_cancellations_in_branch_order() {
+    let (mut page, mut doc, mut forms) = page_with_script(r#"
+        var first = {}, second = {}, failure = {}, received, settled = [];
+        var source = new ReadableStream({cancel:function(reasons) {
+            if (received) throw 'cancelled twice';
+            received = reasons;
+            return Promise.reject(failure);
+        }});
+        var branches = source.tee();
+        function rejected(reason) {
+            if (reason !== failure) throw 'unexpected cancellation reason';
+            settled.push('rejected');
+        }
+        function fulfilled(){throw 'unexpected cancellation fulfillment';}
+        branches[1].cancel(second).then(fulfilled, rejected);
+    "#);
+    inspect(&mut page, &mut doc, &mut forms, r#"
+        if (received || settled.length) throw 'cancelled with a surviving branch';
+        branches[0].cancel(first).then(fulfilled, rejected);
+    "#);
+    inspect(&mut page, &mut doc, &mut forms, r#"
+        if (!Array.isArray(received) || received.length !== 2 ||
+            received[0] !== first || received[1] !== second ||
+            settled.join() !== 'rejected,rejected') throw 'combined cancellation';
+    "#);
+}
+
+#[test]
 fn blob_stream_async_iterator_serializes_source_tasks_and_discards_retired_reads() {
     let (mut page, mut doc, mut forms) = page_with_script(r#"
         var source=new Blob(['B']).stream(), iterator=source.values({preventCancel:true}), result=[];
