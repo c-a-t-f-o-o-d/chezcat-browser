@@ -86,3 +86,45 @@ fn tab_size_number_math_intrinsic_and_inherited_counts_keep_font_context() {
  let(d,p)=page("<span id=box style='display:inline-block'>a\tb</span>","tab-size:calc(2 + 2)");let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("box")).unwrap();let a=run(&p,"a");assert_eq!(run(&p,"b").x-a.x,4*a.width());assert_eq!(p.border_rects[n].unwrap().width,4*a.width()+run(&p,"b").width());
  let body="a<span style='font-size:10px'>\tb</span>";let(_,p)=page(body,"font-size:20px;tab-size:calc(2 + 2)");let(_,control)=page(body,"font-size:20px;tab-size:4");assert_eq!(run(&p,"b").x,run(&control,"b").x);
 }
+
+#[test]
+fn tab_size_numbers_use_block_space_metrics_across_inline_font_changes() {
+ for mode in ["pre","pre-wrap","break-spaces","break-spaces nowrap"] {
+  for font in [8,32] {
+   let(_,p)=page(&format!("<span style='font-size:{font}px'>a\tb</span>"),&format!("white-space:{mode};tab-size:4"));
+   assert_eq!(run(&p,"b").x-run(&p,"a").x,48,"{mode}/{font}");
+  }
+ }
+ let(_,p)=page("<span style='font-size:8px;tab-size:2.5'>a\tb</span>","tab-size:4");
+ assert_eq!(run(&p,"b").x-run(&p,"a").x,30);
+}
+#[test]
+fn tab_size_nearest_nested_and_atomic_block_metrics_match_intrinsic_widths() {
+ let(_,p)=page("<div style='font-size:8px'><span style='font-size:16px'>a\tb</span></div>","tab-size:4");
+ assert_eq!(run(&p,"b").x-run(&p,"a").x,24);
+ let(d,p)=page("<span id=box style='display:inline-block;font-size:24px'><span style='font-size:8px'>a\tb</span></span>","tab-size:4");
+ let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("box")).unwrap();
+ assert_eq!(run(&p,"b").x-run(&p,"a").x,72);
+ assert_eq!(p.border_rects[n].unwrap().width,78);
+}
+#[test]
+fn tab_size_block_metrics_preserve_explicit_lengths_and_text_font_minimum_gap() {
+ for font in [8,32] {
+  let(_,p)=page(&format!("<span style='font-size:{font}px'>a\tb</span>"),"tab-size:37px");
+  assert_eq!(run(&p,"b").x-run(&p,"a").x,37,"{font}");
+ }
+ // The block metric determines the 48px interval, but the tab text's
+ // 42px glyph leaves less than its own half-ch before that stop.
+ let(_,p)=page("<span style='font-size:56px'>a\tb</span>","tab-size:4");
+ assert_eq!(run(&p,"b").x-run(&p,"a").x,96);
+ let(_,p)=page("<span style='font-size:32px'>a\tb</span>","tab-size:0");
+ assert_eq!(run(&p,"b").x-run(&p,"a").x,run(&p,"a").width());
+}
+#[test]
+fn tab_size_mixed_font_block_stops_retain_plaintext_and_link_hits() {
+ let(_,p)=page("<a href='tab-destination'><span style='font-size:8px'>a\tb</span></a>","tab-size:4");
+ let b=run(&p,"b");assert_eq!(b.x-run(&p,"a").x,48);
+ assert_eq!(p.link_at(b.x+1,b.y+1),Some("tab-destination"));
+ let text:String=p.runs.iter().map(|r|format!("{}{}",r.separator_before,r.text)).collect();
+ assert_eq!(text,"a\tb");assert_eq!(b.character_x(1),b.width());
+}

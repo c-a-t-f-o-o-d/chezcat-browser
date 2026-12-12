@@ -2228,15 +2228,33 @@ impl<'a> Engine<'a> {
         self.text_width(" ", style).max(1)
     }
 
-    fn tab_interval(&self, style: &Style) -> i32 {
+    fn tab_space_width(&self, node: usize, style: &Style) -> i32 {
+        if !matches!(style.tab_size, TabSize::Spaces(_)) { return 0; }
+        // The numeric multiplier belongs to this text, while its space metric
+        // comes from the nearest block container. Reuse the bounded native
+        // ancestry once per text consumer, never once per tab.
+        let mut ancestor = Some(node);
+        for _ in 0..MAX_DEPTH {
+            let Some(index) = ancestor else { break; };
+            let Some(owner) = self.styles.get(index) else { break; };
+            if matches!(self.doc.nodes[index].kind, NodeKind::Element { .. })
+                && !matches!(owner.display, Display::Inline | Display::None) {
+                return self.space_width(owner);
+            }
+            ancestor = self.parents[index];
+        }
+        self.space_width(style)
+    }
+
+    fn tab_interval(&self, style: &Style, tab_space: i32) -> i32 {
         match style.tab_size {
-            TabSize::Spaces(count) => (count * self.space_width(style) as f32).round().clamp(0.0, MAX_HEIGHT as f32) as i32,
+            TabSize::Spaces(count) => (count * tab_space as f32).round().clamp(0.0, MAX_HEIGHT as f32) as i32,
             TabSize::Length(length) => self.length(length, 0, style).unwrap_or(0).max(0),
         }
     }
 
-    fn tab_advance(&self, offset: i32, style: &Style) -> i32 {
-        let interval = self.tab_interval(style);
+    fn tab_advance(&self, offset: i32, style: &Style, tab_space: i32) -> i32 {
+        let interval = self.tab_interval(style, tab_space);
         if interval == 0 { return 0; }
         let gap = interval - offset.max(0) % interval;
         if gap.saturating_mul(2) < self.text_width("0", style) {
@@ -3206,6 +3224,7 @@ impl<'a> Engine<'a> {
                 value
             }
             NodeKind::Text(text) | NodeKind::Cdata(text) => {
+                let tab_space = if text.contains('\t') { self.tab_space_width(node, &style) } else { 0 };
                 let advance = self.space_width(&style);
                 let font = self.font_spec(&style);
                 let shaped = font.as_ref().map(|font| font.shape(text));
@@ -3252,14 +3271,14 @@ impl<'a> Engine<'a> {
                             // character still belongs to the preceding unbroken
                             // minimum-content fragment. Tab stops start anew
                             // when that fragment moves to its own line.
-                            let gap = if character == '\t' { self.tab_advance(word, &style) } else { advance };
+                            let gap = if character == '\t' { self.tab_advance(word, &style, tab_space) } else { advance };
                             longest = longest.max(word.saturating_add(gap));
                         } else {
                             longest = longest.max(word);
                         }
                         word = 0;
                         line = line.saturating_add(if character == '\t' {
-                            self.tab_advance(line, &style)
+                            self.tab_advance(line, &style, tab_space)
                         } else {
                             metric_width.unwrap_or(advance)
                         });
@@ -4728,11 +4747,12 @@ impl<'a> Engine<'a> {
     }
 
     fn pre_text(&mut self, text: &str, style: &Style, link: Option<usize>) {
+        let tab_space = if text.contains('\t') { self.tab_space_width(self.current_node, style) } else { 0 };
         if !text.is_ascii() || !matches!(style.white_space, WhiteSpace::PreWrap | WhiteSpace::BreakSpaces) {
             // Keep the existing non-ASCII line-break path until its native
             // Unicode producer can supply the selected opportunities.
             self.flow.preserved_break_after = false;
-            self.unwrapped_pre_text(text, style, link);
+            self.unwrapped_pre_text(text, style, link, tab_space);
             return;
         }
         let font = self.font_spec(style);
@@ -4743,7 +4763,7 @@ impl<'a> Engine<'a> {
         let mut boundary = self.flow.preserved_break_after;
         let flush = |engine: &mut Self, chunk: &mut String, pen: &mut crate::text::Pen, width: &mut i32| {
             if !chunk.is_empty() {
-                engine.unwrapped_pre_text(&std::mem::take(chunk), style, link);
+                engine.unwrapped_pre_text(&std::mem::take(chunk), style, link, tab_space);
             }
             *pen = crate::text::Pen::default();
             *width = 0;
@@ -4763,17 +4783,17 @@ impl<'a> Engine<'a> {
                 b'\r' | b'\n' => {
                     let bytes = if tail.starts_with("\r\n") { 2 } else { 1 };
                     flush(self, &mut chunk, &mut pen, &mut width);
-                    self.unwrapped_pre_text(&tail[..bytes], style, link);
+                    self.unwrapped_pre_text(&tail[..bytes], style, link, tab_space);
                     boundary = false;
                     offset += bytes;
                 }
                 b'\t' => {
                     flush(self, &mut chunk, &mut pen, &mut width);
-                    let gap = self.tab_advance(self.flow.x - self.flow.left, style);
+                    let gap = self.tab_advance(self.flow.x - self.flow.left, style, tab_space);
                     if style.white_space == WhiteSpace::BreakSpaces && boundary && !self.flow.atoms.is_empty()
                         && self.flow.x.saturating_add(gap) > self.flow.right
                     { self.finish_line(false, 0); }
-                    self.unwrapped_pre_text("\t", style, link);
+                    self.unwrapped_pre_text("\t", style, link, tab_space);
                     boundary = true;
                     offset += 1;
                 }
@@ -4813,7 +4833,7 @@ impl<'a> Engine<'a> {
         self.flow.space_pending = false;
     }
 
-    fn unwrapped_pre_text(&mut self, text: &str, style: &Style, link: Option<usize>) {
+    fn unwrapped_pre_text(&mut self, text: &str, style: &Style, link: Option<usize>, tab_space: i32) {
         let advance = self.space_width(style);
         let font = self.font_spec(style);
         let mut chunk = String::new();
@@ -4845,7 +4865,7 @@ impl<'a> Engine<'a> {
                 flush(self, &mut chunk);
                 chunk_width = 0;
                 pen = crate::text::Pen::default();
-                let gap = self.tab_advance(self.flow.x - self.flow.left, style);
+                let gap = self.tab_advance(self.flow.x - self.flow.left, style, tab_space);
                 // A tab is a single positioning operation, including fractional
                 // and zero intervals; never expand a large interval into spaces.
                 // A blank atom preserves tab-only line height without painting ink.
