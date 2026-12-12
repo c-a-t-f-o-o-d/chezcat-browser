@@ -37,6 +37,9 @@ mod font_value_budget_tests;
 #[cfg(test)]
 #[path="css_text_value_tests.rs"]
 mod text_value_tests;
+#[cfg(test)]
+#[path="css_white_space_collapse_tests.rs"]
+mod white_space_collapse_tests;
 #[path="css_svg_geometry.rs"]
 mod svg_geometry;
 #[path="css_svg_paint.rs"]
@@ -3863,7 +3866,7 @@ fn apply(style: &mut Style, parent: &Style, declaration: &Declaration, has_eleme
                 style.underline = true;
             }
         }
-        "text-align" | "white-space" | "tab-size" => {
+        "text-align" | "white-space" | "white-space-collapse" | "tab-size" => {
             text_values::literal(style, has_element_parent.then_some(parent), &declaration.name, &value);
         }
         "line-height" => {
