@@ -117,7 +117,7 @@ in the published `0.84.0-alpha.2` download.
 | :--- | :--- |
 | **JavaScript** | Supported async/await, generators, async iteration, BigInt and UTF-16/RegExp operations, with remaining syntax, built-in and host-API gaps. |
 | **Documents and DOM** | Native identity, templates, clone/import, mutations, observers, Range and event interfaces. XML parsing, native Custom Elements and Shadow DOM remain incomplete. |
-| **Requests and resources** | Main-document asynchronous XHR with text, ArrayBuffer and JSON responses, Headers/Response primitives and native base-URL handling. General Fetch, preflight, streams and other response types remain incomplete. |
+| **Requests and resources** | Main-document asynchronous XHR, selected Window Fetch requests, native request/response bodies, and supported readable/writable streams with piping. Broader request modes and contexts, streaming uploads, and complete stream behavior remain unfinished. |
 | **Styles and presentation** | Supported sizing math, viewport units, flex and authored grid columns, relational selectors, interaction states and SVG styling share the renderer and input paths. Full CSS and graphics coverage remain incomplete. |
 
 The [compatibility report](docs/COMPATIBILITY.md) records measured framework and

@@ -17,6 +17,15 @@
 
 ## Unreleased
 
+- Introduce a cleaner ChezCat start page with the local cat mark, an address-bar
+  shortcut, and a small set of web links. Keep the full testing catalogue on a
+  separate local page, with workshop and real-site links updated to match.
+- Add native Window `ReadableStream.pipeTo()` and `pipeThrough()` with sink
+  backpressure, configurable close/error/abort propagation, and cleanup when an
+  endpoint document retires.
+- Add `ReadableStream.tee()` for programmable default-controller value streams,
+  preserving shared chunk identity, combined cancellation, and document lifetime.
+  Byte-stream tee remains unfinished.
 - Construct TLS certificate paths from supported issuer candidates in any order
   after the server leaf. Try alternate issuers while retaining explicit trust,
   hostname, signature, validity, CA, usage and path-length checks. The bundled
