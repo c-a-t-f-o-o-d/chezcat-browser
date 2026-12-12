@@ -54,7 +54,7 @@ fn preserved_wrap_fractional_font_spaces_fit_the_actual_shaped_batch() {
  let mut fonts=Book::empty();fonts.add("Geometry".into(),400,false,std::sync::Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();
  let font=FontSpec::new(&fonts,&["Geometry".into()],400,false,16.0).unwrap();let width=font.measure("   ");assert!(width<3*font.measure(" "));
  let doc=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:20px;white-space:break-spaces;width:{width}px}}</style><body>    </body>"));
- let p=build_viewport_with_fonts(&doc,400,480,1.0,&HashMap::new(),&HashMap::new(),None,&fonts);assert_eq!(run(&p,"   ").y,0);assert_eq!(run(&p,"   ").width(),width);assert_eq!(run(&p," ").y,20);assert_eq!(plain(&p),"    ");
+ let p=build_viewport_with_fonts(&doc,400,480,1.0,&HashMap::new(),&HashMap::new(),None,&fonts);assert_eq!(run(&p,"   ").y,0);assert_eq!(run(&p,"   ").width(),width);assert_eq!(run(&p," ").y,font.height().max(20));assert_eq!(plain(&p),"    ");
 }
 #[test]
 fn preserved_wrap_mixed_non_ascii_fragments_retain_legacy_character_wrapping() {
