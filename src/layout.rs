@@ -3201,12 +3201,20 @@ impl<'a> Engine<'a> {
                 let shaped = self.font_spec(&style).map(|font| font.shape(text));
                 let (mut line, mut word, mut longest, mut preferred) =
                     (0i32, 0i32, 0i32, 0i32);
+                let mut first_line = None;
+                let mut first_line_content = false;
+                let mut line_content = false;
+                let mut middle = 0;
                 for (i, character) in text.chars().enumerate() {
+                    if !matches!(character, '\r' | '\n') { line_content = true; }
                     if matches!(character, '\r' | '\n') {
+                        if first_line.is_none() { first_line = Some(line); first_line_content = line_content; }
+                        else { middle = middle.max(line); }
                         longest = longest.max(word);
                         preferred = preferred.max(line);
                         line = 0;
                         word = 0;
+                        line_content = false;
                     } else if matches!(character, ' ' | '\t' | '\u{000c}') {
                         if style.white_space == WhiteSpace::BreakSpaces {
                             // A break follows each preserved space/tab, so the
@@ -3233,6 +3241,20 @@ impl<'a> Engine<'a> {
                     }
                 }
                 preferred = preferred.max(line).min(MAX_WIDTH);
+                // Preserved whitespace is already part of each fragment width;
+                // it never becomes a collapsed pending gap. Only first/last
+                // lines join adjacent inline contributions.
+                inline_info = Some(IntrinsicInline {
+                    first: first_line.unwrap_or(line).clamp(0, MAX_WIDTH),
+                    last: line.clamp(0, MAX_WIDTH),
+                    breaks: first_line.is_some(),
+                    leading_space: false,
+                    trailing_space: false,
+                    joining_space: advance,
+                    first_content: if first_line.is_some() { first_line_content } else { line_content },
+                    last_content: line_content,
+                    middle: middle.clamp(0, MAX_WIDTH),
+                });
                 Intrinsic {
                     preferred,
                     minimum: if style.white_space == WhiteSpace::Pre {
@@ -7126,3 +7148,7 @@ mod preserved_wrap_tests;
 #[cfg(test)]
 #[path="layout_hanging_space_tests.rs"]
 mod hanging_space_tests;
+
+#[cfg(test)]
+#[path="layout_preserved_intrinsic_tests.rs"]
+mod preserved_intrinsic_tests;
