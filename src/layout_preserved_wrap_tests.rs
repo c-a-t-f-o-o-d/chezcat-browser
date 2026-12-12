@@ -4,7 +4,16 @@ fn page(text:&str, mode:&str, width:i32)->Layout {
  let doc=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font-size:16px;line-height:20px;white-space:{mode};width:{width}px;tab-size:19px}}</style><body>{text}</body>"));
  build_viewport(&doc,400,480,1.0,&HashMap::new(),&HashMap::new())
 }
-fn run<'a>(p:&'a Layout,text:&str)->&'a TextRun {p.runs.iter().find(|r|r.text==text).unwrap_or_else(||panic!("missing {text:?}: {:?}",p.runs.iter().map(|r|(&r.text,r.x,r.y)).collect::<Vec<_>>()))}
+struct Fragment { x:i32, y:i32, width:i32 }
+impl Fragment {fn width(&self)->i32 {self.width}}
+fn run(p:&Layout,text:&str)->Fragment {
+ for r in &p.runs {if let Some(byte)=r.text.find(text) {let start=r.text[..byte].chars().count();let end=start+text.chars().count();return Fragment{x:r.x+r.character_x(start),y:r.y,width:r.character_x(end)-r.character_x(start)};}}
+ panic!("missing {text:?}")
+}
+fn point(p:&Layout,mut index:usize)->(i32,i32) {
+ for r in &p.runs {let n=r.text.chars().count();if index<n {return(r.x+r.character_x(index),r.y)}index-=n;}
+ panic!("missing character {index}")
+}
 fn advance()->i32 {run(&page("a","pre",400),"a").width()}
 fn plain(p:&Layout)->String {p.runs.iter().map(|r|format!("{}{}",r.separator_before,r.text)).collect()}
 #[test]
@@ -18,11 +27,11 @@ fn preserved_wrap_moves_the_next_word_at_preserved_spaces() {
 #[test]
 fn preserved_wrap_pre_wrap_keeps_the_space_sequence_together() {
  let a=advance();let p=page("a   b","pre-wrap",2*a);assert_eq!(run(&p,"   ").y,run(&p,"a").y);assert_eq!(run(&p,"b").y,20);assert_eq!(plain(&p),"a   b");
- let p=page("a   b","break-spaces",2*a);assert_eq!(run(&p,"b").y,40);let spaces:Vec<_>=p.runs.iter().filter(|r|r.text.chars().all(|c|c==' ')).collect();assert_eq!(spaces.len(),2);assert_eq!(spaces[0].y,0);assert_eq!(spaces[1].y,20);assert_eq!(plain(&p),"a   b");
+ let p=page("a   b","break-spaces",2*a);assert_eq!(run(&p,"b").y,40);assert_eq!(point(&p,1).1,0);assert_eq!(point(&p,2).1,20);assert_eq!(point(&p,3).1,20);assert_eq!(plain(&p),"a   b");
 }
 #[test]
 fn preserved_wrap_first_space_stays_after_an_overflowing_word() {
- let a=advance();let p=page("abc  z","break-spaces",2*a);assert_eq!(run(&p,"abc").y,0);let spaces:Vec<_>=p.runs.iter().filter(|r|r.text==" ").collect();assert_eq!(spaces.len(),2);assert_eq!(spaces[0].y,0);assert_eq!(spaces[1].y,20);assert_eq!(run(&p,"z").y,20);
+ let a=advance();let p=page("abc  z","break-spaces",2*a);assert_eq!(run(&p,"abc").y,0);assert_eq!(point(&p,3).1,0);assert_eq!(point(&p,4).1,20);assert_eq!(run(&p,"z").y,20);
 }
 #[test]
 fn preserved_wrap_tabs_use_the_new_line_origin_after_a_wrap() {
@@ -54,7 +63,7 @@ fn preserved_wrap_fractional_font_spaces_fit_the_actual_shaped_batch() {
  let mut fonts=Book::empty();fonts.add("Geometry".into(),400,false,std::sync::Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();
  let font=FontSpec::new(&fonts,&["Geometry".into()],400,false,16.0).unwrap();let width=font.measure("   ");assert!(width<3*font.measure(" "));
  let doc=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:20px;white-space:break-spaces;width:{width}px}}</style><body>    </body>"));
- let p=build_viewport_with_fonts(&doc,400,480,1.0,&HashMap::new(),&HashMap::new(),None,&fonts);assert_eq!(run(&p,"   ").y,0);assert_eq!(run(&p,"   ").width(),width);assert_eq!(run(&p," ").y,font.line_height().max(20));assert_eq!(plain(&p),"    ");
+ let p=build_viewport_with_fonts(&doc,400,480,1.0,&HashMap::new(),&HashMap::new(),None,&fonts);assert_eq!(run(&p,"   ").y,0);assert_eq!(run(&p,"   ").width(),width);assert_eq!(point(&p,3).1,font.line_height().max(20));assert_eq!(plain(&p),"    ");
 }
 #[test]
 fn preserved_wrap_mixed_non_ascii_fragments_retain_legacy_character_wrapping() {
@@ -64,4 +73,15 @@ fn preserved_wrap_mixed_non_ascii_fragments_retain_legacy_character_wrapping() {
 #[test]
 fn preserved_wrap_collapsed_whitespace_does_not_erase_a_preserved_opportunity() {
  let a=advance();for mode in ["pre-wrap","break-spaces"] {for collapsed in ["normal","nowrap"] {let p=page(&format!("a <span style='white-space:{collapsed}'> </span>bb"),mode,3*a);assert_eq!(run(&p,"bb").y,20,"{mode}/{collapsed}");}}
+}
+
+#[test]
+fn preserved_wrap_keeps_font_rounding_continuous_until_a_real_line_boundary() {
+ let mut fonts=Book::empty();fonts.add("Geometry".into(),400,false,std::sync::Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();
+ let font=FontSpec::new(&fonts,&["Geometry".into()],400,false,16.0).unwrap();let width=font.measure("A o");assert_eq!(width,25);
+ for (text,one_run) in [("A o",true),("A o A",false)] {for mode in ["pre-wrap","break-spaces"] {
+ let doc=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:20px;white-space:{mode};width:{width}px}}</style><body>{text}</body>"));
+ let p=build_viewport_with_fonts(&doc,400,480,1.0,&HashMap::new(),&HashMap::new(),None,&fonts);
+ assert_eq!(point(&p,0).1,point(&p,2).1,"{mode}/{text}");assert_eq!(run(&p,"A o").width(),width);if one_run {assert_eq!(p.runs.len(),1)} else {assert!(point(&p,4).1>point(&p,0).1)}assert_eq!(plain(&p),text);
+ }}
 }

@@ -38,7 +38,7 @@ pub struct Shape {
     pub descent: i32,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Pen {
     x: f32,
     previous_x: f32,
