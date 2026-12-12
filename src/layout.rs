@@ -150,6 +150,7 @@ struct IntrinsicInline {
     ascii_head_tab: Option<TabStop>,
     // Zero, one, or multiple tabs: a summary classification, not admission.
     tabs: u8,
+    preferred_tab: Option<(i32, TabStop)>,
     ascii_tail: i32,
 }
 
@@ -3279,6 +3280,8 @@ impl<'a> Engine<'a> {
                 let (mut ascii_head, mut ascii_fragment_width) = (0i32, 0i32);
                 let mut ascii_head_tab = None;
                 let mut tabs = 0u8;
+                let mut preferred_tab = None;
+                let mut preferred_tab_allowed = ascii && matches!(style.white_space, WhiteSpace::PreWrap | WhiteSpace::BreakSpaces);
                 let (mut ascii_head_open, mut ascii_fragment) = (true, true);
                 let mut pen = crate::text::Pen::default();
                 let (mut segment_width, mut segment_chars) = (0i32, 0usize);
@@ -3291,9 +3294,16 @@ impl<'a> Engine<'a> {
                 for (i, character) in text.chars().enumerate() {
                     if character == '\t' { tabs = (tabs + 1).min(2); }
                     ascii_word &= character.is_ascii_alphanumeric();
-                    if character == '\u{000c}' { break_spaces_ascii = false; }
-                    let head_tab = if break_spaces_ascii && ascii_head_open && ascii_fragment
-                        && character == '\t' { Some(self.tab_metrics(&style, tab_space)) } else { None };
+                    if character == '\u{000c}' { break_spaces_ascii = false; preferred_tab_allowed = false; }
+                    // Reuse the same metrics for the existing word and placed
+                    // tab consumers, and retain the first tab's local prefix.
+                    let tab = if preferred_tab_allowed && character == '\t' {
+                        Some(self.tab_metrics(&style, tab_space))
+                    } else { None };
+                    if tabs == 1 && character == '\t' {
+                        preferred_tab = tab.map(|tab| (line, tab));
+                    }
+                    let head_tab = if break_spaces_ascii && ascii_head_open && ascii_fragment { tab } else { None };
                     if head_tab.is_some() { ascii_head_tab = head_tab; }
                     let attach_head_space = break_spaces_ascii && ascii_head_open
                         && ascii_fragment && character == ' ';
@@ -3335,14 +3345,14 @@ impl<'a> Engine<'a> {
                             // character still belongs to the preceding unbroken
                             // minimum-content fragment. Tab stops start anew
                             // when that fragment moves to its own line.
-                            let gap = if character == '\t' { head_tab.map_or_else(|| self.tab_advance(word, &style, tab_space), |tab| tab.advance(word)) } else { advance };
+                            let gap = if character == '\t' { tab.map_or_else(|| self.tab_advance(word, &style, tab_space), |tab| tab.advance(word)) } else { advance };
                             longest = longest.max(word.saturating_add(gap));
                         } else {
                             longest = longest.max(word);
                         }
                         word = 0;
                         let placed_gap = if character == '\t' {
-                            head_tab.map_or_else(|| self.tab_advance(line, &style, tab_space), |tab| tab.advance(line))
+                            tab.map_or_else(|| self.tab_advance(line, &style, tab_space), |tab| tab.advance(line))
                         } else {
                             metric_width.unwrap_or(advance)
                         };
@@ -3367,6 +3377,7 @@ impl<'a> Engine<'a> {
                 let ascii_boundaries = pre_wrap_ascii || break_spaces_ascii;
                 if ascii_boundaries && ascii_head_open && ascii_fragment { ascii_head = ascii_fragment_width; }
                 if !ascii_boundaries { ascii_head = 0; ascii_head_tab = None; }
+                if !preferred_tab_allowed || first_line.is_some() || tabs != 1 { preferred_tab = None; }
                 let ascii_tail = if ascii_boundaries && ascii_fragment { ascii_fragment_width } else { 0 };
                 // Preserved whitespace is already part of each fragment width;
                 // it never becomes a collapsed pending gap. Only first/last
@@ -3386,6 +3397,7 @@ impl<'a> Engine<'a> {
                     ascii_head: if ascii_word { line.clamp(0, MAX_WIDTH) } else { ascii_head.clamp(0, MAX_WIDTH) },
                     ascii_head_tab,
                     tabs,
+                    preferred_tab,
                     ascii_tail: if ascii_word { line.clamp(0, MAX_WIDTH) } else { ascii_tail.clamp(0, MAX_WIDTH) },
                 });
                 Intrinsic {
@@ -3499,6 +3511,7 @@ impl<'a> Engine<'a> {
                     let (mut ascii_head, mut ascii_tail) = (0i32, 0i32);
                     let mut ascii_head_tab = None;
                     let mut tabs = 0u8;
+                    let mut preferred_tab = None;
                     let mut tab_minimum = 0;
                     let mut ascii_head_open = true;
                     let mut first_line = None;
@@ -3596,6 +3609,7 @@ impl<'a> Engine<'a> {
                                 if margin[1] != 0 || margin[3] != 0 {
                                     fragment.ascii_head = 0;
                                     fragment.ascii_head_tab = None;
+                                    fragment.preferred_tab = None;
                                     fragment.ascii_tail = 0;
                                 }
                                 tabs = (tabs + fragment.tabs).min(2);
@@ -3633,14 +3647,14 @@ impl<'a> Engine<'a> {
                                     else if fragment.leading_space { fragment.leading_space_width }
                                     else { 0 }
                                 } else { 0 };
-                                // A single first-boundary tab can be translated to
-                                // this line's origin without modeling later stops.
-                                // Nested summaries have already used their own origin.
+                                // Translate a single tab's preferred contribution;
+                                // word minima retain their separate break summary.
                                 let outer = if fragment.tabs == 1 && !fragment.breaks {
-                                    if let Some(tab) = fragment.ascii_head_tab {
-                                        let origin = line.saturating_add(gap);
-                                        let local = fragment.ascii_head;
-                                        let combined = origin.saturating_add(local);
+                                    if let Some((local, tab)) = fragment.preferred_tab {
+                                        let combined = line.saturating_add(gap).saturating_add(local);
+                                        if tabs == 1 && first_line.is_none() {
+                                            preferred_tab = Some((combined, tab));
+                                        }
                                         outer.saturating_add(tab.advance(combined))
                                             .saturating_sub(tab.advance(local)).max(0)
                                     } else { outer }
@@ -3718,6 +3732,7 @@ impl<'a> Engine<'a> {
                             ascii_head: ascii_head.clamp(0, MAX_WIDTH),
                             ascii_head_tab,
                             tabs,
+                            preferred_tab: if tabs == 1 && first_line.is_none() { preferred_tab } else { None },
                             ascii_tail: ascii_tail.clamp(0, MAX_WIDTH),
                         });
                     }
@@ -3818,6 +3833,7 @@ impl<'a> Engine<'a> {
                 if !inline.ascii_word && (edges != 0 || value.preferred != undecorated_preferred) {
                     inline.ascii_head = 0;
                     inline.ascii_head_tab = None;
+                    inline.preferred_tab = None;
                     inline.ascii_tail = 0;
                 }
                 inline.first = inline.first.saturating_add(padding[3] + border[3]).min(MAX_WIDTH);

@@ -220,3 +220,5 @@ Mixed ASCII `break-spaces` text without tabs or form feeds retains boundary-word
 ASCII `break-spaces` minimum-content joins can carry a first tab through transparent inline markup using the native tab interval, combined word origin, and minimum-advance threshold. The joined minimum also floors the preferred estimate. Full preferred-width composition of mixed tab boxes, form feeds, decorated or resized mixed wrappers, punctuation and Unicode joins remain partial.
 
 Mixed ASCII break-spaces inline preferred widths translate a single first-boundary tab to the preceding line origin, reusing native tab metrics. Transparent nested summaries preserve this correction; multiple tabs, forced breaks, earlier whitespace and decorated/resized mixed wrappers retain partial preferred-width composition.
+
+ASCII pre-wrap and break-spaces preferred sizing also preserves a single tab after earlier whitespace or punctuation, carrying its local prefix independently of minimum-content word boundaries. Transparent nested prefixes reuse native tab metrics; multiple tabs, forced lines, formfeed, Unicode and decorated/resized mixed wrappers remain partial.
