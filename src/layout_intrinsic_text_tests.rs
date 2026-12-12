@@ -21,9 +21,10 @@ fn spec(fonts: &Book, zoom: f32) -> FontSpec {
     FontSpec::new(fonts, &["Geometry".into()], 400, false, 16.0 * zoom).unwrap()
 }
 
+// Fixed caption geometry uses an explicit line height; font advance and paint assertions stay unchanged.
 fn page(body: &str, rules: &str, width: i32, zoom: f32, fonts: &Book) -> (Document, Layout) {
     let document = crate::html::parse(&format!(
-        "<html><head><style>html,body{{margin:0;padding:0;font:16px Geometry;color:#202020}}\
+        "<html><head><style>html,body{{margin:0;padding:0;font:16px/24px Geometry;color:#202020}}\
          .caption{{position:absolute;left:20px;top:20px;margin:0}}{rules}</style></head><body>{body}</body></html>"
     ));
     let layout = build_viewport_with_fonts(

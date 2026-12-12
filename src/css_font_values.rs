@@ -53,7 +53,7 @@ fn reset(style: &mut Style, parent: Option<&Style>, name: &str,
     }
     if whole {
         style.font_size = parent.map_or(INITIAL_FONT_SIZE, |parent| parent.font_size);
-        style.line_height = parent.map_or(LineHeight::Factor(1.5), |parent| parent.line_height);
+        style.line_height = parent.map_or(LineHeight::Normal, |parent| parent.line_height);
         *known = available && (parent.is_none() || parent_known);
     }
     Ok(true)
@@ -119,9 +119,9 @@ pub(super) fn apply(style: &mut Style, parent: &Style, declaration: &Declaration
         "font" => font_shorthand(source, parent_weight).is_some_and(|(size, line, families, weight, italic)| {
             let parent_size = parent.map_or(INITIAL_FONT_SIZE, |parent| parent.font_size);
             let Some(size_value) = font_size_value(&size, parent_size, style.root_font_size) else { return false; };
-            let parent_line = parent.map_or(LineHeight::Factor(1.5), |parent| parent.line_height);
+            let parent_line = parent.map_or(LineHeight::Normal, |parent| parent.line_height);
             let leading = line.as_deref().and_then(|line| line_height::literal(line, parent_line))
-                .unwrap_or(LineHeight::Factor(1.5));
+                .unwrap_or(LineHeight::Normal);
             style.font_size = size_value;
             style.font_families = families;
             style.font_weight = weight;

@@ -28,6 +28,7 @@ fn pixels(style: &Style, expected: f32) {
 }
 fn used(style: &Style) -> f32 {
     match style.line_height {
+        LineHeight::Normal => panic!("normal remains a keyword until native font metrics are available"),
         LineHeight::Factor(n) => n * style.font_size,
         LineHeight::Length(length) => length
             .resolve(style.font_size, style.font_size, style.root_font_size)
@@ -65,19 +66,18 @@ fn line_height_variable_cascade_keywords_case_and_invalid_computed_values() {
         ("empty", 1.25),
         ("inherit", 1.25),
         ("unset", 1.25),
-        ("initial", 1.5),
-        ("normal", 1.5),
         ("literal", 3.0),
         ("malformed", 3.0),
     ] {
         factor(at(&doc, &computed, name), value);
     }
+    for name in ["initial","normal"] {assert!(matches!(at(&doc,&computed,name).line_height,LineHeight::Normal));}
     let (doc, computed) = styles(
         "#p{line-height:2}#a{line-height:3;line-height:unset}#b{line-height:3;line-height:initial}",
         "<div id=p><div id=a></div><div id=b></div></div>",
     );
     factor(at(&doc, &computed, "a"), 2.0);
-    factor(at(&doc, &computed, "b"), 1.5);
+    assert!(matches!(at(&doc, &computed, "b").line_height,LineHeight::Normal));
 }
 
 #[test]
@@ -197,11 +197,11 @@ fn line_height_variable_font_shorthand_and_sheet_rollback_share_one_order() {
         ("invalid-font", 2.0),
         ("revert", 1.25),
         ("sheet-revert", 1.25),
-        ("wide", 1.5),
         ("whole", 3.0),
     ] {
         factor(at(&doc, &computed, name), n);
     }
+    assert!(matches!(at(&doc,&computed,"wide").line_height,LineHeight::Normal));
     for name in ["a", "b"] {
         let style = at(&doc, &computed, name);
         assert!(style.bold && style.italic);
@@ -260,7 +260,7 @@ fn line_height_number_range_inherits_numbers_and_recomputes_used_height_from_chi
  let(d,s)=styles("#p{font-size:12px;line-height:24}#child{font-size:18px}#explicit{font-size:18px;line-height:inherit}#initial{line-height:initial}","<div id=p><span id=child></span><span id=explicit></span><span id=initial></span></div>");
  factor(at(&d,&s,"p"),24.0);assert_eq!(used(at(&d,&s,"p")),288.0);
  for name in["child","explicit"]{factor(at(&d,&s,name),24.0);assert_eq!(used(at(&d,&s,name)),432.0);}
- factor(at(&d,&s,"initial"),1.5);
+ assert!(matches!(at(&d,&s,"initial").line_height,LineHeight::Normal));
 }
 #[test]
 fn line_height_number_range_accepts_finite_representation_and_keeps_invalidity_distinct() {
@@ -272,4 +272,25 @@ fn line_height_number_range_accepts_finite_representation_and_keeps_invalidity_d
 fn line_height_number_range_native_declaration_names_and_authored_value_stay_exact() {
  assert_eq!(inline_declaration_names("line-height:24!important",&["line-height"],None).unwrap(),vec!["line-height".to_owned()]);
  let(mut work,mut copies)=(8*1024*1024,8*1024*1024);assert_eq!(inline_text_declarations("line-height:24 !important",&["line-height"],&mut CssBudget::new(&mut work,&mut copies)).unwrap(),vec![("line-height".into(),"24".into(),true)]);
+}
+
+
+#[test]
+fn line_height_normal_keyword_defaults_literals_and_variables_preserve_computed_identity() {
+ let(d,s)=styles("#number{line-height:1.5}#literal{line-height:normal}#variable{--h:NoRmAl;line-height:var(--h)}#initial{line-height:initial}","<div id=default></div><div id=number></div><div id=literal></div><div id=variable></div><div id=initial></div>");
+ for name in["default","literal","variable","initial"]{assert!(matches!(at(&d,&s,name).line_height,LineHeight::Normal),"{name}");}factor(at(&d,&s,"number"),1.5);
+}
+#[test]
+fn line_height_normal_keyword_inheritance_and_font_shorthand_reset_remain_distinct_from_numbers() {
+ let(d,s)=styles("#p{font-size:12px;line-height:normal}#child{font-size:24px}#inherit{line-height:inherit}#unset{line-height:unset}#shorthand{line-height:3;font:24px Geometry}#explicit{font:24px/normal Geometry}#factor{font:24px/1.5 Geometry}","<div id=p><span id=child></span><span id=inherit></span><span id=unset></span><span id=shorthand></span><span id=explicit></span><span id=factor></span></div>");
+ for name in["p","child","inherit","unset","shorthand","explicit"]{assert!(matches!(at(&d,&s,name).line_height,LineHeight::Normal),"{name}");}assert_eq!(at(&d,&s,"child").font_size,24.0);factor(at(&d,&s,"factor"),1.5);
+}
+#[test]
+fn line_height_normal_keyword_priority_invalid_variable_and_font_initial_share_native_cascade() {
+ let(d,s)=styles("#p{line-height:normal}#priority{line-height:normal!important;line-height:3}#invalid{line-height:3;--bad:bad;line-height:var(--bad)}#literal{line-height:normal;line-height:bad}#font{line-height:3;font:initial}","<div id=p><span id=priority style='line-height:4'></span><span id=invalid></span><span id=literal></span><span id=font></span></div>");
+ for name in["priority","invalid","literal","font"]{assert!(matches!(at(&d,&s,name).line_height,LineHeight::Normal),"{name}");}
+}
+#[test]
+fn line_height_normal_keyword_native_authored_declarations_keep_the_keyword() {
+ assert_eq!(inline_declaration_names("line-height:normal!important",&["line-height"],None).unwrap(),vec!["line-height".to_owned()]);let(mut work,mut copies)=(8*1024*1024,8*1024*1024);assert_eq!(inline_text_declarations("line-height:NoRmAl !important",&["line-height"],&mut CssBudget::new(&mut work,&mut copies)).unwrap(),vec![("line-height".into(),"NoRmAl".into(),true)]);
 }
