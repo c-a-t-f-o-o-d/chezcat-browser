@@ -1052,6 +1052,29 @@ read.then(function(result){
     }
 
     #[test]
+    fn readable_stream_tee_retires_nested_native_consumers_on_source_detachment() {
+        let source = format!("{CREATE}{}", r#"
+            var upstream = new w.ReadableStream();
+            var outer = ReadableStream.prototype.tee.call(upstream);
+            var left = outer[0].tee(), right = outer[1].tee();
+            var sink = new WritableStream(), calls = 0;
+            function delivered(){calls++;}
+            left[0].pipeTo(sink).then(delivered, delivered);
+            right[0].values().next().then(delivered, delivered);
+            left[1].getReader().read().then(delivered, delivered);
+            if(!outer[0].locked||!outer[1].locked||!left[0].locked||!right[0].locked||!sink.locked)
+                throw 'missing native consumers';
+        "#);
+        let (mut doc, mut forms, mut page, outcome) = start(&source, &crate::csp::PolicySet::default());
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        let removed = page.console_eval(&mut doc, &mut forms, "document.body.removeChild(f);");
+        assert_eq!(removed.errors, 0, "{}", page.report());
+        let checked = page.console_eval(&mut doc, &mut forms,
+            "if(outer[0].locked||outer[1].locked||left[0].locked||right[0].locked||sink.locked||calls)throw 'native consumer survived detachment';");
+        assert_eq!(checked.errors, 0, "{}", page.report());
+    }
+
+    #[test]
     fn fetch_response_relevant_realm_clone_binary_results_and_borrowed_promises_are_real() {
         let source=format!("{CREATE}{}",r#"
 var child=new w.Response('native'),copy=Response.prototype.clone.call(child),count=0;

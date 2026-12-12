@@ -22,6 +22,7 @@ pub(super) struct Tee {
     caller: Option<u32>,
     windows: [Option<u32>; 2],
     index: usize,
+    next_retiring: Option<usize>,
 }
 
 impl Tee {
@@ -108,7 +109,7 @@ impl Runtime {
                 branches: [first, second], cancel, closed: pending.then_some(closed),
                 read: None, cancel_source: None,
                 reasons: [None, None], reading: false, caller,
-                windows: [source_window, branch_window], index,
+                windows: [source_window, branch_window], index, next_retiring: None,
             }));
             runtime.attach_default_tee_branch(first, reader, 0);
             runtime.attach_default_tee_branch(second, reader, 1);
@@ -249,14 +250,36 @@ impl Runtime {
     }
 
     fn abandon_default_stream_tee(&mut self, reader: usize) {
-        let Some(tee) = self.detach_default_stream_tee(reader) else { return };
-        self.retire_abandoned_stream_promise(tee.cancel);
-        for branch in tee.branches {
-            self.retire_default_tee_branch(branch);
-        }
-        self.detach_private_stream_reader(reader);
-        if let Some(Handle::Reader { closed, .. }) = self.body_handle(reader) {
-            self.retire_abandoned_stream_promise(closed);
+        let mut pending = Some(reader);
+        while let Some(reader) = pending {
+            let Some(tee) = self.detach_default_stream_tee(reader) else { return };
+            pending = tee.next_retiring;
+            self.retire_abandoned_stream_promise(tee.cancel);
+            for branch in tee.branches {
+                if let Some(Handle::ScriptStream { reader: Some(consumer), .. }) = self.body_handle(branch) {
+                    // Each branch has a single reader and every tee creates new
+                    // branch identities. Use the dependent tees themselves as the
+                    // retirement stack without allocating or invoking script.
+                    if let Some(child) = self.default_tee_mut(consumer) {
+                        child.next_retiring = pending;
+                        pending = Some(consumer);
+                    } else if let Some(Handle::Reader { iteration: Some(owner), .. }) = self.body_handle(consumer) {
+                        if let Some(Handle::Iterator { ongoing, .. }) = self.body_handle(owner) {
+                            if let Some(outcome) = ongoing {
+                                self.retire_abandoned_stream_promise(outcome);
+                            }
+                            self.detach_retired_iteration_reader(consumer);
+                        } else {
+                            self.retire_stream_pipe(owner, true);
+                        }
+                    }
+                }
+                self.retire_default_tee_branch(branch);
+            }
+            self.detach_private_stream_reader(reader);
+            if let Some(Handle::Reader { closed, .. }) = self.body_handle(reader) {
+                self.retire_abandoned_stream_promise(closed);
+            }
         }
     }
 
@@ -269,7 +292,9 @@ impl Runtime {
     pub(in super::super) fn retire_inactive_default_stream_tees(&mut self, host: &dyn Host) -> Result<(), Fault> {
         self.work(self.promises.tees.len())?;
         for index in (0..self.promises.tees.len()).rev() {
-            self.validate_default_stream_tee(self.promises.tees[index], host);
+            if let Some(&reader) = self.promises.tees.get(index) {
+                self.validate_default_stream_tee(reader, host);
+            }
         }
         Ok(())
     }

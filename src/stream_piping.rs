@@ -460,7 +460,7 @@ impl Runtime {
         result
     }
 
-    fn retire_stream_pipe(&mut self, output: usize, abandon: bool) -> Option<Pipe> {
+    pub(super) fn retire_stream_pipe(&mut self, output: usize, abandon: bool) -> Option<Pipe> {
         let index = self.promises.pipes.iter().position(|pipe| pipe.output == output)?;
         Some(self.detach_stream_pipe(index, abandon))
     }
