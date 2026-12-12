@@ -3308,7 +3308,9 @@ impl<'a> Engine<'a> {
                     if character == '\t' {
                         if tabs == 1 { preferred_tab = tab.map(|tab| (line, tab)); }
                         else if let (Some((_, first)), Some(tab)) = (preferred_tab, tab) {
-                            preferred_tab_allowed &= first.preserves_phase(tab);
+                            if first.interval == 0 && tab.interval != 0 {
+                                preferred_tab = Some((line, tab));
+                            } else { preferred_tab_allowed &= first.preserves_phase(tab); }
                         }
                     }
                     let head_tab = if break_spaces_ascii && ascii_head_open && ascii_fragment { tab } else { None };
@@ -3627,7 +3629,11 @@ impl<'a> Engine<'a> {
                                 if fragment.tabs > 0 {
                                     if let Some((_, tab)) = fragment.preferred_tab {
                                         if let Some((_, first)) = preferred_tab {
-                                            preferred_tabs_compatible &= first.preserves_phase(tab);
+                                            // Leading zero tabs never establish a phase;
+                                            // use the first stop that moves the pen.
+                                            if first.interval == 0 && tab.interval != 0 {
+                                                preferred_tab = None;
+                                            } else { preferred_tabs_compatible &= first.preserves_phase(tab); }
                                         }
                                     } else { preferred_tabs_compatible = false; }
                                 }
