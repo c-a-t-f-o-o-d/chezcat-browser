@@ -89,10 +89,10 @@ button { padding: 9px 14px; border: 1px solid #6d9f9a; background: #e4f1ee; colo
 <h2>8. Capture the page and its actual activity</h2>
 <pre class="result">ChezCat.exe URL --activity-report activity.txt --save-source page.html --wait-ms 2500</pre>
 <p>--save-source writes the displayed document's original decoded source as UTF-8, before script DOM changes. It works alone or with a report/render, after the optional bounded wait. Failed navigation creates no source file; a diagnostic report can still be saved with a nonzero exit status. Use distinct output files. These headless runs ignore the personal profile unless a profile directory is explicit, and never read or write saved history.</p>
-<p class="small">The User-Agent is ChezCat/0.32. Private Google homepage replay advanced past element creation, HEAD lookup and named forms, then reached unsupported LINK behavior, two cross-origin gstatic script requests and an oversized same-origin XJS source. That one captured HTTP 200 asset was 128,525 encoded bytes and 369,762 decoded bytes, exceeding the 64 KiB per-script and 256 KiB combined-source limits. Loopback replay changed the origin/cookie context, used no images and returned 404 for uncaptured paths. The separate live Search attempt returned HTTP 429/CAPTCHA and was not retried or bypassed. Google Search is not verified end to end.</p>
+<p class="small">Live-site compatibility depends on the page's required browser features and network responses. This workshop does not establish end-to-end Google Search compatibility. See <a href="../docs/COMPATIBILITY.md">Compatibility</a> for source-bound observations and remaining limitations.</p>
 </section>
 
-<p class="small">F12 opens the inspector. Ctrl+I shows the script log and capability limits. The README and FEATURES file describe the remaining DOM, persistent-storage and network gaps. Final release evidence is in tools/release-checks-0.32.json.</p>
+<p class="small">F12 opens the inspector. Ctrl+I shows the script log and capability limits. See <a href="../docs/CAPABILITIES.md">Capabilities</a> for supported behavior and remaining gaps, and <a href="../docs/RELEASING.md#current-verified-release">Releases</a> for verified download information.</p>
 <p><a href="start.html">Back to Home</a></p>
 
 <script>
