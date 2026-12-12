@@ -392,3 +392,43 @@ fn forced_phase_tab_preferred_native_divisor_prefix_endpoint_and_link(){
  let(_,wide)=build(true);let expected=wide.runs.iter().map(|r|r.x+r.width()).max().unwrap();let(d,p)=build(false);assert_eq!(width(&d,&p),expected,"{mode}");assert_eq!(p.runs.iter().map(|r|r.x+r.width()).max().unwrap(),expected);let a=p.runs.iter().filter(|r|r.link.is_none()).last().unwrap();let b=p.runs.iter().find(|r|r.link.is_some()&&r.text!="\t").unwrap();assert_eq!(a.y+a.ascent(),b.y+b.ascent());assert_eq!(b.x,a.x+a.width());assert_eq!(p.link_at(b.x+1,b.y+1),Some("forced-phase-tab-destination"));
  }
 }
+
+#[test]
+fn tab_free_first_preferred_later_tabs_keep_earlier_phase(){
+ for mode in ["pre-wrap","break-spaces"] {for later in ["40px","26px","0"] {
+ let text=format!("ab<span>c\t d<i style='tab-size:{later}'>e f\ng\t h</i></span>");let(d,p)=page(&text,"display:flex;width:400px","tab-size:40px",mode);assert_eq!(width(&d,&p),140,"{mode}/{later}");assert_eq!(p.runs.iter().map(|r|r.x+r.width()).max().unwrap(),140);
+ }}
+}
+#[test]
+fn tab_free_first_preferred_nested_raw_explicit_and_empty_first_lines(){
+ for mode in ["pre-wrap","break-spaces"] {for(text,expected) in [("ab<span><em>c\t d<i>e f\ng\t h</i></em></span>",140),("ab<span>c\t d<i>e f<br>g\t h</i></span>",140),("ab<span>c\t d<i>\ng\t h</i></span>",104)] {
+ let(d,p)=page(text,"display:flex;width:400px","tab-size:40px",mode);assert_eq!(width(&d,&p),expected,"{mode}/{text}");assert_eq!(p.runs.iter().map(|r|r.x+r.width()).max().unwrap(),expected);
+ }}
+}
+#[test]
+fn tab_free_first_preferred_unknown_first_phase_stays_partial(){
+ for mode in ["pre-wrap","break-spaces"] {
+ let(d,p)=page("ab<span>c\t d<i style='tab-size:26px'>e\t f\ng\t h</i></span>","display:flex;width:400px","tab-size:40px",mode);assert_eq!(width(&d,&p),152,"{mode}");
+ }
+}
+#[test]
+fn tab_free_first_preferred_authored_constraints(){
+ for mode in ["pre-wrap","break-spaces"] {for(rule,expected) in [("",140),("max-width:120px",120),("width:180px",180)] {
+ let(d,p)=page("ab<span>c\t d<i>e f\ng\t h</i></span>","display:flex;width:400px",&format!("tab-size:40px;{rule}"),mode);assert_eq!(width(&d,&p),expected,"{mode}/{rule}");
+ }}
+}
+#[test]
+fn tab_free_first_preferred_native_mixed_fonts_endpoint_and_link(){
+ let mut fonts=Book::empty();fonts.add("Geometry".into(),400,false,std::sync::Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();
+ for mode in ["pre-wrap","break-spaces"] {
+ let build=|wide:bool|{let rules=if wide {"#box{width:1000px}"}else{"#row{display:flex;width:1000px}"};let d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;white-space:{mode}}}{rules}</style><body><div id=row><div id=box>Ao<span style='font-size:24px;tab-size:26px'>A\t o<a href='tab-free-first-destination' style='font-size:16px;tab-size:13px'>A o\nA\t o</a></span></div></div></body>"));let p=build_viewport_with_fonts(&d,1200,480,1.0,&HashMap::new(),&HashMap::new(),None,&fonts);(d,p)};
+ let(_,wide)=build(true);let expected=wide.runs.iter().map(|r|r.x+r.width()).max().unwrap();let(d,p)=build(false);assert_eq!(width(&d,&p),expected,"{mode}");assert_eq!(p.runs.iter().map(|r|r.x+r.width()).max().unwrap(),expected);let a=p.runs.iter().filter(|r|r.link.is_none()).last().unwrap();let b=p.runs.iter().find(|r|r.link.is_some()&&r.text!="\t").unwrap();assert_eq!(a.y+a.ascent(),b.y+b.ascent());assert_eq!(b.x,a.x+a.width());assert_eq!(p.link_at(b.x+1,b.y+1),Some("tab-free-first-destination"));
+ }
+}
+
+#[test]
+fn tab_free_first_preferred_preserves_collapsed_pre_line_fragment(){
+ for mode in ["pre-wrap","break-spaces"] {for inner in ["pre-line","preserve-breaks nowrap"] {
+ let text=format!("ab<span>c\t d<i style='white-space:{inner}'>e f\ng</i></span>");let(d,p)=page(&text,"display:flex;width:400px","tab-size:40px",mode);assert_eq!(width(&d,&p),140,"{mode}/{inner}");assert_eq!(p.runs.iter().map(|r|r.x+r.width()).max().unwrap(),140);
+ }}
+}
