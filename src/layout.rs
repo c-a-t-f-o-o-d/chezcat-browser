@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use crate::css::{
     self, Align, Display, FlexAlign, FlexDirection, FlexPack, Length, LineHeight, ListStyle,
-    Position, Style, WhiteSpace,
+    Position, Style, TabSize, WhiteSpace,
 };
 use crate::fonts::Book;
 use crate::forms::{self, Kind};
@@ -260,6 +260,7 @@ impl TextRun {
             .map_or((GLYPH_HEIGHT + 2) * self.scale, Shape::height)
     }
     pub fn character_x(&self, index: usize) -> i32 {
+        if self.text == "\t" { return if index == 0 { 0 } else { self.pixel_width }; }
         self.shaped
             .as_ref()
             .map_or(index as i32 * GLYPH_ADVANCE * self.scale, |shape| {
@@ -267,6 +268,7 @@ impl TextRun {
             })
     }
     pub fn character_at(&self, x: i32) -> usize {
+        if self.text == "\t" { return usize::from(x.saturating_mul(2) >= self.pixel_width); }
         self.shaped.as_ref().map_or_else(
             || {
                 let advance = GLYPH_ADVANCE * self.scale;
@@ -2205,6 +2207,22 @@ impl<'a> Engine<'a> {
         self.text_width(" ", style).max(1)
     }
 
+    fn tab_interval(&self, style: &Style) -> i32 {
+        match style.tab_size {
+            TabSize::Spaces(count) => (count * self.space_width(style) as f32).round().clamp(0.0, MAX_HEIGHT as f32) as i32,
+            TabSize::Length(length) => self.length(length, 0, style).unwrap_or(0).max(0),
+        }
+    }
+
+    fn tab_advance(&self, offset: i32, style: &Style) -> i32 {
+        let interval = self.tab_interval(style);
+        if interval == 0 { return 0; }
+        let gap = interval - offset.max(0) % interval;
+        if gap.saturating_mul(2) < self.text_width("0", style) {
+            gap.saturating_add(interval)
+        } else { gap }
+    }
+
     fn length(&self, length: Length, reference: i32, style: &Style) -> Option<i32> {
         length
             .resolve(
@@ -3176,7 +3194,7 @@ impl<'a> Engine<'a> {
                         longest = longest.max(word);
                         word = 0;
                         line = line.saturating_add(if character == '\t' {
-                            4 * advance
+                            self.tab_advance(line, &style)
                         } else {
                             advance
                         });
@@ -4624,7 +4642,6 @@ impl<'a> Engine<'a> {
         let mut chunk = String::new();
         let mut chunk_width = 0i32;
         let mut pen = crate::text::Pen::default();
-        let mut column = ((self.flow.x - self.flow.left).max(0) / advance) as usize;
         let wrap = style.white_space == WhiteSpace::PreWrap;
         let flush = |engine: &mut Self, chunk: &mut String| {
             if !chunk.is_empty() {
@@ -4645,32 +4662,48 @@ impl<'a> Engine<'a> {
                 pen = crate::text::Pen::default();
                 self.finish_line(true, self.line_height(style));
                 self.separate("\n");
-                column = 0;
                 continue;
             }
-            let count = if character == '\t' { 4 - column % 4 } else { 1 };
-            for _ in 0..count {
-                let shown = if character == '\t' { ' ' } else { character };
-                let mut next_width = font.as_ref().map_or(chunk_width + advance, |font| {
-                    font.advance_pen(&mut pen, shown)
-                });
-                if wrap && self.flow.x.saturating_add(next_width) > self.flow.right {
-                    flush(self, &mut chunk);
-                    pen = crate::text::Pen::default();
-                    next_width = font
-                        .as_ref()
-                        .map_or(advance, |font| font.advance_pen(&mut pen, shown));
-                    self.finish_line(false, 0);
-                }
-                chunk.push(shown);
-                chunk_width = next_width;
-                column += 1;
-                // Bound a run and prevent quadratic recounting on long preserved lines.
-                if chunk.len() >= 4_096 {
-                    flush(self, &mut chunk);
-                    chunk_width = 0;
-                    pen = crate::text::Pen::default();
-                }
+            if character == '\t' {
+                flush(self, &mut chunk);
+                chunk_width = 0;
+                pen = crate::text::Pen::default();
+                let gap = self.tab_advance(self.flow.x - self.flow.left, style);
+                // A tab is a single positioning operation, including fractional
+                // and zero intervals; never expand a large interval into spaces.
+                // A blank atom preserves tab-only line height without painting ink.
+                let run_index = self.layout.runs.len();
+                let atom_index = self.atoms.len();
+                self.place_text(String::new(), style, link);
+                // The preceding chunk may exhaust a real admission limit.
+                // Never modify a prior atom when this blank run was refused.
+                if self.layout.runs.len() != run_index + 1 || self.atoms.len() != atom_index + 1 { break; }
+                let run = &mut self.layout.runs[run_index];
+                run.pixel_width = gap;
+                // The empty shape (when a font exists) paints no glyph; the
+                // logical character remains selectable and survives separator
+                // normalization and atomic-inline boundary restoration.
+                run.text.push('\t');
+                self.atoms[atom_index].width = gap;
+                self.flow.x = self.flow.x.saturating_add(gap).min(MAX_HEIGHT);
+                continue;
+            }
+            let mut next_width = font.as_ref().map_or(chunk_width + advance, |font| {
+                font.advance_pen(&mut pen, character)
+            });
+            if wrap && self.flow.x.saturating_add(next_width) > self.flow.right {
+                flush(self, &mut chunk);
+                pen = crate::text::Pen::default();
+                next_width = font.as_ref().map_or(advance, |font| font.advance_pen(&mut pen, character));
+                self.finish_line(false, 0);
+            }
+            chunk.push(character);
+            chunk_width = next_width;
+            // Bound a run and prevent quadratic recounting on long preserved lines.
+            if chunk.len() >= 4_096 {
+                flush(self, &mut chunk);
+                chunk_width = 0;
+                pen = crate::text::Pen::default();
             }
         }
         flush(self, &mut chunk);
@@ -6874,7 +6907,7 @@ mod tests {
         }
         assert_eq!(
             text,
-            "Supercalifragilistic mixed style.\nnext\nline\nA  B\nC   D"
+            "Supercalifragilistic mixed style.\nnext\nline\nA  B\nC\tD"
         );
         assert!(page
             .runs
@@ -6924,3 +6957,7 @@ mod order_tests;
 #[cfg(test)]
 #[path = "layout_button_background_tests.rs"]
 mod button_background_tests;
+
+#[cfg(test)]
+#[path="layout_tab_size_tests.rs"]
+mod tab_size_tests;

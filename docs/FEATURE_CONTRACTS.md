@@ -144,3 +144,5 @@ segment breaks force lines, and ordinary words retain normal wrapping. CRLF in
 DOM text produces one break without rewriting the stored text. Intrinsic text
 widths use the longest collapsed line. This horizontal text behavior does not
 establish complete CSS Text support or vertical-writing conformance.
+
+Horizontal preserved text supports inherited `tab-size` numbers and represented px, em, rem, pt and pc lengths. The default interval is eight spaces. Tab stops follow the inline position from the line start; zero intervals remove preserved tabs. Font-relative lengths compute before inheritance. Percentage and unrepresented length grammar remain unsupported. Intrinsic tab-stop sizing is currently scoped to each preserved text fragment.

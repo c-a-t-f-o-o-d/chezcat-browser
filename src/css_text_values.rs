@@ -3,7 +3,7 @@ use super::*;
 use custom_properties::{Budget, Variables};
 
 pub(super) fn property(name: &str) -> bool {
-    matches!(name, "text-align" | "white-space")
+    matches!(name, "text-align" | "white-space" | "tab-size")
 }
 
 fn alignment(value: &str) -> Option<Align> {
@@ -26,12 +26,24 @@ fn whitespace(value: &str) -> Option<WhiteSpace> {
     }
 }
 
+fn tab_size(value: &str) -> Option<TabSize> {
+    if value.bytes().any(|byte| byte.is_ascii_whitespace()) { return None; }
+    let end = translate::number_end(value)?;
+    let number = value[..end].parse::<f32>().ok()?;
+    if !number.is_finite() || number < 0.0 { return None; }
+    if end == value.len() { return Some(TabSize::Spaces(number)); }
+    if !matches!(&value[end..], "px" | "em" | "rem" | "pt" | "pc") { return None; }
+    let length = parse_length(value, false, false)?;
+    (!length.has_percentage()).then_some(TabSize::Length(length))
+}
+
 pub(super) fn valid(name: &str, source: &str) -> bool {
     let value = source.trim().to_ascii_lowercase();
     if matches!(value.as_str(), "inherit" | "initial" | "unset") { return true; }
     match name {
         "text-align" => alignment(&value).is_some(),
         "white-space" => whitespace(&value).is_some(),
+        "tab-size" => tab_size(&value).is_some(),
         _ => false,
     }
 }
@@ -43,6 +55,7 @@ fn reset(style: &mut Style, parent: Option<&Style>, name: &str) {
             style.legacy_align = parent.and_then(|parent| parent.legacy_align);
         }
         "white-space" => style.white_space = parent.map_or(WhiteSpace::Normal, |parent| parent.white_space),
+        "tab-size" => style.tab_size = parent.map_or(TabSize::Spaces(8.0), |parent| parent.tab_size),
         _ => {}
     }
 }
@@ -58,6 +71,7 @@ pub(super) fn literal(style: &mut Style, parent: Option<&Style>, name: &str, val
             style.legacy_align = None;
             true
         }),
+        "tab-size" => tab_size(value).is_some_and(|size| { style.tab_size = size; true }),
         "white-space" => whitespace(value).is_some_and(|space| {
             style.white_space = space;
             true
