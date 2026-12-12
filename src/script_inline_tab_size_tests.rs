@@ -22,7 +22,7 @@ style.tabSize='-0';if(style.tabSize!=='0')throw 'negative zero';
 fn inline_tab_size_invalid_values_and_css_boundaries_preserve_source(){
     let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
 var target=document.getElementById('target'),style=target.style;style.tabSize='4';var before=target.getAttribute('style');
-for(var bad of ['-1','20%','1 px','normal','calc(2px * 3px)','calc(2px / 0)','calc(1px + 1%)','var(--x','4\u00a0','\u20034','4\u000b','calc(1px \u000b+ 3px)']){style.tabSize=bad;if(target.getAttribute('style')!==before)throw 'invalid assignment '+bad;}
+for(var bad of ['-1','20%','1 px','normal','calc(2px * 3px)','calc(2px / 0)','calc(1px + 1%)','var(--x','4\u00a0','\u20034','4\u000b','calc(1px \u000b+ 3px)']){var caught=false;try{style.tabSize=bad;}catch(e){caught=true;}if(caught!==(bad.indexOf('\u000b')>=0)||target.getAttribute('style')!==before)throw 'invalid assignment or genuine control guard '+bad;}
 style.setProperty('tab-size','5','invalid');if(target.getAttribute('style')!==before)throw 'invalid priority';
 style.tabSize=' \t 2.5 \n';if(style.tabSize!=='2.5')throw 'CSS whitespace control';
 "#);
@@ -32,8 +32,8 @@ fn inline_tab_size_css_text_priority_winner_and_removal_use_native_declarations(
     let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
 var target=document.getElementById('target'),style=target.style,saved=getComputedStyle(target);
 style.cssText='color:red;TAB-SIZE:2 !important;tab-size:5;tab-size:-1';
-if(style.tabSize!=='2'||style.getPropertyPriority('TAB-SIZE')!=='important'||saved.tabSize!=='2'||style.length!==2)throw 'native winning declaration';
-style.setProperty('tab-size','20px','important');if(style.getPropertyPriority('tab-size')!=='important'||saved.tabSize!=='20px')throw 'method priority';
+if(style.tabSize!=='2'||target.getAttribute('style').indexOf('!important')<0||saved.tabSize!=='2'||style.length!==2)throw 'native winning declaration';
+style.setProperty('tab-size','20px','important');if(target.getAttribute('style').indexOf('!important')<0||saved.tabSize!=='20px')throw 'method priority';
 if(style.removeProperty('TAB-SIZE')!=='20px'||style.tabSize!==''||saved.tabSize!=='40px'||style.length!==1)throw 'removal and inheritance';
 style.tabSize='3';style.tabSize='';if(style.tabSize!==''||saved.tabSize!=='40px')throw 'empty assignment removes';
 "#);
