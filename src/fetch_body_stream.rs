@@ -54,6 +54,7 @@ enum Handle {
         reader: Option<usize>,
         ongoing: Option<usize>,
         prevent_cancel: bool,
+        retired: bool,
     },
     Reader {
         stream: Option<usize>,

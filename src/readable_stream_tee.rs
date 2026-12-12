@@ -265,10 +265,7 @@ impl Runtime {
                         pending = Some(consumer);
                     } else if let Some(Handle::Reader { iteration: Some(owner), .. }) = self.body_handle(consumer) {
                         if let Some(Handle::Iterator { ongoing, .. }) = self.body_handle(owner) {
-                            if let Some(outcome) = ongoing {
-                                self.retire_abandoned_stream_promise(outcome);
-                            }
-                            self.detach_retired_iteration_reader(consumer);
+                            self.abandon_tee_stream_iterator(consumer, owner, ongoing);
                         } else {
                             self.retire_stream_pipe(owner, true);
                         }

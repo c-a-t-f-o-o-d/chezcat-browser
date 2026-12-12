@@ -83,7 +83,7 @@ impl Runtime {
         let prototype = self.fetch_body_stream_roots.async_iterator;
         self.prepare_fetch_values(|runtime| {
             let iterator = runtime.new_body_handle(Handle::Iterator {
-                reader: None, ongoing: None, prevent_cancel,
+                reader: None, ongoing: None, prevent_cancel, retired: false,
             }, prototype)?;
             let realm = runtime.objects[stream].realm;
             let reader = runtime.with_intrinsic_realm(realm, |runtime| {
@@ -98,7 +98,7 @@ impl Runtime {
             let closed = *closed;
             runtime.mark_stream_closed_handled(closed);
             runtime.objects[iterator].fetch_body_stream.as_mut().unwrap().0 =
-                Handle::Iterator { reader: Some(reader), ongoing: None, prevent_cancel };
+                Handle::Iterator { reader: Some(reader), ongoing: None, prevent_cancel, retired: false };
             Ok(Value::Object(iterator))
         })
     }
@@ -184,6 +184,10 @@ impl Runtime {
                         Op::CancelReader, std::slice::from_ref(reason), Value::Object(reader), host,
                     )?)
                 };
+                if self.stream_iterator_is_retired(iterator) {
+                    self.retire_abandoned_stream_promise(output);
+                    return Ok(());
+                }
                 self.release_stream_iterator_reader(iterator, reader, host)?;
                 if let Some(Value::Object(promise)) = result {
                     return self.forward_stream_cancellation(promise, output);
@@ -195,6 +199,10 @@ impl Runtime {
                 runtime.fetch_body_stream_builtin(Op::ReadInternal, &[], Value::Object(reader), host)
             })?;
             let Value::Object(read) = read else { unreachable!() };
+            if self.stream_iterator_is_retired(iterator) {
+                self.retire_abandoned_stream_promise(output);
+                return Ok(());
+            }
             self.observe_stream_iteration(read, output, IterationReaction::Read { iterator, caller })
         })();
         self.native_access_caller = previous;
@@ -225,6 +233,20 @@ impl Runtime {
         }
     }
 
+    pub(super) fn abandon_tee_stream_iterator(&mut self, reader: usize, iterator: usize, ongoing: Option<usize>) {
+        if let Some(outcome) = ongoing {
+            self.retire_abandoned_stream_promise(outcome);
+        }
+        self.detach_retired_iteration_reader(reader);
+        let Handle::Iterator { retired, .. } = &mut self.objects[iterator].fetch_body_stream.as_mut().unwrap().0
+        else { unreachable!() };
+        *retired = true;
+    }
+
+    fn stream_iterator_is_retired(&self, iterator: usize) -> bool {
+        matches!(self.body_handle(iterator), Some(Handle::Iterator { retired: true, .. }))
+    }
+
     pub(super) fn detach_private_stream_reader(&mut self, reader: usize) {
         let Some(Handle::Reader { stream: Some(stream), closed, byob, iteration }) =
             self.body_handle(reader)
@@ -252,12 +274,12 @@ impl Runtime {
         }
         self.objects[reader].fetch_body_stream.as_mut().unwrap().0 =
             Handle::Reader { stream: None, closed, byob, iteration: None };
-        if let Some((iterator, Handle::Iterator { reader: Some(locked), prevent_cancel, .. })) =
+        if let Some((iterator, Handle::Iterator { reader: Some(locked), prevent_cancel, retired, .. })) =
             iteration.and_then(|iterator| self.body_handle(iterator).map(|handle| (iterator, handle)))
         {
             if locked == reader {
                 self.objects[iterator].fetch_body_stream.as_mut().unwrap().0 =
-                    Handle::Iterator { reader: None, ongoing: None, prevent_cancel };
+                    Handle::Iterator { reader: None, ongoing: None, prevent_cancel, retired };
             }
         }
     }
@@ -295,6 +317,10 @@ impl Runtime {
                 unreachable!("Native stream jobs are dispatched separately.")
             }
             IterationReaction::Start { iterator, caller, returning } => {
+                if self.stream_iterator_is_retired(iterator) {
+                    self.retire_abandoned_stream_promise(output);
+                    return Ok(());
+                }
                 return self.start_stream_iteration(iterator, caller, returning.as_ref(), output, host);
             }
             IterationReaction::Forward => {
@@ -310,6 +336,10 @@ impl Runtime {
                 self.new_body_read_result(result, true)?
             }
             IterationReaction::Read { iterator, caller } => {
+                if self.stream_iterator_is_retired(iterator) {
+                    self.retire_abandoned_stream_promise(output);
+                    return Ok(());
+                }
                 let Some(Handle::Iterator { reader: Some(reader), .. }) = self.body_handle(iterator)
                 else { return Err(Fault::new("Missing active readable stream reader.")) };
                 let done = rejection.is_some() || self.read_property(&value, "done", host)?.truthy();

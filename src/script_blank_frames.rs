@@ -1075,6 +1075,29 @@ read.then(function(result){
     }
 
     #[test]
+    fn readable_stream_tee_retires_already_queued_iterator_reads_without_stopping_other_microtasks() {
+        let source = format!("{CREATE}{}", r#"
+            var controller, stale = 0, unrelated = 0;
+            var upstream = new w.ReadableStream({start(c){controller = c; c.enqueue('buffered');}});
+            var branch = ReadableStream.prototype.tee.call(upstream)[0];
+            var iterator = branch.values();
+            function delivered(){stale++;}
+        "#);
+        let (mut doc, mut forms, mut page, outcome) = start(&source, &crate::csp::PolicySet::default());
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        let detached = page.console_eval(&mut doc, &mut forms, r#"
+            iterator.next().then(delivered, delivered);
+            iterator.next().then(delivered, delivered);
+            queueMicrotask(function(){unrelated++;});
+            document.body.removeChild(f);
+        "#);
+        assert_eq!(detached.errors, 0, "{}", page.report());
+        let checked = page.console_eval(&mut doc, &mut forms,
+            "if(branch.locked||stale||unrelated!==1)throw 'queued iterator work survived tee retirement';");
+        assert_eq!(checked.errors, 0, "{}", page.report());
+    }
+
+    #[test]
     fn fetch_response_relevant_realm_clone_binary_results_and_borrowed_promises_are_real() {
         let source=format!("{CREATE}{}",r#"
 var child=new w.Response('native'),copy=Response.prototype.clone.call(child),count=0;
