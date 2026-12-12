@@ -76,3 +76,13 @@ fn tab_size_length_math_intrinsic_and_inherited_intervals_match_placement() {
  for source in ["calc(1em + 3px)","calc(5vw - 1px)"] {let(d,p)=page("<span id=box style='display:inline-block'>a\tb</span>",&format!("tab-size:{source}"));let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("box")).unwrap();assert_eq!(p.border_rects[n].unwrap().width,19+run(&p,"b").width(),"{source}");}
  let(_,p)=page("a<span style='font-size:10px'>\tb</span>","font-size:20px;tab-size:calc(1em + 3px)");assert_eq!(run(&p,"b").x-run(&p,"a").x,23);
 }
+
+#[test]
+fn tab_size_number_math_uses_space_counts_for_placement_and_plaintext() {
+ for(source,literal)in[("calc(2 + 2)","4"),("calc(5 / 2)","2.5"),("calc(-2)","0")] {let(_,p)=page("a\tb\tcc",&format!("tab-size:{source}"));let(_,control)=page("a\tb\tcc",&format!("tab-size:{literal}"));for text in ["a","b","cc"]{assert_eq!((run(&p,text).x,run(&p,text).y),(run(&control,text).x,run(&control,text).y),"{source}/{text}");}let text:String=p.runs.iter().map(|r|format!("{}{}",r.separator_before,r.text)).collect();assert_eq!(text,"a\tb\tcc");}
+}
+#[test]
+fn tab_size_number_math_intrinsic_and_inherited_counts_keep_font_context() {
+ let(d,p)=page("<span id=box style='display:inline-block'>a\tb</span>","tab-size:calc(2 + 2)");let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("box")).unwrap();let a=run(&p,"a");assert_eq!(run(&p,"b").x-a.x,4*a.width());assert_eq!(p.border_rects[n].unwrap().width,4*a.width()+run(&p,"b").width());
+ let body="a<span style='font-size:10px'>\tb</span>";let(_,p)=page(body,"font-size:20px;tab-size:calc(2 + 2)");let(_,control)=page(body,"font-size:20px;tab-size:4");assert_eq!(run(&p,"b").x,run(&control,"b").x);
+}

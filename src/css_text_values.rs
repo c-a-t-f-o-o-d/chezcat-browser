@@ -28,13 +28,12 @@ fn whitespace(value: &str) -> Option<WhiteSpace> {
 }
 
 fn tab_size(value: &str) -> Option<TabSize> {
-    if !value.starts_with("calc(") {
-        if value.bytes().any(|byte| byte.is_ascii_whitespace()) { return None; }
-        let end = translate::number_end(value)?;
-        let number = value[..end].parse::<f32>().ok()?;
-        if !number.is_finite() || number < 0.0 { return None; }
-        if end == value.len() { return Some(TabSize::Spaces(number)); }
-    }
+    if value.starts_with("calc(") { return sizing_math::tab_size(value); }
+    if value.bytes().any(|byte| byte.is_ascii_whitespace()) { return None; }
+    let end = translate::number_end(value)?;
+    let number = value[..end].parse::<f32>().ok()?;
+    if !number.is_finite() || number < 0.0 { return None; }
+    if end == value.len() { return Some(TabSize::Spaces(number)); }
     let length = box_spacing::length(value, false)?;
     (!length.has_percentage()).then_some(TabSize::Length(length))
 }

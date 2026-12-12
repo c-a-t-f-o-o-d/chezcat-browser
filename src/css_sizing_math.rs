@@ -251,16 +251,33 @@ pub(super) fn resolve_viewport(value: Length, environment: Option<MediaEnvironme
     }
 }
 
-pub(super) fn length(source: &str, negative: bool) -> Option<Length> {
+fn calculation(source: &str) -> Option<Value> {
     let source = source.trim_ascii();
-    if source.len() > MAX_GROUPED_BOX_BYTES || !source.is_ascii() {
-        return None;
-    }
+    if source.len() > MAX_GROUPED_BOX_BYTES || !source.is_ascii() { return None; }
     let source = source.to_ascii_lowercase();
     let body = source.strip_prefix("calc(")?.strip_suffix(')')?;
-    let Value::Length(c, percentage) = expression(body)? else {
-        return None;
-    };
+    expression(body)
+}
+
+pub(super) fn length(source: &str, negative: bool) -> Option<Length> {
+    let Value::Length(c, percentage) = calculation(source)? else { return None; };
+    length_value(c, percentage, negative)
+}
+
+// A tab interval preserves the evaluator's number/length type. Parse once;
+// callers retain the same declared arithmetic work and storage charge.
+pub(super) fn tab_size(source: &str) -> Option<TabSize> {
+    match calculation(source)? {
+        Value::Number(value) => (value.is_finite() && value.abs() <= f32::MAX as f64)
+            .then(|| TabSize::Spaces(value.max(0.0) as f32)),
+        Value::Length(c, percentage) => {
+            let length = length_value(c, percentage, false)?;
+            (!length.has_percentage()).then_some(TabSize::Length(length))
+        }
+    }
+}
+
+fn length_value(c: [f64; 6], percentage: bool, negative: bool) -> Option<Length> {
     if !c
         .iter()
         .all(|v| v.is_finite() && v.abs() <= f32::MAX as f64)
