@@ -77,7 +77,7 @@ parent.appendChild(target);if(saved.whiteSpaceCollapse!=='collapse'||saved.textW
 #[test]
 fn inline_whitespace_components_resource_refusals_preserve_dom_and_recover(){
     let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var target=document.getElementById('target');target.style.whiteSpaceCollapse='preserve';target.style.textWrapMode='nowrap';");
-    let n=d.nodes.iter().position(|node|matches!(&node.kind,NodeKind::Element{attrs,..} if attrs.iter().any(|(key,value)|key=="id"&&value=="target"))).unwrap();
+    let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("target")).unwrap();
     let before=d.attr(n,"style").unwrap().to_owned();
     for copies in [false,true]{
         p.begin_job();let commits=p.state.dom_commits;if copies{p.state.copy_work=0}else{p.state.host_work=0};
