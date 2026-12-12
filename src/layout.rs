@@ -713,6 +713,7 @@ struct Flow {
     descent: i32,
     atoms: Vec<usize>,
     space_pending: bool,
+    preserved_break_after: bool,
     align: Align,
     white_space: WhiteSpace,
 }
@@ -729,6 +730,7 @@ impl Flow {
             descent: 0,
             atoms: Vec::new(),
             space_pending: false,
+            preserved_break_after: false,
             align,
             white_space,
         }
@@ -4646,12 +4648,82 @@ impl<'a> Engine<'a> {
     }
 
     fn pre_text(&mut self, text: &str, style: &Style, link: Option<usize>) {
+        if !matches!(style.white_space, WhiteSpace::PreWrap | WhiteSpace::BreakSpaces) {
+            self.flow.preserved_break_after = false;
+            self.unwrapped_pre_text(text, style, link);
+            return;
+        }
+        // Keep ordinary words intact. A run/storage boundary is not itself a
+        // soft wrap opportunity, including across adjacent inline text nodes.
+        let mut offset = 0;
+        while offset < text.len() && !self.finished() {
+            let tail = &text[offset..];
+            let first = tail.chars().next().unwrap();
+            if first == '\n' || first == '\r' {
+                let bytes = if tail.starts_with("\r\n") { 2 } else { 1 };
+                self.unwrapped_pre_text(&tail[..bytes], style, link);
+                offset += bytes;
+                continue;
+            }
+            if first == '\t' {
+                let gap = self.tab_advance(self.flow.x - self.flow.left, style);
+                if style.white_space == WhiteSpace::BreakSpaces
+                    && self.flow.preserved_break_after && !self.flow.atoms.is_empty()
+                    && self.flow.x.saturating_add(gap) > self.flow.right
+                {
+                    self.finish_line(false, 0);
+                }
+                self.unwrapped_pre_text("\t", style, link);
+                self.flow.preserved_break_after = true;
+                offset += 1;
+                continue;
+            }
+            if first == ' ' {
+                let spaces = tail.bytes().take_while(|&b| b == b' ').count();
+                if style.white_space == WhiteSpace::PreWrap {
+                    // A preserved pre-wrap sequence stays together, even when
+                    // it extends past the available line width.
+                    self.unwrapped_pre_text(&tail[..spaces], style, link);
+                } else {
+                    let mut remaining = spaces;
+                    let advance = self.space_width(style).max(1);
+                    while remaining > 0 && !self.finished() {
+                        if self.flow.preserved_break_after && !self.flow.atoms.is_empty()
+                            && self.flow.x.saturating_add(advance) > self.flow.right
+                        {
+                            self.finish_line(false, 0);
+                        }
+                        let count = ((self.flow.right - self.flow.x) / advance).max(1) as usize;
+                        let count = count.min(remaining).min(4_096);
+                        self.unwrapped_pre_text(&tail[..count], style, link);
+                        remaining -= count;
+                        self.flow.preserved_break_after = true;
+                    }
+                }
+                self.flow.preserved_break_after = true;
+                offset += spaces;
+                continue;
+            }
+            let bytes = tail.find([' ', '\t', '\r', '\n']).unwrap_or(tail.len());
+            let word = &tail[..bytes];
+            if self.flow.preserved_break_after && !self.flow.atoms.is_empty()
+                && self.flow.x.saturating_add(self.text_width(word, style)) > self.flow.right
+            {
+                self.finish_line(false, 0);
+            }
+            self.unwrapped_pre_text(word, style, link);
+            self.flow.preserved_break_after = false;
+            offset += bytes;
+        }
+        self.flow.space_pending = false;
+    }
+
+    fn unwrapped_pre_text(&mut self, text: &str, style: &Style, link: Option<usize>) {
         let advance = self.space_width(style);
         let font = self.font_spec(style);
         let mut chunk = String::new();
         let mut chunk_width = 0i32;
         let mut pen = crate::text::Pen::default();
-        let wrap = matches!(style.white_space, WhiteSpace::PreWrap | WhiteSpace::BreakSpaces);
         let flush = |engine: &mut Self, chunk: &mut String| {
             if !chunk.is_empty() {
                 engine.place_text(std::mem::take(chunk), style, link);
@@ -4697,15 +4769,9 @@ impl<'a> Engine<'a> {
                 self.flow.x = self.flow.x.saturating_add(gap).min(MAX_HEIGHT);
                 continue;
             }
-            let mut next_width = font.as_ref().map_or(chunk_width + advance, |font| {
+            let next_width = font.as_ref().map_or(chunk_width + advance, |font| {
                 font.advance_pen(&mut pen, character)
             });
-            if wrap && self.flow.x.saturating_add(next_width) > self.flow.right {
-                flush(self, &mut chunk);
-                pen = crate::text::Pen::default();
-                next_width = font.as_ref().map_or(advance, |font| font.advance_pen(&mut pen, character));
-                self.finish_line(false, 0);
-            }
             chunk.push(character);
             chunk_width = next_width;
             // Bound a run and prevent quadratic recounting on long preserved lines.
@@ -5354,6 +5420,7 @@ impl<'a> Engine<'a> {
         self.flow.ascent = 0;
         self.flow.descent = 0;
         self.flow.space_pending = false;
+        self.flow.preserved_break_after = false;
     }
 
     fn rect_for(&mut self,node:usize,x:i32,y:i32,width:i32,height:i32,color:u32)->Option<usize>{
@@ -6974,3 +7041,7 @@ mod tab_size_tests;
 #[cfg(test)]
 #[path="layout_break_spaces_tests.rs"]
 mod break_spaces_tests;
+
+#[cfg(test)]
+#[path="layout_preserved_wrap_tests.rs"]
+mod preserved_wrap_tests;
