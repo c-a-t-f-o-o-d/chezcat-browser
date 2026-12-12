@@ -148,6 +148,8 @@ struct IntrinsicInline {
     ascii_word: bool,
     ascii_head: i32,
     ascii_head_tab: Option<TabStop>,
+    // Zero, one, or multiple tabs: a summary classification, not admission.
+    tabs: u8,
     ascii_tail: i32,
 }
 
@@ -3276,6 +3278,7 @@ impl<'a> Engine<'a> {
                 let mut break_spaces_ascii = ascii && style.white_space == WhiteSpace::BreakSpaces;
                 let (mut ascii_head, mut ascii_fragment_width) = (0i32, 0i32);
                 let mut ascii_head_tab = None;
+                let mut tabs = 0u8;
                 let (mut ascii_head_open, mut ascii_fragment) = (true, true);
                 let mut pen = crate::text::Pen::default();
                 let (mut segment_width, mut segment_chars) = (0i32, 0usize);
@@ -3286,6 +3289,7 @@ impl<'a> Engine<'a> {
                 let mut line_content = false;
                 let mut middle = 0;
                 for (i, character) in text.chars().enumerate() {
+                    if character == '\t' { tabs = (tabs + 1).min(2); }
                     ascii_word &= character.is_ascii_alphanumeric();
                     if character == '\u{000c}' { break_spaces_ascii = false; }
                     let head_tab = if break_spaces_ascii && ascii_head_open && ascii_fragment
@@ -3381,6 +3385,7 @@ impl<'a> Engine<'a> {
                     ascii_word,
                     ascii_head: if ascii_word { line.clamp(0, MAX_WIDTH) } else { ascii_head.clamp(0, MAX_WIDTH) },
                     ascii_head_tab,
+                    tabs,
                     ascii_tail: if ascii_word { line.clamp(0, MAX_WIDTH) } else { ascii_tail.clamp(0, MAX_WIDTH) },
                 });
                 Intrinsic {
@@ -3493,6 +3498,7 @@ impl<'a> Engine<'a> {
                     let mut has_ascii_word = false;
                     let (mut ascii_head, mut ascii_tail) = (0i32, 0i32);
                     let mut ascii_head_tab = None;
+                    let mut tabs = 0u8;
                     let mut tab_minimum = 0;
                     let mut ascii_head_open = true;
                     let mut first_line = None;
@@ -3522,6 +3528,7 @@ impl<'a> Engine<'a> {
                         }
                         if matches!(&self.doc.nodes[child].kind, NodeKind::Element { tag, .. } if tag == "br")
                         {
+                            tabs = 2;
                             all_ascii_word = false;
                             ascii_head_open = false;
                             ascii_tail = 0;
@@ -3562,6 +3569,7 @@ impl<'a> Engine<'a> {
                         let outer = dimensions.preferred.saturating_add(margin[1] + margin[3]);
                         let child_min = dimensions.minimum.saturating_add(margin[1] + margin[3]);
                         if row {
+                            tabs = 2;
                             all_ascii_word = false;
                             ascii_head_open = false;
                             ascii_tail = 0;
@@ -3576,6 +3584,7 @@ impl<'a> Engine<'a> {
                             || ((style.display == Display::Grid || child_style.display.block_level())
                                 && matches!(self.doc.nodes[child].kind, NodeKind::Element { .. }))
                         {
+                            tabs = 2;
                             all_ascii_word = false;
                             ascii_head_open = false;
                             ascii_tail = 0;
@@ -3589,6 +3598,7 @@ impl<'a> Engine<'a> {
                                     fragment.ascii_head_tab = None;
                                     fragment.ascii_tail = 0;
                                 }
+                                tabs = (tabs + fragment.tabs).min(2);
                                 let empty = !fragment.first_content && !fragment.last_content
                                     && !fragment.breaks && !fragment.leading_space
                                     && !fragment.trailing_space && outer == 0;
@@ -3623,6 +3633,18 @@ impl<'a> Engine<'a> {
                                     else if fragment.leading_space { fragment.leading_space_width }
                                     else { 0 }
                                 } else { 0 };
+                                // A single first-boundary tab can be translated to
+                                // this line's origin without modeling later stops.
+                                // Nested summaries have already used their own origin.
+                                let outer = if fragment.tabs == 1 && !fragment.breaks {
+                                    if let Some(tab) = fragment.ascii_head_tab {
+                                        let origin = line.saturating_add(gap);
+                                        let local = fragment.ascii_head;
+                                        let combined = origin.saturating_add(local);
+                                        outer.saturating_add(tab.advance(combined))
+                                            .saturating_sub(tab.advance(local)).max(0)
+                                    } else { outer }
+                                } else { outer };
                                 if fragment.breaks {
                                     let joined = line.saturating_add(gap).saturating_add(fragment.first).saturating_add(margin[3]);
                                     if first_line.is_none() {
@@ -3660,6 +3682,7 @@ impl<'a> Engine<'a> {
                                     _ => false,
                                 };
                                 if content || outer != 0 {
+                                    tabs = 2;
                                     all_ascii_word = false;
                                     ascii_head_open = false;
                                     ascii_tail = 0;
@@ -3694,6 +3717,7 @@ impl<'a> Engine<'a> {
                             ascii_word,
                             ascii_head: ascii_head.clamp(0, MAX_WIDTH),
                             ascii_head_tab,
+                            tabs,
                             ascii_tail: ascii_tail.clamp(0, MAX_WIDTH),
                         });
                     }
