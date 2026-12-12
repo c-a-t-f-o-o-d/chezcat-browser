@@ -10765,7 +10765,7 @@ fn validate_style(style: &str, string_limit: usize) -> Result<(), String> {
             .split_once(':')
             .ok_or("Style declaration needs a colon.")?;
         let raw_name = name;
-        let name = if ["white-space-collapse", "text-wrap-mode", "tab-size"].iter().any(|name|crate::css::easing_trim(raw_name).eq_ignore_ascii_case(name)){crate::css::easing_trim(raw_name).to_ascii_lowercase()} else if crate::css::easing_trim(raw_name).eq_ignore_ascii_case("animation-timing-function") {
+        let name = if ["white-space", "white-space-collapse", "text-wrap-mode", "tab-size"].iter().any(|name|crate::css::easing_trim(raw_name).eq_ignore_ascii_case(name)){crate::css::easing_trim(raw_name).to_ascii_lowercase()} else if crate::css::easing_trim(raw_name).eq_ignore_ascii_case("animation-timing-function") {
             "animation-timing-function".to_owned()
         } else if name.trim().eq_ignore_ascii_case("transform") || name.trim().eq_ignore_ascii_case("opacity") {
             name.trim().to_ascii_lowercase()
