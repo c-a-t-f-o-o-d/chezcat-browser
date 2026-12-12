@@ -28,13 +28,14 @@ fn whitespace(value: &str) -> Option<WhiteSpace> {
 }
 
 fn tab_size(value: &str) -> Option<TabSize> {
-    if value.bytes().any(|byte| byte.is_ascii_whitespace()) { return None; }
-    let end = translate::number_end(value)?;
-    let number = value[..end].parse::<f32>().ok()?;
-    if !number.is_finite() || number < 0.0 { return None; }
-    if end == value.len() { return Some(TabSize::Spaces(number)); }
-    if !matches!(&value[end..], "px" | "em" | "rem" | "pt" | "pc") { return None; }
-    let length = parse_length(value, false, false)?;
+    if !value.starts_with("calc(") {
+        if value.bytes().any(|byte| byte.is_ascii_whitespace()) { return None; }
+        let end = translate::number_end(value)?;
+        let number = value[..end].parse::<f32>().ok()?;
+        if !number.is_finite() || number < 0.0 { return None; }
+        if end == value.len() { return Some(TabSize::Spaces(number)); }
+    }
+    let length = box_spacing::length(value, false)?;
     (!length.has_percentage()).then_some(TabSize::Length(length))
 }
 
@@ -112,6 +113,11 @@ pub(super) fn apply(style: &mut Style, parent: &Style, declaration: &Declaration
         substituted.as_str()
     } else { declaration.value.as_str() };
     let value = source.trim().to_ascii_lowercase();
+    if name == "tab-size" && value.starts_with("calc(") {
+        let (work, copies) = sizing_math::cost(&value);
+        budget.work(work)?;
+        budget.copy(copies)?;
+    }
     let accepted = literal(style, parent, name, &value);
     if !accepted && variable {
         reset(style, parent, name);

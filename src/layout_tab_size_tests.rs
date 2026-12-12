@@ -61,3 +61,18 @@ fn tab_size_atomic_inline_preserves_logical_tab_and_selection_offsets() {
  let (_,p)=page("x<span style='display:inline-block'>\ta</span>","tab-size:19px");let text:String=p.runs.iter().map(|r|format!("{}{}",r.separator_before,r.text)).collect();assert_eq!(text,"x\ta");
  let tab=run(&p,"\t");assert_eq!(tab.character_x(0),0);assert_eq!(tab.character_x(1),tab.width());assert_eq!(tab.character_at(0),0);assert_eq!(tab.character_at(tab.width()),1);
 }
+
+#[test]
+fn tab_size_length_math_places_tabs_with_the_existing_pixel_interval() {
+ for source in ["calc(1em + 3px)","calc(38px / 2)","calc(2 * 9.5px)"] {let(_,p)=page("a\tb\tcc",&format!("tab-size:{source}"));assert_eq!(run(&p,"b").x-run(&p,"a").x,19,"{source}");assert_eq!(run(&p,"cc").x-run(&p,"a").x,38);}
+ let(_,p)=page("a\t\tb","tab-size:calc(-3px)");assert_eq!(run(&p,"b").x,run(&p,"a").x+run(&p,"a").width());
+}
+#[test]
+fn tab_size_viewport_intervals_follow_actual_viewport_and_zoom() {
+ for (width,zoom) in [(400,1.0),(800,1.0),(800,2.0)] {let d=crate::html::parse("<style>html,body{margin:0;padding:0}body{font-size:16px;white-space:pre;tab-size:5vw}</style><body>a\tb</body>");let p=build_viewport(&d,width,600,zoom,&HashMap::new(),&HashMap::new());assert_eq!(run(&p,"b").x-run(&p,"a").x,width/20,"{width}/{zoom}");}
+}
+#[test]
+fn tab_size_length_math_intrinsic_and_inherited_intervals_match_placement() {
+ for source in ["calc(1em + 3px)","calc(5vw - 1px)"] {let(d,p)=page("<span id=box style='display:inline-block'>a\tb</span>",&format!("tab-size:{source}"));let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("box")).unwrap();assert_eq!(p.border_rects[n].unwrap().width,19+run(&p,"b").width(),"{source}");}
+ let(_,p)=page("a<span style='font-size:10px'>\tb</span>","font-size:20px;tab-size:calc(1em + 3px)");assert_eq!(run(&p,"b").x-run(&p,"a").x,23);
+}
