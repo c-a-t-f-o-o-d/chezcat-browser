@@ -3,7 +3,7 @@ use super::*;
 use custom_properties::{Budget, Variables};
 
 pub(super) fn property(name: &str) -> bool {
-    matches!(name, "text-align" | "white-space" | "white-space-collapse" | "tab-size")
+    matches!(name, "text-align" | "white-space" | "white-space-collapse" | "text-wrap-mode" | "tab-size")
 }
 
 fn alignment(value: &str) -> Option<Align> {
@@ -79,6 +79,20 @@ fn collapse(space: WhiteSpace, value: &str) -> Option<WhiteSpace> {
     }
 }
 
+fn wrap_name(space: WhiteSpace) -> &'static str {
+    if matches!(space, WhiteSpace::NoWrap | WhiteSpace::Pre |
+        WhiteSpace::PreLineNoWrap | WhiteSpace::BreakSpacesNoWrap) { "nowrap" } else { "wrap" }
+}
+
+fn wrap(space: WhiteSpace, value: &str) -> Option<WhiteSpace> {
+    let seed = match value {
+        "wrap" => WhiteSpace::Normal,
+        "nowrap" => WhiteSpace::NoWrap,
+        _ => return None,
+    };
+    collapse(seed, collapse_name(space))
+}
+
 fn tab_size(value: &str) -> Option<TabSize> {
     if value.starts_with("calc(") { return sizing_math::tab_size(value); }
     if value.bytes().any(|byte| byte.is_ascii_whitespace()) { return None; }
@@ -91,13 +105,14 @@ fn tab_size(value: &str) -> Option<TabSize> {
 }
 
 pub(super) fn valid(name: &str, source: &str) -> bool {
-    let source = if name == "white-space-collapse" { easing_trim(source) } else { source.trim() };
+    let source = if matches!(name, "white-space-collapse" | "text-wrap-mode") { easing_trim(source) } else { source.trim() };
     let value = source.to_ascii_lowercase();
     if matches!(value.as_str(), "inherit" | "initial" | "unset") { return true; }
     match name {
         "text-align" => alignment(&value).is_some(),
         "white-space" => whitespace(&value).is_some(),
         "white-space-collapse" => collapse(WhiteSpace::Normal, &value).is_some(),
+        "text-wrap-mode" => wrap(WhiteSpace::Normal, &value).is_some(),
         "tab-size" => tab_size(&value).is_some(),
         _ => false,
     }
@@ -113,6 +128,10 @@ fn reset(style: &mut Style, parent: Option<&Style>, name: &str) {
         "white-space-collapse" => {
             let inherited = parent.map_or("collapse", |parent| collapse_name(parent.white_space));
             if let Some(space) = collapse(style.white_space, inherited) { style.white_space = space; }
+        }
+        "text-wrap-mode" => {
+            let inherited = parent.map_or("wrap", |parent| wrap_name(parent.white_space));
+            if let Some(space) = wrap(style.white_space, inherited) { style.white_space = space; }
         }
         "tab-size" => style.tab_size = parent.map_or(TabSize::Spaces(8.0), |parent| parent.tab_size),
         _ => {}
@@ -131,6 +150,10 @@ pub(super) fn literal(style: &mut Style, parent: Option<&Style>, name: &str, val
             true
         }),
         "tab-size" => tab_size(value).is_some_and(|size| { style.tab_size = size; true }),
+        "text-wrap-mode" => wrap(style.white_space, value).is_some_and(|space| {
+            style.white_space = space;
+            true
+        }),
         "white-space-collapse" => collapse(style.white_space, value).is_some_and(|space| {
             style.white_space = space;
             true
@@ -173,7 +196,7 @@ pub(super) fn apply(style: &mut Style, parent: &Style, declaration: &Declaration
         parser_storage(&substituted, budget)?;
         substituted.as_str()
     } else { declaration.value.as_str() };
-    let source = if name == "white-space-collapse" { easing_trim(source) } else { source.trim() };
+    let source = if matches!(name, "white-space-collapse" | "text-wrap-mode") { easing_trim(source) } else { source.trim() };
     let value = source.to_ascii_lowercase();
     if name == "tab-size" && value.starts_with("calc(") {
         let (work, copies) = sizing_math::cost(&value);
