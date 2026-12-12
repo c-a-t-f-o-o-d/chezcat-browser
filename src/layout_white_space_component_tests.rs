@@ -10,5 +10,5 @@ fn white_space_components_layout_and_plaintext_follow_existing_modes() {
 }
 #[test]
 fn white_space_components_intrinsic_boxes_and_nested_inheritance_match_existing_modes() {
- for &(source,legacy)in CASES{for width in [1,100]{let body="<span id=box style='display:inline-block'><em>a  bb\tc\n d</em></span>";let(d,p)=page(source,width,body);let(cd,control)=page(legacy,width,body);let node=|d:&Document|(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("box")).unwrap();let rect=|p:&Layout,n|p.border_rects[n].map(|r:BorderRect|(r.x,r.y,r.width,r.height,r.fixed));assert_eq!(rect(&p,node(&d)),rect(&control,node(&cd)),"{source}/{width}");assert_eq!(runs(&p),runs(&control),"{source}/{width}");}}
+ for &(source,legacy)in CASES{for width in [1,100]{let body="<span id=box style='display:inline-block'><em>a  bb\tc\n d</em></span>";let(d,p)=page(source,width,body);let(cd,control)=page(legacy,width,body);let node=|d:&Document|(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("box")).unwrap();let rect=|p:&Layout,n:usize|p.border_rects[n].map(|r:BorderRect|(r.x,r.y,r.width,r.height,r.fixed));assert_eq!(rect(&p,node(&d)),rect(&control,node(&cd)),"{source}/{width}");assert_eq!(runs(&p),runs(&control),"{source}/{width}");}}
 }
