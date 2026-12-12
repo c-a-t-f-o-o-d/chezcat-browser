@@ -163,7 +163,7 @@ fn line_height_variable_cycles_tokens_and_existing_finite_bounds() {
         ("fallback", 2.0),
         ("joined", 1.25),
         ("zero", 0.0),
-        ("cap", 20.0),
+        ("cap", 99.0),
     ] {
         factor(at(&doc, &computed, name), n);
     }
@@ -247,4 +247,29 @@ fn line_height_variable_refused_substitution_inherits_without_reviving_previous_
     assert!(matches!(sheet,LineHeight::Length(Length::Px(n)) if n==28.0));
     assert_eq!(style.font_size, 24.0);
     assert_eq!(style.color, 0x123456);
+}
+
+
+#[test]
+fn line_height_number_range_literal_variable_shorthand_and_priority_preserve_authored_factors() {
+ let(d,s)=styles("#p{line-height:2}#literal{line-height:24}#variable{--h:40;line-height:var(--h)}#font{font:16px/99 Geometry}#priority{line-height:24!important;line-height:2}","<div id=p><span id=literal></span><span id=variable></span><span id=font></span><span id=priority style='line-height:3'></span></div>");
+ for(name,n)in[("literal",24.0),("variable",40.0),("font",99.0),("priority",24.0)]{factor(at(&d,&s,name),n);}
+}
+#[test]
+fn line_height_number_range_inherits_numbers_and_recomputes_used_height_from_child_font() {
+ let(d,s)=styles("#p{font-size:12px;line-height:24}#child{font-size:18px}#explicit{font-size:18px;line-height:inherit}#initial{line-height:initial}","<div id=p><span id=child></span><span id=explicit></span><span id=initial></span></div>");
+ factor(at(&d,&s,"p"),24.0);assert_eq!(used(at(&d,&s,"p")),288.0);
+ for name in["child","explicit"]{factor(at(&d,&s,name),24.0);assert_eq!(used(at(&d,&s,name)),432.0);}
+ factor(at(&d,&s,"initial"),1.5);
+}
+#[test]
+fn line_height_number_range_accepts_finite_representation_and_keeps_invalidity_distinct() {
+ for n in[0.0,20.0,20.5,99.0,f32::MAX]{assert!(matches!(literal(&n.to_string(),LineHeight::Factor(2.0)),Some(LineHeight::Factor(value))if value==n));}
+ for invalid in["-1","NaN","Infinity","1e100","99 1","99px px"]{assert!(literal(invalid,LineHeight::Factor(2.0)).is_none(),"{invalid}");}
+ let(d,s)=styles("#p{line-height:99}#literal{line-height:24;line-height:-1}#invalid{line-height:24;--bad:-1;line-height:var(--bad)}","<div id=p><span id=literal></span><span id=invalid></span></div>");factor(at(&d,&s,"literal"),24.0);factor(at(&d,&s,"invalid"),99.0);
+}
+#[test]
+fn line_height_number_range_native_declaration_names_and_authored_value_stay_exact() {
+ assert_eq!(inline_declaration_names("line-height:24!important",&["line-height"],None).unwrap(),vec!["line-height".to_owned()]);
+ let(mut work,mut copies)=(8*1024*1024,8*1024*1024);assert_eq!(inline_text_declarations("line-height:24 !important",&["line-height"],&mut CssBudget::new(&mut work,&mut copies)).unwrap(),vec![("line-height".into(),"24".into(),true)]);
 }

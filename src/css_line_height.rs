@@ -16,7 +16,7 @@ pub(super) fn literal(value: &str, parent: LineHeight) -> Option<LineHeight> {
     }
     if let Ok(number) = value.parse::<f32>() {
         return (number.is_finite() && number >= 0.0)
-            .then_some(LineHeight::Factor(number.min(20.0)));
+            .then_some(LineHeight::Factor(number));
     }
     parse_length(value, false, false).map(LineHeight::Length)
 }

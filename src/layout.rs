@@ -7182,3 +7182,7 @@ mod preserved_metric_tests;
 #[cfg(test)]
 #[path = "layout_white_space_component_tests.rs"]
 mod white_space_component_tests;
+
+#[cfg(test)]
+#[path = "layout_line_height_number_tests.rs"]
+mod line_height_number_tests;
