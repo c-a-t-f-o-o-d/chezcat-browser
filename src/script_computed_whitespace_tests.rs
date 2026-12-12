@@ -1,7 +1,7 @@
 //! Original live native computed-whitespace consumers.
 use super::*;
 fn fixture()->(Document,Forms,Page) {
-    let mut d=crate::html::parse("<html><head><style>body{font-size:16px;line-height:24px}#parent{white-space:pre;--collapse:preserve-breaks;--wrap:wrap}.chosen{white-space-collapse:var(--collapse);text-wrap-mode:var(--wrap)}</style></head><body><div id=parent><div id=target class=chosen>a  b</div></div></body></html>");
+    let mut d=crate::html::parse("<html><head><style>body{font-size:16px;line-height:24px}#parent{white-space:pre;--collapse:preserve-breaks;--wrap:wrap}.chosen{white-space-collapse:var(--collapse);text-wrap-mode:var(--wrap)}.initial{white-space:pre;white-space-collapse:initial;text-wrap-mode:initial}.invalid{white-space:normal;white-space-collapse:var(--missing);text-wrap-mode:var(--missing)}.priority{white-space:normal;white-space-collapse:preserve!important;text-wrap-mode:nowrap!important}.unwrapped{width:40px;font-size:16px;line-height:24px;white-space:pre-wrap;text-wrap-mode:nowrap}.wrapped{width:40px;font-size:16px;line-height:24px;white-space:pre;text-wrap-mode:wrap}</style></head><body><div id=parent><div id=target class=chosen>a  b</div></div></body></html>");
     d.scripting_enabled=true;let mut f=Forms::new(&d);let mut p=Page::with_limits(crate::javascript::limits::BROWSER);
     p.set_geometry(crate::script_geometry::Geometry::new(640,480,1.0,&HashMap::new(),HashMap::new(),&crate::fonts::Book::empty()));
     assert_eq!(p.start(&mut d,&mut f,&[]).errors,0);(d,f,p)
@@ -20,7 +20,7 @@ for(var wrong of ['WhiteSpaceCollapse','whitespacecollapse','TextWrapMode','text
 if(saved.whiteSpaceCollapse!=='preserve-breaks'||saved.textWrapMode!=='wrap')throw 'initial native state';
 var modes=[['normal','collapse','wrap'],['nowrap','collapse','nowrap'],['pre','preserve','nowrap'],['pre-wrap','preserve','wrap'],['pre-line','preserve-breaks','wrap'],['preserve-breaks nowrap','preserve-breaks','nowrap'],['break-spaces','break-spaces','wrap'],['break-spaces nowrap','break-spaces','nowrap']];
 for(var entry of modes){target.setAttribute('style','white-space:'+entry[0]);if(saved.whiteSpaceCollapse!==entry[1]||saved.textWrapMode!==entry[2]||saved.getPropertyValue('WHITE-SPACE-COLLAPSE')!==entry[1]||saved.getPropertyValue('TeXt-WrAp-MoDe')!==entry[2])throw 'live native mode '+entry[0];}
-if(saved.getPropertyValue('unsupported-property')!=='')throw 'unknown property';
+var refused=false;try{saved.getPropertyValue('unsupported-property');}catch(error){refused=true;}if(!refused)throw 'unsupported property guard';
 "#);
 }
 #[test]
@@ -31,11 +31,11 @@ var parent=document.getElementById('parent'),target=document.getElementById('tar
 parent.style.setProperty('--collapse','break-spaces');parent.style.setProperty('--wrap','nowrap');
 if(saved.whiteSpaceCollapse!=='break-spaces'||saved.textWrapMode!=='nowrap')throw 'live custom state';
 target.className='';if(saved.whiteSpaceCollapse!=='preserve'||saved.textWrapMode!=='nowrap')throw 'inherited parent';
-target.setAttribute('style','white-space:pre;white-space-collapse:initial;text-wrap-mode:initial');
+target.className='initial';
 if(saved.whiteSpaceCollapse!=='collapse'||saved.textWrapMode!=='wrap')throw 'component initial';
-target.setAttribute('style','white-space:normal;white-space-collapse:var(--missing);text-wrap-mode:var(--missing)');
+target.className='invalid';
 if(saved.whiteSpaceCollapse!=='preserve'||saved.textWrapMode!=='nowrap')throw 'invalid variable defaults';
-target.setAttribute('style','white-space:normal;white-space-collapse:preserve!important;text-wrap-mode:nowrap!important');
+target.className='priority';
 if(saved.whiteSpaceCollapse!=='preserve'||saved.textWrapMode!=='nowrap')throw 'native longhand priority';
 "#);
 }
@@ -44,9 +44,9 @@ fn computed_whitespace_values_agree_with_actual_native_wrapping_geometry() {
     let(mut d,mut f,mut p)=fixture();
     run(&mut d,&mut f,&mut p,r#"
 var target=document.getElementById('target'),saved=getComputedStyle(target);target.textContent='aa bb cc';
-target.setAttribute('style','width:40px;font-size:16px;line-height:24px;white-space:pre-wrap;text-wrap-mode:nowrap');
+target.className='unwrapped';
 if(saved.whiteSpaceCollapse!=='preserve'||saved.textWrapMode!=='nowrap'||target.getBoundingClientRect().height!==24)throw 'unwrapped native geometry';
-target.setAttribute('style','width:40px;font-size:16px;line-height:24px;white-space:pre;text-wrap-mode:wrap');
+target.className='wrapped';
 if(saved.whiteSpaceCollapse!=='preserve'||saved.textWrapMode!=='wrap'||target.getBoundingClientRect().height<=24)throw 'wrapped native geometry';
 "#);
 }

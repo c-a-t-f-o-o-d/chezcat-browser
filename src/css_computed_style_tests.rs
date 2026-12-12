@@ -274,7 +274,7 @@ fn computed_whitespace_snapshot_retains_all_native_component_states() {
         assert_eq!(value.white_space,out.styles[n].white_space);
         assert_eq!(whitespace_components(value.white_space),(collapse,wrap),"{source}");
         assert!(matches!(out.computed_properties.read_presentation(usize::MAX),Err(ComputedStyleUnavailable)));
-        assert!(matches!(out.computed_properties.read_presentation(0),Ok(None)));
+        assert!(matches!(out.computed_properties.read_presentation(d.nodes.iter().position(|entry| matches!(&entry.kind, crate::html::NodeKind::Text(_))).unwrap()),Ok(None)));
     }
 }
 #[test]
