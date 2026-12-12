@@ -6298,7 +6298,8 @@ mod tests {
 
     #[test]
     fn table_spacing_padding_nested_boxes_and_vertical_alignment_are_geometric() {
-        let doc = parse("<body style='margin:0'><table style='width:220px;border-spacing:4px 6px' cellpadding=3><tbody><tr><td style='background:red;height:50px' valign=top><a id=tall href=tall>A</a></td><td style='background:blue;position:relative;left:7px' valign=bottom><a id=bottom href=bottom>B</a></td></tr><tr><td><table cellpadding=0 cellspacing=0><tr><td><a href=nested>N</a></td><td>Z</td></tr></table></td><td>C</td></tr></tbody></table></body>");
+        // Keep this geometry fixture independent of the default normal font metrics.
+        let doc = parse("<body style='margin:0;line-height:24px'><table style='width:220px;border-spacing:4px 6px' cellpadding=3><tbody><tr><td style='background:red;height:50px' valign=top><a id=tall href=tall>A</a></td><td style='background:blue;position:relative;left:7px' valign=bottom><a id=bottom href=bottom>B</a></td></tr><tr><td><table cellpadding=0 cellspacing=0><tr><td><a href=nested>N</a></td><td>Z</td></tr></table></td><td>C</td></tr></tbody></table></body>");
         let page = layout(&doc, 400);
         let a = page.runs.iter().find(|run| run.text == "A").unwrap();
         let b = page.runs.iter().find(|run| run.text == "B").unwrap();
@@ -6383,12 +6384,13 @@ mod tests {
 
     #[test]
     fn atomic_inline_wrapping_uses_the_parent_whitespace_context() {
+        // Keep this geometry fixture independent of the default normal font metrics.
         for (parent, child, expected) in [
             ("normal", "nowrap", (0, 24)),
             ("nowrap", "normal", (84, 0)),
             ("pre", "normal", (84, 0)),
         ] {
-            let doc = parse(&format!("<body style='margin:0;white-space:{parent}'>Before <span style='display:inline-block;width:150px;white-space:{child};background:red'>X</span></body>"));
+            let doc = parse(&format!("<body style='margin:0;line-height:24px;white-space:{parent}'>Before <span style='display:inline-block;width:150px;white-space:{child};background:red'>X</span></body>"));
             let page = layout(&doc, 200);
             let red = rectangle(&page, 0xff0000);
             assert_eq!((red.0, red.1), expected);
@@ -6812,8 +6814,9 @@ mod tests {
 
     #[test]
     fn flex_nested_stretch_moves_text_links_and_anchors_without_repainting() {
+        // Keep this geometry fixture independent of the default normal font metrics.
         for direction in ["row", "column"] {
-            let doc = parse(&format!("<div style='display:flex;width:300px;min-height:120px'><div style='display:flex;flex-direction:{direction};justify-content:center;align-items:center;flex:1;min-width:0;background:red'><a id=mark href=destination>A</a></div><div style='flex:1;min-width:0;background:blue'>B</div></div>"));
+            let doc = parse(&format!("<div style='display:flex;line-height:24px;width:300px;min-height:120px'><div style='display:flex;flex-direction:{direction};justify-content:center;align-items:center;flex:1;min-width:0;background:red'><a id=mark href=destination>A</a></div><div style='flex:1;min-width:0;background:blue'>B</div></div>"));
             let page = layout(&doc, 500);
             assert_eq!(rectangle(&page, 0xff0000), (0, 0, 150, 120));
             assert_eq!(rectangle(&page, 0x0000ff), (150, 0, 150, 120));
@@ -6874,6 +6877,7 @@ mod tests {
 
     #[test]
     fn flex_auto_margins_and_wrapped_line_alignment_consume_spare_space() {
+        // Keep this geometry fixture independent of the default normal font metrics.
         let doc = parse("<div style='display:flex;width:200px;height:100px'><div style='flex:none;width:40px;height:20px;margin-right:auto;margin-top:auto;margin-bottom:auto;background:red'>A</div><div style='flex:none;width:40px;background:blue'>B</div></div>");
         let page = layout(&doc, 400);
         assert_eq!(rectangle(&page, 0xff0000), (0, 40, 40, 20));
@@ -6882,7 +6886,7 @@ mod tests {
         let page = layout(&doc, 400);
         assert_eq!(rectangle(&page, 0xff0000).1, 40);
         assert_eq!(rectangle(&page, 0x0000ff).1, 140);
-        let doc = parse("<div style='display:flex;flex-direction:column;width:200px'><div style='margin-left:auto;background:red'>A</div></div>");
+        let doc = parse("<div style='display:flex;line-height:24px;flex-direction:column;width:200px'><div style='margin-left:auto;background:red'>A</div></div>");
         let page = layout(&doc, 400);
         assert_eq!(rectangle(&page, 0xff0000), (188, 0, 12, 24));
     }
@@ -6950,8 +6954,9 @@ mod tests {
 
     #[test]
     fn tall_normal_flow_is_not_limited_by_the_horizontal_width_bound() {
+        // Keep this geometry fixture independent of the default normal font metrics.
         let doc = parse(&format!(
-            "<pre style='margin:0'>{}</pre><p style='margin:0'>After</p>",
+            "<pre style='margin:0;line-height:24px'>{}</pre><p style='margin:0'>After</p>",
             "Line\n".repeat(2_000)
         ));
         let page = layout(&doc, 400);
