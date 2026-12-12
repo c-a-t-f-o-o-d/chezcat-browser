@@ -174,7 +174,7 @@ fn text_fragment_context_is_excluded_but_real_null_namespace_parents_inherit() {
 fn text_unsupported_literal_values_preserve_the_previous_declaration() {
     for (property, unsupported) in [
         ("text-align", vec!["justify", "justify-all", "match-parent", "center right", "12", "'center'", "'var(--x)'"]),
-        ("white-space", vec!["pre-lines", "preserve nowrap", "normal pre", "12", "'pre'", "'var(--x)'"]),
+        ("white-space", vec!["pre-lines", "preserve preserve", "normal pre", "12", "'pre'", "'var(--x)'"]),
     ] {
         for source in unsupported { target(&format!("{property}:{source}!important"), CHILD_VALUE); }
     }
@@ -563,7 +563,7 @@ fn text_native_inline_names_reject_bad_values_without_moving_earlier_winners() {
     for (property, invalid) in [("text-align", "center right"), ("text-align", "'var(--x)'"),
         ("text-align", "justify"), ("text-align", "var(not-custom)"),
         ("white-space", "normal pre"), ("white-space", "'var(--x)'"),
-        ("white-space", "preserve nowrap"), ("white-space", "var(not-custom)")] {
+        ("white-space", "preserve preserve"), ("white-space", "var(not-custom)")] {
         names(&format!("{property}:{invalid}"), &[]);
         let other = if property == "text-align" { "white-space" } else { "text-align" };
         names(&format!("{property}:{};{other}:{};{property}:{invalid}", chosen(property), chosen(other)), &[property, other]);
@@ -620,4 +620,28 @@ fn text_pre_line_inheritance_keywords_and_invalid_variable_use_parent_mode() {
             assert_eq!(at(&doc, &styles, name).white_space, WhiteSpace::PreLine, "{source}/{name}");
         }
     }
+}
+
+const WHITE_SPACE_COMPONENTS: &[(&str,WhiteSpace)] = &[
+ ("wrap",WhiteSpace::Normal),("collapse",WhiteSpace::Normal),("preserve",WhiteSpace::PreWrap),("preserve-breaks",WhiteSpace::PreLine),
+ ("collapse wrap",WhiteSpace::Normal),("wrap collapse",WhiteSpace::Normal),("collapse nowrap",WhiteSpace::NoWrap),("nowrap collapse",WhiteSpace::NoWrap),
+ ("preserve wrap",WhiteSpace::PreWrap),("wrap preserve",WhiteSpace::PreWrap),("preserve nowrap",WhiteSpace::Pre),("nowrap preserve",WhiteSpace::Pre),
+ ("preserve-breaks wrap",WhiteSpace::PreLine),("wrap preserve-breaks",WhiteSpace::PreLine),("break-spaces wrap",WhiteSpace::BreakSpaces),("wrap break-spaces",WhiteSpace::BreakSpaces),
+];
+#[test]
+fn white_space_components_literals_and_variables_share_the_normative_mode_mapping() {
+ for &(source,space) in WHITE_SPACE_COMPONENTS {for declaration in [format!("white-space:{source}"),format!("--space:{source};white-space:var(--space)")] {target(&declaration,TextValue{space,..CHILD_VALUE});}}
+}
+#[test]
+fn white_space_components_reject_duplicate_conflicting_and_unrepresented_values() {
+ for source in ["preserve preserve","wrap wrap","wrap nowrap","normal wrap","pre wrap","preserve nowrap wrap","preserve-spaces","discard","preserve-breaks nowrap","break-spaces nowrap","preserve\u{00a0}nowrap"] {target(&format!("white-space:{source}"),CHILD_VALUE);target(&format!("--space:{source};white-space:var(--space)"),TextValue{space:WhiteSpace::Pre,..CHILD_VALUE});names(&format!("white-space:{source}"),&[]);}
+}
+#[test]
+fn white_space_components_respect_priority_and_inherited_wide_values() {
+ for &(source,space) in WHITE_SPACE_COMPONENTS {target(&format!("white-space:{source}!important;white-space:normal"),TextValue{space,..CHILD_VALUE});for (wide,expected) in [("inherit",space),("unset",space),("initial",WhiteSpace::Normal)] {let d=document(&format!("#parent{{white-space:{source}}}#target{{white-space:pre;white-space:{wide}}}"),"<div id=parent><span id=target>x</span></div>");let styles=compute(&d,&HashMap::new());assert_eq!(at(&d,&styles,"target").white_space,expected,"{source}/{wide}");}}
+}
+#[test]
+fn white_space_components_native_declaration_names_and_text_keep_authored_values() {
+ for &(source,_) in WHITE_SPACE_COMPONENTS {names(&format!("white-space:{source}"),&["white-space"]);}
+ let source="white-space:PrEsErVe NoWrAp !important";let(mut work,mut copies)=(8*1024*1024,8*1024*1024);assert_eq!(inline_text_declarations(source,&PROPERTIES,&mut CssBudget::new(&mut work,&mut copies)).unwrap(),vec![("white-space".into(),"PrEsErVe NoWrAp".into(),true)]);
 }

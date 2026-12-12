@@ -7178,3 +7178,7 @@ mod preserved_intrinsic_tests;
 #[cfg(test)]
 #[path = "layout_preserved_metric_tests.rs"]
 mod preserved_metric_tests;
+
+#[cfg(test)]
+#[path = "layout_white_space_component_tests.rs"]
+mod white_space_component_tests;
