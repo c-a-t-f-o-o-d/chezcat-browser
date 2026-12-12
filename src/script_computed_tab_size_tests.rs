@@ -1,7 +1,7 @@
 //! Original native computed tab-interval consumers.
 use super::*;
 fn fixture()->(Document,Forms,Page){
-    let mut d=crate::html::parse("<html><head><style>html{font-size:16px}body{font-size:20px;line-height:24px;white-space:pre}#parent{tab-size:2em;--Tab:3}.numeric{tab-size:2.5}.four{tab-size:4}.pixel{tab-size:20px}.relative{font-size:10px;tab-size:2em}.viewport{tab-size:10vw}.variable{tab-size:var(--Tab)}.initial{tab-size:initial}.invalid{tab-size:var(--missing)}</style></head><body><div id=parent><div id=target><span id=left>a</span>	<span id=right>b</span></div></div></body></html>");
+    let mut d=crate::html::parse("<html><head><style>html{font-size:16px}body{font-size:20px;line-height:24px;white-space:pre}#parent{tab-size:2em;--Tab:3}.numeric{tab-size:2.5}.four{tab-size:4}.pixel{font-size:16px;tab-size:20px}.near{tab-size:20px}.relative{font-size:10px;tab-size:2em}.viewport{tab-size:10vw}.variable{tab-size:var(--Tab)}.initial{tab-size:initial}.invalid{tab-size:var(--missing)}</style></head><body><div id=parent><div id=target><span id=left>a</span>	<span id=right>b</span></div></div></body></html>");
     d.scripting_enabled=true;let mut f=Forms::new(&d);let mut p=Page::with_limits(crate::javascript::limits::BROWSER);
     p.set_geometry(crate::script_geometry::Geometry::new(640,480,1.0,&HashMap::new(),HashMap::new(),&crate::fonts::Book::empty()));
     assert_eq!(p.start(&mut d,&mut f,&[]).errors,0);(d,f,p)
@@ -24,7 +24,9 @@ fn computed_tab_size_live_absolute_values_agree_with_actual_tab_positions(){
         let layout=crate::layout::build_viewport(doc,640,480,1.0,&HashMap::new(),&HashMap::new());
         let a=layout.runs.iter().find(|r|r.text=="a").expect("native a");let b=layout.runs.iter().find(|r|r.text=="b").expect("native b");b.x-a.x
     };
-    for(class,value,expected)in[("pixel","20px",20),("relative","20px",20),("viewport","64px",64)]{
+    // The 20px-font fallback glyph leaves too little space before the first 20px stop.
+    // Preserve that next-stop case alongside the 16px-font first-stop assertion.
+    for(class,value,expected)in[("pixel","20px",20),("near","20px",40),("relative","20px",20),("viewport","64px",64)]{
         run(&mut d,&mut f,&mut p,&format!("target.className='{class}';if(saved.tabSize!=='{value}')throw 'native computed interval';"));assert_eq!(interval(&d),expected,"{class}");
     }
     run(&mut d,&mut f,&mut p,"target.className='numeric';");let before=interval(&d);
