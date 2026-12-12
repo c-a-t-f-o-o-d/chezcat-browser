@@ -62,6 +62,7 @@ pub(super) const PROPERTIES: &[&str] = &[
     "right",
     "row-gap",
     "stroke",
+    "tab-size",
     "text-align",
     "text-decoration",
     "text-decoration-line",
@@ -247,8 +248,9 @@ pub(super) fn replace(
 
 pub(super) fn normalize_whitespace(name: &str, source: &str, state: &mut State) -> Result<Option<String>, String> {
     if source.len() > state.limits.host.string_bytes { return Err("Inline CSS exceeds the string limit.".into()); }
-    state.work(source.len().saturating_mul(2))?;
-    state.copies(source.len().saturating_mul(2))?;
+    let (work, copies) = crate::css::whitespace_component_source_cost(name, source);
+    state.work(work)?;
+    state.copies(copies)?;
     Ok(crate::css::specified_whitespace_component(name, source))
 }
 
@@ -616,3 +618,7 @@ if(added.indexOf('0')!==-1||empty[0]!=='color')throw 'new index must wait for ne
 #[cfg(test)]
 #[path="script_inline_whitespace_tests.rs"]
 mod whitespace_tests;
+
+#[cfg(test)]
+#[path="script_inline_tab_size_tests.rs"]
+mod tab_size_tests;

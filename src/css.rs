@@ -3326,7 +3326,14 @@ pub(crate) fn inline_text_declarations(source:&str,supported:&[&str],meter:&mut 
 
 pub(crate) fn interaction_property(name: &str) -> bool { interaction_style::property(name) }
 pub(crate) fn whitespace_component_property(name: &str) -> bool {
-    matches!(name, "white-space-collapse" | "text-wrap-mode")
+    matches!(name, "white-space-collapse" | "text-wrap-mode" | "tab-size")
+}
+pub(crate) fn whitespace_component_source_cost(name: &str, source: &str) -> (usize, usize) {
+    let basic = source.len().saturating_mul(2);
+    if name != "tab-size" { return (basic, basic); }
+    let source = easing_trim(source);
+    let (work, copies) = if source.get(..5).is_some_and(|prefix| prefix.eq_ignore_ascii_case("calc(")) { sizing_math::cost(source) } else { (0, 0) };
+    (basic.saturating_add(work), basic.saturating_add(copies).saturating_add(384))
 }
 pub(crate) fn specified_whitespace_component(name: &str, source: &str) -> Option<String> {
     if !whitespace_component_property(name) { return None; }
@@ -3334,7 +3341,15 @@ pub(crate) fn specified_whitespace_component(name: &str, source: &str) -> Option
     if custom_properties::has_var(source) {
         return custom_properties::valid_syntax(source).then(|| source.to_owned());
     }
-    text_values::valid(name, source).then(|| source.to_ascii_lowercase())
+    if !text_values::valid(name, source) { return None; }
+    let value = source.to_ascii_lowercase();
+    if name == "tab-size" {
+        if let Some(end) = translate::number_end(&value) {
+            let number = value[..end].parse::<f64>().ok()?;
+            return Some(format!("{}{}", if number == 0.0 { 0.0 } else { number }, &value[end..]));
+        }
+    }
+    Some(value)
 }
 pub(crate) fn inline_interaction_value(name:&str,value:&str)->bool{interaction_style::valid(name,value)}
 pub(crate) fn specified_interaction_value(name:&str,value:&str)->Option<String>{if !interaction_style::valid(name,value){return None;}Some(if custom_properties::has_var(value){value.trim_ascii().to_owned()}else{value.trim_ascii().to_ascii_lowercase()})}
