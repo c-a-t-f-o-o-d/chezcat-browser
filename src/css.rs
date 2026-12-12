@@ -3425,10 +3425,10 @@ fn parse_declarations_inner(source:&str,maximum:usize,validate_values:bool,
     let mut declarations = Vec::new();
     for item in declaration_items(&source) {
         if let Some((name, value)) = item.split_once(':') {
-            let raw_name = if name.trim().eq_ignore_ascii_case("animation-timing-function") || (name.trim().eq_ignore_ascii_case("white-space-collapse") || name.trim().eq_ignore_ascii_case("text-wrap-mode")) { easing_trim(name) } else { name.trim() };
+            let raw_name = if name.trim().eq_ignore_ascii_case("animation-timing-function") || (name.trim().eq_ignore_ascii_case("white-space-collapse") || name.trim().eq_ignore_ascii_case("text-wrap-mode") || name.trim().eq_ignore_ascii_case("tab-size")) { easing_trim(name) } else { name.trim() };
             if raw_name.len() > 64 { continue; }
             let name = if raw_name.starts_with("--") { raw_name.to_owned() } else { raw_name.to_ascii_lowercase() };
-            let (value, important) = if matches!(name.as_str(), "animation-timing-function" | "white-space-collapse" | "text-wrap-mode") || name.starts_with("--") { easing_priority(value) } else { declaration_priority(value) };
+            let (value, important) = if matches!(name.as_str(), "animation-timing-function" | "white-space-collapse" | "text-wrap-mode" | "tab-size") || name.starts_with("--") { easing_priority(value) } else { declaration_priority(value) };
             let custom = name.starts_with("--");
             if !name.is_empty() && name.len() <= 64 && value.len() <= 2_048 && (!value.is_empty() || custom)
                 && (!custom || custom_properties::custom_name(&name))
@@ -3756,7 +3756,7 @@ fn apply_font_with_availability(style: &mut Style,parent:&Style,declaration:&Dec
 }
 
 fn apply(style: &mut Style, parent: &Style, declaration: &Declaration, has_element_parent: bool) {
-    let source = if matches!(declaration.name.as_str(), "white-space-collapse" | "text-wrap-mode") { easing_trim(&declaration.value) } else { declaration.value.trim() };
+    let source = if matches!(declaration.name.as_str(), "white-space-collapse" | "text-wrap-mode" | "tab-size") { easing_trim(&declaration.value) } else { declaration.value.trim() };
     let value = source.to_ascii_lowercase();
     if image_placement::property(&declaration.name) {
         image_placement::apply(style, parent, &declaration.name, &value, has_element_parent);
@@ -4222,7 +4222,7 @@ fn opaque_background_color(value: &str) -> Option<u32> {
     color(value)
 }
 
-// Keep alpha unrounded on the 0–255 scale. Canvas stores it in an 8-bit
+// Keep alpha unrounded on the 0â€“255 scale. Canvas stores it in an 8-bit
 // channel; an opaque-only background must recognize partial alpha first.
 fn functional_rgb(value: &str) -> Option<(u32, f64)> {
     if value.len() > 2048 {
@@ -4757,8 +4757,8 @@ mod tests {
             ("data-words='left&#160;ready'","[data-words~='left\u{a0}ready']",true),
             ("data-words='Ready'","[data-words~=ready]",false),
             ("data-words='Ready'","[data-words~=ready i]",true),
-            ("data-words='Ä'","[data-words~='ä' i]",false),
-            ("data-words='Ä'","[data-words~='Ä' i]",true),
+            ("data-words='Ã„'","[data-words~='Ã¤' i]",false),
+            ("data-words='Ã„'","[data-words~='Ã„' i]",true),
             ("data-empty=''","[data-words~=ready]",false),
         ] {
             assert!(super::valid_query_selector(selector),"{selector}");
@@ -5212,7 +5212,7 @@ mod tests {
 
     #[test]
     fn attribute_selectors_respect_html_case_rules_quotes_and_flags() {
-        let html = "<input id=target type=CHECKBOX checked data-token=Camel data-empty='' data-text='A, B > C + D ~ E' data-unicode='Ä' lang=EN role=BUTTON>";
+        let html = "<input id=target type=CHECKBOX checked data-token=Camel data-empty='' data-text='A, B > C + D ~ E' data-unicode='Ã„' lang=EN role=BUTTON>";
         for (selector, expected) in [
             ("[DATA-TOKEN]", true),
             ("[missing]", false),
@@ -5229,8 +5229,8 @@ mod tests {
             ("[data-empty]", true),
             ("[data-text='A, B > C + D ~ E']", true),
             (".missing,[data-text='A, B > C + D ~ E'],.other", true),
-            ("[data-unicode='ä' i]", false),
-            ("[data-unicode='Ä' i]", true),
+            ("[data-unicode='Ã¤' i]", false),
+            ("[data-unicode='Ã„' i]", true),
             ("[lang=en]", true),
             ("[role=button]", false),
             ("input:checked[TYPE=checkbox]", true),

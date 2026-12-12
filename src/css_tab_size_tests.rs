@@ -101,3 +101,50 @@ fn tab_size_number_math_work_and_copy_refusals_recover_without_style_mutation() 
  use custom_properties::{Budget,Variables};let parent=Style::default();let vars=Variables::default();let(work_cost,copy_cost)=sizing_math::cost("calc(2 + 2)");
  for source in ["CaLc(2 + 2)","var(--missing,calc(2 + 2))"] {let declaration=Declaration{name:"tab-size".into(),value:source.into(),important:false,stylesheet:None};let mut original=Style::default();original.tab_size=TabSize::Spaces(5.0);let mut control=original.clone();let mut ample=Budget::default();assert_eq!(text_values::apply(&mut control,&parent,&declaration,&vars,&mut ample,true),Ok(true));assert_eq!(control.tab_size,TabSize::Spaces(4.0));let(w,c,_,_)=ample.usage();for(work,copies)in[(w-work_cost,8*1024*1024),(8*1024*1024,c-copy_cost)]{let mut style=original.clone();let mut budget=Budget::with_remaining(work,copies);assert_eq!(text_values::apply(&mut style,&parent,&declaration,&vars,&mut budget,true),Err(()));assert_eq!(style.tab_size,original.tab_size);let(_,_,wr,cr)=budget.usage();assert!(wr||cr);assert_eq!(text_values::apply(&mut style,&parent,&declaration,&vars,&mut Budget::default(),true),Ok(true));assert_eq!(style.tab_size,control.tab_size);}}
 }
+
+#[test]
+fn tab_size_css_whitespace_at_native_declaration_boundaries_is_accepted() {
+    for ws in [' ', '\t', '\n', '\r', '\u{000c}'] {
+        let declaration=format!("{ws}TAB-SIZE{ws}:{ws}2.5{ws}!{ws}IMPORTANT{ws}");
+        let (_,child)=styles("tab-size:3",&format!("tab-size:5;{declaration};tab-size:7"));
+        assert_eq!(child.tab_size,TabSize::Spaces(2.5),"{ws:?}");
+        assert_eq!(inline_declaration_names(&declaration,&["tab-size"],None).unwrap(),vec!["tab-size"]);
+        assert!(text_values::valid("tab-size",&format!("{ws}20px{ws}")));
+    }
+}
+#[test]
+fn tab_size_non_css_whitespace_cannot_create_native_names_values_or_priorities() {
+    for bad in ['\u{00a0}', '\u{2003}', '\u{000b}'] {
+        let mut declarations=vec![format!("{bad}tab-size:2"),format!("tab-size{bad}:2"),format!("tab-size:2!{bad}important"),format!("tab-size:2!important{bad}")];
+        for value in ["2.5","20px","calc(1em + 3px)","initial"] {
+            for source in [format!("{bad}{value}"),format!("{value}{bad}")] {
+                assert!(!text_values::valid("tab-size",&source),"{source:?}");
+                declarations.push(format!("tab-size:{source}"));
+                declarations.push(format!("tab-size:{source}!important"));
+            }
+        }
+        declarations.push(format!("tab-size:calc(1px {bad}+ 3px)"));
+        for declaration in declarations {
+            let(_,child)=styles("tab-size:3",&format!("tab-size:5;{declaration}"));
+            assert_eq!(child.tab_size,TabSize::Spaces(5.0),"{declaration:?}");
+            assert!(inline_declaration_names(&declaration,&["tab-size"],None).unwrap().is_empty(),"{declaration:?}");
+        }
+    }
+}
+#[test]
+fn tab_size_substitution_preserves_non_css_whitespace_for_native_invalid_fallback() {
+    for bad in ['\u{00a0}', '\u{2003}', '\u{000b}'] {
+        for value in ["2.5","20px","calc(1em + 3px)","initial"] {
+            for source in [format!("{bad}{value}"),format!("{value}{bad}")] {
+                for declaration in [format!("--Tab:{source};tab-size:var(--Tab)"),format!("tab-size:var(--missing,{source})")] {
+                    let(_,child)=styles("tab-size:3",&format!("tab-size:5;{declaration}"));
+                    assert_eq!(child.tab_size,TabSize::Spaces(3.0),"{declaration:?}");
+                }
+            }
+        }
+        let(_,child)=styles("tab-size:3",&format!("tab-size:5;tab-size:var(--missing,calc(1px {bad}+ 3px))"));
+        assert_eq!(child.tab_size,TabSize::Spaces(3.0),"{bad:?}");
+    }
+    let(_,child)=styles("tab-size:3","--Tab: \t 2.5 \u{000c};tab-size:var(--Tab)");
+    assert_eq!(child.tab_size,TabSize::Spaces(2.5));
+}

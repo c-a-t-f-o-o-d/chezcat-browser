@@ -94,6 +94,8 @@ fn wrap(space: WhiteSpace, value: &str) -> Option<WhiteSpace> {
 }
 
 fn tab_size(value: &str) -> Option<TabSize> {
+    // Vertical tab is not CSS whitespace, including inside arithmetic.
+    if value.bytes().any(|byte| byte == 0x0b) { return None; }
     if value.starts_with("calc(") { return sizing_math::tab_size(value); }
     if value.bytes().any(|byte| byte.is_ascii_whitespace()) { return None; }
     let end = translate::number_end(value)?;
@@ -105,7 +107,7 @@ fn tab_size(value: &str) -> Option<TabSize> {
 }
 
 pub(super) fn valid(name: &str, source: &str) -> bool {
-    let source = if matches!(name, "white-space-collapse" | "text-wrap-mode") { easing_trim(source) } else { source.trim() };
+    let source = if matches!(name, "white-space-collapse" | "text-wrap-mode" | "tab-size") { easing_trim(source) } else { source.trim() };
     let value = source.to_ascii_lowercase();
     if matches!(value.as_str(), "inherit" | "initial" | "unset") { return true; }
     match name {
@@ -197,7 +199,7 @@ pub(super) fn apply(style: &mut Style, parent: &Style, declaration: &Declaration
         parser_storage(&substituted, budget)?;
         substituted.as_str()
     } else { declaration.value.as_str() };
-    let source = if matches!(name, "white-space-collapse" | "text-wrap-mode") { easing_trim(source) } else { source.trim() };
+    let source = if matches!(name, "white-space-collapse" | "text-wrap-mode" | "tab-size") { easing_trim(source) } else { source.trim() };
     let value = source.to_ascii_lowercase();
     if name == "tab-size" && value.starts_with("calc(") {
         let (work, copies) = sizing_math::cost(&value);
