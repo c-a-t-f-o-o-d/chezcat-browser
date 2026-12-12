@@ -206,3 +206,5 @@ Collapsing normal/pre-line text preserves uninterrupted ASCII letter/digit words
 Adjacent ASCII letter/digit fragments across inline markup keep word continuity when no collapsed space, preserved opportunity or atomic boundary intervenes. Existing real opportunities remain active. Retroactive whole-word movement across fragments, punctuation and Unicode classification remain partial.
 
 Collapsed space placement and intrinsic joins retain the surviving first space font advance across inline style boundaries. Later collapsed spaces do not replace that metric; real wraps and forced breaks still trim the pending gap, and atomic consumers use the same retained advance. Native shaping, resource and geometry bounds remain in effect.
+
+A pending collapsed space retains its owner advance when visible preserved text follows it, including preserved spaces and tabs. Empty preserved text consumes no pending gap; a leading forced break trims it. Selected intrinsic joins and native placement agree on this transition. Broader mixed-mode wrap-opportunity ownership and Unicode line breaking remain partial.

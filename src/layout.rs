@@ -4791,6 +4791,16 @@ impl<'a> Engine<'a> {
     }
 
     fn pre_text(&mut self, text: &str, style: &Style, link: Option<usize>) {
+        if text.is_empty() || self.finished() { return; }
+        if self.flow.space_pending {
+            // A collapsed space before preserved content still owns its advance.
+            // A leading forced break trims it; empty text above consumes nothing.
+            if !self.flow.atoms.is_empty() && !text.starts_with(['\r', '\n']) {
+                self.flow.x = self.flow.x.saturating_add(self.flow.pending_space_width)
+                    .clamp(-MAX_HEIGHT, MAX_HEIGHT);
+            }
+            self.flow.space_pending = false;
+        }
         let tab_space = if text.contains('\t') { self.tab_space_width(self.current_node, style) } else { 0 };
         if !text.is_ascii() || !matches!(style.white_space, WhiteSpace::PreWrap | WhiteSpace::BreakSpaces) {
             // Keep the existing non-ASCII line-break path until its native
@@ -7306,3 +7316,7 @@ mod collapsed_word_tests;
 #[cfg(test)]
 #[path="layout_collapsed_space_metric_tests.rs"]
 mod collapsed_space_metric_tests;
+
+#[cfg(test)]
+#[path="layout_preserved_gap_tests.rs"]
+mod preserved_gap_tests;
