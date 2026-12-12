@@ -3387,7 +3387,7 @@ impl<'a> Engine<'a> {
                                         first_line_content = line_content || fragment.first_content;
                                     } else { middle = middle.max(joined); }
                                     middle = middle.max(fragment.middle);
-                                    preferred = preferred.max(joined).max(outer);
+                                    preferred = preferred.max(joined).max(fragment.middle);
                                     line = fragment.last.saturating_add(margin[1]);
                                     line_content = fragment.last_content;
                                     pending_space = fragment.trailing_space;
@@ -3420,7 +3420,7 @@ impl<'a> Engine<'a> {
                             minimum = minimum.max(child_min);
                         }
                     }
-                    if collapsed_context && style.display == Display::Inline {
+                    if (collapsed_context || first_line.is_some()) && style.display == Display::Inline {
                         inline_info = Some(IntrinsicInline {
                             first: first_line.unwrap_or(line).clamp(0, MAX_WIDTH),
                             last: line.clamp(0, MAX_WIDTH),

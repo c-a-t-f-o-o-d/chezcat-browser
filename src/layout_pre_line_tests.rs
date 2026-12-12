@@ -154,3 +154,23 @@ fn pre_line_intrinsic_puts_inline_edges_only_on_first_and_last_lines() {
         assert_eq!(actual.border_rects[node].unwrap().width,expected,"{body}");
     }
 }
+
+#[test]
+fn pre_line_intrinsic_puts_inline_margins_on_first_and_last_fragments() {
+    for (body, first, last, middle) in [("aaaa\nb","aaaa","b",None),("a\nbbbbbb\nc","a","c",Some("bbbbbb"))] {
+        let (doc, actual)=page(&format!("<span id=box style='display:inline-block'><span style='margin-left:8px;margin-right:24px'>{body}</span></span>"),"pre-line",400);
+        let node=(0..doc.nodes.len()).find(|&n|doc.attr(n,"id")==Some("box")).unwrap();
+        let expected=(8+run(&actual,first).width()).max(24+run(&actual,last).width()).max(middle.map_or(0,|text|run(&actual,text).width()));
+        assert_eq!(actual.border_rects[node].unwrap().width,expected,"{body}");
+    }
+}
+
+#[test]
+fn pre_line_intrinsic_keeps_breaks_in_normal_wrappers_without_text() {
+    for body in ["a<span style='white-space:normal'><br></span>b", "a<span style='white-space:normal'><span><br></span></span>b"] {
+        let (doc, actual)=page(&format!("<span id=box style='display:inline-block'>{body}</span>"),"pre-line",400);
+        let node=(0..doc.nodes.len()).find(|&n|doc.attr(n,"id")==Some("box")).unwrap();
+        assert_eq!(actual.border_rects[node].unwrap().width,run(&actual,"a").width().max(run(&actual,"b").width()),"{body}");
+        assert!(run(&actual,"b").y>run(&actual,"a").y,"{body}");
+    }
+}
