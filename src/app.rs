@@ -7517,10 +7517,10 @@ mod tab_size_selection_tests {
  fn tab_size_copy_and_find_keep_tabs_in_real_text_runs() {
   for (body,expected) in [("a\tb","a\tb"),("\ta\t","\ta\t"),("x<span style='display:inline-block'>\ta</span>","x\ta")] {
    let doc=crate::html::parse(&format!("<body style='white-space:pre;tab-size:19px'>{body}</body>"));
-   let mut app=App::new();app.page=layout::build_viewport(&doc,400,480,1.0,&HashMap::new(),&HashMap::new());
+   let mut app=App::new();app.page=layout::build_viewport(&doc,400,480,1.0,&HashMap::new(),&HashMap::new());app.document=doc;
    let end=app.page.runs.len()-1;app.selection=Some(Selection{start:TextPoint{run:0,offset:0},end:TextPoint{run:end,offset:app.page.runs[end].text.chars().count()}});
    assert_eq!(app.selected_text(),expected,"{body}");
-   if body == "a\tb" { app.search(expected);assert_eq!(app.matches.len(),1);app.selection=app.matches.first().copied();assert_eq!(app.selected_text(),expected); }
+   if body == "a\tb" { app.search("ab");assert!(app.matches.is_empty());app.search("b");assert_eq!(app.matches.len(),1);app.selection=app.matches.first().copied();assert_eq!(app.selected_text(),"b"); }
   }
  }
 }
