@@ -65,12 +65,14 @@ pub(super) const PROPERTIES: &[&str] = &[
     "text-align",
     "text-decoration",
     "text-decoration-line",
+    "text-wrap-mode",
     "top",
     "touch-action",
     "transform",
     "vertical-align",
     "visibility",
     "white-space",
+    "white-space-collapse",
     "width",
     "z-index",
 ];
@@ -90,7 +92,7 @@ pub(super) fn method(name: &str) -> Option<&'static str> {
 }
 
 pub(super) fn same_name(raw: &str, expected: &str) -> bool {
-    if expected == "animation-timing-function" {
+    if expected == "animation-timing-function" || crate::css::whitespace_component_property(expected) {
         crate::css::easing_trim(raw).eq_ignore_ascii_case(expected)
     } else if expected.starts_with("--") {
         raw.trim() == expected
@@ -134,7 +136,7 @@ pub(super) fn winner<'a>(style: &'a str, name: &str, state: &mut State) -> Resul
         } else {
             raw
         };
-        let (specified, priority) = if name == "animation-timing-function" { crate::css::easing_priority(value) } else { crate::css::declaration_priority(value) };
+        let (specified, priority) = if name == "animation-timing-function" || crate::css::whitespace_component_property(name) { crate::css::easing_priority(value) } else { crate::css::declaration_priority(value) };
         if important && !priority {
             continue;
         }
@@ -152,6 +154,9 @@ pub(super) fn winner<'a>(style: &'a str, name: &str, state: &mut State) -> Resul
         if name=="z-index"{state.work(specified.len())?;if !crate::css::z_index::valid(specified){continue;}}
         if name=="order"&&!crate::css::order::valid(specified){continue;}
         if name == "grid-template-columns" && normalize_grid_columns(specified, state)?.is_none() { continue; }
+        if crate::css::whitespace_component_property(name) {
+            if normalize_whitespace(name, specified, state)?.is_none() { continue; }
+        }
         if crate::css::interaction_property(name){
             state.work(specified.len())?;state.copies(specified.len())?;
             if !crate::css::inline_interaction_value(name,specified){continue;}
@@ -181,7 +186,8 @@ pub(super) fn replace(
     if !value.is_empty(){
         if let Some((_,raw))=selected{
             let clean=if raw.contains("/*"){state.work(raw.len())?;state.copies(raw.len())?;Some(crate::css::without_comments(raw))}else{None};
-            let (prior,important)=crate::css::declaration_priority(clean.as_deref().unwrap_or(raw));
+            let raw=clean.as_deref().unwrap_or(raw);
+            let (prior,important)=if crate::css::whitespace_component_property(name){crate::css::easing_priority(raw)}else{crate::css::declaration_priority(raw)};
             if prior==value&&important==priority.eq_ignore_ascii_case("important"){return Ok(None);}
         }
     }
@@ -237,6 +243,13 @@ pub(super) fn replace(
         append(&serialized)?;
     }
     Ok(Some(result))
+}
+
+pub(super) fn normalize_whitespace(name: &str, source: &str, state: &mut State) -> Result<Option<String>, String> {
+    if source.len() > state.limits.host.string_bytes { return Err("Inline CSS exceeds the string limit.".into()); }
+    state.work(source.len().saturating_mul(2))?;
+    state.copies(source.len().saturating_mul(2))?;
+    Ok(crate::css::specified_whitespace_component(name, source))
 }
 
 pub(super) fn normalize_grid_columns(source: &str, state: &mut State) -> Result<Option<String>, String> {
@@ -599,3 +612,7 @@ if(added.indexOf('0')!==-1||empty[0]!=='color')throw 'new index must wait for ne
         );
     }
 }
+
+#[cfg(test)]
+#[path="script_inline_whitespace_tests.rs"]
+mod whitespace_tests;

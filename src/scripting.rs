@@ -4055,8 +4055,9 @@ impl Bridge<'_> {
         if name == "order" { script_inline_style::order_source(raw, self.state)?; }
         let clean;
         let raw = if raw.contains("/*") { clean = crate::css::without_comments(raw); &clean } else { raw };
-        let specified = crate::css::declaration_priority(raw).0;
-        let value = if name=="z-index"{self.state.work(specified.len().saturating_mul(2))?;self.state.copies(specified.len().saturating_mul(2))?;crate::css::z_index::specified(specified).ok_or("Invalid selected z-index declaration.")?}
+        let specified = if crate::css::whitespace_component_property(name){crate::css::easing_priority(raw).0}else{crate::css::declaration_priority(raw).0};
+        let value = if crate::css::whitespace_component_property(name){script_inline_style::normalize_whitespace(name,specified,self.state)?.ok_or("Invalid selected whitespace component.")?}
+        else if name=="z-index"{self.state.work(specified.len().saturating_mul(2))?;self.state.copies(specified.len().saturating_mul(2))?;crate::css::z_index::specified(specified).ok_or("Invalid selected z-index declaration.")?}
         else if name=="order"{crate::css::order::specified(specified).ok_or("Invalid selected order declaration.")?}
         else if name=="grid-template-columns"{script_inline_style::normalize_grid_columns(specified,self.state)?.ok_or("Invalid selected grid column declaration.")?}
         else if crate::css::interaction_property(name){
@@ -4118,6 +4119,9 @@ impl Bridge<'_> {
                 }
             };
             specified.as_str()
+        } else if crate::css::whitespace_component_property(name)&&!value.is_empty(){
+            if !priority.is_empty()&&!priority.eq_ignore_ascii_case("important"){return Ok(());}
+            specified=match script_inline_style::normalize_whitespace(name,value,self.state)?{Some(value)=>value,None=>return Ok(())};specified.as_str()
         } else if name=="z-index"&&!value.is_empty(){
             if !priority.is_empty()&&!priority.eq_ignore_ascii_case("important"){return Ok(());}
             self.state.work(value.len().saturating_mul(2))?;self.state.copies(value.len().saturating_mul(2))?;specified=match crate::css::z_index::specified(value){Some(value)=>value,None=>return Ok(())};specified.as_str()
@@ -5544,7 +5548,7 @@ impl Host for Bridge<'_> {
         if object == DOCUMENT && property == "textContent" {return true;}
         if self.content_editable_attribute(object,property) {return true;}
         if property == "value" && self.input_accessor_member(object, property) {return true;}
-        if matches!(property, "order" | "zIndex" | "z-index" | "visibility" | "contentVisibility" | "content-visibility" | "pointerEvents" | "pointer-events" | "cssText" | "touchAction" | "touch-action" | "transform" | "opacity" | "animationTimingFunction" | "animation-timing-function" | "gridTemplateColumns" | "grid-template-columns") && (STYLE_BASE..DATASET_BASE).contains(&object) {return true;}
+        if matches!(property, "whiteSpaceCollapse" | "white-space-collapse" | "textWrapMode" | "text-wrap-mode" | "order" | "zIndex" | "z-index" | "visibility" | "contentVisibility" | "content-visibility" | "pointerEvents" | "pointer-events" | "cssText" | "touchAction" | "touch-action" | "transform" | "opacity" | "animationTimingFunction" | "animation-timing-function" | "gridTemplateColumns" | "grid-template-columns") && (STYLE_BASE..DATASET_BASE).contains(&object) {return true;}
         if self.button_string_property(object,property) {return true;}
         if self.fragment_receiver(object) && matches!(property,"nodeValue"|"textContent") {return true;}
         if self.doctype_receiver(object)&&matches!(property,"nodeValue"|"textContent"){return true;}
@@ -6433,7 +6437,7 @@ impl Host for Bridge<'_> {
         if self.textarea_value_member(object,property) {return true;}
         property == "innerHTML" && self.template_receiver(object)
             || property == "value" && self.input_accessor_member(object, property)
-            || matches!(property, "order" | "zIndex" | "z-index" | "visibility" | "contentVisibility" | "content-visibility" | "pointerEvents" | "pointer-events" | "cssText" | "touchAction" | "touch-action" | "transform" | "opacity" | "animationTimingFunction" | "animation-timing-function" | "gridTemplateColumns" | "grid-template-columns") && (STYLE_BASE..DATASET_BASE).contains(&object)
+            || matches!(property, "whiteSpaceCollapse" | "white-space-collapse" | "textWrapMode" | "text-wrap-mode" | "order" | "zIndex" | "z-index" | "visibility" | "contentVisibility" | "content-visibility" | "pointerEvents" | "pointer-events" | "cssText" | "touchAction" | "touch-action" | "transform" | "opacity" | "animationTimingFunction" | "animation-timing-function" | "gridTemplateColumns" | "grid-template-columns") && (STYLE_BASE..DATASET_BASE).contains(&object)
             || property == "value" && self.hidden_input_property(object,property)
             || property == "value" && self.text_input_default_property(object,property)
             || property == "innerHTML" && (self.attr_element_receiver(object) || self.template_receiver(object))
@@ -10760,12 +10764,13 @@ fn validate_style(style: &str, string_limit: usize) -> Result<(), String> {
             .split_once(':')
             .ok_or("Style declaration needs a colon.")?;
         let raw_name = name;
-        let name = if crate::css::easing_trim(raw_name).eq_ignore_ascii_case("animation-timing-function") {
+        let name = if ["white-space-collapse", "text-wrap-mode"].iter().any(|name|crate::css::easing_trim(raw_name).eq_ignore_ascii_case(name)){crate::css::easing_trim(raw_name).to_ascii_lowercase()} else if crate::css::easing_trim(raw_name).eq_ignore_ascii_case("animation-timing-function") {
             "animation-timing-function".to_owned()
         } else if name.trim().eq_ignore_ascii_case("transform") || name.trim().eq_ignore_ascii_case("opacity") {
             name.trim().to_ascii_lowercase()
         } else {
             let name = css_name(name.trim())?;
+            if crate::css::whitespace_component_property(&name){return Err("Raw whitespace component names require CSS whitespace boundaries.".into());}
             if name == "animation-timing-function" {
                 return Err("Raw easing declarations require the CSS animation-timing-function property name.".into());
             }
@@ -10773,7 +10778,7 @@ fn validate_style(style: &str, string_limit: usize) -> Result<(), String> {
         };
         // Priority is separate grammar. Keep the ordinary value guard on
         // everything before a genuine trailing priority marker.
-        let value = if name == "animation-timing-function" { crate::css::easing_priority(value).0 }
+        let value = if name == "animation-timing-function" || crate::css::whitespace_component_property(&name) { crate::css::easing_priority(value).0 }
             else if matches!(name.as_str(), "transform" | "opacity" | "touch-action") { crate::css::declaration_priority(value).0 } else { value.trim() };
         validate_css_value(&name, value, string_limit)?;
     }
