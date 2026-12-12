@@ -3571,7 +3571,9 @@ impl<'a> Engine<'a> {
             value.minimum = minimum.saturating_add(edges).min(MAX_WIDTH);
             value.preferred = (desired.ceil() as i32).saturating_add(edges).min(MAX_WIDTH);
         }
-        if matches!(style.white_space, WhiteSpace::NoWrap | WhiteSpace::PreLineNoWrap | WhiteSpace::BreakSpacesNoWrap) {
+        // No-wrap applies to the composed forced line, including fragments
+        // that cross inline descendants, rather than each leaf in isolation.
+        if matches!(style.white_space, WhiteSpace::Pre | WhiteSpace::NoWrap | WhiteSpace::PreLineNoWrap | WhiteSpace::BreakSpacesNoWrap) {
             value.minimum = value.preferred;
         }
         if matches!(self.doc.nodes[node].kind, NodeKind::Element { .. }) {
