@@ -3,7 +3,7 @@ use super::*;
 use custom_properties::{Budget, Variables};
 
 pub(super) fn property(name: &str) -> bool {
-    matches!(name, "text-align" | "white-space" | "tab-size")
+    matches!(name, "text-align" | "white-space" | "white-space-collapse" | "tab-size")
 }
 
 fn alignment(value: &str) -> Option<Align> {
@@ -53,6 +53,32 @@ fn whitespace(value: &str) -> Option<WhiteSpace> {
     }
 }
 
+// The represented combined states retain the independent wrapping component.
+fn collapse_name(space: WhiteSpace) -> &'static str {
+    match space {
+        WhiteSpace::Normal | WhiteSpace::NoWrap => "collapse",
+        WhiteSpace::Pre | WhiteSpace::PreWrap => "preserve",
+        WhiteSpace::PreLine | WhiteSpace::PreLineNoWrap => "preserve-breaks",
+        WhiteSpace::BreakSpaces | WhiteSpace::BreakSpacesNoWrap => "break-spaces",
+    }
+}
+
+fn collapse(space: WhiteSpace, value: &str) -> Option<WhiteSpace> {
+    let nowrap = matches!(space, WhiteSpace::NoWrap | WhiteSpace::Pre |
+        WhiteSpace::PreLineNoWrap | WhiteSpace::BreakSpacesNoWrap);
+    match (value, nowrap) {
+        ("collapse", false) => Some(WhiteSpace::Normal),
+        ("collapse", true) => Some(WhiteSpace::NoWrap),
+        ("preserve", false) => Some(WhiteSpace::PreWrap),
+        ("preserve", true) => Some(WhiteSpace::Pre),
+        ("preserve-breaks", false) => Some(WhiteSpace::PreLine),
+        ("preserve-breaks", true) => Some(WhiteSpace::PreLineNoWrap),
+        ("break-spaces", false) => Some(WhiteSpace::BreakSpaces),
+        ("break-spaces", true) => Some(WhiteSpace::BreakSpacesNoWrap),
+        _ => None,
+    }
+}
+
 fn tab_size(value: &str) -> Option<TabSize> {
     if value.starts_with("calc(") { return sizing_math::tab_size(value); }
     if value.bytes().any(|byte| byte.is_ascii_whitespace()) { return None; }
@@ -65,11 +91,13 @@ fn tab_size(value: &str) -> Option<TabSize> {
 }
 
 pub(super) fn valid(name: &str, source: &str) -> bool {
-    let value = source.trim().to_ascii_lowercase();
+    let source = if name == "white-space-collapse" { easing_trim(source) } else { source.trim() };
+    let value = source.to_ascii_lowercase();
     if matches!(value.as_str(), "inherit" | "initial" | "unset") { return true; }
     match name {
         "text-align" => alignment(&value).is_some(),
         "white-space" => whitespace(&value).is_some(),
+        "white-space-collapse" => collapse(WhiteSpace::Normal, &value).is_some(),
         "tab-size" => tab_size(&value).is_some(),
         _ => false,
     }
@@ -82,6 +110,10 @@ fn reset(style: &mut Style, parent: Option<&Style>, name: &str) {
             style.legacy_align = parent.and_then(|parent| parent.legacy_align);
         }
         "white-space" => style.white_space = parent.map_or(WhiteSpace::Normal, |parent| parent.white_space),
+        "white-space-collapse" => {
+            let inherited = parent.map_or("collapse", |parent| collapse_name(parent.white_space));
+            if let Some(space) = collapse(style.white_space, inherited) { style.white_space = space; }
+        }
         "tab-size" => style.tab_size = parent.map_or(TabSize::Spaces(8.0), |parent| parent.tab_size),
         _ => {}
     }
@@ -99,6 +131,10 @@ pub(super) fn literal(style: &mut Style, parent: Option<&Style>, name: &str, val
             true
         }),
         "tab-size" => tab_size(value).is_some_and(|size| { style.tab_size = size; true }),
+        "white-space-collapse" => collapse(style.white_space, value).is_some_and(|space| {
+            style.white_space = space;
+            true
+        }),
         "white-space" => whitespace(value).is_some_and(|space| {
             style.white_space = space;
             true
@@ -137,7 +173,8 @@ pub(super) fn apply(style: &mut Style, parent: &Style, declaration: &Declaration
         parser_storage(&substituted, budget)?;
         substituted.as_str()
     } else { declaration.value.as_str() };
-    let value = source.trim().to_ascii_lowercase();
+    let source = if name == "white-space-collapse" { easing_trim(source) } else { source.trim() };
+    let value = source.to_ascii_lowercase();
     if name == "tab-size" && value.starts_with("calc(") {
         let (work, copies) = sizing_math::cost(&value);
         budget.work(work)?;

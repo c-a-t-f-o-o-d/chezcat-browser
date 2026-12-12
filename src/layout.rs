@@ -7226,3 +7226,7 @@ mod preserve_breaks_nowrap_tests;
 #[cfg(test)]
 #[path = "layout_break_spaces_nowrap_tests.rs"]
 mod break_spaces_nowrap_tests;
+
+#[cfg(test)]
+#[path = "layout_white_space_collapse_tests.rs"]
+mod white_space_collapse_tests;
