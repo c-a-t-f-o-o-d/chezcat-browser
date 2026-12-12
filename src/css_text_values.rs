@@ -28,9 +28,11 @@ fn whitespace(value: &str) -> Option<WhiteSpace> {
 
 fn tab_size(value: &str) -> Option<TabSize> {
     if value.bytes().any(|byte| byte.is_ascii_whitespace()) { return None; }
-    if let Ok(number) = value.parse::<f32>() {
-        return (number.is_finite() && number >= 0.0).then_some(TabSize::Spaces(number));
-    }
+    let end = translate::number_end(value)?;
+    let number = value[..end].parse::<f32>().ok()?;
+    if !number.is_finite() || number < 0.0 { return None; }
+    if end == value.len() { return Some(TabSize::Spaces(number)); }
+    if !matches!(&value[end..], "px" | "em" | "rem" | "pt" | "pc") { return None; }
     let length = parse_length(value, false, false)?;
     (!length.has_percentage()).then_some(TabSize::Length(length))
 }

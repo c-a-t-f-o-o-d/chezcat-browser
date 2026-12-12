@@ -19,7 +19,7 @@ fn tab_size_wide_and_invalid_values_follow_inherited_cascade() {
     for (source,expected) in [("inherit",3.0),("unset",3.0),("initial",8.0),("var(--missing)",3.0),("var(--bad)",3.0)] {
         let (_,child)=styles("tab-size:3;--bad:-1",&format!("tab-size:5;tab-size:{source}"));assert_eq!(child.tab_size,TabSize::Spaces(expected),"{source}");
     }
-    for source in ["-1","-2px","20%","2 px","auto","NaN","inf","1 2"] {
+    for source in ["-1","-2px","20%","2 px","auto","NaN","inf","1 2","1.","1.e2","1.px"] {
         let (_,child)=styles("tab-size:3",&format!("tab-size:5;tab-size:{source}"));assert_eq!(child.tab_size,TabSize::Spaces(5.0),"{source}");
     }
 }
@@ -33,4 +33,13 @@ fn tab_size_relative_lengths_compute_before_inheritance() {
 fn tab_size_inline_cssom_names_validate_values() {
     for value in ["8","0","2.5","12px","2em","inherit","var(--size)"] { assert_eq!(inline_declaration_names(&format!("tab-size:{value}"),&["tab-size"],None).unwrap(),vec!["tab-size"]); }
     for value in ["-1","20%","auto","2 px"] {assert!(inline_declaration_names(&format!("tab-size:{value}"),&["tab-size"],None).unwrap().is_empty());}
+}
+
+#[test]
+fn tab_size_css_numeric_tokens_reject_rust_only_spellings() {
+ for value in ["1.","1.e2","1.px",".px"] {
+  let (_,c)=styles("tab-size:3",&format!("--tab:{value};tab-size:5;tab-size:var(--tab)"));assert_eq!(c.tab_size,TabSize::Spaces(3.0),"{value}");
+  assert!(inline_declaration_names(&format!("tab-size:{value}"),&["tab-size"],None).unwrap().is_empty());
+ }
+ for value in [".5","1e2","+2.5"] {let (_,c)=styles("",&format!("tab-size:{value}"));assert!(matches!(c.tab_size,TabSize::Spaces(_)));}
 }

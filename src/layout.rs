@@ -2214,7 +2214,11 @@ impl<'a> Engine<'a> {
 
     fn tab_advance(&self, offset: i32, style: &Style) -> i32 {
         let interval = self.tab_interval(style);
-        if interval == 0 { 0 } else { interval - offset.max(0) % interval }
+        if interval == 0 { return 0; }
+        let gap = interval - offset.max(0) % interval;
+        if gap.saturating_mul(2) < self.text_width("0", style) {
+            gap.saturating_add(interval)
+        } else { gap }
     }
 
     fn length(&self, length: Length, reference: i32, style: &Style) -> Option<i32> {
@@ -4666,8 +4670,18 @@ impl<'a> Engine<'a> {
                 // A tab is a single positioning operation, including fractional
                 // and zero intervals; never expand a large interval into spaces.
                 // A blank atom preserves tab-only line height without painting ink.
+                let run_index = self.layout.runs.len();
+                let atom_index = self.atoms.len();
                 self.place_text(String::new(), style, link);
-                if let Some(&atom) = self.flow.atoms.last() { self.atoms[atom].width = gap; }
+                // The preceding chunk may exhaust a real admission limit.
+                // Never modify a prior atom when this blank run was refused.
+                if self.layout.runs.len() != run_index + 1 || self.atoms.len() != atom_index + 1 { break; }
+                let run = &mut self.layout.runs[run_index];
+                run.pixel_width = gap;
+                run.separator_before = match run.separator_before {
+                    "\n" => "\n\t", " " => " \t", _ => "\t",
+                };
+                self.atoms[atom_index].width = gap;
                 self.flow.x = self.flow.x.saturating_add(gap).min(MAX_HEIGHT);
                 continue;
             }
@@ -6890,7 +6904,7 @@ mod tests {
         }
         assert_eq!(
             text,
-            "Supercalifragilistic mixed style.\nnext\nline\nA  B\nC   D"
+            "Supercalifragilistic mixed style.\nnext\nline\nA  B\nC\tD"
         );
         assert!(page
             .runs
