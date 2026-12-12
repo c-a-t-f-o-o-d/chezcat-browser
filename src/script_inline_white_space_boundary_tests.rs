@@ -23,7 +23,7 @@ fn inline_white_space_css_text_names_priority_and_removal_use_native_winners(){
 var target=document.getElementById('target'),style=target.style,saved=getComputedStyle(target);
 style.cssText='color:red;WHITE-SPACE:pre-wrap !important;white-space:nowrap;white-space:invalid';
 if(style.whiteSpace!=='pre-wrap'||saved.whiteSpaceCollapse!=='preserve'||saved.textWrapMode!=='wrap'||style.length!==2)throw 'important native winner';
-for(var source of ['white-space:pre\u00a0','white-space:\u2003pre']){
+for(var source of ['white-space:pre\u00a0','white-space:\u2003pre','\u2003white-space:pre','white-space\u00a0:pre','whiteSpace:pre','white-space:pre!\u00a0important','white-space:pre!important\u2003']){
 style.cssText='white-space:nowrap;'+source;if(style.whiteSpace!=='nowrap'||saved.whiteSpaceCollapse!=='collapse'||saved.textWrapMode!=='nowrap'||style.length!==1)throw 'raw boundary '+source;
 }
 style.setProperty('white-space','pre-wrap','important');if(target.getAttribute('style').indexOf('!important')<0||saved.whiteSpaceCollapse!=='preserve'||saved.textWrapMode!=='wrap')throw 'priority mutation';
@@ -32,7 +32,7 @@ style.whiteSpace='normal';style.whiteSpace='';if(style.whiteSpace!==''||saved.wh
 "#);
  let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("target")).unwrap();let before=d.attr(n,"style").unwrap().to_owned();
  for source in ["\u{2003}white-space:pre","white-space\u{00a0}:pre","whiteSpace:pre","white-space:pre!\u{00a0}important","white-space:pre!important\u{2003}"] {
-  p.begin_job();let commits=p.state.dom_commits;let mut b=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state};assert!(b.set_css_text(n,source).is_err());assert_eq!(b.doc.attr(n,"style"),Some(before.as_str()));assert_eq!(b.state.dom_commits,commits);
+  p.begin_job();let commits=p.state.dom_commits;let mut b=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state};assert!(b.attribute(n,"style",Some(source.to_owned())).is_err(),"raw attribute {source:?}");assert_eq!(b.doc.attr(n,"style"),Some(before.as_str()));assert_eq!(b.state.dom_commits,commits);
  }
 
 }
