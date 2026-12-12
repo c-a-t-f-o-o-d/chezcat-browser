@@ -1139,6 +1139,28 @@ mod tests {
     }
 
     #[test]
+    fn readable_stream_tee_retires_empty_branch_iterator_chain_and_return_wrapper() {
+        let mut runtime = Runtime::for_capacity_test();
+        source(&mut runtime, r#"
+            var branch = new ReadableStream().tee()[0], iterator = branch.values(), callbacks = 0;
+            var first = iterator.next(), returned = iterator.return('pending return payload'), last = iterator.next();
+            function delivery(){callbacks++;}
+            first.then(delivery, delivery);
+            returned.then(delivery, delivery);
+            last.then(delivery, delivery);
+        "#);
+        let outputs = ["first", "returned", "last"].map(|name| {
+            let Value::Object(output) = runtime.binding_value(runtime.global_environment, name).unwrap()
+            else { unreachable!() };
+            output
+        });
+        assert!(outputs.iter().all(|&output| runtime.stream_promise_pending(output)));
+        runtime.retire_default_stream_tees();
+        assert!(outputs.iter().all(|&output| runtime.stream_promise_rejected(output)));
+        source(&mut runtime, "if (branch.locked || callbacks) throw 'tee retirement exposed the iterator chain';");
+    }
+
+    #[test]
     fn programmable_stream_retires_remaining_reads_on_late_close_refusal() {
         let mut runtime = Runtime::for_capacity_test();
         source(&mut runtime, r#"

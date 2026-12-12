@@ -264,8 +264,8 @@ impl Runtime {
                         child.next_retiring = pending;
                         pending = Some(consumer);
                     } else if let Some(Handle::Reader { iteration: Some(owner), .. }) = self.body_handle(consumer) {
-                        if let Some(Handle::Iterator { ongoing, .. }) = self.body_handle(owner) {
-                            self.abandon_tee_stream_iterator(consumer, owner, ongoing);
+                        if let Some(Handle::Iterator { active, .. }) = self.body_handle(owner) {
+                            self.abandon_tee_stream_iterator(consumer, owner, active);
                         } else {
                             self.retire_stream_pipe(owner, true);
                         }

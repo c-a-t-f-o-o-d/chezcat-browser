@@ -573,6 +573,31 @@ impl Runtime {
         }
     }
 
+    pub(super) fn retire_tee_iterator_chain(&mut self, iterator: usize, mut promise: usize) {
+        while self.stream_promise_pending(promise) {
+            let data = self.objects[promise].promise.as_ref().unwrap();
+            let mut next = None;
+            let mut outward = None;
+            for reaction in &data.reactions {
+                match reaction {
+                    Reaction::StreamIteration {
+                        output, action: StreamIterationReaction::Start { iterator: owner, .. },
+                    } if *owner == iterator => next = Some(*output),
+                    Reaction::StreamIteration {
+                        output, action: StreamIterationReaction::Return(_),
+                    } => outward = Some(*output),
+                    _ => {}
+                }
+            }
+            self.retire_abandoned_stream_promise(promise);
+            if let Some(outward) = outward {
+                self.retire_abandoned_stream_promise(outward);
+            }
+            let Some(next) = next else { break };
+            promise = next;
+        }
+    }
+
     // The private bridge carries native records. Only the iterator's exposed
     // result Promise observes thenable resolution on its JavaScript record.
     pub(super) fn resolve_stream_result(

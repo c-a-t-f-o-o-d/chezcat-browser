@@ -52,6 +52,7 @@ enum Handle {
     },
     Iterator {
         reader: Option<usize>,
+        active: Option<usize>,
         ongoing: Option<usize>,
         prevent_cancel: bool,
         retired: bool,
@@ -94,8 +95,8 @@ impl Data {
                 }
             }
             Handle::DefaultController { stream } => add(Edge::Object(stream)),
-            Handle::Iterator { reader, ongoing, .. } => {
-                for object in [reader, ongoing].into_iter().flatten() {
+            Handle::Iterator { reader, active, ongoing, .. } => {
+                for object in [reader, active, ongoing].into_iter().flatten() {
                     add(Edge::Object(object));
                 }
             }
