@@ -724,6 +724,7 @@ struct Flow {
     x: i32,
     y: i32,
     line_height: i32,
+    minimum_line_height: i32,
     ascent: i32,
     descent: i32,
     atoms: Vec<usize>,
@@ -734,13 +735,14 @@ struct Flow {
 }
 
 impl Flow {
-    fn new(left: i32, right: i32, y: i32, align: Align, white_space: WhiteSpace) -> Self {
+    fn new(left: i32, right: i32, y: i32, align: Align, white_space: WhiteSpace, minimum_line_height: i32) -> Self {
         Self {
             left,
             right: right.max(left + 1),
             x: left,
             y,
-            line_height: 0,
+            line_height: minimum_line_height,
+            minimum_line_height,
             ascent: 0,
             descent: 0,
             atoms: Vec::new(),
@@ -1191,7 +1193,7 @@ fn format_viewport(
         image_sizes,
         zoom,
         layout: page,
-        flow: Flow::new(0, width, 0, Align::Left, WhiteSpace::Normal),
+        flow: Flow::new(0, width, 0, Align::Left, WhiteSpace::Normal, 0),
         atoms: Vec::new(),
         decorations: Vec::new(),
         lists: Vec::new(),
@@ -1801,6 +1803,7 @@ impl<'a> Engine<'a> {
             used.padding = padding.map(|value| Length::Px(value as f32 / self.zoom));
             used.border_width = border.map(|value| Length::Px(value as f32 / self.zoom));
             used.border_box = false;
+            let minimum_line_height = self.line_height(&used);
             let flow = std::mem::replace(
                 &mut self.flow,
                 Flow::new(
@@ -1809,6 +1812,7 @@ impl<'a> Engine<'a> {
                     0,
                     used.align,
                     used.white_space,
+                    minimum_line_height,
                 ),
             );
             let previous_positioning = self.positioning.replace(node);
@@ -2649,6 +2653,7 @@ impl<'a> Engine<'a> {
             }
             _ => String::new(),
         };
+        let minimum_line_height = self.line_height(style);
         let previous = std::mem::replace(
             &mut self.flow,
             Flow::new(
@@ -2657,6 +2662,7 @@ impl<'a> Engine<'a> {
                 top,
                 style.align,
                 style.white_space,
+                minimum_line_height,
             ),
         );
         let list = matches!(tag.as_str(), "ul" | "ol");
@@ -2929,6 +2935,7 @@ impl<'a> Engine<'a> {
                     .max_height
                     .and_then(|n| self.dimension(n, None, &original, vertical))
                     .map(|n| Length::Px(n as f32 / self.zoom));
+                let minimum_line_height = self.line_height(&used);
                 let prior = std::mem::replace(
                     &mut self.flow,
                     Flow::new(
@@ -2937,6 +2944,7 @@ impl<'a> Engine<'a> {
                         top,
                         used.align,
                         used.white_space,
+                        minimum_line_height,
                     ),
                 );
                 self.styles[node] = std::rc::Rc::new(used);
@@ -3982,6 +3990,7 @@ impl<'a> Engine<'a> {
                 break;
             }
             let start = self.mark();
+            let minimum_line_height = self.line_height(&item.style);
             let prior = std::mem::replace(
                 &mut self.flow,
                 Flow::new(
@@ -3990,6 +3999,7 @@ impl<'a> Engine<'a> {
                     top,
                     item.style.align,
                     item.style.white_space,
+                    minimum_line_height,
                 ),
             );
             self.separate("\n");
@@ -4481,9 +4491,10 @@ impl<'a> Engine<'a> {
         }
         let x = self.flow.x + margin[3];
         let y = self.flow.y + margin[0];
+        let minimum_line_height = self.line_height(style);
         let previous = std::mem::replace(
             &mut self.flow,
-            Flow::new(0, outer_width.max(1), 0, style.align, style.white_space),
+            Flow::new(0, outer_width.max(1), 0, style.align, style.white_space, minimum_line_height),
         );
         let previous_context = self.inline_context.replace(index);
         let separator = self.pending_separator;
@@ -5483,7 +5494,7 @@ impl<'a> Engine<'a> {
     fn finish_line(&mut self, force: bool, minimum: i32) {
         if self.flow.atoms.is_empty() {
             if force {
-                self.flow.y = self.flow.y.saturating_add(minimum.max(1)).min(MAX_HEIGHT);
+                self.flow.y = self.flow.y.saturating_add(minimum.max(self.flow.minimum_line_height).max(1)).min(MAX_HEIGHT);
             }
         } else {
             let trailing = self.trailing_pre_wrap_advance();
@@ -5535,7 +5546,9 @@ impl<'a> Engine<'a> {
             self.line_number += 1;
         }
         self.flow.x = self.flow.left;
-        self.flow.line_height = 0;
+        // Every occupied line retains the containing block minimum. Empty
+        // phantom lines still take the no-atoms path above and add no height.
+        self.flow.line_height = self.flow.minimum_line_height;
         self.flow.ascent = 0;
         self.flow.descent = 0;
         self.flow.space_pending = false;
@@ -7193,3 +7206,7 @@ mod line_height_number_tests;
 #[cfg(test)]
 #[path = "layout_line_height_normal_tests.rs"]
 mod line_height_normal_tests;
+
+#[cfg(test)]
+#[path = "layout_line_height_floor_tests.rs"]
+mod line_height_floor_tests;
