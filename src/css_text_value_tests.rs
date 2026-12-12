@@ -86,7 +86,7 @@ fn text_alignment_literals_and_variables_keep_the_represented_aliases() {
 #[test]
 fn text_whitespace_literals_and_variables_keep_the_represented_modes() {
     for (source, space) in [("normal", WhiteSpace::Normal), ("NOWRAP", WhiteSpace::NoWrap),
-        ("pre", WhiteSpace::Pre), ("Pre-Wrap", WhiteSpace::PreWrap), ("break-spaces", WhiteSpace::PreWrap),
+        ("pre", WhiteSpace::Pre), ("Pre-Wrap", WhiteSpace::PreWrap), ("break-spaces", WhiteSpace::BreakSpaces),
         ("PrE-LiNe", WhiteSpace::PreLine)] {
         for variable in [false, true] {
             let source = if variable { format!("--space:{source};white-space:var(--space)") }

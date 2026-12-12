@@ -3191,7 +3191,16 @@ impl<'a> Engine<'a> {
                         line = 0;
                         word = 0;
                     } else if matches!(character, ' ' | '\t' | '\u{000c}') {
-                        longest = longest.max(word);
+                        if style.white_space == WhiteSpace::BreakSpaces {
+                            // A break follows each preserved space/tab, so the
+                            // character still belongs to the preceding unbroken
+                            // minimum-content fragment. Tab stops start anew
+                            // when that fragment moves to its own line.
+                            let gap = if character == '\t' { self.tab_advance(word, &style) } else { advance };
+                            longest = longest.max(word.saturating_add(gap));
+                        } else {
+                            longest = longest.max(word);
+                        }
                         word = 0;
                         line = line.saturating_add(if character == '\t' {
                             self.tab_advance(line, &style)
@@ -4552,7 +4561,7 @@ impl<'a> Engine<'a> {
     }
 
     fn text(&mut self, text: &str, style: &Style, link: Option<usize>) {
-        if matches!(style.white_space, WhiteSpace::Pre | WhiteSpace::PreWrap) {
+        if matches!(style.white_space, WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::BreakSpaces) {
             self.pre_text(text, style, link);
             return;
         }
@@ -4642,7 +4651,7 @@ impl<'a> Engine<'a> {
         let mut chunk = String::new();
         let mut chunk_width = 0i32;
         let mut pen = crate::text::Pen::default();
-        let wrap = style.white_space == WhiteSpace::PreWrap;
+        let wrap = matches!(style.white_space, WhiteSpace::PreWrap | WhiteSpace::BreakSpaces);
         let flush = |engine: &mut Self, chunk: &mut String| {
             if !chunk.is_empty() {
                 engine.place_text(std::mem::take(chunk), style, link);
@@ -6961,3 +6970,7 @@ mod button_background_tests;
 #[cfg(test)]
 #[path="layout_tab_size_tests.rs"]
 mod tab_size_tests;
+
+#[cfg(test)]
+#[path="layout_break_spaces_tests.rs"]
+mod break_spaces_tests;

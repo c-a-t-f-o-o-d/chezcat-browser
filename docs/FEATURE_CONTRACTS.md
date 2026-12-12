@@ -146,3 +146,5 @@ widths use the longest collapsed line. This horizontal text behavior does not
 establish complete CSS Text support or vertical-writing conformance.
 
 Horizontal preserved text supports inherited `tab-size` numbers and represented px, em, rem, pt and pc lengths. The default interval is eight spaces. Tab stops follow the inline position from the line start; zero intervals remove preserved tabs. Font-relative lengths compute before inheritance. Percentage and unrepresented length grammar remain unsupported. Intrinsic tab-stop sizing is currently scoped to each preserved text fragment.
+
+`break-spaces` retains a distinct whitespace mode for horizontal preserved text. Its per-text-fragment minimum intrinsic widths include the preserved space or tab before each wrap opportunity, including terminal and whitespace-only fragments. Cross-fragment preserved intrinsic sizing and broader CSS Text conformance remain incomplete.
