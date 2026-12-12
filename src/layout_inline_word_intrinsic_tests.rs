@@ -35,3 +35,33 @@ fn inline_word_intrinsic_native_font_and_link_use_combined_fragment_geometry(){
  let d=crate::html::parse("<style>html,body{margin:0;padding:0}body{font:16px Geometry}#row{display:flex;width:1px}</style><body><div id=row><div id=box>Ao<a href='word-intrinsic-destination' style='font-size:24px'>Ao</a>Ao</div></div></body>");
  let p=build_viewport_with_fonts(&d,400,480,1.0,&HashMap::new(),&HashMap::new(),None,&fonts);assert_eq!(width(&d,&p),p.runs.iter().map(|r|r.width()).sum::<i32>());let r=&p.runs[1];assert_eq!(p.link_at(r.x+1,r.y+1),Some("word-intrinsic-destination"));assert_eq!(p.runs.last().unwrap().x+p.runs.last().unwrap().width(),width(&d,&p));
 }
+
+#[test]
+fn mixed_word_intrinsic_collapsed_prefix_suffix_and_nested_wrappers_join(){
+ for text in ["a bc<span>de</span>","ab<span>cd e</span>","a b<span>c d</span>e", "a <span>b<span>cd</span></span>e", "a bc<span></span><!--empty-->de"] {
+ let (d,p)=page(text,"display:flex;width:1px","","normal");assert_eq!(width(&d,&p),if text=="a b<span>c d</span>e" {24}else{48},"{text}");
+ }
+}
+#[test]
+fn mixed_word_intrinsic_real_whitespace_forced_and_atomic_boundaries_trim_tails(){
+ for text in ["a bc <span>de</span>","a bc<span> de</span>","a bc<br>de","a bc<span style='display:inline-block'>de</span>","a bc<span style='display:block'>de</span>"] {
+ let (d,p)=page(text,"display:flex;width:1px","","normal");assert_eq!(width(&d,&p),24,"{text}");
+ }
+ let (d,p)=page("a bc\n<span>de</span>","display:flex;width:1px","","pre-line");assert_eq!(width(&d,&p),24);
+}
+#[test]
+fn mixed_word_intrinsic_grid_and_explicit_minimum_override(){
+ for (rule,expected) in [("",48),("min-width:0",16),("max-width:32px",32)] {let (d,p)=page("a bc<span>de</span>","display:grid;grid-template-columns:1fr;width:16px",rule,"normal");assert_eq!(width(&d,&p),expected,"{rule}");}
+}
+#[test]
+fn mixed_word_intrinsic_transparent_prefix_and_suffix_export_through_nested_wrappers(){
+ for text in ["<span>a bc</span><span>de</span>","ab<span><em>cd e</em></span>","a <span>b<span>c d</span>e</span>"] {
+ let (d,p)=page(text,"display:flex;width:1px","","normal");assert_eq!(width(&d,&p),if text.contains("c d") {24}else{48},"{text}");
+ }
+}
+#[test]
+fn mixed_word_intrinsic_native_font_link_and_flex_minimum_match_word_fragments(){
+ let mut fonts=Book::empty();fonts.add("Geometry".into(),400,false,std::sync::Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();
+ let d=crate::html::parse("<style>html,body{margin:0;padding:0}body{font:16px Geometry}#row{display:flex;width:1px}</style><body><div id=row><div id=box>A Ao<a href='mixed-word-destination' style='font-size:24px'>Ao</a></div></div></body>");
+ let p=build_viewport_with_fonts(&d,400,480,1.0,&HashMap::new(),&HashMap::new(),None,&fonts);let a=p.runs.iter().find(|r|r.text=="Ao"&&r.link.is_none()).unwrap();let b=p.runs.iter().find(|r|r.link.is_some()).unwrap();assert_eq!(width(&d,&p),a.width()+b.width());assert_eq!(a.y+a.ascent(),b.y+b.ascent());assert_eq!(b.x,a.x+a.width());assert_eq!(p.link_at(b.x+1,b.y+1),Some("mixed-word-destination"));
+}
