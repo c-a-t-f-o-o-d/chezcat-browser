@@ -154,3 +154,5 @@ In ASCII-only text fragments, horizontal `pre-wrap` and `break-spaces` keep ordi
 Horizontal `pre-wrap` trailing spaces and tabs retain their logical text and selection advances while hanging for center/right line alignment. Before a forced break only the overflowing advance hangs. Nonzero inline edges block hanging. This alignment increment does not complete intrinsic hanging sizing, bidi or vertical text behavior.
 
 Preferred intrinsic widths preserve first, middle and last line contributions through horizontal preserved-text inline fragments. Only boundary lines join adjacent inline content; the longest middle line remains independent. This increment does not complete minimum-content word composition, cross-fragment tab phase or intrinsic hanging sizing.
+
+Preserved ASCII preferred intrinsic text widths use continuous font advances with the same forced-break, tab and bounded-run shaping boundaries as placement. Original fractional-metric fixtures cover spaces, forced lines, tabs, neighboring inlines and run boundaries. Minimum-content word composition, cross-fragment tab phase, intrinsic hanging sizing and full Unicode shaping remain partial.
