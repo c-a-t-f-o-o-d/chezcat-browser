@@ -162,3 +162,34 @@ fn break_spaces_tab_intrinsic_native_minimum_matches_wide_placement_and_link(){
  let build=|wide:bool|{let rules=if wide {"#box{width:1000px}"}else{"#row{display:flex;width:1px}"};let d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;white-space:break-spaces}}{rules}</style><body><div id=row><div id=box>Ao<a href='tab-word-destination' style='font-size:24px;tab-size:26px'>Ao\t A</a></div></div></body>"));let p=build_viewport_with_fonts(&d,1200,480,1.0,&HashMap::new(),&HashMap::new(),None,&fonts);(d,p)};
  let (_,wide)=build(true);let expected=wide.runs.iter().find(|r|r.text=="\t").map(|r|r.x+r.width()).unwrap();let(d,p)=build(false);assert_eq!(width(&d,&p),expected);let a=p.runs.iter().find(|r|r.link.is_none()).unwrap();let b=p.runs.iter().find(|r|r.link.is_some()&&r.text!="\t").unwrap();assert_eq!(a.y+a.ascent(),b.y+b.ascent());assert_eq!(b.x,a.x+a.width());let tab=p.runs.iter().find(|r|r.text=="\t").unwrap();assert_eq!(tab.x+tab.width(),expected);assert_eq!(p.link_at(b.x+1,b.y+1),Some("tab-word-destination"));
 }
+
+#[test]
+fn single_tab_preferred_inline_origin_threshold_and_zero_interval(){
+ for (tab,expected) in [("40px",104),("24px",96),("26px",102),("0",72),("2",96)] {
+ let(d,p)=page("ab<span>cd\t e</span>","display:flex;width:400px",&format!("tab-size:{tab}"),"break-spaces");assert_eq!(width(&d,&p),expected,"{tab}");assert_eq!(p.runs.iter().map(|r|r.x+r.width()).max().unwrap(),expected);
+ }
+}
+#[test]
+fn single_tab_preferred_nested_leading_and_following_inline_content(){
+ for (text,tab,expected) in [("ab<span><em>cd\t e</em></span>","40px",104),("ab<span>\tcd</span>","24px",72),("ab<span>\tcd</span>","26px",76),("ab<span>cd\t e</span>fg","40px",128)] {
+ let(d,p)=page(text,"display:flex;width:400px",&format!("tab-size:{tab}"),"break-spaces");assert_eq!(width(&d,&p),expected,"{text}/{tab}");assert_eq!(p.runs.iter().map(|r|r.x+r.width()).max().unwrap(),expected);
+ }
+}
+#[test]
+fn single_tab_preferred_multiple_and_forced_summaries_remain_partial(){
+ for (text,expected) in [("ab<span>cd\t e\tf</span>",116),("ab<span>cd\t\ne</span>",80)] {
+ let(d,p)=page(text,"display:flex;width:400px","tab-size:40px","break-spaces");assert_eq!(width(&d,&p),expected,"{text}");
+ }
+}
+#[test]
+fn single_tab_preferred_authored_constraints(){
+ for (rule,expected) in [("",104),("max-width:90px",90),("width:120px",120)] {
+ let(d,p)=page("ab<span>cd\t e</span>","display:flex;width:400px",&format!("tab-size:40px;{rule}"),"break-spaces");assert_eq!(width(&d,&p),expected,"{rule}");
+ }
+}
+#[test]
+fn single_tab_preferred_native_font_matches_wide_endpoint_and_link(){
+ let mut fonts=Book::empty();fonts.add("Geometry".into(),400,false,std::sync::Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();
+ let build=|wide:bool|{let rules=if wide {"#box{width:1000px}"}else{"#row{display:flex;width:1000px}"};let d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;white-space:break-spaces}}{rules}</style><body><div id=row><div id=box>Ao<a href='single-tab-destination' style='font-size:24px;tab-size:26px'>Ao\t A</a></div></div></body>"));let p=build_viewport_with_fonts(&d,1200,480,1.0,&HashMap::new(),&HashMap::new(),None,&fonts);(d,p)};
+ let(_,wide)=build(true);let expected=wide.runs.iter().map(|r|r.x+r.width()).max().unwrap();let(d,p)=build(false);assert_eq!(width(&d,&p),expected);assert_eq!(p.runs.iter().map(|r|r.x+r.width()).max().unwrap(),expected);let a=p.runs.iter().find(|r|r.link.is_none()).unwrap();let b=p.runs.iter().find(|r|r.link.is_some()&&r.text!="\t").unwrap();assert_eq!(a.y+a.ascent(),b.y+b.ascent());assert_eq!(b.x,a.x+a.width());assert_eq!(p.link_at(b.x+1,b.y+1),Some("single-tab-destination"));
+}
