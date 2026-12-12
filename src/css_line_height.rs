@@ -5,7 +5,7 @@ use super::*;
 
 pub(super) fn literal(value: &str, parent: LineHeight) -> Option<LineHeight> {
     match value {
-        "normal" | "initial" => return Some(LineHeight::Factor(1.5)),
+        "normal" | "initial" => return Some(LineHeight::Normal),
         "inherit" | "unset" | "revert" | "revert-layer" => return Some(parent),
         _ => {}
     }
@@ -69,7 +69,7 @@ pub(super) fn apply(
 
 pub(super) fn computed(value: LineHeight, font: f32, root_font: f32) -> LineHeight {
     match value {
-        LineHeight::Factor(_) => value,
+        LineHeight::Normal | LineHeight::Factor(_) => value,
         LineHeight::Length(length) => LineHeight::Length(Length::Px(
             length.resolve(font, font, root_font).unwrap_or(font * 1.5),
         )),

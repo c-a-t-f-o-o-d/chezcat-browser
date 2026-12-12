@@ -2310,18 +2310,16 @@ impl<'a> Engine<'a> {
     }
 
     fn line_height(&self, style: &Style) -> i32 {
+        let font_height = self.font_spec(style)
+            .map_or((GLYPH_HEIGHT + 3) * self.scale(style), |font| font.line_height());
         let height = match style.line_height {
+            LineHeight::Normal => return font_height.clamp(1, 20_000),
             LineHeight::Factor(factor) => style.font_size * factor,
             LineHeight::Length(length) => length
                 .resolve(style.font_size, style.font_size, style.root_font_size)
                 .unwrap_or(style.font_size * 1.5),
         };
-        ((height * self.zoom).round() as i32).clamp(1, 20_000).max(
-            self.font_spec(style)
-                .map_or((GLYPH_HEIGHT + 3) * self.scale(style), |font| {
-                    font.line_height()
-                }),
-        )
+        ((height * self.zoom).round() as i32).clamp(1, 20_000).max(font_height)
     }
 
     fn finished(&self) -> bool {
@@ -7186,3 +7184,7 @@ mod white_space_component_tests;
 #[cfg(test)]
 #[path = "layout_line_height_number_tests.rs"]
 mod line_height_number_tests;
+
+#[cfg(test)]
+#[path = "layout_line_height_normal_tests.rs"]
+mod line_height_normal_tests;

@@ -425,6 +425,7 @@ pub enum ListStyle {
 
 #[derive(Clone, Copy, Debug)]
 pub enum LineHeight {
+    Normal,
     Factor(f32),
     Length(Length),
 }
@@ -546,7 +547,7 @@ impl Default for Style {
             underline: false,
             align: Align::Left,
             legacy_align: None,
-            line_height: LineHeight::Factor(1.5),
+            line_height: LineHeight::Normal,
             white_space: WhiteSpace::Normal,
             tab_size: TabSize::Spaces(8.0),
             list_style: ListStyle::Disc,
@@ -3290,7 +3291,7 @@ pub(crate) fn inline_text_declarations(source:&str,supported:&[&str],meter:&mut 
                 name if font_values::property(name)=>font_values::valid(name,&decl.value),
                 name if text_values::property(name)=>text_values::valid(name,&decl.value),
                 "font-size"=>font_size_value(&lower,16.0,16.0).is_some(),
-                "line-height"=>line_height::literal(&lower,LineHeight::Factor(1.5)).is_some(),
+                "line-height"=>line_height::literal(&lower,LineHeight::Normal).is_some(),
                 name if image_placement::property(name)=>image_placement::valid(name,&lower),
                 _=>true,
             };
@@ -3698,7 +3699,7 @@ fn apply_font_with_availability(style: &mut Style,parent:&Style,declaration:&Dec
         style.font_weight = 400;
         style.bold = false;
         style.italic = false;
-        style.line_height = LineHeight::Factor(1.5);
+        style.line_height = LineHeight::Normal;
     } else if let Some((size, line, families, weight, italic)) =
         font_shorthand(&declaration.value, parent.font_weight)
     {
@@ -3707,7 +3708,7 @@ fn apply_font_with_availability(style: &mut Style,parent:&Style,declaration:&Dec
         style.font_weight = weight;
         style.bold = weight >= 600;
         style.italic = italic;
-        style.line_height = LineHeight::Factor(1.5);
+        style.line_height = LineHeight::Normal;
         apply(style,parent,&Declaration {
             name: "font-size".into(), value: size, important: false,
             stylesheet: declaration.stylesheet,

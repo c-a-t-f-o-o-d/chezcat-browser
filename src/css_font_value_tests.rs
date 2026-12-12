@@ -7,7 +7,7 @@ const PARENT: &str = "font:italic 500 20px/1.75 'Parent Face',serif";
 const CHILD: &str = "font:800 27px/2.25 'Child Face',monospace";
 
 #[derive(Clone, Debug, PartialEq)]
-enum Leading { Factor(f32), Pixels(f32) }
+enum Leading { Normal, Factor(f32), Pixels(f32) }
 
 #[derive(Clone, Debug, PartialEq)]
 struct Font {
@@ -21,6 +21,7 @@ struct Font {
 
 fn font(style: &Style) -> Font {
     let leading = match style.line_height {
+        LineHeight::Normal => Leading::Normal,
         LineHeight::Factor(value) => Leading::Factor(value),
         LineHeight::Length(Length::Px(value)) => Leading::Pixels(value),
         other => panic!("line-height must be computed: {other:?}"),
@@ -34,7 +35,7 @@ fn value(families: &[&str], size: f32, weight: u16, italic: bool, leading: Leadi
         weight, bold: weight >= 600, italic, leading }
 }
 
-fn initial() -> Font { value(&["serif"], 16.0, 400, false, Leading::Factor(1.5)) }
+fn initial() -> Font { value(&["serif"], 16.0, 400, false, Leading::Normal) }
 fn parent() -> Font { value(&["Parent Face", "serif"], 20.0, 500, true, Leading::Factor(1.75)) }
 fn child() -> Font { value(&["Child Face", "monospace"], 27.0, 800, false, Leading::Factor(2.25)) }
 fn chosen() -> Font { value(&["Chosen, Face", "sans-serif"], 24.0, 600, true, Leading::Factor(2.0)) }
@@ -160,7 +161,7 @@ fn font_shorthand_literals_and_variables_compute_all_represented_components() {
         ("italic 600 18px/1.25 'Whole Face',serif", value(&["Whole Face", "serif"], 18.0, 600, true, Leading::Factor(1.25))),
         ("bold oblique 12pt/24px CaseFace", value(&["CaseFace"], 16.0, 700, true, Leading::Pixels(24.0))),
         ("1.5em/150% 'Mixed Case',sans-serif", value(&["Mixed Case", "sans-serif"], 30.0, 400, false, Leading::Pixels(45.0))),
-        ("normal 2pc/normal Narrow", value(&["Narrow"], 32.0, 400, false, Leading::Factor(1.5))),
+        ("normal 2pc/normal Narrow", value(&["Narrow"], 32.0, 400, false, Leading::Normal)),
     ] {
         for variable in [false, true] {
             let declarations = if variable { format!("--Font:{source};font:var(--Font)") }
@@ -173,7 +174,7 @@ fn font_shorthand_literals_and_variables_compute_all_represented_components() {
 #[test]
 fn font_shorthand_omitted_options_reset_prior_weight_style_and_line_height() {
     for source in ["font:24px ResetFace", "--Font:24px ResetFace;font:var(--Font)"] {
-        assert_target("font", source, value(&["ResetFace"], 24.0, 400, false, Leading::Factor(1.5)));
+        assert_target("font", source, value(&["ResetFace"], 24.0, 400, false, Leading::Normal));
     }
 }
 
