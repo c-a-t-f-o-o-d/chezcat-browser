@@ -3718,10 +3718,10 @@ impl<'a> Engine<'a> {
                                                 } else if first.preserves_phase(tab) { Some((prefix, first)) }
                                                 else { None }
                                             }
-                                            (_, Some(first), None) if fragment.first_tab_free => Some(first),
+                                            (_, Some(first), None) if fragment.tabs == 0 || fragment.first_tab_free => Some(first),
                                             _ => None,
                                         };
-                                        first_tab_free = prior_tabs == 0 && fragment.first_tab_free;
+                                        first_tab_free = prior_tabs == 0 && (fragment.tabs == 0 || fragment.first_tab_free);
                                         first_line = Some(joined);
                                         first_line_content = line_content || fragment.first_content;
                                     } else { middle = middle.max(joined); }

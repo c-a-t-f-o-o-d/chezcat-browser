@@ -425,3 +425,10 @@ fn tab_free_first_preferred_native_mixed_fonts_endpoint_and_link(){
  let(_,wide)=build(true);let expected=wide.runs.iter().map(|r|r.x+r.width()).max().unwrap();let(d,p)=build(false);assert_eq!(width(&d,&p),expected,"{mode}");assert_eq!(p.runs.iter().map(|r|r.x+r.width()).max().unwrap(),expected);let a=p.runs.iter().filter(|r|r.link.is_none()).last().unwrap();let b=p.runs.iter().find(|r|r.link.is_some()&&r.text!="\t").unwrap();assert_eq!(a.y+a.ascent(),b.y+b.ascent());assert_eq!(b.x,a.x+a.width());assert_eq!(p.link_at(b.x+1,b.y+1),Some("tab-free-first-destination"));
  }
 }
+
+#[test]
+fn tab_free_first_preferred_preserves_collapsed_pre_line_fragment(){
+ for mode in ["pre-wrap","break-spaces"] {for inner in ["pre-line","preserve-breaks nowrap"] {
+ let text=format!("ab<span>c\t d<i style='white-space:{inner}'>e f\ng</i></span>");let(d,p)=page(&text,"display:flex;width:400px","tab-size:40px",mode);assert_eq!(width(&d,&p),140,"{mode}/{inner}");assert_eq!(p.runs.iter().map(|r|r.x+r.width()).max().unwrap(),140);
+ }}
+}
