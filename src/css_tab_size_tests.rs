@@ -163,10 +163,28 @@ fn tab_size_physical_literals_compute_before_inheritance_and_keep_native_admissi
 }
 #[test]
 fn tab_size_physical_literal_invalidity_and_variables_keep_existing_cascade_rules() {
- for value in ["-1in","1 in","1cm\u{00a0}","\u{2003}1mm","1e999q","1e39in","1foo","calc(1in + 2px)"] {
+ for value in ["-1in","1 in","1cm\u{00a0}","\u{2003}1mm","1e999q","1e39in","1foo"] {
   let(_,c)=styles("tab-size:3",&format!("tab-size:5;tab-size:{value}"));assert_eq!(c.tab_size,TabSize::Spaces(5.0),"literal {value}");
   let(_,c)=styles("tab-size:3",&format!("--Tab:{value};tab-size:5;tab-size:var(--Tab)"));assert_eq!(c.tab_size,TabSize::Spaces(3.0),"variable {value}");
  }
  for ws in [' ', '\t', '\n', '\r', '\u{000c}'] {let(_,c)=styles("",&format!("tab-size:{ws}0.5IN{ws}"));assert_eq!(c.tab_size,TabSize::Length(Length::Px(48.0)));}
  let(_,c)=styles("","width:31px;width:1in;tab-size:1in");assert_eq!(c.width,Length::Px(31.0));
+}
+
+#[test]
+fn tab_size_physical_arithmetic_resolves_ratios_and_font_before_inheritance() {
+ for value in ["calc(1in + 2px)","calc(2.54CM + 2px)","calc(25.4mm + 2px)","calc(101.6q + 2px)","calc(2 * calc(0.5in + 1px))"] {
+  let(p,c)=styles(&format!("font-size:32px;tab-size:{value}"),"font-size:8px");
+  for tab in [p.tab_size,c.tab_size] {let TabSize::Length(Length::Px(px))=tab else{panic!("{value}")};assert!((px-98.0).abs()<0.001,"{value}/{px}");}
+ }
+ let(p,c)=styles("font-size:20px;--Tab:calc(1in + 1em);tab-size:var(--Tab)","font-size:8px");assert_eq!(p.tab_size,TabSize::Length(Length::Px(116.0)));assert_eq!(c.tab_size,p.tab_size);
+ let(_,c)=styles("","tab-size:calc(20000in)");assert_eq!(c.tab_size,TabSize::Length(Length::Px(10000.0)));
+}
+#[test]
+fn tab_size_physical_arithmetic_keeps_types_boundaries_and_other_length_grammar() {
+ for value in ["calc(1in + 1)","calc(1in * 2cm)","calc(1in / 0)","calc(1in + 0%)","calc(1 in)","calc(1in+2px)","calc(1e999in)","calc(1in \u{000b}+ 2px)"] {
+  let(_,c)=styles("tab-size:3",&format!("tab-size:5;tab-size:{value}"));assert_eq!(c.tab_size,TabSize::Spaces(5.0),"{value}");
+  let(_,c)=styles("tab-size:3",&format!("--Tab:{value};tab-size:var(--Tab)"));assert_eq!(c.tab_size,TabSize::Spaces(3.0),"var {value}");
+ }
+ let(_,c)=styles("","width:31px;width:calc(1in + 2px);tab-size:calc(1in + 2px)");assert_eq!(c.width,Length::Px(31.0));
 }
