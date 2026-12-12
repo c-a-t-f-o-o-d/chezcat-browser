@@ -12,3 +12,9 @@ fn white_space_components_layout_and_plaintext_follow_existing_modes() {
 fn white_space_components_intrinsic_boxes_and_nested_inheritance_match_existing_modes() {
  for &(source,legacy)in CASES{for width in [1,100]{let body="<span id=box style='display:inline-block'><em>a  bb\tc\n d</em></span>";let(d,p)=page(source,width,body);let(cd,control)=page(legacy,width,body);let node=|d:&Document|(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("box")).unwrap();let rect=|p:&Layout,n:usize|p.border_rects[n].map(|r:BorderRect|(r.x,r.y,r.width,r.height,r.fixed));assert_eq!(rect(&p,node(&d)),rect(&control,node(&cd)),"{source}/{width}");assert_eq!(runs(&p),runs(&control),"{source}/{width}");}}
 }
+
+#[test]
+fn white_space_no_trim_component_positions_preserve_runs_and_intrinsic_geometry() {
+ for &(source,legacy) in CASES {let tokens:Vec<_>=source.split_ascii_whitespace().collect();for position in 0..=tokens.len(){let mut parts=tokens.clone();parts.insert(position,"none");let source=parts.join(" ");for width in [1,100]{let body="<span id=box style='display:inline-block'><em>a  bb\tc\n d</em></span>";let(d,p)=page(&source,width,body);let(cd,control)=page(legacy,width,body);let node=|d:&Document|(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("box")).unwrap();let rect=|p:&Layout,n:usize|p.border_rects[n].map(|r:BorderRect|(r.x,r.y,r.width,r.height,r.fixed));assert_eq!(rect(&p,node(&d)),rect(&control,node(&cd)),"{source}/{width}");assert_eq!(runs(&p),runs(&control),"{source}/{width}");}}}
+ let(_,p)=page("none",30,"a  bb\tc\n d");let(_,control)=page("normal",30,"a  bb\tc\n d");assert_eq!(runs(&p),runs(&control));
+}

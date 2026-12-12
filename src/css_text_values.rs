@@ -16,10 +16,24 @@ fn alignment(value: &str) -> Option<Align> {
 }
 
 fn whitespace(value: &str) -> Option<WhiteSpace> {
-    let mut parts = value.split_ascii_whitespace();
-    let first = parts.next()?;
-    let second = parts.next();
-    if parts.next().is_some() { return None; }
+    let mut modes = [""; 2];
+    let mut count = 0;
+    let mut no_trim = false;
+    for (index, part) in value.split_ascii_whitespace().enumerate() {
+        if index >= 3 { return None; }
+        if part == "none" {
+            if no_trim { return None; }
+            no_trim = true;
+        } else {
+            if count == modes.len() { return None; }
+            modes[count] = part;
+            count += 1;
+        }
+    }
+    if count == 0 { return no_trim.then_some(WhiteSpace::Normal); }
+    let first = modes[0];
+    let second = (count == 2).then_some(modes[1]);
+    if no_trim && matches!(first, "normal" | "pre" | "pre-wrap" | "pre-line") { return None; }
     match (first, second) {
         ("normal" | "collapse" | "wrap", None) => Some(WhiteSpace::Normal),
         ("nowrap", None) => Some(WhiteSpace::NoWrap),
