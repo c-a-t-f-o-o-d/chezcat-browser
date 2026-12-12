@@ -3291,7 +3291,7 @@ impl<'a> Engine<'a> {
                 let mut preferred_tab = None;
                 let mut first_preferred_tab = None;
                 let mut first_tab_free = false;
-                let mut preferred_tab_allowed = ascii && matches!(style.white_space, WhiteSpace::PreWrap | WhiteSpace::BreakSpaces);
+                let mut preferred_tab_allowed = ascii && matches!(style.white_space, WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::BreakSpaces | WhiteSpace::BreakSpacesNoWrap);
                 let (mut ascii_head_open, mut ascii_fragment) = (true, true);
                 let mut pen = crate::text::Pen::default();
                 let (mut segment_width, mut segment_chars) = (0i32, 0usize);
