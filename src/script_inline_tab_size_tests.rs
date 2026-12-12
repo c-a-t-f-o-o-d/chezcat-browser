@@ -22,10 +22,17 @@ style.tabSize='-0';if(style.tabSize!=='0')throw 'negative zero';
 fn inline_tab_size_invalid_values_and_css_boundaries_preserve_source(){
     let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
 var target=document.getElementById('target'),style=target.style;style.tabSize='4';var before=target.getAttribute('style');
-for(var bad of ['-1','20%','1 px','normal','calc(2px * 3px)','calc(2px / 0)','calc(1px + 1%)','var(--x','4\u00a0','\u20034','4\u000b','calc(1px \u000b+ 3px)']){var caught=false;try{style.tabSize=bad;}catch(e){caught=true;}if(caught!==(bad.indexOf('\u000b')>=0)||target.getAttribute('style')!==before)throw 'invalid assignment or genuine control guard '+bad;}
+for(var bad of ['-1','20%','1 px','normal','calc(2px * 3px)','calc(2px / 0)','calc(1px + 1%)','var(--x','4\u00a0','\u20034']){style.tabSize=bad;if(target.getAttribute('style')!==before)throw 'invalid assignment '+bad;}
 style.setProperty('tab-size','5','invalid');if(target.getAttribute('style')!==before)throw 'invalid priority';
 style.tabSize=' \t 2.5 \n';if(style.tabSize!=='2.5')throw 'CSS whitespace control';
 "#);
+    let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("target")).unwrap();
+    let before=d.attr(n,"style").unwrap().to_owned();
+    for source in ["4\u{000b}","calc(1px \u{000b}+ 3px)"] {
+        p.begin_job();let commits=p.state.dom_commits;let mut bridge=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state};
+        assert!(bridge.set_style(n,"tab-size",source,"").is_err());
+        assert_eq!(bridge.doc.attr(n,"style"),Some(before.as_str()));assert_eq!(bridge.state.dom_commits,commits);
+    }
 }
 #[test]
 fn inline_tab_size_css_text_priority_winner_and_removal_use_native_declarations(){
