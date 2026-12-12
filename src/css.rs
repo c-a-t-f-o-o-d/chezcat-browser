@@ -4222,7 +4222,7 @@ fn opaque_background_color(value: &str) -> Option<u32> {
     color(value)
 }
 
-// Keep alpha unrounded on the 0â€“255 scale. Canvas stores it in an 8-bit
+// Keep alpha unrounded on the 0–255 scale. Canvas stores it in an 8-bit
 // channel; an opaque-only background must recognize partial alpha first.
 fn functional_rgb(value: &str) -> Option<(u32, f64)> {
     if value.len() > 2048 {
@@ -4757,8 +4757,8 @@ mod tests {
             ("data-words='left&#160;ready'","[data-words~='left\u{a0}ready']",true),
             ("data-words='Ready'","[data-words~=ready]",false),
             ("data-words='Ready'","[data-words~=ready i]",true),
-            ("data-words='Ã„'","[data-words~='Ã¤' i]",false),
-            ("data-words='Ã„'","[data-words~='Ã„' i]",true),
+            ("data-words='Ä'","[data-words~='ä' i]",false),
+            ("data-words='Ä'","[data-words~='Ä' i]",true),
             ("data-empty=''","[data-words~=ready]",false),
         ] {
             assert!(super::valid_query_selector(selector),"{selector}");
@@ -5212,7 +5212,7 @@ mod tests {
 
     #[test]
     fn attribute_selectors_respect_html_case_rules_quotes_and_flags() {
-        let html = "<input id=target type=CHECKBOX checked data-token=Camel data-empty='' data-text='A, B > C + D ~ E' data-unicode='Ã„' lang=EN role=BUTTON>";
+        let html = "<input id=target type=CHECKBOX checked data-token=Camel data-empty='' data-text='A, B > C + D ~ E' data-unicode='Ä' lang=EN role=BUTTON>";
         for (selector, expected) in [
             ("[DATA-TOKEN]", true),
             ("[missing]", false),
@@ -5229,8 +5229,8 @@ mod tests {
             ("[data-empty]", true),
             ("[data-text='A, B > C + D ~ E']", true),
             (".missing,[data-text='A, B > C + D ~ E'],.other", true),
-            ("[data-unicode='Ã¤' i]", false),
-            ("[data-unicode='Ã„' i]", true),
+            ("[data-unicode='ä' i]", false),
+            ("[data-unicode='Ä' i]", true),
             ("[lang=en]", true),
             ("[role=button]", false),
             ("input:checked[TYPE=checkbox]", true),
