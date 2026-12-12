@@ -432,3 +432,36 @@ fn tab_free_first_preferred_preserves_collapsed_pre_line_fragment(){
  let text=format!("ab<span>c\t d<i style='white-space:{inner}'>e f\ng</i></span>");let(d,p)=page(&text,"display:flex;width:400px","tab-size:40px",mode);assert_eq!(width(&d,&p),140,"{mode}/{inner}");assert_eq!(p.runs.iter().map(|r|r.x+r.width()).max().unwrap(),140);
  }}
 }
+
+#[test]
+fn nowrap_tab_preferred_threshold_zero_and_numeric(){
+ for mode in ["pre","break-spaces nowrap"] {for(tab,expected) in [("40px",104),("24px",96),("26px",102),("0",72),("2",96)] {
+ let(d,p)=page("ab<span>cd\t e</span>","display:flex;width:400px",&format!("tab-size:{tab}"),mode);assert_eq!(width(&d,&p),expected,"{mode}/{tab}");assert_eq!(p.runs.iter().map(|r|r.x+r.width()).max().unwrap(),expected);
+ }}
+}
+#[test]
+fn nowrap_tab_preferred_nested_compatible_and_forced_lines(){
+ for mode in ["pre","break-spaces nowrap"] {for(text,expected) in [("ab<span><em>cd\t e<i style='tab-size:20px'>\tf</i></em></span>",132),("ab<span>cd\t e\nf</span>",104),("ab<span>c\t d<i>e f\ng\t h</i></span>",140),("ab<span>cd\t e<i style='tab-size:26px'>\tf</i></span>",114)] {
+ let(d,p)=page(text,"display:flex;width:400px","tab-size:40px",mode);assert_eq!(width(&d,&p),expected,"{mode}/{text}");if expected!=114 {assert_eq!(p.runs.iter().map(|r|r.x+r.width()).max().unwrap(),expected);}
+ }}
+}
+#[test]
+fn nowrap_tab_preferred_minimum_and_explicit_overrides(){
+ for mode in ["pre","break-spaces nowrap"] {for parent in ["display:flex;width:16px","display:grid;grid-template-columns:1fr;width:16px"] {for(rule,expected) in [("",104),("min-width:0",16),("max-width:90px",90)] {
+ let(d,p)=page("ab<span>cd\t e</span>",parent,&format!("tab-size:40px;{rule}"),mode);assert_eq!(width(&d,&p),expected,"{mode}/{parent}/{rule}");assert!(p.runs.iter().all(|r|r.y==0));
+ }}}
+}
+#[test]
+fn nowrap_tab_preferred_authored_constraints(){
+ for mode in ["pre","break-spaces nowrap"] {for(rule,expected) in [("",104),("max-width:90px",90),("width:140px",140)] {
+ let(d,p)=page("ab<span>cd\t e</span>","display:flex;width:400px",&format!("tab-size:40px;{rule}"),mode);assert_eq!(width(&d,&p),expected,"{mode}/{rule}");
+ }}
+}
+#[test]
+fn nowrap_tab_preferred_native_divisor_fonts_endpoint_and_link(){
+ let mut fonts=Book::empty();fonts.add("Geometry".into(),400,false,std::sync::Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();
+ for mode in ["pre","break-spaces nowrap"] {
+ let build=|wide:bool|{let rules=if wide {"#box{width:1000px}"}else{"#row{display:flex;width:1000px}"};let d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;white-space:{mode}}}{rules}</style><body><div id=row><div id=box>Ao<a href='nowrap-tab-destination' style='font-size:24px;tab-size:26px'>A o\tA<span style='font-size:16px;tab-size:13px'>\to</span></a></div></div></body>"));let p=build_viewport_with_fonts(&d,1200,480,1.0,&HashMap::new(),&HashMap::new(),None,&fonts);(d,p)};
+ let(_,wide)=build(true);let expected=wide.runs.iter().map(|r|r.x+r.width()).max().unwrap();let(d,p)=build(false);assert_eq!(width(&d,&p),expected,"{mode}");assert_eq!(p.runs.iter().map(|r|r.x+r.width()).max().unwrap(),expected);let a=p.runs.iter().find(|r|r.link.is_none()).unwrap();let b=p.runs.iter().find(|r|r.link.is_some()&&r.text!="\t").unwrap();assert_eq!(a.y+a.ascent(),b.y+b.ascent());assert_eq!(b.x,a.x+a.width());assert_eq!(p.link_at(b.x+1,b.y+1),Some("nowrap-tab-destination"));
+ }
+}
