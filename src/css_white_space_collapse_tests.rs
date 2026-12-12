@@ -47,7 +47,7 @@ fn white_space_collapse_defaulting_inherits_only_collapse_not_parent_wrap() {
     }
     let doc=crate::html::parse("<html style='white-space:pre;white-space-collapse:inherit'>x</html>");
     let styles=compute(&doc,&HashMap::new());
-    let root=(0..doc.nodes.len()).find(|&n|doc.tag(n)==Some("html")).unwrap();
+    let root=(0..doc.nodes.len()).find(|&n|matches!(&doc.nodes[n].kind,NodeKind::Element{tag,..} if tag=="html")).unwrap();
     assert_eq!(styles[root].white_space,WhiteSpace::NoWrap);
 }
 #[test]
