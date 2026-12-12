@@ -645,3 +645,19 @@ fn white_space_components_native_declaration_names_and_text_keep_authored_values
  for &(source,_) in WHITE_SPACE_COMPONENTS {names(&format!("white-space:{source}"),&["white-space"]);}
  let source="white-space:PrEsErVe NoWrAp !important";let(mut work,mut copies)=(8*1024*1024,8*1024*1024);assert_eq!(inline_text_declarations(source,&PROPERTIES,&mut CssBudget::new(&mut work,&mut copies)).unwrap(),vec![("white-space".into(),"PrEsErVe NoWrAp".into(),true)]);
 }
+
+#[test]
+fn white_space_no_trim_all_component_positions_keep_existing_modes() {
+ target("white-space:none",TextValue{space:WhiteSpace::Normal,..CHILD_VALUE});
+ for &(source,space) in WHITE_SPACE_COMPONENTS {let tokens:Vec<_>=source.split_ascii_whitespace().collect();for position in 0..=tokens.len(){let mut parts=tokens.clone();parts.insert(position,"none");let source=parts.join(" ");target(&format!("white-space:{source}"),TextValue{space,..CHILD_VALUE});target(&format!("--space:{source};white-space:var(--space)"),TextValue{space,..CHILD_VALUE});names(&format!("white-space:{source}"),&["white-space"]);}}
+}
+#[test]
+fn white_space_no_trim_rejects_duplicate_legacy_and_unrepresented_components() {
+ for source in ["none none","none none none","none normal","pre none","none pre-wrap","pre-line none","none preserve-breaks nowrap","break-spaces none nowrap","none preserve-spaces","discard none","none discard-before","preserve wrap none none","none wrap nowrap","none preserve preserve","none preserve\u{00a0}nowrap"] {target(&format!("white-space:{source}"),CHILD_VALUE);target(&format!("--space:{source};white-space:var(--space)"),TextValue{space:WhiteSpace::Pre,..CHILD_VALUE});names(&format!("white-space:{source}"),&[]);}
+}
+#[test]
+fn white_space_no_trim_defaults_priority_and_wide_inheritance_are_distinct() {
+ for source in ["none","none wrap","collapse none"] {target(&format!("white-space:{source}!important;white-space:pre"),TextValue{space:WhiteSpace::Normal,..CHILD_VALUE});}
+ for (wide,expected) in [("inherit",WhiteSpace::Pre),("unset",WhiteSpace::Pre),("initial",WhiteSpace::Normal)] {let d=document(&format!("#parent{{white-space:none preserve nowrap}}#target{{white-space:{wide}}}"),"<div id=parent><span id=target>x</span></div>");let styles=compute(&d,&HashMap::new());assert_eq!(at(&d,&styles,"target").white_space,expected);}
+ let source="white-space:NoNe PrEsErVe NoWrAp !important";let(mut work,mut copies)=(8*1024*1024,8*1024*1024);assert_eq!(inline_text_declarations(source,&PROPERTIES,&mut CssBudget::new(&mut work,&mut copies)).unwrap(),vec![("white-space".into(),"NoNe PrEsErVe NoWrAp".into(),true)]);
+}
