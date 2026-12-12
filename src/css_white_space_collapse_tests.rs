@@ -11,7 +11,7 @@ fn node(doc: &Document, name: &str) -> usize {
     (0..doc.nodes.len()).find(|&n| doc.attr(n,"id")==Some(name)).unwrap()
 }
 fn document(sheet: &str, parent: &str, child: &str) -> Document {
-    crate::html::parse(&format!("<style>{sheet}</style><div id=parent style='white-space:{parent}'><span id=target style='{child}'>a  b</span></div>"))
+    crate::html::parse(&format!(r#"<style>{sheet}</style><div id=parent style="white-space:{parent}"><span id=target style="{child}">a  b</span></div>"#))
 }
 fn check(parent: &str, child: &str, expected: WhiteSpace) {
     let doc=document("",parent,&format!("font-size:23px;width:31px;text-align:right;{child}"));
@@ -84,11 +84,11 @@ fn white_space_collapse_authored_parser_keeps_case_priority_and_rejects_candidat
 }
 #[test]
 fn white_space_collapse_warm_sheet_custom_mutation_updates_component_only() {
-    let mut doc=document("#target{white-space-collapse:var(--collapse)}","pre","white-space:nowrap;--collapse:collapse");
+    let mut doc=document("#target{white-space-collapse:var(--collapse)}","nowrap","--collapse:collapse");
     let first=compute_with_environment_and_properties_cached(&doc,&HashMap::new(),None,None,None);
     let n=node(&doc,"target"); assert_eq!(first.styles[n].white_space,WhiteSpace::NoWrap);
     let NodeKind::Element{attrs,..}=&mut doc.nodes[n].kind else {panic!("element")};
-    attrs.iter_mut().find(|a|a.name.html_is("style")).unwrap().value="white-space:nowrap;--collapse:preserve-breaks".into();
+    attrs.iter_mut().find(|a|a.name.html_is("style")).unwrap().value="--collapse:preserve-breaks".into();
     let next=compute_with_environment_and_properties_cached(&doc,&HashMap::new(),None,None,first.stylesheet_cache.as_ref());
     assert_eq!(next.styles[n].white_space,WhiteSpace::PreLineNoWrap);
     assert!(first.stylesheet_cache.as_ref().unwrap().shares_rules(next.stylesheet_cache.as_ref().unwrap()));
@@ -101,4 +101,14 @@ fn white_space_collapse_authored_work_copy_refusals_allow_fresh_recovery() {
     }
     let (mut work,mut copies)=(8*1024*1024,8*1024*1024);
     assert_eq!(inline_text_declarations(source,&["white-space-collapse"],&mut CssBudget::new(&mut work,&mut copies)).unwrap().len(),1);
+}
+
+#[test]
+fn white_space_collapse_css_whitespace_is_not_nonbreaking_space() {
+    for source in ["preserve\u{00a0}","\u{00a0}preserve","preserve\u{00a0}!important"] {
+        check("pre",&format!("white-space:nowrap;white-space-collapse:{source}"),WhiteSpace::NoWrap);
+        check("pre",&format!("white-space:nowrap;white-space-collapse:var(--missing,{source})"),WhiteSpace::Pre);
+    }
+    check("normal","white-space:nowrap;white-space-collapse: \t preserve \r\n\u{c}",WhiteSpace::Pre);
+    assert!(inline_declaration_names("white-space-collapse\u{00a0}:preserve",&["white-space-collapse"],None).unwrap().is_empty());
 }

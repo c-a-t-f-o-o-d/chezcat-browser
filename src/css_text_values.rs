@@ -91,7 +91,8 @@ fn tab_size(value: &str) -> Option<TabSize> {
 }
 
 pub(super) fn valid(name: &str, source: &str) -> bool {
-    let value = source.trim().to_ascii_lowercase();
+    let source = if name == "white-space-collapse" { easing_trim(source) } else { source.trim() };
+    let value = source.to_ascii_lowercase();
     if matches!(value.as_str(), "inherit" | "initial" | "unset") { return true; }
     match name {
         "text-align" => alignment(&value).is_some(),
@@ -172,7 +173,8 @@ pub(super) fn apply(style: &mut Style, parent: &Style, declaration: &Declaration
         parser_storage(&substituted, budget)?;
         substituted.as_str()
     } else { declaration.value.as_str() };
-    let value = source.trim().to_ascii_lowercase();
+    let source = if name == "white-space-collapse" { easing_trim(source) } else { source.trim() };
+    let value = source.to_ascii_lowercase();
     if name == "tab-size" && value.starts_with("calc(") {
         let (work, copies) = sizing_math::cost(&value);
         budget.work(work)?;
