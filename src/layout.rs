@@ -3634,6 +3634,7 @@ impl<'a> Engine<'a> {
                                     fragment.ascii_tail = 0;
                                 }
                                 let prior_tabs = tabs;
+                                let prior_phase = if preferred_tabs_compatible { preferred_tab } else { None };
                                 if fragment.tabs > 0 {
                                     if let Some((_, tab)) = fragment.preferred_tab {
                                         if let Some((_, first)) = preferred_tab {
@@ -3701,11 +3702,19 @@ impl<'a> Engine<'a> {
                                     } else { fragment.first };
                                     let joined = origin.saturating_add(first).saturating_add(margin[3]);
                                     if first_line.is_none() {
-                                        // Export this forced first line through tab-free
-                                        // prefixes; richer mixed prefix phases remain partial.
-                                        if prior_tabs == 0 {
-                                            first_preferred_tab = fragment.first_preferred_tab.map(|(local, tab)| (origin.saturating_add(local), tab));
-                                        }
+                                        // Keep the earliest effective phase when the
+                                        // incoming first line preserves its periods.
+                                        first_preferred_tab = match (prior_tabs, prior_phase, fragment.first_preferred_tab) {
+                                            (0, _, incoming) => incoming.map(|(local, tab)| (origin.saturating_add(local), tab)),
+                                            (_, Some((prefix, first)), Some((local, tab))) => {
+                                                if first.interval == 0 && tab.interval != 0 {
+                                                    Some((origin.saturating_add(local), tab))
+                                                } else if first.preserves_phase(tab) { Some((prefix, first)) }
+                                                else { None }
+                                            }
+                                            (_, Some(first), None) if fragment.tabs == 0 => Some(first),
+                                            _ => None,
+                                        };
                                         first_line = Some(joined);
                                         first_line_content = line_content || fragment.first_content;
                                     } else { middle = middle.max(joined); }
