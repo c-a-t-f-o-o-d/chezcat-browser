@@ -3392,7 +3392,8 @@ impl<'a> Engine<'a> {
                 let ascii_boundaries = pre_wrap_ascii || break_spaces_ascii;
                 if ascii_boundaries && ascii_head_open && ascii_fragment { ascii_head = ascii_fragment_width; }
                 if !ascii_boundaries { ascii_head = 0; ascii_head_tab = None; }
-                if !preferred_tab_allowed { first_preferred_tab = None; first_tab_free = false; }
+                // First-line metadata was validated at its forced break;
+                // ineligible later lines cannot erase that captured phase.
                 if !preferred_tab_allowed || first_line.is_some() { preferred_tab = None; }
                 let ascii_tail = if ascii_boundaries && ascii_fragment { ascii_fragment_width } else { 0 };
                 // Preserved whitespace is already part of each fragment width;
