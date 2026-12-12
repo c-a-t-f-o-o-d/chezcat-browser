@@ -63,5 +63,5 @@ fn mixed_word_intrinsic_transparent_prefix_and_suffix_export_through_nested_wrap
 fn mixed_word_intrinsic_native_font_link_and_flex_minimum_match_word_fragments(){
  let mut fonts=Book::empty();fonts.add("Geometry".into(),400,false,std::sync::Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();
  let d=crate::html::parse("<style>html,body{margin:0;padding:0}body{font:16px Geometry}#row{display:flex;width:1px}</style><body><div id=row><div id=box>A Ao<a href='mixed-word-destination' style='font-size:24px'>Ao</a></div></div></body>");
- let p=build_viewport_with_fonts(&d,400,480,1.0,&HashMap::new(),&HashMap::new(),None,&fonts);let a=p.runs.iter().find(|r|r.text=="Ao"&&r.link.is_none()).unwrap();let b=p.runs.iter().find(|r|r.link.is_some()).unwrap();assert_eq!(width(&d,&p),a.width()+b.width());assert_eq!(a.y,b.y);assert_eq!(b.x,a.x+a.width());assert_eq!(p.link_at(b.x+1,b.y+1),Some("mixed-word-destination"));
+ let p=build_viewport_with_fonts(&d,400,480,1.0,&HashMap::new(),&HashMap::new(),None,&fonts);let a=p.runs.iter().find(|r|r.text=="Ao"&&r.link.is_none()).unwrap();let b=p.runs.iter().find(|r|r.link.is_some()).unwrap();assert_eq!(width(&d,&p),a.width()+b.width());assert_eq!(a.y+a.ascent(),b.y+b.ascent());assert_eq!(b.x,a.x+a.width());assert_eq!(p.link_at(b.x+1,b.y+1),Some("mixed-word-destination"));
 }
