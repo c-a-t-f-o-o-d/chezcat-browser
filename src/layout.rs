@@ -3198,7 +3198,14 @@ impl<'a> Engine<'a> {
             }
             NodeKind::Text(text) | NodeKind::Cdata(text) => {
                 let advance = self.space_width(&style);
-                let shaped = self.font_spec(&style).map(|font| font.shape(text));
+                let font = self.font_spec(&style);
+                let shaped = font.as_ref().map(|font| font.shape(text));
+                // Placement shapes preserved ASCII continuously, restarting at
+                // forced breaks, tabs and bounded run boundaries. Retain the
+                // existing minimum-content producer and whole-node ceiling.
+                let ascii = text.is_ascii();
+                let mut pen = crate::text::Pen::default();
+                let (mut segment_width, mut segment_chars) = (0i32, 0usize);
                 let (mut line, mut word, mut longest, mut preferred) =
                     (0i32, 0i32, 0i32, 0i32);
                 let mut first_line = None;
@@ -3206,6 +3213,21 @@ impl<'a> Engine<'a> {
                 let mut line_content = false;
                 let mut middle = 0;
                 for (i, character) in text.chars().enumerate() {
+                    let metric_width = if ascii && i < crate::text::MAX_SHAPED_CHARACTERS
+                        && !matches!(character, '\r' | '\n' | '\t') {
+                        font.as_ref().map(|font| {
+                            let next = font.advance_pen(&mut pen, character);
+                            let delta = next - segment_width;
+                            segment_width = next;
+                            segment_chars += 1;
+                            delta
+                        })
+                    } else { None };
+                    if matches!(character, '\r' | '\n' | '\t') || segment_chars == 4_096 {
+                        pen = crate::text::Pen::default();
+                        segment_width = 0;
+                        segment_chars = 0;
+                    }
                     if !matches!(character, '\r' | '\n') { line_content = true; }
                     if matches!(character, '\r' | '\n') {
                         if first_line.is_none() { first_line = Some(line); first_line_content = line_content; }
@@ -3230,13 +3252,13 @@ impl<'a> Engine<'a> {
                         line = line.saturating_add(if character == '\t' {
                             self.tab_advance(line, &style)
                         } else {
-                            advance
+                            metric_width.unwrap_or(advance)
                         });
                     } else {
                         let width = shaped
                             .as_ref()
                             .map_or(advance, |shape| shape.x(i + 1) - shape.x(i));
-                        line = line.saturating_add(width);
+                        line = line.saturating_add(metric_width.unwrap_or(width));
                         word = word.saturating_add(width);
                     }
                 }
@@ -3260,7 +3282,7 @@ impl<'a> Engine<'a> {
                     minimum: if style.white_space == WhiteSpace::Pre {
                         preferred
                     } else {
-                        longest.max(word).min(MAX_WIDTH)
+                        longest.max(word).min(preferred)
                     },
                 }
             }
@@ -7152,3 +7174,7 @@ mod hanging_space_tests;
 #[cfg(test)]
 #[path="layout_preserved_intrinsic_tests.rs"]
 mod preserved_intrinsic_tests;
+
+#[cfg(test)]
+#[path = "layout_preserved_metric_tests.rs"]
+mod preserved_metric_tests;
