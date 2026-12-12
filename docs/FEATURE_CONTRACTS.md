@@ -202,3 +202,5 @@ Literal `tab-size` physical lengths in `in`, `cm`, `mm` and `q` use fixed CSS ab
 The tab-size arithmetic evaluator also admits in, cm, mm and q into its existing pixel coefficient. This admission is scoped to tab-size; other length consumers retain their current grammar. Existing typed arithmetic, percentage rejection, work/storage charging and magnitude bounds remain in effect.
 
 Collapsing normal/pre-line text preserves uninterrupted ASCII letter/digit words as overflow when they exceed a line. Represented whitespace opportunities still move the following word, and storage runs remain bounded without adding line breaks. Punctuation, Unicode opportunities and cross-fragment word construction remain partial.
+
+Adjacent ASCII letter/digit fragments across inline markup keep word continuity when no collapsed space, preserved opportunity or atomic boundary intervenes. Existing real opportunities remain active. Retroactive whole-word movement across fragments, punctuation and Unicode classification remain partial.

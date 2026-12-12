@@ -32,3 +32,26 @@ fn collapsed_word_native_font_overflow_keeps_geometry_and_link_hits(){
  let d=crate::html::parse("<style>html,body{margin:0;padding:0}body{font:16px Geometry;line-height:20px;white-space:normal;width:8px}</style><body><a href='word-destination'>AoAoAo</a></body>");
  let p=build_viewport_with_fonts(&d,400,480,1.0,&HashMap::new(),&HashMap::new(),None,&fonts);let r=run(&p,word);assert_eq!(r.width(),expected);assert_eq!(r.y,0);assert_eq!(r.character_x(6),expected);assert_eq!(p.link_at(r.x+1,r.y+1),Some("word-destination"));assert_eq!(plain(&p),word);
 }
+
+#[test]
+fn collapsed_word_inline_edges_do_not_create_ascii_soft_opportunities(){
+ for mode in ["normal","pre-line"] {for text in ["ab<span>cd</span>ef","ab<span></span>cd<!--boundary-->ef","ab<span><em>cd</em></span>ef"] {
+ let p=page(text,mode,16);assert!(p.runs.iter().all(|r|r.y==0),"{mode}/{text}");assert_eq!(plain(&p),"abcdef");assert_eq!(p.runs.iter().map(|r|r.width()).sum::<i32>(),72);
+ }}
+}
+#[test]
+fn collapsed_word_inline_spaces_and_forced_breaks_keep_real_opportunities(){
+ for mode in ["normal","pre-line"] {let p=page("ab<span> </span>cd",mode,36);assert_eq!(run(&p,"cd").y,20);let p=page("a <span>bc</span>de",mode,36);assert_eq!(run(&p,"bc").y,20);assert_eq!(run(&p,"de").y,20);assert_eq!(plain(&p),"a bcde");}
+ let p=page("ab<br><span>cd</span>","normal",16);assert_eq!(run(&p,"cd").y,20);
+ let p=page("ab<span style='display:inline-block'>q</span>cd","normal",24);assert!(run(&p,"cd").y>run(&p,"ab").y);
+}
+#[test]
+fn collapsed_word_inline_font_and_link_boundaries_preserve_native_geometry(){
+ let text="ab<a href='fragment-destination' style='font-size:8px'>cd</a>ef";let narrow=page(text,"normal",16);let wide=page(text,"normal",400);
+ for part in ["ab","cd","ef"] {let a=run(&narrow,part);let b=run(&wide,part);assert_eq!((a.x,a.y,a.width()),(b.x,b.y,b.width()),"{part}");}
+ let r=run(&narrow,"cd");assert_eq!(narrow.link_at(r.x+1,r.y+1),Some("fragment-destination"));assert_eq!(plain(&narrow),"abcdef");
+}
+#[test]
+fn collapsed_word_inline_continuity_keeps_preserved_space_opportunities(){
+ for mode in ["pre-wrap","break-spaces"] {let p=page(&format!("a <span style='white-space:normal'>bc</span>"),mode,36);assert_eq!(run(&p,"bc").y,20,"{mode}");}
+}
