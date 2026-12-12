@@ -54,7 +54,7 @@ fn whitespace(value: &str) -> Option<WhiteSpace> {
 }
 
 // The represented combined states retain the independent wrapping component.
-fn collapse_name(space: WhiteSpace) -> &'static str {
+pub(super) fn collapse_name(space: WhiteSpace) -> &'static str {
     match space {
         WhiteSpace::Normal | WhiteSpace::NoWrap => "collapse",
         WhiteSpace::Pre | WhiteSpace::PreWrap => "preserve",
@@ -79,7 +79,7 @@ fn collapse(space: WhiteSpace, value: &str) -> Option<WhiteSpace> {
     }
 }
 
-fn wrap_name(space: WhiteSpace) -> &'static str {
+pub(super) fn wrap_name(space: WhiteSpace) -> &'static str {
     if matches!(space, WhiteSpace::NoWrap | WhiteSpace::Pre |
         WhiteSpace::PreLineNoWrap | WhiteSpace::BreakSpacesNoWrap) { "nowrap" } else { "wrap" }
 }
