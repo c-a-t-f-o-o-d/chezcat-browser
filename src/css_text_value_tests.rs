@@ -663,3 +663,34 @@ fn white_space_no_trim_defaults_priority_and_wide_inheritance_are_distinct() {
  for (wide,expected) in [("inherit",WhiteSpace::Pre),("unset",WhiteSpace::Pre),("initial",WhiteSpace::Normal)] {let d=document(&format!("#parent{{white-space:none preserve nowrap}}#target{{white-space:{wide}}}"),"<div id=parent><span id=target>x</span></div>");let styles=compute(&d,&HashMap::new());assert_eq!(at(&d,&styles,"target").white_space,expected);}
  let source="white-space:NoNe PrEsErVe NoWrAp !important";let(mut work,mut copies)=(8*1024*1024,8*1024*1024);assert_eq!(inline_text_declarations(source,&PROPERTIES,&mut CssBudget::new(&mut work,&mut copies)).unwrap(),vec![("white-space".into(),"NoNe PrEsErVe NoWrAp".into(),true)]);
 }
+
+#[test]
+fn white_space_css_boundaries_accept_only_css_whitespace() {
+ for ws in [' ', '\t', '\n', '\r', '\u{000c}'] {
+  let source=format!("{ws}WHITE-SPACE{ws}:{ws}PrEsErVe{ws}NoWrAp{ws}!{ws}IMPORTANT{ws}");
+  target(&format!("{source};white-space:normal"),TextValue{space:WhiteSpace::Pre,..CHILD_VALUE});names(&source,&["white-space"]);
+  assert!(text_values::valid("white-space",&format!("{ws}pre-wrap{ws}")));
+ }
+ for bad in ['\u{00a0}', '\u{2003}', '\u{000b}'] {
+  let mut sources=vec![format!("{bad}white-space:pre"),format!("white-space{bad}:pre"),format!("white-space:pre!{bad}important"),format!("white-space:pre!important{bad}")];
+  for value in ["pre", "preserve nowrap", "none preserve wrap", "initial"] {
+   for value in [format!("{bad}{value}"),format!("{value}{bad}")] {
+    assert!(!text_values::valid("white-space",&value),"{value:?}");sources.push(format!("white-space:{value}"));sources.push(format!("white-space:{value}!important"));
+   }
+  }
+  for source in sources {target(&source,CHILD_VALUE);names(&source,&[]);}
+ }
+}
+#[test]
+fn white_space_css_boundaries_preserve_substitution_contamination_and_defaulting() {
+ for bad in ['\u{00a0}', '\u{2003}', '\u{000b}'] {
+  for value in ["pre-wrap", "preserve nowrap", "initial"] {
+   for value in [format!("{bad}{value}"),format!("{value}{bad}")] {
+    for source in [format!("--Space:{value};white-space:var(--Space)"),format!("white-space:var(--missing,{value})")] {
+     target(&source,TextValue{space:WhiteSpace::Pre,..CHILD_VALUE});
+    }
+   }
+  }
+ }
+ target("--Space: \t preserve nowrap \u{000c};white-space:var(--Space)",TextValue{space:WhiteSpace::Pre,..CHILD_VALUE});
+}

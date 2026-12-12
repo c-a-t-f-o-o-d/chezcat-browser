@@ -622,3 +622,7 @@ mod whitespace_tests;
 #[cfg(test)]
 #[path="script_inline_tab_size_tests.rs"]
 mod tab_size_tests;
+
+#[cfg(test)]
+#[path="script_inline_white_space_boundary_tests.rs"]
+mod white_space_boundary_tests;
