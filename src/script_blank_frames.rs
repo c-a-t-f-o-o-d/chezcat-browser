@@ -977,6 +977,236 @@ read.then(function(result){
     }
 
     #[test]
+    fn native_transform_stream_detachment_retires_a_saved_read_reject() {
+        let source = format!("{CREATE}{}", r#"
+            var rejectRead, stale = 0, unrelated = 0;
+            var pair = new w.TransformStream({start(c){c.enqueue(17);}});
+            Object.defineProperty(w.Object.prototype,'then',{configurable:true,get:function(){
+                if(this.value===17) return function(resolve,reject){rejectRead=reject;};
+            }});
+            var read = pair.readable.getReader().read();
+            function delivered(){stale++;}
+            read.then(delivered,delivered);
+        "#);
+        let (mut doc, mut forms, mut page, outcome) = start(&source, &crate::csp::PolicySet::default());
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        let detached = page.console_eval(&mut doc, &mut forms, r#"
+            if(!rejectRead)throw 'missing saved reject callback';
+            document.body.removeChild(f);
+            rejectRead('late');
+            queueMicrotask(function(){unrelated++;});
+        "#);
+        assert_eq!(detached.errors, 0, "{}", page.report());
+        let checked = page.console_eval(&mut doc, &mut forms,
+            "if(stale||unrelated!==1)throw [stale,unrelated].join();");
+        assert_eq!(checked.errors, 0, "{}", page.report());
+    }
+
+    #[test]
+    fn native_transform_stream_same_turn_detachment_preserves_live_promise_admission() {
+        for rejected in [false, true] {
+            let source = format!("{CREATE}{}", r#"
+                var finish, stale = 0, live = 0, queued = 0;
+                var shared = new Promise(function(resolve, reject){
+                    finish = REJECTED ? reject : resolve;
+                });
+                var hooks = {start(){return shared;},transform(){stale++;}};
+                var first = new w.TransformStream(hooks), second = new w.TransformStream(hooks);
+                shared.then(function(){live++;},function(){live++;});
+            "#.replace("REJECTED", if rejected { "true" } else { "false" }));
+            let mut limits = crate::javascript::limits::BROWSER;
+            limits.test_entry_arenas = true;
+            limits.capacity.promises = 64;
+            let (mut doc, mut forms, mut page, outcome) = start_with_page(
+                &source, &crate::csp::PolicySet::default(), Page::with_limits(limits),
+            );
+            assert_eq!(outcome.errors, 0, "{}", page.report());
+            let detached = page.console_eval(&mut doc, &mut forms, r#"
+                document.body.removeChild(f);
+                for(var i=0;i<63;i++)queueMicrotask(function(){queued++;});
+                finish(42);
+            "#);
+            assert_eq!(detached.errors, 0, "{}", page.report());
+            let checked = page.console_eval(&mut doc, &mut forms,
+                "if(stale||live!==1||queued!==63)throw [stale,live,queued].join();");
+            assert_eq!(checked.errors, 0, "{}", page.report());
+        }
+    }
+
+    #[test]
+    fn native_transform_stream_document_connection_is_shared_and_retires_with_its_frame() {
+        use std::sync::{Arc, atomic::Ordering};
+
+        let source = format!("{CREATE}var ChildTransform=w.TransformStream;new TransformStream();");
+        let (mut doc, mut forms, mut page, outcome) = start(&source, &crate::csp::PolicySet::default());
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        assert!(page.state.blank_frames[0].broadcast_connected.is_none());
+
+        // Refusing the host-owned signal must leave no published child state.
+        let retained = page.state.retained;
+        let allowance = page.state.retained_limit;
+        page.state.retained_limit = retained;
+        let refused = page.console_eval(&mut doc, &mut forms, "new ChildTransform();");
+        assert_eq!(refused.errors, 1, "{}", page.report());
+        assert!(page.report().contains("DOM retained text/attribute growth limit reached"));
+        assert_eq!(page.state.retained, retained);
+        assert!(page.state.blank_frames[0].broadcast_connected.is_none());
+        page.state.retained_limit = allowance;
+
+        let created = page.console_eval(&mut doc, &mut forms, "var first=new ChildTransform();");
+        assert_eq!(created.errors, 0, "{}", page.report());
+        assert_eq!(page.state.retained, retained + 3 * size_of::<usize>());
+        let connection = page.state.blank_frames[0].broadcast_connected.as_ref().unwrap().clone();
+        assert!(connection.load(Ordering::Acquire));
+        let second = page.console_eval(&mut doc, &mut forms, "var second=new ChildTransform();");
+        assert_eq!(second.errors, 0, "{}", page.report());
+        assert_eq!(page.state.retained, retained + 3 * size_of::<usize>());
+        assert!(Arc::ptr_eq(&connection, page.state.blank_frames[0].broadcast_connected.as_ref().unwrap()));
+
+        let detached = page.console_eval(&mut doc, &mut forms, "document.body.removeChild(f);");
+        assert_eq!(detached.errors, 0, "{}", page.report());
+        assert!(!connection.load(Ordering::Acquire));
+        assert!(page.state.blank_frames[0].broadcast_connected.is_none());
+        let replacement = page.console_eval(&mut doc, &mut forms,
+            "document.body.appendChild(f);var replacement=new f.contentWindow.TransformStream();");
+        assert_eq!(replacement.errors, 0, "{}", page.report());
+        let next = page.state.blank_frames.last().unwrap().broadcast_connected.as_ref().unwrap();
+        assert!(next.load(Ordering::Acquire));
+        assert!(!Arc::ptr_eq(&connection, next));
+        assert!(!connection.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn native_transform_stream_retirement_preserves_observable_then_results() {
+        for wrapped_then in [false, true] {
+            for rejected in [false, true] {
+                let source = format!("{CREATE}{}", r#"
+                    var finish, independent=0, stale=0;
+                    var shared=new Promise(function(resolve,reject){finish=REJECTED?reject:resolve;});
+                    if(WRAPPED){
+                        var nativeThen=Promise.prototype.then;
+                        shared.then=function(yes,no){
+                            var result=nativeThen.call(this,yes,no);
+                            result.then(function(){independent++;});
+                            return result;
+                        };
+                    }else{
+                        function Species(executor){
+                            var result=new Promise(executor);
+                            result.then(function(){independent++;});
+                            return result;
+                        }
+                        shared.constructor={};
+                        shared.constructor[Symbol.species]=Species;
+                    }
+                    var pair=new w.TransformStream({start(){return shared;},transform(){stale++;}});
+                "#.replace("WRAPPED", if wrapped_then { "true" } else { "false" })
+                    .replace("REJECTED", if rejected { "true" } else { "false" }));
+                let (mut doc, mut forms, mut page, outcome) = start(&source, &crate::csp::PolicySet::default());
+                assert_eq!(outcome.errors, 0, "{}", page.report());
+                let detached = page.console_eval(&mut doc, &mut forms,
+                    "document.body.removeChild(f);finish(42);");
+                assert_eq!(detached.errors, 0, "{}", page.report());
+                let checked = page.console_eval(&mut doc, &mut forms,
+                    "if(stale||independent!==1)throw [stale,independent].join();");
+                assert_eq!(checked.errors, 0, "{}", page.report());
+            }
+        }
+    }
+
+    #[test]
+    fn native_transform_stream_retirement_keeps_unrelated_shared_promise_observers() {
+        let source = format!("{CREATE}{}", r#"
+            var resolveStart, stale = 0, unrelated = 0;
+            var shared = new w.Promise(function(resolve){resolveStart=resolve;});
+            shared.then(function(){unrelated++;});
+            var hooks = {start(){return shared;},transform(){stale++;}};
+            var first = new w.TransformStream(hooks), second = new w.TransformStream(hooks);
+            first.readable.getReader().read().then(function(){stale++;});
+            first.writable.getWriter().write(1).then(function(){stale++;});
+            second.readable.getReader().read().then(function(){stale++;});
+            second.writable.getWriter().write(2).then(function(){stale++;});
+        "#);
+        let (mut doc, mut forms, mut page, outcome) = start(&source, &crate::csp::PolicySet::default());
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        let detached = page.console_eval(&mut doc, &mut forms, "document.body.removeChild(f);");
+        assert_eq!(detached.errors, 0, "{}", page.report());
+        let resolved = page.console_eval(&mut doc, &mut forms, "resolveStart();");
+        assert_eq!(resolved.errors, 0, "{}", page.report());
+        let checked = page.console_eval(&mut doc, &mut forms,
+            "if(stale||unrelated!==1)throw [stale,unrelated].join();");
+        assert_eq!(checked.errors, 0, "{}", page.report());
+    }
+
+    #[test]
+    fn native_transform_stream_detachment_suppresses_queued_thenable_invocation() {
+        let source = format!("{CREATE}{}", r#"
+            var stale = 0, unrelated = 0;
+            var pair = new w.TransformStream({start(){return {then(resolve){stale++;resolve();}};}});
+            queueMicrotask(function(){unrelated++;});
+            document.body.removeChild(f);
+        "#);
+        let (mut doc, mut forms, mut page, outcome) = start(&source, &crate::csp::PolicySet::default());
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        let checked = page.console_eval(&mut doc, &mut forms,
+            "if(stale||unrelated!==1)throw [stale,unrelated].join();");
+        assert_eq!(checked.errors, 0, "{}", page.report());
+    }
+
+    #[test]
+    fn native_transform_stream_retirement_stops_publications_during_a_then_getter() {
+        let source = format!("{CREATE}{}", r#"
+            var pair = new w.TransformStream(), stale = 0, getter = 0;
+            var reader = pair.readable.getReader(), writer = pair.writable.getWriter();
+            function delivered(){stale++;}
+            writer.write(17).then(delivered, delivered);
+            Object.defineProperty(w.Object.prototype,'then',{configurable:true,get:function(){
+                if(this.value===17){getter++;document.body.removeChild(f);}
+            }});
+        "#);
+        let (mut doc, mut forms, mut page, outcome) = start(&source, &crate::csp::PolicySet::default());
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        let delivered = page.console_eval(&mut doc, &mut forms, r#"
+            reader.read().then(delivered, delivered);
+            reader.read().then(delivered, delivered);
+        "#);
+        assert_eq!(delivered.errors, 0, "{}", page.report());
+        let checked = page.console_eval(&mut doc, &mut forms,
+            "if(stale||getter!==1)throw [stale,getter].join();");
+        assert_eq!(checked.errors, 0, "{}", page.report());
+    }
+
+    #[test]
+    fn native_transform_stream_detachment_retires_a_pending_author_promise() {
+        let source = format!("{CREATE}{}", r#"
+            var finish, callbacks = 0, unrelated = 0, controller;
+            var pair = new w.TransformStream({transform(value,c){
+                controller = c;
+                return new Promise(function(resolve){finish=resolve;});
+            }});
+            if (Object.getPrototypeOf(pair.readable) !== w.ReadableStream.prototype ||
+                Object.getPrototypeOf(pair.writable) !== w.WritableStream.prototype) throw 'wrong owner';
+            var writer = pair.writable.getWriter(), reader = pair.readable.getReader();
+            function delivered(){callbacks++;}
+            reader.read().then(delivered, delivered);
+            writer.write(1).then(delivered, delivered);
+            writer.write(2).then(delivered, delivered);
+        "#);
+        let (mut doc, mut forms, mut page, outcome) = start(&source, &crate::csp::PolicySet::default());
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        let detached = page.console_eval(&mut doc, &mut forms, r#"
+            if (!finish) throw 'missing pending transform';
+            document.body.removeChild(f);
+            finish();
+            queueMicrotask(function(){unrelated++;});
+        "#);
+        assert_eq!(detached.errors, 0, "{}", page.report());
+        let checked = page.console_eval(&mut doc, &mut forms,
+            "if (callbacks || unrelated!==1) throw 'transform work survived detachment';");
+        assert_eq!(checked.errors, 0, "{}", page.report());
+    }
+
+    #[test]
     fn readable_stream_tee_retires_when_the_branch_realm_is_removed() {
         let source = format!("{CREATE}{}", r#"
             var received = [], upstream = new ReadableStream();
