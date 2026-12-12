@@ -4734,6 +4734,15 @@ impl<'a> Engine<'a> {
             self.place_text(word.to_owned(), style, link);
             return;
         }
+        if word.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+            // An uninterrupted ASCII letter/digit word has no internal soft
+            // wrap opportunity. Bound storage runs without inventing a line.
+            for chunk in word.as_bytes().chunks(4_096) {
+                if self.finished() { break; }
+                self.place_text(std::str::from_utf8(chunk).expect("ASCII word").to_owned(), style, link);
+            }
+            return;
+        }
         let mut offset = 0;
         while offset < characters.len() && !self.finished() {
             let available = self.flow.right - self.flow.x;
@@ -7261,3 +7270,7 @@ mod white_space_collapse_tests;
 #[cfg(test)]
 #[path = "layout_text_wrap_mode_tests.rs"]
 mod text_wrap_mode_tests;
+
+#[cfg(test)]
+#[path="layout_collapsed_word_tests.rs"]
+mod collapsed_word_tests;
