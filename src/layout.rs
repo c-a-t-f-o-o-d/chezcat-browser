@@ -61,6 +61,9 @@ mod cascaded_viewport_tests;
 mod offset_parent_tests;
 
 #[cfg(test)]
+#[path = "layout_inline_word_intrinsic_tests.rs"]
+mod inline_word_intrinsic_tests;
+#[cfg(test)]
 #[path = "layout_intrinsic_text_tests.rs"]
 mod intrinsic_text_tests;
 
@@ -127,6 +130,7 @@ struct IntrinsicInline {
     first_content: bool,
     last_content: bool,
     middle: i32,
+    ascii_word: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -3168,7 +3172,7 @@ impl<'a> Engine<'a> {
         let advance = self.space_width(style);
         let font = self.font_spec(style);
         let (mut preferred, mut minimum) = (0i32, 0i32);
-        let mut inline = IntrinsicInline { leading_space_width: advance, trailing_space_width: advance, ..IntrinsicInline::default() };
+        let mut inline = IntrinsicInline { leading_space_width: advance, trailing_space_width: advance, ascii_word: !text.is_empty() && text.bytes().all(|c| c.is_ascii_alphanumeric()), ..IntrinsicInline::default() };
         let mut first_line = true;
         // Shape each collapsed word independently, as word() does during layout.
         // Keep the original whole-node shaping ceiling above across all lines.
@@ -3242,6 +3246,7 @@ impl<'a> Engine<'a> {
                 // forced breaks, tabs and bounded run boundaries. Retain the
                 // existing minimum-content producer and whole-node ceiling.
                 let ascii = text.is_ascii();
+                let mut ascii_word = !text.is_empty();
                 let mut pen = crate::text::Pen::default();
                 let (mut segment_width, mut segment_chars) = (0i32, 0usize);
                 let (mut line, mut word, mut longest, mut preferred) =
@@ -3251,6 +3256,7 @@ impl<'a> Engine<'a> {
                 let mut line_content = false;
                 let mut middle = 0;
                 for (i, character) in text.chars().enumerate() {
+                    ascii_word &= character.is_ascii_alphanumeric();
                     let metric_width = if ascii && i < crate::text::MAX_SHAPED_CHARACTERS
                         && !matches!(character, '\r' | '\n' | '\t') {
                         font.as_ref().map(|font| {
@@ -3315,6 +3321,7 @@ impl<'a> Engine<'a> {
                     first_content: if first_line.is_some() { first_line_content } else { line_content },
                     last_content: line_content,
                     middle: middle.clamp(0, MAX_WIDTH),
+                    ascii_word,
                 });
                 Intrinsic {
                     preferred,
@@ -3422,6 +3429,8 @@ impl<'a> Engine<'a> {
                         );
                     let (mut line, mut preferred, mut minimum, mut count) =
                         (0i32, 0i32, 0i32, 0usize);
+                    let mut all_ascii_word = !style.display.flex_container() && style.display != Display::Grid;
+                    let mut has_ascii_word = false;
                     let mut first_line = None;
                     let mut first_line_content = false;
                     let mut line_content = false;
@@ -3449,6 +3458,7 @@ impl<'a> Engine<'a> {
                         }
                         if matches!(&self.doc.nodes[child].kind, NodeKind::Element { tag, .. } if tag == "br")
                         {
+                            all_ascii_word = false;
                             if first_line.is_none() { first_line = Some(line); first_line_content = line_content; }
                             else { middle = middle.max(line); }
                             preferred = preferred.max(line);
@@ -3486,6 +3496,7 @@ impl<'a> Engine<'a> {
                         let outer = dimensions.preferred.saturating_add(margin[1] + margin[3]);
                         let child_min = dimensions.minimum.saturating_add(margin[1] + margin[3]);
                         if row {
+                            all_ascii_word = false;
                             preferred = preferred.saturating_add(outer);
                             minimum = if style.flex_wrap {
                                 minimum.max(child_min)
@@ -3497,11 +3508,17 @@ impl<'a> Engine<'a> {
                             || ((style.display == Display::Grid || child_style.display.block_level())
                                 && matches!(self.doc.nodes[child].kind, NodeKind::Element { .. }))
                         {
+                            all_ascii_word = false;
                             preferred = preferred.max(line).max(outer);
                             line = 0;
                             minimum = minimum.max(child_min);
                         } else {
                             if let Some(fragment) = self.intrinsic_inline.get(&child).copied() {
+                                all_ascii_word &= fragment.ascii_word
+                                    || (!fragment.first_content && !fragment.last_content
+                                        && !fragment.breaks && !fragment.leading_space
+                                        && !fragment.trailing_space && outer == 0);
+                                has_ascii_word |= fragment.ascii_word;
                                 collapsed_context = true;
                                 if !started && !leading_space && fragment.leading_space {
                                     leading_space = true;
@@ -3548,6 +3565,7 @@ impl<'a> Engine<'a> {
                                         || self.inline_svg(child) || forms::kind(self.doc, child).is_some(),
                                     _ => false,
                                 };
+                                if content || outer != 0 { all_ascii_word = false; }
                                 if pending_space && line_content && content {
                                     line = line.saturating_add(pending_space_width);
                                 }
@@ -3558,6 +3576,11 @@ impl<'a> Engine<'a> {
                             minimum = minimum.max(child_min);
                         }
                     }
+                    // This bounded whole-word join matches native ASCII word
+                    // continuity. Mixed text and Unicode retain their existing
+                    // fragment minima until boundary summaries model them.
+                    let ascii_word = all_ascii_word && has_ascii_word;
+                    if ascii_word { minimum = minimum.max(line); }
                     if (collapsed_context || first_line.is_some()) && style.display == Display::Inline {
                         inline_info = Some(IntrinsicInline {
                             first: first_line.unwrap_or(line).clamp(0, MAX_WIDTH),
@@ -3570,6 +3593,7 @@ impl<'a> Engine<'a> {
                             first_content: if first_line.is_some() { first_line_content } else { line_content },
                             last_content: line_content,
                             middle: middle.clamp(0, MAX_WIDTH),
+                            ascii_word,
                         });
                     }
                     if row {
