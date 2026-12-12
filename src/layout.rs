@@ -2237,8 +2237,15 @@ impl<'a> Engine<'a> {
         for _ in 0..MAX_DEPTH {
             let Some(index) = ancestor else { break; };
             let Some(owner) = self.styles.get(index) else { break; };
+            let item = self.parents[index].and_then(|parent| self.styles.get(parent))
+                .is_some_and(|parent| parent.display.flex_container() || parent.display == Display::Grid);
+            // Intrinsic measurement precedes the temporary used-display
+            // override for positioned/flex items. Grid items likewise own a
+            // block container even when their authored display is inline.
+            let blockified = item || owner.position.out_of_flow();
             if matches!(self.doc.nodes[index].kind, NodeKind::Element { .. })
-                && !matches!(owner.display, Display::Inline | Display::None) {
+                && owner.display != Display::None
+                && (owner.display != Display::Inline || blockified) {
                 return self.space_width(owner);
             }
             ancestor = self.parents[index];

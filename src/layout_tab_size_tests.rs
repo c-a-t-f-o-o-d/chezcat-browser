@@ -128,3 +128,28 @@ fn tab_size_mixed_font_block_stops_retain_plaintext_and_link_hits() {
  let text:String=p.runs.iter().map(|r|format!("{}{}",r.separator_before,r.text)).collect();
  assert_eq!(text,"a\tb");assert_eq!(b.character_x(1),b.width());
 }
+
+#[test]
+fn tab_size_blockified_flex_and_grid_item_intrinsics_match_placement() {
+ for rule in ["display:flex","display:grid;grid-template-columns:max-content max-content"] {
+  let(_,p)=page(&format!("<div style='{rule}'><span style='font-size:24px'><em style='font-size:8px'>a\tb</em></span><span>c</span></div>"),"tab-size:4");
+  let a=run(&p,"a");assert_eq!(run(&p,"b").x-a.x,72,"{rule}");
+  assert_eq!(run(&p,"c").x-a.x,78,"{rule} intrinsic allocation");
+ }
+}
+#[test]
+fn tab_size_positioned_inline_blockification_matches_shrink_to_fit() {
+ for position in ["absolute","fixed"] {
+  let(d,p)=page(&format!("<span id=box style='position:{position};left:0;top:0;font-size:24px'><em style='font-size:8px'>a\tb</em></span>"),"tab-size:4");
+  let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("box")).unwrap();
+  assert_eq!(run(&p,"b").x-run(&p,"a").x,72,"{position}");
+  assert_eq!(p.border_rects[n].unwrap().width,78,"{position} intrinsic width");
+ }
+}
+#[test]
+fn tab_size_anonymous_flex_and_grid_text_keeps_container_font_metrics() {
+ for rule in ["display:flex","display:grid;grid-template-columns:max-content"] {
+  let(_,p)=page(&format!("<div style='{rule}'>a\tb</div>"),"tab-size:4");
+  assert_eq!(run(&p,"b").x-run(&p,"a").x,48,"{rule}");
+ }
+}
