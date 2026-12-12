@@ -1482,8 +1482,16 @@ fn compute_cascade(
         }
         style.line_height = line_height::computed(style.line_height,style.font_size,style.root_font_size);
         if let TabSize::Length(length) = style.tab_size {
-            style.tab_size = TabSize::Length(Length::Px(
-                length.resolve(0.0, style.font_size, style.root_font_size).unwrap_or(0.0).max(0.0)));
+            let length = sizing_math::resolve_viewport(length, environment);
+            let computed = length.resolve(0.0, style.font_size, style.root_font_size)
+                .map(|value| Length::Px(value.max(0.0)))
+                .unwrap_or_else(|| match length {
+                    // An unavailable viewport stays unresolved. Freeze font
+                    // units at this element before its value is inherited.
+                    Length::Calc(value) => Length::Calc(value.inherited(&style)),
+                    value => value,
+                });
+            style.tab_size = TabSize::Length(computed);
         }
         if paint_needed.get(index)==Some(&true) {
             let paint=|budget:&mut custom_properties::Budget|svg_paint::compute(doc,index,&parent,applicable.iter().map(|(_,d)|*d),&variables[index],budget);
