@@ -703,6 +703,20 @@ struct Atom {
     context: Option<usize>,
 }
 
+// Bound trial shaping independently of guarded emission, and observe the same
+// cancellation authority while a long word is being considered for a wrap.
+fn preserved_word_preview(
+    word: &str, font: Option<&FontSpec>, advance: i32, mut pen: crate::text::Pen,
+    mut width: i32, prefix_characters: usize, mut active: impl FnMut() -> bool,
+) -> Option<i32> {
+    let limit = crate::text::MAX_SHAPED_CHARACTERS.saturating_sub(prefix_characters);
+    for (index, character) in word.chars().take(limit).enumerate() {
+        if index % 1_024 == 0 && !active() { return None; }
+        width = font.map_or(width.saturating_add(advance), |font| font.advance_pen(&mut pen, character));
+    }
+    active().then_some(width)
+}
+
 struct Flow {
     left: i32,
     right: i32,
@@ -713,6 +727,7 @@ struct Flow {
     descent: i32,
     atoms: Vec<usize>,
     space_pending: bool,
+    preserved_break_after: bool,
     align: Align,
     white_space: WhiteSpace,
 }
@@ -729,6 +744,7 @@ impl Flow {
             descent: 0,
             atoms: Vec::new(),
             space_pending: false,
+            preserved_break_after: false,
             align,
             white_space,
         }
@@ -4601,6 +4617,7 @@ impl<'a> Engine<'a> {
     }
 
     fn word(&mut self, word: &str, style: &Style, link: Option<usize>) {
+        self.flow.preserved_break_after = false;
         let advance = self.space_width(style);
         let shaped = self.font_spec(style).map(|font| font.shape(word));
         let characters: Vec<char> = word.chars().collect();
@@ -4646,17 +4663,103 @@ impl<'a> Engine<'a> {
     }
 
     fn pre_text(&mut self, text: &str, style: &Style, link: Option<usize>) {
+        if !text.is_ascii() || !matches!(style.white_space, WhiteSpace::PreWrap | WhiteSpace::BreakSpaces) {
+            // Keep the existing non-ASCII line-break path until its native
+            // Unicode producer can supply the selected opportunities.
+            self.flow.preserved_break_after = false;
+            self.unwrapped_pre_text(text, style, link);
+            return;
+        }
+        let font = self.font_spec(style);
+        let advance = self.space_width(style);
+        let mut chunk = String::new();
+        let mut pen = crate::text::Pen::default();
+        let mut width = 0i32;
+        let mut boundary = self.flow.preserved_break_after;
+        let flush = |engine: &mut Self, chunk: &mut String, pen: &mut crate::text::Pen, width: &mut i32| {
+            if !chunk.is_empty() {
+                engine.unwrapped_pre_text(&std::mem::take(chunk), style, link);
+            }
+            *pen = crate::text::Pen::default();
+            *width = 0;
+        };
+        let append = |engine: &mut Self, text: &str, chunk: &mut String, pen: &mut crate::text::Pen, width: &mut i32| {
+            for character in text.chars() {
+                if engine.finished() { break; }
+                *width = font.as_ref().map_or(width.saturating_add(advance), |font| font.advance_pen(pen, character));
+                chunk.push(character);
+                if chunk.len() >= 4_096 { flush(engine, chunk, pen, width); }
+            }
+        };
+        let mut offset = 0;
+        while offset < text.len() && !self.finished() {
+            let tail = &text[offset..];
+            match tail.as_bytes()[0] {
+                b'\r' | b'\n' => {
+                    let bytes = if tail.starts_with("\r\n") { 2 } else { 1 };
+                    flush(self, &mut chunk, &mut pen, &mut width);
+                    self.unwrapped_pre_text(&tail[..bytes], style, link);
+                    boundary = false;
+                    offset += bytes;
+                }
+                b'\t' => {
+                    flush(self, &mut chunk, &mut pen, &mut width);
+                    let gap = self.tab_advance(self.flow.x - self.flow.left, style);
+                    if style.white_space == WhiteSpace::BreakSpaces && boundary && !self.flow.atoms.is_empty()
+                        && self.flow.x.saturating_add(gap) > self.flow.right
+                    { self.finish_line(false, 0); }
+                    self.unwrapped_pre_text("\t", style, link);
+                    boundary = true;
+                    offset += 1;
+                }
+                b' ' => {
+                    let mut trial = pen.clone();
+                    let next = font.as_ref().map_or(width.saturating_add(advance), |font| font.advance_pen(&mut trial, ' '));
+                    if style.white_space == WhiteSpace::BreakSpaces && boundary
+                        && (!self.flow.atoms.is_empty() || !chunk.is_empty())
+                        && self.flow.x.saturating_add(next) > self.flow.right
+                    {
+                        flush(self, &mut chunk, &mut pen, &mut width);
+                        self.finish_line(false, 0);
+                    }
+                    append(self, " ", &mut chunk, &mut pen, &mut width);
+                    boundary = true;
+                    offset += 1;
+                }
+                _ => {
+                    let bytes = tail.find([' ', '\t', '\r', '\n']).unwrap_or(tail.len());
+                    let word = &tail[..bytes];
+                    if boundary && (!self.flow.atoms.is_empty() || !chunk.is_empty()) {
+                        let Some(next) = preserved_word_preview(word, font.as_ref(), advance,
+                            pen.clone(), width, chunk.len(), || !self.finished()) else { break; };
+                        if self.flow.x.saturating_add(next) > self.flow.right {
+                            flush(self, &mut chunk, &mut pen, &mut width);
+                            self.finish_line(false, 0);
+                        }
+                    }
+                    append(self, word, &mut chunk, &mut pen, &mut width);
+                    boundary = false;
+                    offset += bytes;
+                }
+            }
+        }
+        flush(self, &mut chunk, &mut pen, &mut width);
+        self.flow.preserved_break_after = boundary;
+        self.flow.space_pending = false;
+    }
+
+    fn unwrapped_pre_text(&mut self, text: &str, style: &Style, link: Option<usize>) {
         let advance = self.space_width(style);
         let font = self.font_spec(style);
         let mut chunk = String::new();
         let mut chunk_width = 0i32;
         let mut pen = crate::text::Pen::default();
-        let wrap = matches!(style.white_space, WhiteSpace::PreWrap | WhiteSpace::BreakSpaces);
         let flush = |engine: &mut Self, chunk: &mut String| {
             if !chunk.is_empty() {
                 engine.place_text(std::mem::take(chunk), style, link);
             }
         };
+        let wrap = !text.is_ascii() && matches!(style.white_space, WhiteSpace::PreWrap | WhiteSpace::BreakSpaces);
         let mut characters = text.chars().peekable();
         while let Some(character) = characters.next() {
             if self.finished() {
@@ -5354,6 +5457,7 @@ impl<'a> Engine<'a> {
         self.flow.ascent = 0;
         self.flow.descent = 0;
         self.flow.space_pending = false;
+        self.flow.preserved_break_after = false;
     }
 
     fn rect_for(&mut self,node:usize,x:i32,y:i32,width:i32,height:i32,color:u32)->Option<usize>{
@@ -6974,3 +7078,7 @@ mod tab_size_tests;
 #[cfg(test)]
 #[path="layout_break_spaces_tests.rs"]
 mod break_spaces_tests;
+
+#[cfg(test)]
+#[path="layout_preserved_wrap_tests.rs"]
+mod preserved_wrap_tests;
