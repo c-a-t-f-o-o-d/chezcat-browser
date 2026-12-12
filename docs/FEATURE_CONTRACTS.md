@@ -200,3 +200,5 @@ Read-only computed `whiteSpace` and `getPropertyValue("white-space")` serialize 
 Literal `tab-size` physical lengths in `in`, `cm`, `mm` and `q` use fixed CSS absolute-unit ratios and compute to pixels before inheritance. Inline specified units normalize case; native computed readback and tab placement use the same admitted absolute interval. Existing literal magnitude, nonnegative, token-boundary and resource guards remain. Broader length grammar and complete arithmetic coverage remain partial.
 
 The tab-size arithmetic evaluator also admits in, cm, mm and q into its existing pixel coefficient. This admission is scoped to tab-size; other length consumers retain their current grammar. Existing typed arithmetic, percentage rejection, work/storage charging and magnitude bounds remain in effect.
+
+Collapsing normal/pre-line text preserves uninterrupted ASCII letter/digit words as overflow when they exceed a line. Represented whitespace opportunities still move the following word, and storage runs remain bounded without adding line breaks. Punctuation, Unicode opportunities and cross-fragment word construction remain partial.
