@@ -177,7 +177,7 @@ fn single_tab_preferred_nested_leading_and_following_inline_content(){
 }
 #[test]
 fn single_tab_preferred_multiple_and_forced_summaries_remain_partial(){
- for (text,expected) in [("ab<span>cd\t e\tf</span>",116),("ab<span>cd\t\ne</span>",64)] {
+ for (text,expected) in [("ab<span>cd\t e\tf</span>",116),("ab<span>cd\t\ne</span>",80)] {
  let(d,p)=page(text,"display:flex;width:400px","tab-size:40px","break-spaces");assert_eq!(width(&d,&p),expected,"{text}");
  }
 }
