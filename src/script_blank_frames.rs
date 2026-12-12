@@ -998,17 +998,18 @@ read.then(function(result){
     fn readable_stream_tee_rechecks_detachment_between_branch_publications() {
         for command in ["sourceController.enqueue(chunk);", "sourceController.close();"] {
             let source = format!("{CREATE}{}", r#"
-                var sourceController, chunk = {}, sibling = 0, detached = false;
+                var sourceController, chunk = {}, sibling = 0, detached = false, records = 0;
                 var upstream = new ReadableStream({start:function(c){sourceController = c;}});
                 var branches = w.ReadableStream.prototype.tee.call(upstream);
                 var first = branches[0].getReader(), second = branches[1].getReader();
                 first.read();
+                first.read().then(function(){sibling++;},function(){sibling++;});
                 second.read().then(function(){sibling++;},function(){sibling++;});
                 var childPrototype = w.Object.prototype;
                 Object.defineProperty(childPrototype, 'then', {configurable:true,get:function(){
                     if (this.done || this.value === chunk) {
-                        delete childPrototype.then;
-                        first.cancel('detach');
+                        records++;
+                        if (detached) return;
                         document.body.removeChild(f);
                         detached = true;
                     }
@@ -1019,9 +1020,35 @@ read.then(function(result){
             let delivered = page.console_eval(&mut doc, &mut forms, command);
             assert_eq!(delivered.errors, 0, "{}", page.report());
             let checked = page.console_eval(&mut doc, &mut forms,
-                "if(!detached||upstream.locked||sibling)throw 'tee published after synchronous detachment';");
+                "if(!detached||upstream.locked||sibling||records!==1)throw 'tee published after synchronous detachment';");
             assert_eq!(checked.errors, 0, "{command}: {}", page.report());
         }
+    }
+
+    #[test]
+    fn readable_stream_tee_suppresses_private_cancel_rejection_after_detachment() {
+        let source = format!("{CREATE}{}", r#"
+            var rejectSource, rejected = 0, delivered = 0;
+            window.addEventListener('unhandledrejection', function(event) {
+                rejected++;
+                event.preventDefault();
+            });
+            var upstream = new ReadableStream({cancel:function(){
+                document.body.removeChild(f);
+                return new Promise(function(resolve, reject){rejectSource = reject;});
+            }});
+            var branches = w.ReadableStream.prototype.tee.call(upstream);
+            function delivery(){delivered++;}
+            branches[0].cancel('left').then(delivery, delivery);
+            branches[1].cancel('right').then(delivery, delivery);
+        "#);
+        let (mut doc, mut forms, mut page, outcome) = start(&source, &crate::csp::PolicySet::default());
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        let rejected = page.console_eval(&mut doc, &mut forms, "rejectSource('private cancel failed');");
+        assert_eq!(rejected.errors, 0, "{}", page.report());
+        let checked = page.console_eval(&mut doc, &mut forms,
+            "if(upstream.locked||rejected||delivered)throw [upstream.locked,rejected,delivered].join();");
+        assert_eq!(checked.errors, 0, "{}", page.report());
     }
 
     #[test]

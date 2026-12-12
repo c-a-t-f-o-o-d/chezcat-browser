@@ -524,6 +524,7 @@ impl Runtime {
         }
         let bytes = source.queue_bytes();
         let algorithms = source.algorithms.as_ref().map_or(0, |value| value.receiver.bytes());
+        let tee = source.algorithms.as_ref().and_then(|algorithms| algorithms.tee).map(|(tee, _)| tee);
         let retained = reason.as_ref().map_or(0, |(value, _)| value.bytes());
         let work = source.queue.len().saturating_add(retained);
         if self.value_bytes - bytes - algorithms + retained > self.limits.heap.retained_values {
@@ -556,7 +557,13 @@ impl Runtime {
                 }
                 outcome?;
             }
-            for &promise in reads {
+            for (index, &promise) in reads.iter().enumerate() {
+                if tee.is_some_and(|tee| !runtime.validate_default_stream_tee(tee, host)) {
+                    for &pending in &reads[index..] {
+                        runtime.retire_abandoned_stream_promise(pending);
+                    }
+                    break;
+                }
                 if let Some((reason, visibility)) = &reason {
                     let reason = runtime.copy_value(reason)?;
                     runtime.reject_stream_promise(promise, reason, *visibility)?;
@@ -585,17 +592,24 @@ impl Runtime {
             let reader = runtime.new_body_handle(
                 Handle::Reader { stream: None, closed: 0, byob: false, iteration: None }, None,
             )?;
-            let status = &runtime.programmable_source(stream).status;
-            let closed_now = matches!(status, Status::Closed);
-            let reason = match status { Status::Errored(reason, visibility) => Some((reason.clone(), *visibility)), _ => None };
+            let closed_now = matches!(runtime.programmable_source(stream).status, Status::Closed);
             let closed = runtime.new_stream_reader_promise(closed_now)?;
-            if let Some((reason, visibility)) = reason {
-                runtime.mark_stream_closed_handled(closed);
-                let result = runtime.copy_value(&reason).and_then(|reason| runtime.reject_stream_promise(closed, reason, visibility));
-                if let Err(error) = result {
-                    runtime.discard_unexposed_stream_promise(closed);
-                    return Err(error);
+            let initialized = (|| {
+                if let Status::Errored(reason, _) = &runtime.programmable_source(stream).status {
+                    let bytes = reason.bytes();
+                    runtime.fetch_body_room(bytes)?;
+                    runtime.work_as(bytes, WorkKind::ValueCopy)?;
+                    let Status::Errored(reason, visibility) = &runtime.programmable_source(stream).status
+                    else { unreachable!() };
+                    let (reason, visibility) = (reason.clone(), *visibility);
+                    runtime.mark_stream_closed_handled(closed);
+                    runtime.reject_stream_promise(closed, reason, visibility)?;
                 }
+                Ok(())
+            })();
+            if let Err(error) = initialized {
+                runtime.discard_unexposed_stream_promise(closed);
+                return Err(error);
             }
             runtime.objects[reader].prototype = prototype;
             Ok((reader, closed))
@@ -833,7 +847,9 @@ impl Runtime {
                         if let Some(completion) = runtime.cancel_default_tee_branch(reader, branch, reason, host)? {
                             runtime.observe_stream_iteration(completion, promise, IterationReaction::Forward)?;
                         } else {
-                            runtime.retire_abandoned_stream_promise(promise);
+                            // The call has yet to return this outward Promise. Leave it
+                            // without a producer so later handlers cannot observe teardown.
+                            runtime.mark_stream_closed_handled(promise);
                         }
                     }
                 }

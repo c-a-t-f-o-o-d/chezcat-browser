@@ -118,7 +118,7 @@ impl Runtime {
         result
     }
 
-    fn validate_default_stream_tee(&mut self, reader: usize, host: &dyn Host) -> bool {
+    pub(super) fn validate_default_stream_tee(&mut self, reader: usize, host: &dyn Host) -> bool {
         let Some(tee) = self.default_tee(reader) else { return false };
         if tee.windows.into_iter().flatten().any(|window| !host.child_window_document_active(window))
             || tee.caller.is_some_and(|caller| host.validate_fetch_request_owner(caller).is_err())
@@ -212,6 +212,7 @@ impl Runtime {
             self.call_depth -= 1;
             self.native_access_caller = previous;
             let Value::Object(outcome) = outcome? else { unreachable!() };
+            self.mark_stream_closed_handled(outcome);
             if !self.validate_default_stream_tee(reader, host) {
                 return Ok(None);
             }
