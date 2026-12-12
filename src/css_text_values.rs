@@ -113,6 +113,11 @@ pub(super) fn apply(style: &mut Style, parent: &Style, declaration: &Declaration
         substituted.as_str()
     } else { declaration.value.as_str() };
     let value = source.trim().to_ascii_lowercase();
+    if name == "tab-size" && value.starts_with("calc(") {
+        let (work, copies) = sizing_math::cost(&value);
+        budget.work(work)?;
+        budget.copy(copies)?;
+    }
     let accepted = literal(style, parent, name, &value);
     if !accepted && variable {
         reset(style, parent, name);

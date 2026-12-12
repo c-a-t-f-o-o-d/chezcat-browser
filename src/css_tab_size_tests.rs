@@ -66,3 +66,19 @@ fn tab_size_length_math_cssom_validation_preserves_types_and_real_refusals() {
  for source in ["calc(1% - 1% + 3px)","calc(3px + 1%)","calc(2px * 3px)","calc(3px / 0)","calc(2)","calc(2 * 1ch)","-5vw","1 vw","calc(1px + 2)"] {let(_,c)=styles("tab-size:3",&format!("tab-size:5;tab-size:{source}"));assert_eq!(c.tab_size,TabSize::Spaces(5.0),"{source}");assert!(inline_declaration_names(&format!("tab-size:{source}"),&["tab-size"],None).unwrap().is_empty(),"{source}");let(_,c)=styles("tab-size:3",&format!("--tab:{source};tab-size:5;tab-size:var(--tab)"));assert_eq!(c.tab_size,TabSize::Spaces(3.0),"variable/{source}");}
  let oversized=format!("calc({}1px)"," ".repeat(2_048));assert!(inline_declaration_names(&format!("tab-size:{oversized}"),&["tab-size"],None).unwrap().is_empty());
 }
+
+#[test]
+fn tab_size_length_math_budget_refusal_is_distinct_and_fresh_application_recovers() {
+ use custom_properties::{Budget,Variables};
+ let mut parent=Style::default();parent.tab_size=TabSize::Spaces(3.0);
+ let vars=Variables::default();let normalized="calc(1em + 3px)";let (math_work,math_copies)=sizing_math::cost(normalized);
+ for source in ["CaLc(1em + 3px)","var(--missing,calc(1em + 3px))"] {
+  let declaration=Declaration{name:"tab-size".into(),value:source.into(),important:false,stylesheet:None};let mut initial=Style::default();initial.tab_size=TabSize::Spaces(5.0);
+  let mut ample=Budget::default();let mut control=initial.clone();assert_eq!(text_values::apply(&mut control,&parent,&declaration,&vars,&mut ample,true),Ok(true));let(used_work,used_copies,_,_)=ample.usage();
+  let TabSize::Length(length)=control.tab_size else {panic!("missing arithmetic value")};assert_eq!(length.resolve(0.0,20.0,16.0),Some(23.0));
+  // Leave enough for normalization/substitution, but remove the evaluator's
+  // declared charge. Either caller allowance must produce a real refusal.
+  for (work,copies) in [(used_work-math_work,8*1024*1024),(8*1024*1024,used_copies-math_copies)] {let mut budget=Budget::with_remaining(work,copies);let mut refused=initial.clone();assert_eq!(text_values::apply(&mut refused,&parent,&declaration,&vars,&mut budget,true),Err(()),"{source}/{work}/{copies}");assert_eq!(refused.tab_size,initial.tab_size);let(_,_,work_refused,copy_refused)=budget.usage();assert!(work_refused||copy_refused);let mut fresh=Budget::default();assert_eq!(text_values::apply(&mut refused,&parent,&declaration,&vars,&mut fresh,true),Ok(true));assert_eq!(refused.tab_size,control.tab_size);}
+ }
+ for (source,result,expected) in [("calc(2px * 3px)",false,5.0),("var(--missing,calc(2px * 3px))",true,3.0)] {let declaration=Declaration{name:"tab-size".into(),value:source.into(),important:false,stylesheet:None};let mut style=Style::default();style.tab_size=TabSize::Spaces(5.0);let mut budget=Budget::default();assert_eq!(text_values::apply(&mut style,&parent,&declaration,&vars,&mut budget,true),Ok(result));assert_eq!(style.tab_size,TabSize::Spaces(expected));let(_,_,work_refused,copy_refused)=budget.usage();assert!(!work_refused&&!copy_refused);}
+}
