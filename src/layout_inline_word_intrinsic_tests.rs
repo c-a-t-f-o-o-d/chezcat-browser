@@ -87,8 +87,8 @@ fn pre_wrap_word_intrinsic_grid_minimum_and_explicit_overrides(){
  }
 }
 #[test]
-fn pre_wrap_word_intrinsic_other_preserved_modes_keep_prior_minima(){
- for (mode,expected) in [("pre",72),("nowrap",72),("break-spaces",24)] {
+fn pre_wrap_word_intrinsic_other_modes_keep_declared_minima(){
+ for (mode,expected) in [("pre",72),("nowrap",72),("break-spaces",48)] {
  let (d,p)=page("a bc<span>de</span>","display:flex;width:1px","",mode);assert_eq!(width(&d,&p),expected,"{mode}");
  }
 }
@@ -97,4 +97,37 @@ fn pre_wrap_word_intrinsic_native_metrics_and_link_keep_mixed_font_baselines(){
  let mut fonts=Book::empty();fonts.add("Geometry".into(),400,false,std::sync::Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();let f=FontSpec::new(&fonts,&["Geometry".into()],400,false,16.0).unwrap();
  let d=crate::html::parse("<style>html,body{margin:0;padding:0}body{font:16px Geometry;white-space:pre-wrap}#row{display:flex;width:1px}</style><body><div id=row><div id=box>A Ao<a href='pre-wrap-word-destination' style='font-size:24px'>Ao</a></div></div></body>");
  let p=build_viewport_with_fonts(&d,400,480,1.0,&HashMap::new(),&HashMap::new(),None,&fonts);let b=p.runs.iter().find(|r|r.link.is_some()).unwrap();let a=p.runs.iter().rev().find(|r|r.link.is_none()).unwrap();assert_eq!(width(&d,&p),f.measure("A Ao")-f.measure("A ")+b.width());assert_eq!(a.y+a.ascent(),b.y+b.ascent());assert_eq!(b.x,a.x+a.width());assert_eq!(p.link_at(b.x+1,b.y+1),Some("pre-wrap-word-destination"));
+}
+
+#[test]
+fn break_spaces_word_intrinsic_mixed_words_include_first_attached_space(){
+ for (text,expected) in [("a bc<span>de</span>",48),("ab<span>cd e</span>",60),("a bc<span> de</span>",36),("a bc <span>de</span>",36),("ab<span>  cd</span>",36)] {
+ let (d,p)=page(text,"display:flex;width:1px","","break-spaces");assert_eq!(width(&d,&p),expected,"{text}");
+ }
+}
+#[test]
+fn break_spaces_word_intrinsic_nested_and_empty_wrappers_keep_boundary_fragments(){
+ for (text,expected) in [("<span>a bc</span><span>de</span>",48),("ab<span><em>cd e</em></span>",60),("a bc<span></span><!--empty-->de",48),("a b<span>c d</span>e",36)] {
+ let (d,p)=page(text,"display:flex;width:1px","","break-spaces");assert_eq!(width(&d,&p),expected,"{text}");
+ }
+}
+#[test]
+fn break_spaces_word_intrinsic_forced_atomic_and_excluded_controls(){
+ for (text,extra,expected) in [("a bc\n<span>de</span>","",24),("a bc<br>de","",24),("a bc<span style='display:inline-block'>de</span>","",24),("a bc\t<span>de</span>","tab-size:0",24)] {
+ let (d,p)=page(text,"display:flex;width:1px",extra,"break-spaces");assert_eq!(width(&d,&p),expected,"{text}");
+ }
+ // A formfeed preserves the old mixed-fragment path even with zero tab size.
+ let (d,p)=page("a bc&#12;<span>de</span>","display:flex;width:1px","tab-size:0","break-spaces");assert_eq!(width(&d,&p),36);
+}
+#[test]
+fn break_spaces_word_intrinsic_grid_minimum_and_authored_overrides(){
+ for (rule,expected) in [("",60),("min-width:0",16),("max-width:32px",32)] {
+ let (d,p)=page("ab<span>cd e</span>","display:grid;grid-template-columns:1fr;width:16px",rule,"break-spaces");assert_eq!(width(&d,&p),expected,"{rule}");
+ }
+}
+#[test]
+fn break_spaces_word_intrinsic_native_font_first_space_and_link_geometry(){
+ let mut fonts=Book::empty();fonts.add("Geometry".into(),400,false,std::sync::Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();let small=FontSpec::new(&fonts,&["Geometry".into()],400,false,16.0).unwrap();let large=FontSpec::new(&fonts,&["Geometry".into()],400,false,24.0).unwrap();
+ let d=crate::html::parse("<style>html,body{margin:0;padding:0}body{font:16px Geometry;white-space:break-spaces}#row{display:flex;width:1px}</style><body><div id=row><div id=box>Ao<a href='break-spaces-word-destination' style='font-size:24px'>Ao A</a></div></div></body>");
+ let p=build_viewport_with_fonts(&d,400,480,1.0,&HashMap::new(),&HashMap::new(),None,&fonts);assert_eq!(width(&d,&p),small.measure("Ao")+large.measure("Ao "));let a=p.runs.iter().find(|r|r.link.is_none()).unwrap();let b=p.runs.iter().find(|r|r.link.is_some()).unwrap();assert_eq!(a.y+a.ascent(),b.y+b.ascent());assert_eq!(b.x,a.x+a.width());assert_eq!(p.link_at(b.x+1,b.y+1),Some("break-spaces-word-destination"));
 }
