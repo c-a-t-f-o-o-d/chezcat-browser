@@ -13,7 +13,8 @@
     "The preserved standards pins and inventory records support the existing offline fixture tools. Counts and named surfaces do not measure browser completion.",
     "Status and verification text inside inventory records describe the identified source snapshot. They are not current detailed milestone acceptance records.",
     "Relative document and source paths inside inventory records refer to the identified historical source snapshot, not to current live files.",
-    "The frozen cohort retains its own source revision, inventory digest and input identities in tools/reference/html-foundation/selection.json."
+    "The frozen cohort retains its own source revision, inventory digest and input identities in tools/reference/html-foundation/selection.json.",
+    "The inventory digest in the frozen selection identifies its recorded historical source revision; it is not a digest of this reduced public projection."
   ],
   "status_definitions": {
     "planned": "Work package scheduled; not a claim the source is absent",
@@ -2481,11 +2482,7 @@
       "title": "Complete CSS syntax/cascade/layout/animation and CSSOM",
       "boundary": "Implement the exact style/geometry dependencies needed by F09-F13; whole CSS is not declared complete",
       "status": "related_program",
-      "plan": "CSS_FOUNDATION_PLAN.md",
-      "coverage_register": "CSS_FOUNDATION_COVERAGE.json",
-      "standards_inventory": "CSS_STANDARDS_INVENTORY.json",
-      "start_after": "F14",
-      "handoff": "Activate C00 after F14 acceptance. Preserve required F09–F13 style/geometry blockers and the separate dependency/acceptance gates for product journeys."
+      "start_after": "F14"
     },
     {
       "id": "ECMAScript",
