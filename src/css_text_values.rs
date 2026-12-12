@@ -20,6 +20,7 @@ fn whitespace(value: &str) -> Option<WhiteSpace> {
         "normal" => Some(WhiteSpace::Normal),
         "nowrap" => Some(WhiteSpace::NoWrap),
         "pre" => Some(WhiteSpace::Pre),
+        "pre-line" => Some(WhiteSpace::PreLine),
         "pre-wrap" | "break-spaces" => Some(WhiteSpace::PreWrap),
         _ => None,
     }
