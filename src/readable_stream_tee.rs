@@ -271,11 +271,24 @@ impl Runtime {
                         }
                     }
                 }
-                self.retire_default_tee_branch(branch);
+                self.retire_default_branch(branch);
             }
             self.detach_private_stream_reader(reader);
             if let Some(Handle::Reader { closed, .. }) = self.body_handle(reader) {
                 self.retire_abandoned_stream_promise(closed);
+            }
+        }
+    }
+
+    pub(in super::super) fn retire_transform_readable_consumers(&mut self, readable: usize) {
+        let Some(Handle::ScriptStream { reader: Some(reader), .. }) = self.body_handle(readable) else { return };
+        if self.default_tee(reader).is_some() {
+            self.abandon_default_stream_tee(reader);
+        } else if let Some(Handle::Reader { iteration: Some(owner), .. }) = self.body_handle(reader) {
+            if let Some(Handle::Iterator { active, .. }) = self.body_handle(owner) {
+                self.abandon_tee_stream_iterator(reader, owner, active);
+            } else {
+                self.retire_stream_pipe(owner, true);
             }
         }
     }
@@ -348,7 +361,7 @@ impl Runtime {
                     return Ok(());
                 }
                 if self.default_tee(reader).unwrap().reasons[index].is_none() {
-                    self.finish_default_tee_branch(branch, failure, host)?;
+                    self.finish_default_branch(branch, failure, host)?;
                 }
             }
             if !self.validate_default_stream_tee(reader, host) {

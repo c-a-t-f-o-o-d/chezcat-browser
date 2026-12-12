@@ -15,7 +15,8 @@ pub(super) const FORM_DATA_GLOBALS: &[&str] = &["FormData"];
 pub(super) const STREAM_READER_GLOBALS: &[&str] =
     &["ReadableStreamDefaultReader", "ReadableStreamBYOBReader", "ReadableStream", "ReadableStreamDefaultController"];
 pub(super) const WRITABLE_STREAM_GLOBALS: &[&str] =
-    &["WritableStream", "WritableStreamDefaultWriter", "WritableStreamDefaultController"];
+    &["WritableStream", "WritableStreamDefaultWriter", "WritableStreamDefaultController",
+      "TransformStream", "TransformStreamDefaultController"];
 pub(super) const STREAM_STRATEGY_GLOBALS: &[&str] =
     &["CountQueuingStrategy", "ByteLengthQueuingStrategy"];
 pub(super) const REQUEST_GLOBALS: &[&str] = &["Request", "fetch"];

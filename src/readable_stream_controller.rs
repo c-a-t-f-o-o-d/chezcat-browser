@@ -8,6 +8,8 @@ pub(in super::super) enum ControllerStep {
     Start,
     Pull,
     Writable(super::super::writable_stream::Step),
+    TransformStart,
+    TransformWake,
 }
 
 enum Status {
@@ -27,6 +29,7 @@ struct Algorithms {
     cancel: Option<usize>,
     size: Option<usize>,
     tee: Option<(usize, usize)>,
+    transform: Option<usize>,
 }
 
 impl Algorithms {
@@ -53,10 +56,12 @@ pub(super) struct Source {
     pulling: bool,
     pull_again: bool,
     close_requested: bool,
+    transform: Option<usize>,
 }
 
 impl Source {
     fn new(algorithms: Algorithms, high_water_mark: f64) -> Self {
+        let transform = algorithms.transform;
         Self {
             status: Status::Readable,
             algorithms: Some(algorithms),
@@ -69,12 +74,16 @@ impl Source {
             pulling: false,
             pull_again: false,
             close_requested: false,
+            transform,
         }
     }
 
     pub(super) fn reachability_edges(&self, add: &mut impl FnMut(Edge)) {
         if let Status::Errored(reason, _) = &self.status {
             Edge::value(reason, add);
+        }
+        if let Some(transform) = self.transform {
+            add(Edge::Object(transform));
         }
         if let Some(algorithms) = &self.algorithms {
             algorithms.reachability_edges(add);
@@ -214,7 +223,7 @@ impl Runtime {
                 runtime.fetch_body_stream_roots.stream.map(Ordinary::Object)
             }, host)?;
             let receiver = self.copy_value(receiver)?;
-            let algorithms = Algorithms { receiver, pull, cancel, size, tee: None };
+            let algorithms = Algorithms { receiver, pull, cancel, size, tee: None, transform: None };
             let (stream, controller) = self.prepare_fetch_values(|runtime| {
                 runtime.allocate_default_readable_stream(algorithms, high_water_mark, prototype)
             })?;
@@ -245,6 +254,40 @@ impl Runtime {
         Ok((stream, controller))
     }
 
+    pub(in super::super) fn allocate_transform_readable(
+        &mut self, transform: usize, pull: usize, size: Option<usize>, high_water_mark: f64,
+    ) -> Result<usize, Fault> {
+        let algorithms = Algorithms {
+            receiver: Value::Object(transform), pull: Some(pull), cancel: None, size,
+            tee: None, transform: Some(transform),
+        };
+        let prototype = self.fetch_body_stream_roots.stream.map(Ordinary::Object);
+        self.allocate_default_readable_stream(algorithms, high_water_mark, prototype).map(|(stream, _)| stream)
+    }
+
+    pub(in super::super) fn transform_readable_has_demand(&self, stream: usize) -> bool {
+        self.programmable_source(stream).should_pull()
+    }
+
+    pub(in super::super) fn transform_readable_desired_size(&self, stream: usize) -> Value {
+        self.programmable_source(stream).desired_size()
+    }
+
+    pub(in super::super) fn transform_readable_failure(&mut self, stream: usize) -> Result<Option<(Value, ClassicErrorVisibility)>, Fault> {
+        let Status::Errored(reason, _) = &self.programmable_source(stream).status else {
+            return Ok(None);
+        };
+        let bytes = reason.bytes();
+        self.fetch_body_room(bytes)?;
+        self.work_as(bytes, WorkKind::ValueCopy)?;
+        let Status::Errored(reason, visibility) = &self.programmable_source(stream).status else { unreachable!() };
+        Ok(Some((reason.clone(), *visibility)))
+    }
+
+    pub(in super::super) fn transform_readable_can_enqueue(&self, stream: usize) -> bool {
+        self.programmable_source(stream).can_enqueue()
+    }
+
     fn programmable_source(&self, stream: usize) -> &Source {
         self.objects[stream].fetch_body_stream.as_ref().unwrap().1.as_deref().unwrap()
     }
@@ -255,7 +298,7 @@ impl Runtime {
 
     pub(super) fn allocate_default_tee_branch(&mut self) -> Result<usize, Fault> {
         let algorithms = Algorithms {
-            receiver: Value::Undefined, pull: None, cancel: None, size: None, tee: None,
+            receiver: Value::Undefined, pull: None, cancel: None, size: None, tee: None, transform: None,
         };
         let prototype = self.fetch_body_stream_roots.stream.map(Ordinary::Object);
         self.allocate_default_readable_stream(algorithms, 1.0, prototype).map(|(stream, _)| stream)
@@ -279,7 +322,7 @@ impl Runtime {
         }
     }
 
-    pub(super) fn finish_default_tee_branch(
+    pub(in super::super) fn finish_default_branch(
         &mut self, stream: usize, failure: Option<(&Value, ClassicErrorVisibility)>, host: &mut dyn Host,
     ) -> Result<(), Fault> {
         if let Some((reason, visibility)) = failure {
@@ -337,6 +380,9 @@ impl Runtime {
     pub(in super::super) fn continue_programmable_readable_stream(
         &mut self, stream: usize, action: ControllerStep, rejection: Option<(Value, ClassicErrorVisibility)>, host: &mut dyn Host,
     ) -> Result<(), Fault> {
+        if self.programmable_source(stream).transform.is_some_and(|id| !self.active_transform(id, host)) {
+            return Ok(());
+        }
         let source = self.programmable_source_mut(stream);
         if !matches!(source.status, Status::Readable) {
             return Ok(());
@@ -350,7 +396,7 @@ impl Runtime {
                 source.pulling = false;
                 std::mem::take(&mut source.pull_again)
             }
-            ControllerStep::Writable(_) => unreachable!(),
+            ControllerStep::Writable(_) | ControllerStep::TransformStart | ControllerStep::TransformWake => unreachable!(),
         };
         if check_again {
             self.pull_programmable_stream(stream, host)?;
@@ -393,13 +439,14 @@ impl Runtime {
         Ok(Value::Undefined)
     }
 
-    pub(super) fn enqueue_programmable_stream(
+    pub(in super::super) fn enqueue_programmable_stream(
         &mut self, stream: usize, value: &Value, host: &mut dyn Host,
     ) -> Result<(), Fault> {
         let source = self.programmable_source(stream);
         if !source.can_enqueue() {
             return Err(type_error("ReadableStream is no longer open for writing."));
         }
+        let transform = source.transform;
         if let Some(&promise) = source.reads.first() {
             let marker = self.transient_marker();
             let result = (|| {
@@ -410,7 +457,7 @@ impl Runtime {
                     let result = runtime.prepare_programmable_read_result(promise, value, false)?;
                     runtime.programmable_source_mut(stream).reads.remove(0);
                     claimed = true;
-                    runtime.resolve_stream_result_observing(promise, result, host, observed)
+                    runtime.resolve_stream_result_for_transform(promise, result, transform, host, observed)
                 });
                 if claimed && outcome.is_err() {
                     self.retire_abandoned_stream_promise(promise);
@@ -435,6 +482,9 @@ impl Runtime {
                     Err(Fault::exception("RangeError", "ReadableStream chunk size must be finite and nonnegative."))
                 }
             });
+            if transform.is_some_and(|id| !self.active_transform(id, host)) {
+                return Ok(());
+            }
             let size = match size {
                 Ok(size) => size,
                 Err(fault) => {
@@ -446,7 +496,7 @@ impl Runtime {
                     });
                 }
             };
-            if !matches!(self.programmable_source(stream).status, Status::Readable) {
+            if !self.programmable_source(stream).can_enqueue() {
                 return Ok(());
             }
             let value = self.copy_value(value)?;
@@ -525,6 +575,7 @@ impl Runtime {
         let bytes = source.queue_bytes();
         let algorithms = source.algorithms.as_ref().map_or(0, |value| value.receiver.bytes());
         let tee = source.algorithms.as_ref().and_then(|algorithms| algorithms.tee).map(|(tee, _)| tee);
+        let transform = source.transform;
         let retained = reason.as_ref().map_or(0, |(value, _)| value.bytes());
         let work = source.queue.len().saturating_add(retained);
         if self.value_bytes - bytes - algorithms + retained > self.limits.heap.retained_values {
@@ -558,7 +609,9 @@ impl Runtime {
                 outcome?;
             }
             for (index, &promise) in reads.iter().enumerate() {
-                if tee.is_some_and(|tee| !runtime.validate_default_stream_tee(tee, host)) {
+                if tee.is_some_and(|tee| !runtime.validate_default_stream_tee(tee, host))
+                    || transform.is_some_and(|id| !runtime.active_transform(id, host))
+                {
                     for &pending in &reads[index..] {
                         runtime.retire_abandoned_stream_promise(pending);
                     }
@@ -571,7 +624,7 @@ impl Runtime {
                     let marker = runtime.transient_marker();
                     let outcome = runtime.stage_native_values(|runtime, observed| {
                         let value = runtime.prepare_programmable_read_result(promise, &Value::Undefined, true)?;
-                        runtime.resolve_stream_result_observing(promise, value, host, observed)
+                        runtime.resolve_stream_result_for_transform(promise, value, transform, host, observed)
                     });
                     runtime.restore_transient_marker(marker);
                     outcome?;
@@ -632,6 +685,7 @@ impl Runtime {
         }
         let marker = self.transient_marker();
         let result = self.stage_stream_values(|runtime, retain| {
+            let transform = runtime.programmable_source(stream).transform;
             let before = (runtime.objects.len(), runtime.properties, runtime.value_bytes);
             let (promise, read) = {
                 let promise = runtime.new_stream_reader_promise(false)?;
@@ -683,7 +737,7 @@ impl Runtime {
                         runtime.pull_programmable_stream(stream, host)?;
                     }
                     Read::Closed(record) => {
-                        runtime.resolve_stream_result_observing(promise, record, host, retain)?;
+                        runtime.resolve_stream_result_for_transform(promise, record, transform, host, retain)?;
                     }
                     Read::Errored(reason, visibility) => runtime.reject_stream_promise(promise, reason, visibility)?,
                     Read::Chunk(record) => {
@@ -703,7 +757,7 @@ impl Runtime {
                                 runtime.value_bytes -= chunk.value.bytes();
                                 runtime.pull_programmable_stream(stream, host)?;
                             }
-                            runtime.resolve_stream_result_observing(promise, record.clone(), host, &mut observed)
+                            runtime.resolve_stream_result_for_transform(promise, record.clone(), transform, host, &mut observed)
                         })();
                         if settlement.is_err() && *retain && !observed {
                             runtime.discard_unexposed_stream_promise(promise);
@@ -793,6 +847,7 @@ impl Runtime {
             Errored(Value, ClassicErrorVisibility),
             Open(Option<(usize, Value, Value)>),
             Tee { reader: usize, branch: usize, reason: Value },
+            Transform { stream: usize, reason: Value },
         }
         let marker = self.transient_marker();
         let result = self.stage_stream_values(|runtime, retain| {
@@ -813,6 +868,11 @@ impl Runtime {
                             runtime.push_transient_value(&Value::Object(reader))?;
                             runtime.push_transient_value(&reason)?;
                             Cancel::Tee { reader, branch, reason }
+                        } else if let Some(transform) = algorithms.transform {
+                            let reason = runtime.copy_value(reason)?;
+                            runtime.push_transient_value(&Value::Object(transform))?;
+                            runtime.push_transient_value(&reason)?;
+                            Cancel::Transform { stream: transform, reason }
                         } else if let Some(cancel) = algorithms.cancel {
                             let receiver = algorithms.receiver.clone();
                             let receiver = runtime.copy_value(&receiver)?;
@@ -851,6 +911,10 @@ impl Runtime {
                             // without a producer so later handlers cannot observe teardown.
                             runtime.mark_stream_closed_handled(promise);
                         }
+                    }
+                    Cancel::Transform { stream: transform, reason } => {
+                        runtime.commit_programmable_finish(stream, None, retain, host)?;
+                        runtime.cancel_transform_readable(transform, promise, &reason, host)?;
                     }
                 }
                 *retain = true;
@@ -894,7 +958,7 @@ impl Runtime {
         self.retire_programmable_stream(stream, reader, false);
     }
 
-    pub(super) fn retire_default_tee_branch(&mut self, stream: usize) {
+    pub(in super::super) fn retire_default_branch(&mut self, stream: usize) {
         let Some(Handle::ScriptStream { reader, .. }) = self.body_handle(stream) else { unreachable!() };
         self.retire_programmable_stream(stream, reader, true);
     }

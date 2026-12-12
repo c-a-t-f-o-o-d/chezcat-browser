@@ -82,7 +82,8 @@ impl Runtime {
                     | Builtin::Blob(super::blob_api::Op::Constructor | super::blob_api::Op::FileConstructor)
                     | Builtin::FetchBodyStream(super::fetch_body_stream::Op::ReaderConstructor(_) | super::fetch_body_stream::Op::StreamConstructor | super::fetch_body_stream::Op::ControllerConstructor)
                     | Builtin::StreamStrategy(super::stream_queuing_strategies::Op::Constructor(_))
-                    | Builtin::WritableStream(super::writable_stream::Op::Stream | super::writable_stream::Op::Writer | super::writable_stream::Op::Controller)
+                    | Builtin::WritableStream(super::writable_stream::Op::Stream | super::writable_stream::Op::Writer | super::writable_stream::Op::Controller
+                        | super::writable_stream::Op::Transform(super::writable_stream::TransformOp::Constructor | super::writable_stream::TransformOp::Controller))
                     | Builtin::FormData(super::form_data_api::Op::Constructor)
                     | Builtin::Request(super::request_api::Op::Constructor)
                     | Builtin::Rect(super::rect_api::Op::Constructor(_))
