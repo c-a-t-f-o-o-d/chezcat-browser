@@ -3300,8 +3300,11 @@ impl<'a> Engine<'a> {
                     let tab = if preferred_tab_allowed && character == '\t' {
                         Some(self.tab_metrics(&style, tab_space))
                     } else { None };
-                    if tabs == 1 && character == '\t' {
-                        preferred_tab = tab.map(|tab| (line, tab));
+                    if character == '\t' {
+                        if tabs == 1 { preferred_tab = tab.map(|tab| (line, tab)); }
+                        else if let (Some((_, first)), Some(tab)) = (preferred_tab, tab) {
+                            preferred_tab_allowed &= first.interval == tab.interval;
+                        }
                     }
                     let head_tab = if break_spaces_ascii && ascii_head_open && ascii_fragment { tab } else { None };
                     if head_tab.is_some() { ascii_head_tab = head_tab; }
@@ -3377,7 +3380,7 @@ impl<'a> Engine<'a> {
                 let ascii_boundaries = pre_wrap_ascii || break_spaces_ascii;
                 if ascii_boundaries && ascii_head_open && ascii_fragment { ascii_head = ascii_fragment_width; }
                 if !ascii_boundaries { ascii_head = 0; ascii_head_tab = None; }
-                if !preferred_tab_allowed || first_line.is_some() || tabs != 1 { preferred_tab = None; }
+                if !preferred_tab_allowed || first_line.is_some() { preferred_tab = None; }
                 let ascii_tail = if ascii_boundaries && ascii_fragment { ascii_fragment_width } else { 0 };
                 // Preserved whitespace is already part of each fragment width;
                 // it never becomes a collapsed pending gap. Only first/last
@@ -3511,7 +3514,8 @@ impl<'a> Engine<'a> {
                     let (mut ascii_head, mut ascii_tail) = (0i32, 0i32);
                     let mut ascii_head_tab = None;
                     let mut tabs = 0u8;
-                    let mut preferred_tab = None;
+                    let mut preferred_tab: Option<(i32, TabStop)> = None;
+                    let mut preferred_tabs_compatible = true;
                     let mut tab_minimum = 0;
                     let mut ascii_head_open = true;
                     let mut first_line = None;
@@ -3542,6 +3546,7 @@ impl<'a> Engine<'a> {
                         if matches!(&self.doc.nodes[child].kind, NodeKind::Element { tag, .. } if tag == "br")
                         {
                             tabs = 2;
+                            preferred_tabs_compatible = false;
                             all_ascii_word = false;
                             ascii_head_open = false;
                             ascii_tail = 0;
@@ -3583,6 +3588,7 @@ impl<'a> Engine<'a> {
                         let child_min = dimensions.minimum.saturating_add(margin[1] + margin[3]);
                         if row {
                             tabs = 2;
+                            preferred_tabs_compatible = false;
                             all_ascii_word = false;
                             ascii_head_open = false;
                             ascii_tail = 0;
@@ -3598,6 +3604,7 @@ impl<'a> Engine<'a> {
                                 && matches!(self.doc.nodes[child].kind, NodeKind::Element { .. }))
                         {
                             tabs = 2;
+                            preferred_tabs_compatible = false;
                             all_ascii_word = false;
                             ascii_head_open = false;
                             ascii_tail = 0;
@@ -3611,6 +3618,13 @@ impl<'a> Engine<'a> {
                                     fragment.ascii_head_tab = None;
                                     fragment.preferred_tab = None;
                                     fragment.ascii_tail = 0;
+                                }
+                                if fragment.tabs > 0 {
+                                    if let Some((_, tab)) = fragment.preferred_tab {
+                                        if let Some((_, first)) = preferred_tab {
+                                            preferred_tabs_compatible &= first.interval == tab.interval;
+                                        }
+                                    } else { preferred_tabs_compatible = false; }
                                 }
                                 tabs = (tabs + fragment.tabs).min(2);
                                 let empty = !fragment.first_content && !fragment.last_content
@@ -3647,12 +3661,13 @@ impl<'a> Engine<'a> {
                                     else if fragment.leading_space { fragment.leading_space_width }
                                     else { 0 }
                                 } else { 0 };
-                                // Translate a single tab's preferred contribution;
-                                // word minima retain their separate break summary.
-                                let outer = if fragment.tabs == 1 && !fragment.breaks {
+                                // Once the first stop aligns, subsequent stops with
+                                // the same interval retain their phase. Translate
+                                // the first stop; word minima stay separate.
+                                let outer = if !fragment.breaks {
                                     if let Some((local, tab)) = fragment.preferred_tab {
                                         let combined = line.saturating_add(gap).saturating_add(local);
-                                        if tabs == 1 && first_line.is_none() {
+                                        if preferred_tab.is_none() && preferred_tabs_compatible && first_line.is_none() {
                                             preferred_tab = Some((combined, tab));
                                         }
                                         outer.saturating_add(tab.advance(combined))
@@ -3697,6 +3712,7 @@ impl<'a> Engine<'a> {
                                 };
                                 if content || outer != 0 {
                                     tabs = 2;
+                                    preferred_tabs_compatible = false;
                                     all_ascii_word = false;
                                     ascii_head_open = false;
                                     ascii_tail = 0;
@@ -3732,7 +3748,7 @@ impl<'a> Engine<'a> {
                             ascii_head: ascii_head.clamp(0, MAX_WIDTH),
                             ascii_head_tab,
                             tabs,
-                            preferred_tab: if tabs == 1 && first_line.is_none() { preferred_tab } else { None },
+                            preferred_tab: if preferred_tabs_compatible && first_line.is_none() { preferred_tab } else { None },
                             ascii_tail: ascii_tail.clamp(0, MAX_WIDTH),
                         });
                     }
