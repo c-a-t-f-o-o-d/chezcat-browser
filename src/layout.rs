@@ -3247,7 +3247,8 @@ impl<'a> Engine<'a> {
                 value
             }
             NodeKind::Text(text) | NodeKind::Cdata(text) => {
-                let tab_space = if text.contains('\t') { self.tab_space_width(node, &style) } else { 0 };
+                let has_tabs = text.contains('\t');
+                let tab_space = if has_tabs { self.tab_space_width(node, &style) } else { 0 };
                 let advance = self.space_width(&style);
                 let font = self.font_spec(&style);
                 let shaped = font.as_ref().map(|font| font.shape(text));
@@ -3257,6 +3258,7 @@ impl<'a> Engine<'a> {
                 let ascii = text.is_ascii();
                 let mut ascii_word = !text.is_empty();
                 let pre_wrap_ascii = ascii && style.white_space == WhiteSpace::PreWrap;
+                let mut break_spaces_ascii = ascii && style.white_space == WhiteSpace::BreakSpaces && !has_tabs;
                 let (mut ascii_head, mut ascii_fragment_width) = (0i32, 0i32);
                 let (mut ascii_head_open, mut ascii_fragment) = (true, true);
                 let mut pen = crate::text::Pen::default();
@@ -3269,7 +3271,10 @@ impl<'a> Engine<'a> {
                 let mut middle = 0;
                 for (i, character) in text.chars().enumerate() {
                     ascii_word &= character.is_ascii_alphanumeric();
-                    if pre_wrap_ascii && matches!(character, ' ' | '\t' | '\u{000c}' | '\r' | '\n') {
+                    if character == '\u{000c}' { break_spaces_ascii = false; }
+                    let attach_head_space = break_spaces_ascii && ascii_head_open
+                        && ascii_fragment && character == ' ';
+                    if (pre_wrap_ascii || break_spaces_ascii) && matches!(character, ' ' | '\t' | '\u{000c}' | '\r' | '\n') {
                         if ascii_head_open {
                             ascii_head = if ascii_fragment { ascii_fragment_width } else { 0 };
                             ascii_head_open = false;
@@ -3313,11 +3318,15 @@ impl<'a> Engine<'a> {
                             longest = longest.max(word);
                         }
                         word = 0;
-                        line = line.saturating_add(if character == '\t' {
+                        let placed_gap = if character == '\t' {
                             self.tab_advance(line, &style, tab_space)
                         } else {
                             metric_width.unwrap_or(advance)
-                        });
+                        };
+                        line = line.saturating_add(placed_gap);
+                        // Break-spaces can wrap after this space, so its
+                        // advance belongs to the preceding boundary fragment.
+                        if attach_head_space { ascii_head = ascii_head.saturating_add(placed_gap); }
                     } else {
                         let width = shaped
                             .as_ref()
@@ -3325,15 +3334,17 @@ impl<'a> Engine<'a> {
                         let placed_width = metric_width.unwrap_or(width);
                         line = line.saturating_add(placed_width);
                         word = word.saturating_add(width);
-                        if pre_wrap_ascii {
+                        if pre_wrap_ascii || break_spaces_ascii {
                             ascii_fragment &= character.is_ascii_alphanumeric();
                             ascii_fragment_width = ascii_fragment_width.saturating_add(placed_width);
                         }
                     }
                 }
                 preferred = preferred.max(line).min(MAX_WIDTH);
-                if pre_wrap_ascii && ascii_head_open && ascii_fragment { ascii_head = ascii_fragment_width; }
-                let ascii_tail = if pre_wrap_ascii && ascii_fragment { ascii_fragment_width } else { 0 };
+                let ascii_boundaries = pre_wrap_ascii || break_spaces_ascii;
+                if ascii_boundaries && ascii_head_open && ascii_fragment { ascii_head = ascii_fragment_width; }
+                if !ascii_boundaries { ascii_head = 0; }
+                let ascii_tail = if ascii_boundaries && ascii_fragment { ascii_fragment_width } else { 0 };
                 // Preserved whitespace is already part of each fragment width;
                 // it never becomes a collapsed pending gap. Only first/last
                 // lines join adjacent inline contributions.
