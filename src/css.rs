@@ -363,6 +363,7 @@ pub enum WhiteSpace {
     Pre,
     PreWrap,
     BreakSpaces,
+    BreakSpacesNoWrap,
     PreLine,
     PreLineNoWrap,
 }

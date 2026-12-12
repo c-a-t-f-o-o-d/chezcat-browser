@@ -2469,6 +2469,9 @@ impl<'a> Engine<'a> {
                 if !style.skip_contents && (tag == "img" || self.video(index) || self.canvas(index) || self.inline_svg(index)) {
                     if style.display.block_level() {
                         self.finish_line(false, 0);
+                        // This item is a block, not an occupied inline line.
+                        // finish_line restores the containing inline floor after it.
+                        self.flow.line_height = 0;
                         self.separate("\n");
                     }
                     if let Some(id) = self.anchor_label(index) {
@@ -3170,7 +3173,7 @@ impl<'a> Engine<'a> {
         let preferred = preferred.min(MAX_WIDTH);
         (Intrinsic {
             preferred,
-            minimum: if matches!(style.white_space, WhiteSpace::NoWrap | WhiteSpace::PreLineNoWrap) { preferred } else { minimum.min(MAX_WIDTH) },
+            minimum: if matches!(style.white_space, WhiteSpace::NoWrap | WhiteSpace::PreLineNoWrap | WhiteSpace::BreakSpacesNoWrap) { preferred } else { minimum.min(MAX_WIDTH) },
         }, inline)
     }
 
@@ -3285,7 +3288,7 @@ impl<'a> Engine<'a> {
                 });
                 Intrinsic {
                     preferred,
-                    minimum: if style.white_space == WhiteSpace::Pre {
+                    minimum: if matches!(style.white_space, WhiteSpace::Pre | WhiteSpace::BreakSpacesNoWrap) {
                         preferred
                     } else {
                         longest.max(word).min(preferred)
@@ -3536,9 +3539,17 @@ impl<'a> Engine<'a> {
                             minimum = minimum.saturating_add(gaps);
                         }
                     }
+                    let preferred = preferred.max(line).clamp(0, MAX_WIDTH);
+                    // Inline no-wrap joins the full forced line. It does not
+                    // suppress flex-item wrapping or independent grid/table
+                    // intrinsic algorithms.
+                    let inline_no_wrap = !style.display.flex_container()
+                        && !matches!(style.display, Display::Grid | Display::Table)
+                        && matches!(style.white_space, WhiteSpace::Pre | WhiteSpace::NoWrap
+                            | WhiteSpace::PreLineNoWrap | WhiteSpace::BreakSpacesNoWrap);
                     Intrinsic {
-                        preferred: preferred.max(line).clamp(0, MAX_WIDTH),
-                        minimum: minimum.clamp(0, MAX_WIDTH),
+                        preferred,
+                        minimum: if inline_no_wrap { preferred } else { minimum.clamp(0, MAX_WIDTH) },
                     }
                 }
             }
@@ -3570,9 +3581,6 @@ impl<'a> Engine<'a> {
             }
             value.minimum = minimum.saturating_add(edges).min(MAX_WIDTH);
             value.preferred = (desired.ceil() as i32).saturating_add(edges).min(MAX_WIDTH);
-        }
-        if matches!(style.white_space, WhiteSpace::NoWrap | WhiteSpace::PreLineNoWrap) {
-            value.minimum = value.preferred;
         }
         if matches!(self.doc.nodes[node].kind, NodeKind::Element { .. }) {
             let padding = self.edges(style.padding, 0, &style, false);
@@ -4481,7 +4489,7 @@ impl<'a> Engine<'a> {
         } else {
             0
         };
-        if !matches!(self.flow.white_space, WhiteSpace::NoWrap | WhiteSpace::PreLineNoWrap | WhiteSpace::Pre)
+        if !matches!(self.flow.white_space, WhiteSpace::NoWrap | WhiteSpace::PreLineNoWrap | WhiteSpace::BreakSpacesNoWrap | WhiteSpace::Pre)
             && !self.flow.atoms.is_empty()
             && self.flow.x + gap + margin[3] + outer_width + margin[1] > self.flow.right
         {
@@ -4634,7 +4642,7 @@ impl<'a> Engine<'a> {
     }
 
     fn text(&mut self, text: &str, style: &Style, link: Option<usize>) {
-        if matches!(style.white_space, WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::BreakSpaces) {
+        if matches!(style.white_space, WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::BreakSpaces | WhiteSpace::BreakSpacesNoWrap) {
             self.pre_text(text, style, link);
             return;
         }
@@ -4687,7 +4695,7 @@ impl<'a> Engine<'a> {
             || (characters.len().min(MAX_HEIGHT as usize) as i32).saturating_mul(advance),
             Shape::width,
         );
-        if !matches!(style.white_space, WhiteSpace::NoWrap | WhiteSpace::PreLineNoWrap)
+        if !matches!(style.white_space, WhiteSpace::NoWrap | WhiteSpace::PreLineNoWrap | WhiteSpace::BreakSpacesNoWrap)
             && !self.flow.atoms.is_empty()
             && self.flow.x.saturating_add(gap).saturating_add(word_width) > self.flow.right
         {
@@ -4696,7 +4704,7 @@ impl<'a> Engine<'a> {
             self.flow.x = self.flow.x.saturating_add(gap);
         }
         self.flow.space_pending = false;
-        if matches!(style.white_space, WhiteSpace::NoWrap | WhiteSpace::PreLineNoWrap) {
+        if matches!(style.white_space, WhiteSpace::NoWrap | WhiteSpace::PreLineNoWrap | WhiteSpace::BreakSpacesNoWrap) {
             self.place_text(word.to_owned(), style, link);
             return;
         }
@@ -5023,7 +5031,7 @@ impl<'a> Engine<'a> {
         } else {
             0
         };
-        if !matches!(self.flow.white_space, WhiteSpace::NoWrap | WhiteSpace::PreLineNoWrap | WhiteSpace::Pre)
+        if !matches!(self.flow.white_space, WhiteSpace::NoWrap | WhiteSpace::PreLineNoWrap | WhiteSpace::BreakSpacesNoWrap | WhiteSpace::Pre)
             && !self.flow.atoms.is_empty()
             && self.flow.x + gap + margin[3] + width + margin[1] > self.flow.right
         {
@@ -5159,7 +5167,7 @@ impl<'a> Engine<'a> {
         } else {
             0
         };
-        if !matches!(self.flow.white_space, WhiteSpace::NoWrap | WhiteSpace::PreLineNoWrap | WhiteSpace::Pre)
+        if !matches!(self.flow.white_space, WhiteSpace::NoWrap | WhiteSpace::PreLineNoWrap | WhiteSpace::BreakSpacesNoWrap | WhiteSpace::Pre)
             && !self.flow.atoms.is_empty()
             && self.flow.x + gap + margin[3] + width + margin[1] > self.flow.right
         {
@@ -5383,7 +5391,7 @@ impl<'a> Engine<'a> {
         } else {
             0
         };
-        if !matches!(self.flow.white_space, WhiteSpace::NoWrap | WhiteSpace::PreLineNoWrap | WhiteSpace::Pre)
+        if !matches!(self.flow.white_space, WhiteSpace::NoWrap | WhiteSpace::PreLineNoWrap | WhiteSpace::BreakSpacesNoWrap | WhiteSpace::Pre)
             && !self.flow.atoms.is_empty()
             && self.flow.x + gap + margin[3] + width + horizontal + margin[1] > self.flow.right
         {
@@ -7214,3 +7222,7 @@ mod line_height_floor_tests;
 #[cfg(test)]
 #[path = "layout_preserve_breaks_nowrap_tests.rs"]
 mod preserve_breaks_nowrap_tests;
+
+#[cfg(test)]
+#[path = "layout_break_spaces_nowrap_tests.rs"]
+mod break_spaces_nowrap_tests;
