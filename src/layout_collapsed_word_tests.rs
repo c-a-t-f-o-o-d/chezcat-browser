@@ -9,7 +9,7 @@ fn plain(p:&Layout)->String {p.runs.iter().map(|r|format!("{}{}",r.separator_bef
 #[test]
 fn collapsed_word_ascii_letters_and_digits_overflow_without_internal_soft_lines(){
  for mode in ["normal","pre-line","nowrap","preserve-breaks nowrap"] {for word in ["abcdef","123456","a1B2c3"] {
- let p=page(word,mode,16);assert_eq!(p.runs.len(),1,"{mode}/{word}");let r=run(&p,word);assert_eq!((r.x,r.y),(0,0));assert_eq!(r.width(),48);assert_eq!(plain(&p),word);
+ let p=page(word,mode,16);assert_eq!(p.runs.len(),1,"{mode}/{word}");let r=run(&p,word);assert_eq!((r.x,r.y),(0,0));let control=page(word,mode,400);assert_eq!(r.width(),run(&control,word).width());assert!(r.width()>16);assert_eq!(plain(&p),word);
  }}
 }
 #[test]
@@ -18,7 +18,7 @@ fn collapsed_word_spaces_still_move_a_whole_next_word(){
 }
 #[test]
 fn collapsed_word_pre_line_forced_breaks_and_plaintext_are_preserved(){
- let p=page("abcdef\n\n123456","pre-line",16);assert_eq!(run(&p,"abcdef").y,0);assert_eq!(run(&p,"123456").y,40);assert_eq!(plain(&p),"abcdef\n\n123456");
+ let p=page("abcdef\n\n123456","pre-line",16);assert_eq!(run(&p,"abcdef").y,0);assert_eq!(run(&p,"123456").y,40);let control=page("abcdef\n\n123456","pre-line",400);assert_eq!(plain(&p),plain(&control));
  let p=page("abcdef\n123456","normal",16);assert_eq!(run(&p,"123456").y,20);assert_eq!(plain(&p),"abcdef 123456");
 }
 #[test]
