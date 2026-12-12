@@ -1,4 +1,4 @@
-//! Browser-owned explicit address-bar searches. No suggestions or page hooks.
+//! Browser-owned explicit address-bar and bundled-home searches. No suggestions.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SearchEngine { #[default] Google, Bing, DuckDuckGo, None }
 

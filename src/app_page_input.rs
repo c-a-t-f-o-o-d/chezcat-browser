@@ -203,6 +203,7 @@ pub(crate) struct FormContext {
     current: crate::navigation::Location,
     base: crate::navigation::Location,
     policy: crate::csp::PolicySet,
+    home_search: bool,
     generation: Option<u64>,
     visible: Option<std::sync::Arc<[usize]>>,
 }
@@ -288,6 +289,7 @@ pub(crate) enum Effect {
     Address,
     Reveal(i32, i32),
     Submit(AcceptedForm),
+    HomeSearch { current: crate::navigation::Location, input: String },
     Message(String),
     Validation(Option<String>),
     OpenPicker(usize),
@@ -534,6 +536,13 @@ fn submit(
             merge(out, submitted);
             if cancelled || page.has_navigation_request() {
                 return Ok(Some(Effect::Validation(None)));
+            }
+        }
+        if context.home_search {
+            if let Some(input) = super::home_search::submitted_value(
+                &doc.document, &doc.forms, owner, submitter,
+            )? {
+                return Ok(Some(Effect::HomeSearch { current: context.current.clone(), input }));
             }
         }
         let submission = if let Some(page) = &mut doc.scripting {
@@ -1538,6 +1547,7 @@ impl App {
             current: self.location.clone(),
             base: self.base_location.clone(),
             policy: self.document_policy.clone(),
+            home_search: self.home_search_authorized(),
             generation: frame.dom_generation,
             visible: (!frame.visible_password_controls.is_empty()
                 && self.profile.path().is_some()
@@ -1767,6 +1777,7 @@ impl App {
                 self.validation_status = Some((self.script_epoch, self.status.clone()));
             }
             Some(Effect::Validation(None)) => self.apply_validation_report(None),
+            Some(Effect::HomeSearch { current, input }) => self.apply_home_search(&current, &input),
             Some(Effect::Submit(form)) => {
                 if form.current != self.location {
                     return;
@@ -1968,6 +1979,7 @@ form.onformdata = function(e) {
                 current: location.clone(),
                 base: location.clone(),
                 policy: crate::csp::PolicySet::default(),
+                home_search: false,
                 generation: None,
                 visible: None,
             })
@@ -2042,6 +2054,7 @@ form.onformdata = function(e) {
                     current: location.clone(),
                     base: location.clone(),
                     policy: crate::csp::PolicySet::default(),
+                    home_search: false,
                     generation: None,
                     visible: None,
                 }))),
