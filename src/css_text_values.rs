@@ -102,6 +102,17 @@ fn tab_size(value: &str) -> Option<TabSize> {
     let number = value[..end].parse::<f32>().ok()?;
     if !number.is_finite() || number < 0.0 { return None; }
     if end == value.len() { return Some(TabSize::Spaces(number)); }
+    let physical = match &value[end..] {
+        "in" => Some(96.0), "cm" => Some(96.0 / 2.54),
+        "mm" => Some(96.0 / 25.4), "q" => Some(96.0 / 101.6),
+        _ => None,
+    };
+    if let Some(factor) = physical {
+        // Reuse native literal admission before the fixed absolute-unit scale,
+        // as for the existing point/pica conversions. No new length producer.
+        let Length::Px(admitted) = length_with_unit(number, "px")? else { return None; };
+        return Some(TabSize::Length(Length::Px(admitted * factor)));
+    }
     let length = box_spacing::length(value, false)?;
     (!length.has_percentage()).then_some(TabSize::Length(length))
 }

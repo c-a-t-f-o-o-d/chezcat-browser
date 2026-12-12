@@ -78,3 +78,18 @@ fn inline_tab_size_real_resource_refusals_preserve_dom_and_fresh_jobs_recover(){
     for copies in [false,true]{p.begin_job();let commits=p.state.dom_commits;if copies{p.state.copy_work=0}else{p.state.host_work=0};let mut bridge=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state};assert!(bridge.set_style(n,"tab-size","calc(1em + 3px)","").is_err());assert_eq!(bridge.doc.attr(n,"style"),Some(before.as_str()));assert_eq!(bridge.state.dom_commits,commits);}
     run(&mut d,&mut f,&mut p,"target.style.tabSize='calc(1em + 3px)';if(getComputedStyle(target).tabSize!=='19px')throw 'fresh recovery';");
 }
+
+#[test]
+fn inline_tab_size_physical_literals_share_native_absolute_readback_and_geometry(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var target=document.getElementById('target'),style=target.style,saved=getComputedStyle(target);
+for(var value of ['1IN','2.54CM','25.4MM','101.6Q']){
+style.tabSize=value;if(style.tabSize!==value.toLowerCase()||Math.abs(+saved.tabSize.slice(0,-2)-96)>0.001)throw 'physical literal '+value;
+style.fontSize='8px';if(Math.abs(+saved.tabSize.slice(0,-2)-96)>0.001)throw 'absolute font independence';
+}
+var before=target.getAttribute('style');for(var bad of ['-1in','1 in','1cm\u00a0','calc(1in + 2px)']){style.tabSize=bad;if(target.getAttribute('style')!==before)throw 'invalid preservation';}
+style.tabSize='var(--Physical)';document.getElementById('parent').style.setProperty('--Physical','0.5in');if(saved.tabSize!=='48px')throw 'physical variable';
+style.tabSize='1in';style.fontSize='16px';if(saved.tabSize!=='96px')throw 'native pixel readback';
+"#);
+ let layout=crate::layout::build_viewport(&d,640,480,1.0,&HashMap::new(),&HashMap::new());let a=layout.runs.iter().find(|r|r.text=="a").unwrap();let b=layout.runs.iter().find(|r|r.text=="b").unwrap();assert_eq!(b.x-a.x,96);
+}

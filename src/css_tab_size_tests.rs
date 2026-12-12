@@ -148,3 +148,25 @@ fn tab_size_substitution_preserves_non_css_whitespace_for_native_invalid_fallbac
     let(_,child)=styles("tab-size:3","--Tab: \t 2.5 \u{000c};tab-size:var(--Tab)");
     assert_eq!(child.tab_size,TabSize::Spaces(2.5));
 }
+
+#[test]
+fn tab_size_physical_literals_compute_before_inheritance_and_keep_native_admission() {
+ for source in ["1in", "2.54cm", "25.4mm", "101.6Q"] {
+  for declaration in [format!("tab-size:{source}"),format!("--Tab:{source};tab-size:var(--Tab)")] {
+   let(p,c)=styles(&format!("font-size:32px;{declaration}"),"font-size:8px");
+   for size in [p.tab_size,c.tab_size] {let TabSize::Length(Length::Px(px))=size else{panic!("absolute length {source}")};assert!((px-96.0).abs()<0.001,"{source}/{px}");}
+   assert!(inline_declaration_names(&declaration,&["tab-size"],None).unwrap().iter().any(|n|n=="tab-size"));
+  }
+ }
+ let(p,c)=styles("tab-size:20000in","");assert_eq!(p.tab_size,TabSize::Length(Length::Px(100000.0)));assert_eq!(c.tab_size,p.tab_size);
+ let(control,_)=styles("tab-size:20000pc","");assert_eq!(p.tab_size,control.tab_size);
+}
+#[test]
+fn tab_size_physical_literal_invalidity_and_variables_keep_existing_cascade_rules() {
+ for value in ["-1in","1 in","1cm\u{00a0}","\u{2003}1mm","1e999q","1e39in","1foo","calc(1in + 2px)"] {
+  let(_,c)=styles("tab-size:3",&format!("tab-size:5;tab-size:{value}"));assert_eq!(c.tab_size,TabSize::Spaces(5.0),"literal {value}");
+  let(_,c)=styles("tab-size:3",&format!("--Tab:{value};tab-size:5;tab-size:var(--Tab)"));assert_eq!(c.tab_size,TabSize::Spaces(3.0),"variable {value}");
+ }
+ for ws in [' ', '\t', '\n', '\r', '\u{000c}'] {let(_,c)=styles("",&format!("tab-size:{ws}0.5IN{ws}"));assert_eq!(c.tab_size,TabSize::Length(Length::Px(48.0)));}
+ let(_,c)=styles("","width:31px;width:1in;tab-size:1in");assert_eq!(c.width,Length::Px(31.0));
+}
