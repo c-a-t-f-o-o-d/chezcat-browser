@@ -16,13 +16,23 @@ fn alignment(value: &str) -> Option<Align> {
 }
 
 fn whitespace(value: &str) -> Option<WhiteSpace> {
-    match value {
-        "normal" => Some(WhiteSpace::Normal),
-        "nowrap" => Some(WhiteSpace::NoWrap),
-        "pre" => Some(WhiteSpace::Pre),
-        "pre-line" => Some(WhiteSpace::PreLine),
-        "pre-wrap" => Some(WhiteSpace::PreWrap),
-        "break-spaces" => Some(WhiteSpace::BreakSpaces),
+    let mut parts = value.split_ascii_whitespace();
+    let first = parts.next()?;
+    let second = parts.next();
+    if parts.next().is_some() { return None; }
+    match (first, second) {
+        ("normal" | "collapse" | "wrap", None) => Some(WhiteSpace::Normal),
+        ("nowrap", None) => Some(WhiteSpace::NoWrap),
+        ("pre", None) => Some(WhiteSpace::Pre),
+        ("pre-line" | "preserve-breaks", None) => Some(WhiteSpace::PreLine),
+        ("pre-wrap" | "preserve", None) => Some(WhiteSpace::PreWrap),
+        ("break-spaces", None) => Some(WhiteSpace::BreakSpaces),
+        ("collapse", Some("wrap")) | ("wrap", Some("collapse")) => Some(WhiteSpace::Normal),
+        ("collapse", Some("nowrap")) | ("nowrap", Some("collapse")) => Some(WhiteSpace::NoWrap),
+        ("preserve", Some("wrap")) | ("wrap", Some("preserve")) => Some(WhiteSpace::PreWrap),
+        ("preserve", Some("nowrap")) | ("nowrap", Some("preserve")) => Some(WhiteSpace::Pre),
+        ("preserve-breaks", Some("wrap")) | ("wrap", Some("preserve-breaks")) => Some(WhiteSpace::PreLine),
+        ("break-spaces", Some("wrap")) | ("wrap", Some("break-spaces")) => Some(WhiteSpace::BreakSpaces),
         _ => None,
     }
 }
