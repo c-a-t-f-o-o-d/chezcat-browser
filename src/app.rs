@@ -4013,6 +4013,13 @@ fn highlight_text(
     start: usize,
     end: usize,
 ) {
+    if run.text == "\t" {
+        if run.underline {
+            canvas.fill_rect(run.x + run.character_x(start), y + run.ascent() + 2,
+                run.character_x(end) - run.character_x(start), 1, 0x182b3b);
+        }
+        return;
+    }
     if let Some(shape) = &run.shaped {
         shape.draw_range(canvas, run.x, y, 0x182b3b, start, end);
         if run.underline {
@@ -7513,6 +7520,22 @@ mod tab_size_selection_tests {
    let mut app=App::new();app.page=layout::build_viewport(&doc,400,480,1.0,&HashMap::new(),&HashMap::new());
    let end=app.page.runs.len()-1;app.selection=Some(Selection{start:TextPoint{run:0,offset:0},end:TextPoint{run:end,offset:app.page.runs[end].text.chars().count()}});
    assert_eq!(app.selected_text(),expected,"{body}");
+   if body == "a\tb" { app.search(expected);assert_eq!(app.matches.len(),1);app.selection=app.matches.first().copied();assert_eq!(app.selected_text(),expected); }
+  }
+ }
+}
+
+#[cfg(test)]
+mod tab_size_paint_tests {
+ use super::*;
+ #[test]
+ fn tab_size_selected_underline_matches_actual_gap_including_zero() {
+  for size in ["0","3px","19px"] {
+   let doc=crate::html::parse(&format!("<body style='white-space:pre;tab-size:{size};text-decoration:underline'>a\tb</body>"));
+   let page=layout::build_viewport(&doc,200,100,1.0,&HashMap::new(),&HashMap::new());let tab=page.runs.iter().find(|run|run.text=="\t").unwrap();
+   let mut canvas=Canvas::new(200,100);canvas.pixels.fill(0xffffff);highlight_text(&mut canvas,tab,0,0,1);
+   assert_eq!(canvas.pixels.iter().filter(|&&pixel|pixel==0x182b3b).count(),tab.width() as usize,"{size}");
+   for x in tab.x..tab.x+tab.width() { assert_eq!(canvas.pixels[(tab.ascent()+2) as usize*200+x as usize],0x182b3b); }
   }
  }
 }
