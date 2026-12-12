@@ -7230,3 +7230,7 @@ mod break_spaces_nowrap_tests;
 #[cfg(test)]
 #[path = "layout_white_space_collapse_tests.rs"]
 mod white_space_collapse_tests;
+
+#[cfg(test)]
+#[path = "layout_text_wrap_mode_tests.rs"]
+mod text_wrap_mode_tests;
