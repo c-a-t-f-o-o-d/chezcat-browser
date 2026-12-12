@@ -977,6 +977,127 @@ read.then(function(result){
     }
 
     #[test]
+    fn readable_stream_tee_retires_when_the_branch_realm_is_removed() {
+        let source = format!("{CREATE}{}", r#"
+            var received = [], upstream = new ReadableStream();
+            var branches = w.ReadableStream.prototype.tee.call(upstream);
+            if (!upstream.locked || Object.getPrototypeOf(branches[0]) !== w.ReadableStream.prototype)
+                throw 'wrong branch owner';
+            branches[0].getReader().read().then(function(){received.push('read');},function(){received.push('error');});
+        "#);
+        let (mut doc, mut forms, mut page, outcome) = start(&source, &crate::csp::PolicySet::default());
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        let removed = page.console_eval(&mut doc, &mut forms, "document.body.removeChild(f);");
+        assert_eq!(removed.errors, 0, "{}", page.report());
+        let checked = page.console_eval(&mut doc, &mut forms,
+            "if(upstream.locked||received.length)throw 'removed branch realm retained tee authority';");
+        assert_eq!(checked.errors, 0, "{}", page.report());
+    }
+
+    #[test]
+    fn readable_stream_tee_rechecks_detachment_between_branch_publications() {
+        for command in ["sourceController.enqueue(chunk);", "sourceController.close();"] {
+            let source = format!("{CREATE}{}", r#"
+                var sourceController, chunk = {}, sibling = 0, detached = false, records = 0;
+                var upstream = new ReadableStream({start:function(c){sourceController = c;}});
+                var branches = w.ReadableStream.prototype.tee.call(upstream);
+                var first = branches[0].getReader(), second = branches[1].getReader();
+                first.read();
+                first.read().then(function(){sibling++;},function(){sibling++;});
+                second.read().then(function(){sibling++;},function(){sibling++;});
+                var childPrototype = w.Object.prototype;
+                Object.defineProperty(childPrototype, 'then', {configurable:true,get:function(){
+                    if (this.done || this.value === chunk) {
+                        records++;
+                        if (detached) return;
+                        document.body.removeChild(f);
+                        detached = true;
+                    }
+                }});
+            "#);
+            let (mut doc, mut forms, mut page, outcome) = start(&source, &crate::csp::PolicySet::default());
+            assert_eq!(outcome.errors, 0, "{}", page.report());
+            let delivered = page.console_eval(&mut doc, &mut forms, command);
+            assert_eq!(delivered.errors, 0, "{}", page.report());
+            let checked = page.console_eval(&mut doc, &mut forms,
+                "if(!detached||upstream.locked||sibling||records!==1)throw 'tee published after synchronous detachment';");
+            assert_eq!(checked.errors, 0, "{command}: {}", page.report());
+        }
+    }
+
+    #[test]
+    fn readable_stream_tee_suppresses_private_cancel_rejection_after_detachment() {
+        let source = format!("{CREATE}{}", r#"
+            var rejectSource, rejected = 0, delivered = 0;
+            window.addEventListener('unhandledrejection', function(event) {
+                rejected++;
+                event.preventDefault();
+            });
+            var upstream = new ReadableStream({cancel:function(){
+                document.body.removeChild(f);
+                return new Promise(function(resolve, reject){rejectSource = reject;});
+            }});
+            var branches = w.ReadableStream.prototype.tee.call(upstream);
+            function delivery(){delivered++;}
+            branches[0].cancel('left').then(delivery, delivery);
+            branches[1].cancel('right').then(delivery, delivery);
+        "#);
+        let (mut doc, mut forms, mut page, outcome) = start(&source, &crate::csp::PolicySet::default());
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        let rejected = page.console_eval(&mut doc, &mut forms, "rejectSource('private cancel failed');");
+        assert_eq!(rejected.errors, 0, "{}", page.report());
+        let checked = page.console_eval(&mut doc, &mut forms,
+            "if(upstream.locked||rejected||delivered)throw [upstream.locked,rejected,delivered].join();");
+        assert_eq!(checked.errors, 0, "{}", page.report());
+    }
+
+    #[test]
+    fn readable_stream_tee_retires_nested_native_consumers_on_source_detachment() {
+        let source = format!("{CREATE}{}", r#"
+            var upstream = new w.ReadableStream();
+            var outer = ReadableStream.prototype.tee.call(upstream);
+            var left = outer[0].tee(), right = outer[1].tee();
+            var sink = new WritableStream(), calls = 0;
+            function delivered(){calls++;}
+            left[0].pipeTo(sink).then(delivered, delivered);
+            right[0].values().next().then(delivered, delivered);
+            left[1].getReader().read().then(delivered, delivered);
+            if(!outer[0].locked||!outer[1].locked||!left[0].locked||!right[0].locked||!sink.locked)
+                throw 'missing native consumers';
+        "#);
+        let (mut doc, mut forms, mut page, outcome) = start(&source, &crate::csp::PolicySet::default());
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        let removed = page.console_eval(&mut doc, &mut forms, "document.body.removeChild(f);");
+        assert_eq!(removed.errors, 0, "{}", page.report());
+        let checked = page.console_eval(&mut doc, &mut forms,
+            "if(outer[0].locked||outer[1].locked||left[0].locked||right[0].locked||sink.locked||calls)throw 'native consumer survived detachment';");
+        assert_eq!(checked.errors, 0, "{}", page.report());
+    }
+
+    #[test]
+    fn readable_stream_tee_retires_already_queued_iterator_reads_without_stopping_other_microtasks() {
+        let source = format!("{CREATE}{}", r#"
+            var controller, stale = 0, unrelated = 0;
+            var upstream = new w.ReadableStream({start(c){controller = c; c.enqueue('buffered');}});
+            var branch = ReadableStream.prototype.tee.call(upstream)[0];
+            var iterator = branch.values();
+            function delivered(){stale++;}
+        "#);
+        let (mut doc, mut forms, mut page, outcome) = start(&source, &crate::csp::PolicySet::default());
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        let detached = page.console_eval(&mut doc, &mut forms, r#"
+            iterator.next().then(delivered, delivered);
+            iterator.next().then(delivered, delivered);
+            queueMicrotask(function(){unrelated++;});
+            document.body.removeChild(f);
+        "#);
+        assert_eq!(detached.errors, 0, "{}", page.report());
+        let checked = page.console_eval(&mut doc, &mut forms,
+            "if(branch.locked||stale||unrelated!==1)throw 'queued iterator work survived tee retirement';");
+        assert_eq!(checked.errors, 0, "{}", page.report());
+    }
+
+    #[test]
     fn fetch_response_relevant_realm_clone_binary_results_and_borrowed_promises_are_real() {
         let source=format!("{CREATE}{}",r#"
 var child=new w.Response('native'),copy=Response.prototype.clone.call(child),count=0;

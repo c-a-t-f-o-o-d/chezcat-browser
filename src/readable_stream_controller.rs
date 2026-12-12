@@ -26,6 +26,7 @@ struct Algorithms {
     pull: Option<usize>,
     cancel: Option<usize>,
     size: Option<usize>,
+    tee: Option<(usize, usize)>,
 }
 
 impl Algorithms {
@@ -33,6 +34,9 @@ impl Algorithms {
         Edge::value(&self.receiver, add);
         for function in [self.pull, self.cancel, self.size].into_iter().flatten() {
             add(Edge::Function(function));
+        }
+        if let Some((reader, _)) = self.tee {
+            add(Edge::Object(reader));
         }
     }
 }
@@ -210,23 +214,9 @@ impl Runtime {
                 runtime.fetch_body_stream_roots.stream.map(Ordinary::Object)
             }, host)?;
             let receiver = self.copy_value(receiver)?;
+            let algorithms = Algorithms { receiver, pull, cancel, size, tee: None };
             let (stream, controller) = self.prepare_fetch_values(|runtime| {
-                let stream = runtime.new_body_handle(Handle::ScriptStream { controller: 0, reader: None }, None)?;
-                let controller = runtime.new_body_handle(
-                    Handle::DefaultController { stream }, runtime.fetch_body_stream_roots.default_controller,
-                )?;
-                let bytes = size_of::<Source>() + receiver.bytes();
-                runtime.fetch_body_room(bytes)?;
-                runtime.work(bytes)?;
-                let data = runtime.objects[stream].fetch_body_stream.as_mut().unwrap();
-                data.0 = Handle::ScriptStream { controller, reader: None };
-                data.1 = Some(Box::new(Source::new(
-                    Algorithms { receiver, pull, cancel, size }, high_water_mark,
-                )));
-                runtime.objects[stream].prototype = prototype;
-                runtime.value_bytes += bytes;
-                runtime.push_transient_value(&Value::Object(stream))?;
-                Ok((stream, controller))
+                runtime.allocate_default_readable_stream(algorithms, high_water_mark, prototype)
             })?;
             self.start_programmable_readable_stream(stream, controller, start, host)?;
             Ok(Value::Object(stream))
@@ -236,12 +226,72 @@ impl Runtime {
         result
     }
 
+    fn allocate_default_readable_stream(
+        &mut self, algorithms: Algorithms, high_water_mark: f64, prototype: Option<Ordinary>,
+    ) -> Result<(usize, usize), Fault> {
+        let stream = self.new_body_handle(Handle::ScriptStream { controller: 0, reader: None }, None)?;
+        let controller = self.new_body_handle(
+            Handle::DefaultController { stream }, self.fetch_body_stream_roots.default_controller,
+        )?;
+        let bytes = size_of::<Source>() + algorithms.receiver.bytes();
+        self.fetch_body_room(bytes)?;
+        self.work(bytes)?;
+        let data = self.objects[stream].fetch_body_stream.as_mut().unwrap();
+        data.0 = Handle::ScriptStream { controller, reader: None };
+        data.1 = Some(Box::new(Source::new(algorithms, high_water_mark)));
+        self.objects[stream].prototype = prototype;
+        self.value_bytes += bytes;
+        self.push_transient_value(&Value::Object(stream))?;
+        Ok((stream, controller))
+    }
+
     fn programmable_source(&self, stream: usize) -> &Source {
         self.objects[stream].fetch_body_stream.as_ref().unwrap().1.as_deref().unwrap()
     }
 
     fn programmable_source_mut(&mut self, stream: usize) -> &mut Source {
         self.objects[stream].fetch_body_stream.as_mut().unwrap().1.as_deref_mut().unwrap()
+    }
+
+    pub(super) fn allocate_default_tee_branch(&mut self) -> Result<usize, Fault> {
+        let algorithms = Algorithms {
+            receiver: Value::Undefined, pull: None, cancel: None, size: None, tee: None,
+        };
+        let prototype = self.fetch_body_stream_roots.stream.map(Ordinary::Object);
+        self.allocate_default_readable_stream(algorithms, 1.0, prototype).map(|(stream, _)| stream)
+    }
+
+    pub(super) fn attach_default_tee_branch(&mut self, stream: usize, reader: usize, index: usize) {
+        self.programmable_source_mut(stream).algorithms.as_mut().unwrap().tee = Some((reader, index));
+    }
+
+    pub(super) fn activate_default_tee_branch(&mut self, stream: usize) {
+        self.programmable_source_mut(stream).started = true;
+    }
+
+    pub(super) fn default_tee_branch_needs_chunk(&self, stream: usize) -> bool {
+        self.programmable_source(stream).should_pull()
+    }
+
+    pub(super) fn clear_default_tee_branch(&mut self, stream: usize) {
+        if let Some(algorithms) = &mut self.programmable_source_mut(stream).algorithms {
+            algorithms.tee = None;
+        }
+    }
+
+    pub(super) fn finish_default_tee_branch(
+        &mut self, stream: usize, failure: Option<(&Value, ClassicErrorVisibility)>, host: &mut dyn Host,
+    ) -> Result<(), Fault> {
+        if let Some((reason, visibility)) = failure {
+            let reason = self.copy_value(reason)?;
+            return self.finish_programmable_stream(stream, Some((reason, visibility)), host);
+        }
+        if self.programmable_source(stream).queue.is_empty() {
+            self.finish_programmable_stream(stream, None, host)
+        } else {
+            self.programmable_source_mut(stream).close_requested = true;
+            Ok(())
+        }
     }
 
     fn start_programmable_readable_stream(
@@ -269,6 +319,9 @@ impl Runtime {
             return Ok(());
         }
         let Some(algorithms) = source.algorithms.as_ref() else { unreachable!() };
+        if let Some((reader, _)) = algorithms.tee {
+            return self.pull_default_stream_tee(reader, host);
+        }
         let Some(pull) = algorithms.pull else { return Ok(()) };
         let receiver = algorithms.receiver.clone();
         let receiver = self.copy_value(&receiver)?;
@@ -340,7 +393,7 @@ impl Runtime {
         Ok(Value::Undefined)
     }
 
-    fn enqueue_programmable_stream(
+    pub(super) fn enqueue_programmable_stream(
         &mut self, stream: usize, value: &Value, host: &mut dyn Host,
     ) -> Result<(), Fault> {
         let source = self.programmable_source(stream);
@@ -471,6 +524,7 @@ impl Runtime {
         }
         let bytes = source.queue_bytes();
         let algorithms = source.algorithms.as_ref().map_or(0, |value| value.receiver.bytes());
+        let tee = source.algorithms.as_ref().and_then(|algorithms| algorithms.tee).map(|(tee, _)| tee);
         let retained = reason.as_ref().map_or(0, |(value, _)| value.bytes());
         let work = source.queue.len().saturating_add(retained);
         if self.value_bytes - bytes - algorithms + retained > self.limits.heap.retained_values {
@@ -503,7 +557,13 @@ impl Runtime {
                 }
                 outcome?;
             }
-            for &promise in reads {
+            for (index, &promise) in reads.iter().enumerate() {
+                if tee.is_some_and(|tee| !runtime.validate_default_stream_tee(tee, host)) {
+                    for &pending in &reads[index..] {
+                        runtime.retire_abandoned_stream_promise(pending);
+                    }
+                    break;
+                }
                 if let Some((reason, visibility)) = &reason {
                     let reason = runtime.copy_value(reason)?;
                     runtime.reject_stream_promise(promise, reason, *visibility)?;
@@ -532,17 +592,24 @@ impl Runtime {
             let reader = runtime.new_body_handle(
                 Handle::Reader { stream: None, closed: 0, byob: false, iteration: None }, None,
             )?;
-            let status = &runtime.programmable_source(stream).status;
-            let closed_now = matches!(status, Status::Closed);
-            let reason = match status { Status::Errored(reason, visibility) => Some((reason.clone(), *visibility)), _ => None };
+            let closed_now = matches!(runtime.programmable_source(stream).status, Status::Closed);
             let closed = runtime.new_stream_reader_promise(closed_now)?;
-            if let Some((reason, visibility)) = reason {
-                runtime.mark_stream_closed_handled(closed);
-                let result = runtime.copy_value(&reason).and_then(|reason| runtime.reject_stream_promise(closed, reason, visibility));
-                if let Err(error) = result {
-                    runtime.discard_unexposed_stream_promise(closed);
-                    return Err(error);
+            let initialized = (|| {
+                if let Status::Errored(reason, _) = &runtime.programmable_source(stream).status {
+                    let bytes = reason.bytes();
+                    runtime.fetch_body_room(bytes)?;
+                    runtime.work_as(bytes, WorkKind::ValueCopy)?;
+                    let Status::Errored(reason, visibility) = &runtime.programmable_source(stream).status
+                    else { unreachable!() };
+                    let (reason, visibility) = (reason.clone(), *visibility);
+                    runtime.mark_stream_closed_handled(closed);
+                    runtime.reject_stream_promise(closed, reason, visibility)?;
                 }
+                Ok(())
+            })();
+            if let Err(error) = initialized {
+                runtime.discard_unexposed_stream_promise(closed);
+                return Err(error);
             }
             runtime.objects[reader].prototype = prototype;
             Ok((reader, closed))
@@ -725,6 +792,7 @@ impl Runtime {
             Closed,
             Errored(Value, ClassicErrorVisibility),
             Open(Option<(usize, Value, Value)>),
+            Tee { reader: usize, branch: usize, reason: Value },
         }
         let marker = self.transient_marker();
         let result = self.stage_stream_values(|runtime, retain| {
@@ -740,7 +808,12 @@ impl Runtime {
                     }
                     Status::Readable => {
                         let algorithms = source.algorithms.as_ref().unwrap();
-                        if let Some(cancel) = algorithms.cancel {
+                        if let Some((reader, branch)) = algorithms.tee {
+                            let reason = runtime.copy_value(reason)?;
+                            runtime.push_transient_value(&Value::Object(reader))?;
+                            runtime.push_transient_value(&reason)?;
+                            Cancel::Tee { reader, branch, reason }
+                        } else if let Some(cancel) = algorithms.cancel {
                             let receiver = algorithms.receiver.clone();
                             let receiver = runtime.copy_value(&receiver)?;
                             let reason = runtime.copy_value(reason)?;
@@ -768,6 +841,16 @@ impl Runtime {
                         };
                         let outcome = runtime.stream_callback_promise(completion, host)?;
                         runtime.observe_stream_iteration(outcome, promise, IterationReaction::Forward)?;
+                    }
+                    Cancel::Tee { reader, branch, reason } => {
+                        runtime.commit_programmable_finish(stream, None, retain, host)?;
+                        if let Some(completion) = runtime.cancel_default_tee_branch(reader, branch, reason, host)? {
+                            runtime.observe_stream_iteration(completion, promise, IterationReaction::Forward)?;
+                        } else {
+                            // The call has yet to return this outward Promise. Leave it
+                            // without a producer so later handlers cannot observe teardown.
+                            runtime.mark_stream_closed_handled(promise);
+                        }
                     }
                 }
                 *retain = true;
@@ -808,9 +891,18 @@ impl Runtime {
     // The runtime has removed Promise jobs and observations before calling
     // this. Retire abandoned demand without allocating or entering script.
     pub(super) fn retire_programmable_stream_work(&mut self, stream: usize, reader: Option<usize>) {
+        self.retire_programmable_stream(stream, reader, false);
+    }
+
+    pub(super) fn retire_default_tee_branch(&mut self, stream: usize) {
+        let Some(Handle::ScriptStream { reader, .. }) = self.body_handle(stream) else { unreachable!() };
+        self.retire_programmable_stream(stream, reader, true);
+    }
+
+    fn retire_programmable_stream(&mut self, stream: usize, reader: Option<usize>, include_idle: bool) {
         let source = self.programmable_source_mut(stream);
         if !matches!(source.status, Status::Readable)
-            || (source.started && !source.pulling && source.reads.is_empty())
+            || (!include_idle && source.started && !source.pulling && source.reads.is_empty())
         {
             return;
         }
@@ -1009,6 +1101,63 @@ mod tests {
         runtime.limits.heap.objects = limit;
         source(&mut runtime, "reader.releaseLock();");
         source(&mut runtime, "if(stream.locked||refused!=='TypeError')throw 'release retry did not reject read';");
+    }
+
+    #[test]
+    fn readable_stream_tee_refused_start_releases_private_lock_and_preserves_chunk() {
+        let mut runtime = Runtime::for_capacity_test();
+        source(&mut runtime, r#"
+            var upstream = new ReadableStream({start(c){c.enqueue('preserved');}});
+        "#);
+        let value = runtime.binding_value(runtime.global_environment, "upstream").unwrap();
+        let Value::Object(stream) = value else { unreachable!() };
+        runtime.execute(r#"
+            var queued = 0;
+            function countQueued(){queued++;}
+            for(var i=0;i<16;i++)queueMicrotask(countQueued);
+        "#, &mut NoHost).unwrap();
+        let before = (runtime.objects.len(), runtime.properties, runtime.value_bytes);
+        let limit = runtime.limits.capacity.promises;
+        runtime.limits.capacity.promises = 16;
+        let refusal = runtime.start_default_stream_tee(&value, &mut NoHost).unwrap_err();
+        assert!(refusal.message.contains("Microtask queue limit"), "{refusal:?}");
+        assert_eq!((runtime.objects.len(), runtime.properties, runtime.value_bytes), before);
+        assert!(runtime.promises.tees.is_empty());
+        assert!(matches!(runtime.body_handle(stream), Some(Handle::ScriptStream { reader: None, .. })));
+        assert_eq!(runtime.programmable_source(stream).queue.len(), 1);
+        runtime.limits.capacity.promises = limit;
+        source(&mut runtime, r#"
+            var recovered = [];
+            var branches = upstream.tee();
+            branches[0].getReader().read().then(function(result){recovered.push(result.value);});
+            branches[1].getReader().read().then(function(result){recovered.push(result.value);});
+        "#);
+        source(&mut runtime, r#"
+            if(queued !== 16 || recovered.join() !== 'preserved,preserved')
+                throw 'tee refusal changed queued work or consumed source data';
+        "#);
+    }
+
+    #[test]
+    fn readable_stream_tee_retires_empty_branch_iterator_chain_and_return_wrapper() {
+        let mut runtime = Runtime::for_capacity_test();
+        source(&mut runtime, r#"
+            var branch = new ReadableStream().tee()[0], iterator = branch.values(), callbacks = 0;
+            var first = iterator.next(), returned = iterator.return('pending return payload'), last = iterator.next();
+            function delivery(){callbacks++;}
+            first.then(delivery, delivery);
+            returned.then(delivery, delivery);
+            last.then(delivery, delivery);
+        "#);
+        let outputs = ["first", "returned", "last"].map(|name| {
+            let Value::Object(output) = runtime.binding_value(runtime.global_environment, name).unwrap()
+            else { unreachable!() };
+            output
+        });
+        assert!(outputs.iter().all(|&output| runtime.stream_promise_pending(output)));
+        runtime.retire_default_stream_tees();
+        assert!(outputs.iter().all(|&output| runtime.stream_promise_rejected(output)));
+        source(&mut runtime, "if (branch.locked || callbacks) throw 'tee retirement exposed the iterator chain';");
     }
 
     #[test]

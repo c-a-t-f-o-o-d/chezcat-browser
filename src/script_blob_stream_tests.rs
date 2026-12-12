@@ -20,6 +20,128 @@ fn inspect(page: &mut Page, doc: &mut Document, forms: &mut Forms, source: &str)
 }
 
 #[test]
+fn readable_stream_tee_preserves_chunk_identity_and_source_lock() {
+    let (mut page, mut doc, mut forms) = page_with_script(r#"
+        var chunk = {answer:42}, observed = [];
+        var source = new ReadableStream({start:function(controller) {
+            controller.enqueue(chunk);
+            controller.close();
+        }});
+        source.getReader = function(){throw 'author reader override';};
+        var branches = source.tee();
+        if (!source.locked || !Array.isArray(branches) || branches.length !== 2 ||
+            branches[0] === branches[1]) throw 'tee shape';
+        for (var branch of branches) {
+            var reader = branch.getReader();
+            reader.read().then(function(step) {
+                if (step.done || step.value !== chunk) throw 'tee chunk identity';
+                observed.push('chunk');
+            });
+            reader.read().then(function(step) {
+                if (!step.done || step.value !== undefined) throw 'tee close';
+                observed.push('closed');
+            });
+        }
+    "#);
+    inspect(&mut page, &mut doc, &mut forms, r#"
+        if (observed.join() !== 'chunk,chunk,closed,closed' || !source.locked)
+            throw observed.join();
+    "#);
+}
+
+#[test]
+fn readable_stream_tee_waits_for_both_cancellations_in_branch_order() {
+    let (mut page, mut doc, mut forms) = page_with_script(r#"
+        var first = {}, second = {}, failure = {}, received, settled = [];
+        var source = new ReadableStream({cancel:function(reasons) {
+            if (received) throw 'cancelled twice';
+            received = reasons;
+            return Promise.reject(failure);
+        }});
+        var branches = source.tee();
+        function rejected(reason) {
+            if (reason !== failure) throw 'unexpected cancellation reason';
+            settled.push('rejected');
+        }
+        function fulfilled(){throw 'unexpected cancellation fulfillment';}
+        branches[1].cancel(second).then(fulfilled, rejected);
+    "#);
+    inspect(&mut page, &mut doc, &mut forms, r#"
+        if (received || settled.length) throw 'cancelled with a surviving branch';
+        branches[0].cancel(first).then(fulfilled, rejected);
+    "#);
+    inspect(&mut page, &mut doc, &mut forms, r#"
+        if (!Array.isArray(received) || received.length !== 2 ||
+            received[0] !== first || received[1] !== second ||
+            settled.join() !== 'rejected,rejected') throw 'combined cancellation';
+    "#);
+}
+
+#[test]
+fn readable_stream_tee_forwards_source_error_and_settles_single_cancel() {
+    let (mut page, mut doc, mut forms) = page_with_script(r#"
+        var controller, seen = [], failure = {};
+        var source = new ReadableStream({start:function(value) {controller = value;}});
+        var branches = source.tee();
+        branches[0].cancel('only').then(function() {seen.push('cancelled');});
+        var reader = branches[1].getReader();
+        function rejection(reason) {
+            if (reason !== failure) throw 'changed source failure identity';
+            seen.push('rejected');
+        }
+        function fulfillment(){throw 'unexpected tee fulfillment';}
+        reader.read().then(fulfillment, rejection);
+        reader.closed.then(fulfillment, rejection);
+    "#);
+    inspect(&mut page, &mut doc, &mut forms, r#"
+        if (seen.length) throw 'settled before source error';
+        controller.error(failure);
+    "#);
+    inspect(&mut page, &mut doc, &mut forms, r#"
+        if (seen.join() !== 'rejected,rejected,cancelled' || !source.locked)
+            throw seen.join();
+    "#);
+}
+
+#[test]
+fn readable_stream_tee_starts_from_already_terminal_sources() {
+    let (mut page, mut doc, mut forms) = page_with_script(r#"
+        var seen = [], failure = {};
+        var closed = new ReadableStream({start(c){c.close();}}).tee();
+        var errored = new ReadableStream({start(c){c.error(failure);}}).tee();
+        function verifyEnd(result) {
+            if (!result.done || result.value !== undefined) throw 'unexpected end record';
+            seen.push('closed');
+        }
+        function verifyError(reason) {
+            if (reason !== failure) throw 'wrong initial rejection';
+            seen.push('errored');
+        }
+        for (var i = 0; i < 2; i++) {
+            closed[i].getReader().read().then(verifyEnd);
+            errored[i].getReader().read().catch(verifyError);
+        }
+    "#);
+    inspect(&mut page, &mut doc, &mut forms,
+        "if (seen.sort().join() !== 'closed,closed,errored,errored') throw seen.join();");
+}
+
+#[test]
+fn readable_stream_tee_retires_pending_demand_on_document_close() {
+    let (mut page, mut doc, mut forms) = page_with_script(r#"
+        var retained = new ReadableStream(), seen = [];
+        var branches = retained.tee();
+        var reader = branches[0].getReader();
+        reader.read().then(function(){seen.push('read');},function(){seen.push('error');});
+        branches[1].cancel('pending').then(function(){seen.push('cancel');});
+    "#);
+    page.retire_closed_document(&mut doc, &mut forms);
+    inspect(&mut page, &mut doc, &mut forms, r#"
+        if (retained.locked || seen.length) throw 'retired tee retained work';
+    "#);
+}
+
+#[test]
 fn blob_stream_async_iterator_serializes_source_tasks_and_discards_retired_reads() {
     let (mut page, mut doc, mut forms) = page_with_script(r#"
         var source=new Blob(['B']).stream(), iterator=source.values({preventCancel:true}), result=[];

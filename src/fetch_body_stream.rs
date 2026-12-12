@@ -12,6 +12,9 @@ pub(super) use stream_iteration::IterationReaction;
 #[path = "readable_stream_controller.rs"]
 mod readable_controller;
 pub(super) use readable_controller::ControllerStep;
+#[path = "readable_stream_tee.rs"]
+mod readable_tee;
+pub(super) use readable_tee::TeeStep;
 #[path = "stream_piping.rs"]
 mod stream_piping;
 pub(super) use stream_piping::{Pipe, PipeStep};
@@ -49,8 +52,10 @@ enum Handle {
     },
     Iterator {
         reader: Option<usize>,
+        active: Option<usize>,
         ongoing: Option<usize>,
         prevent_cancel: bool,
+        retired: bool,
     },
     Reader {
         stream: Option<usize>,
@@ -60,7 +65,11 @@ enum Handle {
     },
 }
 
-pub(super) struct Data(Handle, Option<Box<readable_controller::Source>>);
+pub(super) struct Data(
+    Handle,
+    Option<Box<readable_controller::Source>>,
+    Option<Box<readable_tee::Tee>>,
+);
 
 impl Data {
     pub(super) fn reachability_edges(&self, add: &mut impl FnMut(Edge)) {
@@ -86,8 +95,8 @@ impl Data {
                 }
             }
             Handle::DefaultController { stream } => add(Edge::Object(stream)),
-            Handle::Iterator { reader, ongoing, .. } => {
-                for object in [reader, ongoing].into_iter().flatten() {
+            Handle::Iterator { reader, active, ongoing, .. } => {
+                for object in [reader, active, ongoing].into_iter().flatten() {
                     add(Edge::Object(object));
                 }
             }
@@ -103,6 +112,9 @@ impl Data {
         }
         if let Some(source) = &self.1 {
             source.reachability_edges(add);
+        }
+        if let Some(tee) = &self.2 {
+            tee.reachability_edges(add);
         }
     }
 }
@@ -139,6 +151,7 @@ pub(super) enum Op {
     Values,
     PipeTo,
     PipeThrough,
+    Tee,
     IteratorIdentity,
     IteratorNext,
     IteratorReturn,
@@ -242,6 +255,7 @@ impl Runtime {
             (stream, "cancel", Op::CancelStream),
             (stream, "pipeTo", Op::PipeTo),
             (stream, "pipeThrough", Op::PipeThrough),
+            (stream, "tee", Op::Tee),
             (reader, "read", Op::Read),
             (reader, "cancel", Op::CancelReader),
             (reader, "releaseLock", Op::Release),
@@ -312,7 +326,7 @@ impl Runtime {
                 return Err(error);
             }
         };
-        self.objects[id].fetch_body_stream = Some(Box::new(Data(handle, None)));
+        self.objects[id].fetch_body_stream = Some(Box::new(Data(handle, None, None)));
         self.objects[id].prototype = prototype.map(Ordinary::Object);
         Ok(id)
     }
@@ -1248,7 +1262,7 @@ impl Runtime {
             }
             Op::StreamConstructor | Op::ControllerConstructor | Op::ControllerDesiredSize | Op::ControllerEnqueue
             | Op::ControllerClose | Op::ControllerError | Op::ReaderConstructor(_) | Op::GetReader
-            | Op::ReadInto | Op::Values | Op::PipeTo | Op::PipeThrough | Op::IteratorIdentity | Op::IteratorNext | Op::IteratorReturn => {
+            | Op::ReadInto | Op::Values | Op::PipeTo | Op::PipeThrough | Op::Tee | Op::IteratorIdentity | Op::IteratorNext | Op::IteratorReturn => {
                 unreachable!("Reader acquisition and BYOB reads are dispatched separately")
             }
         }
@@ -1275,6 +1289,7 @@ impl Runtime {
         }
         match operation {
             Op::Values => return self.create_stream_iterator(&this, args, host),
+            Op::Tee => return self.start_default_stream_tee(&this, host),
             Op::PipeTo | Op::PipeThrough => {
                 let marker = self.transient_marker();
                 let outcome = self.stream_pipe_builtin(operation, this, args, host);
@@ -1321,7 +1336,7 @@ impl Runtime {
             }
             Op::StreamConstructor | Op::ControllerConstructor | Op::ControllerDesiredSize | Op::ControllerEnqueue
             | Op::ControllerClose | Op::ControllerError | Op::ReaderConstructor(_) | Op::GetReader
-            | Op::Values | Op::PipeTo | Op::PipeThrough | Op::IteratorIdentity | Op::IteratorNext | Op::IteratorReturn => unreachable!("Stream and reader binding was dispatched above"),
+            | Op::Values | Op::PipeTo | Op::PipeThrough | Op::Tee | Op::IteratorIdentity | Op::IteratorNext | Op::IteratorReturn => unreachable!("Stream and reader binding was dispatched above"),
             Op::Closed => {
                 let (_, stream, closed) = self.checked_body_reader(&this)?;
                 if stream.is_some() {
