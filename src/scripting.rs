@@ -5549,7 +5549,7 @@ impl Host for Bridge<'_> {
         if object == DOCUMENT && property == "textContent" {return true;}
         if self.content_editable_attribute(object,property) {return true;}
         if property == "value" && self.input_accessor_member(object, property) {return true;}
-        if matches!(property, "whiteSpaceCollapse" | "white-space-collapse" | "textWrapMode" | "text-wrap-mode" | "order" | "zIndex" | "z-index" | "visibility" | "contentVisibility" | "content-visibility" | "pointerEvents" | "pointer-events" | "cssText" | "touchAction" | "touch-action" | "transform" | "opacity" | "animationTimingFunction" | "animation-timing-function" | "gridTemplateColumns" | "grid-template-columns") && (STYLE_BASE..DATASET_BASE).contains(&object) {return true;}
+        if matches!(property, "tabSize" | "tab-size" | "whiteSpaceCollapse" | "white-space-collapse" | "textWrapMode" | "text-wrap-mode" | "order" | "zIndex" | "z-index" | "visibility" | "contentVisibility" | "content-visibility" | "pointerEvents" | "pointer-events" | "cssText" | "touchAction" | "touch-action" | "transform" | "opacity" | "animationTimingFunction" | "animation-timing-function" | "gridTemplateColumns" | "grid-template-columns") && (STYLE_BASE..DATASET_BASE).contains(&object) {return true;}
         if self.button_string_property(object,property) {return true;}
         if self.fragment_receiver(object) && matches!(property,"nodeValue"|"textContent") {return true;}
         if self.doctype_receiver(object)&&matches!(property,"nodeValue"|"textContent"){return true;}
@@ -6438,7 +6438,7 @@ impl Host for Bridge<'_> {
         if self.textarea_value_member(object,property) {return true;}
         property == "innerHTML" && self.template_receiver(object)
             || property == "value" && self.input_accessor_member(object, property)
-            || matches!(property, "whiteSpaceCollapse" | "white-space-collapse" | "textWrapMode" | "text-wrap-mode" | "order" | "zIndex" | "z-index" | "visibility" | "contentVisibility" | "content-visibility" | "pointerEvents" | "pointer-events" | "cssText" | "touchAction" | "touch-action" | "transform" | "opacity" | "animationTimingFunction" | "animation-timing-function" | "gridTemplateColumns" | "grid-template-columns") && (STYLE_BASE..DATASET_BASE).contains(&object)
+            || matches!(property, "tabSize" | "tab-size" | "whiteSpaceCollapse" | "white-space-collapse" | "textWrapMode" | "text-wrap-mode" | "order" | "zIndex" | "z-index" | "visibility" | "contentVisibility" | "content-visibility" | "pointerEvents" | "pointer-events" | "cssText" | "touchAction" | "touch-action" | "transform" | "opacity" | "animationTimingFunction" | "animation-timing-function" | "gridTemplateColumns" | "grid-template-columns") && (STYLE_BASE..DATASET_BASE).contains(&object)
             || property == "value" && self.hidden_input_property(object,property)
             || property == "value" && self.text_input_default_property(object,property)
             || property == "innerHTML" && (self.attr_element_receiver(object) || self.template_receiver(object))
@@ -10765,7 +10765,7 @@ fn validate_style(style: &str, string_limit: usize) -> Result<(), String> {
             .split_once(':')
             .ok_or("Style declaration needs a colon.")?;
         let raw_name = name;
-        let name = if ["white-space-collapse", "text-wrap-mode"].iter().any(|name|crate::css::easing_trim(raw_name).eq_ignore_ascii_case(name)){crate::css::easing_trim(raw_name).to_ascii_lowercase()} else if crate::css::easing_trim(raw_name).eq_ignore_ascii_case("animation-timing-function") {
+        let name = if ["white-space-collapse", "text-wrap-mode", "tab-size"].iter().any(|name|crate::css::easing_trim(raw_name).eq_ignore_ascii_case(name)){crate::css::easing_trim(raw_name).to_ascii_lowercase()} else if crate::css::easing_trim(raw_name).eq_ignore_ascii_case("animation-timing-function") {
             "animation-timing-function".to_owned()
         } else if name.trim().eq_ignore_ascii_case("transform") || name.trim().eq_ignore_ascii_case("opacity") {
             name.trim().to_ascii_lowercase()
