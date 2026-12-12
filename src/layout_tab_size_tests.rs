@@ -55,3 +55,9 @@ fn tab_size_refused_blank_run_does_not_modify_previous_text_atom() {
  let body=format!("z<span>{}</span>", "a\t".repeat(MAX_RUNS/2));let (_,p)=page(&body,"tab-size:19px");assert_eq!(p.runs.len(),MAX_RUNS);
  let a=p.runs.last().unwrap();assert_eq!(a.text,"a");assert_eq!(a.width(),run(&p,"z").width());
 }
+
+#[test]
+fn tab_size_atomic_inline_preserves_logical_tab_and_selection_offsets() {
+ let (_,p)=page("x<span style='display:inline-block'>\ta</span>","tab-size:19px");let text:String=p.runs.iter().map(|r|format!("{}{}",r.separator_before,r.text)).collect();assert_eq!(text,"x\ta");
+ let tab=run(&p,"\t");assert_eq!(tab.character_x(0),0);assert_eq!(tab.character_x(1),tab.width());assert_eq!(tab.character_at(0),0);assert_eq!(tab.character_at(tab.width()),1);
+}

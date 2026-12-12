@@ -7502,3 +7502,17 @@ mod relational_selector_tests;
 #[cfg(test)]
 #[path="app_email_url_input_tests.rs"]
 mod email_url_input_tests;
+
+#[cfg(test)]
+mod tab_size_selection_tests {
+ use super::*;
+ #[test]
+ fn tab_size_copy_and_find_keep_tabs_in_real_text_runs() {
+  for (body,expected) in [("a\tb","a\tb"),("\ta\t","\ta\t"),("x<span style='display:inline-block'>\ta</span>","x\ta")] {
+   let doc=crate::html::parse(&format!("<body style='white-space:pre;tab-size:19px'>{body}</body>"));
+   let mut app=App::new();app.page=layout::build_viewport(&doc,400,480,1.0,&HashMap::new(),&HashMap::new());
+   let end=app.page.runs.len()-1;app.selection=Some(Selection{start:TextPoint{run:0,offset:0},end:TextPoint{run:end,offset:app.page.runs[end].text.chars().count()}});
+   assert_eq!(app.selected_text(),expected,"{body}");
+  }
+ }
+}

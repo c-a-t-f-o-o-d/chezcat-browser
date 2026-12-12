@@ -260,6 +260,7 @@ impl TextRun {
             .map_or((GLYPH_HEIGHT + 2) * self.scale, Shape::height)
     }
     pub fn character_x(&self, index: usize) -> i32 {
+        if self.text == "\t" { return if index == 0 { 0 } else { self.pixel_width }; }
         self.shaped
             .as_ref()
             .map_or(index as i32 * GLYPH_ADVANCE * self.scale, |shape| {
@@ -267,6 +268,7 @@ impl TextRun {
             })
     }
     pub fn character_at(&self, x: i32) -> usize {
+        if self.text == "\t" { return usize::from(x.saturating_mul(2) >= self.pixel_width); }
         self.shaped.as_ref().map_or_else(
             || {
                 let advance = GLYPH_ADVANCE * self.scale;
@@ -4678,9 +4680,10 @@ impl<'a> Engine<'a> {
                 if self.layout.runs.len() != run_index + 1 || self.atoms.len() != atom_index + 1 { break; }
                 let run = &mut self.layout.runs[run_index];
                 run.pixel_width = gap;
-                run.separator_before = match run.separator_before {
-                    "\n" => "\n\t", " " => " \t", _ => "\t",
-                };
+                // The empty shape (when a font exists) paints no glyph; the
+                // logical character remains selectable and survives separator
+                // normalization and atomic-inline boundary restoration.
+                run.text.push('\t');
                 self.atoms[atom_index].width = gap;
                 self.flow.x = self.flow.x.saturating_add(gap).min(MAX_HEIGHT);
                 continue;
