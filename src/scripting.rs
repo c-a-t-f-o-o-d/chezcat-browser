@@ -4160,7 +4160,8 @@ impl Bridge<'_> {
         self.state.work(1 + existing.len().saturating_mul(2))?;
         self.state.copies(existing.len().saturating_add(name.len()).saturating_add(value.len()).saturating_add(14))?;
         let limit = self.state.limits.host.string_bytes;
-        let Some(style) = script_inline_style::replace(existing, name, value.trim(), priority, limit, self.state)? else { return Ok(()); };
+        let value = if crate::css::whitespace_component_property(name){crate::css::easing_trim(value)}else{value.trim()};
+        let Some(style) = script_inline_style::replace(existing, name, value, priority, limit, self.state)? else { return Ok(()); };
         self.attribute(node, "style", Some(style))
     }
 }
