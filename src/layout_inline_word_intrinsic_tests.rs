@@ -193,3 +193,37 @@ fn single_tab_preferred_native_font_matches_wide_endpoint_and_link(){
  let build=|wide:bool|{let rules=if wide {"#box{width:1000px}"}else{"#row{display:flex;width:1000px}"};let d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;white-space:break-spaces}}{rules}</style><body><div id=row><div id=box>Ao<a href='single-tab-destination' style='font-size:24px;tab-size:26px'>Ao\t A</a></div></div></body>"));let p=build_viewport_with_fonts(&d,1200,480,1.0,&HashMap::new(),&HashMap::new(),None,&fonts);(d,p)};
  let(_,wide)=build(true);let expected=wide.runs.iter().map(|r|r.x+r.width()).max().unwrap();let(d,p)=build(false);assert_eq!(width(&d,&p),expected);assert_eq!(p.runs.iter().map(|r|r.x+r.width()).max().unwrap(),expected);let a=p.runs.iter().find(|r|r.link.is_none()).unwrap();let b=p.runs.iter().find(|r|r.link.is_some()&&r.text!="\t").unwrap();assert_eq!(a.y+a.ascent(),b.y+b.ascent());assert_eq!(b.x,a.x+a.width());assert_eq!(p.link_at(b.x+1,b.y+1),Some("single-tab-destination"));
 }
+
+#[test]
+fn preserved_single_tab_preferred_whitespace_prefix_and_thresholds(){
+ for mode in ["pre-wrap","break-spaces"] {for(tab,expected) in [("40px",92),("24px",84),("26px",90),("0",72),("2",84)] {
+ let(d,p)=page("ab<span>c d\te</span>","display:flex;width:400px",&format!("tab-size:{tab}"),mode);assert_eq!(width(&d,&p),expected,"{mode}/{tab}");assert_eq!(p.runs.iter().map(|r|r.x+r.width()).max().unwrap(),expected);
+ }}
+}
+#[test]
+fn preserved_single_tab_preferred_nested_and_punctuation_prefixes(){
+ for mode in ["pre-wrap","break-spaces"] {for(text,expected) in [("ab<span><em>c d\te</em></span>",92),("ab<span>c.d\t e</span>",104),("a <span>b\t c</span>",104),("ab<span>cd\t e</span>",104)] {
+ let(d,p)=page(text,"display:flex;width:400px","tab-size:40px",mode);assert_eq!(width(&d,&p),expected,"{mode}/{text}");assert_eq!(p.runs.iter().map(|r|r.x+r.width()).max().unwrap(),expected);
+ }}
+}
+#[test]
+fn preserved_single_tab_preferred_multiple_and_forced_exclusions(){
+ for mode in ["pre-wrap","break-spaces"] {
+ let(d,p)=page("ab<span>cd\t e\tf</span>","display:flex;width:400px","tab-size:40px",mode);assert_eq!(width(&d,&p),116,"{mode}");
+ let(d,p)=page("ab<span>cd\t\ne</span>","display:flex;width:400px","tab-size:40px",mode);assert_eq!(width(&d,&p),if mode=="pre-wrap" {64}else{80},"{mode}");
+ }
+}
+#[test]
+fn preserved_single_tab_preferred_constraints_keep_authored_sizes(){
+ for mode in ["pre-wrap","break-spaces"] {for(rule,expected) in [("",92),("max-width:80px",80),("width:120px",120)] {
+ let(d,p)=page("ab<span>c d\te</span>","display:flex;width:400px",&format!("tab-size:40px;{rule}"),mode);assert_eq!(width(&d,&p),expected,"{mode}/{rule}");
+ }}
+}
+#[test]
+fn preserved_single_tab_preferred_native_prefix_endpoint_and_link(){
+ let mut fonts=Book::empty();fonts.add("Geometry".into(),400,false,std::sync::Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();
+ for mode in ["pre-wrap","break-spaces"] {
+ let build=|wide:bool|{let rules=if wide {"#box{width:1000px}"}else{"#row{display:flex;width:1000px}"};let d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;white-space:{mode}}}{rules}</style><body><div id=row><div id=box>Ao<a href='preserved-tab-destination' style='font-size:24px;tab-size:26px'>A o\tA</a></div></div></body>"));let p=build_viewport_with_fonts(&d,1200,480,1.0,&HashMap::new(),&HashMap::new(),None,&fonts);(d,p)};
+ let(_,wide)=build(true);let expected=wide.runs.iter().map(|r|r.x+r.width()).max().unwrap();let(d,p)=build(false);assert_eq!(width(&d,&p),expected,"{mode}");assert_eq!(p.runs.iter().map(|r|r.x+r.width()).max().unwrap(),expected);let a=p.runs.iter().find(|r|r.link.is_none()).unwrap();let b=p.runs.iter().find(|r|r.link.is_some()&&r.text!="\t").unwrap();assert_eq!(a.y+a.ascent(),b.y+b.ascent());assert_eq!(b.x,a.x+a.width());assert_eq!(p.link_at(b.x+1,b.y+1),Some("preserved-tab-destination"));
+ }
+}
