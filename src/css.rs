@@ -3425,10 +3425,10 @@ fn parse_declarations_inner(source:&str,maximum:usize,validate_values:bool,
     let mut declarations = Vec::new();
     for item in declaration_items(&source) {
         if let Some((name, value)) = item.split_once(':') {
-            let raw_name = if name.trim().eq_ignore_ascii_case("animation-timing-function") || (name.trim().eq_ignore_ascii_case("white-space-collapse") || name.trim().eq_ignore_ascii_case("text-wrap-mode")) { easing_trim(name) } else { name.trim() };
+            let raw_name = if name.trim().eq_ignore_ascii_case("animation-timing-function") || (name.trim().eq_ignore_ascii_case("white-space-collapse") || name.trim().eq_ignore_ascii_case("text-wrap-mode") || name.trim().eq_ignore_ascii_case("tab-size")) { easing_trim(name) } else { name.trim() };
             if raw_name.len() > 64 { continue; }
             let name = if raw_name.starts_with("--") { raw_name.to_owned() } else { raw_name.to_ascii_lowercase() };
-            let (value, important) = if matches!(name.as_str(), "animation-timing-function" | "white-space-collapse" | "text-wrap-mode") || name.starts_with("--") { easing_priority(value) } else { declaration_priority(value) };
+            let (value, important) = if matches!(name.as_str(), "animation-timing-function" | "white-space-collapse" | "text-wrap-mode" | "tab-size") || name.starts_with("--") { easing_priority(value) } else { declaration_priority(value) };
             let custom = name.starts_with("--");
             if !name.is_empty() && name.len() <= 64 && value.len() <= 2_048 && (!value.is_empty() || custom)
                 && (!custom || custom_properties::custom_name(&name))
@@ -3756,7 +3756,7 @@ fn apply_font_with_availability(style: &mut Style,parent:&Style,declaration:&Dec
 }
 
 fn apply(style: &mut Style, parent: &Style, declaration: &Declaration, has_element_parent: bool) {
-    let source = if matches!(declaration.name.as_str(), "white-space-collapse" | "text-wrap-mode") { easing_trim(&declaration.value) } else { declaration.value.trim() };
+    let source = if matches!(declaration.name.as_str(), "white-space-collapse" | "text-wrap-mode" | "tab-size") { easing_trim(&declaration.value) } else { declaration.value.trim() };
     let value = source.to_ascii_lowercase();
     if image_placement::property(&declaration.name) {
         image_placement::apply(style, parent, &declaration.name, &value, has_element_parent);
