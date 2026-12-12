@@ -3315,6 +3315,17 @@ pub(crate) fn inline_text_declarations(source:&str,supported:&[&str],meter:&mut 
 }
 
 pub(crate) fn interaction_property(name: &str) -> bool { interaction_style::property(name) }
+pub(crate) fn whitespace_component_property(name: &str) -> bool {
+    matches!(name, "white-space-collapse" | "text-wrap-mode")
+}
+pub(crate) fn specified_whitespace_component(name: &str, source: &str) -> Option<String> {
+    if !whitespace_component_property(name) { return None; }
+    let source = easing_trim(source);
+    if custom_properties::has_var(source) {
+        return custom_properties::valid_syntax(source).then(|| source.to_owned());
+    }
+    text_values::valid(name, source).then(|| source.to_ascii_lowercase())
+}
 pub(crate) fn inline_interaction_value(name:&str,value:&str)->bool{interaction_style::valid(name,value)}
 pub(crate) fn specified_interaction_value(name:&str,value:&str)->Option<String>{if !interaction_style::valid(name,value){return None;}Some(if custom_properties::has_var(value){value.trim_ascii().to_owned()}else{value.trim_ascii().to_ascii_lowercase()})}
 
