@@ -122,6 +122,7 @@ struct IntrinsicInline {
     breaks: bool,
     leading_space: bool,
     trailing_space: bool,
+    joining_space: i32,
 }
 
 #[derive(Clone, Copy)]
@@ -3092,7 +3093,7 @@ impl<'a> Engine<'a> {
         let advance = self.space_width(style);
         let font = self.font_spec(style);
         let (mut preferred, mut minimum) = (0i32, 0i32);
-        let mut inline = IntrinsicInline::default();
+        let mut inline = IntrinsicInline { joining_space: advance, ..IntrinsicInline::default() };
         let mut first_line = true;
         // Shape each collapsed word independently, as word() does during layout.
         // Keep the original whole-node shaping ceiling above across all lines.
@@ -3110,13 +3111,13 @@ impl<'a> Engine<'a> {
             }
             if first_line {
                 inline.first = line_width.min(MAX_WIDTH);
-                inline.leading_space = line.starts_with([' ', '\t', '\u{000c}']);
+                inline.leading_space = line.starts_with([' ', '\t', '\u{000c}', '\r', '\n']);
                 first_line = false;
             }
             let forced = style.white_space == WhiteSpace::PreLine && line.ends_with(['\r', '\n']);
             inline.breaks |= forced;
             inline.last = if forced { 0 } else { line_width.min(MAX_WIDTH) };
-            inline.trailing_space = !forced && line.ends_with([' ', '\t', '\u{000c}']);
+            inline.trailing_space = !forced && line.ends_with([' ', '\t', '\u{000c}', '\r', '\n']);
             preferred = preferred.max(line_width);
         }
         let preferred = preferred.min(MAX_WIDTH);
@@ -3151,7 +3152,7 @@ impl<'a> Engine<'a> {
             NodeKind::Comment(_) | NodeKind::ProcessingInstruction { .. } | NodeKind::DocumentFragment | NodeKind::DocumentType(_) => Intrinsic::default(),
             NodeKind::Text(text) | NodeKind::Cdata(text) if matches!(style.white_space, WhiteSpace::Normal | WhiteSpace::NoWrap | WhiteSpace::PreLine) => {
                 let (value, inline) = self.collapsed_text_inline_intrinsic(text, &style);
-                if style.white_space == WhiteSpace::PreLine { inline_info = Some(inline); }
+                inline_info = Some(inline);
                 value
             }
             NodeKind::Text(text) | NodeKind::Cdata(text) => {
@@ -3291,8 +3292,9 @@ impl<'a> Engine<'a> {
                     let mut first_line = None;
                     let mut pending_space = false;
                     let mut leading_space = false;
+                    let mut joining_space = 0;
                     let mut started = false;
-                    let mut pre_line_context = style.white_space == WhiteSpace::PreLine;
+                    let mut collapsed_context = style.white_space == WhiteSpace::PreLine;
                     for &child in self.layout_children(node) {
                         if self.styles[child].display == Display::None
                             || forms::kind(self.doc, child) == Some(Kind::Hidden)
@@ -3361,11 +3363,12 @@ impl<'a> Engine<'a> {
                             minimum = minimum.max(child_min);
                         } else {
                             if let Some(fragment) = self.intrinsic_inline.get(&child).copied() {
-                                pre_line_context = true;
+                                collapsed_context = true;
                                 if !started { leading_space |= fragment.leading_space; }
                                 let joins = if fragment.breaks { fragment.first } else { outer };
+                                if !started && joins > 0 { joining_space = fragment.joining_space; }
                                 let gap = if line > 0 && joins > 0 && (pending_space || fragment.leading_space) {
-                                    self.space_width(child_style)
+                                    fragment.joining_space
                                 } else { 0 };
                                 if fragment.breaks {
                                     let joined = line.saturating_add(gap).saturating_add(fragment.first).saturating_add(margin[3]);
@@ -3390,13 +3393,14 @@ impl<'a> Engine<'a> {
                             minimum = minimum.max(child_min);
                         }
                     }
-                    if pre_line_context && style.display == Display::Inline {
+                    if collapsed_context && style.display == Display::Inline {
                         inline_info = Some(IntrinsicInline {
                             first: first_line.unwrap_or(line).clamp(0, MAX_WIDTH),
                             last: line.clamp(0, MAX_WIDTH),
                             breaks: first_line.is_some(),
                             leading_space,
                             trailing_space: pending_space,
+                            joining_space,
                         });
                     }
                     if row {

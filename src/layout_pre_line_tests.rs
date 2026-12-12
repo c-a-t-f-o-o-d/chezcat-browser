@@ -98,3 +98,24 @@ fn pre_line_intrinsic_carries_collapsed_space_through_empty_inline_text() {
     assert_eq!(run(&actual,"a").y,run(&actual,"b").y);
     assert_eq!(rect.width, run(&actual,"b").x+run(&actual,"b").width()-rect.x);
 }
+
+#[test]
+fn pre_line_intrinsic_keeps_collapsed_spaces_from_normal_and_nowrap_children() {
+    for body in [
+        "<span style='white-space:normal'>a </span>b",
+        "a<span style='white-space:normal'> \t </span>b",
+        "a<span style='white-space:normal'>\n b</span>",
+        "<span style='white-space:nowrap'>a\t</span>b",
+        "<span style='white-space:nowrap'>a\nb </span>c",
+        "<span style='white-space:normal'><em>a </em></span>b",
+        "a<span style='white-space:normal;font-size:8px'> <em style='font-size:16px'>b</em></span>",
+    ] {
+        let (doc, actual) = page(&format!("<span id=box style='display:inline-block'>{body}</span>"), "pre-line", 400);
+        let node=(0..doc.nodes.len()).find(|&n|doc.attr(n,"id")==Some("box")).unwrap();
+        let rect=actual.border_rects[node].unwrap();
+        let first=actual.runs.first().unwrap();
+        assert!(actual.runs.iter().all(|r|r.y==first.y), "unexpected wrap: {body}");
+        let right=actual.runs.iter().map(|r|r.x+r.width()).max().unwrap();
+        assert_eq!(rect.width,right-rect.x,"{body}");
+    }
+}
