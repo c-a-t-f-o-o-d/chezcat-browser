@@ -17,9 +17,11 @@
 
 ## Unreleased
 
-- Introduce a cleaner ChezCat start page with the local cat mark, an address-bar
-  shortcut, and a small set of web links. Keep the full testing catalogue on a
-  separate local page, with workshop and real-site links updated to match.
+- Introduce a cleaner ChezCat start page with the local cat mark, a search box
+  using the current address-bar search setting, and About ChezCat, Roadmap, and
+  Releases links. Searches and direct addresses use the same native navigation path.
+  Keep the full testing catalogue on a separate local page, with workshop and
+  real-site links updated to match.
 - Add native Window `ReadableStream.pipeTo()` and `pipeThrough()` with sink
   backpressure, configurable close/error/abort propagation, and cleanup when an
   endpoint document retires.

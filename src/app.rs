@@ -45,6 +45,11 @@ pub(crate) mod keyboard;
 mod script_requests;
 #[path = "app_scripts.rs"]
 mod script_jobs;
+#[path = "app_home_search.rs"]
+mod home_search;
+#[cfg(test)]
+#[path = "app_home_search_tests.rs"]
+mod home_search_tests;
 #[cfg(test)]
 #[path = "app_search_tests.rs"]
 mod search_tests;
@@ -2475,6 +2480,7 @@ impl App {
         if self.script_epoch==epoch{if let(Some(page),Some(previous))=(&mut self.scripting,previous){page.set_native_submission(previous);}}
     }
     fn submit_form_in_job_guarded(&mut self, owner: usize, submitter: Option<usize>) {
+        let home_epoch = self.home_search_authorized().then_some(self.script_epoch);
         let validation=if let Some(page)=&mut self.scripting{
             page.validate_native_submission(&mut self.document,&mut self.forms,owner,submitter)
         }else{
@@ -2495,6 +2501,11 @@ impl App {
         self.apply_validation_report(None);
         if self.script_event_with_submitter(owner, "submit", true, submitter) {
             return;
+        }
+        if let Some(epoch) = home_epoch {
+            if self.script_epoch != epoch || self.submit_home_search(owner, submitter) {
+                return;
+            }
         }
         let epoch = self.script_epoch;
         let submission = if let Some(page) = &mut self.scripting {
