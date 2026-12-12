@@ -351,6 +351,11 @@ pub enum Align {
     Right,
 }
 
+/// Inherited tab intervals: numbers retain their space-metric multiplier;
+/// lengths are computed to CSS pixels before inheritance.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TabSize { Spaces(f32), Length(Length) }
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WhiteSpace {
     Normal,
@@ -469,6 +474,7 @@ pub struct Style {
     pub legacy_align: Option<Align>,
     pub line_height: LineHeight,
     pub white_space: WhiteSpace,
+    pub tab_size: TabSize,
     pub list_style: ListStyle,
     pub margin: [Length; 4],
     pub padding: [Length; 4],
@@ -541,6 +547,7 @@ impl Default for Style {
             legacy_align: None,
             line_height: LineHeight::Factor(1.5),
             white_space: WhiteSpace::Normal,
+            tab_size: TabSize::Spaces(8.0),
             list_style: ListStyle::Disc,
             margin: [Length::Px(0.0); 4],
             padding: [Length::Px(0.0); 4],
@@ -597,6 +604,7 @@ impl Style {
             legacy_align: parent.legacy_align,
             line_height: parent.line_height,
             white_space: parent.white_space,
+            tab_size: parent.tab_size,
             list_style: parent.list_style,
             border_spacing: parent.border_spacing,
             ..Self::default()
@@ -1472,6 +1480,10 @@ fn compute_cascade(
             style.root_font_size = root_font_size;
         }
         style.line_height = line_height::computed(style.line_height,style.font_size,style.root_font_size);
+        if let TabSize::Length(length) = style.tab_size {
+            style.tab_size = TabSize::Length(Length::Px(
+                length.resolve(0.0, style.font_size, style.root_font_size).unwrap_or(0.0).max(0.0)));
+        }
         if paint_needed.get(index)==Some(&true) {
             let paint=|budget:&mut custom_properties::Budget|svg_paint::compute(doc,index,&parent,applicable.iter().map(|(_,d)|*d),&variables[index],budget);
             let (paint,known)=if let Some(meter)=meter.as_deref_mut(){meter.variables(&mut paint_budget,paint)?}else if let Some(meter)=transform_meter.as_deref_mut(){meter.variables(&mut paint_budget,paint)?}else{paint(&mut paint_budget)};
@@ -3839,7 +3851,7 @@ fn apply(style: &mut Style, parent: &Style, declaration: &Declaration, has_eleme
                 style.underline = true;
             }
         }
-        "text-align" | "white-space" => {
+        "text-align" | "white-space" | "tab-size" => {
             text_values::literal(style, has_element_parent.then_some(parent), &declaration.name, &value);
         }
         "line-height" => {
@@ -5515,3 +5527,7 @@ mod font_value_tests;
 #[cfg(test)]
 #[path="css_relational_tests.rs"]
 mod relational_tests;
+
+#[cfg(test)]
+#[path="css_tab_size_tests.rs"]
+mod tab_size_tests;
