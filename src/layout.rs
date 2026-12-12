@@ -4708,6 +4708,17 @@ impl<'a> Engine<'a> {
     }
 
     fn word(&mut self, word: &str, style: &Style, link: Option<usize>) {
+        let ascii_word = word.bytes().all(|byte| byte.is_ascii_alphanumeric());
+        // Inline box boundaries alone do not create a soft wrap opportunity.
+        // Actual spaces, preserved opportunities and atomic inlines remain
+        // on their existing paths; inspect only the current line's last atom.
+        let continues_ascii_word = ascii_word && !self.flow.space_pending
+            && !self.flow.preserved_break_after
+            && self.flow.atoms.last().is_some_and(|&index| match self.atoms[index].kind {
+                AtomKind::Text(run) => self.layout.runs[run].text.as_bytes().last()
+                    .is_some_and(u8::is_ascii_alphanumeric),
+                _ => false,
+            });
         self.flow.preserved_break_after = false;
         let advance = self.space_width(style);
         let shaped = self.font_spec(style).map(|font| font.shape(word));
@@ -4722,7 +4733,7 @@ impl<'a> Engine<'a> {
             Shape::width,
         );
         if !matches!(style.white_space, WhiteSpace::NoWrap | WhiteSpace::PreLineNoWrap | WhiteSpace::BreakSpacesNoWrap)
-            && !self.flow.atoms.is_empty()
+            && !self.flow.atoms.is_empty() && !continues_ascii_word
             && self.flow.x.saturating_add(gap).saturating_add(word_width) > self.flow.right
         {
             self.finish_line(false, 0);
@@ -4734,7 +4745,7 @@ impl<'a> Engine<'a> {
             self.place_text(word.to_owned(), style, link);
             return;
         }
-        if word.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+        if ascii_word {
             // An uninterrupted ASCII letter/digit word has no internal soft
             // wrap opportunity. Bound storage runs without inventing a line.
             for chunk in word.as_bytes().chunks(4_096) {
