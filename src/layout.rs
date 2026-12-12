@@ -122,6 +122,11 @@ struct TabStop {
     zero_width: i32,
 }
 impl TabStop {
+    fn preserves_phase(self, later: Self) -> bool {
+        // A zero tab does not move the pen. Otherwise the first aligned
+        // period must also align every later stop's interval.
+        later.interval == 0 || (self.interval != 0 && self.interval % later.interval == 0)
+    }
     fn advance(self, offset: i32) -> i32 {
         if self.interval == 0 { return 0; }
         let gap = self.interval - offset.max(0) % self.interval;
@@ -3303,7 +3308,7 @@ impl<'a> Engine<'a> {
                     if character == '\t' {
                         if tabs == 1 { preferred_tab = tab.map(|tab| (line, tab)); }
                         else if let (Some((_, first)), Some(tab)) = (preferred_tab, tab) {
-                            preferred_tab_allowed &= first.interval == tab.interval;
+                            preferred_tab_allowed &= first.preserves_phase(tab);
                         }
                     }
                     let head_tab = if break_spaces_ascii && ascii_head_open && ascii_fragment { tab } else { None };
@@ -3622,7 +3627,7 @@ impl<'a> Engine<'a> {
                                 if fragment.tabs > 0 {
                                     if let Some((_, tab)) = fragment.preferred_tab {
                                         if let Some((_, first)) = preferred_tab {
-                                            preferred_tabs_compatible &= first.interval == tab.interval;
+                                            preferred_tabs_compatible &= first.preserves_phase(tab);
                                         }
                                     } else { preferred_tabs_compatible = false; }
                                 }
@@ -3662,7 +3667,7 @@ impl<'a> Engine<'a> {
                                     else { 0 }
                                 } else { 0 };
                                 // Once the first stop aligns, subsequent stops with
-                                // the same interval retain their phase. Translate
+                                // compatible intervals retain their phase. Translate
                                 // the first stop; word minima stay separate.
                                 let outer = if !fragment.breaks {
                                     if let Some((local, tab)) = fragment.preferred_tab {

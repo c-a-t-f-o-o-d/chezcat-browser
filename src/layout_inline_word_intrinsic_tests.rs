@@ -260,3 +260,36 @@ fn common_tab_preferred_native_equal_interval_different_fonts_and_link(){
  let(_,wide)=build(true);let expected=wide.runs.iter().map(|r|r.x+r.width()).max().unwrap();let(d,p)=build(false);assert_eq!(width(&d,&p),expected,"{mode}");assert_eq!(p.runs.iter().map(|r|r.x+r.width()).max().unwrap(),expected);let a=p.runs.iter().find(|r|r.link.is_none()).unwrap();let b=p.runs.iter().find(|r|r.link.is_some()&&r.text!="\t").unwrap();assert_eq!(a.y+a.ascent(),b.y+b.ascent());assert_eq!(b.x,a.x+a.width());assert_eq!(p.link_at(b.x+1,b.y+1),Some("common-tab-destination"));
  }
 }
+
+#[test]
+fn compatible_tab_preferred_divisor_zero_threshold_and_numeric_periods(){
+ for mode in ["pre-wrap","break-spaces"] {for(first,later,expected) in [("40px","20px",132),("40px","10px",122),("40px","0",116),("26px","13px",129),("48px","2",156)] {
+ let text=format!("ab<span>cd\t e<i style='tab-size:{later}'>\tf</i></span>");let(d,p)=page(&text,"display:flex;width:400px",&format!("tab-size:{first}"),mode);assert_eq!(width(&d,&p),expected,"{mode}/{first}/{later}");assert_eq!(p.runs.iter().map(|r|r.x+r.width()).max().unwrap(),expected);
+ }}
+}
+#[test]
+fn compatible_tab_preferred_nested_transitive_periods(){
+ for mode in ["pre-wrap","break-spaces"] {
+ let text="ab<span><em>cd\t e<i style='tab-size:20px'>\tf<b style='tab-size:10px'>\tg</b></i></em></span>";let(d,p)=page(text,"display:flex;width:400px","tab-size:40px",mode);let expected=152;assert_eq!(width(&d,&p),expected,"{mode}");assert_eq!(p.runs.iter().map(|r|r.x+r.width()).max().unwrap(),expected);
+ }
+}
+#[test]
+fn compatible_tab_preferred_incompatible_and_zero_first_remain_partial(){
+ for mode in ["pre-wrap","break-spaces"] {for(first,later,expected) in [("40px","26px",114),("20px","40px",116),("0","40px",116)] {
+ let text=format!("ab<span>cd\t e<i style='tab-size:{later}'>\tf</i></span>");let(d,p)=page(&text,"display:flex;width:400px",&format!("tab-size:{first}"),mode);assert_eq!(width(&d,&p),expected,"{mode}/{first}/{later}");
+ }}
+}
+#[test]
+fn compatible_tab_preferred_authored_constraints(){
+ for mode in ["pre-wrap","break-spaces"] {for(rule,expected) in [("",132),("max-width:110px",110),("width:160px",160)] {
+ let(d,p)=page("ab<span>cd\t e<i style='tab-size:20px'>\tf</i></span>","display:flex;width:400px",&format!("tab-size:40px;{rule}"),mode);assert_eq!(width(&d,&p),expected,"{mode}/{rule}");
+ }}
+}
+#[test]
+fn compatible_tab_preferred_native_divisor_fonts_endpoint_and_link(){
+ let mut fonts=Book::empty();fonts.add("Geometry".into(),400,false,std::sync::Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();
+ for mode in ["pre-wrap","break-spaces"] {
+ let build=|wide:bool|{let rules=if wide {"#box{width:1000px}"}else{"#row{display:flex;width:1000px}"};let d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;white-space:{mode}}}{rules}</style><body><div id=row><div id=box>Ao<a href='compatible-tab-destination' style='font-size:24px;tab-size:26px'>A o\tA<span style='font-size:16px;tab-size:13px'>\to</span></a></div></div></body>"));let p=build_viewport_with_fonts(&d,1200,480,1.0,&HashMap::new(),&HashMap::new(),None,&fonts);(d,p)};
+ let(_,wide)=build(true);let expected=wide.runs.iter().map(|r|r.x+r.width()).max().unwrap();let(d,p)=build(false);assert_eq!(width(&d,&p),expected,"{mode}");assert_eq!(p.runs.iter().map(|r|r.x+r.width()).max().unwrap(),expected);let a=p.runs.iter().find(|r|r.link.is_none()).unwrap();let b=p.runs.iter().find(|r|r.link.is_some()&&r.text!="\t").unwrap();assert_eq!(a.y+a.ascent(),b.y+b.ascent());assert_eq!(b.x,a.x+a.width());assert_eq!(p.link_at(b.x+1,b.y+1),Some("compatible-tab-destination"));
+ }
+}
