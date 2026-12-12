@@ -106,7 +106,7 @@ fn precedence(op: u8) -> u8 {
         1
     }
 }
-fn expression(source: &str) -> Option<Value> {
+fn expression(source: &str, physical_units: bool) -> Option<Value> {
     let bytes = source.as_bytes();
     let mut index = 0;
     let mut operand = true;
@@ -151,6 +151,10 @@ fn expression(source: &str) -> Option<Value> {
                     "px" => (0, 1.0),
                     "pt" => (0, 4.0 / 3.0),
                     "pc" => (0, 16.0),
+                    "in" if physical_units => (0, 96.0),
+                    "cm" if physical_units => (0, 96.0 / 2.54),
+                    "mm" if physical_units => (0, 96.0 / 25.4),
+                    "q" if physical_units => (0, 96.0 / 101.6),
                     "%" => (1, 1.0),
                     "em" => (2, 1.0),
                     "rem" => (3, 1.0),
@@ -251,23 +255,23 @@ pub(super) fn resolve_viewport(value: Length, environment: Option<MediaEnvironme
     }
 }
 
-fn calculation(source: &str) -> Option<Value> {
+fn calculation(source: &str, physical_units: bool) -> Option<Value> {
     let source = source.trim_ascii();
     if source.len() > MAX_GROUPED_BOX_BYTES || !source.is_ascii() { return None; }
     let source = source.to_ascii_lowercase();
     let body = source.strip_prefix("calc(")?.strip_suffix(')')?;
-    expression(body)
+    expression(body, physical_units)
 }
 
 pub(super) fn length(source: &str, negative: bool) -> Option<Length> {
-    let Value::Length(c, percentage) = calculation(source)? else { return None; };
+    let Value::Length(c, percentage) = calculation(source, false)? else { return None; };
     length_value(c, percentage, negative)
 }
 
 // A tab interval preserves the evaluator's number/length type. Parse once;
 // callers retain the same declared arithmetic work and storage charge.
 pub(super) fn tab_size(source: &str) -> Option<TabSize> {
-    match calculation(source)? {
+    match calculation(source, true)? {
         Value::Number(value) => (value.is_finite() && value.abs() <= f32::MAX as f64)
             .then(|| TabSize::Spaces(value.max(0.0) as f32)),
         Value::Length(c, percentage) => {

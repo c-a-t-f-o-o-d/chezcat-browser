@@ -87,9 +87,22 @@ for(var value of ['1IN','2.54CM','25.4MM','101.6Q']){
 style.tabSize=value;if(style.tabSize!==value.toLowerCase()||Math.abs(+saved.tabSize.slice(0,-2)-96)>0.001)throw 'physical literal '+value;
 style.fontSize='8px';if(Math.abs(+saved.tabSize.slice(0,-2)-96)>0.001)throw 'absolute font independence';
 }
-var before=target.getAttribute('style');for(var bad of ['-1in','1 in','1cm\u00a0','calc(1in + 2px)']){style.tabSize=bad;if(target.getAttribute('style')!==before)throw 'invalid preservation';}
+var before=target.getAttribute('style');for(var bad of ['-1in','1 in','1cm\u00a0']){style.tabSize=bad;if(target.getAttribute('style')!==before)throw 'invalid preservation';}
 style.tabSize='var(--Physical)';document.getElementById('parent').style.setProperty('--Physical','0.5in');if(saved.tabSize!=='48px')throw 'physical variable';
 style.tabSize='1in';style.fontSize='16px';if(saved.tabSize!=='96px')throw 'native pixel readback';
 "#);
  let layout=crate::layout::build_viewport(&d,640,480,1.0,&HashMap::new(),&HashMap::new());let a=layout.runs.iter().find(|r|r.text=="a").unwrap();let b=layout.runs.iter().find(|r|r.text=="b").unwrap();assert_eq!(b.x-a.x,96);
+}
+
+#[test]
+fn inline_tab_size_physical_arithmetic_tracks_native_font_and_tab_geometry(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var target=document.getElementById('target'),style=target.style,saved=getComputedStyle(target);
+style.tabSize='calc(1IN + 2px)';if(style.tabSize!=='calc(1in + 2px)'||saved.tabSize!=='98px')throw 'physical arithmetic';
+style.tabSize='var(--Physical)';document.getElementById('parent').style.setProperty('--Physical','calc(1in + 1em)');
+style.fontSize='16px';if(saved.tabSize!=='112px')throw 'mixed native font';style.fontSize='8px';if(saved.tabSize!=='104px')throw 'live font';
+var before=target.getAttribute('style');for(var bad of ['calc(1in + 1)','calc(1in * 1cm)','calc(1in + 0%)','calc(1in / 0)']){style.tabSize=bad;if(target.getAttribute('style')!==before)throw 'invalid preservation';}
+style.tabSize='calc(1in + 2px)';if(saved.tabSize!=='98px')throw 'final native pixels';
+"#);
+ let layout=crate::layout::build_viewport(&d,640,480,1.0,&HashMap::new(),&HashMap::new());let a=layout.runs.iter().find(|r|r.text=="a").unwrap();let b=layout.runs.iter().find(|r|r.text=="b").unwrap();assert_eq!(b.x-a.x,98);
 }
