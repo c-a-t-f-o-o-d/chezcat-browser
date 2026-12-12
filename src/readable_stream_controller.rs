@@ -26,6 +26,7 @@ struct Algorithms {
     pull: Option<usize>,
     cancel: Option<usize>,
     size: Option<usize>,
+    tee: Option<(usize, usize)>,
 }
 
 impl Algorithms {
@@ -33,6 +34,9 @@ impl Algorithms {
         Edge::value(&self.receiver, add);
         for function in [self.pull, self.cancel, self.size].into_iter().flatten() {
             add(Edge::Function(function));
+        }
+        if let Some((reader, _)) = self.tee {
+            add(Edge::Object(reader));
         }
     }
 }
@@ -210,7 +214,7 @@ impl Runtime {
                 runtime.fetch_body_stream_roots.stream.map(Ordinary::Object)
             }, host)?;
             let receiver = self.copy_value(receiver)?;
-            let algorithms = Algorithms { receiver, pull, cancel, size };
+            let algorithms = Algorithms { receiver, pull, cancel, size, tee: None };
             let (stream, controller) = self.prepare_fetch_values(|runtime| {
                 runtime.allocate_default_readable_stream(algorithms, high_water_mark, prototype)
             })?;
@@ -249,6 +253,46 @@ impl Runtime {
         self.objects[stream].fetch_body_stream.as_mut().unwrap().1.as_deref_mut().unwrap()
     }
 
+    pub(super) fn allocate_default_tee_branch(&mut self) -> Result<(usize, usize), Fault> {
+        let algorithms = Algorithms {
+            receiver: Value::Undefined, pull: None, cancel: None, size: None, tee: None,
+        };
+        let prototype = self.fetch_body_stream_roots.stream.map(Ordinary::Object);
+        self.allocate_default_readable_stream(algorithms, 1.0, prototype)
+    }
+
+    pub(super) fn start_default_tee_branch(
+        &mut self, stream: usize, controller: usize, reader: usize, index: usize, host: &mut dyn Host,
+    ) -> Result<(), Fault> {
+        self.programmable_source_mut(stream).algorithms.as_mut().unwrap().tee = Some((reader, index));
+        self.start_programmable_readable_stream(stream, controller, None, host)
+    }
+
+    pub(super) fn default_tee_branch_needs_chunk(&self, stream: usize) -> bool {
+        self.programmable_source(stream).should_pull()
+    }
+
+    pub(super) fn clear_default_tee_branch(&mut self, stream: usize) {
+        if let Some(algorithms) = &mut self.programmable_source_mut(stream).algorithms {
+            algorithms.tee = None;
+        }
+    }
+
+    pub(super) fn finish_default_tee_branch(
+        &mut self, stream: usize, failure: Option<(&Value, ClassicErrorVisibility)>, host: &mut dyn Host,
+    ) -> Result<(), Fault> {
+        if let Some((reason, visibility)) = failure {
+            let reason = self.copy_value(reason)?;
+            return self.finish_programmable_stream(stream, Some((reason, visibility)), host);
+        }
+        if self.programmable_source(stream).queue.is_empty() {
+            self.finish_programmable_stream(stream, None, host)
+        } else {
+            self.programmable_source_mut(stream).close_requested = true;
+            Ok(())
+        }
+    }
+
     fn start_programmable_readable_stream(
         &mut self, stream: usize, controller: usize, start: Option<usize>, host: &mut dyn Host,
     ) -> Result<(), Fault> {
@@ -274,6 +318,9 @@ impl Runtime {
             return Ok(());
         }
         let Some(algorithms) = source.algorithms.as_ref() else { unreachable!() };
+        if let Some((reader, _)) = algorithms.tee {
+            return self.pull_default_stream_tee(reader, host);
+        }
         let Some(pull) = algorithms.pull else { return Ok(()) };
         let receiver = algorithms.receiver.clone();
         let receiver = self.copy_value(&receiver)?;
@@ -345,7 +392,7 @@ impl Runtime {
         Ok(Value::Undefined)
     }
 
-    fn enqueue_programmable_stream(
+    pub(super) fn enqueue_programmable_stream(
         &mut self, stream: usize, value: &Value, host: &mut dyn Host,
     ) -> Result<(), Fault> {
         let source = self.programmable_source(stream);
@@ -730,6 +777,7 @@ impl Runtime {
             Closed,
             Errored(Value, ClassicErrorVisibility),
             Open(Option<(usize, Value, Value)>),
+            Tee { reader: usize, branch: usize, reason: Value },
         }
         let marker = self.transient_marker();
         let result = self.stage_stream_values(|runtime, retain| {
@@ -745,7 +793,12 @@ impl Runtime {
                     }
                     Status::Readable => {
                         let algorithms = source.algorithms.as_ref().unwrap();
-                        if let Some(cancel) = algorithms.cancel {
+                        if let Some((reader, branch)) = algorithms.tee {
+                            let reason = runtime.copy_value(reason)?;
+                            runtime.push_transient_value(&Value::Object(reader))?;
+                            runtime.push_transient_value(&reason)?;
+                            Cancel::Tee { reader, branch, reason }
+                        } else if let Some(cancel) = algorithms.cancel {
                             let receiver = algorithms.receiver.clone();
                             let receiver = runtime.copy_value(&receiver)?;
                             let reason = runtime.copy_value(reason)?;
@@ -773,6 +826,11 @@ impl Runtime {
                         };
                         let outcome = runtime.stream_callback_promise(completion, host)?;
                         runtime.observe_stream_iteration(outcome, promise, IterationReaction::Forward)?;
+                    }
+                    Cancel::Tee { reader, branch, reason } => {
+                        runtime.commit_programmable_finish(stream, None, retain, host)?;
+                        let completion = runtime.cancel_default_tee_branch(reader, branch, reason, host)?;
+                        runtime.observe_stream_iteration(completion, promise, IterationReaction::Forward)?;
                     }
                 }
                 *retain = true;
@@ -813,9 +871,18 @@ impl Runtime {
     // The runtime has removed Promise jobs and observations before calling
     // this. Retire abandoned demand without allocating or entering script.
     pub(super) fn retire_programmable_stream_work(&mut self, stream: usize, reader: Option<usize>) {
+        self.retire_programmable_stream(stream, reader, false);
+    }
+
+    pub(super) fn retire_default_tee_branch(&mut self, stream: usize) {
+        let Some(Handle::ScriptStream { reader, .. }) = self.body_handle(stream) else { unreachable!() };
+        self.retire_programmable_stream(stream, reader, true);
+    }
+
+    fn retire_programmable_stream(&mut self, stream: usize, reader: Option<usize>, include_idle: bool) {
         let source = self.programmable_source_mut(stream);
         if !matches!(source.status, Status::Readable)
-            || (source.started && !source.pulling && source.reads.is_empty())
+            || (!include_idle && source.started && !source.pulling && source.reads.is_empty())
         {
             return;
         }
@@ -1014,6 +1081,32 @@ mod tests {
         runtime.limits.heap.objects = limit;
         source(&mut runtime, "reader.releaseLock();");
         source(&mut runtime, "if(stream.locked||refused!=='TypeError')throw 'release retry did not reject read';");
+    }
+
+    #[test]
+    fn readable_stream_tee_refused_start_releases_private_lock_and_preserves_chunk() {
+        let mut runtime = Runtime::for_capacity_test();
+        source(&mut runtime, r#"
+            var upstream = new ReadableStream({start(c){c.enqueue('preserved');}});
+        "#);
+        let value = runtime.binding_value(runtime.global_environment, "upstream").unwrap();
+        let Value::Object(stream) = value else { unreachable!() };
+        let objects = runtime.objects.len();
+        let limit = runtime.limits.heap.objects;
+        // Two branches and controllers, their result array and cancel Promise,
+        // and the upstream reader and closed Promise fit. Starting a branch needs another Promise.
+        runtime.limits.heap.objects = objects + 8;
+        assert!(runtime.start_default_stream_tee(&value, &mut NoHost).is_err());
+        assert!(runtime.objects.len() > objects, "refused before acquiring the private reader");
+        assert!(runtime.promises.tees.is_empty());
+        assert!(matches!(runtime.body_handle(stream), Some(Handle::ScriptStream { reader: None, .. })));
+        assert_eq!(runtime.programmable_source(stream).queue.len(), 1);
+        runtime.limits.heap.objects = limit;
+        source(&mut runtime, r#"
+            var recovered;
+            upstream.getReader().read().then(function(result){recovered=result.value;});
+        "#);
+        source(&mut runtime, "if(recovered!=='preserved')throw 'tee refusal consumed queued data';");
     }
 
     #[test]

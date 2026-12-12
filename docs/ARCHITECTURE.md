@@ -224,6 +224,12 @@ and writer operations. Piping holds both locks, observes sink backpressure,
 and propagates close, errors, or an AbortSignal using the selected pipe options.
 Pipe continuations retire when an endpoint document detaches.
 
+A programmable readable stream with a default controller can tee into two
+native branches. The branches share chunk identity and advance the source as
+either branch requests data. Their cancellations combine in branch order
+before canceling the source, and pending tee work retires when its source or
+branch document detaches. Byte-controller tee remains pending.
+
 CountQueuingStrategy and ByteLengthQueuingStrategy preserve their converted
 high-water marks and return size functions from the strategy's realm. Count
 sizing returns one; byte sizing reads the chunk's ordinary byteLength property.

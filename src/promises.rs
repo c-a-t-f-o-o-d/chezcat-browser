@@ -268,6 +268,7 @@ pub(super) struct Arena {
     groups: Vec<Group>,
     elements: Vec<Element>,
     pub(super) pipes: Vec<super::fetch_body_stream::Pipe>,
+    pub(super) tees: Vec<usize>,
     jobs: VecDeque<QueuedJob>,
     pending_rejections: Vec<usize>,
     rejection_notifications: VecDeque<RejectionNotification>,
@@ -1522,11 +1523,14 @@ impl Runtime {
         self.observe_promise(promise, Reaction::StreamIteration { output, action })
     }
 
-    pub(super) fn unlink_stream_pipe_observer(&mut self, promise: usize, output: usize) {
+    pub(super) fn unlink_stream_native_observer(&mut self, promise: usize, output: usize) {
         let data = self.objects[promise].promise.as_mut().unwrap();
         let before = data.reactions.len();
         data.reactions.retain(|reaction| !matches!(reaction,
-            Reaction::StreamIteration { output: owner, action: StreamIterationReaction::Pipe(..) }
+            Reaction::StreamIteration {
+                output: owner,
+                action: StreamIterationReaction::Pipe(..) | StreamIterationReaction::Tee(_),
+            }
                 if *owner == output
         ));
         self.promises.reactions -= before - data.reactions.len();
@@ -2268,6 +2272,9 @@ impl Runtime {
                 if let StreamIterationReaction::Pipe(step, promise) = action {
                     return self.run_stream_pipe_reaction(step, output, promise, value, rejection, host);
                 }
+                if let StreamIterationReaction::Tee(step) = action {
+                    return self.run_stream_tee_reaction(step, output, value, rejection, host);
+                }
                 if let Err(fault) = self.run_stream_iteration_reaction(action, output, value, rejection, host) {
                     let source = fault.classic_visibility.unwrap_or_else(|| self.stream_rejection_source());
                     self.with_promise_exception(fault, |runtime, reason| {
@@ -2358,6 +2365,7 @@ impl Runtime {
         let mut diagnostics = Vec::new();
         let result = (|| {
             self.retire_inactive_stream_pipes(host)?;
+            self.retire_inactive_default_stream_tees(host)?;
             let mut executed = 0usize;
             while !self.promises.jobs.is_empty() {
                 #[cfg(test)]
@@ -2478,6 +2486,7 @@ impl Runtime {
         }
         self.promises.reactions = 0;
         self.retire_stream_pipes();
+        self.retire_default_stream_tees();
         self.retire_pending_stream_iterations();
         self.cancel_mutation_observers();
     }

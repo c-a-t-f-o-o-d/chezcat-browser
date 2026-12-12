@@ -155,7 +155,7 @@ impl Runtime {
             return Err(type_error("WritableStream is already locked."));
         }
         let windows = [
-            self.stream_pipe_child_window(source)?, self.stream_pipe_child_window(destination)?,
+            self.stream_endpoint_child_window(source)?, self.stream_endpoint_child_window(destination)?,
             caller.filter(|&window| host.window_context(window).is_some()),
         ];
         if windows.into_iter().flatten().any(|window| !host.child_window_document_active(window)) {
@@ -223,7 +223,7 @@ impl Runtime {
         Ok(output)
     }
 
-    fn stream_pipe_child_window(&mut self, object: usize) -> Result<Option<u32>, Fault> {
+    pub(super) fn stream_endpoint_child_window(&mut self, object: usize) -> Result<Option<u32>, Fault> {
         let Some(realm) = self.objects[object].realm else { return Ok(None) };
         self.with_intrinsic_realm(Some(realm), |runtime| Ok(runtime.browser_global.map(|(window, _)| window)))
     }
@@ -468,7 +468,7 @@ impl Runtime {
     fn detach_stream_pipe(&mut self, index: usize, abandon: bool) -> Pipe {
         let pipe = self.promises.pipes.remove(index);
         for &promise in &pipe.observers {
-            self.unlink_stream_pipe_observer(promise, pipe.output);
+            self.unlink_stream_native_observer(promise, pipe.output);
         }
         self.value_bytes -= pipe.observers.capacity() * size_of::<usize>();
         self.detach_stream_pipe_writer(pipe.writer);

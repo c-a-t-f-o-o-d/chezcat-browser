@@ -977,6 +977,24 @@ read.then(function(result){
     }
 
     #[test]
+    fn readable_stream_tee_retires_when_the_branch_realm_is_removed() {
+        let source = format!("{CREATE}{}", r#"
+            var received = [], upstream = new ReadableStream();
+            var branches = w.ReadableStream.prototype.tee.call(upstream);
+            if (!upstream.locked || Object.getPrototypeOf(branches[0]) !== w.ReadableStream.prototype)
+                throw 'wrong branch owner';
+            branches[0].getReader().read().then(function(){received.push('read');},function(){received.push('error');});
+        "#);
+        let (mut doc, mut forms, mut page, outcome) = start(&source, &crate::csp::PolicySet::default());
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        let removed = page.console_eval(&mut doc, &mut forms, "document.body.removeChild(f);");
+        assert_eq!(removed.errors, 0, "{}", page.report());
+        let checked = page.console_eval(&mut doc, &mut forms,
+            "if(upstream.locked||received.length)throw 'removed branch realm retained tee authority';");
+        assert_eq!(checked.errors, 0, "{}", page.report());
+    }
+
+    #[test]
     fn fetch_response_relevant_realm_clone_binary_results_and_borrowed_promises_are_real() {
         let source=format!("{CREATE}{}",r#"
 var child=new w.Response('native'),copy=Response.prototype.clone.call(child),count=0;

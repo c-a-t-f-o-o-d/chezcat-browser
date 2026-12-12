@@ -78,6 +78,47 @@ fn readable_stream_tee_waits_for_both_cancellations_in_branch_order() {
 }
 
 #[test]
+fn readable_stream_tee_forwards_source_error_and_settles_single_cancel() {
+    let (mut page, mut doc, mut forms) = page_with_script(r#"
+        var controller, seen = [], failure = {};
+        var source = new ReadableStream({start:function(value) {controller = value;}});
+        var branches = source.tee();
+        branches[0].cancel('only').then(function() {seen.push('cancelled');});
+        var reader = branches[1].getReader();
+        function rejection(reason) {
+            if (reason !== failure) throw 'changed source failure identity';
+            seen.push('rejected');
+        }
+        function fulfillment(){throw 'unexpected tee fulfillment';}
+        reader.read().then(fulfillment, rejection);
+        reader.closed.then(fulfillment, rejection);
+    "#);
+    inspect(&mut page, &mut doc, &mut forms, r#"
+        if (seen.length) throw 'settled before source error';
+        controller.error(failure);
+    "#);
+    inspect(&mut page, &mut doc, &mut forms, r#"
+        if (seen.join() !== 'rejected,rejected,cancelled' || !source.locked)
+            throw seen.join();
+    "#);
+}
+
+#[test]
+fn readable_stream_tee_retires_pending_demand_on_document_close() {
+    let (mut page, mut doc, mut forms) = page_with_script(r#"
+        var retained = new ReadableStream(), seen = [];
+        var branches = retained.tee();
+        var reader = branches[0].getReader();
+        reader.read().then(function(){seen.push('read');},function(){seen.push('error');});
+        branches[1].cancel('pending').then(function(){seen.push('cancel');});
+    "#);
+    page.retire_closed_document(&mut doc, &mut forms);
+    inspect(&mut page, &mut doc, &mut forms, r#"
+        if (retained.locked || seen.length) throw 'retired tee retained work';
+    "#);
+}
+
+#[test]
 fn blob_stream_async_iterator_serializes_source_tasks_and_discards_retired_reads() {
     let (mut page, mut doc, mut forms) = page_with_script(r#"
         var source=new Blob(['B']).stream(), iterator=source.values({preventCancel:true}), result=[];

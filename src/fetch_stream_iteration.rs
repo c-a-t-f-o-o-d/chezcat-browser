@@ -16,6 +16,7 @@ pub(in super::super) enum IterationReaction {
     Return(Value),
     Forward,
     Pipe(PipeStep, Option<usize>),
+    Tee(TeeStep),
 }
 
 impl IterationReaction {
@@ -37,7 +38,7 @@ impl IterationReaction {
             Self::Read { iterator, .. } => add(Edge::Object(*iterator)),
             Self::Return(value) => Edge::value(value, add),
             Self::Pipe(_, Some(promise)) => add(Edge::Object(*promise)),
-            Self::Forward | Self::Pipe(_, None) => {}
+            Self::Forward | Self::Pipe(_, None) | Self::Tee(_) => {}
         }
     }
 }
@@ -219,7 +220,13 @@ impl Runtime {
     // A retired private reader has no author-visible closed Promise. Unlink
     // the exact lock without allocating or running code in a retired realm.
     pub(in super::super) fn detach_retired_iteration_reader(&mut self, reader: usize) {
-        let Some(Handle::Reader { stream: Some(stream), closed, byob, iteration: Some(iterator) }) =
+        if matches!(self.body_handle(reader), Some(Handle::Reader { iteration: Some(_), .. })) {
+            self.detach_private_stream_reader(reader);
+        }
+    }
+
+    pub(super) fn detach_private_stream_reader(&mut self, reader: usize) {
+        let Some(Handle::Reader { stream: Some(stream), closed, byob, iteration }) =
             self.body_handle(reader)
         else { return };
         match self.body_handle(stream) {
@@ -245,8 +252,8 @@ impl Runtime {
         }
         self.objects[reader].fetch_body_stream.as_mut().unwrap().0 =
             Handle::Reader { stream: None, closed, byob, iteration: None };
-        if let Some(Handle::Iterator { reader: Some(locked), prevent_cancel, .. }) =
-            self.body_handle(iterator)
+        if let Some((iterator, Handle::Iterator { reader: Some(locked), prevent_cancel, .. })) =
+            iteration.and_then(|iterator| self.body_handle(iterator).map(|handle| (iterator, handle)))
         {
             if locked == reader {
                 self.objects[iterator].fetch_body_stream.as_mut().unwrap().0 =
@@ -284,7 +291,9 @@ impl Runtime {
         rejection: Option<ClassicErrorVisibility>, host: &mut dyn Host,
     ) -> Result<(), Fault> {
         let result = match action {
-            IterationReaction::Pipe(..) => unreachable!("Native pipe jobs are dispatched separately."),
+            IterationReaction::Pipe(..) | IterationReaction::Tee(_) => {
+                unreachable!("Native stream jobs are dispatched separately.")
+            }
             IterationReaction::Start { iterator, caller, returning } => {
                 return self.start_stream_iteration(iterator, caller, returning.as_ref(), output, host);
             }
