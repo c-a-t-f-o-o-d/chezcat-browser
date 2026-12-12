@@ -690,7 +690,8 @@ impl Bridge<'_> {
 #[path="script_computed_storage_tests.rs"]
 mod storage_tests;
 
-fn tab_size_text(value:crate::css::TabSize)->Result<transform::NumberText,String>{
+fn tab_size_text(value:Option<crate::css::TabSize>)->Result<transform::NumberText,String>{
+    let value=value.ok_or("Computed tab-size source is unavailable within CSS cascade limits.")?;
     let (number,unit)=match value{
         crate::css::TabSize::Spaces(number)=>(number,""),
         crate::css::TabSize::Length(crate::css::Length::Px(number))=>(number,"px"),

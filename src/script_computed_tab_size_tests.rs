@@ -18,11 +18,18 @@ for(var entry of [['numeric','2.5'],['four','4'],['pixel','20px'],['relative','2
 }
 #[test]
 fn computed_tab_size_live_absolute_values_agree_with_actual_tab_positions(){
-    let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
-var target=document.getElementById('target'),right=document.getElementById('right'),saved=getComputedStyle(target);
-for(var entry of [['pixel','20px',20],['relative','20px',20],['viewport','64px',64]]){target.className=entry[0];if(saved.tabSize!==entry[1]||right.getBoundingClientRect().left-target.getBoundingClientRect().left!==entry[2])throw 'native tab geometry '+entry[0];}
-target.className='numeric';var before=right.getBoundingClientRect().left-target.getBoundingClientRect().left;target.className='four';if(saved.tabSize!=='4'||right.getBoundingClientRect().left-target.getBoundingClientRect().left<=before)throw 'space multiplier geometry';
-"#);
+
+    let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var target=document.getElementById('target'),saved=getComputedStyle(target);");
+    let interval=|doc:&Document|{
+        let layout=crate::layout::build_viewport(doc,640,480,1.0,&HashMap::new(),&HashMap::new());
+        let a=layout.runs.iter().find(|r|r.text=="a").expect("native a");let b=layout.runs.iter().find(|r|r.text=="b").expect("native b");b.x-a.x
+    };
+    for(class,value,expected)in[("pixel","20px",20),("relative","20px",20),("viewport","64px",64)]{
+        run(&mut d,&mut f,&mut p,&format!("target.className='{class}';if(saved.tabSize!=='{value}')throw 'native computed interval';"));assert_eq!(interval(&d),expected,"{class}");
+    }
+    run(&mut d,&mut f,&mut p,"target.className='numeric';");let before=interval(&d);
+    run(&mut d,&mut f,&mut p,"target.className='four';if(saved.tabSize!=='4')throw 'native multiplier';");assert!(interval(&d)>before);
+
 }
 #[test]
 fn computed_tab_size_variables_and_font_mutation_remain_live_without_reparsing_locally(){
@@ -54,7 +61,20 @@ fn computed_tab_size_funded_string_and_cascade_refusals_recover(){
 #[test]
 fn computed_tab_size_unresolved_native_viewport_length_refuses_instead_of_guessing(){
     let d=crate::html::parse("<div id=target style='tab-size:10vw'>a\tb</div>");let out=crate::css::compute_with_environment_and_properties(&d,&HashMap::new(),None,None);let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("target")).unwrap();
-    let native=out.computed_properties.read_presentation(n).unwrap().unwrap();assert_eq!(native.tab_size,out.styles[n].tab_size);assert!(tab_size_text(native.tab_size).is_err());
-    assert_eq!(tab_size_text(crate::css::TabSize::Spaces(-0.0)).unwrap().text(),"0");
-    for number in [f32::NAN,f32::INFINITY,-1.0]{assert!(tab_size_text(crate::css::TabSize::Spaces(number)).is_err());}
+    let native=out.computed_properties.read_presentation(n).unwrap().unwrap();assert!(native.tab_size.is_none());assert!(tab_size_text(Some(out.styles[n].tab_size)).is_err());assert!(tab_size_text(native.tab_size).is_err());
+    assert_eq!(tab_size_text(Some(crate::css::TabSize::Spaces(-0.0))).unwrap().text(),"0");
+    for number in [f32::NAN,f32::INFINITY,-1.0]{assert!(tab_size_text(Some(crate::css::TabSize::Spaces(number))).is_err());}
+}
+
+#[test]
+fn computed_tab_size_unavailable_font_and_variable_sources_propagate_and_independent_values_recover(){
+    let many=(0..257).map(|i|format!("--n{i}:x;")).collect::<String>();
+    let mut d=crate::html::parse(&format!("<html><head><style>html{{{many}font:var(--missing,22px Refused)}}#parent{{tab-size:2em}}#inherit{{font:24px Absolute}}#rooted{{font:24px Absolute;tab-size:1rem}}#calcroot{{font:24px Absolute;tab-size:calc(1rem + 3px)}}#number{{tab-size:3}}#pixel{{tab-size:24px}}#relative{{font:24px Absolute;tab-size:2em}}#initial{{tab-size:initial}}#zero{{tab-size:0em}}.recovered{{tab-size:24px}}</style></head><body><div id=parent><div id=inherit></div><div id=rooted></div><div id=calcroot></div><div id=number></div><div id=pixel></div><div id=relative></div><div id=initial></div><div id=zero></div></div></body></html>"));
+    let out=crate::css::compute_with_environment_and_properties(&d,&HashMap::new(),None,None);
+    let node=|id| (0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some(id)).unwrap();
+    for id in ["parent","inherit","rooted","calcroot"]{let n=node(id);let value=out.computed_properties.read_presentation(n).unwrap().unwrap();assert!(value.tab_size.is_none(),"{id}");assert!(tab_size_text(value.tab_size).is_err());}
+    for(id,text)in[("number","3"),("pixel","24px"),("relative","48px"),("initial","8"),("zero","0px")]{let value=out.computed_properties.read_presentation(node(id)).unwrap().unwrap();assert_eq!(tab_size_text(value.tab_size).unwrap().text(),text,"{id}");}
+    d.scripting_enabled=true;let mut f=Forms::new(&d);let mut p=Page::with_limits(crate::javascript::limits::BROWSER);p.set_geometry(crate::script_geometry::Geometry::new(640,480,1.0,&HashMap::new(),HashMap::new(),&crate::fonts::Book::empty()));assert_eq!(p.start(&mut d,&mut f,&[]).errors,0);
+    run(&mut d,&mut f,&mut p,"var target=document.getElementById('inherit'),saved=getComputedStyle(target);");assert_eq!(p.console_eval(&mut d,&mut f,"saved.tabSize;").errors,1);
+    run(&mut d,&mut f,&mut p,"target.className='recovered';if(saved.tabSize!=='24px'||getComputedStyle(document.getElementById('number')).tabSize!=='3'||getComputedStyle(document.getElementById('relative')).tabSize!=='48px')throw 'independent source recovery';");
 }

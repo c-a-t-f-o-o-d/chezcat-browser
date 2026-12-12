@@ -296,6 +296,6 @@ fn computed_tab_size_snapshot_preserves_native_computation_before_inheritance(){
     for(parent,child,expected)in[("font-size:20px;tab-size:2em","font-size:10px",TabSize::Length(Length::Px(40.0))),("font-size:20px;tab-size:2","font-size:10px",TabSize::Spaces(2.0)),("font-size:20px","font-size:10px;tab-size:2em",TabSize::Length(Length::Px(20.0))),("tab-size:4","tab-size:initial",TabSize::Spaces(8.0))]{
         let d=crate::html::parse(&format!("<div style='{parent}'><span id=target style='{child}'>a\tb</span></div>"));
         let out=compute_with_environment_and_properties(&d,&HashMap::new(),None,None);let n=node(&d,"target");
-        let value=out.computed_properties.read_presentation(n).unwrap().unwrap();assert_eq!(value.tab_size,expected);assert_eq!(value.tab_size,out.styles[n].tab_size);
+        let value=out.computed_properties.read_presentation(n).unwrap().unwrap();assert_eq!(value.tab_size,Some(expected));assert_eq!(value.tab_size,Some(out.styles[n].tab_size));
     }
 }
