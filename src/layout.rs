@@ -2242,7 +2242,7 @@ impl<'a> Engine<'a> {
             // Intrinsic measurement precedes the temporary used-display
             // override for positioned/flex items. Grid items likewise own a
             // block container even when their authored display is inline.
-            let blockified = item || owner.position.out_of_flow();
+            let blockified = item || matches!(owner.position, Position::Absolute | Position::Fixed);
             if matches!(self.doc.nodes[index].kind, NodeKind::Element { .. })
                 && owner.display != Display::None
                 && (owner.display != Display::Inline || blockified) {
