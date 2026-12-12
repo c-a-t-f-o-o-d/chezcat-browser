@@ -3256,6 +3256,9 @@ impl<'a> Engine<'a> {
                 // existing minimum-content producer and whole-node ceiling.
                 let ascii = text.is_ascii();
                 let mut ascii_word = !text.is_empty();
+                let pre_wrap_ascii = ascii && style.white_space == WhiteSpace::PreWrap;
+                let (mut ascii_head, mut ascii_fragment_width) = (0i32, 0i32);
+                let (mut ascii_head_open, mut ascii_fragment) = (true, true);
                 let mut pen = crate::text::Pen::default();
                 let (mut segment_width, mut segment_chars) = (0i32, 0usize);
                 let (mut line, mut word, mut longest, mut preferred) =
@@ -3266,6 +3269,14 @@ impl<'a> Engine<'a> {
                 let mut middle = 0;
                 for (i, character) in text.chars().enumerate() {
                     ascii_word &= character.is_ascii_alphanumeric();
+                    if pre_wrap_ascii && matches!(character, ' ' | '\t' | '\u{000c}' | '\r' | '\n') {
+                        if ascii_head_open {
+                            ascii_head = if ascii_fragment { ascii_fragment_width } else { 0 };
+                            ascii_head_open = false;
+                        }
+                        ascii_fragment_width = 0;
+                        ascii_fragment = true;
+                    }
                     let metric_width = if ascii && i < crate::text::MAX_SHAPED_CHARACTERS
                         && !matches!(character, '\r' | '\n' | '\t') {
                         font.as_ref().map(|font| {
@@ -3311,11 +3322,18 @@ impl<'a> Engine<'a> {
                         let width = shaped
                             .as_ref()
                             .map_or(advance, |shape| shape.x(i + 1) - shape.x(i));
-                        line = line.saturating_add(metric_width.unwrap_or(width));
+                        let placed_width = metric_width.unwrap_or(width);
+                        line = line.saturating_add(placed_width);
                         word = word.saturating_add(width);
+                        if pre_wrap_ascii {
+                            ascii_fragment &= character.is_ascii_alphanumeric();
+                            ascii_fragment_width = ascii_fragment_width.saturating_add(placed_width);
+                        }
                     }
                 }
                 preferred = preferred.max(line).min(MAX_WIDTH);
+                if pre_wrap_ascii && ascii_head_open && ascii_fragment { ascii_head = ascii_fragment_width; }
+                let ascii_tail = if pre_wrap_ascii && ascii_fragment { ascii_fragment_width } else { 0 };
                 // Preserved whitespace is already part of each fragment width;
                 // it never becomes a collapsed pending gap. Only first/last
                 // lines join adjacent inline contributions.
@@ -3331,8 +3349,8 @@ impl<'a> Engine<'a> {
                     last_content: line_content,
                     middle: middle.clamp(0, MAX_WIDTH),
                     ascii_word,
-                    ascii_head: if ascii_word { line.clamp(0, MAX_WIDTH) } else { 0 },
-                    ascii_tail: if ascii_word { line.clamp(0, MAX_WIDTH) } else { 0 },
+                    ascii_head: if ascii_word { line.clamp(0, MAX_WIDTH) } else { ascii_head.clamp(0, MAX_WIDTH) },
+                    ascii_tail: if ascii_word { line.clamp(0, MAX_WIDTH) } else { ascii_tail.clamp(0, MAX_WIDTH) },
                 });
                 Intrinsic {
                     preferred,

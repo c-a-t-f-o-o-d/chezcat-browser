@@ -65,3 +65,36 @@ fn mixed_word_intrinsic_native_font_link_and_flex_minimum_match_word_fragments()
  let d=crate::html::parse("<style>html,body{margin:0;padding:0}body{font:16px Geometry}#row{display:flex;width:1px}</style><body><div id=row><div id=box>A Ao<a href='mixed-word-destination' style='font-size:24px'>Ao</a></div></div></body>");
  let p=build_viewport_with_fonts(&d,400,480,1.0,&HashMap::new(),&HashMap::new(),None,&fonts);let a=p.runs.iter().find(|r|r.text=="Ao"&&r.link.is_none()).unwrap();let b=p.runs.iter().find(|r|r.link.is_some()).unwrap();assert_eq!(width(&d,&p),a.width()+b.width());assert_eq!(a.y+a.ascent(),b.y+b.ascent());assert_eq!(b.x,a.x+a.width());assert_eq!(p.link_at(b.x+1,b.y+1),Some("mixed-word-destination"));
 }
+
+#[test]
+fn pre_wrap_word_intrinsic_mixed_prefix_suffix_and_nested_transparent_wrappers(){
+ for text in ["a bc<span>de</span>","ab<span>cd e</span>","<span>a bc</span><span>de</span>","a <span>b<span>cd</span></span>e", "a bc<span></span><!--empty-->de"] {
+ let (d,p)=page(text,"display:flex;width:1px","","pre-wrap");assert_eq!(width(&d,&p),48,"{text}");
+ }
+}
+#[test]
+fn pre_wrap_word_intrinsic_space_tab_forced_and_atomic_boundaries_reset_tail(){
+ for text in ["a bc <span>de</span>","a bc<span> de</span>","a bc\n<span>de</span>","a bc<br>de","a bc<span style='display:inline-block'>de</span>"] {
+ let (d,p)=page(text,"display:flex;width:1px","","pre-wrap");assert_eq!(width(&d,&p),24,"{text}");
+ }
+ // Zero tab interval isolates the word boundary from tab geometry.
+ let (d,p)=page("a bc\t<span>de</span>","display:flex;width:1px","tab-size:0","pre-wrap");assert_eq!(width(&d,&p),24);
+}
+#[test]
+fn pre_wrap_word_intrinsic_grid_minimum_and_explicit_overrides(){
+ for (rule,expected) in [("",48),("min-width:0",16),("max-width:32px",32)] {
+ let (d,p)=page("a bc<span>de</span>","display:grid;grid-template-columns:1fr;width:16px",rule,"pre-wrap");assert_eq!(width(&d,&p),expected,"{rule}");
+ }
+}
+#[test]
+fn pre_wrap_word_intrinsic_other_preserved_modes_keep_prior_minima(){
+ for (mode,expected) in [("pre",72),("nowrap",72),("break-spaces",24)] {
+ let (d,p)=page("a bc<span>de</span>","display:flex;width:1px","",mode);assert_eq!(width(&d,&p),expected,"{mode}");
+ }
+}
+#[test]
+fn pre_wrap_word_intrinsic_native_metrics_and_link_keep_mixed_font_baselines(){
+ let mut fonts=Book::empty();fonts.add("Geometry".into(),400,false,std::sync::Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();let f=FontSpec::new(&fonts,&["Geometry".into()],400,false,16.0).unwrap();
+ let d=crate::html::parse("<style>html,body{margin:0;padding:0}body{font:16px Geometry;white-space:pre-wrap}#row{display:flex;width:1px}</style><body><div id=row><div id=box>A Ao<a href='pre-wrap-word-destination' style='font-size:24px'>Ao</a></div></div></body>");
+ let p=build_viewport_with_fonts(&d,400,480,1.0,&HashMap::new(),&HashMap::new(),None,&fonts);let b=p.runs.iter().find(|r|r.link.is_some()).unwrap();let a=p.runs.iter().rev().find(|r|r.link.is_none()).unwrap();assert_eq!(width(&d,&p),f.measure("A Ao")-f.measure("A ")+b.width());assert_eq!(a.y+a.ascent(),b.y+b.ascent());assert_eq!(b.x,a.x+a.width());assert_eq!(p.link_at(b.x+1,b.y+1),Some("pre-wrap-word-destination"));
+}
