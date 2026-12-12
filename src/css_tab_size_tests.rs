@@ -158,7 +158,8 @@ fn tab_size_physical_literals_compute_before_inheritance_and_keep_native_admissi
    assert!(inline_declaration_names(&declaration,&["tab-size"],None).unwrap().iter().any(|n|n=="tab-size"));
   }
  }
- let(p,c)=styles("tab-size:20000in","");assert_eq!(p.tab_size,TabSize::Length(Length::Px(10000.0*96.0)));assert_eq!(c.tab_size,p.tab_size);
+ let(p,c)=styles("tab-size:20000in","");assert_eq!(p.tab_size,TabSize::Length(Length::Px(100000.0)));assert_eq!(c.tab_size,p.tab_size);
+ let(control,_)=styles("tab-size:20000pc","");assert_eq!(p.tab_size,control.tab_size);
 }
 #[test]
 fn tab_size_physical_literal_invalidity_and_variables_keep_existing_cascade_rules() {
