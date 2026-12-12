@@ -21,7 +21,8 @@ fn whitespace(value: &str) -> Option<WhiteSpace> {
         "nowrap" => Some(WhiteSpace::NoWrap),
         "pre" => Some(WhiteSpace::Pre),
         "pre-line" => Some(WhiteSpace::PreLine),
-        "pre-wrap" | "break-spaces" => Some(WhiteSpace::PreWrap),
+        "pre-wrap" => Some(WhiteSpace::PreWrap),
+        "break-spaces" => Some(WhiteSpace::BreakSpaces),
         _ => None,
     }
 }
