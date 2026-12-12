@@ -119,3 +119,38 @@ fn pre_line_intrinsic_keeps_collapsed_spaces_from_normal_and_nowrap_children() {
         assert_eq!(rect.width,right-rect.x,"{body}");
     }
 }
+
+#[test]
+fn pre_line_intrinsic_keeps_atomic_and_decoration_space_consumption_distinct() {
+    for body in [
+        "a <span><i style='display:inline-block;width:8px;height:8px'></i></span>b",
+        "a <span><i style='display:inline-block;width:0;height:8px'></i></span>b",
+        "a <span style='padding-left:8px'></span>b",
+        "a<span style='padding-left:8px'> </span>b",
+    ] {
+        let (doc, actual)=page(&format!("<span id=box style='display:inline-block'>{body}</span>"),"pre-line",400);
+        let node=(0..doc.nodes.len()).find(|&n|doc.attr(n,"id")==Some("box")).unwrap();
+        let rect=actual.border_rects[node].unwrap();
+        let a=run(&actual,"a");let b=run(&actual,"b");
+        assert_eq!(a.y,b.y,"{body}");
+        assert_eq!(rect.width,b.x+b.width()-rect.x,"{body}");
+    }
+}
+
+#[test]
+fn pre_line_intrinsic_trims_leading_space_after_empty_decoration() {
+    let (doc, actual)=page("<span id=box style='display:inline-block'><span style='padding-left:8px'></span> a</span>","pre-line",400);
+    let node=(0..doc.nodes.len()).find(|&n|doc.attr(n,"id")==Some("box")).unwrap();
+    let rect=actual.border_rects[node].unwrap();
+    assert_eq!(rect.width,8+run(&actual,"a").width());
+}
+
+#[test]
+fn pre_line_intrinsic_puts_inline_edges_only_on_first_and_last_lines() {
+    for (body, first, last, middle) in [("aaaa\nb","aaaa","b",None),("a\nbbbbbb\nc","a","c",Some("bbbbbb"))] {
+        let (doc, actual)=page(&format!("<span id=box style='display:inline-block'><span style='padding-left:8px;padding-right:24px'>{body}</span></span>"),"pre-line",400);
+        let node=(0..doc.nodes.len()).find(|&n|doc.attr(n,"id")==Some("box")).unwrap();
+        let expected=(8+run(&actual,first).width()).max(24+run(&actual,last).width()).max(middle.map_or(0,|text|run(&actual,text).width()));
+        assert_eq!(actual.border_rects[node].unwrap().width,expected,"{body}");
+    }
+}

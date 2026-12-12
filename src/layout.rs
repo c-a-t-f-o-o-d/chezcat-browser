@@ -123,6 +123,9 @@ struct IntrinsicInline {
     leading_space: bool,
     trailing_space: bool,
     joining_space: i32,
+    first_content: bool,
+    last_content: bool,
+    middle: i32,
 }
 
 #[derive(Clone, Copy)]
@@ -3111,11 +3114,14 @@ impl<'a> Engine<'a> {
             }
             if first_line {
                 inline.first = line_width.min(MAX_WIDTH);
+                inline.first_content = seen_word;
                 inline.leading_space = line.starts_with([' ', '\t', '\u{000c}', '\r', '\n']);
                 first_line = false;
             }
             let forced = style.white_space == WhiteSpace::PreLine && line.ends_with(['\r', '\n']);
+            if inline.breaks && forced { inline.middle = inline.middle.max(line_width.min(MAX_WIDTH)); }
             inline.breaks |= forced;
+            inline.last_content = !forced && seen_word;
             inline.last = if forced { 0 } else { line_width.min(MAX_WIDTH) };
             inline.trailing_space = !forced && line.ends_with([' ', '\t', '\u{000c}', '\r', '\n']);
             preferred = preferred.max(line_width);
@@ -3290,6 +3296,9 @@ impl<'a> Engine<'a> {
                     let (mut line, mut preferred, mut minimum, mut count) =
                         (0i32, 0i32, 0i32, 0usize);
                     let mut first_line = None;
+                    let mut first_line_content = false;
+                    let mut line_content = false;
+                    let mut middle = 0;
                     let mut pending_space = false;
                     let mut leading_space = false;
                     let mut joining_space = 0;
@@ -3312,10 +3321,12 @@ impl<'a> Engine<'a> {
                         }
                         if matches!(&self.doc.nodes[child].kind, NodeKind::Element { tag, .. } if tag == "br")
                         {
-                            first_line.get_or_insert(line);
+                            if first_line.is_none() { first_line = Some(line); first_line_content = line_content; }
+                            else { middle = middle.max(line); }
                             preferred = preferred.max(line);
                             line = 0;
                             pending_space = false;
+                            line_content = false;
                             started = true;
                             continue;
                         }
@@ -3365,30 +3376,46 @@ impl<'a> Engine<'a> {
                             if let Some(fragment) = self.intrinsic_inline.get(&child).copied() {
                                 collapsed_context = true;
                                 if !started { leading_space |= fragment.leading_space; }
-                                let joins = if fragment.breaks { fragment.first } else { outer };
-                                if !started && joins > 0 { joining_space = fragment.joining_space; }
-                                let gap = if line > 0 && joins > 0 && (pending_space || fragment.leading_space) {
+                                if !started && fragment.first_content { joining_space = fragment.joining_space; }
+                                let gap = if line_content && fragment.first_content && (pending_space || fragment.leading_space) {
                                     fragment.joining_space
                                 } else { 0 };
                                 if fragment.breaks {
                                     let joined = line.saturating_add(gap).saturating_add(fragment.first).saturating_add(margin[3]);
-                                    first_line.get_or_insert(joined);
+                                    if first_line.is_none() {
+                                        first_line = Some(joined);
+                                        first_line_content = line_content || fragment.first_content;
+                                    } else { middle = middle.max(joined); }
+                                    middle = middle.max(fragment.middle);
                                     preferred = preferred.max(joined).max(outer);
                                     line = fragment.last.saturating_add(margin[1]);
+                                    line_content = fragment.last_content;
                                     pending_space = fragment.trailing_space;
                                     started = true;
                                 } else {
                                     line = line.saturating_add(gap).saturating_add(outer);
-                                    pending_space = if outer > 0 { fragment.trailing_space }
+                                    pending_space = if fragment.last_content { fragment.trailing_space }
                                         else { pending_space || fragment.leading_space || fragment.trailing_space };
-                                    started |= outer > 0;
+                                    line_content |= fragment.last_content;
+                                    started |= fragment.first_content;
                                 }
                             } else {
-                                if pending_space && line > 0 && outer > 0 {
+                                // Zero-width atomic boxes still consume a pending space.
+                                // Empty inline decoration changes the pen, not that state.
+                                let content = match &self.doc.nodes[child].kind {
+                                    NodeKind::Text(text) | NodeKind::Cdata(text) => !text.is_empty(),
+                                    NodeKind::Element { .. } => child_style.display != Display::Inline
+                                        || self.replaced_image(child) || self.canvas(child) || self.video(child)
+                                        || self.inline_svg(child) || forms::kind(self.doc, child).is_some(),
+                                    _ => false,
+                                };
+                                if !started && content { joining_space = self.space_width(child_style); }
+                                if pending_space && line_content && content {
                                     line = line.saturating_add(self.space_width(child_style));
                                 }
                                 line = line.saturating_add(outer);
-                                if outer > 0 { pending_space = false; started = true; }
+                                line_content |= content;
+                                if content { pending_space = false; started = true; }
                             }
                             minimum = minimum.max(child_min);
                         }
@@ -3401,6 +3428,9 @@ impl<'a> Engine<'a> {
                             leading_space,
                             trailing_space: pending_space,
                             joining_space,
+                            first_content: if first_line.is_some() { first_line_content } else { line_content },
+                            last_content: line_content,
+                            middle: middle.clamp(0, MAX_WIDTH),
                         });
                     }
                     if row {
@@ -3484,6 +3514,12 @@ impl<'a> Engine<'a> {
             if let Some(inline) = &mut inline_info {
                 inline.first = inline.first.saturating_add(padding[3] + border[3]).min(MAX_WIDTH);
                 inline.last = inline.last.saturating_add(padding[1] + border[1]).min(MAX_WIDTH);
+                if inline.breaks {
+                    // Inline edges occur only at the beginning/end of the box;
+                    // intervening complete lines do not inherit both edges.
+                    value.preferred = inline.first.max(inline.last).max(inline.middle);
+                    value.minimum = value.minimum.min(value.preferred);
+                }
             }
         }
         if !self.grid_budget.measuring || self.grid_budget.measurement_complete {
