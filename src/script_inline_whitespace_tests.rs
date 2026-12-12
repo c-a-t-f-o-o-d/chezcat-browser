@@ -93,14 +93,16 @@ fn inline_whitespace_components_variable_nbsp_survives_specified_storage_and_def
     let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
 var target=document.getElementById('target'),style=target.style,saved=getComputedStyle(target);
 for(var edge of ['\u00a0','\u2003'])for(var leading of [false,true]){
-var collapse=leading?edge+'var(--Tone)':'var(--Tone)'+edge;
-var wrap=leading?edge+'var(--Wrap)':'var(--Wrap)'+edge;
+var collapse=leading?edge+' var(--Tone)':'var(--Tone)'+edge;
+var wrap=leading?edge+' var(--Wrap)':'var(--Wrap)'+edge;
 style.whiteSpaceCollapse=collapse;style.textWrapMode=wrap;
 if(style.whiteSpaceCollapse!==collapse||style.textWrapMode!==wrap||target.getAttribute('style').indexOf(collapse)<0)throw 'attribute variable token loss';
 if(saved.whiteSpaceCollapse!=='preserve'||saved.textWrapMode!=='nowrap')throw 'attribute invalid computed default';
 style.setProperty('white-space-collapse',collapse,'important');style.setProperty('text-wrap-mode',wrap,'important');
 if(style.getPropertyValue('white-space-collapse')!==collapse||style.getPropertyValue('text-wrap-mode')!==wrap||saved.whiteSpaceCollapse!=='preserve'||saved.textWrapMode!=='nowrap')throw 'method variable token loss/default';
 }
+var before=target.getAttribute('style');
+for(var prefix of ['\u00a0','\u2003']){style.whiteSpaceCollapse=prefix+'var(--Tone)';style.textWrapMode=prefix+'var(--Wrap)';if(target.getAttribute('style')!==before)throw 'different function assignment must be rejected';}
 style.whiteSpaceCollapse='var(--Tone)';style.textWrapMode='var(--Wrap)';
 if(saved.whiteSpaceCollapse!=='preserve-breaks'||saved.textWrapMode!=='wrap')throw 'uncontaminated variable control';
 "#);
