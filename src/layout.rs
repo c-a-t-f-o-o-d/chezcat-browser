@@ -65,6 +65,10 @@ mod offset_parent_tests;
 mod intrinsic_text_tests;
 
 #[cfg(test)]
+#[path = "layout_pre_line_tests.rs"]
+mod pre_line_tests;
+
+#[cfg(test)]
 #[path = "layout_implicit_grid_tests.rs"]
 mod implicit_grid_tests;
 
@@ -3070,22 +3074,26 @@ impl<'a> Engine<'a> {
         };
         let advance = self.space_width(style);
         let font = self.font_spec(style);
-        let (mut preferred, mut minimum, mut seen_word) = (0i32, 0i32, false);
+        let (mut preferred, mut minimum) = (0i32, 0i32);
         // text()/word() shape each collapsed word independently and round its
         // advance before adding a separately rounded space. Differences of
         // rounded positions in a whole-string shape can be one pixel shorter,
         // making a shrink-to-fit box wrap its own max-content estimate.
-        for word in text.split_ascii_whitespace() {
+        for line in text.split_inclusive(|c| style.white_space == WhiteSpace::PreLine && matches!(c, '\r' | '\n')) {
+          let (mut line_width, mut seen_word) = (0i32, false);
+          for word in line.split_ascii_whitespace() {
             let width = font.as_ref().map_or_else(
                 || (word.chars().count().min(MAX_HEIGHT as usize) as i32).saturating_mul(advance),
                 |font| font.measure(word),
             );
             if seen_word {
-                preferred = preferred.saturating_add(advance);
+                line_width = line_width.saturating_add(advance);
             }
-            preferred = preferred.saturating_add(width);
+            line_width = line_width.saturating_add(width);
             minimum = minimum.max(width);
             seen_word = true;
+          }
+          preferred = preferred.max(line_width);
         }
         let preferred = preferred.min(MAX_WIDTH);
         Intrinsic {
@@ -3120,7 +3128,7 @@ impl<'a> Engine<'a> {
         }
         let mut value = match &self.doc.nodes[node].kind {
             NodeKind::Comment(_) | NodeKind::ProcessingInstruction { .. } | NodeKind::DocumentFragment | NodeKind::DocumentType(_) => Intrinsic::default(),
-            NodeKind::Text(text) | NodeKind::Cdata(text) if matches!(style.white_space, WhiteSpace::Normal | WhiteSpace::NoWrap) => {
+            NodeKind::Text(text) | NodeKind::Cdata(text) if matches!(style.white_space, WhiteSpace::Normal | WhiteSpace::NoWrap | WhiteSpace::PreLine) => {
                 self.collapsed_text_intrinsic(text, &style)
             }
             NodeKind::Text(text) | NodeKind::Cdata(text) => {
@@ -4420,7 +4428,21 @@ impl<'a> Engine<'a> {
             return;
         }
         let mut word = String::new();
-        for character in text.chars() {
+        let mut characters = text.chars().peekable();
+        while let Some(character) = characters.next() {
+            if style.white_space == WhiteSpace::PreLine && matches!(character, '\r' | '\n') {
+                if character == '\r' && characters.peek() == Some(&'\n') {
+                    characters.next();
+                }
+                if !word.is_empty() {
+                    self.word(&word, style, link);
+                    word.clear();
+                }
+                self.finish_line(true, self.line_height(style));
+                self.separate("\n");
+                if self.finished() { return; }
+                continue;
+            }
             if matches!(character, ' ' | '\t' | '\r' | '\n' | '\u{000c}') {
                 if !word.is_empty() {
                     self.word(&word, style, link);

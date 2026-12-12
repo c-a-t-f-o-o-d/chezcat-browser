@@ -136,3 +136,11 @@ Historical measurements keep their original source, inputs and limits. A prior
 pass does not qualify a changed implementation, and a source-level feature does
 not establish a live-service result. Public release claims must identify the
 actual verified source and delivered assets.
+
+## Collapsed text with preserved line breaks
+
+`white-space: pre-line` inherits through inline content. Spaces and tabs collapse,
+segment breaks force lines, and ordinary words retain normal wrapping. CRLF in
+DOM text produces one break without rewriting the stored text. Intrinsic text
+widths use the longest collapsed line. This horizontal text behavior does not
+establish complete CSS Text support or vertical-writing conformance.

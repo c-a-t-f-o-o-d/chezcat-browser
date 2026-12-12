@@ -1,0 +1,75 @@
+//! Original local whitespace fixtures; no external browser or font is needed.
+use super::*;
+
+fn page(body: &str, mode: &str, width: i32) -> (Document, Layout) {
+    let doc = crate::html::parse(&format!(
+        "<style>html,body{{margin:0;padding:0}}body{{font-size:16px;line-height:20px;white-space:{mode}}}</style><body>{body}</body>"
+    ));
+    let layout = build_viewport(&doc, width, 480, 1.0, &HashMap::new(), &HashMap::new());
+    (doc, layout)
+}
+
+fn run<'a>(page: &'a Layout, text: &str) -> &'a TextRun {
+    page.runs.iter().find(|run| run.text == text).unwrap_or_else(|| panic!("missing {text:?}"))
+}
+
+#[test]
+fn pre_line_collapses_horizontal_space_and_preserves_breaks() {
+    let (_, actual) = page("  alpha \t beta  \n \t gamma \t delta  ", "pre-line", 400);
+    let (_, expected) = page("alpha beta<br>gamma delta", "normal", 400);
+    for text in ["alpha", "beta", "gamma", "delta"] {
+        let a = run(&actual, text); let e = run(&expected, text);
+        assert_eq!((a.x, a.y, a.width()), (e.x, e.y, e.width()), "{text}");
+    }
+    assert_eq!(actual.runs.len(), 4);
+}
+
+#[test]
+fn pre_line_keeps_blank_lines_and_ordinary_word_wrap() {
+    let (_, actual) = page("alpha\n\n beta gamma delta", "pre-line", 90);
+    let (_, expected) = page("alpha<br><br>beta gamma delta", "normal", 90);
+    for text in ["alpha", "beta", "gamma", "delta"] {
+        let a = run(&actual, text); let e = run(&expected, text);
+        assert_eq!((a.x, a.y), (e.x, e.y), "{text}");
+    }
+    assert!(run(&actual, "beta").y > run(&actual, "alpha").y);
+    assert!(run(&actual, "delta").y > run(&actual, "beta").y);
+}
+
+#[test]
+fn pre_line_inherits_through_inline_boxes_and_keeps_dom_text() {
+    let source = "a <span> \n b </span><em> c</em>";
+    let (doc, actual) = page(source, "pre-line", 400);
+    let (_, expected) = page("a<br><span>b </span><em>c</em>", "normal", 400);
+    for text in ["a", "b", "c"] {
+        let a = run(&actual, text); let e = run(&expected, text);
+        assert_eq!((a.x, a.y), (e.x, e.y), "{text}");
+    }
+    assert!(doc.nodes.iter().any(|n| matches!(&n.kind, NodeKind::Text(s) if s == " \n b ")));
+}
+
+#[test]
+fn pre_line_crlf_is_one_break_without_rewriting_the_dom() {
+    let (mut doc, _) = page("alpha", "pre-line", 400);
+    let node = doc.nodes.iter().position(|n| matches!(&n.kind, NodeKind::Text(s) if s == "alpha")).unwrap();
+    doc.nodes[node].kind = NodeKind::Text("alpha\r\n beta\r gamma\n delta".into());
+    let actual = build_viewport(&doc, 400, 480, 1.0, &HashMap::new(), &HashMap::new());
+    let (_, expected) = page("alpha<br>beta<br>gamma<br>delta", "normal", 400);
+    for text in ["alpha", "beta", "gamma", "delta"] {
+        let a = run(&actual, text); let e = run(&expected, text);
+        assert_eq!((a.x, a.y), (e.x, e.y));
+    }
+    assert!(matches!(&doc.nodes[node].kind, NodeKind::Text(s) if s == "alpha\r\n beta\r gamma\n delta"));
+}
+
+#[test]
+fn pre_line_intrinsic_width_uses_the_longest_collapsed_line() {
+    let (doc, actual) = page("<span id=box style='display:inline-block'>a  b\nccc</span>", "pre-line", 400);
+    let (refdoc, expected) = page("<span id=box style='display:inline-block'>a b</span>", "normal", 400);
+    let box_of = |d: &Document, l: &Layout| {
+        let node = (0..d.nodes.len()).find(|&n| d.attr(n,"id") == Some("box")).unwrap();
+        l.border_rects[node].unwrap().width
+    };
+    assert_eq!(box_of(&doc, &actual), box_of(&refdoc, &expected));
+    assert!(run(&actual,"ccc").y > run(&actual,"a").y);
+}

@@ -86,7 +86,8 @@ fn text_alignment_literals_and_variables_keep_the_represented_aliases() {
 #[test]
 fn text_whitespace_literals_and_variables_keep_the_represented_modes() {
     for (source, space) in [("normal", WhiteSpace::Normal), ("NOWRAP", WhiteSpace::NoWrap),
-        ("pre", WhiteSpace::Pre), ("Pre-Wrap", WhiteSpace::PreWrap), ("break-spaces", WhiteSpace::PreWrap)] {
+        ("pre", WhiteSpace::Pre), ("Pre-Wrap", WhiteSpace::PreWrap), ("break-spaces", WhiteSpace::PreWrap),
+        ("PrE-LiNe", WhiteSpace::PreLine)] {
         for variable in [false, true] {
             let source = if variable { format!("--space:{source};white-space:var(--space)") }
                 else { format!("white-space:{source}") };
@@ -173,7 +174,7 @@ fn text_fragment_context_is_excluded_but_real_null_namespace_parents_inherit() {
 fn text_unsupported_literal_values_preserve_the_previous_declaration() {
     for (property, unsupported) in [
         ("text-align", vec!["justify", "justify-all", "match-parent", "center right", "12", "'center'", "'var(--x)'"]),
-        ("white-space", vec!["pre-line", "preserve nowrap", "normal pre", "12", "'pre'", "'var(--x)'"]),
+        ("white-space", vec!["pre-lines", "preserve nowrap", "normal pre", "12", "'pre'", "'var(--x)'"]),
     ] {
         for source in unsupported { target(&format!("{property}:{source}!important"), CHILD_VALUE); }
     }
@@ -554,7 +555,7 @@ fn text_native_inline_names_admit_supported_literals_variables_and_wide_keywords
         }
     }
     for source in ["left", "start", "center", "right", "end"] { names(&format!("text-align:{source}"), &["text-align"]); }
-    for source in ["normal", "nowrap", "pre", "pre-wrap", "break-spaces"] { names(&format!("white-space:{source}"), &["white-space"]); }
+    for source in ["normal", "nowrap", "pre", "pre-wrap", "break-spaces", "pre-line"] { names(&format!("white-space:{source}"), &["white-space"]); }
 }
 
 #[test]
@@ -607,4 +608,16 @@ fn text_native_inline_work_and_copy_refusals_allow_fresh_recovery() {
         ("white-space".into(), "var(--space,pre-wrap)".into(), false),
     ]);
     assert!(work < usize::MAX && copies < usize::MAX);
+}
+
+#[test]
+fn text_pre_line_inheritance_keywords_and_invalid_variable_use_parent_mode() {
+    for source in ["inherit", "unset", "var(--absent)"] {
+        let doc = document(&format!("#parent{{white-space:pre-line}}#target{{white-space:{source}}}"),
+            "<div id=parent><span id=target><em id=leaf>alpha</em></span></div>");
+        let styles = compute(&doc, &HashMap::new());
+        for name in ["parent", "target", "leaf"] {
+            assert_eq!(at(&doc, &styles, name).white_space, WhiteSpace::PreLine, "{source}/{name}");
+        }
+    }
 }
