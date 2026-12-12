@@ -20,8 +20,9 @@ for(var wrong of ['WhiteSpaceCollapse','whitespacecollapse','TextWrapMode','text
 if(saved.whiteSpaceCollapse!=='preserve-breaks'||saved.textWrapMode!=='wrap')throw 'initial native state';
 var modes=[['normal','collapse','wrap'],['nowrap','collapse','nowrap'],['pre','preserve','nowrap'],['pre-wrap','preserve','wrap'],['pre-line','preserve-breaks','wrap'],['preserve-breaks nowrap','preserve-breaks','nowrap'],['break-spaces','break-spaces','wrap'],['break-spaces nowrap','break-spaces','nowrap']];
 for(var entry of modes){target.setAttribute('style','white-space:'+entry[0]);if(saved.whiteSpaceCollapse!==entry[1]||saved.textWrapMode!==entry[2]||saved.getPropertyValue('WHITE-SPACE-COLLAPSE')!==entry[1]||saved.getPropertyValue('TeXt-WrAp-MoDe')!==entry[2])throw 'live native mode '+entry[0];}
-var refused=false;try{saved.getPropertyValue('unsupported-property');}catch(error){refused=true;}if(!refused)throw 'unsupported property guard';
 "#);
+    assert_eq!(p.console_eval(&mut d,&mut f,"saved.getPropertyValue('unsupported-property');").errors,1,"unsupported computed-name native guard");
+    run(&mut d,&mut f,&mut p,"if(saved.whiteSpaceCollapse!=='break-spaces'||saved.textWrapMode!=='nowrap')throw 'guard recovery';");
 }
 #[test]
 fn computed_whitespace_variable_defaulting_and_class_mutation_share_one_cascade() {
