@@ -4,6 +4,10 @@ use super::*;
 use function_reachability::Edge;
 use std::mem::size_of;
 
+#[path = "transform_stream.rs"]
+mod transform_stream;
+pub(super) use transform_stream::{Op as TransformOp, Stage as TransformStage};
+
 const STREAM: &str = "WritableStream";
 const WRITER: &str = "WritableStreamDefaultWriter";
 const CONTROLLER: &str = "WritableStreamDefaultController";
@@ -26,10 +30,14 @@ pub(super) enum Op {
     ReleaseLock,
     Signal,
     Error,
+    Transform(TransformOp),
 }
 
 impl Op {
     pub(super) fn arity(self) -> usize {
+        if let Self::Transform(op) = self {
+            return op.arity();
+        }
         usize::from(matches!(
             self, Self::Writer | Self::AbortStream | Self::Write | Self::AbortWriter | Self::Error
         ))
@@ -41,11 +49,13 @@ pub(super) struct Roots {
     stream: Option<usize>,
     writer: Option<usize>,
     controller: Option<usize>,
+    transform: Option<usize>,
+    transform_controller: Option<usize>,
 }
 
 impl Roots {
     pub(super) fn reachability_edges(&self, add: &mut impl FnMut(Edge)) {
-        for id in [self.stream, self.writer, self.controller].into_iter().flatten() {
+        for id in [self.stream, self.writer, self.controller, self.transform, self.transform_controller].into_iter().flatten() {
             add(Edge::Object(id));
         }
     }
@@ -73,6 +83,7 @@ struct Algorithms {
     close: Option<usize>,
     abort: Option<usize>,
     size: Option<usize>,
+    transform: Option<usize>,
 }
 
 #[derive(Clone)]
@@ -95,6 +106,7 @@ struct Abort {
 
 struct Sink {
     controller: usize,
+    transform: Option<usize>,
     writer: Option<usize>,
     algorithms: Option<Algorithms>,
     state: State,
@@ -121,6 +133,9 @@ impl Sink {
 
     fn reachability_edges(&self, add: &mut impl FnMut(Edge)) {
         add(Edge::Object(self.controller));
+        if let Some(transform) = self.transform {
+            add(Edge::Object(transform));
+        }
         for id in [self.writer, self.close].into_iter().flatten() {
             add(Edge::Object(id));
         }
@@ -161,6 +176,8 @@ enum Handle {
     Sink(Box<Sink>),
     Writer(Writer),
     Controller(Controller),
+    Transform(Box<transform_stream::Data>),
+    TransformController(usize),
 }
 
 pub(super) struct Data(Handle);
@@ -175,6 +192,8 @@ impl Data {
                 }
             }
             Handle::Controller(controller) => add(Edge::Object(controller.stream)),
+            Handle::Transform(transform) => transform.reachability_edges(add),
+            Handle::TransformController(transform) => add(Edge::Object(*transform)),
         }
     }
 }
@@ -208,8 +227,9 @@ impl Runtime {
             stream: Some(stream),
             writer: Some(writer),
             controller: Some(controller),
+            ..Roots::default()
         };
-        Ok(())
+        self.initialize_transform_streams()
     }
 
     fn initialize_writable_interface(
@@ -243,6 +263,8 @@ impl Runtime {
         let bytes = size_of::<Data>() + match &handle {
             Handle::Sink(sink) => size_of::<Sink>() + sink.algorithms.as_ref().unwrap().receiver.bytes(),
             Handle::Writer(_) | Handle::Controller(_) => 0,
+            Handle::Transform(transform) => size_of::<transform_stream::Data>() + transform.receiver.bytes(),
+            Handle::TransformController(_) => 0,
         };
         self.fetch_body_room(bytes)?;
         self.work(bytes)?;
@@ -293,6 +315,7 @@ impl Runtime {
         let result = (|| {
             match operation {
                 Op::Stream => self.construct_writable_stream(args, new_target, host),
+                Op::Transform(TransformOp::Constructor) => self.construct_transform_stream(args, new_target, host),
                 Op::Writer => {
                     let Some(Value::Object(stream)) = args.first() else {
                         return Err(type_error("Expected a WritableStream."));
@@ -353,36 +376,9 @@ impl Runtime {
             runtime.writable_stream_roots.stream.map(Ordinary::Object)
         }, host)?;
         let retained_receiver = self.copy_value(receiver)?;
-        let (stream, controller) = self.prepare_fetch_values(|runtime| {
-            let controller = runtime.new_writable_handle(
-                Handle::Controller(Controller { stream: 0, abort: None }),
-                runtime.writable_stream_roots.controller.map(Ordinary::Object),
-            )?;
-            let stream = runtime.new_writable_handle(Handle::Sink(Box::new(Sink {
-                controller,
-                writer: None,
-                algorithms: Some(Algorithms { receiver: retained_receiver, write, close, abort, size }),
-                state: State::Writable,
-                failure: None,
-                queue: Vec::new(),
-                queue_size: 0.0,
-                queue_payload: 0,
-                high_water_mark: mark,
-                close: None,
-                abort: None,
-                started: false,
-                in_flight: None,
-                backpressure: mark == 0.0,
-            })), prototype)?;
-            runtime.push_transient_value(&Value::Object(stream))?;
-            let abort = match runtime.browser_global {
-                Some((owner, _)) => Some(host.new_writable_abort_pair(owner).map_err(Fault::new)?),
-                None => None,
-            };
-            runtime.objects[controller].writable_stream.as_mut().unwrap().0 =
-                Handle::Controller(Controller { stream, abort });
-            Ok((stream, controller))
-        })?;
+        let algorithms = Algorithms { receiver: retained_receiver, write, close, abort, size, transform: None };
+        let (stream, controller) = self.prepare_fetch_values(|runtime|
+            runtime.allocate_writable_stream(algorithms, mark, prototype, host))?;
         let result = match start {
             Some(start) => {
                 let receiver = self.copy_value(receiver)?;
@@ -393,6 +389,42 @@ impl Runtime {
         let promise = self.promise_for_await(result, host)?;
         self.observe_writable_sink(promise, stream, Step::Start)?;
         Ok(Value::Object(stream))
+    }
+
+    fn allocate_writable_stream(
+        &mut self, algorithms: Algorithms, mark: f64, prototype: Option<Ordinary>, host: &mut dyn Host,
+    ) -> Result<(usize, usize), Fault> {
+        let transform = algorithms.transform;
+        let controller = self.new_writable_handle(
+            Handle::Controller(Controller { stream: 0, abort: None }),
+            self.writable_stream_roots.controller.map(Ordinary::Object),
+        )?;
+        let stream = self.new_writable_handle(Handle::Sink(Box::new(Sink {
+            controller,
+            transform,
+            writer: None,
+            algorithms: Some(algorithms),
+            state: State::Writable,
+            failure: None,
+            queue: Vec::new(),
+            queue_size: 0.0,
+            queue_payload: 0,
+            high_water_mark: mark,
+            close: None,
+            abort: None,
+            started: false,
+            in_flight: None,
+            backpressure: mark == 0.0,
+        })), prototype)?;
+        self.push_transient_value(&Value::Object(stream))?;
+        let abort = match self.browser_global {
+            // A TransformStream owns these sink algorithms and never exposes the sink controller.
+            Some((owner, _)) if transform.is_none() => Some(host.new_writable_abort_pair(owner).map_err(Fault::new)?),
+            _ => None,
+        };
+        self.objects[controller].writable_stream.as_mut().unwrap().0 =
+            Handle::Controller(Controller { stream, abort });
+        Ok((stream, controller))
     }
 }
 
@@ -741,7 +773,10 @@ impl Runtime {
         &mut self, operation: Op, args: &[Value], this: Value, host: &mut dyn Host,
     ) -> Result<Value, Fault> {
         let marker = self.transient_marker();
-        let outcome = self.writable_stream_operation(operation, args, this, host);
+        let outcome = match operation {
+            Op::Transform(op) => self.transform_stream_operation(op, args, this, host),
+            _ => self.writable_stream_operation(operation, args, this, host),
+        };
         self.restore_transient_marker(marker);
         outcome
     }
@@ -882,6 +917,7 @@ impl Runtime {
         &mut self, stream: usize, step: Step, callback: Option<usize>,
         args: &[Value], host: &mut dyn Host,
     ) -> Result<(), Fault> {
+        let transform = self.sink(stream).transform;
         let receiver = if callback.is_some() {
             let algorithms = self.sink(stream).algorithms.as_ref().unwrap();
             let receiver = algorithms.receiver.clone();
@@ -895,6 +931,9 @@ impl Runtime {
         } else {
             Ok(Value::Undefined)
         };
+        if transform.is_some_and(|id| !self.active_transform(id, host)) {
+            return Ok(());
+        }
         if matches!(step, Step::Close | Step::Abort) {
             self.clear_writable_algorithms(stream);
         }
@@ -914,6 +953,10 @@ impl Runtime {
             return Ok(());
         }
         if let Some(write) = sink.queue.first() {
+            if sink.transform
+                .is_some_and(|id| !self.transform_write_has_demand(id)) {
+                return Ok(());
+            }
             let callback = sink.algorithms.as_ref().and_then(|algorithms| algorithms.write);
             let controller = sink.controller;
             let chunk = write.chunk.clone();
@@ -1047,6 +1090,9 @@ impl Runtime {
         &mut self, stream: usize, step: Step, rejection: Option<(Value, ClassicErrorVisibility)>,
         host: &mut dyn Host,
     ) -> Result<(), Fault> {
+        if self.sink(stream).transform.is_some_and(|id| !self.active_transform(id, host)) {
+            return Ok(());
+        }
         let failure = rejection.map(|(reason, visibility)| Failure { reason, visibility });
         let outcome = self.complete_writable_step(stream, step, failure, host);
         if outcome.is_err() {
@@ -1362,6 +1408,36 @@ mod tests {
         assert_eq!((runtime.objects.len(), runtime.properties, runtime.value_bytes), before);
         runtime.limits.heap.objects = limits;
         run(&mut runtime, "if(marker.saved!==1)throw 'lost reentrant allocation';");
+    }
+
+    #[test]
+    fn native_transform_stream_retires_both_endpoints_on_cancel_stage_refusal() {
+        let mut runtime = Runtime::for_capacity_test();
+        run(&mut runtime, r#"
+            var calls=0;
+            var pair=new TransformStream({cancel(){calls++;}});
+            var endpoint=pair.writable.getWriter(), request=endpoint.write(1);
+        "#);
+        let Value::Object(pair) = runtime.binding_value(runtime.global_environment, "pair").unwrap()
+        else { unreachable!() };
+        let Value::Object(request) = runtime.binding_value(runtime.global_environment, "request").unwrap()
+        else { unreachable!() };
+        let Value::Object(readable) = runtime.read_property(&Value::Object(pair), "readable", &mut NoHost).unwrap()
+        else { unreachable!() };
+        let Value::Object(writable) = runtime.read_property(&Value::Object(pair), "writable", &mut NoHost).unwrap()
+        else { unreachable!() };
+        let before = runtime.objects.len();
+        let limit = runtime.limits.heap.objects;
+        // Admit the outward cancellation Promise, then refuse the private finish Promise.
+        runtime.limits.heap.objects = before + 1;
+        assert!(runtime.fetch_body_stream_builtin(fetch_body_stream::Op::CancelStream,
+            &[Value::Undefined], Value::Object(readable), &mut NoHost).is_err());
+        runtime.limits.heap.objects = limit;
+        assert_eq!(runtime.objects.len(), before + 1);
+        assert!(!runtime.active_transform(pair, &NoHost));
+        assert!(!runtime.stream_promise_pending(request));
+        assert!(runtime.sink(writable).queue.is_empty());
+        run(&mut runtime, "if(calls||endpoint.desiredSize!==null)throw 'cancel refusal left live work';");
     }
 
     #[test]

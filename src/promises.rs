@@ -52,12 +52,35 @@ impl Op {
     }
 }
 
+#[derive(Clone, Copy)]
+struct TransformPromiseOwner {
+    transform: usize,
+    previous: Option<usize>,
+    next: Option<usize>,
+    producer: Option<usize>,
+}
+
+#[derive(Clone, Copy)]
+struct TransformThen {
+    producer: usize,
+    fulfill: usize,
+    reject: usize,
+    owner: usize,
+}
+
+enum TransformObserverCleanup {
+    Unqueued,
+    Queued(Option<usize>),
+}
+
 pub(super) struct Data {
     state: State,
     reactions: Vec<Reaction>,
     handled: bool,
     defers_unpublished_rejection: bool,
     internal_stream_result: bool,
+    stream_transform: Option<TransformPromiseOwner>,
+    transform_observer_cleanup: TransformObserverCleanup,
     reported: bool,
     rejection_source: ClassicErrorVisibility,
     outstanding_rejection: bool,
@@ -269,6 +292,9 @@ pub(super) struct Arena {
     elements: Vec<Element>,
     pub(super) pipes: Vec<super::fetch_body_stream::Pipe>,
     pub(super) tees: Vec<usize>,
+    pub(super) child_transforms: Vec<usize>,
+    transform_observer_cleanup: Option<usize>,
+    transform_then: Option<TransformThen>,
     jobs: VecDeque<QueuedJob>,
     pending_rejections: Vec<usize>,
     rejection_notifications: VecDeque<RejectionNotification>,
@@ -294,7 +320,9 @@ impl Data {
     }
 
     pub(super) fn reachability_cost(&self) -> usize {
-        1 + self.reactions.iter().map(Reaction::reachability_cost).sum::<usize>()
+        1 + self.stream_transform.map_or(0, |owner| 1 + usize::from(owner.next.is_some())
+            + usize::from(owner.producer.is_some()))
+            + self.reactions.iter().map(Reaction::reachability_cost).sum::<usize>()
     }
 
     pub(super) fn await_environment_roots(&self, roots: &mut Vec<usize>) {
@@ -306,6 +334,11 @@ impl Data {
     pub(super) fn reachability_edges(&self, add: &mut impl FnMut(super::function_reachability::Edge)) {
         use super::function_reachability::Edge;
         match &self.state { State::Fulfilled(value) | State::Rejected(value) => Edge::value(value, add), State::Pending => {} }
+        if let Some(owner) = self.stream_transform {
+            add(Edge::Object(owner.transform));
+            if let Some(next) = owner.next { add(Edge::Object(next)); }
+            if let Some(producer) = owner.producer { add(Edge::Object(producer)); }
+        }
         for reaction in &self.reactions {
             reaction.reachability_edges(add);
         }
@@ -337,6 +370,7 @@ impl Arena {
             _ => 5,
         }).sum();
         2 + self.pairs.len() + self.capabilities.len() * 2 + self.groups.len() * 4 + jobs
+            + 4 * usize::from(self.transform_then.is_some())
             + self.pending_rejections.len() + self.rejection_notifications.len()
             + self.pipes.iter().map(|pipe| pipe.reachability_cost()).sum::<usize>()
     }
@@ -354,6 +388,12 @@ impl Arena {
         use super::function_reachability::Edge;
         if let Some(id) = self.prototype { add(Edge::Object(id)); }
         if let Some(id) = self.constructor { add(Edge::Function(id)); }
+        if let Some(observation) = self.transform_then {
+            add(Edge::Object(observation.producer));
+            add(Edge::Object(observation.owner));
+            add(Edge::Function(observation.fulfill));
+            add(Edge::Function(observation.reject));
+        }
         for pair in &self.pairs { add(Edge::Object(pair.promise)); }
         for slot in &self.capabilities {
             for value in [&slot.resolve, &slot.reject].into_iter().flatten() { Edge::value(value, add); }
@@ -528,6 +568,8 @@ impl Runtime {
             handled: false,
             defers_unpublished_rejection: false,
             internal_stream_result: false,
+            stream_transform: None,
+            transform_observer_cleanup: TransformObserverCleanup::Unqueued,
             reported: false,
             rejection_source: ClassicErrorVisibility::DiagnosticOnly,
             outstanding_rejection: false,
@@ -552,6 +594,7 @@ impl Runtime {
     }
 
     pub(super) fn retire_abandoned_stream_promise(&mut self, promise: usize) {
+        self.unlink_transform_promise(promise);
         let data = self.objects[promise].promise.as_mut().unwrap();
         if matches!(data.state, State::Pending) {
             self.value_bytes -= data.reaction_storage_bytes();
@@ -609,13 +652,62 @@ impl Runtime {
     pub(super) fn resolve_stream_result_observing(
         &mut self, promise: usize, result: Value, host: &mut dyn Host, observed: &mut bool,
     ) -> Result<(), Fault> {
+        self.resolve_stream_result_for_transform(promise, result, None, host, observed)
+    }
+
+    pub(super) fn resolve_stream_result_for_transform(
+        &mut self, promise: usize, result: Value, transform: Option<usize>, host: &mut dyn Host,
+        observed: &mut bool,
+    ) -> Result<(), Fault> {
         if self.objects[promise].promise.as_ref().unwrap().internal_stream_result {
             let outcome = self.promise_settle(promise, result, false);
             *observed |= !self.stream_promise_pending(promise);
             outcome
         } else {
-            self.resolve_promise_observing_value(promise, result, host, observed)
+            if let Some(transform) = transform {
+                self.link_transform_promise(promise, transform);
+            }
+            let outcome = self.resolve_promise_observing_value(promise, result, host, observed);
+            if outcome.is_err() {
+                self.unlink_transform_promise(promise);
+            }
+            outcome
         }
+    }
+
+    // Only engine-owned assimilation Promises and discarded intrinsic-then
+    // results are linked. Shared author producers remain independent.
+    fn link_transform_promise(&mut self, promise: usize, transform: usize) {
+        let head = self.pending_transform_assimilations(transform).replace(promise);
+        if let Some(head) = head {
+            self.objects[head].promise.as_mut().unwrap().stream_transform.as_mut().unwrap().previous = Some(promise);
+        }
+        self.objects[promise].promise.as_mut().unwrap().stream_transform = Some(TransformPromiseOwner {
+            transform, previous: None, next: head, producer: None,
+        });
+    }
+
+    fn unlink_transform_promise(&mut self, promise: usize) {
+        let Some(owner) = self.objects[promise].promise.as_mut().unwrap().stream_transform.take() else { return };
+        if let Some(previous) = owner.previous {
+            self.objects[previous].promise.as_mut().unwrap().stream_transform.as_mut().unwrap().next = owner.next;
+        } else {
+            *self.pending_transform_assimilations(owner.transform) = owner.next;
+        }
+        if let Some(next) = owner.next {
+            self.objects[next].promise.as_mut().unwrap().stream_transform.as_mut().unwrap().previous = owner.previous;
+        }
+        if let Some(producer) = owner.producer {
+            self.schedule_transform_observer_cleanup(Some(producer), [None, None]);
+        }
+    }
+
+    fn can_resolve_stream_promise(&mut self, promise: usize, host: &dyn Host) -> bool {
+        let owner = self.objects[promise].promise.as_ref().unwrap().stream_transform;
+        if owner.is_some_and(|owner| !self.active_transform(owner.transform, host)) {
+            self.retire_abandoned_stream_promise(promise);
+        }
+        self.stream_promise_pending(promise)
     }
 
     pub(super) fn stream_promise_rejected(&self, promise: usize) -> bool {
@@ -1169,6 +1261,7 @@ impl Runtime {
             return Err(Fault::new(format!("String limit reached ({} KiB).", self.limits.capacity.string_bytes / 1024)));
         }
         self.promise_retain(value.bytes())?;
+        self.unlink_transform_promise(promise);
         let rejection = rejection.map(|source| {
             if self.active_realm.is_some() || self.objects[promise].realm.is_some() {
                 source.restrict(ClassicErrorVisibility::DiagnosticOnly)
@@ -1196,6 +1289,13 @@ impl Runtime {
                 let payload = reaction.payload_bytes();
                 self.value_bytes -= payload;
                 remaining -= payload;
+                // A producer can settle before the retirement checkpoint runs.
+                // Consult document lifetime before admitting an observer, even
+                // when the transform's retirement sweep has not run yet.
+                if self.inactive_transform_observer(&reaction) {
+                    self.step()?;
+                    continue;
+                }
                 self.promise_enqueue(reaction.into_job(value.clone(), rejection))?;
             }
             Ok(())
@@ -1409,6 +1509,10 @@ impl Runtime {
         host: &mut dyn Host,
         observed: &mut bool,
     ) -> Result<(), Fault> {
+        if !self.can_resolve_stream_promise(promise, host) {
+            *observed = true;
+            return Ok(());
+        }
         if matches!(value, Value::Object(id) if id == promise) {
             let reason = self.error_object(
                 "TypeError",
@@ -1432,6 +1536,10 @@ impl Runtime {
                 self.get_ordinary_property_observing_receiver(object, "then", &value, host, observed)
             })
         };
+        if !self.can_resolve_stream_promise(promise, host) {
+            *observed = true;
+            return Ok(());
+        }
         if let Some(then) = then {
             let then = match then {
                 Ok(then) => then,
@@ -1468,6 +1576,12 @@ impl Runtime {
         value: Value,
         host: &mut dyn Host,
     ) -> Result<Value, Fault> {
+        self.promise_resolve_for_owner(constructor, value, None, host)
+    }
+
+    fn promise_resolve_for_owner(
+        &mut self, constructor: Value, value: Value, transform: Option<usize>, host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
         if let Value::Object(id) = value {
             if self.object(id)?.promise.is_some() {
                 let actual = self.get_property_with_host(id, "constructor", host)?;
@@ -1477,8 +1591,26 @@ impl Runtime {
             }
         }
         let capability = self.new_promise_capability(constructor, host)?;
-        self.call_value(capability.resolve, &[value], Value::Undefined, host)?;
+        let linked = transform.map(|transform| {
+            let Value::Object(promise) = capability.promise else { unreachable!() };
+            self.link_transform_promise(promise, transform);
+            promise
+        });
+        let result = self.call_value(capability.resolve, &[value], Value::Undefined, host);
+        if result.is_err() {
+            if let Some(promise) = linked { self.retire_abandoned_stream_promise(promise); }
+        }
+        result?;
         Ok(capability.promise)
+    }
+
+    pub(super) fn promise_for_transform(
+        &mut self, transform: usize, value: Value, host: &mut dyn Host,
+    ) -> Result<usize, Fault> {
+        let constructor = self.promises.constructor.ok_or_else(|| Fault::new("Missing intrinsic Promise constructor."))?;
+        let Value::Object(promise) = self.promise_resolve_for_owner(Value::Function(constructor), value, Some(transform), host)?
+        else { unreachable!() };
+        Ok(promise)
     }
 
     fn promise_species(&mut self, receiver: &Value, host: &mut dyn Host) -> Result<Value, Fault> {
@@ -1601,10 +1733,63 @@ impl Runtime {
         self.observe_promise(promise, Reaction::StreamController { stream, action })
     }
 
+    pub(super) fn schedule_transform_observer_cleanup(
+        &mut self, start: Option<usize>,
+        observations: [Option<(usize, usize)>; 2],
+    ) {
+        for promise in start.into_iter().chain(observations.into_iter().flatten().map(|(promise, _)| promise)) {
+            let data = self.objects[promise].promise.as_mut().unwrap();
+            if !data.reactions.is_empty() && matches!(data.transform_observer_cleanup, TransformObserverCleanup::Unqueued) {
+                let next = self.promises.transform_observer_cleanup.replace(promise);
+                data.transform_observer_cleanup = TransformObserverCleanup::Queued(next);
+            }
+        }
+    }
+
+    fn inactive_transform_observer(&self, reaction: &Reaction) -> bool {
+        match reaction {
+            Reaction::StreamIteration { action: StreamIterationReaction::Transform(_, owner), .. }
+            | Reaction::StreamIteration { action: StreamIterationReaction::TransformCancel(owner), .. }
+            | Reaction::StreamController { action: ControllerStep::TransformStart, stream: owner } => {
+                self.transform_stream_inactive(*owner)
+            }
+            Reaction::Then { transform: Some(owner), .. } => self.transform_stream_inactive(*owner),
+            _ => false,
+        }
+    }
+
+    fn flush_transform_observer_cleanup(&mut self) -> Result<(), Fault> {
+        // More than one retiring transform may observe the same author Promise.
+        // Visit each affected producer once and charge for its full reaction list.
+        while let Some(promise) = self.promises.transform_observer_cleanup {
+            let data = self.objects[promise].promise.as_ref().unwrap();
+            self.work(data.reactions.len().saturating_add(1))?;
+            let data = self.objects[promise].promise.as_mut().unwrap();
+            let TransformObserverCleanup::Queued(next) = std::mem::replace(
+                &mut data.transform_observer_cleanup, TransformObserverCleanup::Unqueued,
+            ) else { unreachable!() };
+            self.promises.transform_observer_cleanup = next;
+            let before = data.reactions.len();
+            let mut reactions = std::mem::take(&mut data.reactions);
+            reactions.retain(|reaction| !self.inactive_transform_observer(reaction));
+            self.promises.reactions -= before - reactions.len();
+            if reactions.is_empty() {
+                self.value_bytes -= reactions.capacity() * std::mem::size_of::<Reaction>();
+            } else {
+                self.objects[promise].promise.as_mut().unwrap().reactions = reactions;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn stream_callback_promise(
         &mut self, result: Result<Value, Fault>, host: &mut dyn Host,
     ) -> Result<usize, Fault> {
         let completion = result.and_then(|value| self.promise_for_await(value, host));
+        self.complete_stream_callback_promise(completion)
+    }
+
+    pub(super) fn complete_stream_callback_promise(&mut self, completion: Result<usize, Fault>) -> Result<usize, Fault> {
         match completion {
             Ok(promise) => Ok(promise),
             Err(error) => {
@@ -1661,9 +1846,26 @@ impl Runtime {
                 "Promise.then requires a Promise receiver.",
             ));
         }
+        // Only the engine's direct intrinsic-then call may own its discarded
+        // result. Consume the context before a species getter can reenter.
+        let observation = self.promises.transform_then.take().filter(|observation| {
+            observation.producer == promise
+                && matches!(args.first(), Some(Value::Function(id)) if *id == observation.fulfill)
+                && matches!(args.get(1), Some(Value::Function(id)) if *id == observation.reject)
+        });
         let constructor = self.promise_species(&Value::Object(promise), host)?;
+        let transform = observation.filter(|_| matches!(constructor, Value::Function(id)
+            if matches!(self.functions.get(id), Some(Function::Native(Builtin::Promise(Op::Constructor))))))
+            .map(|observation| observation.owner);
         let capability = self.new_promise_capability(constructor, host)?;
         let returned = capability.promise.clone();
+        if transform.is_some_and(|owner| self.transform_stream_inactive(owner)) {
+            let Value::Object(result) = returned else { unreachable!() };
+            self.retire_abandoned_stream_promise(result);
+            self.mark_stream_closed_handled(promise);
+            self.track_promise_handled(promise)?;
+            return Ok(Value::Object(result));
+        }
         let fulfill = args.first().and_then(|value| match value {
             Value::Function(id) => Some(*id),
             _ => None,
@@ -1672,7 +1874,19 @@ impl Runtime {
             Value::Function(id) => Some(*id),
             _ => None,
         });
-        self.observe_promise(promise, Reaction::Then { capability, fulfill, reject: reject_handler })?;
+        let observed = self.observe_promise(promise, Reaction::Then {
+            capability, fulfill, reject: reject_handler, transform,
+        });
+        if let Some(owner) = transform {
+            let Value::Object(result) = returned else { unreachable!() };
+            if observed.is_ok() {
+                self.link_transform_promise(result, owner);
+                self.objects[result].promise.as_mut().unwrap().stream_transform.as_mut().unwrap().producer = Some(promise);
+            } else {
+                self.retire_abandoned_stream_promise(result);
+            }
+        }
+        observed?;
         Ok(returned)
     }
 
@@ -2138,8 +2352,11 @@ impl Runtime {
                     }
                     self.promises.pairs[pair].used = true;
                     let data = &self.promises.pairs[pair];
-                    let promise = data.promise;
-                    let previous = match data.source_floor {
+                    let (promise, source_floor) = (data.promise, data.source_floor);
+                    if !self.can_resolve_stream_promise(promise, host) {
+                        return Ok(Value::Undefined);
+                    }
+                    let previous = match source_floor {
                         Some(source) => self.enter_classic_source(source),
                         None => self.active_classic_source,
                     };
@@ -2311,6 +2528,8 @@ impl Runtime {
                 let rejection = rejection.map(|source| (value, source));
                 match action {
                     ControllerStep::Writable(step) => self.continue_writable_sink(stream, step, rejection, host)?,
+                    ControllerStep::TransformStart => self.start_transform_endpoints(stream, rejection, host)?,
+                    ControllerStep::TransformWake => self.wake_transform_stream(stream, host)?,
                     _ => self.continue_programmable_readable_stream(stream, action, rejection, host)?,
                 }
             }
@@ -2339,6 +2558,9 @@ impl Runtime {
                 then,
                 source_floor,
             } => {
+                if !self.can_resolve_stream_promise(promise, host) {
+                    return Ok(());
+                }
                 let Value::Function(callable) = then else {
                     unreachable!("thenable jobs require a callable");
                 };
@@ -2353,9 +2575,22 @@ impl Runtime {
                 };
                 let result = (|| {
                     let (resolve, reject) = self.resolving_pair(promise, source_floor)?;
-                    if let Err(error) =
-                        self.call_value(Value::Function(callable), &[resolve, reject.clone()], receiver, host)
+                    let observation = if matches!(self.functions.get(callable),
+                        Some(Function::Native(Builtin::Promise(Op::Then))))
                     {
+                        match (&receiver, &resolve, &reject, self.objects[promise].promise.as_ref().unwrap().stream_transform) {
+                            (Value::Object(producer), Value::Function(fulfill), Value::Function(reject), Some(owner)) => {
+                                Some(TransformThen { producer: *producer, fulfill: *fulfill, reject: *reject, owner: owner.transform })
+                            }
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    };
+                    let previous = std::mem::replace(&mut self.promises.transform_then, observation);
+                    let called = self.call_value(Value::Function(callable), &[resolve, reject.clone()], receiver, host);
+                    self.promises.transform_then = previous;
+                    if let Err(error) = called {
                         self.reject_promise_exception(reject, error, host)?;
                     }
                     Ok(())
@@ -2410,8 +2645,10 @@ impl Runtime {
         self.promises.allocation_trace = AllocationTrace::default();
         let mut diagnostics = Vec::new();
         let result = (|| {
+            self.retire_inactive_transforms(host)?;
             self.retire_inactive_stream_pipes(host)?;
             self.retire_inactive_default_stream_tees(host)?;
+            self.flush_transform_observer_cleanup()?;
             let mut executed = 0usize;
             while !self.promises.jobs.is_empty() {
                 #[cfg(test)]
@@ -2453,6 +2690,7 @@ impl Runtime {
                     }
                 }
             }
+            self.flush_transform_observer_cleanup()?;
             self.publish_promise_rejections()?;
             // This scan runs after every host callback, including an empty
             // animation callback. It shares that job's work/deadline allowance.
@@ -2528,8 +2766,10 @@ impl Runtime {
                 self.value_bytes -= data.reaction_storage_bytes();
                 data.reactions = Vec::new();
                 data.reported = true;
+                data.transform_observer_cleanup = TransformObserverCleanup::Unqueued;
             }
         }
+        self.promises.transform_observer_cleanup = None;
         self.promises.reactions = 0;
         self.retire_stream_pipes();
         self.retire_default_stream_tees();
@@ -2597,6 +2837,31 @@ fn bounded_diagnostic(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn native_transform_stream_retired_observer_leaves_room_for_same_turn_settlement() {
+        let mut runtime = Runtime::for_capacity_test();
+        runtime.execute(r#"
+            var seen = 0;
+            var shared = new Promise(function() {});
+            var pair = new TransformStream({start() { return shared; }});
+            shared.then(function(value) { seen = value; });
+        "#, &mut NoHost).unwrap();
+        let Value::Object(shared) = runtime.binding_value(runtime.global_environment, "shared").unwrap()
+        else { unreachable!() };
+        let Value::Object(pair) = runtime.binding_value(runtime.global_environment, "pair").unwrap()
+        else { unreachable!() };
+        assert_eq!(runtime.objects[shared].promise.as_ref().unwrap().reactions.len(), 2);
+        runtime.retire_transform_stream(pair);
+        assert!(runtime.promises.jobs.is_empty());
+        let limit = runtime.limits.capacity.promises;
+        runtime.limits.capacity.promises = 1;
+        runtime.promise_settle(shared, Value::Number(42.0), false).unwrap();
+        assert_eq!(runtime.promises.jobs.len(), 1);
+        runtime.limits.capacity.promises = limit;
+        assert!(runtime.microtask_checkpoint(&mut NoHost).unwrap().is_empty());
+        assert_eq!(runtime.execute("seen;", &mut NoHost).unwrap().to_number(), 42.0);
+    }
+
     #[test]
     fn window_fetch_unpublished_promise_refunds_admission_and_terminal_refusal_settles() {
         let mut runtime = Runtime::new();
@@ -2967,14 +3232,14 @@ Promise.resolve(4).then(function(){return 5;});queueMicrotask(function(){jobHits
         let before=runtime.value_bytes;
         let limit=runtime.limits.heap.retained_values;
         runtime.limits.heap.retained_values=before;
-        assert!(runtime.observe_promise(parent,Reaction::Then {capability:capability.clone(),fulfill:None,reject:None}).is_err());
+        assert!(runtime.observe_promise(parent,Reaction::Then {capability:capability.clone(),fulfill:None,reject:None,transform:None}).is_err());
         let data=runtime.objects[parent].promise.as_ref().unwrap();
         assert_eq!((data.reactions.len(),data.reactions.capacity()),(0,0));
         assert!(!data.handled);
         assert_eq!(runtime.value_bytes,before);
         assert_eq!(runtime.promises.reactions,0);
         runtime.limits.heap.retained_values=limit;
-        runtime.observe_promise(parent,Reaction::Then {capability,fulfill:None,reject:None}).unwrap();
+        runtime.observe_promise(parent,Reaction::Then {capability,fulfill:None,reject:None,transform:None}).unwrap();
         assert!(runtime.value_bytes>before);
         runtime.promise_settle(parent,Value::Number(17.0),false).unwrap();
         assert!(runtime.microtask_checkpoint(&mut NoHost).unwrap().is_empty());

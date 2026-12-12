@@ -17,6 +17,8 @@ pub(in super::super) enum IterationReaction {
     Forward,
     Pipe(PipeStep, Option<usize>),
     Tee(TeeStep),
+    Transform(super::super::writable_stream::TransformStage, usize),
+    TransformCancel(usize),
 }
 
 impl IterationReaction {
@@ -38,6 +40,7 @@ impl IterationReaction {
             Self::Read { iterator, .. } => add(Edge::Object(*iterator)),
             Self::Return(value) => Edge::value(value, add),
             Self::Pipe(_, Some(promise)) => add(Edge::Object(*promise)),
+            Self::Transform(_, stream) | Self::TransformCancel(stream) => add(Edge::Object(*stream)),
             Self::Forward | Self::Pipe(_, None) | Self::Tee(_) => {}
         }
     }
@@ -301,6 +304,7 @@ impl Runtime {
 
     pub(in super::super) fn retire_pending_stream_iterations(&mut self) {
         for iterator in 0..self.objects.len() {
+            self.retire_transform_stream(iterator);
             self.retire_writable_sink(iterator);
             if let Some(Handle::ScriptStream { reader, .. }) = self.body_handle(iterator) {
                 self.retire_programmable_stream_work(iterator, reader);
@@ -322,6 +326,12 @@ impl Runtime {
         let result = match action {
             IterationReaction::Pipe(..) | IterationReaction::Tee(_) => {
                 unreachable!("Native stream jobs are dispatched separately.")
+            }
+            IterationReaction::Transform(stage, stream) => {
+                return self.continue_transform_stream(stream, stage, output, value, rejection, host);
+            }
+            IterationReaction::TransformCancel(stream) => {
+                return self.finish_transform_readable_cancel(stream, output, value, rejection, host);
             }
             IterationReaction::Start { iterator, caller, returning } => {
                 if self.stream_iterator_is_retired(iterator) {

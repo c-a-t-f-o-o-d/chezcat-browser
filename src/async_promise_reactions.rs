@@ -9,6 +9,7 @@ pub(super) enum Reaction {
         capability: Capability,
         fulfill: Option<usize>,
         reject: Option<usize>,
+        transform: Option<usize>,
     },
     Await(Box<Activation>),
     StreamIteration { output: usize, action: StreamIterationReaction },
@@ -18,7 +19,7 @@ pub(super) enum Reaction {
 impl Reaction {
     pub(super) fn into_job(self, value: Value, rejection: Option<super::ClassicErrorVisibility>) -> Job {
         match self {
-            Self::Then { capability, fulfill, reject } => Job::Reaction {
+            Self::Then { capability, fulfill, reject, .. } => Job::Reaction {
                 capability,
                 handler: if rejection.is_some() { reject } else { fulfill },
                 value,
@@ -40,11 +41,12 @@ impl Reaction {
 
     pub(super) fn reachability_edges(&self, add: &mut impl FnMut(Edge)) {
         match self {
-            Self::Then { capability, fulfill, reject } => {
+            Self::Then { capability, fulfill, reject, transform } => {
                 capability.reachability_edges(add);
                 for id in [*fulfill, *reject].into_iter().flatten() {
                     add(Edge::Function(id));
                 }
+                if let Some(owner) = transform { add(Edge::Object(*owner)); }
             }
             Self::Await(frame) => frame.reachability_edges(add),
             Self::StreamController { stream, .. } => add(Edge::Object(*stream)),
@@ -57,7 +59,7 @@ impl Reaction {
 
     pub(super) fn reachability_cost(&self) -> usize {
         match self {
-            Self::Then { .. } => 5,
+            Self::Then { transform, .. } => 5 + usize::from(transform.is_some()),
             Self::Await(frame) => frame.reachability_cost(),
             Self::StreamIteration { .. } => 3,
             Self::StreamController { .. } => 1,

@@ -20,6 +20,187 @@ fn inspect(page: &mut Page, doc: &mut Document, forms: &mut Forms, source: &str)
 }
 
 #[test]
+fn native_transform_stream_waits_for_read_demand_and_preserves_identity() {
+    let (mut page, mut doc, mut forms) = page_with_script(r#"
+        var pair = new TransformStream(), chunk = {}, seen = [];
+        if (!(pair.readable instanceof ReadableStream) || !(pair.writable instanceof WritableStream) ||
+            pair.readable !== pair.readable || pair.writable !== pair.writable)
+            throw 'unstable native endpoints';
+        var writer = pair.writable.getWriter(), reader = pair.readable.getReader();
+        writer.write(chunk).then(function(){seen.push('write');});
+    "#);
+    inspect(&mut page, &mut doc, &mut forms, r#"
+        if (seen.length) throw 'write proceeded without readable demand';
+        reader.read().then(function(result){
+            if (result.done || result.value !== chunk) throw 'transform changed identity';
+            seen.push('read');
+        });
+    "#);
+    inspect(&mut page, &mut doc, &mut forms, r#"
+        if (seen.sort().join() !== 'read,write') throw seen.join();
+        writer.close().then(function(){seen.push('closed');});
+        reader.read().then(function(result){
+            if (!result.done) throw 'readable remained open';
+            seen.push('done');
+        });
+    "#);
+    inspect(&mut page, &mut doc, &mut forms,
+        "if(seen.sort().join() !== 'closed,done,read,write')throw seen.join();");
+}
+
+#[test]
+fn native_transform_stream_runs_start_transform_and_flush_in_order() {
+    let (mut page, mut doc, mut forms) = page_with_script(r#"
+        var unblock, steps = [], data = [];
+        var hooks = {
+            start(c){steps.push('start'); return new Promise(function(resolve){unblock=resolve;});},
+            transform(value,c){
+                if(this !== hooks) throw 'wrong transform receiver';
+                steps.push('transform'); c.enqueue(value * 2);
+            },
+            flush(c){steps.push('flush'); c.enqueue(9);}
+        };
+        var pair = new TransformStream(hooks);
+        var writer = pair.writable.getWriter(), reader = pair.readable.getReader();
+        writer.write(3);
+        writer.close();
+        function result(value){data.push(value.done ? 'done' : value.value);}
+        reader.read().then(result);
+        reader.read().then(result);
+        reader.read().then(result);
+    "#);
+    inspect(&mut page, &mut doc, &mut forms, r#"
+        if(steps.join() !== 'start' || data.length) throw 'work escaped pending start';
+        unblock();
+    "#);
+    inspect(&mut page, &mut doc, &mut forms, r#"
+        if(steps.join() !== 'start,transform,flush' || data.join() !== '6,9,done')
+            throw steps.join() + '/' + data.join();
+    "#);
+}
+
+#[test]
+fn native_transform_stream_readable_cancel_errors_the_writer_after_the_hook_settles() {
+    let (mut page, mut doc, mut forms) = page_with_script(r#"
+        var reason = {}, incoming, finish, seen = [];
+        var pair = new TransformStream({cancel(value){
+            if (incoming) throw 'cancel called twice';
+            incoming = value;
+            return new Promise(function(resolve){finish=resolve;});
+        }});
+        var writer = pair.writable.getWriter();
+        function rejected(value){if(value!==reason)throw 'wrong reason';seen.push('rejected');}
+        writer.write(42).then(function(){throw 'unexpected write';}, rejected);
+        writer.closed.then(function(){throw 'unexpected close';}, rejected);
+        pair.readable.cancel(reason).then(function(){seen.push('cancelled');});
+    "#);
+    inspect(&mut page, &mut doc, &mut forms,
+        "if(incoming!==reason||seen.length)throw 'cancel settled early';finish();");
+    inspect(&mut page, &mut doc, &mut forms,
+        "if(seen.sort().join()!=='cancelled,rejected,rejected')throw seen.join();");
+}
+
+#[test]
+fn native_transform_stream_abort_hook_rejection_errors_the_reader_by_identity() {
+    let (mut page, mut doc, mut forms) = page_with_script(r#"
+        var reason = {}, failure = {}, incoming, fail, seen = [];
+        var pair = new TransformStream({cancel(value){
+            if (incoming) throw 'abort hook called twice';
+            incoming = value;
+            return new Promise(function(resolve,reject){fail=reject;});
+        }});
+        var writer = pair.writable.getWriter(), reader = pair.readable.getReader();
+        function refused(value){if(value!==failure)throw 'wrong hook failure';seen.push('refused');}
+        reader.read().then(function(){throw 'unexpected read';}, refused);
+        writer.closed.then(function(){throw 'unexpected close';}, function(value){
+            if(value!==reason)throw 'abort lost original reason'; seen.push('closed');
+        });
+        writer.abort(reason).then(function(){throw 'unexpected abort';}, refused);
+    "#);
+    inspect(&mut page, &mut doc, &mut forms,
+        "if(incoming!==reason||seen.length)throw 'abort settled early';fail(failure);");
+    inspect(&mut page, &mut doc, &mut forms,
+        "if(seen.sort().join()!=='closed,refused,refused')throw seen.join();");
+}
+
+#[test]
+fn native_transform_stream_converts_strategy_arguments_before_transformer_members() {
+    let (mut page, mut doc, mut forms) = page_with_script(r#"
+        var seen = [], reason = {};
+        function strategy(name){return {
+            get highWaterMark(){seen.push(name+' mark');return {valueOf(){seen.push(name+' value');return 0;}};},
+            get size(){seen.push(name+' size');}
+        };}
+        var transformer = {get readableType(){seen.push('transformer');return 'bytes';}};
+        try { new TransformStream(transformer,strategy('write'),strategy('read'));throw 'type accepted'; }
+        catch(e){if(!(e instanceof RangeError))throw e;}
+        if(seen.join()!=='write mark,write value,write size,read mark,read value,read size,transformer')throw seen.join();
+        seen=[];
+        try { new TransformStream(transformer,{
+            highWaterMark:{valueOf(){seen.push('value');throw reason;}},
+            get size(){throw 'size accessed after failed conversion';}
+        });throw 'conversion succeeded'; } catch(e){if(e!==reason)throw e;}
+    "#);
+    inspect(&mut page, &mut doc, &mut forms, "if(seen.join()!=='value')throw seen.join();");
+}
+
+#[test]
+fn native_transform_stream_close_and_cancel_share_the_pending_flush() {
+    let (mut page, mut doc, mut forms) = page_with_script(r#"
+        var finish, controller, earlier = {}, seen = [];
+        var pair = new TransformStream({
+            start(c){controller=c;},
+            flush(){seen.push('flush');return new Promise(function(resolve){finish=resolve;});},
+            cancel(){throw 'cancel must reuse pending flush';}
+        });
+        var writer = pair.writable.getWriter();
+        writer.close().then(function(){seen.push('closed');},function(){seen.push('close failed');});
+    "#);
+    inspect(&mut page, &mut doc, &mut forms, r#"
+        if(seen.join()!=='flush')throw seen.join();
+        pair.readable.cancel(earlier).then(function(){seen.push('cancelled');});
+        finish();
+    "#);
+    inspect(&mut page, &mut doc, &mut forms,
+        "if(seen.sort().join()!=='cancelled,closed,flush')throw seen.join();");
+}
+
+#[test]
+fn native_transform_stream_errors_both_endpoints_on_a_readable_size_failure() {
+    let (mut page, mut doc, mut forms) = page_with_script(r#"
+        var earlier = {}, seen = [];
+        var pair = new TransformStream({}, {}, {highWaterMark:1,size(){throw earlier;}});
+        var writer = pair.writable.getWriter();
+        function rejected(value){if(value!==earlier)throw 'stream changed size error';seen.push('error');}
+        writer.write(1).then(function(){throw 'unexpected write';},rejected);
+        writer.closed.then(function(){throw 'unexpected close';},rejected);
+    "#);
+    inspect(&mut page, &mut doc, &mut forms, r#"
+        if(seen.join()!=='error,error')throw seen.join();
+        pair.readable.getReader().read().then(function(){throw 'unexpected read';},rejected);
+    "#);
+    inspect(&mut page, &mut doc, &mut forms,
+        "if(seen.join()!=='error,error,error')throw seen.join();");
+}
+
+#[test]
+fn native_transform_stream_terminate_preserves_buffered_output() {
+    let (mut page, mut doc, mut forms) = page_with_script(r#"
+        var controller, chunk = {}, seen = [];
+        var pair = new TransformStream({start(c){controller=c;c.enqueue(chunk);}});
+        var writer = pair.writable.getWriter(), reader = pair.readable.getReader();
+        writer.closed.then(function(){throw 'unexpected close';}, function(error){
+            if(!(error instanceof TypeError))throw 'terminate did not error the writer';seen.push('error');
+        });
+        controller.terminate();
+        reader.read().then(function(value){if(value.done||value.value!==chunk)throw 'buffer lost';seen.push('chunk');});
+        reader.read().then(function(value){if(!value.done)throw 'readable stayed open';seen.push('done');});
+    "#);
+    inspect(&mut page, &mut doc, &mut forms,
+        "if(seen.sort().join()!=='chunk,done,error')throw seen.join();");
+}
+
+#[test]
 fn readable_stream_tee_preserves_chunk_identity_and_source_lock() {
     let (mut page, mut doc, mut forms) = page_with_script(r#"
         var chunk = {answer:42}, observed = [];

@@ -4890,6 +4890,11 @@ impl Host for Bridge<'_> {
     fn child_window_document_active(&self, window: u32) -> bool {
         self.child_frame_document_active(window)
     }
+    fn child_window_document_connection(&mut self, window: u32)
+        -> Result<std::sync::Arc<std::sync::atomic::AtomicBool>, String>
+    {
+        self.child_broadcast_connection(window)
+    }
     fn window_message_allowance(&self, source: u32) -> Result<usize, String> {
         Bridge::window_message_allowance(self, source)
     }

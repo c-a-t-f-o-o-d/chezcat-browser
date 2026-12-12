@@ -1386,6 +1386,13 @@ pub trait Host {
     /// The default grants no Window capability to an arbitrary native handle.
     fn window_context(&self, _window: u32) -> Option<WindowContext> { None }
     fn child_window_document_active(&self, _window: u32) -> bool { false }
+    /// Shared document lifetime for native observers that settle without a Host.
+    /// The host must invalidate it before returning from document detachment.
+    fn child_window_document_connection(&mut self, _window: u32)
+        -> Result<std::sync::Arc<std::sync::atomic::AtomicBool>, String>
+    {
+        Err("Child document lifetime signal is unavailable in this host.".into())
+    }
     fn window_message_allowance(&self, _source: u32) -> Result<usize, String> {
         Err("Window messaging is unavailable in this host.".into())
     }

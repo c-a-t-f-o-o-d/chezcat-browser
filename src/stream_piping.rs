@@ -223,7 +223,7 @@ impl Runtime {
         Ok(output)
     }
 
-    pub(super) fn stream_endpoint_child_window(&mut self, object: usize) -> Result<Option<u32>, Fault> {
+    pub(in super::super) fn stream_endpoint_child_window(&mut self, object: usize) -> Result<Option<u32>, Fault> {
         let Some(realm) = self.objects[object].realm else { return Ok(None) };
         self.with_intrinsic_realm(Some(realm), |runtime| Ok(runtime.browser_global.map(|(window, _)| window)))
     }
