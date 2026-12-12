@@ -85,3 +85,14 @@ fn preserved_wrap_keeps_font_rounding_continuous_until_a_real_line_boundary() {
  assert_eq!(point(&p,0).1,point(&p,2).1,"{mode}/{text}");assert_eq!(run(&p,"A o").width(),width);if one_run {assert_eq!(p.runs.len(),1)} else {assert!(point(&p,4).1>point(&p,0).1)}assert_eq!(plain(&p),text);
  }}
 }
+
+#[test]
+fn preserved_wrap_word_preview_keeps_the_existing_character_ceiling() {
+ let limit=crate::text::MAX_SHAPED_CHARACTERS;let word="a".repeat(limit+32);
+ let width=preserved_word_preview(&word,None,8,crate::text::Pen::default(),17*8,17,||true).unwrap();assert_eq!(width,(limit as i32)*8);
+}
+#[test]
+fn preserved_wrap_word_preview_observes_cancellation_before_emission() {
+ let word="a".repeat(8192);let mut observations=0;
+ let result=preserved_word_preview(&word,None,8,crate::text::Pen::default(),0,0,||{observations+=1;observations<2});assert_eq!(result,None);assert_eq!(observations,2);
+}

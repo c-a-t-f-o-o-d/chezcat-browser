@@ -703,6 +703,20 @@ struct Atom {
     context: Option<usize>,
 }
 
+// Bound trial shaping independently of guarded emission, and observe the same
+// cancellation authority while a long word is being considered for a wrap.
+fn preserved_word_preview(
+    word: &str, font: Option<&FontSpec>, advance: i32, mut pen: crate::text::Pen,
+    mut width: i32, prefix_characters: usize, mut active: impl FnMut() -> bool,
+) -> Option<i32> {
+    let limit = crate::text::MAX_SHAPED_CHARACTERS.saturating_sub(prefix_characters);
+    for (index, character) in word.chars().take(limit).enumerate() {
+        if index % 1_024 == 0 && !active() { return None; }
+        width = font.map_or(width.saturating_add(advance), |font| font.advance_pen(&mut pen, character));
+    }
+    active().then_some(width)
+}
+
 struct Flow {
     left: i32,
     right: i32,
@@ -4715,16 +4729,13 @@ impl<'a> Engine<'a> {
                 _ => {
                     let bytes = tail.find([' ', '\t', '\r', '\n']).unwrap_or(tail.len());
                     let word = &tail[..bytes];
-                    let mut trial = pen.clone();
-                    let mut next = width;
-                    for character in word.chars() {
-                        next = font.as_ref().map_or(next.saturating_add(advance), |font| font.advance_pen(&mut trial, character));
-                    }
-                    if boundary && (!self.flow.atoms.is_empty() || !chunk.is_empty())
-                        && self.flow.x.saturating_add(next) > self.flow.right
-                    {
-                        flush(self, &mut chunk, &mut pen, &mut width);
-                        self.finish_line(false, 0);
+                    if boundary && (!self.flow.atoms.is_empty() || !chunk.is_empty()) {
+                        let Some(next) = preserved_word_preview(word, font.as_ref(), advance,
+                            pen.clone(), width, chunk.len(), || !self.finished()) else { break; };
+                        if self.flow.x.saturating_add(next) > self.flow.right {
+                            flush(self, &mut chunk, &mut pen, &mut width);
+                            self.finish_line(false, 0);
+                        }
                     }
                     append(self, word, &mut chunk, &mut pen, &mut width);
                     boundary = false;
