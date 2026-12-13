@@ -262,7 +262,7 @@ impl Engine<'_> {
         }
         if !matches!(
             style.justify_items,
-            Justify::Start | Justify::Center | Justify::End
+            Justify::Start | Justify::Center | Justify::End | Justify::Left | Justify::Right
         ) || !matches!(style.white_space, WhiteSpace::Normal | WhiteSpace::NoWrap)
         {
             return Err(());
@@ -463,7 +463,7 @@ impl Engine<'_> {
         } else {
             match align {
                 Justify::Center => (f64::from(spare) / 2.0).round() as i32,
-                Justify::End => spare,
+                Justify::End | Justify::Right => spare,
                 _ => 0,
             }
         };
@@ -562,7 +562,7 @@ impl Engine<'_> {
             if entry.element && !self.grid_item_inline_position(child, style, item_left, width, span) { group.complete = false; }
             else if !entry.element && item_width != width {
                 let spare = width.saturating_sub(item_width);
-                let dx = match style.justify_items { css::Justify::Center => (f64::from(spare) / 2.0).round() as i32, css::Justify::End => spare, _ => 0 };
+                let dx = match style.justify_items { css::Justify::Center => (f64::from(spare) / 2.0).round() as i32, css::Justify::End | css::Justify::Right => spare, _ => 0 };
                 if dx != 0 {
                     if self.grid_work(Self::grid_span_work(span)) { self.move_span(span, dx, 0); }
                     else { group.complete = false; }
