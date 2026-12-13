@@ -80,6 +80,8 @@ pub use background_clip::BackgroundClip;
 mod line_height;
 #[path = "css_grid_alignment.rs"]
 mod grid_alignment;
+#[path = "css_place_items.rs"]
+mod place_items;
 pub use grid_alignment::Justify;
 #[path = "css_grid_tracks.rs"]
 pub(crate) mod grid_tracks;
@@ -1409,6 +1411,7 @@ fn compute_cascade(
         let mut sheet_order=order::Value::default();
         let mut sheet_interaction=[parent.visible,parent.pointer_events,hidden_until_found];
         let mut sheet_grid_alignment = (style.justify_items, style.justify_self);
+        let mut sheet_align_items = style.align_items;
         let mut sheet_grid_columns = GridColumns::default();
         let parent_font_known=parents[index].and_then(|parent|font_sizes.get(&parent)).is_none_or(Option::is_some);
         let mut font_known=parent_font_known;
@@ -1432,6 +1435,22 @@ fn compute_cascade(
             if declaration.name == "position" { continue; }
             if let Some(meter) = meter.as_deref_mut() { meter.source(declaration.name.len().saturating_add(declaration.value.len()))?; }
             if radius::property(&declaration.name) { has_radius = true; continue; }
+            if declaration.name == "place-items" {
+                let mut resolve = |budget: &mut custom_properties::Budget| {
+                    place_items::apply(&mut style, &parent, declaration, priority.1,
+                        &mut sheet_align_items, &mut sheet_grid_alignment,
+                        &variables[index], budget, has_element_parent)
+                };
+                if let Some(meter) = meter.as_deref_mut() {
+                    meter.variables(&mut variable_budget, resolve)?
+                        .map_err(|()| "CSS place-items computation unavailable.")?;
+                } else if let Some(meter) = transform_meter.as_deref_mut() {
+                    meter.source(declaration.name.len().saturating_add(declaration.value.len()))?;
+                    meter.variables(&mut variable_budget, resolve)?
+                        .map_err(|()| "CSS place-items computation unavailable.")?;
+                } else if resolve(&mut variable_budget).is_err() { complete = false; }
+                continue;
+            }
             if declaration.name == "font-size" {
                 let apply=|budget:&mut custom_properties::Budget| custom_properties::apply_font_size(&mut style,&parent,declaration,&variables[index],budget,&mut font_known,parent_font_known,root_font_known);
                 if let Some(meter)=meter.as_deref_mut() {meter.variables(&mut variable_budget,apply)?;}
@@ -1557,6 +1576,7 @@ fn compute_cascade(
             if !applied {
                 apply(&mut style, &parent, declaration, has_element_parent);
             }
+            if !priority.1 && declaration.name == "align-items" { sheet_align_items = style.align_items; }
             if !priority.1 && declaration.name == "background"
                 && (applied || background_clip::resets_background(&declaration.value.trim().to_ascii_lowercase())) {
                 sheet_background_clip = style.background_clip;
@@ -3279,7 +3299,7 @@ pub(crate) fn inline_declaration_names(source: &str, supported: &[&str], mut met
     for decl in declarations {
         let name = decl.name.as_str();
         if !name.starts_with("--") && supported.binary_search(&name).is_err() { continue; }
-        let alignment = custom_properties::flex_alignment_property(name);
+        let alignment = name == "place-items" || custom_properties::flex_alignment_property(name);
         let font = font_values::property(name);
         let text = text_values::property(name);
         if name == "order" {
@@ -3322,6 +3342,10 @@ pub(crate) fn inline_declaration_names(source: &str, supported: &[&str], mut met
             "flex" => {
                 if !variable && !wide && flex_shorthand(&value).is_none() { continue; }
                 &["flex-grow","flex-shrink","flex-basis"]
+            }
+            "place-items" => {
+                if !variable && !wide && !place_items::valid(&value) { continue; }
+                &["align-items", "justify-items"]
             }
             "place-content" => {
                 if !variable && !wide && place_content_values(&value).is_none() { continue; }
@@ -3390,6 +3414,7 @@ pub(crate) fn inline_text_declarations(source:&str,supported:&[&str],meter:&mut 
                 "flex-wrap"=>flex_wrap(&lower).is_some(),
                 "flex-grow"|"flex-shrink"=>flex_factor(&lower).is_some(),
                 "flex-basis"=>sizing_value(&lower,Length::Auto).is_some(),
+                "place-items" => place_items::valid(&lower),
                 name if custom_properties::flex_alignment_property(name)=>flex_alignment_value(name,&lower),
                 name if font_values::property(name)=>font_values::valid(name,&decl.value),
                 name if text_values::property(name)=>text_values::valid(name,&decl.value),
@@ -3767,6 +3792,7 @@ fn place_content_values(value: &str) -> Option<[&str; 2]> {
 
 fn flex_alignment_value(name: &str, value: &str) -> bool {
     match name {
+        "place-items" => place_items::valid(value),
         "place-content" => place_content_values(value).is_some(),
         "justify-content" => justify_pack(value).is_some(),
         "align-content" => flex_pack(value).is_some(),
