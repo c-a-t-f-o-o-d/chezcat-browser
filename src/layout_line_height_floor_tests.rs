@@ -1289,7 +1289,9 @@ fn anonymous_flex_inheritance_matches_block_text_metrics_and_whitespace() {
  for zoom in [1.0,2.0] {for (mode,text) in [("normal","aa a"),("pre-wrap","a\ta"),("pre-line","a\na")] {
   let rules=format!("#flex{{width:30px;text-align:right;line-height:32px;white-space:{mode};tab-size:16px}}");
   let(_,a)=empty_leaf_page(&format!("<div id=flex>{text}</div>"),&(rules.clone()+"#flex{display:flex}"),zoom,&Book::empty());
-  let(_,b)=empty_leaf_page(&format!("<div id=flex>{text}</div>"),&rules,zoom,&Book::empty());
+  // A pre-line anonymous item shrink-wraps to its 12px max-content width.
+  let reference=if mode=="pre-line" {format!("{rules}#flex{{width:12px}}") } else {rules};
+  let(_,b)=empty_leaf_page(&format!("<div id=flex>{text}</div>"),&reference,zoom,&Book::empty());
   assert_eq!(a.runs.iter().map(|r|(&r.text,r.x,r.y,r.width())).collect::<Vec<_>>(),b.runs.iter().map(|r|(&r.text,r.x,r.y,r.width())).collect::<Vec<_>>(),"{mode}/{zoom}");
  }}
 }
