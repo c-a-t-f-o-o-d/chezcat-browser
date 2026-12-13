@@ -635,3 +635,35 @@ fn native_unicode_nowrap_tab_preferred_endpoint_baseline_and_link(){
   let text="Ao<a href='unicode-tab-destination' style='font-size:16px'>AVé\t o<span style='tab-size:20px'>\t😀</span></a>";let(_,wide)=native_unicode_nowrap_page(text,mode,"40px","width:30000px");let expected=native_unicode_nowrap_endpoint(&wide);let(d,p)=native_unicode_nowrap_page(text,mode,"40px","");assert_eq!(width(&d,&p),expected);assert_eq!(native_unicode_nowrap_endpoint(&p),expected);let a=p.runs.iter().find(|r|r.link.is_none()).unwrap();let b=p.runs.iter().find(|r|r.link.is_some()&&r.text!="\t").unwrap();assert_eq!(a.y+a.ascent(),b.y+b.ascent());assert_eq!(b.x,a.x+a.width());assert_eq!(p.link_at(b.x+1,b.y+1),Some("unicode-tab-destination"));
  }
 }
+
+
+#[test]
+fn native_formfeed_nowrap_tab_preferred_thresholds_before_after_and_scalars(){
+ for mode in ["pre","break-spaces nowrap"] {for tab in ["40px","4px","2.6px","0","2"] {for text in ["Ao<span>AV&#12;\t o</span>","Ao<span>AVé\t&#12;o</span>","Ao<span>AV😀&#12;\t o</span>"] {
+  let(_,wide)=native_unicode_nowrap_page(text,mode,tab,"width:30000px");let expected=native_unicode_nowrap_endpoint(&wide);let(d,p)=native_unicode_nowrap_page(text,mode,tab,"");assert_eq!(width(&d,&p),expected,"{mode}/{tab}/{text}");assert_eq!(native_unicode_nowrap_endpoint(&p),expected);
+ }}}
+}
+#[test]
+fn native_formfeed_nowrap_tab_preferred_nested_compatible_and_forced_lines(){
+ for mode in ["pre","break-spaces nowrap"] {for text in ["Ao<span><em>AV&#12;\t o<i style='tab-size:20px'>\t😀</i></em></span>","Ao<span>AV&#12;\t o\n😀</span>","Ao<span>AV&#12;\t o<br>😀</span>","Ao<span>A\t V<i>é&#12;o\n😀\t A</i></span>"] {
+  let(_,wide)=native_unicode_nowrap_page(text,mode,"40px","width:30000px");let expected=native_unicode_nowrap_endpoint(&wide);let(d,p)=native_unicode_nowrap_page(text,mode,"40px","");assert_eq!(width(&d,&p),expected,"{mode}/{text}");assert_eq!(native_unicode_nowrap_endpoint(&p),expected);
+ }}
+}
+#[test]
+fn native_formfeed_nowrap_tab_preferred_utf8_and_kerning_chunk_boundaries(){
+ for mode in ["pre","break-spaces nowrap"] {for bytes in [4093,4094,4095,4096,4097,8191] {for ending in ["&#12;AV","é&#12;AV","😀&#12;AV"] {
+  let text=format!("o<span>{}{ending}\t o</span>","A".repeat(bytes));let(_,wide)=native_unicode_nowrap_page(&text,mode,"40px","width:30000px");let expected=native_unicode_nowrap_endpoint(&wide);let(d,p)=native_unicode_nowrap_page(&text,mode,"40px","");assert_eq!(width(&d,&p),expected,"{mode}/{bytes}/{ending}");assert_eq!(native_unicode_nowrap_endpoint(&p),expected);
+ }}}
+}
+#[test]
+fn native_formfeed_nowrap_tab_preferred_authored_constraints(){
+ for mode in ["pre","break-spaces nowrap"] {
+  let text="Ao<span>AV&#12;\t o</span>";let(_,wide)=native_unicode_nowrap_page(text,mode,"40px","width:30000px");let expected=native_unicode_nowrap_endpoint(&wide);for(rule,want)in[("",expected),("max-width:20px",20),("width:100px",100)] {let(d,p)=native_unicode_nowrap_page(text,mode,"40px",rule);assert_eq!(width(&d,&p),want,"{mode}/{rule}");}
+ }
+}
+#[test]
+fn native_formfeed_nowrap_tab_preferred_native_endpoint_baseline_and_link(){
+ for mode in ["pre","break-spaces nowrap"] {
+  let text="Ao<a href='native-formfeed-destination' style='font-size:16px'>AV&#12;\t o<span style='tab-size:20px'>\t😀</span></a>";let(_,wide)=native_unicode_nowrap_page(text,mode,"40px","width:30000px");let expected=native_unicode_nowrap_endpoint(&wide);let(d,p)=native_unicode_nowrap_page(text,mode,"40px","");assert_eq!(width(&d,&p),expected);assert_eq!(native_unicode_nowrap_endpoint(&p),expected);let a=p.runs.iter().find(|r|r.link.is_none()).unwrap();let b=p.runs.iter().find(|r|r.link.is_some()&&r.text!="\t").unwrap();assert_eq!(a.y+a.ascent(),b.y+b.ascent());assert_eq!(b.x,a.x+a.width());assert_eq!(p.link_at(b.x+1,b.y+1),Some("native-formfeed-destination"));
+ }
+}
