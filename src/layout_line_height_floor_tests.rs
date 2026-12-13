@@ -1364,3 +1364,10 @@ fn flex_wrap_reverse_auto_height_and_overflow_line_progression() {
   let(d,p)=empty_leaf_page("<div id=flex><div id=a>a</div><div id=b>b</div></div>",&format!("#flex{{display:flex;flex-wrap:wrap-reverse;width:30px;{height}gap:10px;align-content:flex-start;align-items:flex-start}}#flex>div{{flex:none;width:30px;height:20px}}"),1.0,&Book::empty());let y=|id|{let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some(id)).unwrap();p.border_rects[n].unwrap().y};assert_eq!((y("a"),y("b")),(a,b));
  }
 }
+
+#[test]
+fn flex_wrap_reverse_shared_logical_end_preserves_grid_item_alignment() {
+ for align in ["end","flex-end"] {
+  let(d,p)=empty_leaf_page("<div id=grid><div id=a>a</div><div style='height:60px'>b</div></div>",&format!("#grid{{display:grid;grid-template-columns:30px 30px;align-items:{align}}}#a{{height:20px}}"),1.0,&Book::empty());let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("a")).unwrap();assert_eq!(p.border_rects[n].unwrap().y,40,"{align}");
+ }
+}
