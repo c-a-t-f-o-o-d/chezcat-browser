@@ -31,7 +31,7 @@
 | **Development artifacts / dev channel** | Proposed roadmap work; not assumed operational | No |
 | **Named release** | Accepted milestone or specific release request → final source → immutable tag → exact delivery gates | Yes |
 
-[Routine verification](#contribution-and-routine-verification) · [Local pretag qualification](#local-windows-qualification-before-tagging) · [Tagged delivery](#exact-tagged-delivery)
+[Routine verification](#contribution-and-routine-verification) · [Headless release validation](#headless-release-validation) · [Tagged delivery](#exact-tagged-delivery)
 · [Payloads](#payloads-and-identity) · [Failures](#when-a-check-fails)
 
 ## Development discipline
@@ -193,54 +193,35 @@ boundary. Reuse applicable results for unchanged code. A structural change alone
 does not require the full native suite. Full release qualification belongs to the
 final release candidate and its exact source.
 
-### Local Windows qualification before tagging
+<a id="local-windows-qualification-before-tagging"></a>
 
-For future release candidates following the December 6, 2026 publication of
-v0.84.0-alpha.2, complete local Windows qualification **before creating the release
-tag**. Use an isolated Windows Git checkout of the final merged commit, with the
-intended version, Windows resources and release notes already committed and the
-history required by the publication checker available. Source and tools must be
-clean and match committed bytes. Record that exact full SHA and keep it unchanged
-through qualification and tagging. A pass on an earlier feature branch or an
-unversioned revision does not qualify the final merged candidate.
+### Headless release validation
 
-Run the existing no-argument `python tools/verify_offline.py` command. It performs
-the normal Windows suite, optimized build, PE/resources/version/import checks,
-identity/packaging controls and required local App/input journeys. Leave
-`CHEZCAT_DECLARED_BUILD_TAG` unset for this pretag run. Explicitly select the
-external directory containing the existing approved license receipt and check
-it; selecting a directory does not create acceptance or authorize new terms.
-The example uses the standard receipt location. If the approved receipt is
-elsewhere, select its actual external directory instead.
+While ChezCat remains an unstable prerelease, **headless offline validation is
+sufficient runtime evidence for a release**. A separate full local Windows run,
+interactive desktop session, or duplicate full verification before tagging is
+not required. This replaces the earlier local pretag requirement; broader
+desktop validation can be introduced deliberately as the browser stabilizes.
 
-```powershell
-git rev-parse HEAD
-git status --short
-Remove-Item Env:CHEZCAT_DECLARED_BUILD_TAG -ErrorAction SilentlyContinue
-$env:CHEZCAT_LICENSE_RECEIPT_DIR = Join-Path $env:LOCALAPPDATA 'ChezCat\License'
-python tools/accept_license.py --check
-if ($LASTEXITCODE -ne 0) { throw 'The approved license receipt did not validate.' }
-python tools/verify_offline.py
-if ($LASTEXITCODE -ne 0) { throw 'Local release qualification failed; do not tag.' }
-git rev-parse HEAD
-git status --short
-```
+Before tagging, review the final merged source, version, Windows resources,
+release notes, licensing inputs and any changed OS boundaries. Required source
+checks must pass. Record the exact full commit SHA and keep the selected inputs
+clean and unchanged. Create the unused matching tag on that reviewed source.
+Source-only CI is preparation evidence, not a headless runtime pass.
 
-Require the completed passing verification report, unchanged final SHA and clean
-source before tagging. Preserve any normal-suite failure and correct its cause;
-a diagnostic retry does not replace the required passing normal result. A change
-to source, version, resources or verification tools requires qualification of the
-new clean merged revision before tagging. An unchanged, already qualified
-candidate does not need another local run merely to proceed to tagging.
+The existing tagged workflow builds the Windows artifact and supplies the
+automated headless App/input journeys, static PE/resources/import checks,
+package checks and extracted-runtime validation before publication. Its normal
+automated test suite and source, security, licensing and integrity checks remain
+in place. These checks do not claim interactive Windows desktop, physical-device,
+public-site or complete browser acceptance.
 
-The pretag optimized executable has development build identity because no
-release tag is declared. Its identity and bytes may differ from the later tagged
-executable. Retain each result with its actual source and executable hash; do not
-relabel the local executable or reuse its evidence as tagged delivery evidence.
-The hosted tag workflow independently repeats the full qualification and then
-checks the exact packages and extracted runtime before publication. These are
-future release preparation requirements, not a claim that a local full pretag
-run was performed for v0.84.0-alpha.2.
+Focused local headless runs may resolve a concrete remaining question, but an
+extra full local Windows run is not a release gate. Use the existing approved
+external license receipt and leave `CHEZCAT_DECLARED_BUILD_TAG` unset before a
+real tag exists. Keep any local development executable and its evidence distinct
+from the later tagged build. Preserve real failures; a narrower or diagnostic
+pass does not replace a failed required workflow check.
 
 The hosted workflow shows seven separate steps: preflight and license,
 publication history, tooling controls, normal native tests, optimized build,
@@ -295,9 +276,8 @@ same exact terms; changed license text needs fresh affirmative acceptance.
 ```mermaid
 flowchart TD
     REQUEST["Accepted milestone or specific release request"] --> SOURCE["Clean final source and version"]
-    SOURCE --> LOCAL["Local Windows qualification"]
-    LOCAL --> TAG["New immutable matching tag"]
-    TAG --> VERIFY["Independent hosted qualification"]
+    SOURCE --> TAG["New immutable matching tag"]
+    TAG --> VERIFY["Automated headless validation and build"]
     VERIFY --> PACKAGE["Exact runtime and source packages"]
     PACKAGE --> EXTRACT["Payload checks and extracted App journey"]
     EXTRACT --> PUBLISH["Separate publication job"]
@@ -312,10 +292,9 @@ and matching tag.
 | :--- | :--- | :--- |
 | **1 · Prepare** | Finish the finite scope, review trust-boundary changes, and deliberately update version/resources and release notes | Automatic versioning after every feature |
 | **2 · Bind source** | Validate the exact clean final merged commit with version, resources and release notes committed; refresh main without force updates | Old build evidence relabeled as new source |
-| **3 · Qualify locally** | On Windows, run the complete existing `python tools/verify_offline.py` on that SHA with the approved receipt selected and `CHEZCAT_DECLARED_BUILD_TAG` unset; require a passing report and unchanged clean source | Focused tests or an earlier revision treated as full final qualification |
-| **4 · Tag** | Create an unused immutable `v<fullCargoVersion>` tag on the qualified source | Moving/reusing a tag after source changes |
-| **5 · Hosted qualification and package** | Existing `release.yml` independently checks the exact tag/license, repeats offline gates, packages source/runtime/checksums and exercises extracted output | A local pretag executable or staged ZIP treated as tagged delivery |
-| **6 · Publish** | Separate write-permission job checks transferred hashes and remote tag, creates the release, uploads explicit assets, downloads and compares their bytes | A source merge or successful upload attempt treated as verified delivery |
+| **3 · Tag** | Create an unused immutable `v<fullCargoVersion>` tag on the reviewed source after required source checks pass | Moving/reusing a tag after source changes |
+| **4 · Headless validation and package** | Existing `release.yml` checks the exact tag/license, runs automated offline tests and headless journeys, builds and checks the Windows artifact, packages source/runtime/checksums and exercises extracted output | Source-only CI or a local development executable treated as tagged runtime evidence |
+| **5 · Publish** | Separate write-permission job checks transferred hashes and remote tag, creates the release, uploads explicit assets, downloads and compares their bytes | A source merge or successful upload attempt treated as verified delivery |
 
 After publication, the automatic asset download and byte/checksum comparison
 remains required. A separate local Windows startup or App/input run of the
