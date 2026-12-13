@@ -3351,10 +3351,11 @@ impl<'a> Engine<'a> {
                     ascii_word &= character.is_ascii_alphanumeric();
                     if character == '\u{000c}' {
                         break_spaces_ascii = false;
-                        // Nonwrapping native placement uses the same pen advance
-                        // for formfeed; wrapping native profiles remain excluded.
-                        native_formfeed_seen |= native_nowrap && font.is_some();
-                        preferred_tab_allowed &= font.is_none() || native_nowrap;
+                        // ASCII wrapping and nonwrapping native placement use
+                        // the same formfeed pen advance. Unicode wrapping still
+                        // uses its separate line-break path and remains excluded.
+                        native_formfeed_seen |= font.is_some();
+                        preferred_tab_allowed &= font.is_none() || ascii || native_nowrap;
                     }
                     // Reuse the same metrics for the existing word and placed
                     // tab consumers, and retain the first tab's local prefix.
