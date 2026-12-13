@@ -854,3 +854,36 @@ fn inline_flex_first_item_baseline_native_font_link_geometry(){
  let mut fonts=Book::empty();fonts.add("Geometry".into(),400,false,std::sync::Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();
  for zoom in [1.0,2.0] {let(d,p)=scroll_baseline_page("<i id=first style='width:20px;height:30px;padding:4px;border:2px solid red'></i><em>q</em>","#atomic{display:inline-flex;align-items:flex-start}",zoom,&fonts);flex_first_item_baseline_edge(&d,&p);let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("first")).unwrap();let r=p.border_rects[n].unwrap();assert_eq!((r.width,r.height),(32*zoom as i32,42*zoom as i32));assert_eq!(p.link_at(r.x+1,r.y+1),Some("baseline-target"));let run=p.runs.iter().find(|r|r.text=="o").unwrap();let font=FontSpec::new(&fonts,&["Geometry".into()],400,false,16.0*zoom).unwrap();assert_eq!(run.width(),font.shape("o").width());}
 }
+
+fn flex_html_image_baseline_edge(d:&Document,p:&Layout){
+ let edge=p.items.iter().find_map(|item|match item {PaintItem::Image{node,y,height,..} if d.attr(*node,"id")==Some("image")=>Some(y+height),_=>None}).unwrap();let run=p.runs.iter().find(|r|r.text=="o").unwrap();assert_eq!(edge,run.y+run.ascent());
+}
+#[test]
+fn inline_flex_html_image_baseline_first_item_fixed_height(){
+ for zoom in [1.0,2.0] {let(d,p)=scroll_baseline_page("<div style='height:40px'><img id=image width=10 height=10></div>","#atomic{display:inline-flex;align-items:flex-start}",zoom,&Book::empty());flex_html_image_baseline_edge(&d,&p);}
+}
+#[test]
+fn inline_flex_html_image_baseline_first_line_before_larger_last_image(){
+ for zoom in [1.0,2.0] {let(d,p)=scroll_baseline_page("<div><img id=image width=10 height=10><br><img width=10 height=30></div>","#atomic{display:inline-flex;align-items:flex-start}",zoom,&Book::empty());flex_html_image_baseline_edge(&d,&p);}
+}
+#[test]
+fn inline_flex_html_image_baseline_decorated_item_and_container(){
+ for zoom in [1.0,2.0] {let(d,p)=scroll_baseline_page("<div style='height:30px;padding:4px;border:2px solid red'><img id=image width=10 height=10></div>","#atomic{display:inline-flex;align-items:flex-start;padding:4px;border:2px solid blue}",zoom,&Book::empty());flex_html_image_baseline_edge(&d,&p);}
+}
+#[test]
+fn inline_flex_html_image_baseline_directions_and_order(){
+ for zoom in [1.0,2.0] {for direction in ["row","row-reverse","column","column-reverse"] {let(d,p)=scroll_baseline_page("<em>q</em><div style='order:-1;height:30px'><img id=image width=10 height=10></div>",&format!("#atomic{{display:inline-flex;flex-direction:{direction};align-items:flex-start}}"),zoom,&Book::empty());flex_html_image_baseline_edge(&d,&p);}}
+}
+#[test]
+fn inline_flex_html_image_baseline_first_line_and_mixed_text_controls(){
+ for zoom in [1.0,2.0] {for content in ["<div><img id=image width=10 height=10><br>q</div>","<div><img id=image width=10 height=10>q</div>","<div>q<img id=image width=10 height=10></div>"] {let(d,p)=scroll_baseline_page(content,"#atomic{display:inline-flex;align-items:flex-start}",zoom,&Book::empty());flex_html_image_baseline_edge(&d,&p);}}
+}
+#[test]
+fn inline_flex_html_image_baseline_direct_block_and_other_producer_controls(){
+ for zoom in [1.0,2.0] {for content in ["<img id=first width=10 height=10 style='padding:4px;border:2px solid red'>","<div id=first style='height:40px'><img width=10 height=10 style='display:block'></div>","<div id=first style='height:40px'><img width=0 height=0></div>","<div id=first style='height:40px'><canvas width=10 height=10></canvas></div>","<div id=first style='height:40px'><video width=10 height=10></video></div>"] {let(d,p)=scroll_baseline_page(content,"#atomic{display:inline-flex;align-items:flex-start}",zoom,&Book::empty());flex_first_item_baseline_edge(&d,&p);}}
+}
+#[test]
+fn inline_flex_html_image_baseline_native_font_and_link_geometry(){
+ let mut fonts=Book::empty();fonts.add("Geometry".into(),400,false,std::sync::Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();
+ for zoom in [1.0,2.0] {let(d,p)=scroll_baseline_page("<div style='height:40px;padding:4px;border:2px solid red'><img id=image width=10 height=10></div>","#atomic{display:inline-flex;align-items:flex-start;padding:4px;border:2px solid blue}",zoom,&fonts);flex_html_image_baseline_edge(&d,&p);let(x,y,w,h)=p.items.iter().find_map(|item|match item{PaintItem::Image{node,x,y,width,height,..}if d.attr(*node,"id")==Some("image")=>Some((*x,*y,*width,*height)),_=>None}).unwrap();assert_eq!((w,h),(10*zoom as i32,10*zoom as i32));assert_eq!(p.link_at(x+1,y+1),Some("baseline-target"));let run=p.runs.iter().find(|r|r.text=="o").unwrap();let font=FontSpec::new(&fonts,&["Geometry".into()],400,false,16.0*zoom).unwrap();assert_eq!(run.width(),font.shape("o").width());}
+}
