@@ -3323,6 +3323,10 @@ pub(crate) fn inline_declaration_names(source: &str, supported: &[&str], mut met
                 if !variable && !wide && flex_shorthand(&value).is_none() { continue; }
                 &["flex-grow","flex-shrink","flex-basis"]
             }
+            "place-content" => {
+                if !variable && !wide && place_content_values(&value).is_none() { continue; }
+                &["align-content", "justify-content"]
+            }
             "gap" => {
                 if !variable && !wide && gap_values(&value).is_none() { continue; }
                 &["row-gap", "column-gap"]
@@ -3742,8 +3746,28 @@ fn item_alignment(value: &str, self_property: bool) -> Option<FlexAlign> {
     }
 }
 
+// Logical content components may contain two tokens each. Reject extra tokens
+// before searching component boundaries; baseline content is not implemented.
+fn place_content_values(value: &str) -> Option<[&str; 2]> {
+    let count = value.split_ascii_whitespace().take(5).count();
+    if count == 0 || count > 4 { return None; }
+    if flex_pack(value).is_some() && justify_pack(value).is_some() {
+        return Some([value, value]);
+    }
+    for (index, ch) in value.char_indices() {
+        if !ch.is_ascii_whitespace() || index > 0 && value.as_bytes()[index - 1].is_ascii_whitespace() { continue; }
+        let first = value[..index].trim_ascii();
+        let second = value[index..].trim_ascii();
+        if flex_pack(first).is_some() && justify_pack(second).is_some() {
+            return Some([first, second]);
+        }
+    }
+    None
+}
+
 fn flex_alignment_value(name: &str, value: &str) -> bool {
     match name {
+        "place-content" => place_content_values(value).is_some(),
         "justify-content" => justify_pack(value).is_some(),
         "align-content" => flex_pack(value).is_some(),
         "align-items" => flex_align(value).is_some(),
@@ -4094,6 +4118,13 @@ fn apply(style: &mut Style, parent: &Style, declaration: &Declaration, has_eleme
             }
         }
         "flex-flow"=>{if let Some((direction,wrap,reverse))=flex_flow_value(&value){style.flex_direction=direction;style.flex_wrap=wrap;style.flex_wrap_reverse=reverse;}}
+        "place-content" => {
+            if let Some(values) = place_content_values(&value) {
+                for (name, value) in ["align-content", "justify-content"].into_iter().zip(values) {
+                    apply(style, parent, &Declaration { name: name.into(), value: value.into(), important: declaration.important, stylesheet: declaration.stylesheet }, has_element_parent);
+                }
+            }
+        }
         "justify-content" => {
             if let Some(pack) = justify_pack(&value) {
                 style.justify_content = pack;

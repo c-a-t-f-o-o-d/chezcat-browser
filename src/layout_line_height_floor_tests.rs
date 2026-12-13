@@ -1586,3 +1586,27 @@ fn flex_first_baseline_value_nested_native_export_and_links() {
   let sheet=|v:&str|format!("#flex{{display:flex;width:100px;height:80px;flex-wrap:{wrap};align-items:{v}}}#flex>a{{flex:none;width:30px}}#nested{{display:inline-flex;font-size:8px;line-height:12px}}#flex>a+a{{font-size:24px;line-height:32px}}");let(_,reference)=empty_leaf_page(html,&sheet("baseline"),zoom,&fonts);let(_,actual)=empty_leaf_page(html,&sheet(value),zoom,&fonts);assert_eq!(actual.runs.len(),2);assert_eq!(actual.border_rects.iter().map(|r|r.map(|b|(b.x,b.y,b.width,b.height))).collect::<Vec<_>>(),reference.border_rects.iter().map(|r|r.map(|b|(b.x,b.y,b.width,b.height))).collect::<Vec<_>>());for((a,b),target)in actual.runs.iter().zip(&reference.runs).zip(["baseline-a","baseline-b"]){assert_eq!((a.x,a.y,a.ascent()),(b.x,b.y,b.ascent()));assert_eq!(actual.link_at(a.x+1,a.y+1),Some(target));}
  }}}
 }
+
+#[test]
+fn flex_place_content_flex_original_witness() {
+ let(d,p)=empty_leaf_page("<div id=flex><div id=a>a</div></div>","#flex{display:flex;flex-wrap:wrap;width:100px;height:100px;align-items:flex-start;place-content:center}#a{flex:none;width:20px;height:20px}",1.0,&Book::empty());let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("a")).unwrap();let b=p.border_rects[n].unwrap();assert_eq!((b.x,b.y),(40,40));
+}
+#[test]
+fn flex_place_content_grid_original_witness() {
+ let(d,p)=empty_leaf_page("<div id=grid><div id=a>a</div></div>","#grid{display:grid;width:100px;height:100px;grid-template-columns:20px;place-content:end right}#a{height:20px}",1.0,&Book::empty());let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("a")).unwrap();let b=p.border_rects[n].unwrap();assert_eq!((b.x,b.y),(80,80));
+}
+
+#[test]
+fn flex_place_content_existing_flex_grid_geometry_aliases() {
+ let html="<div id=box><div id=a>a</div><div id=b>b</div></div>";
+ for zoom in [1.0,2.0] {for display in ["flex","grid"] {for direction in ["row","row-reverse"] {for wrap in ["wrap","wrap-reverse"] {for(value,first,second)in[("center","center","center"),("normal","normal","normal"),("space-between","space-between","space-between"),("safe center unsafe right","safe center","unsafe right"),("end left","end","left")] {
+  let sheet=|declaration:&str|format!("#box{{display:{display};width:40px;height:100px;grid-template-columns:30px;flex-direction:{direction};flex-wrap:{wrap};align-items:flex-start;gap:10px;{declaration}}}#box>div{{flex:none;width:30px;height:20px}}");let(_,reference)=empty_leaf_page(html,&sheet(&format!("align-content:{first};justify-content:{second}")),zoom,&Book::empty());let(_,actual)=empty_leaf_page(html,&sheet(&format!("place-content:{value}")),zoom,&Book::empty());assert_eq!(actual.runs.len(),2);let rects=|p:&Layout|p.border_rects.iter().map(|r|r.map(|b|(b.x,b.y,b.width,b.height,b.fixed))).collect::<Vec<_>>();assert_eq!(rects(&actual),rects(&reference),"{display}/{direction}/{wrap}/{value}/{zoom}");for(a,b)in actual.runs.iter().zip(&reference.runs){assert_eq!((a.x,a.y),(b.x,b.y));}
+ }}}}}
+}
+#[test]
+fn flex_place_content_native_font_links_follow_content_movement() {
+ let mut fonts=Book::empty();fonts.add("Geometry".into(),400,false,std::sync::Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();
+ for zoom in [1.0,2.0] {for display in ["flex","grid"] {for value in ["center","end right","safe center unsafe left"] {
+  let(_,p)=empty_leaf_page("<div id=box><a href='place-a'>Ao</a><a href='place-b'>Ao</a></div>",&format!("#box{{display:{display};width:40px;height:100px;grid-template-columns:30px;flex-wrap:wrap-reverse;align-items:flex-start;place-content:{value}}}#box>a{{flex:none;width:30px;height:20px}}"),zoom,&fonts);assert_eq!(p.runs.len(),2);for(run,target)in p.runs.iter().zip(["place-a","place-b"]){assert_eq!(p.link_at(run.x+1,run.y+1),Some(target));}
+ }}}
+}
