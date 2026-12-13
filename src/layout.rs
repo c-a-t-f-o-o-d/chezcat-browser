@@ -4973,7 +4973,10 @@ impl<'a> Engine<'a> {
             end: self.mark(),
         };
         // Scroll containers export their bottom margin baseline, clamped to the border box.
-        let baseline = if style.display==Display::InlineFlex {self.inline_flex_baseline(index,height)}
+        let baseline = if style.display==Display::InlineFlex {
+            let synthesized=height.saturating_add(margin[2]);
+            self.inline_flex_baseline(index,if style.overflow.y.scrollable(){synthesized.clamp(0,height)}else{synthesized})
+        }
             else if style.overflow.y.scrollable() {height.saturating_add(margin[2]).clamp(0,height)}
             else {self.atoms[start.atoms..span.end.atoms]
             .iter()
