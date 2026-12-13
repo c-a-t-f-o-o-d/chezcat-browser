@@ -2922,7 +2922,12 @@ impl<'a> Engine<'a> {
         if matches!(style.display, Display::Flex | Display::InlineFlex | Display::Grid) && content_height != natural_height {
             self.resize_box(index, content_height, depth);
         }
+        // Ordinary block descendants contribute their last real in-flow baseline.
+        let last_empty_line = (style.display==Display::Block && !style.overflow.y.scrollable())
+            .then_some(self.flow.last_empty_line).flatten()
+            .filter(|(line,_)|*line==self.line_completions);
         self.flow = previous;
+        if let Some(line)=last_empty_line { self.flow.last_empty_line=Some(line); }
         self.flow.y = y
             .saturating_add(outer_height)
             .saturating_add(margin[2])
