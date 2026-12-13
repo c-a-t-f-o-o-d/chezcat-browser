@@ -6044,10 +6044,11 @@ impl<'a> Engine<'a> {
                 control: None,
             });
         }
-        // This completed inline image owns a newly admitted outer atom.
-        // Other replaced producers and refused/zero-size images prove nothing.
+        // These completed local replaced boxes own a newly admitted outer atom.
+        // SVG and refused producers cannot export this witness.
         self.last_inline_unforced = (!style.display.block_level() && !style.skip_contents
-            && matches!(&self.doc.nodes[node].kind, NodeKind::Element { tag, .. } if tag == "img")
+            && (matches!(&self.doc.nodes[node].kind, NodeKind::Element { tag, .. } if tag == "img")
+                || self.canvas(node) || self.video(node))
             && !self.finished()).then_some((node, false));
     }
 

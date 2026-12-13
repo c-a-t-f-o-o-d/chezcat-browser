@@ -505,3 +505,61 @@ fn loaded_image_zero_inline_strut_refused_control_cannot_reuse_sibling(){
   let node=(0..d.nodes.len()).find(|&n|forms::kind(&d,n)==Some(Kind::Image)).unwrap();let images=HashMap::from([(node,(10,10))]);let p=build_viewport(&d,600,480,1.0,&HashMap::new(),&images);assert_eq!(p.runs.len(),1);assert_eq!(p.runs[0].text,"a");assert_eq!(p.controls.len(),if refused{0}else{1});if refused{assert_eq!(p.runs[0].y,-9);}else{assert!(p.runs[0].y>0);}
  }
 }
+
+fn media_strut_page(content:&str,rules:&str,zoom:f32)->(Document,Layout){
+ let mut d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:0}}#leaf{{font-size:16px;line-height:80px}}{rules}</style><body>{content}</body>"));d.scripting_enabled=true;let p=build_viewport(&d,600,480,zoom,&HashMap::new(),&HashMap::new());(d,p)
+}
+#[test]
+fn media_box_zero_inline_strut_nested_dimensions_and_zoom(){
+ for tag in ["canvas","video"] {for zoom in [1.0,2.0] {for nested in [false,true] {
+  let image=format!("<{tag} id=image width=10 height=10></{tag}>");let child=if nested{format!("<em style='line-height:10px'>{image}</em>")}else{image};let(d,p)=media_strut_page(&format!("<div id=box><span id=leaf>{child}</span></div>a"),"body{line-height:0}",zoom);let z=zoom as i32;assert_eq!(empty_leaf_height(&d,&p,"box"),80*z);assert_eq!(empty_leaf_height(&d,&p,"image"),10*z);assert_eq!(p.runs.len(),1);assert_eq!(p.runs[0].y,71*z);
+ }}}
+}
+#[test]
+fn media_box_zero_inline_strut_edges_margins_and_link(){
+ for tag in ["canvas","video"] {for zoom in [1.0,2.0] {for edges in ["padding:2px","border:2px solid red","margin:2px"] {
+  let(d,p)=media_strut_page(&format!("<div id=box><span id=leaf><a href='image-strut-destination' style='line-height:10px'><{tag} id=image width=10 height=10 style='{edges}'></{tag}></a></span></div>"),"body{line-height:0}",zoom);let z=zoom as i32;assert_eq!(empty_leaf_height(&d,&p,"box"),80*z,"{edges}");assert!(p.runs.is_empty());let node=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("image")).unwrap();let item=p.items.iter().find_map(|item|match item{PaintItem::Image{node:n,x,y,width,height,..}if *n==node=>Some((*x,*y,*width,*height)),_=>None}).unwrap();assert_eq!((item.2,item.3),(10*z,10*z));assert_eq!(p.link_at(item.0+1,item.1+1),Some("image-strut-destination"));
+ }}}
+}
+#[test]
+fn media_box_zero_inline_strut_fresh_forced_sibling(){
+ for tag in ["canvas","video"] {for zoom in [1.0,2.0] {let(d,p)=media_strut_page(&format!("<div id=box><span id=leaf><{tag} width=10 height=10></{tag}></span><br><span style='line-height:20px'>a</span></div>"),"body{line-height:0}",zoom);let z=zoom as i32;assert_eq!(empty_leaf_height(&d,&p,"box"),100*z);assert_eq!(p.runs.len(),1);assert_eq!(p.runs[0].y,81*z);}}
+}
+
+
+#[test]
+fn media_box_zero_inline_strut_suppressed_block_and_zero_dimensions(){
+ for tag in ["canvas","video"] {for attrs in ["style='display:none'","hidden=until-found","style='display:block'","width=0","height=0"] {
+  let html=format!("<div id=box><span id=leaf><{tag} width=10 height=10 {attrs}></{tag}></span></div>a");
+  let rules=if attrs=="width=0"{"body{line-height:0}canvas,video{width:0}"}else if attrs=="height=0"{"body{line-height:0}canvas,video{height:0}"}else{"body{line-height:0}"};
+  let(d,p)=media_strut_page(&html,rules,1.0);
+  if tag=="canvas" && (attrs=="width=0"||attrs=="height=0") {assert_eq!(empty_leaf_height(&d,&p,"box"),80);}
+  else {let(rd,rp)=media_strut_page(&html,&format!("{rules}#leaf{{line-height:10px}}"),1.0);assert_eq!(empty_leaf_height(&d,&p,"box"),empty_leaf_height(&rd,&rp,"box"),"{tag}/{attrs}");assert_eq!(p.runs.iter().map(|r|(r.x,r.y,r.text.as_str())).collect::<Vec<_>>(),rp.runs.iter().map(|r|(r.x,r.y,r.text.as_str())).collect::<Vec<_>>());}
+ }}
+ for tag in ["canvas","video"] {let(d,p)=media_strut_page(&format!("<div id=box><span id=leaf><{tag} width=10 height=100></{tag}></span></div>"),"",1.0);assert_eq!(empty_leaf_height(&d,&p,"box"),135);}
+}
+#[test]
+fn media_box_zero_inline_strut_scripting_disabled_fallback_stays_ordinary(){
+ for fallback in ["","<i style='line-height:10px'>q</i>"] {
+  let html=format!("<div id=box><span id=leaf><canvas width=10 height=10>{fallback}</canvas></span></div>a");let(d,p)=empty_leaf_page(&html,"body{line-height:0}",1.0,&Book::empty());
+  let canvas=(0..d.nodes.len()).find(|&n|matches!(&d.nodes[n].kind,NodeKind::Element{tag,..}if tag=="canvas")).unwrap();assert!(!p.items.iter().any(|i|matches!(i,PaintItem::Image{node,..}if *node==canvas)));assert_eq!(empty_leaf_height(&d,&p,"box"),if fallback.is_empty(){0}else{80});assert_eq!(p.runs.len(),if fallback.is_empty(){1}else{2});
+ }
+}
+#[test]
+fn media_box_zero_inline_strut_wrapped_and_forced_boundaries(){
+ for tag in ["canvas","video"] {for child in ["<i style='line-height:10px'>q</i><{tag} width=10 height=10></{tag}>","<em style='line-height:0'><br></em><{tag} width=10 height=10></{tag}>"] {
+  let child=child.replace("{tag}",tag);let html=format!("<div id=box><span id=leaf>{child}</span></div>a");let rules="body{line-height:0}#box{width:12px}";let(d,p)=media_strut_page(&html,rules,1.0);let(rd,rp)=media_strut_page(&html,&format!("{rules}#leaf{{line-height:10px}}"),1.0);assert_eq!(empty_leaf_height(&d,&p,"box"),empty_leaf_height(&rd,&rp,"box"),"{child}");assert_eq!(p.runs.iter().map(|r|(r.x,r.y,r.text.as_str())).collect::<Vec<_>>(),rp.runs.iter().map(|r|(r.x,r.y,r.text.as_str())).collect::<Vec<_>>());
+ }}
+}
+#[test]
+fn media_box_zero_inline_strut_refused_box_cannot_reuse_sibling(){
+ for tag in ["canvas","video"] {for refused in [false,true] {
+  let mut d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:0}}span,em{{line-height:10px}}#leaf{{line-height:80px}}</style><body><em style='line-height:0'> </em>{}<span id=leaf><{tag} width=10 height=10></{tag}></span>a</body>","<span></span>".repeat(MAX_DEPTH)));
+  let body=(0..d.nodes.len()).find(|&n|matches!(&d.nodes[n].kind,NodeKind::Element{tag,..}if tag=="body")).unwrap();let children=d.nodes[body].children.clone();let mut stack=vec![(0,0)];let mut body_depth=None;
+  while let Some((n,depth))=stack.pop(){if n==body{body_depth=Some(depth);break;}for &c in &d.nodes[n].children{stack.push((c,depth+1));}}
+  let count=MAX_DEPTH-body_depth.unwrap()-if refused{1}else{2};let wrappers=&children[1..1+count];let leaf=children[1+MAX_DEPTH];assert_eq!(d.attr(leaf,"id"),Some("leaf"));
+  for pair in wrappers.windows(2){d.nodes[pair[0]].children=vec![pair[1]];}
+  d.nodes[*wrappers.last().unwrap()].children=vec![leaf];d.nodes[body].children=vec![children[0],wrappers[0],*children.last().unwrap()];
+  d.scripting_enabled=true;let p=build_viewport(&d,600,480,1.0,&HashMap::new(),&HashMap::new());assert_eq!(p.runs.len(),1);assert_eq!(p.runs[0].text,"a");if refused{assert_eq!(p.runs[0].y,-9);}else{assert!(p.runs[0].y>0);}
+ }}
+}
