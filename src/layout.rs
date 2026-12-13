@@ -4932,6 +4932,10 @@ impl<'a> Engine<'a> {
     }
 
     fn flex_item_first_baseline(&self, item: &FlexItem, context: Option<usize>, origin: i32) -> i32 {
+        self.flex_item_first_baseline_at_depth(item, context, origin, 0)
+    }
+
+    fn flex_item_first_baseline_at_depth(&self, item: &FlexItem, context: Option<usize>, origin: i32, depth: usize) -> i32 {
         let export = |baseline: i32| {
             if item.style.overflow.y.scrollable() && !item.anonymous {
                 if let Some(b) = item.nodes.first().and_then(|&node| self.boxes[node].as_ref()) {
@@ -4942,6 +4946,11 @@ impl<'a> Engine<'a> {
             baseline
         };
         if !item.replaced && !item.anonymous {
+            if let Some(&node) = item.nodes.first() {
+                if self.boxes[node].as_ref().is_some_and(|b| matches!(b.formatting, Some(FormattingContext::Flex(_)))) {
+                    return export(self.flex_container_first_baseline(node, origin.saturating_add(item.height), depth + 1));
+                }
+            }
             if let Some(baseline) = item.nodes.first().and_then(|&node| self.boxes[node].as_ref())
                 .and_then(|b| b.first_empty_baseline.map(|offset| b.y + offset)) { return export(baseline); }
         }
@@ -4961,6 +4970,11 @@ impl<'a> Engine<'a> {
     }
 
     fn inline_flex_baseline(&self,index:usize,fallback:i32)->i32{
+        self.flex_container_first_baseline(index, fallback, 0)
+    }
+
+    fn flex_container_first_baseline(&self, index: usize, fallback: i32, depth: usize) -> i32 {
+        if depth >= MAX_DEPTH { return fallback; }
         let Some(record)=self.boxes[index].as_ref()else{return fallback;};
         let Some(FormattingContext::Flex(group))=record.formatting.as_ref()else{return fallback;};
         let Some(line)=group.lines.first()else{return fallback;};
@@ -4968,7 +4982,7 @@ impl<'a> Engine<'a> {
         let shared = matches!(group.style.flex_direction, FlexDirection::Row | FlexDirection::RowReverse)
             .then(|| items.iter().find(|item| Self::flex_baseline_participant(item, &group.style))).flatten();
         shared.or_else(|| items.first()).map_or(fallback, |item| {
-            self.flex_item_first_baseline(item, group.context, record.y + record.border[0] + record.padding[0] + item.y)
+            self.flex_item_first_baseline_at_depth(item, group.context, record.y + record.border[0] + record.padding[0] + item.y, depth)
         })
     }
 
