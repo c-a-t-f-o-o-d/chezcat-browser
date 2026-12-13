@@ -5000,10 +5000,11 @@ impl<'a> Engine<'a> {
             start,
             end: self.mark(),
         };
-        // Scroll containers export their bottom margin baseline, clamped to the border box.
+        // Clamp the selected scroll-container baseline to its border box.
         let baseline = if style.display==Display::InlineFlex {
             let synthesized=height.saturating_add(margin[2]);
-            self.inline_flex_baseline(index,if style.overflow.y.scrollable(){synthesized.clamp(0,height)}else{synthesized})
+            let selected=self.inline_flex_baseline(index,synthesized);
+            if style.overflow.y.scrollable(){selected.clamp(0,height)}else{selected}
         }
             else if style.overflow.y.scrollable() {height.saturating_add(margin[2]).clamp(0,height)}
             else if let Some(baseline)=self.boxes[index].as_ref().and_then(|b|b.last_empty_baseline.map(|offset|b.y+offset)) {baseline}
