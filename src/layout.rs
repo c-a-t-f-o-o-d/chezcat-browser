@@ -6036,6 +6036,11 @@ impl<'a> Engine<'a> {
                 control: None,
             });
         }
+        // This completed inline image owns a newly admitted outer atom.
+        // Other replaced producers and refused/zero-size images prove nothing.
+        self.last_inline_unforced = (!style.display.block_level() && !style.skip_contents
+            && matches!(&self.doc.nodes[node].kind, NodeKind::Element { tag, .. } if tag == "img")
+            && !self.finished()).then_some((node, false));
     }
 
     fn hanging_edge_barrier(&mut self) {

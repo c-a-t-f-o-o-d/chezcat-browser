@@ -368,3 +368,47 @@ fn atomic_zero_inline_strut_refused_box_cannot_reuse_sibling(){
   let p=build_viewport(&d,600,480,1.0,&HashMap::new(),&HashMap::new());assert_eq!(p.runs.len(),1);assert_eq!(p.runs[0].text,"a");if refused{assert_eq!(p.runs[0].y,-9);}else{assert!(p.runs[0].y>0);}
  }
 }
+
+#[test]
+fn image_zero_inline_strut_nested_dimensions_and_zoom(){
+ for zoom in [1.0,2.0] {for nested in [false,true] {
+  let image="<img id=image width=10 height=10>";let child=if nested{format!("<em style='line-height:10px'>{image}</em>")}else{image.into()};let(d,p)=empty_leaf_page(&format!("<div id=box><span id=leaf>{child}</span></div>a"),"body{line-height:0}",zoom,&Book::empty());let z=zoom as i32;assert_eq!(empty_leaf_height(&d,&p,"box"),80*z);assert_eq!(empty_leaf_height(&d,&p,"image"),10*z);assert_eq!(p.runs.len(),1);assert_eq!(p.runs[0].y,71*z);
+ }}
+}
+#[test]
+fn image_zero_inline_strut_edges_margins_and_link(){
+ for zoom in [1.0,2.0] {for edges in ["padding:2px","border:2px solid red","margin:2px"] {
+  let(d,p)=empty_leaf_page(&format!("<div id=box><span id=leaf><a href='image-strut-destination' style='line-height:10px'><img id=image width=10 height=10 style='{edges}'></a></span></div>"),"body{line-height:0}",zoom,&Book::empty());let z=zoom as i32;assert_eq!(empty_leaf_height(&d,&p,"box"),80*z,"{edges}");assert!(p.runs.is_empty());let node=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("image")).unwrap();let item=p.items.iter().find_map(|item|match item{PaintItem::Image{node:n,x,y,width,height,..}if *n==node=>Some((*x,*y,*width,*height)),_=>None}).unwrap();assert_eq!((item.2,item.3),(10*z,10*z));assert_eq!(p.link_at(item.0+1,item.1+1),Some("image-strut-destination"));
+ }}
+}
+#[test]
+fn image_zero_inline_strut_fresh_forced_sibling(){
+ for zoom in [1.0,2.0] {let(d,p)=empty_leaf_page("<div id=box><span id=leaf><img width=10 height=10></span><br><span style='line-height:20px'>a</span></div>","body{line-height:0}",zoom,&Book::empty());let z=zoom as i32;assert_eq!(empty_leaf_height(&d,&p,"box"),100*z);assert_eq!(p.runs.len(),1);assert_eq!(p.runs[0].y,81*z);}
+}
+
+#[test]
+fn image_zero_inline_strut_unadmitted_and_block_boundaries(){
+ for child in ["<img width=0 height=10>","<img width=10 height=0>","<img width=10 height=10 style='display:none'>","<img width=10 height=10 hidden=until-found>","<img width=10 height=10 style='display:block'>"] {
+  let html=format!("<div id=box><span id=leaf>{child}</span></div>a");let(d,p)=empty_leaf_page(&html,"body{line-height:0}",1.0,&Book::empty());let(rd,rp)=empty_leaf_page(&html,"body{line-height:0}#leaf{line-height:10px}",1.0,&Book::empty());assert_eq!(empty_leaf_height(&d,&p,"box"),empty_leaf_height(&rd,&rp,"box"),"{child}");assert_eq!(p.runs.iter().map(|r|(r.x,r.y,r.text.as_str())).collect::<Vec<_>>(),rp.runs.iter().map(|r|(r.x,r.y,r.text.as_str())).collect::<Vec<_>>());
+ }
+ let(d,p)=empty_leaf_page("<div id=box><span id=leaf><img width=10 height=100></span></div>","body{line-height:0}",1.0,&Book::empty());// Bitmap 16px font: ascent14 + descent4, with 62px leading; descent is 4+31=35.
+ assert_eq!(empty_leaf_height(&d,&p,"box"),135);
+}
+#[test]
+fn image_zero_inline_strut_wrapped_and_forced_boundaries(){
+ for child in ["<i style='line-height:10px'>q</i><img width=10 height=10>","<em style='line-height:0'><br></em><img width=10 height=10>"] {
+  let html=format!("<div id=box><span id=leaf>{child}</span></div>a");let rules="body{line-height:0}#box{width:12px}";let(d,p)=empty_leaf_page(&html,rules,1.0,&Book::empty());let(rd,rp)=empty_leaf_page(&html,&format!("{rules}#leaf{{line-height:10px}}"),1.0,&Book::empty());assert_eq!(empty_leaf_height(&d,&p,"box"),empty_leaf_height(&rd,&rp,"box"),"{child}");assert_eq!(p.runs.iter().map(|r|(r.x,r.y,r.text.as_str())).collect::<Vec<_>>(),rp.runs.iter().map(|r|(r.x,r.y,r.text.as_str())).collect::<Vec<_>>());
+ }
+}
+#[test]
+fn image_zero_inline_strut_refused_image_cannot_reuse_sibling(){
+ for refused in [false,true] {
+  let mut d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:0}}span,em{{line-height:10px}}#leaf{{line-height:80px}}</style><body><em style='line-height:0'> </em>{}<span id=leaf><img width=10 height=10></span>a</body>","<span></span>".repeat(MAX_DEPTH)));
+  let body=(0..d.nodes.len()).find(|&n|matches!(&d.nodes[n].kind,NodeKind::Element{tag,..}if tag=="body")).unwrap();let children=d.nodes[body].children.clone();let mut stack=vec![(0,0)];let mut body_depth=None;
+  while let Some((n,depth))=stack.pop(){if n==body{body_depth=Some(depth);break;}for &c in &d.nodes[n].children{stack.push((c,depth+1));}}
+  let count=MAX_DEPTH-body_depth.unwrap()-if refused{1}else{2};let wrappers=&children[1..1+count];let leaf=children[1+MAX_DEPTH];assert_eq!(d.attr(leaf,"id"),Some("leaf"));
+  for pair in wrappers.windows(2){d.nodes[pair[0]].children=vec![pair[1]];}
+  d.nodes[*wrappers.last().unwrap()].children=vec![leaf];d.nodes[body].children=vec![children[0],wrappers[0],*children.last().unwrap()];
+  let p=build_viewport(&d,600,480,1.0,&HashMap::new(),&HashMap::new());assert_eq!(p.runs.len(),1);assert_eq!(p.runs[0].text,"a");if refused{assert_eq!(p.runs[0].y,-9);}else{assert!(p.runs[0].y>0);}
+ }
+}
