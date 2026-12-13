@@ -788,3 +788,17 @@ fn leading_inline_margin_tab_preferred_bounds_old_native_minimum_contribution(){
  let d=crate::html::parse("<style>html,body{margin:0;padding:0}body{font:1px Geometry;white-space:break-spaces;tab-size:40px}#row{display:flex;width:1px}</style><body><div id=row><div id=box>Ao<span style='margin-left:3px;margin-right:5px'>AV\t o</span>A</div></div></body>");
  let p=build_viewport_with_fonts(&d,400,480,1.0,&HashMap::new(),&HashMap::new(),None,&fonts);assert_eq!(width(&d,&p),46);assert_eq!(p.runs.iter().map(|r|r.text.as_str()).collect::<String>(),"AoAV\t oA");
 }
+
+#[test]
+fn leading_inline_margin_tab_preferred_native_forced_minimum_contribution(){
+ for text in ["Ao<span style='margin-left:3px;margin-right:5px'>AV\t o\nA</span>A", "Ao<span style='margin-left:3px;margin-right:5px'>AV\t o<br>A</span>A", "Ao<span>AV\t o<i style='margin-left:3px;margin-right:5px'>AV\t o\nA</i></span>A"] {
+  let(_,wide)=native_unicode_nowrap_page(text,"break-spaces","40px","width:30000px");let expected=native_unicode_nowrap_endpoint(&wide);let(d,p)=native_unicode_nowrap_page(text,"break-spaces","40px","");assert_eq!(width(&d,&p),expected,"{text}");assert_eq!(native_unicode_nowrap_endpoint(&p),expected);
+ }
+}
+
+#[test]
+fn leading_inline_margin_tab_preferred_forced_dominant_middle_and_last_lines(){
+ for (middle,last) in [(100,1),(1,100),(100,100)] {
+  let text=format!("Ao<span style='margin-left:3px;margin-right:5px'>AV\t o\n{}\n{}</span>A","A".repeat(middle),"A".repeat(last));let(_,wide)=native_unicode_nowrap_page(&text,"break-spaces","40px","width:30000px");let expected=native_unicode_nowrap_endpoint(&wide);let(d,p)=native_unicode_nowrap_page(&text,"break-spaces","40px","");assert_eq!(width(&d,&p),expected,"{middle}/{last}");assert_eq!(native_unicode_nowrap_endpoint(&p),expected);
+ }
+}

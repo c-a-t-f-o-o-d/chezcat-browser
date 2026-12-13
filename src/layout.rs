@@ -3707,11 +3707,21 @@ impl<'a> Engine<'a> {
                                 // contribution by this fragment's translated
                                 // own-origin maximum without changing its word
                                 // or minimum-boundary producers.
-                                if margin[3] > 0 && margin[1] >= 0 && !fragment.breaks {
-                                    if let Some((local, tab)) = fragment.preferred_tab {
-                                        let own_preferred = outer
+                                if margin[3] > 0 && margin[1] >= 0 {
+                                    let own_preferred = if fragment.breaks {
+                                        fragment.first_preferred_tab.map(|(local, tab)| {
+                                            let first = fragment.first.saturating_add(margin[3])
+                                                .saturating_add(tab.advance(margin[3].saturating_add(local)))
+                                                .saturating_sub(tab.advance(local)).max(0);
+                                            first.max(fragment.middle)
+                                                .max(fragment.last.saturating_add(margin[1]))
+                                        })
+                                    } else { fragment.preferred_tab.map(|(local, tab)| {
+                                        outer
                                             .saturating_add(tab.advance(margin[3].saturating_add(local)))
-                                            .saturating_sub(tab.advance(local)).max(0);
+                                            .saturating_sub(tab.advance(local)).max(0)
+                                    }) };
+                                    if let Some(own_preferred) = own_preferred {
                                         child_min = child_min.min(own_preferred);
                                     }
                                 }
