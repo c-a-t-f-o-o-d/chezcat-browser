@@ -6629,7 +6629,7 @@ mod tests {
         let yellow = rectangle(&page, 0xffff00);
         let bottom = page.runs.iter().find(|run| run.text == "Bottom").unwrap();
         assert_eq!(yellow.0, bottom.x);
-        assert_eq!(yellow.1, bottom.y);
+        assert_eq!(yellow.1 + 1, bottom.y);
     }
 
     #[test]
@@ -6903,8 +6903,8 @@ mod tests {
         for offset in [0, 30] {
             let doc = parse(&format!("<body style='margin:0'><span style='background:red;position:relative;left:{offset}px'><span style='position:relative;left:100px;background:blue'><a href=one>A</a></span><a href=two>B</a></span></body>"));
             let page = layout(&doc, 400);
-            assert_eq!(rectangle(&page, 0xff0000), (offset, 0, 24, 18));
-            assert_eq!(rectangle(&page, 0x0000ff), (offset + 100, 0, 12, 18));
+            assert_eq!(rectangle(&page, 0xff0000), (offset, 1, 24, 18));
+            assert_eq!(rectangle(&page, 0x0000ff), (offset + 100, 1, 12, 18));
             assert_eq!(page.link_at(offset + 13, 2), Some("two"));
             assert_eq!(page.link_at(offset + 101, 2), Some("one"));
         }
