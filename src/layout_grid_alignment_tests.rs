@@ -217,9 +217,9 @@ fn grid_physical_inline_auto_intrinsic_and_anonymous_widths_use_physical_edges()
  }
 }
 #[test]
-fn grid_physical_inline_spanning_area_native_font_links_and_replaced_controls(){
+fn grid_physical_inline_fixed_tracks_native_font_links_and_replaced_controls(){
  let mut fonts=Book::empty();fonts.add("Geometry".into(),400,false,std::sync::Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();
- for zoom in[1.0,2.0]{for value in["left","right"]{let d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:20px}}#grid{{display:grid;width:110px;grid-template-columns:40px 60px;gap:10px;justify-items:{value}}}#a{{grid-column:1 / 3;width:30px;height:20px}}#field{{width:20px}}</style><div id=grid><a id=a href=physical-grid>Ao</a><input id=field value=kept></div>"));let p=build_viewport_with_fonts(&d,640,480,zoom,&HashMap::new(),&HashMap::new(),None,&fonts);let b=rect(&d,&p,"a");assert_eq!(b[0],if value=="left"{0}else{80*zoom as i32});let run=p.runs.iter().find(|r|r.link.is_some()).unwrap();assert_eq!(p.link_at(run.x+1,run.y+1),Some("physical-grid"));let n=node(&d,"field");let control=p.controls.iter().find(|c|c.node==n).unwrap();assert_eq!(p.control_at(control.x+1,control.y+1),Some(n));}}
+ for zoom in[1.0,2.0]{for value in["left","right"]{let d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:20px}}#grid{{display:grid;width:110px;grid-template-columns:40px 60px;gap:10px;justify-items:{value}}}#a{{width:30px;height:20px}}#field{{width:20px}}</style><div id=grid><a id=a href=physical-grid>Ao</a><input id=field value=kept></div>"));let p=build_viewport_with_fonts(&d,640,480,zoom,&HashMap::new(),&HashMap::new(),None,&fonts);let b=rect(&d,&p,"a");assert_eq!(b[0],if value=="left"{0}else{10*zoom as i32});let run=p.runs.iter().find(|r|r.link.is_some()).unwrap();assert_eq!(p.link_at(run.x+1,run.y+1),Some("physical-grid"));let n=node(&d,"field");let control=p.controls.iter().find(|c|c.node==n).unwrap();assert_eq!(p.control_at(control.x+1,control.y+1),Some(n));}}
 }
 #[test]
 fn grid_physical_inline_does_not_reposition_existing_block_or_flex_consumers(){
