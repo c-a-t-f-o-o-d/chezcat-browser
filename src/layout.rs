@@ -5127,8 +5127,8 @@ impl<'a> Engine<'a> {
 
     fn text(&mut self, text: &str, style: &Style, link: Option<usize>) -> Option<bool> {
         if matches!(style.white_space, WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::BreakSpaces | WhiteSpace::BreakSpacesNoWrap) {
-            self.pre_text(text, style, link);
-            return text.is_empty().then_some(true);
+            let unforced = self.pre_text(text, style, link);
+            return unforced.then_some(text.is_empty());
         }
         let mut strut_only = true;
         let mut unforced = true;
@@ -5246,8 +5246,8 @@ impl<'a> Engine<'a> {
         }
     }
 
-    fn pre_text(&mut self, text: &str, style: &Style, link: Option<usize>) {
-        if text.is_empty() || self.finished() { return; }
+    fn pre_text(&mut self, text: &str, style: &Style, link: Option<usize>) -> bool {
+        if text.is_empty() || self.finished() { return !self.finished(); }
         if self.flow.space_pending {
             // A collapsed space before preserved content still owns its advance.
             // A leading forced break trims it; empty text above consumes nothing.
@@ -5262,8 +5262,7 @@ impl<'a> Engine<'a> {
             // Keep the existing non-ASCII line-break path until its native
             // Unicode producer can supply the selected opportunities.
             self.flow.preserved_break_after = false;
-            self.unwrapped_pre_text(text, style, link, tab_space);
-            return;
+            return self.unwrapped_pre_text(text, style, link, tab_space);
         }
         let font = self.font_spec(style);
         let advance = self.space_width(style);
@@ -5287,10 +5286,12 @@ impl<'a> Engine<'a> {
             }
         };
         let mut offset = 0;
+        let mut unforced = true;
         while offset < text.len() && !self.finished() {
             let tail = &text[offset..];
             match tail.as_bytes()[0] {
                 b'\r' | b'\n' => {
+                    unforced = false;
                     let bytes = if tail.starts_with("\r\n") { 2 } else { 1 };
                     flush(self, &mut chunk, &mut pen, &mut width);
                     self.unwrapped_pre_text(&tail[..bytes], style, link, tab_space);
@@ -5341,9 +5342,10 @@ impl<'a> Engine<'a> {
         flush(self, &mut chunk, &mut pen, &mut width);
         self.flow.preserved_break_after = boundary;
         self.flow.space_pending = false;
+        unforced && offset == text.len() && !self.finished()
     }
 
-    fn unwrapped_pre_text(&mut self, text: &str, style: &Style, link: Option<usize>, tab_space: i32) {
+    fn unwrapped_pre_text(&mut self, text: &str, style: &Style, link: Option<usize>, tab_space: i32) -> bool {
         let advance = self.space_width(style);
         let font = self.font_spec(style);
         let mut chunk = String::new();
@@ -5356,11 +5358,14 @@ impl<'a> Engine<'a> {
         };
         let wrap = !text.is_ascii() && matches!(style.white_space, WhiteSpace::PreWrap | WhiteSpace::BreakSpaces);
         let mut characters = text.chars().peekable();
+        let mut unforced = true;
         while let Some(character) = characters.next() {
             if self.finished() {
+                unforced = false;
                 break;
             }
             if character == '\n' || character == '\r' {
+                unforced = false;
                 if character == '\r' && characters.peek() == Some(&'\n') {
                     characters.next();
                 }
@@ -5384,7 +5389,10 @@ impl<'a> Engine<'a> {
                 self.place_text(String::new(), style, link);
                 // The preceding chunk may exhaust a real admission limit.
                 // Never modify a prior atom when this blank run was refused.
-                if self.layout.runs.len() != run_index + 1 || self.atoms.len() != atom_index + 1 { break; }
+                if self.layout.runs.len() != run_index + 1 || self.atoms.len() != atom_index + 1 {
+                    unforced = false;
+                    break;
+                }
                 let run = &mut self.layout.runs[run_index];
                 run.pixel_width = gap;
                 // The empty shape (when a font exists) paints no glyph; the
@@ -5415,6 +5423,7 @@ impl<'a> Engine<'a> {
         }
         flush(self, &mut chunk);
         self.flow.space_pending = false;
+        unforced && !self.finished()
     }
 
     fn add_run(
