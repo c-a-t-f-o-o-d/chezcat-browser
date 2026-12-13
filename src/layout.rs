@@ -2838,7 +2838,7 @@ impl<'a> Engine<'a> {
         }
         let atom_start = self.atoms.len();
         // An earlier descendant flow must keep its first-baseline priority.
-        let first_line_number = self.line_number;
+        let first_line_completion = self.line_completions;
         let vertical = border[0] + padding[0] + padding[2] + border[2];
         let specified_height = self.dimension(style.height, None, style, vertical);
         let formatting = if style.skip_contents {
@@ -2906,7 +2906,7 @@ impl<'a> Engine<'a> {
             height: content_height,
             natural_height,
             definite_height: specified_height.is_some(),
-            first_empty_baseline: self.flow.first_empty_line.filter(|(line,_)|*line==first_line_number).map(|(_,baseline)|baseline-y),
+            first_empty_baseline: self.flow.first_empty_line.filter(|(line,_)|*line==first_line_completion.saturating_add(1)).map(|(_,baseline)|baseline-y),
             last_empty_baseline: self.flow.last_empty_line.filter(|(line,_)|*line==self.line_completions).map(|(_,baseline)|baseline-y),
             padding,
             border,
@@ -2922,11 +2922,15 @@ impl<'a> Engine<'a> {
         if matches!(style.display, Display::Flex | Display::InlineFlex | Display::Grid) && content_height != natural_height {
             self.resize_box(index, content_height, depth);
         }
-        // Ordinary block descendants contribute their last real in-flow baseline.
+        // Ordinary block descendants contribute their real in-flow baselines.
+        let first_empty_line = (style.display==Display::Block && !style.overflow.y.scrollable())
+            .then_some(self.flow.first_empty_line).flatten()
+            .filter(|(line,_)|*line==first_line_completion.saturating_add(1));
         let last_empty_line = (style.display==Display::Block && !style.overflow.y.scrollable())
             .then_some(self.flow.last_empty_line).flatten()
             .filter(|(line,_)|*line==self.line_completions);
         self.flow = previous;
+        if self.flow.first_empty_line.is_none() { self.flow.first_empty_line=first_empty_line; }
         if let Some(line)=last_empty_line { self.flow.last_empty_line=Some(line); }
         self.flow.y = y
             .saturating_add(outer_height)
@@ -6158,8 +6162,8 @@ impl<'a> Engine<'a> {
         } else if completed {
             self.flow.last_empty_line=None;
         }
-        if force && self.flow.atoms.is_empty() && self.flow.completed_lines==0 {
-            self.flow.first_empty_line=Some((self.line_number,self.flow.y.saturating_add(self.flow.ascent)));
+        if force && self.flow.atoms.is_empty() && self.flow.completed_lines==0 && self.flow.first_empty_line.is_none() {
+            self.flow.first_empty_line=Some((self.line_completions,self.flow.y.saturating_add(self.flow.ascent)));
         }
         if self.flow.atoms.is_empty() {
             if force {
