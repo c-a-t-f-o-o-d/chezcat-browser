@@ -596,3 +596,42 @@ fn bitmap_formfeed_tab_preferred_native_endpoint_baseline_and_link(){
  let(_,wide)=build(true);let expected=wide.runs.iter().map(|r|r.x+r.width()).max().unwrap();let(d,p)=build(false);assert_eq!(width(&d,&p),expected,"{mode}");assert_eq!(p.runs.iter().map(|r|r.x+r.width()).max().unwrap(),expected);let a=p.runs.iter().find(|r|r.link.is_none()).unwrap();let b=p.runs.iter().find(|r|r.link.is_some()&&r.text!="\t").unwrap();assert_eq!(a.y+a.ascent(),b.y+b.ascent());assert_eq!(b.x,a.x+a.width());assert_eq!(p.link_at(b.x+1,b.y+1),Some("bitmap-formfeed-tab-destination"));
  }
 }
+
+
+fn native_unicode_nowrap_page(text: &str, mode: &str, tab: &str, rule: &str) -> (Document, Layout) {
+ let mut fonts=Book::empty();fonts.add("Geometry".into(),400,false,std::sync::Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();
+ let d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:1px Geometry;white-space:{mode};tab-size:{tab}}}#row{{display:flex;width:30000px}}#box{{{rule}}}</style><body><div id=row><div id=box>{text}</div></div></body>"));
+ let p=build_viewport_with_fonts(&d,32000,480,1.0,&HashMap::new(),&HashMap::new(),None,&fonts);(d,p)
+}
+fn native_unicode_nowrap_endpoint(p: &Layout)->i32 {p.runs.iter().map(|r|r.x+r.width()).max().unwrap()}
+#[test]
+fn native_unicode_nowrap_tab_preferred_threshold_zero_numeric_and_scalars(){
+ for mode in ["pre","break-spaces nowrap"] {for tab in ["4px","2px","2.6px","0","2"] {for scalar in ["é","😀","中","\u{0301}","\u{00a0}"] {
+  let text=format!("Ao<span>AV{scalar}\t o</span>");let(_,wide)=native_unicode_nowrap_page(&text,mode,tab,"width:30000px");let expected=native_unicode_nowrap_endpoint(&wide);let(d,p)=native_unicode_nowrap_page(&text,mode,tab,"");assert_eq!(width(&d,&p),expected,"{mode}/{tab}/{scalar}");assert_eq!(native_unicode_nowrap_endpoint(&p),expected);
+ }}}
+}
+#[test]
+fn native_unicode_nowrap_tab_preferred_nested_forced_lines_and_resets(){
+ for mode in ["pre","break-spaces nowrap"] {for text in ["Ao<span><em>AVé\t o<i style='tab-size:2px'>\t😀</i></em></span>","Ao<span>AVé\t o\r\n😀</span>","Ao<span>A\t V<i>é o\n😀\t A</i></span>","Ao<span>AVé\t o<br>😀</span>"] {
+  let(_,wide)=native_unicode_nowrap_page(text,mode,"4px","width:30000px");let expected=native_unicode_nowrap_endpoint(&wide);let(d,p)=native_unicode_nowrap_page(text,mode,"4px","");assert_eq!(width(&d,&p),expected,"{mode}/{text}");assert_eq!(native_unicode_nowrap_endpoint(&p),expected);
+ }}
+}
+#[test]
+fn native_unicode_nowrap_tab_preferred_utf8_chunk_boundaries(){
+ for mode in ["pre","break-spaces nowrap"] {for scalar in ["é","😀"] {for bytes in [4093,4094,4095,4096,4097,8191] {
+  let prefix="A".repeat(bytes);let text=format!("o<span>{prefix}{scalar}AV\t o</span>");let(_,wide)=native_unicode_nowrap_page(&text,mode,"4px","width:30000px");let expected=native_unicode_nowrap_endpoint(&wide);let(d,p)=native_unicode_nowrap_page(&text,mode,"4px","");assert_eq!(width(&d,&p),expected,"{mode}/{scalar}/{bytes}");assert_eq!(native_unicode_nowrap_endpoint(&p),expected);assert!(p.runs.iter().filter(|r|r.text!="\t").all(|r|r.text.len()<4100));
+ }}}
+}
+#[test]
+fn native_unicode_nowrap_tab_preferred_constraints(){
+ for mode in ["pre","break-spaces nowrap"] {
+  let text="Ao<span>AVé\t o</span>";let(_,wide)=native_unicode_nowrap_page(text,mode,"40px","width:30000px");let expected=native_unicode_nowrap_endpoint(&wide);
+  for (rule,want) in [("",expected),("max-width:20px",20),("width:100px",100)] {let(d,p)=native_unicode_nowrap_page(text,mode,"40px",rule);assert_eq!(width(&d,&p),want,"{mode}/{rule}");}
+ }
+}
+#[test]
+fn native_unicode_nowrap_tab_preferred_endpoint_baseline_and_link(){
+ for mode in ["pre","break-spaces nowrap"] {
+  let text="Ao<a href='unicode-tab-destination' style='font-size:16px'>AVé\t o<span style='tab-size:20px'>\t😀</span></a>";let(_,wide)=native_unicode_nowrap_page(text,mode,"40px","width:30000px");let expected=native_unicode_nowrap_endpoint(&wide);let(d,p)=native_unicode_nowrap_page(text,mode,"40px","");assert_eq!(width(&d,&p),expected);assert_eq!(native_unicode_nowrap_endpoint(&p),expected);let a=p.runs.iter().find(|r|r.link.is_none()).unwrap();let b=p.runs.iter().find(|r|r.link.is_some()&&r.text!="\t").unwrap();assert_eq!(a.y+a.ascent(),b.y+b.ascent());assert_eq!(b.x,a.x+a.width());assert_eq!(p.link_at(b.x+1,b.y+1),Some("unicode-tab-destination"));
+ }
+}

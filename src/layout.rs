@@ -3315,8 +3315,9 @@ impl<'a> Engine<'a> {
                 let advance = self.space_width(&style);
                 let font = self.font_spec(&style);
                 let shaped = font.as_ref().map(|font| font.shape(text));
-                // Placement shapes preserved ASCII continuously, restarting at
-                // forced breaks, tabs and bounded run boundaries. Retain the
+                // Placement shapes preserved ASCII and nonwrapping Unicode
+                // continuously, restarting at forced breaks, tabs and bounded
+                // run boundaries. Retain the
                 // existing minimum-content producer and whole-node ceiling.
                 let ascii = text.is_ascii();
                 let mut ascii_word = !text.is_empty();
@@ -3330,10 +3331,11 @@ impl<'a> Engine<'a> {
                 let mut first_tab_free = false;
                 // Bitmap fallback uses the same fixed advance for every Unicode
                 // scalar, so its tab phases share the existing ASCII summaries.
-                let mut preferred_tab_allowed = (ascii || font.is_none()) && matches!(style.white_space, WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::BreakSpaces | WhiteSpace::BreakSpacesNoWrap);
+                let native_nowrap = matches!(style.white_space, WhiteSpace::Pre | WhiteSpace::BreakSpacesNoWrap);
+                let mut preferred_tab_allowed = (ascii || font.is_none() || native_nowrap) && matches!(style.white_space, WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::BreakSpaces | WhiteSpace::BreakSpacesNoWrap);
                 let (mut ascii_head_open, mut ascii_fragment) = (true, true);
                 let mut pen = crate::text::Pen::default();
-                let (mut segment_width, mut segment_chars) = (0i32, 0usize);
+                let (mut segment_width, mut segment_bytes) = (0i32, 0usize);
                 let (mut line, mut word, mut longest, mut preferred) =
                     (0i32, 0i32, 0i32, 0i32);
                 let mut first_line = None;
@@ -3374,20 +3376,25 @@ impl<'a> Engine<'a> {
                         ascii_fragment_width = 0;
                         ascii_fragment = true;
                     }
-                    let metric_width = if ascii && i < crate::text::MAX_SHAPED_CHARACTERS
+                    // Keep precise native Unicode metadata within the existing
+                    // whole-node shaping ceiling. Placement chunks by UTF8 bytes.
+                    if !ascii && font.is_some() && i >= crate::text::MAX_SHAPED_CHARACTERS {
+                        preferred_tab_allowed = false;
+                    }
+                    let metric_width = if (ascii || native_nowrap) && i < crate::text::MAX_SHAPED_CHARACTERS
                         && !matches!(character, '\r' | '\n' | '\t') {
                         font.as_ref().map(|font| {
                             let next = font.advance_pen(&mut pen, character);
                             let delta = next - segment_width;
                             segment_width = next;
-                            segment_chars += 1;
+                            segment_bytes += character.len_utf8();
                             delta
                         })
                     } else { None };
-                    if matches!(character, '\r' | '\n' | '\t') || segment_chars == 4_096 {
+                    if matches!(character, '\r' | '\n' | '\t') || segment_bytes >= 4_096 {
                         pen = crate::text::Pen::default();
                         segment_width = 0;
-                        segment_chars = 0;
+                        segment_bytes = 0;
                     }
                     if !matches!(character, '\r' | '\n') { line_content = true; }
                     if matches!(character, '\r' | '\n') {
