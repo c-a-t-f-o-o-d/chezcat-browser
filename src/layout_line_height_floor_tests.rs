@@ -926,3 +926,43 @@ fn inline_flex_empty_first_line_baseline_only_line_and_phantom_controls(){
   for content in ["<div id=first style='height:40px'></div>","<div id=first style='height:40px'> \t</div>","<div id=first style='height:40px'><span style='display:none'><br></span></div>"] {let(d,p)=scroll_baseline_page(content,"#atomic{display:inline-flex;align-items:flex-start}",zoom,&Book::empty());flex_first_item_baseline_edge(&d,&p);}
  }
 }
+
+fn inline_block_empty_last_line_baseline_edge(p:&Layout,delta:i32){
+ let q=p.runs.iter().find(|r|r.text=="q").unwrap();let o=p.runs.iter().find(|r|r.text=="o").unwrap();assert_eq!(q.y+q.ascent()+delta,o.y+o.ascent());
+}
+#[test]
+fn inline_block_empty_last_line_baseline_direct_breaks(){
+ for zoom in [1.0,2.0] {for count in [2,3] {let(_,p)=scroll_baseline_page(&format!("q{}","<br>".repeat(count)),"",zoom,&Book::empty());inline_block_empty_last_line_baseline_edge(&p,(count as i32-1)*20*zoom as i32);}}
+}
+#[test]
+fn inline_block_empty_last_line_baseline_preserved_newlines(){
+ for zoom in [1.0,2.0] {for count in [2,3] {let(_,p)=scroll_baseline_page(&format!("q{}","\n".repeat(count)),"#atomic{white-space:pre}",zoom,&Book::empty());inline_block_empty_last_line_baseline_edge(&p,(count as i32-1)*20*zoom as i32);}}
+}
+#[test]
+fn inline_block_empty_last_line_baseline_only_line(){
+ for zoom in [1.0,2.0] {let(d,p)=scroll_baseline_page("<br>","#atomic{padding:4px;border:2px solid red}",zoom,&Book::empty());let(rd,rp)=scroll_baseline_page("q","#atomic{padding:4px;border:2px solid red}",zoom,&Book::empty());let offset=|doc:&Document,page:&Layout|{let n=(0..doc.nodes.len()).find(|&n|doc.attr(n,"id")==Some("atomic")).unwrap();let r=page.border_rects[n].unwrap();let o=page.runs.iter().find(|r|r.text=="o").unwrap();o.y+o.ascent()-r.y};assert_eq!(offset(&d,&p),offset(&rd,&rp));}
+}
+
+#[test]
+fn inline_block_empty_last_line_baseline_decorations_and_margin(){
+ for zoom in [1.0,2.0] {for margin in [-7,9] {let(_,p)=scroll_baseline_page("q<br><br>",&format!("#atomic{{height:70px;margin-top:3px;margin-bottom:{margin}px;padding:9px 3px 4px 6px;border:2px solid red}}"),zoom,&Book::empty());inline_block_empty_last_line_baseline_edge(&p,20*zoom as i32);}}
+}
+#[test]
+fn inline_block_empty_last_line_baseline_later_content_and_phantoms(){
+ for zoom in [1.0,2.0] {
+  for content in ["q<br><br>r","q<br><br><div>r</div>"] {let(_,p)=scroll_baseline_page(content,"",zoom,&Book::empty());let r=p.runs.iter().find(|r|r.text=="r").unwrap();let o=p.runs.iter().find(|r|r.text=="o").unwrap();assert_eq!(r.y+r.ascent(),o.y+o.ascent());}
+  for content in ["q<br><br> \t","q<br><br><span style='display:none'>r<br></span>","q<br><br><div style='height:7px'></div>"] {let(_,p)=scroll_baseline_page(content,"",zoom,&Book::empty());inline_block_empty_last_line_baseline_edge(&p,20*zoom as i32);}
+ }
+}
+#[test]
+fn inline_block_empty_last_line_baseline_scroll_and_flex_boundaries(){
+ for zoom in [1.0,2.0] {
+  for overflow in ["hidden","auto","scroll"] {let(d,p)=scroll_baseline_page("q<br><br>",&format!("#atomic{{overflow:{overflow};margin-bottom:-7px}}"),zoom,&Book::empty());scroll_baseline_edge(&d,&p,-7*zoom as i32);}
+  let(_,p)=scroll_baseline_page("<div>q<br><br></div>","#atomic{display:inline-flex;align-items:flex-start}",zoom,&Book::empty());inline_block_empty_last_line_baseline_edge(&p,0);
+ }
+}
+#[test]
+fn inline_block_empty_last_line_baseline_native_font_ancestor_and_zero_height(){
+ let mut fonts=Book::empty();fonts.add("Geometry".into(),400,false,std::sync::Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();
+ for zoom in [1.0,2.0] {for height in [0,20,80] {let(d,p)=scroll_baseline_page(&format!("<span style='line-height:{height}px'>q<br><br></span>"),&format!("body{{line-height:{height}px}}#atomic{{height:70px}}"),zoom,&fonts);inline_block_empty_last_line_baseline_edge(&p,height*zoom as i32);let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("atomic")).unwrap();let r=p.border_rects[n].unwrap();assert_eq!(p.link_at(r.x+1,r.y+1),Some("baseline-target"));let run=p.runs.iter().find(|r|r.text=="q").unwrap();let font=FontSpec::new(&fonts,&["Geometry".into()],400,false,16.0*zoom).unwrap();assert_eq!(run.width(),font.shape("q").width());}}
+}
