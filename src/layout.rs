@@ -202,6 +202,7 @@ struct FlexItem {
 }
 
 struct FlexGroup {
+    context: Option<usize>,
     style: Style,
     items: Vec<FlexItem>,
     lines: Vec<std::ops::Range<usize>>,
@@ -4266,6 +4267,7 @@ impl<'a> Engine<'a> {
             FlexDirection::Row | FlexDirection::RowReverse
         );
         let mut group = FlexGroup {
+            context: self.inline_context,
             style: style.clone(),
             items: Vec::new(),
             lines: Vec::new(),
@@ -4680,9 +4682,23 @@ impl<'a> Engine<'a> {
                 self.resize_flex_item(item, content + item.edges[1], depth);
             }
         }
+        // Baseline participants use their constrained hypothetical geometry before line sizing.
+        if row {
+            for item in &mut group.items {
+                if Self::flex_baseline_participant(item, &group.style) {
+                    let specified = self.dimension(item.style.height, height, &item.style, item.edges[1]);
+                    let desired = self.constrained(specified.unwrap_or((item.natural_height-item.edges[1]).max(0)),
+                        item.style.min_height, item.style.max_height, height, &item.style, item.edges[1]);
+                    self.resize_flex_item(item, desired + item.edges[1], depth);
+                }
+            }
+        }
         let mut cross_sizes = Vec::new();
+        let mut line_baselines = Vec::new();
         for line in &group.lines {
             let mut cross = 0;
+            let mut above: Option<i32> = None;
+            let mut below: Option<i32> = None;
             for item in &group.items[line.clone()] {
                 let value = if row {
                     let specified =
@@ -4700,8 +4716,16 @@ impl<'a> Engine<'a> {
                 } else {
                     width
                 };
-                cross = cross.max(value);
+                if row && Self::flex_baseline_participant(item, &group.style) {
+                    let baseline = self.flex_item_first_baseline(item, group.context, _top + item.y) - (_top + item.y);
+                    let start = baseline + item.margin[0];
+                    let end = value - start;
+                    above = Some(above.map_or(start, |v| v.max(start)));
+                    below = Some(below.map_or(end, |v| v.max(end)));
+                } else { cross = cross.max(value); }
             }
+            if let (Some(a), Some(b)) = (above, below) { cross = cross.max(a.saturating_add(b)); }
+            line_baselines.push(above);
             cross_sizes.push(cross.max(0));
         }
         let natural_height = if row {
@@ -4850,6 +4874,10 @@ impl<'a> Engine<'a> {
                     match align {
                         FlexAlign::End => spare,
                         FlexAlign::Center => spare / 2,
+                        FlexAlign::Baseline if row => line_baselines[line_index].map_or(0, |shared| {
+                            let baseline = self.flex_item_first_baseline(item, group.context, _top + item.y) - (_top + item.y);
+                            shared - item.margin[0] - baseline
+                        }),
                         _ => 0,
                     }
                 };
@@ -4903,33 +4931,45 @@ impl<'a> Engine<'a> {
         height
     }
 
+    fn flex_item_first_baseline(&self, item: &FlexItem, context: Option<usize>, origin: i32) -> i32 {
+        let export = |baseline: i32| {
+            if item.style.overflow.y.scrollable() && !item.anonymous {
+                if let Some(b) = item.nodes.first().and_then(|&node| self.boxes[node].as_ref()) {
+                    let height = b.height + b.padding[0] + b.padding[2] + b.border[0] + b.border[2];
+                    return baseline.clamp(b.y, b.y.saturating_add(height));
+                }
+            }
+            baseline
+        };
+        if !item.replaced && !item.anonymous {
+            if let Some(baseline) = item.nodes.first().and_then(|&node| self.boxes[node].as_ref())
+                .and_then(|b| b.first_empty_baseline.map(|offset| b.y + offset)) { return export(baseline); }
+        }
+        if let Some(span) = item.span {
+            if let Some(atom) = self.atoms[span.start.atoms..span.end.atoms].iter().filter(|a| a.context == context && (
+                matches!(a.kind, AtomKind::Text(_) | AtomKind::Control(_) | AtomKind::InlineBlock(_))
+                || !item.replaced && matches!(a.kind, AtomKind::Image{node,..} if self.doc.nodes[node].namespace == crate::html::Namespace::Html
+                    && matches!(&self.doc.nodes[node].kind,NodeKind::Element{tag,..} if tag=="img") && !self.styles[node].display.block_level())
+            )).min_by_key(|a| a.line) { return export(atom.y + atom.ascent); }
+        }
+        origin.saturating_add(item.height)
+    }
+
+    fn flex_baseline_participant(item: &FlexItem, style: &Style) -> bool {
+        item.style.align_self.unwrap_or(style.align_items) == FlexAlign::Baseline
+            && item.style.margin[0] != Length::Auto && item.style.margin[2] != Length::Auto
+    }
+
     fn inline_flex_baseline(&self,index:usize,fallback:i32)->i32{
         let Some(record)=self.boxes[index].as_ref()else{return fallback;};
         let Some(FormattingContext::Flex(group))=record.formatting.as_ref()else{return fallback;};
         let Some(line)=group.lines.first()else{return fallback;};
         let items=&group.items[line.clone()];
-        if let Some(item)=items.first(){
-            let export_baseline = |baseline: i32| {
-                if item.style.overflow.y.scrollable() && !item.anonymous {
-                    if let Some(b) = item.nodes.first().and_then(|&node| self.boxes[node].as_ref()) {
-                        let height = b.height + b.padding[0] + b.padding[2] + b.border[0] + b.border[2];
-                        return baseline.clamp(b.y, b.y.saturating_add(height));
-                    }
-                }
-                baseline
-            };
-            if !item.replaced && !item.anonymous {
-                if let Some(baseline)=item.nodes.first().and_then(|&node|self.boxes[node].as_ref()).and_then(|b|b.first_empty_baseline.map(|offset|b.y+offset)){return export_baseline(baseline);}
-            }
-            if let Some(span)=item.span{
-                if let Some(atom)=self.atoms[span.start.atoms..span.end.atoms].iter().filter(|a|a.context==Some(index)&&(
-                    matches!(a.kind,AtomKind::Text(_)|AtomKind::Control(_)|AtomKind::InlineBlock(_))
-                    || !item.replaced && matches!(a.kind,AtomKind::Image{node,..} if self.doc.nodes[node].namespace==crate::html::Namespace::Html
-                        && matches!(&self.doc.nodes[node].kind,NodeKind::Element{tag,..} if tag=="img") && !self.styles[node].display.block_level())
-                )).min_by_key(|a|a.line){return export_baseline(atom.y+atom.ascent);}
-            }
-        }
-        items.first().map_or(fallback,|item|record.y+record.border[0]+record.padding[0]+item.y+item.height)
+        let shared = matches!(group.style.flex_direction, FlexDirection::Row | FlexDirection::RowReverse)
+            .then(|| items.iter().find(|item| Self::flex_baseline_participant(item, &group.style))).flatten();
+        shared.or_else(|| items.first()).map_or(fallback, |item| {
+            self.flex_item_first_baseline(item, group.context, record.y + record.border[0] + record.padding[0] + item.y)
+        })
     }
 
     fn inline_block(&mut self, index: usize, style: &Style, link: Option<usize>, depth: usize) {

@@ -344,6 +344,7 @@ pub enum FlexPack {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FlexAlign {
+    Baseline,
     Stretch,
     Start,
     End,
@@ -3615,6 +3616,7 @@ fn flex_pack(value: &str) -> Option<FlexPack> {
 
 fn flex_align(value: &str) -> Option<FlexAlign> {
     match value {
+        "baseline" => Some(FlexAlign::Baseline),
         "normal" | "stretch" => Some(FlexAlign::Stretch),
         "start" | "flex-start" => Some(FlexAlign::Start),
         "end" | "flex-end" => Some(FlexAlign::End),
