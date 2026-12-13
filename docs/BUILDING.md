@@ -176,11 +176,11 @@ they are not production dependencies and are not required by `verify_offline.py`
 ## Source and runtime identity
 
 The current published Windows prerelease is
-[v0.84.0-alpha.2](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.84.0-alpha.2),
-source `6d545ccff02eef521744c9d2a94640d4be6fb502`. Extract the Windows runtime ZIP
+[v0.85.0-alpha.2](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.85.0-alpha.2),
+source `5ec40292d4b34d80e7d508ea8cd3bcf64cc6bc07`. Extract the Windows runtime ZIP
 with its resources together. See the
-[release record](RELEASING.md#current-verified-release) for verified assets and
-runtime evidence, and [release history](RELEASING.md#release-history) for earlier candidates.
+[release record](RELEASING.md#current-verified-release) for published assets and
+the explicit unvalidated build status, and [release history](RELEASING.md#release-history) for earlier candidates.
 
 A local build remains a development build unless the normal tagged workflow
 binds the matching immutable tag.

@@ -9,8 +9,8 @@ outcomes.** HTTP 200, successful parsing or zero startup errors alone does not
 establish a working website or every version of a framework.
 
 The current published release is
-[0.84.0-alpha.2](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.84.0-alpha.2),
-from tagged source `6d545ccff02eef521744c9d2a94640d4be6fb502`. Its delivery evidence is in the
+[0.85.0-alpha.2](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.85.0-alpha.2),
+from tagged source `5ec40292d4b34d80e7d508ea8cd3bcf64cc6bc07`. Its delivery evidence is in the
 [release record](RELEASING.md#current-verified-release). The results below retain
 the source revisions actually measured. They are not fresh runs on that release
 or current development source. Later implementation changes do not revise an

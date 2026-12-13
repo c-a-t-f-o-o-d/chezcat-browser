@@ -46,10 +46,10 @@ release, and a component test is not a live-site outcome. Follow the exact sourc
 build identity attached to each result.
 
 The latest published Windows prerelease is
-[v0.84.0-alpha.2](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.84.0-alpha.2),
-from tagged source `6d545ccff02eef521744c9d2a94640d4be6fb502`. Its hosted Windows
-qualification, extracted runtime startup/App/input checks and publication passed.
-All four public assets passed independent download and static payload checks.
+[v0.85.0-alpha.2](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.85.0-alpha.2),
+from tagged source `5ec40292d4b34d80e7d508ea8cd3bcf64cc6bc07`. Its build-only workflow
+compiled and packaged the source with tests and runtime qualification skipped.
+The publication job downloaded all four assets and compared their bytes.
 The [current release record](RELEASING.md#current-verified-release) links the
 workflow and exact asset hashes; [release history](RELEASING.md#release-history)
 preserves earlier deliveries and candidates.
@@ -65,9 +65,9 @@ reference inputs; it is not a current acceptance or completion report.
 | Question | Read next |
 | :--- | :--- |
 | **What should become usable next?** | The [roadmap](ROADMAP.md) connects document foundations, JavaScript, CSS, text, accessibility and platform APIs to the [P1–P6 browser capabilities](ROADMAP.md#current-product-sequence). |
-| **What has changed in the engine?** | [Capabilities](CAPABILITIES.md) for current contracts and limits; the [changelog](../CHANGELOG.md#0840-alpha2) for the release-line summary. |
+| **What has changed in the engine?** | [Capabilities](CAPABILITIES.md) for current contracts and limits; the [changelog](../CHANGELOG.md#0850-alpha2) for the release-line summary. |
 | **What has actually worked on a page?** | [Compatibility](COMPATIBILITY.md) records measured website, framework and original-fixture outcomes with their tested source identities. |
-| **Which build should I run?** | [Build instructions](BUILDING.md) for local development; the [current release record](RELEASING.md#current-verified-release) for verified downloads and exact source identity. |
+| **Which build should I run?** | [Build instructions](BUILDING.md) for local development; the [current release record](RELEASING.md#current-verified-release) for published downloads, qualification status and exact source identity. |
 
 Website observations apply to their measured source and workload. A merged engine
 change does not establish a new website or framework result.

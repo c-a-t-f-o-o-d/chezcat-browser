@@ -17,6 +17,14 @@
 
 ## 0.85.0-alpha.2
 
+Published [v0.85.0-alpha.2](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.85.0-alpha.2)
+from source `5ec40292d4b34d80e7d508ea8cd3bcf64cc6bc07` on December 13, 2026 at 12:17:35 PM CST.
+The [build-only workflow](https://github.com/c-a-t-f-o-o-d/chezcat-browser/actions/runs/49144851596)
+compiled, packaged and published the four assets. Tests and runtime qualification
+were skipped. The publication job compared its downloads with the packaged bytes.
+See the [asset table](docs/RELEASING.md#0850-alpha2-assets) and
+[checksums](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/download/v0.85.0-alpha.2/SHA256SUMS).
+
 Cumulative browser changes since `v0.84.0-alpha.2`, with expanded native
 requests and streams, document lifecycle and messaging support, improved
 JavaScript behavior and text layout, and refreshed browser controls.
@@ -134,6 +142,11 @@ See [Capabilities](docs/CAPABILITIES.md) and
 
 
 ## 0.85.0-alpha.1
+
+The immutable tag remains at `4d73775a01fb5e14b8b492ffd47b507f51705cfe`.
+Its [workflow](https://github.com/c-a-t-f-o-o-d/chezcat-browser/actions/runs/49143245304)
+failed in the trust-data tool before compilation and produced no release assets.
+The build-only alpha.2 release is the replacement attempt.
 
 Cumulative browser changes since `v0.84.0-alpha.2`, with expanded native
 requests and streams, document lifecycle and messaging support, improved
