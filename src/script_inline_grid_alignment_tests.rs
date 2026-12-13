@@ -82,23 +82,26 @@ var detached=document.createElement('div');detached.style.justifyItems='center';
 
 #[test]
 fn native_grid_alignment_css_whitespace_and_vertical_tab_boundaries(){
- let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
-var target=document.getElementById('target'),style=target.style;
-for(var property of ['justify-items','justify-self']){
- for(var bad of ['safe\u000bright','\u000bright','right\u000b']){
-  style.cssText=property+':center';var before=target.getAttribute('style');
-  style.setProperty(property,bad);if(target.getAttribute('style')!==before)throw 'invalid control setter '+property;
-  if(property==='justify-self')style.justifySelf=bad;else style.justifyItems=bad;
-  if(target.getAttribute('style')!==before)throw 'invalid control native setter '+property;
-  style.cssText=property+':center;'+property+':'+bad;
-  if(style.getPropertyValue(property)!=='center'||style.length!==1)throw 'invalid control text '+property;
-  target.setAttribute('style',property+':center;'+property+':'+bad);
-  if(style.getPropertyValue(property)!=='center'||style.length!==1||style.cssText.indexOf('center')<0)throw 'invalid raw control '+property;
- }
- style.cssText=property+':center;'+property+':right\u000b!important';if(style.getPropertyValue(property)!=='center')throw 'invalid priority value whitespace';
- target.setAttribute('style',property+':center;'+property+':right\u000b!important');if(style.getPropertyValue(property)!=='center')throw 'invalid raw priority value whitespace';
- for(var ws of [' ','\t','\n','\r','\f']){style.setProperty(property,ws+'safe'+ws+'right'+ws,'important');if(style.getPropertyValue(property)!=='safe right'||style.cssText.indexOf('!important')<0)throw 'valid CSS whitespace '+property;}
- style.cssText=property+':center;'+property+'\u000b:right';if(style.getPropertyValue(property)!=='center')throw 'invalid property name control';
-}
+ assert!(!'\u{b}'.is_ascii_whitespace());
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var target=document.getElementById('target'),style=target.style;");
+ for property in ["justify-items","justify-self"] {
+  for bad in [r"'safe\u000bright'",r"'\u000bright'",r"'right\u000b'"] {
+   run(&mut d,&mut f,&mut p,&format!("var property='{property}';style.cssText=property+':center';var before=target.getAttribute('style');"));
+   let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("target")).unwrap();let before=d.attr(n,"style").unwrap().to_owned();let commits=p.state.dom_commits;
+   // The existing ordinary value guard rejects VT before normalization. Do not weaken it.
+   for operation in [format!("style.setProperty(property,{bad});"),format!("style.{}={bad};",if property=="justify-items"{"justifyItems"}else{"justifySelf"}),format!("target.setAttribute('style',property+':center;'+property+':'+{bad});")] {
+    assert_eq!(p.console_eval(&mut d,&mut f,&operation).errors,1,"{operation}");assert_eq!(d.attr(n,"style"),Some(before.as_str()));assert_eq!(p.state.dom_commits,commits);
+   }
+   run(&mut d,&mut f,&mut p,&format!("style.cssText=property+':center;'+property+':'+{bad};if(style.getPropertyValue(property)!=='center'||style.length!==1)throw 'invalid text control';"));
+   // Existing authored attribute input must not turn a malformed later value into a winner.
+   let raw=match bad {r"'safe\u000bright'"=>"safe\u{b}right",r"'\u000bright'"=>"\u{b}right",_=>"right\u{b}"};
+   let crate::html::NodeKind::Element{attrs,..}=&mut d.nodes[n].kind else{unreachable!()};attrs.iter_mut().find(|a|a.name.html_is("style")).unwrap().value=format!("{property}:center;{property}:{raw}");
+   run(&mut d,&mut f,&mut p,"if(style.getPropertyValue(property)!=='center'||style.length!==1||style.cssText.indexOf('center')<0)throw 'authored invalid control winner';");
+  }
+  run(&mut d,&mut f,&mut p,r#"
+style.cssText=property+':center;'+property+':right\u000b!important';if(style.getPropertyValue(property)!=='center')throw 'invalid priority value whitespace';
+for(var ws of [' ','\t','\n','\r','\f']){style.setProperty(property,ws+'safe'+ws+'right'+ws,'important');if(style.getPropertyValue(property)!=='safe right'||style.cssText.indexOf('!important')<0)throw 'valid CSS whitespace';}
+style.cssText=property+':center;'+property+'\u000b:right';if(style.getPropertyValue(property)!=='center')throw 'invalid property name control';
 "#);
+ }
 }

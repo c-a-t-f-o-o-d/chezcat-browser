@@ -57,7 +57,7 @@ impl Justify {
 }
 
 fn keyword(value: &str, item: bool) -> Option<Justify> {
-    let mut words = value.split([' ', '\t', '\r', '\n', '\u{c}']).filter(|word| !word.is_empty());
+    let mut words = value.split_ascii_whitespace();
     if let (Some(mode @ ("safe" | "unsafe")), Some(position), None) = (words.next(), words.next(), words.next()) {
         let position = match position {
             "normal" if item => JustifyPosition::Normal,
@@ -106,7 +106,7 @@ fn unsupported(value: &str, item: bool) -> bool {
                 | "right"
         )
     };
-    let mut words = value.split([' ', '\t', '\r', '\n', '\u{c}']).filter(|word| !word.is_empty());
+    let mut words = value.split_ascii_whitespace();
     let (Some(first), second, third) = (words.next(), words.next(), words.next()) else {
         return false;
     };
@@ -135,12 +135,12 @@ fn unsupported(value: &str, item: bool) -> bool {
 pub(super) fn specified(name: &str, source: &str) -> Option<String> {
     let clean = super::without_comments(source);
     let value = clean.trim_matches([' ', '\t', '\r', '\n', '\u{c}']);
-    if value.is_empty() || value.contains('\u{b}') { return None; }
+    if value.is_empty() { return None; }
     // Keep custom property spelling and uncomputed tokens intact.
     if custom_properties::has_var(value) { return Some(value.to_owned()); }
     let lower = value.to_ascii_lowercase();
     let mut value = String::new();
-    for word in lower.split([' ', '\t', '\r', '\n', '\u{c}']).filter(|word| !word.is_empty()) {
+    for word in lower.split_ascii_whitespace() {
         if !value.is_empty() { value.push(' '); }
         value.push_str(word);
     }
