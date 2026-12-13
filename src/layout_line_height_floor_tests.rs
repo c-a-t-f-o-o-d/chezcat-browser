@@ -83,3 +83,23 @@ fn empty_leaf_edges_native_font_zero_glyph_fragment_and_zoom(){
  let mut fonts=Book::empty();fonts.add("Geometry".into(),400,false,std::sync::Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();
  for zoom in [1.0,2.0] {let(d,p)=empty_leaf_page("<div id=box><span id=leaf></span>Ao</div>","#leaf{padding:0 6px;background:red}",zoom,&fonts);assert_eq!(empty_leaf_height(&d,&p,"box"),(80.0*zoom)as i32);assert_eq!(p.runs.len(),2);assert!(p.runs[0].text.is_empty());assert_eq!(p.runs[0].width(),0);assert_eq!(p.runs[1].x,(12.0*zoom)as i32);assert_eq!(p.runs[0].y+p.runs[0].ascent(),p.runs[1].y+p.runs[1].ascent());}
 }
+
+
+#[test]
+fn empty_leaf_edges_markers_preserve_continuous_ascii_overflow(){
+ for mode in ["normal","pre-line"] {for content in ["a<span id=leaf></span>b","a<span id=leaf></span><span id=leaf></span>b"] {for edges in ["padding-left:1px","margin-left:4px;margin-right:-4px"] {
+  let(_,p)=empty_leaf_page(&format!("<div id=box>{content}</div>"),&format!("body{{white-space:{mode}}}#box{{width:20px}}#leaf{{{edges}}}"),1.0,&Book::empty());let text=p.runs.iter().filter(|r|!r.text.is_empty()).collect::<Vec<_>>();assert_eq!(text.len(),2);assert_eq!(text[0].y,text[1].y,"{mode}/{content}/{edges}");assert!(text[1].x+text[1].width()>20);
+ }}}
+}
+#[test]
+fn empty_leaf_edges_marker_only_prefix_does_not_wrap_first_word(){
+ for mode in ["normal","pre-line"] {for word in ["ab","é中","!?ab"] {
+  let(_,p)=empty_leaf_page(&format!("<div id=box><span id=leaf></span>{word}</div>"),&format!("body{{white-space:{mode}}}#box{{width:20px}}#leaf{{padding-left:1px}}"),1.0,&Book::empty());let text=p.runs.iter().find(|r|!r.text.is_empty()).unwrap();assert_eq!(text.y,p.runs[0].y,"{mode}/{word}");assert_eq!(text.x,1);assert!(text.x+text.width()>20);
+ }}
+}
+#[test]
+fn empty_leaf_edges_markers_keep_real_space_break_and_atomic_opportunities(){
+ for (content,mode) in [("a<span id=leaf></span> b","normal"),("a <span id=leaf></span>b","pre-line"),("a<br><span id=leaf></span>b","normal"),("a<span style='display:inline-block'>q</span><span id=leaf></span>b","normal"),("a\t<span id=leaf style='white-space:normal'></span>b","pre-wrap")] {
+  let(_,p)=empty_leaf_page(&format!("<div id=box>{content}</div>"),&format!("body{{white-space:{mode}}}#box{{width:20px}}#leaf{{padding-left:1px}}"),1.0,&Book::empty());let a=p.runs.iter().find(|r|r.text=="a").unwrap();let b=p.runs.iter().find(|r|r.text=="b").unwrap();assert!(b.y>a.y,"{mode}/{content}");
+ }
+}
