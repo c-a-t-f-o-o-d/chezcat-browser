@@ -12,11 +12,56 @@ pub enum Justify {
     End,
     Left,
     Right,
+    Safe(JustifyPosition),
+    Unsafe(JustifyPosition),
     /// A recognized unsupported winner or refused bounded substitution.
     Unavailable,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JustifyPosition { Normal, Start, Center, End, Left, Right }
+
+impl Justify {
+    /// Sizing retains the base keyword, independently of explicit overflow policy.
+    pub(crate) fn base(self) -> Self {
+        match self {
+            Self::Safe(position) | Self::Unsafe(position) => match position {
+                JustifyPosition::Normal => Self::Normal,
+                JustifyPosition::Start => Self::Start,
+                JustifyPosition::Center => Self::Center,
+                JustifyPosition::End => Self::End,
+                JustifyPosition::Left => Self::Left,
+                JustifyPosition::Right => Self::Right,
+            },
+            value => value,
+        }
+    }
+
+    /// Grid's supported horizontal LTR margin-box alignment after auto margins.
+    pub(crate) fn offset(self, spare: i32) -> i32 {
+        if spare < 0 && matches!(self, Self::Safe(_)) { return 0; }
+        match self.base() {
+            Self::Center => (f64::from(spare) / 2.0).round() as i32,
+            Self::End | Self::Right => spare,
+            _ => 0,
+        }
+    }
+}
+
 fn keyword(value: &str, item: bool) -> Option<Justify> {
+    let mut words = value.split_ascii_whitespace();
+    if let (Some(mode @ ("safe" | "unsafe")), Some(position), None) = (words.next(), words.next(), words.next()) {
+        let position = match position {
+            "normal" if item => JustifyPosition::Normal,
+            "start" => JustifyPosition::Start,
+            "center" => JustifyPosition::Center,
+            "end" => JustifyPosition::End,
+            "left" => JustifyPosition::Left,
+            "right" => JustifyPosition::Right,
+            _ => return None,
+        };
+        return Some(if mode == "safe" { Justify::Safe(position) } else { Justify::Unsafe(position) });
+    }
     Some(match value {
         "auto" if item => Justify::Auto,
         "normal" => Justify::Normal,
@@ -169,10 +214,53 @@ mod physical_tests {
  }
  #[test]
  fn grid_physical_inline_invalid_and_recognized_unsupported_winners_remain_distinct(){
-  for property in["justify-items","justify-self"]{for(value,expected)in[("left right",Justify::Right),("right extra",Justify::Right),("safe left",Justify::Unavailable),("unsafe right",Justify::Unavailable),("var(--missing)",if property=="justify-items"{Justify::Normal}else{Justify::Auto}),("var(--missing,left)",Justify::Left)]{let(d,s)=computed(&format!("#target{{{property}:right;{property}:{value}}}"));let t=target(&d,&s,"target");assert_eq!(if property=="justify-items"{t.justify_items}else{t.justify_self},expected,"{property}:{value}");}}
+  for property in["justify-items","justify-self"]{for(value,expected)in[("left right",Justify::Right),("right extra",Justify::Right),("safe self-start",Justify::Unavailable),("unsafe self-end",Justify::Unavailable),("var(--missing)",if property=="justify-items"{Justify::Normal}else{Justify::Auto}),("var(--missing,left)",Justify::Left)]{let(d,s)=computed(&format!("#target{{{property}:right;{property}:{value}}}"));let t=target(&d,&s,"target");assert_eq!(if property=="justify-items"{t.justify_items}else{t.justify_self},expected,"{property}:{value}");}}
  }
  #[test]
  fn grid_physical_inline_budget_refusal_and_recovery_preserve_unrelated_state(){
   for property in["justify-items","justify-self"]{for(work,copies)in[(0,100000),(100000,0)]{let declaration=Declaration{name:property.into(),value:"var(--missing,right)".into(),important:false,stylesheet:None};let mut s=Style::default();s.width=Length::Px(23.0);let mut sheet=(Justify::Normal,Justify::Auto);assert!(apply(&mut s,&Style::default(),&declaration,false,&mut sheet,&custom_properties::Variables::default(),&mut custom_properties::Budget::with_remaining(work,copies)));assert_eq!(if property=="justify-items"{s.justify_items}else{s.justify_self},Justify::Unavailable);assert_eq!(s.width,Length::Px(23.0));assert!(apply(&mut s,&Style::default(),&declaration,false,&mut sheet,&custom_properties::Variables::default(),&mut custom_properties::Budget::default()));assert_eq!(if property=="justify-items"{s.justify_items}else{s.justify_self},Justify::Right);}}
  }
+}
+
+
+#[cfg(test)]
+mod overflow_tests {
+    use super::*;
+    fn target(sheet:&str, inline:&str)->Style {
+        let d=crate::html::parse(&format!("<style>#parent{{justify-items:safe right;justify-self:unsafe center}}{sheet}</style><div id=parent><div id=target style='{inline}'></div></div>"));
+        let s=compute(&d,&HashMap::new());s[(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("target")).unwrap()].clone()
+    }
+    #[test]
+    fn grid_overflow_mode_computed_grammar_preserves_explicit_identity(){
+        for property in ["justify-items","justify-self"] {for (word,pos) in [("start",JustifyPosition::Start),("center",JustifyPosition::Center),("end",JustifyPosition::End),("left",JustifyPosition::Left),("right",JustifyPosition::Right)] {for safe in [true,false] {
+            let mode=if safe{"safe"}else{"unsafe"};let s=target(&format!("#target{{{property}:{}   {word}}}",mode.to_ascii_uppercase()),"");
+            assert_eq!(if property=="justify-items"{s.justify_items}else{s.justify_self},if safe{Justify::Safe(pos)}else{Justify::Unsafe(pos)});
+        }}}
+        for mode in ["safe","unsafe"] {let s=target(&format!("#target{{justify-self:{mode} normal;justify-items:right;justify-items:{mode} normal}}"),"");assert_eq!(s.justify_self.base(),Justify::Normal);assert_eq!(s.justify_items,Justify::Right);}
+        for value in ["safe","unsafe","center safe","safe safe center","safe center extra","safe auto","unsafe stretch","safe baseline"] {let s=target(&format!("#target{{justify-items:right;justify-self:left;justify-items:{value};justify-self:{value}}}"),"");assert_eq!((s.justify_items,s.justify_self),(Justify::Right,Justify::Left),"{value}");}
+        let s=target("#target{justify-items:safe self-start;justify-self:unsafe flex-end}","");assert_eq!((s.justify_items,s.justify_self),(Justify::Unavailable,Justify::Unavailable));
+    }
+    #[test]
+    fn grid_overflow_mode_css_wide_variables_and_inline_rollback(){
+        for variable in [false,true] {for word in ["inherit","initial","unset","revert"] {
+            let value=if variable{format!("var(--missing,{word})")}else{word.into()};let s=target(&format!("#target{{justify-items:center;justify-self:end;justify-items:{value};justify-self:{value}}"),"");
+            let expected=if word=="inherit"{(Justify::Safe(JustifyPosition::Right),Justify::Unsafe(JustifyPosition::Center))}else{(Justify::Normal,Justify::Auto)};assert_eq!((s.justify_items,s.justify_self),expected);
+        }}
+        let s=target("#target{--side:safe right;justify-items:var(--side);justify-self:unsafe center}","justify-items:left;justify-items:revert-layer;justify-self:right;justify-self:revert-layer");assert_eq!((s.justify_items,s.justify_self),(Justify::Safe(JustifyPosition::Right),Justify::Unsafe(JustifyPosition::Center)));
+        let s=target("#target{justify-items:safe right;justify-self:unsafe center;justify-items:var(--missing);justify-self:var(--missing)}","");assert_eq!((s.justify_items,s.justify_self),(Justify::Normal,Justify::Auto));
+        let s=target("#target{justify-self:safe right}","--side:unsafe center;justify-self:var(--side)");assert_eq!(s.justify_self,Justify::Unsafe(JustifyPosition::Center));
+    }
+    #[test]
+    fn grid_overflow_mode_refused_substitution_and_recovery(){
+        for property in ["justify-items","justify-self"] {for(work,copies)in[(0,100000),(100000,0)] {
+            let d=Declaration{name:property.into(),value:"var(--missing,safe right)".into(),important:false,stylesheet:None};let mut s=Style::default();s.width=Length::Px(29.0);let mut sheet=(Justify::Normal,Justify::Auto);
+            assert!(apply(&mut s,&Style::default(),&d,false,&mut sheet,&custom_properties::Variables::default(),&mut custom_properties::Budget::with_remaining(work,copies)));assert_eq!(if property=="justify-items"{s.justify_items}else{s.justify_self},Justify::Unavailable);assert_eq!(s.width,Length::Px(29.0));
+            assert!(apply(&mut s,&Style::default(),&d,false,&mut sheet,&custom_properties::Variables::default(),&mut custom_properties::Budget::default()));assert_eq!(if property=="justify-items"{s.justify_items}else{s.justify_self},Justify::Safe(JustifyPosition::Right));
+        }}
+    }
+    #[test]
+    fn grid_overflow_mode_offsets_preserve_default_and_signed_modes(){
+        for spare in [-40,0,40] {assert_eq!(Justify::Safe(JustifyPosition::Right).offset(spare),spare.max(0));assert_eq!(Justify::Unsafe(JustifyPosition::Right).offset(spare),spare);assert_eq!(Justify::Safe(JustifyPosition::Center).offset(spare),if spare<0{0}else{spare/2});assert_eq!(Justify::Unsafe(JustifyPosition::Center).offset(spare),spare/2);}
+        assert_ne!(Justify::Safe(JustifyPosition::Right),Justify::Unsafe(JustifyPosition::Right));assert_ne!(Justify::Unsafe(JustifyPosition::Right),Justify::Right);
+    }
 }
