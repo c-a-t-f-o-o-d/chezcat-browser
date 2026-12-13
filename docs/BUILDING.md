@@ -83,11 +83,15 @@ performance comparisons or release qualification.
 | :--- | :--- | :--- |
 | **Ordinary edits** | Focused affected tests and relevant security negatives | Proves the changed behavior, not a complete integration pass |
 | **Native suite** | `python tools/capture_tests.py --toolchain 1.99.1` | Normal Windows test results for the actual source/configuration |
-| **Release qualification** | `python tools/verify_offline.py` | Normal tests, optimized build, PE checks, and required local App journeys |
+| **Release qualification** | Tagged release workflow; `python tools/verify_offline.py` remains available locally | Automated tests, optimized Windows artifact, PE checks, and headless App journeys; no duplicate full local Windows run required |
 | **Physical devices / public sites** | Separate explicitly scoped checks | Not inferred from routine offline verification |
 | **Named release** | [Release procedure](RELEASING.md) | Fully accepted milestone or a specific release request |
 
-The full verifier requires a clean Git checkout for its publication-history
+During the unstable prerelease stage, the tagged workflow supplies sufficient
+headless runtime evidence. A separate full local Windows run or interactive
+desktop session is not required for release. See [headless release validation](RELEASING.md#headless-release-validation).
+
+For an optional local run, the full verifier requires a clean Git checkout for its publication-history
 check and needs the location of the existing receipt explicitly,
 including when it is in the default Windows directory. If you keep it elsewhere,
 select that external directory instead.

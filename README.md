@@ -328,13 +328,12 @@ and the executable identity when a dirty build needs exact reproduction.
 
 For ordinary PRs, compile where relevant and run the small reproduction or tests
 that exercise the change. Include a targeted negative check for a changed security
-or resource boundary. For release qualification, select the existing license
-receipt directory as described in the [build guide](docs/BUILDING.md#choose-the-right-verification-scope),
-then run the complete offline verifier.
-
-```powershell
-python tools/verify_offline.py
-```
+or resource boundary. During the unstable prerelease stage, releases use the
+tagged workflow's automated headless checks and Windows artifact validation;
+a separate full local Windows run is not required. See
+[headless release validation](docs/RELEASING.md#headless-release-validation).
+The [build guide](docs/BUILDING.md#choose-the-right-verification-scope) also
+documents the complete offline verifier for optional local use.
 
 Routine hosted checks inspect snapshot privacy, package configuration and public
 summary handling. Physical desktop, audio-device, and public-site
