@@ -3661,7 +3661,7 @@ impl<'a> Engine<'a> {
                             Intrinsic { preferred: dimensions.preferred, minimum: dimensions.preferred }
                         } else { dimensions };
                         let outer = dimensions.preferred.saturating_add(margin[1] + margin[3]);
-                        let child_min = dimensions.minimum.saturating_add(margin[1] + margin[3]);
+                        let mut child_min = dimensions.minimum.saturating_add(margin[1] + margin[3]);
                         if row {
                             tabs = 2;
                             preferred_tabs_compatible = false;
@@ -3692,15 +3692,28 @@ impl<'a> Engine<'a> {
                                 if margin[1] != 0 || margin[3] != 0 {
                                     fragment.ascii_head = 0;
                                     fragment.ascii_head_tab = None;
-                                    // A nonnegative trailing margin does not move
-                                    // this fragment's first tab origin. Keep its
-                                    // preferred phase; word boundaries stay split.
-                                    if margin[3] != 0 || margin[1] < 0 {
+                                    // Nonnegative margins retain the preferred
+                                    // phase with the leading edge in its origin.
+                                    // Word boundaries stay split at either edge.
+                                    if margin[3] < 0 || margin[1] < 0 {
                                         fragment.preferred_tab = None;
                                         fragment.first_preferred_tab = None;
                                         fragment.first_tab_free = false;
                                     }
                                     fragment.ascii_tail = 0;
+                                }
+                                // A leading margin can consume part of the
+                                // first tab advance. Bound the old minimum
+                                // contribution by this fragment's translated
+                                // own-origin maximum without changing its word
+                                // or minimum-boundary producers.
+                                if margin[3] > 0 && margin[1] >= 0 && !fragment.breaks {
+                                    if let Some((local, tab)) = fragment.preferred_tab {
+                                        let own_preferred = outer
+                                            .saturating_add(tab.advance(margin[3].saturating_add(local)))
+                                            .saturating_sub(tab.advance(local)).max(0);
+                                        child_min = child_min.min(own_preferred);
+                                    }
                                 }
                                 let prior_tabs = tabs;
                                 let prior_phase = if preferred_tabs_compatible { preferred_tab } else { None };
@@ -3755,7 +3768,7 @@ impl<'a> Engine<'a> {
                                 // the first stop; word minima stay separate.
                                 let outer = if !fragment.breaks {
                                     if let Some((local, tab)) = fragment.preferred_tab {
-                                        let combined = line.saturating_add(gap).saturating_add(local);
+                                        let combined = line.saturating_add(gap).saturating_add(margin[3]).saturating_add(local);
                                         if preferred_tab.is_none() && preferred_tabs_compatible && first_line.is_none() {
                                             preferred_tab = Some((combined, tab));
                                         }
@@ -3765,8 +3778,9 @@ impl<'a> Engine<'a> {
                                 } else { outer };
                                 if fragment.breaks {
                                     let origin = line.saturating_add(gap);
+                                    let tab_origin = origin.saturating_add(margin[3]);
                                     let first = if let Some((local, tab)) = fragment.first_preferred_tab {
-                                        fragment.first.saturating_add(tab.advance(origin.saturating_add(local)))
+                                        fragment.first.saturating_add(tab.advance(tab_origin.saturating_add(local)))
                                             .saturating_sub(tab.advance(local)).max(0)
                                     } else { fragment.first };
                                     let joined = origin.saturating_add(first).saturating_add(margin[3]);
@@ -3774,10 +3788,10 @@ impl<'a> Engine<'a> {
                                         // Keep the earliest effective phase when the
                                         // incoming first line preserves its periods.
                                         first_preferred_tab = match (prior_tabs, prior_phase, fragment.first_preferred_tab) {
-                                            (0, _, incoming) => incoming.map(|(local, tab)| (origin.saturating_add(local), tab)),
+                                            (0, _, incoming) => incoming.map(|(local, tab)| (tab_origin.saturating_add(local), tab)),
                                             (_, Some((prefix, first)), Some((local, tab))) => {
                                                 if first.interval == 0 && tab.interval != 0 {
-                                                    Some((origin.saturating_add(local), tab))
+                                                    Some((tab_origin.saturating_add(local), tab))
                                                 } else if first.preserves_phase(tab) { Some((prefix, first)) }
                                                 else { None }
                                             }
