@@ -347,7 +347,7 @@ fn atomic_zero_inline_strut_fresh_forced_sibling(){
 #[test]
 fn atomic_zero_inline_strut_nonempty_and_suppressed_boundaries(){
  for child in ["<i style='display:inline-block;width:10px;height:10px;line-height:10px'>q</i>","<i style='display:inline-block;width:10px;height:10px;line-height:10px'><!--child--></i>","<i style='display:none;width:10px;height:10px'></i>","<i hidden=until-found style='display:inline-block;width:10px;height:10px;line-height:10px'></i>"] {
-  let html=format!("<div id=box><span id=leaf>{child}</span></div>a");let(d,p)=empty_leaf_page(&html,"body{line-height:0}",1.0,&Book::empty());let(rd,rp)=empty_leaf_page(&html,"body{line-height:0}#leaf{line-height:10px}",1.0,&Book::empty());assert_eq!(empty_leaf_height(&d,&p,"box"),empty_leaf_height(&rd,&rp,"box"),"{child}");assert_eq!(p.runs.iter().map(|r|(r.x,r.y,r.text.as_str())).collect::<Vec<_>>(),rp.runs.iter().map(|r|(r.x,r.y,r.text.as_str())).collect::<Vec<_>>());
+  let html=format!("<div id=box><span id=leaf>{child}</span></div>a");let(d,p)=empty_leaf_page(&html,"body{line-height:0}",1.0,&Book::empty());let(rd,rp)=empty_leaf_page(&html,"body{line-height:0}#leaf{line-height:10px}",1.0,&Book::empty());if child.contains("<!--child-->"){assert_eq!(empty_leaf_height(&d,&p,"box"),80);assert_eq!(empty_leaf_height(&rd,&rp,"box"),10);assert_eq!((p.runs[0].y,rp.runs[0].y),(71,1));}else{assert_eq!(empty_leaf_height(&d,&p,"box"),empty_leaf_height(&rd,&rp,"box"),"{child}");assert_eq!(p.runs.iter().map(|r|(r.x,r.y,r.text.as_str())).collect::<Vec<_>>(),rp.runs.iter().map(|r|(r.x,r.y,r.text.as_str())).collect::<Vec<_>>());}
  }
 }
 #[test]
@@ -562,4 +562,54 @@ fn media_box_zero_inline_strut_refused_box_cannot_reuse_sibling(){
   d.nodes[*wrappers.last().unwrap()].children=vec![leaf];d.nodes[body].children=vec![children[0],wrappers[0],*children.last().unwrap()];
   d.scripting_enabled=true;let p=build_viewport(&d,600,480,1.0,&HashMap::new(),&HashMap::new());assert_eq!(p.runs.len(),1);assert_eq!(p.runs[0].text,"a");if refused{assert_eq!(p.runs[0].y,-9);}else{assert!(p.runs[0].y>0);}
  }}
+}
+
+#[test]
+fn atomless_atomic_inline_strut_empty_nested_boxes(){
+ for zoom in [1.0,2.0] {for nesting in [false,true] {for display in ["inline-block","inline-flex"] {
+  let atom=format!("<i id=atom style='display:{display};width:10px;height:10px;line-height:10px'><!--inner--></i>");let child=if nesting{format!("<em style='line-height:10px'>{atom}</em>")}else{atom};
+  let(d,p)=empty_leaf_page(&format!("<div id=box><span id=leaf>{child}</span></div>a"),"body{line-height:0}",zoom,&Book::empty());let z=zoom as i32;assert_eq!(empty_leaf_height(&d,&p,"box"),80*z,"{nesting}/{display}");assert_eq!(empty_leaf_height(&d,&p,"atom"),10*z);assert_eq!(p.runs.len(),1);assert_eq!(p.runs[0].y,71*z);
+ }}}
+}
+#[test]
+fn atomless_atomic_inline_strut_empty_edges_and_margins(){
+ for zoom in [1.0,2.0] {for edges in ["padding:2px","border:2px solid red","margin:2px"] {
+  let(d,p)=empty_leaf_page(&format!("<div id=box><span id=leaf><i id=atom style='display:inline-block;width:10px;height:10px;line-height:10px;{edges}'><!--inner--></i></span></div>"),"body{line-height:0}",zoom,&Book::empty());assert_eq!(empty_leaf_height(&d,&p,"box"),80*zoom as i32,"{edges}");assert!(p.runs.is_empty());assert!(empty_leaf_height(&d,&p,"atom")>=10*zoom as i32);
+ }}
+}
+#[test]
+fn atomless_atomic_inline_strut_fresh_forced_sibling(){
+ for zoom in [1.0,2.0] {let(d,p)=empty_leaf_page("<div id=box><span id=leaf><i style='display:inline-block;width:10px;height:10px;line-height:10px'><!--inner--></i></span><br><span style='line-height:20px'>a</span></div>","body{line-height:0}",zoom,&Book::empty());let z=zoom as i32;assert_eq!(empty_leaf_height(&d,&p,"box"),100*z);assert_eq!(p.runs.len(),1);assert_eq!(p.runs[0].y,81*z);}
+}
+
+
+#[test]
+fn atomless_atomic_inline_strut_inner_content_and_link(){
+ for display in ["inline-block","inline-flex"] {for inner in ["<!--inner-->"," \t\n ","<b></b>","<b style='display:none'>q</b>"] {for zoom in [1.0,2.0] {
+  let(d,p)=empty_leaf_page(&format!("<div id=box><span id=leaf><a href='atomic-strut-target' style='line-height:10px'><i id=atom style='display:{display};width:10px;height:10px;line-height:10px'>{inner}</i></a></span></div>a"),"body{line-height:0}",zoom,&Book::empty());let z=zoom as i32;assert_eq!(empty_leaf_height(&d,&p,"box"),80*z,"{display}/{inner}");assert_eq!(p.runs.len(),1);assert_eq!(p.runs[0].text,"a");let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("atom")).unwrap();let r=p.border_rects[n].unwrap();assert_eq!((r.width,r.height),(10*z,10*z));assert_eq!(p.link_at(r.x+1,r.y+1),Some("atomic-strut-target"));
+ }}}
+}
+#[test]
+fn atomless_atomic_inline_strut_occupied_and_suppressed_boundaries(){
+ for child in ["<i style='display:inline-block;width:10px;height:10px;line-height:10px'>q</i>","<i style='display:none;width:10px;height:10px'><!--inner--></i>","<i hidden=until-found style='display:inline-block;width:10px;height:10px'><!--inner--></i>"] {
+  let html=format!("<div id=box><span id=leaf>{child}</span></div>a");let(d,p)=empty_leaf_page(&html,"body{line-height:0}",1.0,&Book::empty());let(rd,rp)=empty_leaf_page(&html,"body{line-height:0}#leaf{line-height:10px}",1.0,&Book::empty());assert_eq!(empty_leaf_height(&d,&p,"box"),empty_leaf_height(&rd,&rp,"box"));assert_eq!(p.runs.iter().map(|r|(r.x,r.y,r.text.as_str())).collect::<Vec<_>>(),rp.runs.iter().map(|r|(r.x,r.y,r.text.as_str())).collect::<Vec<_>>());
+ }
+}
+#[test]
+fn atomless_atomic_inline_strut_wrapped_and_forced_boundaries(){
+ for child in ["<i style='line-height:10px'>q</i><i style='display:inline-block;width:10px;height:10px;line-height:10px'><!--inner--></i>","<em style='line-height:0'><br></em><i style='display:inline-block;width:10px;height:10px;line-height:10px'><!--inner--></i>"] {
+  let html=format!("<div id=box><span id=leaf>{child}</span></div>a");let rules="body{line-height:0}#box{width:12px}";let(d,p)=empty_leaf_page(&html,rules,1.0,&Book::empty());let(rd,rp)=empty_leaf_page(&html,&format!("{rules}#leaf{{line-height:10px}}"),1.0,&Book::empty());assert_eq!(empty_leaf_height(&d,&p,"box"),empty_leaf_height(&rd,&rp,"box"),"{child}");assert_eq!(p.runs.iter().map(|r|(r.x,r.y,r.text.as_str())).collect::<Vec<_>>(),rp.runs.iter().map(|r|(r.x,r.y,r.text.as_str())).collect::<Vec<_>>());
+ }
+}
+#[test]
+fn atomless_atomic_inline_strut_refused_box_cannot_reuse_sibling(){
+ for refused in [false,true] {
+  let mut d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:0}}span,em,i{{line-height:10px}}#leaf{{line-height:80px}}</style><body><em style='line-height:0'> </em>{}<span id=leaf><i style='display:inline-block;width:10px;height:10px;line-height:10px'><!--inner--></i></span>a</body>","<span></span>".repeat(MAX_DEPTH)));
+  let body=(0..d.nodes.len()).find(|&n|matches!(&d.nodes[n].kind,NodeKind::Element{tag,..}if tag=="body")).unwrap();let children=d.nodes[body].children.clone();let mut stack=vec![(0,0)];let mut body_depth=None;
+  while let Some((n,depth))=stack.pop(){if n==body{body_depth=Some(depth);break;}for &c in &d.nodes[n].children{stack.push((c,depth+1));}}
+  let count=MAX_DEPTH-body_depth.unwrap()-if refused{1}else{2};let wrappers=&children[1..1+count];let leaf=children[1+MAX_DEPTH];assert_eq!(d.attr(leaf,"id"),Some("leaf"));
+  for pair in wrappers.windows(2){d.nodes[pair[0]].children=vec![pair[1]];}
+  d.nodes[*wrappers.last().unwrap()].children=vec![leaf];d.nodes[body].children=vec![children[0],wrappers[0],*children.last().unwrap()];
+  let p=build_viewport(&d,600,480,1.0,&HashMap::new(),&HashMap::new());assert_eq!(p.runs.len(),1);assert_eq!(p.runs[0].text,"a");if refused{assert_eq!(p.runs[0].y,-9);}else{assert!(p.runs[0].y>0);}
+ }
 }
