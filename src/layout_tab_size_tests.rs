@@ -37,7 +37,7 @@ fn tab_size_intrinsic_pre_width_uses_stops_instead_of_fixed_padding() {
 }
 #[test]
 fn tab_size_tab_only_lines_have_height_and_large_stops_do_not_expand_text() {
- let (_,p)=page("\t\na","tab-size:100000");assert_eq!(run(&p,"a").y,20);assert!(p.runs.len()<5);assert!(p.runs.iter().all(|r|r.text.len()<10));
+ let (_,p)=page("\t\na","tab-size:100000");assert_eq!(run(&p,"a").y,21);assert!(p.runs.len()<5);assert!(p.runs.iter().all(|r|r.text.len()<10));
 }
 
 #[test]

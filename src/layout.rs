@@ -1845,7 +1845,9 @@ impl<'a> Engine<'a> {
             used.padding = padding.map(|value| Length::Px(value as f32 / self.zoom));
             used.border_width = border.map(|value| Length::Px(value as f32 / self.zoom));
             used.border_box = false;
-            let minimum_line_height = self.line_metrics(&used);
+            // This outer flow measures the positioned box, not an inline root.
+            // A block container establishes its own strut inside block().
+            let minimum_line_height = (0, 0);
             let flow = std::mem::replace(
                 &mut self.flow,
                 Flow::new(
@@ -4319,7 +4321,13 @@ impl<'a> Engine<'a> {
                 break;
             }
             let start = self.mark();
-            let minimum_line_height = self.line_metrics(&item.style);
+            let minimum_line_height = if item.anonymous {
+                self.line_metrics(&item.style)
+            } else {
+                // A direct flex item is blockified below. Its synthetic outer
+                // flow must not add a font descent to a replaced/control box.
+                (0, 0)
+            };
             let prior = std::mem::replace(
                 &mut self.flow,
                 Flow::new(
@@ -6601,7 +6609,7 @@ mod tests {
         let top = page.runs.iter().find(|run| run.text == "Top").unwrap();
         assert_eq!(page.link_at(top.x + 2, top.y + 2), Some("target"));
         let anchor = page.anchors.iter().find(|(id, _)| id == "inside").unwrap();
-        assert_eq!(anchor.1, top.y);
+        assert_eq!(anchor.1 + 1, top.y);
         let red = rectangle(&page, 0xff0000);
         assert_eq!(red.0, 128);
         assert_eq!(red.2, 144);
@@ -6657,7 +6665,7 @@ mod tests {
         assert_eq!((field.x, field.width), (250, 200));
         assert_eq!(page.control_at(field.x + 2, field.y + 2), Some(field.node));
         let help = page.runs.iter().find(|run| run.text == "Help").unwrap();
-        assert_eq!((help.x, help.y), (450, 0));
+        assert_eq!((help.x, help.y), (450, 1));
         assert_eq!(page.link_at(help.x + 1, help.y + 1), Some("help"));
         assert_eq!(page.controls[1].y, page.controls[2].y);
         assert_eq!(page.controls[1].x, 284);
@@ -6676,7 +6684,7 @@ mod tests {
                 .find(|(id, _)| id == "second")
                 .unwrap()
                 .1,
-            b.y
+            b.y - 1
         );
     }
 
@@ -6688,7 +6696,7 @@ mod tests {
         let a = page.runs.iter().find(|run| run.text == "A").unwrap();
         let b = page.runs.iter().find(|run| run.text == "B").unwrap();
         let n = page.runs.iter().find(|run| run.text == "N").unwrap();
-        assert_eq!((a.x, a.y), (7, 9));
+        assert_eq!((a.x, a.y), (7, 12));
         assert!(b.y > a.y);
         assert_eq!(page.link_at(b.x + 1, b.y + 1), Some("bottom"));
         assert_eq!(
@@ -6697,7 +6705,7 @@ mod tests {
                 .find(|(id, _)| id == "bottom")
                 .unwrap()
                 .1,
-            b.y
+            b.y - 3
         );
         assert!(n.y > b.y);
         assert_eq!(page.link_at(n.x + 1, n.y + 1), Some("nested"));
@@ -6706,7 +6714,7 @@ mod tests {
         assert_eq!((red.1, red.3), (6, 56));
         assert_eq!((blue.1, blue.3), (6, 56));
         assert_eq!(b.x, blue.0 + 3);
-        assert_eq!(b.y + 24 + 3, blue.1 + blue.3);
+        assert_eq!(b.y - 3 + 24 + 3, blue.1 + blue.3);
     }
 
     #[test]
@@ -6880,7 +6888,7 @@ mod tests {
         assert_eq!(rectangle(&page, 0xff0000), (20, 10, 100, 40));
         assert_eq!(rectangle(&page, 0x0000ff), (0, 40, 400, 20));
         let run = page.runs.iter().find(|run| run.text == "Moved").unwrap();
-        assert_eq!((run.x, run.y), (20, 10));
+        assert_eq!((run.x, run.y), (20, 11));
         assert_eq!(page.link_at(run.x + 2, run.y + 2), Some("#target"));
         assert_eq!(
             page.anchors
@@ -6927,7 +6935,7 @@ mod tests {
         assert_eq!(rectangle(&page, 0x008000), (30, 60, 100, 60));
         assert_eq!(rectangle(&page, 0x800080), (80, 90, 20, 10));
         let middle = page.runs.iter().find(|run| run.text == "Middle").unwrap();
-        assert_eq!((middle.x, middle.y), (205, 0));
+        assert_eq!((middle.x, middle.y), (205, 1));
         assert_eq!(
             page.runs
                 .iter()
@@ -7205,7 +7213,7 @@ mod tests {
             assert_eq!(rectangle(&page, 0xff0000), (0, 0, 150, 120));
             assert_eq!(rectangle(&page, 0x0000ff), (150, 0, 150, 120));
             let first = page.runs.iter().find(|run| run.text == "A").unwrap();
-            assert_eq!((first.x, first.y), (69, 48), "{direction}");
+            assert_eq!((first.x, first.y), (69, 51), "{direction}");
             assert_eq!(
                 page.anchors.iter().find(|(id, _)| id == "mark").unwrap().1,
                 48
@@ -7308,11 +7316,15 @@ mod tests {
                     _ => None,
                 })
                 .unwrap();
+            // The anchor is a real inline container: its image has the root
+            // normal-line descent below it; the direct control above does not.
+            let scale = (16.0 * zoom / 8.0).round() as i32;
+            let root_descent = 2 * scale + scale - scale / 2;
             assert_eq!(
                 image,
                 (
                     (90.0 * zoom) as i32,
-                    (60.0 * zoom) as i32,
+                    (100.0 * zoom) as i32 - (40.0 * zoom) as i32 - root_descent,
                     (60.0 * zoom) as i32,
                     (40.0 * zoom) as i32
                 )

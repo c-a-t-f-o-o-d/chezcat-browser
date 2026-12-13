@@ -133,3 +133,56 @@ fn positive_leading_standalone_block_image_excludes_strut_and_restores_text_floo
         assert_eq!(p.runs[0].y,((height+11)as f32*zoom)as i32);
     }}
 }
+
+#[test]
+fn positive_leading_positioned_control_shell_preserves_outer_box_and_hit_edges() {
+    for zoom in [1.0, 2.0] {
+        let p = page("<button style='position:absolute;left:10px;top:10px;width:10px;height:0;padding:3px 0'>a</button>", "", zoom, &Book::empty());
+        let c = &p.controls[0];
+        let z = zoom as i32;
+        assert_eq!((c.x,c.y,c.width,c.height),(10*z,10*z,10*z,6*z));
+        assert_eq!(p.control_at(c.x+c.width-1,c.y+c.height-1),Some(c.node));
+        assert_eq!(p.control_at(c.x,c.y+c.height),None);
+    }
+}
+
+#[test]
+fn positive_leading_flex_direct_control_keeps_padding_without_synthetic_descent() {
+    for zoom in [1.0, 2.0] {
+        let p = page("<div style='display:flex;align-items:flex-start'><button style='width:80px;height:24px;padding:3px 7px 5px 11px'>a</button></div>", "", zoom, &Book::empty());
+        let c = &p.controls[0];
+        let z = zoom as i32;
+        assert_eq!((c.x,c.y,c.width,c.height),(0,0,98*z,32*z));
+        assert_eq!(p.control_at(c.width-1,c.height-1),Some(c.node));
+        assert_eq!(p.control_at(c.width,c.height-1),None);
+    }
+}
+
+#[test]
+fn positive_leading_grid_direct_controls_do_not_inflate_rows() {
+    for zoom in [1.0, 2.0] {
+        let p = page("<div style='display:grid;grid-template-columns:100px;gap:10px'><input style='width:10px;height:6px'><input style='width:10px;height:6px'></div>", "", zoom, &Book::empty());
+        let z = zoom as i32;
+        assert_eq!(p.controls.len(),2);
+        assert_eq!((p.controls[0].y,p.controls[0].height),(0,6*z));
+        assert_eq!((p.controls[1].y,p.controls[1].height),(16*z,6*z));
+        for c in &p.controls { assert_eq!(p.control_at(c.x+1,c.y+1),Some(c.node)); }
+    }
+}
+
+#[test]
+fn positive_leading_actual_item_text_roots_keep_their_struts() {
+    for zoom in [1.0, 2.0] {
+        for content in [
+            "<div style='display:flex'>a</div>",
+            "<div style='display:flex'><span>a</span></div>",
+            "<div style='display:grid;grid-template-columns:100px'>a</div>",
+            "<div style='display:grid;grid-template-columns:100px'><span>a</span></div>",
+            "<div style='position:absolute;top:0'>a</div>",
+        ] {
+            let p = page(content,"",zoom,&Book::empty());
+            assert_eq!(p.runs.len(),1,"{content}");
+            assert_eq!(p.runs[0].y,(11.0*zoom) as i32,"{content}/{zoom}");
+        }
+    }
+}
