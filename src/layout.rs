@@ -4909,15 +4909,24 @@ impl<'a> Engine<'a> {
         let Some(line)=group.lines.first()else{return fallback;};
         let items=&group.items[line.clone()];
         if let Some(item)=items.first(){
+            let export_baseline = |baseline: i32| {
+                if item.style.overflow.y.scrollable() && !item.anonymous {
+                    if let Some(b) = item.nodes.first().and_then(|&node| self.boxes[node].as_ref()) {
+                        let height = b.height + b.padding[0] + b.padding[2] + b.border[0] + b.border[2];
+                        return baseline.clamp(b.y, b.y.saturating_add(height));
+                    }
+                }
+                baseline
+            };
             if !item.replaced && !item.anonymous {
-                if let Some(baseline)=item.nodes.first().and_then(|&node|self.boxes[node].as_ref()).and_then(|b|b.first_empty_baseline.map(|offset|b.y+offset)){return baseline;}
+                if let Some(baseline)=item.nodes.first().and_then(|&node|self.boxes[node].as_ref()).and_then(|b|b.first_empty_baseline.map(|offset|b.y+offset)){return export_baseline(baseline);}
             }
             if let Some(span)=item.span{
                 if let Some(atom)=self.atoms[span.start.atoms..span.end.atoms].iter().filter(|a|a.context==Some(index)&&(
                     matches!(a.kind,AtomKind::Text(_)|AtomKind::Control(_)|AtomKind::InlineBlock(_))
                     || !item.replaced && matches!(a.kind,AtomKind::Image{node,..} if self.doc.nodes[node].namespace==crate::html::Namespace::Html
                         && matches!(&self.doc.nodes[node].kind,NodeKind::Element{tag,..} if tag=="img") && !self.styles[node].display.block_level())
-                )).min_by_key(|a|a.line){return atom.y+atom.ascent;}
+                )).min_by_key(|a|a.line){return export_baseline(atom.y+atom.ascent);}
             }
         }
         items.first().map_or(fallback,|item|record.y+record.border[0]+record.padding[0]+item.y+item.height)
