@@ -159,3 +159,49 @@ fn empty_subtree_strut_refused_descendant_cannot_reuse_completed_sibling(){
  d.nodes[body].children=vec![children[0],wrappers[0],*children.last().unwrap()];
  let p=build_viewport(&d,600,480,1.0,&HashMap::new(),&HashMap::new());assert_eq!(p.runs.len(),1);assert_eq!(p.runs[0].text,"a");assert_eq!(p.runs[0].y,if refused{1}else{31},"{refused}/{child}");
  }}}
+
+#[test]
+fn collapsed_inline_strut_spaces_tabs_and_nested_boxes(){
+ for zoom in [1.0,2.0] {for mode in ["normal","nowrap","pre-line"] {for space in [" ","\t"," \t "] {for text in [format!("<span id=leaf>{space}</span>a"),format!("a<span id=leaf>{space}</span>"),format!("<span id=leaf><i style='line-height:10px'>{space}</i></span>a")] {
+  let(d,p)=empty_leaf_page(&format!("<div id=box>{text}</div>b"),&format!("body{{white-space:{mode}}}"),zoom,&Book::empty());let z=zoom as i32;assert_eq!(empty_leaf_height(&d,&p,"box"),80*z,"{mode}/{text}");assert_eq!(p.runs.len(),2);assert_eq!((p.runs[0].y,p.runs[1].y),(31*z,81*z));assert_eq!(p.runs[0].width(),12*z);
+ }}}}
+}
+#[test]
+fn collapsed_inline_strut_normal_segment_break_and_forced_reset(){
+ for zoom in [1.0,2.0] {for space in ["\n","\r\n"," \n\t "] {let(_,p)=empty_leaf_page(&format!("<span id=leaf>{space}</span><br>a<br>b"),"",zoom,&Book::empty());let z=zoom as i32;assert_eq!(p.runs.len(),2);assert_eq!((p.runs[0].y,p.runs[1].y),(81*z,101*z));}}
+}
+#[test]
+fn collapsed_inline_strut_native_baseline_and_link(){
+ let mut fonts=Book::empty();fonts.add("Geometry".into(),400,false,std::sync::Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();
+ for zoom in [1.0,2.0] {let(d,p)=empty_leaf_page("<div id=box><span id=leaf> </span><a href='collapsed-strut-destination'>Ao</a></div>","",zoom,&fonts);let font=FontSpec::new(&fonts,&["Geometry".into()],400,false,16.0*zoom).unwrap();let(a,b)=font.metrics();let used=(80.0*zoom)as i32;let above=a+(used-a-b).div_euclid(2);assert_eq!(empty_leaf_height(&d,&p,"box"),used);assert_eq!(p.runs.len(),1);let run=&p.runs[0];assert_eq!(run.y+run.ascent(),above);assert_eq!(run.width(),font.shape("Ao").width());assert_eq!(p.link_at(run.x+1,run.y+1),Some("collapsed-strut-destination"));}
+}
+
+#[test]
+fn collapsed_inline_strut_phantom_and_edge_activation(){
+ for zoom in [1.0,2.0] {for nested in [false,true] {for edges in ["","padding-top:6px","padding-left:6px"] {
+  let child=if nested{"<i style='line-height:10px'> \t </i>"}else{" \t "};
+  let(d,p)=empty_leaf_page(&format!("<div id=box><span id=leaf>{child}</span></div>b"),&format!("#leaf{{{edges}}}"),zoom,&Book::empty());let z=zoom as i32;
+  if edges=="padding-left:6px" {assert_eq!(empty_leaf_height(&d,&p,"box"),80*z);assert_eq!(p.runs.len(),2);assert!(p.runs[0].text.is_empty());assert_eq!(p.runs[1].y,81*z);}
+  else {assert_eq!(empty_leaf_height(&d,&p,"box"),0);assert_eq!(p.runs.len(),1);assert_eq!(p.runs[0].y,z);}
+ }}}
+}
+#[test]
+fn collapsed_inline_strut_preserved_forced_real_and_suppressed_controls(){
+ for child in ["<i style='white-space:pre;line-height:10px'> </i>","<i style='white-space:pre-wrap;line-height:10px'> </i>","<i style='white-space:break-spaces;line-height:10px'> </i>","<i style='white-space:pre-line;line-height:10px'>\n</i>","<i style='line-height:10px'>q</i>","<i style='display:none'> </i>","<i hidden=until-found style='line-height:10px'> </i>"] {
+  let(d,p)=empty_leaf_page(&format!("<div id=box><span id=leaf>{child}</span>a</div>"),"",1.0,&Book::empty());
+  assert_eq!(empty_leaf_height(&d,&p,"box"),if child.contains("pre-line"){40}else{20},"{child}");
+ }
+}
+#[test]
+fn collapsed_inline_strut_refused_whitespace_cannot_reuse_sibling(){
+ for refused in [false,true] {
+ let mut d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:20px}}span,em,i{{line-height:10px}}#leaf{{line-height:80px}}</style><body><em> </em>{}<span id=leaf> </span>a</body>","<span></span>".repeat(MAX_DEPTH)));
+ let body=(0..d.nodes.len()).find(|&n|matches!(&d.nodes[n].kind,NodeKind::Element{tag,..}if tag=="body")).unwrap();let children=d.nodes[body].children.clone();
+ let mut stack=vec![(0,0)];let mut body_depth=None;
+ while let Some((n,depth))=stack.pop(){if n==body{body_depth=Some(depth);break;}for &c in &d.nodes[n].children{stack.push((c,depth+1));}}
+ let count=MAX_DEPTH-body_depth.unwrap()-if refused{1}else{2};let wrappers=&children[1..1+count];let leaf=children[1+MAX_DEPTH];assert_eq!(d.attr(leaf,"id"),Some("leaf"));
+ for pair in wrappers.windows(2){d.nodes[pair[0]].children=vec![pair[1]];}
+ d.nodes[*wrappers.last().unwrap()].children=vec![leaf];d.nodes[body].children=vec![children[0],wrappers[0],*children.last().unwrap()];
+ let p=build_viewport(&d,600,480,1.0,&HashMap::new(),&HashMap::new());assert_eq!(p.runs.len(),1);assert_eq!(p.runs[0].text,"a");assert_eq!(p.runs[0].y,if refused{1}else{31},"{refused}");
+ }
+}
