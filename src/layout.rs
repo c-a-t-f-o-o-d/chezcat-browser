@@ -5011,6 +5011,8 @@ impl<'a> Engine<'a> {
         let border = self.border(style, available);
         let before = self.layout.items.len();
         let start = self.atoms.len();
+        let start_line = self.line_number;
+        let start_y = self.flow.y;
         let mut strut_only_subtree = true;
         if padding[3] != 0 || border[3] != 0 { self.hanging_edge_barrier(); }
         self.flow.x = self
@@ -5036,10 +5038,16 @@ impl<'a> Engine<'a> {
                 break;
             }
         }
-        // A fully visited inline without glyphs contributes its first-font strut.
-        // Without inline-axis edges, no atom is added and an otherwise
-        // empty line remains phantom.
-        if strut_only_subtree && !self.finished() {
+        // Newly emitted atoms on the same positive-height, unsaturated line
+        // also retain the enclosing inline's first-font strut. A forced or
+        // wrapped line is outside this bounded end-of-walk witness.
+        let occupied_line = self.line_number == start_line && self.flow.y == start_y
+            && self.flow.minimum_line_height > 0 && start_y < MAX_HEIGHT
+            && self.flow.atoms.last().is_some_and(|atom| *atom >= start)
+            && !style.skip_contents && !self.closed_details.contains_key(&index);
+        // Without inline-axis edges, strut-only output adds no atom and an
+        // otherwise empty line remains phantom.
+        if (strut_only_subtree || occupied_line) && !self.finished() {
             let (ascent, descent) = self.line_metrics(style);
             self.flow.ascent = self.flow.ascent.max(ascent);
             self.flow.descent = self.flow.descent.max(descent);
@@ -5047,7 +5055,7 @@ impl<'a> Engine<'a> {
             // Inline-axis edges prevent an empty line from being phantom.
             // An admitted zero-glyph atom gives decorations a real fragment
             // without adding DOM text, glyph ink or advance of its own.
-            if [padding[1], padding[3], border[1], border[3], margin[1], margin[3]]
+            if strut_only_subtree && [padding[1], padding[3], border[1], border[3], margin[1], margin[3]]
                 .iter().any(|edge| *edge != 0)
             {
                 self.flow.empty_inline_predecessor = self.flow.atoms.last().copied()

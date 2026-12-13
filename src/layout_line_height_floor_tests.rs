@@ -137,7 +137,7 @@ fn empty_subtree_strut_phantom_and_horizontal_edge_activation(){
 #[test]
 fn empty_subtree_strut_real_hidden_and_atomic_children_do_not_prove_empty(){
  for child in ["<i style='line-height:10px'>q</i>","<i style='display:none'></i>","<i style='display:inline-block;line-height:10px'></i>","<i hidden=until-found style='line-height:10px'>q</i>","<i hidden=until-found style='line-height:10px'></i>","<details style='display:inline;line-height:10px'><summary style='line-height:10px'></summary>q</details>"] {
-  let(d,p)=empty_leaf_page(&format!("<div id=box><span id=leaf><em style='line-height:10px'></em>{child}</span>a</div>"),"",1.0,&Book::empty());assert_eq!(empty_leaf_height(&d,&p,"box"),20,"{child}");
+  let(d,p)=empty_leaf_page(&format!("<div id=box><span id=leaf><em style='line-height:10px'></em>{child}</span>a</div>"),"",1.0,&Book::empty());assert_eq!(empty_leaf_height(&d,&p,"box"),if child=="<i style='line-height:10px'>q</i>" || child.contains("display:inline-block"){80}else{20},"{child}");
  }
 }
 #[test]
@@ -189,7 +189,7 @@ fn collapsed_inline_strut_phantom_and_edge_activation(){
 fn collapsed_inline_strut_preserved_forced_real_and_suppressed_controls(){
  for child in ["<i style='white-space:pre;line-height:10px'> </i>","<i style='white-space:pre-wrap;line-height:10px'> </i>","<i style='white-space:break-spaces;line-height:10px'> </i>","<i style='white-space:pre-line;line-height:10px'>\n</i>","<i style='line-height:10px'>q</i>","<i style='display:none'> </i>","<i hidden=until-found style='line-height:10px'> </i>"] {
   let(d,p)=empty_leaf_page(&format!("<div id=box><span id=leaf>{child}</span>a</div>"),"",1.0,&Book::empty());
-  assert_eq!(empty_leaf_height(&d,&p,"box"),if child.contains("pre-line"){40}else{20},"{child}");
+  assert_eq!(empty_leaf_height(&d,&p,"box"),if child.contains("pre-line"){40}else if child.contains("white-space:") || child=="<i style='line-height:10px'>q</i>"{80}else{20},"{child}");
  }
 }
 #[test]
@@ -204,4 +204,40 @@ fn collapsed_inline_strut_refused_whitespace_cannot_reuse_sibling(){
  d.nodes[*wrappers.last().unwrap()].children=vec![leaf];d.nodes[body].children=vec![children[0],wrappers[0],*children.last().unwrap()];
  let p=build_viewport(&d,600,480,1.0,&HashMap::new(),&HashMap::new());assert_eq!(p.runs.len(),1);assert_eq!(p.runs[0].text,"a");assert_eq!(p.runs[0].y,if refused{1}else{31},"{refused}");
  }
+}
+
+#[test]
+fn occupied_inline_strut_nested_glyphs_and_preserved_space(){
+ for zoom in [1.0,2.0] {for child in ["<i style='line-height:10px'>q</i>","<em style='line-height:10px'><i>q</i></em>","<i style='white-space:pre;line-height:10px'> </i>","<i style='white-space:pre-wrap;line-height:10px'> </i>"] {
+  let(d,p)=empty_leaf_page(&format!("<div id=box><span id=leaf>{child}</span>a</div>b"),"",zoom,&Book::empty());let z=zoom as i32;assert_eq!(empty_leaf_height(&d,&p,"box"),80*z,"{child}");assert_eq!(p.runs.last().unwrap().y,81*z);assert_eq!(p.runs[0].y+p.runs[0].ascent(),p.runs[1].y+p.runs[1].ascent());
+ }}
+}
+#[test]
+fn occupied_inline_strut_nested_native_baseline_link(){
+ let mut fonts=Book::empty();fonts.add("Geometry".into(),400,false,std::sync::Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();
+ for zoom in [1.0,2.0] {let(d,p)=empty_leaf_page("<div id=box><span id=leaf><a href='occupied-strut-destination' style='line-height:10px'>Ao</a></span></div>","",zoom,&fonts);let font=FontSpec::new(&fonts,&["Geometry".into()],400,false,16.0*zoom).unwrap();let(a,b)=font.metrics();let used=(80.0*zoom)as i32;let above=a+(used-a-b).div_euclid(2);assert_eq!(empty_leaf_height(&d,&p,"box"),used);assert_eq!(p.runs.len(),1);let run=&p.runs[0];assert_eq!(run.y+run.ascent(),above);assert_eq!(run.width(),font.shape("Ao").width());assert_eq!(p.link_at(run.x+1,run.y+1),Some("occupied-strut-destination"));}
+}
+#[test]
+fn occupied_inline_strut_sibling_reset(){
+ let(d,p)=empty_leaf_page("<div id=box><span id=leaf><i style='line-height:10px'>q</i></span></div>a<br>b","",1.0,&Book::empty());assert_eq!(empty_leaf_height(&d,&p,"box"),80);assert_eq!(p.runs.iter().map(|r|r.y).collect::<Vec<_>>(),vec![31,81,101]);
+}
+
+#[test]
+fn occupied_inline_strut_forced_wrapped_and_zero_height_stay_partial(){
+ for (content,rules) in [("<i style='line-height:10px'>q<br>q</i>",""),("<i style='line-height:10px'>q q</i>","#box{width:12px}"),("<i style='line-height:10px'>q</i>","body{line-height:0}"),("<i style='white-space:pre-line;line-height:0'>\nq</i>","body{line-height:0}")] {
+  let text=format!("<div id=box><span id=leaf>{content}</span></div>");let(d,p)=empty_leaf_page(&text,rules,1.0,&Book::empty());let(rd,rp)=empty_leaf_page(&text,&format!("{rules}#leaf{{line-height:10px}}"),1.0,&Book::empty());assert_eq!(empty_leaf_height(&d,&p,"box"),empty_leaf_height(&rd,&rp,"box"),"{content}/{rules}");assert_eq!(p.runs.iter().map(|r|(r.x,r.y,r.text.as_str())).collect::<Vec<_>>(),rp.runs.iter().map(|r|(r.x,r.y,r.text.as_str())).collect::<Vec<_>>());
+ }
+}
+#[test]
+fn occupied_inline_strut_edges_do_not_add_empty_marker(){
+ for zoom in [1.0,2.0] {for edges in ["padding-left:6px","border-left:6px solid red","margin-left:6px"] {
+  let(d,p)=empty_leaf_page("<div id=box><span id=leaf><i style='line-height:10px'>q</i></span>a</div>",&format!("#leaf{{{edges}}}"),zoom,&Book::empty());let z=zoom as i32;assert_eq!(empty_leaf_height(&d,&p,"box"),80*z);assert_eq!(p.runs.len(),2);assert!(p.runs.iter().all(|r|!r.text.is_empty()));assert_eq!(p.runs[0].x,6*z);assert_eq!(p.runs[0].y+p.runs[0].ascent(),p.runs[1].y+p.runs[1].ascent());
+ }}
+}
+#[test]
+fn occupied_inline_strut_hidden_output_and_parent_font_controls(){
+ for child in ["<i style='display:none'>q</i>","<i hidden=until-found>q</i>","<i style='line-height:10px'></i>"] {
+  let(d,p)=empty_leaf_page(&format!("<div id=box><span id=leaf>{child}</span></div>a"),"",1.0,&Book::empty());assert_eq!(empty_leaf_height(&d,&p,"box"),0);assert_eq!(p.runs.len(),1);assert_eq!(p.runs[0].y,1);
+ }
+ let(d,p)=empty_leaf_page("<div id=box><span id=leaf><i style='line-height:100px'>q</i></span></div>","",1.0,&Book::empty());assert_eq!(empty_leaf_height(&d,&p,"box"),100);
 }
