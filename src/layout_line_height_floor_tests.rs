@@ -436,7 +436,7 @@ fn control_zero_inline_strut_unadmitted_block_and_loaded_image_boundaries(){
   let html=format!("<div id=box><span id=leaf>{child}</span></div>a");let(d,p)=empty_leaf_page(&html,"body{line-height:0}",1.0,&Book::empty());let(rd,rp)=empty_leaf_page(&html,"body{line-height:0}#leaf{line-height:10px}",1.0,&Book::empty());assert_eq!(empty_leaf_height(&d,&p,"box"),empty_leaf_height(&rd,&rp,"box"),"{child}");assert_eq!(p.runs.iter().map(|r|(r.x,r.y,r.text.as_str())).collect::<Vec<_>>(),rp.runs.iter().map(|r|(r.x,r.y,r.text.as_str())).collect::<Vec<_>>());
  }
  for line in [10,80] {
-  let d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:0}}#leaf{{line-height:{line}px}}input{{width:10px;height:10px;padding:0;border:0;margin:0}}</style><body><div id=box><span id=leaf><input type=image></span></div>a</body>"));let node=(0..d.nodes.len()).find(|&n|forms::kind(&d,n)==Some(Kind::Image)).unwrap();let images=HashMap::from([(node,(10,10))]);let p=build_viewport(&d,600,480,1.0,&HashMap::new(),&images);assert_eq!(p.controls.len(),1);assert!(p.controls[0].image.is_some());assert_eq!(empty_leaf_height(&d,&p,"box"),10);
+  let d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:0}}#leaf{{line-height:{line}px}}input{{width:10px;height:10px;padding:0;border:0;margin:0}}</style><body><div id=box><span id=leaf><input type=image></span></div>a</body>"));let node=(0..d.nodes.len()).find(|&n|forms::kind(&d,n)==Some(Kind::Image)).unwrap();let images=HashMap::from([(node,(10,10))]);let p=build_viewport(&d,600,480,1.0,&HashMap::new(),&images);assert_eq!(p.controls.len(),1);assert!(p.controls[0].image.is_some());assert_eq!(empty_leaf_height(&d,&p,"box"),line);
  }
  let(d,p)=empty_leaf_page("<div id=box><span id=leaf><input style='width:10px;height:100px;margin:0'></span></div>","body{line-height:0}",1.0,&Book::empty());assert_eq!(empty_leaf_height(&d,&p,"box"),135);
 }
@@ -456,5 +456,52 @@ fn control_zero_inline_strut_refused_control_cannot_reuse_sibling(){
   for pair in wrappers.windows(2){d.nodes[pair[0]].children=vec![pair[1]];}
   d.nodes[*wrappers.last().unwrap()].children=vec![leaf];d.nodes[body].children=vec![children[0],wrappers[0],*children.last().unwrap()];
   let p=build_viewport(&d,600,480,1.0,&HashMap::new(),&HashMap::new());assert_eq!(p.runs.len(),1);assert_eq!(p.runs[0].text,"a");if refused{assert_eq!(p.runs[0].y,-9);}else{assert!(p.runs[0].y>0);}
+ }
+}
+
+fn loaded_image_strut_page(content:&str,rules:&str,zoom:f32,natural:Option<(usize,usize)>)->(Document,Layout){
+ let d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:0}}#leaf{{font-size:16px;line-height:80px}}input{{width:10px;height:10px;padding:0;border:0;margin:0}}{rules}</style><body>{content}</body>"));let images=d.nodes.iter().enumerate().filter(|(n,_)|forms::kind(&d,*n)==Some(Kind::Image)).filter_map(|(n,_)|natural.map(|size|(n,size))).collect();let p=build_viewport(&d,600,480,zoom,&HashMap::new(),&images);(d,p)
+}
+#[test]
+fn loaded_image_zero_inline_strut_nested_content_and_zoom(){
+ for zoom in [1.0,2.0] {for natural in [(10,10),(40,20)] {for nested in [false,true] {
+  let control="<input type=image>";let child=if nested{format!("<em style='line-height:10px'>{control}</em>")}else{control.into()};let(d,p)=loaded_image_strut_page(&format!("<div id=box><span id=leaf>{child}</span></div>a"),"",zoom,Some(natural));let z=zoom as i32;assert_eq!(empty_leaf_height(&d,&p,"box"),80*z);assert_eq!(p.controls.len(),1);let control=&p.controls[0];let image=control.image.as_ref().unwrap();assert_eq!((control.width,control.height,image.width,image.height),(10*z,10*z,10*z,10*z));assert_eq!(p.runs.len(),1);assert_eq!(p.runs[0].y,71*z);
+ }}}
+}
+#[test]
+fn loaded_image_zero_inline_strut_edges_margins_and_hits(){
+ for zoom in [1.0,2.0] {for edges in ["padding:2px","border:2px solid red","margin:2px"] {
+  let(d,p)=loaded_image_strut_page("<div id=box><span id=leaf><input type=image></span></div>",&format!("input{{{edges}}}"),zoom,Some((10,10)));let z=zoom as i32;assert_eq!(empty_leaf_height(&d,&p,"box"),80*z);assert!(p.runs.is_empty());let control=&p.controls[0];let image=control.image.as_ref().unwrap();assert_eq!((image.width,image.height),(10*z,10*z));assert_eq!(p.control_at(control.x+1,control.y+1),Some(control.node));
+ }}
+}
+#[test]
+fn loaded_image_zero_inline_strut_fresh_forced_sibling(){
+ for zoom in [1.0,2.0] {let(d,p)=loaded_image_strut_page("<div id=box><span id=leaf><input type=image></span><br><span style='line-height:20px'>a</span></div>","",zoom,Some((10,10)));let z=zoom as i32;assert_eq!(empty_leaf_height(&d,&p,"box"),100*z);assert_eq!(p.runs.len(),1);assert_eq!(p.runs[0].y,81*z);}
+}
+
+#[test]
+fn loaded_image_zero_inline_strut_unadmitted_block_and_fallback_boundaries(){
+ for child in ["<input type=image style='width:0'>","<input type=image style='height:0'>","<input type=image style='display:none'>","<input type=image hidden=until-found>","<input type=image style='display:block'>"] {
+  let html=format!("<div id=box><span id=leaf>{child}</span></div>a");let(d,p)=loaded_image_strut_page(&html,"",1.0,Some((10,10)));let(rd,rp)=loaded_image_strut_page(&html,"#leaf{line-height:10px}",1.0,Some((10,10)));assert_eq!(empty_leaf_height(&d,&p,"box"),empty_leaf_height(&rd,&rp,"box"),"{child}");assert_eq!(p.runs.iter().map(|r|(r.x,r.y,r.text.as_str())).collect::<Vec<_>>(),rp.runs.iter().map(|r|(r.x,r.y,r.text.as_str())).collect::<Vec<_>>());
+ }
+ let(d,p)=loaded_image_strut_page("<div id=box><span id=leaf><input type=image></span></div>","",1.0,None);assert_eq!(empty_leaf_height(&d,&p,"box"),80);assert_eq!(p.controls.len(),1);assert!(p.controls[0].image.is_none());
+ let(d,p)=loaded_image_strut_page("<div id=box><span id=leaf><input type=image style='height:100px'></span></div>","",1.0,Some((10,10)));assert_eq!(empty_leaf_height(&d,&p,"box"),135);
+}
+#[test]
+fn loaded_image_zero_inline_strut_wrapped_and_forced_boundaries(){
+ for child in ["<i style='line-height:10px'>q</i><input type=image>","<em style='line-height:0'><br></em><input type=image>"] {
+  let html=format!("<div id=box><span id=leaf>{child}</span></div>a");let rules="#box{width:12px}";let(d,p)=loaded_image_strut_page(&html,rules,1.0,Some((10,10)));let(rd,rp)=loaded_image_strut_page(&html,&format!("{rules}#leaf{{line-height:10px}}"),1.0,Some((10,10)));assert_eq!(empty_leaf_height(&d,&p,"box"),empty_leaf_height(&rd,&rp,"box"),"{child}");assert_eq!(p.runs.iter().map(|r|(r.x,r.y,r.text.as_str())).collect::<Vec<_>>(),rp.runs.iter().map(|r|(r.x,r.y,r.text.as_str())).collect::<Vec<_>>());
+ }
+}
+#[test]
+fn loaded_image_zero_inline_strut_refused_control_cannot_reuse_sibling(){
+ for refused in [false,true] {
+  let mut d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:0}}span,em{{line-height:10px}}#leaf{{line-height:80px}}input{{width:10px;height:10px;margin:0;padding:0;border:0}}</style><body><em style='line-height:0'> </em>{}<span id=leaf><input type=image></span>a</body>","<span></span>".repeat(MAX_DEPTH)));
+  let body=(0..d.nodes.len()).find(|&n|matches!(&d.nodes[n].kind,NodeKind::Element{tag,..}if tag=="body")).unwrap();let children=d.nodes[body].children.clone();let mut stack=vec![(0,0)];let mut body_depth=None;
+  while let Some((n,depth))=stack.pop(){if n==body{body_depth=Some(depth);break;}for &c in &d.nodes[n].children{stack.push((c,depth+1));}}
+  let count=MAX_DEPTH-body_depth.unwrap()-if refused{1}else{2};let wrappers=&children[1..1+count];let leaf=children[1+MAX_DEPTH];assert_eq!(d.attr(leaf,"id"),Some("leaf"));
+  for pair in wrappers.windows(2){d.nodes[pair[0]].children=vec![pair[1]];}
+  d.nodes[*wrappers.last().unwrap()].children=vec![leaf];d.nodes[body].children=vec![children[0],wrappers[0],*children.last().unwrap()];
+  let node=(0..d.nodes.len()).find(|&n|forms::kind(&d,n)==Some(Kind::Image)).unwrap();let images=HashMap::from([(node,(10,10))]);let p=build_viewport(&d,600,480,1.0,&HashMap::new(),&images);assert_eq!(p.runs.len(),1);assert_eq!(p.runs[0].text,"a");assert_eq!(p.controls.len(),if refused{0}else{1});if refused{assert_eq!(p.runs[0].y,-9);}else{assert!(p.runs[0].y>0);}
  }
 }
