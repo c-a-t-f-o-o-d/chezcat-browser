@@ -843,7 +843,7 @@ fn inline_flex_first_item_baseline_zero_height_and_margins(){
 }
 #[test]
 fn inline_flex_first_item_baseline_direction_wrap_and_scroll_controls(){
- for zoom in [1.0,2.0] {for direction in ["row","row-reverse","column","column-reverse"] {for extra in ["","flex-wrap:wrap;width:13px","overflow:hidden"] {let(d,p)=scroll_baseline_page("<i id=first style='width:10px;height:30px;flex-shrink:0'></i><em>q</em>",&format!("#atomic{{display:inline-flex;flex-direction:{direction};align-items:flex-start;{extra}}}"),zoom,&Book::empty());flex_first_item_baseline_edge(&d,&p);}}}
+ for zoom in [1.0,2.0] {for direction in ["row","row-reverse","column","column-reverse"] {for extra in ["","flex-wrap:wrap;width:13px","overflow:hidden","padding-top:9px;padding-bottom:3px;border-top:2px solid red;border-bottom:4px solid red"] {let(d,p)=scroll_baseline_page("<i id=first style='width:10px;height:30px;flex-shrink:0'></i><em>q</em>",&format!("#atomic{{display:inline-flex;flex-direction:{direction};align-items:flex-start;{extra}}}"),zoom,&Book::empty());flex_first_item_baseline_edge(&d,&p);}}}
 }
 #[test]
 fn inline_flex_first_item_baseline_occupied_and_suppressed_first_controls(){

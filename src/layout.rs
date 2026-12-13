@@ -4883,7 +4883,8 @@ impl<'a> Engine<'a> {
     }
 
     fn inline_flex_baseline(&self,index:usize,fallback:i32)->i32{
-        let Some(FormattingContext::Flex(group))=self.boxes[index].as_ref().and_then(|b|b.formatting.as_ref())else{return fallback;};
+        let Some(record)=self.boxes[index].as_ref()else{return fallback;};
+        let Some(FormattingContext::Flex(group))=record.formatting.as_ref()else{return fallback;};
         let Some(line)=group.lines.first()else{return fallback;};
         let items=&group.items[line.clone()];
         if let Some(item)=items.first(){
@@ -4891,7 +4892,7 @@ impl<'a> Engine<'a> {
                 if let Some(atom)=self.atoms[span.start.atoms..span.end.atoms].iter().filter(|a|a.context==Some(index)&&matches!(a.kind,AtomKind::Text(_)|AtomKind::Control(_)|AtomKind::InlineBlock(_))).min_by_key(|a|a.line){return atom.y+atom.ascent;}
             }
         }
-        items.first().map_or(fallback,|item|item.y+item.height)
+        items.first().map_or(fallback,|item|record.y+record.border[0]+record.padding[0]+item.y+item.height)
     }
 
     fn inline_block(&mut self, index: usize, style: &Style, link: Option<usize>, depth: usize) {
