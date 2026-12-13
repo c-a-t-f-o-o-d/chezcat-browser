@@ -2396,7 +2396,7 @@ impl<'a> Engine<'a> {
                 .resolve(style.font_size, style.font_size, style.root_font_size)
                 .unwrap_or(style.font_size * 1.5),
         };
-        ((height * self.zoom).round() as i32).clamp(1, 20_000).max(font_height)
+        ((height * self.zoom).round() as i32).clamp(0, 20_000)
     }
 
     fn line_metrics(&self, style: &Style) -> (i32, i32) {
@@ -2406,10 +2406,19 @@ impl<'a> Engine<'a> {
             FontSpec::metrics,
         );
         let leading = self.line_height_with_font(style, font.as_ref())
-            .saturating_sub(ascent.saturating_add(descent)).max(0);
-        // Keep the existing integer used height: an odd extra pixel belongs
-        // below the baseline. Negative leading remains independently partial.
-        (ascent.saturating_add(leading / 2), descent.saturating_add(leading - leading / 2))
+            .saturating_sub(ascent.saturating_add(descent));
+        // Normal keeps its nonnegative gap and full first-font root metrics,
+        // even when the used-height resource ceiling is below those metrics.
+        let leading = if matches!(style.line_height, LineHeight::Normal) {
+            leading.max(0)
+        } else {
+            leading
+        };
+        // Explicit line bounds can be shorter than the glyph ink. Split signed
+        // leading consistently: round the upper half down, retain the remainder
+        // below the baseline, and keep actual ink metrics on the atoms.
+        let above = leading.div_euclid(2);
+        (ascent.saturating_add(above), descent.saturating_add(leading - above))
     }
 
     fn finished(&self) -> bool {
@@ -5666,9 +5675,22 @@ impl<'a> Engine<'a> {
                     .chars()
                     .count()
                     .min(40) as i32;
+                // A placeholder is a replaced box, not a short inline line.
+                // Preserve its content-font minimum and existing ratio when
+                // authored line-height contributes less than the glyph ink.
+                let font = self.font_spec(style);
+                let font_height = font.as_ref().map_or(
+                    (GLYPH_HEIGHT + 3) * self.scale(style), FontSpec::line_height,
+                );
+                let used_height = self.line_height_with_font(style, font.as_ref());
+                let content_height = if matches!(style.line_height, LineHeight::Normal) {
+                    used_height
+                } else {
+                    used_height.max(font_height)
+                };
                 (
                     (alt * GLYPH_ADVANCE * self.scale(style) + 20).clamp(64, 360),
-                    self.line_height(style) + 12,
+                    content_height + 12,
                 )
             });
         let mut width = explicit_width.unwrap_or(natural_width).clamp(0, MAX_WIDTH);
@@ -5873,7 +5895,7 @@ impl<'a> Engine<'a> {
     fn finish_line(&mut self, force: bool, minimum: i32) {
         if self.flow.atoms.is_empty() {
             if force {
-                self.flow.y = self.flow.y.saturating_add(minimum.max(self.flow.minimum_line_height).max(1)).min(MAX_HEIGHT);
+                self.flow.y = self.flow.y.saturating_add(minimum.max(self.flow.minimum_line_height).max(0)).min(MAX_HEIGHT);
             }
         } else {
             let trailing = self.trailing_pre_wrap_advance();
@@ -7624,3 +7646,7 @@ mod collapsed_space_metric_tests;
 #[cfg(test)]
 #[path="layout_preserved_gap_tests.rs"]
 mod preserved_gap_tests;
+
+#[cfg(test)]
+#[path = "layout_negative_leading_tests.rs"]
+mod negative_leading_tests;
