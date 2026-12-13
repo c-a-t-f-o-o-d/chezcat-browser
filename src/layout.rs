@@ -4886,8 +4886,7 @@ impl<'a> Engine<'a> {
         let Some(FormattingContext::Flex(group))=self.boxes[index].as_ref().and_then(|b|b.formatting.as_ref())else{return fallback;};
         let Some(line)=group.lines.first()else{return fallback;};
         let items=&group.items[line.clone()];
-        let row=matches!(group.style.flex_direction,FlexDirection::Row|FlexDirection::RowReverse);
-        for item in if row {items}else{&items[..items.len().min(1)]}{
+        if let Some(item)=items.first(){
             if let Some(span)=item.span{
                 if let Some(atom)=self.atoms[span.start.atoms..span.end.atoms].iter().filter(|a|a.context==Some(index)&&matches!(a.kind,AtomKind::Text(_)|AtomKind::Control(_)|AtomKind::InlineBlock(_))).min_by_key(|a|a.line){return atom.y+atom.ascent;}
             }
