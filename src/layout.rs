@@ -3698,8 +3698,14 @@ impl<'a> Engine<'a> {
                                     // phase when it leaves a positive last-line
                                     // advance. Negative origins, clamped metrics
                                     // and nonpositive suffixes remain unknown.
+                                    let last_floor = if fragment.breaks { Some(fragment.last) }
+                                        else { fragment.preferred_tab.and_then(|(local, tab)|
+                                            fragment.last.checked_sub(tab.advance(local))) };
+                                    // Translation may consume the entire first
+                                    // tab's local advance. Stay positive even at
+                                    // that conservative floor, before any clamp.
                                     let trailing_phase = margin[3] == 0 && margin[1] < 0
-                                        && fragment.last.checked_add(margin[1])
+                                        && last_floor.and_then(|last| last.checked_add(margin[1]))
                                             .is_some_and(|advance| advance > 0)
                                         && dimensions.preferred < MAX_WIDTH
                                         && fragment.first < MAX_WIDTH
