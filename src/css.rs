@@ -3310,6 +3310,14 @@ fn parse_declarations(source: &str) -> Vec<Declaration> {
 
 /// CSSOM specified order keeps the winning occurrence, including its original
 /// position. Use the renderer's declaration tokenizer and custom-name grammar.
+pub(crate) fn grid_alignment_property(name: &str) -> bool { matches!(name, "justify-items" | "justify-self") }
+pub(crate) fn specified_grid_alignment(name: &str, source: &str) -> Option<String> {
+    grid_alignment::specified(name, source)
+}
+pub(crate) fn grid_alignment_source_cost(bytes: usize) -> (usize, usize) {
+    (bytes.saturating_mul(8).saturating_add(1), bytes.saturating_mul(4))
+}
+
 pub(crate) fn inline_declaration_names(source: &str, supported: &[&str], mut meter: Option<&mut CssBudget<'_>>) -> Result<Vec<String>, String> {
     use std::collections::BTreeMap;
     let declarations = parse_declarations_inner(source, MAX_DECLARATIONS + 1, true, meter.as_deref_mut())?;
@@ -3320,6 +3328,10 @@ pub(crate) fn inline_declaration_names(source: &str, supported: &[&str], mut met
         let name = decl.name.as_str();
         if !name.starts_with("--") && supported.binary_search(&name).is_err() { continue; }
         let alignment = matches!(name, "place-items" | "place-self") || custom_properties::flex_alignment_property(name);
+        if grid_alignment_property(name) {
+            if let Some(meter) = meter.as_deref_mut() { let (work, copies) = grid_alignment_source_cost(decl.value.len()); meter.work(work)?; meter.copies(copies)?; }
+            if specified_grid_alignment(name, &decl.value).is_none() { continue; }
+        }
         let font = font_values::property(name);
         let text = text_values::property(name);
         if name == "order" {
@@ -3438,6 +3450,7 @@ pub(crate) fn inline_text_declarations(source:&str,supported:&[&str],meter:&mut 
                 "flex-wrap"=>flex_wrap(&lower).is_some(),
                 "flex-grow"|"flex-shrink"=>flex_factor(&lower).is_some(),
                 "flex-basis"=>sizing_value(&lower,Length::Auto).is_some(),
+                name if grid_alignment_property(name) => specified_grid_alignment(name, &decl.value).is_some(),
                 "place-items" => place_items::valid(&lower),
                 "place-self" => place_self::valid(&lower),
                 name if custom_properties::flex_alignment_property(name)=>flex_alignment_value(name,&lower),
