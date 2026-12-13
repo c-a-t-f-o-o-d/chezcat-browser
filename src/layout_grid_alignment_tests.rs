@@ -275,3 +275,41 @@ fn grid_overflow_mode_native_font_link_and_control_hit_movement(){
 fn grid_overflow_mode_fixed_tracks_and_non_grid_controls(){
  for mode in ["safe","unsafe"] {let(d,p)=page("<div id=grid><div id=a>a</div><div id=b>b</div></div><div id=plain><div id=block></div></div><div id=flex><div id=item></div></div>",&format!("#grid{{display:grid;width:110px;grid-template-columns:40px 60px;gap:10px;justify-items:{mode} right}}#a{{width:60px;height:20px}}#b{{width:20px;height:20px}}#plain,#flex{{width:180px;justify-items:{mode} right}}#block,#item{{width:48px;height:12px;justify-self:{mode} right}}#flex{{display:flex;align-items:start}}"));assert_eq!(rect(&d,&p,"a")[0],if mode=="safe"{0}else{-20});assert_eq!(rect(&d,&p,"b")[0],90);assert_eq!(rect(&d,&p,"block")[0],0);assert_eq!(rect(&d,&p,"item")[0],0);}
 }
+
+#[test]
+fn grid_flow_position_container_flex_end_original_witness(){
+ let(d,p)=page("<div id=grid><div id=a>a</div></div>","#grid{display:grid;width:100px;grid-template-columns:100px;justify-items:flex-end}#a{width:20px;height:20px}");assert_eq!(rect(&d,&p,"a"),[80,0,20,20]);
+}
+#[test]
+fn grid_flow_position_self_end_override_original_witness(){
+ let(d,p)=page("<div id=grid><div id=a>a</div></div>","#grid{display:grid;width:100px;grid-template-columns:100px;justify-items:start}#a{width:20px;height:20px;justify-self:self-end}");assert_eq!(rect(&d,&p,"a"),[80,0,20,20]);
+}
+#[test]
+fn grid_flow_position_explicit_unsafe_self_end_original_witness(){
+ let(d,p)=page("<div id=grid><div id=a>a</div></div>","#grid{display:grid;width:100px;grid-template-columns:100px;justify-items:start}#a{width:140px;height:20px;justify-self:unsafe self-end}");assert_eq!(rect(&d,&p,"a"),[-40,0,140,20]);
+}
+
+
+#[test]
+fn grid_flow_position_margin_box_fit_overflow_modes_and_zoom(){
+ for zoom in [1.0,2.0]{for property in ["justify-items","justify-self"]{for mode in ["","safe ","unsafe "]{for position in ["self-start","self-end","flex-start","flex-end"]{for size in [20,78,130]{let decl=format!("{property}:{mode}{position}");let container=if property=="justify-items"{decl.as_str()}else{"justify-items:start"};let item=if property=="justify-self"{decl.as_str()}else{""};let d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}#grid{{display:grid;width:100px;grid-template-columns:100px;flex-direction:row-reverse;{container}}}#a{{width:{size}px;height:20px;padding:3px;border:2px solid blue;margin-left:5px;margin-right:7px;{item}}}</style><div id=grid><div id=a>a</div></div>"));let p=build_viewport(&d,640,480,zoom,&HashMap::new(),&HashMap::new());let spare=100-size-22;let offset=if position.ends_with("end")&&!(mode=="safe "&&spare<0){spare}else{0};assert_eq!(rect(&d,&p,"a")[0],(5+offset)*zoom as i32,"{decl}/{size}/{zoom}");}}}}}
+}
+#[test]
+fn grid_flow_position_auto_intrinsic_and_anonymous_sizing_uses_all_bases(){
+ for position in ["self-start","self-end","flex-start","flex-end"]{for mode in ["","safe ","unsafe "]{let value=format!("{mode}{position}");let reference=if position.ends_with("end"){"end"}else{"start"};let markup="<div id=grid><div id=a>Ao</div></div>";let rules=|v:&str|format!("#grid{{display:grid;width:100px;grid-template-columns:100px;justify-items:{v}}}#a{{padding:2px;border:1px solid blue}}");let(d,p)=page(markup,&rules(&value));let(rd,rp)=page(markup,&rules(reference));assert_eq!(rect(&d,&p,"a"),rect(&rd,&rp,"a"));let width=rect(&d,&p,"a")[2];assert!(width>6&&width<100);
+  for text in ["Ao","AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"]{let(_,p)=page(&format!("<div id=grid>{text}</div>"),&format!("#grid{{display:grid;width:100px;grid-template-columns:100px;justify-items:{value}}}"));assert_eq!(p.runs.len(),1);let run=&p.runs[0];let spare=100-run.width();assert_eq!(run.x,if position.ends_with("end")&&!(mode=="safe "&&spare<0){spare}else{0});assert!(if text=="Ao"{spare>0}else{spare<0});}
+ }}
+}
+#[test]
+fn grid_flow_position_auto_margin_and_constraint_paths(){
+ for position in ["self-end","flex-end"]{for mode in ["","safe ","unsafe "]{for size in [20,140]{for(margin,fit)in[("margin-left:auto",80),("margin-right:auto",0),("margin-left:auto;margin-right:auto",40)]{let(d,p)=page("<div id=grid><div id=a>a</div></div>",&format!("#grid{{display:grid;width:100px;grid-template-columns:100px;justify-items:{mode}{position}}}#a{{width:{size}px;height:20px;{margin}}}"));assert_eq!(rect(&d,&p,"a")[0],if size==20{fit}else if mode=="safe "{0}else{-40});}}}}
+ let(d,p)=page("<div id=grid><div id=a>a</div></div>","#grid{display:grid;width:100px;grid-template-columns:100px;justify-items:safe self-end}#a{width:20px;min-width:140px;height:20px}");assert_eq!(rect(&d,&p,"a"),[0,0,140,20]);
+}
+#[test]
+fn grid_flow_position_native_font_link_and_replaced_control_hits(){
+ let mut fonts=Book::empty();fonts.add("Geometry".into(),400,false,std::sync::Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();for position in ["self-end","flex-end"]{for mode in ["safe","unsafe"]{let d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:20px}}#grid{{position:absolute;left:100px;display:grid;width:100px;grid-template-columns:100px;justify-items:{mode} {position}}}#a{{width:140px;height:20px}}#field{{width:140px}}</style><div id=grid><a id=a href=flow-grid>Ao</a><input id=field value=kept></div>"));let p=build_viewport_with_fonts(&d,640,480,1.0,&HashMap::new(),&HashMap::new(),None,&fonts);assert_eq!(rect(&d,&p,"a")[0],if mode=="safe"{100}else{60});let run=p.runs.iter().find(|r|r.link.is_some()).unwrap();assert_eq!(p.link_at(run.x+1,run.y+1),Some("flow-grid"));let n=node(&d,"field");let c=p.controls.iter().find(|c|c.node==n).unwrap();assert_eq!(p.control_at(c.x+1,c.y+1),Some(n));}}
+}
+#[test]
+fn grid_flow_position_fixed_tracks_and_non_grid_boundaries(){
+ for position in ["self-end","flex-end"]{let(d,p)=page("<div id=grid><div id=a>a</div><div id=b>b</div></div><div id=plain><div id=block></div></div><div id=flex><div id=item></div></div>",&format!("#grid{{display:grid;width:110px;grid-template-columns:40px 60px;gap:10px;justify-items:{position}}}#a{{width:30px;height:20px}}#b{{width:20px;height:20px}}#plain,#flex{{width:180px;justify-items:{position}}}#block,#item{{width:48px;height:12px;justify-self:{position}}}#flex{{display:flex;align-items:start}}"));assert_eq!(rect(&d,&p,"a")[0],10);assert_eq!(rect(&d,&p,"b")[0],90);assert_eq!(rect(&d,&p,"block")[0],0);assert_eq!(rect(&d,&p,"item")[0],0);}
+}

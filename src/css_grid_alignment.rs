@@ -12,6 +12,10 @@ pub enum Justify {
     End,
     Left,
     Right,
+    SelfStart,
+    SelfEnd,
+    FlexStart,
+    FlexEnd,
     Safe(JustifyPosition),
     Unsafe(JustifyPosition),
     /// A recognized unsupported winner or refused bounded substitution.
@@ -19,7 +23,7 @@ pub enum Justify {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum JustifyPosition { Normal, Start, Center, End, Left, Right }
+pub enum JustifyPosition { Normal, Start, Center, End, Left, Right, SelfStart, SelfEnd, FlexStart, FlexEnd }
 
 impl Justify {
     /// Sizing retains the base keyword, independently of explicit overflow policy.
@@ -32,6 +36,10 @@ impl Justify {
                 JustifyPosition::End => Self::End,
                 JustifyPosition::Left => Self::Left,
                 JustifyPosition::Right => Self::Right,
+                JustifyPosition::SelfStart => Self::SelfStart,
+                JustifyPosition::SelfEnd => Self::SelfEnd,
+                JustifyPosition::FlexStart => Self::FlexStart,
+                JustifyPosition::FlexEnd => Self::FlexEnd,
             },
             value => value,
         }
@@ -42,7 +50,7 @@ impl Justify {
         if spare < 0 && matches!(self, Self::Safe(_)) { return 0; }
         match self.base() {
             Self::Center => (f64::from(spare) / 2.0).round() as i32,
-            Self::End | Self::Right => spare,
+            Self::End | Self::Right | Self::SelfEnd | Self::FlexEnd => spare,
             _ => 0,
         }
     }
@@ -58,6 +66,10 @@ fn keyword(value: &str, item: bool) -> Option<Justify> {
             "end" => JustifyPosition::End,
             "left" => JustifyPosition::Left,
             "right" => JustifyPosition::Right,
+            "self-start" => JustifyPosition::SelfStart,
+            "self-end" => JustifyPosition::SelfEnd,
+            "flex-start" => JustifyPosition::FlexStart,
+            "flex-end" => JustifyPosition::FlexEnd,
             _ => return None,
         };
         return Some(if mode == "safe" { Justify::Safe(position) } else { Justify::Unsafe(position) });
@@ -71,6 +83,10 @@ fn keyword(value: &str, item: bool) -> Option<Justify> {
         "end" => Justify::End,
         "left" => Justify::Left,
         "right" => Justify::Right,
+        "self-start" => Justify::SelfStart,
+        "self-end" => Justify::SelfEnd,
+        "flex-start" => Justify::FlexStart,
+        "flex-end" => Justify::FlexEnd,
         _ => return None,
     })
 }
@@ -100,7 +116,7 @@ fn unsupported(value: &str, item: bool) -> bool {
     if second.is_none()
         && matches!(
             first,
-            "baseline" | "self-start" | "self-end" | "flex-start" | "flex-end"
+            "baseline"
         )
         || matches!(first, "first" | "last") && second == Some("baseline")
     {
@@ -214,7 +230,7 @@ mod physical_tests {
  }
  #[test]
  fn grid_physical_inline_invalid_and_recognized_unsupported_winners_remain_distinct(){
-  for property in["justify-items","justify-self"]{for(value,expected)in[("left right",Justify::Right),("right extra",Justify::Right),("safe self-start",Justify::Unavailable),("unsafe self-end",Justify::Unavailable),("var(--missing)",if property=="justify-items"{Justify::Normal}else{Justify::Auto}),("var(--missing,left)",Justify::Left)]{let(d,s)=computed(&format!("#target{{{property}:right;{property}:{value}}}"));let t=target(&d,&s,"target");assert_eq!(if property=="justify-items"{t.justify_items}else{t.justify_self},expected,"{property}:{value}");}}
+  for property in["justify-items","justify-self"]{for(value,expected)in[("left right",Justify::Right),("right extra",Justify::Right),("first baseline",Justify::Unavailable),("last baseline",Justify::Unavailable),("var(--missing)",if property=="justify-items"{Justify::Normal}else{Justify::Auto}),("var(--missing,left)",Justify::Left)]{let(d,s)=computed(&format!("#target{{{property}:right;{property}:{value}}}"));let t=target(&d,&s,"target");assert_eq!(if property=="justify-items"{t.justify_items}else{t.justify_self},expected,"{property}:{value}");}}
  }
  #[test]
  fn grid_physical_inline_budget_refusal_and_recovery_preserve_unrelated_state(){
@@ -238,7 +254,7 @@ mod overflow_tests {
         }}}
         for mode in ["safe","unsafe"] {let s=target(&format!("#target{{justify-self:{mode} normal;justify-items:right;justify-items:{mode} normal}}"),"");assert_eq!(s.justify_self.base(),Justify::Normal);assert_eq!(s.justify_items,Justify::Right);}
         for value in ["safe","unsafe","center safe","safe safe center","safe center extra","safe auto","unsafe stretch","safe baseline"] {let s=target(&format!("#target{{justify-items:right;justify-self:left;justify-items:{value};justify-self:{value}}}"),"");assert_eq!((s.justify_items,s.justify_self),(Justify::Right,Justify::Left),"{value}");}
-        let s=target("#target{justify-items:safe self-start;justify-self:unsafe flex-end}","");assert_eq!((s.justify_items,s.justify_self),(Justify::Unavailable,Justify::Unavailable));
+        let s=target("#target{justify-items:first baseline;justify-self:last baseline}","");assert_eq!((s.justify_items,s.justify_self),(Justify::Unavailable,Justify::Unavailable));
     }
     #[test]
     fn grid_overflow_mode_css_wide_variables_and_inline_rollback(){
@@ -263,4 +279,33 @@ mod overflow_tests {
         for spare in [-40,0,40] {assert_eq!(Justify::Safe(JustifyPosition::Right).offset(spare),spare.max(0));assert_eq!(Justify::Unsafe(JustifyPosition::Right).offset(spare),spare);assert_eq!(Justify::Safe(JustifyPosition::Center).offset(spare),if spare<0{0}else{spare/2});assert_eq!(Justify::Unsafe(JustifyPosition::Center).offset(spare),spare/2);}
         assert_ne!(Justify::Safe(JustifyPosition::Right),Justify::Unsafe(JustifyPosition::Right));assert_ne!(Justify::Unsafe(JustifyPosition::Right),Justify::Right);
     }
+}
+
+
+#[cfg(test)]
+mod flow_tests {
+ use super::*;
+ fn target(decl:&str,inline:&str)->Style{let d=crate::html::parse(&format!("<style>#parent{{justify-items:safe self-end;justify-self:unsafe flex-start}}#target{{{decl}}}</style><div id=parent><div id=target style='{inline}'></div></div>"));let s=compute(&d,&HashMap::new());s[(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("target")).unwrap()].clone()}
+ #[test]
+ fn grid_flow_position_computed_modes_variables_case_and_identity(){
+  assert_ne!(Justify::SelfStart,Justify::Start);assert_ne!(Justify::FlexStart,Justify::Start);assert_ne!(Justify::SelfEnd,Justify::End);assert_ne!(Justify::FlexEnd,Justify::End);
+  for property in ["justify-items","justify-self"]{for(word,bare,pos)in[("self-start",Justify::SelfStart,JustifyPosition::SelfStart),("self-end",Justify::SelfEnd,JustifyPosition::SelfEnd),("flex-start",Justify::FlexStart,JustifyPosition::FlexStart),("flex-end",Justify::FlexEnd,JustifyPosition::FlexEnd)]{for mode in ["","safe ","unsafe "]{for variable in [false,true]{let value=format!("{mode}{word}").to_ascii_uppercase();let decl=if variable{format!("--side:{value};{property}:var(--side)")}else{format!("{property}:{value}")};let s=target(&decl,"");assert_eq!(if property=="justify-items"{s.justify_items}else{s.justify_self},match mode{"safe "=>Justify::Safe(pos),"unsafe "=>Justify::Unsafe(pos),_=>bare});}}}}
+ }
+ #[test]
+ fn grid_flow_position_css_wide_independent_copies_and_inline_dynamic_rollback(){
+  for word in ["inherit","initial","unset","revert"]{for variable in [false,true]{let value=if variable{format!("var(--missing,{word})")}else{word.into()};let s=target(&format!("justify-items:flex-start;justify-self:self-end;justify-items:{value};justify-self:{value}"),"");assert_eq!((s.justify_items,s.justify_self),if word=="inherit"{(Justify::Safe(JustifyPosition::SelfEnd),Justify::Unsafe(JustifyPosition::FlexStart))}else{(Justify::Normal,Justify::Auto)});}}
+  let s=target("justify-items:self-end;justify-self:unsafe flex-end","justify-items:flex-start;justify-items:revert-layer;justify-self:self-start;justify-self:revert-layer");assert_eq!((s.justify_items,s.justify_self),(Justify::SelfEnd,Justify::Unsafe(JustifyPosition::FlexEnd)));
+  let mut d=crate::html::parse("<div id=target style='justify-items:self-start;justify-self:safe flex-end'></div>");let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("target")).unwrap();let s=compute(&d,&HashMap::new());assert_eq!((s[n].justify_items,s[n].justify_self),(Justify::SelfStart,Justify::Safe(JustifyPosition::FlexEnd)));let crate::html::NodeKind::Element{attrs,..}=&mut d.nodes[n].kind else{unreachable!()};attrs.iter_mut().find(|a|a.name.html_is("style")).unwrap().value="--side:unsafe self-end;justify-items:var(--side);justify-self:flex-start".into();let s=compute(&d,&HashMap::new());assert_eq!((s[n].justify_items,s[n].justify_self),(Justify::Unsafe(JustifyPosition::SelfEnd),Justify::FlexStart));
+ }
+ #[test]
+ fn grid_flow_position_invalid_order_unsupported_baseline_and_invalid_variables(){
+  for value in ["self-end safe","safe safe self-end","unsafe flex-end extra","self-start self-end","safe auto","unsafe stretch","safe baseline"]{let s=target(&format!("justify-items:flex-end;justify-self:self-start;justify-items:{value};justify-self:{value}"),"");assert_eq!((s.justify_items,s.justify_self),(Justify::FlexEnd,Justify::SelfStart),"{value}");}
+  let s=target("justify-items:self-end;justify-self:flex-start;justify-items:first baseline;justify-self:last baseline","");assert_eq!((s.justify_items,s.justify_self),(Justify::Unavailable,Justify::Unavailable));
+  let s=target("justify-items:self-end;justify-self:flex-end;justify-items:var(--missing);justify-self:var(--missing)","");assert_eq!((s.justify_items,s.justify_self),(Justify::Normal,Justify::Auto));
+  let s=target("justify-items:self-end;justify-items:safe normal;justify-self:unsafe normal","");assert_eq!(s.justify_items,Justify::SelfEnd);assert_eq!(s.justify_self,Justify::Unsafe(JustifyPosition::Normal));
+ }
+ #[test]
+ fn grid_flow_position_refused_substitution_and_recovery(){
+  for property in ["justify-items","justify-self"]{for(work,copies)in[(0,100000),(100000,0)]{let d=Declaration{name:property.into(),value:"var(--missing,safe self-end)".into(),important:false,stylesheet:None};let mut s=Style::default();s.width=Length::Px(37.0);let mut sheet=(Justify::Normal,Justify::Auto);assert!(apply(&mut s,&Style::default(),&d,false,&mut sheet,&custom_properties::Variables::default(),&mut custom_properties::Budget::with_remaining(work,copies)));assert_eq!(if property=="justify-items"{s.justify_items}else{s.justify_self},Justify::Unavailable);assert_eq!(s.width,Length::Px(37.0));assert!(apply(&mut s,&Style::default(),&d,false,&mut sheet,&custom_properties::Variables::default(),&mut custom_properties::Budget::default()));assert_eq!(if property=="justify-items"{s.justify_items}else{s.justify_self},Justify::Safe(JustifyPosition::SelfEnd));}}
+ }
 }

@@ -263,6 +263,7 @@ impl Engine<'_> {
         if !matches!(
             style.justify_items.base(),
             Justify::Start | Justify::Center | Justify::End | Justify::Left | Justify::Right
+                | Justify::SelfStart | Justify::SelfEnd | Justify::FlexStart | Justify::FlexEnd
         ) || !matches!(style.white_space, WhiteSpace::Normal | WhiteSpace::NoWrap)
         {
             return Err(());
