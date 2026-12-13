@@ -132,6 +132,10 @@ fn unsupported(value: &str, item: bool) -> bool {
             || matches!(first, "left" | "right" | "center") && second == Some("legacy"))
 }
 
+pub(super) fn self_value(value: &str) -> Option<Justify> {
+    keyword(value, true).or_else(|| unsupported(value, true).then_some(Justify::Unavailable))
+}
+
 pub(super) fn items_value(value: &str) -> Option<Justify> {
     keyword(value, false).or_else(|| unsupported(value, false).then_some(Justify::Unavailable))
 }
