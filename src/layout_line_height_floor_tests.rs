@@ -1553,3 +1553,36 @@ fn flex_physical_justify_native_font_links_follow_physical_distribution() {
   let(_,p)=empty_leaf_page("<div id=box><a href='physical-a'>Ao</a><a href='physical-b'>Ao</a></div>",&format!("#box{{display:{display};flex-direction:{direction};width:100px;grid-template-columns:30px 30px;gap:10px;justify-content:unsafe {position}}}#box>a{{flex:none;width:30px;height:20px}}"),zoom,&fonts);assert_eq!(p.runs.len(),2);for(run,target)in p.runs.iter().zip(["physical-a","physical-b"]){assert_eq!(p.link_at(run.x+1,run.y+1),Some(target));}
  }}}}
 }
+
+#[test]
+fn flex_first_baseline_value_items_original_witness() {
+ let(_,p)=empty_leaf_page("<div id=flex><div style='font-size:8px;line-height:12px'>a</div><div style='font-size:24px;line-height:32px'>b</div></div>","#flex{display:flex;width:100px;height:80px;align-items:flex-end;align-items:first baseline}",1.0,&Book::empty());assert_eq!(p.runs.len(),2);assert_eq!(p.runs[0].y+p.runs[0].ascent(),p.runs[1].y+p.runs[1].ascent());
+}
+#[test]
+fn flex_first_baseline_value_self_original_witness() {
+ let(_,p)=empty_leaf_page("<div id=flex><div id=a style='font-size:8px;line-height:12px'>a</div><div style='font-size:24px;line-height:32px'>b</div></div>","#flex{display:flex;width:100px;height:80px;align-items:baseline}#a{align-self:flex-end;align-self:first baseline}",1.0,&Book::empty());assert_eq!(p.runs.len(),2);assert_eq!(p.runs[0].y+p.runs[0].ascent(),p.runs[1].y+p.runs[1].ascent());
+}
+
+#[test]
+fn flex_first_baseline_value_existing_geometry_alias_matrix() {
+ let html="<div id=flex><div id=a>a</div><div id=b>b</div><div id=c>c</div></div>";
+ for zoom in [1.0,2.0] {for direction in ["row","row-reverse"] {for wrap in ["nowrap","wrap","wrap-reverse"] {for property in ["align-items","align-self"] {for value in ["first baseline","baseline first"] {
+  let sheet=|v:&str|format!("#flex{{display:flex;width:70px;height:100px;flex-direction:{direction};flex-wrap:{wrap};align-items:{}}}#flex>div{{flex:none;width:30px;{property}:{v}}}#a{{font-size:8px;line-height:12px}}#b{{font-size:24px;line-height:32px}}#c{{font-size:12px;line-height:18px}}",if property=="align-items"{v}else{"baseline"});
+  let(_,reference)=empty_leaf_page(html,&sheet("baseline"),zoom,&Book::empty());let(_,actual)=empty_leaf_page(html,&sheet(value),zoom,&Book::empty());assert_eq!(actual.runs.len(),3);assert_eq!(actual.border_rects,reference.border_rects,"{direction}/{wrap}/{property}/{value}/{zoom}");for(a,b)in actual.runs.iter().zip(&reference.runs){assert_eq!((a.x,a.y,a.ascent()),(b.x,b.y,b.ascent()));}
+ }}}}}
+}
+#[test]
+fn flex_first_baseline_value_preserves_auto_margin_exclusion() {
+ let html="<div id=flex><div id=a>a</div><div id=b>b</div></div>";
+ for value in ["first baseline","baseline first"] {for margin in ["margin-top:auto","margin-bottom:auto","margin-top:auto;margin-bottom:auto"] {
+  let sheet=|v:&str|format!("#flex{{display:flex;width:100px;height:100px;align-items:{v}}}#a{{font-size:8px;line-height:12px;{margin}}}#b{{font-size:24px;line-height:32px}}");let(_,reference)=empty_leaf_page(html,&sheet("baseline"),1.0,&Book::empty());let(_,actual)=empty_leaf_page(html,&sheet(value),1.0,&Book::empty());assert_eq!(actual.border_rects,reference.border_rects);for(a,b)in actual.runs.iter().zip(&reference.runs){assert_eq!((a.x,a.y),(b.x,b.y));}
+ }}
+}
+#[test]
+fn flex_first_baseline_value_nested_native_export_and_links() {
+ let mut fonts=Book::empty();fonts.add("Geometry".into(),400,false,std::sync::Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();
+ let html="<div id=flex><a href='baseline-a'><span id=nested>Ao</span></a><a href='baseline-b'>Ao</a></div>";
+ for zoom in [1.0,2.0] {for wrap in ["wrap","wrap-reverse"] {for value in ["first baseline","baseline first"] {
+  let sheet=|v:&str|format!("#flex{{display:flex;width:100px;height:80px;flex-wrap:{wrap};align-items:{v}}}#flex>a{{flex:none;width:30px}}#nested{{display:inline-flex;font-size:8px;line-height:12px}}#flex>a+a{{font-size:24px;line-height:32px}}");let(_,reference)=empty_leaf_page(html,&sheet("baseline"),zoom,&fonts);let(_,actual)=empty_leaf_page(html,&sheet(value),zoom,&fonts);assert_eq!(actual.runs.len(),2);assert_eq!(actual.border_rects,reference.border_rects);for((a,b),target)in actual.runs.iter().zip(&reference.runs).zip(["baseline-a","baseline-b"]){assert_eq!((a.x,a.y,a.ascent()),(b.x,b.y,b.ascent()));assert_eq!(actual.link_at(a.x+1,a.y+1),Some(target));}
+ }}}
+}

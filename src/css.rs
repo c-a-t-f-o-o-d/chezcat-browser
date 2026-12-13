@@ -3713,7 +3713,11 @@ fn flex_self_align(value: &str) -> Option<FlexAlign> { item_alignment(value, tru
 
 fn item_alignment(value: &str, self_property: bool) -> Option<FlexAlign> {
     let mut words = value.split_ascii_whitespace();
-    if let (Some(mode @ ("safe" | "unsafe")), Some(position), None) = (words.next(), words.next(), words.next()) {
+    let components = (words.next(), words.next(), words.next());
+    if matches!(components, (Some("first"), Some("baseline"), None) | (Some("baseline"), Some("first"), None)) {
+        return Some(FlexAlign::Baseline);
+    }
+    if let (Some(mode @ ("safe" | "unsafe")), Some(position), None) = components {
         let position = match position {
             "start" => FlexPosition::Start, "end" => FlexPosition::End,
             "self-start" => FlexPosition::SelfStart, "self-end" => FlexPosition::SelfEnd,
