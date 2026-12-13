@@ -132,6 +132,25 @@ fn unsupported(value: &str, item: bool) -> bool {
             || matches!(first, "left" | "right" | "center") && second == Some("legacy"))
 }
 
+pub(super) fn specified(name: &str, source: &str) -> Option<String> {
+    let clean = super::without_comments(source);
+    let value = clean.trim_matches([' ', '\t', '\r', '\n', '\u{c}']);
+    if value.is_empty() { return None; }
+    // Keep custom property spelling and uncomputed tokens intact.
+    if custom_properties::has_var(value) { return Some(value.to_owned()); }
+    let lower = value.to_ascii_lowercase();
+    let mut value = String::new();
+    for word in lower.split_ascii_whitespace() {
+        if !value.is_empty() { value.push(' '); }
+        value.push_str(word);
+    }
+    if matches!(value.as_str(), "inherit" | "initial" | "unset" | "revert" | "revert-layer") {
+        return Some(value);
+    }
+    let parsed = match name { "justify-items" => items_value(&value), "justify-self" => self_value(&value), _ => None };
+    parsed.map(|_| value)
+}
+
 pub(super) fn self_value(value: &str) -> Option<Justify> {
     keyword(value, true).or_else(|| unsupported(value, true).then_some(Justify::Unavailable))
 }

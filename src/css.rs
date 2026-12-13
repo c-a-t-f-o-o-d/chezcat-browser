@@ -3310,6 +3310,14 @@ fn parse_declarations(source: &str) -> Vec<Declaration> {
 
 /// CSSOM specified order keeps the winning occurrence, including its original
 /// position. Use the renderer's declaration tokenizer and custom-name grammar.
+pub(crate) fn grid_alignment_property(name: &str) -> bool { matches!(name, "justify-items" | "justify-self") }
+pub(crate) fn specified_grid_alignment(name: &str, source: &str) -> Option<String> {
+    grid_alignment::specified(name, source)
+}
+pub(crate) fn grid_alignment_source_cost(bytes: usize) -> (usize, usize) {
+    (bytes.saturating_mul(8).saturating_add(1), bytes.saturating_mul(4))
+}
+
 pub(crate) fn inline_declaration_names(source: &str, supported: &[&str], mut meter: Option<&mut CssBudget<'_>>) -> Result<Vec<String>, String> {
     use std::collections::BTreeMap;
     let declarations = parse_declarations_inner(source, MAX_DECLARATIONS + 1, true, meter.as_deref_mut())?;
@@ -3320,6 +3328,10 @@ pub(crate) fn inline_declaration_names(source: &str, supported: &[&str], mut met
         let name = decl.name.as_str();
         if !name.starts_with("--") && supported.binary_search(&name).is_err() { continue; }
         let alignment = matches!(name, "place-items" | "place-self") || custom_properties::flex_alignment_property(name);
+        if grid_alignment_property(name) {
+            if let Some(meter) = meter.as_deref_mut() { let (work, copies) = grid_alignment_source_cost(decl.value.len()); meter.work(work)?; meter.copies(copies)?; }
+            if specified_grid_alignment(name, &decl.value).is_none() { continue; }
+        }
         let font = font_values::property(name);
         let text = text_values::property(name);
         if name == "order" {
@@ -3438,6 +3450,7 @@ pub(crate) fn inline_text_declarations(source:&str,supported:&[&str],meter:&mut 
                 "flex-wrap"=>flex_wrap(&lower).is_some(),
                 "flex-grow"|"flex-shrink"=>flex_factor(&lower).is_some(),
                 "flex-basis"=>sizing_value(&lower,Length::Auto).is_some(),
+                name if grid_alignment_property(name) => specified_grid_alignment(name, &decl.value).is_some(),
                 "place-items" => place_items::valid(&lower),
                 "place-self" => place_self::valid(&lower),
                 name if custom_properties::flex_alignment_property(name)=>flex_alignment_value(name,&lower),
@@ -3571,10 +3584,10 @@ fn parse_declarations_inner(source:&str,maximum:usize,validate_values:bool,
     let mut declarations = Vec::new();
     for item in declaration_items(&source) {
         if let Some((name, value)) = item.split_once(':') {
-            let raw_name = if name.trim().eq_ignore_ascii_case("animation-timing-function") || (name.trim().eq_ignore_ascii_case("white-space") || name.trim().eq_ignore_ascii_case("white-space-collapse") || name.trim().eq_ignore_ascii_case("text-wrap-mode") || name.trim().eq_ignore_ascii_case("tab-size")) { easing_trim(name) } else { name.trim() };
+            let raw_name = if ["justify-items", "justify-self"].iter().any(|property| name.trim().eq_ignore_ascii_case(property)) || name.trim().eq_ignore_ascii_case("animation-timing-function") || (name.trim().eq_ignore_ascii_case("white-space") || name.trim().eq_ignore_ascii_case("white-space-collapse") || name.trim().eq_ignore_ascii_case("text-wrap-mode") || name.trim().eq_ignore_ascii_case("tab-size")) { easing_trim(name) } else { name.trim() };
             if raw_name.len() > 64 { continue; }
             let name = if raw_name.starts_with("--") { raw_name.to_owned() } else { raw_name.to_ascii_lowercase() };
-            let (value, important) = if matches!(name.as_str(), "animation-timing-function" | "white-space" | "white-space-collapse" | "text-wrap-mode" | "tab-size") || name.starts_with("--") { easing_priority(value) } else { declaration_priority(value) };
+            let (value, important) = if matches!(name.as_str(), "animation-timing-function" | "white-space" | "white-space-collapse" | "text-wrap-mode" | "tab-size") || grid_alignment_property(&name) || name.starts_with("--") { easing_priority(value) } else { declaration_priority(value) };
             let custom = name.starts_with("--");
             if !name.is_empty() && name.len() <= 64 && value.len() <= 2_048 && (!value.is_empty() || custom)
                 && (!custom || custom_properties::custom_name(&name))
