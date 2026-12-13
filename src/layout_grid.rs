@@ -623,7 +623,14 @@ impl Engine<'_> {
         let (start, extra_gap) = if stretch {
             (0.0, 0.0)
         } else {
-            Self::pack(style.align_content, f64::from(free), group.row_heights.len())
+            // Explicit overflow modes distribute against signed track space;
+            // existing bare/default overflow policy retains its separate path.
+            let alignment_free = if style.align_content.explicit_overflow() {
+                height.map_or(0, |height| i64::from(height) - used) as f64
+            } else {
+                f64::from(free)
+            };
+            Self::pack(style.align_content, alignment_free, group.row_heights.len(), false)
         };
         let mut offset = start;
         let count = group.row_heights.len() as i64;

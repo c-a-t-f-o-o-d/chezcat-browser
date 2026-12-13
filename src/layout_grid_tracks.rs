@@ -238,7 +238,9 @@ impl Engine<'_> {
         columns.try_reserve_exact(sizes.len()).ok()?;
         let gap = self.length(style.gap[1], width, style).unwrap_or(0).max(0);
         let used = sizes.iter().map(|s| s.base).sum::<f64>() + f64::from(gap) * sizes.len().saturating_sub(1) as f64;
-        let (start, extra) = Self::pack(style.justify_content, (f64::from(width) - used).max(0.0), sizes.len());
+        let free = f64::from(width) - used;
+        let free = if style.justify_content.explicit_overflow() { free } else { free.max(0.0) };
+        let (start, extra) = Self::pack(style.justify_content, free, sizes.len(), false);
         let mut offset = start;
         for size in sizes {
             let left = offset.round().clamp(-f64::from(MAX_HEIGHT), f64::from(MAX_HEIGHT)) as i32;
