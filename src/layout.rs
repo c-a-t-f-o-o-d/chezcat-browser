@@ -3694,10 +3694,19 @@ impl<'a> Engine<'a> {
                                 if margin[1] != 0 || margin[3] != 0 {
                                     fragment.ascii_head = 0;
                                     fragment.ascii_head_tab = None;
-                                    // Nonnegative margins retain the preferred
-                                    // phase with the leading edge in its origin.
+                                    // A trailing negative margin can keep a known
+                                    // phase when it leaves a positive last-line
+                                    // advance. Negative origins, clamped metrics
+                                    // and nonpositive suffixes remain unknown.
+                                    let trailing_phase = margin[3] == 0 && margin[1] < 0
+                                        && fragment.last.checked_add(margin[1])
+                                            .is_some_and(|advance| advance > 0)
+                                        && dimensions.preferred < MAX_WIDTH
+                                        && fragment.first < MAX_WIDTH
+                                        && fragment.middle < MAX_WIDTH
+                                        && fragment.last < MAX_WIDTH;
                                     // Word boundaries stay split at either edge.
-                                    if margin[3] < 0 || margin[1] < 0 {
+                                    if margin[3] < 0 || margin[1] < 0 && !trailing_phase {
                                         fragment.preferred_tab = None;
                                         fragment.first_preferred_tab = None;
                                         fragment.first_tab_free = false;
