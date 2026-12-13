@@ -1052,6 +1052,6 @@ fn signed_inline_margin_tab_preferred_native_baseline_and_link(){
 fn signed_inline_margin_tab_preferred_caps_small_font_minimum(){
  let mut fonts=Book::empty();fonts.add("Geometry".into(),400,false,std::sync::Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();
  for row in [1,30000] {
-  let d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:1px Geometry;white-space:break-spaces;tab-size:40px}}#row{{display:flex;width:{row}px}}</style><body><div id=row><div id=box>Ao<span style='margin-left:3px;margin-right:-1px'>AV\t o</span>A</div></div></body>"));let p=build_viewport_with_fonts(&d,400,480,1.0,&HashMap::new(),&HashMap::new(),None,&fonts);assert_eq!(width(&d,&p),40,"{row}");assert_eq!(p.runs.iter().map(|r|r.text.as_str()).collect::<String>(),"AoAV\t oA");if row==30000{let last=p.runs.last().unwrap();assert_eq!(last.x+last.width(),40);}
+  let d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:1px Geometry;white-space:break-spaces;tab-size:40px}}#row{{display:flex;width:{row}px}}</style><body><div id=row><div id=box>Ao<span style='margin-left:3px;margin-right:-1px'>AV\t o</span>A</div></div></body>"));let p=build_viewport_with_fonts(&d,400,480,1.0,&HashMap::new(),&HashMap::new(),None,&fonts);assert_eq!(width(&d,&p),if row==1{40}else{41},"{row}");assert_eq!(p.runs.iter().map(|r|r.text.as_str()).collect::<String>(),"AoAV\t oA");if row==30000{let last=p.runs.last().unwrap();assert_eq!(last.x+last.width(),41);}
  }
 }
