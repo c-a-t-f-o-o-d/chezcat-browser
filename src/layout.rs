@@ -3306,7 +3306,12 @@ impl<'a> Engine<'a> {
                 for (i, character) in text.chars().enumerate() {
                     if character == '\t' { tabs = (tabs + 1).min(2); }
                     ascii_word &= character.is_ascii_alphanumeric();
-                    if character == '\u{000c}' { break_spaces_ascii = false; preferred_tab_allowed = false; }
+                    if character == '\u{000c}' {
+                        break_spaces_ascii = false;
+                        // Bitmap placement gives formfeed the same fixed advance;
+                        // font-backed preferred metrics still exclude this case.
+                        preferred_tab_allowed &= font.is_none();
+                    }
                     // Reuse the same metrics for the existing word and placed
                     // tab consumers, and retain the first tab's local prefix.
                     let tab = if preferred_tab_allowed && character == '\t' {
