@@ -5096,7 +5096,7 @@ impl<'a> Engine<'a> {
             Shape::width,
         );
         if !matches!(style.white_space, WhiteSpace::NoWrap | WhiteSpace::PreLineNoWrap | WhiteSpace::BreakSpacesNoWrap)
-            && has_wrap_content && !continues_ascii_word
+            && !self.flow.atoms.is_empty() && has_wrap_content && !continues_ascii_word
             && self.flow.x.saturating_add(gap).saturating_add(word_width) > self.flow.right
         {
             self.finish_line(false, 0);
