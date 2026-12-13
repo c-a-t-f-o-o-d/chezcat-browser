@@ -2556,6 +2556,8 @@ impl<'a> Engine<'a> {
                         // This item is a block, not an occupied inline line.
                         // finish_line restores the containing inline floor after it.
                         self.flow.line_height = 0;
+                        self.flow.ascent = 0;
+                        self.flow.descent = 0;
                         self.separate("\n");
                     }
                     if let Some(id) = self.anchor_label(index) {
@@ -5310,10 +5312,18 @@ impl<'a> Engine<'a> {
             .x
             .saturating_add(width)
             .clamp(-MAX_HEIGHT, MAX_HEIGHT);
-        let line_height = self.line_height(style);
-        let leading = line_height.saturating_sub(text_height).max(0);
-        self.flow.ascent = self.flow.ascent.max(ascent.saturating_add(leading / 2));
-        self.flow.descent = self.flow.descent.max((text_height - ascent).saturating_add(leading - leading / 2));
+        let (first_ascent, first_descent) = self.line_metrics(style);
+        let line_height = first_ascent.saturating_add(first_descent);
+        let (layout_ascent, layout_descent) = if style.line_height == LineHeight::Normal {
+            let leading = line_height.saturating_sub(text_height).max(0);
+            (ascent.saturating_add(leading / 2), (text_height - ascent).saturating_add(leading - leading / 2))
+        } else {
+            // Explicit line-height bounds belong to the first font, even when
+            // fallback ink extends beyond them. Atoms retain actual ink metrics.
+            (first_ascent, first_descent)
+        };
+        self.flow.ascent = self.flow.ascent.max(layout_ascent);
+        self.flow.descent = self.flow.descent.max(layout_descent);
         self.flow.line_height = self.flow.line_height.max(line_height);
     }
 

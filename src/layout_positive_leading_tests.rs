@@ -91,3 +91,45 @@ fn positive_leading_link_geometry_moves_with_text_and_preserves_baseline() {
     assert_eq!(b.character_x(0), 0);
     assert_eq!(b.character_x(1), b.width());
 }
+
+#[test]
+fn positive_leading_explicit_missing_glyph_keeps_first_font_layout_bounds() {
+    let mut fonts = Book::empty();
+    fonts.add("Geometry".into(), 400, false, std::sync::Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();
+    let font = FontSpec::new(&fonts, &["Geometry".into()], 400, false, 32.0).unwrap();
+    assert!(font.shape("a").height() > font.height(), "fixture must exercise larger fallback glyph metrics");
+    let (ascent, descent) = font.metrics();
+    for content in ["a<br>b", "Ao<br>Ao"] {
+        let p = page(content, "body{line-height:32px}", 2.0, &fonts);
+        assert_eq!(p.runs.len(), 2);
+        assert_eq!(p.runs[0].y + p.runs[0].ascent(), ascent + (64 - ascent - descent) / 2);
+        assert_eq!(p.runs[1].y - p.runs[0].y, 64, "{content}");
+    }
+}
+
+#[test]
+fn positive_leading_normal_missing_glyph_retains_admitted_metric_envelope() {
+    let mut fonts = Book::empty();
+    fonts.add("Geometry".into(), 400, false, std::sync::Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();
+    let p = page("a<br>b", "body{line-height:normal}", 2.0, &fonts);
+    let first_font = page("Ao<br>Ao", "body{line-height:normal}", 2.0, &fonts);
+    assert_eq!(p.runs[1].y - p.runs[0].y, 41);
+    assert_eq!(first_font.runs[1].y - first_font.runs[0].y, 40);
+    assert_eq!(p.runs[0].y + p.runs[0].ascent(), 31);
+}
+
+#[test]
+fn positive_leading_standalone_block_image_excludes_strut_and_restores_text_floor() {
+    for zoom in [1.0, 2.0] { for height in [2, 120] {
+        let d = crate::html::parse(&format!("<style>html,body,div,img{{margin:0;padding:0;border:0}}body{{font-size:16px;line-height:40px}}img{{display:block;width:2px;height:{height}px}}</style><body><div id=wrap><img src=original.ppm></div>a</body>"));
+        let image = d.nodes.iter().position(|n| matches!(&n.kind, NodeKind::Element{tag,..} if tag=="img")).unwrap();
+        let wrapper = (0..d.nodes.len()).find(|&n| d.attr(n,"id")==Some("wrap")).unwrap();
+        let sizes = HashMap::from([(image,(2,2))]);
+        let p = build_viewport(&d,600,480,zoom,&HashMap::new(),&sizes);
+        let image_y = p.items.iter().find_map(|item| match item { PaintItem::Image{node,y,..} if *node==image => Some(*y), _=>None }).unwrap();
+        assert_eq!(image_y,0);
+        assert_eq!(p.border_rects[wrapper].unwrap().height,(height as f32*zoom)as i32);
+        assert_eq!(p.runs.len(),1);
+        assert_eq!(p.runs[0].y,((height+11)as f32*zoom)as i32);
+    }}
+}

@@ -1,6 +1,6 @@
 //! Original normal-keyword first-font metrics and fallback witnesses.
 use super::*;
-fn page(leading:&str,size:f32,zoom:f32,fonts:&Book)->Layout {let d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:{size}px Geometry;white-space:pre;{leading}}}</style><body>a\nb</body>"));build_viewport_with_fonts(&d,600,480,zoom,&HashMap::new(),&HashMap::new(),None,fonts)}
+fn page(leading:&str,size:f32,zoom:f32,fonts:&Book)->Layout {let d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:{size}px Geometry;white-space:pre;{leading}}}</style><body>Ao\nAo</body>"));build_viewport_with_fonts(&d,600,480,zoom,&HashMap::new(),&HashMap::new(),None,fonts)}
 fn step(p:&Layout)->i32 {assert_eq!(p.runs.len(),2);p.runs[1].y-p.runs[0].y}
 #[test]
 fn line_height_normal_keyword_native_uses_first_font_metrics_and_scales_once() {
