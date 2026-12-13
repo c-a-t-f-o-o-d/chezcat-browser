@@ -4927,6 +4927,20 @@ impl<'a> Engine<'a> {
         let border = self.border(style, available);
         let before = self.layout.items.len();
         let start = self.atoms.len();
+        // An empty inline still contributes its first-font strut. Keep this
+        // separate from atoms so an otherwise empty line remains phantom.
+        if self.layout_children(index).iter().all(|&child| {
+            self.doc.nodes.get(child).is_some_and(|child| match &child.kind {
+                NodeKind::Comment(_) | NodeKind::ProcessingInstruction { .. } => true,
+                NodeKind::Text(text) | NodeKind::Cdata(text) => text.is_empty(),
+                _ => false,
+            })
+        }) {
+            let (ascent, descent) = self.line_metrics(style);
+            self.flow.ascent = self.flow.ascent.max(ascent);
+            self.flow.descent = self.flow.descent.max(descent);
+            self.flow.line_height = self.flow.line_height.max(ascent.saturating_add(descent));
+        }
         if padding[3] != 0 || border[3] != 0 { self.hanging_edge_barrier(); }
         self.flow.x = self
             .flow
@@ -5902,7 +5916,7 @@ impl<'a> Engine<'a> {
     fn finish_line(&mut self, force: bool, minimum: i32) {
         if self.flow.atoms.is_empty() {
             if force {
-                self.flow.y = self.flow.y.saturating_add(minimum.max(self.flow.minimum_line_height).max(0)).min(MAX_HEIGHT);
+                self.flow.y = self.flow.y.saturating_add(minimum.max(self.flow.line_height).max(self.flow.ascent.saturating_add(self.flow.descent)).max(0)).min(MAX_HEIGHT);
             }
         } else {
             let trailing = self.trailing_pre_wrap_advance();
