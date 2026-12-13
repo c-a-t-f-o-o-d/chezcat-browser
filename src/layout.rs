@@ -5000,6 +5000,11 @@ impl<'a> Engine<'a> {
         self.flow.descent = self.flow.descent.max(height - baseline + margin[2]);
         self.flow.line_height = self.flow.line_height.max(height + margin[0] + margin[2]);
         self.flow.space_pending = false;
+        // Only a childless atomic box certifies its complete outer admission.
+        // The parent still checks the unchanged, unsaturated outer line/y.
+        self.last_inline_unforced = (self.layout_children(index).is_empty()
+            && !style.skip_contents && !self.closed_details.contains_key(&index)
+            && !self.finished()).then_some((index, false));
     }
 
     fn inline(&mut self, index: usize, style: &Style, link: Option<usize>, depth: usize) {
