@@ -13,8 +13,8 @@ const PACK_VALUES: [(&str, FlexPack); 10] = [
 ];
 const ITEM_VALUES: [(&str, FlexAlign); 8] = [
     ("normal", FlexAlign::Stretch), ("stretch", FlexAlign::Stretch),
-    ("start", FlexAlign::Start), ("flex-start", FlexAlign::Start),
-    ("end", FlexAlign::End), ("flex-end", FlexAlign::End),
+    ("start", FlexAlign::LogicalStart), ("flex-start", FlexAlign::Start),
+    ("end", FlexAlign::LogicalEnd), ("flex-end", FlexAlign::End),
     ("center", FlexAlign::Center), ("baseline", FlexAlign::Baseline),
 ];
 
@@ -625,4 +625,23 @@ fn flex_alignment_warm_substitution_charges_expanded_values_on_both_budget_route
             assert_eq!(format!("{:?}", doc.nodes), before);
         }
     }
+}
+
+#[test]
+fn flex_wrap_reverse_literals_variables_shorthand_and_native_admission() {
+ for value in ["nowrap","wrap","wrap-reverse"] {for property in ["flex-wrap","flex-flow"] {for variable in [false,true] {
+  let chosen=if property=="flex-flow" {format!("row-reverse {value}")}else{value.into()};let declaration=if variable{format!("--wrap:{chosen};{property}:var(--wrap)")}else{format!("{property}:{chosen}")};
+  let d=document(&format!("#target{{{declaration}}}"),"<div id=target></div>");let styles=compute(&d,&HashMap::new());let t=at(&d,&styles,"target");assert_eq!((t.flex_wrap,t.flex_wrap_reverse),(value!="nowrap",value=="wrap-reverse"));if property=="flex-flow"{assert_eq!(t.flex_direction,FlexDirection::RowReverse);}
+  let expected=if variable {vec!["--wrap".to_string(),property.to_string()]}else{vec![property.to_string()]};
+  assert_eq!(inline_declaration_names(&declaration,&["flex-flow","flex-wrap"],None).unwrap(),expected);
+ }}}
+ for bad in ["wrap-reverse wrap","row wrap-reverse nowrap","row row-reverse","wrap-reverse bad"] {assert!(flex_flow_value(bad).is_none());}
+}
+#[test]
+fn flex_wrap_reverse_css_wide_noninheritance_and_shorthand_reset() {
+ for property in ["flex-wrap","flex-flow"] {for variable in [false,true] {for keyword in ["inherit","initial","unset"] {
+  let declaration=if variable {format!("{property}:var(--missing,{keyword})")}else{format!("{property}:{keyword}")};
+  let d=document(&format!("#parent{{flex-flow:row-reverse wrap-reverse}}#target{{flex-flow:column-reverse wrap-reverse;{declaration}}}"),"<div id=parent><div id=target></div><div id=ordinary></div></div>");let styles=compute(&d,&HashMap::new());let t=at(&d,&styles,"target");assert_eq!((t.flex_wrap,t.flex_wrap_reverse),(keyword=="inherit",keyword=="inherit"),"{declaration}");let ordinary=at(&d,&styles,"ordinary");assert!(!ordinary.flex_wrap&&!ordinary.flex_wrap_reverse);
+ }}}
+ let d=document("#target{flex-flow:column-reverse wrap-reverse;flex-flow:row}","<div id=target></div>");let styles=compute(&d,&HashMap::new());let t=at(&d,&styles,"target");assert_eq!((t.flex_direction,t.flex_wrap,t.flex_wrap_reverse),(FlexDirection::Row,false,false));
 }

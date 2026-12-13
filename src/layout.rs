@@ -4733,6 +4733,7 @@ impl<'a> Engine<'a> {
         let natural_height = natural_height.clamp(0, i64::from(MAX_HEIGHT)) as i32;
         let height_reference = height;
         let height = height.unwrap_or(natural_height).clamp(0, MAX_HEIGHT);
+        let reverse_cross = row && group.style.flex_wrap_reverse;
         let mut cross_offset = 0.0;
         let mut cross_extra = 0.0;
         if row && !group.style.flex_wrap {
@@ -4751,7 +4752,11 @@ impl<'a> Engine<'a> {
                 }
             } else {
                 (cross_offset, cross_extra) = Self::pack(
-                    group.style.align_content,
+                    match group.style.align_content {
+                        FlexPack::LogicalStart if reverse_cross => FlexPack::End,
+                        FlexPack::LogicalEnd if reverse_cross => FlexPack::Start,
+                        other => other,
+                    },
                     f64::from(spare),
                     cross_sizes.len(),
                 );
@@ -4812,8 +4817,14 @@ impl<'a> Engine<'a> {
                 count,
             );
             for item in &mut group.items[line.clone()] {
-                let align = item.style.align_self.unwrap_or(group.style.align_items);
-                let (cross_start, cross_end) = if row { (0, 2) } else { (3, 1) };
+                let align = match item.style.align_self.unwrap_or(group.style.align_items) {
+                    FlexAlign::LogicalStart if reverse_cross => FlexAlign::End,
+                    FlexAlign::LogicalEnd if reverse_cross => FlexAlign::Start,
+                    FlexAlign::LogicalStart => FlexAlign::Start,
+                    FlexAlign::LogicalEnd => FlexAlign::End,
+                    other => other,
+                };
+                let (cross_start, cross_end) = if reverse_cross { (2, 0) } else if row { (0, 2) } else { (3, 1) };
                 let cross_size = cross_sizes[line_index];
                 if row {
                     let specified = self.dimension(
@@ -4858,6 +4869,9 @@ impl<'a> Engine<'a> {
                         } else {
                             spare
                         }
+                    } else if reverse_cross && spare < 0 {
+                        // Overflowing cross auto margins retain physical block-start.
+                        spare
                     } else {
                         0
                     }
@@ -4867,7 +4881,13 @@ impl<'a> Engine<'a> {
                         FlexAlign::Center => spare / 2,
                         FlexAlign::Baseline if row => line_baselines[line_index].map_or(0, |shared| {
                             let baseline = self.flex_item_first_baseline(item, group.context, _top + item.y) - (_top + item.y);
-                            shared - item.margin[0] - baseline
+                            if reverse_cross {
+                                // First-baseline groups use physical self-start, even
+                                // when wrap-reverse swaps the line's cross-start.
+                                cross_size - shared + baseline - outer_cross - item.margin[2]
+                            } else {
+                                shared - item.margin[0] - baseline
+                            }
                         }),
                         _ => 0,
                     }
@@ -4888,7 +4908,13 @@ impl<'a> Engine<'a> {
                 } else {
                     main_offset
                 };
-                let cross = cross_offset.round() as i32 + item.margin[cross_start] + align_offset;
+                let cross = if reverse_cross {
+                    (f64::from(height) - cross_offset.round() - f64::from(outer_cross)
+                        - f64::from(item.margin[cross_start]) - f64::from(align_offset))
+                        .clamp(-f64::from(MAX_HEIGHT), f64::from(MAX_HEIGHT)) as i32
+                } else {
+                    cross_offset.round() as i32 + item.margin[cross_start] + align_offset
+                };
                 let (x, y) = if row {
                     (main.round() as i32, cross)
                 } else {

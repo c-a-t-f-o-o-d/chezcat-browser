@@ -691,7 +691,7 @@ impl Engine<'_> {
                         }
                     } else {
                         match align {
-                            FlexAlign::End => spare,
+                            FlexAlign::End | FlexAlign::LogicalEnd => spare,
                             FlexAlign::Center => spare / 2,
                             _ => 0,
                         }

@@ -2767,7 +2767,7 @@ fn selected_details(document: &Document, viewport: &layout::ViewportLayout, view
             format!("  border-width: {}", lengths(&style.border_width)),
             format!("  overflow: {}", style.overflow.to_css()),
             format!("  flex-direction: {:?}", style.flex_direction),
-            format!("  flex-wrap: {}", style.flex_wrap),
+            format!("  flex-wrap: {}", if style.flex_wrap_reverse {"wrap-reverse"} else if style.flex_wrap {"wrap"} else {"nowrap"}),
             format!("  flex-grow: {}", style.flex_grow),
             format!("  flex-shrink: {}", style.flex_shrink),
             format!("  flex-basis: {}", length(style.flex_basis)),
