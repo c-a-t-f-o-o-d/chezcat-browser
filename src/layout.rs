@@ -5781,6 +5781,10 @@ impl<'a> Engine<'a> {
         self.flow.line_height = self.flow.line_height.max(height + margin[0] + margin[2]);
         self.flow.space_pending = false;
         self.separate(" ");
+        // A completed loaded image control owns this admitted outer atom.
+        // Resource and zero-content refusal paths cannot export a witness.
+        self.last_inline_unforced = (!style.display.block_level() && !style.skip_contents
+            && !self.finished()).then_some((node, false));
     }
 
     fn background_presentation(&self, style: &Style) -> crate::paint::BackgroundPresentation {
