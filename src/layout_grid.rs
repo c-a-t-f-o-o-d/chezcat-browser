@@ -630,7 +630,7 @@ impl Engine<'_> {
             } else {
                 f64::from(free)
             };
-            Self::pack(style.align_content, alignment_free, group.row_heights.len(), false)
+            Self::pack(style.align_content, alignment_free, group.row_heights.len(), false, false)
         };
         let mut offset = start;
         let count = group.row_heights.len() as i64;

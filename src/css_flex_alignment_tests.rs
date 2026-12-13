@@ -690,12 +690,33 @@ fn flex_safe_content_invalid_prefixes_preserve_lower_literal() {
  for property in ["justify-content","align-content"] {for bad in ["safe normal","unsafe stretch","safe space-between","unsafe space-around","safe space-evenly","safe baseline","safe self-start","unsafe self-end","safe safe center","center safe","unsafe center end","safe","unsafe"] {
   assert!(!flex_alignment_value(property,bad));let d=document(&format!("#target{{{property}:flex-end;{property}:{bad}}}"),"<div id=target></div>");let styles=compute(&d,&HashMap::new());let t=at(&d,&styles,"target");assert_eq!(if property=="justify-content"{t.justify_content}else{t.align_content},FlexPack::End);assert!(inline_declaration_names(&format!("{property}:{bad}"),&["align-content","justify-content"],None).unwrap().is_empty());
  }}
- // Left/right justification has separate valid grammar, still outside this increment.
- for value in ["safe left","unsafe right"] {assert!(flex_pack(value).is_none());}
+ // Physical positions use the property-specific justification grammar.
+ for value in ["safe left","unsafe right"] {assert!(flex_pack(value).is_none());assert!(justify_pack(value).is_some());}
 }
 #[test]
 fn flex_safe_content_css_wide_copies_and_noninheritance() {
  for property in ["justify-content","align-content"] {for mode in ["safe","unsafe"] {for keyword in ["inherit","initial","unset"] {for variable in [false,true] {
   let value=format!("{mode} end");let declaration=if variable{format!("{property}:var(--missing,{keyword})")}else{format!("{property}:{keyword}")};let d=document(&format!("#parent{{{property}:{value}}}#target{{{property}:center;{declaration}}}"),"<div id=parent><div id=target></div><div id=ordinary></div></div>");let styles=compute(&d,&HashMap::new());let t=at(&d,&styles,"target");let ordinary=at(&d,&styles,"ordinary");let initial=if property=="justify-content"{FlexPack::Start}else{FlexPack::Stretch};let expected=if keyword=="inherit"{flex_pack(&value).unwrap()}else{initial};assert_eq!(if property=="justify-content"{t.justify_content}else{t.align_content},expected);assert_eq!((ordinary.justify_content,ordinary.align_content),(FlexPack::Start,FlexPack::Stretch));
  }}}}
+}
+
+#[test]
+fn flex_physical_justify_property_specific_literals_variables_and_native_admission() {
+ for mode in ["","safe ","unsafe "] {for position in ["left","right"] {for variable in [false,true] {
+  let value=format!("{mode}{position}");let direction=if position=="left"{FlexContentPosition::Left}else{FlexContentPosition::Right};let expected=match mode{"safe "=>FlexPack::Safe(direction),"unsafe "=>FlexPack::Unsafe(direction),_ if position=="left"=>FlexPack::Left,_=>FlexPack::Right};let declaration=if variable{format!("--physical:{value};justify-content:var(--physical)")}else{format!("justify-content:{value}")};let d=document(&format!("#target{{{declaration}}}"),"<div id=target></div>");let styles=compute(&d,&HashMap::new());let t=at(&d,&styles,"target");assert_eq!(t.justify_content,expected);assert!(!t.grid_auto_stretch);assert!(inline_declaration_names(&declaration,&PROPERTIES,None).unwrap().iter().any(|n|n=="justify-content"));
+  for property in ["align-content","align-items","align-self"] {assert!(!flex_alignment_value(property,&value));let decl=format!("{property}:center;{property}:{value}");let d=document(&format!("#target{{{decl}}}"),"<div id=target></div>");let styles=compute(&d,&HashMap::new());let t=at(&d,&styles,"target");assert_eq!(match property{"align-content"=>t.align_content==FlexPack::Center,"align-items"=>t.align_items==FlexAlign::Center,_=>t.align_self==Some(FlexAlign::Center)},true);assert!(inline_declaration_names(&format!("{property}:{value}"),&PROPERTIES,None).unwrap().is_empty());}
+ }}}
+}
+#[test]
+fn flex_physical_justify_css_wide_copies_and_dynamic_style() {
+ for mode in ["","safe ","unsafe "] {for keyword in ["inherit","initial","unset"] {for variable in [false,true] {
+  let value=format!("{mode}right");let declaration=if variable{format!("justify-content:var(--missing,{keyword})")}else{format!("justify-content:{keyword}")};let d=document(&format!("#parent{{justify-content:{value}}}#target{{justify-content:left;{declaration}}}"),"<div id=parent><div id=target></div><div id=ordinary></div></div>");let styles=compute(&d,&HashMap::new());let t=at(&d,&styles,"target");assert_eq!(t.justify_content,if keyword=="inherit"{justify_pack(&value).unwrap()}else{FlexPack::Start});assert_eq!(t.grid_auto_stretch,keyword!="inherit");assert_eq!(at(&d,&styles,"ordinary").justify_content,FlexPack::Start);
+ }}}
+ let mut d=document("","<div id=target style='justify-content:right'></div>");let n=id(&d,"target");for (value,expected) in [("right",FlexPack::Right),("left",FlexPack::Left),("safe right",FlexPack::Safe(FlexContentPosition::Right))] {set_style(&mut d,n,&format!("justify-content:{value}"));assert_eq!(compute(&d,&HashMap::new())[n].justify_content,expected);}
+}
+#[test]
+fn flex_physical_justify_invalid_token_combinations_preserve_lower_value() {
+ for bad in ["left right","safe left right","left safe","safe safe right","unsafe right left","safe left stretch"] {
+  assert!(justify_pack(bad).is_none());let d=document(&format!("#target{{justify-content:center;justify-content:{bad}}}"),"<div id=target></div>");assert_eq!(at(&d,&compute(&d,&HashMap::new()),"target").justify_content,FlexPack::Center);assert!(inline_declaration_names(&format!("justify-content:{bad}"),&PROPERTIES,None).unwrap().is_empty());
+ }
 }
