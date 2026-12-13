@@ -337,3 +337,28 @@ fn place_items_anonymous_inline_geometry_and_non_grid_justification(){
 fn place_items_native_font_link_and_control_hit_movement(){
  let mut fonts=Book::empty();fonts.add("Geometry".into(),400,false,std::sync::Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();for display in ["grid","flex"]{let d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:20px}}#box{{display:{display};width:100px;height:100px;grid-template-columns:100px;place-items:center}}#a{{flex:none;width:20px;height:20px}}#field{{flex:none;width:20px}}</style><div id=box><a id=a href=place-items-link>Ao</a><input id=field value=kept></div>"));let p=build_viewport_with_fonts(&d,640,480,1.0,&HashMap::new(),&HashMap::new(),None,&fonts);let b=rect(&d,&p,"a");assert!(b[1]>0);let run=p.runs.iter().find(|r|r.link.is_some()).unwrap();assert_eq!(p.link_at(run.x+1,run.y+1),Some("place-items-link"));let n=node(&d,"field");let c=p.controls.iter().find(|c|c.node==n).unwrap();assert_eq!(p.control_at(c.x+1,c.y+1),Some(n));}
 }
+
+#[test]
+fn place_self_grid_dual_axis_original_witness(){
+ let(d,p)=page("<div id=grid><div id=a>a</div></div>","#grid{display:grid;width:100px;height:100px;grid-template-columns:100px;align-items:start;justify-items:start}#a{place-self:center;width:20px;height:20px}");assert_eq!(rect(&d,&p,"a"),[40,40,20,20]);
+}
+#[test]
+fn place_self_flex_cross_axis_original_witness(){
+ let(d,p)=page("<div id=flex><div id=a>a</div></div>","#flex{display:flex;width:100px;height:100px;align-items:start}#a{place-self:center;flex:none;width:20px;height:20px}");assert_eq!(rect(&d,&p,"a"),[0,40,20,20]);
+}
+
+#[test]
+fn place_self_grid_flex_longhand_equivalence_and_auto_defaults(){
+ for zoom in [1.0,2.0]{for display in ["grid","flex"]{for(value,first,second)in[("center","center","center"),("end right","end","right"),("safe center unsafe self-end","safe center","unsafe self-end"),("auto","auto","auto"),("auto right","auto","right"),("center auto","center","auto"),("safe normal","safe normal","safe normal")]{let html="<div id=box><div id=a>Ao</div><div id=b>Ao</div></div>";let rules=|decl:&str|format!("html,body{{margin:0;padding:0}}#box{{display:{display};width:100px;height:100px;grid-template-columns:100px;align-items:end;justify-items:right}}#box>div{{flex:none;width:20px;height:20px;{decl}}}");let actual=crate::html::parse(&format!("<style>{}</style>{html}",rules(&format!("place-self:{value}"))));let expected=crate::html::parse(&format!("<style>{}</style>{html}",rules(&format!("align-self:{first};justify-self:{second}"))));let a=build_viewport(&actual,640,480,zoom,&HashMap::new(),&HashMap::new());let e=build_viewport(&expected,640,480,zoom,&HashMap::new(),&HashMap::new());for id in ["a","b"]{assert_eq!(rect(&actual,&a,id),rect(&expected,&e,id),"{display}/{value}/{zoom}");}assert_eq!(a.runs.iter().map(|r|(r.x,r.y,r.width())).collect::<Vec<_>>(),e.runs.iter().map(|r|(r.x,r.y,r.width())).collect::<Vec<_>>());}}}
+ let(d,p)=page("<div id=grid><div id=a>a</div></div>","#grid{display:grid;width:100px;height:100px;grid-template-columns:100px;place-items:end right}#a{width:20px;height:20px;place-self:center;place-self:auto}");assert_eq!(rect(&d,&p,"a"),[80,80,20,20]);
+}
+#[test]
+fn place_self_overflow_auto_margins_constraints_and_child_defaults(){
+ for mode in ["safe","unsafe"]{let(d,p)=page("<div id=grid><div id=a>a</div></div>",&format!("#grid{{display:grid;width:100px;grid-template-columns:100px;align-items:start;justify-items:start}}#a{{place-self:start {mode} end;width:140px;height:20px;margin-left:auto;margin-right:auto}}"));assert_eq!(rect(&d,&p,"a")[0],if mode=="safe"{0}else{-40});}
+ let(d,p)=page("<div id=grid><div id=a>a</div></div>","#grid{display:grid;width:100px;grid-template-columns:100px}#a{place-self:start right;width:20px;min-width:40px;height:20px;margin-left:auto;margin-right:auto}");assert_eq!(rect(&d,&p,"a"),[30,0,40,20]);
+ let(_,actual)=page("<div id=grid>Ao</div>","#grid{display:grid;width:100px;grid-template-columns:100px;place-self:end right;place-items:start}");let(_,expected)=page("<div id=grid>Ao</div>","#grid{display:grid;width:100px;grid-template-columns:100px;place-items:start}");assert_eq!(actual.runs.iter().map(|r|(r.x,r.y)).collect::<Vec<_>>(),expected.runs.iter().map(|r|(r.x,r.y)).collect::<Vec<_>>());assert_eq!(actual.runs[0].x,0);
+}
+#[test]
+fn place_self_native_font_link_and_control_hits(){
+ let mut fonts=Book::empty();fonts.add("Geometry".into(),400,false,std::sync::Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();for display in ["grid","flex"]{let d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:20px}}#box{{display:{display};width:100px;height:100px;grid-template-columns:100px;place-items:start}}#a{{flex:none;width:20px;height:20px;place-self:center}}#field{{flex:none;width:20px;place-self:center}}</style><div id=box><a id=a href=place-self-link>Ao</a><input id=field value=kept></div>"));let p=build_viewport_with_fonts(&d,640,480,1.0,&HashMap::new(),&HashMap::new(),None,&fonts);let b=rect(&d,&p,"a");assert!(b[1]>0);let run=p.runs.iter().find(|r|r.link.is_some()).unwrap();assert_eq!(p.link_at(run.x+1,run.y+1),Some("place-self-link"));let n=node(&d,"field");let c=p.controls.iter().find(|c|c.node==n).unwrap();assert_eq!(p.control_at(c.x+1,c.y+1),Some(n));}
+}
