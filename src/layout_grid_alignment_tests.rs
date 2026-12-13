@@ -190,3 +190,38 @@ fn grid_inline_alignment_substitution_and_rollback_follow_the_item_cascade() {
         assert_eq!(rect(&doc, &layout, id)[0], x, "{id}");
     }
 }
+
+#[test]
+fn grid_physical_inline_container_right_original_witness() {
+ let(d,p)=page("<div id=grid><div id=a>a</div></div>","#grid{display:grid;width:100px;grid-template-columns:100px;justify-items:right}#a{width:20px;height:20px}");assert_eq!(rect(&d,&p,"a"),[80,0,20,20]);
+}
+#[test]
+fn grid_physical_inline_self_right_original_witness() {
+ let(d,p)=page("<div id=grid><div id=a>a</div></div>","#grid{display:grid;width:100px;grid-template-columns:100px;justify-items:start}#a{width:20px;height:20px;justify-self:right}");assert_eq!(rect(&d,&p,"a"),[80,0,20,20]);
+}
+
+#[test]
+fn grid_physical_inline_explicit_margin_boxes_fit_overflow_constraints_and_zoom(){
+ for zoom in[1.0,2.0]{for value in["left","right"]{for size in[20,140]{let d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}#grid{{display:grid;width:100px;grid-template-columns:100px;justify-items:{value}}}#a{{width:{size}px;height:20px;padding:3px;border:2px solid blue;margin-left:5px;margin-right:7px}}</style><div id=grid><div id=a>a</div></div>"));let p=build_viewport(&d,640,480,zoom,&HashMap::new(),&HashMap::new());let b=rect(&d,&p,"a");let expected=if value=="left"{5}else{100-size-10-7};assert_eq!((b[0],b[2]),(expected*zoom as i32,(size+10)*zoom as i32),"{value}/{size}/{zoom}");}}}
+ for value in["left","right"]{let(d,p)=page("<div id=grid><div id=a>a</div></div>",&format!("#grid{{display:grid;width:100px;grid-template-columns:100px;justify-items:{value}}}#a{{width:20px;min-width:40px;padding:3px;border:2px solid blue;margin-left:5px;margin-right:7px}}"));let b=rect(&d,&p,"a");assert_eq!((b[0],b[2]),(if value=="left"{5}else{43},50));}
+}
+#[test]
+fn grid_physical_inline_auto_margin_priority_over_physical_alignment(){
+ for value in["left","right"]{for(margin,x)in[("margin-left:auto",80),("margin-right:auto",0),("margin-left:auto;margin-right:auto",40)]{let(d,p)=page("<div id=grid><div id=a>a</div></div>",&format!("#grid{{display:grid;width:100px;grid-template-columns:100px;justify-items:{value}}}#a{{width:20px;height:20px;{margin}}}"));assert_eq!(rect(&d,&p,"a")[0],x);}}
+}
+#[test]
+fn grid_physical_inline_auto_intrinsic_and_anonymous_widths_use_physical_edges(){
+ for(value,reference)in[("left","start"),("right","end")]{
+  let markup="<div id=grid><div id=a>Ao</div></div>";let rules=|v:&str|format!("#grid{{display:grid;width:100px;grid-template-columns:100px;justify-items:{v}}}#a{{padding:2px;border:1px solid blue}}");let(d,p)=page(markup,&rules(value));let(rd,rp)=page(markup,&rules(reference));assert_eq!(rect(&d,&p,"a"),rect(&rd,&rp,"a"));assert!(rect(&d,&p,"a")[2]<100&&rect(&d,&p,"a")[2]>6);
+  let(_,p)=page("<div id=grid>Ao</div>",&format!("#grid{{display:grid;width:100px;grid-template-columns:100px;justify-items:{value}}}"));let(_,rp)=page("<div id=grid>Ao</div>",&format!("#grid{{display:grid;width:100px;grid-template-columns:100px;justify-items:{reference}}}"));assert_eq!(p.runs.len(),1);assert_eq!(p.runs.iter().map(|r|(r.x,r.y,r.width())).collect::<Vec<_>>(),rp.runs.iter().map(|r|(r.x,r.y,r.width())).collect::<Vec<_>>());assert_eq!(p.runs[0].x,if value=="left"{0}else{100-p.runs[0].width()});
+ }
+}
+#[test]
+fn grid_physical_inline_fixed_tracks_native_font_links_and_replaced_controls(){
+ let mut fonts=Book::empty();fonts.add("Geometry".into(),400,false,std::sync::Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();
+ for zoom in[1.0,2.0]{for value in["left","right"]{let d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:20px}}#grid{{display:grid;width:110px;grid-template-columns:40px 60px;gap:10px;justify-items:{value}}}#a{{width:30px;height:20px}}#field{{width:20px}}</style><div id=grid><a id=a href=physical-grid>Ao</a><input id=field value=kept></div>"));let p=build_viewport_with_fonts(&d,640,480,zoom,&HashMap::new(),&HashMap::new(),None,&fonts);let b=rect(&d,&p,"a");assert_eq!(b[0],if value=="left"{0}else{10*zoom as i32});let run=p.runs.iter().find(|r|r.link.is_some()).unwrap();assert_eq!(p.link_at(run.x+1,run.y+1),Some("physical-grid"));let n=node(&d,"field");let control=p.controls.iter().find(|c|c.node==n).unwrap();assert_eq!(p.control_at(control.x+1,control.y+1),Some(n));}}
+}
+#[test]
+fn grid_physical_inline_does_not_reposition_existing_block_or_flex_consumers(){
+ for value in["left","right"]{let(d,p)=page("<div id=plain><div id=block></div></div><div id=flex><div id=item></div></div>",&format!("#plain,#flex{{width:180px;justify-items:{value}}}#block,#item{{width:48px;height:12px;justify-self:{value}}}#flex{{display:flex;flex-direction:column;align-items:start}}"));assert_eq!(rect(&d,&p,"block"),[0,0,48,12]);assert_eq!(rect(&d,&p,"item"),[0,12,48,12]);}
+}

@@ -10,6 +10,8 @@ pub enum Justify {
     Start,
     Center,
     End,
+    Left,
+    Right,
     /// A recognized unsupported winner or refused bounded substitution.
     Unavailable,
 }
@@ -22,6 +24,8 @@ fn keyword(value: &str, item: bool) -> Option<Justify> {
         "start" => Justify::Start,
         "center" => Justify::Center,
         "end" => Justify::End,
+        "left" => Justify::Left,
+        "right" => Justify::Right,
         _ => return None,
     })
 }
@@ -51,7 +55,7 @@ fn unsupported(value: &str, item: bool) -> bool {
     if second.is_none()
         && matches!(
             first,
-            "baseline" | "self-start" | "self-end" | "flex-start" | "flex-end" | "left" | "right"
+            "baseline" | "self-start" | "self-end" | "flex-start" | "flex-end"
         )
         || matches!(first, "first" | "last") && second == Some("baseline")
     {
@@ -146,4 +150,29 @@ pub(super) fn apply(
         }
     }
     true
+}
+
+#[cfg(test)]
+mod physical_tests {
+ use super::*;
+ fn computed(sheet:&str)->(crate::html::Document,Vec<Style>){let d=crate::html::parse(&format!("<style>{sheet}</style><div id=parent><div id=target></div><div id=ordinary></div></div>"));let styles=compute(&d,&HashMap::new());(d,styles)}
+ fn target<'a>(d:&crate::html::Document,s:&'a[Style],id:&str)->&'a Style{&s[(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some(id)).unwrap()]}
+ #[test]
+ fn grid_physical_inline_computed_literal_variable_and_case_states(){
+  assert_ne!(Justify::Left,Justify::Start);assert_ne!(Justify::Right,Justify::End);
+  for property in ["justify-items","justify-self"]{for(value,expected)in[("left",Justify::Left),("right",Justify::Right),("LEFT",Justify::Left),("RIGHT",Justify::Right)]{for variable in[false,true]{let decl=if variable{format!("--side:{value};{property}:var(--side)")}else{format!("{property}:{value}")};let(d,s)=computed(&format!("#target{{{decl}}}"));let t=target(&d,&s,"target");assert_eq!(if property=="justify-items"{t.justify_items}else{t.justify_self},expected,"{decl}");}}}
+ }
+ #[test]
+ fn grid_physical_inline_css_wide_independent_inheritance_and_rollback(){
+  for property in["justify-items","justify-self"]{for keyword in["inherit","initial","unset","revert"]{for variable in[false,true]{let decl=if variable{format!("{property}:var(--missing,{keyword})")}else{format!("{property}:{keyword}")};let(d,s)=computed(&format!("#parent{{justify-items:left;justify-self:right}}#target{{{property}:center;{decl}}}"));let t=target(&d,&s,"target");let expected=if keyword=="inherit"{if property=="justify-items"{Justify::Left}else{Justify::Right}}else if property=="justify-items"{Justify::Normal}else{Justify::Auto};assert_eq!(if property=="justify-items"{t.justify_items}else{t.justify_self},expected);let o=target(&d,&s,"ordinary");assert_eq!((o.justify_items,o.justify_self),(Justify::Normal,Justify::Auto));}}}
+  let mut d=crate::html::parse("<style>#target{justify-items:left;justify-self:right}</style><div id=target style='justify-items:center;justify-items:revert-layer;justify-self:center;justify-self:revert-layer'></div>");let s=compute(&d,&HashMap::new());assert_eq!((target(&d,&s,"target").justify_items,target(&d,&s,"target").justify_self),(Justify::Left,Justify::Right));let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("target")).unwrap();let crate::html::NodeKind::Element{attrs,..}=&mut d.nodes[n].kind else{unreachable!()};attrs.iter_mut().find(|a|a.name.html_is("style")).unwrap().value="justify-items:right;justify-self:left".into();let s=compute(&d,&HashMap::new());assert_eq!((s[n].justify_items,s[n].justify_self),(Justify::Right,Justify::Left));
+ }
+ #[test]
+ fn grid_physical_inline_invalid_and_recognized_unsupported_winners_remain_distinct(){
+  for property in["justify-items","justify-self"]{for(value,expected)in[("left right",Justify::Right),("right extra",Justify::Right),("safe left",Justify::Unavailable),("unsafe right",Justify::Unavailable),("var(--missing)",if property=="justify-items"{Justify::Normal}else{Justify::Auto}),("var(--missing,left)",Justify::Left)]{let(d,s)=computed(&format!("#target{{{property}:right;{property}:{value}}}"));let t=target(&d,&s,"target");assert_eq!(if property=="justify-items"{t.justify_items}else{t.justify_self},expected,"{property}:{value}");}}
+ }
+ #[test]
+ fn grid_physical_inline_budget_refusal_and_recovery_preserve_unrelated_state(){
+  for property in["justify-items","justify-self"]{for(work,copies)in[(0,100000),(100000,0)]{let declaration=Declaration{name:property.into(),value:"var(--missing,right)".into(),important:false,stylesheet:None};let mut s=Style::default();s.width=Length::Px(23.0);let mut sheet=(Justify::Normal,Justify::Auto);assert!(apply(&mut s,&Style::default(),&declaration,false,&mut sheet,&custom_properties::Variables::default(),&mut custom_properties::Budget::with_remaining(work,copies)));assert_eq!(if property=="justify-items"{s.justify_items}else{s.justify_self},Justify::Unavailable);assert_eq!(s.width,Length::Px(23.0));assert!(apply(&mut s,&Style::default(),&declaration,false,&mut sheet,&custom_properties::Variables::default(),&mut custom_properties::Budget::default()));assert_eq!(if property=="justify-items"{s.justify_items}else{s.justify_self},Justify::Right);}}
+ }
 }
