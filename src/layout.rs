@@ -755,6 +755,8 @@ fn preserved_word_preview(
 struct Flow {
     // Line completion belongs to this formatting flow, independently of inner atom serials.
     completed_lines: usize,
+    // Optional metrics preserve negative descent at zero line-height.
+    inline_strut: Option<(i32, i32)>,
     left: i32,
     right: i32,
     x: i32,
@@ -781,6 +783,7 @@ impl Flow {
         let minimum_line_height = minimum_ascent.saturating_add(minimum_descent);
         Self {
             completed_lines: 0,
+            inline_strut: None,
             left,
             right: right.max(left + 1),
             x: left,
@@ -4998,6 +5001,9 @@ impl<'a> Engine<'a> {
             context: self.inline_context,
         });
         self.flow.atoms.push(self.atoms.len() - 1);
+        if !style.skip_contents && !self.closed_details.contains_key(&index) {
+            self.retain_inline_strut();
+        }
         self.flow.x = (x + outer_width + margin[1]).clamp(-MAX_HEIGHT, MAX_HEIGHT);
         self.flow.ascent = self.flow.ascent.max(baseline + margin[0]);
         self.flow.descent = self.flow.descent.max(height - baseline + margin[2]);
@@ -5012,6 +5018,12 @@ impl<'a> Engine<'a> {
     fn inline(&mut self, index: usize, style: &Style, link: Option<usize>, depth: usize) {
         self.inline_boxes[index] = true;
         let parent_white_space = self.flow.white_space;
+        let parent_inline_strut = self.flow.inline_strut;
+        if !style.skip_contents && !self.closed_details.contains_key(&index) {
+            let (ascent, descent) = self.line_metrics(style);
+            self.flow.inline_strut = Some(parent_inline_strut.map_or((ascent, descent),
+                |(a, d)| (a.max(ascent), d.max(descent))));
+        }
         self.flow.white_space = style.white_space;
         let available = (self.flow.right - self.flow.left).max(1);
         let padding = self.edges(style.padding, available, style, false);
@@ -5127,6 +5139,7 @@ impl<'a> Engine<'a> {
             });
         }
         self.flow.white_space = parent_white_space;
+        self.flow.inline_strut = parent_inline_strut;
         // Suppressed/projected children are not a fully visited subtree proof.
         self.last_inline_unforced = (unforced_subtree && !style.skip_contents
             && !self.closed_details.contains_key(&index) && !self.finished())
@@ -5480,6 +5493,15 @@ impl<'a> Engine<'a> {
         Some(index)
     }
 
+    fn retain_inline_strut(&mut self) {
+        if self.finished() { return; }
+        if let Some((ascent, descent)) = self.flow.inline_strut {
+            self.flow.ascent = self.flow.ascent.max(ascent);
+            self.flow.descent = self.flow.descent.max(descent);
+            self.flow.line_height = self.flow.line_height.max(ascent.saturating_add(descent));
+        }
+    }
+
     fn place_text(&mut self, text: String, style: &Style, link: Option<usize>) {
         let Some(run) = self.add_run(text, self.flow.x, self.flow.y, style, link) else {
             return;
@@ -5501,6 +5523,7 @@ impl<'a> Engine<'a> {
             context: self.inline_context,
         });
         self.flow.atoms.push(self.atoms.len() - 1);
+        self.retain_inline_strut();
         self.flow.x = self
             .flow
             .x
@@ -5636,6 +5659,9 @@ impl<'a> Engine<'a> {
             context: self.inline_context,
         });
         self.flow.atoms.push(self.atoms.len() - 1);
+        if !style.display.block_level() && !style.skip_contents {
+            self.retain_inline_strut();
+        }
         self.flow.x = (x + width + margin[1]).clamp(-MAX_HEIGHT, MAX_HEIGHT);
         self.flow.ascent = self.flow.ascent.max(height + margin[0]);
         self.flow.descent = self.flow.descent.max(margin[2]);
@@ -5778,6 +5804,9 @@ impl<'a> Engine<'a> {
             context: self.inline_context,
         });
         self.flow.atoms.push(self.atoms.len() - 1);
+        if !style.display.block_level() && !style.skip_contents {
+            self.retain_inline_strut();
+        }
         self.flow.x = (x + width + margin[1]).clamp(-MAX_HEIGHT, MAX_HEIGHT);
         self.flow.ascent = self.flow.ascent.max(height + margin[0]);
         self.flow.descent = self.flow.descent.max(margin[2]);
@@ -6015,6 +6044,12 @@ impl<'a> Engine<'a> {
             context: self.inline_context,
         });
         self.flow.atoms.push(self.atoms.len() - 1);
+        if !style.display.block_level() && !style.skip_contents
+            && (self.canvas(node) || self.video(node)
+                || matches!(&self.doc.nodes[node].kind, NodeKind::Element { tag, .. } if tag == "img"))
+        {
+            self.retain_inline_strut();
+        }
         self.flow.x =
             (x + width + padding[1] + border[1] + margin[1]).clamp(-MAX_HEIGHT, MAX_HEIGHT);
         self.flow.ascent = self
@@ -6084,6 +6119,7 @@ impl<'a> Engine<'a> {
     }
 
     fn finish_line(&mut self, force: bool, minimum: i32) {
+        if force { self.retain_inline_strut(); }
         let completed = force || !self.flow.atoms.is_empty();
         if self.flow.atoms.is_empty() {
             if force {
