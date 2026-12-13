@@ -5314,7 +5314,7 @@ impl<'a> Engine<'a> {
             .clamp(-MAX_HEIGHT, MAX_HEIGHT);
         let (first_ascent, first_descent) = self.line_metrics(style);
         let line_height = first_ascent.saturating_add(first_descent);
-        let (layout_ascent, layout_descent) = if style.line_height == LineHeight::Normal {
+        let (layout_ascent, layout_descent) = if matches!(style.line_height, LineHeight::Normal) {
             let leading = line_height.saturating_sub(text_height).max(0);
             (ascent.saturating_add(leading / 2), (text_height - ascent).saturating_add(leading - leading / 2))
         } else {
