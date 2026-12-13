@@ -109,3 +109,48 @@ fn empty_leaf_edges_markers_keep_real_space_break_and_atomic_opportunities(){
 fn empty_leaf_edges_preserve_no_atom_strut_before_leading_space_overflow(){
  for mode in ["normal","pre-line"] {let(d,p)=empty_leaf_page("<div id=box><span id=leaf></span> ab</div>",&format!("body{{white-space:{mode}}}#box{{width:20px}}"),1.0,&Book::empty());assert_eq!(empty_leaf_height(&d,&p,"box"),80);assert_eq!(p.runs.len(),1);assert_eq!((p.runs[0].x,p.runs[0].y,p.runs[0].width()),(0,31,24));}
 }
+
+#[test]
+fn empty_subtree_strut_parent_before_after_and_nested_empty_children(){
+ for zoom in [1.0,2.0] {for text in ["<span id=leaf><i style='line-height:10px'></i></span>a","a<span id=leaf><i style='line-height:10px'></i></span>","<span id=leaf><em style='line-height:10px'><i></i></em><!--empty--></span>a"] {
+  let(d,p)=empty_leaf_page(&format!("<div id=box>{text}</div>b"),"",zoom,&Book::empty());let z=zoom as i32;assert_eq!(empty_leaf_height(&d,&p,"box"),80*z);assert_eq!(p.runs.len(),2);assert_eq!((p.runs[0].y,p.runs[1].y),(31*z,81*z));assert_eq!(p.runs[0].width(),12*z);
+ }}
+}
+#[test]
+fn empty_subtree_strut_forced_empty_line_and_reset(){
+ for zoom in [1.0,2.0] {let(_,p)=empty_leaf_page("<span id=leaf><i style='line-height:10px'></i></span><br>a<br>b","",zoom,&Book::empty());let z=zoom as i32;assert_eq!(p.runs.len(),2);assert_eq!((p.runs[0].y,p.runs[1].y),(81*z,101*z));}
+}
+#[test]
+fn empty_subtree_strut_native_baseline_and_link(){
+ let mut fonts=Book::empty();fonts.add("Geometry".into(),400,false,std::sync::Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();
+ for zoom in [1.0,2.0] {let(d,p)=empty_leaf_page("<div id=box><span id=leaf><i style='line-height:10px'></i></span><a href='empty-subtree-destination'>Ao</a></div>","",zoom,&fonts);let font=FontSpec::new(&fonts,&["Geometry".into()],400,false,16.0*zoom).unwrap();let(a,b)=font.metrics();let used=(80.0*zoom)as i32;let above=a+(used-a-b).div_euclid(2);assert_eq!(empty_leaf_height(&d,&p,"box"),used);assert_eq!(p.runs.len(),1);let run=&p.runs[0];assert_eq!(run.y+run.ascent(),above);assert_eq!(run.width(),font.shape("Ao").width());assert_eq!(p.link_at(run.x+1,run.y+1),Some("empty-subtree-destination"));}
+}
+
+#[test]
+fn empty_subtree_strut_phantom_and_horizontal_edge_activation(){
+ for zoom in [1.0,2.0] {for edges in ["","padding-top:6px","padding-left:6px"] {
+  let(d,p)=empty_leaf_page("<div id=box><span id=leaf><i style='line-height:10px'></i></span></div>b",&format!("#leaf{{{edges}}}"),zoom,&Book::empty());let z=zoom as i32;
+  if edges=="padding-left:6px" {assert_eq!(empty_leaf_height(&d,&p,"box"),80*z);assert_eq!(p.runs.len(),2);assert!(p.runs[0].text.is_empty());assert_eq!(p.runs[1].y,81*z);}
+  else {assert_eq!(empty_leaf_height(&d,&p,"box"),0);assert_eq!(p.runs.len(),1);assert_eq!(p.runs[0].y,z);}
+ }}
+}
+#[test]
+fn empty_subtree_strut_real_hidden_and_atomic_children_do_not_prove_empty(){
+ for child in ["<i style='line-height:10px'>q</i>","<i style='display:none'></i>","<i style='display:inline-block;line-height:10px'></i>"] {
+  let(d,p)=empty_leaf_page(&format!("<div id=box><span id=leaf><em style='line-height:10px'></em>{child}</span>a</div>"),"",1.0,&Book::empty());assert_eq!(empty_leaf_height(&d,&p,"box"),20,"{child}");
+ }
+}
+#[test]
+fn empty_subtree_strut_refused_descendant_cannot_reuse_completed_sibling(){
+ // Build a deep DOM from shallow parsed siblings so the HTML parser's own
+ // nesting guard does not consume the trailing witness. The parent reaches
+ // the last admitted layout depth, with its inline child refused.
+ let mut d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:20px}}span,em,i{{line-height:10px}}#leaf{{line-height:80px}}</style><body><em></em>{}<span id=leaf><i></i></span>a</body>","<span></span>".repeat(MAX_DEPTH-3)));
+ let body=d.body_element(0).unwrap();let children=d.nodes[body].children.clone();
+ let wrappers=&children[1..1+MAX_DEPTH-3];let leaf=children[1+MAX_DEPTH-3];
+ assert_eq!(d.attr(leaf,"id"),Some("leaf"));
+ for pair in wrappers.windows(2){d.nodes[pair[0]].children=vec![pair[1]];}
+ d.nodes[*wrappers.last().unwrap()].children=vec![leaf];
+ d.nodes[body].children=vec![children[0],wrappers[0],*children.last().unwrap()];
+ let p=build_viewport(&d,600,480,1.0,&HashMap::new(),&HashMap::new());assert_eq!(p.runs.len(),1);assert_eq!(p.runs[0].text,"a");assert_eq!(p.runs[0].y,1);
+}

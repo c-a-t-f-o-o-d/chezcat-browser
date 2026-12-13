@@ -858,6 +858,8 @@ struct Engine<'a> {
     // Inline formatting establishes a box even when fragment dimensions are unavailable.
     inline_boxes: Vec<bool>,
     text_inline_boxes: Vec<TextInlineBox>,
+    // Only the immediately completed empty inline child may prove a subtree.
+    last_empty_inline: Option<usize>,
     used_margins:HashMap<usize,[i32;4]>,
     placed_boxes: Vec<usize>,
     flex_work: usize,
@@ -1254,6 +1256,7 @@ fn format_viewport(
         boxes: (0..doc.nodes.len()).map(|_| None).collect(),
         inline_boxes: vec![false; doc.nodes.len()],
         text_inline_boxes: Vec::new(),
+        last_empty_inline: None,
         used_margins:HashMap::new(),
         placed_boxes: Vec::new(),
         flex_work: MAX_FLEX_WORK,
@@ -4988,7 +4991,7 @@ impl<'a> Engine<'a> {
         let border = self.border(style, available);
         let before = self.layout.items.len();
         let start = self.atoms.len();
-        let mut empty_leaf = true;
+        let mut empty_subtree = true;
         if padding[3] != 0 || border[3] != 0 { self.hanging_edge_barrier(); }
         self.flow.x = self
             .flow
@@ -4997,14 +5000,16 @@ impl<'a> Engine<'a> {
             .clamp(-MAX_HEIGHT, MAX_HEIGHT);
         for &child in self.layout_children(index) {
             if self.finished() { break; }
-            // Classify only children admitted by the existing guarded walk;
-            // never scan a refused suffix just to establish an empty strut.
-            empty_leaf &= self.doc.nodes.get(child).is_some_and(|child| match &child.kind {
+            // Accept only this completed child, never a stale result from an
+            // earlier walk or an unvisited/refused suffix. No extra tree scan.
+            self.last_empty_inline = None;
+            self.walk(child, link, depth + 1);
+            empty_subtree &= self.doc.nodes.get(child).is_some_and(|node| match &node.kind {
                 NodeKind::Comment(_) | NodeKind::ProcessingInstruction { .. } => true,
                 NodeKind::Text(text) | NodeKind::Cdata(text) => text.is_empty(),
+                NodeKind::Element { .. } => self.last_empty_inline == Some(child),
                 _ => false,
             });
-            self.walk(child, link, depth + 1);
             if self.finished() {
                 break;
             }
@@ -5012,7 +5017,7 @@ impl<'a> Engine<'a> {
         // A fully visited empty inline contributes its first-font strut.
         // Without inline-axis edges, no atom is added and an otherwise
         // empty line remains phantom.
-        if empty_leaf && !self.finished() {
+        if empty_subtree && !self.finished() {
             let (ascent, descent) = self.line_metrics(style);
             self.flow.ascent = self.flow.ascent.max(ascent);
             self.flow.descent = self.flow.descent.max(descent);
@@ -5077,6 +5082,7 @@ impl<'a> Engine<'a> {
             });
         }
         self.flow.white_space = parent_white_space;
+        self.last_empty_inline = (empty_subtree && !self.finished()).then_some(index);
     }
 
     fn text(&mut self, text: &str, style: &Style, link: Option<usize>) {
