@@ -72,6 +72,142 @@ fn shot(app: &App, name: &str) {
     }
 }
 
+fn reload_pixels(app: &App) -> Vec<u32> {
+    let (x, y, width, height) = app.chrome_rect(ChromeAction::Reload).unwrap();
+    let canvas = app.draw();
+    (y..y + height).flat_map(|row| {
+        let start = row as usize * canvas.width + x as usize;
+        canvas.pixels[start..start + width as usize].iter().copied()
+    }).collect()
+}
+
+fn hold_native_page(app: &mut App) -> std::sync::mpsc::Sender<()> {
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let origin = app.native_page_origin().unwrap();
+    let (entered, running) = mpsc::channel();
+    let (release, wait) = mpsc::channel();
+    app.try_native_page_command(page_worker::Command::ObserveDocument(origin, Box::new(move |_| {
+        entered.send(()).unwrap();
+        wait.recv_timeout(Duration::from_secs(10)).unwrap();
+    }))).map_err(|(reason, _)| reason).unwrap();
+    running.recv_timeout(Duration::from_secs(10)).unwrap();
+    release
+}
+
+#[test]
+fn navigation_loading_ignores_completed_page_clicks_timers_and_reflow() {
+    use std::time::{Duration, Instant};
+    for scripting in [false, true] {
+        let fixture = Fixture::new();
+        let path = fixture.file("idle.html", concat!(
+            "<!doctype html><title>Ready</title><p>Plain text</p>",
+            "<button id=timer type=button>Start timer</button>",
+            "<script>document.getElementById('timer').onclick=function(){",
+            "setTimeout(function(){document.title='Timer complete';},0);};</script>"
+        ));
+        let mut initial = App::new();
+        initial.scripts_enabled = scripting;
+        let mut session = session::Session::adopt(Box::new(initial), session::Limits::default())
+            .map_err(|(_, error)| error).unwrap();
+        let window = session.window_ids().next().unwrap();
+        session.with_active(window, |app| {
+            app.resize(640, 400);
+            app.open(&path);
+            app.test_wait_for_native_page();
+            assert!(!app.is_navigation_loading());
+            let refresh = reload_pixels(app);
+            let run = app.native_page_frame().unwrap().viewport.runs.iter()
+                .find(|run| run.text.contains("Plain")).unwrap();
+            let point = (run.x + 2, app.content_top() + run.y + 2);
+            let release = hold_native_page(app);
+            app.pointer_down(point.0, point.1, false);
+            app.pointer_up(point.0, point.1);
+            assert!(app.is_loading(), "the document owner is deliberately occupied");
+            assert!(!app.is_navigation_loading(), "ordinary input must keep Refresh");
+            assert_eq!(reload_pixels(app), refresh);
+            release.send(()).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                app.poll_load();
+                app.poll_page_timer();
+                assert!(!app.is_navigation_loading(), "plain-text input is not a navigation");
+                if !app.is_loading() { break; }
+                assert!(Instant::now() < deadline,
+                    "Plain-text input did not settle: scripting={scripting}, title={:?}, status={:?}",
+                    app.document.title, app.status);
+                std::thread::yield_now();
+            }
+            app.pointer_down(580, app.content_top() + 180, false);
+            app.pointer_up(580, app.content_top() + 180);
+            assert!(!app.is_navigation_loading(), "whitespace input must keep Refresh");
+            app.test_wait_for_native_page();
+            if scripting {
+                // General background input currently has no author click
+                // dispatch. Use the real control path to start an author timer.
+                let frame = app.native_page_frame().unwrap();
+                let button = frame.viewport.controls.first().unwrap();
+                let point = (button.x + button.width / 2,
+                    app.content_top() + button.y + button.height / 2 - frame.scroll);
+                app.pointer_down(point.0, point.1, false);
+                app.pointer_up(point.0, point.1);
+                let deadline = Instant::now() + Duration::from_secs(10);
+                loop {
+                    assert!(!app.is_navigation_loading(), "button and timer work must keep Refresh");
+                    app.poll_load();
+                    app.poll_page_timer();
+                    if !app.is_loading() && app.document.title == "Timer complete" { break; }
+                    assert!(Instant::now() < deadline,
+                        "Button timer did not finish: title={:?}, loading={}, ready={:?}, status={:?}",
+                        app.document.title, app.is_loading(),
+                        app.native_page_frame().and_then(|frame| frame.ready), app.status);
+                    std::thread::yield_now();
+                }
+                assert!(!app.is_navigation_loading());
+            }
+            app.resize(700, 440);
+            assert!(app.native_page_frame().is_none(), "the old frame no longer fits the viewport");
+            assert!(!app.is_navigation_loading(), "reflow preserves document readiness");
+            app.test_wait_for_native_page();
+            assert!(!app.failed);
+        }).unwrap();
+    }
+}
+
+#[test]
+fn navigation_loading_refreshes_busy_completed_page_and_stops_real_replacement() {
+    let fixture = Fixture::new();
+    let path = fixture.file("reload.html", "<!doctype html><title>Original</title><p>Original</p>");
+    let next = fixture.file("next.html", "<!doctype html><title>Replacement</title><p>Next</p>");
+    let mut session = session::Session::adopt(Box::new(App::new()), session::Limits::default())
+        .map_err(|(_, error)| error).unwrap();
+    let window = session.window_ids().next().unwrap();
+    session.with_active(window, |app| {
+        app.open(&path);
+        app.test_wait_for_native_page();
+        let release = hold_native_page(app);
+        fixture.file("reload.html", "<!doctype html><title>Reloaded</title><p>Reloaded</p>");
+        assert!(app.is_loading() && !app.is_navigation_loading());
+        click(app, ChromeAction::Reload);
+        assert!(app.is_navigation_loading(), "Refresh starts a real navigation while the old worker is occupied");
+        release.send(()).unwrap();
+        app.test_wait_for_native_page();
+        assert_eq!(app.document.title, "Reloaded", "Refresh must reload instead of canceling background work");
+        assert!(!app.is_navigation_loading());
+
+        let release = hold_native_page(app);
+        app.open(&next);
+        assert!(app.is_navigation_loading(), "the old completed frame cannot hide replacement navigation");
+        click(app, ChromeAction::Reload);
+        assert!(!app.is_navigation_loading(), "Stop cancels the actual pending replacement");
+        release.send(()).unwrap();
+        app.test_wait_for_native_page();
+        assert_eq!(app.document.title, "Reloaded");
+        assert!(app.pending.is_none());
+        assert!(!app.native_navigation_pending());
+    }).unwrap();
+}
+
 #[test]
 fn toolbar_icons_navigate_and_refresh_the_displayed_local_document() {
     let fixture = Fixture::new();

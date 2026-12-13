@@ -389,6 +389,7 @@ impl App {
     pub fn new() -> Self {
         let location = Location::home();
         let mut document = html::parse(START);
+        home_search::populate_build_version(&mut document);
         document.media_environment=Some(crate::css::MediaEnvironment::desktop_viewport(1080,760-BAR_HEIGHT-bookmarks_bar::HEIGHT-FOOT_HEIGHT,1.0));
         let page = layout::build_viewport(
             &document,
@@ -744,6 +745,18 @@ impl App {
                 .scripting
                 .as_ref()
                 .is_some_and(|page| page.has_host_tasks())
+    }
+    /// Browser chrome follows document navigation, not every page-worker turn.
+    /// Keep `is_loading` as the broader work predicate used by pumping and Stop.
+    pub(super) fn is_navigation_loading(&self) -> bool {
+        if self.pending.is_some() || self.beforeunload.is_some() || self.native_navigation_pending() {
+            return true;
+        }
+        if self.native_page_active() {
+            return self.native_page_navigation_loading();
+        }
+        self.is_loading() && self.scripting.as_ref().is_none_or(|page|
+            page.presentation_status().0 != Some("complete"))
     }
     fn cancel_pending(&mut self) {
         self.cancel_beforeunload();
@@ -1820,6 +1833,9 @@ impl App {
         // The viewport may have changed since loading began. Startup scripts
         // can synchronously request styles before the first reflow.
         let mut document = loaded.document;
+        if home_search::source_authorized(&loaded.raw, &location, &self.home_location) {
+            home_search::populate_build_version(&mut document);
+        }
         document.media_environment = Some(self.css_media_environment());
         document.scripting_enabled = self.scripts_enabled && self.scripting_blocked.is_none();
         let native_owner = self.native_page.enabled();

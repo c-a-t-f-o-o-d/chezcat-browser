@@ -73,7 +73,7 @@ impl App {
                 self.apply_history_traversal(selection);
             },
             PageCommand::Reload => self.reload(),
-            PageCommand::Stop if context.loading && self.is_loading() => {
+            PageCommand::Stop if context.loading && self.is_navigation_loading() => {
                 self.invalidate_platform_requests();
                 self.stop_loading();
             },

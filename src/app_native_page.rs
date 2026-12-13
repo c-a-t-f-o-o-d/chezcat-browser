@@ -46,6 +46,8 @@ pub(super) struct NativePage {
     requests: bool,
     present: bool,
     stopped: bool,
+    // Input can resume this worker without resuming an abandoned document load.
+    load_cancelled: bool,
     pub(super) background: super::backgrounds::NativeBackground,
     scripts: Option<crate::scripting::ScriptBatchIter>,
     collection: Option<Ticket>,
@@ -133,6 +135,22 @@ impl App {
             || self.native_navigation_pending() || self.native_page.loader_tail.is_some()
     }
 
+    pub(super) fn native_page_navigation_loading(&self) -> bool {
+        if self.native_page.stopped || self.native_page.load_cancelled { return false; }
+        let Some(owner) = self.native_page_origin() else { return false; };
+        // Readiness belongs to the document, even while its next viewport is
+        // being painted. Geometry-sensitive frame lookup would flash Stop on
+        // resize, input, scrolling, and other ordinary presentation work.
+        if let Some((ticket, frame)) = &self.native_page.frame {
+            if ticket.origin == owner && frame.document_epoch == self.script_epoch {
+                return frame.ready.is_some_and(|ready| ready != "complete");
+            }
+        }
+        // The incoming document has not produced its first readiness snapshot.
+        // Explicit loader/navigation work is checked separately by App.
+        !self.failed
+    }
+
     pub(super) fn native_timer_deadline(&self) -> Option<Instant> {
         if self.native_page.stopped || self.native_page.timer.is_some() || self.script_jobs_paused()
             || self.native_navigation_pending() {
@@ -185,6 +203,7 @@ impl App {
         self.discard_deferred_native_scroll();
         self.invalidate_native_input_view();
         self.native_page.stopped = true;
+        self.native_page.load_cancelled = true;
         self.native_page.paused_requests = None;
         self.native_page.script_history = None;
         self.native_page.resuming = false;
@@ -349,6 +368,7 @@ impl App {
             let mailbox = self.native_page.view_request.as_ref().ok_or("Missing page viewport mailbox.")?;
             *mailbox.lock().map_err(|_| "Page viewport mailbox is unavailable.")? = Some(view);
             self.native_page.frame = None;
+            self.native_page.load_cancelled = self.native_page.stopped;
             self.native_page.revision = revision;
             self.native_page.next_timer = None;
             self.native_page.startup_task = None;
@@ -376,6 +396,7 @@ impl App {
         self.native_page.frame = None;
         self.native_page.revision = revision;
         self.native_page.stopped = false;
+        self.native_page.load_cancelled = false;
         self.native_page.next_timer = None;
         self.native_page.startup_task = None;
         self.native_page.finish = !images_pending;

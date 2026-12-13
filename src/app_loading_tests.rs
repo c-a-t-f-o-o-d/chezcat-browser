@@ -517,6 +517,104 @@ fn displayed(app: &App) -> bool {
 }
 
 #[test]
+fn navigation_loading_stays_visible_through_initial_resources_and_load_completion() {
+    let peer = Peer::new();
+    let mut session = crate::app::session::Session::adopt(
+        Box::new(App::new()), crate::app::session::Limits::default(),
+    ).map_err(|(_, error)| error).unwrap();
+    let window = session.window_ids().next().unwrap();
+    session.with_active(window, |app| {
+        app.open_address(&peer.url("/page"));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while app.native_page_frame().is_none_or(|frame| frame.ready != Some("interactive"))
+            || !peer.requests.lock().unwrap().iter().any(|(_, path)| path == "/held.ppm")
+        {
+            assert!(app.is_navigation_loading(), "initial navigation cannot flash Refresh");
+            app.poll_load();
+            app.poll_page_timer();
+            assert!(Instant::now() < deadline, "{}", app.status);
+            std::thread::yield_now();
+        }
+        assert!(displayed(app));
+        assert!(app.is_navigation_loading());
+        // Resource waiting can outlive the last input/startup turn. Readiness
+        // keeps the navigation indicator continuous across those idle gaps.
+        while app.native_page_busy() {
+            assert!(app.is_navigation_loading());
+            app.poll_load();
+            app.poll_page_timer();
+            assert!(Instant::now() < deadline, "{}", app.status);
+            std::thread::yield_now();
+        }
+        assert!(app.is_navigation_loading());
+        peer.release();
+        while app.native_page_frame().is_none_or(|frame| frame.ready != Some("complete")) {
+            assert!(app.is_navigation_loading(), "load delivery cannot flash Refresh");
+            app.poll_load();
+            app.poll_page_timer();
+            assert!(Instant::now() < deadline, "{}", app.status);
+            std::thread::yield_now();
+        }
+        app.test_wait_for_native_page();
+        assert!(!app.is_navigation_loading());
+        assert_eq!(app.document.title, "Loaded 1");
+        assert!(!app.failed);
+    }).unwrap();
+}
+
+#[test]
+fn navigation_loading_stays_cancelled_when_input_resumes_a_stopped_document() {
+    for complete in [false, true] {
+        let peer = Peer::new();
+        let mut session = crate::app::session::Session::adopt(
+            Box::new(App::new()), crate::app::session::Limits::default(),
+        ).map_err(|(_, error)| error).unwrap();
+        let window = session.window_ids().next().unwrap();
+        session.with_active(window, |app| {
+            app.open_address(&peer.url("/page"));
+            until(app, |app| app.native_page_frame().is_some_and(|frame|
+                frame.ready == Some("interactive"))
+                && peer.requests.lock().unwrap().iter().any(|(_, path)| path == "/held.ppm"));
+            if complete {
+                peer.release();
+                app.test_wait_for_native_page();
+            }
+            let ready = if complete { "complete" } else { "interactive" };
+            assert_eq!(app.native_page_frame().unwrap().ready, Some(ready));
+            let stopped_owner = app.native_page_origin().unwrap();
+            app.stop_loading();
+            app.test_wait_for_native_page();
+            assert!(!app.is_navigation_loading());
+            let run = app.native_page_frame().unwrap().viewport.runs.iter()
+                .find(|run| run.text.contains("Styled")).unwrap();
+            let point = (run.x + 2, app.content_top() + run.y + 2);
+            app.pointer_down(point.0, point.1, false);
+            assert!(!app.is_navigation_loading(), "input resume must keep Refresh before the fresh frame");
+            app.pointer_up(point.0, point.1);
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while app.is_loading() {
+                assert!(!app.is_navigation_loading(), "resuming input must not restart the cancelled load indicator");
+                app.poll_load();
+                app.poll_page_timer();
+                assert!(Instant::now() < deadline, "{}", app.status);
+                std::thread::yield_now();
+            }
+            assert_ne!(app.native_page_origin().unwrap(), stopped_owner, "real input obtains a new worker generation");
+            assert!(!app.native_page_stopped());
+            assert_eq!(app.native_page_frame().unwrap().ready, Some(ready), "input must not fake load completion");
+            assert!(!app.is_navigation_loading());
+            peer.release();
+            app.open_address(&peer.url("/fresh"));
+            assert!(app.is_navigation_loading(), "a new navigation remains visible after Stop and input resume");
+            app.test_wait_for_native_page();
+            assert_eq!(app.document.title, "Fresh document");
+            assert!(!app.is_navigation_loading());
+            assert!(!app.failed);
+        }).unwrap();
+    }
+}
+
+#[test]
 fn deferred_classic_scripts_run_in_order_between_interactive_readiness_and_dom_content_loaded() {
     check_deferred_classic_order(&mut App::new());
 
