@@ -788,3 +788,36 @@ fn inline_block_empty_margin_baseline_native_font_link_and_dimensions(){
  let mut fonts=Book::empty();fonts.add("Geometry".into(),400,false,std::sync::Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();
  for zoom in [1.0,2.0] {let(d,p)=scroll_baseline_page("","#atomic{margin-bottom:7px;padding:4px;border:2px solid blue}",zoom,&fonts);empty_margin_baseline_edge(&d,&p,7*zoom as i32);let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("atomic")).unwrap();let r=p.border_rects[n].unwrap();assert_eq!((r.width,r.height),(92*zoom as i32,62*zoom as i32));assert_eq!(p.link_at(r.x+1,r.y+1),Some("baseline-target"));let run=p.runs.iter().find(|r|r.text=="o").unwrap();let font=FontSpec::new(&fonts,&["Geometry".into()],400,false,16.0*zoom).unwrap();assert_eq!(run.width(),font.shape("o").width());}
 }
+
+#[test]
+fn inline_flex_empty_margin_baseline_visible_clip_signed_margins(){
+ for zoom in [1.0,2.0] {for overflow in ["visible","clip"] {for margin in [-5,7] {let(d,p)=scroll_baseline_page("",&format!("#atomic{{display:inline-flex;overflow:{overflow};margin-bottom:{margin}px}}"),zoom,&Book::empty());empty_margin_baseline_edge(&d,&p,margin*zoom as i32);}}}
+}
+#[test]
+fn inline_flex_empty_margin_baseline_decorated_orientations(){
+ for zoom in [1.0,2.0] {for direction in ["row","row-reverse","column","column-reverse"] {let(d,p)=scroll_baseline_page("",&format!("#atomic{{display:inline-flex;flex-direction:{direction};margin:3px 0 7px;padding:4px;border:2px solid red}}"),zoom,&Book::empty());empty_margin_baseline_edge(&d,&p,7*zoom as i32);}}
+}
+#[test]
+fn inline_flex_empty_margin_baseline_comments_and_suppressed_items(){
+ for zoom in [1.0,2.0] {for content in ["<!--empty-->"," \t<!--empty-->","<em style='display:none'>q</em>"] {let(d,p)=scroll_baseline_page(content,"#atomic{display:inline-flex;margin-bottom:7px}",zoom,&Book::empty());assert_eq!(p.runs.len(),1);empty_margin_baseline_edge(&d,&p,7*zoom as i32);}}
+}
+#[test]
+fn inline_flex_empty_margin_baseline_zero_height_extreme_signed_margins(){
+ for zoom in [1.0,2.0] {for height in [0,50] {for margin in [-100,-5,0,7,100] {let(d,p)=scroll_baseline_page("",&format!("#atomic{{display:inline-flex;height:{height}px;margin-bottom:{margin}px}}"),zoom,&Book::empty());empty_margin_baseline_edge(&d,&p,margin*zoom as i32);}}}
+}
+#[test]
+fn inline_flex_empty_margin_baseline_scroll_clamp_and_computed_axes(){
+ for zoom in [1.0,2.0] {for overflow in ["overflow:hidden","overflow:auto","overflow:scroll","overflow-x:hidden;overflow-y:visible","overflow-x:auto;overflow-y:clip"] {for height in [0,50] {for margin in [-100,-5,7,100] {let(d,p)=scroll_baseline_page("",&format!("#atomic{{display:inline-flex;{overflow};height:{height}px;margin-bottom:{margin}px;padding:4px;border:2px solid blue}}"),zoom,&Book::empty());scroll_baseline_edge(&d,&p,margin*zoom as i32);}}}}
+}
+#[test]
+fn inline_flex_empty_margin_baseline_occupied_flex_and_inline_block_controls(){
+ for zoom in [1.0,2.0] {
+  for overflow in ["visible","clip","hidden"] {for direction in ["row","column"] {for margin in [-5,7] {let(_,p)=scroll_baseline_page("q",&format!("#atomic{{display:inline-flex;flex-direction:{direction};overflow:{overflow};margin-bottom:{margin}px}}"),zoom,&Book::empty());let q=p.runs.iter().find(|r|r.text=="q").unwrap();let o=p.runs.iter().find(|r|r.text=="o").unwrap();assert_eq!(q.y+q.ascent(),o.y+o.ascent());}}}
+  let(d,p)=scroll_baseline_page("","#atomic{margin-bottom:7px}",zoom,&Book::empty());empty_margin_baseline_edge(&d,&p,7*zoom as i32);
+ }
+}
+#[test]
+fn inline_flex_empty_margin_baseline_native_font_link_dimensions(){
+ let mut fonts=Book::empty();fonts.add("Geometry".into(),400,false,std::sync::Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();
+ for zoom in [1.0,2.0] {let(d,p)=scroll_baseline_page("","#atomic{display:inline-flex;margin-bottom:7px;padding:4px;border:2px solid blue}",zoom,&fonts);empty_margin_baseline_edge(&d,&p,7*zoom as i32);let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("atomic")).unwrap();let r=p.border_rects[n].unwrap();assert_eq!((r.width,r.height),(92*zoom as i32,62*zoom as i32));assert_eq!(p.link_at(r.x+1,r.y+1),Some("baseline-target"));let run=p.runs.iter().find(|r|r.text=="o").unwrap();let font=FontSpec::new(&fonts,&["Geometry".into()],400,false,16.0*zoom).unwrap();assert_eq!(run.width(),font.shape("o").width());}
+}
