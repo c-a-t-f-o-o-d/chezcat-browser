@@ -759,6 +759,8 @@ struct Flow {
     y: i32,
     line_height: i32,
     minimum_line_height: i32,
+    minimum_ascent: i32,
+    minimum_descent: i32,
     ascent: i32,
     descent: i32,
     atoms: Vec<usize>,
@@ -770,7 +772,9 @@ struct Flow {
 }
 
 impl Flow {
-    fn new(left: i32, right: i32, y: i32, align: Align, white_space: WhiteSpace, minimum_line_height: i32) -> Self {
+    fn new(left: i32, right: i32, y: i32, align: Align, white_space: WhiteSpace, minimum_metrics: (i32, i32)) -> Self {
+        let (minimum_ascent, minimum_descent) = minimum_metrics;
+        let minimum_line_height = minimum_ascent.saturating_add(minimum_descent);
         Self {
             left,
             right: right.max(left + 1),
@@ -778,8 +782,10 @@ impl Flow {
             y,
             line_height: minimum_line_height,
             minimum_line_height,
-            ascent: 0,
-            descent: 0,
+            minimum_ascent,
+            minimum_descent,
+            ascent: minimum_ascent,
+            descent: minimum_descent,
             atoms: Vec::new(),
             space_pending: false,
             pending_space_width: 0,
@@ -1229,7 +1235,7 @@ fn format_viewport(
         image_sizes,
         zoom,
         layout: page,
-        flow: Flow::new(0, width, 0, Align::Left, WhiteSpace::Normal, 0),
+        flow: Flow::new(0, width, 0, Align::Left, WhiteSpace::Normal, (0, 0)),
         atoms: Vec::new(),
         decorations: Vec::new(),
         lists: Vec::new(),
@@ -1839,7 +1845,7 @@ impl<'a> Engine<'a> {
             used.padding = padding.map(|value| Length::Px(value as f32 / self.zoom));
             used.border_width = border.map(|value| Length::Px(value as f32 / self.zoom));
             used.border_box = false;
-            let minimum_line_height = self.line_height(&used);
+            let minimum_line_height = self.line_metrics(&used);
             let flow = std::mem::replace(
                 &mut self.flow,
                 Flow::new(
@@ -2374,7 +2380,12 @@ impl<'a> Engine<'a> {
     }
 
     fn line_height(&self, style: &Style) -> i32 {
-        let font_height = self.font_spec(style)
+        let font = self.font_spec(style);
+        self.line_height_with_font(style, font.as_ref())
+    }
+
+    fn line_height_with_font(&self, style: &Style, font: Option<&FontSpec>) -> i32 {
+        let font_height = font
             .map_or((GLYPH_HEIGHT + 3) * self.scale(style), |font| font.line_height());
         let height = match style.line_height {
             LineHeight::Normal => return font_height.clamp(1, 20_000),
@@ -2384,6 +2395,19 @@ impl<'a> Engine<'a> {
                 .unwrap_or(style.font_size * 1.5),
         };
         ((height * self.zoom).round() as i32).clamp(1, 20_000).max(font_height)
+    }
+
+    fn line_metrics(&self, style: &Style) -> (i32, i32) {
+        let font = self.font_spec(style);
+        let (ascent, descent) = font.as_ref().map_or_else(
+            || (GLYPH_HEIGHT * self.scale(style), 2 * self.scale(style)),
+            FontSpec::metrics,
+        );
+        let leading = self.line_height_with_font(style, font.as_ref())
+            .saturating_sub(ascent.saturating_add(descent)).max(0);
+        // Keep the existing integer used height: an odd extra pixel belongs
+        // below the baseline. Negative leading remains independently partial.
+        (ascent.saturating_add(leading / 2), descent.saturating_add(leading - leading / 2))
     }
 
     fn finished(&self) -> bool {
@@ -2716,7 +2740,7 @@ impl<'a> Engine<'a> {
             }
             _ => String::new(),
         };
-        let minimum_line_height = self.line_height(style);
+        let minimum_line_height = self.line_metrics(style);
         let previous = std::mem::replace(
             &mut self.flow,
             Flow::new(
@@ -2998,7 +3022,7 @@ impl<'a> Engine<'a> {
                     .max_height
                     .and_then(|n| self.dimension(n, None, &original, vertical))
                     .map(|n| Length::Px(n as f32 / self.zoom));
-                let minimum_line_height = self.line_height(&used);
+                let minimum_line_height = self.line_metrics(&used);
                 let prior = std::mem::replace(
                     &mut self.flow,
                     Flow::new(
@@ -4293,7 +4317,7 @@ impl<'a> Engine<'a> {
                 break;
             }
             let start = self.mark();
-            let minimum_line_height = self.line_height(&item.style);
+            let minimum_line_height = self.line_metrics(&item.style);
             let prior = std::mem::replace(
                 &mut self.flow,
                 Flow::new(
@@ -4794,7 +4818,7 @@ impl<'a> Engine<'a> {
         }
         let x = self.flow.x + margin[3];
         let y = self.flow.y + margin[0];
-        let minimum_line_height = self.line_height(style);
+        let minimum_line_height = self.line_metrics(style);
         let previous = std::mem::replace(
             &mut self.flow,
             Flow::new(0, outer_width.max(1), 0, style.align, style.white_space, minimum_line_height),
@@ -5286,9 +5310,11 @@ impl<'a> Engine<'a> {
             .x
             .saturating_add(width)
             .clamp(-MAX_HEIGHT, MAX_HEIGHT);
-        self.flow.ascent = self.flow.ascent.max(ascent);
-        self.flow.descent = self.flow.descent.max(text_height - ascent);
-        self.flow.line_height = self.flow.line_height.max(self.line_height(style));
+        let line_height = self.line_height(style);
+        let leading = line_height.saturating_sub(text_height).max(0);
+        self.flow.ascent = self.flow.ascent.max(ascent.saturating_add(leading / 2));
+        self.flow.descent = self.flow.descent.max((text_height - ascent).saturating_add(leading - leading / 2));
+        self.flow.line_height = self.flow.line_height.max(line_height);
     }
 
     fn control(&mut self, node: usize, style: &Style, kind: Kind) {
@@ -5884,8 +5910,8 @@ impl<'a> Engine<'a> {
         // Every occupied line retains the containing block minimum. Empty
         // phantom lines still take the no-atoms path above and add no height.
         self.flow.line_height = self.flow.minimum_line_height;
-        self.flow.ascent = 0;
-        self.flow.descent = 0;
+        self.flow.ascent = self.flow.minimum_ascent;
+        self.flow.descent = self.flow.minimum_descent;
         self.flow.space_pending = false;
         self.flow.preserved_break_after = false;
     }
@@ -7545,6 +7571,9 @@ mod line_height_normal_tests;
 #[cfg(test)]
 #[path = "layout_line_height_floor_tests.rs"]
 mod line_height_floor_tests;
+#[cfg(test)]
+#[path = "layout_positive_leading_tests.rs"]
+mod positive_leading_tests;
 
 #[cfg(test)]
 #[path = "layout_preserve_breaks_nowrap_tests.rs"]

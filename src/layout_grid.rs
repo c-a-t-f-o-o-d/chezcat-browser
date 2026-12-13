@@ -533,7 +533,7 @@ impl Engine<'_> {
                     Err(()) => { group.complete = false; width }
                 }
             };
-            let minimum_line_height = self.line_height(style);
+            let minimum_line_height = self.line_metrics(style);
             let prior = std::mem::replace(&mut self.flow,
                 Flow::new(item_left, item_left.saturating_add(item_width.max(1)), item_top, style.align, style.white_space, minimum_line_height));
             self.separate("\n");
