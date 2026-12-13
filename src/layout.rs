@@ -3692,9 +3692,14 @@ impl<'a> Engine<'a> {
                                 if margin[1] != 0 || margin[3] != 0 {
                                     fragment.ascii_head = 0;
                                     fragment.ascii_head_tab = None;
-                                    fragment.preferred_tab = None;
-                                    fragment.first_preferred_tab = None;
-                                    fragment.first_tab_free = false;
+                                    // A nonnegative trailing margin does not move
+                                    // this fragment's first tab origin. Keep its
+                                    // preferred phase; word boundaries stay split.
+                                    if margin[3] != 0 || margin[1] < 0 {
+                                        fragment.preferred_tab = None;
+                                        fragment.first_preferred_tab = None;
+                                        fragment.first_tab_free = false;
+                                    }
                                     fragment.ascii_tail = 0;
                                 }
                                 let prior_tabs = tabs;
