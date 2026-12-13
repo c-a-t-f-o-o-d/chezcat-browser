@@ -479,9 +479,9 @@ fn isolated_first_tab_preferred_nested_free_first_line_and_explicit_break(){
  }}
 }
 #[test]
-fn isolated_first_tab_preferred_first_line_formfeed_remains_partial(){
+fn isolated_first_tab_preferred_bitmap_first_line_formfeed(){
  for mode in ["pre","pre-wrap","break-spaces","break-spaces nowrap"] {
- let(d,p)=page("ab<span>cd&#12;\t e\nf</span>","display:flex;width:400px","tab-size:40px",mode);assert_eq!(width(&d,&p),128,"{mode}");
+ let(d,p)=page("ab<span>cd&#12;\t e\nf</span>","display:flex;width:400px","tab-size:40px",mode);assert_eq!(width(&d,&p),104,"{mode}");assert_eq!(p.runs.iter().map(|r|r.x+r.width()).max().unwrap(),104);
  }
 }
 #[test]
@@ -544,9 +544,9 @@ fn bitmap_unicode_tab_preferred_nested_compatible_and_forced_lines(){
  }}
 }
 #[test]
-fn bitmap_unicode_tab_preferred_formfeed_first_line_stays_partial(){
+fn bitmap_unicode_tab_preferred_formfeed_first_line(){
  for mode in ["pre","pre-wrap","break-spaces","break-spaces nowrap"] {
- let(d,p)=page("ab<span>cd&#12;\t e\nf</span>","display:flex;width:400px","tab-size:40px",mode);assert_eq!(width(&d,&p),128,"{mode}");
+ let(d,p)=page("ab<span>cd&#12;\t e\nf</span>","display:flex;width:400px","tab-size:40px",mode);assert_eq!(width(&d,&p),104,"{mode}");assert_eq!(p.runs.iter().map(|r|r.x+r.width()).max().unwrap(),104);
  }
 }
 #[test]
@@ -561,5 +561,38 @@ fn bitmap_unicode_tab_preferred_endpoint_baseline_and_link(){
  for mode in ["pre","pre-wrap","break-spaces","break-spaces nowrap"] {
  let build=|wide:bool|{let rules=if wide {"#box{width:1000px}"}else{"#row{display:flex;width:1000px}"};let d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font-size:16px;white-space:{mode}}}{rules}</style><body><div id=row><div id=box>ab<a href='bitmap-unicode-tab-destination' style='tab-size:40px'>cdé\t e<span style='tab-size:20px'>\tf</span></a></div></div></body>"));let p=build_viewport(&d,1200,480,1.0,&HashMap::new(),&HashMap::new());(d,p)};
  let(_,wide)=build(true);let expected=wide.runs.iter().map(|r|r.x+r.width()).max().unwrap();let(d,p)=build(false);assert_eq!(width(&d,&p),expected,"{mode}");assert_eq!(p.runs.iter().map(|r|r.x+r.width()).max().unwrap(),expected);let a=p.runs.iter().find(|r|r.link.is_none()).unwrap();let b=p.runs.iter().find(|r|r.link.is_some()&&r.text!="\t").unwrap();assert_eq!(a.y+a.ascent(),b.y+b.ascent());assert_eq!(b.x,a.x+a.width());assert_eq!(p.link_at(b.x+1,b.y+1),Some("bitmap-unicode-tab-destination"));
+ }
+}
+
+#[test]
+fn bitmap_formfeed_tab_preferred_thresholds_before_and_after_stop(){
+ for mode in ["pre","pre-wrap","break-spaces","break-spaces nowrap"] {for(tab,expected) in [("40px",104),("24px",96),("26px",102),("0",84),("2",96)] {for text in ["ab<span>cd&#12;\t e</span>","ab<span>cdé\t&#12;e</span>"] {
+ let(d,p)=page(text,"display:flex;width:400px",&format!("tab-size:{tab}"),mode);assert_eq!(width(&d,&p),expected,"{mode}/{tab}/{text}");assert_eq!(p.runs.iter().map(|r|r.x+r.width()).max().unwrap(),expected);
+ }}}
+}
+#[test]
+fn bitmap_formfeed_tab_preferred_nested_compatible_and_forced_lines(){
+ for mode in ["pre","pre-wrap","break-spaces","break-spaces nowrap"] {for(text,expected) in [("ab<span><em>cd&#12;\t e</em><i style='tab-size:20px'>\tf</i></span>",132),("ab<span><em>cd&#12;\t e\nf</em></span>",104),("ab<span>cd&#12;\t e<br>f</span>",104)] {
+ let(d,p)=page(text,"display:flex;width:400px","tab-size:40px",mode);assert_eq!(width(&d,&p),expected,"{mode}/{text}");assert_eq!(p.runs.iter().map(|r|r.x+r.width()).max().unwrap(),expected);
+ }}
+}
+#[test]
+fn bitmap_formfeed_tab_preferred_known_free_first_line_before_later_tab(){
+ for mode in ["pre","pre-wrap","break-spaces","break-spaces nowrap"] {
+ let(d,p)=page("ab<span>c\t d<i>e&#12;f\ng\t h</i></span>","display:flex;width:400px","tab-size:40px",mode);assert_eq!(width(&d,&p),140,"{mode}");assert_eq!(p.runs.iter().map(|r|r.x+r.width()).max().unwrap(),140);
+ }
+}
+#[test]
+fn bitmap_formfeed_tab_preferred_constraints_and_nowrap_minima(){
+ for mode in ["pre","pre-wrap","break-spaces","break-spaces nowrap"] {for(rule,expected) in [("",104),("max-width:90px",90),("width:140px",140)] {
+ let(d,p)=page("ab<span>cd&#12;\t e</span>","display:flex;width:400px",&format!("tab-size:40px;{rule}"),mode);assert_eq!(width(&d,&p),expected,"{mode}/{rule}");
+ }}
+ for mode in ["pre","break-spaces nowrap"] {let(d,p)=page("ab<span>cd&#12;\t e</span>","display:flex;width:16px","tab-size:40px",mode);assert_eq!(width(&d,&p),104,"{mode}");}
+}
+#[test]
+fn bitmap_formfeed_tab_preferred_native_endpoint_baseline_and_link(){
+ for mode in ["pre","pre-wrap","break-spaces","break-spaces nowrap"] {
+ let build=|wide:bool|{let rules=if wide {"#box{width:1000px}"}else{"#row{display:flex;width:1000px}"};let d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font-size:16px;white-space:{mode}}}{rules}</style><body><div id=row><div id=box>ab<a href='bitmap-formfeed-tab-destination' style='tab-size:40px'>cd&#12;\t e<span style='tab-size:20px'>\tf</span></a></div></div></body>"));let p=build_viewport(&d,1200,480,1.0,&HashMap::new(),&HashMap::new());(d,p)};
+ let(_,wide)=build(true);let expected=wide.runs.iter().map(|r|r.x+r.width()).max().unwrap();let(d,p)=build(false);assert_eq!(width(&d,&p),expected,"{mode}");assert_eq!(p.runs.iter().map(|r|r.x+r.width()).max().unwrap(),expected);let a=p.runs.iter().find(|r|r.link.is_none()).unwrap();let b=p.runs.iter().find(|r|r.link.is_some()&&r.text!="\t").unwrap();assert_eq!(a.y+a.ascent(),b.y+b.ascent());assert_eq!(b.x,a.x+a.width());assert_eq!(p.link_at(b.x+1,b.y+1),Some("bitmap-formfeed-tab-destination"));
  }
 }
