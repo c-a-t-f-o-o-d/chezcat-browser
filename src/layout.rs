@@ -3978,14 +3978,21 @@ impl<'a> Engine<'a> {
                     inline.ascii_head = value.preferred;
                     inline.ascii_tail = value.preferred;
                 }
-                // Mixed-content edge metrics only cross transparent wrappers.
+                // Trailing nonnegative edges leave the first tab origin intact.
+                // Retain its phase only when constraints and saturation did not
+                // change the undecorated preferred width.
+                let trailing_tab_edges = padding[3] == 0 && border[3] == 0
+                    && padding[1] >= 0 && border[1] >= 0
+                    && undecorated_preferred.checked_add(edges) == Some(value.preferred);
                 // Decorated or resized mixed boxes retain their prior minima.
                 if !inline.ascii_word && (edges != 0 || value.preferred != undecorated_preferred) {
                     inline.ascii_head = 0;
                     inline.ascii_head_tab = None;
-                    inline.preferred_tab = None;
-                    inline.first_preferred_tab = None;
-                    inline.first_tab_free = false;
+                    if !trailing_tab_edges {
+                        inline.preferred_tab = None;
+                        inline.first_preferred_tab = None;
+                        inline.first_tab_free = false;
+                    }
                     inline.ascii_tail = 0;
                 }
                 inline.first = inline.first.saturating_add(padding[3] + border[3]).min(MAX_WIDTH);
