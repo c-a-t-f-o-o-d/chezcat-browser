@@ -1371,3 +1371,10 @@ fn flex_wrap_reverse_shared_logical_end_preserves_grid_item_alignment() {
   let(d,p)=empty_leaf_page("<div id=grid><div id=a>a</div><div style='height:60px'>b</div></div>",&format!("#grid{{display:grid;grid-template-columns:30px 30px;align-items:{align}}}#a{{height:20px}}"),1.0,&Book::empty());let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("a")).unwrap();assert_eq!(p.border_rects[n].unwrap().y,40,"{align}");
  }
 }
+
+#[test]
+fn flex_wrap_reverse_cumulative_large_line_offsets_do_not_overflow() {
+ let content=format!("<div id=flex>{}</div>","<div></div>".repeat(MAX_FLEX_ITEMS));
+ let(_,p)=empty_leaf_page(&content,"#flex{display:flex;flex-wrap:wrap-reverse;width:1px;height:1000000px;align-content:flex-start;align-items:flex-start;row-gap:32768px}#flex>div{flex:none;width:1px;height:1000000px;margin-top:100000px;margin-bottom:100000px}",1.0,&Book::empty());
+ assert!(p.border_rects.iter().flatten().all(|b|(-MAX_HEIGHT..=MAX_HEIGHT).contains(&b.y)));
+}

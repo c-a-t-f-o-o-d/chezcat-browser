@@ -4909,7 +4909,9 @@ impl<'a> Engine<'a> {
                     main_offset
                 };
                 let cross = if reverse_cross {
-                    height - cross_offset.round() as i32 - outer_cross - item.margin[cross_start] - align_offset
+                    (f64::from(height) - cross_offset.round() - f64::from(outer_cross)
+                        - f64::from(item.margin[cross_start]) - f64::from(align_offset))
+                        .clamp(-f64::from(MAX_HEIGHT), f64::from(MAX_HEIGHT)) as i32
                 } else {
                     cross_offset.round() as i32 + item.margin[cross_start] + align_offset
                 };

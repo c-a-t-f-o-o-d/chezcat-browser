@@ -632,7 +632,8 @@ fn flex_wrap_reverse_literals_variables_shorthand_and_native_admission() {
  for value in ["nowrap","wrap","wrap-reverse"] {for property in ["flex-wrap","flex-flow"] {for variable in [false,true] {
   let chosen=if property=="flex-flow" {format!("row-reverse {value}")}else{value.into()};let declaration=if variable{format!("--wrap:{chosen};{property}:var(--wrap)")}else{format!("{property}:{chosen}")};
   let d=document(&format!("#target{{{declaration}}}"),"<div id=target></div>");let styles=compute(&d,&HashMap::new());let t=at(&d,&styles,"target");assert_eq!((t.flex_wrap,t.flex_wrap_reverse),(value!="nowrap",value=="wrap-reverse"));if property=="flex-flow"{assert_eq!(t.flex_direction,FlexDirection::RowReverse);}
-  assert_eq!(inline_declaration_names(&declaration,&["flex-wrap","flex-flow"],None).unwrap(),vec![property.to_string()]);
+  let expected=if variable {vec!["--wrap".to_string(),property.to_string()]}else{vec![property.to_string()]};
+  assert_eq!(inline_declaration_names(&declaration,&["flex-flow","flex-wrap"],None).unwrap(),expected);
  }}}
  for bad in ["wrap-reverse wrap","row wrap-reverse nowrap","row row-reverse","wrap-reverse bad"] {assert!(flex_flow_value(bad).is_none());}
 }
