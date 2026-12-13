@@ -887,3 +887,42 @@ fn inline_flex_html_image_baseline_native_font_and_link_geometry(){
  let mut fonts=Book::empty();fonts.add("Geometry".into(),400,false,std::sync::Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();
  for zoom in [1.0,2.0] {let(d,p)=scroll_baseline_page("<div style='height:40px;padding:4px;border:2px solid red'><img id=image width=10 height=10></div>","#atomic{display:inline-flex;align-items:flex-start;padding:4px;border:2px solid blue}",zoom,&fonts);flex_html_image_baseline_edge(&d,&p);let(x,y,w,h)=p.items.iter().find_map(|item|match item{PaintItem::Image{node,x,y,width,height,..}if d.attr(*node,"id")==Some("image")=>Some((*x,*y,*width,*height)),_=>None}).unwrap();assert_eq!((w,h),(10*zoom as i32,10*zoom as i32));assert_eq!(p.link_at(x+1,y+1),Some("baseline-target"));let run=p.runs.iter().find(|r|r.text=="o").unwrap();let font=FontSpec::new(&fonts,&["Geometry".into()],400,false,16.0*zoom).unwrap();assert_eq!(run.width(),font.shape("o").width());}
 }
+
+fn flex_empty_first_line_baseline_edge(p:&Layout,line_height:i32){
+ let q=p.runs.iter().find(|r|r.text=="q").unwrap();let o=p.runs.iter().find(|r|r.text=="o").unwrap();assert_eq!(q.y+q.ascent()-line_height,o.y+o.ascent());
+}
+#[test]
+fn inline_flex_empty_first_line_baseline_direct_breaks(){
+ for zoom in [1.0,2.0] {for count in [1,2] {let(_,p)=scroll_baseline_page(&format!("<div>{}q</div>","<br>".repeat(count)),"#atomic{display:inline-flex;align-items:flex-start}",zoom,&Book::empty());flex_empty_first_line_baseline_edge(&p,count as i32*20*zoom as i32);}}
+}
+#[test]
+fn inline_flex_empty_first_line_baseline_preserved_newlines(){
+ for zoom in [1.0,2.0] {for content in ["\nq","\n\nq"] {let(_,p)=scroll_baseline_page(&format!("<div style='white-space:pre'>{content}</div>"),"#atomic{display:inline-flex;align-items:flex-start}",zoom,&Book::empty());flex_empty_first_line_baseline_edge(&p,content.chars().filter(|&c|c=='\n').count() as i32*20*zoom as i32);}}
+}
+#[test]
+fn inline_flex_empty_first_line_baseline_decorated_item(){
+ for zoom in [1.0,2.0] {let(_,p)=scroll_baseline_page("<div style='padding:4px;border:2px solid red'><br>q</div>","#atomic{display:inline-flex;align-items:flex-start;padding-top:9px;padding-bottom:3px;border:2px solid blue}",zoom,&Book::empty());flex_empty_first_line_baseline_edge(&p,20*zoom as i32);}
+}
+#[test]
+fn inline_flex_empty_first_line_baseline_directions_and_order(){
+ for zoom in [1.0,2.0] {for direction in ["row","row-reverse","column","column-reverse"] {let(_,p)=scroll_baseline_page("<em>r</em><div style='order:-1'><br>q</div>",&format!("#atomic{{display:inline-flex;flex-direction:{direction};align-items:flex-start}}"),zoom,&Book::empty());flex_empty_first_line_baseline_edge(&p,20*zoom as i32);}}
+}
+#[test]
+fn inline_flex_empty_first_line_baseline_native_font_ancestor_metrics_and_zero_height(){
+ let mut fonts=Book::empty();fonts.add("Geometry".into(),400,false,std::sync::Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();
+ for zoom in [1.0,2.0] {for height in [0,20,80] {let(d,p)=scroll_baseline_page(&format!("<div><span style='line-height:{height}px'><br>q</span></div>"),&format!("body{{line-height:{height}px}}#atomic{{display:inline-flex;align-items:flex-start;margin-bottom:7px}}"),zoom,&fonts);flex_empty_first_line_baseline_edge(&p,height*zoom as i32);let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("atomic")).unwrap();let r=p.border_rects[n].unwrap();assert_eq!(p.link_at(r.x+1,r.y+1),Some("baseline-target"));let run=p.runs.iter().find(|r|r.text=="q").unwrap();let font=FontSpec::new(&fonts,&["Geometry".into()],400,false,16.0*zoom).unwrap();assert_eq!(run.width(),font.shape("q").width());}}
+}
+#[test]
+fn inline_flex_empty_first_line_baseline_earlier_nested_flow_and_suppressed_guards(){
+ for zoom in [1.0,2.0] {
+  for content in ["<div><div>q</div><br>r</div>","<div><span>q</span><br>r</div>"] {let(_,p)=scroll_baseline_page(content,"#atomic{display:inline-flex;align-items:flex-start}",zoom,&Book::empty());flex_empty_first_line_baseline_edge(&p,0);}
+  for content in ["<div><div style='height:30px'></div><br>q</div>","<div><span style='display:none'>r<br></span><br>q</div>"] {let(_,p)=scroll_baseline_page(content,"#atomic{display:inline-flex;align-items:flex-start}",zoom,&Book::empty());flex_empty_first_line_baseline_edge(&p,20*zoom as i32);}
+ }
+}
+#[test]
+fn inline_flex_empty_first_line_baseline_only_line_and_phantom_controls(){
+ for zoom in [1.0,2.0] {
+  let(d,p)=scroll_baseline_page("<div id=first style='height:40px'><br></div>","#atomic{display:inline-flex;align-items:flex-start}",zoom,&Book::empty());let(rd,rp)=scroll_baseline_page("<div id=first style='height:40px'>q</div>","#atomic{display:inline-flex;align-items:flex-start}",zoom,&Book::empty());let edge=|doc:&Document,page:&Layout|{let n=(0..doc.nodes.len()).find(|&n|doc.attr(n,"id")==Some("first")).unwrap();let r=page.border_rects[n].unwrap();let o=page.runs.iter().find(|r|r.text=="o").unwrap();o.y+o.ascent()-r.y};assert_eq!(edge(&d,&p),edge(&rd,&rp));
+  for content in ["<div id=first style='height:40px'></div>","<div id=first style='height:40px'> \t</div>","<div id=first style='height:40px'><span style='display:none'><br></span></div>"] {let(d,p)=scroll_baseline_page(content,"#atomic{display:inline-flex;align-items:flex-start}",zoom,&Book::empty());flex_first_item_baseline_edge(&d,&p);}
+ }
+}

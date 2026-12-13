@@ -225,6 +225,7 @@ struct BoxRecord {
     height: i32,
     natural_height: i32,
     definite_height: bool,
+    first_empty_baseline: Option<i32>, // Relative to this box's border top.
     padding: [i32; 4],
     border: [i32; 4],
     background: Option<usize>,
@@ -755,6 +756,7 @@ fn preserved_word_preview(
 struct Flow {
     // Line completion belongs to this formatting flow, independently of inner atom serials.
     completed_lines: usize,
+    first_empty_line: Option<(usize, i32)>, // Completed line identity and baseline.
     // Optional metrics preserve negative descent at zero line-height.
     inline_strut: Option<(i32, i32)>,
     left: i32,
@@ -783,6 +785,7 @@ impl Flow {
         let minimum_line_height = minimum_ascent.saturating_add(minimum_descent);
         Self {
             completed_lines: 0,
+            first_empty_line: None,
             inline_strut: None,
             left,
             right: right.max(left + 1),
@@ -2829,6 +2832,8 @@ impl<'a> Engine<'a> {
             self.separate(" ");
         }
         let atom_start = self.atoms.len();
+        // An earlier descendant flow must keep its first-baseline priority.
+        let first_line_number = self.line_number;
         let vertical = border[0] + padding[0] + padding[2] + border[2];
         let specified_height = self.dimension(style.height, None, style, vertical);
         let formatting = if style.skip_contents {
@@ -2896,6 +2901,7 @@ impl<'a> Engine<'a> {
             height: content_height,
             natural_height,
             definite_height: specified_height.is_some(),
+            first_empty_baseline: self.flow.first_empty_line.filter(|(line,_)|*line==first_line_number).map(|(_,baseline)|baseline-y),
             padding,
             border,
             background,
@@ -4888,6 +4894,9 @@ impl<'a> Engine<'a> {
         let Some(line)=group.lines.first()else{return fallback;};
         let items=&group.items[line.clone()];
         if let Some(item)=items.first(){
+            if !item.replaced && !item.anonymous {
+                if let Some(baseline)=item.nodes.first().and_then(|&node|self.boxes[node].as_ref()).and_then(|b|b.first_empty_baseline.map(|offset|b.y+offset)){return baseline;}
+            }
             if let Some(span)=item.span{
                 if let Some(atom)=self.atoms[span.start.atoms..span.end.atoms].iter().filter(|a|a.context==Some(index)&&(
                     matches!(a.kind,AtomKind::Text(_)|AtomKind::Control(_)|AtomKind::InlineBlock(_))
@@ -6131,6 +6140,9 @@ impl<'a> Engine<'a> {
     fn finish_line(&mut self, force: bool, minimum: i32) {
         if force { self.retain_inline_strut(); }
         let completed = force || !self.flow.atoms.is_empty();
+        if force && self.flow.atoms.is_empty() && self.flow.completed_lines==0 {
+            self.flow.first_empty_line=Some((self.line_number,self.flow.y.saturating_add(self.flow.ascent)));
+        }
         if self.flow.atoms.is_empty() {
             if force {
                 self.flow.y = self.flow.y.saturating_add(minimum.max(self.flow.line_height).max(self.flow.ascent.saturating_add(self.flow.descent)).max(0)).min(MAX_HEIGHT);
