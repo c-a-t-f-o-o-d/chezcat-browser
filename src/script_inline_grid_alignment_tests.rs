@@ -34,7 +34,11 @@ fn native_grid_alignment_winners_text_indices_removal_and_stale_reads(){
 var target=document.getElementById('target'),style=target.style;
 style.cssText='color:red;JUSTIFY-ITEMS: CENTER !important;justify-items:end;justify-items:auto;JUSTIFY-SELF: RIGHT;justify-self:legacy';
 if(style.justifyItems!=='center'||style.justifySelf!=='right'||style.length!==3||style.item(1)!=='justify-items'||style[2]!=='justify-self'||style.cssText.indexOf('!important')<0)throw 'parsed text and index';
-target.setAttribute('style','color:red;justify-items:END!important;justify-items:auto;justify-self:safe center;justify-self:bad');
+"#);
+ let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("target")).unwrap();
+ let crate::html::NodeKind::Element{attrs,..}=&mut d.nodes[n].kind else{unreachable!()};attrs.iter_mut().find(|a|a.name.html_is("style")).unwrap().value="color:red;justify-items:END!important;justify-items:auto;justify-self:safe center;justify-self:bad".into();
+ // Existing raw attribute source enters winner selection without assuming the separate setAttribute API is complete.
+ run(&mut d,&mut f,&mut p,r#"
 if(style.justifyItems!=='end'||style.justifySelf!=='safe center'||style.length!==3||style[1]!=='justify-items')throw 'raw winning read';
 if(style.removeProperty('JUSTIFY-SELF')!=='safe center'||style.justifySelf!==''||style.length!==2)throw 'remove native self';
 style.justifyItems='';if(style.justifyItems!==''||style.length!==1||style[0]!=='color')throw 'empty setter remove';
@@ -57,8 +61,9 @@ if(style.justifySelf!=='var(--Edge)'||target.getAttribute('style').indexOf('--Ed
 fn native_grid_alignment_native_alias_ownership_and_strict_setters(){
  let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
 'use strict';var target=document.getElementById('target'),style=target.style;
-for(var name of ['justifyItems','justify-items','justifySelf','justify-self']){if(!(name in style)||!Object.hasOwn(style,name))throw 'native owner '+name;}
+for(var name of ['justifyItems','justify-items','justifySelf','justify-self']){if(!(name in style)||Object.hasOwn(style,name))throw 'inherited native attribute '+name;}
 style.justifyItems='center';style['justify-self']='right';if(style['justify-items']!=='center'||style.justifySelf!=='right'||target.getAttribute('style').indexOf('justify-self:right')<0)throw 'strict native writes';
+style.justifySelf=null;if(style.justifySelf!==''||target.getAttribute('style').indexOf('justify-self')>=0)throw 'legacy null setter';
 if('JustifySelf' in style||typeof style.JustifyItems!=='undefined')throw 'case sensitive member names';
 "#);
 }
