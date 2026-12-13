@@ -2407,6 +2407,13 @@ impl<'a> Engine<'a> {
         );
         let leading = self.line_height_with_font(style, font.as_ref())
             .saturating_sub(ascent.saturating_add(descent));
+        // Normal keeps its nonnegative gap and full first-font root metrics,
+        // even when the used-height resource ceiling is below those metrics.
+        let leading = if matches!(style.line_height, LineHeight::Normal) {
+            leading.max(0)
+        } else {
+            leading
+        };
         // Explicit line bounds can be shorter than the glyph ink. Split signed
         // leading consistently: round the upper half down, retain the remainder
         // below the baseline, and keep actual ink metrics on the atoms.

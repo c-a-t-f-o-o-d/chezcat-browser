@@ -127,8 +127,8 @@ fn negative_leading_placeholder_preserves_admitted_large_font_metrics() {
         match &tag {
             b"head"=>bytes[at+18..at+20].copy_from_slice(&16u16.to_be_bytes()),
             b"hhea"=>{
-                bytes[at+4..at+6].copy_from_slice(&1000i16.to_be_bytes());
-                bytes[at+6..at+8].copy_from_slice(&(-1000i16).to_be_bytes());
+                bytes[at+4..at+6].copy_from_slice(&2000i16.to_be_bytes());
+                bytes[at+6..at+8].copy_from_slice(&(-2000i16).to_be_bytes());
                 bytes[at+8..at+10].copy_from_slice(&0i16.to_be_bytes());
             },
             b"OS/2" if len>=74=>bytes[at+62..at+64].copy_from_slice(&0u16.to_be_bytes()),
@@ -136,11 +136,13 @@ fn negative_leading_placeholder_preserves_admitted_large_font_metrics() {
         }
     }
     let mut fonts=Book::empty();fonts.add("Geometry".into(),400,false,std::sync::Arc::new(crate::font::Font::parse(&bytes).unwrap())).unwrap();
-    let font=FontSpec::new(&fonts,&["Geometry".into()],400,false,512.0).unwrap();assert_eq!(font.line_height(),64000);
-    for (value,expected) in [("0",MAX_WIDTH),("normal",20012)] {
-        let (d,p)=page("<img alt=x src=unloaded-original.ppm>",value,"body{font-size:512px}",1.0,&fonts);
+    let font=FontSpec::new(&fonts,&["Geometry".into()],400,false,256.0).unwrap();assert_eq!(font.line_height(),64000);
+    let (_,probe)=page("Ao","0","body{font-size:256px}",1.0,&fonts);
+    assert_eq!(probe.runs[0].height(),font.height(),"actual page producer must use the admitted256px font metrics");
+    for (value,expected_y,expected) in [("0",40,MAX_WIDTH),("normal",12028,20012)] {
+        let (d,p)=page("<img alt=x src=unloaded-original.ppm>",value,"body{font-size:256px}",1.0,&fonts);
         let node=d.nodes.iter().position(|n|matches!(&n.kind,NodeKind::Element{tag,..} if tag=="img")).unwrap();
-        let height=p.items.iter().find_map(|item|match item {PaintItem::Image{node:n,height,..} if *n==node=>Some(*height),_=>None}).unwrap();
-        assert_eq!(height,expected,"{value}");
+        let (y,height)=p.items.iter().find_map(|item|match item {PaintItem::Image{node:n,y,height,..} if *n==node=>Some((*y,*height)),_=>None}).unwrap();
+        assert_eq!((y,height),(expected_y,expected),"{value}");
     }
 }
