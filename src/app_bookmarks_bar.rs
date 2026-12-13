@@ -565,7 +565,7 @@ impl App {
                 if matches!(item, BookmarkItem::Folder(_)) {
                     Icon::Folder
                 } else {
-                    Icon::Bookmark
+                    Icon::CatBookmark
                 },
                 self.profile.data().item_title(item),
             ),
@@ -683,7 +683,7 @@ impl App {
             ui::rounded_rect(canvas, (x, y, width, 26), 6.0, p.chrome);
             ui::icon(
                 canvas,
-                Icon::Bookmark,
+                Icon::CatBookmark,
                 x + 6,
                 y + 5,
                 16,

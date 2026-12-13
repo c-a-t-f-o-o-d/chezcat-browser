@@ -45,7 +45,7 @@ impl SessionUi {
         let Some(tab) = session.active(window)? else { return Ok(None); };
         // Cancellation/activation may enqueue a hover or presentation command.
         // That browser-owned preparation must not make an idle page show Stop.
-        let loading = session.observe_tab(tab, |app| app.is_loading())?;
+        let loading = session.observe_tab(tab, |app| app.is_navigation_loading())?;
         self.pointer_cancel(session, window)?;
         Ok(self.link_context_origin(session, window)?.map(|source| ContextMenuOrigin { source, loading }))
     }

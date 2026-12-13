@@ -9,6 +9,26 @@ const FORM: &str = "chezcat-home-search";
 const QUERY: &str = "chezcat-home-query";
 const SUBMIT: &str = "chezcat-home-submit";
 
+pub(super) fn source_authorized(raw: &str, location: &Location, home: &Location) -> bool {
+    if raw != START || location.url.is_some() { return false; }
+    match &location.path {
+        None => location.root.is_none(),
+        Some(path) => home.url.is_none() && home.path.as_ref() == Some(path)
+            && home.root == location.root,
+    }
+}
+
+/// Populate the trusted homepage before layout without changing its source
+/// identity or node indices. This exposes no version API to ordinary pages.
+pub(super) fn populate_build_version(document: &mut Document) {
+    let Some(label) = unique_id(document, "chezcat-home-build-version") else { return; };
+    let [text] = document.nodes[label].children.as_slice() else { return; };
+    let text = *text;
+    if let NodeKind::Text(value) = &mut document.nodes[text].kind {
+        *value = crate::build_identity::current().display_version().into();
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Controls {
     form: usize,
@@ -95,13 +115,7 @@ pub(super) fn submitted_value(
 
 impl App {
     pub(super) fn home_search_authorized(&self) -> bool {
-        if self.raw != START || self.location.url.is_some() { return false; }
-        match &self.location.path {
-            None => self.location.root.is_none(),
-            Some(path) => self.home_location.url.is_none()
-                && self.home_location.path.as_ref() == Some(path)
-                && self.home_location.root == self.location.root,
-        }
+        source_authorized(&self.raw, &self.location, &self.home_location)
     }
 
     pub(super) fn submit_home_search(&mut self, owner: usize, submitter: Option<usize>) -> bool {
