@@ -350,7 +350,36 @@ pub enum FlexAlign {
     End,
     LogicalStart,
     LogicalEnd,
+    SelfStart,
+    SelfEnd,
     Center,
+    Safe(FlexPosition),
+    Unsafe(FlexPosition),
+}
+
+/// Positional alignment retains the explicit overflow mode in computed style.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlexPosition { Start, End, SelfStart, SelfEnd, FlexStart, FlexEnd, Center, Normal }
+
+impl FlexPosition {
+    fn alignment(self) -> FlexAlign {
+        match self {
+            Self::Start => FlexAlign::LogicalStart, Self::End => FlexAlign::LogicalEnd,
+            Self::SelfStart => FlexAlign::SelfStart, Self::SelfEnd => FlexAlign::SelfEnd,
+            Self::FlexStart => FlexAlign::Start, Self::FlexEnd => FlexAlign::End,
+            Self::Center => FlexAlign::Center, Self::Normal => FlexAlign::Stretch,
+        }
+    }
+}
+
+impl FlexAlign {
+    pub(crate) fn unpack(self) -> (Self, bool) {
+        match self {
+            Self::Safe(position) => (position.alignment(), true),
+            Self::Unsafe(position) => (position.alignment(), false),
+            other => (other, false),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3619,12 +3648,29 @@ fn flex_pack(value: &str) -> Option<FlexPack> {
     }
 }
 
-fn flex_align(value: &str) -> Option<FlexAlign> {
+fn flex_align(value: &str) -> Option<FlexAlign> { item_alignment(value, false) }
+fn flex_self_align(value: &str) -> Option<FlexAlign> { item_alignment(value, true) }
+
+fn item_alignment(value: &str, self_property: bool) -> Option<FlexAlign> {
+    let mut words = value.split_ascii_whitespace();
+    if let (Some(mode @ ("safe" | "unsafe")), Some(position), None) = (words.next(), words.next(), words.next()) {
+        let position = match position {
+            "start" => FlexPosition::Start, "end" => FlexPosition::End,
+            "self-start" => FlexPosition::SelfStart, "self-end" => FlexPosition::SelfEnd,
+            "flex-start" => FlexPosition::FlexStart, "flex-end" => FlexPosition::FlexEnd,
+            "center" => FlexPosition::Center,
+            "normal" if self_property => FlexPosition::Normal,
+            _ => return None,
+        };
+        return Some(if mode == "safe" { FlexAlign::Safe(position) } else { FlexAlign::Unsafe(position) });
+    }
     match value {
         "baseline" => Some(FlexAlign::Baseline),
         "normal" | "stretch" => Some(FlexAlign::Stretch),
         "flex-start" => Some(FlexAlign::Start),
         "start" => Some(FlexAlign::LogicalStart),
+        "self-start" => Some(FlexAlign::SelfStart),
+        "self-end" => Some(FlexAlign::SelfEnd),
         "flex-end" => Some(FlexAlign::End),
         "end" => Some(FlexAlign::LogicalEnd),
         "center" => Some(FlexAlign::Center),
@@ -3636,7 +3682,7 @@ fn flex_alignment_value(name: &str, value: &str) -> bool {
     match name {
         "justify-content" | "align-content" => flex_pack(value).is_some(),
         "align-items" => flex_align(value).is_some(),
-        "align-self" => value == "auto" || flex_align(value).is_some(),
+        "align-self" => value == "auto" || flex_self_align(value).is_some(),
         _ => false,
     }
 }
@@ -4004,7 +4050,7 @@ fn apply(style: &mut Style, parent: &Style, declaration: &Declaration, has_eleme
         "align-self" => {
             if value == "auto" {
                 style.align_self = None;
-            } else if let Some(value) = flex_align(&value) {
+            } else if let Some(value) = flex_self_align(&value) {
                 style.align_self = Some(value);
             }
         }

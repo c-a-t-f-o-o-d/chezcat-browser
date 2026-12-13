@@ -1378,3 +1378,57 @@ fn flex_wrap_reverse_cumulative_large_line_offsets_do_not_overflow() {
  let(_,p)=empty_leaf_page(&content,"#flex{display:flex;flex-wrap:wrap-reverse;width:1px;height:1000000px;align-content:flex-start;align-items:flex-start;row-gap:32768px}#flex>div{flex:none;width:1px;height:1000000px;margin-top:100000px;margin-bottom:100000px}",1.0,&Book::empty());
  assert!(p.border_rects.iter().flatten().all(|b|(-MAX_HEIGHT..=MAX_HEIGHT).contains(&b.y)));
 }
+
+#[test]
+fn flex_safe_alignment_row_safe_center_overflow_original_witness() {
+ let(d,p)=empty_leaf_page("<div id=flex><div id=a>a</div></div>","#flex{display:flex;width:60px;height:20px;align-items:flex-end;align-items:safe center}#a{flex:none;width:20px;height:40px}",1.0,&Book::empty());let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("a")).unwrap();assert_eq!(p.border_rects[n].unwrap().y,0);
+}
+#[test]
+fn flex_safe_alignment_column_unsafe_center_overflow_original_witness() {
+ let(d,p)=empty_leaf_page("<div id=flex><div id=a>a</div></div>","#flex{display:flex;flex-direction:column;width:20px;height:60px;align-items:flex-end;align-items:unsafe center}#a{flex:none;width:40px;height:20px}",1.0,&Book::empty());let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("a")).unwrap();assert_eq!(p.border_rects[n].unwrap().x,-10);
+}
+
+#[test]
+fn flex_safe_alignment_overflow_positive_space_reversed_axes_and_zoom() {
+ for zoom in [1.0,2.0] {for direction in ["row","row-reverse","column","column-reverse"] {for wrap in ["nowrap","wrap-reverse"] {for size in [20,40,80] {for mode in ["safe","unsafe"] {for position in ["center","flex-end","end","self-end"] {
+  let row=direction.starts_with("row");let reverse=row&&wrap=="wrap-reverse";let spare=if row&&wrap=="wrap-reverse"{size.max(40)-40}else{size-40};
+  let offset=if mode=="safe"&&spare<0{0}else if position=="center"{spare/2}else if reverse&&(position=="end"||position=="self-end"){0}else{spare};
+  let expected=if reverse{size-40-offset}else{offset};
+  let (width,height)=if row{(60,size)}else{(size,60)};let (iw,ih)=if row{(20,40)}else{(40,20)};
+  let(d,p)=empty_leaf_page("<div id=flex><div id=a>a</div></div>",&format!("#flex{{display:flex;flex-direction:{direction};flex-wrap:{wrap};width:{width}px;height:{height}px;align-items:{mode} {position}}}#a{{flex:none;width:{iw}px;height:{ih}px}}"),zoom,&Book::empty());let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("a")).unwrap();let b=p.border_rects[n].unwrap();assert_eq!(if row{b.y}else{b.x},expected*zoom as i32,"{direction}/{wrap}/{size}/{mode}/{position}/{zoom}");
+ }}}}}}
+}
+#[test]
+fn flex_safe_alignment_self_override_margin_box_and_auto_margin_precedence() {
+ for (align,margin,y) in [("safe center","margin-top:5px;margin-bottom:5px",20),("unsafe center","margin-top:5px;margin-bottom:5px",20),("safe flex-end","margin-top:auto",40),("unsafe center","margin-bottom:auto",0)] {
+  let(d,p)=empty_leaf_page("<div id=flex><div id=a>a</div></div>",&format!("#flex{{display:flex;width:60px;height:60px;align-items:flex-start}}#a{{flex:none;width:20px;height:20px;align-self:{align};{margin}}}"),1.0,&Book::empty());let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("a")).unwrap();assert_eq!(p.border_rects[n].unwrap().y,y,"{align}/{margin}");
+ }
+ let(d,p)=empty_leaf_page("<div id=flex><div id=a>a</div></div>","#flex{display:flex;width:60px;height:20px;align-items:unsafe center}#a{flex:none;width:20px;height:40px;align-self:safe center;margin-top:5px;margin-bottom:5px}",1.0,&Book::empty());let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("a")).unwrap();assert_eq!(p.border_rects[n].unwrap().y,5);
+}
+#[test]
+fn flex_safe_alignment_prefixed_normal_stretches_row_column_and_grid() {
+ for display in ["flex","grid"] {for direction in ["row","column"] {for mode in ["safe","unsafe"] {
+  let(d,p)=empty_leaf_page("<div id=flex><div id=a>a</div></div>",&format!("#flex{{display:{display};width:60px;height:60px;flex-direction:{direction};align-items:flex-start}}#a{{align-self:{mode} normal}}"),1.0,&Book::empty());let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("a")).unwrap();let b=p.border_rects[n].unwrap();assert_eq!(if display=="flex"&&direction=="column"{b.width}else{b.height},60,"{display}/{direction}/{mode}");
+ }}}
+}
+#[test]
+fn flex_safe_alignment_grid_fitting_tracks_and_positive_space() {
+ for track in [40,80] {for (mode,position) in [("safe","center"),("unsafe","center"),("safe","self-end"),("unsafe","end")] {
+  let spare=track-40;let expected=if mode=="safe"&&spare<0{0}else if position=="center"{spare/2}else{spare};
+  let(d,p)=empty_leaf_page("<div id=grid><div id=a>a</div><div id=b>b</div></div>",&format!("#grid{{display:grid;width:60px;grid-template-columns:30px 30px;align-items:{mode} {position}}}#a{{height:40px}}#b{{height:{track}px}}"),1.0,&Book::empty());let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("a")).unwrap();assert_eq!(p.border_rects[n].unwrap().y,expected,"{track}/{mode}/{position}");
+ }}
+}
+#[test]
+fn flex_safe_alignment_native_font_links_follow_safe_and_unsafe_geometry() {
+ let mut fonts=Book::empty();fonts.add("Geometry".into(),400,false,std::sync::Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();
+ for zoom in [1.0,2.0] {for mode in ["safe","unsafe"] {
+  let(_,p)=empty_leaf_page("<div id=flex><a href='safe-target'>Ao</a></div>",&format!("#flex{{display:flex;width:60px;height:20px;align-items:{mode} center}}#flex>a{{flex:none;width:30px;height:40px}}"),zoom,&fonts);assert_eq!(p.runs.len(),1);let run=&p.runs[0];assert_eq!(p.link_at(run.x+1,run.y+1),Some("safe-target"));
+ }}
+}
+
+#[test]
+fn flex_safe_alignment_uses_final_constrained_margin_box() {
+ for (mode,y) in [("safe",5),("unsafe",-10)] {
+  let(d,p)=empty_leaf_page("<div id=flex><div id=a>a</div></div>",&format!("#flex{{display:flex;width:60px;height:20px;align-items:{mode} center}}#a{{flex:none;width:20px;height:10px;min-height:40px;margin-top:5px;margin-bottom:5px}}"),1.0,&Book::empty());let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("a")).unwrap();let b=p.border_rects[n].unwrap();assert_eq!((b.y,b.height),(y,40),"{mode}");
+ }
+}

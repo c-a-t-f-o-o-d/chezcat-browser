@@ -652,7 +652,7 @@ impl Engine<'_> {
                     let margin = self.used_margins.get(&child).copied().unwrap_or([0; 4]);
                     let auto_top = child_style.margin[0] == Length::Auto;
                     let auto_bottom = child_style.margin[2] == Length::Auto;
-                    let align = child_style.align_self.unwrap_or(style.align_items);
+                    let (align, safe) = child_style.align_self.unwrap_or(style.align_items).unpack();
                     let natural = (row.natural_height - margin[0] - margin[2] - vertical).max(0);
                     let specified = self.dimension(
                         child_style.height,
@@ -689,9 +689,11 @@ impl Engine<'_> {
                         } else {
                             0
                         }
+                    } else if safe && spare < 0 {
+                        0
                     } else {
                         match align {
-                            FlexAlign::End | FlexAlign::LogicalEnd => spare,
+                            FlexAlign::End | FlexAlign::LogicalEnd | FlexAlign::SelfEnd => spare,
                             FlexAlign::Center => spare / 2,
                             _ => 0,
                         }
