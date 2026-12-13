@@ -1487,3 +1487,14 @@ fn flex_safe_content_native_font_links_follow_multiline_distribution() {
   let(_,p)=empty_leaf_page("<div id=flex><a href='content-a'>Ao</a><a href='content-b'>Ao</a></div>",&format!("#flex{{display:flex;flex-wrap:wrap-reverse;width:30px;height:20px;align-content:{mode} center;align-items:flex-start}}#flex>a{{flex:none;width:30px;height:40px}}"),zoom,&fonts);assert_eq!(p.runs.len(),2);assert!(p.runs[0].y>p.runs[1].y);for(run,target)in p.runs.iter().zip(["content-a","content-b"]){assert_eq!(p.link_at(run.x+1,run.y+1),Some(target));}
  }}
 }
+
+#[test]
+fn flex_safe_content_grid_inline_fixed_tracks_signed_space_and_bare_defaults() {
+ for zoom in [1.0,2.0] {for size in [20,90,120] {for mode in ["safe","unsafe"] {for position in ["center","start","end","flex-start","flex-end"] {
+  let free=size-90;let start=if mode=="safe"&&free<0{0}else{match position{"center"=>free/2,"end"|"flex-end"=>free,_=>0}};
+  let(d,p)=empty_leaf_page("<div id=grid><div id=a>a</div><div id=b>b</div></div>",&format!("#grid{{display:grid;width:{size}px;grid-template-columns:40px 40px;gap:10px;justify-content:{mode} {position}}}#grid>div{{height:20px}}"),zoom,&Book::empty());let x=|name|{let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some(name)).unwrap();p.border_rects[n].unwrap().x};assert_eq!((x("a"),x("b")),(start*zoom as i32,(start+50)*zoom as i32),"{size}/{mode}/{position}/{zoom}");
+ }}}}
+ for position in ["center","flex-end"] {
+  let(d,p)=empty_leaf_page("<div id=grid><div id=a>a</div></div>",&format!("#grid{{display:grid;width:20px;grid-template-columns:40px;justify-content:{position}}}#a{{height:20px}}"),1.0,&Book::empty());let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("a")).unwrap();assert_eq!(p.border_rects[n].unwrap().x,0);
+ }
+}
