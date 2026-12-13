@@ -136,7 +136,7 @@ fn empty_subtree_strut_phantom_and_horizontal_edge_activation(){
 }
 #[test]
 fn empty_subtree_strut_real_hidden_and_atomic_children_do_not_prove_empty(){
- for child in ["<i style='line-height:10px'>q</i>","<i style='display:none'></i>","<i style='display:inline-block;line-height:10px'></i>"] {
+ for child in ["<i style='line-height:10px'>q</i>","<i style='display:none'></i>","<i style='display:inline-block;line-height:10px'></i>","<i hidden=until-found style='line-height:10px'>q</i>","<i hidden=until-found style='line-height:10px'></i>","<details style='display:inline;line-height:10px'><summary style='line-height:10px'></summary>q</details>"] {
   let(d,p)=empty_leaf_page(&format!("<div id=box><span id=leaf><em style='line-height:10px'></em>{child}</span>a</div>"),"",1.0,&Book::empty());assert_eq!(empty_leaf_height(&d,&p,"box"),20,"{child}");
  }
 }
@@ -145,12 +145,17 @@ fn empty_subtree_strut_refused_descendant_cannot_reuse_completed_sibling(){
  // Build a deep DOM from shallow parsed siblings so the HTML parser's own
  // nesting guard does not consume the trailing witness. The parent reaches
  // the last admitted layout depth, with its inline child refused.
- let mut d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:20px}}span,em,i{{line-height:10px}}#leaf{{line-height:80px}}</style><body><em></em>{}<span id=leaf><i></i></span>a</body>","<span></span>".repeat(MAX_DEPTH-3)));
- let body=d.body_element(0).unwrap();let children=d.nodes[body].children.clone();
- let wrappers=&children[1..1+MAX_DEPTH-3];let leaf=children[1+MAX_DEPTH-3];
+ for refused in [false,true] {for child in ["<i></i>","<!--refused-->",""] {
+ let mut d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:20px}}span,em,i{{line-height:10px}}#leaf{{line-height:80px}}</style><body><em></em>{}<span id=leaf>{child}</span>a</body>","<span></span>".repeat(MAX_DEPTH)));
+ let body=(0..d.nodes.len()).find(|&n|matches!(&d.nodes[n].kind,NodeKind::Element{tag,..}if tag=="body")).unwrap();let children=d.nodes[body].children.clone();
+ let mut stack=vec![(0,0)];let mut body_depth=None;
+ while let Some((n,depth))=stack.pop(){if n==body{body_depth=Some(depth);break;}for &c in &d.nodes[n].children{stack.push((c,depth+1));}}
+ let count=MAX_DEPTH-body_depth.unwrap()-if refused{1}else{2};
+ let wrappers=&children[1..1+count];let leaf=children[1+MAX_DEPTH];
  assert_eq!(d.attr(leaf,"id"),Some("leaf"));
+ if child.is_empty(){let n=d.nodes.len();d.nodes.push(crate::html::Node{kind:NodeKind::Text("".into()),namespace:crate::html::Namespace::None,children:Vec::new()});d.nodes[leaf].children.push(n);}
  for pair in wrappers.windows(2){d.nodes[pair[0]].children=vec![pair[1]];}
  d.nodes[*wrappers.last().unwrap()].children=vec![leaf];
  d.nodes[body].children=vec![children[0],wrappers[0],*children.last().unwrap()];
- let p=build_viewport(&d,600,480,1.0,&HashMap::new(),&HashMap::new());assert_eq!(p.runs.len(),1);assert_eq!(p.runs[0].text,"a");assert_eq!(p.runs[0].y,1);
-}
+ let p=build_viewport(&d,600,480,1.0,&HashMap::new(),&HashMap::new());assert_eq!(p.runs.len(),1);assert_eq!(p.runs[0].text,"a");assert_eq!(p.runs[0].y,if refused{1}else{31},"{refused}/{child}");
+ }}}

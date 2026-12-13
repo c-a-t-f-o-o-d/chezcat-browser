@@ -5004,7 +5004,8 @@ impl<'a> Engine<'a> {
             // earlier walk or an unvisited/refused suffix. No extra tree scan.
             self.last_empty_inline = None;
             self.walk(child, link, depth + 1);
-            empty_subtree &= self.doc.nodes.get(child).is_some_and(|node| match &node.kind {
+            empty_subtree &= depth < MAX_DEPTH && child < self.styles.len()
+                && self.doc.nodes.get(child).is_some_and(|node| match &node.kind {
                 NodeKind::Comment(_) | NodeKind::ProcessingInstruction { .. } => true,
                 NodeKind::Text(text) | NodeKind::Cdata(text) => text.is_empty(),
                 NodeKind::Element { .. } => self.last_empty_inline == Some(child),
@@ -5082,7 +5083,9 @@ impl<'a> Engine<'a> {
             });
         }
         self.flow.white_space = parent_white_space;
-        self.last_empty_inline = (empty_subtree && !self.finished()).then_some(index);
+        // Suppressed/projected children are not a fully visited subtree proof.
+        self.last_empty_inline = (empty_subtree && !style.skip_contents
+            && !self.closed_details.contains_key(&index) && !self.finished()).then_some(index);
     }
 
     fn text(&mut self, text: &str, style: &Style, link: Option<usize>) {
