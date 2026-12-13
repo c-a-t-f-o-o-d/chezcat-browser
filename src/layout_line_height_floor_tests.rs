@@ -1044,3 +1044,43 @@ fn inline_flex_nested_empty_first_baseline_native_font_ancestor_and_zero_height(
  let mut fonts=Book::empty();fonts.add("Geometry".into(),400,false,std::sync::Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();
  for zoom in [1.0,2.0] {for height in [0,20,80] {let(d,p)=scroll_baseline_page(&format!("<div><div><span style='line-height:{height}px'><br>q</span></div></div>"),&format!("body{{line-height:{height}px}}#atomic{{display:inline-flex;align-items:flex-start;height:70px}}"),zoom,&fonts);flex_empty_first_line_baseline_edge(&p,height*zoom as i32);let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("atomic")).unwrap();let r=p.border_rects[n].unwrap();assert_eq!(p.link_at(r.x+1,r.y+1),Some("baseline-target"));let run=p.runs.iter().find(|r|r.text=="q").unwrap();let font=FontSpec::new(&fonts,&["Geometry".into()],400,false,16.0*zoom).unwrap();assert_eq!(run.width(),font.shape("q").width());}}
 }
+
+fn flex_scroll_content_baseline_edge(d:&Document,p:&Layout,clamped:bool){
+ let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("atomic")).unwrap();let r=p.border_rects[n].unwrap();
+ let q=p.runs.iter().find(|r|r.text=="q").unwrap();let o=p.runs.iter().find(|r|r.text=="o").unwrap();
+ let content=q.y+q.ascent()-r.y;let expected=if clamped {content.clamp(0,r.height)}else{content};
+ assert_eq!(o.y+o.ascent()-r.y,expected,"content={content} height={} clamped={clamped}",r.height);
+}
+#[test]
+fn inline_flex_scroll_content_baseline_occupied_below_border(){
+ for zoom in [1.0,2.0] {for overflow in ["hidden","auto","scroll"] {let(d,p)=scroll_baseline_page("<div>q</div>",&format!("#atomic{{display:inline-flex;align-items:flex-start;height:5px;overflow:{overflow}}}"),zoom,&Book::empty());flex_scroll_content_baseline_edge(&d,&p,true);}}
+}
+#[test]
+fn inline_flex_scroll_content_baseline_nested_below_border(){
+ for zoom in [1.0,2.0] {let(d,p)=scroll_baseline_page("<div><div>q</div></div>","#atomic{display:inline-flex;align-items:flex-start;height:0;overflow:hidden}",zoom,&Book::empty());flex_scroll_content_baseline_edge(&d,&p,true);}
+}
+#[test]
+fn inline_flex_scroll_content_baseline_decorated_below_border(){
+ for zoom in [1.0,2.0] {let(d,p)=scroll_baseline_page("<div style='padding-top:20px;border:2px solid red'>q</div>","#atomic{display:inline-flex;align-items:flex-start;height:0;padding:4px;border:2px solid blue;overflow:hidden;margin-bottom:-7px}",zoom,&Book::empty());flex_scroll_content_baseline_edge(&d,&p,true);}
+}
+
+#[test]
+fn inline_flex_scroll_content_baseline_above_border_and_in_range(){
+ for zoom in [1.0,2.0] {for height in [5,50] {for align in ["flex-start","center","flex-end"] {let(d,p)=scroll_baseline_page("<div style='height:80px'>q</div>",&format!("#atomic{{display:inline-flex;align-items:{align};height:{height}px;overflow:hidden}}"),zoom,&Book::empty());flex_scroll_content_baseline_edge(&d,&p,true);}}}
+}
+#[test]
+fn inline_flex_scroll_content_baseline_non_scroll_and_computed_axes(){
+ for zoom in [1.0,2.0] {
+  for overflow in ["visible","clip"] {let(d,p)=scroll_baseline_page("<div>q</div>",&format!("#atomic{{display:inline-flex;align-items:flex-start;height:5px;overflow:{overflow}}}"),zoom,&Book::empty());flex_scroll_content_baseline_edge(&d,&p,false);}
+  for axes in ["overflow-x:hidden;overflow-y:visible","overflow-x:auto;overflow-y:clip","overflow-x:scroll;overflow-y:visible"] {let(d,p)=scroll_baseline_page("<div>q</div>",&format!("#atomic{{display:inline-flex;align-items:flex-start;height:5px;{axes}}}"),zoom,&Book::empty());flex_scroll_content_baseline_edge(&d,&p,true);}
+ }
+}
+#[test]
+fn inline_flex_scroll_content_baseline_directions_and_first_empty_line(){
+ for zoom in [1.0,2.0] {for direction in ["row","row-reverse","column","column-reverse"] {for content in ["<em>r</em><div style='order:-1'>q</div>","<div><div><br>q</div></div>"] {let(d,p)=scroll_baseline_page(content,&format!("#atomic{{display:inline-flex;flex-direction:{direction};align-items:flex-start;height:5px;overflow:hidden}}"),zoom,&Book::empty());let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("atomic")).unwrap();let r=p.border_rects[n].unwrap();let o=p.runs.iter().find(|r|r.text=="o").unwrap();let q=p.runs.iter().find(|r|r.text=="q").unwrap();let selected=q.y+q.ascent()-if content.contains("<br>"){20*zoom as i32}else{0};assert_eq!(o.y+o.ascent()-r.y,(selected-r.y).clamp(0,r.height),"direction={direction} content={content}");}}}
+}
+#[test]
+fn inline_flex_scroll_content_baseline_native_font_metrics_and_links(){
+ let mut fonts=Book::empty();fonts.add("Geometry".into(),400,false,std::sync::Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();
+ for zoom in [1.0,2.0] {for height in [0,20,80] {let(d,p)=scroll_baseline_page("<div>q</div>",&format!("body{{line-height:{height}px}}#atomic{{display:inline-flex;align-items:flex-start;height:5px;overflow:hidden;margin-bottom:7px;padding:4px;border:2px solid red}}"),zoom,&fonts);flex_scroll_content_baseline_edge(&d,&p,true);let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("atomic")).unwrap();let r=p.border_rects[n].unwrap();assert_eq!(p.link_at(r.x+1,r.y+1),Some("baseline-target"));let run=p.runs.iter().find(|r|r.text=="q").unwrap();let font=FontSpec::new(&fonts,&["Geometry".into()],400,false,16.0*zoom).unwrap();assert_eq!(run.width(),font.shape("q").width());}}
+}
