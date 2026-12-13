@@ -753,6 +753,8 @@ fn preserved_word_preview(
 }
 
 struct Flow {
+    // Line completion belongs to this formatting flow, independently of inner atom serials.
+    completed_lines: usize,
     left: i32,
     right: i32,
     x: i32,
@@ -778,6 +780,7 @@ impl Flow {
         let (minimum_ascent, minimum_descent) = minimum_metrics;
         let minimum_line_height = minimum_ascent.saturating_add(minimum_descent);
         Self {
+            completed_lines: 0,
             left,
             right: right.max(left + 1),
             x: left,
@@ -5000,10 +5003,9 @@ impl<'a> Engine<'a> {
         self.flow.descent = self.flow.descent.max(height - baseline + margin[2]);
         self.flow.line_height = self.flow.line_height.max(height + margin[0] + margin[2]);
         self.flow.space_pending = false;
-        // Atomless inner layout does not change this outer admission witness.
-        // The parent still checks the unchanged, unsaturated outer line/y.
-        self.last_inline_unforced = (span.start.atoms == span.end.atoms
-            && !style.skip_contents && !self.closed_details.contains_key(&index)
+        // The completed outer atom is independent of its inner flow's lines.
+        // This witnesses outer admission, not complete inner traversal.
+        self.last_inline_unforced = (!style.skip_contents && !self.closed_details.contains_key(&index)
             && !self.finished()).then_some((index, false));
     }
 
@@ -5017,7 +5019,7 @@ impl<'a> Engine<'a> {
         let border = self.border(style, available);
         let before = self.layout.items.len();
         let start = self.atoms.len();
-        let start_line = self.line_number;
+        let start_line = self.flow.completed_lines;
         let start_y = self.flow.y;
         let mut strut_only_subtree = true;
         let mut unforced_subtree = true;
@@ -5053,7 +5055,8 @@ impl<'a> Engine<'a> {
         // enclosing inline's first-font strut. With a zero block minimum,
         // exact unforced outcomes exclude invisible zero-height line breaks.
         // Wrapped or forced subtrees remain outside this bounded witness.
-        let occupied_line = self.line_number == start_line && self.flow.y == start_y
+        let occupied_line = self.flow.completed_lines == start_line && start_line < usize::MAX
+            && self.flow.y == start_y
             && (self.flow.minimum_line_height > 0 || unforced_subtree) && start_y < MAX_HEIGHT
             && self.flow.atoms.last().is_some_and(|atom| *atom >= start)
             && !style.skip_contents && !self.closed_details.contains_key(&index);
@@ -6081,6 +6084,7 @@ impl<'a> Engine<'a> {
     }
 
     fn finish_line(&mut self, force: bool, minimum: i32) {
+        let completed = force || !self.flow.atoms.is_empty();
         if self.flow.atoms.is_empty() {
             if force {
                 self.flow.y = self.flow.y.saturating_add(minimum.max(self.flow.line_height).max(self.flow.ascent.saturating_add(self.flow.descent)).max(0)).min(MAX_HEIGHT);
@@ -6133,6 +6137,9 @@ impl<'a> Engine<'a> {
                 .max(minimum);
             self.flow.y = self.flow.y.saturating_add(height).min(MAX_HEIGHT);
             self.line_number += 1;
+        }
+        if completed {
+            self.flow.completed_lines = self.flow.completed_lines.saturating_add(1);
         }
         self.flow.x = self.flow.left;
         // Every occupied line retains the containing block minimum. Empty
