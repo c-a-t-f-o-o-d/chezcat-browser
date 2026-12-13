@@ -3335,7 +3335,6 @@ impl<'a> Engine<'a> {
                 let mut native_formfeed_seen = false;
                 // Bitmap fallback uses the same fixed advance for every Unicode
                 // scalar, so its tab phases share the existing ASCII summaries.
-                let native_nowrap = matches!(style.white_space, WhiteSpace::Pre | WhiteSpace::BreakSpacesNoWrap);
                 let native_preserved = matches!(style.white_space, WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::BreakSpaces | WhiteSpace::BreakSpacesNoWrap);
                 let mut preferred_tab_allowed = native_preserved;
                 let (mut ascii_head_open, mut ascii_fragment) = (true, true);
@@ -3352,11 +3351,10 @@ impl<'a> Engine<'a> {
                     ascii_word &= character.is_ascii_alphanumeric();
                     if character == '\u{000c}' {
                         break_spaces_ascii = false;
-                        // ASCII wrapping and nonwrapping native placement use
-                        // the same formfeed pen advance. Unicode wrapping still
-                        // uses its separate line-break path and remains excluded.
+                        // Preferred native measurement uses the same formfeed
+                        // pen advance as uninterrupted preserved placement.
+                        // Minimum boundaries and Unicode soft wraps stay separate.
                         native_formfeed_seen |= font.is_some();
-                        preferred_tab_allowed &= font.is_none() || ascii || native_nowrap;
                     }
                     // Reuse the same metrics for the existing word and placed
                     // tab consumers, and retain the first tab's local prefix.
