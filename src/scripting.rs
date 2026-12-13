@@ -4055,7 +4055,7 @@ impl Bridge<'_> {
         if name == "order" { script_inline_style::order_source(raw, self.state)?; }
         let clean;
         let raw = if raw.contains("/*") { clean = crate::css::without_comments(raw); &clean } else { raw };
-        let specified = if crate::css::whitespace_component_property(name){crate::css::easing_priority(raw).0}else{crate::css::declaration_priority(raw).0};
+        let specified = if crate::css::whitespace_component_property(name)||crate::css::grid_alignment_property(name){crate::css::easing_priority(raw).0}else{crate::css::declaration_priority(raw).0};
         let value = if crate::css::whitespace_component_property(name){script_inline_style::normalize_whitespace(name,specified,self.state)?.ok_or("Invalid selected whitespace component.")?}
         else if name=="z-index"{self.state.work(specified.len().saturating_mul(2))?;self.state.copies(specified.len().saturating_mul(2))?;crate::css::z_index::specified(specified).ok_or("Invalid selected z-index declaration.")?}
         else if name=="order"{crate::css::order::specified(specified).ok_or("Invalid selected order declaration.")?}
@@ -10786,7 +10786,7 @@ fn validate_style(style: &str, string_limit: usize) -> Result<(), String> {
         };
         // Priority is separate grammar. Keep the ordinary value guard on
         // everything before a genuine trailing priority marker.
-        let value = if name == "animation-timing-function" || crate::css::whitespace_component_property(&name) { crate::css::easing_priority(value).0 }
+        let value = if name == "animation-timing-function" || crate::css::whitespace_component_property(&name) || crate::css::grid_alignment_property(&name) { crate::css::easing_priority(value).0 }
             else if matches!(name.as_str(), "transform" | "opacity" | "touch-action") || crate::css::grid_alignment_property(&name) { crate::css::declaration_priority(value).0 } else { value.trim() };
         validate_css_value(&name, value, string_limit)?;
     }
@@ -11963,9 +11963,9 @@ if(typeof b.dispatchEvent!=='function'||typeof window.dispatchEvent!=='function'
 
     #[test]
     fn custom_event_names_and_listener_storage_remain_bounded() {
-        let boundary = "é".repeat(128);
+        let boundary = "Ã©".repeat(128);
         let ascii_overflow = "x".repeat(257);
-        let unicode_overflow = "é".repeat(129);
+        let unicode_overflow = "Ã©".repeat(129);
         let scripts = [
             format!("function callback(){{}} window.addEventListener({boundary:?},callback);"),
             format!("window.addEventListener({ascii_overflow:?},callback);"),

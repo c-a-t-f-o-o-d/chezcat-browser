@@ -79,3 +79,24 @@ var detached=document.createElement('div');detached.style.justifyItems='center';
 "#);
  let layout=crate::layout::build_viewport(&d,640,480,1.0,&HashMap::new(),&HashMap::new());let link=layout.runs.iter().find(|r|r.link.is_some()).unwrap();assert!(link.x>=80);assert_eq!(layout.link_at(link.x+1,link.y+1),Some("native-grid-link"));let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("control")).unwrap();let c=layout.controls.iter().find(|c|c.node==n).unwrap();assert!(c.x>0);assert_eq!(layout.control_at(c.x+1,c.y+1),Some(n));
 }
+
+#[test]
+fn native_grid_alignment_css_whitespace_and_vertical_tab_boundaries(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var target=document.getElementById('target'),style=target.style;
+for(var property of ['justify-items','justify-self']){
+ for(var bad of ['safe\u000bright','\u000bright','right\u000b','right\u000b!important']){
+  style.cssText=property+':center';var before=target.getAttribute('style');
+  style.setProperty(property,bad);if(target.getAttribute('style')!==before)throw 'invalid control setter '+property;
+  if(property==='justify-self')style.justifySelf=bad;else style.justifyItems=bad;
+  if(target.getAttribute('style')!==before)throw 'invalid control native setter '+property;
+  style.cssText=property+':center;'+property+':'+bad;
+  if(style.getPropertyValue(property)!=='center'||style.length!==1)throw 'invalid control text '+property;
+  target.setAttribute('style',property+':center;'+property+':'+bad);
+  if(style.getPropertyValue(property)!=='center'||style.length!==1||style.cssText.indexOf('center')<0)throw 'invalid raw control '+property;
+ }
+ for(var ws of [' ','\t','\n','\r','\f']){style.setProperty(property,ws+'safe'+ws+'right'+ws,'important');if(style.getPropertyValue(property)!=='safe right'||style.cssText.indexOf('!important')<0)throw 'valid CSS whitespace '+property;}
+ style.cssText=property+':center;'+property+'\u000b:right';if(style.getPropertyValue(property)!=='center')throw 'invalid property name control';
+}
+"#);
+}

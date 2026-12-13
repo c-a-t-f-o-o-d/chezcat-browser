@@ -139,7 +139,7 @@ pub(super) fn winner<'a>(style: &'a str, name: &str, state: &mut State) -> Resul
         } else {
             raw
         };
-        let (specified, priority) = if name == "animation-timing-function" || crate::css::whitespace_component_property(name) { crate::css::easing_priority(value) } else { crate::css::declaration_priority(value) };
+        let (specified, priority) = if name == "animation-timing-function" || crate::css::whitespace_component_property(name) || crate::css::grid_alignment_property(name) { crate::css::easing_priority(value) } else { crate::css::declaration_priority(value) };
         if important && !priority {
             continue;
         }
@@ -191,7 +191,7 @@ pub(super) fn replace(
         if let Some((_,raw))=selected{
             let clean=if raw.contains("/*"){state.work(raw.len())?;state.copies(raw.len())?;Some(crate::css::without_comments(raw))}else{None};
             let raw=clean.as_deref().unwrap_or(raw);
-            let (prior,important)=if crate::css::whitespace_component_property(name){crate::css::easing_priority(raw)}else{crate::css::declaration_priority(raw)};
+            let (prior,important)=if crate::css::whitespace_component_property(name)||crate::css::grid_alignment_property(name){crate::css::easing_priority(raw)}else{crate::css::declaration_priority(raw)};
             if prior==value&&important==priority.eq_ignore_ascii_case("important"){return Ok(None);}
         }
     }
