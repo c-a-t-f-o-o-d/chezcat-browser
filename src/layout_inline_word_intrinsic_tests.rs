@@ -8,13 +8,13 @@ fn width(d:&Document,p:&Layout)->i32{let n=(0..d.nodes.len()).find(|&n|d.attr(n,
 #[test]
 fn inline_word_intrinsic_flex_minimum_joins_nested_fragments_and_empty_wrappers(){
  for mode in ["normal","pre-line","pre-wrap","break-spaces"] {for text in ["ab<span>cd</span>ef","ab<span><em>cd</em></span>ef","ab<span></span>cd<!--empty-->ef"] {
- let (d,p)=page(text,"display:flex;width:16px","",mode);assert_eq!(width(&d,&p),72,"{mode}/{text}");assert!(p.runs.iter().all(|r|r.y==0));assert_eq!(p.runs.iter().map(|r|r.width()).sum::<i32>(),72);
+ let (d,p)=page(text,"display:flex;width:16px","",mode);assert_eq!(width(&d,&p),72,"{mode}/{text}");assert!(p.runs.iter().all(|r|r.y==1));assert_eq!(p.runs.iter().map(|r|r.width()).sum::<i32>(),72);
  }}
 }
 #[test]
 fn inline_word_intrinsic_grid_minimum_keeps_word_and_explicit_zero_override(){
  for parent in ["display:flex;width:16px","display:grid;grid-template-columns:1fr;width:16px"] {for (rule,expected) in [("",72),("min-width:0",16),("max-width:32px",32)] {
- let (d,p)=page("ab<span>cd</span>ef",parent,rule,"normal");assert_eq!(width(&d,&p),expected,"{parent}/{rule}");assert!(p.runs.iter().all(|r|r.y==0));
+ let (d,p)=page("ab<span>cd</span>ef",parent,rule,"normal");assert_eq!(width(&d,&p),expected,"{parent}/{rule}");assert!(p.runs.iter().all(|r|r.y==1));
  }}
 }
 #[test]
@@ -27,7 +27,7 @@ fn inline_word_intrinsic_real_spaces_breaks_atomic_and_decorated_empty_boundarie
 #[test]
 fn inline_word_intrinsic_independent_flex_children_do_not_join(){
  let (d,p)=page("<span>ab</span><span>cd</span>","display:flex;width:16px","display:flex;flex-wrap:wrap","normal");assert_eq!(width(&d,&p),24);
- let (d,p)=page("ab<span>cd</span>","width:16px","","normal");assert_eq!(width(&d,&p),16);assert!(p.runs.iter().all(|r|r.y==0));
+ let (d,p)=page("ab<span>cd</span>","width:16px","","normal");assert_eq!(width(&d,&p),16);assert!(p.runs.iter().all(|r|r.y==1));
 }
 #[test]
 fn inline_word_intrinsic_native_font_and_link_use_combined_fragment_geometry(){
@@ -448,7 +448,7 @@ fn nowrap_tab_preferred_nested_compatible_and_forced_lines(){
 #[test]
 fn nowrap_tab_preferred_minimum_and_explicit_overrides(){
  for mode in ["pre","break-spaces nowrap"] {for parent in ["display:flex;width:16px","display:grid;grid-template-columns:1fr;width:16px"] {for(rule,expected) in [("",104),("min-width:0",16),("max-width:90px",90)] {
- let(d,p)=page("ab<span>cd\t e</span>",parent,&format!("tab-size:40px;{rule}"),mode);assert_eq!(width(&d,&p),expected,"{mode}/{parent}/{rule}");assert!(p.runs.iter().all(|r|r.y==0));
+ let(d,p)=page("ab<span>cd\t e</span>",parent,&format!("tab-size:40px;{rule}"),mode);assert_eq!(width(&d,&p),expected,"{mode}/{parent}/{rule}");assert!(p.runs.iter().all(|r|r.y==1));
  }}}
 }
 #[test]

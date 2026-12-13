@@ -759,6 +759,8 @@ struct Flow {
     y: i32,
     line_height: i32,
     minimum_line_height: i32,
+    minimum_ascent: i32,
+    minimum_descent: i32,
     ascent: i32,
     descent: i32,
     atoms: Vec<usize>,
@@ -770,7 +772,9 @@ struct Flow {
 }
 
 impl Flow {
-    fn new(left: i32, right: i32, y: i32, align: Align, white_space: WhiteSpace, minimum_line_height: i32) -> Self {
+    fn new(left: i32, right: i32, y: i32, align: Align, white_space: WhiteSpace, minimum_metrics: (i32, i32)) -> Self {
+        let (minimum_ascent, minimum_descent) = minimum_metrics;
+        let minimum_line_height = minimum_ascent.saturating_add(minimum_descent);
         Self {
             left,
             right: right.max(left + 1),
@@ -778,8 +782,10 @@ impl Flow {
             y,
             line_height: minimum_line_height,
             minimum_line_height,
-            ascent: 0,
-            descent: 0,
+            minimum_ascent,
+            minimum_descent,
+            ascent: minimum_ascent,
+            descent: minimum_descent,
             atoms: Vec::new(),
             space_pending: false,
             pending_space_width: 0,
@@ -1229,7 +1235,7 @@ fn format_viewport(
         image_sizes,
         zoom,
         layout: page,
-        flow: Flow::new(0, width, 0, Align::Left, WhiteSpace::Normal, 0),
+        flow: Flow::new(0, width, 0, Align::Left, WhiteSpace::Normal, (0, 0)),
         atoms: Vec::new(),
         decorations: Vec::new(),
         lists: Vec::new(),
@@ -1839,7 +1845,9 @@ impl<'a> Engine<'a> {
             used.padding = padding.map(|value| Length::Px(value as f32 / self.zoom));
             used.border_width = border.map(|value| Length::Px(value as f32 / self.zoom));
             used.border_box = false;
-            let minimum_line_height = self.line_height(&used);
+            // This outer flow measures the positioned box, not an inline root.
+            // A block container establishes its own strut inside block().
+            let minimum_line_height = (0, 0);
             let flow = std::mem::replace(
                 &mut self.flow,
                 Flow::new(
@@ -2374,7 +2382,12 @@ impl<'a> Engine<'a> {
     }
 
     fn line_height(&self, style: &Style) -> i32 {
-        let font_height = self.font_spec(style)
+        let font = self.font_spec(style);
+        self.line_height_with_font(style, font.as_ref())
+    }
+
+    fn line_height_with_font(&self, style: &Style, font: Option<&FontSpec>) -> i32 {
+        let font_height = font
             .map_or((GLYPH_HEIGHT + 3) * self.scale(style), |font| font.line_height());
         let height = match style.line_height {
             LineHeight::Normal => return font_height.clamp(1, 20_000),
@@ -2384,6 +2397,19 @@ impl<'a> Engine<'a> {
                 .unwrap_or(style.font_size * 1.5),
         };
         ((height * self.zoom).round() as i32).clamp(1, 20_000).max(font_height)
+    }
+
+    fn line_metrics(&self, style: &Style) -> (i32, i32) {
+        let font = self.font_spec(style);
+        let (ascent, descent) = font.as_ref().map_or_else(
+            || (GLYPH_HEIGHT * self.scale(style), 2 * self.scale(style)),
+            FontSpec::metrics,
+        );
+        let leading = self.line_height_with_font(style, font.as_ref())
+            .saturating_sub(ascent.saturating_add(descent)).max(0);
+        // Keep the existing integer used height: an odd extra pixel belongs
+        // below the baseline. Negative leading remains independently partial.
+        (ascent.saturating_add(leading / 2), descent.saturating_add(leading - leading / 2))
     }
 
     fn finished(&self) -> bool {
@@ -2532,6 +2558,8 @@ impl<'a> Engine<'a> {
                         // This item is a block, not an occupied inline line.
                         // finish_line restores the containing inline floor after it.
                         self.flow.line_height = 0;
+                        self.flow.ascent = 0;
+                        self.flow.descent = 0;
                         self.separate("\n");
                     }
                     if let Some(id) = self.anchor_label(index) {
@@ -2716,7 +2744,7 @@ impl<'a> Engine<'a> {
             }
             _ => String::new(),
         };
-        let minimum_line_height = self.line_height(style);
+        let minimum_line_height = self.line_metrics(style);
         let previous = std::mem::replace(
             &mut self.flow,
             Flow::new(
@@ -2998,7 +3026,7 @@ impl<'a> Engine<'a> {
                     .max_height
                     .and_then(|n| self.dimension(n, None, &original, vertical))
                     .map(|n| Length::Px(n as f32 / self.zoom));
-                let minimum_line_height = self.line_height(&used);
+                let minimum_line_height = self.line_metrics(&used);
                 let prior = std::mem::replace(
                     &mut self.flow,
                     Flow::new(
@@ -4293,7 +4321,13 @@ impl<'a> Engine<'a> {
                 break;
             }
             let start = self.mark();
-            let minimum_line_height = self.line_height(&item.style);
+            let minimum_line_height = if item.anonymous {
+                self.line_metrics(&item.style)
+            } else {
+                // A direct flex item is blockified below. Its synthetic outer
+                // flow must not add a font descent to a replaced/control box.
+                (0, 0)
+            };
             let prior = std::mem::replace(
                 &mut self.flow,
                 Flow::new(
@@ -4794,7 +4828,7 @@ impl<'a> Engine<'a> {
         }
         let x = self.flow.x + margin[3];
         let y = self.flow.y + margin[0];
-        let minimum_line_height = self.line_height(style);
+        let minimum_line_height = self.line_metrics(style);
         let previous = std::mem::replace(
             &mut self.flow,
             Flow::new(0, outer_width.max(1), 0, style.align, style.white_space, minimum_line_height),
@@ -5286,9 +5320,19 @@ impl<'a> Engine<'a> {
             .x
             .saturating_add(width)
             .clamp(-MAX_HEIGHT, MAX_HEIGHT);
-        self.flow.ascent = self.flow.ascent.max(ascent);
-        self.flow.descent = self.flow.descent.max(text_height - ascent);
-        self.flow.line_height = self.flow.line_height.max(self.line_height(style));
+        let (first_ascent, first_descent) = self.line_metrics(style);
+        let line_height = first_ascent.saturating_add(first_descent);
+        let (layout_ascent, layout_descent) = if matches!(style.line_height, LineHeight::Normal) {
+            let leading = line_height.saturating_sub(text_height).max(0);
+            (ascent.saturating_add(leading / 2), (text_height - ascent).saturating_add(leading - leading / 2))
+        } else {
+            // Explicit line-height bounds belong to the first font, even when
+            // fallback ink extends beyond them. Atoms retain actual ink metrics.
+            (first_ascent, first_descent)
+        };
+        self.flow.ascent = self.flow.ascent.max(layout_ascent);
+        self.flow.descent = self.flow.descent.max(layout_descent);
+        self.flow.line_height = self.flow.line_height.max(line_height);
     }
 
     fn control(&mut self, node: usize, style: &Style, kind: Kind) {
@@ -5884,8 +5928,8 @@ impl<'a> Engine<'a> {
         // Every occupied line retains the containing block minimum. Empty
         // phantom lines still take the no-atoms path above and add no height.
         self.flow.line_height = self.flow.minimum_line_height;
-        self.flow.ascent = 0;
-        self.flow.descent = 0;
+        self.flow.ascent = self.flow.minimum_ascent;
+        self.flow.descent = self.flow.minimum_descent;
         self.flow.space_pending = false;
         self.flow.preserved_break_after = false;
     }
@@ -6565,7 +6609,7 @@ mod tests {
         let top = page.runs.iter().find(|run| run.text == "Top").unwrap();
         assert_eq!(page.link_at(top.x + 2, top.y + 2), Some("target"));
         let anchor = page.anchors.iter().find(|(id, _)| id == "inside").unwrap();
-        assert_eq!(anchor.1, top.y);
+        assert_eq!(anchor.1 + 1, top.y);
         let red = rectangle(&page, 0xff0000);
         assert_eq!(red.0, 128);
         assert_eq!(red.2, 144);
@@ -6585,7 +6629,7 @@ mod tests {
         let yellow = rectangle(&page, 0xffff00);
         let bottom = page.runs.iter().find(|run| run.text == "Bottom").unwrap();
         assert_eq!(yellow.0, bottom.x);
-        assert_eq!(yellow.1, bottom.y);
+        assert_eq!(yellow.1 + 1, bottom.y);
     }
 
     #[test]
@@ -6621,7 +6665,7 @@ mod tests {
         assert_eq!((field.x, field.width), (250, 200));
         assert_eq!(page.control_at(field.x + 2, field.y + 2), Some(field.node));
         let help = page.runs.iter().find(|run| run.text == "Help").unwrap();
-        assert_eq!((help.x, help.y), (450, 0));
+        assert_eq!((help.x, help.y), (450, 1));
         assert_eq!(page.link_at(help.x + 1, help.y + 1), Some("help"));
         assert_eq!(page.controls[1].y, page.controls[2].y);
         assert_eq!(page.controls[1].x, 284);
@@ -6640,7 +6684,7 @@ mod tests {
                 .find(|(id, _)| id == "second")
                 .unwrap()
                 .1,
-            b.y
+            b.y - 1
         );
     }
 
@@ -6652,7 +6696,7 @@ mod tests {
         let a = page.runs.iter().find(|run| run.text == "A").unwrap();
         let b = page.runs.iter().find(|run| run.text == "B").unwrap();
         let n = page.runs.iter().find(|run| run.text == "N").unwrap();
-        assert_eq!((a.x, a.y), (7, 9));
+        assert_eq!((a.x, a.y), (7, 12));
         assert!(b.y > a.y);
         assert_eq!(page.link_at(b.x + 1, b.y + 1), Some("bottom"));
         assert_eq!(
@@ -6661,7 +6705,7 @@ mod tests {
                 .find(|(id, _)| id == "bottom")
                 .unwrap()
                 .1,
-            b.y
+            b.y - 3
         );
         assert!(n.y > b.y);
         assert_eq!(page.link_at(n.x + 1, n.y + 1), Some("nested"));
@@ -6670,7 +6714,7 @@ mod tests {
         assert_eq!((red.1, red.3), (6, 56));
         assert_eq!((blue.1, blue.3), (6, 56));
         assert_eq!(b.x, blue.0 + 3);
-        assert_eq!(b.y + 24 + 3, blue.1 + blue.3);
+        assert_eq!(b.y - 3 + 24 + 3, blue.1 + blue.3);
     }
 
     #[test]
@@ -6844,7 +6888,7 @@ mod tests {
         assert_eq!(rectangle(&page, 0xff0000), (20, 10, 100, 40));
         assert_eq!(rectangle(&page, 0x0000ff), (0, 40, 400, 20));
         let run = page.runs.iter().find(|run| run.text == "Moved").unwrap();
-        assert_eq!((run.x, run.y), (20, 10));
+        assert_eq!((run.x, run.y), (20, 11));
         assert_eq!(page.link_at(run.x + 2, run.y + 2), Some("#target"));
         assert_eq!(
             page.anchors
@@ -6859,8 +6903,8 @@ mod tests {
         for offset in [0, 30] {
             let doc = parse(&format!("<body style='margin:0'><span style='background:red;position:relative;left:{offset}px'><span style='position:relative;left:100px;background:blue'><a href=one>A</a></span><a href=two>B</a></span></body>"));
             let page = layout(&doc, 400);
-            assert_eq!(rectangle(&page, 0xff0000), (offset, 0, 24, 18));
-            assert_eq!(rectangle(&page, 0x0000ff), (offset + 100, 0, 12, 18));
+            assert_eq!(rectangle(&page, 0xff0000), (offset, 1, 24, 18));
+            assert_eq!(rectangle(&page, 0x0000ff), (offset + 100, 1, 12, 18));
             assert_eq!(page.link_at(offset + 13, 2), Some("two"));
             assert_eq!(page.link_at(offset + 101, 2), Some("one"));
         }
@@ -6891,7 +6935,7 @@ mod tests {
         assert_eq!(rectangle(&page, 0x008000), (30, 60, 100, 60));
         assert_eq!(rectangle(&page, 0x800080), (80, 90, 20, 10));
         let middle = page.runs.iter().find(|run| run.text == "Middle").unwrap();
-        assert_eq!((middle.x, middle.y), (205, 0));
+        assert_eq!((middle.x, middle.y), (205, 1));
         assert_eq!(
             page.runs
                 .iter()
@@ -7169,7 +7213,7 @@ mod tests {
             assert_eq!(rectangle(&page, 0xff0000), (0, 0, 150, 120));
             assert_eq!(rectangle(&page, 0x0000ff), (150, 0, 150, 120));
             let first = page.runs.iter().find(|run| run.text == "A").unwrap();
-            assert_eq!((first.x, first.y), (69, 48), "{direction}");
+            assert_eq!((first.x, first.y), (69, 51), "{direction}");
             assert_eq!(
                 page.anchors.iter().find(|(id, _)| id == "mark").unwrap().1,
                 48
@@ -7272,11 +7316,15 @@ mod tests {
                     _ => None,
                 })
                 .unwrap();
+            // The anchor is a real inline container: its image has the root
+            // normal-line descent below it; the direct control above does not.
+            let scale = (16.0 * zoom / 8.0).round() as i32;
+            let root_descent = 2 * scale + scale - scale / 2;
             assert_eq!(
                 image,
                 (
                     (90.0 * zoom) as i32,
-                    (60.0 * zoom) as i32,
+                    (100.0 * zoom) as i32 - (40.0 * zoom) as i32 - root_descent,
                     (60.0 * zoom) as i32,
                     (40.0 * zoom) as i32
                 )
@@ -7545,6 +7593,9 @@ mod line_height_normal_tests;
 #[cfg(test)]
 #[path = "layout_line_height_floor_tests.rs"]
 mod line_height_floor_tests;
+#[cfg(test)]
+#[path = "layout_positive_leading_tests.rs"]
+mod positive_leading_tests;
 
 #[cfg(test)]
 #[path = "layout_preserve_breaks_nowrap_tests.rs"]

@@ -533,7 +533,15 @@ impl Engine<'_> {
                     Err(()) => { group.complete = false; width }
                 }
             };
-            let minimum_line_height = self.line_height(style);
+            let minimum_line_height = if entry.element
+                && !self.styles[child].skip_contents
+                && (self.replaced_image(child) || forms::kind(self.doc, child).is_some())
+            {
+                // A direct replaced item has no inline root of its own.
+                (0, 0)
+            } else {
+                self.line_metrics(style)
+            };
             let prior = std::mem::replace(&mut self.flow,
                 Flow::new(item_left, item_left.saturating_add(item_width.max(1)), item_top, style.align, style.white_space, minimum_line_height));
             self.separate("\n");

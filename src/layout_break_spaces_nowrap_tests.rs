@@ -24,5 +24,5 @@ fn break_spaces_nowrap_inline_whitespace_does_not_replace_explicit_grid_minima()
 }
 #[test]
 fn break_spaces_nowrap_block_replaced_item_has_no_inline_floor_but_following_text_does(){
- for zoom in[1.0,2.0]{for(display,height)in[("block",2.0),("inline",24.0)]{let body=format!("<div id=box><img width=2 height=2 style='display:{display}'></div><span>a<br>b</span>");let(d,p)=page(&body,"break-spaces nowrap","",300,zoom);let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("box")).unwrap();assert_eq!(p.border_rects[n].unwrap().height,(height*zoom)as i32,"{display}/{zoom}");assert_eq!(p.runs.len(),2);assert_eq!(p.runs[0].y,(height*zoom)as i32);assert_eq!(p.runs[1].y-p.runs[0].y,(24.0*zoom)as i32);}}
+ for zoom in[1.0,2.0]{for(display,height)in[("block",2.0),("inline",24.0)]{let body=format!("<div id=box><img width=2 height=2 style='display:{display}'></div><span>a<br>b</span>");let(d,p)=page(&body,"break-spaces nowrap","",300,zoom);let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("box")).unwrap();assert_eq!(p.border_rects[n].unwrap().height,(height*zoom)as i32,"{display}/{zoom}");assert_eq!(p.runs.len(),2);assert_eq!(p.runs[0].y,((height+3.0)*zoom)as i32);assert_eq!(p.runs[1].y-p.runs[0].y,(24.0*zoom)as i32);}}
 }
