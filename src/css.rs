@@ -340,6 +340,36 @@ pub enum FlexPack {
     Around,
     Evenly,
     Stretch,
+    Safe(FlexContentPosition),
+    Unsafe(FlexContentPosition),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlexContentPosition { Start, End, FlexStart, FlexEnd, Center }
+
+impl FlexPack {
+    pub(crate) fn explicit_overflow(self) -> bool {
+        matches!(self, Self::Safe(_) | Self::Unsafe(_))
+    }
+
+    pub(crate) fn for_axis(self, reverse: bool, free: f64) -> Self {
+        let position = match self {
+            Self::Safe(_) if free < 0.0 => return Self::Start,
+            Self::Safe(position) | Self::Unsafe(position) => position,
+            Self::LogicalStart if reverse => return Self::End,
+            Self::LogicalEnd if reverse => return Self::Start,
+            other => return other,
+        };
+        match position {
+            FlexContentPosition::Start if reverse => Self::End,
+            FlexContentPosition::End if reverse => Self::Start,
+            FlexContentPosition::Start => Self::LogicalStart,
+            FlexContentPosition::End => Self::LogicalEnd,
+            FlexContentPosition::FlexStart => Self::Start,
+            FlexContentPosition::FlexEnd => Self::End,
+            FlexContentPosition::Center => Self::Center,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3634,6 +3664,16 @@ fn flex_wrap(value: &str) -> Option<(bool, bool)> {
 }
 
 fn flex_pack(value: &str) -> Option<FlexPack> {
+    let mut words = value.split_ascii_whitespace();
+    if let (Some(mode @ ("safe" | "unsafe")), Some(position), None) = (words.next(), words.next(), words.next()) {
+        let position = match position {
+            "start" => FlexContentPosition::Start, "end" => FlexContentPosition::End,
+            "flex-start" => FlexContentPosition::FlexStart, "flex-end" => FlexContentPosition::FlexEnd,
+            "center" => FlexContentPosition::Center,
+            _ => return None,
+        };
+        return Some(if mode == "safe" { FlexPack::Safe(position) } else { FlexPack::Unsafe(position) });
+    }
     match value {
         "flex-start" | "normal" => Some(FlexPack::Start),
         "flex-end" => Some(FlexPack::End),

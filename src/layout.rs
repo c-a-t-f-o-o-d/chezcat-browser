@@ -4614,8 +4614,8 @@ impl<'a> Engine<'a> {
         item.height = outer_height;
     }
 
-    fn pack(pack: FlexPack, free: f64, count: usize) -> (f64, f64) {
-        match pack {
+    fn pack(pack: FlexPack, free: f64, count: usize, reverse: bool) -> (f64, f64) {
+        match pack.for_axis(reverse, free) {
             FlexPack::End | FlexPack::LogicalEnd => (free, 0.0),
             FlexPack::Center => (free / 2.0, 0.0),
             FlexPack::Between if free > 0.0 && count > 1 => (0.0, free / (count - 1) as f64),
@@ -4752,13 +4752,10 @@ impl<'a> Engine<'a> {
                 }
             } else {
                 (cross_offset, cross_extra) = Self::pack(
-                    match group.style.align_content {
-                        FlexPack::LogicalStart if reverse_cross => FlexPack::End,
-                        FlexPack::LogicalEnd if reverse_cross => FlexPack::Start,
-                        other => other,
-                    },
+                    group.style.align_content,
                     f64::from(spare),
                     cross_sizes.len(),
+                    reverse_cross,
                 );
             }
         }
@@ -4802,11 +4799,7 @@ impl<'a> Engine<'a> {
             } else {
                 0.0
             };
-            let pack = match group.style.justify_content {
-                FlexPack::LogicalStart if reverse => FlexPack::End,
-                FlexPack::LogicalEnd if reverse => FlexPack::Start,
-                other => other,
-            };
+            let pack = group.style.justify_content;
             let (mut main_offset, main_extra) = Self::pack(
                 pack,
                 if auto_margin > 0.0 {
@@ -4815,6 +4808,7 @@ impl<'a> Engine<'a> {
                     f64::from(free)
                 },
                 count,
+                reverse,
             );
             for item in &mut group.items[line.clone()] {
                 let (align, safe) = item.style.align_self.unwrap_or(group.style.align_items).unpack();

@@ -677,3 +677,25 @@ fn flex_safe_alignment_css_wide_preserves_explicit_modes_without_inheriting_ordi
   let expected=if keyword=="inherit"{Some(flex_align(&value).unwrap())}else if property=="align-items"{Some(FlexAlign::Stretch)}else{None};assert_eq!(if property=="align-items"{Some(t.align_items)}else{t.align_self},expected);assert_eq!((ordinary.align_items,ordinary.align_self),(FlexAlign::Stretch,None));
  }}}}
 }
+
+#[test]
+fn flex_safe_content_literals_variables_and_native_admission() {
+ for property in ["justify-content","align-content"] {for mode in ["safe","unsafe"] {for position in ["start","end","flex-start","flex-end","center"] {for variable in [false,true] {
+  let value=format!("{mode} {position}");let expected=flex_pack(&value).unwrap();assert!(expected.explicit_overflow());let declaration=if variable{format!("--position:{value};{property}:var(--position)")}else{format!("{property}:{value}")};
+  let d=document(&format!("#target{{{declaration}}}"),"<div id=target></div>");let styles=compute(&d,&HashMap::new());let t=at(&d,&styles,"target");assert_eq!(if property=="justify-content"{t.justify_content}else{t.align_content},expected,"{declaration}");assert!(inline_declaration_names(&declaration,&["align-content","justify-content"],None).unwrap().iter().any(|n|n==property));
+ }}}}
+}
+#[test]
+fn flex_safe_content_invalid_prefixes_preserve_lower_literal() {
+ for property in ["justify-content","align-content"] {for bad in ["safe normal","unsafe stretch","safe space-between","unsafe space-around","safe space-evenly","safe baseline","safe self-start","unsafe self-end","safe safe center","center safe","unsafe center end","safe","unsafe"] {
+  assert!(!flex_alignment_value(property,bad));let d=document(&format!("#target{{{property}:flex-end;{property}:{bad}}}"),"<div id=target></div>");let styles=compute(&d,&HashMap::new());let t=at(&d,&styles,"target");assert_eq!(if property=="justify-content"{t.justify_content}else{t.align_content},FlexPack::End);assert!(inline_declaration_names(&format!("{property}:{bad}"),&["align-content","justify-content"],None).unwrap().is_empty());
+ }}
+ // Left/right justification has separate valid grammar, still outside this increment.
+ for value in ["safe left","unsafe right"] {assert!(flex_pack(value).is_none());}
+}
+#[test]
+fn flex_safe_content_css_wide_copies_and_noninheritance() {
+ for property in ["justify-content","align-content"] {for mode in ["safe","unsafe"] {for keyword in ["inherit","initial","unset"] {for variable in [false,true] {
+  let value=format!("{mode} end");let declaration=if variable{format!("{property}:var(--missing,{keyword})")}else{format!("{property}:{keyword}")};let d=document(&format!("#parent{{{property}:{value}}}#target{{{property}:center;{declaration}}}"),"<div id=parent><div id=target></div><div id=ordinary></div></div>");let styles=compute(&d,&HashMap::new());let t=at(&d,&styles,"target");let ordinary=at(&d,&styles,"ordinary");let initial=if property=="justify-content"{FlexPack::Start}else{FlexPack::Stretch};let expected=if keyword=="inherit"{flex_pack(&value).unwrap()}else{initial};assert_eq!(if property=="justify-content"{t.justify_content}else{t.align_content},expected);assert_eq!((ordinary.justify_content,ordinary.align_content),(FlexPack::Start,FlexPack::Stretch));
+ }}}}
+}

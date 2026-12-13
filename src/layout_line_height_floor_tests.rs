@@ -1432,3 +1432,58 @@ fn flex_safe_alignment_uses_final_constrained_margin_box() {
   let(d,p)=empty_leaf_page("<div id=flex><div id=a>a</div></div>",&format!("#flex{{display:flex;width:60px;height:20px;align-items:{mode} center}}#a{{flex:none;width:20px;height:10px;min-height:40px;margin-top:5px;margin-bottom:5px}}"),1.0,&Book::empty());let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("a")).unwrap();let b=p.border_rects[n].unwrap();assert_eq!((b.y,b.height),(y,40),"{mode}");
  }
 }
+
+#[test]
+fn flex_safe_content_main_unsafe_center_original_witness() {
+ let(d,p)=empty_leaf_page("<div id=flex><div id=a>a</div></div>","#flex{display:flex;width:60px;justify-content:flex-end;justify-content:unsafe center}#a{flex:none;width:20px;height:20px}",1.0,&Book::empty());let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("a")).unwrap();assert_eq!(p.border_rects[n].unwrap().x,20);
+}
+#[test]
+fn flex_safe_content_main_safe_overflow_original_witness() {
+ let(d,p)=empty_leaf_page("<div id=flex><div id=a>a</div></div>","#flex{display:flex;width:20px;justify-content:flex-end;justify-content:safe center}#a{flex:none;width:40px;height:20px}",1.0,&Book::empty());let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("a")).unwrap();assert_eq!(p.border_rects[n].unwrap().x,0);
+}
+#[test]
+fn flex_safe_content_cross_safe_overflow_original_witness() {
+ let(d,p)=empty_leaf_page("<div id=flex><div id=a>a</div><div>b</div></div>","#flex{display:flex;flex-wrap:wrap;width:20px;height:20px;align-content:flex-end;align-content:safe center}#flex>div{flex:none;width:20px;height:40px}",1.0,&Book::empty());let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("a")).unwrap();assert_eq!(p.border_rects[n].unwrap().y,0);
+}
+#[test]
+fn flex_safe_content_grid_unsafe_overflow_original_witness() {
+ let(d,p)=empty_leaf_page("<div id=grid><div id=a>a</div></div>","#grid{display:grid;width:60px;height:20px;align-content:flex-end;align-content:unsafe center}#a{height:60px}",1.0,&Book::empty());let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("a")).unwrap();assert_eq!(p.border_rects[n].unwrap().y,-20);
+}
+
+#[test]
+fn flex_safe_content_main_axes_overflow_fit_positive_space_and_zoom() {
+ for zoom in [1.0,2.0] {for direction in ["row","row-reverse","column","column-reverse"] {for size in [20,40,80] {for mode in ["safe","unsafe"] {for position in ["center","start","end","flex-start","flex-end"] {
+  let row=direction.starts_with("row");let reverse=direction.ends_with("reverse");let free=size-40;let offset=if mode=="safe"&&free<0{0}else{match position{"center"=>free/2,"flex-end"=>free,"start"if reverse=>free,"end"if !reverse=>free,_=>0}};let expected=if reverse{size-40-offset}else{offset};
+  let(width,height)=if row{(size,60)}else{(60,size)};let(iw,ih)=if row{(40,20)}else{(20,40)};let(d,p)=empty_leaf_page("<div id=flex><div id=a>a</div></div>",&format!("#flex{{display:flex;flex-direction:{direction};width:{width}px;height:{height}px;justify-content:{mode} {position}}}#a{{flex:none;width:{iw}px;height:{ih}px}}"),zoom,&Book::empty());let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("a")).unwrap();let b=p.border_rects[n].unwrap();assert_eq!(if row{b.x}else{b.y},expected*zoom as i32,"{direction}/{size}/{mode}/{position}/{zoom}");
+ }}}}}
+}
+#[test]
+fn flex_safe_content_multiline_cross_axes_gap_reverse_and_zoom() {
+ for zoom in [1.0,2.0] {for direction in ["row","row-reverse"] {for wrap in ["wrap","wrap-reverse"] {for size in [20,90,120] {for mode in ["safe","unsafe"] {for position in ["center","start","end","flex-start","flex-end"] {
+  let reverse=wrap=="wrap-reverse";let free=size-90;let start=if mode=="safe"&&free<0{0}else{match position{"center"=>free/2,"flex-end"=>free,"start"if reverse=>free,"end"if !reverse=>free,_=>0}};let first=if reverse{size-40-start}else{start};let second=if reverse{first-50}else{first+50};
+  let(d,p)=empty_leaf_page("<div id=flex><div id=a>a</div><div id=b>b</div></div>",&format!("#flex{{display:flex;flex-direction:{direction};flex-wrap:{wrap};width:20px;height:{size}px;gap:10px;align-items:flex-start;align-content:{mode} {position}}}#flex>div{{flex:none;width:20px;height:40px}}"),zoom,&Book::empty());let y=|name|{let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some(name)).unwrap();p.border_rects[n].unwrap().y};assert_eq!((y("a"),y("b")),(first*zoom as i32,second*zoom as i32),"{direction}/{wrap}/{size}/{mode}/{position}/{zoom}");
+ }}}}}}
+}
+#[test]
+fn flex_safe_content_grid_signed_tracks_overflow_fit_and_positive_space() {
+ for zoom in [1.0,2.0] {for size in [20,70,100] {for mode in ["safe","unsafe"] {for position in ["center","start","end","flex-start","flex-end"] {
+  let free=size-70;let start=if mode=="safe"&&free<0{0}else{match position{"center"=>free/2,"end"|"flex-end"=>free,_=>0}};
+  let(d,p)=empty_leaf_page("<div id=grid><div id=a>a</div><div id=b>b</div></div>",&format!("#grid{{display:grid;width:60px;height:{size}px;gap:10px;align-content:{mode} {position}}}#a{{height:40px}}#b{{height:20px}}"),zoom,&Book::empty());let y=|name|{let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some(name)).unwrap();p.border_rects[n].unwrap().y};assert_eq!((y("a"),y("b")),(start*zoom as i32,(start+50)*zoom as i32),"{size}/{mode}/{position}/{zoom}");
+ }}}}
+}
+#[test]
+fn flex_safe_content_preserves_auto_margins_nowrap_and_bare_grid_defaults() {
+ for mode in ["safe","unsafe"] {
+  let(d,p)=empty_leaf_page("<div id=flex><div id=a>a</div></div>",&format!("#flex{{display:flex;width:80px;height:60px;justify-content:{mode} center;align-content:{mode} flex-end;align-items:flex-start}}#a{{flex:none;width:20px;height:20px;margin-left:auto}}"),1.0,&Book::empty());let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("a")).unwrap();let b=p.border_rects[n].unwrap();assert_eq!((b.x,b.y),(60,0));
+ }
+ for align in ["center","flex-end"] {
+  let(d,p)=empty_leaf_page("<div id=grid><div id=a>a</div></div>",&format!("#grid{{display:grid;width:60px;height:20px;align-content:{align}}}#a{{height:60px}}"),1.0,&Book::empty());let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("a")).unwrap();assert_eq!(p.border_rects[n].unwrap().y,0);
+ }
+}
+#[test]
+fn flex_safe_content_native_font_links_follow_multiline_distribution() {
+ let mut fonts=Book::empty();fonts.add("Geometry".into(),400,false,std::sync::Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();
+ for zoom in [1.0,2.0] {for mode in ["safe","unsafe"] {
+  let(_,p)=empty_leaf_page("<div id=flex><a href='content-a'>Ao</a><a href='content-b'>Ao</a></div>",&format!("#flex{{display:flex;flex-wrap:wrap-reverse;width:30px;height:20px;align-content:{mode} center;align-items:flex-start}}#flex>a{{flex:none;width:30px;height:40px}}"),zoom,&fonts);assert_eq!(p.runs.len(),2);assert!(p.runs[0].y>p.runs[1].y);for(run,target)in p.runs.iter().zip(["content-a","content-b"]){assert_eq!(p.link_at(run.x+1,run.y+1),Some(target));}
+ }}
+}
