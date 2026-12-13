@@ -4411,7 +4411,7 @@ impl<'a> Engine<'a> {
             for item in &mut group.items {
                 let explicit =
                     self.dimension(item.style.width, Some(width), &item.style, item.edges[0]);
-                let align = item.style.align_self.unwrap_or(style.align_items);
+                let (align, _) = item.style.align_self.unwrap_or(style.align_items).unpack();
                 let available = (width - item.edges[0] - item.margin[1] - item.margin[3]).max(0);
                 let auto_margin =
                     item.style.margin[1] == Length::Auto || item.style.margin[3] == Length::Auto;
@@ -4817,11 +4817,12 @@ impl<'a> Engine<'a> {
                 count,
             );
             for item in &mut group.items[line.clone()] {
-                let align = match item.style.align_self.unwrap_or(group.style.align_items) {
-                    FlexAlign::LogicalStart if reverse_cross => FlexAlign::End,
-                    FlexAlign::LogicalEnd if reverse_cross => FlexAlign::Start,
-                    FlexAlign::LogicalStart => FlexAlign::Start,
-                    FlexAlign::LogicalEnd => FlexAlign::End,
+                let (align, safe) = item.style.align_self.unwrap_or(group.style.align_items).unpack();
+                let align = match align {
+                    FlexAlign::LogicalStart | FlexAlign::SelfStart if reverse_cross => FlexAlign::End,
+                    FlexAlign::LogicalEnd | FlexAlign::SelfEnd if reverse_cross => FlexAlign::Start,
+                    FlexAlign::LogicalStart | FlexAlign::SelfStart => FlexAlign::Start,
+                    FlexAlign::LogicalEnd | FlexAlign::SelfEnd => FlexAlign::End,
                     other => other,
                 };
                 let (cross_start, cross_end) = if reverse_cross { (2, 0) } else if row { (0, 2) } else { (3, 1) };
@@ -4875,6 +4876,10 @@ impl<'a> Engine<'a> {
                     } else {
                         0
                     }
+                } else if safe && spare < 0 {
+                    // Explicit safe alignment falls back to flex-start, including
+                    // the reversed cross-start; auto margins retain precedence.
+                    0
                 } else {
                     match align {
                         FlexAlign::End => spare,

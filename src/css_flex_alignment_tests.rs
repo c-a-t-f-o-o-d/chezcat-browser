@@ -11,11 +11,12 @@ const PACK_VALUES: [(&str, FlexPack); 10] = [
     ("space-around", FlexPack::Around), ("space-evenly", FlexPack::Evenly),
     ("stretch", FlexPack::Stretch), ("normal", FlexPack::Start),
 ];
-const ITEM_VALUES: [(&str, FlexAlign); 8] = [
+const ITEM_VALUES: [(&str, FlexAlign); 10] = [
     ("normal", FlexAlign::Stretch), ("stretch", FlexAlign::Stretch),
     ("start", FlexAlign::LogicalStart), ("flex-start", FlexAlign::Start),
     ("end", FlexAlign::LogicalEnd), ("flex-end", FlexAlign::End),
     ("center", FlexAlign::Center), ("baseline", FlexAlign::Baseline),
+    ("self-start", FlexAlign::SelfStart), ("self-end", FlexAlign::SelfEnd),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -644,4 +645,35 @@ fn flex_wrap_reverse_css_wide_noninheritance_and_shorthand_reset() {
   let d=document(&format!("#parent{{flex-flow:row-reverse wrap-reverse}}#target{{flex-flow:column-reverse wrap-reverse;{declaration}}}"),"<div id=parent><div id=target></div><div id=ordinary></div></div>");let styles=compute(&d,&HashMap::new());let t=at(&d,&styles,"target");assert_eq!((t.flex_wrap,t.flex_wrap_reverse),(keyword=="inherit",keyword=="inherit"),"{declaration}");let ordinary=at(&d,&styles,"ordinary");assert!(!ordinary.flex_wrap&&!ordinary.flex_wrap_reverse);
  }}}
  let d=document("#target{flex-flow:column-reverse wrap-reverse;flex-flow:row}","<div id=target></div>");let styles=compute(&d,&HashMap::new());let t=at(&d,&styles,"target");assert_eq!((t.flex_direction,t.flex_wrap,t.flex_wrap_reverse),(FlexDirection::Row,false,false));
+}
+
+#[test]
+fn flex_safe_alignment_literal_variable_native_position_matrix() {
+ for property in ["align-items","align-self"] {for mode in ["safe","unsafe"] {for position in ["start","end","self-start","self-end","flex-start","flex-end","center","normal"] {
+  let value=format!("{mode} {position}");let parsed=if property=="align-self"{flex_self_align(&value)}else{flex_align(&value)};
+  if position=="normal"&&property=="align-items" {assert!(parsed.is_none());continue;}
+  let expected=parsed.unwrap();assert_eq!(expected.unpack().1,mode=="safe");
+  for variable in [false,true] {
+   let declaration=if variable{format!("--position:{value};{property}:var(--position)")}else{format!("{property}:{value}")};
+   let d=document(&format!("#target{{{declaration}}}"),"<div id=target></div>");let styles=compute(&d,&HashMap::new());let t=at(&d,&styles,"target");assert_eq!(if property=="align-self"{t.align_self.unwrap()}else{t.align_items},expected,"{declaration}");
+   let names=inline_declaration_names(&declaration,&["align-items","align-self"],None).unwrap();assert!(names.iter().any(|n|n==property));
+  }
+ }}}
+}
+#[test]
+fn flex_safe_alignment_rejects_nonpositional_prefixes_and_preserves_lower_literal() {
+ for property in ["align-items","align-self"] {for bad in ["safe auto","unsafe baseline","safe stretch","safe safe center","center safe","unsafe center end","safe","unsafe"] {
+  assert!(!flex_alignment_value(property,bad),"{property}:{bad}");
+  let declaration=format!("{property}:flex-end;{property}:{bad}");let d=document(&format!("#target{{{declaration}}}"),"<div id=target></div>");let styles=compute(&d,&HashMap::new());let t=at(&d,&styles,"target");assert_eq!(if property=="align-self"{t.align_self.unwrap()}else{t.align_items},FlexAlign::End);
+  assert!(inline_declaration_names(&format!("{property}:{bad}"),&["align-items","align-self"],None).unwrap().is_empty());
+ }}
+ assert!(!flex_alignment_value("align-items","safe normal"));assert!(flex_alignment_value("align-self","safe normal"));
+}
+#[test]
+fn flex_safe_alignment_css_wide_preserves_explicit_modes_without_inheriting_ordinary_children() {
+ for property in ["align-items","align-self"] {for mode in ["safe","unsafe"] {for keyword in ["inherit","initial","unset"] {for variable in [false,true] {
+  let value=format!("{mode} center");let declaration=if variable{format!("{property}:var(--missing,{keyword})")}else{format!("{property}:{keyword}")};
+  let d=document(&format!("#parent{{{property}:{value}}}#target{{{property}:flex-end;{declaration}}}"),"<div id=parent><div id=target></div><div id=ordinary></div></div>");let styles=compute(&d,&HashMap::new());let t=at(&d,&styles,"target");let ordinary=at(&d,&styles,"ordinary");
+  let expected=if keyword=="inherit"{Some(flex_align(&value).unwrap())}else if property=="align-items"{Some(FlexAlign::Stretch)}else{None};assert_eq!(if property=="align-items"{Some(t.align_items)}else{t.align_self},expected);assert_eq!((ordinary.align_items,ordinary.align_self),(FlexAlign::Stretch,None));
+ }}}}
 }
