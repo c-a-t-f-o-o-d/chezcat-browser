@@ -4889,7 +4889,11 @@ impl<'a> Engine<'a> {
         let items=&group.items[line.clone()];
         if let Some(item)=items.first(){
             if let Some(span)=item.span{
-                if let Some(atom)=self.atoms[span.start.atoms..span.end.atoms].iter().filter(|a|a.context==Some(index)&&matches!(a.kind,AtomKind::Text(_)|AtomKind::Control(_)|AtomKind::InlineBlock(_))).min_by_key(|a|a.line){return atom.y+atom.ascent;}
+                if let Some(atom)=self.atoms[span.start.atoms..span.end.atoms].iter().filter(|a|a.context==Some(index)&&(
+                    matches!(a.kind,AtomKind::Text(_)|AtomKind::Control(_)|AtomKind::InlineBlock(_))
+                    || !item.replaced && matches!(a.kind,AtomKind::Image{node,..} if self.doc.nodes[node].namespace==crate::html::Namespace::Html
+                        && matches!(&self.doc.nodes[node].kind,NodeKind::Element{tag,..} if tag=="img") && !self.styles[node].display.block_level())
+                )).min_by_key(|a|a.line){return atom.y+atom.ascent;}
             }
         }
         items.first().map_or(fallback,|item|record.y+record.border[0]+record.padding[0]+item.y+item.height)
