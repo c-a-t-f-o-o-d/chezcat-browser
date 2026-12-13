@@ -720,3 +720,26 @@ fn flex_physical_justify_invalid_token_combinations_preserve_lower_value() {
   assert!(justify_pack(bad).is_none());let d=document(&format!("#target{{justify-content:center;justify-content:{bad}}}"),"<div id=target></div>");assert_eq!(at(&d,&compute(&d,&HashMap::new()),"target").justify_content,FlexPack::Center);assert!(inline_declaration_names(&format!("justify-content:{bad}"),&PROPERTIES,None).unwrap().is_empty());
  }
 }
+
+#[test]
+fn flex_first_baseline_value_literal_variable_native_spellings() {
+ for property in ["align-items","align-self"] {for value in ["first baseline","baseline first","first   baseline","baseline\tfirst","FIRST BASELINE"] {for variable in [false,true] {
+  let declaration=if variable{format!("--base:{value};{property}:var(--base)")}else{format!("{property}:{value}")};let d=document(&format!("#target{{{declaration}}}"),"<div id=target></div>");let styles=compute(&d,&HashMap::new());let t=at(&d,&styles,"target");assert_eq!(if property=="align-self"{t.align_self.unwrap()}else{t.align_items},FlexAlign::Baseline,"{declaration}");assert!(inline_declaration_names(&declaration,&PROPERTIES,None).unwrap().iter().any(|n|n==property));
+ }}}
+}
+#[test]
+fn flex_first_baseline_value_css_wide_and_dynamic_style() {
+ for property in ["align-items","align-self"] {for value in ["first baseline","baseline first"] {for keyword in ["inherit","initial","unset"] {for variable in [false,true] {
+  let declaration=if variable{format!("{property}:var(--missing,{keyword})")}else{format!("{property}:{keyword}")};let d=document(&format!("#parent{{{property}:{value}}}#target{{{property}:flex-end;{declaration}}}"),"<div id=parent><div id=target></div><div id=ordinary></div></div>");let styles=compute(&d,&HashMap::new());let t=at(&d,&styles,"target");let expected=if keyword=="inherit"{Some(FlexAlign::Baseline)}else if property=="align-items"{Some(FlexAlign::Stretch)}else{None};assert_eq!(if property=="align-items"{Some(t.align_items)}else{t.align_self},expected);let o=at(&d,&styles,"ordinary");assert_eq!((o.align_items,o.align_self),(FlexAlign::Stretch,None));
+ }}}}
+ let mut d=document("","<div id=target style='align-items:flex-end;align-self:center'></div>");let n=id(&d,"target");for value in ["first baseline","baseline first","baseline"]{set_style(&mut d,n,&format!("align-items:{value};align-self:{value}"));let s=compute(&d,&HashMap::new());assert_eq!((s[n].align_items,s[n].align_self),(FlexAlign::Baseline,Some(FlexAlign::Baseline)));}
+}
+#[test]
+fn flex_first_baseline_value_invalid_combinations_preserve_prior_value() {
+ for property in ["align-items","align-self"] {for bad in ["safe first baseline","unsafe baseline first","first first baseline","first last baseline","baseline baseline first","baseline first stretch","first"] {
+  assert!(!flex_alignment_value(property,bad));let d=document(&format!("#target{{{property}:flex-end;{property}:{bad}}}"),"<div id=target></div>");let styles=compute(&d,&HashMap::new());let t=at(&d,&styles,"target");assert_eq!(if property=="align-self"{t.align_self.unwrap()}else{t.align_items},FlexAlign::End);assert!(inline_declaration_names(&format!("{property}:{bad}"),&PROPERTIES,None).unwrap().is_empty());
+ }}
+ // These are valid standard values outside this bounded implementation.
+ for unsupported in ["last baseline","baseline last"] {assert!(flex_align(unsupported).is_none());assert!(flex_self_align(unsupported).is_none());}
+ for unsupported in ["baseline","first baseline","baseline first"] {assert!(flex_pack(unsupported).is_none());}
+}
