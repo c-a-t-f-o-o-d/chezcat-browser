@@ -129,6 +129,60 @@ fn native_effect(current: Location, input: &str) -> page_input::InputResult {
     result
 }
 
+fn build_version(document: &crate::html::Document) -> String {
+    let label = node(document, "chezcat-home-build-version");
+    let [text] = document.nodes[label].children.as_slice() else { panic!("One build label text node"); };
+    let crate::html::NodeKind::Text(value) = &document.nodes[*text].kind else { panic!("Build label text"); };
+    value.to_string()
+}
+
+#[test]
+fn homepage_build_version_uses_running_identity_on_bootstrap_packaged_and_native_pages() {
+    let expected = crate::build_identity::current().display_version();
+    let app = App::new();
+    assert_eq!(build_version(&app.document), expected);
+    assert_eq!(app.document_source(), START);
+    assert!(app.home_search_authorized());
+    let mut session = session::Session::adopt(Box::new(app), session::Limits::default())
+        .map_err(|(_, error)| error).unwrap();
+    let window = session.window_ids().next().unwrap();
+    session.with_active(window, |app| {
+        native_home(app);
+        assert_eq!(app.test_page_read(|document, _, _| build_version(document)), expected);
+    }).unwrap();
+
+    let files = Files::new();
+    let home = files.write("start.html", START);
+    for scripts in [false, true] {
+        let mut app = App::new();
+        app.set_javascript_enabled(scripts);
+        app.use_home_file(home.clone());
+        settle(&mut app);
+        assert_eq!(app.test_page_read(|document, _, _| build_version(document)), expected);
+        app.reload();
+        settle(&mut app);
+        assert_eq!(app.test_page_read(|document, _, _| build_version(document)), expected);
+        assert_eq!(app.document_source(), START);
+        assert!(app.home_search_authorized());
+    }
+}
+
+#[test]
+fn homepage_build_version_does_not_decorate_ordinary_or_modified_home_copies() {
+    let files = Files::new();
+    let original = files.write("ordinary.html", START);
+    let modified = files.write("start.html", &format!("{START}\n"));
+    for custom_home in [false, true] {
+        let mut app = App::new();
+        if custom_home { app.use_home_file(modified.clone()); } else { app.open(&original); }
+        settle(&mut app);
+        assert_eq!(app.test_page_read(|document, _, _| build_version(document)), "Browser");
+        assert!(!app.home_search_authorized());
+    }
+    let remote = navigation::address("https://original.invalid/start.html", &Location::home()).unwrap();
+    assert!(!home_search::source_authorized(START, &remote, &remote));
+}
+
 #[test]
 fn homepage_search_embedded_and_packaged_enter_button_encode_once_and_keep_history() {
     let files = Files::new();

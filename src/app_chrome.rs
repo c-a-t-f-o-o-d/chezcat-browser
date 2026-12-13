@@ -209,7 +209,7 @@ impl App {
         match action {
             Back => self.history_move(-1),
             Forward => self.history_move(1),
-            Reload if self.is_loading() => self.stop_loading(),
+            Reload if self.is_navigation_loading() => self.stop_loading(),
             Reload => self.reload(),
             Home => self.home(),
             ZoomOut => self.step_zoom(-ZOOM_STEP_PERCENT),
@@ -282,7 +282,7 @@ impl App {
                 ChromeAction::Forward => self.history_controls().select(1),
                 _ => None,
             };
-            self.chrome.pressed_stop = action == ChromeAction::Reload && self.is_loading();
+            self.chrome.pressed_stop = action == ChromeAction::Reload && self.is_navigation_loading();
             if action == ChromeAction::Bookmark {
                 self.arm_current_bookmark_drag(x, y);
             }
@@ -637,7 +637,7 @@ impl App {
         canvas.fill_rect(0, BAR_HEIGHT - 1, self.width, 1, palette.chrome_border);
         for (action, icon) in [
             (Back, Icon::Back), (Forward, Icon::Forward),
-            (Reload, if self.is_loading() { Icon::Stop } else { Icon::Refresh }),
+            (Reload, if self.is_navigation_loading() { Icon::Stop } else { Icon::Refresh }),
             (Home, Icon::Home), (Downloads, Icon::Download), (Menu, Icon::Menu),
         ] { self.draw_icon_button(canvas, action, icon, false); }
 
@@ -886,7 +886,7 @@ impl App {
         let text = match action {
             Back => "Back  Alt+Left",
             Forward => "Forward  Alt+Right",
-            Reload if self.is_loading() => "Stop loading  Esc",
+            Reload if self.is_navigation_loading() => "Stop loading  Esc",
             Reload => "Reload  F5 | Full reload  Ctrl+F5",
             Home => "Home  Alt+Home",
             ZoomOut => "Zoom out by 10% (minimum 50%)",
