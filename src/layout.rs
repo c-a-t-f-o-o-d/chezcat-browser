@@ -2396,7 +2396,7 @@ impl<'a> Engine<'a> {
                 .resolve(style.font_size, style.font_size, style.root_font_size)
                 .unwrap_or(style.font_size * 1.5),
         };
-        ((height * self.zoom).round() as i32).clamp(1, 20_000).max(font_height)
+        ((height * self.zoom).round() as i32).clamp(0, 20_000)
     }
 
     fn line_metrics(&self, style: &Style) -> (i32, i32) {
@@ -2406,10 +2406,12 @@ impl<'a> Engine<'a> {
             FontSpec::metrics,
         );
         let leading = self.line_height_with_font(style, font.as_ref())
-            .saturating_sub(ascent.saturating_add(descent)).max(0);
-        // Keep the existing integer used height: an odd extra pixel belongs
-        // below the baseline. Negative leading remains independently partial.
-        (ascent.saturating_add(leading / 2), descent.saturating_add(leading - leading / 2))
+            .saturating_sub(ascent.saturating_add(descent));
+        // Explicit line bounds can be shorter than the glyph ink. Split signed
+        // leading consistently: round the upper half down, retain the remainder
+        // below the baseline, and keep actual ink metrics on the atoms.
+        let above = leading.div_euclid(2);
+        (ascent.saturating_add(above), descent.saturating_add(leading - above))
     }
 
     fn finished(&self) -> bool {
@@ -5873,7 +5875,7 @@ impl<'a> Engine<'a> {
     fn finish_line(&mut self, force: bool, minimum: i32) {
         if self.flow.atoms.is_empty() {
             if force {
-                self.flow.y = self.flow.y.saturating_add(minimum.max(self.flow.minimum_line_height).max(1)).min(MAX_HEIGHT);
+                self.flow.y = self.flow.y.saturating_add(minimum.max(self.flow.minimum_line_height).max(0)).min(MAX_HEIGHT);
             }
         } else {
             let trailing = self.trailing_pre_wrap_advance();
@@ -7624,3 +7626,7 @@ mod collapsed_space_metric_tests;
 #[cfg(test)]
 #[path="layout_preserved_gap_tests.rs"]
 mod preserved_gap_tests;
+
+#[cfg(test)]
+#[path = "layout_negative_leading_tests.rs"]
+mod negative_leading_tests;
