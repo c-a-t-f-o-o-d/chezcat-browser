@@ -889,3 +889,42 @@ fn leading_inline_edge_tab_preferred_forced_dominant_middle_and_last_lines(){
   let text=format!("Ao<span style='padding-left:2px;border-left:1px solid red;padding-right:3px;border-right:2px solid red'>AV\t o\n{}\n{}</span>A","A".repeat(middle),"A".repeat(last));let(_,wide)=native_unicode_nowrap_page(&text,"break-spaces","40px","width:30000px");let expected=native_unicode_nowrap_endpoint(&wide);let(d,p)=native_unicode_nowrap_page(&text,"break-spaces","40px","");assert_eq!(width(&d,&p),expected,"{middle}/{last}");assert_eq!(native_unicode_nowrap_endpoint(&p),expected);
  }
 }
+
+#[test]
+fn native_unicode_wrap_tab_preferred_threshold_zero_numeric_and_scalars(){
+ for mode in ["pre-wrap","break-spaces"] {for tab in ["4px","2px","2.6px","0","2"] {for scalar in ["é","😀","中","\u{0301}","\u{00a0}"] {
+  let text=format!("Ao<span>AV{scalar}\t o</span>");let(_,wide)=native_unicode_nowrap_page(&text,mode,tab,"width:30000px");let expected=native_unicode_nowrap_endpoint(&wide);let(d,p)=native_unicode_nowrap_page(&text,mode,tab,"");assert_eq!(width(&d,&p),expected,"{mode}/{tab}/{scalar}");assert_eq!(native_unicode_nowrap_endpoint(&p),expected);
+ }}}
+}
+#[test]
+fn native_unicode_wrap_tab_preferred_nested_forced_lines_and_resets(){
+ for mode in ["pre-wrap","break-spaces"] {for text in ["Ao<span><em>AVé\t o<i style='tab-size:2px'>\t😀</i></em></span>","Ao<span>AVé\t o\r\n😀</span>","Ao<span>A\t V<i>é o\n😀\t A</i></span>","Ao<span>AVé\t o<br>😀</span>"] {
+  let(_,wide)=native_unicode_nowrap_page(text,mode,"4px","width:30000px");let expected=native_unicode_nowrap_endpoint(&wide);let(d,p)=native_unicode_nowrap_page(text,mode,"4px","");assert_eq!(width(&d,&p),expected,"{mode}/{text}");assert_eq!(native_unicode_nowrap_endpoint(&p),expected);
+ }}
+}
+#[test]
+fn native_unicode_wrap_tab_preferred_utf8_chunk_boundaries(){
+ for mode in ["pre-wrap","break-spaces"] {for scalar in ["é","😀"] {for bytes in [4093,4094,4095,4096,4097,8191] {
+  let prefix="A".repeat(bytes);let text=format!("o<span>{prefix}{scalar}AV\t o</span>");let(_,wide)=native_unicode_nowrap_page(&text,mode,"4px","width:30000px");let expected=native_unicode_nowrap_endpoint(&wide);let(d,p)=native_unicode_nowrap_page(&text,mode,"4px","");assert_eq!(width(&d,&p),expected,"{mode}/{scalar}/{bytes}");assert_eq!(native_unicode_nowrap_endpoint(&p),expected);assert!(p.runs.iter().filter(|r|r.text!="\t").all(|r|r.text.len()<4100));
+ }}}
+}
+#[test]
+fn native_unicode_wrap_tab_preferred_constraints(){
+ for mode in ["pre-wrap","break-spaces"] {
+  let text="Ao<span>AVé\t o</span>";let(_,wide)=native_unicode_nowrap_page(text,mode,"40px","width:30000px");let expected=native_unicode_nowrap_endpoint(&wide);
+  for (rule,want) in [("",expected),("max-width:20px",20),("width:100px",100)] {let(d,p)=native_unicode_nowrap_page(text,mode,"40px",rule);assert_eq!(width(&d,&p),want,"{mode}/{rule}");}
+ }
+}
+#[test]
+fn native_unicode_wrap_tab_preferred_endpoint_baseline_and_link(){
+ for mode in ["pre-wrap","break-spaces"] {
+  let text="Ao<a href='unicode-tab-destination' style='font-size:16px'>AVé\t o<span style='tab-size:20px'>\t😀</span></a>";let(_,wide)=native_unicode_nowrap_page(text,mode,"40px","width:30000px");let expected=native_unicode_nowrap_endpoint(&wide);let(d,p)=native_unicode_nowrap_page(text,mode,"40px","");assert_eq!(width(&d,&p),expected);assert_eq!(native_unicode_nowrap_endpoint(&p),expected);let a=p.runs.iter().find(|r|r.link.is_none()).unwrap();let b=p.runs.iter().find(|r|r.link.is_some()&&r.text!="\t").unwrap();assert_eq!(a.y+a.ascent(),b.y+b.ascent());assert_eq!(b.x,a.x+a.width());assert_eq!(p.link_at(b.x+1,b.y+1),Some("unicode-tab-destination"));
+ }
+}
+
+#[test]
+fn native_unicode_wrap_tab_preferred_constraints_keep_existing_soft_wrap_path(){
+ for mode in ["pre-wrap","break-spaces"] {for rule in ["width:3px","max-width:3px"] {
+  let(d,p)=native_unicode_nowrap_page("Ao<span>AVé\t o</span>",mode,"40px",rule);assert_eq!(width(&d,&p),3,"{mode}/{rule}");assert!(p.runs.iter().map(|r|r.y).max()>p.runs.iter().map(|r|r.y).min());assert_eq!(p.runs.iter().map(|r|r.text.as_str()).collect::<String>(),"AoAVé\t o");
+ }}
+}
