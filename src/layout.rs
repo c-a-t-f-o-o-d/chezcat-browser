@@ -3691,26 +3691,29 @@ impl<'a> Engine<'a> {
                             minimum = minimum.max(child_min);
                         } else {
                             if let Some(mut fragment) = self.intrinsic_inline.get(&child).copied() {
+                                // A trailing negative margin can keep a known
+                                // phase when it leaves a positive last-line
+                                // advance. Negative origins, clamped metrics
+                                // and nonpositive suffixes remain unknown.
+                                let last_floor = if fragment.breaks { Some(fragment.last) }
+                                    else { fragment.preferred_tab.and_then(|(local, tab)|
+                                        fragment.last.checked_sub(tab.advance(local))
+                                                .and_then(|last| last.checked_add(margin[3]))) };
+                                // Translation may consume the entire first
+                                // tab's local advance. Stay positive even at
+                                // that conservative floor, before any clamp.
+                                let trailing_phase = margin[3] >= 0 && margin[1] < 0
+                                    && last_floor.and_then(|last| last.checked_add(margin[1]))
+                                        .is_some_and(|advance| advance > 0)
+                                    && fragment.first.checked_add(margin[3])
+                                        .is_some_and(|first| first < MAX_WIDTH)
+                                    && dimensions.preferred < MAX_WIDTH
+                                    && fragment.first < MAX_WIDTH
+                                    && fragment.middle < MAX_WIDTH
+                                    && fragment.last < MAX_WIDTH;
                                 if margin[1] != 0 || margin[3] != 0 {
                                     fragment.ascii_head = 0;
                                     fragment.ascii_head_tab = None;
-                                    // A trailing negative margin can keep a known
-                                    // phase when it leaves a positive last-line
-                                    // advance. Negative origins, clamped metrics
-                                    // and nonpositive suffixes remain unknown.
-                                    let last_floor = if fragment.breaks { Some(fragment.last) }
-                                        else { fragment.preferred_tab.and_then(|(local, tab)|
-                                            fragment.last.checked_sub(tab.advance(local))) };
-                                    // Translation may consume the entire first
-                                    // tab's local advance. Stay positive even at
-                                    // that conservative floor, before any clamp.
-                                    let trailing_phase = margin[3] == 0 && margin[1] < 0
-                                        && last_floor.and_then(|last| last.checked_add(margin[1]))
-                                            .is_some_and(|advance| advance > 0)
-                                        && dimensions.preferred < MAX_WIDTH
-                                        && fragment.first < MAX_WIDTH
-                                        && fragment.middle < MAX_WIDTH
-                                        && fragment.last < MAX_WIDTH;
                                     // Word boundaries stay split at either edge.
                                     if margin[3] < 0 || margin[1] < 0 && !trailing_phase {
                                         fragment.preferred_tab = None;
@@ -3724,7 +3727,7 @@ impl<'a> Engine<'a> {
                                 // contribution by this fragment's translated
                                 // own-origin maximum without changing its word
                                 // or minimum-boundary producers.
-                                if margin[3] > 0 && margin[1] >= 0 {
+                                if margin[3] > 0 && (margin[1] >= 0 || trailing_phase) {
                                     let own_preferred = if fragment.breaks {
                                         fragment.first_preferred_tab.map(|(local, tab)| {
                                             let first = fragment.first.saturating_add(margin[3])
