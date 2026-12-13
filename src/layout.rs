@@ -4300,16 +4300,7 @@ impl<'a> Engine<'a> {
                 }
             }
             let mut child_style = if anonymous {
-                Style {
-                    font_size: style.font_size,
-                    root_font_size: style.root_font_size,
-                    font_families: style.font_families.clone(),
-                    font_weight: style.font_weight,
-                    bold: style.bold,
-                    italic: style.italic,
-                    white_space: style.white_space,
-                    ..Style::default()
-                }
+                Style::inherited(style)
             } else {
                 (*self.styles[child]).clone()
             };

@@ -1265,3 +1265,50 @@ fn nested_flex_shared_baseline_native_metrics_and_links() {
   let(_,p)=empty_leaf_page("<div id=outer><div id=nested><div style='align-self:flex-start;font-size:8px'>a</div><div style='font-size:24px'><a href='nested-baseline-target'>q</a></div></div><div>c</div></div>","#outer,#nested{display:flex;align-items:baseline}#nested>div{line-height:normal}",zoom,&fonts);let q=p.runs.iter().find(|r|r.text=="q").unwrap();let c=p.runs.iter().find(|r|r.text=="c").unwrap();assert_eq!(q.y+q.ascent(),c.y+c.ascent());let font=FontSpec::new(&fonts,&["Geometry".into()],400,false,24.0*zoom).unwrap();assert_eq!(q.width(),font.shape("q").width());assert_eq!(p.link_at(q.x+1,q.y+1),Some("nested-baseline-target"));
  }
 }
+
+#[test]
+fn anonymous_flex_inheritance_wrapped_center_witness() {
+ let(_,p)=empty_leaf_page("<div id=flex>aa a</div>","#flex{display:flex;width:30px;text-align:center}",1.0,&Book::empty());
+ assert_eq!(p.runs.iter().map(|r|(r.text.as_str(),r.x,r.width())).collect::<Vec<_>>(),vec![("aa",3,24),("a",9,12)]);
+}
+#[test]
+fn anonymous_flex_inheritance_wrapped_right_witness() {
+ let(_,p)=empty_leaf_page("<div id=flex>aa a</div>","#flex{display:flex;width:30px;text-align:right}",1.0,&Book::empty());
+ assert_eq!(p.runs.iter().map(|r|(r.text.as_str(),r.x,r.width())).collect::<Vec<_>>(),vec![("aa",6,24),("a",18,12)]);
+}
+
+#[test]
+fn anonymous_flex_inheritance_alignment_direction_zoom_and_edges() {
+ for zoom in [1.0,2.0] {for direction in ["row","row-reverse"] {for (align,x1,x2) in [("left",0,0),("center",3,9),("right",6,18)] {
+  let z=zoom as i32;let(_,p)=empty_leaf_page("<div id=flex>aa a</div>",&format!("#flex{{display:flex;width:30px;padding:4px;border:2px solid red;flex-direction:{direction};text-align:{align}}}"),zoom,&Book::empty());
+  assert_eq!(p.runs.iter().map(|r|(r.x,r.width())).collect::<Vec<_>>(),vec![((6+x1)*z,24*z),((6+x2)*z,12*z)],"{direction}/{align}/{zoom}");
+ }}}
+}
+#[test]
+fn anonymous_flex_inheritance_matches_block_text_metrics_and_whitespace() {
+ for zoom in [1.0,2.0] {for (mode,text) in [("normal","aa a"),("pre-wrap","a\ta"),("pre-line","a\na")] {
+  let rules=format!("#flex{{width:30px;text-align:right;line-height:32px;white-space:{mode};tab-size:16px}}");
+  let(_,a)=empty_leaf_page(&format!("<div id=flex>{text}</div>"),&(rules.clone()+"#flex{display:flex}"),zoom,&Book::empty());
+  // A pre-line anonymous item shrink-wraps to its 12px max-content width.
+  let reference=if mode=="pre-line" {format!("{rules}#flex{{width:12px}}") } else {rules};
+  let(_,b)=empty_leaf_page(&format!("<div id=flex>{text}</div>"),&reference,zoom,&Book::empty());
+  assert_eq!(a.runs.iter().map(|r|(&r.text,r.x,r.y,r.width())).collect::<Vec<_>>(),b.runs.iter().map(|r|(&r.text,r.x,r.y,r.width())).collect::<Vec<_>>(),"{mode}/{zoom}");
+ }}
+}
+#[test]
+fn anonymous_flex_inheritance_keeps_noninherited_initials_and_whitespace_suppression() {
+ let(_,p)=empty_leaf_page("<div id=flex>aa a</div>","#flex{display:flex;width:30px;text-align:right;margin-left:7px;padding:4px;border:2px solid red;gap:15px;order:9;flex-grow:5}",1.0,&Book::empty());
+ assert_eq!(p.runs.iter().map(|r|(r.x,r.width())).collect::<Vec<_>>(),vec![(19,24),(31,12)]);
+ let(_,p)=empty_leaf_page("<div id=flex> \t <div>a</div> \n </div>","#flex{display:flex;gap:15px;text-align:right}",1.0,&Book::empty());assert_eq!(p.runs.len(),1);assert_eq!(p.runs[0].text,"a");assert_eq!(p.runs[0].x,0);
+}
+#[test]
+fn anonymous_flex_inheritance_native_font_link_geometry() {
+ let mut fonts=Book::empty();fonts.add("Geometry".into(),400,false,std::sync::Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();
+ for zoom in [1.0,2.0] {
+  let rules="#flex{width:30px;text-align:right;line-height:32px}";
+  let(_,a)=empty_leaf_page("<a id=flex href='anonymous-target'>Ao Ao</a>",&format!("{rules}#flex{{display:flex}}"),zoom,&fonts);
+  let(_,b)=empty_leaf_page("<a id=flex href='anonymous-target'>Ao Ao</a>",&format!("{rules}#flex{{display:block}}"),zoom,&fonts);
+  assert_eq!(a.runs.iter().map(|r|(&r.text,r.x,r.y,r.width())).collect::<Vec<_>>(),b.runs.iter().map(|r|(&r.text,r.x,r.y,r.width())).collect::<Vec<_>>());
+  for run in &a.runs {assert_eq!(a.link_at(run.x+1,run.y+1),Some("anonymous-target"));}
+ }
+}
