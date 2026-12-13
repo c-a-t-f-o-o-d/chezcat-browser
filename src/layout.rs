@@ -4979,7 +4979,7 @@ impl<'a> Engine<'a> {
             .iter()
             .filter(|atom| atom.context == Some(index))
             .max_by_key(|atom| atom.line)
-            .map_or(height, |atom| atom.y + atom.ascent)};
+            .map_or(height.saturating_add(margin[2]), |atom| atom.y + atom.ascent)};
         if let Some(first) = self.layout.runs.get_mut(start.runs) {
             first.separator_before = if start.runs == 0 { "" } else { separator };
             self.pending_separator = "";
