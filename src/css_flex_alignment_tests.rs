@@ -743,3 +743,50 @@ fn flex_first_baseline_value_invalid_combinations_preserve_prior_value() {
  for unsupported in ["last baseline","baseline last"] {assert!(flex_align(unsupported).is_none());assert!(flex_self_align(unsupported).is_none());}
  for unsupported in ["baseline","first baseline","baseline first"] {assert!(flex_pack(unsupported).is_none());}
 }
+
+const PLACE_PROPERTIES: [&str;5]=["align-content","align-items","align-self","justify-content","place-content"];
+#[test]
+fn flex_place_content_literal_variable_component_matrix() {
+ for (value,first,second) in [("center","center","center"),("normal","normal","normal"),("stretch","stretch","stretch"),("space-between","space-between","space-between"),("safe center","safe center","safe center"),("unsafe end","unsafe end","unsafe end"),("center right","center","right"),("space-around safe left","space-around","safe left"),("unsafe center safe end","unsafe center","safe end"),("start unsafe right","start","unsafe right"),("safe   center\tunsafe right","safe center","unsafe right")] {for variable in [false,true] {
+  let decl=if variable{format!("--content:{value};place-content:var(--content)")}else{format!("place-content:{value}")};let d=document(&format!("#target{{{decl}}}#reference{{align-content:{first};justify-content:{second}}}"),"<div id=target></div><div id=reference></div>");let styles=compute(&d,&HashMap::new());let t=at(&d,&styles,"target");let reference=at(&d,&styles,"reference");assert_eq!((alignment(t),t.grid_auto_stretch),(alignment(reference),reference.grid_auto_stretch),"{decl}");assert!(flex_alignment_value("place-content",value));
+ }}
+}
+#[test]
+fn flex_place_content_css_wide_copies_each_parent_component() {
+ for keyword in ["inherit","initial","unset"] {for variable in [false,true] {
+  let decl=if variable{format!("place-content:var(--missing,{keyword})")}else{format!("place-content:{keyword}")};let d=document(&format!("#parent{{align-content:space-between;justify-content:right}}#target{{place-content:center;{decl}}}"),"<div id=parent><div id=target></div><div id=ordinary></div></div>");let styles=compute(&d,&HashMap::new());let t=at(&d,&styles,"target");assert_eq!((t.align_content,t.justify_content,t.grid_auto_stretch),if keyword=="inherit"{(FlexPack::Between,FlexPack::Right,false)}else{(FlexPack::Stretch,FlexPack::Start,true)});let o=at(&d,&styles,"ordinary");assert_eq!((o.align_content,o.justify_content,o.grid_auto_stretch),(FlexPack::Stretch,FlexPack::Start,true));
+ }}
+ let mut d=document("","<div id=target style='place-content:center'></div>");let n=id(&d,"target");for value in ["normal","end right","safe center unsafe left"]{set_style(&mut d,n,&format!("place-content:{value}"));let s=compute(&d,&HashMap::new());let parts=place_content_values(value).unwrap();assert_eq!(s[n].justify_content,justify_pack(parts[1]).unwrap());assert_eq!(s[n].align_content,if parts[0]=="normal"{FlexPack::Stretch}else{flex_pack(parts[0]).unwrap()});}
+}
+#[test]
+fn flex_place_content_longhand_order_importance_and_invalid_variables() {
+ for (decl,content,justify) in [("place-content:center;justify-content:flex-end",FlexPack::Center,FlexPack::End),("place-content:center;align-content:flex-end",FlexPack::End,FlexPack::Center),("justify-content:flex-end!important;place-content:center",FlexPack::Center,FlexPack::End),("place-content:center!important;justify-content:flex-end",FlexPack::Center,FlexPack::Center),("place-content:center;place-content:var(--missing);justify-content:flex-end",FlexPack::Stretch,FlexPack::End)] {
+  let d=document(&format!("#target{{align-items:baseline;align-self:center;{decl}}}"),"<div id=target></div>");let s=compute(&d,&HashMap::new());let t=at(&d,&s,"target");assert_eq!((t.align_content,t.justify_content),(content,justify),"{decl}");assert_eq!((t.align_items,t.align_self),(FlexAlign::Baseline,Some(FlexAlign::Center)));
+ }
+ for variable in ["var(--missing)","var(--empty,center)","var(--cycle,center)","var(--bad)"] {
+  let d=document(&format!("#target{{--empty:;--cycle:var(--cycle);--bad:left;place-content:end;place-content:{variable}}}"),"<div id=target></div>");let s=compute(&d,&HashMap::new());let t=at(&d,&s,"target");let expected=if variable=="var(--cycle,center)"{(FlexPack::Center,FlexPack::Center,false)}else{(FlexPack::Stretch,FlexPack::Start,true)};assert_eq!((t.align_content,t.justify_content,t.grid_auto_stretch),expected,"{variable}");
+ }
+}
+#[test]
+fn flex_place_content_native_admission_and_expanded_index_order() {
+ for (decl,expected) in [("place-content:center",vec!["align-content","justify-content"]),("place-content:inherit",vec!["align-content","justify-content"]),("place-content:var(--missing,center)",vec!["align-content","justify-content"]),("place-content:center;align-content:end",vec!["justify-content","align-content"]),("justify-content:end!important;place-content:center",vec!["justify-content","align-content"])] {
+  assert_eq!(inline_declaration_names(decl,&PLACE_PROPERTIES,None).unwrap(),expected);
+  let(mut work,mut copies)=(usize::MAX,usize::MAX);assert!(!inline_text_declarations(decl,&PLACE_PROPERTIES,&mut CssBudget::new(&mut work,&mut copies)).unwrap().is_empty());
+ }
+}
+#[test]
+fn flex_place_content_rejects_invalid_and_unimplemented_content_baselines_atomically() {
+ for value in ["left","right center","safe normal","center right left","safe center unsafe right extra","center safe","center auto","safe safe center","inherit center","baseline","first baseline","baseline first","last baseline","baseline last","first baseline center"] {
+  // Content-baseline forms are valid normative values, but must not parse until supported.
+  assert!(place_content_values(value).is_none(),"{value}");let d=document(&format!("#target{{place-content:end center;place-content:{value}}}"),"<div id=target></div>");let s=compute(&d,&HashMap::new());let t=at(&d,&s,"target");assert_eq!((t.align_content,t.justify_content),(FlexPack::LogicalEnd,FlexPack::Center));assert!(inline_declaration_names(&format!("place-content:{value}"),&PLACE_PROPERTIES,None).unwrap().is_empty());
+ }
+}
+#[test]
+fn flex_place_content_exhausted_substitution_resets_both_and_recovers() {
+ let d=Declaration{name:"place-content".into(),value:"var(--missing,safe center unsafe right)".into(),important:false,stylesheet:None};
+ for(work,copies)in[(0,100000),(100000,0)] {
+  let mut s=Style::default();s.align_content=FlexPack::End;s.justify_content=FlexPack::Center;s.grid_auto_stretch=false;s.align_items=FlexAlign::Baseline;s.width=Length::Px(23.0);
+  assert!(custom_properties::apply_box_with_parent(&mut s,&Style::default(),&d,&custom_properties::Variables::default(),&mut custom_properties::Budget::with_remaining(work,copies),true));assert_eq!((s.align_content,s.justify_content,s.grid_auto_stretch),(FlexPack::Stretch,FlexPack::Start,true));assert_eq!((s.align_items,s.width),(FlexAlign::Baseline,Length::Px(23.0)));
+  assert!(custom_properties::apply_box_with_parent(&mut s,&Style::default(),&d,&custom_properties::Variables::default(),&mut custom_properties::Budget::default(),true));assert_eq!((s.align_content,s.justify_content,s.grid_auto_stretch),(FlexPack::Safe(FlexContentPosition::Center),FlexPack::Unsafe(FlexContentPosition::Right),false));
+ }
+}
