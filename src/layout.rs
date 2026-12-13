@@ -4972,7 +4972,10 @@ impl<'a> Engine<'a> {
             start,
             end: self.mark(),
         };
-        let baseline = if style.display==Display::InlineFlex {self.inline_flex_baseline(index,height)} else {self.atoms[start.atoms..span.end.atoms]
+        // Scroll containers export their bottom margin baseline, clamped to the border box.
+        let baseline = if style.display==Display::InlineFlex {self.inline_flex_baseline(index,height)}
+            else if style.overflow.y.scrollable() {height.saturating_add(margin[2]).clamp(0,height)}
+            else {self.atoms[start.atoms..span.end.atoms]
             .iter()
             .filter(|atom| atom.context == Some(index))
             .max_by_key(|atom| atom.line)

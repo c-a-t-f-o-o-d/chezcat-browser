@@ -707,3 +707,45 @@ fn multiline_admitted_inline_strut_replaced_and_control_forced_lines(){
 fn multiline_admitted_inline_strut_zero_height_forced_lines_remain_real(){
  for zoom in [1.0,2.0] {let(d,p)=empty_leaf_page("<div id=box><span id=leaf><i style='line-height:0'><br><br>q</i></span></div>","body{line-height:0}",zoom,&Book::empty());let z=zoom as i32;assert_eq!(empty_leaf_height(&d,&p,"box"),240*z);assert_eq!(p.runs.len(),1);assert_eq!(p.runs[0].y,191*z);}
 }
+
+
+fn scroll_baseline_page(content:&str, rules:&str, zoom:f32, fonts:&Book)->(Document,Layout) {
+ let d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:20px}}#atomic{{display:inline-block;width:80px;height:50px}}{rules}</style><body><a id=atomic href=baseline-target>{content}</a>o</body>"));
+ let p=build_viewport_with_fonts(&d,600,480,zoom,&HashMap::new(),&HashMap::new(),None,fonts);(d,p)
+}
+fn scroll_baseline_edge(d:&Document,p:&Layout,margin:i32) {
+ let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("atomic")).unwrap();let r=p.border_rects[n].unwrap();let run=p.runs.iter().find(|r|r.text=="o").unwrap();assert_eq!(r.y+(r.height+margin).clamp(0,r.height),run.y+run.ascent());
+}
+#[test]
+fn inline_block_scroll_baseline_hidden_auto_scroll_uses_margin_edge(){
+ for zoom in [1.0,2.0] {for overflow in ["hidden","auto","scroll"] {let(d,p)=scroll_baseline_page("q",&format!("#atomic{{overflow:{overflow}}}"),zoom,&Book::empty());scroll_baseline_edge(&d,&p,0);}}
+}
+#[test]
+fn inline_block_scroll_baseline_edges_and_signed_margin(){
+ for zoom in [1.0,2.0] {for margin in [-100,-5,0,7] {let(d,p)=scroll_baseline_page("q",&format!("#atomic{{overflow:hidden;margin:3px 0 {margin}px;padding:4px;border:2px solid red}}"),zoom,&Book::empty());scroll_baseline_edge(&d,&p,margin*zoom as i32);}}
+}
+#[test]
+fn inline_block_scroll_baseline_inner_forced_wrapped_preserved_lines(){
+ for zoom in [1.0,2.0] {for (content,extra) in [("q<br>q",""),("q q q","width:13px"),("q\nq","white-space:pre")] {let(d,p)=scroll_baseline_page(content,&format!("#atomic{{overflow:hidden;{extra}}}"),zoom,&Book::empty());scroll_baseline_edge(&d,&p,0);}}
+}
+
+#[test]
+fn inline_block_scroll_baseline_visible_clip_keep_content_baseline(){
+ for zoom in [1.0,2.0] {for overflow in ["visible","clip"] {let(_,p)=scroll_baseline_page("q",&format!("#atomic{{overflow:{overflow}}}"),zoom,&Book::empty());let q=p.runs.iter().find(|r|r.text=="q").unwrap();let o=p.runs.iter().find(|r|r.text=="o").unwrap();assert_eq!(q.y+q.ascent(),o.y+o.ascent());}}
+}
+#[test]
+fn inline_block_scroll_baseline_computed_axis_promotion(){
+ for zoom in [1.0,2.0] {for overflow in ["overflow-x:hidden;overflow-y:visible","overflow-y:scroll;overflow-x:clip","overflow-x:auto;overflow-y:clip"] {let(d,p)=scroll_baseline_page("q",&format!("#atomic{{{overflow}}}"),zoom,&Book::empty());scroll_baseline_edge(&d,&p,0);}}
+}
+#[test]
+fn inline_block_scroll_baseline_native_font_and_link_geometry(){
+ let mut fonts=Book::empty();fonts.add("Geometry".into(),400,false,std::sync::Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();
+ for zoom in [1.0,2.0] {let(d,p)=scroll_baseline_page("Ao","#atomic{overflow:hidden;padding:4px;border:2px solid blue}",zoom,&fonts);scroll_baseline_edge(&d,&p,0);let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("atomic")).unwrap();let r=p.border_rects[n].unwrap();assert_eq!((r.width,r.height),(92*zoom as i32,62*zoom as i32));assert_eq!(p.link_at(r.x+1,r.y+1),Some("baseline-target"));let run=p.runs.iter().find(|r|r.text=="Ao").unwrap();let font=FontSpec::new(&fonts,&["Geometry".into()],400,false,16.0*zoom).unwrap();assert_eq!(run.width(),font.shape("Ao").width());}
+}
+#[test]
+fn inline_block_scroll_baseline_nested_empty_and_inline_flex_boundary(){
+ for zoom in [1.0,2.0] {
+  for content in ["", "<!--empty-->", "<div><em>q</em></div>","<i style='display:inline-block'>q</i>"] {let(d,p)=scroll_baseline_page(content,"#atomic{overflow:hidden;margin-bottom:-5px}",zoom,&Book::empty());scroll_baseline_edge(&d,&p,-5*zoom as i32);}
+  let(_,p)=scroll_baseline_page("q","#atomic{display:inline-flex;overflow:hidden}",zoom,&Book::empty());let q=p.runs.iter().find(|r|r.text=="q").unwrap();let o=p.runs.iter().find(|r|r.text=="o").unwrap();assert_eq!(q.y+q.ascent(),o.y+o.ascent());
+ }
+}
