@@ -1498,3 +1498,58 @@ fn flex_safe_content_grid_inline_fixed_tracks_signed_space_and_bare_defaults() {
   let(d,p)=empty_leaf_page("<div id=grid><div id=a>a</div></div>",&format!("#grid{{display:grid;width:20px;grid-template-columns:40px;justify-content:{position}}}#a{{height:20px}}"),1.0,&Book::empty());let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("a")).unwrap();assert_eq!(p.border_rects[n].unwrap().x,0);
  }
 }
+
+#[test]
+fn flex_physical_justify_row_right_original_witness() {
+ let(d,p)=empty_leaf_page("<div id=flex><div id=a>a</div></div>","#flex{display:flex;width:80px;justify-content:center;justify-content:right}#a{flex:none;width:20px;height:20px}",1.0,&Book::empty());let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("a")).unwrap();assert_eq!(p.border_rects[n].unwrap().x,60);
+}
+#[test]
+fn flex_physical_justify_reverse_row_left_original_witness() {
+ let(d,p)=empty_leaf_page("<div id=flex><div id=a>a</div></div>","#flex{display:flex;flex-direction:row-reverse;width:80px;justify-content:flex-start;justify-content:left}#a{flex:none;width:20px;height:20px}",1.0,&Book::empty());let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("a")).unwrap();assert_eq!(p.border_rects[n].unwrap().x,0);
+}
+#[test]
+fn flex_physical_justify_grid_unsafe_right_original_witness() {
+ let(d,p)=empty_leaf_page("<div id=grid><div id=a>a</div></div>","#grid{display:grid;width:80px;grid-template-columns:20px;justify-content:flex-start;justify-content:unsafe right}#a{height:20px}",1.0,&Book::empty());let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("a")).unwrap();assert_eq!(p.border_rects[n].unwrap().x,60);
+}
+
+#[test]
+fn flex_physical_justify_main_axes_overflow_fit_positive_space_and_zoom() {
+ for zoom in [1.0,2.0] {for direction in ["row","row-reverse","column","column-reverse"] {for size in [20,40,80] {for mode in ["","safe ","unsafe "] {for position in ["left","right"] {
+  let row=direction.starts_with("row");let reverse=direction.ends_with("reverse");let free=size-40;let expected=if mode=="safe "&&free<0{if reverse{free}else{0}}else if row&&position=="right"{free}else{0};let(width,height)=if row{(size,60)}else{(60,size)};let(iw,ih)=if row{(40,20)}else{(20,40)};
+  let(d,p)=empty_leaf_page("<div id=flex><div id=a>a</div></div>",&format!("#flex{{display:flex;flex-direction:{direction};width:{width}px;height:{height}px;justify-content:{mode}{position}}}#a{{flex:none;width:{iw}px;height:{ih}px}}"),zoom,&Book::empty());let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("a")).unwrap();let b=p.border_rects[n].unwrap();assert_eq!(if row{b.x}else{b.y},expected*zoom as i32,"{direction}/{size}/{mode}{position}/{zoom}");
+ }}}}}
+}
+#[test]
+fn flex_physical_justify_grid_fixed_columns_signed_modes_and_bare_policy() {
+ for zoom in [1.0,2.0] {for size in [20,90,120] {for mode in ["","safe ","unsafe "] {for position in ["left","right"] {
+  let free=size-90;let expected=if position=="left"||(free<0&&mode!="unsafe "){0}else{free};let(d,p)=empty_leaf_page("<div id=grid><div id=a>a</div><div id=b>b</div></div>",&format!("#grid{{display:grid;width:{size}px;grid-template-columns:40px 40px;gap:10px;justify-content:{mode}{position}}}#grid>div{{height:20px}}"),zoom,&Book::empty());let x=|name|{let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some(name)).unwrap();p.border_rects[n].unwrap().x};assert_eq!((x("a"),x("b")),(expected*zoom as i32,(expected+50)*zoom as i32),"{size}/{mode}{position}/{zoom}");
+ }}}}
+}
+#[test]
+fn flex_physical_justify_preserves_main_auto_margins_and_semantic_order() {
+ for mode in ["","safe ","unsafe "] {for position in ["left","right"] {
+  let(d,p)=empty_leaf_page("<div id=flex><div id=a>a</div></div>",&format!("#flex{{display:flex;width:80px;justify-content:{mode}{position}}}#a{{flex:none;width:20px;height:20px;margin-left:auto}}"),1.0,&Book::empty());let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("a")).unwrap();assert_eq!(p.border_rects[n].unwrap().x,60);
+ }}
+ for (direction,a,b) in [("row",80,50),("row-reverse",50,80)] {
+  let(d,p)=empty_leaf_page("<div id=flex><div id=a>a</div><div id=b>b</div></div>",&format!("#flex{{display:flex;flex-direction:{direction};width:100px;gap:10px;justify-content:right}}#flex>div{{flex:none;width:20px;height:20px}}#a{{order:2}}#b{{order:1}}"),1.0,&Book::empty());let x=|name|{let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some(name)).unwrap();p.border_rects[n].unwrap().x};assert_eq!((x("a"),x("b")),(a,b));
+ }
+}
+#[test]
+fn flex_physical_justify_safe_fallback_precedes_nonhorizontal_start_after_constraints() {
+ for direction in ["row-reverse","column-reverse"] {for mode in ["safe ","unsafe "] {for position in ["left","right"] {
+  let row=direction=="row-reverse";let dimensions=if row{"width:10px;min-width:40px;height:20px;margin-left:5px;margin-right:5px"}else{"width:20px;height:10px;min-height:40px;margin-top:5px;margin-bottom:5px"};let expected=if mode=="safe "||(row&&position=="right"){-25}else{5};let(d,p)=empty_leaf_page("<div id=flex><div id=a>a</div></div>",&format!("#flex{{display:flex;flex-direction:{direction};width:20px;height:20px;justify-content:{mode}{position}}}#a{{flex:none;{dimensions}}}"),1.0,&Book::empty());let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("a")).unwrap();let b=p.border_rects[n].unwrap();assert_eq!(if row{(b.x,b.width)}else{(b.y,b.height)},(expected,40),"{direction}/{mode}{position}");
+ }}}
+}
+#[test]
+fn flex_physical_justify_does_not_leak_to_grid_block_content_alignment() {
+ for value in ["left","right","safe left","unsafe right"] {
+  let(d,p)=empty_leaf_page("<div id=grid><div id=a>a</div><div>b</div></div>",&format!("#grid{{display:grid;width:60px;height:100px;align-content:unsafe flex-end;align-content:{value}}}#grid>div{{height:20px}}"),1.0,&Book::empty());let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("a")).unwrap();assert_eq!(p.border_rects[n].unwrap().y,60);
+ }
+}
+#[test]
+fn flex_physical_justify_native_font_links_follow_physical_distribution() {
+ let mut fonts=Book::empty();fonts.add("Geometry".into(),400,false,std::sync::Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();
+ for zoom in [1.0,2.0] {for display in ["flex","grid"] {for direction in ["row","row-reverse"] {for position in ["left","right"] {
+  let(_,p)=empty_leaf_page("<div id=box><a href='physical-a'>Ao</a><a href='physical-b'>Ao</a></div>",&format!("#box{{display:{display};flex-direction:{direction};width:100px;grid-template-columns:30px 30px;gap:10px;justify-content:unsafe {position}}}#box>a{{flex:none;width:30px;height:20px}}"),zoom,&fonts);assert_eq!(p.runs.len(),2);for(run,target)in p.runs.iter().zip(["physical-a","physical-b"]){assert_eq!(p.link_at(run.x+1,run.y+1),Some(target));}
+ }}}}
+}

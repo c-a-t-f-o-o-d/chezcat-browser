@@ -4614,8 +4614,8 @@ impl<'a> Engine<'a> {
         item.height = outer_height;
     }
 
-    fn pack(pack: FlexPack, free: f64, count: usize, reverse: bool) -> (f64, f64) {
-        match pack.for_axis(reverse, free) {
+    fn pack(pack: FlexPack, free: f64, count: usize, reverse: bool, horizontal: bool) -> (f64, f64) {
+        match pack.for_axis(reverse, free, horizontal) {
             FlexPack::End | FlexPack::LogicalEnd => (free, 0.0),
             FlexPack::Center => (free / 2.0, 0.0),
             FlexPack::Between if free > 0.0 && count > 1 => (0.0, free / (count - 1) as f64),
@@ -4756,6 +4756,7 @@ impl<'a> Engine<'a> {
                     f64::from(spare),
                     cross_sizes.len(),
                     reverse_cross,
+                    false,
                 );
             }
         }
@@ -4809,6 +4810,7 @@ impl<'a> Engine<'a> {
                 },
                 count,
                 reverse,
+                row,
             );
             for item in &mut group.items[line.clone()] {
                 let (align, safe) = item.style.align_self.unwrap_or(group.style.align_items).unpack();

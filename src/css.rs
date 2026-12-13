@@ -335,6 +335,8 @@ pub enum FlexPack {
     End,
     LogicalStart,
     LogicalEnd,
+    Left,
+    Right,
     Center,
     Between,
     Around,
@@ -345,31 +347,42 @@ pub enum FlexPack {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FlexContentPosition { Start, End, FlexStart, FlexEnd, Center }
+pub enum FlexContentPosition { Start, End, FlexStart, FlexEnd, Center, Left, Right }
 
 impl FlexPack {
     pub(crate) fn explicit_overflow(self) -> bool {
         matches!(self, Self::Safe(_) | Self::Unsafe(_))
     }
 
-    pub(crate) fn for_axis(self, reverse: bool, free: f64) -> Self {
-        let position = match self {
+    pub(crate) fn for_axis(self, reverse: bool, free: f64, horizontal: bool) -> Self {
+        let pack = match self {
+            // Safe overflow resolves to the flex edge before physical positions
+            // acquire their logical-start fallback on nonhorizontal axes.
             Self::Safe(_) if free < 0.0 => return Self::Start,
-            Self::Safe(position) | Self::Unsafe(position) => position,
-            Self::LogicalStart if reverse => return Self::End,
-            Self::LogicalEnd if reverse => return Self::Start,
-            other => return other,
+            Self::Safe(position) | Self::Unsafe(position) => match position {
+                FlexContentPosition::Start => Self::LogicalStart,
+                FlexContentPosition::End => Self::LogicalEnd,
+                FlexContentPosition::FlexStart => Self::Start,
+                FlexContentPosition::FlexEnd => Self::End,
+                FlexContentPosition::Center => Self::Center,
+                FlexContentPosition::Left => Self::Left,
+                FlexContentPosition::Right => Self::Right,
+            },
+            other => other,
         };
-        match position {
-            FlexContentPosition::Start if reverse => Self::End,
-            FlexContentPosition::End if reverse => Self::Start,
-            FlexContentPosition::Start => Self::LogicalStart,
-            FlexContentPosition::End => Self::LogicalEnd,
-            FlexContentPosition::FlexStart => Self::Start,
-            FlexContentPosition::FlexEnd => Self::End,
-            FlexContentPosition::Center => Self::Center,
+        let pack = match pack {
+            Self::Left => Self::LogicalStart,
+            Self::Right if horizontal => Self::LogicalEnd,
+            Self::Right => Self::LogicalStart,
+            other => other,
+        };
+        match pack {
+            Self::LogicalStart if reverse => Self::End,
+            Self::LogicalEnd if reverse => Self::Start,
+            other => other,
         }
     }
+
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3663,13 +3676,18 @@ fn flex_wrap(value: &str) -> Option<(bool, bool)> {
     }
 }
 
-fn flex_pack(value: &str) -> Option<FlexPack> {
+fn flex_pack(value: &str) -> Option<FlexPack> { content_pack(value, false) }
+fn justify_pack(value: &str) -> Option<FlexPack> { content_pack(value, true) }
+
+fn content_pack(value: &str, physical_positions: bool) -> Option<FlexPack> {
     let mut words = value.split_ascii_whitespace();
     if let (Some(mode @ ("safe" | "unsafe")), Some(position), None) = (words.next(), words.next(), words.next()) {
         let position = match position {
             "start" => FlexContentPosition::Start, "end" => FlexContentPosition::End,
             "flex-start" => FlexContentPosition::FlexStart, "flex-end" => FlexContentPosition::FlexEnd,
             "center" => FlexContentPosition::Center,
+            "left" if physical_positions => FlexContentPosition::Left,
+            "right" if physical_positions => FlexContentPosition::Right,
             _ => return None,
         };
         return Some(if mode == "safe" { FlexPack::Safe(position) } else { FlexPack::Unsafe(position) });
@@ -3680,6 +3698,8 @@ fn flex_pack(value: &str) -> Option<FlexPack> {
         "start" => Some(FlexPack::LogicalStart),
         "end" => Some(FlexPack::LogicalEnd),
         "center" => Some(FlexPack::Center),
+        "left" if physical_positions => Some(FlexPack::Left),
+        "right" if physical_positions => Some(FlexPack::Right),
         "space-between" => Some(FlexPack::Between),
         "space-around" => Some(FlexPack::Around),
         "space-evenly" => Some(FlexPack::Evenly),
@@ -3720,7 +3740,8 @@ fn item_alignment(value: &str, self_property: bool) -> Option<FlexAlign> {
 
 fn flex_alignment_value(name: &str, value: &str) -> bool {
     match name {
-        "justify-content" | "align-content" => flex_pack(value).is_some(),
+        "justify-content" => justify_pack(value).is_some(),
+        "align-content" => flex_pack(value).is_some(),
         "align-items" => flex_align(value).is_some(),
         "align-self" => value == "auto" || flex_self_align(value).is_some(),
         _ => false,
@@ -4070,7 +4091,7 @@ fn apply(style: &mut Style, parent: &Style, declaration: &Declaration, has_eleme
         }
         "flex-flow"=>{if let Some((direction,wrap,reverse))=flex_flow_value(&value){style.flex_direction=direction;style.flex_wrap=wrap;style.flex_wrap_reverse=reverse;}}
         "justify-content" => {
-            if let Some(pack) = flex_pack(&value) {
+            if let Some(pack) = justify_pack(&value) {
                 style.justify_content = pack;
                 style.grid_auto_stretch = matches!(value.as_str(), "normal" | "stretch");
             }
