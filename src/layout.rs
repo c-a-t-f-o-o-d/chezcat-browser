@@ -5674,10 +5674,16 @@ impl<'a> Engine<'a> {
                 let font = self.font_spec(style);
                 let font_height = font.as_ref().map_or(
                     (GLYPH_HEIGHT + 3) * self.scale(style), FontSpec::line_height,
-                ).clamp(1, 20_000);
+                );
+                let used_height = self.line_height_with_font(style, font.as_ref());
+                let content_height = if matches!(style.line_height, LineHeight::Normal) {
+                    used_height
+                } else {
+                    used_height.max(font_height)
+                };
                 (
                     (alt * GLYPH_ADVANCE * self.scale(style) + 20).clamp(64, 360),
-                    self.line_height_with_font(style, font.as_ref()).max(font_height) + 12,
+                    content_height + 12,
                 )
             });
         let mut width = explicit_width.unwrap_or(natural_width).clamp(0, MAX_WIDTH);

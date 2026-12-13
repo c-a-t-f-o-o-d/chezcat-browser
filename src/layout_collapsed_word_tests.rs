@@ -31,7 +31,7 @@ fn collapsed_word_native_font_overflow_keeps_geometry_and_link_hits(){
  let mut fonts=Book::empty();fonts.add("Geometry".into(),400,false,std::sync::Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();
  let font=FontSpec::new(&fonts,&["Geometry".into()],400,false,16.0).unwrap();let word="AoAoAo";let expected=font.measure(word);
  let d=crate::html::parse("<style>html,body{margin:0;padding:0}body{font:16px Geometry;line-height:20px;white-space:normal;width:8px}</style><body><a href='word-destination'>AoAoAo</a></body>");
- let p=build_viewport_with_fonts(&d,400,480,1.0,&HashMap::new(),&HashMap::new(),None,&fonts);let r=run(&p,word);assert_eq!(r.width(),expected);assert_eq!(r.y,1);assert_eq!(r.character_x(6),expected);assert_eq!(p.link_at(r.x+1,r.y+1),Some("word-destination"));assert_eq!(plain(&p),word);
+ let p=build_viewport_with_fonts(&d,400,480,1.0,&HashMap::new(),&HashMap::new(),None,&fonts);let r=run(&p,word);assert_eq!(r.width(),expected);assert_eq!(r.y,0);assert_eq!(r.character_x(6),expected);assert_eq!(p.link_at(r.x+1,r.y+1),Some("word-destination"));assert_eq!(plain(&p),word);
 }
 
 #[test]

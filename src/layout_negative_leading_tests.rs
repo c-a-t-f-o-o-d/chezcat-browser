@@ -114,3 +114,33 @@ fn negative_leading_missing_image_placeholder_keeps_content_minimum_and_ratio() 
         assert_eq!((w,h),(expected_width,expected_height),"{height}/{zoom}/{width:?}");
     }}}
 }
+
+#[test]
+fn negative_leading_placeholder_preserves_admitted_large_font_metrics() {
+    let mut bytes=crate::font::tests::fixture_font();
+    let count=u16::from_be_bytes(bytes[4..6].try_into().unwrap()) as usize;
+    for i in 0..count {
+        let row=12+i*16;
+        let at=u32::from_be_bytes(bytes[row+8..row+12].try_into().unwrap()) as usize;
+        let len=u32::from_be_bytes(bytes[row+12..row+16].try_into().unwrap()) as usize;
+        let tag:[u8;4]=bytes[row..row+4].try_into().unwrap();
+        match &tag {
+            b"head"=>bytes[at+18..at+20].copy_from_slice(&16u16.to_be_bytes()),
+            b"hhea"=>{
+                bytes[at+4..at+6].copy_from_slice(&1000i16.to_be_bytes());
+                bytes[at+6..at+8].copy_from_slice(&(-1000i16).to_be_bytes());
+                bytes[at+8..at+10].copy_from_slice(&0i16.to_be_bytes());
+            },
+            b"OS/2" if len>=74=>bytes[at+62..at+64].copy_from_slice(&0u16.to_be_bytes()),
+            _=>{}
+        }
+    }
+    let mut fonts=Book::empty();fonts.add("Geometry".into(),400,false,std::sync::Arc::new(crate::font::Font::parse(&bytes).unwrap())).unwrap();
+    let font=FontSpec::new(&fonts,&["Geometry".into()],400,false,512.0).unwrap();assert_eq!(font.line_height(),64000);
+    for (value,expected) in [("0",MAX_WIDTH),("normal",20012)] {
+        let (d,p)=page("<img alt=x src=unloaded-original.ppm>",value,"body{font-size:512px}",1.0,&fonts);
+        let node=d.nodes.iter().position(|n|matches!(&n.kind,NodeKind::Element{tag,..} if tag=="img")).unwrap();
+        let height=p.items.iter().find_map(|item|match item {PaintItem::Image{node:n,height,..} if *n==node=>Some(*height),_=>None}).unwrap();
+        assert_eq!(height,expected,"{value}");
+    }
+}
