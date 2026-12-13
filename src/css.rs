@@ -604,7 +604,7 @@ impl Style {
         radius::uniform(self.border_radius)
     }
 
-    fn inherited(parent: &Self) -> Self {
+    pub(crate) fn inherited(parent: &Self) -> Self {
         Self {
             visible:parent.visible,pointer_events:parent.pointer_events,
             color: parent.color,
