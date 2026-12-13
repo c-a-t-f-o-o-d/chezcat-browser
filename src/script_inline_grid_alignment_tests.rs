@@ -34,11 +34,8 @@ fn native_grid_alignment_winners_text_indices_removal_and_stale_reads(){
 var target=document.getElementById('target'),style=target.style;
 style.cssText='color:red;JUSTIFY-ITEMS: CENTER !important;justify-items:end;justify-items:auto;JUSTIFY-SELF: RIGHT;justify-self:legacy';
 if(style.justifyItems!=='center'||style.justifySelf!=='right'||style.length!==3||style.item(1)!=='justify-items'||style[2]!=='justify-self'||style.cssText.indexOf('!important')<0)throw 'parsed text and index';
-"#);
- let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("target")).unwrap();
- let crate::html::NodeKind::Element{attrs,..}=&mut d.nodes[n].kind else{unreachable!()};attrs.iter_mut().find(|a|a.name.html_is("style")).unwrap().value="color:red;justify-items:END!important;justify-items:auto;justify-self:safe center;justify-self:bad".into();
- // Existing raw attribute source enters winner selection without assuming the separate setAttribute API is complete.
- run(&mut d,&mut f,&mut p,r#"
+target.setAttribute('style','color:red;JUSTIFY-ITEMS:END!important;justify-items:auto;JUSTIFY-SELF:safe center;justify-self:bad');
+if(target.getAttribute('style')!=='color:red;JUSTIFY-ITEMS:END!important;justify-items:auto;JUSTIFY-SELF:safe center;justify-self:bad')throw 'raw source must be preserved';
 if(style.justifyItems!=='end'||style.justifySelf!=='safe center'||style.length!==3||style[1]!=='justify-items')throw 'raw winning read';
 if(style.removeProperty('JUSTIFY-SELF')!=='safe center'||style.justifySelf!==''||style.length!==2)throw 'remove native self';
 style.justifyItems='';if(style.justifyItems!==''||style.length!==1||style[0]!=='color')throw 'empty setter remove';

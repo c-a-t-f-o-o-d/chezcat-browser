@@ -10772,6 +10772,8 @@ fn validate_style(style: &str, string_limit: usize) -> Result<(), String> {
         let raw_name = name;
         let name = if ["white-space", "white-space-collapse", "text-wrap-mode", "tab-size"].iter().any(|name|crate::css::easing_trim(raw_name).eq_ignore_ascii_case(name)){crate::css::easing_trim(raw_name).to_ascii_lowercase()} else if crate::css::easing_trim(raw_name).eq_ignore_ascii_case("animation-timing-function") {
             "animation-timing-function".to_owned()
+        } else if ["justify-items", "justify-self"].iter().any(|name|crate::css::easing_trim(raw_name).eq_ignore_ascii_case(name)) {
+            crate::css::easing_trim(raw_name).to_ascii_lowercase()
         } else if name.trim().eq_ignore_ascii_case("transform") || name.trim().eq_ignore_ascii_case("opacity") {
             name.trim().to_ascii_lowercase()
         } else {
@@ -10785,7 +10787,7 @@ fn validate_style(style: &str, string_limit: usize) -> Result<(), String> {
         // Priority is separate grammar. Keep the ordinary value guard on
         // everything before a genuine trailing priority marker.
         let value = if name == "animation-timing-function" || crate::css::whitespace_component_property(&name) { crate::css::easing_priority(value).0 }
-            else if matches!(name.as_str(), "transform" | "opacity" | "touch-action") { crate::css::declaration_priority(value).0 } else { value.trim() };
+            else if matches!(name.as_str(), "transform" | "opacity" | "touch-action") || crate::css::grid_alignment_property(&name) { crate::css::declaration_priority(value).0 } else { value.trim() };
         validate_css_value(&name, value, string_limit)?;
     }
     if !items.complete() { return Err("Inline style has an unterminated string or function.".into()); }
