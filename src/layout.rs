@@ -226,6 +226,7 @@ struct BoxRecord {
     natural_height: i32,
     definite_height: bool,
     first_empty_baseline: Option<i32>, // Relative to this box's border top.
+    last_empty_baseline: Option<i32>,
     padding: [i32; 4],
     border: [i32; 4],
     background: Option<usize>,
@@ -757,6 +758,7 @@ struct Flow {
     // Line completion belongs to this formatting flow, independently of inner atom serials.
     completed_lines: usize,
     first_empty_line: Option<(usize, i32)>, // Completed line identity and baseline.
+    last_empty_line: Option<(usize, i32)>,
     // Optional metrics preserve negative descent at zero line-height.
     inline_strut: Option<(i32, i32)>,
     left: i32,
@@ -786,6 +788,7 @@ impl Flow {
         Self {
             completed_lines: 0,
             first_empty_line: None,
+            last_empty_line: None,
             inline_strut: None,
             left,
             right: right.max(left + 1),
@@ -855,6 +858,7 @@ struct Engine<'a> {
     decorations: Vec<Decoration>,
     lists: Vec<i32>,
     line_number: usize,
+    line_completions: usize, // Includes real empty lines across nested flows.
     visits: usize,
     pending_separator: &'static str,
     labels: HashMap<usize, usize>,
@@ -1255,6 +1259,7 @@ fn format_viewport(
         decorations: Vec::new(),
         lists: Vec::new(),
         line_number: 0,
+        line_completions: 0,
         visits: 0,
         pending_separator: "",
         labels: forms::label_targets(doc),
@@ -2902,6 +2907,7 @@ impl<'a> Engine<'a> {
             natural_height,
             definite_height: specified_height.is_some(),
             first_empty_baseline: self.flow.first_empty_line.filter(|(line,_)|*line==first_line_number).map(|(_,baseline)|baseline-y),
+            last_empty_baseline: self.flow.last_empty_line.filter(|(line,_)|*line==self.line_completions).map(|(_,baseline)|baseline-y),
             padding,
             border,
             background,
@@ -4991,6 +4997,7 @@ impl<'a> Engine<'a> {
             self.inline_flex_baseline(index,if style.overflow.y.scrollable(){synthesized.clamp(0,height)}else{synthesized})
         }
             else if style.overflow.y.scrollable() {height.saturating_add(margin[2]).clamp(0,height)}
+            else if let Some(baseline)=self.boxes[index].as_ref().and_then(|b|b.last_empty_baseline.map(|offset|b.y+offset)) {baseline}
             else {self.atoms[start.atoms..span.end.atoms]
             .iter()
             .filter(|atom| atom.context == Some(index))
@@ -6140,6 +6147,12 @@ impl<'a> Engine<'a> {
     fn finish_line(&mut self, force: bool, minimum: i32) {
         if force { self.retain_inline_strut(); }
         let completed = force || !self.flow.atoms.is_empty();
+        if completed { self.line_completions=self.line_completions.saturating_add(1); }
+        if force && self.flow.atoms.is_empty() {
+            self.flow.last_empty_line=Some((self.line_completions,self.flow.y.saturating_add(self.flow.ascent)));
+        } else if completed {
+            self.flow.last_empty_line=None;
+        }
         if force && self.flow.atoms.is_empty() && self.flow.completed_lines==0 {
             self.flow.first_empty_line=Some((self.line_number,self.flow.y.saturating_add(self.flow.ascent)));
         }
