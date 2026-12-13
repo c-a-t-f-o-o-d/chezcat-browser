@@ -1,13 +1,22 @@
-name: Validated tagged release
+name: Build and publish tagged release
 on:
   push:
     tags: ['v*']
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing immutable release tag, exactly v plus Cargo version
+        description: Release tag, exactly v plus Cargo version
         required: true
         type: string
+      source_commit:
+        description: Exact main commit for a new tag; blank uses an existing tag
+        required: false
+        type: string
+      validate:
+        description: Run full offline qualification (prereleases default to build only)
+        required: false
+        default: false
+        type: boolean
 permissions:
   contents: read
 concurrency:
@@ -15,13 +24,73 @@ concurrency:
   cancel-in-progress: false
 env:
   RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+  RUN_VALIDATION: ${{ inputs.validate == true || !contains(github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name, '-') }}
   LICENSE_SHA256: 34003a38eeb1db77472c307e23b5a5540c7625c50d9f0ea0dc7bacf6e5b9b749
   AGREEMENT_SHA256: 160a0a7ee10a6fdcd1897aca16d7ef4ed9ce33a351fe0e35b660698ac7748b09
 jobs:
-  build:
+  prepare:
     if: github.repository == 'c-a-t-f-o-o-d/chezcat-browser' && github.actor == 'c-a-t-f-o-o-d'
     runs-on: windows-2025
-    # The complete gate combines independently bounded child stages.
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    outputs:
+      source_commit: ${{ steps.tag.outputs.source_commit }}
+    steps:
+      # No checkout or project-code execution in the tag-creation job.
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # existing verified v6 pin
+        with:
+          python-version: '3.14.8'
+      - name: Resolve or create the immutable release tag
+        id: tag
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: c-a-t-f-o-o-d/chezcat-browser
+          REQUESTED_SOURCE: ${{ inputs.source_commit }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          import base64, json, os, re, subprocess, tomllib
+          from urllib.parse import quote
+          repo, tag = os.environ['GH_REPO'], os.environ['RELEASE_TAG']
+          source = os.environ.get('REQUESTED_SOURCE', '').strip()
+          assert re.fullmatch(r'v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?', tag), 'Invalid release tag'
+          assert not source or re.fullmatch('[0-9a-f]{40}', source), 'Use a full commit SHA'
+          def api(path, *args):
+              return json.loads(subprocess.check_output(['gh', 'api', 'repos/' + repo + '/' + path, *args], text=True))
+          path = 'git/ref/tags/' + quote(tag, safe='')
+          lookup = subprocess.run(['gh', 'api', 'repos/' + repo + '/' + path], text=True, capture_output=True)
+          if lookup.returncode:
+              try:
+                  missing = json.loads(lookup.stdout).get('status') in ('404', 404)
+              except (ValueError, AttributeError):
+                  missing = False
+              assert missing, 'Cannot read the release tag: ' + lookup.stderr
+              assert os.environ['EVENT_NAME'] == 'workflow_dispatch' and source, 'New tags require an explicit source commit'
+              comparison = api('compare/' + source + '...main')
+              assert comparison['status'] in ('ahead', 'identical'), 'Release source must be on main'
+              cargo = api('contents/Cargo.toml?ref=' + source)
+              version = tomllib.loads(base64.b64decode(cargo['content']).decode('utf-8'))['package']['version']
+              assert tag == 'v' + version, 'Tag must match the selected Cargo version'
+              obj = api('git/refs', '--method', 'POST', '-f', 'ref=refs/tags/' + tag, '-f', 'sha=' + source)['object']
+          else:
+              obj = json.loads(lookup.stdout)['object']
+          for _ in range(4):
+              if obj['type'] == 'commit': break
+              assert obj['type'] == 'tag'
+              obj = api('git/tags/' + obj['sha'])['object']
+          assert obj['type'] == 'commit', 'Tag does not resolve to a commit'
+          assert not source or obj['sha'] == source, 'Existing immutable tag points elsewhere'
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
+              output.write('source_commit=' + obj['sha'] + '\n')
+          print('Release tag: ' + tag + '\nSource: ' + obj['sha'])
+          # GITHUB_TOKEN-created tags do not trigger another push workflow.
+          # This same run continues into build and publish through needs.
+  build:
+    needs: prepare
+    if: github.repository == 'c-a-t-f-o-o-d/chezcat-browser' && github.actor == 'c-a-t-f-o-o-d'
+    runs-on: windows-2025
+    # Qualification is optional for experimental prereleases; compilation is required.
     timeout-minutes: 360
     env:
       CHEZCAT_DECLARED_BUILD_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
@@ -38,7 +107,7 @@ jobs:
           Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8 -Value "CHEZCAT_LICENSE_RECEIPT_DIR=$chezcatReceiptDir"
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # existing verified v6 pin
         with:
-          ref: ${{ env.RELEASE_TAG }}
+          ref: ${{ needs.prepare.outputs.source_commit }}
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # existing verified v6 pin
@@ -47,6 +116,8 @@ jobs:
       - name: Verify immutable tag and adopted licensing inputs
         id: identity
         shell: python
+        env:
+          EXPECTED_SOURCE: ${{ needs.prepare.outputs.source_commit }}
         run: |
           import hashlib, os, re, subprocess, tomllib
           from pathlib import Path
@@ -54,6 +125,7 @@ jobs:
           tag = os.environ['RELEASE_TAG']
           assert re.fullmatch(r'v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?', tag), 'Invalid release tag'
           commit = git('rev-parse', 'HEAD')
+          assert commit == os.environ['EXPECTED_SOURCE'], 'Source changed after tag selection'
           assert git('rev-parse', 'refs/tags/' + tag + '^{commit}') == commit
           assert not git('status', '--porcelain'), 'Tagged checkout is dirty'
           assert tag == 'v' + tomllib.loads(Path('Cargo.toml').read_text())['package']['version']
@@ -77,27 +149,39 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Install pinned Rust
         run: rustup toolchain install 1.99.1 --profile minimal --component clippy --no-self-update
+      - name: Optimized Windows build without tests
+        if: env.RUN_VALIDATION != 'true'
+        shell: cmd
+        run: Build.cmd
       - name: Public summary safety controls
+        if: env.RUN_VALIDATION == 'true'
         run: python tools/check_public_ci_summary.py
       - name: Verification preflight and current license
+        if: env.RUN_VALIDATION == 'true'
         id: verify_preflight
         run: python tools/verify_offline.py --phase preflight --github-output "$env:GITHUB_OUTPUT"
       - name: Publication history and privacy boundary
+        if: env.RUN_VALIDATION == 'true'
         id: verify_history
         run: python tools/verify_offline.py --phase history --run-id "${{ steps.verify_preflight.outputs.run_id }}"
       - name: Release guard and tooling controls
+        if: env.RUN_VALIDATION == 'true'
         id: verify_controls
         run: python tools/verify_offline.py --phase controls --run-id "${{ steps.verify_preflight.outputs.run_id }}"
       - name: Normal native test suite
+        if: env.RUN_VALIDATION == 'true'
         id: normal
         run: python tools/verify_offline.py --phase normal --run-id "${{ steps.verify_preflight.outputs.run_id }}"
       - name: Optimized Windows build
+        if: env.RUN_VALIDATION == 'true'
         id: verify_build
         run: python tools/verify_offline.py --phase build --run-id "${{ steps.verify_preflight.outputs.run_id }}"
       - name: Windows executable structure
+        if: env.RUN_VALIDATION == 'true'
         id: verify_pe
         run: python tools/verify_offline.py --phase pe --run-id "${{ steps.verify_preflight.outputs.run_id }}"
       - name: Local application journeys and final qualification
+        if: env.RUN_VALIDATION == 'true'
         id: verify_journeys
         run: python tools/verify_offline.py --phase journeys --run-id "${{ steps.verify_preflight.outputs.run_id }}"
       - name: Public-safe native failure summary
@@ -108,13 +192,15 @@ jobs:
           steps.verify_pe.outcome == 'failure' || steps.verify_journeys.outcome == 'failure')
         run: python tools/public_ci_summary.py --print
       - name: Package this exact tagged source and executable
-        shell: pwsh
+        shell: python
         run: |
-          python tools/build_release_bundle.py --output dist/ChezCat-windows-x64.zip --tag "$env:RELEASE_TAG" --approved-license-sha256 "$env:LICENSE_SHA256"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python tools/build_release_bundle.py --source --output dist/ChezCat-source.zip --tag "$env:RELEASE_TAG" --approved-license-sha256 "$env:LICENSE_SHA256"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          import os, subprocess, sys
+          args = ['--unvalidated'] if os.environ['RUN_VALIDATION'] != 'true' else []
+          common = ['--tag', os.environ['RELEASE_TAG'], '--approved-license-sha256', os.environ['LICENSE_SHA256']]
+          subprocess.run([sys.executable, 'tools/build_release_bundle.py', '--output', 'dist/ChezCat-windows-x64.zip', *common, *args], check=True)
+          subprocess.run([sys.executable, 'tools/build_release_bundle.py', '--source', '--output', 'dist/ChezCat-source.zip', *common], check=True)
       - name: Check exact distribution and extracted offline application journey
+        if: env.RUN_VALIDATION == 'true'
         shell: pwsh
         env:
           SOURCE_COMMIT: ${{ steps.identity.outputs.source_commit }}
@@ -148,20 +234,41 @@ jobs:
               assert 0 < len(encoded) <= 16 * 1024, 'Versioned release notes exceed their byte bound'
               return {'source_path': 'CHANGELOG.md', 'version': version, 'markdown': markdown,
                       'bytes': len(encoded), 'sha256': sha(encoded)}
-          # The preceding distribution gate must exit zero before this step.
-          # Never upload its raw logs, full verification maps or private records.
-          distribution = json.loads(Path('results/verification/release-distribution.json').read_text())
-          assert distribution['passed'] and all(distribution['checks'].values())
-          record = distribution['publication']
-          assert record['passed'] and record['source_commit'] == os.environ['SOURCE_COMMIT']
-          assert record['tag'] == os.environ['RELEASE_TAG'] and record['license_sha256'] == os.environ['LICENSE_SHA256']
-          assert record['license_scope'] == 'containing-source-revision' and len(record['license_scope_sha256']) == 64
-          assert record['validation']['offline_startup'] and record['validation']['original_app_input_journey']
-          pointer = json.loads(Path('results/verification/latest-offline.json').read_text())
-          info = json.loads(Path(pointer['build_info']).read_text())
-          assert info['source_commit'] == os.environ['SOURCE_COMMIT'] and info['dirty'] is False
-          record['executable_sha256'] = info['executable_sha256']
-          record['scope'] = 'Descriptive build provenance: exact tag, normal offline gate, distribution payload checks and extracted offline App/input journey. No signed attestation, live-site/device test, reproducibility or security-certification claim.'
+          if os.environ['RUN_VALIDATION'] == 'true':
+              distribution = json.loads(Path('results/verification/release-distribution.json').read_text())
+              assert distribution['passed'] and all(distribution['checks'].values())
+              record = distribution['publication']
+              assert record['passed'] and record['source_commit'] == os.environ['SOURCE_COMMIT']
+              assert record['tag'] == os.environ['RELEASE_TAG'] and record['license_sha256'] == os.environ['LICENSE_SHA256']
+              assert record['license_scope'] == 'containing-source-revision' and len(record['license_scope_sha256']) == 64
+              assert record['validation']['offline_startup'] and record['validation']['original_app_input_journey']
+              pointer = json.loads(Path('results/verification/latest-offline.json').read_text())
+              info = json.loads(Path(pointer['build_info']).read_text())
+              assert info['source_commit'] == os.environ['SOURCE_COMMIT'] and info['dirty'] is False
+              record['executable_sha256'] = info['executable_sha256']
+              record['scope'] = 'Descriptive build provenance: exact tag, normal offline gate, distribution payload checks and extracted offline App/input journey. No signed attestation, live-site/device test, reproducibility or security-certification claim.'
+              record['qualification'] = 'passed'
+          else:
+              import zipfile
+              with zipfile.ZipFile('dist/ChezCat-windows-x64.zip') as runtime:
+                  info = json.loads(runtime.read('ChezCat/build-info.json'))
+                  license_scope = runtime.read('ChezCat/LICENSE_SCOPE.md')
+              assert info['source_commit'] == os.environ['SOURCE_COMMIT'] and info['clean'] is True
+              assert info['tag'] == os.environ['RELEASE_TAG'] and info['qualification'] == 'not_run'
+              record = {'schema_version': 3, 'passed': False, 'build_completed': True,
+                        'qualification': 'not_run', 'tag': os.environ['RELEASE_TAG'],
+                        'source_commit': os.environ['SOURCE_COMMIT'],
+                        'license_sha256': os.environ['LICENSE_SHA256'],
+                        'license_scope': 'containing-source-revision',
+                        'license_scope_sha256': sha(license_scope),
+                        'executable_sha256': info['files']['ChezCat.exe'],
+                        'compiler': info['compiler'],
+                        'validation': {'normal_tests': False, 'offline_startup': False,
+                                       'original_app_input_journey': False}, 'artifacts': {}}
+              for kind, name in [('runtime', 'ChezCat-windows-x64.zip'), ('source', 'ChezCat-source.zip')]:
+                  artifact = Path('dist') / name
+                  record['artifacts'][kind] = {'name': name, 'sha256': sha(artifact.read_bytes()), 'bytes': artifact.stat().st_size}
+              record['scope'] = 'Experimental build only. Test suites, trust-data regeneration, PE qualification and runtime journeys were not run. Source, compiler, payload and checksum identities are descriptive, not validation or certification.'
           changelog_object = os.environ['SOURCE_COMMIT'] + ':CHANGELOG.md'
           assert 0 < int(subprocess.check_output(['git', 'cat-file', '-s', changelog_object], text=True)) <= 256 * 1024
           changelog = subprocess.check_output(['git', 'cat-file', 'blob', changelog_object])
@@ -171,7 +278,7 @@ jobs:
           Path('dist/SHA256SUMS').write_text(''.join(sha((Path('dist') / name).read_bytes()) + '  ' + name + '\n' for name in names), encoding='utf-8')
           with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out:
               out.write('publication_sha256=' + sha(Path('dist/publication.json').read_bytes()) + '\n')
-      - name: Retain validated release inputs for publication job
+      - name: Retain exact release inputs for publication job
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # existing verified v6 pin
         with:
           name: release-${{ github.run_id }}-${{ github.run_attempt }}
@@ -238,10 +345,17 @@ jobs:
           assert expected['publication.json'] == os.environ['PUBLICATION_SHA256']
           record = json.loads(Path('dist/publication.json').read_text())
           assert record['tag'] == tag and record['source_commit'] == commit
-          assert record['license_sha256'] == os.environ['LICENSE_SHA256'] and record['passed']
+          assert record['license_sha256'] == os.environ['LICENSE_SHA256']
           assert record['license_scope'] == 'containing-source-revision'
           assert re.fullmatch('[0-9a-f]{64}', record['license_scope_sha256'])
-          assert record['validation']['offline_startup'] and record['validation']['original_app_input_journey']
+          if os.environ['RUN_VALIDATION'] == 'true':
+              assert record['passed'] and record['qualification'] == 'passed'
+              assert record['validation']['offline_startup'] and record['validation']['original_app_input_journey']
+              qualification = 'This release workflow passed normal offline checks, payload identity and an extracted offline App/input journey.'
+          else:
+              assert '-' in tag and record['qualification'] == 'not_run' and record['passed'] is False
+              assert record['build_completed'] and not any(record['validation'].values())
+              qualification = 'Build-only experimental prerelease. Tests and runtime validation were skipped; successful compilation and package checksums do not establish browser correctness.'
           release_markdown = release_notes_markdown(record['release_notes'], tag)
           obj = json.loads(gh('api', 'repos/' + os.environ['GH_REPO'] + '/git/ref/tags/' + quote(tag, safe='')))['object']
           for _ in range(4):
@@ -250,7 +364,7 @@ jobs:
               obj = json.loads(gh('api', 'repos/' + os.environ['GH_REPO'] + '/git/tags/' + obj['sha']))['object']
           assert obj['type'] == 'commit' and obj['sha'] == commit, 'Remote tag changed'
           notes = Path(os.environ['RUNNER_TEMP']) / 'chezcat-release-notes.md'
-          notes.write_text('Experimental ChezCat ' + tag + '\n\nSource: ' + commit + '\n\n' + release_markdown + '\nWindows runtime and separate source ZIP; see publication.json and SHA256SUMS. This release workflow passed normal offline checks, payload identity and an extracted offline App/input journey. Web-platform support remains partial; these CI checks do not establish live-service/device behavior, signed attestation, audit or reproducibility. See the tagged capability, security and licensing documents.\n', encoding='utf-8')
+          notes.write_text('Experimental ChezCat ' + tag + '\n\nSource: ' + commit + '\n\n' + release_markdown + '\nWindows runtime and separate source ZIP; see publication.json and SHA256SUMS. ' + qualification + ' Web-platform support remains partial; these CI checks do not establish live-service/device behavior, signed attestation, audit or reproducibility. See the tagged capability, security and licensing documents.\n', encoding='utf-8')
           assets = [str(Path('dist') / name) for name in sorted(expected)] + ['dist/SHA256SUMS']
           args = ['release', 'create', tag, '--repo', os.environ['GH_REPO'], '--verify-tag', '--title', 'ChezCat ' + tag, '--notes-file', str(notes), '--latest=false']
           if '-' in tag: args.append('--prerelease')

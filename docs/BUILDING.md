@@ -83,13 +83,14 @@ performance comparisons or release qualification.
 | :--- | :--- | :--- |
 | **Ordinary edits** | Focused affected tests and relevant security negatives | Proves the changed behavior, not a complete integration pass |
 | **Native suite** | `python tools/capture_tests.py --toolchain 1.99.1` | Normal Windows test results for the actual source/configuration |
-| **Release qualification** | Tagged release workflow; `python tools/verify_offline.py` remains available locally | Automated tests, optimized Windows artifact, PE checks, and headless App journeys; no duplicate full local Windows run required |
+| **Prerelease delivery** | Actions → Build and publish tagged release | Create the tag, compile, package and publish; tests are skipped by default. **validate** enables optional full offline qualification. |
 | **Physical devices / public sites** | Separate explicitly scoped checks | Not inferred from routine offline verification |
 | **Named release** | [Release procedure](RELEASING.md) | Fully accepted milestone or a specific release request |
 
-During the unstable prerelease stage, the tagged workflow supplies sufficient
-headless runtime evidence. A separate full local Windows run or interactive
-desktop session is not required for release. See [headless release validation](RELEASING.md#headless-release-validation).
+During the unstable prerelease stage, release builds skip test suites and runtime
+qualification by default. The workflow can create the tag from an explicit
+public-main commit and build it in one run. No local Windows run is required.
+See [build-only prerelease delivery](RELEASING.md#build-only-prerelease-delivery).
 
 For an optional local run, the full verifier requires a clean Git checkout for its publication-history
 check and needs the location of the existing receipt explicitly,
@@ -103,8 +104,8 @@ if ($LASTEXITCODE -eq 0) { python tools/verify_offline.py }
 ```
 
 The complete gate uses bounded child-process cleanup and records source-input maps
-and executable hashes. The hosted workflow exposes its seven verification phases
-as separate steps; this local command runs the same sequence. Release qualification
+and executable hashes. When full qualification is selected, the hosted workflow exposes its seven
+verification phases as separate steps; this local command runs the same sequence. Release qualification
 stops after a normal-suite failure. The standalone capture command can retain a
 serial diagnostic retry; use `--no-serial` to omit it. A diagnostic pass does not
 erase a normal failure.
