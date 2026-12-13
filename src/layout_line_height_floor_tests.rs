@@ -1215,3 +1215,53 @@ fn row_flex_shared_baseline_native_font_link_geometry() {
   let(_,p)=empty_leaf_page("<div id=flex><div style='font-size:8px'><a href='baseline-target'>a</a></div><div style='font-size:24px'>b</div></div>","#flex{display:flex;align-items:baseline}#flex>div{line-height:normal}",zoom,&fonts);let a=p.runs.iter().find(|r|r.text=="a").unwrap();let b=p.runs.iter().find(|r|r.text=="b").unwrap();assert_eq!(a.y+a.ascent(),b.y+b.ascent());let font=FontSpec::new(&fonts,&["Geometry".into()],400,false,8.0*zoom).unwrap();assert_eq!(a.width(),font.shape("a").width());assert_eq!(p.link_at(a.x+1,a.y+1),Some("baseline-target"));
  }
 }
+
+#[test]
+fn nested_flex_shared_baseline_outer_row_uses_nested_participants() {
+ for zoom in [1.0,2.0] {for direction in ["row","row-reverse"] {
+  let(_,p)=empty_leaf_page("<div id=outer><div id=nested><div style='align-self:flex-start;font-size:8px;line-height:12px'>a</div><div style='font-size:24px;line-height:32px'>q</div></div><div>c</div></div>",&format!("#outer,#nested{{display:flex;align-items:baseline;flex-direction:{direction}}}"),zoom,&Book::empty());
+  let q=p.runs.iter().find(|r|r.text=="q").unwrap();let c=p.runs.iter().find(|r|r.text=="c").unwrap();assert_eq!(q.y+q.ascent(),c.y+c.ascent());
+ }}
+}
+#[test]
+fn nested_flex_shared_baseline_inline_export_uses_nested_participants() {
+ for zoom in [1.0,2.0] {
+  let(_,p)=scroll_baseline_page("<div id=nested><div style='align-self:flex-start;font-size:8px;line-height:12px'>a</div><div style='font-size:24px;line-height:32px'>q</div></div>","#atomic{display:inline-flex;align-items:flex-start}#nested{display:flex;align-items:baseline}",zoom,&Book::empty());
+  let q=p.runs.iter().find(|r|r.text=="q").unwrap();let o=p.runs.iter().find(|r|r.text=="o").unwrap();assert_eq!(q.y+q.ascent(),o.y+o.ascent());
+ }
+}
+
+#[test]
+fn nested_flex_shared_baseline_multiple_levels_and_order() {
+ for levels in [1,3,8] {for reverse in [false,true] {
+  let mut content=String::from("<div style='align-self:flex-start;font-size:8px;line-height:12px'>a</div><div style='font-size:24px;line-height:32px'>q</div>");
+  for _ in 0..levels {content=format!("<div class=nest>{content}</div>");}
+  let(_,p)=empty_leaf_page(&format!("<div id=outer>{content}<div style='order:-1'>c</div></div>"),&format!("#outer,.nest{{display:flex;align-items:baseline;flex-direction:{}}}",if reverse{"row-reverse"}else{"row"}),1.0,&Book::empty());let q=p.runs.iter().find(|r|r.text=="q").unwrap();let c=p.runs.iter().find(|r|r.text=="c").unwrap();assert_eq!(q.y+q.ascent(),c.y+c.ascent(),"levels={levels}");
+ }}
+}
+#[test]
+fn nested_flex_shared_baseline_scroll_decorations_and_constraints() {
+ for zoom in [1.0,2.0] {for height in ["height:5px","min-height:80px","height:80px;max-height:5px"] {for overflow in ["visible","clip","hidden","auto"] {
+  let(d,p)=empty_leaf_page(&format!("<div id=outer><div id=nested style='{height};overflow:{overflow};padding:4px;border:2px solid red'><div style='align-self:flex-start;font-size:8px;line-height:12px'>a</div><div style='font-size:24px;line-height:32px'>q</div></div><div>c</div></div>"),"#outer,#nested{display:flex;align-items:baseline}",zoom,&Book::empty());
+  let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("nested")).unwrap();let b=p.border_rects[n].unwrap();let q=p.runs.iter().find(|r|r.text=="q").unwrap();let c=p.runs.iter().find(|r|r.text=="c").unwrap();let baseline=q.y+q.ascent();let expected=if matches!(overflow,"hidden"|"auto"){baseline.clamp(b.y,b.y+b.height)}else{baseline};assert_eq!(c.y+c.ascent(),expected,"height={height} overflow={overflow}");
+ }}}
+}
+#[test]
+fn nested_flex_shared_baseline_forced_empty_and_nonparticipant_first_item() {
+ for zoom in [1.0,2.0] {
+  let(_,p)=empty_leaf_page("<div id=outer><div id=nested><div style='align-self:flex-start;font-size:8px;line-height:12px'>a</div><div><br>q</div><div style='font-size:24px;line-height:32px'>b</div></div><div>c</div></div>","#outer,#nested{display:flex;align-items:baseline}",zoom,&Book::empty());
+  let q=p.runs.iter().find(|r|r.text=="q").unwrap();let b=p.runs.iter().find(|r|r.text=="b").unwrap();let c=p.runs.iter().find(|r|r.text=="c").unwrap();assert_eq!(q.y+q.ascent()-20*zoom as i32,b.y+b.ascent());assert_eq!(b.y+b.ascent(),c.y+c.ascent());
+ }
+}
+#[test]
+fn nested_flex_shared_baseline_no_shared_and_empty_fallbacks() {
+ let(_,p)=empty_leaf_page("<div id=outer><div id=nested><div style='font-size:8px;line-height:12px'>q</div><div style='font-size:24px;line-height:32px'>b</div></div><div>c</div></div>","#outer{display:flex;align-items:baseline}#nested{display:flex;align-items:flex-start}",1.0,&Book::empty());let q=p.runs.iter().find(|r|r.text=="q").unwrap();let c=p.runs.iter().find(|r|r.text=="c").unwrap();assert_eq!(q.y+q.ascent(),c.y+c.ascent());
+ let(d,p)=empty_leaf_page("<div id=outer><div id=nested></div><div>c</div></div>","#outer{display:flex;align-items:baseline}#nested{display:flex;height:30px;padding:4px;border:2px solid red}",1.0,&Book::empty());let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("nested")).unwrap();let b=p.border_rects[n].unwrap();let c=p.runs.iter().find(|r|r.text=="c").unwrap();assert_eq!(c.y+c.ascent(),b.y+b.height);
+}
+#[test]
+fn nested_flex_shared_baseline_native_metrics_and_links() {
+ let mut fonts=Book::empty();fonts.add("Geometry".into(),400,false,std::sync::Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();
+ for zoom in [1.0,2.0] {
+  let(_,p)=empty_leaf_page("<div id=outer><div id=nested><div style='align-self:flex-start;font-size:8px'>a</div><div style='font-size:24px'><a href='nested-baseline-target'>q</a></div></div><div>c</div></div>","#outer,#nested{display:flex;align-items:baseline}#nested>div{line-height:normal}",zoom,&fonts);let q=p.runs.iter().find(|r|r.text=="q").unwrap();let c=p.runs.iter().find(|r|r.text=="c").unwrap();assert_eq!(q.y+q.ascent(),c.y+c.ascent());let font=FontSpec::new(&fonts,&["Geometry".into()],400,false,24.0*zoom).unwrap();assert_eq!(q.width(),font.shape("q").width());assert_eq!(p.link_at(q.x+1,q.y+1),Some("nested-baseline-target"));
+ }
+}
