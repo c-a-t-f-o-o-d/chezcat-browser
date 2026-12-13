@@ -5639,6 +5639,10 @@ impl<'a> Engine<'a> {
         self.flow.line_height = self.flow.line_height.max(height + margin[0] + margin[2]);
         self.flow.space_pending = false;
         self.separate(" ");
+        // The ordinary control's completed outer atom is occupied output.
+        // Refusal/zero-size paths return earlier; the parent retains line guards.
+        self.last_inline_unforced = (!style.display.block_level() && !style.skip_contents
+            && !self.finished()).then_some((node, false));
     }
 
     fn image_control_dimensions(&self, node: usize, style: &Style, available: i32) -> (i32, i32) {
