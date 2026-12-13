@@ -858,8 +858,9 @@ struct Engine<'a> {
     // Inline formatting establishes a box even when fragment dimensions are unavailable.
     inline_boxes: Vec<bool>,
     text_inline_boxes: Vec<TextInlineBox>,
-    // Only the immediately completed strut-only node may prove a subtree.
-    last_strut_only_node: Option<usize>,
+    // Only the immediately completed unforced node may prove a subtree.
+    // The boolean distinguishes strut-only output from ordinary glyphs.
+    last_inline_unforced: Option<(usize, bool)>,
     used_margins:HashMap<usize,[i32;4]>,
     placed_boxes: Vec<usize>,
     flex_work: usize,
@@ -1256,7 +1257,7 @@ fn format_viewport(
         boxes: (0..doc.nodes.len()).map(|_| None).collect(),
         inline_boxes: vec![false; doc.nodes.len()],
         text_inline_boxes: Vec::new(),
-        last_strut_only_node: None,
+        last_inline_unforced: None,
         used_margins:HashMap::new(),
         placed_boxes: Vec::new(),
         flex_work: MAX_FLEX_WORK,
@@ -2519,7 +2520,7 @@ impl<'a> Engine<'a> {
         match &node.kind {
             NodeKind::Comment(_) | NodeKind::ProcessingInstruction { .. } | NodeKind::DocumentFragment | NodeKind::DocumentType(_) => {},
             NodeKind::Text(text) | NodeKind::Cdata(text) => {
-                self.last_strut_only_node = self.text(text, &style, link).then_some(index);
+                self.last_inline_unforced = self.text(text, &style, link).map(|strut_only| (index, strut_only));
             },
             NodeKind::Element { tag, .. } => {
                 if style.display == Display::None
@@ -5014,6 +5015,7 @@ impl<'a> Engine<'a> {
         let start_line = self.line_number;
         let start_y = self.flow.y;
         let mut strut_only_subtree = true;
+        let mut unforced_subtree = true;
         if padding[3] != 0 || border[3] != 0 { self.hanging_edge_barrier(); }
         self.flow.x = self
             .flow
@@ -5024,25 +5026,30 @@ impl<'a> Engine<'a> {
             if self.finished() { break; }
             // Accept only this completed child, never a stale result from an
             // earlier walk or an unvisited/refused suffix. No extra tree scan.
-            self.last_strut_only_node = None;
+            self.last_inline_unforced = None;
             self.walk(child, link, depth + 1);
-            strut_only_subtree &= depth < MAX_DEPTH && child < self.styles.len()
-                && self.doc.nodes.get(child).is_some_and(|node| match &node.kind {
-                NodeKind::Comment(_) | NodeKind::ProcessingInstruction { .. } => true,
-                NodeKind::Text(text) | NodeKind::Cdata(text) => text.is_empty()
-                    || self.last_strut_only_node == Some(child),
-                NodeKind::Element { .. } => self.last_strut_only_node == Some(child),
-                _ => false,
-            });
+            let unforced = if depth < MAX_DEPTH && child < self.styles.len() {
+                self.doc.nodes.get(child).and_then(|node| match &node.kind {
+                    NodeKind::Comment(_) | NodeKind::ProcessingInstruction { .. } => Some(true),
+                    NodeKind::Text(text) | NodeKind::Cdata(text) if text.is_empty() => Some(true),
+                    NodeKind::Text(_) | NodeKind::Cdata(_) | NodeKind::Element { .. } =>
+                        self.last_inline_unforced.filter(|(node, _)| *node == child)
+                            .map(|(_, strut_only)| strut_only),
+                    _ => None,
+                })
+            } else { None };
+            strut_only_subtree &= unforced == Some(true);
+            unforced_subtree &= unforced.is_some();
             if self.finished() {
                 break;
             }
         }
-        // Newly emitted atoms on the same positive-height, unsaturated line
-        // also retain the enclosing inline's first-font strut. A forced or
-        // wrapped line is outside this bounded end-of-walk witness.
+        // Newly emitted atoms on the same unsaturated line also retain the
+        // enclosing inline's first-font strut. With a zero block minimum,
+        // exact unforced outcomes exclude invisible zero-height line breaks.
+        // Wrapped or forced subtrees remain outside this bounded witness.
         let occupied_line = self.line_number == start_line && self.flow.y == start_y
-            && self.flow.minimum_line_height > 0 && start_y < MAX_HEIGHT
+            && (self.flow.minimum_line_height > 0 || unforced_subtree) && start_y < MAX_HEIGHT
             && self.flow.atoms.last().is_some_and(|atom| *atom >= start)
             && !style.skip_contents && !self.closed_details.contains_key(&index);
         // Without inline-axis edges, strut-only output adds no atom and an
@@ -5113,21 +5120,24 @@ impl<'a> Engine<'a> {
         }
         self.flow.white_space = parent_white_space;
         // Suppressed/projected children are not a fully visited subtree proof.
-        self.last_strut_only_node = (strut_only_subtree && !style.skip_contents
-            && !self.closed_details.contains_key(&index) && !self.finished()).then_some(index);
+        self.last_inline_unforced = (unforced_subtree && !style.skip_contents
+            && !self.closed_details.contains_key(&index) && !self.finished())
+            .then_some((index, strut_only_subtree));
     }
 
-    fn text(&mut self, text: &str, style: &Style, link: Option<usize>) -> bool {
+    fn text(&mut self, text: &str, style: &Style, link: Option<usize>) -> Option<bool> {
         if matches!(style.white_space, WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::BreakSpaces | WhiteSpace::BreakSpacesNoWrap) {
             self.pre_text(text, style, link);
-            return text.is_empty();
+            return text.is_empty().then_some(true);
         }
         let mut strut_only = true;
+        let mut unforced = true;
         let mut word = String::new();
         let mut characters = text.chars().peekable();
         while let Some(character) = characters.next() {
             if matches!(style.white_space, WhiteSpace::PreLine | WhiteSpace::PreLineNoWrap) && matches!(character, '\r' | '\n') {
                 strut_only = false;
+                unforced = false;
                 if character == '\r' && characters.peek() == Some(&'\n') {
                     characters.next();
                 }
@@ -5137,7 +5147,7 @@ impl<'a> Engine<'a> {
                 }
                 self.finish_line(true, self.line_height(style));
                 self.separate("\n");
-                if self.finished() { return false; }
+                if self.finished() { return None; }
                 continue;
             }
             if matches!(character, ' ' | '\t' | '\r' | '\n' | '\u{000c}') {
@@ -5149,7 +5159,7 @@ impl<'a> Engine<'a> {
                 self.flow.space_pending = true;
                 self.separate(" ");
                 if self.finished() {
-                    return false;
+                    return None;
                 }
             } else {
                 strut_only = false;
@@ -5159,7 +5169,7 @@ impl<'a> Engine<'a> {
         if !word.is_empty() {
             self.word(&word, style, link);
         }
-        strut_only && !self.finished()
+        (unforced && !self.finished()).then_some(strut_only)
     }
 
     fn word(&mut self, word: &str, style: &Style, link: Option<usize>) {

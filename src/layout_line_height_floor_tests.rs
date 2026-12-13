@@ -223,9 +223,9 @@ fn occupied_inline_strut_sibling_reset(){
 }
 
 #[test]
-fn occupied_inline_strut_forced_wrapped_and_zero_height_stay_partial(){
+fn occupied_inline_strut_forced_wrapped_and_zero_height_boundaries(){
  for (content,rules) in [("<i style='line-height:10px'>q<br>q</i>",""),("<i style='line-height:10px'>q q</i>","#box{width:12px}"),("<i style='line-height:10px'>q</i>","body{line-height:0}"),("<i style='white-space:pre-line;line-height:0'>\nq</i>","body{line-height:0}")] {
-  let text=format!("<div id=box><span id=leaf>{content}</span></div>");let(d,p)=empty_leaf_page(&text,rules,1.0,&Book::empty());let(rd,rp)=empty_leaf_page(&text,&format!("{rules}#leaf{{line-height:10px}}"),1.0,&Book::empty());assert_eq!(empty_leaf_height(&d,&p,"box"),empty_leaf_height(&rd,&rp,"box"),"{content}/{rules}");assert_eq!(p.runs.iter().map(|r|(r.x,r.y,r.text.as_str())).collect::<Vec<_>>(),rp.runs.iter().map(|r|(r.x,r.y,r.text.as_str())).collect::<Vec<_>>());
+  let text=format!("<div id=box><span id=leaf>{content}</span></div>");let(d,p)=empty_leaf_page(&text,rules,1.0,&Book::empty());let(rd,rp)=empty_leaf_page(&text,&format!("{rules}#leaf{{line-height:10px}}"),1.0,&Book::empty());if content=="<i style='line-height:10px'>q</i>" && rules=="body{line-height:0}" {assert_eq!(empty_leaf_height(&d,&p,"box"),80);assert_eq!(p.runs[0].y,31);assert_eq!(empty_leaf_height(&rd,&rp,"box"),10);}else{assert_eq!(empty_leaf_height(&d,&p,"box"),empty_leaf_height(&rd,&rp,"box"),"{content}/{rules}");assert_eq!(p.runs.iter().map(|r|(r.x,r.y,r.text.as_str())).collect::<Vec<_>>(),rp.runs.iter().map(|r|(r.x,r.y,r.text.as_str())).collect::<Vec<_>>());}
  }
 }
 #[test]
@@ -240,4 +240,45 @@ fn occupied_inline_strut_hidden_output_and_parent_font_controls(){
   let(d,p)=empty_leaf_page(&format!("<div id=box><span id=leaf>{child}</span></div>a"),"",1.0,&Book::empty());assert_eq!(empty_leaf_height(&d,&p,"box"),0);assert_eq!(p.runs.len(),1);assert_eq!(p.runs[0].y,1);
  }
  let(d,p)=empty_leaf_page("<div id=box><span id=leaf><i style='line-height:100px'>q</i></span></div>","",1.0,&Book::empty());assert_eq!(empty_leaf_height(&d,&p,"box"),100);
+}
+
+#[test]
+fn zero_minimum_inline_strut_ordinary_nested_text(){
+ for zoom in [1.0,2.0] {for mode in ["normal","nowrap","pre-line"] {for child in ["<i style='line-height:10px'>q</i>","<em style='line-height:10px'><i>q</i></em>","<i style='line-height:10px'> q </i>"] {
+  let(d,p)=empty_leaf_page(&format!("<div id=box><span id=leaf>{child}</span></div>"),&format!("body{{line-height:0;white-space:{mode}}}"),zoom,&Book::empty());let z=zoom as i32;assert_eq!(empty_leaf_height(&d,&p,"box"),80*z,"{mode}/{child}");assert_eq!(p.runs.len(),1);assert_eq!(p.runs[0].y,31*z);
+ }}}
+}
+#[test]
+fn zero_minimum_inline_strut_native_baseline_link(){
+ let mut fonts=Book::empty();fonts.add("Geometry".into(),400,false,std::sync::Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();
+ for zoom in [1.0,2.0] {let(d,p)=empty_leaf_page("<div id=box><span id=leaf><a href='zero-minimum-strut-destination' style='line-height:10px'>Ao</a></span></div>","body{line-height:0}",zoom,&fonts);let font=FontSpec::new(&fonts,&["Geometry".into()],400,false,16.0*zoom).unwrap();let(a,b)=font.metrics();let used=(80.0*zoom)as i32;let above=a+(used-a-b).div_euclid(2);assert_eq!(empty_leaf_height(&d,&p,"box"),used);assert_eq!(p.runs.len(),1);let run=&p.runs[0];assert_eq!(run.y+run.ascent(),above);assert_eq!(run.width(),font.shape("Ao").width());assert_eq!(p.link_at(run.x+1,run.y+1),Some("zero-minimum-strut-destination"));}
+}
+#[test]
+fn zero_minimum_inline_strut_forced_sibling_reset(){
+ for zoom in [1.0,2.0] {let(d,p)=empty_leaf_page("<div id=box><span id=leaf><i style='line-height:10px'>q</i></span><br><span style='line-height:20px'>a</span></div>","body{line-height:0}",zoom,&Book::empty());let z=zoom as i32;assert_eq!(empty_leaf_height(&d,&p,"box"),100*z);assert_eq!(p.runs.iter().map(|r|r.y).collect::<Vec<_>>(),vec![31*z,81*z]);}
+}
+
+#[test]
+fn zero_minimum_inline_strut_zero_height_forced_breaks_stay_partial(){
+ for child in ["<i style='white-space:pre-line;line-height:0'>\nq</i>","<i style='line-height:0'><br>q</i>","<em style='line-height:0'><i style='white-space:pre-line'>\r\nq</i></em>"] {
+  let text=format!("<div id=box><span id=leaf>{child}</span></div>");let(d,p)=empty_leaf_page(&text,"body{line-height:0}",1.0,&Book::empty());let(rd,rp)=empty_leaf_page(&text,"body{line-height:0}#leaf{line-height:10px}",1.0,&Book::empty());assert_eq!(empty_leaf_height(&d,&p,"box"),0,"{child}");assert_eq!(empty_leaf_height(&d,&p,"box"),empty_leaf_height(&rd,&rp,"box"));assert_eq!(p.runs.len(),1);assert_eq!((p.runs[0].x,p.runs[0].y,p.runs[0].text.as_str()),(rp.runs[0].x,rp.runs[0].y,rp.runs[0].text.as_str()));
+ }
+}
+#[test]
+fn zero_minimum_inline_strut_preserved_hidden_and_wrapped_boundaries(){
+ for child in ["<i style='white-space:pre;line-height:10px'> </i>","<i style='white-space:pre-wrap;line-height:10px'>q</i>","<i style='white-space:break-spaces;line-height:10px'>q</i>","<i style='line-height:10px'>q</i><em hidden=until-found style='line-height:10px'>q</em>","<i style='line-height:10px'>q</i><em style='display:none'>q</em>","<i style='line-height:10px'>q q</i>"] {
+  let text=format!("<div id=box><span id=leaf>{child}</span></div>");let rules=if child.contains("q q"){"body{line-height:0}#box{width:12px}"}else{"body{line-height:0}"};let(d,p)=empty_leaf_page(&text,rules,1.0,&Book::empty());let(rd,rp)=empty_leaf_page(&text,&format!("{rules}#leaf{{line-height:10px}}"),1.0,&Book::empty());assert_eq!(empty_leaf_height(&d,&p,"box"),empty_leaf_height(&rd,&rp,"box"),"{child}");assert_eq!(p.runs.iter().map(|r|(r.x,r.y,r.text.as_str())).collect::<Vec<_>>(),rp.runs.iter().map(|r|(r.x,r.y,r.text.as_str())).collect::<Vec<_>>());
+ }
+}
+#[test]
+fn zero_minimum_inline_strut_refused_text_cannot_reuse_completed_sibling(){
+ for refused in [false,true] {
+ let mut d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:0}}span,em,i{{line-height:10px}}#leaf{{line-height:80px}}</style><body><em style='line-height:0'> </em>{}<span id=leaf>q</span>a</body>","<span></span>".repeat(MAX_DEPTH)));
+ let body=(0..d.nodes.len()).find(|&n|matches!(&d.nodes[n].kind,NodeKind::Element{tag,..}if tag=="body")).unwrap();let children=d.nodes[body].children.clone();let mut stack=vec![(0,0)];let mut body_depth=None;
+ while let Some((n,depth))=stack.pop(){if n==body{body_depth=Some(depth);break;}for &c in &d.nodes[n].children{stack.push((c,depth+1));}}
+ let count=MAX_DEPTH-body_depth.unwrap()-if refused{1}else{2};let wrappers=&children[1..1+count];let leaf=children[1+MAX_DEPTH];assert_eq!(d.attr(leaf,"id"),Some("leaf"));
+ for pair in wrappers.windows(2){d.nodes[pair[0]].children=vec![pair[1]];}
+ d.nodes[*wrappers.last().unwrap()].children=vec![leaf];d.nodes[body].children=vec![children[0],wrappers[0],*children.last().unwrap()];
+ let p=build_viewport(&d,600,480,1.0,&HashMap::new(),&HashMap::new());assert_eq!(p.runs.len(),if refused{1}else{2});assert_eq!(p.runs.last().unwrap().text,"a");assert_eq!(p.runs.last().unwrap().y,if refused{-9}else{31},"{refused}");
+ }
 }
