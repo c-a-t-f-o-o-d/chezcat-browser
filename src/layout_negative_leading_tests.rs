@@ -72,11 +72,14 @@ fn negative_leading_root_and_larger_participants_still_expand_line_bounds() {
     let (_,p)=page("<span style='line-height:40px'>a<br>b</span>","0","",1.0,&Book::empty());
     assert_eq!(p.runs[1].y-p.runs[0].y,40);
     assert_eq!(p.runs[0].y,51);
-    let (_,p)=page("<input style='width:10px;height:30px'>a<br>b","0","",1.0,&Book::empty());
+    let (_,p)=page("<input style='width:30px;height:30px'>a<br>b","0","",1.0,&Book::empty());
     assert_eq!(p.controls[0].height,30);
     assert_eq!(p.controls[0].y,40);
     assert_eq!(p.runs[0].y+p.runs[0].ascent(),70);
-    assert_eq!(p.control_at(1,69),Some(p.controls[0].node));
+    assert_eq!(p.controls[0].width,30);
+    assert_eq!(p.control_at(29,69),Some(p.controls[0].node));
+    // The later zero-spaced line paints over the left part of the control.
+    assert_eq!(p.control_at(1,69),None);
 }
 
 #[test]
@@ -96,4 +99,18 @@ fn negative_leading_normal_keyword_keeps_its_existing_envelope() {
     assert_eq!(normal.runs[0].y,41);assert_eq!(normal.runs[1].y-normal.runs[0].y,20);
     let (_,nested)=page("<span style='line-height:normal'>a<br>b</span>","0","",1.0,&Book::empty());
     assert_eq!(nested.runs[0].y,41);assert_eq!(nested.runs[1].y-nested.runs[0].y,20);
+}
+
+#[test]
+fn negative_leading_missing_image_placeholder_keeps_content_minimum_and_ratio() {
+    for zoom in [1.0,2.0] { for height in [0,10,40] { for width in [None,Some(128)] {
+        let width_rule=width.map_or(String::new(),|w|format!("width:{w}px"));
+        let (d,p)=page(&format!("<img alt=x src=unloaded-original.ppm style='{width_rule}'>"),&format!("{height}px"),"",zoom,&Book::empty());
+        let node=d.nodes.iter().position(|n|matches!(&n.kind,NodeKind::Element{tag,..} if tag=="img")).unwrap();
+        let (w,h)=p.items.iter().find_map(|item|match item {PaintItem::Image{node:n,width,height,..} if *n==node=>Some((*width,*height)),_=>None}).unwrap();
+        let natural=(20.0*zoom) as i32;let natural_height=natural.max((height as f32*zoom) as i32)+12;
+        let expected_width=width.map_or(64,|v|(v as f32*zoom)as i32);
+        let expected_height=if width.is_some() {natural_height*expected_width/64}else{natural_height};
+        assert_eq!((w,h),(expected_width,expected_height),"{height}/{zoom}/{width:?}");
+    }}}
 }

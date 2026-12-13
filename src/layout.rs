@@ -5668,9 +5668,16 @@ impl<'a> Engine<'a> {
                     .chars()
                     .count()
                     .min(40) as i32;
+                // A placeholder is a replaced box, not a short inline line.
+                // Preserve its content-font minimum and existing ratio when
+                // authored line-height contributes less than the glyph ink.
+                let font = self.font_spec(style);
+                let font_height = font.as_ref().map_or(
+                    (GLYPH_HEIGHT + 3) * self.scale(style), FontSpec::line_height,
+                ).clamp(1, 20_000);
                 (
                     (alt * GLYPH_ADVANCE * self.scale(style) + 20).clamp(64, 360),
-                    self.line_height(style) + 12,
+                    self.line_height_with_font(style, font.as_ref()).max(font_height) + 12,
                 )
             });
         let mut width = explicit_width.unwrap_or(natural_width).clamp(0, MAX_WIDTH);
