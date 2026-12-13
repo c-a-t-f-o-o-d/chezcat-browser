@@ -313,3 +313,27 @@ fn grid_flow_position_native_font_link_and_replaced_control_hits(){
 fn grid_flow_position_fixed_tracks_and_non_grid_boundaries(){
  for position in ["self-end","flex-end"]{let(d,p)=page("<div id=grid><div id=a>a</div><div id=b>b</div></div><div id=plain><div id=block></div></div><div id=flex><div id=item></div></div>",&format!("#grid{{display:grid;width:110px;grid-template-columns:40px 60px;gap:10px;justify-items:{position}}}#a{{width:30px;height:20px}}#b{{width:20px;height:20px}}#plain,#flex{{width:180px;justify-items:{position}}}#block,#item{{width:48px;height:12px;justify-self:{position}}}#flex{{display:flex;align-items:start}}"));assert_eq!(rect(&d,&p,"a")[0],10);assert_eq!(rect(&d,&p,"b")[0],90);assert_eq!(rect(&d,&p,"block")[0],0);assert_eq!(rect(&d,&p,"item")[0],0);}
 }
+
+#[test]
+fn place_items_grid_dual_axis_original_witness(){
+ let(d,p)=page("<div id=grid><div id=a>a</div></div>","#grid{display:grid;width:100px;height:100px;grid-template-columns:100px;place-items:center}#a{width:20px;height:20px}");assert_eq!(rect(&d,&p,"a"),[40,40,20,20]);
+}
+#[test]
+fn place_items_flex_cross_axis_original_witness(){
+ let(d,p)=page("<div id=flex><div id=a>a</div></div>","#flex{display:flex;width:100px;height:100px;place-items:center}#a{flex:none;width:20px;height:20px}");assert_eq!(rect(&d,&p,"a"),[0,40,20,20]);
+}
+
+
+#[test]
+fn place_items_grid_flex_geometry_matches_existing_longhands(){
+ for zoom in [1.0,2.0]{for display in ["grid","flex"]{for(value,first,second)in[("center","center","center"),("end right","end","right"),("safe center unsafe self-end","safe center","unsafe self-end"),("flex-start flex-end","flex-start","flex-end")]{let html="<div id=box><div id=a>Ao</div><div id=b>Ao</div></div>";let rules=|decl:&str|format!("html,body{{margin:0;padding:0}}#box{{display:{display};width:100px;height:100px;grid-template-columns:100px;{decl}}}#box>div{{flex:none;width:20px;height:20px}}");let actual=crate::html::parse(&format!("<style>{}</style>{html}",rules(&format!("place-items:{value}"))));let expected=crate::html::parse(&format!("<style>{}</style>{html}",rules(&format!("align-items:{first};justify-items:{second}"))));let a=build_viewport(&actual,640,480,zoom,&HashMap::new(),&HashMap::new());let e=build_viewport(&expected,640,480,zoom,&HashMap::new(),&HashMap::new());for id in ["a","b"]{assert_eq!(rect(&actual,&a,id),rect(&expected,&e,id),"{display}/{value}/{zoom}");}assert_eq!(a.runs.iter().map(|r|(r.x,r.y,r.width())).collect::<Vec<_>>(),e.runs.iter().map(|r|(r.x,r.y,r.width())).collect::<Vec<_>>());}}}
+}
+#[test]
+fn place_items_anonymous_inline_geometry_and_non_grid_justification(){
+ let(_,a)=page("<div id=grid>Ao</div>","#grid{display:grid;width:100px;height:100px;grid-template-columns:100px;place-items:start end}");let(_,e)=page("<div id=grid>Ao</div>","#grid{display:grid;width:100px;height:100px;grid-template-columns:100px;align-items:start;justify-items:end}");assert_eq!(a.runs.len(),1);assert!(a.runs[0].width()<100);assert_eq!(a.runs[0].x,100-a.runs[0].width());assert_eq!((a.runs[0].x,a.runs[0].y),(e.runs[0].x,e.runs[0].y));
+ let(d,p)=page("<div id=flex><div id=a>a</div></div>","#flex{display:flex;width:100px;height:100px;place-items:center right}#a{flex:none;width:20px;height:20px}");assert_eq!(rect(&d,&p,"a"),[0,40,20,20]);
+}
+#[test]
+fn place_items_native_font_link_and_control_hit_movement(){
+ let mut fonts=Book::empty();fonts.add("Geometry".into(),400,false,std::sync::Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();for display in ["grid","flex"]{let d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:20px}}#box{{display:{display};width:100px;height:100px;grid-template-columns:100px;place-items:center}}#a{{flex:none;width:20px;height:20px}}#field{{flex:none;width:20px}}</style><div id=box><a id=a href=place-items-link>Ao</a><input id=field value=kept></div>"));let p=build_viewport_with_fonts(&d,640,480,1.0,&HashMap::new(),&HashMap::new(),None,&fonts);let b=rect(&d,&p,"a");assert!(b[1]>0);let run=p.runs.iter().find(|r|r.link.is_some()).unwrap();assert_eq!(p.link_at(run.x+1,run.y+1),Some("place-items-link"));let n=node(&d,"field");let c=p.controls.iter().find(|c|c.node==n).unwrap();assert_eq!(p.control_at(c.x+1,c.y+1),Some(n));}
+}

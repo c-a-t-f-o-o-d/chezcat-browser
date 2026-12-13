@@ -119,6 +119,7 @@ fn unsupported(value: &str, item: bool) -> bool {
             "baseline"
         )
         || matches!(first, "first" | "last") && second == Some("baseline")
+        || first == "baseline" && second.is_some_and(|word| matches!(word, "first" | "last"))
     {
         return true;
     }
@@ -129,6 +130,10 @@ fn unsupported(value: &str, item: bool) -> bool {
         && (first == "legacy"
             && second.is_none_or(|word| matches!(word, "left" | "right" | "center"))
             || matches!(first, "left" | "right" | "center") && second == Some("legacy"))
+}
+
+pub(super) fn items_value(value: &str) -> Option<Justify> {
+    keyword(value, false).or_else(|| unsupported(value, false).then_some(Justify::Unavailable))
 }
 
 pub(super) fn apply(
