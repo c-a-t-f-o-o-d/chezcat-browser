@@ -15,6 +15,124 @@
 > original gaps and release-time procedures do not override the current roadmap
 > or imply that later source changes are present in an old download.
 
+## 0.85.0-alpha.2
+
+Cumulative browser changes since `v0.84.0-alpha.2`, with expanded native
+requests and streams, document lifecycle and messaging support, improved
+JavaScript behavior and text layout, and refreshed browser controls.
+
+**Build-only prerelease:** automated test suites, trust-data regeneration and
+runtime qualification are skipped. The workflow builds and packages the selected
+source and publishes its exact hashes; this is not a validated browser release.
+
+This candidate also includes nested-flex baseline placement and computed text
+style inheritance for anonymous flex items. It replaces the alpha.1 attempt,
+which stopped in the trust-data tool before compilation and published no assets.
+
+### Browser controls and navigation
+
+- Refresh the bundled homepage with the local cat mark, search through the
+  configured address-bar provider, a Roadmap link, a clearer Testing page
+  link, and the running build identity.
+- Use the existing cat bookmark artwork consistently in the bookmark bar,
+  overflow popup and bookmark drag preview.
+- Keep Stop/Refresh tied to navigation and document loading. Ordinary page
+  input, background timer work and layout updates no longer independently
+  switch the button to Stop. Preserve cancellation when input resumes after
+  stopping a load.
+- Keep link cursors and status hints aligned with the worker frame actually
+  on screen. Add page background menus for navigation, reload, source and
+  Stop, and a saved background/foreground preference for new link tabs.
+- Improve fragment navigation, including preserved fragment identity,
+  matching targets, focus after scrolling, and revealing eligible hidden
+  content and closed disclosures.
+
+### Requests, bodies and streams
+
+- Expand main-window Fetch with guarded same-origin and CORS requests,
+  supported credentials, redirects, referrer policies, extension methods,
+  integrity checks, and document-scoped preflight caching.
+- Deliver supported identity-coded Fetch response bytes before completion.
+  Add native Request/Response bodies, default and fixed-buffer BYOB readers,
+  and guarded buffered uploads using strings, URLSearchParams, buffers/views,
+  Blob/File and multipart FormData.
+- Add immutable Blob and File values, Blob reads and byte streams, native
+  FileReader operations, FormData and FormDataEvent, and supported native
+  multipart and plain-text form POST navigation.
+- Expand XMLHttpRequest with early filtered headers, bounded download
+  progress and partial text, active timeout updates, native Blob responses,
+  and additional buffered request-body forms.
+- Add programmable readable value streams, writable sinks and writers,
+  queuing strategies, async iteration, pipeTo/pipeThrough, value-stream tee,
+  and TransformStream. Preserve backpressure, cancellation, errors and
+  document-lifetime cleanup on supported paths.
+
+### Document lifecycle, history and messaging
+
+- Improve classic-script scheduling and result delivery, including deferred
+  and asynchronous parser scripts, connected inline execution and supported
+  preparation after DOM changes.
+- Coordinate DOMContentLoaded, load completion, pageshow, pagehide,
+  visibility changes, unload and beforeunload with the owning document.
+  Preserve eligible work during provisional or refused navigation and
+  discard work belonging to retired documents.
+- Add trusted disclosure toggle notifications and named details-group
+  exclusivity, including supported detached-tree behavior.
+- Expand session-history state from primitives to supported object graphs
+  and native value types, preserving identity and checked reconstruction.
+- Add supported Window structured cloning and messaging, MessageChannels
+  and MessagePort transfer, fixed ArrayBuffer transfer, and same-origin
+  BroadcastChannel delivery across admitted documents and tabs.
+- Improve Window error and Promise-rejection reporting while retaining
+  source provenance, realm ownership and cross-origin visibility rules.
+
+### JavaScript
+
+- Expand borrowed Array operations on supported native array-like receivers,
+  including live reads, callbacks, mutation, sorting and copying.
+- Improve ordinary Proxy descriptor/definition traps, custom well-known
+  Symbol protocols, and ordered String and RegExp conversion behavior.
+- Add exact BigInt literal parsing and numeric separators, improve radix
+  Number rounding and significant-number formatting, and expand supported
+  legacy script syntax with strict-mode checks.
+- Improve RegExp construction, metadata, capture results, match indices,
+  lastIndex and search/test behavior.
+- Preserve exact UTF-16 strings and strengthen cancellation, storage,
+  callback-order and recovery handling across supported language paths.
+
+### Text layout and transport
+
+- Expand horizontal white-space handling, standalone collapse/wrap
+  components, inherited tab sizing and supported calculated tab lengths.
+- Improve preserved-text wrapping, intrinsic widths and tab phases across
+  inline fragments, including empty wrappers and signed inline margins.
+- Improve line-height metrics, inline struts and supported image,
+  inline-block and inline-flex baseline placement.
+- Align supported horizontal row and row-reverse flex items on a shared
+  first baseline, including baseline export from inline-flex containers.
+- Construct TLS certificate paths from supported issuer candidates in any
+  order after the leaf, trying alternate issuers while preserving trust,
+  hostname, signature, validity, CA, usage and path-length checks. The bundled
+  trust data is unchanged.
+- Correct handling of zero and negative SVG image viewBox dimensions.
+
+### Remaining limits
+
+Web-platform coverage remains partial. These changes do not establish full
+ECMAScript, HTML or CSS conformance, general live-service compatibility or
+ordinary video-service playback. XML/XHTML byte parsing, native Custom
+Elements and Shadow DOM, process isolation and other documented capabilities
+remain incomplete.
+
+Streams still lack programmable byte controllers, byte-stream tee, stream
+transfer and complete Fetch integration. Streaming uploads, broader Fetch
+contexts and several request options remain unfinished. ChezCat still uses
+one Windows process with worker threads and original Rust implementation.
+Historical application measurements retain their original source revisions.
+See [Capabilities](docs/CAPABILITIES.md) and
+[Compatibility](docs/COMPATIBILITY.md).
+
+
 ## 0.85.0-alpha.1
 
 Cumulative browser changes since `v0.84.0-alpha.2`, with expanded native

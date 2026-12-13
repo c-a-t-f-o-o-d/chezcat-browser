@@ -141,10 +141,22 @@ def verified(commit):
     if info['dirty'] is not False or info['source_commit']!=commit or info['source_identity']!=source or info['executable_sha256']!=report['executable_sha256']:raise ValueError('A clean exact build identity is required.')
     return report,info,source
 
-def _runtime_inputs(approved,tag,commit=None):
+def unvalidated_build(commit):
+    """Describe the actual build without manufacturing a verification report."""
+    source=capture_tests.source_identity(ROOT)
+    if verify_offline.committed_source_identity(commit,ROOT)!=source:
+        raise ValueError('Compilation inputs differ from committed bytes.')
+    info=verify_offline.build_identity(source)
+    if info['source_commit']!=commit or info['dirty'] is not False:
+        raise ValueError('A clean exact build identity is required.')
+    return {'executable_sha256':info['executable_sha256'],'passed':False},info,source
+
+def _runtime_inputs(approved,tag,commit=None,unvalidated=False):
     entries=approve_license(approved,tag,commit)
     commit=commit or git('rev-parse','HEAD').decode().strip()
-    report,info,source=verified(commit)
+    if unvalidated and '-' not in tag:
+        raise ValueError('Unvalidated packaging is restricted to prereleases.')
+    report,info,source=unvalidated_build(commit) if unvalidated else verified(commit)
     selected=[]
     for name in runtime_names(entries):
         path=ROOT/name
@@ -157,7 +169,7 @@ def runtime_files(approved,tag,commit=None):
     return _runtime_inputs(approved,tag,commit)[0]
 
 def main():
-    parser=argparse.ArgumentParser(description=__doc__);modes=parser.add_mutually_exclusive_group();modes.add_argument('--source',action='store_true');modes.add_argument('--review-source',action='store_true');parser.add_argument('--output',type=Path,required=True);parser.add_argument('--approved-license-sha256');parser.add_argument('--tag');args=parser.parse_args()
+    parser=argparse.ArgumentParser(description=__doc__);modes=parser.add_mutually_exclusive_group();modes.add_argument('--source',action='store_true');modes.add_argument('--review-source',action='store_true');parser.add_argument('--output',type=Path,required=True);parser.add_argument('--approved-license-sha256');parser.add_argument('--tag');parser.add_argument('--unvalidated',action='store_true',help='Package an experimental prerelease without running or claiming qualification');args=parser.parse_args()
     commit=require_clean();out=args.output.resolve()
     if out.exists():raise ValueError('Choose a new output path; existing artifacts are preserved.')
     review=args.review_source
@@ -171,7 +183,7 @@ def main():
         subprocess.run(['git','archive','--format=zip','--prefix=ChezCat-source/','--output',str(out),commit],cwd=ROOT,check=True)
         manifest=None
     else:
-        files,entries,report,info,source=_runtime_inputs(args.approved_license_sha256,args.tag,commit)
+        files,entries,report,info,source=_runtime_inputs(args.approved_license_sha256,args.tag,commit,args.unvalidated)
         committed=blobs(entries[path.relative_to(ROOT).as_posix()][2] for path in files if path!=ROOT/'ChezCat.exe')
         payloads={};total=0
         for path in files:
@@ -179,7 +191,7 @@ def main():
             if name=='ChezCat.exe':
                 if path.stat().st_size>MAX_BYTES:raise ValueError('Executable exceeds artifact allowance.')
                 data=path.read_bytes()
-                if sha(data)!=report['executable_sha256']:raise ValueError('Executable differs from verified bytes.')
+                if sha(data)!=report['executable_sha256']:raise ValueError('Executable differs from recorded build bytes.')
             else:data=committed[entries[name][2]]
             total+=len(data)
             if total>MAX_BYTES:raise ValueError('Runtime artifact exceeds the finite byte allowance.')
@@ -188,6 +200,7 @@ def main():
         if capture_tests.sha256(ROOT/'ChezCat.exe')!=report['executable_sha256']:raise ValueError('Executable changed during packaging.')
         manifest={name:sha(data) for name,data in payloads.items()}
         identity={'source_commit':commit,'clean':True,'compiler':info['compiler'],'license_sha256':args.approved_license_sha256,'license_scope':'containing-source-revision','tag':args.tag,'files':manifest,'self_hash_excluded':True}
+        if args.unvalidated:identity['qualification']='not_run'
         out.parent.mkdir(parents=True,exist_ok=True)
         with zipfile.ZipFile(out,'x',compression=zipfile.ZIP_DEFLATED) as z:
             for name,data in payloads.items():z.writestr('ChezCat/'+name,data)
