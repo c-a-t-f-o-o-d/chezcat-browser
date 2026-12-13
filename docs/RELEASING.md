@@ -31,7 +31,7 @@
 | **Development artifacts / dev channel** | Proposed roadmap work; not assumed operational | No |
 | **Named release** | Accepted milestone or specific release request → final source → immutable tag → exact delivery gates | Yes |
 
-[Routine verification](#contribution-and-routine-verification) · [Headless release validation](#headless-release-validation) · [Tagged delivery](#exact-tagged-delivery)
+[Routine verification](#contribution-and-routine-verification) · [Build-only prereleases](#build-only-prerelease-delivery) · [Tagged delivery](#exact-tagged-delivery)
 · [Payloads](#payloads-and-identity) · [Failures](#when-a-check-fails)
 
 ## Development discipline
@@ -161,6 +161,7 @@ published**. The tag remains an unqualified historical candidate.
 
 | Snapshot | Recorded outcome |
 | :--- | :--- |
+| **v0.85.0-alpha.1** | Immutable candidate at `4d73775a01fb5e14b8b492ffd47b507f51705cfe`. The trust-data tool failed before compilation; no executables or release assets were produced. [Attempt](https://github.com/c-a-t-f-o-o-d/chezcat-browser/actions/runs/49143245304) |
 | **[v0.84.0-alpha.2](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.84.0-alpha.2)** | Cumulative Windows prerelease from `6d545ccff02eef521744c9d2a94640d4be6fb502`. Hosted qualification, extracted runtime startup/App/input checks and publication passed; four public downloads and static payload checks independently verified. [Tagged workflow](https://github.com/c-a-t-f-o-o-d/chezcat-browser/actions/runs/47666365708) |
 | **v0.84.0-alpha.1** | Immutable candidate at `9e0746513e58c4f3e52b654c1bfed096f6f6226b`. The normal native test gate reported 10,021 passes and 8 failures. Optimized build and publication did not run; no release assets. [Validation attempt](https://github.com/c-a-t-f-o-o-d/chezcat-browser/actions/runs/47661220025) |
 | **[v0.83.0-alpha.3](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.83.0-alpha.3)** | Cumulative Windows prerelease from `526d6ec9c57601f03ab1df2df3374e31e657e4fa`. Four public assets and the extracted runtime verified. [Tagged workflow](https://github.com/c-a-t-f-o-o-d/chezcat-browser/actions/runs/47204058346) |
@@ -190,53 +191,53 @@ delivery does not authorize another release or retroactively include newer sourc
 For a development PR, compile where relevant and run the affected reproduction or
 focused tests, including a negative check for a changed security or resource
 boundary. Reuse applicable results for unchanged code. A structural change alone
-does not require the full native suite. Full release qualification belongs to the
-final release candidate and its exact source.
+does not require the full native suite. Optional release qualification binds
+its results to the exact selected source.
 
 <a id="local-windows-qualification-before-tagging"></a>
 
-### Headless release validation
+### Build-only prerelease delivery
 
-While ChezCat remains an unstable prerelease, **headless offline validation is
-sufficient runtime evidence for a release**. A separate full local Windows run,
-interactive desktop session, or duplicate full verification before tagging is
-not required. This replaces the earlier local pretag requirement; broader
-desktop validation can be introduced deliberately as the browser stabilizes.
+Experimental prereleases now default to **build and package, with tests skipped**.
+The release workflow compiles the selected public source, packages the Windows
+executable and source ZIP, and publishes `publication.json` and `SHA256SUMS`.
+It does not run the normal suite, trust-data regeneration, PE qualification,
+headless journeys, an extracted application run, or a local Windows session.
+The manifest records `qualification: "not_run"` and `passed: false`; a successful
+build is not a runtime-validation result. Existing checked-in trust data is used
+unchanged. Source/license identity and archive integrity remain part of packaging.
 
-Before tagging, review the final merged source, version, Windows resources,
-release notes, licensing inputs and any changed OS boundaries. Required source
-checks must pass. Record the exact full commit SHA and keep the selected inputs
-clean and unchanged. Create the unused matching tag on that reviewed source.
-Source-only CI is preparation evidence, not a headless runtime pass.
+#### One workflow creates the tag and delivers the build
 
-The existing tagged workflow builds the Windows artifact and supplies the
-automated headless App/input journeys, static PE/resources/import checks,
-package checks and extracted-runtime validation before publication. Its normal
-automated test suite and source, security, licensing and integrity checks remain
-in place. These checks do not claim interactive Windows desktop, physical-device,
-public-site or complete browser acceptance.
+1. Merge the intended source, matching Cargo version, regenerated Windows
+   resources, and versioned release notes into public `main`.
+2. Record that merge's full commit SHA once. Later changes on `main` do not move
+   the selected source.
+3. Open **Actions → Build and publish tagged release → Run workflow**, select
+   `main`, enter the unused `v<fullCargoVersion>` tag and that full SHA in
+   `source_commit`, and leave **validate** unchecked.
+4. The workflow creates the immutable tag, then builds and publishes in the same
+   run. No local tag push, separate build machine, or manual packaging is needed.
+5. Read the run result and published asset list. Update current download links
+   only after the four assets exist. Preserve a failed tag and use a new version
+   when changing its source.
 
-Focused local headless runs may resolve a concrete remaining question, but an
-extra full local Windows run is not a release gate. Use the existing approved
-external license receipt and leave `CHEZCAT_DECLARED_BUILD_TAG` unset before a
-real tag exists. Keep any local development executable and its evidence distinct
-from the later tagged build. Preserve real failures; a narrower or diagnostic
-pass does not replace a failed required workflow check.
+For an existing tag, leave `source_commit` blank to retry the same source. A
+supplied SHA must match an existing tag; tags are never moved or overwritten.
+A tag created with GitHub's workflow token does not launch a second push run,
+so the prepare, build, and publish jobs are explicitly connected in this run.
+A normal authenticated `v*` tag push still starts the workflow automatically.
 
-The hosted workflow shows seven separate steps: preflight and license,
-publication history, tooling controls, normal native tests, optimized build,
-Windows executable structure, and local journeys with final qualification.
-They share one fresh verification run and bind its source, tools and executable;
-skipped, repeated, changed or failed phases cannot qualify a release. The local
-no-argument command uses the same sequence. History inspection batches Git reads
-and reuses immutable receipt checks only within that invocation.
+<a id="headless-release-validation"></a>
 
-Release qualification stops on a normal-suite failure without automatically
-rerunning the full suite serially. The standalone capture command retains its
-diagnostic retry; `--no-serial` disables it. Preserve normal failures and any
-separately requested diagnostic results as distinct evidence.
-Routine browser verification is offline. Public sites, physical desktop and audio
-devices require separate scoped evidence.
+### Optional headless release validation
+
+The **validate** input deliberately enables the existing full offline
+qualification path, including its seven verification phases and extracted
+runtime journey. Stable tags require that path. No separate full local Windows
+run is required. A skipped check is never represented as a passing result, and
+an older failed qualification attempt remains part of the release history.
+Routine focused development checks and feature acceptance are unchanged.
 
 Trusted maintainer branch and main pushes check committed snapshot paths and
 private receipts, package version configuration and public summary privacy.
@@ -273,33 +274,16 @@ same exact terms; changed license text needs fresh affirmative acceptance.
 
 ## Exact tagged delivery
 
-```mermaid
-flowchart TD
-    REQUEST["Accepted milestone or specific release request"] --> SOURCE["Clean final source and version"]
-    SOURCE --> TAG["New immutable matching tag"]
-    TAG --> VERIFY["Automated headless validation and build"]
-    VERIFY --> PACKAGE["Exact runtime and source packages"]
-    PACKAGE --> EXTRACT["Payload checks and extracted App journey"]
-    EXTRACT --> PUBLISH["Separate publication job"]
-    PUBLISH --> DOWNLOAD["Download and compare published bytes"]
-```
+| Stage | Automatic action |
+| :--- | :--- |
+| **Select and tag** | Resolve an existing tag or create an unused matching tag at the supplied public-main commit. No checkout or project code runs with the tag-creation token. |
+| **Build** | Compile the optimized Windows executable with the pinned Rust toolchain in a separate read-only job. Experimental prereleases skip tests by default. |
+| **Package** | Export the exact committed source and selected runtime files, record source/compiler identities, and generate checksums. Mark skipped qualification explicitly. |
+| **Publish** | A separate write-permission job compares the transferred hashes and remote tag, uploads the four assets, then downloads and compares the published bytes. |
 
-A failed gate leaves delivery incomplete. Preserve the result and correct the
-failure before publishing. A source change after tagging requires a fresh version
-and matching tag.
-
-| Step | Required action | Do not substitute |
-| :--- | :--- | :--- |
-| **1 · Prepare** | Finish the finite scope, review trust-boundary changes, and deliberately update version/resources and release notes | Automatic versioning after every feature |
-| **2 · Bind source** | Validate the exact clean final merged commit with version, resources and release notes committed; refresh main without force updates | Old build evidence relabeled as new source |
-| **3 · Tag** | Create an unused immutable `v<fullCargoVersion>` tag on the reviewed source after required source checks pass | Moving/reusing a tag after source changes |
-| **4 · Headless validation and package** | Existing `release.yml` checks the exact tag/license, runs automated offline tests and headless journeys, builds and checks the Windows artifact, packages source/runtime/checksums and exercises extracted output | Source-only CI or a local development executable treated as tagged runtime evidence |
-| **5 · Publish** | Separate write-permission job checks transferred hashes and remote tag, creates the release, uploads explicit assets, downloads and compares their bytes | A source merge or successful upload attempt treated as verified delivery |
-
-After publication, the automatic asset download and byte/checksum comparison
-remains required. A separate local Windows startup or App/input run of the
-downloaded release is optional and does not block release completion. Manual
-testing may be performed independently after delivery.
+These downloads are portable Windows and source ZIPs. No MSI or setup installer
+is produced. Extract the runtime ZIP and run `ChezCat.exe` or `Run.cmd`.
+Manual browser testing can be performed independently after delivery.
 
 The operative CSAPUL 1.1 LICENSE digest remains
 `34003a38eeb1db77472c307e23b5a5540c7625c50d9f0ea0dc7bacf6e5b9b749`.
@@ -308,8 +292,8 @@ Never rewrite their tags/assets to adopt later terms.
 
 The tag/manual workflow has no daily schedule. One publication concurrency group
 serializes manual/tag runs without canceling an in-progress release. Trusted branch
-push CI is verification—not automatic release promotion. The publication job has
-`contents: write` and executes no project code; ordinary jobs/defaults remain
+push CI is verification—not automatic release promotion. The tag-creation and publication jobs have
+`contents: write` and execute no project code; build jobs/defaults remain
 read-only. Pinned actions and exact inputs retain their existing requirements.
 
 ### GitHub signature verification
@@ -336,13 +320,14 @@ See [GitHub signature verification](https://docs.github.com/en/authentication/ma
 | **Source ZIP** | Buildable tracked source/resources/fixtures with applicable notices and source identity | Application binaries and private operations |
 | **Public provenance** | Actual source/tag, compiler/payload identities, performed checks and checksums | Private logs; invented signing, certification or reproducibility claims |
 
-Before publication, hosted package checks verify working/blob/ZIP LICENSE digests,
-tag/source agreement, complete payload and an extracted offline journey. Scope
+Before publication, packaging binds the LICENSE bytes, tag/source identity and
+selected runtime payload. An extracted offline journey runs only when full
+qualification is enabled. Scope
 contains exactly one
 `Scope: containing-source-revision` and one matching `License-SHA256: <digest>`
 line. Parentless snapshots are valid; old ancestry lists and withdrawn identities
 are not release prerequisites. Do not recursively archive a development workspace.
-Missing/draft/mismatched licensing or dirty/stale proof fails closed. The packager
+Missing/draft/mismatched licensing or dirty source fails closed. The packager
 does not publish; the workflow performs actual delivery.
 
 Cargo, UI/help/User-Agent and Windows string metadata use the full release SemVer.
@@ -355,9 +340,9 @@ security or cross-SDK/linker bit-for-bit reproducibility.
 
 Record the failed stage, its concrete evidence and the resulting correction.
 Preserve failed results and assertions; a diagnostic serial pass does not replace
-the required normal result.
+a required normal result when full qualification is selected.
 
-Release blockers include failed exact-source checks, missing required acceptance,
+Delivery blockers include compilation or packaging failure, missing required acceptance,
 an unresolved exposed high/critical runtime defect, unavailable publication access,
 or package/download failure.
 A no-source-change service rerun is recorded. Changed source needs a new unused

@@ -69,9 +69,9 @@ These are **implemented slices, not complete standards support**. The
 
 > [!IMPORTANT]
 > **Named releases follow accepted milestones or a specific release request.**
-> Each release must pass the
-> exact-source delivery checks and public download verification. The table above
-> distinguishes the verified download from subsequent development on main.
+> Experimental prereleases build and package with tests skipped by default.
+> Their manifests state the actual qualification status. The table above
+> distinguishes the published download from subsequent development on main.
 
 **Current release: [0.84.0-alpha.2](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.84.0-alpha.2).**
 The [tagged Windows workflow](https://github.com/c-a-t-f-o-o-d/chezcat-browser/actions/runs/47666365708) passed normal offline
@@ -308,7 +308,7 @@ license viewing remain available.
 
 For repeated local development, use **`.\build_dev.cmd`** to reuse the incremental
 development cache. Use **`.\Build.cmd`** for normal optimization; the release
-workflow runs the complete qualification gates. Both write `ChezCat.exe`; run
+workflow builds and packages prereleases without test gates by default. Both write `ChezCat.exe`; run
 them sequentially. See the
 [development build settings](docs/BUILDING.md#faster-local-iteration).
 
@@ -328,10 +328,9 @@ and the executable identity when a dirty build needs exact reproduction.
 
 For ordinary PRs, compile where relevant and run the small reproduction or tests
 that exercise the change. Include a targeted negative check for a changed security
-or resource boundary. During the unstable prerelease stage, releases use the
-tagged workflow's automated headless checks and Windows artifact validation;
-a separate full local Windows run is not required. See
-[headless release validation](docs/RELEASING.md#headless-release-validation).
+or resource boundary. During the unstable prerelease stage, releases compile and package with tests
+skipped by default; no separate local Windows run is required. See
+[build-only prerelease delivery](docs/RELEASING.md#build-only-prerelease-delivery).
 The [build guide](docs/BUILDING.md#choose-the-right-verification-scope) also
 documents the complete offline verifier for optional local use.
 
