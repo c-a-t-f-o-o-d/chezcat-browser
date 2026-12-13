@@ -241,9 +241,14 @@ fn common_tab_preferred_transparent_nested_and_separate_tab_fragments(){
  }}
 }
 #[test]
-fn common_tab_preferred_mixed_intervals_and_decoration_remain_partial(){
- for mode in ["pre-wrap","break-spaces"] {for(text,expected) in [("ab<span>cd\t e<i style='tab-size:26px'>\tf</i></span>",114),("ab<span style='padding:0 2px'>cd\t e\tf</span>",120)] {
+fn common_tab_preferred_mixed_intervals_partial_and_admitted_edges_match_placement(){
+ for mode in ["pre-wrap","break-spaces"] {for(text,expected) in [("ab<span>cd\t e<i style='tab-size:26px'>\tf</i></span>",114),("ab<span style='padding:0 2px'>cd\t e\tf</span>",134)] {
  let(d,p)=page(text,"display:flex;width:400px","tab-size:40px",mode);assert_eq!(width(&d,&p),expected,"{mode}/{text}");
+ if text.contains("padding") {
+  let(_,wide)=page(&format!("{text}g"),"width:400px","tab-size:40px;width:400px",mode);
+  let last=wide.runs.last().unwrap();assert_eq!(last.x,expected);assert_eq!(last.text,"g");
+  assert_eq!(p.runs.last().unwrap().x+p.runs.last().unwrap().width()+2,expected);
+ }
  }}
 }
 #[test]
