@@ -348,6 +348,8 @@ pub enum FlexAlign {
     Stretch,
     Start,
     End,
+    LogicalStart,
+    LogicalEnd,
     Center,
 }
 
@@ -511,6 +513,7 @@ pub struct Style {
     pub border_box: bool,
     pub flex_direction: FlexDirection,
     pub flex_wrap: bool,
+    pub flex_wrap_reverse: bool,
     pub justify_content: FlexPack,
     pub align_content: FlexPack,
     pub align_items: FlexAlign,
@@ -582,6 +585,7 @@ impl Default for Style {
             border_box: false,
             flex_direction: FlexDirection::Row,
             flex_wrap: false,
+            flex_wrap_reverse: false,
             justify_content: FlexPack::Start,
             align_content: FlexPack::Stretch,
             align_items: FlexAlign::Stretch,
@@ -3307,7 +3311,7 @@ pub(crate) fn inline_text_declarations(source:&str,supported:&[&str],meter:&mut 
                 "display"=>display_value(&lower).is_some(),
                 "box-sizing"=>matches!(lower.as_str(),"content-box"|"border-box"),
                 "flex-direction"=>matches!(lower.as_str(),"row"|"row-reverse"|"column"|"column-reverse"),
-                "flex-wrap"=>matches!(lower.as_str(),"nowrap"|"wrap"),
+                "flex-wrap"=>flex_wrap(&lower).is_some(),
                 "flex-grow"|"flex-shrink"=>flex_factor(&lower).is_some(),
                 "flex-basis"=>sizing_value(&lower,Length::Auto).is_some(),
                 name if custom_properties::flex_alignment_property(name)=>flex_alignment_value(name,&lower),
@@ -3591,10 +3595,11 @@ fn flex_direction(value: &str) -> Option<FlexDirection> {
     }
 }
 
-fn flex_wrap(value: &str) -> Option<bool> {
+fn flex_wrap(value: &str) -> Option<(bool, bool)> {
     match value {
-        "nowrap" => Some(false),
-        "wrap" => Some(true),
+        "nowrap" => Some((false, false)),
+        "wrap" => Some((true, false)),
+        "wrap-reverse" => Some((true, true)),
         _ => None,
     }
 }
@@ -3618,8 +3623,10 @@ fn flex_align(value: &str) -> Option<FlexAlign> {
     match value {
         "baseline" => Some(FlexAlign::Baseline),
         "normal" | "stretch" => Some(FlexAlign::Stretch),
-        "start" | "flex-start" => Some(FlexAlign::Start),
-        "end" | "flex-end" => Some(FlexAlign::End),
+        "flex-start" => Some(FlexAlign::Start),
+        "start" => Some(FlexAlign::LogicalStart),
+        "flex-end" => Some(FlexAlign::End),
+        "end" => Some(FlexAlign::LogicalEnd),
         "center" => Some(FlexAlign::Center),
         _ => None,
     }
@@ -3678,10 +3685,11 @@ fn flex_shorthand(value: &str) -> Option<(f32, f32, Length)> {
 fn display_value(value:&str)->Option<Display>{Some(match value{
     "none"=>Display::None,"block"|"list-item"=>Display::Block,"inline"=>Display::Inline,"inline-block"=>Display::InlineBlock,"inline-flex"=>Display::InlineFlex,"flex"=>Display::Flex,"grid"=>Display::Grid,"table"=>Display::Table,"table-row-group"|"table-header-group"|"table-footer-group"=>Display::TableRowGroup,"table-row"=>Display::TableRow,"table-cell"=>Display::TableCell,_=>return None,
 })}
-fn flex_flow_value(value:&str)->Option<(FlexDirection,bool)>{
+fn flex_flow_value(value:&str)->Option<(FlexDirection,bool,bool)>{
     let mut direction=None;let mut wrap=None;let mut count=0;
     for part in value.split_ascii_whitespace(){count+=1;if let Some(value)=flex_direction(part){if direction.replace(value).is_some(){return None;}}else if let Some(value)=flex_wrap(part){if wrap.replace(value).is_some(){return None;}}else{return None;}}
-    (count!=0).then_some((direction.unwrap_or(FlexDirection::Row),wrap.unwrap_or(false)))
+    let (wrap,reverse)=wrap.unwrap_or((false,false));
+    (count!=0).then_some((direction.unwrap_or(FlexDirection::Row),wrap,reverse))
 }
 fn max_sizing_value(value:&str)->Option<Option<Length>>{
     let value=value.trim();if value.eq_ignore_ascii_case("none"){return Some(None);}
@@ -3971,10 +3979,10 @@ fn apply(style: &mut Style, parent: &Style, declaration: &Declaration, has_eleme
         }
         "flex-wrap" => {
             if let Some(value) = flex_wrap(&value) {
-                style.flex_wrap = value;
+                (style.flex_wrap, style.flex_wrap_reverse) = value;
             }
         }
-        "flex-flow"=>{if let Some((direction,wrap))=flex_flow_value(&value){style.flex_direction=direction;style.flex_wrap=wrap;}}
+        "flex-flow"=>{if let Some((direction,wrap,reverse))=flex_flow_value(&value){style.flex_direction=direction;style.flex_wrap=wrap;style.flex_wrap_reverse=reverse;}}
         "justify-content" => {
             if let Some(pack) = flex_pack(&value) {
                 style.justify_content = pack;

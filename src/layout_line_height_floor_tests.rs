@@ -1312,3 +1312,55 @@ fn anonymous_flex_inheritance_native_font_link_geometry() {
   for run in &a.runs {assert_eq!(a.link_at(run.x+1,run.y+1),Some("anonymous-target"));}
  }
 }
+
+#[test]
+fn flex_wrap_reverse_two_lines_original_witness() {
+ let(d,p)=empty_leaf_page("<div id=flex><div id=a>a</div><div id=b>b</div></div>","#flex{display:flex;flex-wrap:wrap-reverse;width:30px;height:100px;align-content:flex-start;align-items:flex-start}#flex>div{flex:none;width:30px;height:20px}",1.0,&Book::empty());
+ let y=|id|{let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some(id)).unwrap();p.border_rects[n].unwrap().y};assert_eq!((y("a"),y("b")),(80,60));
+}
+#[test]
+fn flex_wrap_reverse_single_line_cross_start_original_witness() {
+ let(d,p)=empty_leaf_page("<div id=flex><div id=a>a</div></div>","#flex{display:flex;flex-wrap:wrap-reverse;width:30px;height:100px;align-content:stretch;align-items:flex-start}#a{flex:none;width:30px;height:20px}",1.0,&Book::empty());
+ let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("a")).unwrap();assert_eq!(p.border_rects[n].unwrap().y,80);
+}
+
+#[test]
+fn flex_wrap_reverse_content_alignment_gaps_direction_and_zoom() {
+ for zoom in [1.0,2.0] {for direction in ["row","row-reverse"] {for (align,a,b) in [("flex-start",80,50),("flex-end",30,0),("center",55,25),("start",30,0),("end",80,50)] {
+  let z=zoom as i32;let(d,p)=empty_leaf_page("<div id=flex><div id=a>a</div><div id=b>b</div></div>",&format!("#flex{{display:flex;flex-flow:{direction} wrap-reverse;width:30px;height:100px;gap:10px;align-content:{align};align-items:flex-start}}#flex>div{{flex:none;width:30px;height:20px}}"),zoom,&Book::empty());let y=|id|{let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some(id)).unwrap();p.border_rects[n].unwrap().y};assert_eq!((y("a"),y("b")),(a*z,b*z),"{direction}/{align}/{zoom}");
+ }}}
+}
+#[test]
+fn flex_wrap_reverse_item_alignment_distinguishes_logical_and_flex_edges() {
+ for (align,a,b) in [("flex-start",80,30),("flex-end",50,0),("center",65,15),("start",50,0),("end",80,30)] {
+  let(d,p)=empty_leaf_page("<div id=flex><div id=a>a</div><div id=b>b</div></div>",&format!("#flex{{display:flex;flex-wrap:wrap-reverse;width:30px;height:100px;align-items:{align}}}#flex>div{{flex:none;width:30px;height:20px}}"),1.0,&Book::empty());let y=|id|{let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some(id)).unwrap();p.border_rects[n].unwrap().y};assert_eq!((y("a"),y("b")),(a,b),"{align}");
+ }
+}
+#[test]
+fn flex_wrap_reverse_auto_margins_and_stretch_preserve_physical_edges() {
+ for (margin,y) in [("margin-top:auto",80),("margin-bottom:auto",0),("margin-top:auto;margin-bottom:auto",40)] {
+  let(d,p)=empty_leaf_page("<div id=flex><div id=a>a</div></div>",&format!("#flex{{display:flex;flex-wrap:wrap-reverse;width:30px;height:100px}}#a{{flex:none;width:30px;height:20px;{margin}}}"),1.0,&Book::empty());let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("a")).unwrap();assert_eq!(p.border_rects[n].unwrap().y,y,"{margin}");
+ }
+ let(d,p)=empty_leaf_page("<div id=flex><div id=a>a</div><div id=b>b</div></div>","#flex{display:flex;flex-wrap:wrap-reverse;width:30px;height:100px}#flex>div{flex:none;width:30px}",1.0,&Book::empty());for (id,y) in [("a",50),("b",0)] {let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some(id)).unwrap();let b=p.border_rects[n].unwrap();assert_eq!((b.y,b.height),(y,50));}
+}
+#[test]
+fn flex_wrap_reverse_native_links_follow_reversed_paint_geometry() {
+ let mut fonts=Book::empty();fonts.add("Geometry".into(),400,false,std::sync::Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();
+ for zoom in [1.0,2.0] {let(_,p)=empty_leaf_page("<div id=flex><a href='reverse-a'>Ao</a><a href='reverse-b'>Ao</a></div>","#flex{display:flex;flex-wrap:wrap-reverse;width:30px;height:100px;align-content:flex-start;align-items:flex-start}#flex>a{flex:none;width:30px;height:20px}",zoom,&fonts);assert_eq!(p.runs.len(),2);assert!(p.runs[0].y>p.runs[1].y);for (run,target) in p.runs.iter().zip(["reverse-a","reverse-b"]){assert_eq!(p.link_at(run.x+1,run.y+1),Some(target));}}
+}
+
+#[test]
+fn flex_wrap_reverse_first_baseline_group_keeps_physical_self_start_with_extra_space() {
+ for zoom in [1.0,2.0] {
+  let content="<div id=flex><div style='font-size:8px;line-height:12px;margin-top:3px;height:20px'>a</div><div style='font-size:24px;line-height:32px;margin-bottom:4px;padding:2px;border:1px solid red'>b</div></div>";
+  let rules="#flex{display:flex;width:100px;height:100px;align-items:baseline}#flex>div{flex:none;width:30px}";
+  let(_,a)=empty_leaf_page(content,&format!("{rules}#flex{{flex-wrap:wrap}}"),zoom,&Book::empty());let(_,b)=empty_leaf_page(content,&format!("{rules}#flex{{flex-wrap:wrap-reverse}}"),zoom,&Book::empty());
+  assert_eq!(a.runs.iter().map(|r|(&r.text,r.x,r.y,r.width())).collect::<Vec<_>>(),b.runs.iter().map(|r|(&r.text,r.x,r.y,r.width())).collect::<Vec<_>>());assert_eq!(b.runs[0].y+b.runs[0].ascent(),b.runs[1].y+b.runs[1].ascent());
+ }
+}
+#[test]
+fn flex_wrap_reverse_auto_height_and_overflow_line_progression() {
+ for (height,a,b) in [("",30,0),("height:30px;",10,-20)] {
+  let(d,p)=empty_leaf_page("<div id=flex><div id=a>a</div><div id=b>b</div></div>",&format!("#flex{{display:flex;flex-wrap:wrap-reverse;width:30px;{height}gap:10px;align-content:flex-start;align-items:flex-start}}#flex>div{{flex:none;width:30px;height:20px}}"),1.0,&Book::empty());let y=|id|{let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some(id)).unwrap();p.border_rects[n].unwrap().y};assert_eq!((y("a"),y("b")),(a,b));
+ }
+}
