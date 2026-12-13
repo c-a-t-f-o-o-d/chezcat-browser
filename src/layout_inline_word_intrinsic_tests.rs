@@ -1011,3 +1011,47 @@ fn negative_trailing_margin_tab_preferred_nonpositive_translation_stays_partial(
   let(_,wide)=page(&text,"width:400px","tab-size:40px;width:400px","pre");let tail=wide.runs.last().unwrap();assert_eq!(tail.x+tail.width(),64+margin);assert_ne!(legacy,tail.x+tail.width());
  }
 }
+
+#[test]
+fn signed_inline_margin_tab_preferred_bitmap_intervals(){
+ for mode in ["pre","pre-wrap","break-spaces","break-spaces nowrap"] {for tab in ["40px","2.6px","0","2"] {for (left,margin) in [(1,-1),(3,-5),(20,-10)] {
+  let text=format!("ab<span style='margin-left:{left}px;margin-right:{margin}px'>cd\t e\tf</span>g");let(_,wide)=page(&text,"width:400px",&format!("tab-size:{tab};width:400px"),mode);let expected=native_unicode_nowrap_endpoint(&wide);let(d,p)=page(&text,"display:flex;width:400px",&format!("tab-size:{tab}"),mode);assert_eq!(width(&d,&p),expected,"{mode}/{tab}/{margin}");assert_eq!(native_unicode_nowrap_endpoint(&p),expected);
+ }}}
+}
+#[test]
+fn signed_inline_margin_tab_preferred_nested_and_forced(){
+ for mode in ["pre","pre-wrap","break-spaces","break-spaces nowrap"] {for text in ["ab<span style='margin-left:3px;margin-right:-5px'><em>cd\t e\tf</em></span>g","ab<span style='margin-left:3px;margin-right:-5px'>cd\t e\nf</span>g","ab<span>cd\t e<i style='margin-left:3px;margin-right:-5px;tab-size:20px'>f\tg<br>h</i></span>i"] {
+  let(_,wide)=page(text,"width:400px","tab-size:40px;width:400px",mode);let expected=native_unicode_nowrap_endpoint(&wide);let(d,p)=page(text,"display:flex;width:400px","tab-size:40px",mode);assert_eq!(width(&d,&p),expected,"{mode}/{text}");assert_eq!(native_unicode_nowrap_endpoint(&p),expected);
+ }}
+}
+#[test]
+fn signed_inline_margin_tab_preferred_native_unicode_formfeed(){
+ // Give the forced last line a positive post-margin advance and make the
+ // final suffix dominate earlier ink, so max ink is also the final pen.
+ let texts=[format!("Ao<span style='margin-left:3px;margin-right:-5px'>AVé&#12;\t o</span>{}","A".repeat(200)),format!("Ao<span style='margin-left:3px;margin-right:-5px'>AV😀\t o<br>{}</span>{}","A".repeat(80),"A".repeat(200))];
+ for mode in ["pre","pre-wrap","break-spaces","break-spaces nowrap"] {for text in &texts {
+  let(_,wide)=native_unicode_nowrap_page(text,mode,"40px","width:30000px");let expected=native_unicode_nowrap_endpoint(&wide);let last=wide.runs.last().unwrap();assert_eq!(expected,last.x+last.width());let(d,p)=native_unicode_nowrap_page(text,mode,"40px","");assert_eq!(width(&d,&p),expected,"{mode}/{text}");assert_eq!(native_unicode_nowrap_endpoint(&p),expected);
+ }}
+}
+
+
+#[test]
+fn signed_inline_margin_tab_preferred_authored_constraints(){
+ for mode in ["pre-wrap","break-spaces"] {for(rule,expected)in[("",139),("max-width:110px",110),("width:160px",160)] {
+  let(d,p)=page("ab<span style='margin-left:3px;margin-right:-5px'>cd\t e\tf</span>g","display:flex;width:400px",&format!("tab-size:40px;{rule}"),mode);assert_eq!(width(&d,&p),expected,"{mode}/{rule}");
+ }}
+}
+#[test]
+fn signed_inline_margin_tab_preferred_native_baseline_and_link(){
+ for mode in ["pre","pre-wrap","break-spaces","break-spaces nowrap"] {
+  let text="Ao<a href='signed-margin-destination' style='font-size:16px;margin-left:3px;margin-right:-1px'>AVé\t o</a>AAAAAAAAAAAAAAAAAAAA";let(_,wide)=native_unicode_nowrap_page(text,mode,"40px","width:30000px");let expected=native_unicode_nowrap_endpoint(&wide);let last=wide.runs.last().unwrap();assert_eq!(expected,last.x+last.width());let(d,p)=native_unicode_nowrap_page(text,mode,"40px","");assert_eq!(width(&d,&p),expected);assert_eq!(native_unicode_nowrap_endpoint(&p),expected);let a=p.runs.iter().find(|r|r.link.is_none()).unwrap();let b=p.runs.iter().find(|r|r.link.is_some()&&r.text!="\t").unwrap();assert_eq!(a.y+a.ascent(),b.y+b.ascent());assert_eq!(b.x,a.x+a.width()+3);assert_eq!(p.link_at(b.x+1,b.y+1),Some("signed-margin-destination"));let tail=p.runs.last().unwrap();let previous=&p.runs[p.runs.len()-2];assert_eq!(tail.x,previous.x+previous.width()-1);
+ }
+}
+
+#[test]
+fn signed_inline_margin_tab_preferred_caps_small_font_minimum(){
+ let mut fonts=Book::empty();fonts.add("Geometry".into(),400,false,std::sync::Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();
+ for row in [1,30000] {
+  let d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:1px Geometry;white-space:break-spaces;tab-size:40px}}#row{{display:flex;width:{row}px}}</style><body><div id=row><div id=box>Ao<span style='margin-left:3px;margin-right:-1px'>AV\t o</span>A</div></div></body>"));let p=build_viewport_with_fonts(&d,400,480,1.0,&HashMap::new(),&HashMap::new(),None,&fonts);assert_eq!(width(&d,&p),40,"{row}");assert_eq!(p.runs.iter().map(|r|r.text.as_str()).collect::<String>(),"AoAV\t oA");if row==30000{let last=p.runs.last().unwrap();assert_eq!(last.x+last.width(),40);}
+ }
+}
