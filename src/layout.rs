@@ -4955,6 +4955,14 @@ impl<'a> Engine<'a> {
             self.flow.ascent = self.flow.ascent.max(ascent);
             self.flow.descent = self.flow.descent.max(descent);
             self.flow.line_height = self.flow.line_height.max(ascent.saturating_add(descent));
+            // Inline-axis edges prevent an empty line from being phantom.
+            // An admitted zero-glyph atom gives decorations a real fragment
+            // without adding DOM text, glyph ink or advance of its own.
+            if [padding[1], padding[3], border[1], border[3], margin[1], margin[3]]
+                .iter().any(|edge| *edge != 0)
+            {
+                self.place_text(String::new(), style, link);
+            }
         }
         if padding[1] != 0 || border[1] != 0 { self.hanging_edge_barrier(); }
         self.flow.x = self
