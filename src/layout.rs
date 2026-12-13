@@ -858,8 +858,8 @@ struct Engine<'a> {
     // Inline formatting establishes a box even when fragment dimensions are unavailable.
     inline_boxes: Vec<bool>,
     text_inline_boxes: Vec<TextInlineBox>,
-    // Only the immediately completed empty inline child may prove a subtree.
-    last_empty_inline: Option<usize>,
+    // Only the immediately completed strut-only node may prove a subtree.
+    last_strut_only_node: Option<usize>,
     used_margins:HashMap<usize,[i32;4]>,
     placed_boxes: Vec<usize>,
     flex_work: usize,
@@ -1256,7 +1256,7 @@ fn format_viewport(
         boxes: (0..doc.nodes.len()).map(|_| None).collect(),
         inline_boxes: vec![false; doc.nodes.len()],
         text_inline_boxes: Vec::new(),
-        last_empty_inline: None,
+        last_strut_only_node: None,
         used_margins:HashMap::new(),
         placed_boxes: Vec::new(),
         flex_work: MAX_FLEX_WORK,
@@ -2518,7 +2518,9 @@ impl<'a> Engine<'a> {
         };
         match &node.kind {
             NodeKind::Comment(_) | NodeKind::ProcessingInstruction { .. } | NodeKind::DocumentFragment | NodeKind::DocumentType(_) => {},
-            NodeKind::Text(text) | NodeKind::Cdata(text) => self.text(text, &style, link),
+            NodeKind::Text(text) | NodeKind::Cdata(text) => {
+                self.last_strut_only_node = self.text(text, &style, link).then_some(index);
+            },
             NodeKind::Element { tag, .. } => {
                 if style.display == Display::None
                     || matches!(
@@ -5009,7 +5011,7 @@ impl<'a> Engine<'a> {
         let border = self.border(style, available);
         let before = self.layout.items.len();
         let start = self.atoms.len();
-        let mut empty_subtree = true;
+        let mut strut_only_subtree = true;
         if padding[3] != 0 || border[3] != 0 { self.hanging_edge_barrier(); }
         self.flow.x = self
             .flow
@@ -5020,23 +5022,24 @@ impl<'a> Engine<'a> {
             if self.finished() { break; }
             // Accept only this completed child, never a stale result from an
             // earlier walk or an unvisited/refused suffix. No extra tree scan.
-            self.last_empty_inline = None;
+            self.last_strut_only_node = None;
             self.walk(child, link, depth + 1);
-            empty_subtree &= depth < MAX_DEPTH && child < self.styles.len()
+            strut_only_subtree &= depth < MAX_DEPTH && child < self.styles.len()
                 && self.doc.nodes.get(child).is_some_and(|node| match &node.kind {
                 NodeKind::Comment(_) | NodeKind::ProcessingInstruction { .. } => true,
-                NodeKind::Text(text) | NodeKind::Cdata(text) => text.is_empty(),
-                NodeKind::Element { .. } => self.last_empty_inline == Some(child),
+                NodeKind::Text(text) | NodeKind::Cdata(text) => text.is_empty()
+                    || self.last_strut_only_node == Some(child),
+                NodeKind::Element { .. } => self.last_strut_only_node == Some(child),
                 _ => false,
             });
             if self.finished() {
                 break;
             }
         }
-        // A fully visited empty inline contributes its first-font strut.
+        // A fully visited inline without glyphs contributes its first-font strut.
         // Without inline-axis edges, no atom is added and an otherwise
         // empty line remains phantom.
-        if empty_subtree && !self.finished() {
+        if strut_only_subtree && !self.finished() {
             let (ascent, descent) = self.line_metrics(style);
             self.flow.ascent = self.flow.ascent.max(ascent);
             self.flow.descent = self.flow.descent.max(descent);
@@ -5102,19 +5105,21 @@ impl<'a> Engine<'a> {
         }
         self.flow.white_space = parent_white_space;
         // Suppressed/projected children are not a fully visited subtree proof.
-        self.last_empty_inline = (empty_subtree && !style.skip_contents
+        self.last_strut_only_node = (strut_only_subtree && !style.skip_contents
             && !self.closed_details.contains_key(&index) && !self.finished()).then_some(index);
     }
 
-    fn text(&mut self, text: &str, style: &Style, link: Option<usize>) {
+    fn text(&mut self, text: &str, style: &Style, link: Option<usize>) -> bool {
         if matches!(style.white_space, WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::BreakSpaces | WhiteSpace::BreakSpacesNoWrap) {
             self.pre_text(text, style, link);
-            return;
+            return text.is_empty();
         }
+        let mut strut_only = true;
         let mut word = String::new();
         let mut characters = text.chars().peekable();
         while let Some(character) = characters.next() {
             if matches!(style.white_space, WhiteSpace::PreLine | WhiteSpace::PreLineNoWrap) && matches!(character, '\r' | '\n') {
+                strut_only = false;
                 if character == '\r' && characters.peek() == Some(&'\n') {
                     characters.next();
                 }
@@ -5124,7 +5129,7 @@ impl<'a> Engine<'a> {
                 }
                 self.finish_line(true, self.line_height(style));
                 self.separate("\n");
-                if self.finished() { return; }
+                if self.finished() { return false; }
                 continue;
             }
             if matches!(character, ' ' | '\t' | '\r' | '\n' | '\u{000c}') {
@@ -5136,15 +5141,17 @@ impl<'a> Engine<'a> {
                 self.flow.space_pending = true;
                 self.separate(" ");
                 if self.finished() {
-                    return;
+                    return false;
                 }
             } else {
+                strut_only = false;
                 word.push(character);
             }
         }
         if !word.is_empty() {
             self.word(&word, style, link);
         }
+        strut_only && !self.finished()
     }
 
     fn word(&mut self, word: &str, style: &Style, link: Option<usize>) {
