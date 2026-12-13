@@ -1152,3 +1152,66 @@ fn inline_flex_item_scroll_baseline_native_metrics_outer_scroll_and_links() {
   let q=p.runs.iter().find(|r|r.text=="q").unwrap();let font=FontSpec::new(&fonts,&["Geometry".into()],400,false,16.0*zoom).unwrap();assert_eq!(q.width(),font.shape("q").width());
  }}
 }
+
+#[test]
+fn row_flex_shared_baseline_mixed_fonts() {
+ for zoom in [1.0,2.0] {for direction in ["row","row-reverse"] {
+  let p=page("<div id=flex><div style='font-size:8px;line-height:12px'>a</div><div style='font-size:24px;line-height:32px'>b</div></div>",&format!("#flex{{display:flex;flex-direction:{direction};align-items:baseline}}"),zoom);
+  let a=p.runs.iter().find(|r|r.text=="a").unwrap();let b=p.runs.iter().find(|r|r.text=="b").unwrap();assert_eq!(a.y+a.ascent(),b.y+b.ascent());
+ }}
+}
+#[test]
+fn row_flex_shared_baseline_line_cross_extent() {
+ for zoom in [1.0,2.0] {
+  let(d,p)=empty_leaf_page("<div id=flex><div style='line-height:20px;padding-bottom:30px'>a</div><div style='line-height:20px;padding-top:30px'>b</div></div>c","#flex{display:flex;align-items:baseline}",zoom,&Book::empty());
+  let a=p.runs.iter().find(|r|r.text=="a").unwrap();let b=p.runs.iter().find(|r|r.text=="b").unwrap();assert_eq!(a.y+a.ascent(),b.y+b.ascent());assert_eq!(empty_leaf_height(&d,&p,"flex"),80*zoom as i32);
+ }
+}
+
+#[test]
+fn row_flex_shared_baseline_self_and_variable_routes() {
+ for value in ["baseline","var(--align)"] {
+  let p=page("<div id=flex><div style='font-size:8px;line-height:12px;align-self:baseline'>a</div><div style='font-size:24px;line-height:32px;align-self:var(--align)'>b</div></div>",&format!("#flex{{--align:baseline;display:flex;align-items:{value}}}"),1.0);
+  let a=p.runs.iter().find(|r|r.text=="a").unwrap();let b=p.runs.iter().find(|r|r.text=="b").unwrap();assert_eq!(a.y+a.ascent(),b.y+b.ascent());
+ }
+}
+#[test]
+fn row_flex_shared_baseline_wrapped_lines_are_independent() {
+ for direction in ["row","row-reverse"] {
+  let p=page("<div id=flex><div style='font-size:8px'>a</div><div style='font-size:24px'>b</div><div style='font-size:20px'>c</div><div style='font-size:10px'>d</div></div>",&format!("#flex{{display:flex;width:100px;flex-wrap:wrap;flex-direction:{direction};align-items:baseline}}#flex>div{{flex:0 0 50px;line-height:normal}}"),1.0);
+  let bases:Vec<_>=["a","b","c","d"].iter().map(|t|{let r=p.runs.iter().find(|r|r.text==*t).unwrap();r.y+r.ascent()}).collect();assert_eq!(bases[0],bases[1]);assert_eq!(bases[2],bases[3]);assert!(bases[2]>bases[0]);
+ }
+}
+#[test]
+fn row_flex_shared_baseline_auto_cross_margin_excludes_item() {
+ for margin in ["margin-top:auto","margin-bottom:auto","margin-top:auto;margin-bottom:auto"] {
+  let p=page(&format!("<div id=flex><div style='font-size:8px;line-height:12px;{margin}'>a</div><div style='font-size:24px;line-height:32px'>b</div><div style='font-size:12px;line-height:16px'>c</div></div>"),"#flex{display:flex;height:100px;align-items:baseline}",1.0);
+  let a=p.runs.iter().find(|r|r.text=="a").unwrap();let b=p.runs.iter().find(|r|r.text=="b").unwrap();let c=p.runs.iter().find(|r|r.text=="c").unwrap();assert_eq!(b.y+b.ascent(),c.y+c.ascent());assert_ne!(a.y+a.ascent(),b.y+b.ascent());
+ }
+}
+#[test]
+fn row_flex_shared_baseline_inline_export_uses_later_participant() {
+ for zoom in [1.0,2.0] {
+  let(_,p)=scroll_baseline_page("<div style='align-self:flex-start;font-size:8px;line-height:12px'>a</div><div style='font-size:24px;line-height:32px'>q</div><div style='font-size:12px;line-height:16px'>b</div>","#atomic{display:inline-flex;align-items:baseline}",zoom,&Book::empty());
+  let bases:Vec<_>=["q","b","o"].iter().map(|t|{let r=p.runs.iter().find(|r|r.text==*t).unwrap();r.y+r.ascent()}).collect();assert_eq!(bases[0],bases[1]);assert_eq!(bases[0],bases[2]);
+ }
+}
+#[test]
+fn row_flex_shared_baseline_first_empty_and_scroll_clamp() {
+ for zoom in [1.0,2.0] {for scroll in [false,true] {
+  let(_,p)=empty_leaf_page(&format!("<div id=flex><div style='height:5px;{}'><br>q</div><div>b</div></div>",if scroll{"overflow:hidden"}else{""}),"#flex{display:flex;align-items:baseline}",zoom,&Book::empty());
+  let q=p.runs.iter().find(|r|r.text=="q").unwrap();let b=p.runs.iter().find(|r|r.text=="b").unwrap();let selected=q.y+q.ascent()-20*zoom as i32;assert_eq!(b.y+b.ascent(),selected-if scroll{10*zoom as i32}else{0});
+ }}
+}
+#[test]
+fn row_flex_shared_baseline_definite_nowrap_and_negative_margins() {
+ let(d,p)=empty_leaf_page("<div id=flex><div style='padding-bottom:30px'>a</div><div style='padding-top:30px'>b</div></div>","#flex{display:flex;align-items:baseline;height:5px}",1.0,&Book::empty());assert_eq!(empty_leaf_height(&d,&p,"flex"),5);let a=&p.runs[0];let b=&p.runs[1];assert_eq!(a.y+a.ascent(),b.y+b.ascent());
+ let(d,p)=empty_leaf_page("<div id=flex><div>a</div><div>b</div></div>","#flex{display:flex;align-items:baseline}#flex>div{margin-top:-40px}",1.0,&Book::empty());assert_eq!(empty_leaf_height(&d,&p,"flex"),0);let a=&p.runs[0];let b=&p.runs[1];assert_eq!(a.y+a.ascent(),b.y+b.ascent());
+}
+#[test]
+fn row_flex_shared_baseline_native_font_link_geometry() {
+ let mut fonts=Book::empty();fonts.add("Geometry".into(),400,false,std::sync::Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();
+ for zoom in [1.0,2.0] {
+  let(_,p)=empty_leaf_page("<div id=flex><div style='font-size:8px'><a href='baseline-target'>a</a></div><div style='font-size:24px'>b</div></div>","#flex{display:flex;align-items:baseline}#flex>div{line-height:normal}",zoom,&fonts);let a=p.runs.iter().find(|r|r.text=="a").unwrap();let b=p.runs.iter().find(|r|r.text=="b").unwrap();assert_eq!(a.y+a.ascent(),b.y+b.ascent());let font=FontSpec::new(&fonts,&["Geometry".into()],400,false,8.0*zoom).unwrap();assert_eq!(a.width(),font.shape("a").width());assert_eq!(p.link_at(a.x+1,a.y+1),Some("baseline-target"));
+ }
+}

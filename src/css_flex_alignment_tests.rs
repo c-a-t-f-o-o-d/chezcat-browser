@@ -11,11 +11,11 @@ const PACK_VALUES: [(&str, FlexPack); 10] = [
     ("space-around", FlexPack::Around), ("space-evenly", FlexPack::Evenly),
     ("stretch", FlexPack::Stretch), ("normal", FlexPack::Start),
 ];
-const ITEM_VALUES: [(&str, FlexAlign); 7] = [
+const ITEM_VALUES: [(&str, FlexAlign); 8] = [
     ("normal", FlexAlign::Stretch), ("stretch", FlexAlign::Stretch),
     ("start", FlexAlign::Start), ("flex-start", FlexAlign::Start),
     ("end", FlexAlign::End), ("flex-end", FlexAlign::End),
-    ("center", FlexAlign::Center),
+    ("center", FlexAlign::Center), ("baseline", FlexAlign::Baseline),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
