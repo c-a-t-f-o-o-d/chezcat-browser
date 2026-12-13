@@ -1152,3 +1152,14 @@ fn inline_flex_item_scroll_baseline_native_metrics_outer_scroll_and_links() {
   let q=p.runs.iter().find(|r|r.text=="q").unwrap();let font=FontSpec::new(&fonts,&["Geometry".into()],400,false,16.0*zoom).unwrap();assert_eq!(q.width(),font.shape("q").width());
  }}
 }
+
+#[test]
+fn inline_flex_item_scroll_baseline_cumulative_height_uses_actual_border() {
+ let mut content=String::from("<div id=first style='overflow:hidden;padding-top:50px;padding-bottom:50px'>");
+ for _ in 0..9 {content.push_str("<div style='height:100000px'></div>");}
+ content.push_str("<div style='height:99940px'></div>q</div>");
+ let(d,p)=scroll_baseline_page(&content,"#atomic{display:inline-flex;align-items:flex-start}",1.0,&Book::empty());
+ let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("first")).unwrap();let r=p.border_rects[n].unwrap();let q=p.runs.iter().find(|r|r.text=="q").unwrap();let selected=q.y+q.ascent()-r.y;
+ assert!(r.height>MAX_HEIGHT && selected>MAX_HEIGHT && selected<r.height,"cumulative witness selected={selected} border={r:?}");
+ flex_item_scroll_export_edge(&d,&p,0,true);
+}

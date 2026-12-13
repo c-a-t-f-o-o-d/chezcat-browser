@@ -4912,7 +4912,7 @@ impl<'a> Engine<'a> {
             let export_baseline = |baseline: i32| {
                 if item.style.overflow.y.scrollable() && !item.anonymous {
                     if let Some(b) = item.nodes.first().and_then(|&node| self.boxes[node].as_ref()) {
-                        let height = (b.height + b.padding[0] + b.padding[2] + b.border[0] + b.border[2]).clamp(0, MAX_HEIGHT);
+                        let height = b.height + b.padding[0] + b.padding[2] + b.border[0] + b.border[2];
                         return baseline.clamp(b.y, b.y.saturating_add(height));
                     }
                 }
