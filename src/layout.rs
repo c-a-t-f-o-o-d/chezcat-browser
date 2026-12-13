@@ -766,6 +766,8 @@ struct Flow {
     atoms: Vec<usize>,
     space_pending: bool,
     pending_space_width: i32,
+    // Meaningful predecessor of trailing empty-inline geometry markers.
+    empty_inline_predecessor: Option<usize>,
     preserved_break_after: bool,
     align: Align,
     white_space: WhiteSpace,
@@ -789,6 +791,7 @@ impl Flow {
             atoms: Vec::new(),
             space_pending: false,
             pending_space_width: 0,
+            empty_inline_predecessor: None,
             preserved_break_after: false,
             align,
             white_space,
@@ -4949,12 +4952,27 @@ impl<'a> Engine<'a> {
             }
         }
         // A fully visited empty inline contributes its first-font strut.
-        // No atom is added, so an otherwise empty line remains phantom.
+        // Without inline-axis edges, no atom is added and an otherwise
+        // empty line remains phantom.
         if empty_leaf && !self.finished() {
             let (ascent, descent) = self.line_metrics(style);
             self.flow.ascent = self.flow.ascent.max(ascent);
             self.flow.descent = self.flow.descent.max(descent);
             self.flow.line_height = self.flow.line_height.max(ascent.saturating_add(descent));
+            // Inline-axis edges prevent an empty line from being phantom.
+            // An admitted zero-glyph atom gives decorations a real fragment
+            // without adding DOM text, glyph ink or advance of its own.
+            if [padding[1], padding[3], border[1], border[3], margin[1], margin[3]]
+                .iter().any(|edge| *edge != 0)
+            {
+                self.flow.empty_inline_predecessor = self.flow.atoms.last().copied()
+                    .and_then(|index| match self.atoms[index].kind {
+                        AtomKind::Text(run) if self.layout.runs[run].text.is_empty() =>
+                            self.flow.empty_inline_predecessor,
+                        _ => Some(index),
+                    });
+                self.place_text(String::new(), style, link);
+            }
         }
         if padding[1] != 0 || border[1] != 0 { self.hanging_edge_barrier(); }
         self.flow.x = self
@@ -5046,12 +5064,20 @@ impl<'a> Engine<'a> {
 
     fn word(&mut self, word: &str, style: &Style, link: Option<usize>) {
         let ascii_word = word.bytes().all(|byte| byte.is_ascii_alphanumeric());
-        // Inline box boundaries alone do not create a soft wrap opportunity.
-        // Actual spaces, preserved opportunities and atomic inlines remain
-        // on their existing paths; inspect only the current line's last atom.
+        // Empty-inline geometry markers do not introduce word boundaries.
+        // Cache their predecessor at emission rather than scanning backward.
+        let previous = self.flow.atoms.last().copied().and_then(|index| {
+            match self.atoms[index].kind {
+                AtomKind::Text(run) if self.layout.runs[run].text.is_empty() =>
+                    self.flow.empty_inline_predecessor,
+                _ => Some(index),
+            }
+        });
+        let has_wrap_content = previous.is_some() || self.flow.space_pending
+            || self.flow.preserved_break_after;
         let continues_ascii_word = ascii_word && !self.flow.space_pending
             && !self.flow.preserved_break_after
-            && self.flow.atoms.last().is_some_and(|&index| match self.atoms[index].kind {
+            && previous.is_some_and(|index| match self.atoms[index].kind {
                 AtomKind::Text(run) => self.layout.runs[run].text.as_bytes().last()
                     .is_some_and(u8::is_ascii_alphanumeric),
                 _ => false,
@@ -5070,7 +5096,7 @@ impl<'a> Engine<'a> {
             Shape::width,
         );
         if !matches!(style.white_space, WhiteSpace::NoWrap | WhiteSpace::PreLineNoWrap | WhiteSpace::BreakSpacesNoWrap)
-            && !self.flow.atoms.is_empty() && !continues_ascii_word
+            && !self.flow.atoms.is_empty() && has_wrap_content && !continues_ascii_word
             && self.flow.x.saturating_add(gap).saturating_add(word_width) > self.flow.right
         {
             self.finish_line(false, 0);
@@ -5976,6 +6002,7 @@ impl<'a> Engine<'a> {
         self.flow.line_height = self.flow.minimum_line_height;
         self.flow.ascent = self.flow.minimum_ascent;
         self.flow.descent = self.flow.minimum_descent;
+        self.flow.empty_inline_predecessor = None;
         self.flow.space_pending = false;
         self.flow.preserved_break_after = false;
     }

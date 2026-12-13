@@ -50,3 +50,62 @@ fn empty_leaf_strut_native_font_baseline_and_link_remain_real(){
  let mut fonts=Book::empty();fonts.add("Geometry".into(),400,false,std::sync::Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();
  for zoom in [1.0,2.0] {let(d,p)=empty_leaf_page("<div id=box><span id=leaf></span><a href='empty-leaf-destination'>Ao</a></div>","",zoom,&fonts);let font=FontSpec::new(&fonts,&["Geometry".into()],400,false,16.0*zoom).unwrap();let(a,b)=font.metrics();let used=(80.0*zoom)as i32;let above=a+(used-a-b).div_euclid(2);assert_eq!(empty_leaf_height(&d,&p,"box"),used);assert_eq!(p.runs.len(),1);let run=&p.runs[0];assert_eq!(run.y+run.ascent(),above);assert_eq!(run.width(),font.shape("Ao").width());assert_eq!(p.link_at(run.x+1,run.y+1),Some("empty-leaf-destination"));}
 }
+
+
+#[test]
+fn empty_leaf_edges_horizontal_padding_border_and_margins_activate_lines(){
+ for zoom in [1.0,2.0] {for edges in ["padding-left:6px","padding-right:6px","border-left:2px solid red","border-right:2px solid red","margin-left:4px","margin-right:-4px","margin-left:4px;margin-right:-4px"] {
+  let(d,p)=empty_leaf_page("<div id=box><span id=leaf></span></div>b",&format!("#leaf{{{edges}}}"),zoom,&Book::empty());let z=zoom as i32;assert_eq!(empty_leaf_height(&d,&p,"box"),80*z,"{edges}/{zoom}");assert_eq!(p.runs.len(),2);assert!(p.runs[0].text.is_empty());assert_eq!(p.runs[0].width(),0);assert_eq!(p.runs[1].y,81*z);
+ }}
+}
+#[test]
+fn empty_leaf_edges_background_and_vertical_only_stay_phantom(){
+ for edges in ["background:red","padding-top:6px;padding-bottom:6px;background:red","border-top:2px solid red;border-bottom:2px solid red","margin-top:10px;margin-bottom:10px"] {
+  let(d,p)=empty_leaf_page("<div id=box><span id=leaf></span></div>b",&format!("#leaf{{{edges}}}"),1.0,&Book::empty());assert_eq!(empty_leaf_height(&d,&p,"box"),0,"{edges}");assert_eq!(p.runs.len(),1);assert_eq!(p.runs[0].y,1);assert!(!p.items.iter().any(|item|matches!(item,PaintItem::Rect{color:0xff0000,..})));
+ }
+}
+#[test]
+fn empty_leaf_edges_background_border_fragment_and_padding_link_hits(){
+ for zoom in [1.0,2.0] {
+  let(d,p)=empty_leaf_page("<div id=box><a id=leaf href='empty-edges-destination'></a></div>","#leaf{padding:3px 6px;border:2px solid red;background:blue}",zoom,&Book::empty());let z=zoom as i32;let leaf=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("leaf")).unwrap();assert_eq!(empty_leaf_height(&d,&p,"box"),80*z);assert_eq!(p.runs.len(),1);assert!(p.runs[0].text.is_empty());assert_eq!((p.runs[0].x,p.runs[0].y,p.runs[0].width()),(8*z,31*z,0));assert!(p.items.iter().any(|item|matches!(item,PaintItem::Rect{node,x,y,width,height,color,..}if *node==leaf&&*x==0&&*y==26*z&&*width==16*z&&*height==28*z&&*color==0x0000ff)));assert_eq!(p.link_at(z,32*z),Some("empty-edges-destination"));assert_eq!(p.link_at(17*z,32*z),None);
+ }
+}
+#[test]
+fn empty_leaf_edges_neighbor_positions_and_baselines_keep_zero_advance(){
+ let(d,p)=empty_leaf_page("<div id=box>a<span id=leaf></span>b</div>","#leaf{padding:0 6px}",1.0,&Book::empty());assert_eq!(empty_leaf_height(&d,&p,"box"),80);assert_eq!(p.runs.len(),3);assert_eq!(p.runs.iter().map(|r|r.x).collect::<Vec<_>>(),vec![0,18,24]);assert_eq!(p.runs.iter().map(|r|r.width()).collect::<Vec<_>>(),vec![12,0,12]);assert!(p.runs.iter().all(|r|r.y==31));
+}
+#[test]
+fn empty_leaf_edges_forced_lines_do_not_duplicate_strut_spacing(){
+ let(_,p)=empty_leaf_page("<span id=leaf></span><br>a<br>b","#leaf{padding-left:6px}",1.0,&Book::empty());assert_eq!(p.runs.len(),3);assert_eq!(p.runs.iter().map(|r|r.y).collect::<Vec<_>>(),vec![31,81,101]);assert!(p.runs[0].text.is_empty());
+}
+#[test]
+fn empty_leaf_edges_native_font_zero_glyph_fragment_and_zoom(){
+ let mut fonts=Book::empty();fonts.add("Geometry".into(),400,false,std::sync::Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();
+ for zoom in [1.0,2.0] {let(d,p)=empty_leaf_page("<div id=box><span id=leaf></span>Ao</div>","#leaf{padding:0 6px;background:red}",zoom,&fonts);assert_eq!(empty_leaf_height(&d,&p,"box"),(80.0*zoom)as i32);assert_eq!(p.runs.len(),2);assert!(p.runs[0].text.is_empty());assert_eq!(p.runs[0].width(),0);assert_eq!(p.runs[1].x,(12.0*zoom)as i32);assert_eq!(p.runs[0].y+p.runs[0].ascent(),p.runs[1].y+p.runs[1].ascent());}
+}
+
+
+#[test]
+fn empty_leaf_edges_markers_preserve_continuous_ascii_overflow(){
+ for mode in ["normal","pre-line"] {for content in ["a<span id=leaf></span>b","a<span id=leaf></span><span id=leaf></span>b"] {for edges in ["padding-left:1px","margin-left:4px;margin-right:-4px"] {
+  let(_,p)=empty_leaf_page(&format!("<div id=box>{content}</div>"),&format!("body{{white-space:{mode}}}#box{{width:20px}}#leaf{{{edges}}}"),1.0,&Book::empty());let text=p.runs.iter().filter(|r|!r.text.is_empty()).collect::<Vec<_>>();assert_eq!(text.len(),2);assert_eq!(text[0].y,text[1].y,"{mode}/{content}/{edges}");assert!(text[1].x+text[1].width()>20);
+ }}}
+}
+#[test]
+fn empty_leaf_edges_marker_only_prefix_does_not_wrap_first_word(){
+ for mode in ["normal","pre-line"] {for word in ["ab","é中","!?ab"] {
+  let(_,p)=empty_leaf_page(&format!("<div id=box><span id=leaf></span>{word}</div>"),&format!("body{{white-space:{mode}}}#box{{width:20px}}#leaf{{padding-left:1px}}"),1.0,&Book::empty());let text=p.runs.iter().find(|r|!r.text.is_empty()).unwrap();assert_eq!(text.y,p.runs[0].y,"{mode}/{word}");assert_eq!(text.x,1);if word=="ab" {assert!(text.x+text.width()>20);}else{assert_eq!(text.width(),12);let parts=p.runs.iter().filter(|r|!r.text.is_empty()).collect::<Vec<_>>();assert!(parts.len()>1);assert!(parts[1].y>text.y);assert_eq!(parts.iter().map(|r|r.text.as_str()).collect::<String>(),word);}
+ }}
+}
+#[test]
+fn empty_leaf_edges_markers_keep_real_space_break_and_atomic_opportunities(){
+ for (content,mode) in [("a<span id=leaf></span> b","normal"),("a <span id=leaf></span>b","pre-line"),("a<br><span id=leaf></span>b","normal"),("a<span style='display:inline-block'>q</span><span id=leaf></span>b","normal"),("a\t<span id=leaf style='white-space:normal'></span>b","pre-wrap")] {
+  let(_,p)=empty_leaf_page(&format!("<div id=box>{content}</div>"),&format!("body{{white-space:{mode}}}#box{{width:20px}}#leaf{{padding-left:1px}}"),1.0,&Book::empty());let a=p.runs.iter().find(|r|r.text=="a").unwrap();let b=p.runs.iter().find(|r|r.text=="b").unwrap();assert!(b.y>a.y,"{mode}/{content}");
+ }
+}
+
+
+#[test]
+fn empty_leaf_edges_preserve_no_atom_strut_before_leading_space_overflow(){
+ for mode in ["normal","pre-line"] {let(d,p)=empty_leaf_page("<div id=box><span id=leaf></span> ab</div>",&format!("body{{white-space:{mode}}}#box{{width:20px}}"),1.0,&Book::empty());assert_eq!(empty_leaf_height(&d,&p,"box"),80);assert_eq!(p.runs.len(),1);assert_eq!((p.runs[0].x,p.runs[0].y,p.runs[0].width()),(0,31,24));}
+}
