@@ -243,7 +243,7 @@ mod overflow_tests {
     #[test]
     fn grid_overflow_mode_css_wide_variables_and_inline_rollback(){
         for variable in [false,true] {for word in ["inherit","initial","unset","revert"] {
-            let value=if variable{format!("var(--missing,{word})")}else{word.into()};let s=target(&format!("#target{{justify-items:center;justify-self:end;justify-items:{value};justify-self:{value}}"),"");
+            let value=if variable{format!("var(--missing,{word})")}else{word.into()};let s=target(&format!("#target{{justify-items:center;justify-self:end;justify-items:{value};justify-self:{value}}}"),"");
             let expected=if word=="inherit"{(Justify::Safe(JustifyPosition::Right),Justify::Unsafe(JustifyPosition::Center))}else{(Justify::Normal,Justify::Auto)};assert_eq!((s.justify_items,s.justify_self),expected);
         }}
         let s=target("#target{--side:safe right;justify-items:var(--side);justify-self:unsafe center}","justify-items:left;justify-items:revert-layer;justify-self:right;justify-self:revert-layer");assert_eq!((s.justify_items,s.justify_self),(Justify::Safe(JustifyPosition::Right),Justify::Unsafe(JustifyPosition::Center)));
