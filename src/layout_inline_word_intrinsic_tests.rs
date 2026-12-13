@@ -699,3 +699,48 @@ fn native_formfeed_wrap_ascii_tab_preferred_baseline_and_link(){
   let text="Ao<a href='wrapping-formfeed-destination' style='font-size:16px'>AV&#12;\t o<span style='tab-size:20px'>\t A</span></a>";let(_,wide)=native_unicode_nowrap_page(text,mode,"40px","width:30000px");let expected=native_unicode_nowrap_endpoint(&wide);let(d,p)=native_unicode_nowrap_page(text,mode,"40px","");assert_eq!(width(&d,&p),expected);assert_eq!(native_unicode_nowrap_endpoint(&p),expected);let a=p.runs.iter().find(|r|r.link.is_none()).unwrap();let b=p.runs.iter().find(|r|r.link.is_some()&&r.text!="\t").unwrap();assert_eq!(a.y+a.ascent(),b.y+b.ascent());assert_eq!(b.x,a.x+a.width());assert_eq!(p.link_at(b.x+1,b.y+1),Some("wrapping-formfeed-destination"));
  }
 }
+
+
+#[test]
+fn trailing_inline_margin_tab_preferred_bitmap_intervals(){
+ for mode in ["pre","pre-wrap","break-spaces","break-spaces nowrap"] {for tab in ["40px","2.6px","0","2"] {for margin in [1,5,20] {
+  let text=format!("ab<span style='margin-right:{margin}px'>cd\t e\tf</span>g");let(_,wide)=page(&text,"width:400px",&format!("tab-size:{tab};width:400px"),mode);let expected=native_unicode_nowrap_endpoint(&wide);let(d,p)=page(&text,"display:flex;width:400px",&format!("tab-size:{tab}"),mode);assert_eq!(width(&d,&p),expected,"{mode}/{tab}/{margin}");assert_eq!(native_unicode_nowrap_endpoint(&p),expected);
+ }}}
+}
+#[test]
+fn trailing_inline_margin_tab_preferred_nested_compatible_periods(){
+ for mode in ["pre","pre-wrap","break-spaces","break-spaces nowrap"] {for text in ["ab<span style='margin-right:5px'><em>cd\t e\tf</em></span>g", "ab<span>cd\t e<i style='margin-right:5px;tab-size:20px'>\tf</i></span>g", "ab<span style='margin-right:5px'>cd\t e</span><i>\tf</i>g"] {
+  let(_,wide)=page(text,"width:400px","tab-size:40px;width:400px",mode);let expected=native_unicode_nowrap_endpoint(&wide);let(d,p)=page(text,"display:flex;width:400px","tab-size:40px",mode);assert_eq!(width(&d,&p),expected,"{mode}/{text}");assert_eq!(native_unicode_nowrap_endpoint(&p),expected);
+ }}
+}
+#[test]
+fn trailing_inline_margin_tab_preferred_forced_first_and_last_lines(){
+ for mode in ["pre","pre-wrap","break-spaces","break-spaces nowrap"] {for text in ["ab<span style='margin-right:5px'>cd\t e\nf</span>g", "ab<span style='margin-right:5px'>cd\t e<br>f\tg</span>h", "ab<span>cd\t e<i style='margin-right:5px'>f\tg\nh</i></span>i"] {
+  let(_,wide)=page(text,"width:400px","tab-size:40px;width:400px",mode);let expected=native_unicode_nowrap_endpoint(&wide);let(d,p)=page(text,"display:flex;width:400px","tab-size:40px",mode);assert_eq!(width(&d,&p),expected,"{mode}/{text}");assert_eq!(native_unicode_nowrap_endpoint(&p),expected);
+ }}
+}
+#[test]
+fn trailing_inline_margin_tab_preferred_native_unicode_and_formfeed(){
+ for (mode,text) in [("pre","Ao<span style='margin-right:5px'>AVé&#12;\t o</span>A"),("break-spaces nowrap","Ao<span style='margin-right:5px'>AV😀\t o</span>A"),("pre-wrap","Ao<span style='margin-right:5px'>AV&#12;\t o</span>A"),("break-spaces","Ao<span style='margin-right:5px'>AV\t o</span>A")] {for tab in ["40px","2.6px","0","2"] {
+  let(_,wide)=native_unicode_nowrap_page(text,mode,tab,"width:30000px");let expected=native_unicode_nowrap_endpoint(&wide);let(d,p)=native_unicode_nowrap_page(text,mode,tab,"");assert_eq!(width(&d,&p),expected,"{mode}/{tab}/{text}");assert_eq!(native_unicode_nowrap_endpoint(&p),expected);
+ }}
+}
+#[test]
+fn trailing_inline_margin_tab_preferred_authored_constraints(){
+ for mode in ["pre-wrap","break-spaces"] {for(rule,expected)in[("",137),("max-width:110px",110),("width:160px",160)] {
+  let(d,p)=page("ab<span style='margin-right:5px'>cd\t e\tf</span>","display:flex;width:400px",&format!("tab-size:40px;{rule}"),mode);assert_eq!(width(&d,&p),expected,"{mode}/{rule}");
+ }}
+}
+#[test]
+fn trailing_inline_margin_tab_preferred_native_baseline_and_link(){
+ for mode in ["pre","pre-wrap","break-spaces","break-spaces nowrap"] {
+  let text="Ao<a href='trailing-margin-tab-destination' style='font-size:16px;margin-right:5px'>AV\t o</a>A";let(_,wide)=native_unicode_nowrap_page(text,mode,"40px","width:30000px");let expected=native_unicode_nowrap_endpoint(&wide);let(d,p)=native_unicode_nowrap_page(text,mode,"40px","");assert_eq!(width(&d,&p),expected);assert_eq!(native_unicode_nowrap_endpoint(&p),expected);let a=p.runs.iter().find(|r|r.link.is_none()).unwrap();let b=p.runs.iter().find(|r|r.link.is_some()&&r.text!="\t").unwrap();assert_eq!(a.y+a.ascent(),b.y+b.ascent());assert_eq!(b.x,a.x+a.width());assert_eq!(p.link_at(b.x+1,b.y+1),Some("trailing-margin-tab-destination"));let last=p.runs.last().unwrap();let previous=&p.runs[p.runs.len()-2];assert_eq!(last.x,previous.x+previous.width()+5);
+ }
+}
+
+#[test]
+fn trailing_inline_margin_tab_preferred_leading_and_negative_paths_unchanged(){
+ for mode in ["pre-wrap","break-spaces"] {for (left,right,expected) in [(2,5,123),(0,-5,111),(-2,5,119)] {
+  let text=format!("ab<span style='margin-left:{left}px;margin-right:{right}px'>cd\t e\tf</span>");let(d,p)=page(&text,"display:flex;width:400px","tab-size:40px",mode);assert_eq!(width(&d,&p),expected,"{mode}/{left}/{right}");
+ }}
+}
