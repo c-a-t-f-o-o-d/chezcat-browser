@@ -11963,9 +11963,9 @@ if(typeof b.dispatchEvent!=='function'||typeof window.dispatchEvent!=='function'
 
     #[test]
     fn custom_event_names_and_listener_storage_remain_bounded() {
-        let boundary = "Ã©".repeat(128);
+        let boundary = "é".repeat(128);
         let ascii_overflow = "x".repeat(257);
-        let unicode_overflow = "Ã©".repeat(129);
+        let unicode_overflow = "é".repeat(129);
         let scripts = [
             format!("function callback(){{}} window.addEventListener({boundary:?},callback);"),
             format!("window.addEventListener({ascii_overflow:?},callback);"),

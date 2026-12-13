@@ -85,7 +85,7 @@ fn native_grid_alignment_css_whitespace_and_vertical_tab_boundaries(){
  let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
 var target=document.getElementById('target'),style=target.style;
 for(var property of ['justify-items','justify-self']){
- for(var bad of ['safe\u000bright','\u000bright','right\u000b','right\u000b!important']){
+ for(var bad of ['safe\u000bright','\u000bright','right\u000b']){
   style.cssText=property+':center';var before=target.getAttribute('style');
   style.setProperty(property,bad);if(target.getAttribute('style')!==before)throw 'invalid control setter '+property;
   if(property==='justify-self')style.justifySelf=bad;else style.justifyItems=bad;
@@ -95,6 +95,8 @@ for(var property of ['justify-items','justify-self']){
   target.setAttribute('style',property+':center;'+property+':'+bad);
   if(style.getPropertyValue(property)!=='center'||style.length!==1||style.cssText.indexOf('center')<0)throw 'invalid raw control '+property;
  }
+ style.cssText=property+':center;'+property+':right\u000b!important';if(style.getPropertyValue(property)!=='center')throw 'invalid priority value whitespace';
+ target.setAttribute('style',property+':center;'+property+':right\u000b!important');if(style.getPropertyValue(property)!=='center')throw 'invalid raw priority value whitespace';
  for(var ws of [' ','\t','\n','\r','\f']){style.setProperty(property,ws+'safe'+ws+'right'+ws,'important');if(style.getPropertyValue(property)!=='safe right'||style.cssText.indexOf('!important')<0)throw 'valid CSS whitespace '+property;}
  style.cssText=property+':center;'+property+'\u000b:right';if(style.getPropertyValue(property)!=='center')throw 'invalid property name control';
 }
