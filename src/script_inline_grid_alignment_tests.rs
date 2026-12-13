@@ -95,7 +95,7 @@ fn native_grid_alignment_css_whitespace_and_vertical_tab_boundaries(){
    run(&mut d,&mut f,&mut p,&format!("style.cssText=property+':center;'+property+':'+{bad};if(style.getPropertyValue(property)!=='center'||style.length!==1)throw 'invalid text control';"));
    // Existing authored attribute input must not turn a malformed later value into a winner.
    let raw=match bad {r"'safe\u000bright'"=>"safe\u{b}right",r"'\u000bright'"=>"\u{b}right",_=>"right\u{b}"};
-   let crate::html::NodeKind::Element{attrs,..}=&mut d.nodes[n].kind else{unreachable!()};attrs.iter_mut().find(|a|a.name.html_is("style")).unwrap().value=format!("{property}:center;{property}:{raw}");
+   let crate::html::NodeKind::Element{attrs,..}=&mut d.nodes[n].kind else{unreachable!()};attrs.iter_mut().find(|a|a.name.html_is("style")).unwrap().value=format!("{property}:center;{property}:{raw}").into();
    run(&mut d,&mut f,&mut p,"if(style.getPropertyValue(property)!=='center'||style.length!==1||style.cssText.indexOf('center')<0)throw 'authored invalid control winner';");
   }
   run(&mut d,&mut f,&mut p,r#"
