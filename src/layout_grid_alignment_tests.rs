@@ -225,3 +225,53 @@ fn grid_physical_inline_fixed_tracks_native_font_links_and_replaced_controls(){
 fn grid_physical_inline_does_not_reposition_existing_block_or_flex_consumers(){
  for value in["left","right"]{let(d,p)=page("<div id=plain><div id=block></div></div><div id=flex><div id=item></div></div>",&format!("#plain,#flex{{width:180px;justify-items:{value}}}#block,#item{{width:48px;height:12px;justify-self:{value}}}#flex{{display:flex;flex-direction:column;align-items:start}}"));assert_eq!(rect(&d,&p,"block"),[0,0,48,12]);assert_eq!(rect(&d,&p,"item"),[0,12,48,12]);}
 }
+
+#[test]
+fn grid_overflow_mode_fitting_safe_center_original_witness(){
+ let(d,p)=page("<div id=grid><div id=a>a</div></div>","#grid{display:grid;width:100px;grid-template-columns:100px;justify-items:safe center}#a{width:20px;height:20px}");assert_eq!(rect(&d,&p,"a"),[40,0,20,20]);
+}
+#[test]
+fn grid_overflow_mode_unsafe_self_overflow_original_witness(){
+ let(d,p)=page("<div id=grid><div id=a>a</div></div>","#grid{display:grid;width:100px;grid-template-columns:100px;justify-items:start}#a{width:140px;height:20px;justify-self:unsafe center}");assert_eq!(rect(&d,&p,"a"),[-20,0,140,20]);
+}
+#[test]
+fn grid_overflow_mode_bare_end_auto_margin_original_witness(){
+ let(d,p)=page("<div id=grid><div id=a>a</div></div>","#grid{display:grid;width:100px;grid-template-columns:100px;justify-items:end}#a{width:140px;height:20px;margin-left:auto}");assert_eq!(rect(&d,&p,"a"),[-40,0,140,20]);
+}
+
+
+#[test]
+fn grid_overflow_mode_fit_overflow_margin_box_constraints_and_zoom(){
+ for zoom in [1.0,2.0] {for property in ["justify-items","justify-self"] {for mode in ["safe","unsafe"] {for position in ["start","center","end","left","right"] {for size in [20,78,130] {
+  let decl=format!("{property}:{mode} {position}");let container=if property=="justify-items"{decl.as_str()}else{"justify-items:start"};let item=if property=="justify-self"{decl.as_str()}else{""};
+  let d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}#grid{{display:grid;width:100px;grid-template-columns:100px;{container}}}#a{{width:{size}px;height:20px;padding:3px;border:2px solid blue;margin-left:5px;margin-right:7px;{item}}}</style><div id=grid><div id=a>a</div></div>"));let p=build_viewport(&d,640,480,zoom,&HashMap::new(),&HashMap::new());let spare=100-size-22;let offset=if mode=="safe"&&spare<0{0}else{match position{"center"=>(f64::from(spare)/2.0).round()as i32,"end"|"right"=>spare,_=>0}};assert_eq!(rect(&d,&p,"a")[0],(5+offset)*zoom as i32,"{decl}/{size}/{zoom}");
+ }}}}}
+ let(d,p)=page("<div id=grid><div id=a>a</div></div>","#grid{display:grid;width:100px;grid-template-columns:100px;justify-items:safe right}#a{width:20px;min-width:140px;height:20px}");assert_eq!(rect(&d,&p,"a"),[0,0,140,20]);
+}
+#[test]
+fn grid_overflow_mode_auto_margins_absorb_fit_but_align_overflow(){
+ for mode in ["safe","unsafe"] {for size in [20,140] {for(margins,fit_x)in[("margin-left:auto",80),("margin-right:auto",0),("margin-left:auto;margin-right:auto",40)] {
+  let(d,p)=page("<div id=grid><div id=a>a</div></div>",&format!("#grid{{display:grid;width:100px;grid-template-columns:100px;justify-items:{mode} right}}#a{{width:{size}px;height:20px;{margins}}}"));assert_eq!(rect(&d,&p,"a")[0],if size==20{fit_x}else if mode=="safe"{0}else{-40},"{mode}/{size}/{margins}");
+ }}}
+}
+#[test]
+fn grid_overflow_mode_prefixed_normal_retains_normal_auto_sizing(){
+ for mode in ["safe","unsafe"] {for item in ["<div id=a>Ao</div>","<input id=a value=Ao>"] {
+  let markup=format!("<div id=grid>{item}</div>");let rules=|v:&str|format!("#grid{{display:grid;width:100px;grid-template-columns:100px}}#a{{justify-self:{v};padding:2px;border:1px solid blue}}");let(d,p)=page(&markup,&rules(&format!("{mode} normal")));let(rd,rp)=page(&markup,&rules("normal"));assert_eq!(rect(&d,&p,"a"),rect(&rd,&rp,"a"),"{mode}/{item}");
+ }}
+}
+#[test]
+fn grid_overflow_mode_anonymous_fit_and_unbreakable_overflow(){
+ for text in ["Ao","AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"] {for mode in ["safe","unsafe"] {for position in ["center","right"] {
+  let(_,p)=page(&format!("<div id=grid>{text}</div>"),&format!("#grid{{display:grid;width:100px;grid-template-columns:100px;justify-items:{mode} {position}}}"));assert_eq!(p.runs.len(),1);let run=&p.runs[0];let spare=100-run.width();assert_eq!(run.x,if mode=="safe"&&spare<0{0}else if position=="center"{(f64::from(spare)/2.0).round()as i32}else{spare});assert!(if text=="Ao"{spare>0}else{spare<0});
+ }}}
+}
+#[test]
+fn grid_overflow_mode_native_font_link_and_control_hit_movement(){
+ let mut fonts=Book::empty();fonts.add("Geometry".into(),400,false,std::sync::Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();
+ for mode in ["safe","unsafe"] {for zoom in [1.0,2.0] {let d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:20px}}#grid{{position:absolute;left:100px;display:grid;width:100px;grid-template-columns:100px;justify-items:{mode} right}}#a{{width:140px;height:20px}}#field{{width:140px}}</style><div id=grid><a id=a href=overflow-grid>Ao</a><input id=field value=kept></div>"));let p=build_viewport_with_fonts(&d,640,480,zoom,&HashMap::new(),&HashMap::new(),None,&fonts);assert_eq!(rect(&d,&p,"a")[0],if mode=="safe"{100}else{60}*zoom as i32);let run=p.runs.iter().find(|r|r.link.is_some()).unwrap();assert_eq!(p.link_at(run.x+1,run.y+1),Some("overflow-grid"));let n=node(&d,"field");let c=p.controls.iter().find(|c|c.node==n).unwrap();assert_eq!(p.control_at(c.x+1,c.y+1),Some(n));}}
+}
+#[test]
+fn grid_overflow_mode_fixed_tracks_and_non_grid_controls(){
+ for mode in ["safe","unsafe"] {let(d,p)=page("<div id=grid><div id=a>a</div><div id=b>b</div></div><div id=plain><div id=block></div></div><div id=flex><div id=item></div></div>",&format!("#grid{{display:grid;width:110px;grid-template-columns:40px 60px;gap:10px;justify-items:{mode} right}}#a{{width:60px;height:20px}}#b{{width:20px;height:20px}}#plain,#flex{{width:180px;justify-items:{mode} right}}#block,#item{{width:48px;height:12px;justify-self:{mode} right}}#flex{{display:flex;align-items:start}}"));assert_eq!(rect(&d,&p,"a")[0],if mode=="safe"{0}else{-20});assert_eq!(rect(&d,&p,"b")[0],90);assert_eq!(rect(&d,&p,"block")[0],0);assert_eq!(rect(&d,&p,"item")[0],0);}
+}

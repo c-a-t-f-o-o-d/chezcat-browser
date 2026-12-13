@@ -257,11 +257,11 @@ impl Engine<'_> {
         width: i32,
     ) -> Result<i32, ()> {
         use css::Justify;
-        if matches!(style.justify_items, Justify::Normal | Justify::Stretch) {
+        if matches!(style.justify_items.base(), Justify::Normal | Justify::Stretch) {
             return Ok(width);
         }
         if !matches!(
-            style.justify_items,
+            style.justify_items.base(),
             Justify::Start | Justify::Center | Justify::End | Justify::Left | Justify::Right
         ) || !matches!(style.white_space, WhiteSpace::Normal | WhiteSpace::NoWrap)
         {
@@ -306,7 +306,7 @@ impl Engine<'_> {
         depth: usize,
     ) -> Result<Option<Length>, ()> {
         use css::Justify;
-        let align = self.grid_item_justify(child, parent);
+        let align = self.grid_item_justify(child, parent).base();
         if align == Justify::Unavailable {
             return Err(());
         }
@@ -450,22 +450,16 @@ impl Engine<'_> {
         let spare = width
             .saturating_sub(border_width)
             .saturating_sub(margin[1] + margin[3]);
-        let offset = if auto_left || auto_right {
-            if spare > 0 {
-                if auto_left {
-                    margin[3] = if auto_right { spare / 2 } else { spare };
-                }
-                if auto_right {
-                    margin[1] = if auto_left { spare - margin[3] } else { spare };
-                }
+        let offset = if (auto_left || auto_right) && spare > 0 {
+            if auto_left {
+                margin[3] = if auto_right { spare / 2 } else { spare };
+            }
+            if auto_right {
+                margin[1] = if auto_left { spare - margin[3] } else { spare };
             }
             0
         } else {
-            match align {
-                Justify::Center => (f64::from(spare) / 2.0).round() as i32,
-                Justify::End | Justify::Right => spare,
-                _ => 0,
-            }
+            align.offset(spare)
         };
         let desired = left
             .saturating_add(margin[3])
@@ -562,7 +556,7 @@ impl Engine<'_> {
             if entry.element && !self.grid_item_inline_position(child, style, item_left, width, span) { group.complete = false; }
             else if !entry.element && item_width != width {
                 let spare = width.saturating_sub(item_width);
-                let dx = match style.justify_items { css::Justify::Center => (f64::from(spare) / 2.0).round() as i32, css::Justify::End | css::Justify::Right => spare, _ => 0 };
+                let dx = style.justify_items.offset(spare);
                 if dx != 0 {
                     if self.grid_work(Self::grid_span_work(span)) { self.move_span(span, dx, 0); }
                     else { group.complete = false; }
