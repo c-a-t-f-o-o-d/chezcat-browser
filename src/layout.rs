@@ -3332,6 +3332,7 @@ impl<'a> Engine<'a> {
                 let mut preferred_tab = None;
                 let mut first_preferred_tab = None;
                 let mut first_tab_free = false;
+                let mut native_formfeed_seen = false;
                 // Bitmap fallback uses the same fixed advance for every Unicode
                 // scalar, so its tab phases share the existing ASCII summaries.
                 let native_nowrap = matches!(style.white_space, WhiteSpace::Pre | WhiteSpace::BreakSpacesNoWrap);
@@ -3350,9 +3351,10 @@ impl<'a> Engine<'a> {
                     ascii_word &= character.is_ascii_alphanumeric();
                     if character == '\u{000c}' {
                         break_spaces_ascii = false;
-                        // Bitmap placement gives formfeed the same fixed advance;
-                        // font-backed preferred metrics still exclude this case.
-                        preferred_tab_allowed &= font.is_none();
+                        // Nonwrapping native placement uses the same pen advance
+                        // for formfeed; wrapping native profiles remain excluded.
+                        native_formfeed_seen |= native_nowrap && font.is_some();
+                        preferred_tab_allowed &= font.is_none() || native_nowrap;
                     }
                     // Reuse the same metrics for the existing word and placed
                     // tab consumers, and retain the first tab's local prefix.
@@ -3381,7 +3383,7 @@ impl<'a> Engine<'a> {
                     }
                     // Keep precise native Unicode metadata within the existing
                     // whole-node shaping ceiling. Placement chunks by UTF8 bytes.
-                    if !ascii && font.is_some() && i >= crate::text::MAX_SHAPED_CHARACTERS {
+                    if (!ascii || native_formfeed_seen) && font.is_some() && i >= crate::text::MAX_SHAPED_CHARACTERS {
                         preferred_tab_allowed = false;
                     }
                     let metric_width = if (ascii || native_nowrap) && i < crate::text::MAX_SHAPED_CHARACTERS
