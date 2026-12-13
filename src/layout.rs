@@ -3978,17 +3978,37 @@ impl<'a> Engine<'a> {
                     inline.ascii_head = value.preferred;
                     inline.ascii_tail = value.preferred;
                 }
-                // Trailing nonnegative edges leave the first tab origin intact.
-                // Retain its phase only when constraints and saturation did not
-                // change the undecorated preferred width.
-                let trailing_tab_edges = padding[3] == 0 && border[3] == 0
+                // Nonnegative inline edges retain a known preferred tab phase
+                // only when constraints and saturation left its width intact.
+                let tab_edges = padding[3] >= 0 && border[3] >= 0
                     && padding[1] >= 0 && border[1] >= 0
                     && undecorated_preferred.checked_add(edges) == Some(value.preferred);
+                if tab_edges {
+                    let leading = padding[3] + border[3];
+                    if inline.breaks {
+                        if let Some((local, tab)) = inline.first_preferred_tab {
+                            inline.first = inline.first
+                                .saturating_add(tab.advance(leading.saturating_add(local)))
+                                .saturating_sub(tab.advance(local)).max(0);
+                        }
+                    } else if let Some((local, tab)) = inline.preferred_tab {
+                        value.preferred = value.preferred
+                            .saturating_add(tab.advance(leading.saturating_add(local)))
+                            .saturating_sub(tab.advance(local)).max(0).min(MAX_WIDTH);
+                        // The old minimum cannot exceed this fragment's own
+                        // translated maximum; boundary-word producers stay put.
+                        value.minimum = value.minimum.min(value.preferred);
+                    }
+                    inline.preferred_tab = inline.preferred_tab
+                        .map(|(local, tab)| (leading.saturating_add(local), tab));
+                    inline.first_preferred_tab = inline.first_preferred_tab
+                        .map(|(local, tab)| (leading.saturating_add(local), tab));
+                }
                 // Decorated or resized mixed boxes retain their prior minima.
                 if !inline.ascii_word && (edges != 0 || value.preferred != undecorated_preferred) {
                     inline.ascii_head = 0;
                     inline.ascii_head_tab = None;
-                    if !trailing_tab_edges {
+                    if !tab_edges {
                         inline.preferred_tab = None;
                         inline.first_preferred_tab = None;
                         inline.first_tab_free = false;
