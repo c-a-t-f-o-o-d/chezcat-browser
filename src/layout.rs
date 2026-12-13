@@ -3318,7 +3318,7 @@ impl<'a> Engine<'a> {
                 let advance = self.space_width(&style);
                 let font = self.font_spec(&style);
                 let shaped = font.as_ref().map(|font| font.shape(text));
-                // Placement shapes preserved ASCII and nonwrapping Unicode
+                // Preferred sizing matches uninterrupted native preserved placement
                 // continuously, restarting at forced breaks, tabs and bounded
                 // run boundaries. Retain the
                 // existing minimum-content producer and whole-node ceiling.
@@ -3336,7 +3336,8 @@ impl<'a> Engine<'a> {
                 // Bitmap fallback uses the same fixed advance for every Unicode
                 // scalar, so its tab phases share the existing ASCII summaries.
                 let native_nowrap = matches!(style.white_space, WhiteSpace::Pre | WhiteSpace::BreakSpacesNoWrap);
-                let mut preferred_tab_allowed = (ascii || font.is_none() || native_nowrap) && matches!(style.white_space, WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::BreakSpaces | WhiteSpace::BreakSpacesNoWrap);
+                let native_preserved = matches!(style.white_space, WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::BreakSpaces | WhiteSpace::BreakSpacesNoWrap);
+                let mut preferred_tab_allowed = native_preserved;
                 let (mut ascii_head_open, mut ascii_fragment) = (true, true);
                 let mut pen = crate::text::Pen::default();
                 let (mut segment_width, mut segment_bytes) = (0i32, 0usize);
@@ -3387,7 +3388,7 @@ impl<'a> Engine<'a> {
                     if (!ascii || native_formfeed_seen) && font.is_some() && i >= crate::text::MAX_SHAPED_CHARACTERS {
                         preferred_tab_allowed = false;
                     }
-                    let metric_width = if (ascii || native_nowrap) && i < crate::text::MAX_SHAPED_CHARACTERS
+                    let metric_width = if (ascii || native_preserved) && i < crate::text::MAX_SHAPED_CHARACTERS
                         && !matches!(character, '\r' | '\n' | '\t') {
                         font.as_ref().map(|font| {
                             let next = font.advance_pen(&mut pen, character);
