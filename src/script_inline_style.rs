@@ -698,3 +698,7 @@ mod css_embedded_priority_tests;
 #[cfg(test)]
 #[path = "script_css_custom_comments_tests.rs"]
 mod css_custom_comments_tests;
+
+#[cfg(test)]
+#[path = "script_css_sizing_mutation_tests.rs"]
+mod css_sizing_mutation_tests;

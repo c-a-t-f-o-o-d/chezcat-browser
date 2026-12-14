@@ -1,0 +1,29 @@
+//! Native inline sizing invalid-value preservation.
+use super::*;
+fn fixture()->(Document,Forms,Page){let mut d=crate::html::parse("<!doctype html><html><body><div id=target style='opacity:0.5;font-size:20px;--Tone:red;--tone:blue'></div></body></html>");d.scripting_enabled=true;let mut f=Forms::new(&d);let mut p=Page::with_limits(crate::javascript::limits::BROWSER);p.set_geometry(crate::script_geometry::Geometry::new(640,480,1.0,&HashMap::new(),HashMap::new(),&crate::fonts::Book::empty()));assert_eq!(p.start(&mut d,&mut f,&[]).errors,0);(d,f,p)}
+fn run(d:&mut Document,f:&mut Forms,p:&mut Page,source:&str){assert_eq!(p.console_eval(d,f,source).errors,0,"{source}\n{}",p.report());}
+#[test]
+fn css_sizing_mutation_original_width(){let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var t=document.getElementById('target'),s=t.style;s.setProperty('width','10px','');if(s.width!=='10px')throw 'native width positive';var before=t.getAttribute('style');s.setProperty('width','nonsense','');if(t.getAttribute('style')!==before||s.width!=='10px')throw 'invalid width replaced declaration';");}
+#[test]
+fn css_sizing_mutation_original_height(){let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var t=document.getElementById('target'),s=t.style;s.height='20px';if(s.height!=='20px')throw 'native height positive';var before=t.getAttribute('style');s.height='-1px';if(t.getAttribute('style')!==before||s.height!=='20px')throw 'negative height replaced declaration';");}
+#[test]
+fn css_sizing_mutation_original_max_width(){let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var t=document.getElementById('target'),s=t.style;s.setProperty('max-width','30px','important');if(s.maxWidth!=='30px'||s.getPropertyPriority('max-width')!=='important')throw 'native max width positive';var before=t.getAttribute('style');s.setProperty('max-width','auto','important');if(t.getAttribute('style')!==before||s.maxWidth!=='30px')throw 'invalid max width replaced declaration';");}
+
+#[test]
+fn css_sizing_mutation_invalid_matrix_preserves_priorities_indices_and_observers(){let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var t=document.getElementById('target'),s=t.style,names=['width','height','min-width','min-height','max-width','max-height'];for(var name of names)s.setProperty(name,'10px','important');var observer=new MutationObserver(function(){});observer.observe(t,{attributes:true});var before=t.getAttribute('style'),length=s.length,first=s[0];
+for(var name of names){for(var value of ['nonsense','-1px','10 px','1px 2px','1/**/0px','calc(','var(--missing']){s.setProperty(name,value,'');s[name]=value;}if(s.getPropertyValue(name)!=='10px'||s.getPropertyPriority(name)!=='important')throw 'invalid sizing mutated';}for(var name of ['max-width','max-height'])s.setProperty(name,'auto','important');
+if(t.getAttribute('style')!==before||s.length!==length||s[0]!==first||observer.takeRecords().length)throw 'invalid sizing observation';s.setProperty('width','','urgent');if(s.width!==''||observer.takeRecords().length!==1)throw 'exact empty removal';
+"#);}
+#[test]
+fn css_sizing_mutation_existing_valid_grammar_conversions_and_custom_controls(){let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var t=document.getElementById('target'),s=t.style;for(var name of ['width','height','min-width','min-height','max-width','max-height']){for(var value of ['12px','0','25%','2em','3rem','5vw','calc(10px + 2px)','initial','inherit','unset','revert','revert-layer','var(--Extent)']){s.setProperty(name,value,'important');if(s.getPropertyValue(name)!==value||s.getPropertyPriority(name)!=='important')throw 'supported sizing grammar';}}
+s.setProperty('--Extent','20px','');if(s.getPropertyValue('--Extent').trim()!=='20px')throw 'case-sensitive custom positive';s.width='/* Width */10px';if(s.width!=='10px')throw 'ordinary comment positive';s.maxWidth='none';s.width='auto';if(s.maxWidth!=='none'||s.width!=='auto')throw 'supported keywords';
+var events=[],name={toString:function(){events.push('name');return 'width';}},value={toString:function(){events.push('value');return 'nonsense';}},priority={toString:function(){events.push('priority');return '';}};var before=t.getAttribute('style');s.setProperty(name,value,priority);if(events.join(',')!=='name,value,priority'||t.getAttribute('style')!==before)throw 'conversion order';events=[];s.width=value;if(events.join(',')!=='value'||t.getAttribute('style')!==before)throw 'attribute conversion';
+var marker={},abrupt={toString:function(){throw marker;}};try{s.width=abrupt;throw 'missing abrupt';}catch(e){if(e!==marker)throw e;}var failed=false;try{s.width=Symbol('value');}catch(e){failed=e instanceof TypeError;}if(!failed||t.getAttribute('style')!==before)throw 'abrupt/Symbol mutation';
+"#);}
+#[test]
+fn css_sizing_mutation_real_source_budget_refusal_other_guards_and_recovery(){let(mut d,mut f,mut p)=fixture();let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("target")).unwrap();let before=d.attr(n,"style").unwrap().to_owned();
+for copies in [false,true]{p.begin_job();let value="20px";if copies{p.state.copy_work=0}else{p.state.host_work=value.len()*4};let commits=p.state.dom_commits;let mut b=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state};assert!(b.set_style(n,"width",value,"").is_err());assert_eq!(b.doc.attr(n,"style"),Some(before.as_str()));assert_eq!(b.state.dom_commits,commits);}
+p.begin_job();let mut b=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state};for value in ["bad;value","url(unavailable)","\u{b}"]{assert!(b.set_style(n,"width",value,"").is_err(),"{value}");}assert_eq!(b.doc.attr(n,"style"),Some(before.as_str()));drop(b);
+run(&mut d,&mut f,&mut p,"var s=document.getElementById('target').style;s.width='30px';s.width='nonsense';if(s.width!=='30px')throw 'fresh invalid recovery';s.setProperty('height','20px','important');if(s.height!=='20px'||s.getPropertyPriority('height')!=='important')throw 'valid write recovery';");}
