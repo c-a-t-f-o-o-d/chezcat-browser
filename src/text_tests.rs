@@ -8,6 +8,21 @@ pub(crate) fn fixture() -> FontSpec {
 }
 
 #[test]
+fn fitting_count_removes_kerning_across_the_requested_substring_boundary() {
+    let mut book = Book::empty();
+    book.add("Geometry".into(), 400, false,
+        Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();
+    let font = FontSpec::new(&book, &["Geometry".into()], 400, false, 100.0).unwrap();
+    let shape = font.shape("oAV");
+    // The following V reduces A's caret advance; it cannot make standalone oA fit.
+    assert!(shape.x(2) <= 124);
+    assert!(font.measure("oA") > 124);
+    assert_eq!(shape.fitting_count(0, 124), 1);
+    assert_eq!(shape.fitting_count(1, 127), 1);
+    assert_eq!(shape.fitting_count(1, 128), 2);
+}
+
+#[test]
 fn proportional_advances_kerning_and_caret_boundaries_agree() {
     let font = fixture();
     let shape = font.shape("AV oé");
