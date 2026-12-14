@@ -8,33 +8,37 @@ fn overflow_priority_original_shorthand(){let(mut d,mut f,mut p)=fixture("margin
 fn overflow_priority_original_all_axes(){let(mut d,mut f,mut p)=fixture("color:blue!important;overflow-x:hidden!important;overflow-y:scroll!important");run(&mut d,&mut f,&mut p,"var style=document.getElementById('target').style;if(style.getPropertyPriority('color')!=='important'||style.color!=='blue')throw 'genuine existing priority positive';if(style.getPropertyPriority('OVERFLOW')!=='important')throw 'all axis priorities';");}
 
 #[test]
-fn overflow_priority_matrix_live_order_and_invalid_candidates(){let(mut d,mut f,mut p)=fixture("");run(&mut d,&mut f,&mut p,r#"
-var target=document.getElementById('target'),style=target.style;
-for(var pair of [
-['overflow:hidden auto!important','important'],['overflow:clip scroll',''],
-['overflow-x:hidden!important;overflow-y:scroll!important','important'],
-['overflow-x:hidden!important;overflow-y:scroll',''],['overflow-y:auto!important',''],
-['overflow:hidden!important;overflow-x:clip','important'],
-['overflow:hidden;overflow-x:clip!important;overflow-y:scroll!important','important'],
-['overflow:hidden!important;overflow:invalid!important','important'],
-['overflow:hidden!important;overflow-x:clip scroll!important','important'],
-['overflow:visible hidden scroll!important',''],['overflow-x:bogus!important;overflow-y:scroll!important',''],
-['OVERFLOW:OVERLAY HIDDEN!important','important'],
-['overflow:/**/hidden/**/ auto/**/!important','important']]){
- target.setAttribute('style','background:red;'+pair[0]);var before=target.getAttribute('style');
- if(style.getPropertyPriority('OvErFlOw')!==pair[1]||target.getAttribute('style')!==before)throw 'overflow priority matrix '+pair[0];
+fn overflow_priority_matrix_live_order_and_invalid_candidates(){
+ for (source,expected) in [
+("overflow:hidden auto!important","important"),("overflow:clip scroll",""),
+("overflow-x:hidden!important;overflow-y:scroll!important","important"),
+("overflow-x:hidden!important;overflow-y:scroll",""),("overflow-y:auto!important",""),
+("overflow:hidden!important;overflow-x:clip","important"),
+("overflow:hidden;overflow-x:clip!important;overflow-y:scroll!important","important"),
+("overflow:hidden!important;overflow:invalid!important","important"),
+("overflow:hidden!important;overflow-x:clip scroll!important","important"),
+("overflow:visible hidden scroll!important",""),("overflow-x:bogus!important;overflow-y:scroll!important",""),
+("OVERFLOW:OVERLAY HIDDEN!important","important"),
+("overflow:/**/hidden/**/ auto/**/!important","important")]{
+  let(mut d,mut f,mut p)=fixture(&format!("background:red;{source}"));run(&mut d,&mut f,&mut p,&format!("var target=document.getElementById('target'),style=target.style,before=target.getAttribute('style');if(style.getPropertyPriority('OvErFlOw')!=='{expected}'||target.getAttribute('style')!==before)throw 'authored overflow priority';"));
+ }
 }
-"#);}
 #[test]
-fn overflow_priority_csswide_variables_and_independent_component_flags(){let(mut d,mut f,mut p)=fixture("");run(&mut d,&mut f,&mut p,r#"
+fn overflow_priority_csswide_variables_and_independent_component_flags(){
+ for value in ["inherit","initial","unset","revert","revert-layer","var(--Missing)","var(--Missing,hidden auto)"]{
+  let(mut d,mut f,mut p)=fixture(&format!("overflow-x:{value}!important;overflow-y:{value}!important"));
+  run(&mut d,&mut f,&mut p,"if(document.getElementById('target').style.getPropertyPriority('overflow')!=='important')throw 'authored axis priority';");
+ }
+ let(mut d,mut f,mut p)=fixture("");run(&mut d,&mut f,&mut p,r#"
 var target=document.getElementById('target'),style=target.style;
 for(var value of ['inherit','initial','unset','revert','revert-layer','var(--Missing)','var(--Missing,hidden auto)']){
- target.setAttribute('style','overflow:'+value+'!important');if(style.getPropertyPriority('overflow')!=='important')throw 'specified priority '+value;
- target.setAttribute('style','overflow-x:'+value+'!important;overflow-y:'+value+'!important');if(style.getPropertyPriority('overflow')!=='important')throw 'specified axis priorities '+value;
+ style.setProperty('overflow',value,'important');if(style.getPropertyPriority('overflow')!=='important')throw 'live specified priority '+value;
 }
-target.setAttribute('style','overflow-x:hidden!important;overflow-y:auto!important;overflow-x:clip');if(style.getPropertyPriority('overflow')!=='important')throw 'earlier important axis';
-target.setAttribute('style','overflow-x:hidden;overflow-y:auto!important');if(style.getPropertyPriority('overflow')!=='')throw 'mixed live flags';
-"#);}
+style.setProperty('overflow','hidden auto');if(style.getPropertyPriority('overflow')!=='')throw 'live normal replacement';
+style.setProperty('overflow','hidden','important');if(style.getPropertyPriority('overflow')!=='important')throw 'live important replacement';
+style.setProperty('overflow','');if(style.getPropertyPriority('overflow')!=='')throw 'live removal';
+"#);
+}
 #[test]
 fn overflow_priority_native_conversion_observation_and_computed_empty(){let(mut d,mut f,mut p)=fixture("overflow:hidden auto!important");run(&mut d,&mut f,&mut p,r#"
 var target=document.getElementById('target'),style=target.style,computed=getComputedStyle(target),calls=0;
