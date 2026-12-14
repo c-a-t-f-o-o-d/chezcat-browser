@@ -4111,6 +4111,14 @@ impl Bridge<'_> {
         } else { value };
         validate_css_value(name, value, self.state.limits.host.string_bytes)?;
 
+        if matches!(name, "width" | "height" | "min-width" | "min-height" | "max-width" | "max-height") && !value.is_empty() {
+            let bytes = name.len().saturating_add(value.len()).saturating_add(2);
+            let mut meter = crate::css::CssBudget::new(&mut self.state.host_work, &mut self.state.copy_work);
+            meter.source(bytes)?;
+            let source = format!("{name}:{value};");
+            if crate::css::inline_text_declarations(&source, script_inline_style::PROPERTIES, &mut meter)?.is_empty() { return Ok(()); }
+        }
+
         if matches!(name, "color" | "background-color") && !value.is_empty() && !crate::css::inline_color_value(value) {
             return Ok(());
         }
