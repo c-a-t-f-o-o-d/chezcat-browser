@@ -364,3 +364,5 @@ Raw inline declaration reads, priorities, indexed names and removal results now 
 Raw inline background-image value, priority, indexed-name and removal readback skips values outside the existing single-URL/keyword grammar. URL spelling and existing variable/CSS-wide representation remain intact. Typed image and whole CSS text mutation retain their explicit unsupported-input refusals; complete image grammar and CSSOM remain partial.
 
 Native inline position setters and raw value selection reuse the existing position declaration grammar. Invalid literals preserve prior declarations and cannot mask an earlier valid raw value. Existing keyword, variable and CSS-wide representation, mutation observation and resource guards remain; this adds no positioning layout grammar or complete CSSOM claim.
+
+Native transform specified-value reads and removal recognize declaration-name comments and CSS whitespace through the shared inline scanner. Existing duplicate priority, invalid-value handling and explicit unsupported transform refusals remain; no transform layout or computed grammar is added.

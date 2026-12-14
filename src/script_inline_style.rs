@@ -127,7 +127,7 @@ fn skip_trivia(mut raw: &str) -> Option<&str> {
     }
 }
 
-fn declaration(item: &str) -> Option<(&str, &str)> {
+pub(super) fn declaration(item: &str) -> Option<(&str, &str)> {
     let item = skip_trivia(item)?;
     let end = item.find(|ch: char| ch == ':' || ch == '/' || ch.is_ascii_whitespace())?;
     let value = skip_trivia(&item[end..])?.strip_prefix(':')?;
