@@ -706,3 +706,7 @@ mod css_sizing_mutation_tests;
 #[cfg(test)]
 #[path = "script_css_box_spacing_mutation_tests.rs"]
 mod css_box_spacing_mutation_tests;
+
+#[cfg(test)]
+#[path = "script_css_inset_mutation_tests.rs"]
+mod css_inset_mutation_tests;
