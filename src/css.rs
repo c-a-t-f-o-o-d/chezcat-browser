@@ -3390,6 +3390,7 @@ fn inline_declaration_priorities(source: &str, supported: &[&str], query: Option
         let value = decl.value.to_ascii_lowercase();
         let variable = if alignment || font || text { custom_properties::has_var(&decl.value) } else { value.contains("var(") };
         let wide = matches!(value.as_str(), "inherit" | "initial" | "unset" | "revert" | "revert-layer");
+        if !variable && !wide && !finite_inline_value(name, &value, &decl.value) { continue; }
         if name == "animation-timing-function" {
             if let Some(meter) = meter.as_deref_mut() { meter.work(easing_source_cost(value.len()).0)?; }
         }
@@ -3478,6 +3479,27 @@ fn inline_declaration_priorities(source: &str, supported: &[&str], query: Option
     Ok(names.into_iter().map(|(name, (_, important))| (name, important)).collect())
 }
 
+fn finite_inline_value(name: &str, lower: &str, raw: &str) -> bool {
+    match name{
+                "display"=>display_value(lower).is_some(),
+                "box-sizing"=>matches!(lower,"content-box"|"border-box"),
+                "flex-direction"=>matches!(lower,"row"|"row-reverse"|"column"|"column-reverse"),
+                "flex-wrap"=>flex_wrap(lower).is_some(),
+                "flex-grow"|"flex-shrink"=>flex_factor(lower).is_some(),
+                "flex-basis"=>sizing_value(lower,Length::Auto).is_some(),
+                name if grid_alignment_property(name) => specified_grid_alignment(name, raw).is_some(),
+                "place-items" => place_items::valid(lower),
+                "place-self" => place_self::valid(lower),
+                name if custom_properties::flex_alignment_property(name)=>flex_alignment_value(name,lower),
+                name if font_values::property(name)=>font_values::valid(name,raw),
+                name if text_values::property(name)=>text_values::valid(name,raw),
+                "font-size"=>font_size_value(lower,16.0,16.0).is_some(),
+                "line-height"=>line_height::literal(lower,LineHeight::Normal).is_some(),
+                name if image_placement::property(name)=>image_placement::valid(name,lower),
+                _=>true,
+            }
+}
+
 /// Parsed CSSOM block values use the same declaration/value grammar as layout.
 pub(crate) fn inline_text_declarations(source:&str,supported:&[&str],meter:&mut CssBudget<'_>) -> Result<Vec<(String,String,bool)>,String> {
     let declarations=parse_declarations_inner(source,MAX_DECLARATIONS+1,true,Some(meter))?;
@@ -3493,24 +3515,7 @@ pub(crate) fn inline_text_declarations(source:&str,supported:&[&str],meter:&mut 
         let wide=matches!(lower.as_str(),"inherit"|"initial"|"unset"|"revert"|"revert-layer");
         let variable=if custom_properties::flex_alignment_property(&decl.name) || font_values::property(&decl.name) || text_values::property(&decl.name) {custom_properties::has_var(&decl.value)} else {lower.contains("var(")};
         if !wide&&!variable {
-            let valid=match decl.name.as_str(){
-                "display"=>display_value(&lower).is_some(),
-                "box-sizing"=>matches!(lower.as_str(),"content-box"|"border-box"),
-                "flex-direction"=>matches!(lower.as_str(),"row"|"row-reverse"|"column"|"column-reverse"),
-                "flex-wrap"=>flex_wrap(&lower).is_some(),
-                "flex-grow"|"flex-shrink"=>flex_factor(&lower).is_some(),
-                "flex-basis"=>sizing_value(&lower,Length::Auto).is_some(),
-                name if grid_alignment_property(name) => specified_grid_alignment(name, &decl.value).is_some(),
-                "place-items" => place_items::valid(&lower),
-                "place-self" => place_self::valid(&lower),
-                name if custom_properties::flex_alignment_property(name)=>flex_alignment_value(name,&lower),
-                name if font_values::property(name)=>font_values::valid(name,&decl.value),
-                name if text_values::property(name)=>text_values::valid(name,&decl.value),
-                "font-size"=>font_size_value(&lower,16.0,16.0).is_some(),
-                "line-height"=>line_height::literal(&lower,LineHeight::Normal).is_some(),
-                name if image_placement::property(name)=>image_placement::valid(name,&lower),
-                _=>true,
-            };
+            let valid=finite_inline_value(&decl.name,&lower,&decl.value);
             if !valid{continue;}
         }
         result.push((decl.name,decl.value,decl.important));
@@ -5857,3 +5862,7 @@ mod tab_size_tests;
 #[cfg(test)]
 #[path = "css_gap_admission_tests.rs"]
 mod gap_admission_tests;
+
+#[cfg(test)]
+#[path = "css_inline_raw_admission_tests.rs"]
+mod inline_raw_admission_tests;

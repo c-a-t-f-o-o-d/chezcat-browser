@@ -134,6 +134,19 @@ fn declaration(item: &str) -> Option<(&str, &str)> {
     Some((&item[..end], value))
 }
 
+/// The existing represented value grammar is shared by mutation and raw readback.
+pub(super) fn finite_value_property(name: &str) -> bool {
+    matches!(name, "width" | "height" | "min-width" | "min-height" | "max-width" | "max-height" | "margin-top" | "margin-right" | "margin-bottom" | "margin-left" | "padding-top" | "padding-right" | "padding-bottom" | "padding-left" | "top" | "right" | "bottom" | "left" | "inset" | "font-family" | "font-style" | "font-weight" | "font-size" | "line-height" | "flex-direction" | "flex-wrap" | "flex-grow" | "flex-shrink" | "flex-basis" | "display" | "box-sizing" | "align-items" | "align-self" | "justify-content" | "background-position" | "background-repeat" | "background-size" | "gap" | "row-gap" | "column-gap" | "margin" | "padding" | "flex" | "text-align")
+}
+
+pub(super) fn finite_value_valid(name: &str, value: &str, state: &mut State) -> Result<bool, String> {
+    let bytes = name.len().saturating_add(value.len()).saturating_add(2);
+    let mut meter = crate::css::CssBudget::new(&mut state.host_work, &mut state.copy_work);
+    meter.source(bytes)?;
+    let source = format!("{name}:{value};");
+    Ok(!crate::css::inline_text_declarations(&source, PROPERTIES, &mut meter)?.is_empty())
+}
+
 pub(super) fn winner<'a>(style: &'a str, name: &str, state: &mut State) -> Result<Option<(usize, &'a str)>, String> {
     let mut winner = None;
     let mut important = false;
@@ -154,6 +167,9 @@ pub(super) fn winner<'a>(style: &'a str, name: &str, state: &mut State) -> Resul
         };
         let (specified, priority) = if name == "animation-timing-function" || crate::css::whitespace_component_property(name) || crate::css::grid_alignment_property(name) { crate::css::easing_priority(value) } else { crate::css::declaration_priority(value) };
         if important && !priority {
+            continue;
+        }
+        if finite_value_property(name) && !finite_value_valid(name, specified, state)? {
             continue;
         }
         if matches!(name, "color" | "background-color")
@@ -742,3 +758,7 @@ mod css_shorthand_mutation_tests;
 #[cfg(test)]
 #[path = "script_css_text_alignment_mutation_tests.rs"]
 mod css_text_alignment_mutation_tests;
+
+#[cfg(test)]
+#[path = "script_css_raw_admission_tests.rs"]
+mod css_raw_admission_tests;
