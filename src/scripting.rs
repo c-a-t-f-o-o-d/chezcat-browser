@@ -10812,7 +10812,9 @@ fn validate_style(style: &str, string_limit: usize) -> Result<(), String> {
                 .ok_or("Style declaration needs a supported property name and colon.")?
         } else { (name, value) };
         let raw_name = name;
-        let name = if ["white-space", "white-space-collapse", "text-wrap-mode", "tab-size"].iter().any(|name|crate::css::easing_trim(raw_name).eq_ignore_ascii_case(name)){crate::css::easing_trim(raw_name).to_ascii_lowercase()} else if crate::css::easing_trim(raw_name).eq_ignore_ascii_case("animation-timing-function") {
+        let name = if crate::css::computed_custom_property_name(raw_name.trim()) {
+            raw_name.trim().to_owned()
+        } else if ["white-space", "white-space-collapse", "text-wrap-mode", "tab-size"].iter().any(|name|crate::css::easing_trim(raw_name).eq_ignore_ascii_case(name)){crate::css::easing_trim(raw_name).to_ascii_lowercase()} else if crate::css::easing_trim(raw_name).eq_ignore_ascii_case("animation-timing-function") {
             "animation-timing-function".to_owned()
         } else if ["justify-items", "justify-self"].iter().any(|name|crate::css::easing_trim(raw_name).eq_ignore_ascii_case(name)) {
             crate::css::easing_trim(raw_name).to_ascii_lowercase()
@@ -14619,6 +14621,10 @@ mod grid_track_tests;
 
 #[path = "script_form_data.rs"]
 mod script_form_data;
+
+#[cfg(test)]
+#[path = "script_css_raw_custom_tests.rs"]
+mod css_raw_custom_tests;
 
 #[cfg(test)]
 #[path = "script_css_raw_name_case_tests.rs"]

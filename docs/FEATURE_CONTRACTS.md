@@ -372,3 +372,5 @@ Raw style validation separates a genuine trailing declaration priority before ap
 Raw style mutations recognize supported declaration-name comment trivia through the existing native scanner, preserving exact attribute text. Ordinary value, priority, namespace, resource and atomic mutation restrictions remain; this adds no property-value grammar or complete CSSOM claim.
 
 Raw style mutation recognizes ASCII case in supported CSS property names through the canonical property registry, while retaining existing host-member aliases and exact attribute text. Name bounds and native value, priority, namespace, resource and atomic mutation restrictions remain. This adds no property-value grammar or complete CSSOM claim.
+
+Raw style attributes admit the existing finite native custom-property names and values, retaining case-sensitive identity, exact attribute text and declaration priority. Existing name/value bounds, value safety, namespace, resource and atomic mutation restrictions remain; this introduces no additional custom-value syntax or URL authority.
