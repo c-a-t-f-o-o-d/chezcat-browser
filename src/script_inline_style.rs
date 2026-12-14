@@ -690,3 +690,7 @@ mod css_attribute_conversion_tests;
 #[cfg(test)]
 #[path = "script_css_empty_component_tests.rs"]
 mod css_empty_component_tests;
+
+#[cfg(test)]
+#[path = "script_css_embedded_priority_tests.rs"]
+mod css_embedded_priority_tests;
