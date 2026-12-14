@@ -4089,7 +4089,14 @@ impl Bridge<'_> {
         }
         if !name.starts_with("--") && !value.is_empty() {
             self.state.work(value.len())?;
-            if crate::css::easing_trim(value).is_empty() { return Ok(()); }
+            let clean;
+            let components = if value.contains("/*") {
+                self.state.work(value.len().saturating_mul(2))?;
+                self.state.copies(value.len())?;
+                clean = crate::css::without_comments(value);
+                clean.as_str()
+            } else { value };
+            if crate::css::easing_trim(components).is_empty() { return Ok(()); }
         }
         let normalized_order;
         let value = if name == "order" && !value.is_empty() {
