@@ -718,3 +718,7 @@ mod css_font_mutation_tests;
 #[cfg(test)]
 #[path = "script_css_flex_mutation_tests.rs"]
 mod css_flex_mutation_tests;
+
+#[cfg(test)]
+#[path = "script_css_box_generation_mutation_tests.rs"]
+mod css_box_generation_mutation_tests;
