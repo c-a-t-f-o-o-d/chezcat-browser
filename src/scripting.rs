@@ -10398,7 +10398,6 @@ impl Host for Bridge<'_> {
             }
             if method == "setProperty" && (2..=3).contains(&args.len()) {
                 let name = self.text(&args[0])?;
-                let name = css_declaration_name(&name)?;
                 let value = if matches!(args[1], Value::Null) {String::new()} else {self.text(&args[1])?};
                 let priority = args
                     .get(2)
@@ -10406,11 +10405,12 @@ impl Host for Bridge<'_> {
                     .map(|v| self.text(v))
                     .transpose()?
                     .unwrap_or_default();
+                let Some(name) = css_declaration_name(&name) else { return Ok(Value::Undefined); };
                 self.set_style(node, &name, &value, &priority)?;
                 return Ok(Value::Undefined);
             }
             if matches!(method, "getPropertyValue" | "removeProperty") && args.len() == 1 {
-                let name = css_declaration_name(&self.text(&args[0])?)?;
+                let Some(name) = css_declaration_name(&self.text(&args[0])?) else { return self.string(""); };
                 let value = self.get_style(node, &name)?;
                 if method == "removeProperty" {
                     self.set_style(node, &name, "", "")?;
@@ -10681,13 +10681,11 @@ fn prefix(text: &str, maximum: usize) -> &str {
     }
     &text[..end]
 }
-fn css_declaration_name(name: &str) -> Result<String, String> {
-    if crate::css::computed_custom_property_name(name) { return Ok(name.to_owned()); }
-    if name.len() <= 64 {
-        let lower = name.to_ascii_lowercase();
-        if script_inline_style::PROPERTIES.binary_search(&lower.as_str()).is_ok() { return Ok(lower); }
-    }
-    css_name(name)
+fn css_declaration_name(name: &str) -> Option<String> {
+    if crate::css::computed_custom_property_name(name) { return Some(name.to_owned()); }
+    if name.len() > 64 { return None; }
+    let lower = name.to_ascii_lowercase();
+    script_inline_style::PROPERTIES.binary_search(&lower.as_str()).ok().map(|_| lower)
 }
 fn metered_opacity<'a>(value: &'a str, state: &mut State) -> Result<Option<crate::css::SpecifiedOpacity<'a>>, String> {
     let (work, copies) = crate::css::transform_source_cost(value.len());

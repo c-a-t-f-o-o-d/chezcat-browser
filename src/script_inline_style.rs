@@ -92,6 +92,10 @@ mod style_priority_tests;
 #[path = "script_overflow_priority_tests.rs"]
 mod overflow_priority_tests;
 
+#[cfg(test)]
+#[path = "script_css_method_names_tests.rs"]
+mod css_method_names_tests;
+
 pub(super) fn method(name: &str) -> Option<&'static str> {
     match name {
         "item" => Some("item"),
