@@ -3,7 +3,15 @@ use super::*;
 
 impl App {
     pub(super) fn browser_palette(&self) -> ui::Palette {
-        ui::Palette::new(self.profile.data().settings.dark_mode)
+        self.browser_theme().palette
+    }
+
+    pub(super) fn browser_theme(&self) -> &'static crate::themes::Theme {
+        crate::themes::get(self.theme_preview_id().unwrap_or(self.profile.data().settings.theme_id))
+    }
+
+    pub(super) fn theme_decorations(&self) -> bool {
+        self.theme_preview_decorations().unwrap_or(self.profile.data().settings.theme_decorations)
     }
 
     pub fn title_bar_colors(&self) -> (u32, u32) {
@@ -21,7 +29,7 @@ impl App {
 
     pub(super) fn rebuild_link_colors(&mut self) {
         self.link_paint.clear();
-        if self.view != View::Page {
+        if self.view != View::Page || self.home_search_authorized() {
             return;
         }
         let settings = &self.profile.data().settings;
@@ -110,7 +118,8 @@ mod tests {
     #[test]
     fn visited_and_unvisited_link_overrides_are_independent() {
         let mut app = App::new();
-        app.document = html::parse("<style>a{color:#225588}</style><body><a href='https://example.com/one'>One</a> <a href='https://example.com/two'>Two</a></body>");
+        app.raw = "<style>a{color:#225588}</style><body><a href='https://example.com/one'>One</a> <a href='https://example.com/two'>Two</a></body>".into();
+        app.document = html::parse(&app.raw);
         app.forms = Forms::new(&app.document);
         app.visited.insert("https://example.com/one".into());
         for (unvisited, visited) in [
@@ -136,7 +145,8 @@ mod tests {
     #[test]
     fn link_preferences_change_paint_only_and_dark_surfaces_keep_image_pixels() {
         let mut app = App::new();
-        app.document=html::parse("<style>a{color:#225588}</style><body><a href='https://example.com/one'>One</a> <a href='https://example.com/two'>Two</a></body>");
+        app.raw = "<style>a{color:#225588}</style><body><a href='https://example.com/one'>One</a> <a href='https://example.com/two'>Two</a></body>".into();
+        app.document = html::parse(&app.raw);
         app.forms = Forms::new(&app.document);
         let mut data = app.profile.data().clone();
         data.settings.link_color = Some(0x00ddaa);

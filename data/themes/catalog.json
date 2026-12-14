@@ -1,0 +1,2608 @@
+{
+  "schema_version": 1,
+  "default_theme_id": 79,
+  "description": "One hundred first-party browser appearance presets with stable persistent IDs.",
+  "artwork": "Static procedural illustrations with edge decorations kept clear of content and navigation.",
+  "themes": [
+    {
+      "id": 1,
+      "name": "Midnight Atelier",
+      "family": "Dark signatures",
+      "mode": "dark",
+      "palette": {
+        "page": "#111720",
+        "chrome": "#1B2430",
+        "field": "#202C37",
+        "text": "#F3EEE1",
+        "muted": "#A4B2BF",
+        "accent": "#73D1C2",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "rounded-inset",
+      "background_kind": "soft-gradient",
+      "background_description": "Deep midnight navy with a restrained pool of cool light behind the ChezCat logo.",
+      "decoration_description": "A fine mint active-tab rule and understated cream typography.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 2,
+      "name": "Obsidian Mint",
+      "family": "Dark signatures",
+      "mode": "dark",
+      "palette": {
+        "page": "#0C1113",
+        "chrome": "#182024",
+        "field": "#1B272C",
+        "text": "#EEF6F3",
+        "muted": "#A8B8B8",
+        "accent": "#65D6B5",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "rounded-smoked",
+      "background_kind": "solid",
+      "background_description": "Near-black obsidian page with clean separation between page and controls.",
+      "decoration_description": "A small mint search action and finely drawn mint selection accents.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 3,
+      "name": "Deep Ocean",
+      "family": "Dark signatures",
+      "mode": "dark",
+      "palette": {
+        "page": "#0D1D2B",
+        "chrome": "#152B3B",
+        "field": "#203B4B",
+        "text": "#E9F2F6",
+        "muted": "#9EB5C5",
+        "accent": "#62BFE3",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "rounded-inset",
+      "background_kind": "soft-gradient",
+      "background_description": "Deep ocean blue with a calm low-contrast blue gradient.",
+      "decoration_description": "A subtle cyan edge on the active tab and an unadorned centered welcome group.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 4,
+      "name": "Violet Ink",
+      "family": "Dark signatures",
+      "mode": "dark",
+      "palette": {
+        "page": "#171421",
+        "chrome": "#262032",
+        "field": "#30283E",
+        "text": "#F3EAF7",
+        "muted": "#B8A9C5",
+        "accent": "#BEA1ED",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "rounded-inset",
+      "background_kind": "abstract-arc",
+      "background_description": "Inky violet page with a broad, soft luminous arc behind the welcome area.",
+      "decoration_description": "A restrained violet rim around active controls; keep the logo shape and colors intact.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 5,
+      "name": "Nordic Graphite",
+      "family": "Dark signatures",
+      "mode": "dark",
+      "palette": {
+        "page": "#202327",
+        "chrome": "#363D44",
+        "field": "#272E34",
+        "text": "#EDF1F4",
+        "muted": "#ABB5BC",
+        "accent": "#8DBCD5",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "rounded-inset",
+      "background_kind": "solid",
+      "background_description": "Neutral graphite with softly layered charcoal surfaces and almost no texture.",
+      "decoration_description": "Cool silver-blue selections, quiet typography, and precise spacing.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 6,
+      "name": "Carbon Copper",
+      "family": "Dark signatures",
+      "mode": "dark",
+      "palette": {
+        "page": "#1D1D1F",
+        "chrome": "#303033",
+        "field": "#383234",
+        "text": "#F1E9E2",
+        "muted": "#BFAFA4",
+        "accent": "#D7A27C",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "rounded-inset",
+      "background_kind": "subtle-material",
+      "background_description": "Deep carbon page with an extremely fine matte-grain suggestion.",
+      "decoration_description": "Small warm copper control accents and thin understated borders.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 7,
+      "name": "Porcelain",
+      "family": "Light foundations",
+      "mode": "light",
+      "palette": {
+        "page": "#F6F5F1",
+        "chrome": "#E8E8E4",
+        "field": "#FFFFFF",
+        "text": "#23313B",
+        "muted": "#596773",
+        "accent": "#247C78",
+        "chrome_text": "#151A20",
+        "field_text": "#151A20",
+        "accent_text": "#FAFBFC"
+      },
+      "tab_style": "rounded-inset",
+      "background_kind": "solid",
+      "background_description": "Clean warm-white porcelain canvas with a calm centered welcome group.",
+      "decoration_description": "Soft grey control borders and a restrained deep teal search action.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 8,
+      "name": "Warm Linen",
+      "family": "Light foundations",
+      "mode": "light",
+      "palette": {
+        "page": "#F4EDE0",
+        "chrome": "#E7DDCE",
+        "field": "#FFF9EE",
+        "text": "#332F2B",
+        "muted": "#6F645B",
+        "accent": "#547F72",
+        "chrome_text": "#151A20",
+        "field_text": "#151A20",
+        "accent_text": "#000000"
+      },
+      "tab_style": "rounded-inset",
+      "background_kind": "subtle-material",
+      "background_description": "Warm ivory canvas with barely visible linen texture outside the reading area.",
+      "decoration_description": "Muted sage accents and generously spaced cream controls.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 9,
+      "name": "Glacier",
+      "family": "Light foundations",
+      "mode": "light",
+      "palette": {
+        "page": "#EDF4F7",
+        "chrome": "#DCE8EF",
+        "field": "#FFFFFF",
+        "text": "#223647",
+        "muted": "#526C7F",
+        "accent": "#236D94",
+        "chrome_text": "#151A20",
+        "field_text": "#151A20",
+        "accent_text": "#FAFBFC"
+      },
+      "tab_style": "rounded-inset",
+      "background_kind": "soft-gradient",
+      "background_description": "Pale glacial blue-white canvas with a very gentle cool gradient.",
+      "decoration_description": "Crisp slate labels and a deep blue active-control accent.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 10,
+      "name": "Celadon",
+      "family": "Light foundations",
+      "mode": "light",
+      "palette": {
+        "page": "#EEF2E9",
+        "chrome": "#DDE6D8",
+        "field": "#F9FBF6",
+        "text": "#293D35",
+        "muted": "#586D60",
+        "accent": "#397762",
+        "chrome_text": "#151A20",
+        "field_text": "#151A20",
+        "accent_text": "#FAFBFC"
+      },
+      "tab_style": "rounded-inset",
+      "background_kind": "solid",
+      "background_description": "Soft celadon background with layered pale green chrome.",
+      "decoration_description": "Dark botanical-green selection accents and subtle rounded panels.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 11,
+      "name": "Sandstone",
+      "family": "Light foundations",
+      "mode": "light",
+      "palette": {
+        "page": "#F1E7D8",
+        "chrome": "#E1D1BC",
+        "field": "#FBF5E9",
+        "text": "#3C352E",
+        "muted": "#726658",
+        "accent": "#9D633D",
+        "chrome_text": "#151A20",
+        "field_text": "#151A20",
+        "accent_text": "#FAFBFC"
+      },
+      "tab_style": "rounded-inset",
+      "background_kind": "subtle-material",
+      "background_description": "Warm sandy canvas with very fine stone texture away from text.",
+      "decoration_description": "Terracotta-brown action accents and cream field surfaces.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 12,
+      "name": "Lavender Fog",
+      "family": "Light foundations",
+      "mode": "light",
+      "palette": {
+        "page": "#F1EDF6",
+        "chrome": "#E3DCEB",
+        "field": "#FCFAFE",
+        "text": "#383044",
+        "muted": "#6D627D",
+        "accent": "#76569F",
+        "chrome_text": "#151A20",
+        "field_text": "#151A20",
+        "accent_text": "#FAFBFC"
+      },
+      "tab_style": "rounded-inset",
+      "background_kind": "soft-gradient",
+      "background_description": "Pale lavender page with a misty, diffuse tonal shift.",
+      "decoration_description": "Muted violet controls and lightly raised rounded fields.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 13,
+      "name": "Aurora Glass",
+      "family": "Glass and luminous surfaces",
+      "mode": "dark",
+      "palette": {
+        "page": "#111A26",
+        "chrome": "#26323F",
+        "field": "#223444",
+        "text": "#EEF5FA",
+        "muted": "#ADBBCB",
+        "accent": "#85CBCB",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "rounded-floating",
+      "background_kind": "abstract-light",
+      "background_description": "Dark blue page with restrained teal and lavender aurora-like light at its edges.",
+      "decoration_description": "Translucency suggested in static chrome shading, with fully opaque readable fields.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 14,
+      "name": "Midnight Sapphire",
+      "family": "Glass and luminous surfaces",
+      "mode": "dark",
+      "palette": {
+        "page": "#0D172D",
+        "chrome": "#192B48",
+        "field": "#1E3655",
+        "text": "#EEF3FC",
+        "muted": "#A9BAD1",
+        "accent": "#92BCEB",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "rounded-floating",
+      "background_kind": "abstract-light",
+      "background_description": "Deep sapphire canvas with a narrow cool highlight behind the logo.",
+      "decoration_description": "Jewel-blue reflective edges on rounded tabs, kept subtle and static.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 15,
+      "name": "Iridescent Pearl",
+      "family": "Glass and luminous surfaces",
+      "mode": "light",
+      "palette": {
+        "page": "#F3F1F5",
+        "chrome": "#E4E2EC",
+        "field": "#FDFBFF",
+        "text": "#363547",
+        "muted": "#6E6B81",
+        "accent": "#7277AF",
+        "chrome_text": "#151A20",
+        "field_text": "#151A20",
+        "accent_text": "#000000"
+      },
+      "tab_style": "rounded-floating",
+      "background_kind": "subtle-material",
+      "background_description": "Pale pearl surface with restrained lilac and blue iridescence at outer edges.",
+      "decoration_description": "Soft pearlescent highlights on chrome and solid high-contrast field surfaces.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 16,
+      "name": "Smoked Chrome",
+      "family": "Glass and luminous surfaces",
+      "mode": "dark",
+      "palette": {
+        "page": "#1D2329",
+        "chrome": "#39424A",
+        "field": "#2B343D",
+        "text": "#EDF2F5",
+        "muted": "#ADBCC6",
+        "accent": "#A5C9DB",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "rounded-smoked",
+      "background_kind": "soft-gradient",
+      "background_description": "Smoky graphite page with restrained tonal depth and a calm center.",
+      "decoration_description": "Distinctive softly rounded smoked tabs, cool metallic highlights, and clean separation from toolbar.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 17,
+      "name": "Jade Glass",
+      "family": "Glass and luminous surfaces",
+      "mode": "dark",
+      "palette": {
+        "page": "#112824",
+        "chrome": "#23423B",
+        "field": "#2B4942",
+        "text": "#EAF7F1",
+        "muted": "#A5BFB2",
+        "accent": "#8BC9AD",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "rounded-floating",
+      "background_kind": "abstract-light",
+      "background_description": "Deep jade canvas with a diffuse, low-intensity green glow.",
+      "decoration_description": "Rounded jade-tinted chrome and muted mint highlights around selected controls.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 18,
+      "name": "Liquid Slate",
+      "family": "Glass and luminous surfaces",
+      "mode": "dark",
+      "palette": {
+        "page": "#1A2430",
+        "chrome": "#34434F",
+        "field": "#2A3A49",
+        "text": "#EDF3F6",
+        "muted": "#B0BECA",
+        "accent": "#94B8D3",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "rounded-floating",
+      "background_kind": "abstract-arc",
+      "background_description": "Slate-blue page with one smooth low-contrast flowing light band.",
+      "decoration_description": "Soft fluid shading on rounded chrome, with crisp unblurred labels and icons.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 19,
+      "name": "Black Marble",
+      "family": "Material studies",
+      "mode": "dark",
+      "palette": {
+        "page": "#17191C",
+        "chrome": "#292C30",
+        "field": "#242A30",
+        "text": "#F3F0E9",
+        "muted": "#BBB9B1",
+        "accent": "#D4C09A",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "rounded-inset",
+      "background_kind": "material",
+      "background_description": "Near-black marble with sparse fine veins positioned outside the central content area.",
+      "decoration_description": "Warm pale-metal detail on controls; no veins through the address field or text.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 20,
+      "name": "Espresso Brass",
+      "family": "Material studies",
+      "mode": "dark",
+      "palette": {
+        "page": "#241D19",
+        "chrome": "#3B3028",
+        "field": "#40342C",
+        "text": "#F6EBD8",
+        "muted": "#C5B39E",
+        "accent": "#D8B875",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "rounded-inset",
+      "background_kind": "subtle-material",
+      "background_description": "Espresso-brown canvas with rich matte depth.",
+      "decoration_description": "Thin brass edges and warm cream labels on dark controls.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 21,
+      "name": "Walnut Study",
+      "family": "Material studies",
+      "mode": "light",
+      "palette": {
+        "page": "#F1E6D4",
+        "chrome": "#423026",
+        "field": "#FFF7EA",
+        "text": "#30271F",
+        "muted": "#726452",
+        "accent": "#657441",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#151A20",
+        "accent_text": "#FAFBFC"
+      },
+      "tab_style": "rounded-inset",
+      "background_kind": "material",
+      "background_description": "Warm ivory page beneath dark walnut-grain chrome, with clean neutral reading surfaces.",
+      "decoration_description": "Warm tan highlights and understated study-like material contrast.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 22,
+      "name": "Slate and Copper",
+      "family": "Material studies",
+      "mode": "dark",
+      "palette": {
+        "page": "#232B31",
+        "chrome": "#35414A",
+        "field": "#38434B",
+        "text": "#EDF1F2",
+        "muted": "#ACBAC4",
+        "accent": "#D5A17B",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "rounded-inset",
+      "background_kind": "subtle-material",
+      "background_description": "Cool dark slate page with barely perceptible mineral texture.",
+      "decoration_description": "Small copper active-state details and cool charcoal fields.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 23,
+      "name": "Terracotta Studio",
+      "family": "Material studies",
+      "mode": "light",
+      "palette": {
+        "page": "#F0E1D6",
+        "chrome": "#DCC1B1",
+        "field": "#FCF2E9",
+        "text": "#422F28",
+        "muted": "#7A5E51",
+        "accent": "#A34E37",
+        "chrome_text": "#151A20",
+        "field_text": "#151A20",
+        "accent_text": "#FAFBFC"
+      },
+      "tab_style": "rounded-inset",
+      "background_kind": "subtle-material",
+      "background_description": "Warm pale terracotta plaster canvas with fine quiet texture.",
+      "decoration_description": "Burnt-clay buttons, cream fields, and rounded architectural proportions.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 24,
+      "name": "Moonstone",
+      "family": "Material studies",
+      "mode": "light",
+      "palette": {
+        "page": "#EDEEF2",
+        "chrome": "#DADDE5",
+        "field": "#F9FAFC",
+        "text": "#2D3547",
+        "muted": "#616C82",
+        "accent": "#647EA8",
+        "chrome_text": "#151A20",
+        "field_text": "#151A20",
+        "accent_text": "#000000"
+      },
+      "tab_style": "rounded-inset",
+      "background_kind": "subtle-material",
+      "background_description": "Pale cool moonstone surface with soft blue-grey tonal variation.",
+      "decoration_description": "Muted slate-blue accents and smooth softly raised controls.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 25,
+      "name": "Alpine Dusk",
+      "family": "Atmospheric landscapes",
+      "mode": "dark",
+      "palette": {
+        "page": "#17232E",
+        "chrome": "#263B48",
+        "field": "#2D4351",
+        "text": "#ECF3F6",
+        "muted": "#ADBFCB",
+        "accent": "#B1C5D5",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "rounded-inset",
+      "background_kind": "scenic",
+      "background_description": "Distant alpine ridgeline at dusk confined to the lower page, leaving text on calm sky.",
+      "decoration_description": "Subtle cool-blue chrome coordinated with the landscape.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 26,
+      "name": "Ocean Afterlight",
+      "family": "Atmospheric landscapes",
+      "mode": "dark",
+      "palette": {
+        "page": "#19242E",
+        "chrome": "#2D3C47",
+        "field": "#33444F",
+        "text": "#F2ECE8",
+        "muted": "#BFB9B8",
+        "accent": "#E1B393",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "rounded-inset",
+      "background_kind": "scenic",
+      "background_description": "A quiet ocean horizon with muted peach afterlight low on the page.",
+      "decoration_description": "Warm pale-peach accents balanced by slate-blue controls.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 27,
+      "name": "Forest Canopy",
+      "family": "Atmospheric landscapes",
+      "mode": "dark",
+      "palette": {
+        "page": "#15251F",
+        "chrome": "#263B30",
+        "field": "#2C4436",
+        "text": "#EEF3E8",
+        "muted": "#B1C0AB",
+        "accent": "#A4BE83",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "rounded-inset",
+      "background_kind": "scenic",
+      "background_description": "Soft forest canopy framing the lower and side margins with a quiet dark center.",
+      "decoration_description": "Muted sage controls and sparse botanical edge detail.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 28,
+      "name": "Desert Night",
+      "family": "Atmospheric landscapes",
+      "mode": "dark",
+      "palette": {
+        "page": "#251F2D",
+        "chrome": "#392F40",
+        "field": "#403447",
+        "text": "#F4ECE6",
+        "muted": "#C2AFC0",
+        "accent": "#D6A888",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "rounded-inset",
+      "background_kind": "scenic",
+      "background_description": "Distant desert dunes beneath a calm violet night sky, dunes kept below the search area.",
+      "decoration_description": "Warm sand accents and low-contrast sparse stars away from labels.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 29,
+      "name": "Lunar Horizon",
+      "family": "Atmospheric landscapes",
+      "mode": "dark",
+      "palette": {
+        "page": "#101820",
+        "chrome": "#202C36",
+        "field": "#15212B",
+        "text": "#E4EDF3",
+        "muted": "#A4B8C8",
+        "accent": "#B5D8E8",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "rounded-inset",
+      "background_kind": "scenic",
+      "background_description": "A quiet lunar landscape and low moonlit horizon beneath a deep blue-charcoal sky.",
+      "decoration_description": "Pale ice-blue details and subdued moonlit surface tones.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 30,
+      "name": "Sakura Morning",
+      "family": "Atmospheric landscapes",
+      "mode": "light",
+      "palette": {
+        "page": "#F8EFF0",
+        "chrome": "#EBDCDD",
+        "field": "#FFF8F7",
+        "text": "#44333B",
+        "muted": "#7B626D",
+        "accent": "#A45F78",
+        "chrome_text": "#151A20",
+        "field_text": "#151A20",
+        "accent_text": "#FAFBFC"
+      },
+      "tab_style": "rounded-inset",
+      "background_kind": "scenic",
+      "background_description": "Pale morning sky with a few delicate cherry-blossom branches at the outer margins.",
+      "decoration_description": "Dusty rose accents and warm-white fields; blossoms stay clear of copy and controls.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "blossom"
+      }
+    },
+    {
+      "id": 31,
+      "name": "Cobalt Editorial",
+      "family": "Bold graphic directions",
+      "mode": "light",
+      "palette": {
+        "page": "#F7F3E9",
+        "chrome": "#2145BE",
+        "field": "#FFFFFF",
+        "text": "#172C4E",
+        "muted": "#58647A",
+        "accent": "#2145BE",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#151A20",
+        "accent_text": "#FAFBFC"
+      },
+      "tab_style": "squared-editorial",
+      "background_kind": "geometric",
+      "background_description": "Warm ivory page with a confident cobalt editorial panel and large left-aligned welcome copy.",
+      "decoration_description": "Cobalt title strip, ivory active tab, and crisp geometric spacing.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 32,
+      "name": "Signal Noir",
+      "family": "Bold graphic directions",
+      "mode": "dark",
+      "palette": {
+        "page": "#151719",
+        "chrome": "#282C30",
+        "field": "#252A2E",
+        "text": "#F1F2EC",
+        "muted": "#B2B7B6",
+        "accent": "#E7EC6B",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "squared-editorial",
+      "background_kind": "geometric",
+      "background_description": "Almost-black canvas with restrained linear framing around the central welcome area.",
+      "decoration_description": "Acid-yellow selected-state accents and squared tabs; avoid broad neon glow.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 33,
+      "name": "Amber Terminal",
+      "family": "Bold graphic directions",
+      "mode": "dark",
+      "palette": {
+        "page": "#17140E",
+        "chrome": "#2D281C",
+        "field": "#2D281C",
+        "text": "#F4D79E",
+        "muted": "#BEAA86",
+        "accent": "#E2B460",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "square-keyline",
+      "background_kind": "solid",
+      "background_description": "Ink-black canvas with a polished instrument-panel feel and an uncluttered center.",
+      "decoration_description": "Thin amber keylines, compact square tabs, and restrained monospaced labels.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 34,
+      "name": "Aubergine Gallery",
+      "family": "Bold graphic directions",
+      "mode": "dark",
+      "palette": {
+        "page": "#281B2C",
+        "chrome": "#422C47",
+        "field": "#4B354D",
+        "text": "#F8E7EE",
+        "muted": "#C9AABF",
+        "accent": "#D69FC2",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "rounded-inset",
+      "background_kind": "soft-gradient",
+      "background_description": "Matte aubergine page with asymmetric gallery spacing around the welcome group and logo.",
+      "decoration_description": "Muted rose fields and pale peach typography with broad softly rounded tabs.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 35,
+      "name": "Vermilion Studio",
+      "family": "Bold graphic directions",
+      "mode": "light",
+      "palette": {
+        "page": "#F4EDE2",
+        "chrome": "#C44030",
+        "field": "#FFFAF2",
+        "text": "#292725",
+        "muted": "#6F6258",
+        "accent": "#C44030",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#151A20",
+        "accent_text": "#FAFBFC"
+      },
+      "tab_style": "squared-editorial",
+      "background_kind": "geometric",
+      "background_description": "Warm-white architectural composition with one narrow vermilion vertical accent.",
+      "decoration_description": "Vermilion tab strip, clearly separated toolbar, and crisp rectangular geometry.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 36,
+      "name": "Primary Play",
+      "family": "Bold graphic directions",
+      "mode": "light",
+      "palette": {
+        "page": "#F8F1DB",
+        "chrome": "#172C4B",
+        "field": "#FFF9E9",
+        "text": "#22314C",
+        "muted": "#656C77",
+        "accent": "#C84630",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#151A20",
+        "accent_text": "#FAFBFC"
+      },
+      "tab_style": "rounded-outlined",
+      "background_kind": "geometric",
+      "background_description": "Cream canvas with a few large restrained primary-color geometric shapes at page edges.",
+      "decoration_description": "Navy chrome, modest offset borders, yellow selection detail, and vermilion action accent.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 37,
+      "name": "Graphite Eclipse",
+      "family": "Graphite refinements",
+      "mode": "dark",
+      "palette": {
+        "page": "#202327",
+        "chrome": "#363D44",
+        "field": "#272E34",
+        "text": "#EDF1F4",
+        "muted": "#ABB5BC",
+        "accent": "#8DBCD5",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "rounded-smoked",
+      "background_kind": "abstract-arc",
+      "background_description": "Centered thin luminous eclipse ring on a calm neutral graphite page; no terrain.",
+      "decoration_description": "Rounded smoked tabs, with a restrained cool silver-blue highlight.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 38,
+      "name": "Graphite Horizon",
+      "family": "Graphite refinements",
+      "mode": "dark",
+      "palette": {
+        "page": "#202327",
+        "chrome": "#363D44",
+        "field": "#272E34",
+        "text": "#EDF1F4",
+        "muted": "#ABB5BC",
+        "accent": "#8DBCD5",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "rounded-smoked",
+      "background_kind": "abstract-arc",
+      "background_description": "Low luminous horizon arc close to the bottom of the graphite page; no terrain.",
+      "decoration_description": "Rounded smoked tabs and a quiet unobstructed welcome group.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 39,
+      "name": "Graphite Crescent",
+      "family": "Graphite refinements",
+      "mode": "dark",
+      "palette": {
+        "page": "#202327",
+        "chrome": "#363D44",
+        "field": "#272E34",
+        "text": "#EDF1F4",
+        "muted": "#ABB5BC",
+        "accent": "#8DBCD5",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "rounded-smoked",
+      "background_kind": "abstract-arc",
+      "background_description": "Large soft crescent offset to the right on neutral graphite; no terrain.",
+      "decoration_description": "Rounded smoked tabs with subtle silver-blue selected-state detail.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 40,
+      "name": "Graphite Atmosphere",
+      "family": "Graphite refinements",
+      "mode": "dark",
+      "palette": {
+        "page": "#202327",
+        "chrome": "#363D44",
+        "field": "#272E34",
+        "text": "#EDF1F4",
+        "muted": "#ABB5BC",
+        "accent": "#8DBCD5",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "rounded-smoked",
+      "background_kind": "abstract-light",
+      "background_description": "Broader centered atmospheric glow on graphite with a soft arc; no terrain.",
+      "decoration_description": "Rounded smoked tabs and controlled diffuse light behind the logo.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 41,
+      "name": "Lunar Eclipse",
+      "family": "Lunar refinements",
+      "mode": "dark",
+      "palette": {
+        "page": "#101820",
+        "chrome": "#202C36",
+        "field": "#15212B",
+        "text": "#E4EDF3",
+        "muted": "#A4B8C8",
+        "accent": "#B5D8E8",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "rounded-smoked",
+      "background_kind": "abstract-arc",
+      "background_description": "Centered thin eclipse ring on a deep lunar blue-charcoal page; no terrain.",
+      "decoration_description": "Rounded smoked tabs with pale ice-blue edge highlights.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 42,
+      "name": "Lunar Horizon II",
+      "family": "Lunar refinements",
+      "mode": "dark",
+      "palette": {
+        "page": "#101820",
+        "chrome": "#202C36",
+        "field": "#15212B",
+        "text": "#E4EDF3",
+        "muted": "#A4B8C8",
+        "accent": "#B5D8E8",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "rounded-smoked",
+      "background_kind": "abstract-arc",
+      "background_description": "Low luminous horizon arc along the bottom of a lunar blue-charcoal page; no terrain.",
+      "decoration_description": "Rounded smoked tabs and fully opaque readable address and search fields.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 43,
+      "name": "Lunar Crescent",
+      "family": "Lunar refinements",
+      "mode": "dark",
+      "palette": {
+        "page": "#101820",
+        "chrome": "#202C36",
+        "field": "#15212B",
+        "text": "#E4EDF3",
+        "muted": "#A4B8C8",
+        "accent": "#B5D8E8",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "rounded-smoked",
+      "background_kind": "abstract-arc",
+      "background_description": "Large luminous crescent offset right on deep lunar blue-charcoal; no terrain.",
+      "decoration_description": "Rounded smoked tabs and restrained pale-blue interaction accents.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 44,
+      "name": "Lunar Atmosphere",
+      "family": "Lunar refinements",
+      "mode": "dark",
+      "palette": {
+        "page": "#101820",
+        "chrome": "#202C36",
+        "field": "#15212B",
+        "text": "#E4EDF3",
+        "muted": "#A4B8C8",
+        "accent": "#B5D8E8",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "rounded-smoked",
+      "background_kind": "abstract-light",
+      "background_description": "Broader centered atmospheric glow on lunar blue-charcoal with a soft arc; no terrain.",
+      "decoration_description": "Rounded smoked tabs with subtle cool illumination.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 45,
+      "name": "Graphite Orbit",
+      "family": "Graphite and cosmic signatures",
+      "mode": "dark",
+      "palette": {
+        "page": "#202327",
+        "chrome": "#363D44",
+        "field": "#272E34",
+        "text": "#EDF1F4",
+        "muted": "#ABB5BC",
+        "accent": "#8DBCD5",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "rounded-smoked",
+      "background_kind": "abstract-arc",
+      "background_description": "A clean silver orbital crescent rises from the lower-left edge of neutral graphite, leaving the welcome area quiet.",
+      "decoration_description": "A fine silver-blue active-tab highlight; no stars or terrain.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 46,
+      "name": "Eclipse Halo",
+      "family": "Graphite and cosmic signatures",
+      "mode": "dark",
+      "palette": {
+        "page": "#191C22",
+        "chrome": "#343A43",
+        "field": "#252C35",
+        "text": "#EEF0F4",
+        "muted": "#AFB8C5",
+        "accent": "#B9A8D9",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "rounded-smoked",
+      "background_kind": "abstract-arc",
+      "background_description": "A wide dim violet eclipse halo sits behind the ChezCat logo on black-charcoal.",
+      "decoration_description": "Soft violet rim light is limited to the halo and selected controls.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 47,
+      "name": "Cinder Moon",
+      "family": "Graphite and cosmic signatures",
+      "mode": "dark",
+      "palette": {
+        "page": "#242326",
+        "chrome": "#3C3A3F",
+        "field": "#302F34",
+        "text": "#F2EEED",
+        "muted": "#BAB4B6",
+        "accent": "#D0BEAE",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "rounded-smoked",
+      "background_kind": "celestial",
+      "background_description": "Warm gunmetal page with a small illustrated cratered crescent moon at the lower right.",
+      "decoration_description": "Warm silver control highlights and a clean untextured center.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 48,
+      "name": "Polar Starlight",
+      "family": "Graphite and cosmic signatures",
+      "mode": "dark",
+      "palette": {
+        "page": "#101B29",
+        "chrome": "#233647",
+        "field": "#1C2C3B",
+        "text": "#EDF6FA",
+        "muted": "#A7BECF",
+        "accent": "#8CD1E8",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "rounded-smoked",
+      "background_kind": "celestial",
+      "background_description": "Blue-black sky with sparse stars arranged around a faint cyan orbital curve at the outer margin.",
+      "decoration_description": "A restrained icy highlight on active controls; stars remain clear of labels.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 49,
+      "name": "Spectral Horizon",
+      "family": "Graphite and cosmic signatures",
+      "mode": "dark",
+      "palette": {
+        "page": "#1C2229",
+        "chrome": "#343F4A",
+        "field": "#29343F",
+        "text": "#ECF3F6",
+        "muted": "#AFBDC8",
+        "accent": "#A6B7DD",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "rounded-smoked",
+      "background_kind": "abstract-light",
+      "background_description": "A thin teal-to-violet light line forms a low horizon on a smoked graphite page.",
+      "decoration_description": "Cool grey chrome with one controlled spectral accent, no scenery.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 50,
+      "name": "Bronze Meridian",
+      "family": "Graphite and cosmic signatures",
+      "mode": "dark",
+      "palette": {
+        "page": "#242629",
+        "chrome": "#3C3F44",
+        "field": "#30363C",
+        "text": "#F3EDE7",
+        "muted": "#BFB5AB",
+        "accent": "#D7B288",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "rounded-smoked",
+      "background_kind": "abstract-arc",
+      "background_description": "Dark steel page crossed near its outer edge by a single fine bronze elliptical meridian.",
+      "decoration_description": "Warm bronze action accents and subtly metallic tab edges.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 51,
+      "name": "Ink Supernova",
+      "family": "Graphite and cosmic signatures",
+      "mode": "dark",
+      "palette": {
+        "page": "#181C2B",
+        "chrome": "#30364D",
+        "field": "#252D43",
+        "text": "#EEF0FA",
+        "muted": "#ACB4D0",
+        "accent": "#C5A7DD",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "rounded-smoked",
+      "background_kind": "celestial",
+      "background_description": "A muted mauve nebula occupies one outer edge of a charcoal-indigo page; the center remains almost flat.",
+      "decoration_description": "Pale lilac controls and low-intensity distant starlight.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 52,
+      "name": "Ashen Equinox",
+      "family": "Graphite and cosmic signatures",
+      "mode": "dark",
+      "palette": {
+        "page": "#282A2D",
+        "chrome": "#41454B",
+        "field": "#33383F",
+        "text": "#F0F1EF",
+        "muted": "#B5BCC2",
+        "accent": "#C4D2D7",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "rounded-smoked",
+      "background_kind": "abstract-arc",
+      "background_description": "Soft dark-ash background with a broad diffuse ivory-grey arc around the quiet center.",
+      "decoration_description": "Neutral smoked chrome and subdued cool-white selected-state edges.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 53,
+      "name": "Rainforest Window",
+      "family": "Nature and landscapes",
+      "mode": "dark",
+      "palette": {
+        "page": "#132821",
+        "chrome": "#25463B",
+        "field": "#203B32",
+        "text": "#EDF5E9",
+        "muted": "#ADBFAD",
+        "accent": "#A2C594",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "rounded-smoked",
+      "background_kind": "scenic",
+      "background_description": "Illustrated dew-softened tropical foliage frames the page edges against deep moss, with no leaves behind text.",
+      "decoration_description": "A few crisp droplets on outer leaves and muted sage controls.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 54,
+      "name": "Coastal Fog",
+      "family": "Nature and landscapes",
+      "mode": "light",
+      "palette": {
+        "page": "#EDF1EE",
+        "chrome": "#DDE6E3",
+        "field": "#FCFEFB",
+        "text": "#2D4147",
+        "muted": "#5E7077",
+        "accent": "#377C83",
+        "chrome_text": "#151A20",
+        "field_text": "#151A20",
+        "accent_text": "#FAFBFC"
+      },
+      "tab_style": "rounded-smoked",
+      "background_kind": "scenic",
+      "background_description": "A misty desaturated seashore occupies the bottom third beneath a light cool-grey sky.",
+      "decoration_description": "Sea-glass teal action accents and softly layered pale-grey chrome.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 55,
+      "name": "Canyon Ember",
+      "family": "Nature and landscapes",
+      "mode": "dark",
+      "palette": {
+        "page": "#27232A",
+        "chrome": "#40373E",
+        "field": "#42333B",
+        "text": "#F6EBE5",
+        "muted": "#C7B1A9",
+        "accent": "#DF9B72",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "rounded-smoked",
+      "background_kind": "scenic",
+      "background_description": "Distant terracotta canyon layers sit low beneath a charcoal dusk sky.",
+      "decoration_description": "Warm copper-peach selected states echo the canyon light without brightening the whole page.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 56,
+      "name": "Highland Heather",
+      "family": "Nature and landscapes",
+      "mode": "dark",
+      "palette": {
+        "page": "#272733",
+        "chrome": "#3D3E50",
+        "field": "#35394A",
+        "text": "#F2EDF6",
+        "muted": "#BFB4CB",
+        "accent": "#C3A6D6",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "rounded-smoked",
+      "background_kind": "scenic",
+      "background_description": "A windswept heather ridge under fog forms a low slate-purple landscape.",
+      "decoration_description": "Muted heather-lilac controls and a soft uninterrupted sky behind the welcome group.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 57,
+      "name": "Tidal Estuary",
+      "family": "Nature and landscapes",
+      "mode": "light",
+      "palette": {
+        "page": "#F4EBD8",
+        "chrome": "#E3DAC5",
+        "field": "#FFFAEF",
+        "text": "#30464A",
+        "muted": "#5F6E69",
+        "accent": "#277C81",
+        "chrome_text": "#151A20",
+        "field_text": "#151A20",
+        "accent_text": "#FAFBFC"
+      },
+      "tab_style": "rounded-smoked",
+      "background_kind": "scenic",
+      "background_description": "Aerial blue-green tidal channels wind through pale sand below the search area.",
+      "decoration_description": "Deep teal action detail and warm cream fields with no map labels.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 58,
+      "name": "Autumn Lake",
+      "family": "Nature and landscapes",
+      "mode": "dark",
+      "palette": {
+        "page": "#1F2B2C",
+        "chrome": "#354648",
+        "field": "#2E4142",
+        "text": "#F3EEE4",
+        "muted": "#B9BDAF",
+        "accent": "#D9B474",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "rounded-smoked",
+      "background_kind": "scenic",
+      "background_description": "Still water reflects amber birches along the bottom and sides of a dark slate page.",
+      "decoration_description": "Warm amber accents and a calm unbroken center for logo, text, and search.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 59,
+      "name": "Monsoon Slate",
+      "family": "Nature and landscapes",
+      "mode": "dark",
+      "palette": {
+        "page": "#1E2932",
+        "chrome": "#344653",
+        "field": "#2E3E4B",
+        "text": "#EFF3F4",
+        "muted": "#B2C0C8",
+        "accent": "#9DBFB7",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "rounded-smoked",
+      "background_kind": "scenic",
+      "background_description": "Subtle rain-on-glass appears at outer margins over a softly blurred fern background.",
+      "decoration_description": "A few illustrated droplets at edges only, with opaque slate fields and muted green highlights.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 60,
+      "name": "Snowfield Dawn",
+      "family": "Nature and landscapes",
+      "mode": "light",
+      "palette": {
+        "page": "#F0F5F7",
+        "chrome": "#DDE7EE",
+        "field": "#FFFFFF",
+        "text": "#334658",
+        "muted": "#5E7280",
+        "accent": "#997187",
+        "chrome_text": "#151A20",
+        "field_text": "#151A20",
+        "accent_text": "#000000"
+      },
+      "tab_style": "rounded-smoked",
+      "background_kind": "scenic",
+      "background_description": "Low pale snow dunes beneath a rose-tinted sunrise leave ample blue-white negative space.",
+      "decoration_description": "Cool slate controls and a restrained dusty-rose action accent.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 61,
+      "name": "Chalk & Ink",
+      "family": "Light, material, and color studies",
+      "mode": "light",
+      "palette": {
+        "page": "#F7F7F2",
+        "chrome": "#E5E8E4",
+        "field": "#FFFFFF",
+        "text": "#252F33",
+        "muted": "#5F6B6C",
+        "accent": "#337B6D",
+        "chrome_text": "#151A20",
+        "field_text": "#151A20",
+        "accent_text": "#FAFBFC"
+      },
+      "tab_style": "rounded-smoked",
+      "background_kind": "solid",
+      "background_description": "Chalk-white page with crisp charcoal typography and minimal surface decoration.",
+      "decoration_description": "Precise muted-mint detail and softly rounded pale chrome.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 62,
+      "name": "Champagne Foil",
+      "family": "Light, material, and color studies",
+      "mode": "light",
+      "palette": {
+        "page": "#F7F0E4",
+        "chrome": "#E7DBCA",
+        "field": "#FFFCF4",
+        "text": "#3A342C",
+        "muted": "#756C5D",
+        "accent": "#987747",
+        "chrome_text": "#151A20",
+        "field_text": "#151A20",
+        "accent_text": "#000000"
+      },
+      "tab_style": "rounded-smoked",
+      "background_kind": "subtle-material",
+      "background_description": "Warm ivory page with barely perceptible fine-paper texture.",
+      "decoration_description": "Restrained champagne-metal edging around selected chrome and cream fields.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 63,
+      "name": "Opal Graphite",
+      "family": "Light, material, and color studies",
+      "mode": "dark",
+      "palette": {
+        "page": "#252930",
+        "chrome": "#41464E",
+        "field": "#333A43",
+        "text": "#F2F1F6",
+        "muted": "#B8BACA",
+        "accent": "#B9C9DC",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "rounded-smoked",
+      "background_kind": "subtle-material",
+      "background_description": "Dark graphite page with faint blue-lilac opalescent highlights at its outer edges.",
+      "decoration_description": "Thin opalescent reflections on rounded chrome, without glossy glare over text.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 64,
+      "name": "Ochre Porcelain",
+      "family": "Light, material, and color studies",
+      "mode": "light",
+      "palette": {
+        "page": "#F4EDDC",
+        "chrome": "#E5D8B9",
+        "field": "#FFFAEC",
+        "text": "#3D3525",
+        "muted": "#776A4E",
+        "accent": "#976F18",
+        "chrome_text": "#151A20",
+        "field_text": "#151A20",
+        "accent_text": "#000000"
+      },
+      "tab_style": "rounded-smoked",
+      "background_kind": "subtle-material",
+      "background_description": "Warm cream porcelain canvas with smooth ceramic depth.",
+      "decoration_description": "Mustard-ochre active controls and dark brown-grey labels.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 65,
+      "name": "Blue Hour Aluminum",
+      "family": "Light, material, and color studies",
+      "mode": "light",
+      "palette": {
+        "page": "#EAF0F5",
+        "chrome": "#CDD8E3",
+        "field": "#FAFCFF",
+        "text": "#253C52",
+        "muted": "#566E84",
+        "accent": "#416E98",
+        "chrome_text": "#151A20",
+        "field_text": "#151A20",
+        "accent_text": "#FAFBFC"
+      },
+      "tab_style": "rounded-smoked",
+      "background_kind": "subtle-material",
+      "background_description": "Pale blue-grey page with faint cool satin shading.",
+      "decoration_description": "A satin-aluminum toolbar, softly rounded tabs, and crisp slate text.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 66,
+      "name": "Plum Ceramic",
+      "family": "Light, material, and color studies",
+      "mode": "dark",
+      "palette": {
+        "page": "#2C2030",
+        "chrome": "#49384E",
+        "field": "#47374D",
+        "text": "#F7EBF1",
+        "muted": "#C3AFC6",
+        "accent": "#C5A9CC",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "rounded-smoked",
+      "background_kind": "subtle-material",
+      "background_description": "Deep aubergine matte-ceramic canvas with almost imperceptible tactile texture.",
+      "decoration_description": "Warm cream labels and sculpted rounded plum fields with soft tonal borders.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 67,
+      "name": "Rose Quartz",
+      "family": "Light, material, and color studies",
+      "mode": "light",
+      "palette": {
+        "page": "#F5E8E9",
+        "chrome": "#E7CED4",
+        "field": "#FFF8F8",
+        "text": "#513B48",
+        "muted": "#7E6270",
+        "accent": "#9B5975",
+        "chrome_text": "#151A20",
+        "field_text": "#151A20",
+        "accent_text": "#FAFBFC"
+      },
+      "tab_style": "rounded-smoked",
+      "background_kind": "material",
+      "background_description": "Light dusty-pink canvas with subtle crystal facets confined to outer page edges.",
+      "decoration_description": "Deep rose controls and opaque off-white address and search surfaces.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 68,
+      "name": "Petrol Satin",
+      "family": "Light, material, and color studies",
+      "mode": "dark",
+      "palette": {
+        "page": "#102D36",
+        "chrome": "#244A55",
+        "field": "#1D414C",
+        "text": "#E9F4EE",
+        "muted": "#A5C2C5",
+        "accent": "#ACCEB9",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "rounded-smoked",
+      "background_kind": "abstract-arc",
+      "background_description": "Deep blue-green page with one quiet satin sweep outside the central content.",
+      "decoration_description": "Pale sage selected-state accents and softly rounded petrol chrome.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 69,
+      "name": "Bauhaus Orbit",
+      "family": "Expressive graphic design",
+      "mode": "light",
+      "palette": {
+        "page": "#F5EBD4",
+        "chrome": "#263954",
+        "field": "#FFF8E9",
+        "text": "#23344C",
+        "muted": "#646B75",
+        "accent": "#C8432E",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#151A20",
+        "accent_text": "#FAFBFC"
+      },
+      "tab_style": "squared-editorial",
+      "background_kind": "geometric",
+      "background_description": "Cream page with restrained red and yellow circles and quarter-arcs in distant corners.",
+      "decoration_description": "Navy squared chrome, precise editorial spacing, and a single red action accent.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 70,
+      "name": "Electric Tangerine",
+      "family": "Expressive graphic design",
+      "mode": "dark",
+      "palette": {
+        "page": "#1C2025",
+        "chrome": "#333B43",
+        "field": "#293139",
+        "text": "#F6F0E8",
+        "muted": "#BAB7AF",
+        "accent": "#F3A060",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "rounded-smoked",
+      "background_kind": "abstract-arc",
+      "background_description": "Charcoal page with one broad tangerine curve along an outer edge.",
+      "decoration_description": "A vivid but controlled tangerine active-tab treatment and warm-white text.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 71,
+      "name": "Blueprint Night",
+      "family": "Expressive graphic design",
+      "mode": "dark",
+      "palette": {
+        "page": "#11233D",
+        "chrome": "#1F3C5B",
+        "field": "#1D3552",
+        "text": "#E8F2F9",
+        "muted": "#9FBAD0",
+        "accent": "#86C3DF",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "square-keyline",
+      "background_kind": "geometric",
+      "background_description": "Navy page with a faint architectural grid confined to margins.",
+      "decoration_description": "Fine cyan keylines and square tabs, with no technical labels or fake measurements.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 72,
+      "name": "Coral Current",
+      "family": "Expressive graphic design",
+      "mode": "light",
+      "palette": {
+        "page": "#FAF0E8",
+        "chrome": "#EED9CF",
+        "field": "#FFFBF6",
+        "text": "#273E54",
+        "muted": "#6A6F77",
+        "accent": "#B64F44",
+        "chrome_text": "#151A20",
+        "field_text": "#151A20",
+        "accent_text": "#FAFBFC"
+      },
+      "tab_style": "rounded-smoked",
+      "background_kind": "abstract-arc",
+      "background_description": "Warm near-white page with a sweeping coral ribbon kept below the search and links.",
+      "decoration_description": "Dark navy labels and pale coral chrome with clean rounded controls.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 73,
+      "name": "Ultraviolet Ink",
+      "family": "Expressive graphic design",
+      "mode": "dark",
+      "palette": {
+        "page": "#1A162C",
+        "chrome": "#33294B",
+        "field": "#2C2342",
+        "text": "#F3ECFA",
+        "muted": "#B8ABCD",
+        "accent": "#C2A0F3",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "rounded-smoked",
+      "background_kind": "abstract-light",
+      "background_description": "Inky-purple page with narrow electric-violet edge illumination.",
+      "decoration_description": "Smooth smoked tabs and a small bright-violet selected-state detail, without heavy glow.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 74,
+      "name": "Racing Stripe",
+      "family": "Expressive graphic design",
+      "mode": "dark",
+      "palette": {
+        "page": "#23262B",
+        "chrome": "#393F47",
+        "field": "#303741",
+        "text": "#F1F0E9",
+        "muted": "#B9BCC3",
+        "accent": "#F09D8A",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "rounded-smoked",
+      "background_kind": "geometric",
+      "background_description": "Dark graphite page with one diagonal vermilion-and-ivory stripe at the far outer edge.",
+      "decoration_description": "Crisp rounded chrome and a restrained warm-red active indicator.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 75,
+      "name": "Duotone Azure",
+      "family": "Expressive graphic design",
+      "mode": "light",
+      "palette": {
+        "page": "#F4F0E1",
+        "chrome": "#C6DDF0",
+        "field": "#FFFBEF",
+        "text": "#17355D",
+        "muted": "#5C6F86",
+        "accent": "#1E5AA6",
+        "chrome_text": "#151A20",
+        "field_text": "#151A20",
+        "accent_text": "#FAFBFC"
+      },
+      "tab_style": "squared-editorial",
+      "background_kind": "geometric",
+      "background_description": "Royal-blue and cream editorial blocks form a clean asymmetrical page composition.",
+      "decoration_description": "Pale-blue toolbar, dark-blue labels, and precise rectangular tabs.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 76,
+      "name": "Mint Circuit",
+      "family": "Expressive graphic design",
+      "mode": "dark",
+      "palette": {
+        "page": "#152325",
+        "chrome": "#293E40",
+        "field": "#203539",
+        "text": "#ECF7EF",
+        "muted": "#A9C4BF",
+        "accent": "#91CEB6",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "rounded-smoked",
+      "background_kind": "geometric",
+      "background_description": "Charcoal page with extremely sparse mint circuit-like traces at its outer margins.",
+      "decoration_description": "A clear central welcome area and refined mint active-state details, with no technical text.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 77,
+      "name": "Christmas Hearth",
+      "family": "Christmas and winter",
+      "mode": "dark",
+      "palette": {
+        "page": "#23241D",
+        "chrome": "#363F30",
+        "field": "#30362A",
+        "text": "#FAF0D9",
+        "muted": "#C7BEA5",
+        "accent": "#D8B77C",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "rounded-smoked",
+      "background_kind": "seasonal",
+      "background_description": "Dark espresso and moss page with a calm warmly lit center.",
+      "decoration_description": "Illustrated warm mini Christmas lights wrap reserved window-perimeter trim; a small illustrated tabby at the lower right bats a loose cord loop without covering content.",
+      "decoration": {
+        "lights": "warm",
+        "companion": "tabby",
+        "seasonal": "pine"
+      }
+    },
+    {
+      "id": 78,
+      "name": "Frosted Noel",
+      "family": "Christmas and winter",
+      "mode": "light",
+      "palette": {
+        "page": "#F4F5EE",
+        "chrome": "#DDE6E2",
+        "field": "#FFFFFF",
+        "text": "#314749",
+        "muted": "#5F7375",
+        "accent": "#397F87",
+        "chrome_text": "#151A20",
+        "field_text": "#151A20",
+        "accent_text": "#FFFFFF"
+      },
+      "tab_style": "rounded-smoked",
+      "background_kind": "seasonal",
+      "background_description": "Light ivory and ice-blue page with restrained winter sparkle at the edges.",
+      "decoration_description": "Illustrated silver-glass bulbs sit in safe perimeter trim with tiny frosted pine accents; no decoration crosses controls.",
+      "decoration": {
+        "lights": "frosted",
+        "companion": "none",
+        "seasonal": "snow"
+      }
+    },
+    {
+      "id": 79,
+      "name": "Midnight String Lights",
+      "family": "Christmas and winter",
+      "mode": "dark",
+      "palette": {
+        "page": "#202327",
+        "chrome": "#363D44",
+        "field": "#272E34",
+        "text": "#EDF1F4",
+        "muted": "#ABB5BC",
+        "accent": "#B9D0BD",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "rounded-smoked",
+      "background_kind": "seasonal",
+      "background_description": "Neutral graphite page and smoked chrome with an uncluttered center.",
+      "decoration_description": "Illustrated red, green, blue, and amber bulbs run around safe top and side perimeter trim; a small tuxedo cat at the lower left plays with a dangling cable below all content.",
+      "decoration": {
+        "lights": "multicolor",
+        "companion": "tuxedo",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 80,
+      "name": "Evergreen Workshop",
+      "family": "Christmas and winter",
+      "mode": "dark",
+      "palette": {
+        "page": "#142D26",
+        "chrome": "#29483D",
+        "field": "#214036",
+        "text": "#F4F1DF",
+        "muted": "#B7C6B1",
+        "accent": "#D5B581",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "rounded-smoked",
+      "background_kind": "seasonal",
+      "background_description": "Deep pine-green canvas with copper-warm highlights and a quiet center.",
+      "decoration_description": "Illustrated warm fairy lights wrap safe frame corners; a small ginger cat at the lower right is lightly tangled in a loose decorative cord, clear of controls and links.",
+      "decoration": {
+        "lights": "warm",
+        "companion": "ginger",
+        "seasonal": "pine"
+      }
+    },
+    {
+      "id": 81,
+      "name": "Snowglobe Moon",
+      "family": "Christmas and winter",
+      "mode": "dark",
+      "palette": {
+        "page": "#152239",
+        "chrome": "#293D58",
+        "field": "#20334D",
+        "text": "#F0F4F9",
+        "muted": "#ACBDD3",
+        "accent": "#B6D5EA",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "rounded-smoked",
+      "background_kind": "seasonal",
+      "background_description": "Midnight-blue winter sky with a small moon and restrained static snow at the outer edges.",
+      "decoration_description": "A frosted lower-page edge and pale silver-blue controls; snow never sits over labels.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "snow"
+      }
+    },
+    {
+      "id": 82,
+      "name": "Cranberry Ribbon",
+      "family": "Christmas and winter",
+      "mode": "dark",
+      "palette": {
+        "page": "#321D26",
+        "chrome": "#51313D",
+        "field": "#472A35",
+        "text": "#FFF0E8",
+        "muted": "#D2B0B9",
+        "accent": "#E1C389",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "rounded-smoked",
+      "background_kind": "seasonal",
+      "background_description": "Deep cranberry page with warm gold illumination limited to its outer edges.",
+      "decoration_description": "Illustrated warm bulbs and a restrained burgundy ribbon wrap safe outer corners, never the address field or tab labels.",
+      "decoration": {
+        "lights": "warm",
+        "companion": "none",
+        "seasonal": "ribbon"
+      }
+    },
+    {
+      "id": 83,
+      "name": "Nordic Candlelight",
+      "family": "Christmas and winter",
+      "mode": "light",
+      "palette": {
+        "page": "#F7EFDF",
+        "chrome": "#E6D8BD",
+        "field": "#FFFAEF",
+        "text": "#443A2B",
+        "muted": "#796B56",
+        "accent": "#8F6B3B",
+        "chrome_text": "#151A20",
+        "field_text": "#151A20",
+        "accent_text": "#FAFBFC"
+      },
+      "tab_style": "rounded-smoked",
+      "background_kind": "seasonal",
+      "background_description": "Light cream-and-tan page with a low warm candle glow at one bottom corner.",
+      "decoration_description": "Sparse small evergreen sprigs and a tiny candle vignette remain below and outside the welcome content.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "candle"
+      }
+    },
+    {
+      "id": 84,
+      "name": "Winter Aurora",
+      "family": "Christmas and winter",
+      "mode": "dark",
+      "palette": {
+        "page": "#101F2E",
+        "chrome": "#213849",
+        "field": "#1C303F",
+        "text": "#EAF5F7",
+        "muted": "#A6C0CF",
+        "accent": "#9FD6D7",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "rounded-smoked",
+      "background_kind": "seasonal",
+      "background_description": "Blue-black page with a low ice-blue aurora above a small snowbank at the bottom edge.",
+      "decoration_description": "Subtle icy selected-state accents and sparse static frost in distant corners.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "aurora"
+      }
+    },
+    {
+      "id": 85,
+      "name": "Harvest Hearth",
+      "family": "Seasons and holidays",
+      "mode": "dark",
+      "palette": {
+        "page": "#28231E",
+        "chrome": "#423A2F",
+        "field": "#3B3228",
+        "text": "#FAEEDB",
+        "muted": "#C9B99E",
+        "accent": "#E1B375",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "rounded-smoked",
+      "background_kind": "seasonal",
+      "background_description": "Warm graphite page with amber autumn light along the lower edge.",
+      "decoration_description": "A few illustrated maple leaves rest at bottom corners, away from all interactive content.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "autumn-leaves"
+      }
+    },
+    {
+      "id": 86,
+      "name": "Halloween Mischief",
+      "family": "Seasons and holidays",
+      "mode": "dark",
+      "palette": {
+        "page": "#211A2D",
+        "chrome": "#3A2D4B",
+        "field": "#31263F",
+        "text": "#F9EDF0",
+        "muted": "#C5ADCB",
+        "accent": "#F2AC73",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "rounded-smoked",
+      "background_kind": "seasonal",
+      "background_description": "Midnight-purple canvas with a controlled warm-orange glow near a lower corner.",
+      "decoration_description": "One small pumpkin lantern and a small illustrated black cat occupy the lower-right page edge without overlapping text or links.",
+      "decoration": {
+        "lights": "none",
+        "companion": "black",
+        "seasonal": "pumpkin"
+      }
+    },
+    {
+      "id": 87,
+      "name": "Spring Conservatory",
+      "family": "Seasons and holidays",
+      "mode": "light",
+      "palette": {
+        "page": "#F1F4E8",
+        "chrome": "#DCE7D2",
+        "field": "#FCFEF5",
+        "text": "#344934",
+        "muted": "#61745C",
+        "accent": "#4E8158",
+        "chrome_text": "#151A20",
+        "field_text": "#151A20",
+        "accent_text": "#000000"
+      },
+      "tab_style": "rounded-smoked",
+      "background_kind": "seasonal",
+      "background_description": "Light sage-and-cream page with soft natural daylight.",
+      "decoration_description": "Delicate illustrated blossoms and botanical sprigs stay in bottom corners, leaving the welcome area clear.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "blossom"
+      }
+    },
+    {
+      "id": 88,
+      "name": "Summer Solstice",
+      "family": "Seasons and holidays",
+      "mode": "light",
+      "palette": {
+        "page": "#FFF3DA",
+        "chrome": "#D9EAE0",
+        "field": "#FFFCF1",
+        "text": "#2E4B4D",
+        "muted": "#5D746E",
+        "accent": "#267F84",
+        "chrome_text": "#151A20",
+        "field_text": "#151A20",
+        "accent_text": "#FAFBFC"
+      },
+      "tab_style": "rounded-smoked",
+      "background_kind": "seasonal",
+      "background_description": "Warm cream page with a sunlit geometric arch and quiet turquoise accents.",
+      "decoration_description": "A tiny citrus-and-leaf corner detail and a restrained sun-yellow highlight sit outside the content area.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "sunshine"
+      }
+    },
+    {
+      "id": 89,
+      "name": "Rainy April",
+      "family": "Seasons and holidays",
+      "mode": "dark",
+      "palette": {
+        "page": "#27303B",
+        "chrome": "#3E4A59",
+        "field": "#344252",
+        "text": "#F0F1F7",
+        "muted": "#B6BED0",
+        "accent": "#C1B4D8",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "rounded-smoked",
+      "background_kind": "seasonal",
+      "background_description": "Slate page with a gentle lilac cast and subtle rain texture only at the outer margins.",
+      "decoration_description": "A fresh pale blossom sits below the welcome content; fields remain opaque and crisp.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "rain"
+      }
+    },
+    {
+      "id": 90,
+      "name": "Firefly Evening",
+      "family": "Seasons and holidays",
+      "mode": "dark",
+      "palette": {
+        "page": "#122A2C",
+        "chrome": "#244248",
+        "field": "#203A40",
+        "text": "#EFF4E6",
+        "muted": "#AAC2B3",
+        "accent": "#D8CD8B",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "rounded-smoked",
+      "background_kind": "seasonal",
+      "background_description": "Deep forest-blue evening canvas with a tiny meadow silhouette along the bottom.",
+      "decoration_description": "Sparse static amber firefly glints float above the meadow, away from text and controls.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "fireflies"
+      }
+    },
+    {
+      "id": 91,
+      "name": "Lunar New Year",
+      "family": "Seasons and holidays",
+      "mode": "dark",
+      "palette": {
+        "page": "#341C24",
+        "chrome": "#56303B",
+        "field": "#4B2934",
+        "text": "#FFF0DA",
+        "muted": "#D0B1AE",
+        "accent": "#E0C181",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "rounded-smoked",
+      "background_kind": "seasonal",
+      "background_description": "Lacquer-burgundy page with a fine low-contrast cloud motif at outer edges.",
+      "decoration_description": "Restrained small red lanterns and gold detail occupy safe outer corners; no added slogans or symbols are required.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "lanterns"
+      }
+    },
+    {
+      "id": 92,
+      "name": "New Year Stardust",
+      "family": "Seasons and holidays",
+      "mode": "dark",
+      "palette": {
+        "page": "#1C2231",
+        "chrome": "#343E53",
+        "field": "#2B354A",
+        "text": "#F6F2EC",
+        "muted": "#BCC2D0",
+        "accent": "#D8C8A2",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "rounded-smoked",
+      "background_kind": "seasonal",
+      "background_description": "Ink-blue page with a quiet champagne glow at one outer edge.",
+      "decoration_description": "Sparse metallic silver and champagne confetti stays in the window margins; no countdown or dashboard widgets.",
+      "decoration": {
+        "lights": "none",
+        "companion": "none",
+        "seasonal": "confetti"
+      }
+    },
+    {
+      "id": 93,
+      "name": "Window Seat Tabby",
+      "family": "Cat companions",
+      "mode": "light",
+      "palette": {
+        "page": "#F3EFE5",
+        "chrome": "#E3DFD2",
+        "field": "#FFFCF4",
+        "text": "#39443D",
+        "muted": "#666F63",
+        "accent": "#607E67",
+        "chrome_text": "#151A20",
+        "field_text": "#151A20",
+        "accent_text": "#000000"
+      },
+      "tab_style": "rounded-smoked",
+      "background_kind": "companion",
+      "background_description": "Light warm-grey canvas with a subtle page-edge ledge in the lower right.",
+      "decoration_description": "A small illustrated tabby curls asleep on the lower-right ledge, never replacing or obscuring the ChezCat logo.",
+      "decoration": {
+        "lights": "none",
+        "companion": "tabby",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 94,
+      "name": "Midnight Tuxedo",
+      "family": "Cat companions",
+      "mode": "dark",
+      "palette": {
+        "page": "#1C2228",
+        "chrome": "#343E48",
+        "field": "#29343F",
+        "text": "#EFF5F1",
+        "muted": "#AFBFC2",
+        "accent": "#8BCBB5",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "rounded-smoked",
+      "background_kind": "companion",
+      "background_description": "Dark charcoal canvas with a clean center and a tiny mint detail at the bottom.",
+      "decoration_description": "A small illustrated tuxedo cat reaches toward a mint ribbon along the bottom edge, below all content.",
+      "decoration": {
+        "lights": "none",
+        "companion": "tuxedo",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 95,
+      "name": "Orbit Kitten",
+      "family": "Cat companions",
+      "mode": "dark",
+      "palette": {
+        "page": "#1C2632",
+        "chrome": "#344350",
+        "field": "#2A3947",
+        "text": "#EEF4F7",
+        "muted": "#B4C4CF",
+        "accent": "#B2D0E2",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "rounded-smoked",
+      "background_kind": "companion",
+      "background_description": "Lunar-charcoal page with a restrained ice-blue orbital arc at its outer edge.",
+      "decoration_description": "A tiny illustrated grey kitten at the lower left paws toward one orbital spark; the logo remains unchanged.",
+      "decoration": {
+        "lights": "none",
+        "companion": "silver",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 96,
+      "name": "Ginger Desk",
+      "family": "Cat companions",
+      "mode": "light",
+      "palette": {
+        "page": "#F5EBDB",
+        "chrome": "#E7D5BB",
+        "field": "#FFFAEF",
+        "text": "#4B3B2B",
+        "muted": "#7A6853",
+        "accent": "#A66339",
+        "chrome_text": "#151A20",
+        "field_text": "#151A20",
+        "accent_text": "#FAFBFC"
+      },
+      "tab_style": "rounded-smoked",
+      "background_kind": "companion",
+      "background_description": "Light oatmeal canvas with a tiny warm terracotta ledge along a lower corner.",
+      "decoration_description": "A small illustrated ginger cat sleeps near the lower-right page edge, away from links and controls.",
+      "decoration": {
+        "lights": "none",
+        "companion": "ginger",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 97,
+      "name": "Silver Paws",
+      "family": "Cat companions",
+      "mode": "dark",
+      "palette": {
+        "page": "#24282E",
+        "chrome": "#3D444E",
+        "field": "#303A44",
+        "text": "#F0F3F7",
+        "muted": "#BBC3D0",
+        "accent": "#BCCDDC",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "rounded-smoked",
+      "background_kind": "companion",
+      "background_description": "Dark smoked-graphite page with cool silver detail and a quiet center.",
+      "decoration_description": "A small illustrated silver-grey cat peeks subtly over the bottom page border; only a little head and paws are visible.",
+      "decoration": {
+        "lights": "none",
+        "companion": "silver",
+        "seasonal": "none"
+      }
+    },
+    {
+      "id": 98,
+      "name": "Catnap Garden",
+      "family": "Cat companions",
+      "mode": "light",
+      "palette": {
+        "page": "#EDF2E6",
+        "chrome": "#DCE6D3",
+        "field": "#F9FCF1",
+        "text": "#374B34",
+        "muted": "#5E7358",
+        "accent": "#527D4E",
+        "chrome_text": "#151A20",
+        "field_text": "#151A20",
+        "accent_text": "#FAFBFC"
+      },
+      "tab_style": "rounded-smoked",
+      "background_kind": "companion",
+      "background_description": "Pale sage-and-cream canvas with a tiny patch of lower-edge greenery.",
+      "decoration_description": "A small illustrated sleeping calico is tucked into the greenery below all content, with no plants behind the logo or search.",
+      "decoration": {
+        "lights": "none",
+        "companion": "calico",
+        "seasonal": "blossom"
+      }
+    },
+    {
+      "id": 99,
+      "name": "Festive Cord Chase",
+      "family": "Cat companions",
+      "mode": "light",
+      "palette": {
+        "page": "#F1E4D2",
+        "chrome": "#C89F78",
+        "field": "#FFF5E6",
+        "text": "#332721",
+        "muted": "#6D5A4B",
+        "accent": "#9A5B30",
+        "chrome_text": "#151A20",
+        "field_text": "#151A20",
+        "accent_text": "#FAFBFC"
+      },
+      "tab_style": "rounded-smoked",
+      "background_kind": "companion",
+      "background_description": "Warm ivory page with copper-toned chrome and soft golden light along the outer margins.",
+      "decoration_description": "Illustrated warm Christmas lights wrap safe perimeter trim; a small tabby at the lower left follows a loose green wire with one paw raised, clear of all controls and content.",
+      "decoration": {
+        "lights": "warm",
+        "companion": "tabby",
+        "seasonal": "pine"
+      }
+    },
+    {
+      "id": 100,
+      "name": "ChezCat Companion",
+      "family": "Cat companions",
+      "mode": "dark",
+      "palette": {
+        "page": "#111C2B",
+        "chrome": "#243447",
+        "field": "#1C2E41",
+        "text": "#F6F0E2",
+        "muted": "#AFBECC",
+        "accent": "#7ED2C2",
+        "chrome_text": "#FAFBFC",
+        "field_text": "#FAFBFC",
+        "accent_text": "#151A20"
+      },
+      "tab_style": "rounded-smoked",
+      "background_kind": "companion",
+      "background_description": "Signature navy-and-mint canvas with generous empty space and the ChezCat logo.",
+      "decoration_description": "One small illustrated tuxedo companion sits at the lower right looking toward the logo, with all content and navigation unobstructed.",
+      "decoration": {
+        "lights": "none",
+        "companion": "tuxedo",
+        "seasonal": "none"
+      }
+    }
+  ]
+}

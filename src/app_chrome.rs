@@ -625,9 +625,11 @@ impl App {
             _ => return,
         };
         let size = if action == Bookmark { 24 } else { 18 };
+        let (foreground, accent) = if action == Bookmark && enabled {
+            ui::cat_colors(palette.panel)
+        } else { (foreground, if enabled { palette.accent } else { palette.muted }) };
         ui::icon(canvas, icon, x + (width - size) / 2, y + (height - size) / 2,
-            size, if saved { palette.accent } else { foreground },
-            if enabled { palette.accent } else { palette.muted });
+            size, foreground, accent);
     }
 
     pub(super) fn draw_toolbar(&self, canvas: &mut Canvas) {
@@ -830,14 +832,18 @@ impl App {
                     ui::rounded_border(canvas, rect, 7.0, 1.0, palette.chrome_accent);
                 }
             }
+            let (icon_foreground, icon_accent) = if enabled
+                && matches!(icon, Icon::CatBookmark | Icon::CatBookmarked) {
+                ui::cat_colors(palette.chrome)
+            } else { (foreground, if enabled { palette.chrome_accent } else { palette.chrome_muted }) };
             ui::icon(
                 canvas,
                 icon,
                 x + 8,
                 y + (h - 17) / 2,
                 17,
-                foreground,
-                if enabled { palette.chrome_accent } else { palette.chrome_muted },
+                icon_foreground,
+                icon_accent,
             );
             // Keep labels and shortcuts in separate columns on narrow windows.
             let shortcut_width = if w >= 300 { canvas.text_width(shortcut, 1) + 24 } else { 8 };

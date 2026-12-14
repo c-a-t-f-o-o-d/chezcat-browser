@@ -31,7 +31,7 @@ impl App {
             self.show_settings();
         }
         if let Some(panel) = &mut self.browser_panel {
-            panel.focus = Action::DarkMode;
+            panel.focus = Action::ThemeCatalog;
             panel.scroll = 503;
         }
         self.sync_browser_panel();
@@ -41,7 +41,7 @@ impl App {
     pub(super) fn appearance_controls(&self, body: Rect, panel: &BrowserPanel) -> Vec<Control> {
         let mut controls = Vec::new();
         for (action, offset, label) in [
-            (Action::DarkMode, 540, "Dark browser theme"),
+            (Action::ThemeCatalog, 540, "Browse 100 themes"),
             (
                 Action::DarkPages,
                 588,
@@ -74,13 +74,19 @@ impl App {
                 rect: Rect {
                     x: body.x,
                     y: body.y + offset - panel.scroll,
-                    w: body.w,
+                    w: if action == Action::ThemeCatalog { (body.w * 2 / 3 - 6).max(1) } else { body.w },
                     h: 34,
                 },
                 label,
                 enabled: true,
             });
         }
+        controls.push(Control {
+            action: Action::DarkMode,
+            rect: Rect { x: body.x + body.w * 2 / 3, y: body.y + 540 - panel.scroll,
+                w: (body.w - body.w * 2 / 3).max(1), h: 34 },
+            label: "Dark preset", enabled: true,
+        });
         for (index, font) in crate::profile::UiFont::ALL.into_iter().enumerate() {
             controls.push(Control {
                 action: Action::UiFont(font),
@@ -120,9 +126,11 @@ impl App {
 
     pub(super) fn appearance_activate(&mut self, action: Action) -> bool {
         match action {
+            Action::ThemeCatalog => self.show_theme_catalog(),
             Action::DarkMode => {
                 if let Some(panel) = &mut self.browser_panel {
                     panel.dark_mode = !panel.dark_mode;
+                    panel.theme_id = if panel.dark_mode { 1 } else { 7 };
                 }
             }
             Action::DarkPages => {

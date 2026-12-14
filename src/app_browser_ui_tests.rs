@@ -278,7 +278,7 @@ fn settings_apply_controls_scripts_images_zoom_home_and_persists() {
     key(&mut app, 0x09);
     assert!(focus(&app) == Action::BlockingOptions);
     key(&mut app, 0x09);
-    assert_eq!(focus(&app), Action::DarkMode);
+    assert_eq!(focus(&app), Action::ThemeCatalog);
     for _ in 0..app.browser_focus_order().len() {
         if focus(&app) == Action::Apply {
             break;
@@ -1148,7 +1148,8 @@ fn dark_native_panels_share_palette_and_small_controls_remain_reachable() {
 #[test]
 fn deleting_history_rebuilds_visited_colors_after_the_last_retained_visit() {
     let mut app = App::new();
-    app.document = html::parse("<a href='https://example.com/read#section'>Read</a>");
+    app.raw = "<a href='https://example.com/read#section'>Read</a>".into();
+    app.document = html::parse(&app.raw);
     app.forms = Forms::new(&app.document);
     let mut data = app.profile.data().clone();
     data.settings.link_color = Some(0x123456);

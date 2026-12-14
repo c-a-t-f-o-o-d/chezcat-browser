@@ -182,10 +182,10 @@ mod tests {
         let mut draft = first.data().clone();
         draft.settings.javascript = false;
         let mut peer = second.data().clone();
-        peer.settings.dark_mode = true;
+        peer.settings.dark_mode = !peer.settings.dark_mode;
         second.save(peer.clone()).unwrap();
         assert_eq!(second.revision(), 1);
-        assert!(!first.data().settings.dark_mode);
+        assert_ne!(first.data().settings.dark_mode, peer.settings.dark_mode);
         assert!(first.refresh().unwrap());
         assert_eq!(first.data(), &peer);
         assert!(first.save_at(editor_revision, draft).unwrap_err().contains("changed"));
