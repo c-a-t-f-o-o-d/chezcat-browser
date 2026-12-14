@@ -10411,7 +10411,7 @@ impl Host for Bridge<'_> {
                 let name = self.text(&args[0])?;
                 return self.inline_priority(node, &name);
             }
-            if method == "setProperty" && (2..=3).contains(&args.len()) {
+            if method == "setProperty" && args.len() >= 2 {
                 let name = self.text(&args[0])?;
                 let value = if matches!(args[1], Value::Null) {String::new()} else {self.text(&args[1])?};
                 let priority = args
@@ -10424,7 +10424,7 @@ impl Host for Bridge<'_> {
                 self.set_style(node, &name, &value, &priority)?;
                 return Ok(Value::Undefined);
             }
-            if matches!(method, "getPropertyValue" | "removeProperty") && args.len() == 1 {
+            if matches!(method, "getPropertyValue" | "removeProperty") && !args.is_empty() {
                 let Some(name) = css_declaration_name(&self.text(&args[0])?) else { return self.string(""); };
                 let value = self.get_style(node, &name)?;
                 if method == "removeProperty" {
