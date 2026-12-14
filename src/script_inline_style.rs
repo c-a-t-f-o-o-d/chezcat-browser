@@ -202,7 +202,7 @@ pub(super) fn replace(
     let selected=winner(existing,name,state)?;
     if !value.is_empty(){
         if let Some((_,raw))=selected{
-            let clean=if raw.contains("/*"){state.work(raw.len())?;state.copies(raw.len())?;Some(crate::css::without_comments(raw))}else{None};
+            let clean=if !name.starts_with("--") && raw.contains("/*"){state.work(raw.len())?;state.copies(raw.len())?;Some(crate::css::without_comments(raw))}else{None};
             let raw=clean.as_deref().unwrap_or(raw);
             let (prior,important)=if crate::css::whitespace_component_property(name)||crate::css::grid_alignment_property(name){crate::css::easing_priority(raw)}else{crate::css::declaration_priority(raw)};
             if prior==value&&important==priority.eq_ignore_ascii_case("important"){return Ok(None);}
@@ -694,3 +694,7 @@ mod css_empty_component_tests;
 #[cfg(test)]
 #[path = "script_css_embedded_priority_tests.rs"]
 mod css_embedded_priority_tests;
+
+#[cfg(test)]
+#[path = "script_css_custom_comments_tests.rs"]
+mod css_custom_comments_tests;

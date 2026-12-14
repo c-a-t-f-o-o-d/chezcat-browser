@@ -4054,7 +4054,7 @@ impl Bridge<'_> {
         };
         if name == "order" { script_inline_style::order_source(raw, self.state)?; }
         let clean;
-        let raw = if raw.contains("/*") { clean = crate::css::without_comments(raw); &clean } else { raw };
+        let raw = if !name.starts_with("--") && raw.contains("/*") { clean = crate::css::without_comments(raw); &clean } else { raw };
         let specified = if crate::css::whitespace_component_property(name)||crate::css::grid_alignment_property(name){crate::css::easing_priority(raw).0}else{crate::css::declaration_priority(raw).0};
         let value = if crate::css::whitespace_component_property(name){script_inline_style::normalize_whitespace(name,specified,self.state)?.ok_or("Invalid selected whitespace component.")?}
         else if name=="z-index"{self.state.work(specified.len().saturating_mul(2))?;self.state.copies(specified.len().saturating_mul(2))?;crate::css::z_index::specified(specified).ok_or("Invalid selected z-index declaration.")?}

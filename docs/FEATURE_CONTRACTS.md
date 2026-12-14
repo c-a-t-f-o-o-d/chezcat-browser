@@ -334,3 +334,5 @@ getComputedStyle keeps the actual Element target when a converted nonempty pseud
 For supported ordinary inline CSS properties, nonempty values whose component list contains only comments and CSS whitespace preserve the existing declaration. The existing quote-aware comment scanner is funded with native work/copy charges before allocation; quoted comment markers remain values. Exact empty removal, custom-property handling and nonempty grammar/refusal boundaries remain unchanged.
 
 Supported ordinary inline property values ending in an embedded `!important` suffix are invalid-value no-ops. The existing suffix scan is funded before use; the independent priority argument and authored declaration-block priority parsing keep their existing behavior. Custom values and other nonempty grammar remain bounded as before.
+
+Supported inline custom-property specified values retain their authored comments when read or removed. Reassigning identical value and priority leaves the declaration and mutation queue unchanged. Ordinary property comment handling remains unchanged. Broader custom whitespace, declaration-block parsing and computed serialization remain partial.
