@@ -31,8 +31,18 @@ fn css_background_image_raw_valid_urls_keywords_variables_case_and_custom_names(
 #[test]
 fn css_background_image_raw_typed_and_whole_block_refusals_stay_atomic_then_recover(){
  let(mut d,mut f,mut p)=raw_fixture("background-image:url(Kept.PPM)");
- run(&mut d,&mut f,&mut p,"var t=document.getElementById('target'),s=t.style,before=t.getAttribute('style');for(var bad of ['nonsense','url()','url(a.ppm),url(b.ppm)','linear-gradient(red,blue)']){var caught=false;try{s.backgroundImage=bad;}catch(e){caught=true;}if(!caught||t.getAttribute('style')!==before)throw 'typed image guard';caught=false;try{s.cssText='background-image:'+bad;}catch(e){caught=true;}if(!caught||t.getAttribute('style')!==before)throw 'whole text image guard';}s.backgroundImage='url(New.PPM)';if(s.backgroundImage!=='url(New.PPM)')throw 'fresh image recovery';");
+ let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("target")).unwrap();
+ let before=d.attr(n,"style").unwrap().to_owned();let commits=p.state.dom_commits;
+ for bad in ["nonsense","url()","url(a.ppm),url(b.ppm)","linear-gradient(red,blue)"] {
+  for source in [format!("document.getElementById('target').style.backgroundImage={:?};",bad),format!("document.getElementById('target').style.cssText={:?};",format!("background-image:{bad}"))] {
+   let outcome=p.console_eval(&mut d,&mut f,&source);
+   assert_eq!(outcome.errors,1,"Expected native refusal for {source}: {}",p.report());
+   assert_eq!(d.attr(n,"style"),Some(before.as_str()));assert_eq!(p.state.dom_commits,commits);
+  }
+ }
+ run(&mut d,&mut f,&mut p,"var s=document.getElementById('target').style;s.backgroundImage='url(New.PPM)';if(s.backgroundImage!=='url(New.PPM)')throw 'fresh image recovery';");
 }
+
 #[test]
 fn css_background_image_raw_real_source_work_copy_refusal_and_fresh_recovery(){
  let(mut d,mut f,mut p)=raw_fixture("background-image:url(Kept.PPM)");let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("target")).unwrap();let before=d.attr(n,"style").unwrap().to_owned();
