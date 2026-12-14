@@ -4087,7 +4087,7 @@ impl Bridge<'_> {
         if !value.is_empty() && !priority.is_empty() && !priority.eq_ignore_ascii_case("important") {
             return Ok(());
         }
-        if !name.starts_with("--") && !value.is_empty() {
+        if !value.is_empty() {
             self.state.work(value.len())?;
             let clean;
             let components = if value.contains("/*") {
@@ -4096,7 +4096,7 @@ impl Bridge<'_> {
                 clean = crate::css::without_comments(value);
                 clean.as_str()
             } else { value };
-            if crate::css::easing_trim(components).is_empty() { return Ok(()); }
+            if !name.starts_with("--") && crate::css::easing_trim(components).is_empty() { return Ok(()); }
             self.state.work(components.len().saturating_mul(3))?;
             if crate::css::declaration_priority(components).1 { return Ok(()); }
         }
@@ -14641,6 +14641,10 @@ mod css_raw_custom_tests;
 #[cfg(test)]
 #[path = "script_css_raw_value_comments_tests.rs"]
 mod css_raw_value_comments_tests;
+
+#[cfg(test)]
+#[path = "script_custom_embedded_priority_tests.rs"]
+mod custom_embedded_priority_tests;
 
 #[cfg(test)]
 #[path = "script_css_raw_name_case_tests.rs"]
