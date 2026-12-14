@@ -730,3 +730,7 @@ mod css_alignment_mutation_tests;
 #[cfg(test)]
 #[path = "script_css_background_mutation_tests.rs"]
 mod css_background_mutation_tests;
+
+#[cfg(test)]
+#[path = "script_css_gap_mutation_tests.rs"]
+mod css_gap_mutation_tests;

@@ -4111,7 +4111,7 @@ impl Bridge<'_> {
         } else { value };
         validate_css_value(name, value, self.state.limits.host.string_bytes)?;
 
-        if matches!(name, "width" | "height" | "min-width" | "min-height" | "max-width" | "max-height" | "margin-top" | "margin-right" | "margin-bottom" | "margin-left" | "padding-top" | "padding-right" | "padding-bottom" | "padding-left" | "top" | "right" | "bottom" | "left" | "inset" | "font-family" | "font-style" | "font-weight" | "font-size" | "line-height" | "flex-direction" | "flex-wrap" | "flex-grow" | "flex-shrink" | "flex-basis" | "display" | "box-sizing" | "align-items" | "align-self" | "justify-content" | "background-position" | "background-repeat" | "background-size") && !value.is_empty() {
+        if matches!(name, "width" | "height" | "min-width" | "min-height" | "max-width" | "max-height" | "margin-top" | "margin-right" | "margin-bottom" | "margin-left" | "padding-top" | "padding-right" | "padding-bottom" | "padding-left" | "top" | "right" | "bottom" | "left" | "inset" | "font-family" | "font-style" | "font-weight" | "font-size" | "line-height" | "flex-direction" | "flex-wrap" | "flex-grow" | "flex-shrink" | "flex-basis" | "display" | "box-sizing" | "align-items" | "align-self" | "justify-content" | "background-position" | "background-repeat" | "background-size" | "gap" | "row-gap" | "column-gap") && !value.is_empty() {
             let bytes = name.len().saturating_add(value.len()).saturating_add(2);
             let mut meter = crate::css::CssBudget::new(&mut self.state.host_work, &mut self.state.copy_work);
             meter.source(bytes)?;

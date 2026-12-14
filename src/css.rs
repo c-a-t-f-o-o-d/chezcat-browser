@@ -3460,7 +3460,7 @@ fn inline_declaration_priorities(source: &str, supported: &[&str], query: Option
             s if alignment && !variable && !wide && !flex_alignment_value(s, &value) => continue,
             s if font && !variable && !wide && !font_values::valid(s, &decl.value) => continue,
             s if text && !variable && !wide && !text_values::valid(s, &decl.value) => continue,
-            "row-gap" | "column-gap" if !variable && !wide && value != "normal" && max_sizing_value(&value).is_none() => continue,
+            "row-gap" | "column-gap" if !variable && !wide && gap_length(&value).is_none() => continue,
             s if s.starts_with("margin-") && !variable && !wide && box_spacing::length(&value, true).is_none() => continue,
             s if s.starts_with("padding-") && !variable && !wide && box_spacing::length(&value, false).is_none() => continue,
             _ => std::slice::from_ref(&name),
@@ -3555,11 +3555,17 @@ pub(crate) fn inline_color_value(value: &str) -> bool {
         || parse_solid_color(&value).is_some()
 }
 
+fn gap_length(value: &str) -> Option<Length> {
+    if value == "normal" { Some(Length::Px(0.0)) }
+    else if value.starts_with("calc(") { sizing_math::length(value, false) }
+    else { sizing_math::viewport_literal(value, false).or_else(|| parse_length(value, false, false)) }
+}
+
 fn gap_values(value: &str) -> Option<[Length; 2]> {
-    let grouped=border_parts(value)?;let mut parts=grouped.iter().copied();
-    let length = |part: &str| if part == "normal" {Some(Length::Px(0.0))} else if part.starts_with("calc("){sizing_math::length(part,false)}else{sizing_math::viewport_literal(part,false).or_else(||parse_length(part, false, false))};
-    let row = length(parts.next()?)?;
-    let column = match parts.next() { Some(part) => length(part)?, None => row };
+    let grouped = border_parts(value)?;
+    let mut parts = grouped.iter().copied();
+    let row = gap_length(parts.next()?)?;
+    let column = match parts.next() { Some(part) => gap_length(part)?, None => row };
     parts.next().is_none().then_some([row, column])
 }
 // Shared raw declaration boundaries for the parser and native style bridge.
@@ -4285,11 +4291,7 @@ fn apply(style: &mut Style, parent: &Style, declaration: &Declaration, has_eleme
             if let Some(gap) = gap_values(&value) { style.gap = gap; }
         }
         "row-gap" | "column-gap" => {
-            if let Some(value) = if value == "normal" {
-                Some(Length::Px(0.0))
-            } else {
-                if value.starts_with("calc("){sizing_math::length(&value,false)}else{sizing_math::viewport_literal(&value,false).or_else(||parse_length(&value,false,false))}
-            } {
+            if let Some(value) = gap_length(&value) {
                 style.gap[usize::from(declaration.name == "column-gap")] = value;
             }
         }
@@ -5851,3 +5853,7 @@ mod relational_tests;
 #[cfg(test)]
 #[path="css_tab_size_tests.rs"]
 mod tab_size_tests;
+
+#[cfg(test)]
+#[path = "css_gap_admission_tests.rs"]
+mod gap_admission_tests;
