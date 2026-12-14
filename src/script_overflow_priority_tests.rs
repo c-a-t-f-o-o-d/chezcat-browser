@@ -53,7 +53,7 @@ fn overflow_priority_shared_scanner_budgets_and_unrelated_guards(){
  let source="overflow-x:hidden!important;overflow-y:scroll!important";
  assert!(crate::css::inline_declaration_priority(source,PROPERTIES,"overflow",None).unwrap());
  for copies in [false,true]{let(mut work,mut copy)=if copies{(usize::MAX,0)}else{(0,usize::MAX)};let mut meter=crate::css::CssBudget::new(&mut work,&mut copy);assert!(crate::css::inline_declaration_priority(source,PROPERTIES,"overflow",Some(&mut meter)).is_err());}
- assert!(crate::css::inline_declaration_names("overflow:hidden auto",PROPERTIES,None).is_err());
+ assert_eq!(crate::css::inline_declaration_names("overflow:hidden auto",PROPERTIES,None).unwrap(),["overflow-x","overflow-y"]);
  assert!(crate::css::inline_declaration_priority("background:red",PROPERTIES,"background",None).is_err());
  assert!(crate::css::inline_declaration_priority("white-space:pre;overflow:hidden!important",PROPERTIES,"overflow",None).unwrap());
  let(mut d,mut f,mut p)=fixture(source);let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("target")).unwrap();let before=d.attr(n,"style").unwrap().to_owned();

@@ -3389,7 +3389,7 @@ fn inline_declaration_priorities(source: &str, supported: &[&str], query: Option
                 meter.work(work)?;
                 meter.copies(copies)?;
             }
-        } else if custom_properties::inset_property(name) || image_placement::property(name) || alignment || font || text || overflow_priority {
+        } else if custom_properties::inset_property(name) || image_placement::property(name) || alignment || font || text || overflow::property(name) {
             if let Some(meter) = meter.as_deref_mut() {
                 meter.source(name.len().saturating_add(decl.value.len()))?;
             }
@@ -3444,7 +3444,7 @@ fn inline_declaration_priorities(source: &str, supported: &[&str], query: Option
                 if !variable && !wide && gap_values(&value).is_none() { continue; }
                 &["row-gap", "column-gap"]
             }
-            "overflow" if query.is_some_and(overflow::property) => {
+            "overflow" => {
                 if !variable && !wide && overflow::specified(name, &value).is_none() { continue; }
                 &["overflow-x", "overflow-y"]
             }
@@ -3455,7 +3455,7 @@ fn inline_declaration_priorities(source: &str, supported: &[&str], query: Option
             // These shorthands reset additional longhands outside the inline
             // bridge. A partial expansion would expose incorrect indices.
             "background" | "border" | "border-color" | "border-width" | "border-style" |
-            "font" | "overflow" | "text-decoration" => {
+            "font" | "text-decoration" => {
                 return Err(format!("Indexed inline CSS does not support the full {name} shorthand expansion."));
             }
             "z-index" if !z_index::valid(&decl.value)=>continue,
@@ -3507,7 +3507,7 @@ fn finite_inline_value(name: &str, lower: &str, raw: &str) -> bool {
                 "flex-direction"=>matches!(lower,"row"|"row-reverse"|"column"|"column-reverse"),
                 "flex-wrap"=>flex_wrap(lower).is_some(),
                 "flex-flow"=>flex_flow_value(lower).is_some(),
-                "overflow-x"|"overflow-y"=>overflow::specified(name,lower).is_some(),
+                "overflow"|"overflow-x"|"overflow-y"=>overflow::specified(name,lower).is_some(),
                 "flex-grow"|"flex-shrink"=>flex_factor(lower).is_some(),
                 "flex-basis"=>sizing_value(lower,Length::Auto).is_some(),
                 name if grid_alignment_property(name) => specified_grid_alignment(name, raw).is_some(),
