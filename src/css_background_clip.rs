@@ -21,6 +21,15 @@ fn keyword(value: &str) -> Option<BackgroundClip> {
     }
 }
 
+/// Existing recognized literals, including unavailable text/layer winners.
+/// CSS-wide keywords and variables are handled by the shared declaration path.
+pub(super) fn valid(value: &str) -> bool {
+    keyword(value).is_some()
+        || value.eq_ignore_ascii_case("text")
+        || value.split(',').count() > 1
+            && value.split(',').all(|part| keyword(part.trim()).is_some())
+}
+
 /// Only accepted forms of the existing color-only background shorthand reset
 /// clip. In particular, an unsupported literal URL shorthand is not a reset.
 pub(super) fn resets_background(value: &str) -> bool {
@@ -80,10 +89,7 @@ pub(super) fn apply(
         } else {
             Some(BackgroundClip::BorderBox)
         })
-    } else if value.eq_ignore_ascii_case("text")
-        || value.split(',').count() > 1
-            && value.split(',').all(|part| keyword(part.trim()).is_some())
-    {
+    } else if valid(value) {
         // Retain a recognized but unsupported winner, rather than resurrecting
         // an earlier supported value. This slice does not clip image/text or
         // multiple background layers.
