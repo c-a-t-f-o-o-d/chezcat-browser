@@ -10805,6 +10805,12 @@ fn validate_style(style: &str, string_limit: usize) -> Result<(), String> {
         let (name, value) = item
             .split_once(':')
             .ok_or("Style declaration needs a colon.")?;
+        // Reuse the native declaration scanner for comment-bearing names.
+        // Values keep their existing priority and safety validation below.
+        let (name, value) = if name.contains("/*") {
+            script_inline_style::declaration(item)
+                .ok_or("Style declaration needs a supported property name and colon.")?
+        } else { (name, value) };
         let raw_name = name;
         let name = if ["white-space", "white-space-collapse", "text-wrap-mode", "tab-size"].iter().any(|name|crate::css::easing_trim(raw_name).eq_ignore_ascii_case(name)){crate::css::easing_trim(raw_name).to_ascii_lowercase()} else if crate::css::easing_trim(raw_name).eq_ignore_ascii_case("animation-timing-function") {
             "animation-timing-function".to_owned()
@@ -14604,6 +14610,10 @@ mod grid_track_tests;
 
 #[path = "script_form_data.rs"]
 mod script_form_data;
+
+#[cfg(test)]
+#[path = "script_css_raw_name_trivia_tests.rs"]
+mod css_raw_name_trivia_tests;
 
 #[cfg(test)]
 #[path = "script_css_raw_priority_tests.rs"]
