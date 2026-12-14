@@ -7,6 +7,7 @@ pub(super) const PROPERTIES: &[&str] = &[
     "align-self",
     "animation-timing-function",
     "background",
+    "background-clip",
     "background-color",
     "background-image",
     "background-position",
@@ -125,6 +126,10 @@ mod css_place_self_tests;
 mod css_flex_flow_tests;
 
 #[cfg(test)]
+#[path = "script_css_background_clip_tests.rs"]
+mod css_background_clip_tests;
+
+#[cfg(test)]
 #[path = "script_style_priority_tests.rs"]
 mod style_priority_tests;
 
@@ -176,7 +181,7 @@ pub(super) fn declaration(item: &str) -> Option<(&str, &str)> {
 
 /// The existing represented value grammar is shared by mutation and raw readback.
 pub(super) fn finite_value_property(name: &str) -> bool {
-    matches!(name, "width" | "height" | "min-width" | "min-height" | "max-width" | "max-height" | "margin-top" | "margin-right" | "margin-bottom" | "margin-left" | "padding-top" | "padding-right" | "padding-bottom" | "padding-left" | "top" | "right" | "bottom" | "left" | "inset" | "font-family" | "font-style" | "font-weight" | "font-size" | "line-height" | "flex-direction" | "flex-flow" | "flex-wrap" | "flex-grow" | "flex-shrink" | "flex-basis" | "display" | "box-sizing" | "align-content" | "align-items" | "align-self" | "justify-content" | "background-position" | "background-repeat" | "background-size" | "gap" | "row-gap" | "column-gap" | "margin" | "padding" | "flex" | "text-align" | "position" | "object-fit" | "image-rendering" | "object-position" | "place-content" | "place-items" | "place-self")
+    matches!(name, "width" | "height" | "min-width" | "min-height" | "max-width" | "max-height" | "margin-top" | "margin-right" | "margin-bottom" | "margin-left" | "padding-top" | "padding-right" | "padding-bottom" | "padding-left" | "top" | "right" | "bottom" | "left" | "inset" | "font-family" | "font-style" | "font-weight" | "font-size" | "line-height" | "flex-direction" | "flex-flow" | "flex-wrap" | "flex-grow" | "flex-shrink" | "flex-basis" | "display" | "box-sizing" | "align-content" | "align-items" | "align-self" | "justify-content" | "background-clip" | "background-position" | "background-repeat" | "background-size" | "gap" | "row-gap" | "column-gap" | "margin" | "padding" | "flex" | "text-align" | "position" | "object-fit" | "image-rendering" | "object-position" | "place-content" | "place-items" | "place-self")
 }
 
 pub(super) fn finite_value_valid(name: &str, value: &str, state: &mut State) -> Result<bool, String> {
