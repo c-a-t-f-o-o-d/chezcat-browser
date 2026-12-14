@@ -4087,6 +4087,10 @@ impl Bridge<'_> {
         if !value.is_empty() && !priority.is_empty() && !priority.eq_ignore_ascii_case("important") {
             return Ok(());
         }
+        if !name.starts_with("--") && !value.is_empty() {
+            self.state.work(value.len())?;
+            if crate::css::easing_trim(value).is_empty() { return Ok(()); }
+        }
         let normalized_order;
         let value = if name == "order" && !value.is_empty() {
             if !priority.is_empty() && !priority.eq_ignore_ascii_case("important") { return Ok(()); }

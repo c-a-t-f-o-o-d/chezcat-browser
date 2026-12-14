@@ -324,3 +324,5 @@ Computed style `cssText` reads return an empty string. Assignment performs norma
 Inline style declaration methods ignore arguments beyond their declared parameters. Argument expressions still evaluate in order, and declared names, values and priority retain their ordinary conversions; ignored extra values are not converted. Native receiver, required-argument, priority and mutation/refusal guards remain active.
 
 Inline setProperty rejects a nonempty priority other than an ASCII case-insensitive important as a silent no-op before value parsing, for supported normal and custom properties. Declared arguments still undergo normal conversion first. An empty value removes the declaration regardless of priority; valid writes retain resource and supported-grammar checks.
+
+For supported ordinary inline CSS properties, nonempty values consisting only of CSS whitespace are invalid-value no-ops through setProperty and property assignment. The declaration, priority and mutation observations are preserved; exactly empty values still remove. This scan charges real work, and valid writes retain existing resource checks. Custom-property whitespace semantics remain partial.
