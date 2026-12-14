@@ -670,3 +670,7 @@ mod white_space_boundary_tests;
 #[cfg(test)]
 #[path="script_inline_grid_alignment_tests.rs"]
 mod grid_alignment_tests;
+
+#[cfg(test)]
+#[path = "script_css_extra_arguments_tests.rs"]
+mod css_extra_tests;

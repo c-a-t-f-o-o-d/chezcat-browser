@@ -320,3 +320,5 @@ Computed declaration property-value methods return an empty string for names out
 Native inline and computed style declarations expose read-only `parentRule` as null, retaining declaration ownership and supported live style values. Inline enumeration includes the inherited member without adding an own declaration index or descriptor. Rule-backed CSSStyleDeclaration objects and complete computed enumeration remain partial.
 
 Computed style `cssText` reads return an empty string. Assignment performs normal string conversion and then throws `NoModificationAllowedError`, preserving the declaration and live values; Symbol and abrupt conversion errors retain their earlier failure. Native ownership and work guards remain active. Inline serialization and complete computed enumeration retain their existing scope.
+
+Inline style declaration methods ignore arguments beyond their declared parameters. Argument expressions still evaluate in order, and declared names, values and priority retain their ordinary conversions; ignored extra values are not converted. Native receiver, required-argument, priority and mutation/refusal guards remain active.
