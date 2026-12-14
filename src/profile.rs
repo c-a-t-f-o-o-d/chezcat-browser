@@ -127,6 +127,9 @@ pub struct Settings {
     pub default_zoom: u16,
     pub home: Option<String>,
     pub dark_mode: bool,
+    pub theme_id: u16,
+    pub theme_favorites: Vec<u16>,
+    pub theme_decorations: bool,
     pub ui_font: UiFont,
     pub dark_pages: bool,
     pub bookmark_bar: bool,
@@ -145,7 +148,10 @@ impl Default for Settings {
             blocking: crate::blocking::Config::default(),
             default_zoom: 100,
             home: None,
-            dark_mode: false,
+            dark_mode: true,
+            theme_id: crate::themes::DEFAULT_ID,
+            theme_favorites: Vec::new(),
+            theme_decorations: true,
             ui_font: UiFont::System,
             dark_pages: false,
             bookmark_bar: true,
@@ -373,6 +379,11 @@ fn read_snapshot(path: &Path) -> Result<Option<Vec<u8>>, String> {
 fn normalize(data: &mut Data) -> Result<(), String> {
     data.settings.blocking.normalize()?;
     data.validate_folders()?;
+    // A retired or unrecognized theme never invalidates the rest of a profile.
+    data.settings.theme_id = crate::themes::get(data.settings.theme_id).id;
+    data.settings.theme_favorites.retain(|id| crate::themes::find(*id).is_some());
+    data.settings.theme_favorites.sort_unstable();
+    data.settings.theme_favorites.dedup();
     if data.settings.link_color.is_some_and(|c| c > 0xffffff)
         || data.settings.visited_color.is_some_and(|c| c > 0xffffff)
     {
@@ -507,7 +518,7 @@ fn decode(bytes: &[u8]) -> Result<Data, String> {
                     data.settings.home = Some(unescape(value, MAX_ADDRESS_BYTES)?);
                 }
             }
-            [name @ ("dark_mode" | "dark_pages" | "bookmark_bar"), value] => {
+            [name @ ("dark_mode" | "dark_pages" | "bookmark_bar" | "theme_decorations"), value] => {
                 if !extension_settings.insert(*name) {
                     return Err(bad());
                 }
@@ -519,7 +530,23 @@ fn decode(bytes: &[u8]) -> Result<Data, String> {
                 match *name {
                     "dark_mode" => data.settings.dark_mode = enabled,
                     "dark_pages" => data.settings.dark_pages = enabled,
+                    "theme_decorations" => data.settings.theme_decorations = enabled,
                     _ => data.settings.bookmark_bar = enabled,
+                }
+            }
+            ["theme_id", value] => {
+                if !extension_settings.insert("theme_id") || value.is_empty()
+                    || !value.bytes().all(|byte| byte.is_ascii_digit()) { return Err(bad()); }
+                data.settings.theme_id = value.parse().map_err(|_| bad())?;
+            }
+            ["theme_favorites", value] => {
+                if !extension_settings.insert("theme_favorites") { return Err(bad()); }
+                if !value.is_empty() {
+                    for id in value.split(',') {
+                        if data.settings.theme_favorites.len() >= 100 || id.is_empty()
+                            || !id.bytes().all(|byte| byte.is_ascii_digit()) { return Err(bad()); }
+                        data.settings.theme_favorites.push(id.parse().map_err(|_| bad())?);
+                    }
                 }
             }
             [name @ ("link_color" | "visited_color"), value] => {
@@ -658,6 +685,9 @@ fn encode(data: &Data) -> Result<Vec<u8>, String> {
     text.push_str(&format!("search_engine\t{}\n",data.settings.search_engine.name()));
     text.push_str(&format!("new_tab_focus\t{}\n", data.settings.new_tab_focus.key()));
     text.push_str(&format!("ui_font\t{}\n", data.settings.ui_font.key()));
+    text.push_str(&format!("theme_id\t{}\ntheme_decorations\t{}\ntheme_favorites\t{}\n",
+        data.settings.theme_id, data.settings.theme_decorations,
+        data.settings.theme_favorites.iter().map(u16::to_string).collect::<Vec<_>>().join(",")));
     for folder in &data.folders {
         text.push_str(&format!(
             "folder\t{}\t{}\t{}\t",
@@ -924,6 +954,51 @@ mod tests {
                     ..Bookmark::default()
                 },
             ],
+        }
+    }
+
+    #[test]
+    fn themes_survive_reopen_without_changing_other_preferences() {
+        let fixture = Fixture::new();
+        let mut store = Store::open(fixture.file()).unwrap();
+        let mut data = sample();
+        data.settings.theme_id = 41;
+        data.settings.theme_favorites = vec![79, 5, 41];
+        data.settings.theme_decorations = false;
+        store.save(data.clone()).unwrap();
+        let reopened = Store::open(fixture.file()).unwrap();
+        data.settings.theme_favorites.sort_unstable();
+        assert_eq!(reopened.data(), &data);
+    }
+
+    #[test]
+    fn older_profiles_and_unknown_theme_ids_keep_usable_settings() {
+        let original = sample();
+        let text = String::from_utf8(encode(&original).unwrap()).unwrap();
+        let legacy = text.lines().filter(|line| !line.starts_with("theme_"))
+            .collect::<Vec<_>>().join("\n");
+        let restored = decode(legacy.as_bytes()).unwrap();
+        assert_eq!(restored.settings.theme_id, 79);
+        assert!(restored.settings.theme_decorations);
+        assert_eq!(restored.bookmarks, original.bookmarks);
+        let newer = text.replace("theme_id\t79", "theme_id\t65535")
+            .replace("theme_favorites\t\n", "theme_favorites\t5,79,5,65535\n");
+        let restored = decode(newer.as_bytes()).unwrap();
+        assert_eq!(restored.settings.theme_id, 79);
+        assert_eq!(restored.settings.theme_favorites, [5, 79]);
+        assert_eq!(restored.settings.home, original.settings.home);
+        assert_eq!(restored.bookmarks, original.bookmarks);
+    }
+
+    #[test]
+    fn malformed_theme_records_refuse_without_replacing_profile() {
+        let text = String::from_utf8(encode(&sample()).unwrap()).unwrap();
+        for extra in ["theme_id\t4\n", "theme_decorations\tfalse\n",
+            "theme_favorites\t4\n"] {
+            assert!(decode(format!("{text}{extra}").as_bytes()).is_err());
+        }
+        for malformed in ["-1", "", "cat", "65536"] {
+            assert!(decode(text.replace("theme_id\t79", &format!("theme_id\t{malformed}")).as_bytes()).is_err());
         }
     }
 

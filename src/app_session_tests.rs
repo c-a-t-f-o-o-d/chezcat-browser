@@ -170,14 +170,14 @@ fn session_core_close_active_refreshes_real_neighbor_viewport_and_shared_observa
     let temp=Temp::new();let page=temp.page("neighbor.html","Neighbor");let other=temp.page("other.html","Other");
     let mut initial=App::new();initial.open(&page);edit(&mut initial,"kept");let nodes=nodes_identity(&mut initial);let epoch=initial.script_epoch;
     let mut session=adopt(initial,Limits::default());let(window,one)=first(&session);let two=session.new_tab(window).unwrap();session.resize_window(window,1400,900).unwrap();
-    let mut profile=session.profile.view().unwrap();let mut data=profile.data().clone();data.settings.dark_mode=true;profile.save(data).unwrap();
+    let mut profile=session.profile.view().unwrap();let mut data=profile.data().clone();data.settings.dark_mode=!data.settings.dark_mode;let changed_mode=data.settings.dark_mode;profile.save(data).unwrap();
     session.history.configure(crate::history::Policy{enabled:true,retention_days:None,clear_on_exit:false},crate::history::now()).unwrap();
     session.with_tab(two,|app|{app.open(&other);app.test_wait_for_native_page();}).unwrap();
     let mut downloads=session.downloads.as_ref().unwrap().view().unwrap();downloads.start_received(received(),&temp.0.join("downloads"),session.trust.clone()).unwrap();
     let deadline=Instant::now()+Duration::from_secs(5);while session.downloads.as_ref().unwrap().active_count().unwrap()!=0{session.downloads.as_ref().unwrap().poll().unwrap();assert!(Instant::now()<deadline);thread::sleep(Duration::from_millis(2));}
-    session.with_tab(one,|app|{assert_ne!(app.width,1400);assert!(!app.profile.data().settings.dark_mode);assert!(app.downloads.entries().is_empty());assert!(!app.browsing_history.data().policy.enabled);}).unwrap();
+    session.with_tab(one,|app|{assert_ne!(app.width,1400);assert_ne!(app.profile.data().settings.dark_mode,changed_mode);assert!(app.downloads.entries().is_empty());assert!(!app.browsing_history.data().policy.enabled);}).unwrap();
     session.close_tab(two).unwrap();assert_eq!(session.active(window).unwrap(),Some(one));
-    session.with_active(window,|app|{assert_eq!((app.width,app.height),(1400,900));assert!(app.profile.data().settings.dark_mode);assert_eq!(app.downloads.entries().len(),1);assert!(app.browsing_history.data().policy.enabled);assert_eq!(app.browsing_history.data().entries.len(),1);assert_eq!(nodes_identity(app),nodes);assert_eq!(app.script_epoch,epoch);assert_eq!(control_value(app),"kept");assert_eq!(app.document.title,"Neighbor");}).unwrap();
+    session.with_active(window,|app|{assert_eq!((app.width,app.height),(1400,900));assert_eq!(app.profile.data().settings.dark_mode,changed_mode);assert_eq!(app.downloads.entries().len(),1);assert!(app.browsing_history.data().policy.enabled);assert_eq!(app.browsing_history.data().entries.len(),1);assert_eq!(nodes_identity(app),nodes);assert_eq!(app.script_epoch,epoch);assert_eq!(control_value(app),"kept");assert_eq!(app.document.title,"Neighbor");}).unwrap();
 }
 
 #[test]

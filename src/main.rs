@@ -76,6 +76,8 @@ mod search;
 mod svg_reference;
 mod text;
 mod text_codec;
+mod themes;
+mod theme_art;
 mod tls;
 mod tls_crypto;
 mod trust;

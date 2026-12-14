@@ -160,6 +160,12 @@ impl App {
         self.anchor_default_href(href,download,trigger)
     }
     pub(super) fn anchor_default_href(&mut self,href:String,download:Option<String>,trigger:AnchorTrigger)->Result<AnchorDefault,String>{
+        // The built-in home can open a native chooser, but a page URL can never
+        // apply a theme or acquire profile-write authority.
+        if href == "about:themes" && download.is_none() && self.home_search_authorized() {
+            self.show_theme_catalog();
+            return Ok(AnchorDefault::Cancelled);
+        }
         // Resolve only after author callbacks/microtasks. This existing resolver
         // enforces local roots and web/file boundaries; explicit is never used.
         let location=navigation::resolve(&href,&self.base_location)?;

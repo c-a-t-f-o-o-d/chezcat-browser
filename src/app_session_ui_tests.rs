@@ -103,7 +103,8 @@ fn session_ui_composites_the_real_app_once_and_readonly_observation_enqueues_no_
     let before=session.observe_tab(tab,|app|{assert_eq!((app.width,app.height),(900,700-STRIP_HEIGHT));(app.raw.clone(),app.script_epoch,app.document.nodes.as_ptr(),app.draw())}).unwrap();idle(&mut session);assert!(!session.mailbox.pending());
     let canvas=ui.frame(&session,window).unwrap();assert_eq!((canvas.width,canvas.height),(900,700));
     assert_eq!(&canvas.pixels[STRIP_HEIGHT as usize*900..],before.3.pixels.as_slice());
-    assert!(canvas.pixels[..STRIP_HEIGHT as usize*900].iter().any(|&pixel|pixel==ui::Palette::new(false).chrome));
+    let chrome=session.observe_active(window,|app|app.browser_palette().chrome).unwrap();
+    assert!(canvas.pixels[..STRIP_HEIGHT as usize*900].contains(&chrome));
     assert!(ui.title(&session,window).unwrap().contains("Composite"));let _=ui.wants_hand(&session,window,30,16).unwrap();let _=ui.resize_cursor(&session,window,30,16).unwrap();
     assert!(!session.mailbox.pending(),"Read-only draw/title/cursor paths scheduled owner work");
     session.observe_active(window,|app|{assert_eq!(app.raw,before.0);assert_eq!(app.script_epoch,before.1);assert_eq!(app.document.nodes.as_ptr(),before.2);assert_eq!(app.forms.controls[&node(app,"q")].value.text(),"real rendered input");}).unwrap();
@@ -224,7 +225,7 @@ fn session_ui_controls_preserve_original_page_forms_vm_scroll_and_back_history()
     let p=control(&ui,&session,window,Hit::Select(two));tap(&mut ui,&mut session,window,p);assert_eq!(session.active(window).unwrap(),Some(two));
     session.with_tab(two,|app|{app.test_wait_for_native_page();assert_eq!(app.document.title,"Two 1");assert_eq!(editor_value(app),"edited two");let accepted=app.location.clone();open(app,&later,"Later");app.mouse_navigation(false);app.test_wait_for_native_page();assert_eq!(app.location.path,accepted.path);assert_eq!(app.history_controls().len(),3);}).unwrap();
     let p=control(&ui,&session,window,Hit::Close(two));let outcome=tap(&mut ui,&mut session,window,p);settle_close(&mut ui,&mut session,window,outcome);assert_eq!(session.active(window).unwrap(),Some(one));assert!(session.observe_tab(two,|_|()).is_err());assert_eq!(session.tab_count(),1);
-    session.observe_active(window,|app|{assert_eq!(app.document.title,"One 1");assert_eq!((app.width,app.height),(900,668));assert_eq!(app.raw,before.0);}).unwrap();
+    session.observe_active(window,|app|{assert_eq!(app.document.title,"One 1");assert_eq!((app.width,app.height),(900,700-STRIP_HEIGHT));assert_eq!(app.raw,before.0);}).unwrap();
 }
 
 #[test]

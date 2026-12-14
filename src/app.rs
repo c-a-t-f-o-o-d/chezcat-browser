@@ -47,6 +47,11 @@ mod script_requests;
 mod script_jobs;
 #[path = "app_home_search.rs"]
 mod home_search;
+#[path = "app_theme_home.rs"]
+mod theme_home;
+#[cfg(test)]
+#[path = "theme_tests.rs"]
+mod theme_tests;
 #[cfg(test)]
 #[path = "app_home_search_tests.rs"]
 mod home_search_tests;
@@ -390,6 +395,8 @@ impl App {
         let location = Location::home();
         let mut document = html::parse(START);
         home_search::populate_build_version(&mut document);
+        theme_home::populate(&mut document, START, &location, &location,
+            crate::themes::get(crate::themes::DEFAULT_ID), true);
         document.media_environment=Some(crate::css::MediaEnvironment::desktop_viewport(1080,760-BAR_HEIGHT-bookmarks_bar::HEIGHT-FOOT_HEIGHT,1.0));
         let page = layout::build_viewport(
             &document,
@@ -604,6 +611,10 @@ impl App {
         }
     }
     fn submit_address_bar(&mut self, input: &str) {
+        if input.trim().eq_ignore_ascii_case("about:themes") {
+            self.open_address("about:themes");
+            return;
+        }
         let engine=self.profile.data().settings.search_engine;
         if engine==crate::search::SearchEngine::None { self.open_address(input); return; }
         let query=match navigation::address_intent(input,&self.location) {
@@ -615,6 +626,14 @@ impl App {
     }
     pub fn open_address(&mut self, address: &str) {
         self.invalidate_platform_requests();
+        if address.trim().eq_ignore_ascii_case("about:themes") {
+            let actual = self.pending.as_ref().map(|pending| pending.location.display())
+                .unwrap_or_else(|| self.location.display());
+            self.address.set(&actual);
+            self.show_theme_catalog();
+            self.sync_ui_editors();
+            return;
+        }
         match navigation::address(address, &self.location) {
             Ok(location) => self.navigate_location(location, address.contains('#')),
             Err(error) => {
@@ -1797,6 +1816,10 @@ impl App {
         self.start_local_navigation(location, NavigationKind::History(index, scroll));
     }
     fn follow(&mut self, href: &str) {
+        if href == "about:themes" && self.home_search_authorized() {
+            self.show_theme_catalog();
+            return;
+        }
         self.apply_history_replacement();
         match navigation::resolve(href, &self.base_location) {
             Ok(location) => self.navigate_location(location, href.contains('#')),
@@ -1833,15 +1856,21 @@ impl App {
         // The viewport may have changed since loading began. Startup scripts
         // can synchronously request styles before the first reflow.
         let mut document = loaded.document;
-        if home_search::source_authorized(&loaded.raw, &location, &self.home_location) {
+        let trusted_home = home_search::source_authorized(&loaded.raw, &location, &self.home_location);
+        if trusted_home {
             home_search::populate_build_version(&mut document);
+            let settings = &self.profile.data().settings;
+            theme_home::populate(&mut document, &loaded.raw, &location, &self.home_location,
+                crate::themes::get(settings.theme_id), settings.theme_decorations);
+            self.stylesheet_cache = None;
         }
         document.media_environment = Some(self.css_media_environment());
         document.scripting_enabled = self.scripts_enabled && self.scripting_blocked.is_none();
         let native_owner = self.native_page.enabled();
         let (installed, mut initial) = if native_owner {
             (page_document::PageDocument { document, forms: Forms::default(), scripting: None }, None)
-        } else { match loaded.initial_viewport.and_then(|ready| ready.into_parts(document.scripting_enabled)) {
+        } else { match loaded.initial_viewport.filter(|_| !trusted_home)
+            .and_then(|ready| ready.into_parts(document.scripting_enabled)) {
             Some((forms, viewport)) => (page_document::PageDocument { document, forms, scripting: None }, Some(viewport)),
             None => (page_document::PageDocument::new(document), None),
         }};

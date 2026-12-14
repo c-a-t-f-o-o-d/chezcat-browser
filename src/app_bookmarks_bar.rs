@@ -580,14 +580,17 @@ impl App {
             ),
             Target::Up => (Icon::Back, ""),
         };
+        let (foreground, accent) = if icon == Icon::CatBookmark {
+            ui::cat_colors(p.panel)
+        } else { (p.foreground, p.accent) };
         ui::icon(
             canvas,
             icon,
             x + 6,
             y + (h - 18) / 2,
             18,
-            p.foreground,
-            p.accent,
+            foreground,
+            accent,
         );
         if !title.is_empty() {
             let trailing = if matches!(target, Target::Item(BookmarkItem::Folder(_)))
@@ -681,14 +684,15 @@ impl App {
             let x = drag.point.0.min((self.width - width - 8).max(0));
             let y = (drag.point.1 + 18).min(self.height - FOOT_HEIGHT - 30);
             ui::rounded_rect(canvas, (x, y, width, 26), 6.0, p.chrome);
+            let (foreground, accent) = ui::cat_colors(p.chrome);
             ui::icon(
                 canvas,
                 Icon::CatBookmark,
                 x + 6,
                 y + 5,
                 16,
-                p.chrome_text,
-                p.accent,
+                foreground,
+                accent,
             );
             canvas.text(x + 28, y + 10, &text, 1, p.chrome_text);
         }

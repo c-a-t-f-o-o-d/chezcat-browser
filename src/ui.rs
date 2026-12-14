@@ -18,6 +18,38 @@ pub const ERROR: u32 = 0xa63f48;
 pub const SELECTED: u32 = 0xdcefe9;
 pub const DISABLED: u32 = 0x60718b;
 
+/// Keep the recognizable cream/mint cat on dark surfaces and an ink/teal
+/// counterpart on light ones, independent of a theme's decorative accent.
+pub fn cat_colors(surface: u32) -> (u32, u32) {
+    let light = (((surface >> 16) & 255) * 299 + ((surface >> 8) & 255) * 587
+        + (surface & 255) * 114) / 1000 >= 150;
+    if light { (INK, TEAL_DARK) } else { (CREAM, TEAL) }
+}
+
+/// Static bulbs in the reserved strip above the tab targets. The wire, soft
+/// halos, sockets and highlights never cover tab labels or window controls.
+pub fn string_lights(canvas: &mut Canvas, width: i32, colors: &[u32]) {
+    if colors.is_empty() { return; }
+    let previous = canvas.clip();
+    canvas.set_clip(Some(previous.intersect(crate::paint::ClipRect::new(0, 0, width, 10))));
+    for x in 0..width.max(0) {
+        let y = 1 + ((x as f32 / 90.0).sin().abs() * 2.0) as i32;
+        canvas.blend_pixel(x, y, 0x131f19, 230);
+        if x % 46 != 22 { continue; }
+        let color = colors[(x as usize / 46) % colors.len()];
+        for dy in -4i32..=4 { for dx in -5i32..=5 {
+            let distance = (dx * dx + dy * dy) as f32;
+            let alpha = (55.0 * (1.0 - distance / 30.0).max(0.0)) as u8;
+            canvas.blend_pixel(x + dx, y + 4 + dy, color, alpha);
+        }}
+        rounded_rect(canvas, (x - 2, y + 2, 4, 6), 2.0, color);
+        canvas.fill_rect(x - 2, y + 1, 4, 2, 0x172820);
+        canvas.blend_pixel(x - 1, y + 4, 0xffffff, 205);
+        canvas.blend_pixel(x - 1, y + 5, 0xffffff, 125);
+    }
+    canvas.set_clip(Some(previous));
+}
+
 /// Browser-owned color roles. Keep new chrome colors here so theme choices can
 /// share the same controls without changing their layout or webpage colors.
 #[derive(Clone, Copy, Debug)]
@@ -426,14 +458,6 @@ pub fn icon(
             } else {
                 g.path(0, &head);
             }
-            for (from, to) in [
-                ((6.5, 12.9), (1.8, 11.9)),
-                ((6.4, 15.0), (2.2, 16.2)),
-                ((17.5, 12.9), (22.2, 11.9)),
-                ((17.6, 15.0), (21.8, 16.2)),
-            ] {
-                g.line(0, from, to, 1.55);
-            }
             g.mask(1, (7.75, 9.75, 16.25, 12.25), |x, y| {
                 ((x - 9.0).hypot(y - 11.0) - 1.25)
                     .min((x - 15.0).hypot(y - 11.0) - 1.25)
@@ -449,6 +473,16 @@ pub fn icon(
                     g.layers[1][pixel] = 0;
                 }
             }
+            // Mint whiskers and ear insets retain the brand's two colors in
+            // both states. The filled saved face keeps its transparent eyes.
+            for (from, to) in [
+                ((6.5, 12.9), (1.8, 11.9)),
+                ((6.4, 15.0), (2.2, 16.2)),
+                ((17.5, 12.9), (22.2, 11.9)),
+                ((17.6, 15.0), (21.8, 16.2)),
+            ] { g.line(1, from, to, 1.55); }
+            g.line(1, (6.4, 5.6), (8.0, 7.0), 1.35);
+            g.line(1, (17.6, 5.6), (16.0, 7.0), 1.35);
         }
         Icon::Bookmarks => {
             g.path(1, &[(9.5, 3.0), (20.0, 3.0), (20.0, 17.0)]);

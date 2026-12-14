@@ -105,7 +105,7 @@ impl<'a> RasterInputs<'a> {
             popup: app.select_popup,
             images: Cow::Borrowed(&app.images),
             backgrounds: Cow::Borrowed(&app.backgrounds),
-            dark: app.profile.data().settings.dark_pages,
+            dark: app.profile.data().settings.dark_pages && !app.home_search_authorized(),
             retired: app.embedded_video_retired(),
             retirement: app.embedded_retirement_signal(),
             bar: app.embedded_bar(),
@@ -612,7 +612,8 @@ impl App {
         inspected_node: Option<usize>,
     ) -> Option<ViewportRequest> {
         let settings = &self.profile.data().settings;
-        let link_preferences = (settings.link_color.is_some() || settings.visited_color.is_some())
+        let link_preferences = (!self.home_search_authorized()
+            && (settings.link_color.is_some() || settings.visited_color.is_some()))
             .then(|| {
                 let mut visited_urls = self.visited.clone();
                 if self.browsing_history.data().policy.enabled {

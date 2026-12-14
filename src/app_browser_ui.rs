@@ -7,6 +7,8 @@ use crate::ui::{self, Icon};
 
 #[path = "app_appearance_ui.rs"]
 mod appearance_ui;
+#[path = "app_theme_catalog.rs"]
+mod theme_catalog;
 #[path = "app_blocking_ui.rs"]
 mod blocking_ui;
 #[path = "app_bookmark_tree_ui.rs"]
@@ -22,6 +24,8 @@ const PANEL_FOOTER: i32 = 54;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action {
+    Theme(theme_catalog::Command),
+    ThemeCatalog,
     Password(password_ui::Command),
     About(about::Section),
     AboutText,
@@ -96,6 +100,7 @@ enum Action {
 
 #[derive(Clone, Copy)]
 enum PanelKind {
+    Themes,
     Passwords,
     About,
     Bookmarks,
@@ -135,6 +140,9 @@ pub(super) struct BrowserPanel {
     zoom: Editor,
     javascript: bool,
     dark_mode: bool,
+    theme_id: u16,
+    theme_favorites: Vec<u16>,
+    theme_decorations: bool,
     ui_font: crate::profile::UiFont,
     dark_pages: bool,
     bookmark_bar: bool,
@@ -163,6 +171,7 @@ pub(super) struct BrowserPanel {
     return_panel: Option<Box<BrowserPanel>>,
     about: Option<about::Contents>,
     passwords: Option<password_ui::PasswordPanel>,
+    themes: Option<theme_catalog::Catalog>,
 }
 
 impl BrowserPanel {
@@ -180,6 +189,9 @@ impl BrowserPanel {
             zoom: Editor::default(),
             javascript: true,
             dark_mode: false,
+            theme_id: crate::themes::DEFAULT_ID,
+            theme_favorites: Vec::new(),
+            theme_decorations: true,
             ui_font: crate::profile::UiFont::System,
             dark_pages: false,
             bookmark_bar: true,
@@ -208,6 +220,7 @@ impl BrowserPanel {
             return_panel: None,
             about: None,
             passwords: None,
+            themes: None,
         }
     }
     pub(super) fn platform_state(&self)->PlatformPanelState {
@@ -323,6 +336,7 @@ impl App {
         self.bookmark_bar_visible = view.data().settings.bookmark_bar;
         self.zoom = view.data().settings.default_zoom as f32 / 100.0;
         self.profile = view;
+        self.refresh_theme_home();
         self.reflow();
         if let Some(problem) = self.profile.problem() {
             self.status = format!("Preferences unavailable: {problem}");
@@ -330,11 +344,13 @@ impl App {
         }
     }
 
-    /// Adopt an owned preference snapshot without resetting a loaded page.
-    /// Session JS/images/zoom remain; shared defaults apply to newly attached
-    /// Apps. The caller can redraw; this performs no navigation or reflow.
+    /// Adopt an owned preference snapshot while retaining session JS/images/zoom.
+    /// Shared defaults apply to newly attached Apps. Theme changes reload only
+    /// the trusted start page; ordinary loaded pages keep their current document.
     pub fn refresh_profile(&mut self) -> Result<bool, String> {
         let previous_font = self.profile.data().settings.ui_font;
+        let previous_theme = (self.profile.data().settings.theme_id,
+            self.profile.data().settings.theme_decorations);
         let changed = self.profile.refresh()?;
         if changed {
             // Theme/link colors are paint-only. Viewport chrome is an effective
@@ -356,6 +372,10 @@ impl App {
             }
             if self.profile.data().settings.ui_font != previous_font {
                 self.sync_ui_editors();
+            }
+            if previous_theme != (self.profile.data().settings.theme_id,
+                self.profile.data().settings.theme_decorations) {
+                self.refresh_theme_home();
             }
         }
         Ok(changed)
@@ -409,7 +429,7 @@ impl App {
         self.invalidate_platform_requests();
         if !matches!(panel.kind, PanelKind::Passwords) { self.release_password_store(); }
         if panel.profile_revision.is_none() && matches!(panel.kind,
-            PanelKind::Settings | PanelKind::BlockingRules | PanelKind::Bookmarks
+            PanelKind::Themes | PanelKind::Settings | PanelKind::BlockingRules | PanelKind::Bookmarks
             | PanelKind::EditBookmark { .. } | PanelKind::EditFolder { .. }
             | PanelKind::FolderDestination | PanelKind::DeleteFolder { .. }) {
             panel.profile_revision = panel.return_panel.as_ref().and_then(|previous| previous.profile_revision)
@@ -747,7 +767,10 @@ impl App {
         panel.search_engine = settings.search_engine;
         panel.new_tab_focus = settings.new_tab_focus;
         panel.blocking = settings.blocking.clone();
-        panel.dark_mode = settings.dark_mode;
+        panel.dark_mode = crate::themes::get(settings.theme_id).dark;
+        panel.theme_id = settings.theme_id;
+        panel.theme_favorites = settings.theme_favorites.clone();
+        panel.theme_decorations = settings.theme_decorations;
         panel.ui_font = settings.ui_font;
         panel.dark_pages = settings.dark_pages;
         panel.bookmark_bar = self.bookmark_bar_visible;
@@ -1011,6 +1034,9 @@ impl App {
         }
         let mut data = self.profile.data().clone();
         data.settings.dark_mode = panel.dark_mode;
+        data.settings.theme_id = panel.theme_id;
+        data.settings.theme_favorites = panel.theme_favorites.clone();
+        data.settings.theme_decorations = panel.theme_decorations;
         data.settings.ui_font = panel.ui_font;
         data.settings.dark_pages = panel.dark_pages;
         data.settings.bookmark_bar = panel.bookmark_bar;
@@ -1047,6 +1073,8 @@ impl App {
         self.failed = false;
         if reload {
             self.reload();
+        } else {
+            self.refresh_theme_home();
         }
     }
 
@@ -1059,6 +1087,7 @@ impl App {
     }
 
     fn browser_footer_height(&self) -> i32 {
+        if self.theme_catalog_open() { return self.theme_footer_height(); }
         if self.browser_panel.as_ref().is_some_and(|p|matches!(p.kind,PanelKind::About)) {return self.about_footer_height();}
         if self.browser_header_height() == 44 {
             44
@@ -1068,6 +1097,7 @@ impl App {
     }
 
     fn browser_footer_y(&self) -> i32 {
+        if self.theme_catalog_open() { return self.content_bottom() - self.theme_footer_height() + 6; }
         if self.browser_panel.as_ref().is_some_and(|p|matches!(p.kind,PanelKind::About)) {return self.content_bottom()-self.about_footer_height()+6;}
         self.content_bottom()
             - if self.browser_header_height() == 44 {
@@ -1100,6 +1130,7 @@ impl App {
             return Vec::new();
         };
         let body = self.browser_body();
+        if matches!(panel.kind, PanelKind::Themes) { return self.theme_controls(body, panel); }
         if matches!(panel.kind, PanelKind::Passwords) { return self.password_controls(body, panel); }
         if matches!(panel.kind,PanelKind::About) {return self.about_controls(body);}
         if matches!(
@@ -1132,6 +1163,7 @@ impl App {
             })
         };
         match panel.kind {
+            PanelKind::Themes => {},
             PanelKind::Passwords => {},
             PanelKind::About => {},
             PanelKind::Bookmarks | PanelKind::History => {
@@ -1540,6 +1572,8 @@ impl App {
     }
 
     fn browser_body_action(&self, action: Action) -> bool {
+        if let Action::Theme(command) = action { return command.in_body(); }
+        if action == Action::ThemeCatalog { return true; }
         if matches!(action, Action::Password(_)) { return true; }
         if action==Action::AboutText {return true;}
         if action == Action::HistoryOptions {
@@ -1622,6 +1656,7 @@ impl App {
         let Some(panel) = &self.browser_panel else {
             return Vec::new();
         };
+        if matches!(panel.kind, PanelKind::Themes) { return self.theme_focus_order(); }
         if matches!(panel.kind, PanelKind::Passwords) {
             return self.browser_controls().into_iter().filter(|c| c.enabled).map(|c| c.action).collect();
         }
@@ -1663,6 +1698,7 @@ impl App {
                 .collect();
         }
         let order: &[Action] = match panel.kind {
+            PanelKind::Themes => &[],
             PanelKind::Passwords => &[],
             PanelKind::About => &[Action::About(about::Section::Build),Action::About(about::Section::License),Action::About(about::Section::Scope),Action::About(about::Section::Notices),Action::AboutText,Action::AboutCopy,Action::Close],
             PanelKind::EditFolder { .. }
@@ -1694,6 +1730,7 @@ impl App {
                 Action::BundledHome,
                 Action::HistoryOptions,
                 Action::BlockingOptions,
+                Action::ThemeCatalog,
                 Action::DarkMode,
                 Action::DarkPages,
                 Action::BookmarkBar,
@@ -1780,6 +1817,7 @@ impl App {
 
     fn browser_content_height(&self) -> i32 {
         match self.browser_panel.as_ref().map(|panel| panel.kind) {
+            Some(PanelKind::Themes) => self.theme_content_height(),
             Some(PanelKind::Passwords) => self.password_content_height(),
             Some(PanelKind::About) => self.browser_panel.as_ref().and_then(|p|p.about.as_ref()).map_or(0,|a|a.layout.height),
             Some(PanelKind::Settings) => 1648 + appearance_ui::FONT_SECTION_HEIGHT,
@@ -1842,6 +1880,7 @@ impl App {
     }
 
     pub(super) fn sync_browser_panel(&mut self) {
+        self.sync_theme_catalog();
         self.sync_about_layout();
         self.sync_history_panel();
         let body = self.browser_body();
@@ -1860,6 +1899,11 @@ impl App {
     }
 
     fn browser_activate(&mut self, action: Action) {
+        if let Action::Theme(command) = action {
+            self.activate_theme_control(command);
+            self.sync_browser_panel();
+            return;
+        }
         // Local draft edits and Cancel remain usable after a peer save. Actions
         // interpreting persisted row/index identity require the captured owner.
         let persisted_identity = self.browser_panel.as_ref().is_some_and(|panel| {
@@ -2019,6 +2063,7 @@ impl App {
         alt: bool,
     ) -> PlatformAction {
         if self.password_panel_open() { return self.password_key(key, ctrl, shift, alt); }
+        if let Some(action) = self.theme_catalog_key(key, ctrl, shift, alt) { return action; }
         if let Some(action)=self.about_key(key,ctrl,shift,alt) {return action;}
         if ctrl && alt {
             return PlatformAction::None;
@@ -2398,6 +2443,7 @@ impl App {
     }
 
     pub(super) fn draw_browser_panel(&self, canvas: &mut Canvas) {
+        if self.theme_catalog_open() { self.draw_theme_catalog(canvas); return; }
         if self.password_panel_open() { self.draw_password_panel(canvas); return; }
         let Some(panel) = &self.browser_panel else {
             return;
@@ -2440,6 +2486,7 @@ impl App {
             palette.border,
         );
         let title = match panel.kind {
+            PanelKind::Themes => "Themes",
             PanelKind::Passwords => "Passwords",
             PanelKind::About => "About ChezCat",
             PanelKind::Bookmarks => "Settings / Bookmarks",
@@ -2457,6 +2504,7 @@ impl App {
             PanelKind::EditBookmark { .. } => "Edit bookmark",
         };
         let title_icon = match panel.kind {
+            PanelKind::Themes => Icon::Settings,
             PanelKind::Passwords => Icon::Key,
             PanelKind::About => Icon::Code,
             PanelKind::Bookmarks => Icon::Bookmarks,
@@ -2559,6 +2607,7 @@ impl App {
             body.x, body.y, body.w, body.h,
         )));
         match panel.kind {
+            PanelKind::Themes => {},
             PanelKind::Passwords => {},
             PanelKind::About => self.paint_about(canvas,body,panel),
             PanelKind::Bookmarks
@@ -3094,6 +3143,7 @@ fn panel_button(
             | Action::Apply
             | Action::ApplySearch
             | Action::ApplyHistory
+            | Action::Theme(theme_catalog::Command::Apply)
     );
     let destructive = matches!(
         control.action,
@@ -3106,14 +3156,14 @@ fn panel_button(
             if destructive {
                 palette.error
             } else {
-                palette.accent
+                palette.chrome_pressed
             },
             palette.chrome_text,
         )
     } else if primary {
         (
             if hovered {
-                ui::NAVY_LIGHT
+                palette.chrome_hover
             } else {
                 palette.chrome
             },
@@ -3156,7 +3206,8 @@ fn panel_button(
         Action::Move => Some(Icon::Forward),
         Action::SettingsBack => Some(Icon::Settings),
         Action::Open => Some(Icon::Forward),
-        Action::SaveBookmark | Action::SaveFolder | Action::Apply | Action::ApplyHistory => {
+        Action::SaveBookmark | Action::SaveFolder | Action::Apply | Action::ApplyHistory
+            | Action::Theme(theme_catalog::Command::Apply) => {
             Some(Icon::Check)
         }
         Action::HistorySearch | Action::ApplySearch => Some(Icon::Search),
