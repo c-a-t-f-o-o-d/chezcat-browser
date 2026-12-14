@@ -169,6 +169,11 @@ pub(super) fn winner<'a>(style: &'a str, name: &str, state: &mut State) -> Resul
         if important && !priority {
             continue;
         }
+        if name == "background-image" {
+            let mut meter = crate::css::CssBudget::new(&mut state.host_work, &mut state.copy_work);
+            meter.source(name.len().saturating_add(specified.len()))?;
+            if !crate::css::inline_background_image_value(specified) { continue; }
+        }
         if finite_value_property(name) && !finite_value_valid(name, specified, state)? {
             continue;
         }
@@ -762,3 +767,7 @@ mod css_text_alignment_mutation_tests;
 #[cfg(test)]
 #[path = "script_css_raw_admission_tests.rs"]
 mod css_raw_admission_tests;
+
+#[cfg(test)]
+#[path = "script_css_background_image_raw_tests.rs"]
+mod css_background_image_raw_tests;
