@@ -508,6 +508,13 @@ impl Bridge<'_> {
         Ok(Value::Host(handle))
     }
 
+    pub(super) fn computed_property_priority(&mut self, object: u32, args: &[Value]) -> Result<Value, String> {
+        self.computed_declaration_node(object)?;
+        let Some(Value::String(_)) = args.first() else { return Err("getPropertyPriority requires runtime CSSOMString conversion.".into()); };
+        // Resolved declarations have no specified important flags.
+        self.string("")
+    }
+
     pub(super) fn computed_property_value(
         &mut self,
         object: u32,

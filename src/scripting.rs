@@ -5994,11 +5994,11 @@ impl Host for Bridge<'_> {
                 "item" => &[(0, false)],
                 "setProperty" if matches!(args.get(1), Some(Value::Null)) => &[(0, true), (2, true)],
                 "setProperty" => &[(0, true), (1, true), (2, true)],
-                "getPropertyValue" | "removeProperty" => &[(0, true)],
+                "getPropertyValue" | "getPropertyPriority" | "removeProperty" => &[(0, true)],
                 _ => &[],
             };
         }
-        if self.computed_style_receiver(object) {return match method {"getPropertyValue"|"removeProperty"=>&[(0,true)],"setProperty"=>&[(0,true),(1,true),(2,true)],_=>&[]};}
+        if self.computed_style_receiver(object) {return match method {"getPropertyValue"|"getPropertyPriority"|"removeProperty"=>&[(0,true)],"setProperty"=>&[(0,true),(1,true),(2,true)],_=>&[]};}
         if script_element_selectors::operation(method).is_some() && self.selector_operation_receiver(object,method) {
             return if self.is_frame_handle(object) {&[]} else {&[(0,true)]};
         }
@@ -6095,7 +6095,7 @@ impl Host for Bridge<'_> {
         if let Some(operation) = CanvasOperation::parse(method) { return Some(operation.arity()); }
         if object==WINDOW && method=="getComputedStyle" {return Some(1);}
         if self.computed_style_receiver(object) || (STYLE_BASE..DATASET_BASE).contains(&object) {
-            return match method { "getPropertyValue" | "removeProperty" => Some(1), "setProperty" => Some(2), _ => None };
+            return match method { "getPropertyValue" | "getPropertyPriority" | "removeProperty" => Some(1), "setProperty" => Some(2), _ => None };
         }
         if method=="createDocumentFragment" && (object==DOCUMENT || self.inert_document(object)) {return Some(0);}
         if method==script_node_root::ROOT_METHOD && self.get_root_receiver(object) {return Some(0);}
@@ -6500,7 +6500,7 @@ impl Host for Bridge<'_> {
         if object==WINDOW && method=="getComputedStyle" {return 1;}
         if object==WINDOW && method=="matchMedia" {return 1;}
         if self.computed_style_receiver(object) || (STYLE_BASE..DATASET_BASE).contains(&object) {
-            return match method { "setProperty" => 2, "getPropertyValue" | "removeProperty" => 1, _ => 0 };
+            return match method { "setProperty" => 2, "getPropertyValue" | "getPropertyPriority" | "removeProperty" => 1, _ => 0 };
         }
         if script_element_selectors::operation(method).is_some() && self.selector_operation_receiver(object,method) {return 1;}
         if matches!(method,"PromiseRejectionEvent"|"FormDataEvent")&&self.event_target_interface(object) {return 2;}
@@ -6999,6 +6999,7 @@ impl Host for Bridge<'_> {
             || matches!(object, PLUGINS | MIME_TYPES | DOCUMENT_IMAGES)
                 && matches!(method, "item" | "namedItem")
                 && matches!(args.first(), Some(Value::Symbol(_)));
+        let symbols_rejected = symbols_rejected || method == "getPropertyPriority" && (script_inline_style::handle(object) || self.computed_style_receiver(object)) && matches!(args.first(), Some(Value::Symbol(_)));
         if symbols_rejected {
             return Err((
                 "TypeError",
@@ -7310,7 +7311,7 @@ impl Host for Bridge<'_> {
             return self.attr_element_receiver(node_handle((object - STYLE_BASE) as usize))
                 .then(|| script_inline_style::method(property)).flatten();
         }
-        if self.computed_style_receiver(object) {return match property {"getPropertyValue"=>Some("getPropertyValue"),"setProperty"=>Some("setProperty"),"removeProperty"=>Some("removeProperty"),_=>None};}
+        if self.computed_style_receiver(object) {return match property {"getPropertyValue"=>Some("getPropertyValue"),"getPropertyPriority"=>Some("getPropertyPriority"),"setProperty"=>Some("setProperty"),"removeProperty"=>Some("removeProperty"),_=>None};}
         if self.node_list_iteration_member(object,property) {return None;}
         // Named form controls use the native field path; other genuine
         // Elements use the canonical prototype. Neither may fall through to
@@ -10077,7 +10078,7 @@ impl Host for Bridge<'_> {
             return self.get(object, name);
         }
         if object==WINDOW && method=="getComputedStyle" {return self.create_computed_style(args);}
-        if script_computed_style::index(object).is_some() {return if method=="getPropertyValue" {self.computed_property_value(object,args)} else {Err("Computed style declarations are read-only.".into())};}
+        if script_computed_style::index(object).is_some() {return if method=="getPropertyValue" {self.computed_property_value(object,args)} else if method=="getPropertyPriority" {self.computed_property_priority(object,args)} else {Err("Computed style declarations are read-only.".into())};}
         if let Some(operation)=script_named_map::operation(method){return if operation=="length"{self.named_map_get(object,"length")}else{self.named_map_call(object,operation,args)};}
         if method=="\0HTMLCollection.get.length"{return self.tag_collection_get(object,"length");}
         if method=="\0HTMLCollection.item"{return self.tag_collection_call(object,"item",args);}
@@ -10390,6 +10391,10 @@ impl Host for Bridge<'_> {
             if method == "item" {
                 let index = timer_integer(args.first().ok_or("Style item requires an index.")?)? as u32 as usize;
                 return Ok(self.inline_index(node, index)?.unwrap_or_else(|| Value::String(String::new())));
+            }
+            if method == "getPropertyPriority" && !args.is_empty() {
+                let name = self.text(&args[0])?;
+                return self.inline_priority(node, &name);
             }
             if method == "setProperty" && (2..=3).contains(&args.len()) {
                 let name = self.text(&args[0])?;

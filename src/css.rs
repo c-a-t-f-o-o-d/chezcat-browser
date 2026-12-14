@@ -3318,7 +3318,45 @@ pub(crate) fn grid_alignment_source_cost(bytes: usize) -> (usize, usize) {
     (bytes.saturating_mul(8).saturating_add(1), bytes.saturating_mul(4))
 }
 
-pub(crate) fn inline_declaration_names(source: &str, supported: &[&str], mut meter: Option<&mut CssBudget<'_>>) -> Result<Vec<String>, String> {
+pub(crate) fn inline_declaration_names(source: &str, supported: &[&str], meter: Option<&mut CssBudget<'_>>) -> Result<Vec<String>, String> {
+    inline_declaration_priorities(source, supported, None, meter).map(|entries| entries.into_iter().map(|(name, _)| name).collect())
+}
+
+fn priority_components(name: &str) -> Option<&'static [&'static str]> {
+    Some(match name {
+        "margin" => &["margin-top", "margin-right", "margin-bottom", "margin-left"],
+        "padding" => &["padding-top", "padding-right", "padding-bottom", "padding-left"],
+        "inset" => &["top", "right", "bottom", "left"],
+        "flex" => &["flex-grow", "flex-shrink", "flex-basis"],
+        "gap" => &["row-gap", "column-gap"],
+        "place-items" => &["align-items", "justify-items"],
+        "place-self" => &["align-self", "justify-self"],
+        "place-content" => &["align-content", "justify-content"],
+        _ => return None,
+    })
+}
+fn priority_related(name: &str, query: &str) -> bool {
+    name == query
+        || priority_components(query).is_some_and(|parts| parts.contains(&name))
+        || priority_components(name).is_some_and(|parts| parts.contains(&query))
+        || name == "background" && query.starts_with("background-")
+        || name == "border" && query.starts_with("border-")
+        || name == "font" && (query.starts_with("font-") || query == "line-height")
+        || name == "overflow" && matches!(query, "overflow-x" | "overflow-y")
+        || name == "text-decoration" && query.starts_with("text-decoration-")
+        || name == "white-space" && matches!(query, "white-space-collapse" | "text-wrap-mode")
+}
+/// Specified priority flags, independent of whether shorthand values serialize.
+/// The native bridge's incomplete full shorthand inventories remain unavailable.
+pub(crate) fn inline_declaration_priority(source: &str, supported: &[&str], query: &str, meter: Option<&mut CssBudget<'_>>) -> Result<bool, String> {
+    if matches!(query, "background" | "border" | "border-color" | "border-style" | "border-width" | "font" | "overflow" | "text-decoration" | "white-space") {
+        return Err(format!("Priority readback does not support the full {query} shorthand inventory."));
+    }
+    let entries = inline_declaration_priorities(source, supported, Some(query), meter)?;
+    let important = |name: &str| entries.iter().any(|(key, priority)| key == name && *priority);
+    Ok(priority_components(query).map_or_else(|| important(query), |parts| parts.iter().all(|part| important(part))))
+}
+fn inline_declaration_priorities(source: &str, supported: &[&str], query: Option<&str>, mut meter: Option<&mut CssBudget<'_>>) -> Result<Vec<(String, bool)>, String> {
     use std::collections::BTreeMap;
     let declarations = parse_declarations_inner(source, MAX_DECLARATIONS + 1, true, meter.as_deref_mut())?;
     if declarations.len() > MAX_DECLARATIONS { return Err("Inline CSS declaration limit reached.".into()); }
@@ -3326,6 +3364,8 @@ pub(crate) fn inline_declaration_names(source: &str, supported: &[&str], mut met
     let mut order = 0;
     for decl in declarations {
         let name = decl.name.as_str();
+        if query.is_some_and(|query| !priority_related(name, query)) { continue; }
+        if query.is_some() && name == "white-space" { return Err("Priority readback does not support the full white-space shorthand inventory.".into()); }
         if !name.starts_with("--") && supported.binary_search(&name).is_err() { continue; }
         let alignment = matches!(name, "place-items" | "place-self") || custom_properties::flex_alignment_property(name);
         if grid_alignment_property(name) {
@@ -3425,7 +3465,7 @@ pub(crate) fn inline_declaration_names(source: &str, supported: &[&str], mut met
     }
     let mut names: Vec<_> = winners.into_iter().collect();
     names.sort_unstable_by_key(|(_, (order, _))| *order);
-    Ok(names.into_iter().map(|(name, _)| name).collect())
+    Ok(names.into_iter().map(|(name, (_, important))| (name, important)).collect())
 }
 
 /// Parsed CSSOM block values use the same declaration/value grammar as layout.
