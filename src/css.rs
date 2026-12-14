@@ -3319,7 +3319,7 @@ pub(crate) fn grid_alignment_source_cost(bytes: usize) -> (usize, usize) {
 }
 
 pub(crate) fn inline_declaration_names(source: &str, supported: &[&str], meter: Option<&mut CssBudget<'_>>) -> Result<Vec<String>, String> {
-    inline_declaration_priorities(source, supported, None, meter).map(|entries| entries.into_iter().map(|(name, _)| name).collect())
+    inline_declaration_priorities(source, supported, None, meter, true).map(|entries| entries.into_iter().map(|(name, _)| name).collect())
 }
 
 fn priority_components(name: &str) -> Option<&'static [&'static str]> {
@@ -3353,11 +3353,11 @@ pub(crate) fn inline_declaration_priority(source: &str, supported: &[&str], quer
     if matches!(query, "background" | "border" | "border-color" | "border-style" | "border-width" | "font" | "text-decoration" | "white-space") {
         return Err(format!("Priority readback does not support the full {query} shorthand inventory."));
     }
-    let entries = inline_declaration_priorities(source, supported, Some(query), meter)?;
+    let entries = inline_declaration_priorities(source, supported, Some(query), meter, true)?;
     let important = |name: &str| entries.iter().any(|(key, priority)| key == name && *priority);
     Ok(priority_components(query).map_or_else(|| important(query), |parts| parts.iter().all(|part| important(part))))
 }
-fn inline_declaration_priorities(source: &str, supported: &[&str], query: Option<&str>, mut meter: Option<&mut CssBudget<'_>>) -> Result<Vec<(String, bool)>, String> {
+fn inline_declaration_priorities(source: &str, supported: &[&str], query: Option<&str>, mut meter: Option<&mut CssBudget<'_>>, readback: bool) -> Result<Vec<(String, bool)>, String> {
     use std::collections::BTreeMap;
     let declarations = parse_declarations_inner(source, MAX_DECLARATIONS + 1, true, meter.as_deref_mut())?;
     if declarations.len() > MAX_DECLARATIONS { return Err("Inline CSS declaration limit reached.".into()); }
@@ -3369,6 +3369,12 @@ fn inline_declaration_priorities(source: &str, supported: &[&str], query: Option
         if query.is_some() && name == "white-space" { return Err("Priority readback does not support the full white-space shorthand inventory.".into()); }
         let overflow_priority = query.is_some_and(overflow::property) && overflow::property(name);
         if !name.starts_with("--") && supported.binary_search(&name).is_err() && !overflow_priority { continue; }
+        // Raw readback omits values outside the represented image grammar.
+        // Whole-block mutation must retain them for its explicit refusal guard.
+        if readback && name == "background-image" {
+            if let Some(meter) = meter.as_deref_mut() { meter.source(name.len().saturating_add(decl.value.len()))?; }
+            if !inline_background_image_value(&decl.value) { continue; }
+        }
         let alignment = matches!(name, "place-items" | "place-self") || custom_properties::flex_alignment_property(name);
         if grid_alignment_property(name) {
             if let Some(meter) = meter.as_deref_mut() { let (work, copies) = grid_alignment_source_cost(decl.value.len()); meter.work(work)?; meter.copies(copies)?; }
@@ -3479,6 +3485,15 @@ fn inline_declaration_priorities(source: &str, supported: &[&str], query: Option
     Ok(names.into_iter().map(|(name, (_, important))| (name, important)).collect())
 }
 
+/// Existing represented image values; no loading or new image syntax.
+pub(crate) fn inline_background_image_value(source: &str) -> bool {
+    let value = easing_trim(source);
+    ["none", "inherit", "initial", "unset", "revert", "revert-layer"].iter()
+        .any(|keyword| value.eq_ignore_ascii_case(keyword))
+        || custom_properties::has_var(value) && custom_properties::valid_syntax(value)
+        || background_image_url(value).is_some()
+}
+
 fn finite_inline_value(name: &str, lower: &str, raw: &str) -> bool {
     match name{
                 "display"=>display_value(lower).is_some(),
@@ -3509,7 +3524,7 @@ pub(crate) fn inline_text_declarations(source:&str,supported:&[&str],meter:&mut 
     for decl in declarations {
         if !decl.name.starts_with("--") && supported.binary_search(&decl.name.as_str()).is_err(){continue;}
         let single=format!("{}:{}{};",decl.name,decl.value,if decl.important{" !important"}else{""});
-        let names=inline_declaration_names(&single,supported,Some(meter))?;
+        let names=inline_declaration_priorities(&single,supported,None,Some(meter),false)?;
         if names.is_empty(){continue;}
         let lower=decl.value.to_ascii_lowercase();
         let wide=matches!(lower.as_str(),"inherit"|"initial"|"unset"|"revert"|"revert-layer");
@@ -5866,3 +5881,7 @@ mod gap_admission_tests;
 #[cfg(test)]
 #[path = "css_inline_raw_admission_tests.rs"]
 mod inline_raw_admission_tests;
+
+#[cfg(test)]
+#[path = "css_background_image_raw_tests.rs"]
+mod css_background_image_raw_tests;
