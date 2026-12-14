@@ -7,6 +7,10 @@ use super::*;
 #[path = "script_computed_grid_alignment_tests.rs"]
 mod grid_alignment_tests;
 
+#[cfg(test)]
+#[path = "script_computed_alias_tests.rs"]
+mod alias_tests;
+
 #[path = "script_computed_transform.rs"]
 mod transform;
 
@@ -354,24 +358,24 @@ impl ComputedProperty {
             "display"=>Some(Self::Display),
             "color"=>Some(Self::Color),
             "visibility"=>Some(Self::Visibility),
-            "contentVisibility"=>Some(Self::ContentVisibility),
-            "pointerEvents"=>Some(Self::PointerEvents),
-            "zIndex"=>Some(Self::ZIndex),
+            "contentVisibility" | "content-visibility"=>Some(Self::ContentVisibility),
+            "pointerEvents" | "pointer-events"=>Some(Self::PointerEvents),
+            "zIndex" | "z-index"=>Some(Self::ZIndex),
             "order"=>Some(Self::Order),
             "justifyItems" | "justify-items" => Some(Self::JustifyItems),
             "justifySelf" | "justify-self" => Some(Self::JustifySelf),
-            "tabSize" => Some(Self::TabSize),
-            "whiteSpace" => Some(Self::WhiteSpace),
-            "whiteSpaceCollapse" => Some(Self::WhiteSpaceCollapse),
-            "textWrapMode" => Some(Self::TextWrapMode),
-            "fontSize" => Some(Self::FontSize),
-            "touchAction" => Some(Self::TouchAction),
+            "tabSize" | "tab-size" => Some(Self::TabSize),
+            "whiteSpace" | "white-space" => Some(Self::WhiteSpace),
+            "whiteSpaceCollapse" | "white-space-collapse" => Some(Self::WhiteSpaceCollapse),
+            "textWrapMode" | "text-wrap-mode" => Some(Self::TextWrapMode),
+            "fontSize" | "font-size" => Some(Self::FontSize),
+            "touchAction" | "touch-action" => Some(Self::TouchAction),
             "opacity" => Some(Self::Opacity),
             "position" => Some(Self::Position),
             "transform" => Some(Self::Transform),
             "overflow" => Some(Self::Overflow),
-            "overflowX" => Some(Self::OverflowX),
-            "overflowY" => Some(Self::OverflowY),
+            "overflowX" | "overflow-x" => Some(Self::OverflowX),
+            "overflowY" | "overflow-y" => Some(Self::OverflowY),
             _ => None,
         }
     }
