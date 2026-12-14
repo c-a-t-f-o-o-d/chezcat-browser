@@ -38,7 +38,7 @@ fn declaration_parent_funded_native_owner_refusal_and_recovery(){
  let(mut d,mut f,mut p)=fixture();let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("target")).unwrap();p.begin_job();
  let mut b=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state};let Value::Host(handle)=b.create_computed_style(&[Value::Host(node_handle(n))]).unwrap()else{panic!("native computed")};let commits=b.state.dom_commits;
  b.state.host_work=0;assert!(b.computed_style_get(handle,"parentRule").is_err());
- b.state.host_work=usize::MAX;let slot=script_computed_style::index(handle).unwrap();b.state.computed_styles[slot].owner=DOCUMENT;assert!(b.computed_style_get(handle,"parentRule").is_err());assert!(b.own_data(handle,"parentRule").is_err());b.state.computed_styles[slot].owner=WINDOW;
+ b.state.host_work=usize::MAX;let slot=index(handle).unwrap();b.state.computed_styles[slot].owner=DOCUMENT;assert!(b.computed_style_get(handle,"parentRule").is_err());assert!(b.own_data(handle,"parentRule").is_err());b.state.computed_styles[slot].owner=WINDOW;
  assert!(matches!(b.computed_style_get(handle,"parentRule").unwrap(),Value::Null));assert_eq!(b.state.dom_commits,commits);
  p.begin_job();run(&mut d,&mut f,&mut p,"if(document.getElementById('target').style.parentRule!==null||getComputedStyle(document.getElementById('target')).parentRule!==null)throw 'native recovery';");
 }

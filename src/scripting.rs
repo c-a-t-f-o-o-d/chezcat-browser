@@ -10850,9 +10850,6 @@ mod script_text_construction_tests;
 #[cfg(test)]
 #[path = "script_computed_style_tests.rs"]
 mod script_computed_style_tests;
-#[cfg(test)]
-#[path = "script_declaration_parent_tests.rs"]
-mod script_declaration_parent_tests;
 
 #[cfg(test)]
 #[path = "script_computed_style_protocol_tests.rs"]

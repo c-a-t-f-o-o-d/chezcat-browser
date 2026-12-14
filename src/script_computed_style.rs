@@ -15,6 +15,10 @@ mod alias_tests;
 #[path = "script_computed_unknown_tests.rs"]
 mod unknown_tests;
 
+#[cfg(test)]
+#[path = "script_declaration_parent_tests.rs"]
+mod declaration_parent_tests;
+
 #[path = "script_computed_transform.rs"]
 mod transform;
 
