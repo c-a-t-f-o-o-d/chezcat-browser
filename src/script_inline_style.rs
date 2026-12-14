@@ -674,3 +674,7 @@ mod grid_alignment_tests;
 #[cfg(test)]
 #[path = "script_css_extra_arguments_tests.rs"]
 mod css_extra_tests;
+
+#[cfg(test)]
+#[path = "script_css_invalid_priority_tests.rs"]
+mod css_invalid_priority_tests;

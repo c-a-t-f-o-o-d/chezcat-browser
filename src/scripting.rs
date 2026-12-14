@@ -4084,6 +4084,9 @@ impl Bridge<'_> {
         value: &str,
         priority: &str,
     ) -> Result<(), String> {
+        if !value.is_empty() && !priority.is_empty() && !priority.eq_ignore_ascii_case("important") {
+            return Ok(());
+        }
         let normalized_order;
         let value = if name == "order" && !value.is_empty() {
             if !priority.is_empty() && !priority.eq_ignore_ascii_case("important") { return Ok(()); }
@@ -4144,9 +4147,6 @@ impl Bridge<'_> {
             specified.as_str()
         } else {value};
         let priority = if value.is_empty() {""} else {priority};
-        if !priority.is_empty() && !priority.eq_ignore_ascii_case("important") {
-            return Err("CSS priority must be empty or important.".into());
-        }
         let existing = self.doc.attr(node, "style").unwrap_or("");
         if existing.len() > self.state.limits.host.string_bytes {
             return Err(format!("Inline style exceeds {} KiB.", self.state.limits.host.string_bytes / 1024).into());
