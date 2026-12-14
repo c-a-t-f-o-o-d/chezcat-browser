@@ -26,6 +26,46 @@ pub enum Justify {
 pub enum JustifyPosition { Normal, Start, Center, End, Left, Right, SelfStart, SelfEnd, FlexStart, FlexEnd }
 
 impl Justify {
+    /// Computed keywords retain explicit overflow and self/physical distinctions.
+    /// Unsupported winners have no trustworthy serialization.
+    pub(crate) fn as_css(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Auto => "auto",
+            Self::Normal => "normal",
+            Self::Stretch => "stretch",
+            Self::Start => "start",
+            Self::Center => "center",
+            Self::End => "end",
+            Self::Left => "left",
+            Self::Right => "right",
+            Self::SelfStart => "self-start",
+            Self::SelfEnd => "self-end",
+            Self::FlexStart => "flex-start",
+            Self::FlexEnd => "flex-end",
+            Self::Safe(JustifyPosition::Normal) => "safe normal",
+            Self::Safe(JustifyPosition::Start) => "safe start",
+            Self::Safe(JustifyPosition::Center) => "safe center",
+            Self::Safe(JustifyPosition::End) => "safe end",
+            Self::Safe(JustifyPosition::Left) => "safe left",
+            Self::Safe(JustifyPosition::Right) => "safe right",
+            Self::Safe(JustifyPosition::SelfStart) => "safe self-start",
+            Self::Safe(JustifyPosition::SelfEnd) => "safe self-end",
+            Self::Safe(JustifyPosition::FlexStart) => "safe flex-start",
+            Self::Safe(JustifyPosition::FlexEnd) => "safe flex-end",
+            Self::Unsafe(JustifyPosition::Normal) => "unsafe normal",
+            Self::Unsafe(JustifyPosition::Start) => "unsafe start",
+            Self::Unsafe(JustifyPosition::Center) => "unsafe center",
+            Self::Unsafe(JustifyPosition::End) => "unsafe end",
+            Self::Unsafe(JustifyPosition::Left) => "unsafe left",
+            Self::Unsafe(JustifyPosition::Right) => "unsafe right",
+            Self::Unsafe(JustifyPosition::SelfStart) => "unsafe self-start",
+            Self::Unsafe(JustifyPosition::SelfEnd) => "unsafe self-end",
+            Self::Unsafe(JustifyPosition::FlexStart) => "unsafe flex-start",
+            Self::Unsafe(JustifyPosition::FlexEnd) => "unsafe flex-end",
+            Self::Unavailable => return None,
+        })
+    }
+
     /// Sizing retains the base keyword, independently of explicit overflow policy.
     pub(crate) fn base(self) -> Self {
         match self {
