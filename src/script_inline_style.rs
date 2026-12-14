@@ -726,3 +726,7 @@ mod css_box_generation_mutation_tests;
 #[cfg(test)]
 #[path = "script_css_alignment_mutation_tests.rs"]
 mod css_alignment_mutation_tests;
+
+#[cfg(test)]
+#[path = "script_css_background_mutation_tests.rs"]
+mod css_background_mutation_tests;
