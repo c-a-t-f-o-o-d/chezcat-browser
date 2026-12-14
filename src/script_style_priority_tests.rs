@@ -1,6 +1,7 @@
 //! Native declaration priority readback.
 use super::*;
-fn fixture()->(Document,Forms,Page){let mut d=crate::html::parse("<html><head></head><body><div id=target></div></body></html>");d.scripting_enabled=true;let mut f=Forms::new(&d);let mut p=Page::with_limits(crate::javascript::limits::BROWSER);assert_eq!(p.start(&mut d,&mut f,&[]).errors,0);(d,f,p)}
+fn fixture()->(Document,Forms,Page){fixture_with_style("")}
+fn fixture_with_style(style:&str)->(Document,Forms,Page){let mut d=crate::html::parse(&format!("<html><head></head><body><div id=target style='{style}'></div></body></html>"));d.scripting_enabled=true;let mut f=Forms::new(&d);let mut p=Page::with_limits(crate::javascript::limits::BROWSER);assert_eq!(p.start(&mut d,&mut f,&[]).errors,0);(d,f,p)}
 fn run(d:&mut Document,f:&mut Forms,p:&mut Page,source:&str){assert_eq!(p.console_eval(d,f,source).errors,0,"{source}\n{}",p.report());}
 #[test]
 fn style_priority_original_native_method(){let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var style=document.getElementById('target').style;if(typeof style.getPropertyPriority!=='function'||!('getPropertyPriority' in style)||style.getPropertyPriority.length!==1)throw 'native priority method';");}
@@ -8,9 +9,8 @@ fn style_priority_original_native_method(){let(mut d,mut f,mut p)=fixture();run(
 fn style_priority_original_important_readback(){let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var target=document.getElementById('target'),style=target.style;style.setProperty('color','red','important');var before=target.getAttribute('style');if(style.getPropertyPriority('COLOR')!=='important'||style.getPropertyPriority('width')!==''||target.getAttribute('style')!==before)throw 'important priority readback';");}
 
 #[test]
-fn style_priority_winning_flags_case_unknown_and_live_mutation(){let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+fn style_priority_winning_flags_case_unknown_and_live_mutation(){let(mut d,mut f,mut p)=fixture_with_style("color:red!important;color:blue;justify-self:right!important;justify-self:bad");run(&mut d,&mut f,&mut p,r#"
 var target=document.getElementById('target'),style=target.style;
-target.setAttribute('style','color:red!important;color:blue;justify-self:right!important;justify-self:bad');
 if(style.getPropertyPriority('CoLoR')!=='important'||style.getPropertyPriority('JUSTIFY-SELF')!=='important'||style.getPropertyPriority('width')!==''||style.getPropertyPriority('nonsense')!==''||style.getPropertyPriority(' color')!==''||style.getPropertyPriority('')!=='')throw 'winning priorities';
 style.setProperty('color','blue');if(style.getPropertyPriority('color')!=='')throw 'live replacement';
 style.setProperty('color','red','IMPORTANT');if(style.getPropertyPriority('color')!=='important')throw 'canonical priority';
@@ -68,7 +68,7 @@ if(target.getAttribute('style')!==before||observer.takeRecords().length!==0)thro
 "#);}
 
 #[test]
-fn style_priority_real_work_copy_refusal_and_unrelated_shorthand_guards(){let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var target=document.getElementById('target'),style=target.style;target.setAttribute('style','background:red;color:blue!important');if(style.getPropertyPriority('color')!=='important')throw 'unrelated shorthand';");let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("target")).unwrap();let before=d.attr(n,"style").unwrap().to_owned();
+fn style_priority_real_work_copy_refusal_and_unrelated_shorthand_guards(){let(mut d,mut f,mut p)=fixture_with_style("background:red;color:blue!important");run(&mut d,&mut f,&mut p,"var target=document.getElementById('target'),style=target.style;if(style.getPropertyPriority('color')!=='important')throw 'unrelated shorthand';");let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("target")).unwrap();let before=d.attr(n,"style").unwrap().to_owned();
  for copies in [false,true]{p.begin_job();let commits=p.state.dom_commits;if copies{p.state.copy_work=0}else{p.state.host_work=0};let mut bridge=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state};assert!(bridge.inline_priority(n,"color").is_err());assert_eq!(bridge.doc.attr(n,"style"),Some(before.as_str()));assert_eq!(bridge.state.dom_commits,commits);}
  p.begin_job();let mut bridge=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state};assert!(bridge.inline_priority(n,"background").is_err());assert_eq!(bridge.doc.attr(n,"style"),Some(before.as_str()));
  run(&mut d,&mut f,&mut p,"if(style.getPropertyPriority('COLOR')!=='important')throw 'fresh priority query recovery';");
