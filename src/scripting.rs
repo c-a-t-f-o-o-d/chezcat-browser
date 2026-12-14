@@ -10822,8 +10822,7 @@ fn validate_style(style: &str, string_limit: usize) -> Result<(), String> {
         };
         // Priority is separate grammar. Keep the ordinary value guard on
         // everything before a genuine trailing priority marker.
-        let value = if name == "animation-timing-function" || crate::css::whitespace_component_property(&name) || crate::css::grid_alignment_property(&name) { crate::css::easing_priority(value).0 }
-            else if matches!(name.as_str(), "transform" | "opacity" | "touch-action") || crate::css::grid_alignment_property(&name) { crate::css::declaration_priority(value).0 } else { value.trim() };
+        let value = crate::css::declaration_priority(value).0;
         validate_css_value(&name, value, string_limit)?;
     }
     if !items.complete() { return Err("Inline style has an unterminated string or function.".into()); }
@@ -14605,3 +14604,7 @@ mod grid_track_tests;
 
 #[path = "script_form_data.rs"]
 mod script_form_data;
+
+#[cfg(test)]
+#[path = "script_css_raw_priority_tests.rs"]
+mod css_raw_priority_tests;
