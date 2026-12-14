@@ -5669,10 +5669,12 @@ mod tests {
             let pin = (0..app.document.nodes.len())
                 .find(|&n| app.document.attr(n, "id") == Some("pin")).unwrap();
             let rect = app.page.border_rects[pin].unwrap();
-            assert_eq!(rect.y - app.scroll, app.viewport_height() - bottom - height);
+            assert!(rect.fixed);
+            assert_eq!(rect.y, app.viewport_height() - bottom - height);
             assert_eq!(rect.height, height);
             let glyph = app.page.runs.iter().find(|r| r.text == "Pinned").unwrap();
-            assert!(glyph.y >= rect.y && glyph.y + glyph.height() <= rect.y + rect.height);
+            let glyph_y = glyph.y - app.scroll;
+            assert!(glyph_y >= rect.y && glyph_y + glyph.height() <= rect.y + rect.height);
         };
         assert_pin(&app, 8, 160);
         let document_height = app.page.height;
