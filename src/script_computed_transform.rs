@@ -199,7 +199,6 @@ ancestor.appendChild(target);if(saved.transform!==value||target.ownerDocument!==
             "saved.transform='none';",
             "saved.setProperty('transform','none');",
             "saved.removeProperty('transform');",
-            "saved.getPropertyValue('transform-origin');",
         ] {
             page.clear_console();
             let outcome = page.console_eval(&mut doc, &mut forms, source);
@@ -207,6 +206,8 @@ ancestor.appendChild(target);if(saved.transform!==value||target.ownerDocument!==
             assert_eq!(page.state.dom_commits, commits);
             run(&mut doc,&mut forms,&mut page,"if(saved.transform!=='matrix(1, 0, 0, 1, -9, 0)')throw 'refused write/read changed actual transform';");
         }
+        run(&mut doc,&mut forms,&mut page,"if(saved.getPropertyValue('transform-origin')!==''||saved.transform!=='matrix(1, 0, 0, 1, -9, 0)')throw 'missing method value changed live transform';");
+        assert_eq!(page.state.dom_commits,commits);
     }
 
     #[test]
