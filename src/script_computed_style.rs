@@ -481,7 +481,7 @@ impl Bridge<'_> {
             self.validate_computed_target(args.first())?;
             if args.get(1).is_some_and(|value| match value {
                 Value::Null | Value::Undefined => false,
-                Value::String(text) => !text.is_empty(),
+                Value::String(text) => text.starts_with(':'),
                 _ => true,
             }) {
                 return Err((
@@ -758,3 +758,7 @@ fn white_space_text(value: crate::css::WhiteSpace) -> &'static str {
 #[cfg(test)]
 #[path="script_computed_white_space_tests.rs"]
 mod white_space_tests;
+
+#[cfg(test)]
+#[path = "script_computed_pseudo_input_tests.rs"]
+mod computed_pseudo_input_tests;
