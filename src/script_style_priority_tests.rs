@@ -73,3 +73,18 @@ fn style_priority_real_work_copy_refusal_and_unrelated_shorthand_guards(){let(mu
  p.begin_job();let mut bridge=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state};assert!(bridge.inline_priority(n,"background").is_err());assert_eq!(bridge.doc.attr(n,"style"),Some(before.as_str()));
  run(&mut d,&mut f,&mut p,"if(style.getPropertyPriority('COLOR')!=='important')throw 'fresh priority query recovery';");
 }
+
+#[test]
+fn style_priority_important_marker_uses_css_whitespace_only(){
+ for whitespace in ["", " ", "\t", "\n", "\r", "\u{c}"] {
+  let raw=format!("color:red!{whitespace}IMPORTANT{whitespace}");let(mut d,mut f,mut p)=fixture_with_style(&raw);
+  run(&mut d,&mut f,&mut p,"var target=document.getElementById('target'),style=target.style,before=target.getAttribute('style');if(style.getPropertyPriority('color')!=='important'||style.color!=='red'||target.getAttribute('style')!==before)throw 'valid CSS priority whitespace';");
+ }
+ for non_css in ['\u{b}', '\u{85}', '\u{a0}', '\u{2003}'] {
+  let raw=format!("color:blue;color:red!{non_css}important");let(mut d,mut f,mut p)=fixture_with_style(&raw);
+  run(&mut d,&mut f,&mut p,"var target=document.getElementById('target'),style=target.style,before=target.getAttribute('style');if(style.getPropertyPriority('color')!==''||style.color!=='blue'||style.length!==1||target.getAttribute('style')!==before)throw 'non CSS priority marker whitespace';");
+  let code=non_css as u32;
+  run(&mut d,&mut f,&mut p,&format!("style.cssText='color:blue;color:red!'+String.fromCharCode({code})+'important';if(style.getPropertyPriority('color')!==''||style.color!=='blue')throw 'invalid marker text';"));
+  run(&mut d,&mut f,&mut p,&format!("style.cssText='color:blue;color:red!important'+String.fromCharCode({code});if(style.getPropertyPriority('color')!==''||style.color!=='blue')throw 'invalid marker ending';"));
+ }
+}

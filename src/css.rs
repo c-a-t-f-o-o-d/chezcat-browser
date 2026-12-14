@@ -3607,13 +3607,7 @@ impl<'a> Iterator for DeclarationItems<'a> {
     }
 }
 pub(crate) fn declaration_priority(value: &str) -> (&str, bool) {
-    let value = value.trim();
-    if let Some(bang) = value.rfind('!') {
-        if value[bang + 1..].trim().eq_ignore_ascii_case("important") {
-            return (value[..bang].trim_end(), true);
-        }
-    }
-    (value, false)
+    easing_priority(value)
 }
 fn parse_declarations_bounded(source:&str,maximum:usize)->Vec<Declaration> {
     parse_declarations_inner(source,maximum,true,None).expect("unmetered declarations")
