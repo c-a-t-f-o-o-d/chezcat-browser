@@ -14605,3 +14605,7 @@ mod grid_track_tests;
 
 #[path = "script_form_data.rs"]
 mod script_form_data;
+
+#[cfg(test)]
+#[path = "script_css_raw_priority_tests.rs"]
+mod css_raw_priority_tests;
