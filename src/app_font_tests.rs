@@ -70,10 +70,22 @@ fn page_font_metrics_drive_pointer_selection_find_and_zoom() {
 }
 
 #[test]
-fn wrapping_removes_cross_line_kerning_and_preserves_fractional_advances() {
-    let wrapped = app("<style>body{font:100px Geometry}p{width:124px;margin:0}</style><p>oAV</p>");
-    assert!(wrapped.page.runs.iter().all(|run| run.width() <= 124));
-    assert!(!wrapped.page.runs.iter().any(|run| run.text == "oA"));
+fn normal_wrapping_preserves_unbroken_words_and_uses_real_space_opportunities() {
+    let overflow = app("<style>body{font:100px Geometry}p{width:124px;margin:0}</style><p>oAV</p>");
+    assert_eq!(overflow.page.runs.len(), 1);
+    assert_eq!(overflow.page.runs[0].text, "oAV");
+    assert!(overflow.page.runs[0].width() > 124);
+    let wrapped = app("<style>body{font:100px Geometry}p{width:130px;margin:0}</style><p>o AV</p>");
+    assert_eq!(wrapped.page.runs.len(), 2);
+    assert_eq!(wrapped.page.runs[0].text, "o");
+    assert_eq!(wrapped.page.runs[1].text, "AV");
+    assert!(wrapped.page.runs[1].y > wrapped.page.runs[0].y);
+    assert!(wrapped.page.runs.iter().all(|run| run.width() <= 130));
+    assert_eq!(wrapped.page.runs[1].width(), 128);
+}
+
+#[test]
+fn preserved_wrapping_keeps_fractional_font_advances() {
     let preserved = app("<style>body{font:20px Geometry}p{width:26px;white-space:pre-wrap;margin:0}</style><p>AV</p>");
     assert_eq!(preserved.page.runs.len(), 1);
     assert_eq!(preserved.page.runs[0].text, "AV");
