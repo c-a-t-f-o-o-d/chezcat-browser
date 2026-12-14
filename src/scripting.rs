@@ -4097,6 +4097,8 @@ impl Bridge<'_> {
                 clean.as_str()
             } else { value };
             if crate::css::easing_trim(components).is_empty() { return Ok(()); }
+            self.state.work(components.len().saturating_mul(3))?;
+            if crate::css::declaration_priority(components).1 { return Ok(()); }
         }
         let normalized_order;
         let value = if name == "order" && !value.is_empty() {
