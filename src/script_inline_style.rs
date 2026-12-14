@@ -678,3 +678,7 @@ mod css_extra_tests;
 #[cfg(test)]
 #[path = "script_css_invalid_priority_tests.rs"]
 mod css_invalid_priority_tests;
+
+#[cfg(test)]
+#[path = "script_css_whitespace_value_tests.rs"]
+mod css_whitespace_value_tests;
