@@ -5560,7 +5560,7 @@ impl Host for Bridge<'_> {
         if object == DOCUMENT && property == "textContent" {return true;}
         if self.content_editable_attribute(object,property) {return true;}
         if property == "value" && self.input_accessor_member(object, property) {return true;}
-        if matches!(property, "tabSize" | "tab-size" | "whiteSpaceCollapse" | "white-space-collapse" | "textWrapMode" | "text-wrap-mode" | "order" | "zIndex" | "z-index" | "visibility" | "contentVisibility" | "content-visibility" | "pointerEvents" | "pointer-events" | "cssText" | "touchAction" | "touch-action" | "transform" | "opacity" | "animationTimingFunction" | "animation-timing-function" | "gridTemplateColumns" | "grid-template-columns" | "justifyItems" | "justify-items" | "justifySelf" | "justify-self") && (STYLE_BASE..DATASET_BASE).contains(&object) {return true;}
+        if (STYLE_BASE..DATASET_BASE).contains(&object) && (property == "cssText" || supported_css_name(property).is_some()) { return true; }
         if self.button_string_property(object,property) {return true;}
         if self.fragment_receiver(object) && matches!(property,"nodeValue"|"textContent") {return true;}
         if self.doctype_receiver(object)&&matches!(property,"nodeValue"|"textContent"){return true;}
@@ -6449,7 +6449,7 @@ impl Host for Bridge<'_> {
         if self.textarea_value_member(object,property) {return true;}
         property == "innerHTML" && self.template_receiver(object)
             || property == "value" && self.input_accessor_member(object, property)
-            || matches!(property, "tabSize" | "tab-size" | "whiteSpaceCollapse" | "white-space-collapse" | "textWrapMode" | "text-wrap-mode" | "order" | "zIndex" | "z-index" | "visibility" | "contentVisibility" | "content-visibility" | "pointerEvents" | "pointer-events" | "cssText" | "touchAction" | "touch-action" | "transform" | "opacity" | "animationTimingFunction" | "animation-timing-function" | "gridTemplateColumns" | "grid-template-columns" | "justifyItems" | "justify-items" | "justifySelf" | "justify-self") && (STYLE_BASE..DATASET_BASE).contains(&object)
+            || (STYLE_BASE..DATASET_BASE).contains(&object) && (property == "cssText" || supported_css_name(property).is_some())
             || property == "value" && self.hidden_input_property(object,property)
             || property == "value" && self.text_input_default_property(object,property)
             || property == "innerHTML" && (self.attr_element_receiver(object) || self.template_receiver(object))
