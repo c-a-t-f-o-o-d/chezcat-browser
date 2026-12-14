@@ -10839,7 +10839,19 @@ fn validate_style(style: &str, string_limit: usize) -> Result<(), String> {
         };
         // Priority is separate grammar. Keep the ordinary value guard on
         // everything before a genuine trailing priority marker.
-        let value = crate::css::declaration_priority(value).0;
+        let (value, original_priority) = crate::css::declaration_priority(value);
+        let clean;
+        let value = if value.contains("/*") {
+            // Normalize only the bounded value slice, retaining existing priority.
+            if value.len() > string_limit || name.starts_with("--") && value.len() > 2_048
+                || value.chars().any(|ch| ch.is_control() && !ch.is_ascii_whitespace() || ch == '\\') {
+                return Err("Raw style comment values exceed existing bounds or contain unsupported controls/escapes.".into());
+            }
+            clean = crate::css::without_comments(value);
+            clean.as_str()
+        } else { value };
+        // A second marker remains value syntax and must fail the existing guard.
+        let value = if original_priority { value } else { crate::css::declaration_priority(value).0 };
         validate_css_value(&name, value, string_limit)?;
     }
     if !items.complete() { return Err("Inline style has an unterminated string or function.".into()); }
@@ -14625,6 +14637,10 @@ mod script_form_data;
 #[cfg(test)]
 #[path = "script_css_raw_custom_tests.rs"]
 mod css_raw_custom_tests;
+
+#[cfg(test)]
+#[path = "script_css_raw_value_comments_tests.rs"]
+mod css_raw_value_comments_tests;
 
 #[cfg(test)]
 #[path = "script_css_raw_name_case_tests.rs"]
