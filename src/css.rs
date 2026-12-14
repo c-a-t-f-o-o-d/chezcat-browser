@@ -3328,6 +3328,7 @@ fn priority_components(name: &str) -> Option<&'static [&'static str]> {
         "padding" => &["padding-top", "padding-right", "padding-bottom", "padding-left"],
         "inset" => &["top", "right", "bottom", "left"],
         "flex" => &["flex-grow", "flex-shrink", "flex-basis"],
+        "flex-flow" => &["flex-direction", "flex-wrap"],
         "gap" => &["row-gap", "column-gap"],
         "overflow" => &["overflow-x", "overflow-y"],
         "place-items" => &["align-items", "justify-items"],
@@ -3423,6 +3424,10 @@ fn inline_declaration_priorities(source: &str, supported: &[&str], query: Option
                 if !variable && !wide && flex_shorthand(&value).is_none() { continue; }
                 &["flex-grow","flex-shrink","flex-basis"]
             }
+            "flex-flow" => {
+                if !variable && !wide && flex_flow_value(&value).is_none() { continue; }
+                &["flex-direction", "flex-wrap"]
+            }
             "place-self" => {
                 if !variable && !wide && !place_self::valid(&value) { continue; }
                 &["align-self", "justify-self"]
@@ -3500,6 +3505,7 @@ fn finite_inline_value(name: &str, lower: &str, raw: &str) -> bool {
                 "box-sizing"=>matches!(lower,"content-box"|"border-box"),
                 "flex-direction"=>matches!(lower,"row"|"row-reverse"|"column"|"column-reverse"),
                 "flex-wrap"=>flex_wrap(lower).is_some(),
+                "flex-flow"=>flex_flow_value(lower).is_some(),
                 "flex-grow"|"flex-shrink"=>flex_factor(lower).is_some(),
                 "flex-basis"=>sizing_value(lower,Length::Auto).is_some(),
                 name if grid_alignment_property(name) => specified_grid_alignment(name, raw).is_some(),
