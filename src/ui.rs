@@ -28,25 +28,52 @@ pub fn cat_colors(surface: u32) -> (u32, u32) {
 
 /// Static bulbs in the reserved strip above the tab targets. The wire, soft
 /// halos, sockets and highlights never cover tab labels or window controls.
+pub const STRING_LIGHTS_HEIGHT: i32 = 16;
+
 pub fn string_lights(canvas: &mut Canvas, width: i32, colors: &[u32]) {
     if colors.is_empty() { return; }
     let previous = canvas.clip();
-    canvas.set_clip(Some(previous.intersect(crate::paint::ClipRect::new(0, 0, width, 10))));
+    canvas.set_clip(Some(previous.intersect(crate::paint::ClipRect::new(0, 0, width, STRING_LIGHTS_HEIGHT))));
     for x in 0..width.max(0) {
-        let y = 1 + ((x as f32 / 90.0).sin().abs() * 2.0) as i32;
+        let y = 1 + ((x as f32 / 150.0).sin().abs() * 2.0) as i32;
         canvas.blend_pixel(x, y, 0x131f19, 230);
-        if x % 46 != 22 { continue; }
-        let color = colors[(x as usize / 46) % colors.len()];
-        for dy in -4i32..=4 { for dx in -5i32..=5 {
+        if x % 80 != 40 { continue; }
+        let color = colors[(x as usize / 80) % colors.len()];
+        for dy in -5i32..=5 { for dx in -6i32..=6 {
             let distance = (dx * dx + dy * dy) as f32;
-            let alpha = (55.0 * (1.0 - distance / 30.0).max(0.0)) as u8;
-            canvas.blend_pixel(x + dx, y + 4 + dy, color, alpha);
+            let alpha = (48.0 * (1.0 - distance / 42.0).max(0.0)) as u8;
+            canvas.blend_pixel(x + dx, y + 7 + dy, color, alpha);
         }}
-        rounded_rect(canvas, (x - 2, y + 2, 4, 6), 2.0, color);
-        canvas.fill_rect(x - 2, y + 1, 4, 2, 0x172820);
-        canvas.blend_pixel(x - 1, y + 4, 0xffffff, 205);
-        canvas.blend_pixel(x - 1, y + 5, 0xffffff, 125);
+        rounded_rect(canvas, (x - 3, y + 3, 6, 9), 3.0, color);
+        canvas.fill_rect(x - 2, y + 2, 4, 3, 0x172820);
+        canvas.blend_pixel(x - 1, y + 6, 0xffffff, 205);
+        canvas.blend_pixel(x - 1, y + 7, 0xffffff, 125);
     }
+    canvas.set_clip(Some(previous));
+}
+
+/// A softly shaded tab with rounded shoulders and a straight toolbar edge.
+/// The same surface is used by the live strip and native theme previews.
+pub fn smoked_tab(canvas: &mut Canvas, rect: (i32, i32, i32, i32), radius: f32,
+    color: u32, border: u32, active: bool) {
+    let (x, y, w, h) = rect;
+    if w <= 0 || h <= 0 { return; }
+    let previous = canvas.clip();
+    let clip = previous.intersect(crate::paint::ClipRect::new(x, y, w, h));
+    let extended = (x, y, w, h.saturating_add(radius.ceil() as i32));
+    for row in clip.top..clip.bottom {
+        let percent = if active { (h - (row - y)) * 12 / h } else { 0 } as u32;
+        let channel = |shift: u32| {
+            let c = (color >> shift) & 255u32;
+            (c + (255 - c) * percent / 100) << shift
+        };
+        let shaded = channel(16) | channel(8) | channel(0);
+        canvas.set_clip(Some(clip.intersect(crate::paint::ClipRect::new(x, row, w, 1))));
+        rounded_rect(canvas, extended, radius, shaded);
+    }
+    canvas.set_clip(Some(clip));
+    rounded_border(canvas, extended, radius, 1.0, border);
+    if !active { canvas.fill_rect(x, y + h - 1, w, 1, border); }
     canvas.set_clip(Some(previous));
 }
 

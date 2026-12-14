@@ -502,7 +502,12 @@ fn paint_window_preview(canvas: &mut Canvas, rect: Rect, theme: &crate::themes::
     ui::rounded_rect(canvas, rect.tuple(), 6.0, palette.chrome);
     let tab_width = (rect.w / 3).clamp(28, 120);
     let radius = (theme.tab_style.radius() * 0.5).min(8.0);
-    ui::rounded_rect(canvas, (rect.x + 5, rect.y + 5, tab_width, 16), radius, palette.chrome_hover);
+    if theme.tab_style == crate::themes::TabStyle::RoundedSmoked {
+        ui::smoked_tab(canvas, (rect.x + 5, rect.y + 5, tab_width, 16), radius,
+            palette.chrome_hover, palette.chrome_border, true);
+    } else {
+        ui::rounded_rect(canvas, (rect.x + 5, rect.y + 5, tab_width, 16), radius, palette.chrome_hover);
+    }
     canvas.text(rect.x + 11, rect.y + 9, &canvas.fit_text("ChezCat", tab_width - 15, 1), 1, palette.chrome_text);
     ui::icon(canvas, Icon::Plus, rect.x + tab_width + 10, rect.y + 8, 10, palette.chrome_text, palette.chrome_accent);
     ui::icon(canvas, Icon::Back, rect.x + 7, rect.y + 27, 10, palette.chrome_text, palette.chrome_accent);

@@ -43,10 +43,13 @@ fn stylesheet(theme: &Theme, decorations: bool) -> String {
         format!("url(\"theme-assets/theme-{:03}.svg\")", theme.id)
     } else { "none".to_owned() };
     let scheme = if theme.dark { "dark" } else { "light" };
+    let (image_size, image_position) = if theme.id == crate::themes::DEFAULT_ID {
+        ("auto", "left bottom")
+    } else { ("contain", "center top") };
     let hover = mix(p.panel, p.accent, 8);
     format!(r#"
 html {{ background:#{background:06x}; color-scheme:{scheme}; }}
-body {{ background-color:#{background:06x}; color:#{foreground:06x}; background-image:{image}; background-position:center top; background-size:contain; background-repeat:no-repeat; }}
+body {{ background-color:#{background:06x}; color:#{foreground:06x}; background-image:{image}; background-position:{image_position}; background-size:{image_size}; background-repeat:no-repeat; }}
 h1 {{ color:#{foreground:06x}; }}
 .welcome, h2, .shortcut-source, footer, .footer-brand, .theme-label {{ color:#{muted:06x}; }}
 .home-search input {{ background:#{field:06x}; color:#{field_text:06x}; border-color:#{border:06x}; }}

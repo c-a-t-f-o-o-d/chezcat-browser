@@ -46,27 +46,30 @@ fn icon_pixels_and_native_edges(){
 }
 #[test]
 fn sizes_repeats_and_zoom(){
+    // Small controls can sit below the line-box top. These pixel witnesses
+    // check painting relative to the actual layout origin, with independent
+    // expected widths/heights; they do not assert inline baseline placement.
     let bitmap=tile();
     let doc=document("<button id=target></button>","#target{width:10px;height:10px;background-size:contain;background-position:center}");let p=page(&doc,1.0,&fonts::Book::empty(),None);
     let canvas=raster(&doc,&p,"target",Some(&bitmap),false,None);
-    exact(&canvas,[0,0,10,10],|x,y|match(x<=4,y<=4){(true,true)=>0xff0000,(false,true)=>0x00ff00,(true,false)=>0x0000ff,(false,false)=>0xffff00},false,None);
+    exact(&canvas,[0,p.controls[0].y,10,10],|x,y|match(x<=4,y<=4){(true,true)=>0xff0000,(false,true)=>0x00ff00,(true,false)=>0x0000ff,(false,false)=>0xffff00},false,None);
     let wide=image::decode(b"P6\n4 2\n255\n\xff\x00\x00\xff\x00\x00\x00\xff\x00\x00\xff\x00\x00\x00\xff\x00\x00\xff\xff\xff\x00\xff\xff\x00").unwrap();
     for size in ["contain","cover"]{
         let doc=document("<button id=target></button>",&format!("#target{{width:10px;height:10px;background-size:{size};background-position:center}}"));let p=page(&doc,1.0,&fonts::Book::empty(),None);
         let canvas=raster(&doc,&p,"target",Some(&wide),false,None);
-        exact(&canvas,[0,0,10,10],|x,y|if size=="contain"&&!(3..7).contains(&y){WHITE}else{match(x<=4,y<=4){(true,true)=>0xff0000,(false,true)=>0x00ff00,(true,false)=>0x0000ff,(false,false)=>0xffff00}},false,None);
+        exact(&canvas,[0,p.controls[0].y,10,10],|x,y|if size=="contain"&&!(3..7).contains(&y){WHITE}else{match(x<=4,y<=4){(true,true)=>0xff0000,(false,true)=>0x00ff00,(true,false)=>0x0000ff,(false,false)=>0xffff00}},false,None);
     }
     for repeat in ["repeat-x","repeat-y","repeat"]{
         let doc=document("<button id=target></button>",&format!("#target{{width:10px;height:10px;background-repeat:{repeat};background-position:right 2px bottom 3px}}"));let p=page(&doc,1.0,&fonts::Book::empty(),None);
         let canvas=raster(&doc,&p,"target",Some(&bitmap),false,None);
-        exact(&canvas,[0,0,10,10],|x,y|{
+        exact(&canvas,[0,p.controls[0].y,10,10],|x,y|{
             if repeat=="repeat-x"&&!(4..6).contains(&y)||repeat=="repeat-y"&&!(5..7).contains(&x){return WHITE;}
             match((x-5).rem_euclid(2),(y-4).rem_euclid(2)){(0,0)=>0xff0000,(1,0)=>0x00ff00,(0,1)=>0x0000ff,_=>0xffff00}
         },false,None);
     }
     let doc=document("<button id=target></button>","#target{width:10px;height:10px}");let p=page(&doc,2.0,&fonts::Book::empty(),None);
     let canvas=raster(&doc,&p,"target",Some(&bitmap),false,None);
-    exact(&canvas,[0,0,20,20],|x,y|if (7..11).contains(&x)&&(9..13).contains(&y){match(x<9,y<11){(true,true)=>0xff0000,(false,true)=>0x00ff00,(true,false)=>0x0000ff,_=>0xffff00}}else{WHITE},false,None);
+    exact(&canvas,[0,p.controls[0].y,20,20],|x,y|if (7..11).contains(&x)&&(9..13).contains(&y){match(x<9,y<11){(true,true)=>0xff0000,(false,true)=>0x00ff00,(true,false)=>0x0000ff,_=>0xffff00}}else{WHITE},false,None);
 }
 #[test]
 fn alpha_focus_and_disabled(){

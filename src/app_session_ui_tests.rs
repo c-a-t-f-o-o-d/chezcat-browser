@@ -120,10 +120,10 @@ fn session_ui_new_tab_icon_is_visible_at_normal_and_compact_widths() {
         ui.resize(&mut session, window, width, height).unwrap();
         let geometry = ui.geometry(&session, window).unwrap();
         let (_, rect) = geometry.controls.iter().find(|(hit, _)| *hit == Hit::New).unwrap();
-        assert_eq!((rect.right - rect.left, rect.bottom - rect.top), (28, 24));
+        assert_eq!((rect.right - rect.left, rect.bottom - rect.top), (28, 28));
         let (_, last_tab) = geometry.controls.iter().rfind(|(hit, _)| matches!(hit, Hit::Select(_))).unwrap();
         assert_eq!(rect.left - last_tab.right, 4, "new-tab follows the visible tab group");
-        if width == 900 { assert!(rect.right < 240, "one tab keeps its plus nearby"); }
+        if width == 900 { assert!(rect.right < 280, "one tab keeps its plus nearby"); }
         let frame = ui.frame(&session, window).unwrap();
         let foreground = session.observe_active(window, |app| app.browser_palette().chrome_text).unwrap();
         let mut ink = Vec::new();

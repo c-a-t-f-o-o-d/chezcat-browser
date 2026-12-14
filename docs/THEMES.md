@@ -1,6 +1,6 @@
 # Browser themes
 
-ChezCat includes **100 built-in appearance presets**. The default is **79 · Midnight String Lights**, with graphite surfaces, rounded smoked tabs, multicolor lights, and a small tuxedo-cat illustration.
+ChezCat includes **100 built-in appearance presets**. The default is **79 · Midnight String Lights**, with a plain graphite homepage, rounded smoked tabs, larger spaced multicolor lights above the tabs, and a small single-tail cat silhouette. The homepage has no perimeter lights or playing-cat scene.
 
 Themes coordinate the native browser controls and the trusted ChezCat start page. They do not recolor third-party webpage content. Theme selection, favorites, and the decoration preference are stored in the local profile. Decorations are static first-party illustrations, with no animation, online asset requests, or external rendering library.
 
@@ -20,7 +20,7 @@ The generator derives interaction colors from the preset's base palette. It keep
 
 Backgrounds use first-party procedural compositions: arcs, gradients, landscape silhouettes, material suggestions, geometric accents, seasonal details, and small cat illustrations. Light presets use short fixed bulb palettes. Cat companions have one tail and occupy an edge of the start page; they do not replace the ChezCat logo. Artwork must stay clear of the address field, tab labels, window controls, welcome text, search field, and links.
 
-The packaged start page loads the checked-in SVG files in `pages/theme-assets/` through the normal local CSS image loader. The release bundle includes these files. The embedded `about:home` fallback has no local file root and deliberately keeps the selected palette without requesting artwork; normal packaged startup opens `pages/start.html` with its local resource boundary.
+The packaged start page loads the checked-in SVG files in `pages/theme-assets/` through the normal local CSS image loader. The default uses a small 144×144 transparent companion at its natural size, keeping the rest of the page a solid color. Other presets retain their full scenes. The release bundle includes these files. The embedded `about:home` fallback has no local file root and deliberately keeps the selected palette without requesting artwork; normal packaged startup opens `pages/start.html` with its local resource boundary.
 
 ## Maintaining the registry
 
