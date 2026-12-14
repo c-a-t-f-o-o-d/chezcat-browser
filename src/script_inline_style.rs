@@ -738,3 +738,7 @@ mod css_gap_mutation_tests;
 #[cfg(test)]
 #[path = "script_css_shorthand_mutation_tests.rs"]
 mod css_shorthand_mutation_tests;
+
+#[cfg(test)]
+#[path = "script_css_text_alignment_mutation_tests.rs"]
+mod css_text_alignment_mutation_tests;
