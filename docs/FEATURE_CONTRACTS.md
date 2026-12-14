@@ -368,3 +368,5 @@ Native inline position setters and raw value selection reuse the existing positi
 Native transform specified-value reads and removal recognize declaration-name comments and CSS whitespace through the shared inline scanner. Existing duplicate priority, invalid-value handling and explicit unsupported transform refusals remain; no transform layout or computed grammar is added.
 
 Raw style validation separates a genuine trailing declaration priority before applying the existing ordinary value guard. Supported raw priorities retain exact attribute spelling and existing CSSOM behavior; URL, escape, control-character, namespace and atomic mutation restrictions remain. This adds no property-value grammar or complete CSSOM claim.
+
+Raw style mutations recognize supported declaration-name comment trivia through the existing native scanner, preserving exact attribute text. Ordinary value, priority, namespace, resource and atomic mutation restrictions remain; this adds no property-value grammar or complete CSSOM claim.
