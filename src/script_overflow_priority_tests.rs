@@ -5,7 +5,7 @@ fn run(d:&mut Document,f:&mut Forms,p:&mut Page,source:&str){assert_eq!(p.consol
 #[test]
 fn overflow_priority_original_shorthand(){let(mut d,mut f,mut p)=fixture("margin:1px!important;overflow:hidden auto!important");run(&mut d,&mut f,&mut p,"var style=document.getElementById('target').style;if(typeof style.getPropertyPriority!=='function'||style.getPropertyPriority('margin')!=='important')throw 'genuine existing method and shorthand positive';if(style.getPropertyPriority('overflow')!=='important')throw 'overflow shorthand priority';");}
 #[test]
-fn overflow_priority_original_all_axes(){let(mut d,mut f,mut p)=fixture("color:blue!important;overflow-x:hidden!important;overflow-y:scroll!important");run(&mut d,&mut f,&mut p,"var style=document.getElementById('target').style;if(style.getPropertyPriority('color')!=='important'||style.color!=='blue')throw 'genuine existing priority positive';if(style.getPropertyPriority('OVERFLOW')!=='important')throw 'all axis priorities';");}
+fn overflow_priority_original_all_axes(){let(mut d,mut f,mut p)=fixture("color:blue!important;overflow-x:hidden!important;overflow-y:scroll!important");run(&mut d,&mut f,&mut p,"var style=document.getElementById('target').style;if(style.getPropertyPriority('color')!=='important'||style.color!=='blue')throw 'genuine existing priority positive';if(style.getPropertyPriority('OVERFLOW')!=='important'||style.getPropertyPriority('overflow-x')!=='important'||style.getPropertyPriority('OVERFLOW-Y')!=='important')throw 'all axis priorities';");}
 
 #[test]
 fn overflow_priority_matrix_live_order_and_invalid_candidates(){
@@ -20,7 +20,7 @@ fn overflow_priority_matrix_live_order_and_invalid_candidates(){
 ("overflow:visible hidden scroll!important",""),("overflow-x:bogus!important;overflow-y:scroll!important",""),
 ("OVERFLOW:OVERLAY HIDDEN!important","important"),
 ("overflow:/**/hidden/**/ auto/**/!important","important")]{
-  let(mut d,mut f,mut p)=fixture(&format!("background:red;{source}"));run(&mut d,&mut f,&mut p,&format!("var target=document.getElementById('target'),style=target.style,before=target.getAttribute('style');if(style.getPropertyPriority('OvErFlOw')!=='{expected}'||target.getAttribute('style')!==before)throw 'authored overflow priority';"));
+  let(mut d,mut f,mut p)=fixture(&format!("background:red;{source}"));run(&mut d,&mut f,&mut p,&format!("var target=document.getElementById('target'),style=target.style,before=target.getAttribute('style');if(style.getPropertyPriority('OvErFlOw')!=='{expected}'||target.getAttribute('style')!==before)throw 'authored overflow priority';var x=style.getPropertyPriority('OVERFLOW-X'),y=style.getPropertyPriority('overflow-y');if((x==='important'&&y==='important'?'important':'')!==style.getPropertyPriority('overflow'))throw 'aggregate disagrees with constituent priority';"));
  }
 }
 #[test]

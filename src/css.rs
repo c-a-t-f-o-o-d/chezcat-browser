@@ -3367,7 +3367,7 @@ fn inline_declaration_priorities(source: &str, supported: &[&str], query: Option
         let name = decl.name.as_str();
         if query.is_some_and(|query| !priority_related(name, query)) { continue; }
         if query.is_some() && name == "white-space" { return Err("Priority readback does not support the full white-space shorthand inventory.".into()); }
-        let overflow_priority = query == Some("overflow") && overflow::property(name);
+        let overflow_priority = query.is_some_and(overflow::property) && overflow::property(name);
         if !name.starts_with("--") && supported.binary_search(&name).is_err() && !overflow_priority { continue; }
         let alignment = matches!(name, "place-items" | "place-self") || custom_properties::flex_alignment_property(name);
         if grid_alignment_property(name) {
@@ -3433,11 +3433,11 @@ fn inline_declaration_priorities(source: &str, supported: &[&str], query: Option
                 if !variable && !wide && gap_values(&value).is_none() { continue; }
                 &["row-gap", "column-gap"]
             }
-            "overflow" if query == Some("overflow") => {
+            "overflow" if query.is_some_and(overflow::property) => {
                 if !variable && !wide && overflow::specified(name, &value).is_none() { continue; }
                 &["overflow-x", "overflow-y"]
             }
-            "overflow-x" | "overflow-y" if query == Some("overflow") => {
+            "overflow-x" | "overflow-y" if query.is_some_and(overflow::property) => {
                 if !variable && !wide && overflow::specified(name, &value).is_none() { continue; }
                 std::slice::from_ref(&name)
             }

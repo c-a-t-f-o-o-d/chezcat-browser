@@ -321,7 +321,7 @@ impl Bridge<'_> {
         self.state.work(name.len().saturating_add(1))?;
         self.state.copies(name.len())?;
         let name = if name.starts_with("--") { name.to_owned() } else { name.to_ascii_lowercase() };
-        if !name.starts_with("--") && PROPERTIES.binary_search(&name.as_str()).is_err() { return self.string(""); }
+        if !name.starts_with("--") && !matches!(name.as_str(), "overflow-x" | "overflow-y") && PROPERTIES.binary_search(&name.as_str()).is_err() { return self.string(""); }
         let raw = self.doc.attr(node, "style").unwrap_or("");
         if raw.len() > self.state.limits.host.string_bytes { return Err("Inline CSS exceeds the string limit.".into()); }
         self.state.work(1 + raw.len().saturating_mul(4))?;
