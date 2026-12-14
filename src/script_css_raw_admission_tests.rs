@@ -47,7 +47,7 @@ const CASES: &[(&str,&str,&str)] = &[
     ("justify-content","center","nonsense"),
     ("background-position","left top","nonsense"),
     ("background-repeat","repeat","nonsense"),
-    ("background-size","12px auto","nonsense"),
+    ("background-size","cover","nonsense"),
     ("gap","2px 3px","none"),
     ("row-gap","12px","nonsense"),
     ("column-gap","12px","nonsense"),
