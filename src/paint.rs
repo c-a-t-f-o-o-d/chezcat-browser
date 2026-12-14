@@ -678,14 +678,34 @@ impl Canvas {
             || y < f64::from(i32::MIN) || y > f64::from(i32::MAX)
         { return; }
         let (x, y) = (x as i64, y as i64);
-        let visible = rect.intersect(self.clip).intersect(ClipRect::new(0, 0, self.width as i32, self.height as i32));
+        let mut visible = rect.intersect(self.clip).intersect(ClipRect::new(0, 0, self.width as i32, self.height as i32));
+        // A nonrepeating image cannot contribute outside its destination. In
+        // particular, a small decorative image must not scan a whole page.
+        if !presentation.repeat[0] {
+            visible.left = i64::from(visible.left).max(x).min(i64::from(visible.right)) as i32;
+            visible.right = i64::from(visible.right).min(x + width as i64).max(i64::from(visible.left)) as i32;
+        }
+        if !presentation.repeat[1] {
+            visible.top = i64::from(visible.top).max(y).min(i64::from(visible.bottom)) as i32;
+            visible.bottom = i64::from(visible.bottom).min(y + height as i64).max(i64::from(visible.top)) as i32;
+        }
         if visible.left >= visible.right || visible.top >= visible.bottom { return; }
+        // Horizontal sampling is identical on every row. Reuse it, as the
+        // replaced-image painter does, instead of repeating integer division
+        // for every background pixel. Allocation failure keeps the same output.
+        let left = visible.left as usize;
+        let right = visible.right as usize;
+        let column = |px: usize| background_axis(px as i64, x, width, presentation.repeat[0])
+            .map(|offset| image_axis(offset, width, bitmap.width, presentation.rendering));
+        let mut columns = Vec::new();
+        if right - left <= 16_384 && columns.try_reserve_exact(right - left).is_ok() {
+            columns.extend((left..right).map(column));
+        }
         for py in visible.top as usize..visible.bottom as usize {
             let Some(offset_y) = background_axis(py as i64, y, height, presentation.repeat[1]) else { continue; };
             let vertical = image_axis(offset_y, height, bitmap.height, presentation.rendering);
-            for px in visible.left as usize..visible.right as usize {
-                let Some(offset_x) = background_axis(px as i64, x, width, presentation.repeat[0]) else { continue; };
-                let horizontal = image_axis(offset_x, width, bitmap.width, presentation.rendering);
+            for px in left..right {
+                let Some(horizontal) = columns.get(px - left).copied().unwrap_or_else(|| column(px)) else { continue; };
                 let samples = [
                     bitmap.pixels[vertical.first * bitmap.width + horizontal.first],
                     bitmap.pixels[vertical.first * bitmap.width + horizontal.second],

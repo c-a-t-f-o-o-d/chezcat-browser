@@ -93,7 +93,7 @@ fn full_browser_themes_render_with_saved_palette_and_search_controls() {
                     !app.is_loading() && app.pending_backgrounds.is_empty()
                         && frame.viewport.background_sources().any(|(node, source)| {
                             source.url == expected && app.backgrounds.get(&node).is_some_and(|bitmap|
-                                bitmap.width == 1600 && bitmap.height == 1000)
+                                (bitmap.width, bitmap.height) == if id == 79 { (144, 144) } else { (1600, 1000) })
                         })
                 });
                 if ready { break; }
@@ -105,11 +105,12 @@ fn full_browser_themes_render_with_saved_palette_and_search_controls() {
         let frame = strip.frame(&session, window).unwrap();
         assert_eq!((frame.width, frame.height), (1280, 900));
         if id == 79 {
-            // The tuxedo cat's light bib must actually paint in the lower-left
-            // content area, away from text, controls, and the centered logo.
-            let companion_visible = (600..860).any(|y| (40..240).any(|x| {
+            // The simple silhouette must paint in the lower-left content area,
+            // away from the centered logo, search controls and footer text.
+            let companion_visible = (600..870).any(|y| (16..132).any(|x| {
                 let color = frame.pixels[y * frame.width + x];
-                ((color >> 16) & 255) > 180 && ((color >> 8) & 255) > 180 && (color & 255) > 170
+                ((color >> 16) & 255) > 80 && ((color >> 16) & 255) < 130
+                    && ((color >> 8) & 255) > 80 && (color & 255) > 80
             }));
             assert!(companion_visible, "Default theme companion did not paint in its safe area");
         }
@@ -119,4 +120,53 @@ fn full_browser_themes_render_with_saved_palette_and_search_controls() {
             capture(&strip.frame(&session, window).unwrap(), "theme-catalog.ppm");
         }
     }
+}
+
+#[test]
+fn default_home_native_input_burst_keeps_every_character_and_small_artwork() {
+    use session::{Session, Limits};
+    let mut app = App::new();
+    app.resize(1280, 900);
+    app.use_home_file(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("pages/start.html"));
+    let mut session = Session::adopt(Box::new(app), Limits::default()).map_err(|(_, e)| e).unwrap();
+    let window = session.window_ids().next().unwrap();
+    session.with_active(window, |app| {
+        app.reload();
+        app.test_wait_for_native_page();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(12);
+        loop {
+            app.poll_load();
+            app.poll_page_timer();
+            if !app.is_loading() && app.backgrounds.values().any(|image| (image.width, image.height) == (144, 144)) { break; }
+            assert!(std::time::Instant::now() < deadline, "Default artwork did not settle");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let query = app.test_page_read(|doc, _, _| (0..doc.nodes.len())
+            .find(|&node| doc.attr(node, "id") == Some("chezcat-home-query")).unwrap());
+        let rect = app.native_input_frame().unwrap().viewport.controls.iter().find(|rect| rect.node == query).unwrap();
+        let point = (rect.x + rect.width / 2, app.content_top() + rect.y + rect.height / 2 - app.scroll);
+        app.pointer_down(point.0, point.1, false);
+        app.pointer_up(point.0, point.1);
+        app.test_wait_for_native_page();
+        let input = "Fast input café 123 ".repeat(8);
+        // Eight instant multiword bursts exercise rapid typing without asking
+        // a finite UI queue to accept an entire paragraph in a single turn.
+        for _ in 0..8 {
+            for ch in "Fast input café 123 ".chars() { app.text_input(ch); }
+            app.test_wait_for_native_page();
+        }
+        assert_eq!(app.test_page_read(move |_, forms, _| forms.controls[&query].value.text()), input);
+        // Hover and read-only chrome repaints must retain the same decoded art.
+        let before: Vec<_> = app.backgrounds.iter().map(|(&node, image)| (node, image.clone())).collect();
+        for x in [50, 400, 900, 640] {
+            app.pointer_move(x, app.content_top() + 420, false);
+            app.test_wait_for_native_page();
+            assert!(!app.is_navigation_loading(), "Hover must not switch chrome back to Stop");
+            let frame = app.draw();
+            assert_eq!((frame.width, frame.height), (1280, 900));
+        }
+        for (node, image) in before {
+            assert!(std::sync::Arc::ptr_eq(&image, &app.backgrounds[&node]));
+        }
+    }).unwrap();
 }

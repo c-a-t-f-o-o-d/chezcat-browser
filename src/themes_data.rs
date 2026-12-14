@@ -2838,9 +2838,9 @@ pub static ALL: &[Theme] = &[
         field_text: 0xfafbfc,
         accent_text: 0x151a20,
         tab_style: TabStyle::RoundedSmoked,
-        background: BackgroundKind::Seasonal,
-        background_description: "Neutral graphite page and smoked chrome with an uncluttered center.",
-        decoration_description: "Illustrated red, green, blue, and amber bulbs run around safe top and side perimeter trim; a small tuxedo cat at the lower left plays with a dangling cable below all content.",
+        background: BackgroundKind::Solid,
+        background_description: "Plain graphite page with a small single-tail cat silhouette at the lower left.",
+        decoration_description: "Larger, widely spaced multicolor lights above the native tabs; a quiet sitting cat on the plain homepage, with no light cable or perimeter bulbs.",
         decoration: Decoration {
             lights: LightStyle::Multicolor,
             companion: CompanionKind::Tuxedo,

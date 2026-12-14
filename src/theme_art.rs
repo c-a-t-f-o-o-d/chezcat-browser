@@ -31,6 +31,10 @@ impl Art {
     fn new(theme: &Theme, width: usize, height: usize) -> Self {
         let p = theme.palette;
         let mut source = String::with_capacity(18_000);
+        if theme.id == crate::themes::DEFAULT_ID {
+            let _ = write!(source, "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {WIDTH} {HEIGHT}\"><rect width=\"1600\" height=\"1000\" fill=\"#{:06x}\"/>", p.background);
+            return Self { source };
+        }
         let _ = write!(source, "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {WIDTH} {HEIGHT}\"><defs><linearGradient id=\"sky\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1000\" gradientUnits=\"userSpaceOnUse\"><stop offset=\"0\" stop-color=\"#{:06x}\"/><stop offset=\"1\" stop-color=\"#{:06x}\"/></linearGradient><radialGradient id=\"ambient\"><stop offset=\"0\" stop-color=\"#{:06x}\" stop-opacity=\"0.2\"/><stop offset=\"1\" stop-color=\"#{:06x}\" stop-opacity=\"0\"/></radialGradient>",
             p.background, blend(p.background, p.accent, 5), p.accent, p.accent);
         for (index, color) in theme.decoration.lights.colors().iter().enumerate() {
@@ -364,6 +368,20 @@ impl Art {
         }
     }
 
+    fn simple_cat(&mut self, theme: &Theme, x: i32, y: i32) {
+        let fur = blend(theme.palette.background, theme.page_text, 30);
+        let eyes = theme.palette.background;
+        let _ = write!(self.source, "<g id=\"theme-companion\" transform=\"translate({x} {y})\">");
+        // A compact sitting silhouette: two ears, two eyes and one curled tail.
+        // No cable, raised paw, or overlapping outline that resembles a tail.
+        let _ = write!(self.source, "<path id=\"cat-tail\" d=\"M48 110 C19 115 17 96 24 87\" fill=\"none\" stroke=\"#{fur:06x}\" stroke-width=\"8\" stroke-linecap=\"round\"/>");
+        self.ellipse(74.0, 95.0, 30.0, 28.0, fur, 1.0);
+        self.path("M48 65 L46 37 64 48 Q75 44 85 48 L103 37 100 67 Z", fur, 1.0);
+        self.ellipse(74.0, 65.0, 27.0, 21.0, fur, 1.0);
+        self.stroke("M61 65 h5 M83 65 h5", eyes, 2.5, 1.0);
+        self.source.push_str("</g>");
+    }
+
     fn cat(&mut self, theme: &Theme) {
         if theme.decoration.companion == CompanionKind::None { return; }
         let left = matches!(theme.id, 79 | 95 | 99);
@@ -430,11 +448,24 @@ impl Art {
 /// Generate a single passive scene. The largest scene stays well below the
 /// existing data-image and SVG shape budgets and has no timer-driven changes.
 pub(crate) fn home_svg(theme: &Theme) -> String {
+    if theme.id == crate::themes::DEFAULT_ID {
+        // The plain default page needs only this small transparent companion,
+        // not a viewport-sized raster on every input or hover repaint.
+        let mut art = Art { source: "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"144\" height=\"144\" viewBox=\"0 0 144 144\">".to_owned() };
+        art.simple_cat(theme, 0, 0);
+        art.source.push_str("</svg>");
+        return art.source;
+    }
     scene_svg(theme, WIDTH, HEIGHT)
 }
 
 fn scene_svg(theme: &Theme, width: usize, height: usize) -> String {
     let mut art = Art::new(theme, width, height);
+    if theme.id == crate::themes::DEFAULT_ID {
+        art.simple_cat(theme, 24, 832);
+        art.source.push_str("</svg>");
+        return art.source;
+    }
     match theme.background {
         BackgroundKind::Solid => {}
         BackgroundKind::SoftGradient => art.ambient(800, 180, 1000, 540),
@@ -544,7 +575,8 @@ mod tests {
             assert!(bitmap.pixels.iter().any(|pixel| pixel >> 24 != 0));
             let full = crate::image::decode_checked(bundled.as_bytes(), &|| Ok(()))
                 .unwrap_or_else(|error| panic!("theme {} full-size homepage artwork: {error}", theme.id));
-            assert_eq!((full.width, full.height), (WIDTH, HEIGHT), "theme {} homepage dimensions", theme.id);
+            let dimensions = if theme.id == crate::themes::DEFAULT_ID { (144, 144) } else { (WIDTH, HEIGHT) };
+            assert_eq!((full.width, full.height), dimensions, "theme {} homepage dimensions", theme.id);
         }
     }
 
