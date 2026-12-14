@@ -4765,7 +4765,7 @@ mod tests {
         assert_eq!(pixel(2, top + 20), 0xffffff);
         assert_eq!(
             pixel(0, 0),
-            ui::NAVY,
+            app.browser_palette().chrome,
             "document clip must not affect browser chrome"
         );
         assert!(app.wants_hand(2, top + 2));
