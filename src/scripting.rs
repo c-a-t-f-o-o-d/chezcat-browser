@@ -10819,7 +10819,16 @@ fn validate_style(style: &str, string_limit: usize) -> Result<(), String> {
         } else if name.trim().eq_ignore_ascii_case("transform") || name.trim().eq_ignore_ascii_case("opacity") {
             name.trim().to_ascii_lowercase()
         } else {
-            let name = css_name(name.trim())?;
+            let raw = name.trim();
+            // Raw CSS names use ASCII case, independently of host member aliases.
+            // Compare borrowed bytes, retaining the existing name allocation/bound.
+            let name = if raw.len() <= 64 {
+                match script_inline_style::PROPERTIES.binary_search_by(|property|
+                    property.bytes().cmp(raw.bytes().map(|byte| byte.to_ascii_lowercase()))) {
+                    Ok(index) => script_inline_style::PROPERTIES[index].to_owned(),
+                    Err(_) => css_name(raw)?,
+                }
+            } else { css_name(raw)? };
             if crate::css::whitespace_component_property(&name){return Err("Raw whitespace component names require CSS whitespace boundaries.".into());}
             if name == "animation-timing-function" {
                 return Err("Raw easing declarations require the CSS animation-timing-function property name.".into());
@@ -14610,6 +14619,10 @@ mod grid_track_tests;
 
 #[path = "script_form_data.rs"]
 mod script_form_data;
+
+#[cfg(test)]
+#[path = "script_css_raw_name_case_tests.rs"]
+mod css_raw_name_case_tests;
 
 #[cfg(test)]
 #[path = "script_css_raw_name_trivia_tests.rs"]

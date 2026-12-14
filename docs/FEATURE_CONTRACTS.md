@@ -370,3 +370,5 @@ Native transform specified-value reads and removal recognize declaration-name co
 Raw style validation separates a genuine trailing declaration priority before applying the existing ordinary value guard. Supported raw priorities retain exact attribute spelling and existing CSSOM behavior; URL, escape, control-character, namespace and atomic mutation restrictions remain. This adds no property-value grammar or complete CSSOM claim.
 
 Raw style mutations recognize supported declaration-name comment trivia through the existing native scanner, preserving exact attribute text. Ordinary value, priority, namespace, resource and atomic mutation restrictions remain; this adds no property-value grammar or complete CSSOM claim.
+
+Raw style mutation recognizes ASCII case in supported CSS property names through the canonical property registry, while retaining existing host-member aliases and exact attribute text. Name bounds and native value, priority, namespace, resource and atomic mutation restrictions remain. This adds no property-value grammar or complete CSSOM claim.
