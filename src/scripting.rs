@@ -5425,6 +5425,7 @@ impl Host for Bridge<'_> {
     fn nullable_scalar_setter(&self,object:u32,property:&str)->bool{property=="hidden"&&self.html_reflection_receiver(object)}
     fn nullable_string_setter(&self,object:u32,property:&str)->bool{self.aria_reflection_attribute(object,property)}
     fn string_setter(&self, object: u32, property: &str) -> bool {
+        if property == "cssText" && self.computed_style_receiver(object) { return true; }
         if object == HISTORY && property == "scrollRestoration" { return true; }
         if property == "text" && self.attr_element_receiver(object) && node_index(object).is_some_and(|node| self.supports_script_preparation(node)) { return true; }
         if self.html_label_for_member(object,property){return true;}
@@ -7064,6 +7065,13 @@ impl Host for Bridge<'_> {
         property: &str,
         value: &Value,
     ) -> Result<(), (&'static str, String)> {
+        if property == "cssText" && script_computed_style::index(object).is_some() {
+            return if self.computed_style_owner(object) == Some(WINDOW) {
+                Err(("NoModificationAllowedError", "Computed cssText declarations are read-only.".into()))
+            } else {
+                Err(("TypeError", "Computed declaration owner is unavailable.".into()))
+            };
+        }
         if object == HISTORY && property == "scrollRestoration" {
             // Enum setters skip their platform steps for unsupported strings.
             return if script_history::scroll_restoration_mode(value).is_some() {
@@ -7255,6 +7263,7 @@ impl Host for Bridge<'_> {
     }
 
     fn setter_dom_exception(&self,object:u32,property:&str,kind:&str)->bool {
+        if property == "cssText" && self.computed_style_receiver(object) && kind == "NoModificationAllowedError" { return true; }
         if object == HISTORY && property == "scrollRestoration" { return true; }
         if (DATASET_BASE..EVENT_BASE).contains(&object)&&matches!(kind,"SyntaxError"|"InvalidCharacterError"){return true;}
         if self.textarea_min_length_member(object,property)&&kind=="IndexSizeError"{return true;}
@@ -7833,7 +7842,7 @@ impl Host for Bridge<'_> {
     }
 
     fn own_data(&mut self, object: u32, property: &str) -> Result<Option<Value>, String> {
-        if property == "parentRule" && script_computed_style::index(object).is_some() {
+        if matches!(property, "parentRule" | "cssText") && script_computed_style::index(object).is_some() {
             self.computed_style_get(object, property)?;
             return Ok(None);
         }

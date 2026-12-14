@@ -176,10 +176,8 @@ fn computed_style_protocol_atomic_handle_admission_and_explicit_unavailable_read
     run(&mut doc,&mut forms,&mut page,"if(read.call(saved,'color')!==saved.color||read.call(saved,'display')!==saved.display)throw 'actual computed presentation';");
     run(&mut doc,&mut forms,&mut page,"if(read.call(saved,'background-image')!==''||read.call(saved,'--bad name')!=='')throw 'missing computed method values';");
     assert_eq!(page.state.dom_commits,commits);
-    for source in [
-        "saved.cssText;",
-        "saved.color='red';",
-    ] {
+    run(&mut doc,&mut forms,&mut page,"if(saved.cssText!=='')throw 'computed cssText is empty';");
+    for source in ["saved.color='red';"] {
         let out = page.console_eval(&mut doc, &mut forms, source);
         assert_eq!(out.errors, 1, "{source}\n{}", page.report());
         assert_eq!(page.state.dom_commits, commits);

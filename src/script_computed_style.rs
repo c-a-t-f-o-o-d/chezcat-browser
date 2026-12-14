@@ -19,6 +19,10 @@ mod unknown_tests;
 #[path = "script_declaration_parent_tests.rs"]
 mod declaration_parent_tests;
 
+#[cfg(test)]
+#[path = "script_computed_text_tests.rs"]
+mod computed_text_tests;
+
 #[path = "script_computed_transform.rs"]
 mod transform;
 
@@ -418,7 +422,7 @@ impl ComputedProperty {
 }
 
 pub(super) fn attribute_member(name: &str) -> bool {
-    name == "parentRule" || ComputedProperty::attribute(name).is_some()
+    matches!(name, "parentRule" | "cssText") || ComputedProperty::attribute(name).is_some()
 }
 
 impl Bridge<'_> {
@@ -620,9 +624,9 @@ impl Bridge<'_> {
 
     pub(super) fn computed_style_get(&mut self, object: u32, name: &str) -> Result<Value, String> {
         let node = self.computed_declaration_node(object)?;
-        if name == "parentRule" {
+        if matches!(name, "parentRule" | "cssText") {
             self.state.work(1)?;
-            return Ok(Value::Null);
+            return Ok(if name == "parentRule" { Value::Null } else { Value::String(String::new()) });
         }
         let property = ComputedProperty::attribute(name)
             .ok_or_else(|| format!("Computed declaration property {name:?} is not implemented."))?;
