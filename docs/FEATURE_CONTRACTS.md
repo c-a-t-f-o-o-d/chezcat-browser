@@ -366,3 +366,5 @@ Raw inline background-image value, priority, indexed-name and removal readback s
 Native inline position setters and raw value selection reuse the existing position declaration grammar. Invalid literals preserve prior declarations and cannot mask an earlier valid raw value. Existing keyword, variable and CSS-wide representation, mutation observation and resource guards remain; this adds no positioning layout grammar or complete CSSOM claim.
 
 Native transform specified-value reads and removal recognize declaration-name comments and CSS whitespace through the shared inline scanner. Existing duplicate priority, invalid-value handling and explicit unsupported transform refusals remain; no transform layout or computed grammar is added.
+
+Raw style validation separates a genuine trailing declaration priority before applying the existing ordinary value guard. Supported raw priorities retain exact attribute spelling and existing CSSOM behavior; URL, escape, control-character, namespace and atomic mutation restrictions remain. This adds no property-value grammar or complete CSSOM claim.
