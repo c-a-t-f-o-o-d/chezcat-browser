@@ -28,10 +28,10 @@ pub(super) fn declaration(
     let mut winner = Declaration::Absent;
     let mut important = false;
     for item in crate::css::declaration_items(style) {
-        let Some((name, raw)) = item.split_once(':') else {
+        let Some((name, raw)) = script_inline_style::declaration(item) else {
             continue;
         };
-        if !name.trim().eq_ignore_ascii_case("transform") {
+        if !name.eq_ignore_ascii_case("transform") {
             continue;
         }
         let (value, priority) = crate::css::declaration_priority(raw);
@@ -57,3 +57,7 @@ pub(super) fn specified(style: &str, state: &mut State) -> Result<String, String
         Declaration::Absent => Ok(String::new()),
     }
 }
+
+#[cfg(test)]
+#[path = "script_css_transform_trivia_tests.rs"]
+mod css_transform_trivia_tests;
