@@ -3390,7 +3390,6 @@ fn inline_declaration_priorities(source: &str, supported: &[&str], query: Option
         let value = decl.value.to_ascii_lowercase();
         let variable = if alignment || font || text { custom_properties::has_var(&decl.value) } else { value.contains("var(") };
         let wide = matches!(value.as_str(), "inherit" | "initial" | "unset" | "revert" | "revert-layer");
-        if !variable && !wide && !finite_inline_value(name, &value, &decl.value) { continue; }
         if name == "animation-timing-function" {
             if let Some(meter) = meter.as_deref_mut() { meter.work(easing_source_cost(value.len()).0)?; }
         }
@@ -3466,6 +3465,7 @@ fn inline_declaration_priorities(source: &str, supported: &[&str], query: Option
             s if s.starts_with("padding-") && !variable && !wide && box_spacing::length(&value, false).is_none() => continue,
             _ => std::slice::from_ref(&name),
         };
+        if !variable && !wide && !finite_inline_value(name, &value, &decl.value) { continue; }
         for &longhand in expanded {
             if !winners.get(longhand).is_some_and(|(_, important)| *important && !decl.important) {
                 winners.insert(longhand.into(), (order, decl.important));
