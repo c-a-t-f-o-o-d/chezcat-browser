@@ -84,10 +84,15 @@ pub(super) fn handle(object: u32) -> bool {
     (STYLE_BASE..DATASET_BASE).contains(&object)
 }
 
+#[cfg(test)]
+#[path = "script_style_priority_tests.rs"]
+mod style_priority_tests;
+
 pub(super) fn method(name: &str) -> Option<&'static str> {
     match name {
         "item" => Some("item"),
         "getPropertyValue" => Some("getPropertyValue"),
+        "getPropertyPriority" => Some("getPropertyPriority"),
         "setProperty" => Some("setProperty"),
         "removeProperty" => Some("removeProperty"),
         _ => None,
@@ -308,6 +313,20 @@ pub(super) fn easing_declaration(style: &str, state: &mut State, kind: EasingTex
 }
 
 impl Bridge<'_> {
+    pub(super) fn inline_priority(&mut self, node: usize, name: &str) -> Result<Value, String> {
+        self.state.work(name.len().saturating_add(1))?;
+        self.state.copies(name.len())?;
+        let name = if name.starts_with("--") { name.to_owned() } else { name.to_ascii_lowercase() };
+        if !name.starts_with("--") && PROPERTIES.binary_search(&name.as_str()).is_err() { return self.string(""); }
+        let raw = self.doc.attr(node, "style").unwrap_or("");
+        if raw.len() > self.state.limits.host.string_bytes { return Err("Inline CSS exceeds the string limit.".into()); }
+        self.state.work(1 + raw.len().saturating_mul(4))?;
+        self.state.copies(raw.len().saturating_mul(4))?;
+        let mut meter = crate::css::CssBudget::new(&mut self.state.host_work, &mut self.state.copy_work);
+        let important = crate::css::inline_declaration_priority(raw, PROPERTIES, &name, Some(&mut meter))?;
+        self.string(if important { "important" } else { "" })
+    }
+
 
     pub(super) fn inline_names(&mut self, node: usize) -> Result<Vec<String>, String> {
         let raw = self.doc.attr(node, "style").unwrap_or("");
@@ -348,6 +367,7 @@ impl Bridge<'_> {
                 "cssText",
                 "item",
                 "getPropertyValue",
+                "getPropertyPriority",
                 "setProperty",
                 "removeProperty",
             ];
