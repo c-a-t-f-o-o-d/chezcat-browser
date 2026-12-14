@@ -373,6 +373,7 @@ impl Bridge<'_> {
             let methods = [
                 "length",
                 "cssText",
+                "parentRule",
                 "item",
                 "getPropertyValue",
                 "getPropertyPriority",
