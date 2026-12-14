@@ -5663,7 +5663,18 @@ mod tests {
         let pin_y =
             |app: &App| app.page.runs.iter().find(|r| r.text == "Pinned").unwrap().y - app.scroll;
         let initial_y = pin_y(&app);
-        assert_eq!(initial_y, app.viewport_height() - 8 - 160);
+        // Fixed positioning anchors the border box. Text can start below its
+        // top edge because of font metrics and line leading.
+        let assert_pin = |app: &App, bottom: i32, height: i32| {
+            let pin = (0..app.document.nodes.len())
+                .find(|&n| app.document.attr(n, "id") == Some("pin")).unwrap();
+            let rect = app.page.border_rects[pin].unwrap();
+            assert_eq!(rect.y - app.scroll, app.viewport_height() - bottom - height);
+            assert_eq!(rect.height, height);
+            let glyph = app.page.runs.iter().find(|r| r.text == "Pinned").unwrap();
+            assert!(glyph.y >= rect.y && glyph.y + glyph.height() <= rect.y + rect.height);
+        };
+        assert_pin(&app, 8, 160);
         let document_height = app.page.height;
         for scroll in [300, 700, 0, 400] {
             app.set_scroll(scroll);
@@ -5694,7 +5705,7 @@ mod tests {
         app.focus = Focus::Page;
         app.search("Pinned");
         assert_eq!(app.scroll, 400);
-        assert_eq!(pin_y(&app), app.viewport_height() - 8 - 160);
+        assert_pin(&app, 8, 160);
         app.selection = app.matches.first().copied();
         assert_eq!(app.selected_text(), "Pinned");
         app.key(0x1b, false, false, false);
@@ -5705,9 +5716,9 @@ mod tests {
             "an already visible fixed anchor must not scroll the document"
         );
         app.resize(780, 480);
-        assert_eq!(pin_y(&app), app.viewport_height() - 8 - 160);
+        assert_pin(&app, 8, 160);
         app.set_zoom(1.5);
-        assert_eq!(pin_y(&app), app.viewport_height() - 12 - 240);
+        assert_pin(&app, 12, 240);
         let link = app.page.runs.iter().find(|r| r.text == "Pinned").unwrap();
         let (x, y) = (link.x + 2, link.y - app.scroll + app.content_top() + 2);
         assert!(app.wants_hand(x, y));
@@ -5732,7 +5743,7 @@ mod tests {
         app.history_move(-1);
         assert_eq!(app.document.title, "Positioned");
         assert_eq!(app.scroll, 0);
-        assert_eq!(pin_y(&app), app.viewport_height() - 12 - 240);
+        assert_pin(&app, 12, 240);
         let words: Vec<_> = app.page.runs.iter().map(|r| r.text.as_str()).collect();
         let before = words.iter().position(|&word| word == "Before").unwrap();
         let middle = words.iter().position(|&word| word == "Middle").unwrap();

@@ -240,11 +240,17 @@ if (detached.position !== 'static') throw 'fresh connected initial position';
 "#,
     );
     let commits = page.state.dom_commits;
-    for statement in [
-        "read.call(saved, 'background-position');",
-        "read.call(saved, 'object-position');",
-        "saved.Position;",
-    ] {
+    // Unexposed computed CSS names use the missing-name result, rather than
+    // aliasing the supported position property or raising a host refusal.
+    for name in ["background-position", "object-position"] {
+        run(&mut doc, &mut forms, &mut page, &format!(
+            "if (read.call(saved, '{name}') !== '' || read.call(saved, '{}') !== '') throw 'distinct unexposed CSS name';",
+            name.to_ascii_uppercase()
+        ));
+        assert_eq!(page.state.dom_commits, commits);
+        kept(&doc, &forms, &mut page);
+    }
+    for statement in ["saved.Position;"] {
         let out = page.console_eval(&mut doc, &mut forms, statement);
         assert_eq!(out.errors, 1, "{statement}\n{}", page.report());
         assert_eq!(page.state.dom_commits, commits);
