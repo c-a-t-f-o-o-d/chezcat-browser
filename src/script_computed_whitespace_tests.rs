@@ -21,7 +21,9 @@ if(saved.whiteSpaceCollapse!=='preserve-breaks'||saved.textWrapMode!=='wrap')thr
 var modes=[['normal','collapse','wrap'],['nowrap','collapse','nowrap'],['pre','preserve','nowrap'],['pre-wrap','preserve','wrap'],['pre-line','preserve-breaks','wrap'],['preserve-breaks nowrap','preserve-breaks','nowrap'],['break-spaces','break-spaces','wrap'],['break-spaces nowrap','break-spaces','nowrap']];
 for(var entry of modes){target.setAttribute('style','white-space:'+entry[0]);if(saved.whiteSpaceCollapse!==entry[1]||saved.textWrapMode!==entry[2]||saved.getPropertyValue('WHITE-SPACE-COLLAPSE')!==entry[1]||saved.getPropertyValue('TeXt-WrAp-MoDe')!==entry[2])throw 'live native mode '+entry[0];}
 "#);
-    assert_eq!(p.console_eval(&mut d,&mut f,"saved.getPropertyValue('unsupported-property');").errors,1,"unsupported computed-name native guard");
+    let commits=p.state.dom_commits;
+    run(&mut d,&mut f,&mut p,"if(saved.getPropertyValue('unsupported-property')!=='')throw 'missing computed-name value';");
+    assert_eq!(p.state.dom_commits,commits);
     run(&mut d,&mut f,&mut p,"if(saved.whiteSpaceCollapse!=='break-spaces'||saved.textWrapMode!=='nowrap')throw 'guard recovery';");
 }
 #[test]

@@ -11,6 +11,10 @@ mod grid_alignment_tests;
 #[path = "script_computed_alias_tests.rs"]
 mod alias_tests;
 
+#[cfg(test)]
+#[path = "script_computed_unknown_tests.rs"]
+mod unknown_tests;
+
 #[path = "script_computed_transform.rs"]
 mod transform;
 
@@ -545,16 +549,14 @@ impl Bridge<'_> {
             self.state.work(name.len() + 1)?;
             return self.computed_value(node, property);
         }
-        if !crate::css::computed_custom_property_name(name) {
-            return Err(
-                "Computed readback supports opacity, position, overflow, transform, and the admitted custom-property names.".into(),
-            );
-        }
         self.state.work(
             name.len()
                 .checked_add(1)
                 .ok_or("Computed name work overflow.")?,
         )?;
+        if !crate::css::computed_custom_property_name(name) {
+            return self.string("");
+        }
         // CSSOM's declaration list is empty for a disconnected Element. The
         // retained handle remains live, so a later reconnection reads anew.
         if !self.computed_node_connected(node)? {
