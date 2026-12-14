@@ -3507,6 +3507,7 @@ fn finite_inline_value(name: &str, lower: &str, raw: &str) -> bool {
                 "flex-direction"=>matches!(lower,"row"|"row-reverse"|"column"|"column-reverse"),
                 "flex-wrap"=>flex_wrap(lower).is_some(),
                 "flex-flow"=>flex_flow_value(lower).is_some(),
+                "overflow-x"|"overflow-y"=>overflow::specified(name,lower).is_some(),
                 "flex-grow"|"flex-shrink"=>flex_factor(lower).is_some(),
                 "flex-basis"=>sizing_value(lower,Length::Auto).is_some(),
                 name if grid_alignment_property(name) => specified_grid_alignment(name, raw).is_some(),
