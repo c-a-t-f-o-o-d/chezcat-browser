@@ -171,7 +171,6 @@ var p=document.getElementById('target');p.style.backgroundImage='url("Kept/Origi
         r#"p.style.backgroundImage='linear-gradient(red,blue)';"#,
         r#"p.style.backgroundImage='url("Escaped\\Name.PPM")';"#,
         r#"p.setAttribute('style','background-image:url(Valid.PPM);not-supported-property:1');"#,
-        r#"p.style.setProperty('made-up-property','red');"#,
         r#"p.style.cssText='background-image:url(First.PPM),url(Second.PPM)';"#,
     ] {
         let outcome = page.console_eval(&mut doc, &mut forms, source);
@@ -188,6 +187,10 @@ var p=document.getElementById('target');p.style.backgroundImage='url("Kept/Origi
         );
         assert_eq!(page.state.dom_commits, commits);
     }
+    evaluate(&mut page, &mut doc, &mut forms,
+        "if(p.style.setProperty('made-up-property','red')!==undefined)throw 'unknown method result';");
+    assert_eq!(doc.attr(node, "style"), Some(before.as_str()));
+    assert_eq!(page.state.dom_commits, commits);
     let normal = page.state.limits.host.string_bytes;
     page.state.limits.host.string_bytes = 32;
     let outcome = page.console_eval(&mut doc, &mut forms, "p.style.backgroundImage='url(ThisOwnedOriginalNameIsLongerThanTheSmallStringProfile.PPM)';");
