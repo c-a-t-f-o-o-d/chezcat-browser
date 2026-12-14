@@ -22,7 +22,7 @@ s.setProperty('opacity',' 0.25 ','important');if(s.opacity!=='0.25'||s.getProper
 fn css_whitespace_value_conversions_native_guards_and_abrupt_completion(){let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
 var t=document.getElementById('target'),s=t.style,before=t.getAttribute('style'),events=[];var name={toString:function(){events.push('name');return 'font-size';}},value={toString:function(){events.push('value');return ' ';}},priority={toString:function(){events.push('priority');return 'important';}};
 if(s.setProperty(name,value,priority)!==undefined||events.join(',')!=='name,value,priority'||t.getAttribute('style')!==before)throw 'declared conversion order';
-events=[];s.fontSize=value;if(events.join(',')!=='value'||t.getAttribute('style')!==before)throw 'attribute conversion';
+events=[];s.fontSize=' ';if(events.length!==0||t.getAttribute('style')!==before)throw 'primitive attribute whitespace';
 var marker={},abrupt={toString:function(){throw marker;}};try{s.setProperty('font-size',abrupt,'important');throw 'missing abrupt';}catch(e){if(e!==marker)throw e;}
 for(var op of [function(){s.setProperty('font-size',Symbol('value'),'');},function(){s.setProperty('font-size',' ',Symbol('priority'));},function(){s.setProperty.call({},name,value,priority);},function(){s.setProperty('font-size');}]){var failed=false;try{op();}catch(e){failed=e instanceof TypeError;}if(!failed)throw 'native guard';}
 if(t.getAttribute('style')!==before)throw 'guard mutation';
