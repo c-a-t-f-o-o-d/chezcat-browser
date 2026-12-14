@@ -126,60 +126,35 @@ pub(super) fn apply_with_availability(
     true
 }
 
+/// Parse the same finite specified keyword grammar for rendering and metadata.
+pub(super) fn specified(name: &str, value: &str) -> Option<Overflow> {
+    if !property(name) { return None; }
+    let mut words = value.split_ascii_whitespace();
+    let first = words.next().and_then(OverflowValue::parse)?;
+    let second = if name == "overflow" {
+        match words.next() { Some(word) => OverflowValue::parse(word)?, None => first }
+    } else { first };
+    if words.next().is_some() { return None; }
+    Some(Overflow { x: first, y: second })
+}
+
 /// Apply a specified value without cross-axis normalization. Only the final
 /// cascade pair computes; normalizing an earlier declaration would keep an
 /// obsolete promotion after a later longhand overrides the other axis.
 pub(super) fn apply(style: &mut Style, parent: &Style, name: &str, value: &str) -> bool {
-    if !property(name) {
-        return false;
-    }
+    if !property(name) { return false; }
     let source = if value.eq_ignore_ascii_case("inherit") {
-        Some(parent.overflow)
+        parent.overflow
     } else if value.eq_ignore_ascii_case("initial") || value.eq_ignore_ascii_case("unset") {
-        Some(Overflow::default())
+        Overflow::default()
     } else {
-        None
-    };
-    if let Some(source) = source {
-        match name {
-            "overflow" => style.overflow = source,
-            "overflow-x" => style.overflow.x = source.x,
-            "overflow-y" => style.overflow.y = source.y,
-            _ => unreachable!(),
-        }
-        return true;
-    }
-    let mut words = value.split_ascii_whitespace();
-    let Some(first) = words.next().and_then(OverflowValue::parse) else {
-        return false;
+        let Some(source) = specified(name, value) else { return false; };
+        source
     };
     match name {
-        "overflow" => {
-            let second = match words.next() {
-                Some(word) => match OverflowValue::parse(word) {
-                    Some(value) => value,
-                    None => return false,
-                },
-                None => first,
-            };
-            if words.next().is_some() {
-                return false;
-            }
-            style.overflow = Overflow {
-                x: first,
-                y: second,
-            };
-        }
-        "overflow-x" | "overflow-y" => {
-            if words.next().is_some() {
-                return false;
-            }
-            if name == "overflow-x" {
-                style.overflow.x = first;
-            } else {
-                style.overflow.y = first;
-            }
-        }
+        "overflow" => style.overflow = source,
+        "overflow-x" => style.overflow.x = source.x,
+        "overflow-y" => style.overflow.y = source.y,
         _ => unreachable!(),
     }
     true

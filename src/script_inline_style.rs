@@ -88,6 +88,10 @@ pub(super) fn handle(object: u32) -> bool {
 #[path = "script_style_priority_tests.rs"]
 mod style_priority_tests;
 
+#[cfg(test)]
+#[path = "script_overflow_priority_tests.rs"]
+mod overflow_priority_tests;
+
 pub(super) fn method(name: &str) -> Option<&'static str> {
     match name {
         "item" => Some("item"),

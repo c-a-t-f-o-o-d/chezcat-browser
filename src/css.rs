@@ -3329,6 +3329,7 @@ fn priority_components(name: &str) -> Option<&'static [&'static str]> {
         "inset" => &["top", "right", "bottom", "left"],
         "flex" => &["flex-grow", "flex-shrink", "flex-basis"],
         "gap" => &["row-gap", "column-gap"],
+        "overflow" => &["overflow-x", "overflow-y"],
         "place-items" => &["align-items", "justify-items"],
         "place-self" => &["align-self", "justify-self"],
         "place-content" => &["align-content", "justify-content"],
@@ -3349,7 +3350,7 @@ fn priority_related(name: &str, query: &str) -> bool {
 /// Specified priority flags, independent of whether shorthand values serialize.
 /// The native bridge's incomplete full shorthand inventories remain unavailable.
 pub(crate) fn inline_declaration_priority(source: &str, supported: &[&str], query: &str, meter: Option<&mut CssBudget<'_>>) -> Result<bool, String> {
-    if matches!(query, "background" | "border" | "border-color" | "border-style" | "border-width" | "font" | "overflow" | "text-decoration" | "white-space") {
+    if matches!(query, "background" | "border" | "border-color" | "border-style" | "border-width" | "font" | "text-decoration" | "white-space") {
         return Err(format!("Priority readback does not support the full {query} shorthand inventory."));
     }
     let entries = inline_declaration_priorities(source, supported, Some(query), meter)?;
@@ -3366,7 +3367,8 @@ fn inline_declaration_priorities(source: &str, supported: &[&str], query: Option
         let name = decl.name.as_str();
         if query.is_some_and(|query| !priority_related(name, query)) { continue; }
         if query.is_some() && name == "white-space" { return Err("Priority readback does not support the full white-space shorthand inventory.".into()); }
-        if !name.starts_with("--") && supported.binary_search(&name).is_err() { continue; }
+        let overflow_priority = query == Some("overflow") && overflow::property(name);
+        if !name.starts_with("--") && supported.binary_search(&name).is_err() && !overflow_priority { continue; }
         let alignment = matches!(name, "place-items" | "place-self") || custom_properties::flex_alignment_property(name);
         if grid_alignment_property(name) {
             if let Some(meter) = meter.as_deref_mut() { let (work, copies) = grid_alignment_source_cost(decl.value.len()); meter.work(work)?; meter.copies(copies)?; }
@@ -3380,7 +3382,7 @@ fn inline_declaration_priorities(source: &str, supported: &[&str], query: Option
                 meter.work(work)?;
                 meter.copies(copies)?;
             }
-        } else if custom_properties::inset_property(name) || image_placement::property(name) || alignment || font || text {
+        } else if custom_properties::inset_property(name) || image_placement::property(name) || alignment || font || text || overflow_priority {
             if let Some(meter) = meter.as_deref_mut() {
                 meter.source(name.len().saturating_add(decl.value.len()))?;
             }
@@ -3430,6 +3432,14 @@ fn inline_declaration_priorities(source: &str, supported: &[&str], query: Option
             "gap" => {
                 if !variable && !wide && gap_values(&value).is_none() { continue; }
                 &["row-gap", "column-gap"]
+            }
+            "overflow" if query == Some("overflow") => {
+                if !variable && !wide && overflow::specified(name, &value).is_none() { continue; }
+                &["overflow-x", "overflow-y"]
+            }
+            "overflow-x" | "overflow-y" if query == Some("overflow") => {
+                if !variable && !wide && overflow::specified(name, &value).is_none() { continue; }
+                std::slice::from_ref(&name)
             }
             // These shorthands reset additional longhands outside the inline
             // bridge. A partial expansion would expose incorrect indices.
