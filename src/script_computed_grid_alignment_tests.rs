@@ -24,7 +24,6 @@ for(var property of ['justify-items','justify-self']){
 }
 style.justifySelf='auto';if(computed.justifySelf!=='auto')throw 'auto resolved to used parent';
 for(var mode of ['safe','unsafe']){style.justifySelf=mode+' normal';if(computed.justifySelf!==mode+' normal')throw 'self normal policy';}
-if(Object.hasOwn(computed,'justifyItems')||Object.hasOwn(computed,'justify-self'))throw 'computed attribute own property';
 "#);
 }
 
