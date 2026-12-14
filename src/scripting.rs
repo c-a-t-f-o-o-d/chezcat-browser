@@ -5398,7 +5398,8 @@ impl Host for Bridge<'_> {
         if self.named_map_receiver(object)&&script_named_map::prototype_member(property){return false;}
         if self.collection_receiver(object)&&self.collection_prototype_member(property){return false;}
         if parent_children::member(property) && self.parent_node_receiver(object) {return true;}
-        if script_inline_style::handle(object) && (property == "length" || collection_index(property).is_some()) { return true; }
+        if script_inline_style::handle(object) && (matches!(property, "length" | "parentRule") || collection_index(property).is_some()) { return true; }
+        if property == "parentRule" && self.computed_style_receiver(object) { return true; }
         if self.html_offset_member(object, property) {return true;}
         if self.node_list_iteration_member(object,property) {return false;}
         if self.element_sibling_member(object,property) || self.assigned_slot_lookup(object,property) && self.slottable(object).is_some() {return true;}
@@ -7832,6 +7833,10 @@ impl Host for Bridge<'_> {
     }
 
     fn own_data(&mut self, object: u32, property: &str) -> Result<Option<Value>, String> {
+        if property == "parentRule" && script_computed_style::index(object).is_some() {
+            self.computed_style_get(object, property)?;
+            return Ok(None);
+        }
         if matches!(property,"hasFeature"|"createHTMLDocument"|"createDocumentType"|"createDocument") && self.inert_implementation(object) {self.state.work(1)?;return Ok(None);}
         if self.dataset_accessor_member(object,property){self.state.work(1)?;return Ok(None);}
         if self.form_request_member(object,property){self.state.work(1)?;return Ok(None);}
@@ -8506,7 +8511,7 @@ impl Host for Bridge<'_> {
         if object >= STYLE_BASE {
             let node = self.style_node(object)?;
             if let Some(index) = collection_index(property) { return Ok(index < self.inline_names(node)?.len()); }
-            return Ok(matches!(property,"length"|"cssText") || script_inline_style::method(property).is_some() || supported_css_name(property).is_some());
+            return Ok(matches!(property,"length"|"cssText"|"parentRule") || script_inline_style::method(property).is_some() || supported_css_name(property).is_some());
         }
         if object == CONSOLE {
             return Ok(matches!(property, "log" | "info" | "warn" | "error"));
@@ -8990,6 +8995,7 @@ impl Host for Bridge<'_> {
         }
         if object >= STYLE_BASE {
             let node = self.style_node(object)?;
+            if property == "parentRule" { return Ok(Value::Null); }
             if property=="cssText"{return self.get_css_text(node);}
             if property == "length" { return Ok(Value::Number(self.inline_names(node)?.len() as f64)); }
             if let Some(index) = collection_index(property) { return Ok(self.inline_index(node, index)?.unwrap_or(Value::Undefined)); }
@@ -10844,6 +10850,9 @@ mod script_text_construction_tests;
 #[cfg(test)]
 #[path = "script_computed_style_tests.rs"]
 mod script_computed_style_tests;
+#[cfg(test)]
+#[path = "script_declaration_parent_tests.rs"]
+mod script_declaration_parent_tests;
 
 #[cfg(test)]
 #[path = "script_computed_style_protocol_tests.rs"]

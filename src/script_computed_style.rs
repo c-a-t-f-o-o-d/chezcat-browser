@@ -414,7 +414,7 @@ impl ComputedProperty {
 }
 
 pub(super) fn attribute_member(name: &str) -> bool {
-    ComputedProperty::attribute(name).is_some()
+    name == "parentRule" || ComputedProperty::attribute(name).is_some()
 }
 
 impl Bridge<'_> {
@@ -616,6 +616,10 @@ impl Bridge<'_> {
 
     pub(super) fn computed_style_get(&mut self, object: u32, name: &str) -> Result<Value, String> {
         let node = self.computed_declaration_node(object)?;
+        if name == "parentRule" {
+            self.state.work(1)?;
+            return Ok(Value::Null);
+        }
         let property = ComputedProperty::attribute(name)
             .ok_or_else(|| format!("Computed declaration property {name:?} is not implemented."))?;
         self.computed_value(node, property)
