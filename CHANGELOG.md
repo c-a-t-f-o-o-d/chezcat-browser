@@ -15,6 +15,22 @@
 > original gaps and release-time procedures do not override the current roadmap
 > or imply that later source changes are present in an old download.
 
+## 0.86.0-alpha.1
+
+### What's new since 0.85.0-alpha.2
+
+- Browse 100 built-in themes in Settings. Search by name, filter by family or light and dark appearance, save favorites, and preview a theme before applying it.
+- The default Midnight String Lights theme uses a smaller cat illustration on a plain homepage background. The browser repaints less of the background during typing and hover changes.
+- Pages can switch supported text, checkbox, and radio input types while preserving more of the form's state. Hidden inputs can become text fields, checkboxes, or radio buttons. The last two transitions are included in [#1533](https://github.com/c-a-t-f-o-o-d/chezcat-browser/pull/1533).
+- Flex and grid layouts handle more alignment options, wrapping directions, and shorthand properties. Scripts can read more inline and computed styles. Invalid assignments preserve existing declarations in more cases.
+- Scripts can read live named attributes through `NamedNodeMap`, and detached select controls track their first option.
+
+### Running this experimental build
+
+Extract the entire Windows x64 ZIP and start `ChezCat.exe` or `Run.cmd`.
+The release build skips test suites, trust-data regeneration, and runtime
+qualification. Website compatibility remains partial.
+
 ## 0.85.0-alpha.2
 
 Published [v0.85.0-alpha.2](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.85.0-alpha.2)
