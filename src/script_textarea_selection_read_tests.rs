@@ -17,7 +17,7 @@ fn textarea_selection_read_projects_forward_backward_and_collapsed_utf16_native_
 #[test]
 fn textarea_selection_read_fresh_and_inert_editor_boundaries(){let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
  var fresh=document.createElement('textarea');if(fresh.selectionStart!==0||fresh.selectionEnd!==0)throw 'fresh endpoints';fresh.value='A\r\n😀';if(fresh.selectionStart!==4||fresh.selectionEnd!==4||fresh.value!=='A\n😀')throw 'normalized endpoints';
- var inert=document.implementation.createHTMLDocument('inert').createElement('textarea');try{S.get.call(inert);throw 'fake inert editor';}catch(e){if(!(e instanceof DOMException)||e.name!=='NotSupportedError')throw e;}
+ var inert=document.implementation.createHTMLDocument('inert').createElement('textarea');for(var descriptor of [S,E]){for(var operation of [descriptor.get,descriptor.set]){try{operation.call(inert,0);throw 'fake inert editor';}catch(e){if(!(e instanceof DOMException)||e.name!=='NotSupportedError'||e.code!==9)throw e;}}}
  "#);}
 #[test]
 fn textarea_selection_read_author_shadows_and_detached_native_identity(){let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
