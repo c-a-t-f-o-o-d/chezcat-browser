@@ -3460,6 +3460,7 @@ impl Bridge<'_> {
         let repaint_sheet = sheet_media && self.state.dom.connected[node]
             && self.doc.attr(node, "media") != value.as_deref();
         let input = match input{script_attr::InputPreparation::Pending=>self.prepare_input_attribute(node,&name,value.as_deref())?,script_attr::InputPreparation::Ready(input)=>input};
+        let type_value = self.prepare_input_type_value(node,&name,value.as_deref())?;
         let button = self.prepare_button_attribute(node, &name, value.as_deref())?;
         let group_label = self.prepare_optgroup_label(node,&name,value.as_ref())?;
         let option_label = self.prepare_option_label(node,&name,value.as_ref())?;
@@ -3515,6 +3516,7 @@ impl Bridge<'_> {
         let NodeKind::Element { attrs, .. } = &self.doc.nodes[node].kind else { unreachable!() };
         let old_id=if name.html_is("id"){let NodeKind::Element{id,..}=&self.doc.nodes[node].kind else{unreachable!()};id.as_ref().map_or(0,String::capacity)}else{0};
         let old = slot.map_or(0, |slot| attrs[slot].owned_bytes()).checked_add(old_id)
+            .and_then(|bytes|bytes.checked_add(type_value.as_ref().map_or(0,|plan|plan.old_bytes)))
             .and_then(|bytes| bytes.checked_add(group_closure.as_ref().map_or(0, |member| member.old_bytes)))
             .ok_or("Attribute old payload overflow.")?;
         // Existing expanded names retain the original QName/prefix and order.
@@ -3533,12 +3535,14 @@ impl Bridge<'_> {
         let native_bytes = input.as_ref().map_or(0, forms::InputPlan::retained_bytes);
         let selection_scratch=option_default.as_ref().map_or(0,forms::OptionDefaultPlan::bytes).checked_add(select_name.as_ref().map_or(0,forms::ControlNamePlan::bytes).checked_add(textarea_name.as_ref().map_or(0,forms::ControlNamePlan::bytes)).ok_or("Native name scratch overflow.")?).ok_or("Native attribute scratch overflow.")?;
         if selection_scratch>self.state.retained_limit.saturating_sub(self.state.retained).saturating_sub(new){return Err("Native OPTION selection and attribute retained allowance exhausted.".into());}
-        let new_bytes = new.checked_add(copied_id.as_ref().map_or(0,String::capacity)).and_then(|bytes|bytes.checked_add(retained_value)).and_then(|bytes|bytes.checked_add(native_bytes))
+        let new_bytes = new.checked_add(copied_id.as_ref().map_or(0,String::capacity))
+            .and_then(|bytes|bytes.checked_add(type_value.as_ref().map_or(0,|plan|plan.new_bytes))).and_then(|bytes|bytes.checked_add(retained_value)).and_then(|bytes|bytes.checked_add(native_bytes))
             .and_then(|bytes| bytes.checked_add(group_closure.as_ref().map_or(0, |member| member.retained_bytes)))
             .ok_or("Attribute/native INPUT retained payload overflow.")?;
         let occupied=self.state.retained.saturating_sub(old).checked_add(new_bytes).ok_or("Attribute retained payload overflow.")?;
         let available=self.state.retained_limit.checked_sub(occupied).and_then(|n|n.checked_sub(selection_scratch)).ok_or("DOM retained attribute backing allowance exhausted.")?;
-        let (replacement,backing)=if slot.is_none()&&value.is_some(){retained_storage::grow(attrs,1,available)?}else{(None,0)};
+        let additions=usize::from(slot.is_none()&&value.is_some())+usize::from(type_value.as_ref().is_some_and(|p|p.slot.is_none()));
+        let (replacement,backing)=if additions!=0{retained_storage::grow(attrs,additions,available)?}else{(None,0)};
         if replacement.is_some(){self.state.copies(attrs.len()*size_of::<crate::html::Attribute>())?;}
         let toggle = if self.native_details_target(node) && self.state.enabled && self.doc.scripting_enabled
             && !self.state.retiring
@@ -3557,8 +3561,9 @@ impl Bridge<'_> {
         // work and newly initialized records separate from allocation bytes.
         let payload_work=value.as_ref().map_or(0,|value|value.used_bytes()+slot.map_or_else(||name.bytes(),|slot|attrs[slot].name.bytes()));
         let detached_work=if detached_attr.is_some(){slot.map_or(0,|slot|attrs[slot].value.used_bytes())}else{0};
-        let record_work=if slot.is_none()&&value.is_some(){size_of::<crate::html::Attribute>()}else{0};
-        let work=payload_work.checked_add(copied_id.as_ref().map_or(0,String::len)).and_then(|bytes|bytes.checked_add(detached_work)).and_then(|bytes|bytes.checked_add(native_bytes)).and_then(|bytes|bytes.checked_add(record_work))
+        let record_work=additions*size_of::<crate::html::Attribute>();
+        let work=payload_work.checked_add(type_value.as_ref().map_or(0,|plan|plan.work))
+            .and_then(|bytes|bytes.checked_add(copied_id.as_ref().map_or(0,String::len))).and_then(|bytes|bytes.checked_add(detached_work)).and_then(|bytes|bytes.checked_add(native_bytes)).and_then(|bytes|bytes.checked_add(record_work))
             .and_then(|bytes| bytes.checked_add(group_closure.as_ref().map_or(0, |member| member.copy_work)))
             .ok_or("Attribute payload work overflow.")?;
         let queue_backing = toggle.as_ref().map_or(0, |task| task.backing);
@@ -3588,6 +3593,10 @@ impl Bridge<'_> {
             }
         } else if let Some(value) = value {
             attrs.push(crate::html::Attribute { name, value });
+        }
+        if let Some(plan)=type_value {
+            if let Some(slot)=plan.slot { attrs[slot].value=plan.attribute.value; }
+            else { attrs.push(plan.attribute); }
         }
         if let Some(plan) = group_closure { self.commit_details_group_closure(plan); }
         if let Some(plan) = toggle { self.state.commit_details_toggle(plan); }
@@ -4627,6 +4636,9 @@ impl Host for Bridge<'_> {
         &mut self, target: u32, change: &crate::javascript::NativeAttributeChange,
         input: crate::javascript::NativeAttributeInput<'_>,
     ) -> Result<Option<(u32, crate::javascript::NativeAttributeChange)>, String> {
+        if change.namespace.is_none() && change.local_name.view().equals("type") {
+            return self.input_type_followup_observation(target,change,input);
+        }
         self.details_group_followup_observation(target, change, input)
     }
 

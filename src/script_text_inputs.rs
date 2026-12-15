@@ -3,6 +3,16 @@
 //! edited editors and neighboring controls retain their identity and selection.
 use super::*;
 
+pub(super) struct PreparedTypeValue {
+    pub(super) slot: Option<usize>,
+    pub(super) attribute: crate::html::Attribute,
+    pub(super) old_bytes: usize,
+    pub(super) new_bytes: usize,
+    pub(super) work: usize,
+}
+
+
+
 impl Bridge<'_> {
     pub(super) fn native_text_input(&self, node: usize) -> bool {
         self.doc.nodes.get(node).is_some_and(|entry| entry.namespace == crate::html::Namespace::Html)
@@ -81,9 +91,56 @@ impl Bridge<'_> {
         Ok(plan)
     }
 
+    pub(super) fn detached_text_checkable(&self, node: usize, raw: Option<&str>) -> bool {
+        raw.is_some_and(|s| s.eq_ignore_ascii_case("checkbox") || s.eq_ignore_ascii_case("radio"))
+            && self.native_text_input(node) && self.state.dom.created.contains(&node)
+            && self.state.dom.connected.get(node) == Some(&false)
+            && self.state.tree.parents.get(node) == Some(&None)
+            && self.doc.attr(node,"form").is_none() && self.doc.nodes[node].children.is_empty()
+            && self.forms.controls.get(&node).is_some_and(|c| c.owner.is_none() && c.group_root == node)
+    }
+
+    pub(super) fn prepare_input_type_value(&mut self, node: usize, name: &crate::html::AttributeName, raw: Option<&str>) -> Result<Option<PreparedTypeValue>, String> {
+        if !name.html_is("type") || !self.detached_text_checkable(node,raw) { return Ok(None); }
+        let c=&self.forms.controls[&node];
+        if c.value.chars.is_empty() { return Ok(None); }
+        let bytes=c.value.chars.iter().map(|ch|ch.len_utf8()).sum::<usize>();
+        self.state.work(c.value.chars.len().saturating_add(self.doc.nodes[node].children.len()))?;
+        self.state.copies(bytes.saturating_mul(2).saturating_add(5))?;
+        script_text_content::deadline(self.state)?;
+        let value=DomString::from(self.forms.controls[&node].value.text());
+        let name=crate::html::AttributeName::unqualified(script_clone_node::copy_text("value")?);
+        let NodeKind::Element{attrs,..}=&self.doc.nodes[node].kind else{unreachable!()};
+        self.state.work(attrs.len())?;
+        let slot=attrs.iter().position(|a|a.name.html_is("value"));
+        let old_bytes=slot.map_or(0,|i|attrs[i].owned_bytes());
+        let new_bytes=value.capacity()+slot.map_or_else(||name.owned_bytes(),|i|attrs[i].name.owned_bytes());
+        Ok(Some(PreparedTypeValue{slot,attribute:crate::html::Attribute{name,value},old_bytes,new_bytes,work:bytes+5}))
+    }
+
+    pub(super) fn input_type_followup_observation(&mut self, target: u32, change: &crate::javascript::NativeAttributeChange, input: crate::javascript::NativeAttributeInput<'_>) -> Result<Option<(u32,crate::javascript::NativeAttributeChange)>,String> {
+        use crate::javascript::NativeAttributeInput;
+        let Some(node)=node_index(target).filter(|&n|self.native_text_input(n)) else{return Ok(None)};
+        if change.namespace.is_some() || !change.local_name.view().equals("type") || self.forms.controls[&node].value.chars.is_empty(){return Ok(None);}
+        let value=match input {
+            NativeAttributeInput::Content(value)=>self.dom_text(value)?,
+            NativeAttributeInput::Attribute(handle)=>{
+                let Some(id)=script_attr::index(handle).filter(|&id|self.state.attributes.get(id).is_some())else{return Ok(None)};
+                self.state.copies(self.state.attributes[id].value.used_bytes())?;
+                self.state.attributes[id].value.try_clone()?
+            },
+            NativeAttributeInput::Presence=>return Ok(None),
+        };
+        if !self.detached_text_checkable(node,Some(value.as_str())){return Ok(None);}
+        self.state.copies(5)?;
+        let name=crate::html::AttributeName::unqualified(script_clone_node::copy_text("value")?);
+        self.attribute_change_for_name(target,&name).map(|c|Some((target,c)))
+    }
+
     pub(super) fn accepts_input_type(&self, node: usize, name: &crate::html::AttributeName, value: Option<&str>) -> bool {
         if !name.html_is("type") { return false; }
         let raw = value.unwrap_or("");
+        if self.detached_text_checkable(node,value) { return true; }
         if (self.native_text_input(node) || self.fresh_text_input(node)) && forms::input_kind(raw) == Kind::Text { return true; }
         if raw.eq_ignore_ascii_case("checkbox") {
             self.fresh_text_input(node) || self.owned_native_checkbox(node)
@@ -206,6 +263,18 @@ impl Bridge<'_> {
 
     pub(super) fn prepare_input_attribute(&mut self, node: usize, name: &crate::html::AttributeName,
         value: Option<&str>) -> Result<Option<forms::InputPlan>, String> {
+        if name.html_is("type") && self.detached_text_checkable(node,value) {
+            let c=&self.forms.controls[&node];
+            let live_bytes=c.value.chars.iter().map(|ch|ch.len_utf8()).sum::<usize>();
+            let copy=live_bytes.max(self.doc.attr(node,"value").map_or(2,str::len));
+            self.state.work(self.forms.default_scan_work().saturating_add(copy))?;
+            self.state.copies(copy.checked_mul(8).ok_or("INPUT transition copy overflow.")?)?;
+            script_text_content::deadline(self.state)?;
+            let live=self.forms.controls[&node].value.text();
+            let attribute=if live.is_empty(){self.doc.attr(node,"value")}else{Some(live.as_str())};
+            let kind=if value.is_some_and(|s|s.eq_ignore_ascii_case("radio")){Kind::Radio}else{Kind::Checkbox};
+            return self.forms.prepare_text_checkable(node,kind,attribute).map(Some);
+        }
         if self.native_text_input(node) && (name.html_is("type") && forms::input_kind(value.unwrap_or("")) == Kind::Text
             || name.html_is("multiple") && self.doc.attr(node,"type").is_some_and(|kind|kind.eq_ignore_ascii_case("email"))) {
             let c = &self.forms.controls[&node];
@@ -269,3 +338,7 @@ mod created_tests;
 #[cfg(test)]
 #[path="script_email_url_input_tests.rs"]
 mod email_url_tests;
+
+#[cfg(test)]
+#[path="script_input_checkable_transition_tests.rs"]
+mod checkable_transition_tests;
