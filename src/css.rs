@@ -3389,7 +3389,7 @@ fn inline_declaration_priorities(source: &str, supported: &[&str], query: Option
                 meter.work(work)?;
                 meter.copies(copies)?;
             }
-        } else if custom_properties::inset_property(name) || image_placement::property(name) || alignment || font || text || overflow::property(name) {
+        } else if custom_properties::inset_property(name) || image_placement::property(name) || alignment || font || text || overflow::property(name) || name == "border-spacing" {
             if let Some(meter) = meter.as_deref_mut() {
                 meter.source(name.len().saturating_add(decl.value.len()))?;
             }
@@ -3503,6 +3503,7 @@ fn finite_inline_value(name: &str, lower: &str, raw: &str) -> bool {
     match name{
                 "display"=>display_value(lower).is_some(),
                 "background-clip"=>background_clip::valid(lower),
+                "border-spacing"=>border_spacing_value(lower).is_some(),
                 "box-sizing"=>matches!(lower,"content-box"|"border-box"),
                 "flex-direction"=>matches!(lower,"row"|"row-reverse"|"column"|"column-reverse"),
                 "flex-wrap"=>flex_wrap(lower).is_some(),
@@ -3963,6 +3964,18 @@ fn flex_shorthand(value: &str) -> Option<(f32, f32, Length)> {
 fn display_value(value:&str)->Option<Display>{Some(match value{
     "none"=>Display::None,"block"|"list-item"=>Display::Block,"inline"=>Display::Inline,"inline-block"=>Display::InlineBlock,"inline-flex"=>Display::InlineFlex,"flex"=>Display::Flex,"grid"=>Display::Grid,"table"=>Display::Table,"table-row-group"|"table-header-group"|"table-footer-group"=>Display::TableRowGroup,"table-row"=>Display::TableRow,"table-cell"=>Display::TableCell,_=>return None,
 })}
+fn border_spacing_value(value: &str) -> Option<[Length; 2]> {
+    let values: Option<Vec<_>> = value
+        .split_ascii_whitespace()
+        .take(3)
+        .map(|v| parse_length(v, false, false).filter(|v| !matches!(v, Length::Percent(_))))
+        .collect();
+    match values?.as_slice() {
+        [all] => Some([*all; 2]),
+        [horizontal, vertical] => Some([*horizontal, *vertical]),
+        _ => None,
+    }
+}
 fn flex_flow_value(value:&str)->Option<(FlexDirection,bool,bool)>{
     let mut direction=None;let mut wrap=None;let mut count=0;
     for part in value.split_ascii_whitespace(){count+=1;if let Some(value)=flex_direction(part){if direction.replace(value).is_some(){return None;}}else if let Some(value)=flex_wrap(part){if wrap.replace(value).is_some(){return None;}}else{return None;}}
@@ -4205,18 +4218,7 @@ fn apply(style: &mut Style, parent: &Style, declaration: &Declaration, has_eleme
             if let Some(value) = line_height::literal(&value,parent.line_height) {style.line_height=value;}
         }
         "border-spacing" => {
-            let values: Option<Vec<_>> = value
-                .split_ascii_whitespace()
-                .take(3)
-                .map(|v| parse_length(v, false, false).filter(|v| !matches!(v, Length::Percent(_))))
-                .collect();
-            if let Some(values) = values {
-                match values.as_slice() {
-                    [all] => style.border_spacing = [*all; 2],
-                    [horizontal, vertical] => style.border_spacing = [*horizontal, *vertical],
-                    _ => {}
-                }
-            }
+            if let Some(value) = border_spacing_value(&value) { style.border_spacing = value; }
         }
         "list-style" | "list-style-type" => {
             for part in value.split_ascii_whitespace() {
