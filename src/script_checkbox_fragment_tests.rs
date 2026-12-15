@@ -211,13 +211,15 @@ fn checkbox_fragment_later_unsupported_child_context_and_resource_failures_are_a
         "document.getElementById('inert').innerHTML='<input type=checkbox><select><input type=checkbox></select>';",
         "check.innerHTML='<input type=checkbox>';",
         "document.getElementById('foreign').innerHTML='<input type=checkbox>';",
-        "check.type='radio';",
+        "check.type='range';",
     ] {
         let result = page.console_eval(&mut doc, &mut forms, source);
         assert_eq!(result.errors, 1, "{source}: {}", page.report());
         assert_eq!(Snapshot::capture(&doc, &forms, &page), before, "{source}");
         no_resources(&mut page);
     }
+    eval(&mut doc, &mut forms, &mut page, "var keptValue=check.getAttributeNode('value');check.type='radio';if(check.type!=='radio'||check.checked||check.value!=='edited'||check.getAttributeNode('value')!==keptValue||check.form!==document.getElementById('a'))throw 'fragment kind transition';check.type='checkbox';if(check.type!=='checkbox'||check.checked||check.value!=='edited'||check.getAttributeNode('value')!==keptValue)throw 'fragment reverse transition';");
+    no_resources(&mut page);
 }
 
 #[test]
