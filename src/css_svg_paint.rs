@@ -66,6 +66,13 @@ pub(super) fn compute<'a>(
             let text = if custom_properties::has_var(&d.value) {
                 substituted = match variables.substitute(&d.value, budget) {
                     Ok(value) => value,
+                    // An oversized variable map can make one declaration
+                    // unavailable while the rest of the cascade remains usable.
+                    // Actual work or copy exhaustion still refuses the record.
+                    Err(()) if matches!(budget.usage(), (_, _, false, false)) => {
+                        value.unresolved(&inherited, &d.name);
+                        continue;
+                    }
                     Err(_) => return (None, false),
                 };
                 substituted.as_deref().unwrap_or("unset")

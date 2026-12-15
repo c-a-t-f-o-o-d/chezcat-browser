@@ -10,6 +10,9 @@ use std::sync::Arc;
 
 #[path="image_svg_geometry.rs"]
 mod geometry;
+#[path = "image_svg_blend.rs"]
+mod svg_blend;
+use svg_blend::BlendMode;
 #[path="image_svg_computed_paint.rs"]
 mod computed_paint;
 pub(crate) use computed_paint::PaintValues;
@@ -573,15 +576,27 @@ pub(crate) struct ComputedValues {
     root_font: f64,
     unknown: u16,
     paint:Option<PaintContext>,
+    vector_effect: Option<bool>,
 }
 #[derive(Clone, Debug, PartialEq)]
 struct PaintContext { values:Option<Arc<PaintValues>>,known:bool,color:u32 }
 impl ComputedValues {
-    pub(crate) fn new(font: f64, root_font: f64) -> Self { Self { geometry:None,font,root_font,unknown:0,paint:None } }
-    pub(crate) fn property(name: &str) -> bool { geometry::property(name).is_some() }
+    pub(crate) fn new(font: f64, root_font: f64) -> Self { Self { geometry:None,font,root_font,unknown:0,paint:None,vector_effect:Some(false) } }
+    pub(crate) fn property(name: &str) -> bool {
+        name == "vector-effect" || geometry::property(name).is_some()
+    }
     fn computed_tag(key:&str)->&'static str { if matches!(key,"cx"|"cy"|"r") {"circle"} else {"rect"} }
-    pub(crate) fn valid(_tag:&str,key:&str,text:&str,_outer:bool)->ImageResult<bool> { geometry::valid(Self::computed_tag(key),key,text,false) }
+    pub(crate) fn valid(_tag:&str,key:&str,text:&str,_outer:bool)->ImageResult<bool> {
+        if key == "vector-effect" {
+            return vector_effect(text, Some(false)).map(|_| true).ok_or_else(unsupported_effect);
+        }
+        geometry::valid(Self::computed_tag(key),key,text,false)
+    }
     pub(crate) fn apply(&mut self,parent:Option<&Self>,tag:&str,key:&str,text:&str,css:bool,outer:bool)->ImageResult<()> {
+        if key == "vector-effect" {
+            self.vector_effect = vector_effect(text, parent.map_or(Some(false), |p| p.vector_effect));
+            return Ok(());
+        }
         let mut style=Style { geometry:self.geometry.take(),font_size:self.font,root_font_size:self.root_font,..Style::default() };
         let inherited_unknown=parent.map_or(0,|p|p.unknown);
         let parent=Style { geometry:parent.and_then(|p|p.geometry.clone()),..Style::default() };
@@ -601,11 +616,33 @@ impl ComputedValues {
         }
         records
     }
-    pub(crate) fn mark_unknown(&mut self,key:&str) {if let Some(n)=geometry::property(key){self.unknown|=1<<n;}}
+    pub(crate) fn mark_unknown(&mut self, key: &str) {
+        if key == "vector-effect" { self.vector_effect = None; }
+        if let Some(n) = geometry::property(key) { self.unknown |= 1 << n; }
+    }
     pub(crate) fn resolve(&self,key:&str,reference:f64)->ImageResult<Option<f64>> {
         if geometry::property(key).is_some_and(|n|self.unknown&(1<<n)!=0) {return Err("SVG computed geometry is unavailable.".into());}
         geometry::resolve(&Style {geometry:self.geometry.clone(),..Style::default()},key,reference)
     }
+}
+
+// Unlike stroke-width, vector-effect does not inherit by default.
+// Preserve an unavailable winner until the cascade can replace it.
+fn vector_effect(value: &str, parent: Option<bool>) -> Option<bool> {
+    let value = value.trim();
+    if value.eq_ignore_ascii_case("non-scaling-stroke") {
+        Some(true)
+    } else if value.eq_ignore_ascii_case("inherit") {
+        parent
+    } else if ["none", "initial", "unset"].iter().any(|word| value.eq_ignore_ascii_case(word)) {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+fn unsupported_effect() -> String {
+    "Unsupported SVG vector-effect.".into()
 }
 
 #[derive(Clone)]
@@ -618,6 +655,9 @@ struct Style {
     stroke_alpha: f64,
     opacity: f64,
     width: f64,
+    non_scaling_stroke: bool,
+    blend_mode: BlendMode,
+    isolate: bool,
     geometry:Option<Arc<geometry::Geometry>>,
     geometry_unknown:u16,
     font_size:f64,
@@ -648,6 +688,9 @@ impl Default for Style {
             stroke_alpha: 1.,
             opacity: 1.,
             width: 1.,
+            non_scaling_stroke: false,
+            blend_mode: BlendMode::Normal,
+            isolate: false,
             geometry:None,
             geometry_unknown:0,
             font_size:16.,
@@ -671,31 +714,12 @@ impl Default for Style {
 }
 
 fn color(text: &str) -> ImageResult<u32> {
-    let value = text.trim().to_ascii_lowercase();
-    if let Some(hex) = value.strip_prefix('#') {
-        if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err("Invalid SVG hexadecimal color.".into());
-        }
-        let digit =
-            |s: &str| u8::from_str_radix(s, 16).map_err(|_| "Invalid SVG hexadecimal color.");
-        return match hex.len() {
-            3 | 4 => {
-                let mut rgba = [0, 0, 0, 255];
-                for (i, value) in rgba.iter_mut().enumerate().take(hex.len()) {
-                    *value = digit(&hex[i..i + 1])? * 17;
-                }
-                Ok(pixel(rgba[0], rgba[1], rgba[2], rgba[3]))
-            }
-            6 | 8 => {
-                let mut rgba = [0, 0, 0, 255];
-                for (i, value) in rgba.iter_mut().enumerate().take(hex.len() / 2) {
-                    *value = digit(&hex[i * 2..i * 2 + 2])?;
-                }
-                Ok(pixel(rgba[0], rgba[1], rgba[2], rgba[3]))
-            }
-            _ => Err("Invalid SVG hexadecimal color length.".into()),
-        };
+    if let Some(crate::css::ParsedColor::Solid(argb)) = crate::css::parse_solid_color(text.trim()) {
+        return Ok(argb);
     }
+    // Keep the image decoder's older RGB forms as a fallback. Standard
+    // colors must use the same clamping and rounding as the document.
+    let value = text.trim().to_ascii_lowercase();
     if value.starts_with("rgb(") || value.starts_with("rgba(") {
         let start = value.find('(').unwrap() + 1;
         let body = value[start..]
@@ -719,32 +743,7 @@ fn color(text: &str) -> ImageResult<u32> {
         }
         return Ok(pixel(rgba[0], rgba[1], rgba[2], rgba[3]));
     }
-    Ok(match value.as_str() {
-        "transparent" => 0,
-        "black" => 0xff000000,
-        "white" => 0xffffffff,
-        "red" => 0xffff0000,
-        "green" => 0xff008000,
-        "blue" => 0xff0000ff,
-        "yellow" => 0xffffff00,
-        "cyan" | "aqua" => 0xff00ffff,
-        "magenta" | "fuchsia" => 0xffff00ff,
-        "gray" | "grey" => 0xff808080,
-        "silver" => 0xffc0c0c0,
-        "maroon" => 0xff800000,
-        "olive" => 0xff808000,
-        "lime" => 0xff00ff00,
-        "teal" => 0xff008080,
-        "navy" => 0xff000080,
-        "purple" => 0xff800080,
-        "orange" => 0xffffa500,
-        "rebeccapurple" => 0xff663399,
-        _ => {
-            return Err(format!(
-                "Unsupported SVG color {text:?}. Use hexadecimal or RGB colors."
-            ))
-        }
-    })
+    Err(format!("Unsupported SVG color {text:?}. Use hexadecimal or RGB colors."))
 }
 
 fn paint(text: &str) -> ImageResult<Paint> {
@@ -797,6 +796,24 @@ fn style_property(
     value: &str,
     viewport: Point,
 ) -> ImageResult<()> {
+    if key == "vector-effect" {
+        style.non_scaling_stroke = vector_effect(value, Some(parent.non_scaling_stroke))
+            .ok_or_else(unsupported_effect)?;
+        return Ok(());
+    }
+    if key == "isolation" {
+        style.isolate = match value.trim().to_ascii_lowercase().as_str() {
+            "isolate" => true,
+            "auto" | "initial" | "unset" => false,
+            "inherit" => parent.isolate,
+            _ => return Err("Unsupported SVG isolation.".into()),
+        };
+        return Ok(());
+    }
+    if key == "mix-blend-mode" {
+        style.blend_mode = BlendMode::parse(value, parent.blend_mode)?;
+        return Ok(());
+    }
     if value == "inherit" {
         // Resolve explicit inheritance against the parent, not an earlier
         // declaration on this same element. Opacity/display do not otherwise inherit.
@@ -927,7 +944,6 @@ fn style_property(
         "stop-opacity" => style.stop_alpha = length(value, 1.)?.clamp(0., 1.),
         "stroke-dasharray" if value == "none" => {}
         "filter" if value == "none" => {}
-        "vector-effect" if value == "none" => {}
         "color-interpolation" if matches!(value, "sRGB" | "srgb") => {}
         "stroke-dasharray"
         | "stroke-dashoffset"
@@ -938,12 +954,10 @@ fn style_property(
         | "mask-repeat"
         | "mask-origin"
         | "mask-clip"
-        | "vector-effect"
         | "paint-order"
         | "marker-start"
         | "marker-mid"
         | "marker-end"
-        | "mix-blend-mode"
         | "color-interpolation" => return Err(format!("SVG property {key:?} is not implemented.")),
         _ => {}
     }
@@ -1048,19 +1062,41 @@ fn rules(nodes: &[Node]) -> ImageResult<Vec<Rule>> {
 
 fn computed(node:&Node,parent:&Style,rules:&[Rule],viewport:Point,outer:bool,context:Option<&ComputedValues>)->ImageResult<Style> {
     let mut style=parent.clone();style.opacity=1.;style.display=true;style.clip=None;style.mask=None;style.mask_alpha=false;style.mask_mode=None;style.stop_color=0xff000000;style.stop_current=false;style.stop_alpha=1.;style.geometry=None;style.geometry_unknown=0;
+    style.non_scaling_stroke = false;
+    style.blend_mode = BlendMode::Normal;
+    style.isolate = false;
     let inline=node.attr("style").map(declarations).transpose()?.unwrap_or_default();
     fn paint(style:&mut Style,parent:&Style,key:&str,value:&str,viewport:Point,css:bool)->ImageResult<()> {
         if geometry::property(key).is_some(){return Ok(());}
         if key=="font-size"{return geometry::font_size(style,parent,value,css);}
         style_property(style,parent,key,value,viewport)
     }
-    for (key,value) in &node.attrs {if key.starts_with("on"){return Err("SVG event handlers are not executed in image documents.".into());}if context.is_none()||key!="font-size" && (!context.is_some_and(|c|c.paint.is_some())||!matches!(key.as_str(),"fill"|"stroke"|"color")){paint(&mut style,parent,key,value,viewport,false)?;}}
-    for important in [false,true] {
-        for rule in rules {if selector_match(&rule.selector,node){for d in &rule.properties {if d.important==important{if context.is_none()||d.key!="font-size" && (!context.is_some_and(|c|c.paint.is_some())||!matches!(d.key.as_str(),"fill"|"stroke"|"color")){paint(&mut style,parent,&d.key,&d.value,viewport,true)?;}}}}}
-        for d in &inline {if d.important==important{if context.is_none()||d.key!="font-size" && (!context.is_some_and(|c|c.paint.is_some())||!matches!(d.key.as_str(),"fill"|"stroke"|"color")){paint(&mut style,parent,&d.key,&d.value,viewport,true)?;}}}
+    // The inline document's typed cascade has already applied hints, matched
+    // rules, variables and priority. Do not replay lower-priority raw values.
+    let supplied = |key: &str| context.is_some_and(|c| {
+        matches!(key, "font-size" | "vector-effect")
+            || c.paint.is_some() && PaintValues::property(key)
+    });
+    for (key, value) in &node.attrs {
+        if key.starts_with("on") {
+            return Err("SVG event handlers are not executed in image documents.".into());
+        }
+        if !supplied(key) {
+            paint(&mut style, parent, key, value, viewport, false)?;
+        }
+    }
+    for important in [false, true] {
+        let matched = rules.iter().filter(|r| selector_match(&r.selector, node))
+            .flat_map(|r| &r.properties);
+        for d in matched.chain(&inline) {
+            if d.important == important && !supplied(&d.key) {
+                paint(&mut style, parent, &d.key, &d.value, viewport, true)?;
+            }
+        }
     }
     if outer{style.root_font_size=style.font_size;}
     if let Some(context)=context {
+        style.non_scaling_stroke = context.vector_effect.ok_or_else(unsupported_effect)?;
         style.geometry=context.geometry.clone();style.geometry_unknown=context.unknown;
         style.font_size=context.font;style.root_font_size=context.root_font;
         if let Some(paint)=&context.paint {
@@ -1088,10 +1124,15 @@ struct Contour {
 }
 type Path = Vec<Contour>;
 
-fn add(contour: &mut Contour, point: Point, work: &mut Work<'_>) -> ImageResult<()> {
+fn check_point(point: Point) -> ImageResult<()> {
     if !point.0.is_finite() || !point.1.is_finite() || point.0.abs() > 1e9 || point.1.abs() > 1e9 {
         return Err("SVG path exceeds its finite-coordinate limit.".into());
     }
+    Ok(())
+}
+
+fn add(contour: &mut Contour, point: Point, work: &mut Work<'_>) -> ImageResult<()> {
+    check_point(point)?;
     work.segment()?;
     contour.points.push(point);
     Ok(())
@@ -2679,7 +2720,7 @@ impl Renderer<'_> {
                 if !style.visible {
                     return Ok(());
                 }
-                let path = shape(&self.nodes[index], &style, matrix, self.viewport, &mut self.work)?;
+                let mut path = shape(&self.nodes[index], &style, matrix, self.viewport, &mut self.work)?;
                 let Some(bounds) = bounds(&path) else {
                     return Ok(());
                 };
@@ -2698,10 +2739,26 @@ impl Renderer<'_> {
                 }
                 if style.width > 0. {
                     if let Some(brush) = self.brush(&style.stroke, style.color, matrix, bounds)? {
-                        let outline = stroke(&path, style, matrix, &mut self.work)?;
+                        // SVG 2 VectorEffects. Compute the outline (including caps
+                        // and joins) in viewport coordinates. The fill and brush
+                        // still use the original user space and object bounds.
+                        let stroke_matrix = if style.non_scaling_stroke {
+                            if matrix.inverse().is_none() {
+                                return Ok(());
+                            }
+                            for point in path.iter_mut().flat_map(|c| &mut c.points) {
+                                self.work.tick(1)?;
+                                *point = matrix.point(*point);
+                                check_point(*point)?;
+                            }
+                            Matrix::ID
+                        } else {
+                            matrix
+                        };
+                        let outline = stroke(&path, style, stroke_matrix, &mut self.work)?;
                         fill(
                             &outline,
-                            matrix,
+                            stroke_matrix,
                             false,
                             &brush,
                             style.stroke_alpha,
@@ -2752,7 +2809,9 @@ impl Renderer<'_> {
             matrix.multiply(transform(self.nodes[index].attr("transform"))?)?
         };
         self.active.push(index);
-        if style.opacity < 1. || style.clip.is_some() || style.mask.is_some() {
+        if style.opacity < 1. || style.clip.is_some() || style.mask.is_some()
+            || style.isolate || style.blend_mode != BlendMode::Normal
+        {
             let mut layer = self.layer()?;
             self.body(index, &style, matrix, &mut layer)?;
             self.effects(index, &style, matrix, &mut layer)?;
@@ -2760,7 +2819,7 @@ impl Renderer<'_> {
             for (destinations, colors) in pixels.chunks_mut(4096).zip(layer.chunks(4096)) {
                 self.work.tick(destinations.len())?;
                 for (destination, color) in destinations.iter_mut().zip(colors) {
-                    blend(destination, *color, style.opacity);
+                    style.blend_mode.composite(destination, *color, style.opacity);
                 }
             }
             self.work.layers -= count;
@@ -3035,6 +3094,66 @@ mod tests {
         let inherited =
             svg(r#"<g opacity=".5"><rect width="32" height="32" opacity="inherit"/></g>"#);
         assert_eq!(at(&inherited, 16, 16) >> 24, 64);
+    }
+
+    #[test]
+    fn svg_blend_isolation_limits_the_backdrop_and_css_colors_round_consistently() {
+        let image = svg(r#"<rect width="32" height="32" fill="red"/>
+            <g style="isolation:isolate">
+              <rect width="16" height="32" style="mix-blend-mode:multiply" fill="blue"/>
+            </g>
+            <rect x="16" width="8" height="32" style="mix-blend-mode:multiply" fill="blue"/>
+            <rect x="24" width="8" height="32" fill="rgb(50% 0% 0%)"/>"#);
+        assert_eq!(at(&image, 8, 8), 0xff0000ff);
+        assert_eq!(at(&image, 18, 8), 0xff000000);
+        assert_eq!(at(&image, 28, 8), 0xff800000);
+    }
+
+    #[test]
+    fn svg_blend_applies_once_to_the_group_and_keeps_opaque_siblings_normal() {
+        let image = svg(r##"<rect width="32" height="32" fill="#40c080"/>
+            <g style="mix-blend-mode:multiply">
+              <rect width="20" height="32" fill="black"/>
+              <rect width="16" height="32" fill="#808040"/>
+            </g>
+            <rect x="24" width="8" height="32" fill="red"/>"##);
+        assert_eq!(at(&image, 8, 8), 0xff206020);
+        assert_eq!(at(&image, 18, 8), 0xff000000);
+        assert_eq!(at(&image, 22, 8), 0xff40c080);
+        assert_eq!(at(&image, 28, 8), 0xffff0000);
+        reject(r#"<g style="mix-blend-mode:unknown"/>"#, "mix-blend-mode");
+    }
+
+    #[test]
+    fn svg_non_scaling_stroke_outlines_in_viewport_coordinates() {
+        let image = svg(r#"<g transform="translate(4 0) scale(2 4)" stroke="steelblue" stroke-width="2">
+            <path d="M1 2 H11" vector-effect="non-scaling-stroke"/>
+            <path d="M1 6 H11"/>
+            <path d="M6 3 V5" style="vector-effect:non-scaling-stroke"/>
+        </g>"#);
+        for y in 0..32 {
+            let expected = (7..9).contains(&y) || (20..28).contains(&y);
+            assert_eq!(at(&image, 8, y), if expected { 0xff4682b4 } else { 0 }, "y={y}");
+        }
+        for x in 0..32 {
+            assert_eq!(at(&image, x, 16) != 0, (15..17).contains(&x), "x={x}");
+        }
+        let collapsed = svg(r#"<path d="M1 2 H11" transform="translate(0 6) scale(1 0)"
+            stroke="red" stroke-width="4" vector-effect="non-scaling-stroke"/>"#);
+        assert!(collapsed.pixels.iter().all(|&p| p == 0));
+        reject(r#"<path d="M0 0 H1" vector-effect="fixed-position"/>"#, "vector-effect");
+    }
+
+    #[test]
+    fn svg_non_scaling_stroke_keeps_original_gradient_space() {
+        let image = svg(r##"<defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" x2="8">
+            <stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/>
+            </linearGradient></defs>
+            <path d="M0 4 H8" transform="scale(4)" stroke="url(#g)" stroke-width="2"
+              vector-effect="non-scaling-stroke"/>"##);
+        assert_eq!(at(&image, 8, 14), 0);
+        assert!(at(&image, 4, 16) >> 16 & 255 > 180);
+        assert!(at(&image, 28, 16) & 255 > 180);
     }
 
     #[test]
