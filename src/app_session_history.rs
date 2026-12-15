@@ -170,6 +170,7 @@ impl App {
             HistoryAction::Select(_, stopped) => Some(*stopped),
             _ => None,
         };
+        let traversing = matches!(action, HistoryAction::Traverse(..));
         let command = match action {
             HistoryAction::Select(selection, _) => Command::SelectHistory(origin, *selection),
             HistoryAction::Traverse(selection, scroll) => Command::TraverseSameDocument(origin, *selection, *scroll),
@@ -191,13 +192,19 @@ impl App {
                 remote.selection = accepted.map(|ticket| (ticket, stopped));
             }
         }
+        if traversing && accepted.is_some() {
+            // The worker validates the observed pending token. Enqueue the
+            // traversal before cancelling that token, and retire the older
+            // provisional load now so the reply cannot cancel a newer one.
+            self.cancel_provisional_navigation();
+        }
         true
     }
 
     pub(super) fn retire_history_selection(&mut self) {
         if let HistorySlot::Worker(remote) = &mut self.history {
             remote.selection = None;
-            if matches!(remote.action, Some(HistoryAction::Select(..))) {
+            if matches!(remote.action, Some(HistoryAction::Select(..) | HistoryAction::Traverse(..))) {
                 remote.action = None;
             }
         }
@@ -544,18 +551,25 @@ impl App {
 
     pub(crate) fn accept_native_history_traversal(&mut self, origin: Origin, commit: HistoryCommit) {
         let Some((target, _)) = self.accept_history_commit(origin, commit) else { return };
-        self.invalidate_platform_requests();
+        // A Home/address request can start between traversal and delivery.
+        // Apply the outgoing document's history, leaving the newer check,
+        // provisional loader and browser controls alone.
+        let replacing = self.beforeunload.is_some()
+            || self.pending.as_ref().is_some_and(|p| !p.committed);
         if let Some(pending) = self.pending.as_mut().filter(|p| p.committed) {
             pending.location = self.location.clone();
             pending.scroll_target = target.restored_scroll.map(LoadingScroll::Offset);
-        } else { self.cancel_pending(); }
-        self.address.set(&self.location.display());
-        self.view = View::Page;
-        self.alternate = None;
-        self.selection = None;
-        self.focus = Focus::Page;
-        self.status.clear();
-        self.failed = false;
+        }
+        if !replacing {
+            self.invalidate_platform_requests();
+            self.address.set(&self.location.display());
+            self.view = View::Page;
+            self.alternate = None;
+            self.selection = None;
+            self.focus = Focus::Page;
+            self.status.clear();
+            self.failed = false;
+        }
         self.discard_deferred_native_scroll();
         self.apply_loading_scroll(target.restored_scroll.map(LoadingScroll::Offset));
     }

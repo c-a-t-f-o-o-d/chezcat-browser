@@ -2896,7 +2896,35 @@ fn viewbox(
 pub(super) fn decode(data:&[u8],check:&dyn Fn()->ImageResult<()>)->ImageResult<Bitmap> {
     decode_context(data,None,None,check)
 }
+
+/// Inline definition containers can have an empty viewport. Keep their
+/// dimensions for layout without admitting empty bitmaps to image consumers.
+pub(crate) enum SvgRaster {
+    Empty(usize, usize),
+    Painted(Bitmap),
+}
+
+pub(crate) fn inline_svg_intrinsic(
+    data: &[u8],
+    geometry: &[ComputedValues],
+    check: &dyn Fn() -> ImageResult<()>,
+) -> ImageResult<SvgRaster> {
+    rasterize(data, None, Some(geometry), check)
+}
+
 pub(super) fn decode_context(data:&[u8],used:Option<(usize,usize)>,geometry:Option<&[ComputedValues]>,check:&dyn Fn()->ImageResult<()>)->ImageResult<Bitmap> {
+    match rasterize(data, used, geometry, check)? {
+        SvgRaster::Painted(bitmap) => Ok(bitmap),
+        SvgRaster::Empty(..) => Err("SVG image dimensions must be positive.".into()),
+    }
+}
+
+fn rasterize(
+    data: &[u8],
+    used: Option<(usize, usize)>,
+    geometry: Option<&[ComputedValues]>,
+    check: &dyn Fn() -> ImageResult<()>,
+) -> ImageResult<SvgRaster> {
     if data.len() > MAX_SOURCE {
         return Err("SVG image source exceeds 1 MiB.".into());
     }
@@ -2955,16 +2983,22 @@ pub(super) fn decode_context(data:&[u8],used:Option<(usize,usize)>,geometry:Opti
         else if explicit_height.is_some()&&explicit_width.is_none(){width=height*fallback.0/fallback.1;}
     }
     if let Some((used_width,used_height))=used {width=used_width as f64;height=used_height as f64;}
-    if width <= 0. || height <= 0. {
+    if !width.is_finite() || !height.is_finite() || width < 0. || height < 0. {
         return Err("SVG image dimensions must be positive.".into());
     }
     let (width, height) = (width.ceil() as usize, height.ceil() as usize);
+    if width == 0 || height == 0 {
+        // Retain the per-axis image limit even when no pixels are allocated.
+        dimensions(width.max(1), height.max(1))?;
+        check()?;
+        return Ok(SvgRaster::Empty(width, height));
+    }
     let count = dimensions(width, height)?;
     if view_box.is_some() && scalable_view_box.is_none() {
         let mut pixels = reserved(count)?;
         pixels.resize(count, 0);
         check()?;
-        return Ok(Bitmap { width, height, pixels });
+        return Ok(SvgRaster::Painted(Bitmap { width, height, pixels }));
     }
     let (view, viewport) = viewbox(root, scalable_view_box, width as f64, height as f64)?;
     let matrix = transform(root.attr("transform"))?.multiply(view)?;
@@ -3010,11 +3044,11 @@ pub(super) fn decode_context(data:&[u8],used:Option<(usize,usize)>,geometry:Opti
     pixels.resize(count, 0);
     renderer.element(0, &Style::default(), matrix, &mut pixels)?;
     check()?;
-    Ok(Bitmap {
+    Ok(SvgRaster::Painted(Bitmap {
         width,
         height,
         pixels,
-    })
+    }))
 }
 
 #[cfg(test)]
