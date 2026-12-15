@@ -53,24 +53,38 @@ different states. Report only the state actually reached.
 
 ## Current release
 
-**[v0.85.0-alpha.2](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.85.0-alpha.2) is the current Windows prerelease.**
-The immutable tag resolves to `5ec40292d4b34d80e7d508ea8cd3bcf64cc6bc07`. Its
-[build-only workflow](https://github.com/c-a-t-f-o-o-d/chezcat-browser/actions/runs/49144851596)
-compiled the optimized executable, packaged the source/runtime and published all
-four assets. The publication job downloaded and compared their bytes.
+**[v0.86.0-alpha.1](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.86.0-alpha.1) is the current Windows x64 prerelease.**
+The tag points to `3844940eb17d3b8c1d812317144da0b15af27f82`.
+The [release workflow](https://github.com/c-a-t-f-o-o-d/chezcat-browser/actions/runs/49574734101) built the optimized executable,
+packaged the runtime and source, and checked all four downloads against the
+original files. **Tests and runtime qualification were skipped.** The manifest
+records `qualification` as `not_run` and `passed` as `false`.
 
-**Tests and runtime qualification were skipped.** `publication.json` records
-`qualification: "not_run"` and `passed: false`. These downloads carry source,
-compiler and checksum identities; they are not a newly validated browser build.
-No MSI or setup installer is produced. Extract the portable Windows ZIP and run
-`ChezCat.exe` or `Run.cmd`.
+Extract the entire portable Windows ZIP and start `ChezCat.exe` or `Run.cmd`.
+This release includes 100 appearance presets, a smaller default homepage
+illustration, additional CSS alignment and style support, and form controls
+that can change type. See the [release notes](../CHANGELOG.md#0860-alpha1).
+Earlier website measurements retain their original source revisions.
 
-This cumulative release includes the refreshed homepage/version footer, unified
-cat bookmark artwork, navigation-bound Stop/Refresh behavior, expanded native
-requests/bodies/streams, document lifecycle and messaging, and JavaScript and text
-layout improvements. See the [release notes](../CHANGELOG.md#0850-alpha2).
-Web-platform coverage remains partial and earlier application measurements retain
-their actual sources. No full desktop, device or live-service acceptance is claimed.
+### 0.86.0-alpha.1 assets
+
+Published December 15, 2026 at 9:29:55 AM CST for source `3844940eb17d3b8c1d812317144da0b15af27f82`.
+
+| Asset | Bytes | SHA-256 |
+| :--- | ---: | :--- |
+| [ChezCat-windows-x64.zip](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/download/v0.86.0-alpha.1/ChezCat-windows-x64.zip) | 8,310,445 | `bf7c301ea1b577abc691726f8084ba0325c68912f40356f1201853f0f816d445` |
+| [ChezCat-source.zip](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/download/v0.86.0-alpha.1/ChezCat-source.zip) | 12,676,180 | `e250b33ab709980b157ac118f73793b61d699080e7c4793d623f7bc293be26b6` |
+| [publication.json](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/download/v0.86.0-alpha.1/publication.json) | 2,976 | `d2a86190fd46da61207e3427ba452820ec8897970e92e5c6bd8fec91ee8356e9` |
+| [SHA256SUMS](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/download/v0.86.0-alpha.1/SHA256SUMS) | 261 | `79e2fdc9984decd334b1a21b2a36e94712c873f4db6e0686e7dd6fe4d17902f9` |
+
+## Release history
+
+Earlier deliveries and validation candidates retain their original source,
+workflow results and immutable assets or tags. Their outcomes do not describe
+the current release.
+
+<details>
+<summary><strong>Earlier releases and validation candidates</strong></summary>
 
 ### 0.85.0-alpha.2 assets
 
@@ -82,15 +96,6 @@ Published December 13, 2026 at 12:17:35 PM CST for source `5ec40292d4b34d80e7d50
 | [ChezCat-source.zip](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/download/v0.85.0-alpha.2/ChezCat-source.zip) | 12,302,436 | `3eec58f6abcd20ad194f71f033792459f39dbacdba4c0337559b50a6b06866fc` |
 | [publication.json](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/download/v0.85.0-alpha.2/publication.json) | 8,243 | `0e769a2d9ccdb6f5a818cd71582313fb2f57743bcad9f278daa52688cead4a20` |
 | [SHA256SUMS](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/download/v0.85.0-alpha.2/SHA256SUMS) | 261 | `5490f3776ed811d0bdd8b3528c832af175beb8d682f4e7b4be87ba57a96da686` |
-
-## Release history
-
-Earlier deliveries and validation candidates retain their original source,
-workflow results and immutable assets or tags. Their outcomes do not describe
-the current release.
-
-<details>
-<summary><strong>Earlier releases and validation candidates</strong></summary>
 
 ### 0.84.0-alpha.2
 
@@ -195,6 +200,7 @@ published**. The tag remains an unqualified historical candidate.
 
 | Snapshot | Recorded outcome |
 | :--- | :--- |
+| **[v0.86.0-alpha.1](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.86.0-alpha.1)** | Build-only Windows prerelease from `3844940eb17d3b8c1d812317144da0b15af27f82`. Compilation, packaging and publication completed; tests and runtime qualification were skipped. The publication job compared all four downloads with the packaged bytes. [Workflow](https://github.com/c-a-t-f-o-o-d/chezcat-browser/actions/runs/49574734101) |
 | **[v0.85.0-alpha.2](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.85.0-alpha.2)** | Build-only Windows prerelease from `5ec40292d4b34d80e7d508ea8cd3bcf64cc6bc07`. Compilation, packaging and publication completed; tests and runtime qualification were skipped. The publication job compared all four downloads with the packaged bytes. [Workflow](https://github.com/c-a-t-f-o-o-d/chezcat-browser/actions/runs/49144851596) |
 | **v0.85.0-alpha.1** | Immutable candidate at `4d73775a01fb5e14b8b492ffd47b507f51705cfe`. The trust-data tool failed before compilation; no executables or release assets were produced. [Attempt](https://github.com/c-a-t-f-o-o-d/chezcat-browser/actions/runs/49143245304) |
 | **[v0.84.0-alpha.2](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.84.0-alpha.2)** | Cumulative Windows prerelease from `6d545ccff02eef521744c9d2a94640d4be6fb502`. Hosted qualification, extracted runtime startup/App/input checks and publication passed; four public downloads and static payload checks independently verified. [Tagged workflow](https://github.com/c-a-t-f-o-o-d/chezcat-browser/actions/runs/47666365708) |

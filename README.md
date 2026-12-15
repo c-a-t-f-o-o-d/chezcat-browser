@@ -10,13 +10,13 @@
 CSS processing, DOM operations, JavaScript execution, layout, rendering, and
 selected media decoding. Production builds use no third-party Cargo dependencies.*
 
-[![Published prerelease](https://img.shields.io/static/v1?label=Published&message=0.85.0-alpha.2&color=0e7490&style=flat-square)](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.85.0-alpha.2)
+[![Published prerelease](https://img.shields.io/static/v1?label=Published&message=0.86.0-alpha.1&color=0e7490&style=flat-square)](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.86.0-alpha.1)
 [![Windows x64](https://img.shields.io/static/v1?label=Platform&message=Windows%20x64&color=2563eb&style=flat-square)](docs/BUILDING.md)
 [![Production Cargo dependencies](https://img.shields.io/static/v1?label=Production%20Cargo%20dependencies&message=0&color=6d28d9&style=flat-square)](docs/ARCHITECTURE.md)
 [![Main source privacy and configuration](https://github.com/c-a-t-f-o-o-d/chezcat-browser/actions/workflows/offline.yml/badge.svg?branch=main&event=push)](https://github.com/c-a-t-f-o-o-d/chezcat-browser/actions/workflows/offline.yml)
 [![License](https://img.shields.io/static/v1?label=License&message=CSAPUL%201.1&color=64748b&style=flat-square)](LICENSE)
 
-**[📦 Download](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.85.0-alpha.2)** · **[🗺️ Roadmap](docs/ROADMAP.md)** · **[🔨 Build](#build)** · **[🧪 Compatibility](docs/COMPATIBILITY.md)** · **[📖 Documentation](#documentation)**
+**[📦 Download](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.86.0-alpha.1)** · **[🗺️ Roadmap](docs/ROADMAP.md)** · **[🔨 Build](#build)** · **[🧪 Compatibility](docs/COMPATIBILITY.md)** · **[📖 Documentation](#documentation)**
 
 </div>
 
@@ -63,7 +63,7 @@ These are **implemented slices, not complete standards support**. The
 
 | You want… | Start here | What you are getting |
 | :--- | :--- | :--- |
-| **The latest published prerelease** | [📦 0.85.0-alpha.2](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.85.0-alpha.2) | Windows x64 runtime and matching source ZIPs, with notices, published asset checksums, and build identity. |
+| **The latest published prerelease** | [📦 0.86.0-alpha.1](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.86.0-alpha.1) | Windows x64 runtime and matching source ZIPs, with notices, published asset checksums, and build identity. |
 | **Newer integrated development** | Public `main` + [build instructions](#build) | Source changes that may not exist in the published executable. Check the current CI result. |
 | **Work under review** | [🔎 Open pull requests](https://github.com/c-a-t-f-o-o-d/chezcat-browser/pulls) | Feature-branch work with its own results and remaining checks; not necessarily in `main`. |
 
@@ -73,15 +73,17 @@ These are **implemented slices, not complete standards support**. The
 > Their manifests state the actual qualification status. The table above
 > distinguishes the published download from subsequent development on main.
 
-**Current release: [0.85.0-alpha.2](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.85.0-alpha.2).**
-The [release workflow](https://github.com/c-a-t-f-o-o-d/chezcat-browser/actions/runs/49144851596) compiled and packaged source
-`5ec40292d4b34d80e7d508ea8cd3bcf64cc6bc07` with tests and runtime qualification skipped.
-The release includes the portable Windows x64 runtime, matching source archive,
-publication manifest and [checksums](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/download/v0.85.0-alpha.2/SHA256SUMS).
-The publication job compared all four downloaded assets with the packaged bytes.
-This is an experimental build, not a validated browser release.
-See the [release notes](CHANGELOG.md#0850-alpha2) and
-[release record](docs/RELEASING.md#current-verified-release) for details.
+**[Download ChezCat 0.86.0-alpha.1 for Windows x64](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/download/v0.86.0-alpha.1/ChezCat-windows-x64.zip)**
+
+Extract the full ZIP and start `ChezCat.exe` or `Run.cmd`. This experimental
+prerelease includes [100 themes](docs/THEMES.md), a simpler default homepage,
+and improvements to CSS layout, style access from scripts, and form controls.
+
+The [release workflow](https://github.com/c-a-t-f-o-o-d/chezcat-browser/actions/runs/49574734101) built source
+`3844940eb17d3b8c1d812317144da0b15af27f82` and compared the four downloads with
+the packaged bytes. **Tests and runtime qualification were skipped.**
+
+[Release notes](CHANGELOG.md#0860-alpha1) · [All assets](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.86.0-alpha.1) · [Checksums](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/download/v0.86.0-alpha.1/SHA256SUMS) · [Release record](docs/RELEASING.md#current-verified-release)
 
 Commit-identified development downloads and a possible `dev` channel remain
 roadmap items, not advertised delivery options. The CI badge reports source
@@ -95,7 +97,7 @@ handling in supported DOM operations, and parser and fragment improvements.
 The [capability matrix](docs/CAPABILITIES.md) records the supported subsets and
 remaining limitations.
 
-*Published baseline: `0.85.0-alpha.2` · tagged source `5ec40292d4b34d80e7d508ea8cd3bcf64cc6bc07`.
+*Published baseline: `0.86.0-alpha.1` · tagged source `3844940eb17d3b8c1d812317144da0b15af27f82`.
 The highlights below describe current integrated source, which may advance
 between releases. The [changelog](CHANGELOG.md) identifies changes since the
 published download.*
@@ -111,13 +113,12 @@ cat-head bookmark icon. **Settings → Appearance → Browser font** offers Syst
 Sans serif, Serif, Monospace and Original pixel, with a preview before Apply.
 The choices use installed font data; no font files are bundled or downloaded,
 and webpages retain their own typography. These appearance changes are included
-in the published `0.85.0-alpha.2` download.
+in the published download.
 
-The release also refreshes the homepage and running-version footer, unifies cat
-bookmark artwork, and keeps Stop/Refresh tied to navigation and document loading.
-It adds native request bodies and streams, document lifecycle and messaging
-behavior, and JavaScript and horizontal text-layout improvements. These changes
-leave the broader browser implementation incomplete.
+Webpages can switch a hidden field into a text box, checkbox, or radio
+button. Flex and grid layouts support more alignment options. Scripts can read
+more inline and computed styles, and invalid CSS assignments preserve the
+previous style in more cases. Website support remains partial.
 
 | Area | Integrated capabilities and boundaries |
 | :--- | :--- |

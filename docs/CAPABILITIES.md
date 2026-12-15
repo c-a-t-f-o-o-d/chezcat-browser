@@ -11,8 +11,8 @@ provide platform integration and output; they do not replace the browser engine
 or media decoders. Reviewed data and assets retain their provenance and notices.
 
 The current published prerelease is
-[0.85.0-alpha.2](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.85.0-alpha.2),
-from tagged source `5ec40292d4b34d80e7d508ea8cd3bcf64cc6bc07`. The tables describe
+[0.86.0-alpha.1](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.86.0-alpha.1),
+from tagged source `3844940eb17d3b8c1d812317144da0b15af27f82`. The tables describe
 current integrated source and its remaining limitations. Source changes after
 that tag are not included in the published download; the
 [changelog](../CHANGELOG.md) identifies the versioned changes.
