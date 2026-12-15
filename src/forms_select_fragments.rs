@@ -290,3 +290,19 @@ impl Forms {
 #[cfg(test)]
 #[path = "forms_select_fragment_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod created_textarea_native_limits_tests {
+    use super::*;
+    #[test]
+    fn created_textarea_native_capacity_identity_and_payload_refuse_without_commit() {
+        let mut forms=Forms::new(&crate::html::parse("<textarea>seed</textarea><input value=neighbor>"));let node=usize::MAX;
+        forms.limited=true;assert!(forms.prepare_created_textarea(node).is_err());forms.limited=false;
+        let plan=forms.prepare_created_textarea(node).unwrap();plan.commit(&mut forms);
+        let count=forms.controls.len();assert!(forms.prepare_created_textarea(node).is_err());assert_eq!(forms.controls.len(),count);
+        let existing=*forms.controls.keys().next().unwrap();forms.controls.get_mut(&existing).unwrap().name="x".repeat(MAX_QUERY+1);
+        assert!(forms.prepare_created_textarea(node-1).is_err());forms.controls.get_mut(&existing).unwrap().name=String::new();
+        for n in count..MAX_CONTROLS {forms.prepare_created_textarea(node-1-n).unwrap().commit(&mut forms);}
+        assert_eq!(forms.controls.len(),MAX_CONTROLS);assert!(forms.prepare_created_textarea(usize::MAX/2).is_err());
+    }
+}

@@ -208,30 +208,19 @@ if(foreign instanceof HTMLTextAreaElement||upper instanceof HTMLTextAreaElement|
 
     #[test]
     fn created_textarea_native_creation_refusals_publish_no_node_or_editor_and_recover() {
-        for mode in 0..5 {
+        for mode in 0..4 {
             let (mut doc,mut forms,mut page)=fixture();page.state.rebuild(&doc).unwrap();page.begin_job();
             let before=format!("{:?}",doc.nodes);let count=forms.controls.len();let retained=page.state.retained;
             let created=page.state.dom.created.clone();let detached=page.state.detached_nodes.clone();
             let node_limit=page.state.node_limit;let retained_limit=page.state.retained_limit;
-            match mode {0=>page.state.host_work=0,1=>page.state.retained_limit=retained,2=>forms.limited=true,
-                3=>page.state.node_limit=doc.nodes.len(),_=>page.state.execution_deadline=Some(Instant::now())};
+            match mode {0=>page.state.host_work=0,1=>page.state.retained_limit=retained,2=>page.state.node_limit=doc.nodes.len(),_=>page.state.execution_deadline=Some(Instant::now())};
             let result=Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state}.create_dom_node(NodeKind::Element{tag:"textarea".into(),id:None,href:None,attrs:Vec::new(),expanded_name:Vec::new()});
             assert!(result.is_err(),"mode {mode}");assert_eq!(format!("{:?}",doc.nodes),before);assert_eq!(forms.controls.len(),count);
             assert_eq!(page.state.retained,retained);assert_eq!(page.state.dom.created,created);assert_eq!(page.state.detached_nodes,detached);
-            forms.limited=false;page.state.node_limit=node_limit;page.state.retained_limit=retained_limit;page.state.execution_deadline=None;page.begin_job();
+            page.state.node_limit=node_limit;page.state.retained_limit=retained_limit;page.state.execution_deadline=None;page.begin_job();
             run(&mut doc,&mut forms,&mut page,"var recovered=document.createElement('textarea');if(recovered.value!==''||recovered.defaultValue!=='')throw 'native admission recovery';");
             assert_eq!(forms.controls.len(),count+1);
         }
     }
 
-    #[test]
-    fn created_textarea_native_capacity_identity_and_payload_refuse_without_commit() {
-        let (_,mut forms,_)=fixture();let node=usize::MAX;
-        let plan=forms.prepare_created_textarea(node).unwrap();plan.commit(&mut forms);
-        let count=forms.controls.len();assert!(forms.prepare_created_textarea(node).is_err());assert_eq!(forms.controls.len(),count);
-        let existing=*forms.controls.keys().next().unwrap();forms.controls.get_mut(&existing).unwrap().name="x".repeat(forms::MAX_QUERY+1);
-        assert!(forms.prepare_created_textarea(node-1).is_err());forms.controls.get_mut(&existing).unwrap().name=String::new();
-        for n in count..forms::MAX_CONTROLS {forms.prepare_created_textarea(node-1-n).unwrap().commit(&mut forms);}
-        assert_eq!(forms.controls.len(),forms::MAX_CONTROLS);assert!(forms.prepare_created_textarea(usize::MAX/2).is_err());
-    }
 }
