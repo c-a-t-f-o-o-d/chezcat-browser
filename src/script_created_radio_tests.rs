@@ -187,7 +187,7 @@ fn created_radio_active_type_refusals_preserve_control_group_and_attr_handles() 
     page.state.rebuild(&doc).unwrap();
     let before = snapshot(&doc,&forms,&page);
     for script in [
-        "neighbor.type='range';", "box.type='radio';", "r.setAttribute('type','file');",
+        "neighbor.type='range';", "box.type='range';", "r.setAttribute('type','file');",
         "r.type='range';", "r.setAttributeNS(null,'type','checkbox');", "typeAttr.value='range';",
         "r.setAttributeNode(unattached);",
         "slot.innerHTML='<input type=text><input type=radio>';",

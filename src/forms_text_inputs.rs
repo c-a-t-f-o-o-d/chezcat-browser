@@ -9,13 +9,14 @@ pub(crate) enum InputPlan {
     RadioName { node: usize, name: String, uncheck: Vec<usize> },
     Live { node: usize, value: Option<Editor> },
     CheckableValue { node: usize, initial: String, value: Editor, caption: String, transition: Option<(Kind, Vec<usize>)> },
+    CheckableType { node: usize, kind: Kind, uncheck: Vec<usize> },
     CheckableText { node: usize, initial: String, value: Editor, caption: String, state: TextInputState, password: bool },
     Default(TextDefaultPlan),
     Checked { node: usize, present: bool, synchronize: bool },
 }
 impl InputPlan {
     pub(crate) fn retained_bytes(&self) -> usize {
-        match self { Self::CheckableText { initial, value, caption, .. } => initial.capacity().saturating_add(value.chars.capacity().saturating_mul(std::mem::size_of::<char>())).saturating_add(caption.capacity()), Self::Admit { retained_bytes, .. } => *retained_bytes, Self::CheckableValue { initial, value, caption, transition: Some((_, peers)), .. } => initial.capacity().saturating_add(value.chars.capacity().saturating_mul(std::mem::size_of::<char>())).saturating_add(caption.capacity()).saturating_add(peers.capacity().saturating_mul(std::mem::size_of::<usize>())), _ => 0 }
+        match self { Self::CheckableType { uncheck, .. } => uncheck.capacity().saturating_mul(std::mem::size_of::<usize>()), Self::CheckableText { initial, value, caption, .. } => initial.capacity().saturating_add(value.chars.capacity().saturating_mul(std::mem::size_of::<char>())).saturating_add(caption.capacity()), Self::Admit { retained_bytes, .. } => *retained_bytes, Self::CheckableValue { initial, value, caption, transition: Some((_, peers)), .. } => initial.capacity().saturating_add(value.chars.capacity().saturating_mul(std::mem::size_of::<char>())).saturating_add(caption.capacity()).saturating_add(peers.capacity().saturating_mul(std::mem::size_of::<usize>())), _ => 0 }
     }
     pub(crate) fn commit(self, forms: &mut Forms) {
         match self {
@@ -46,6 +47,10 @@ impl InputPlan {
                     for peer in uncheck { forms.controls.get_mut(&peer).expect("Prepared radio transition peer").checked = false; }
                 }
             }
+            Self::CheckableType { node, kind, uncheck } => {
+                forms.controls.get_mut(&node).expect("Prepared checkable INPUT kind").kind = kind;
+                for peer in uncheck { forms.controls.get_mut(&peer).expect("Prepared radio transition peer").checked = false; }
+            },
             Self::CheckableText { node, initial, value, caption, state, password } => {
                 let control = forms.controls.get_mut(&node).expect("Prepared checkable-to-text INPUT");
                 control.kind = Kind::Text; control.text_state = state; control.password = password;
@@ -198,6 +203,27 @@ impl Forms {
         self.prepare_checkable_contents(node, control, attribute, None)
     }
 
+    /// Default/on to default/on changes preserve the existing editor and both
+    /// dirty flags. Only kind and checked radio peers are committed.
+    pub(crate) fn prepare_checkable_type(&self, node: usize, kind: Kind) -> Result<InputPlan, String> {
+        let control = self.controls.get(&node).filter(|c| matches!(c.kind, Kind::Checkbox | Kind::Radio))
+            .ok_or("Kind transition requires a native checkable INPUT.")?;
+        if !matches!(kind, Kind::Checkbox | Kind::Radio) { return Err("Expected checkable INPUT state.".into()); }
+        let uncheck = self.checkable_transition_peers(node, control, kind)?;
+        Ok(InputPlan::CheckableType { node, kind, uncheck })
+    }
+
+    fn checkable_transition_peers(&self, node: usize, control: &Control, kind: Kind) -> Result<Vec<usize>, String> {
+        let mut uncheck = Vec::new();
+        if kind == Kind::Radio && control.checked && !control.name.is_empty() {
+            uncheck.try_reserve(self.controls.len()).map_err(|_| "Radio transition peer reservation failed.")?;
+            uncheck.extend(self.controls.iter().filter_map(|(&other, c)|
+                (other != node && c.kind == Kind::Radio && c.owner == control.owner
+                    && c.group_root == control.group_root && c.name == control.name).then_some(other)));
+        }
+        Ok(uncheck)
+    }
+
     pub(crate) fn prepare_checkable_text(&self, node: usize, attribute: Option<&str>, state: TextInputState, password: bool) -> Result<InputPlan, String> {
         let c = self.controls.get(&node).filter(|c| matches!(c.kind,Kind::Checkbox|Kind::Radio))
             .ok_or("Text transition requires a native checkable INPUT.")?;
@@ -219,13 +245,7 @@ impl Forms {
         let control = self.controls.get(&node).filter(|c| c.kind == Kind::Text)
             .ok_or("Checkable transition requires a native text INPUT.")?;
         if !matches!(kind, Kind::Checkbox | Kind::Radio) { return Err("Expected checkable INPUT state.".into()); }
-        let mut uncheck = Vec::new();
-        if kind == Kind::Radio && control.checked && !control.name.is_empty() {
-            uncheck.try_reserve(self.controls.len()).map_err(|_| "Radio transition peer reservation failed.")?;
-            uncheck.extend(self.controls.iter().filter_map(|(&other, c)|
-                (other != node && c.kind == Kind::Radio && c.owner == control.owner
-                    && c.group_root == control.group_root && c.name == control.name).then_some(other)));
-        }
+        let uncheck = self.checkable_transition_peers(node, control, kind)?;
         self.prepare_checkable_contents(node, control, attribute, Some((kind, uncheck)))
     }
 
