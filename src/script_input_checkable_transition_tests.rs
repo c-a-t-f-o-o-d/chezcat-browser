@@ -88,13 +88,12 @@ fn checkable_transition_all_native_type_writers_and_same_state() {
 
 #[test]
 fn checkable_transition_guarded_connected_parented_and_other_types() {
- let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
- var x=document.createElement('input');x.value='live';document.getElementById('host').appendChild(x);
- var failed=false;try{x.type='radio';}catch(e){failed=true;}if(!failed||x.value!=='live'||x.getAttribute('type')!==null)throw 'connected guard';
- var y=document.createElement('input');y.value='live';var parent=document.createElement('div');parent.appendChild(y);
- failed=false;try{y.type='checkbox';}catch(e){failed=true;}if(!failed||y.value!=='live')throw 'parented guard';
- for(var kind of ['hidden','file','submit','button']){var z=document.createElement('input');z.value='kept';failed=false;try{z.type=kind;}catch(e){failed=true;}if(!failed||z.value!=='kept'||z.getAttribute('type')!==null)throw 'other transition guard';}
- "#);
+ for(setup,kind)in[("document.getElementById('host').appendChild(x);","radio"),("var parent=document.createElement('div');parent.appendChild(x);","checkbox"),("","hidden"),("","file"),("","submit"),("","button")]{
+  let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,&format!("var x=document.createElement('input');x.id='guarded';x.value='kept';{setup}var watch=new MutationObserver(function(){{}});watch.observe(x,{{attributes:true,attributeOldValue:true}});"));
+  let node=id(&d,"guarded");let before=format!("{:?}",d.nodes);let native=(f.controls[&node].kind,f.controls[&node].value.text(),f.controls[&node].checked,f.controls[&node].owner);
+  let outcome=p.console_eval(&mut d,&mut f,&format!("x.type='{kind}';"));assert_eq!(outcome.errors,1,"{setup}/{kind}");assert_eq!(format!("{:?}",d.nodes),before);assert_eq!((f.controls[&node].kind,f.controls[&node].value.text(),f.controls[&node].checked,f.controls[&node].owner),native);
+  run(&mut d,&mut f,&mut p,"if(x.hasAttribute('type')||x.value!=='kept'||watch.takeRecords().length)throw 'unchanged guarded transition';");
+ }
 }
 
 #[test]

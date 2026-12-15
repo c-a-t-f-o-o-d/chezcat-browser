@@ -4692,6 +4692,7 @@ impl Host for Bridge<'_> {
         if matches!(property,"enctype"|"encoding")&&self.form_enctype_receiver(target){return Some("enctype");}
         if property=="name"&&self.form_name_receiver(target){return Some("name");}
         if property=="name"&&self.button_name_receiver(target){return Some("name");}
+        if property=="type"&&self.input_receiver(target){return Some("type");}
         if property=="name"&&self.input_name_receiver(target){return Some("name");}
         if property=="acceptCharset"&&self.form_accept_charset_receiver(target){return Some("accept-charset");}
         if property=="rel"&&self.form_rel_receiver(target){return Some("rel");}

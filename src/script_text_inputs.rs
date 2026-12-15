@@ -94,6 +94,7 @@ impl Bridge<'_> {
     pub(super) fn detached_text_checkable(&self, node: usize, raw: Option<&str>) -> bool {
         raw.is_some_and(|s| s.eq_ignore_ascii_case("checkbox") || s.eq_ignore_ascii_case("radio"))
             && self.native_text_input(node) && self.state.dom.created.contains(&node)
+            && self.state.inert_documents.node(node_handle(node)).is_none()
             && self.state.dom.connected.get(node) == Some(&false)
             && self.state.tree.parents.get(node) == Some(&None)
             && self.doc.attr(node,"form").is_none() && self.doc.nodes[node].children.is_empty()
