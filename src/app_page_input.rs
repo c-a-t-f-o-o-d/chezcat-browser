@@ -447,9 +447,9 @@ fn activate(
                     if let Some(context) = form {
                         submit(doc, owner, Some(node), context, &mut out, effect);
                     }
-                } else {
-                    *effect = Some(Effect::Message("This button has no form.".into()));
                 }
+                // Missing form ownership is an inert submission default,
+                // not a native navigation or error after click dispatch.
             }
             Kind::Reset => {
                 if let Some(owner) = owner {
@@ -2377,4 +2377,24 @@ form.onformdata = function(e) {
         }
         assert_eq!(doc.forms.controls[&field].value.text(), "b");
     }
+}
+
+#[cfg(test)]
+mod formless_default_tests {
+ use super::*;
+ fn fixture(markup:&str,disabled:bool,cancel:bool)->(PageDocument,usize){
+  let document=crate::html::parse_loaded_document_with_scripting(&format!("<!doctype html><body>{markup}<input id=keep value=seed>"),true,&||Ok(())).unwrap();let mut doc=PageDocument::new(document);let node=(0..doc.document.nodes.len()).find(|&n|doc.document.attr(n,"id")==Some("go")).unwrap();
+  let script=crate::loader::Script{node:0,label:"Ownerless native click".into(),source:format!("var clicks=0;document.getElementById('go').onclick=function(e){{if(!e.isTrusted)throw 'native click';clicks++;document.title='Page click '+clicks;{}}};",if cancel{"e.preventDefault();"}else{""})};assert_eq!(doc.turn().start_before_load(crate::scripting::Page::new(),&[script],&crate::csp::PolicySet::default()).errors,0);assert_eq!(doc.forms.controls[&node].disabled,disabled);(doc,node)
+ }
+ #[test]
+ fn formless_button_native_page_submit_image_auto_and_orphan_have_no_effect(){
+  for markup in ["<button id=go>Go</button>","<button id=go type=submit>Go</button>","<button id=go form=missing>Go</button>","<input id=go type=submit value=Go>","<input id=go type=image alt=Go>"]{
+   let(mut doc,node)=fixture(markup,false,false);assert_eq!(doc.forms.controls[&node].owner,None);let kind=doc.forms.controls[&node].kind;
+   for round in 1..=2{let mut effect=None;let out=activate(&mut doc,node,None,Some((7,9)),&mut effect);assert!(effect.is_none(),"{markup}: {effect:?}");assert_eq!(out.errors,0);assert!(!out.prevented);assert_eq!(doc.document.title,format!("Page click {round}"));assert_eq!(doc.forms.controls[&node].kind,kind);assert_eq!(doc.forms.controls[&node].owner,None);assert_eq!(doc.scripting.as_ref().unwrap().error_count(),0);}
+  }
+ }
+ #[test]
+ fn formless_button_native_page_cancelled_disabled_defaults_do_not_create_effects(){
+  for(disabled,cancel)in[(false,true),(true,false)]{let markup=if disabled{"<button id=go disabled>Go</button>"}else{"<button id=go>Go</button>"};let(mut doc,node)=fixture(markup,disabled,cancel);let before=doc.document.title.clone();let mut effect=None;let out=activate(&mut doc,node,None,None,&mut effect);assert!(effect.is_none());assert_eq!(out.errors,0);assert_eq!(out.prevented,cancel);assert_eq!(doc.document.title,if disabled{before}else{"Page click 1".into()});assert_eq!(doc.scripting.as_ref().unwrap().error_count(),0);}
+ }
 }

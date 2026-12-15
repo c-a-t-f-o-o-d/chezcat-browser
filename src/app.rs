@@ -2667,9 +2667,9 @@ impl App {
                         }
                     }
                     self.submit_form_in_job(owner, Some(node));
-                } else {
-                    self.error("This button has no form.".into());
                 }
+                // A submit/image control without a form has no submission
+                // default action. Its click listeners have already run.
             }
             Kind::Reset => {
                 if let Some(owner) = owner {
@@ -7548,6 +7548,10 @@ mod app_title_inner_html_tests;
 #[cfg(test)]
 #[path="app_inner_html_buttons_tests.rs"]
 mod inner_html_buttons_tests;
+
+#[cfg(test)]
+#[path="app_formless_button_tests.rs"]
+mod formless_button_tests;
 
 #[cfg(test)]
 #[path="app_svg_html_serialization_tests.rs"]
