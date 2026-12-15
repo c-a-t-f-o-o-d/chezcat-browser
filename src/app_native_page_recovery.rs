@@ -19,7 +19,7 @@ impl App {
         if self.native_page.stopped || self.native_page_origin().is_none_or(|o| o.document != self.script_epoch) {
             return;
         }
-        if self.native_page.worker.as_ref().is_some_and(|worker| worker.interrupt_turn()) {
+        if self.native_page.worker.as_ref().is_some_and(|worker| worker.interrupt_for_navigation()) {
             // A cancelled layout cannot publish a deadline/frame. The valid
             // committed document republishes both if the navigation fails.
             self.native_page.present = true;
@@ -60,7 +60,13 @@ impl App {
         // for the new physical gesture while its fresh frame is in flight.
         let basis = self.native_input_frame().and_then(|_| self.native_page.frame.as_ref())
             .filter(|(ticket, _)| ticket.origin == source).map(|(ticket, _)| *ticket);
-        let command = if committed { Command::ResumeCommitted(source) } else { Command::Resume(source) };
+        let command = if committed {
+            Command::ResumeCommitted(source)
+        } else if self.beforeunload.is_some() {
+            Command::ResumeForNavigation(source)
+        } else {
+            Command::Resume(source)
+        };
         let ticket = self.try_native_page_command(command).map_err(|(reason, _)| reason)?;
         self.native_page.resuming = true;
         self.native_page.recovery.resume_committed = false;
@@ -183,6 +189,34 @@ mod tests {
         loaded.base = base.clone();
         assert!(app.finish_navigation(NavigationKind::New, loaded, false));
         app.test_wait_for_native_page();
+    }
+
+    #[test]
+    fn stopped_home_reaches_loader_before_any_resume_or_beforeunload_frame() {
+        let mut session = Session::adopt(Box::new(App::new()), Limits::default())
+            .map_err(|(_, error)| error).unwrap();
+        let window = session.window_ids().next().unwrap();
+        session.with_active(window, |app| {
+            let original = install_committed_page(app);
+            let shown = app.native_page.frame.as_ref().unwrap().0;
+            app.stop_loading();
+            app.home();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            // Do not poll the Home loader. The outgoing owner must finish
+            // preflight without any full document presentation in between.
+            while app.pending.is_none() {
+                app.poll_native_page();
+                assert!(Instant::now() < deadline, "Home stalled: {}", app.status);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!(app.location, original);
+            assert_ne!(app.native_page_origin().unwrap().generation, shown.origin.generation);
+            assert_eq!(app.native_page.frame.as_ref().unwrap().0, shown);
+            assert_eq!(app.address.text(), Location::home().display());
+            app.test_wait_for_native_page();
+            assert_eq!(app.location, Location::home());
+            assert!(!app.failed, "{}", app.status);
+        }).unwrap();
     }
 
     #[test]

@@ -208,11 +208,7 @@ impl<'a> RasterInputs<'a> {
             );
             canvas.set_clip(None);
         } else {
-            if page.height > (self.bottom - self.top).max(1) {
-                let (y, thumb, track) = scrollbar(self.top, self.bottom, page.height, scroll);
-                canvas.fill_rect(self.width - 12, self.top, 12, track, ui::SURFACE);
-                ui::rounded_rect(canvas, (self.width - 9, y, 6, thumb), 3.0, ui::MUTED);
-            }
+            paint_scrollbar(canvas, self.width, self.top, self.bottom, page.height, scroll);
             PopupSurface {
                 document,
                 forms,
@@ -229,6 +225,13 @@ impl<'a> RasterInputs<'a> {
         }
         Some(paint)
     }
+}
+
+fn paint_scrollbar(canvas: &mut Canvas, width: i32, top: i32, bottom: i32, page_height: i32, scroll: i32) {
+    if page_height <= (bottom - top).max(1) { return; }
+    let (y, thumb, track) = scrollbar(top, bottom, page_height, scroll);
+    canvas.fill_rect(width - 12, top, 12, track, ui::SURFACE);
+    ui::rounded_rect(canvas, (width - 9, y, 6, thumb), 3.0, ui::MUTED);
 }
 
 pub(super) fn scrollbar(top: i32, bottom: i32, page_height: i32, scroll: i32) -> (i32, i32, i32) {
@@ -565,14 +568,51 @@ pub(crate) struct InspectedNode {
 }
 
 impl App {
+    /// Visible rows and their source offset in the retained frame. Zero
+    /// offset means only the scrollbar moves until the new frame arrives.
+    pub(super) fn native_scroll_preview(&self, frame: &NativePageFrame) -> Option<(i32, i32, i32)> {
+        if self.scroll == frame.scroll || frame.paint_refused || frame.picker.is_some()
+            || !self.native_scroll_waiting() || self.native_page_frame().is_none()
+        {
+            return None;
+        }
+        let top = self.content_top().clamp(0, frame.canvas.height as i32);
+        let bottom = self.content_bottom().clamp(top, frame.canvas.height as i32);
+        let delta = self.scroll.saturating_sub(frame.scroll);
+        let shift = if delta.unsigned_abs() < (bottom - top) as u32 && !frame.viewport.has_fixed_paint() {
+            delta
+        } else { 0 };
+        Some((top, bottom, shift))
+    }
+
     pub(super) fn raster_current_document(&self) -> DocumentPaint {
         if self.native_page_active() {
-            if let Some(frame) = self.native_page_frame().filter(|frame| {
-                frame.canvas.width == self.width as usize
-                    && frame.canvas.height == self.height as usize
-            }) {
+            if let Some(frame) = self.native_paint_frame() {
+                let mut canvas = frame.canvas.copy_surface();
+                if let Some((top, bottom, delta)) = self.native_scroll_preview(frame) {
+                    // Provide immediate visual feedback from already displayed
+                    // pixels. Only the owner's exact frame can supply new
+                    // content, activation targets or a script geometry snapshot.
+                    if delta != 0 {
+                        let width = canvas.width;
+                        let first = top as usize * width;
+                        let last = bottom as usize * width;
+                        let offset = delta.unsigned_abs() as usize * width;
+                        let exposed = if delta > 0 {
+                            canvas.pixels.copy_within(first + offset..last, first);
+                            last - offset..last
+                        } else {
+                            canvas.pixels.copy_within(first..last - offset, first + offset);
+                            first..first + offset
+                        };
+                        canvas.pixels[exposed].fill(appearance::background_color(
+                            self.profile.data().settings.dark_pages && !self.home_search_authorized(), 0xffffff,
+                        ));
+                    }
+                    paint_scrollbar(&mut canvas, self.width, top, bottom, frame.viewport.height, self.scroll);
+                }
                 return DocumentPaint {
-                    canvas: frame.canvas.copy_surface(),
+                    canvas,
                     refused: frame.paint_refused,
                 };
             }
@@ -584,6 +624,32 @@ impl App {
                 self.height,
                 appearance::background_color(self.profile.data().settings.dark_pages, 0xffffff),
             );
+            if self.view == View::Source
+                && self.native_page_origin().is_some_and(|owner| owner.document == self.script_epoch)
+            {
+                // Ctrl+U can show original text before the owner finishes
+                // preparing the searchable view. Never parse page markup here.
+                let top = self.content_top();
+                let height = (self.content_bottom() - top).max(0);
+                canvas.set_clip(Some(ClipRect::new(0, top, self.width, height)));
+                let ink = if self.profile.data().settings.dark_pages { 0xe5e7eb } else { 0x24292f };
+                canvas.text(12, top + 12, "Source preview  |  Preparing full view", 1, ink);
+                let cols = ((self.width - 24) / 8).clamp(1, 240) as usize;
+                let rows = ((height - 40) / 16).clamp(0, 100) as usize;
+                let mut chars = self.raw.chars();
+                for row in 0..rows {
+                    let mut text = String::new();
+                    for _ in 0..cols {
+                        match chars.next() {
+                            None | Some('\n') => break,
+                            Some(c) => text.push(if c.is_control() { ' ' } else { c }),
+                        }
+                    }
+                    canvas.text(12, top + 36 + row as i32 * 16, &text, 1, ink);
+                    if chars.as_str().is_empty() { break; }
+                }
+                canvas.set_clip(None);
+            }
             return DocumentPaint {
                 canvas,
                 refused: false,
@@ -676,6 +742,27 @@ impl App {
 }
 
 impl ViewportRequest {
+    pub(super) fn update_pending_scroll(&mut self, app: &App, revision: u64) -> bool {
+        if self.epoch != app.script_epoch || self.raster.view != app.view
+            || self.raster.width != app.width || self.raster.height != app.height
+            || self.raster.top != app.content_top() || self.raster.bottom != app.content_bottom()
+            || self.zoom != app.zoom || self.password_verification
+            || self.revision.checked_add(1) != Some(revision)
+        {
+            return false;
+        }
+        self.revision = revision;
+        self.raster.scroll = app.scroll;
+        self.raster.popup = app.select_popup;
+        self.raster.selection = app.selection;
+        self.raster.focus = app.focus;
+        self.document_scroll.set(app.page_scroll);
+        self.resolved_scroll.set(None);
+        self.scroll_fragment = app.native_scroll_fragment().map(|(name, part)| (name.to_owned(), part));
+        self.find = find::FindRequest::from_app(app);
+        true
+    }
+
     pub(in crate::app) fn verify_password_paint(&mut self, doc: &mut PageDocument,
         signal: &ExecutionInterrupt) -> Result<NativePageFrame,String> {
         self.password_verification = true;

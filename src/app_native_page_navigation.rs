@@ -26,6 +26,21 @@ pub(super) struct Replacement {
 impl App {
     pub(crate) fn native_navigation_pending(&self) -> bool { self.native_page.navigation.is_some() }
 
+    pub(in crate::app) fn prepare_navigation_for_close(&mut self) -> Option<Ticket> {
+        // Once admitted the worker may already have committed a new entry.
+        // Never apply the old document's close decision to that entry.
+        let next = self.native_page.navigation.as_ref()?;
+        if let Stage::Admitting(ticket) = next.stage { return Some(ticket); }
+        let provisional = self.pending.as_ref().is_some_and(|p| !p.committed);
+        self.cancel_provisional_navigation();
+        if provisional {
+            self.address.set(&self.location.display());
+            self.status.clear();
+            self.failed = false;
+        }
+        None
+    }
+
     pub(super) fn abandon_native_navigation(&mut self) -> Option<String> {
         let staged = self.native_page.navigation.take();
         let request = staged.as_ref().and_then(|next| next.network_request);
@@ -170,9 +185,15 @@ impl App {
 
     pub(super) fn refuse_native_navigation(&mut self, error: String) {
         if let Some(mut next) = self.native_page.navigation.take() {
+            let close = match next.stage {
+                Stage::Admitting(ticket) if next.successor.is_none() =>
+                    self.take_close_after_rejected_admission(ticket),
+                _ => None,
+            };
             if next.network_request.is_some_and(|id| self.pending.as_ref().is_some_and(|p| p.id == id)) {
                 self.cancel_pending();
             }
+            if let Some(check) = close { self.beforeunload = Some(check); }
             if next.successor.is_none(){self.native_page.loader_tail = None;}
             if matches!(next.stage,Stage::Admitting(_)) {
                 // Admission replaces/cancels the former turn. Its rejection
@@ -288,6 +309,152 @@ mod tests {
     }
 
     #[test]
+    fn native_stop_discards_unsent_fragment_in_a_saturated_queue() {
+        let mut session = Session::adopt(Box::new(App::new()), Limits::default())
+            .map_err(|(_, error)| error).unwrap();
+        let window = session.window_ids().next().unwrap();
+        session.with_active(window, |app| {
+            assert!(app.finish_navigation(NavigationKind::New, loaded("original"), false));
+            app.test_wait_for_native_page();
+            let owner = app.native_page_origin().unwrap();
+            // Even completed operations occupy a slot until the UI polls.
+            loop {
+                match app.try_native_page_command(Command::ObserveDocument(owner, Box::new(|_| {}))) {
+                    Ok(_) => continue,
+                    Err((Refusal::Busy, _)) => break,
+                    Err((reason, _)) => panic!("unexpected queue refusal: {reason:?}"),
+                }
+            }
+            let mut fragment = app.location.clone();
+            fragment.fragment = Some("abandoned".into());
+            assert!(app.route_native_fragment(&fragment, false));
+            app.stop_loading();
+            drive(app, |a| !a.native_page_busy());
+            assert_eq!(app.native_page_origin(), Some(owner));
+            assert!(app.native_page_stopped());
+            assert_eq!(app.location.display(), "https://example.test/original");
+        }).unwrap();
+    }
+
+    #[test]
+    fn native_wheel_burst_reuses_pending_paint_while_owner_is_busy() {
+        let mut session = Session::adopt(Box::new(App::new()), Limits::default())
+            .map_err(|(_, error)| error).unwrap();
+        let window = session.window_ids().next().unwrap();
+        session.with_active(window, |app| {
+            app.resize(620, 540);
+            let mut page = loaded("scroll");
+            page.raw = "<!doctype html><style>html,body{margin:0}#band{display:block;height:48px;background:#45ac32}#gap{height:160px}#tail{height:2400px}</style><body><div id=gap></div><a id=band href=#tail>Go</a><div id=tail></div>".into();
+            page.document = crate::html::parse_loaded_document_with_scripting(
+                &page.raw, true, &|| Ok(()),
+            ).unwrap();
+            assert!(app.finish_navigation(NavigationKind::New, page, false));
+            app.test_wait_for_native_page();
+            let origin = app.native_page_origin().unwrap();
+            let top = app.content_top() as usize;
+            let pixel = |app: &App, y: usize| {
+                let paint = app.raster_current_document();
+                paint.canvas.pixels[(top + y) * paint.canvas.width + 180] & 0xffffff
+            };
+            assert_eq!(pixel(app, 184), 0x45ac32);
+            let page_menu = |app: &App, y| app.page_context_from_origin(
+                app.anchor_context_origin(), 180, y, false,
+            ).is_some();
+            let old = app.content_top() + 184;
+            assert_eq!(app.content_hover_link(180, old), Some("#tail"));
+            assert!(app.point_at(5, old - 15).is_some());
+            let (entered, running) = std::sync::mpsc::channel();
+            let (release, wait) = std::sync::mpsc::channel();
+            app.try_native_page_command(Command::ObserveDocument(origin, Box::new(move |_| {
+                entered.send(()).unwrap();
+                let _ = wait.recv_timeout(Duration::from_secs(10));
+            }))).map_err(|(reason, _)| reason).unwrap();
+            running.recv_timeout(Duration::from_secs(10)).unwrap();
+            app.wheel(-120, false);
+            app.poll_native_page();
+            let first = app.native_page.paint_in_flight.unwrap();
+            assert_eq!(app.scroll, 72);
+            assert_eq!(pixel(app, 112), 0x45ac32);
+            assert_eq!(app.native_page_frame().unwrap().scroll, 0);
+            assert!(app.native_input_frame().is_none());
+            let preview = old - 72;
+            assert_eq!(app.content_hover_link(180, old), None);
+            assert_eq!(app.content_hover_link(180, preview), Some("#tail"));
+            assert!(app.anchor_context(180, preview).is_none());
+            assert!(app.point_at(5, preview - 15).is_none());
+            assert!(!page_menu(app, old) && !page_menu(app, preview));
+            assert!(page_menu(app, app.content_top() + 23));
+            assert!(!page_menu(app, app.content_bottom() - 1));
+            for _ in 0..24 {
+                app.scroll_by(1);
+                app.poll_native_page();
+                assert_eq!(app.native_page.paint_in_flight, Some(first));
+                assert!(!app.native_page.present, "a queued paint already covers this scroll");
+            }
+            assert_eq!(pixel(app, 88), 0x45ac32);
+            release.send(()).unwrap();
+            app.test_wait_for_native_page();
+            assert_eq!(app.native_input_frame().unwrap().scroll, 96);
+            assert_eq!(pixel(app, 88), 0x45ac32);
+            let current = old - 96;
+            assert!(app.anchor_context(180, current).is_some());
+            assert!(app.point_at(5, current - 15).is_some());
+            assert!(app.native_page.paint_in_flight.is_none());
+            app.scroll_by(-72);
+            assert_eq!(app.content_hover_link(180, current + 72), Some("#tail"));
+            assert!(!page_menu(app, app.content_top() + 1));
+            app.test_wait_for_native_page();
+            assert_eq!(app.native_input_frame().unwrap().scroll, 24);
+        }).unwrap();
+    }
+
+    #[test]
+    fn native_stopped_scroll_and_view_source_do_not_resume_script_or_network() {
+        let mut session = Session::adopt(Box::new(App::new()), Limits::default())
+            .map_err(|(_, error)| error).unwrap();
+        let window = session.window_ids().next().unwrap();
+        session.with_active(window, |app| {
+            app.resize(620, 540);
+            app.scripts_enabled = true;
+            let mut page = loaded("halt");
+            page.raw = "<!doctype html><title>Retained</title><body><div style='height:2400px'>source marker</div>".into();
+            page.document = crate::html::parse_loaded_document_with_scripting(
+                &page.raw, true, &|| Ok(()),
+            ).unwrap();
+            page.scripts.push(crate::loader::Script {
+                node: 0, label: "pending timer".into(),
+                source: "setTimeout(function(){document.title='unexpected';},0);".into(),
+            });
+            assert!(app.finish_navigation(NavigationKind::New, page, false));
+            drive(app, |a| !a.native_page_busy() && a.native_timer_deadline().is_some()
+                && a.native_page_frame().is_some_and(|f| f.title == "Retained"));
+            app.stop_loading();
+            let owner = app.native_page_origin().unwrap();
+            let network = app.network.revision();
+            app.wheel(-120, false);
+            drive(app, |a| !a.native_page_busy() && a.native_page_frame().is_some_and(|f| f.scroll == 72));
+            assert_eq!(app.scroll, 72);
+            app.show_source();
+            // The original text is available before another worker poll.
+            assert!(app.native_page_frame().is_none());
+            let preview = app.raster_current_document().canvas;
+            let first = (app.content_top() + 36) as usize * preview.width;
+            assert!(preview.pixels[first..first + 16 * preview.width].windows(2).any(|p| p[0] != p[1]));
+            drive(app, |a| !a.native_page_busy() && a.native_page_frame().is_some());
+            app.search("source marker");
+            drive(app, |a| !a.native_page_busy() && a.matches.len() == 1);
+            app.show_source();
+            drive(app, |a| !a.native_page_busy() && a.native_page_frame().is_some_and(|f| f.scroll == 72));
+            assert_eq!(app.native_page_origin(), Some(owner));
+            assert!(app.native_page_stopped() && !app.dispatch_native_timer());
+            assert_eq!(app.document.title, "Retained");
+            assert_eq!(app.status, "Loading stopped.");
+            assert_eq!(app.network.revision(), network);
+            assert!(app.try_native_page_command(Command::Timer(owner)).is_err());
+        }).unwrap();
+    }
+
+    #[test]
     fn native_address_preempts_running_turn_before_beforeunload_and_honors_refusal() {
         fn prompt(app: &mut App) -> u64 {
             let deadline = Instant::now() + Duration::from_secs(10);
@@ -345,6 +512,190 @@ mod tests {
             app.test_wait_for_native_page();
             assert_eq!(app.location, Location::home());
             assert_ne!(app.native_page_origin(), Some(origin));
+        }).unwrap();
+    }
+
+    #[test]
+    fn native_window_close_preempts_busy_turn_and_honors_beforeunload() {
+        use crate::app::session::CloseProgress;
+        let mut session = Session::adopt(Box::new(App::new()), Limits::default())
+            .map_err(|(_, error)| error).unwrap();
+        let window = session.window_ids().next().unwrap();
+        let (entered, running) = std::sync::mpsc::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let origin = session.with_active(window, |app| {
+            app.scripts_enabled = true;
+            let mut source = loaded("busy-close");
+            source.scripts.push(crate::loader::Script {
+                node: 0,
+                label: "Close preflight".into(),
+                source: "var calls=0;window.onbeforeunload=function(){document.title='check '+(++calls);return 'confirm';};".into(),
+            });
+            assert!(app.finish_navigation(NavigationKind::New, source, false));
+            app.test_wait_for_native_page();
+            app.key(0x41, false, false, false);
+            app.test_wait_for_native_page();
+            let origin = app.native_page_origin().unwrap();
+            app.try_native_page_command(Command::ObserveDocument(origin, Box::new(move |_| {
+                entered.send(()).unwrap();
+                wait.recv_timeout(Duration::from_secs(10)).unwrap();
+            }))).map_err(|(reason, _)| reason).unwrap();
+            origin
+        }).unwrap();
+        running.recv_timeout(Duration::from_secs(10)).unwrap();
+        session.request_close(window, None).unwrap();
+        let second_interrupt = session.observe_active(window, |app|
+            app.native_page.worker.as_ref().unwrap().interrupt_turn()).unwrap();
+        release.send(()).unwrap();
+        assert!(!second_interrupt, "Close left the running turn uninterrupted");
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let question = loop {
+            session.poll(4).unwrap();
+            match session.poll_requested_close(window, true).unwrap() {
+                CloseProgress::Prompt(question) => break question,
+                CloseProgress::Pending => assert!(Instant::now() < deadline, "Missing close prompt"),
+                _ => panic!("Window close lost its beforeunload check"),
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        session.answer_close(window, question, false).unwrap();
+        assert!(matches!(session.poll_requested_close(window, true).unwrap(), CloseProgress::Idle));
+        session.with_active(window, |app| {
+            app.test_wait_for_native_page();
+            assert_eq!(app.native_page_origin(), Some(origin));
+            assert_eq!(app.test_page_read(|doc, _, _| doc.title.clone()), "check 1");
+        }).unwrap();
+    }
+
+    #[test]
+    fn native_window_close_cancels_selected_load_before_beforeunload() {
+        let mut session = Session::adopt(Box::new(App::new()), Limits::default())
+            .map_err(|(_, error)| error).unwrap();
+        let window = session.window_ids().next().unwrap();
+        session.with_active(window, |app| {
+            app.scripts_enabled = true;
+            assert!(app.finish_navigation(NavigationKind::New, loaded("original"), false));
+            app.test_wait_for_native_page();
+            let origin = app.native_page_origin().unwrap();
+            let original = app.location.clone();
+            app.home();
+            drive(app, |a| a.pending.is_some());
+            let request = app.pending.as_ref().unwrap().id;
+            assert!(app.apply_loader_poll(Poll {
+                download: None, progress: None, images: None, completed: None,
+                document: Some((request, loaded("replacement"))),
+            }));
+            assert!(app.advance_native_navigation());
+            app.try_native_page_command(Command::Present(origin))
+                .map_err(|(reason, _)| reason).unwrap();
+            drive(app, |a| a.native_page.navigation.as_ref()
+                .is_some_and(|n| matches!(n.stage, Stage::Selected(_))));
+            let check = app.start_close_preflight().unwrap();
+            assert!(!app.native_navigation_pending() && app.pending.is_none());
+            assert_eq!(app.address.text(), original.display());
+            drive(app, |a| matches!(a.close_preflight_state(check),
+                crate::app::beforeunload::CloseCheck::Allowed));
+            // Another tab may veto the window close.
+            app.release_close_preflight(check);
+            app.test_wait_for_native_page();
+            assert_eq!(app.native_page_origin(), Some(origin));
+            assert_eq!(app.location, original);
+        }).unwrap();
+    }
+
+    #[test]
+    fn native_window_close_during_admission_checks_the_new_document() {
+        use crate::app::beforeunload::CloseCheck;
+        for scripts in [false, true] {
+            let mut session = Session::adopt(Box::new(App::new()), Limits::default())
+                .map_err(|(_, error)| error).unwrap();
+            let window = session.window_ids().next().unwrap();
+            session.with_active(window, |app| {
+                app.scripts_enabled = scripts;
+                assert!(app.finish_navigation(NavigationKind::New, loaded("original"), false));
+                app.test_wait_for_native_page();
+                let mut incoming = loaded("incoming");
+                incoming.scripts.push(crate::loader::Script {
+                    node: 0,
+                    label: "Incoming close check".into(),
+                    source: "window.onbeforeunload=function(){document.title='checked';};".into(),
+                });
+                assert!(app.finish_navigation(NavigationKind::New, incoming, false));
+                drive(app, |a| a.native_page.navigation.as_ref()
+                    .is_some_and(|n| matches!(n.stage, Stage::Admitting(_))));
+                let incoming = app.native_page_origin().unwrap();
+                let check = app.start_close_preflight().unwrap();
+                assert!(app.close_preflight_state(check) == CloseCheck::Pending);
+                drive(app, |a| a.close_preflight_state(check) != CloseCheck::Pending);
+                assert!(app.close_preflight_state(check) == CloseCheck::Allowed);
+                assert_eq!(app.native_page_origin(), Some(incoming));
+                assert_eq!(app.script_epoch, incoming.document);
+                app.release_close_preflight(check);
+                app.test_wait_for_native_page();
+                assert_eq!(app.test_page_read(|doc, _, _| doc.title.clone()),
+                    if scripts { "checked" } else { "incoming" });
+            }).unwrap();
+        }
+    }
+
+    #[test]
+    fn native_window_close_during_rejected_admission_rechecks_the_restored_document() {
+        use crate::app::beforeunload::CloseCheck;
+        let mut session = Session::adopt(Box::new(App::new()), Limits::default())
+            .map_err(|(_, error)| error).unwrap();
+        let window = session.window_ids().next().unwrap();
+        session.with_active(window, |app| {
+            app.scripts_enabled = true;
+            let mut initial = loaded("original");
+            initial.location = Location::home();
+            initial.base = initial.location.clone();
+            initial.scripts.push(crate::loader::Script {
+                node: 0, label: "Original close check".into(),
+                source: "var calls=0;window.onbeforeunload=function(){document.title='check '+(++calls);return 'confirm';};".into(),
+            });
+            assert!(app.finish_navigation(NavigationKind::New, initial, false));
+            app.test_wait_for_native_page();
+            app.key(0x41, false, false, false);
+            app.test_wait_for_native_page();
+            let source = app.native_page_origin().unwrap();
+            app.reload();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let reload = loop {
+                app.poll_native_page();
+                if let Some(id) = app.take_beforeunload_prompt() { break id; }
+                assert!(Instant::now() < deadline, "Missing reload prompt");
+                std::thread::sleep(Duration::from_millis(1));
+            };
+            app.confirm_beforeunload(reload, true);
+            let request = app.pending.as_ref().unwrap().id;
+            let wrong = loaded("wrong-reload-destination");
+            assert!(!wrong.document_redirected);
+            assert!(app.apply_loader_poll(Poll {
+                download: None, progress: None, images: None, completed: None,
+                document: Some((request, wrong)),
+            }));
+            drive(app, |a| a.native_page.navigation.as_ref()
+                .is_some_and(|n| matches!(n.stage, Stage::Admitting(_))));
+            let close = app.start_close_preflight().unwrap();
+            assert!(app.close_preflight_state(close) == CloseCheck::Pending);
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !app.take_close_preflight_prompt(close) {
+                assert!(app.close_preflight_state(close) == CloseCheck::Pending);
+                assert!(Instant::now() < deadline, "No fresh close prompt after rejection");
+                app.poll_native_page();
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert!(app.pending.is_none());
+            let restored = app.native_page_origin().unwrap();
+            assert_eq!((restored.tab, restored.document), (source.tab, source.document));
+            assert_ne!(restored.generation, source.generation);
+            app.confirm_beforeunload(reload, true);
+            assert!(app.close_preflight_prompt_current(close));
+            app.confirm_beforeunload(close, false);
+            app.test_wait_for_native_page();
+            assert_eq!(app.test_page_read(|doc, _, _| doc.title.clone()), "check 2");
+            assert_eq!(app.location, Location::home());
         }).unwrap();
     }
 

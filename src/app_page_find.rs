@@ -104,7 +104,7 @@ impl App {
             self.match_index = 0;
         }
         self.native_page.find_reveal = reveal;
-        self.request_native_presentation();
+        self.request_visual_update();
     }
 
     pub(in crate::app) fn adopt_native_find(&mut self) {

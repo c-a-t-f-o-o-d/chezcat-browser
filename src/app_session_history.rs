@@ -201,6 +201,16 @@ impl App {
         true
     }
 
+    pub(super) fn retire_queued_fragment(&mut self) {
+        // A full page queue can leave an unsent fragment in the UI. Retrying
+        // that old input after Stop would resume the cancelled document.
+        if let HistorySlot::Worker(remote) = &mut self.history {
+            if matches!(remote.action, Some(HistoryAction::Fragment(..))) {
+                remote.action = None;
+            }
+        }
+    }
+
     pub(super) fn retire_history_selection(&mut self) {
         if let HistorySlot::Worker(remote) = &mut self.history {
             remote.selection = None;

@@ -804,6 +804,7 @@ impl App {
     }
     pub fn stop_loading(&mut self) {
         let was_loading=self.is_loading();
+        self.retire_queued_fragment();
         let interrupted=self.stop_native_page();
         self.stop_media();
         if !was_loading && !interrupted {
@@ -2033,7 +2034,7 @@ impl App {
     }
     fn reflow_with_initial(&mut self, initial: Option<loader::PreparedViewport>) {
         if self.native_page_active() {
-            self.request_native_presentation();
+            self.request_visual_update();
             return;
         }
         self.viewport_reflow.retire();
@@ -2136,7 +2137,7 @@ impl App {
                 self.focus_chrome(chrome::ChromeAction::Menu);
             }
             if self.native_page_active() && self.view == View::Page {
-                self.request_native_presentation();
+                self.request_visual_update();
                 deferred = true;
             } else {
                 deferred = self.schedule_viewport_reflow();
@@ -2146,7 +2147,6 @@ impl App {
         }
         if !deferred { self.set_scroll(self.scroll.clamp(0, self.max_scroll())); }
         self.sync_editors();
-        self.inspector_sync_editor();
     }
     pub fn set_zoom(&mut self, zoom: f32) {
         if !zoom.is_finite() {
@@ -2197,6 +2197,7 @@ impl App {
         if moved {
             self.anchor_geometry_scope = std::rc::Rc::new(());
             self.select_popup = None;
+            self.hover = None;
         }
         self.scroll = scroll;
         self.page.set_scroll(self.scroll);
@@ -2204,7 +2205,7 @@ impl App {
             page.set_geometry_scroll(if self.view == View::Page { self.scroll } else { self.page_scroll });
         }
         if moved{self.refresh_native_hover();}
-        if moved && self.native_page_active() { self.request_native_presentation(); }
+        if moved && self.native_page_active() { self.request_native_scroll(); }
     }
     fn scroll_for_user(&mut self, position: i32) {
         self.user_changed_loading_position();
@@ -2336,7 +2337,7 @@ impl App {
         if self.native_page_active() {
             self.alternate = None;
             self.scroll = if view == View::Page { self.page_scroll } else { 0 };
-            self.request_native_presentation();
+            self.request_visual_update();
             return;
         }
         self.alternate = self.alternate_input(view).map(|input| {
@@ -3425,8 +3426,9 @@ impl App {
         out
     }
     fn point_at(&self, x: i32, y: i32) -> Option<TextPoint> {
-        let page = self.input_viewport()?;
-        let scroll = self.native_page_frame().map_or(self.scroll, |frame| frame.scroll);
+        let (page, scroll) = self.displayed_pointer_layout(y)?;
+        // A shifted paint preview cannot authorize a selection in the old layout.
+        if self.native_page_frame().is_some_and(|frame| frame.scroll != scroll) { return None; }
         let y = y - self.content_top() + scroll;
         // Runs remain in source order for copy/find. Pick overlapping text in
         // paint order, so an overlay cannot select the hidden text below it.

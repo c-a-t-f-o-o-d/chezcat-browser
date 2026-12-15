@@ -51,6 +51,9 @@ pub(crate) enum Command<C> {
     BeforeUnload(Origin, ExecutionInterrupt),
     ValidateBeforeUnloadHistory(Origin, Traversal),
     Present(Origin),
+    // Explicit visual input on a stopped page. This has its own paint
+    // cancellation token and never changes the document's stopped token.
+    PaintStopped(Origin),
     SelectHistory(Origin, Traversal),
     ScriptHistory(Origin, i32, i32),
     TraverseSameDocument(Origin, Traversal, i32),
@@ -92,6 +95,9 @@ pub(crate) enum Command<C> {
     NativeInput(Origin, InputRequest),
     PasswordFill(Origin, Box<super::browser_ui::password_ui::native_fill::AuthorizedFill>, Box<super::page_presentation::ViewportRequest>),
     Resume(Origin),
+    // A stopped document must be able to run its leave check without first
+    // painting a viewport the user may never see.
+    ResumeForNavigation(Origin),
     ResumeCommitted(Origin),
     #[cfg(test)]
     ObserveDocument(Origin, Box<dyn FnOnce(&PageDocument) + Send>),
@@ -116,6 +122,7 @@ impl<C> Command<C> {
         match self {
             Install { .. } => "send Install", FinishLoading(_) => "send FinishLoading",
             Timer(_) => "send Timer", Startup(_) => "send Startup", Visibility(..) => "send Visibility", Present(_) => "send Present",
+            PaintStopped(_) => "send PaintStopped",
             BeforeUnload(..) => "send BeforeUnload",
             ValidateBeforeUnloadHistory(..) => "send ValidateBeforeUnloadHistory",
             ScriptHistory(..) => "send ScriptHistory", SelectHistory(..) => "send SelectHistory", TraverseSameDocument(..) => "send Traverse",
@@ -129,6 +136,7 @@ impl<C> Command<C> {
             FetchBodyReadResult(..) => "send FetchBodyReadResult",
             DynamicScript { .. } => "send DynamicScript", Keyboard(..) => "send Keyboard",
             Inspector(..) => "send Inspector", NativeInput(..) => "send NativeInput", PasswordFill(..) => "send PasswordFill", Resume(_) => "send Resume",
+            ResumeForNavigation(_) => "send ResumeForNavigation",
             ResumeCommitted(_) => "send ResumeCommitted", ObserveDocument(..) => "send ObserveDocument",
         }
     }
@@ -141,7 +149,7 @@ impl Completion {
         match self {
             Installed(_) => "recv Installed", Finished(_) => "recv Finished", Timer(_) => "recv Timer",
             Visibility => "recv Visibility",
-            BeforeUnload(_) => "recv BeforeUnload",
+            BeforeUnload(..) => "recv BeforeUnload",
             BeforeUnloadHistory(_) => "recv BeforeUnloadHistory",
             ScriptHistory(_) => "recv ScriptHistory", Presented { .. } => "recv Presented", HistorySelection(_) => "recv Selection",
             HistoryTraversed(_) => "recv Traverse", HistoryFragment(_) => "recv Fragment",
@@ -222,7 +230,7 @@ pub(crate) enum Completion {
     Finished(Option<Outcome>),
     Timer(Option<Outcome>),
     Visibility,
-    BeforeUnload(Result<bool, String>),
+    BeforeUnload(Result<bool, String>, Option<HistoryPresentation>),
     BeforeUnloadHistory(Option<TraversalTarget>),
     Presented { projected: bool },
     HistorySelection(Option<TraversalTarget>),
@@ -476,8 +484,10 @@ impl PageWorkers {
         let outgoing = published.clone();
         let executing = Arc::new(AtomicU64::new(0));
         let interrupted = Arc::new(AtomicU64::new(0));
+        let obsolete_paints = Arc::new(AtomicU64::new(0));
         let active_turn = executing.clone();
         let interrupted_turn = interrupted.clone();
+        let skip_paints_through = obsolete_paints.clone();
         thread::Builder::new().name("chezcat-page".into()).spawn(move || {
             let _permit = permit;
             let Some((mut configure, mut present, history)) = initialize() else { return };
@@ -504,7 +514,8 @@ impl PageWorkers {
                 } else {
                     turn
                 };
-                if let Some(page) = live.as_mut().filter(|(epoch, _)| *epoch == ticket.origin.document)
+                let stopped_paint = matches!(command, Command::PaintStopped(_));
+                if let Some(page) = live.as_mut().filter(|(epoch, _)| !stopped_paint && *epoch == ticket.origin.document)
                     .and_then(|(_, doc)| doc.scripting.as_mut()) {
                     // A committed event still observes generation Stop.
                     page.set_execution_interrupt(if committed_event { signal.clone() } else { turn.clone() });
@@ -519,7 +530,8 @@ impl PageWorkers {
                 let observation = matches!(&command, Command::ObserveDocument(..));
                 #[cfg(not(test))]
                 let observation = false;
-                let needs_presentation = !observation && valid_basis && !matches!(&command,
+                let preflight = matches!(&command, Command::BeforeUnload(..) | Command::ResumeForNavigation(_));
+                let needs_presentation = !observation && valid_basis && !preflight && !matches!(&command,
                     Command::Resource(..) | Command::CollectRequests(_) | Command::SelectHistory(..)
                     | Command::ValidateBeforeUnloadHistory(..) | Command::BeginNavigation(..) | Command::CancelNavigation(_));
                 let result = if matches!(&command, Command::PasswordFill(_, fill, _) if Some(fill.basis()) != last_frame) {
@@ -541,7 +553,12 @@ impl PageWorkers {
                 }
                 let mut presentation_error = None;
                 let mut timer_update = None;
-                if needs_presentation && !turn.is_cancelled() {
+                // A navigation may arrive while several viewport requests
+                // wait behind a busy callback. Retire only explicit repaints,
+                // never a command's input, history, script or resource effect.
+                let skipped_paint = matches!(completion, Completion::Presented { .. })
+                    && ticket.sequence <= skip_paints_through.load(Ordering::Acquire);
+                if needs_presentation && !skipped_paint && !turn.is_cancelled() {
                     if let Some((_, doc)) = live.as_mut().filter(|(epoch, _)| *epoch == ticket.origin.document) {
                         match present(doc, &turn, ticket.origin) {
                             Ok(value) if !turn.is_cancelled() => {
@@ -560,11 +577,11 @@ impl PageWorkers {
                             Ok(_) => {}
                         }
                     }
-                } else if matches!(&completion, Completion::Resource(
+                } else if preflight || skipped_paint || matches!(&completion, Completion::Resource(
                     ResourceResult::Stylesheet { .. } | ResourceResult::Images { .. }
                 )) {
-                    // Resource handlers and their microtasks may schedule or
-                    // cancel callbacks. The App projects their assets separately.
+                    // Handlers may schedule or cancel callbacks. A deferred
+                    // projection must not lose a timer on the retained page.
                     if let Some((_, doc)) = live.as_ref().filter(|(epoch, _)| *epoch == ticket.origin.document) {
                         timer_update = Some(doc.scripting.as_ref().and_then(Page::next_queued_timer_deadline));
                     }
@@ -617,7 +634,7 @@ impl PageWorkers {
         Ok(PageWorker {
             #[cfg(test)]
             recent: [(0, ""); 12],
-            executing, interrupted,
+            executing, interrupted, obsolete_paints, stopped_paint: None,
             tab, pool: self.0.clone(), commands, events, close, published, capacity: queue_capacity,
             outstanding: 0, deferred_resume: None, pending_install: None, prior_document: None, starting_admitted: None, sequence: 0, active: None,
             initial_generation: None,
@@ -642,6 +659,8 @@ pub(crate) struct PageWorker<C, P> {
     recent: [(u64, &'static str); 12],
     executing: Arc<AtomicU64>,
     interrupted: Arc<AtomicU64>,
+    obsolete_paints: Arc<AtomicU64>,
+    stopped_paint: Option<(Ticket, ExecutionInterrupt)>,
     tab: TabId,
     pool: Arc<Pool>,
     commands: SyncSender<Envelope<C>>,
@@ -704,6 +723,13 @@ impl<C, P> PageWorker<C, P> {
         let sequence = self.executing.load(Ordering::Acquire);
         sequence != 0 && self.interrupted.fetch_max(sequence, Ordering::AcqRel) < sequence
     }
+    /// Queue order and credits are unchanged. The caller schedules a fresh
+    /// presentation if the requested replacement does not commit.
+    pub(super) fn interrupt_for_navigation(&self) -> bool {
+        let through = self.sequence;
+        let previous = self.obsolete_paints.fetch_max(through, Ordering::AcqRel);
+        self.interrupt_turn() || (self.busy() && previous < through)
+    }
     pub(crate) fn busy(&self) -> bool { self.outstanding != 0 || self.deferred_resume.is_some() }
     pub(crate) fn active_origin(&self) -> Option<Origin> {
         self.active.as_ref().map(|(origin, _)| *origin)
@@ -712,12 +738,14 @@ impl<C, P> PageWorker<C, P> {
     pub(crate) fn stop(&self, origin: Origin) -> bool {
         if let Some((_, signal)) = self.active.as_ref().filter(|(current, _)| *current == origin) {
             signal.cancel();
+            if let Some((_, paint)) = &self.stopped_paint { paint.cancel(); }
             return true;
         }
         false
     }
 
     pub(crate) fn try_submit(&mut self, command: Command<C>) -> Result<Ticket, (Refusal, Command<C>)> {
+        let stopped_paint = matches!(command, Command::PaintStopped(_));
         let admitting = matches!(&command, Command::AdmitNavigation { .. });
         let starting = matches!(&command, Command::StartAdmitted { .. });
         // The install receipt tells the App whether parser readiness work
@@ -732,7 +760,7 @@ impl<C, P> PageWorker<C, P> {
         } else if starting { return Err((Refusal::Stale, command)); }
         let navigation = admitting || matches!(&command, Command::InstallNavigation(_));
         let installed = navigation || matches!(&command, Command::Install { .. });
-        let resume = matches!(&command, Command::Resume(_) | Command::ResumeCommitted(_));
+        let resume = matches!(&command, Command::Resume(_) | Command::ResumeForNavigation(_) | Command::ResumeCommitted(_));
         let replacing = installed || resume;
         let document = match &command {
             Command::AdmitNavigation { pending, document_epoch, .. } => {
@@ -765,7 +793,7 @@ impl<C, P> PageWorker<C, P> {
             }
             Command::FinishLoading(origin) | Command::Timer(origin) | Command::Startup(origin)
             | Command::Visibility(origin, _) | Command::CollectRequests(origin)
-            | Command::Present(origin) | Command::BeforeUnload(origin, _)
+            | Command::Present(origin) | Command::PaintStopped(origin) | Command::BeforeUnload(origin, _)
             | Command::ValidateBeforeUnloadHistory(origin, _)
             | Command::NetworkResult(origin, _) | Command::FetchBodyReadResult(origin, _)
             | Command::DynamicScript { origin, .. } | Command::SelectHistory(origin, _)
@@ -774,15 +802,15 @@ impl<C, P> PageWorker<C, P> {
             | Command::Fragment(origin, ..) | Command::InitialFragment(origin, ..) | Command::FocusFragment(origin, ..)
             | Command::BeginNavigation(origin, _, _) | Command::CancelNavigation(PendingNavigation { origin, .. })
             | Command::Keyboard(origin, _) | Command::Inspector(origin, _) | Command::NativeInput(origin, _) | Command::PasswordFill(origin, _, _)
-            | Command::Resume(origin) | Command::ResumeCommitted(origin) => {
+            | Command::Resume(origin) | Command::ResumeForNavigation(origin) | Command::ResumeCommitted(origin) => {
                 if replacing && self.prior_document.is_some() {
                     return Err((Refusal::Busy, command));
                 }
                 let Some((_, signal)) = self.active.as_ref().filter(|(active, _)| active == origin) else {
                     return Err((Refusal::Stale, command));
                 };
-                if replacing && !signal.is_cancelled() { return Err((Refusal::AlreadyRunning, command)) }
-                if !replacing && signal.is_cancelled() { return Err((Refusal::Stopped, command)) }
+                if (replacing || stopped_paint) && !signal.is_cancelled() { return Err((Refusal::AlreadyRunning, command)) }
+                if !replacing && !stopped_paint && signal.is_cancelled() { return Err((Refusal::Stopped, command)) }
                 origin.document
             }
         };
@@ -799,6 +827,8 @@ impl<C, P> PageWorker<C, P> {
                 Ok(id) => id, Err(reason) => return Err((reason, command)),
             };
             (Origin { tab: self.tab, document, generation }, ExecutionInterrupt::new())
+        } else if stopped_paint {
+            (self.active_origin().expect("Checked stopped owner"), ExecutionInterrupt::new())
         } else {
             self.active.as_ref().expect("Checked active page").clone()
         };
@@ -809,6 +839,7 @@ impl<C, P> PageWorker<C, P> {
             #[cfg(test)]
             self.trace_operation(ticket, label);
             self.deferred_resume = Some(Envelope { ticket, signal: signal.clone(), command });
+            if let Some((_, paint)) = self.stopped_paint.take() { paint.cancel(); }
             // Resume's source signal was already cancelled and its generation
             // validated. Subsequent fresh input can now use its real successor.
             self.active = Some((origin, signal));
@@ -819,6 +850,12 @@ impl<C, P> PageWorker<C, P> {
             Ok(()) => {
                 #[cfg(test)]
                 self.trace_operation(ticket, label);
+                if replacing || stopped_paint {
+                    if let Some((_, paint)) = self.stopped_paint.take() { paint.cancel(); }
+                }
+                if stopped_paint {
+                    self.stopped_paint = Some((ticket, signal.clone()));
+                }
                 if replacing {
                     if let Some(previous) = self.active.replace((origin, signal)) {
                         previous.1.cancel();
@@ -868,8 +905,14 @@ impl<C, P> PageWorker<C, P> {
             }
             if let Some((_, signal)) = self.active.as_ref().filter(|(origin, _)| *origin == event.ticket.origin) {
                 if signal.is_cancelled() && !matches!(&event.completion, Completion::NavigationAdmitted(_)) {
-                    event.completion = Completion::Retired;
-                    event.presentation_error = None;
+                    // An explicit redraw has its own cancellation token. Keep
+                    // its result (including rendering errors), never its jobs.
+                    if !self.stopped_paint.as_ref().is_some_and(|(ticket, paint)|
+                        *ticket == event.ticket && !paint.is_cancelled())
+                    {
+                        event.completion = Completion::Retired;
+                        event.presentation_error = None;
+                    }
                     event.timer_update = None;
                     event.startup_task_pending = false;
                 }
@@ -881,12 +924,15 @@ impl<C, P> PageWorker<C, P> {
     pub(crate) fn take_presentation(&self) -> Option<Presentation<P>> {
         let (origin, signal) = self.active.as_ref()?;
         self.published.try_lock().ok()?.take()
-            .filter(|view| view.ticket.origin == *origin && !signal.is_cancelled())
+            .filter(|view| view.ticket.origin == *origin && (!signal.is_cancelled()
+                || self.stopped_paint.as_ref().is_some_and(|(ticket, paint)|
+                    *ticket == view.ticket && !paint.is_cancelled())))
     }
 }
 
 impl<C, P> Drop for PageWorker<C, P> {
     fn drop(&mut self) {
+        if let Some((_, paint)) = &self.stopped_paint { paint.cancel(); }
         if let Some((_, signal)) = &self.active { signal.cancel() }
     }
 }
@@ -1019,9 +1065,9 @@ fn run<C>(
     let (_, doc) = live.as_mut().filter(|(epoch, _)| *epoch == origin.document)
         .ok_or("The page did not finish installing.")?;
     match command {
-        Command::Resume(_) | Command::ResumeCommitted(_) => {
+        Command::Resume(_) | Command::ResumeForNavigation(_) | Command::ResumeCommitted(_) => {
             if let Some(page) = &mut doc.scripting {
-                if matches!(command, Command::Resume(_)) {
+                if !matches!(command, Command::ResumeCommitted(_)) {
                     page.clear_host_requests();
                     page.clear_details_toggles();
                     page.cancel_media_selection();
@@ -1052,9 +1098,13 @@ fn run<C>(
             }
             let result = doc.scripting.as_mut().map_or(Ok(false), |page|
                 page.dispatch_beforeunload(&mut doc.document, &mut doc.forms));
-            Ok(if preflight.is_cancelled() { Completion::Retired } else { Completion::BeforeUnload(result) })
+            if preflight.is_cancelled() { return Ok(Completion::Retired); }
+            // A handler can change same-document history. Supply the exact
+            // committed view for revalidation independently of layout.
+            let view = history.and_then(|history| history.presentation(origin));
+            Ok(Completion::BeforeUnload(result, view))
         }
-        Command::Present(_) => Ok(Completion::Presented { projected: false }),
+        Command::Present(_) | Command::PaintStopped(_) => Ok(Completion::Presented { projected: false }),
         #[cfg(test)]
         Command::ObserveDocument(_, read) => {
             read(doc);

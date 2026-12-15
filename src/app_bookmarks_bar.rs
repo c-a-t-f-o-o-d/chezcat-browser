@@ -871,7 +871,9 @@ mod tests {
         first.arm_current_bookmark_drag(80, 30);
         first.pointer_move(250, BAR_HEIGHT + 10, true);
         assert!(first.bookmark_drag_active());
-        let mut newer = second.profile.data().clone(); newer.settings.dark_mode = true;
+        let mut newer = second.profile.data().clone();
+        // A no-op save does not advance the shared profile revision.
+        newer.settings.dark_mode = !newer.settings.dark_mode;
         second.profile.save(newer.clone()).unwrap();
         first.pointer_up(250, BAR_HEIGHT + 10);
         assert!(first.bookmarks_bar.drag.is_none());
