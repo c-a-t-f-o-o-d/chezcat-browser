@@ -35,7 +35,7 @@ impl Bridge<'_> {
         let node = self.node(object)?;
         let key = match property { "defaultValue"|"value"=>"value", "name"=>"name", _=>"type" };
         let text = if property=="value" && matches!(value,Value::Null) { String::new() } else { self.text(value)? };
-        if key == "type" && (self.native_text_input(node) || self.fresh_text_input(node)) && forms::input_kind(&text) == Kind::Text {
+        if key == "type" && (self.native_text_input(node) || self.fresh_text_input(node) || self.hidden_input(node)) && forms::input_kind(&text) == Kind::Text {
             // Move the once-converted value into the shared transaction.
             // No extra uncharged copy is needed for a type-only update.
             self.public_attribute(node,crate::html::AttributeName::unqualified(key.into()),Some(text))?;
@@ -48,6 +48,7 @@ impl Bridge<'_> {
         if self.doc.nodes[node].namespace != crate::html::Namespace::Html || tag(self.doc,node)!="input" { return Ok(false); }
         let key = name.qualified.as_str();
         if !name.namespace.is_empty() || !matches!(key,"type"|"name"|"value") { return Ok(false); }
+        if key == "type" && self.default_mode_text_transition(node,value.as_deref()) { return Ok(false); }
         if key == "type" {
             if !value.as_deref().is_some_and(|value| value.eq_ignore_ascii_case("hidden")) {
                 return Err("Supported attributes exclude this native INPUT type transition; no input was changed.".into());
