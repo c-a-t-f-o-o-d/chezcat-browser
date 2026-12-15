@@ -4,7 +4,7 @@ struct Fixture(std::path::PathBuf);
 impl Drop for Fixture { fn drop(&mut self) { let _=std::fs::remove_file(&self.0); } }
 fn node(app:&App,id:&str)->usize{(0..app.document.nodes.len()).find(|&n|app.document.attr(n,"id")==Some(id)).unwrap()}
 fn pointer(app:&mut App,n:usize){let r=app.page.controls.iter().find(|r|r.node==n).unwrap();let(x,y)=(r.x+r.width/2,app.content_top()+r.y+r.height/2-app.scroll);app.pointer_down(x,y,false);app.pointer_up(x,y);}
-fn fixture(label:&str,control:&str,cancel:bool)->(Fixture,Box<App>){
+fn fixture(label:&str,control:&str,cancel:bool)->(Fixture,App){
  let file=Fixture(std::env::temp_dir().join(format!("chezcat-formless-{label}-{}.html",std::process::id())));
  let html=format!(r#"<!doctype html><style>body{{margin:0;background:white}}#paint{{position:absolute;left:20px;top:20px;width:120px;height:32px;background:#114455}}#paint.ready{{background:#228844}}#go{{position:absolute;left:220px;top:20px;width:160px;height:32px}}#neighbor{{position:absolute;left:220px;top:100px;width:180px;height:30px}}</style><body><div id=paint>Control</div>{control}<input id=neighbor value=seed><script>var clicks=0;document.getElementById('go').onclick=function(e){{if(!e.isTrusted)throw 'trusted native click';clicks++;document.getElementById('paint').className='ready';document.title='Formless '+clicks;{}}};</script>"#,if cancel{"e.preventDefault();"}else{""});std::fs::write(&file.0,html).unwrap();let mut app=App::new();app.resize(640,480);app.set_javascript_enabled(true);app.open(&file.0);assert!(!app.failed&&!app.is_loading(),"{}",app.status);assert_eq!(app.scripting.as_ref().unwrap().error_count(),0);(file,app)
 }
