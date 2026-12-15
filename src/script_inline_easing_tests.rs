@@ -76,7 +76,13 @@ fn inline_easing_existing_policy_refusals_leave_actual_page_attributes_unchanged
     // Host capability refusals are escaped faults, not catchable author throws.
     // Keep these normal Page entry witnesses separate from CSS invalid-value
     // no-ops and genuine catchable DOMString author exceptions above.
-    for bad in ["linear !important", "linear; width:0px", "url(https://unavailable.invalid/x)", "linear\\x"] {
+    // Embedded priority is rejected by the existing CSSOM early no-op guard.
+    let (mut doc,mut forms,mut page)=fixture();
+    let node=(0..doc.nodes.len()).find(|&node|doc.attr(node,"id")==Some("tile")).unwrap();
+    let raw=doc.attr(node,"style").unwrap().to_owned();let commits=page.state.dom_commits;
+    assert_eq!(page.console_eval(&mut doc,&mut forms,"document.getElementById('tile').style.animationTimingFunction='linear !important';").errors,0,"{}",page.report());
+    assert_eq!(doc.attr(node,"style"),Some(raw.as_str()));assert_eq!(page.state.dom_commits,commits);
+    for bad in ["linear; width:0px", "url(https://unavailable.invalid/x)", "linear\\x"] {
         let (mut doc, mut forms, mut page) = fixture();
         let node = (0..doc.nodes.len()).find(|&node| doc.attr(node, "id") == Some("tile")).unwrap();
         let raw = doc.attr(node, "style").unwrap().to_owned();
