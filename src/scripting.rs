@@ -107,6 +107,9 @@ use script_canvas_context::Operation as CanvasOperation;
 #[path = "script_input_accessor_tests.rs"]
 mod script_input_accessor_tests;
 #[cfg(test)]
+#[path = "script_input_selection_read_tests.rs"]
+mod script_input_selection_read_tests;
+#[cfg(test)]
 #[path = "script_input_checkedness_tests.rs"]
 mod script_input_checkedness_tests;
 #[path = "script_buttons.rs"]
@@ -8849,6 +8852,9 @@ impl Host for Bridge<'_> {
         if self.textarea_disabled_member(object,property){return self.textarea_disabled_get(object);}
         if self.textarea_required_member(object,property){return self.textarea_required_get(object);}
         if self.input_required_member(object,property){return self.input_required_get(object);}
+        if self.input_accessor_member(object,property) && matches!(property,"selectionStart"|"selectionEnd") {
+            return self.input_selection_read(object,property);
+        }
         if self.input_multiple_member(object,property){return self.input_multiple_get(object);}
         if self.textarea_read_only_member(object,property){return self.textarea_read_only_get(object);}
         if self.input_read_only_member(object,property){return self.input_read_only_get(object);}
@@ -9403,6 +9409,9 @@ impl Host for Bridge<'_> {
         if self.textarea_disabled_member(object,property){return self.textarea_disabled_set(object,&value);}
         if self.textarea_required_member(object,property){return self.textarea_required_set(object,&value);}
         if self.input_required_member(object,property){return self.input_required_set(object,&value);}
+        if self.input_accessor_member(object,property) && matches!(property,"selectionStart"|"selectionEnd") {
+            return Err("Native input selection endpoint writes are not implemented.".into());
+        }
         if self.input_multiple_member(object,property){return self.input_multiple_set(object,&value);}
         if self.textarea_read_only_member(object,property){return self.textarea_read_only_set(object,&value);}
         if self.input_read_only_member(object,property){return self.input_read_only_set(object,&value);}
