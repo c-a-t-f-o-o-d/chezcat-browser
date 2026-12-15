@@ -448,3 +448,5 @@ elements do not receive a main-document native editor. This does not complete
 textarea selection, range, raw-value or platform editing acceptance.
 
 Native admitted HTMLTextAreaElement selectionStart/selectionEnd getters expose the existing editor extent in UTF-16 code units, including detached controls and normalized newlines. Canonical descriptors retain genuine receiver and origin checks, author shadows, nonmutating work/deadline refusal and explicit unsupported endpoint writes. Inert textareas still have no native editor. Direction, selection mutation methods and Window Selection remain outside this increment.
+
+Detached created main-document single SELECT elements can append created HTML OPTION children with value/label/selected/disabled attributes and at most one leaf Text. Native options, selectedness, dirty flags, caption and value are staged with the DOM edge; failed resource admission publishes neither. Existing DOM child collections observe committed edges. Connected interior mutation, moves/removal/replacement, optgroups, multiple/size modes and broader picker acceptance retain their separate boundaries.

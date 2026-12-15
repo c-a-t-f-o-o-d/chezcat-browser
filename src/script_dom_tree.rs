@@ -1615,7 +1615,7 @@ impl Bridge<'_> {
         }
         if method!="removeChild"{self.validate_svg_edge(node_handle(parent),node_handle(child))?;}
         let old_parent = self.state.tree.parents[child];
-        let first_select = self.prepare_first_detached_select_option(parent, child, method, reference)?;
+        let first_select = self.prepare_detached_select_option(parent, child, method, reference)?;
         let first_select_edge = first_select.is_some();
         if !first_select_edge { self.script_text_child_mutation_ancestors(parent, child)?; }
         // Moving Text from an eligible script can run the original source
@@ -1624,10 +1624,13 @@ impl Bridge<'_> {
             self.text_child_mutation_ancestors(source, child)?;
         }
         let (descendants, depth, referrer_policy) = if first_select_edge {
-            // Exact admitted child is a fresh bare leaf; no subtree hooks or
-            // resource descendants are omitted by this separate capability.
-            self.state.work(1)?; self.state.copies(size_of::<usize>())?;
-            (vec![child], 1, None)
+            // The staged capability admits only an original OPTION plus at
+            // most one leaf Text. Include that leaf in connection/range work.
+            let leaves=&self.doc.nodes[child].children;
+            self.state.work(1+leaves.len())?; self.state.copies((1+leaves.len())*size_of::<usize>())?;
+            let mut nodes=Vec::new();nodes.try_reserve_exact(1+leaves.len()).map_err(|_|"Cannot reserve OPTION descendants.")?;
+            nodes.push(child);nodes.extend_from_slice(leaves);
+            (nodes, if leaves.is_empty(){1}else{2}, None)
         } else { self.mutation_subtree_with_styles(child).map_err(|error| format!(
             "{error} Operation={method}; parent={parent}; child={child}; old_parent={old_parent:?}."))? };
         if method!="removeChild"&&descendants.iter().any(|&node|tag(self.doc,node)=="style"){self.validate_style_destination(parent)?;}
