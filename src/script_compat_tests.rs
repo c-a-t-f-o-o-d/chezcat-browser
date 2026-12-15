@@ -2515,7 +2515,7 @@ fn named_map_laziness_quota_rollback_and_unsupported_surfaces_preserve_real_entr
     assert!(matches!(value, Value::Host(handle) if script_attr::index(handle)==Some(0)));
     assert_eq!(bridge.state.attributes.len(), 1);
     assert!(bridge.own_keys(map).unwrap_err().contains("enumeration"));
-    assert!(bridge.get(map, "title").unwrap_err().contains("named-property"));
+    assert!(matches!(bridge.get(map,"title").unwrap(),Value::Host(handle) if matches!(value,Value::Host(expected) if handle==expected)));
     for name in ["setNamedItem", "setNamedItemNS", "removeNamedItem", "removeNamedItemNS"] {
         // Mutators live on the canonical prototype, not as host own methods.
         assert!(bridge.method(map, name).is_none());
@@ -2567,7 +2567,7 @@ fn named_map_unsupported_descriptor_definition_never_claims_or_publishes_mutatio
     assert_eq!(outcome.errors, 0, "{}", page.report());
     let outcome = page.console_eval(&mut doc, &mut forms, "Object.defineProperty(map,'0',{value:17,writable:true,enumerable:true,configurable:true});document.title='fabricated success';");
     assert_eq!(outcome.errors, 1);
-    assert!(page.report().contains("Native host object prototypes and descriptors are not implemented"));
+    assert!(page.report().contains("collection index cannot be defined without an indexed setter"));
     assert_ne!(doc.title, "fabricated success");
     let outcome = page.console_eval(&mut doc, &mut forms, "if(map[0].value!=='p'||map.length!==2||map!==p.attributes)throw 'failed definition changed map';document.title='map-definition-refused';");
     assert_eq!(outcome.errors, 0, "{}", page.report());
