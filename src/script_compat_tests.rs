@@ -2567,7 +2567,7 @@ fn named_map_unsupported_descriptor_definition_never_claims_or_publishes_mutatio
     assert_eq!(outcome.errors, 0, "{}", page.report());
     let outcome = page.console_eval(&mut doc, &mut forms, "Object.defineProperty(map,'0',{value:17,writable:true,enumerable:true,configurable:true});document.title='fabricated success';");
     assert_eq!(outcome.errors, 1);
-    assert!(page.report().contains("Native host object prototypes and descriptors are not implemented"));
+    assert!(page.report().contains("collection index cannot be defined without an indexed setter"));
     assert_ne!(doc.title, "fabricated success");
     let outcome = page.console_eval(&mut doc, &mut forms, "if(map[0].value!=='p'||map.length!==2||map!==p.attributes)throw 'failed definition changed map';document.title='map-definition-refused';");
     assert_eq!(outcome.errors, 0, "{}", page.report());
