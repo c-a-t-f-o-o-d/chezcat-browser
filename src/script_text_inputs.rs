@@ -91,6 +91,14 @@ impl Bridge<'_> {
         Ok(plan)
     }
 
+    pub(super) fn checkable_text_transition(&self, node: usize, raw: Option<&str>) -> bool {
+        forms::input_kind(raw.unwrap_or("")) == Kind::Text
+            && (self.owned_native_checkbox(node) || self.owned_native_radio(node))
+            && self.inert_node_document(node_handle(node)).is_none()
+            && self.doc.nodes[node].children.is_empty()
+            && self.state.dom.connected.get(node).is_some()
+    }
+
     pub(super) fn text_checkable_transition(&self, node: usize, raw: Option<&str>) -> bool {
         raw.is_some_and(|s| s.eq_ignore_ascii_case("checkbox") || s.eq_ignore_ascii_case("radio"))
             && self.native_text_input(node) && self.inert_node_document(node_handle(node)).is_none()
@@ -138,7 +146,7 @@ impl Bridge<'_> {
     pub(super) fn accepts_input_type(&self, node: usize, name: &crate::html::AttributeName, value: Option<&str>) -> bool {
         if !name.html_is("type") { return false; }
         let raw = value.unwrap_or("");
-        if self.text_checkable_transition(node,value) { return true; }
+        if self.text_checkable_transition(node,value) || self.checkable_text_transition(node,value) { return true; }
         if (self.native_text_input(node) || self.fresh_text_input(node)) && forms::input_kind(raw) == Kind::Text { return true; }
         if raw.eq_ignore_ascii_case("checkbox") {
             self.fresh_text_input(node) || self.owned_native_checkbox(node)
@@ -261,6 +269,15 @@ impl Bridge<'_> {
 
     pub(super) fn prepare_input_attribute(&mut self, node: usize, name: &crate::html::AttributeName,
         value: Option<&str>) -> Result<Option<forms::InputPlan>, String> {
+        if name.html_is("type") && self.checkable_text_transition(node,value) {
+            let attribute = self.doc.dom_attr(node,"value").map(|v|v.scalar()).transpose()?;
+            let bytes = attribute.map_or(0,str::len);
+            self.state.work(self.forms.default_scan_work().saturating_add(bytes).saturating_add(value.map_or(1,str::len)))?;
+            self.state.copies(bytes.checked_mul(6).ok_or("Text transition copy accounting overflow.")?)?;
+            script_text_content::deadline(self.state)?;
+            let state = forms::TextInputState::from_type(value,self.doc.attr(node,"multiple").is_some());
+            return self.forms.prepare_checkable_text(node,attribute,state,value.is_some_and(|s|s.eq_ignore_ascii_case("password"))).map(Some);
+        }
         if name.html_is("type") && self.text_checkable_transition(node,value) {
             let c=&self.forms.controls[&node];
             let live_bytes=c.value.chars.iter().map(|ch|ch.len_utf8()).sum::<usize>();
@@ -344,3 +361,7 @@ mod checkable_transition_tests;
 #[cfg(test)]
 #[path="script_connected_input_transition_tests.rs"]
 mod connected_input_transition_tests;
+
+#[cfg(test)]
+#[path="script_checkable_text_transition_tests.rs"]
+mod checkable_text_transition_tests;

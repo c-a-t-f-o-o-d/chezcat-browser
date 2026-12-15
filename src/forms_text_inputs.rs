@@ -9,12 +9,13 @@ pub(crate) enum InputPlan {
     RadioName { node: usize, name: String, uncheck: Vec<usize> },
     Live { node: usize, value: Option<Editor> },
     CheckableValue { node: usize, initial: String, value: Editor, caption: String, transition: Option<(Kind, Vec<usize>)> },
+    CheckableText { node: usize, initial: String, value: Editor, caption: String, state: TextInputState, password: bool },
     Default(TextDefaultPlan),
     Checked { node: usize, present: bool, synchronize: bool },
 }
 impl InputPlan {
     pub(crate) fn retained_bytes(&self) -> usize {
-        match self { Self::Admit { retained_bytes, .. } => *retained_bytes, Self::CheckableValue { initial, value, caption, transition: Some((_, peers)), .. } => initial.capacity().saturating_add(value.chars.capacity().saturating_mul(std::mem::size_of::<char>())).saturating_add(caption.capacity()).saturating_add(peers.capacity().saturating_mul(std::mem::size_of::<usize>())), _ => 0 }
+        match self { Self::CheckableText { initial, value, caption, .. } => initial.capacity().saturating_add(value.chars.capacity().saturating_mul(std::mem::size_of::<char>())).saturating_add(caption.capacity()), Self::Admit { retained_bytes, .. } => *retained_bytes, Self::CheckableValue { initial, value, caption, transition: Some((_, peers)), .. } => initial.capacity().saturating_add(value.chars.capacity().saturating_mul(std::mem::size_of::<char>())).saturating_add(caption.capacity()).saturating_add(peers.capacity().saturating_mul(std::mem::size_of::<usize>())), _ => 0 }
     }
     pub(crate) fn commit(self, forms: &mut Forms) {
         match self {
@@ -45,6 +46,12 @@ impl InputPlan {
                     for peer in uncheck { forms.controls.get_mut(&peer).expect("Prepared radio transition peer").checked = false; }
                 }
             }
+            Self::CheckableText { node, initial, value, caption, state, password } => {
+                let control = forms.controls.get_mut(&node).expect("Prepared checkable-to-text INPUT");
+                control.kind = Kind::Text; control.text_state = state; control.password = password;
+                control.initial = initial; control.value = value; control.caption = caption;
+                control.dirty_value = false; control.last_value_change_user = false;
+            },
             Self::Default(plan) => plan.commit(forms),
             Self::Checked { node, present, synchronize } => {
                 let control = forms.controls.get_mut(&node).expect("Prepared INPUT checkedness");
@@ -189,6 +196,23 @@ impl Forms {
         let control = self.controls.get(&node).filter(|control| matches!(control.kind, Kind::Checkbox | Kind::Radio))
             .ok_or("Default/on value update requires a native radio or checkbox INPUT.")?;
         self.prepare_checkable_contents(node, control, attribute, None)
+    }
+
+    pub(crate) fn prepare_checkable_text(&self, node: usize, attribute: Option<&str>, state: TextInputState, password: bool) -> Result<InputPlan, String> {
+        let c = self.controls.get(&node).filter(|c| matches!(c.kind,Kind::Checkbox|Kind::Radio))
+            .ok_or("Text transition requires a native checkable INPUT.")?;
+        let text = attribute.unwrap_or("");
+        if text.encode_utf16().count() > MAX_VALUE_UNITS { return Err("Text transition default exceeds the native INPUT value allowance.".into()); }
+        let (units, bytes) = state.sanitized_lengths(text);
+        if units > MAX_VALUE_UNITS { return Err("Text transition value exceeds the native INPUT value allowance.".into()); }
+        self.text_payload(Some((node,&c.name,text.len(),bytes)))?;
+        let initial = copy_text(text)?;
+        let mut value = state.editor(text)?;
+        if state == TextInputState::Plain { value.cursor = 0; value.anchor = 0; }
+        let mut caption = String::new();
+        caption.try_reserve(text.chars().take(256).map(char::len_utf8).sum()).map_err(|_|"Text transition caption reservation failed.")?;
+        caption.extend(text.chars().take(256));
+        Ok(InputPlan::CheckableText { node, initial, value, caption, state, password })
     }
 
     pub(crate) fn prepare_text_checkable(&self, node: usize, kind: Kind, attribute: Option<&str>) -> Result<InputPlan, String> {
