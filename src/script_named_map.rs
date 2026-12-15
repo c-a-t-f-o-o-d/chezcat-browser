@@ -49,8 +49,10 @@ impl Bridge<'_> {
         let owner=self.named_map_owner(object)?;
         script_text_content::deadline(self.state)?;
         self.state.work(name.logical_bytes().saturating_add(1))?;
-        let html=if let Some(node)=node_index(owner){self.doc.kind==crate::html::DocumentKind::Html&&self.doc.nodes[node].namespace==crate::html::Namespace::Html}
-            else{self.inert_document_kind_for_node(owner)==Some(crate::html::DocumentKind::Html)&&matches!(self.inert_get(owner,"namespaceURI")?,Value::String(ref uri) if uri=="http://www.w3.org/1999/xhtml")};
+        // Parked inert elements can have a main-range handle. Their main slot
+        // is only a placeholder; inspect real inert ownership before that range.
+        let html=if self.inert_node_type(owner)==Some(1){self.inert_document_kind_for_node(owner)==Some(crate::html::DocumentKind::Html)&&matches!(self.inert_get(owner,"namespaceURI")?,Value::String(ref uri) if uri=="http://www.w3.org/1999/xhtml")}
+            else{let node=self.attr_element_node(owner)?;self.doc.kind==crate::html::DocumentKind::Html&&self.doc.nodes[node].namespace==crate::html::Namespace::Html};
         if html&&name.code_units().any(|unit|(0x41..=0x5a).contains(&unit)){return Ok((owner,None));}
         let attrs=self.element_attribute_source(owner).ok_or("NamedNodeMap owner attributes are unavailable.")?;
         let work=attrs.iter().fold(attrs.len(),|n,attr|n.saturating_add(attr.name.qualified.logical_bytes()));
