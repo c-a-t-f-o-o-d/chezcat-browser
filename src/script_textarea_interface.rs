@@ -34,7 +34,10 @@ impl Bridge<'_> {
             && node_index(object).is_some_and(|node| self.owned_native_textarea(node))
     }
     pub(super) fn textarea_value_member(&self, object: u32, property: &str) -> bool {
-        matches!(property, "value" | "selectionStart" | "selectionEnd") && self.textarea_value_receiver(object)
+        property == "value" && self.textarea_value_receiver(object)
+    }
+    pub(super) fn textarea_selection_member(&self, object: u32, property: &str) -> bool {
+        matches!(property, "selectionStart" | "selectionEnd") && self.textarea_value_receiver(object)
     }
     pub(super) fn validate_textarea_value(
         &self,

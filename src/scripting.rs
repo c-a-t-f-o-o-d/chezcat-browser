@@ -4409,6 +4409,7 @@ impl Bridge<'_> {
             || self.scroll_offset_member(object, property)
             || self.input_accessor_member(object, property)
             || self.textarea_value_member(object, property)
+            || self.textarea_selection_member(object, property)
             || self.iframe_sandbox_member(object, property)
             || self.canvas_member(object, property)
             || property == "getContext" && self.canvas_receiver(object)
@@ -8855,7 +8856,7 @@ impl Host for Bridge<'_> {
         if self.textarea_disabled_member(object,property){return self.textarea_disabled_get(object);}
         if self.textarea_required_member(object,property){return self.textarea_required_get(object);}
         if self.input_required_member(object,property){return self.input_required_get(object);}
-        if self.textarea_value_member(object,property) && matches!(property,"selectionStart"|"selectionEnd") {
+        if self.textarea_selection_member(object,property) {
             return self.textarea_selection_read(object,property);
         }
         if self.input_accessor_member(object,property) && matches!(property,"selectionStart"|"selectionEnd") {
@@ -9415,7 +9416,7 @@ impl Host for Bridge<'_> {
         if self.textarea_disabled_member(object,property){return self.textarea_disabled_set(object,&value);}
         if self.textarea_required_member(object,property){return self.textarea_required_set(object,&value);}
         if self.input_required_member(object,property){return self.input_required_set(object,&value);}
-        if self.textarea_value_member(object,property) && matches!(property,"selectionStart"|"selectionEnd") {
+        if self.textarea_selection_member(object,property) {
             return Err("Native textarea selection endpoint writes are not implemented.".into());
         }
         if self.input_accessor_member(object,property) && matches!(property,"selectionStart"|"selectionEnd") {
