@@ -3324,6 +3324,7 @@ pub(crate) fn inline_declaration_names(source: &str, supported: &[&str], meter: 
 
 fn priority_components(name: &str) -> Option<&'static [&'static str]> {
     Some(match name {
+        "border-width" => &["border-top-width", "border-right-width", "border-bottom-width", "border-left-width"],
         "margin" => &["margin-top", "margin-right", "margin-bottom", "margin-left"],
         "padding" => &["padding-top", "padding-right", "padding-bottom", "padding-left"],
         "inset" => &["top", "right", "bottom", "left"],
@@ -3343,6 +3344,7 @@ fn priority_related(name: &str, query: &str) -> bool {
         || priority_components(name).is_some_and(|parts| parts.contains(&query))
         || name == "background" && query.starts_with("background-")
         || name == "border" && query.starts_with("border-")
+        || border_width_property(query) && border_side_width(name).is_some_and(|side| query == "border-width" || query == side)
         || name == "font" && (query.starts_with("font-") || query == "line-height")
         || name == "overflow" && matches!(query, "overflow-x" | "overflow-y")
         || name == "text-decoration" && query.starts_with("text-decoration-")
@@ -3351,7 +3353,7 @@ fn priority_related(name: &str, query: &str) -> bool {
 /// Specified priority flags, independent of whether shorthand values serialize.
 /// The native bridge's incomplete full shorthand inventories remain unavailable.
 pub(crate) fn inline_declaration_priority(source: &str, supported: &[&str], query: &str, meter: Option<&mut CssBudget<'_>>) -> Result<bool, String> {
-    if matches!(query, "background" | "border" | "border-color" | "border-style" | "border-width" | "font" | "text-decoration" | "white-space") {
+    if matches!(query, "background" | "border" | "border-color" | "border-style" | "font" | "text-decoration" | "white-space") {
         return Err(format!("Priority readback does not support the full {query} shorthand inventory."));
     }
     let entries = inline_declaration_priorities(source, supported, Some(query), meter, true)?;
@@ -3368,8 +3370,9 @@ fn inline_declaration_priorities(source: &str, supported: &[&str], query: Option
         let name = decl.name.as_str();
         if query.is_some_and(|query| !priority_related(name, query)) { continue; }
         if query.is_some() && name == "white-space" { return Err("Priority readback does not support the full white-space shorthand inventory.".into()); }
+        let width_reset = query.is_some_and(border_width_property) && (name == "border" || border_side_width(name).is_some());
         let overflow_priority = query.is_some_and(overflow::property) && overflow::property(name);
-        if !name.starts_with("--") && supported.binary_search(&name).is_err() && !overflow_priority { continue; }
+        if !name.starts_with("--") && supported.binary_search(&name).is_err() && !overflow_priority && !width_reset { continue; }
         // Raw readback omits values outside the represented image grammar.
         // Whole-block mutation must retain them for its explicit refusal guard.
         if readback && name == "background-image" {
@@ -3389,7 +3392,7 @@ fn inline_declaration_priorities(source: &str, supported: &[&str], query: Option
                 meter.work(work)?;
                 meter.copies(copies)?;
             }
-        } else if custom_properties::inset_property(name) || image_placement::property(name) || alignment || font || text || overflow::property(name) || matches!(name, "border-spacing" | "list-style-type") {
+        } else if custom_properties::inset_property(name) || image_placement::property(name) || alignment || font || text || overflow::property(name) || border_width_property(name) || width_reset || matches!(name, "border-spacing" | "list-style-type") {
             if let Some(meter) = meter.as_deref_mut() {
                 meter.source(name.len().saturating_add(decl.value.len()))?;
             }
@@ -3410,7 +3413,20 @@ fn inline_declaration_priorities(source: &str, supported: &[&str], query: Option
             };
             if specified.is_none() { continue; }
         }
+        let width_side = border_side_width(name);
         let expanded: &[&str] = match name {
+            "border-width" => {
+                if !variable && !wide && border_width_values(&value).is_none() { continue; }
+                &["border-top-width", "border-right-width", "border-bottom-width", "border-left-width"]
+            }
+            "border" if width_reset => {
+                if !variable && !wide && parse_border(&value).is_none() { continue; }
+                &["border-top-width", "border-right-width", "border-bottom-width", "border-left-width"]
+            }
+            _ if width_reset => {
+                if !variable && !wide && parse_border(&value).is_none() { continue; }
+                std::slice::from_ref(width_side.as_ref().unwrap())
+            }
             "margin" | "padding" => {
                 if !variable && !wide && box_spacing::shorthand(&value, name == "margin").is_none() { continue; }
                 if name == "margin" { &["margin-top","margin-right","margin-bottom","margin-left"] }
@@ -3454,7 +3470,7 @@ fn inline_declaration_priorities(source: &str, supported: &[&str], query: Option
             }
             // These shorthands reset additional longhands outside the inline
             // bridge. A partial expansion would expose incorrect indices.
-            "background" | "border" | "border-color" | "border-width" | "border-style" |
+            "background" | "border" | "border-color" | "border-style" |
             "font" | "text-decoration" => {
                 return Err(format!("Indexed inline CSS does not support the full {name} shorthand expansion."));
             }
@@ -3503,6 +3519,8 @@ fn finite_inline_value(name: &str, lower: &str, raw: &str) -> bool {
     match name{
                 "display"=>display_value(lower).is_some(),
                 "background-clip"=>background_clip::valid(lower),
+                "border-width"=>border_width_values(lower).is_some(),
+                name if border_width_property(name)=>border_length(lower).is_some(),
                 "border-spacing"=>border_spacing_value(lower).is_some(),
                 "list-style-type"=>list_style_type_value(lower).is_some(),
                 "box-sizing"=>matches!(lower,"content-box"|"border-box"),
@@ -3787,6 +3805,22 @@ fn inset_values(value: &str) -> Option<[Length; 4]> {
     four(&values[..parts.len()])
 }
 
+fn border_width_property(name: &str) -> bool {
+    matches!(name, "border-width" | "border-top-width" | "border-right-width" | "border-bottom-width" | "border-left-width")
+}
+fn border_width_values(value: &str) -> Option<[Length; 4]> {
+    let values: Option<Vec<_>> = value.split_ascii_whitespace().take(5).map(border_length).collect();
+    values.and_then(|values| four(&values))
+}
+fn border_side_width(name: &str) -> Option<&'static str> {
+    match name {
+        "border-top" => Some("border-top-width"),
+        "border-right" => Some("border-right-width"),
+        "border-bottom" => Some("border-bottom-width"),
+        "border-left" => Some("border-left-width"),
+        _ => None,
+    }
+}
 fn border_length(value: &str) -> Option<Length> {
     match value {
         "thin" => Some(Length::Px(1.0)),
@@ -4331,12 +4365,7 @@ fn apply(style: &mut Style, parent: &Style, declaration: &Declaration, has_eleme
         }
         "border" => apply_border(style, None, &value),
         "border-width" => {
-            let values: Option<Vec<_>> = value
-                .split_ascii_whitespace()
-                .take(5)
-                .map(border_length)
-                .collect();
-            if let Some(values) = values.and_then(|values| four(&values)) {
+            if let Some(values) = border_width_values(&value) {
                 style.border_width = values;
             }
         }
