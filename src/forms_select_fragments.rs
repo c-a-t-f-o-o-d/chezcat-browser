@@ -99,7 +99,48 @@ pub(super) fn fragment_editor_control_with_value(doc: &Document, node: usize, ki
         button_element: false, initial, initially_checked: checked, image_point: (0, 0) }, retained))
 }
 
+fn native_select_control(doc: &Document, node: usize, identity: usize, selected: SelectState) -> Result<(Control, usize), String> {
+    let name = doc.attr(node, "name").unwrap_or("");
+    let mut control = Control { owner: None, group_root: identity, kind: Kind::Select, value: Editor::default(), password: false, text_state: TextInputState::Plain, dirty_value: false, last_value_change_user: false, name: name.into(),
+        caption: String::new(), disabled: doc.attr(node, "disabled").is_some(), readonly: false,
+        required: doc.attr(node, "required").is_some(), checked: false, dirty_checked: false, max_length: MAX_VALUE_UNITS,
+        tab_index: doc.attr(node, "tabindex").and_then(parse_tab_index).unwrap_or(0),
+        select: Some(selected), button_element: false, initial: String::new(), initially_checked: false, image_point: (0, 0) };
+    let initial = control.select.as_ref().unwrap().selected;
+    control.set_selection(initial);
+    let extra = name.len().checked_add(select_bytes(&control)).and_then(|bytes| bytes.checked_add(control.caption.len()))
+        .and_then(|bytes| bytes.checked_add(control.value.chars.len().saturating_mul(std::mem::size_of::<char>())))
+        .ok_or("Select retained payload overflow.")?;
+    Ok((control, extra))
+}
+
 impl Forms {
+    // Called only for a validated first bare main-document edge. The collector
+    // sees prospective children without publishing them or cloning the document.
+    pub(crate) fn prepare_first_select_option(&self, doc: &Document, parent: usize, child: usize) -> Result<SelectFormPlan, String> {
+        let bare = |node: usize, name: &str| doc.nodes.get(node).is_some_and(|node|
+            node.namespace == crate::html::Namespace::Html && node.children.is_empty()
+                && matches!(&node.kind, NodeKind::Element { tag, attrs, .. } if tag == name && attrs.is_empty()));
+        if !bare(parent, "select") || !bare(child, "option") || self.controls.contains_key(&parent) || self.controls.contains_key(&child) {
+            return Err("First native SELECT registration requires bare unowned HTML nodes.".into());
+        }
+        if self.limited || self.controls.len() >= MAX_CONTROLS { return Err("Native form control limit reached before SELECT registration.".into()); }
+        let options = self.controls.values().filter_map(|control| control.select.as_ref()).fold(0usize, |sum, select| sum.saturating_add(select.options.len()));
+        let bytes = self.controls.values().fold(0usize, |sum, control| sum.saturating_add(control.name.len())
+            .saturating_add(control.initial.len().max(control.value.chars.iter().map(|ch| ch.len_utf8()).sum::<usize>())).saturating_add(select_bytes(control)));
+        if options >= MAX_TOTAL_OPTIONS || bytes > MAX_TOTAL_VALUE_BYTES { return Err("Native SELECT option or payload limit reached before registration.".into()); }
+        let (selected, limited, payload) = select_state_for_children(doc, &[child]);
+        if limited || bytes.saturating_add(payload) > MAX_TOTAL_VALUE_BYTES { return Err("Prospective SELECT state exceeds native limits.".into()); }
+        let backing = 16usize.saturating_mul(std::mem::size_of::<(usize, Control)>())
+            .saturating_add(selected.options.capacity().saturating_mul(std::mem::size_of::<SelectOption>()))
+            .saturating_add(selected.rows.capacity().saturating_mul(std::mem::size_of::<SelectRow>()));
+        let (control, extra) = native_select_control(doc, parent, parent, selected)?;
+        let mut plan = SelectFormPlan::default();
+        plan.retained_bytes = backing.checked_add(extra).ok_or("First SELECT registration backing overflow.")?;
+        plan.additions.insert(parent, control);
+        Ok(plan)
+    }
+
     pub(crate) fn prepare_selects(&self, fragment: Option<(&Document, usize)>) -> Result<SelectFormPlan, String> {
         if self.limited { return Err("Native form limits already exceeded; no select was admitted.".into()); }
         let mut plan = SelectFormPlan { additions: BTreeMap::new(), metadata: Vec::new(), radio_checked: Vec::new(), retained_bytes: 0 };
@@ -175,16 +216,7 @@ impl Forms {
                     option.group = option.group.map(|node| node + base - 1);
                 }
                 for row in &mut selected.rows { if let SelectRow::Group { node, .. } = row { *node += base - 1; } }
-                let mut control = Control { owner: None, group_root: base + local - 1, kind: Kind::Select, value: Editor::default(), password: false, text_state: TextInputState::Plain, dirty_value: false, last_value_change_user: false, name: name.into(),
-                    caption: String::new(), disabled: doc.attr(local, "disabled").is_some(), readonly: false,
-                    required: doc.attr(local, "required").is_some(), checked: false, dirty_checked: false, max_length: MAX_VALUE_UNITS,
-                    tab_index: doc.attr(local, "tabindex").and_then(parse_tab_index).unwrap_or(0),
-                    select: Some(selected), button_element: false, initial: String::new(), initially_checked: false, image_point: (0, 0) };
-                let initial = control.select.as_ref().unwrap().selected;
-                control.set_selection(initial);
-                let extra = name.len().checked_add(select_bytes(&control)).and_then(|bytes| bytes.checked_add(control.caption.len()))
-                    .and_then(|bytes| bytes.checked_add(control.value.chars.len().saturating_mul(std::mem::size_of::<char>())))
-                    .ok_or("Select retained payload overflow.")?;
+                let (control, extra) = native_select_control(doc, local, base + local - 1, selected)?;
                 plan.retained_bytes = plan.retained_bytes.checked_add(extra).ok_or("Select retained payload overflow.")?;
                 plan.additions.insert(base + local - 1, control);
             }

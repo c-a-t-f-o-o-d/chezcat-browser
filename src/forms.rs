@@ -294,14 +294,16 @@ fn option_text(doc: &Document, node: usize) -> (String, bool) {
 }
 
 fn select_state(doc: &Document, node: usize) -> (SelectState, bool, usize) {
+    select_state_for_children(doc, &doc.nodes[node].children)
+}
+fn select_state_for_children(doc: &Document, children: &[usize]) -> (SelectState, bool, usize) {
     let mut state = SelectState {
         options: Vec::new(),
         rows: Vec::new(),
         selected: None,
         initially_selected: None,
     };
-    let mut stack: Vec<_> = doc.nodes[node]
-        .children
+    let mut stack: Vec<_> = children
         .iter()
         .rev()
         .map(|&node| (node, None))
