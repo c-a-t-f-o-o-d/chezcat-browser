@@ -2515,7 +2515,7 @@ fn named_map_laziness_quota_rollback_and_unsupported_surfaces_preserve_real_entr
     assert!(matches!(value, Value::Host(handle) if script_attr::index(handle)==Some(0)));
     assert_eq!(bridge.state.attributes.len(), 1);
     assert!(bridge.own_keys(map).unwrap_err().contains("enumeration"));
-    assert!(bridge.get(map, "title").unwrap_err().contains("named-property"));
+    assert!(matches!(bridge.get(map,"title").unwrap(),Value::Host(handle) if matches!(value,Value::Host(expected) if handle==expected)));
     for name in ["setNamedItem", "setNamedItemNS", "removeNamedItem", "removeNamedItemNS"] {
         // Mutators live on the canonical prototype, not as host own methods.
         assert!(bridge.method(map, name).is_none());

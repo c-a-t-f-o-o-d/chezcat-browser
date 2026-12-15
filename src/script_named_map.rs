@@ -1,7 +1,7 @@
 //! Live NamedNodeMap view over the element's real attribute list.
-//! SameObject handles need no second attribute cache. Named property reflection,
-//! complete own-name enumeration remain explicit unsupported
-//! operations; indexed reads and named methods always return real stable Attrs.
+//! SameObject handles need no second attribute cache. Named reads use the
+//! existing non-override legacy lookup and stable Attr materialization. Complete
+//! own-key enumeration remains explicitly unsupported.
 use super::*;
 
 const BASE: u32 = 0xc000_0000;
@@ -43,6 +43,28 @@ impl Bridge<'_> {
         script_text_content::deadline(self.state)?;
         Ok((owner,match attr{Value::Host(handle)=>Some(handle),Value::Null=>None,_=>return Err("Native attribute lookup returned an invalid value.".into())}))
     }
+    // Supported names are exact qualified names, not getNamedItem's folded
+    // argument. A borrowed live slot avoids allocating Attrs for presence.
+    fn named_map_named_slot(&mut self,object:u32,name:crate::dom_string::DomStringRef<'_>)->Result<(u32,Option<usize>),String>{
+        let owner=self.named_map_owner(object)?;
+        script_text_content::deadline(self.state)?;
+        self.state.work(name.logical_bytes().saturating_add(1))?;
+        let html=if let Some(node)=node_index(owner){self.doc.kind==crate::html::DocumentKind::Html&&self.doc.nodes[node].namespace==crate::html::Namespace::Html}
+            else{self.inert_document_kind_for_node(owner)==Some(crate::html::DocumentKind::Html)&&matches!(self.inert_get(owner,"namespaceURI")?,Value::String(ref uri) if uri=="http://www.w3.org/1999/xhtml")};
+        if html&&name.code_units().any(|unit|(0x41..=0x5a).contains(&unit)){return Ok((owner,None));}
+        let attrs=self.element_attribute_source(owner).ok_or("NamedNodeMap owner attributes are unavailable.")?;
+        let work=attrs.iter().fold(attrs.len(),|n,attr|n.saturating_add(attr.name.qualified.logical_bytes()));
+        self.state.work(work)?;
+        let slot=self.element_attribute_source(owner).ok_or("NamedNodeMap owner attributes are unavailable.")?.iter().position(|attr|attr.name.qualified.view().same_units(name));
+        script_text_content::deadline(self.state)?;
+        Ok((owner,slot))
+    }
+    pub(super) fn named_map_property(&mut self,object:u32,name:crate::dom_string::DomStringRef<'_>)->Result<Value,String>{
+        let(owner,slot)=self.named_map_named_slot(object,name)?;
+        let value=self.lookup_owner_attribute_node_at(owner,slot)?;
+        Ok(if matches!(value,Value::Null){Value::Undefined}else{value})
+    }
+    pub(super) fn named_map_presence(&mut self,object:u32,name:crate::dom_string::DomStringRef<'_>)->Result<bool,String>{self.named_map_named_slot(object,name).map(|(_,slot)|slot.is_some())}
     pub(super) fn named_map_get(&mut self, object: u32, property: &str) -> Result<Value, String> {
         let owner = self.named_map_owner(object)?;
         self.state.work(1)?;
@@ -56,17 +78,12 @@ impl Bridge<'_> {
         if matches!(property, "constructor" | "__proto__" | "prototype") {
             return Err("NamedNodeMap interface constructor/prototype access is not implemented.".into());
         }
-        // Prototype members take precedence over named properties. This first
-        // slice does not claim the named-property visibility/descriptor exotic.
+        // Runtime legacy lookup checks the actual ordinary prototype chain first.
+        // Direct host callers do not expose Object prototype functions.
         if matches!(property, "toString" | "toLocaleString" | "valueOf" | "hasOwnProperty" | "isPrototypeOf" | "propertyIsEnumerable" | "__defineGetter__" | "__defineSetter__" | "__lookupGetter__" | "__lookupSetter__") {
             return Ok(Value::Undefined);
         }
-        let attrs=self.element_attribute_source(owner).ok_or("NamedNodeMap owner attributes are unavailable.")?;
-        let work=attrs.iter().fold(attrs.len(),|work,attr|work.saturating_add(attr.name.qualified.len()));self.state.work(work)?;let present=self.element_attribute_source(owner).ok_or("NamedNodeMap owner attributes are unavailable.")?.iter().any(|attr|attr.name.qualified==property);
-        if present {
-            return Err("NamedNodeMap named-property reflection is not implemented; use getNamedItem.".into());
-        }
-        Ok(Value::Undefined)
+        self.named_map_property(object,crate::dom_string::DomStringRef::Scalar(property))
     }
     pub(super) fn named_map_has(&mut self, object: u32, property: &str) -> Result<bool, String> {
         if property == "length" || method(property).is_some() {
@@ -79,7 +96,8 @@ impl Bridge<'_> {
             let attrs=self.element_attribute_source(owner).ok_or("NamedNodeMap owner attributes are unavailable.")?;
             return Ok(index < attrs.len());
         }
-        self.named_map_get(object, property).map(|value| !matches!(value, Value::Undefined))
+        if prototype_member(property){self.named_map_owner(object)?;return Ok(false);}
+        self.named_map_presence(object,crate::dom_string::DomStringRef::Scalar(property))
     }
     pub(super) fn named_map_call(&mut self, object: u32, method: &str, args: &[Value]) -> Result<Value, String> {
         let owner = self.named_map_owner(object)?;
@@ -104,7 +122,7 @@ impl Bridge<'_> {
             return self.named_map_get(object, property).map(|value| (!matches!(value, Value::Undefined)).then_some(value));
         }
         if prototype_member(property) { self.named_map_owner(object)?; return Ok(None); }
-        self.named_map_get(object, property)?;
+        if self.named_map_presence(object,crate::dom_string::DomStringRef::Scalar(property))?{return Err("NamedNodeMap own named reflection requires the native legacy property path.".into());}
         Ok(None)
     }
 }

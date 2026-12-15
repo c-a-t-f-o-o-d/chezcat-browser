@@ -4444,6 +4444,7 @@ impl Host for Bridge<'_> {
         self.state.error("reportError", message);
     }
     fn named_own_keys(&mut self,object:u32)->Result<Option<Vec<crate::javascript::NativeNamedKey>>,String>{
+        if self.named_map_receiver(object){self.named_map_get(object,"length")?;return Err("NamedNodeMap complete indexed/named enumeration is not implemented.".into());}
         if self.named_units_prototype_first(object){return self.collection_named_key_snapshot(object).map(Some);}
         if !(DATASET_BASE..EVENT_BASE).contains(&object){return Ok(None);}
         self.dataset_own_key_snapshot(object).map(Some)
@@ -4467,6 +4468,7 @@ impl Host for Bridge<'_> {
     fn ordinary_integrity(&self,object:u32)->bool{self.inert_implementation(object)||self.inert_parser(object)}
     fn named_key_prototype_enumeration(&self,object:u32)->bool{(DATASET_BASE..EVENT_BASE).contains(&object)}
     fn named_scalar_presence(&mut self,object:u32,name:&str)->Result<Option<bool>,String>{
+        if self.named_map_receiver(object){return self.named_map_presence(object,crate::dom_string::DomStringRef::Scalar(name)).map(Some);}
         if !(DATASET_BASE..EVENT_BASE).contains(&object){return Ok(None);}
         self.dataset_key_attribute(object,name.encode_utf16()).map(|attribute|Some(attribute.is_some()))
     }
@@ -4480,11 +4482,13 @@ impl Host for Bridge<'_> {
         Ok(Some(crate::javascript::NativeNamedDeletion::Attribute{element:node_handle(node),name}))
     }
     fn named_units_presence(&mut self,object:u32,units:&[u16])->Result<Option<bool>,String>{
+        if self.named_map_receiver(object){return self.named_map_presence(object,crate::dom_string::DomStringRef::Raw(units)).map(Some);}
         if !(DATASET_BASE..EVENT_BASE).contains(&object){return Ok(None);}
         self.dataset_units_attribute(object,units).map(|attribute|Some(attribute.is_some()))
     }
-    fn named_units_prototype_first(&self,object:u32)->bool{collection_handle_index(object).is_some_and(|index|index<self.state.dom.collections.len())}
+    fn named_units_prototype_first(&self,object:u32)->bool{self.named_map_receiver(object)||collection_handle_index(object).is_some_and(|index|index<self.state.dom.collections.len())}
     fn named_units_property(&mut self,object:u32,units:&[u16])->Result<Option<Value>,String>{
+        if self.named_map_receiver(object){return self.named_map_property(object,crate::dom_string::DomStringRef::Raw(units)).map(Some);}
         if self.named_units_prototype_first(object){
             // Runtime validates the collection owner realm before this read;
             // collection handles are not Node receivers.
@@ -12844,6 +12848,9 @@ mod element_attribute_storage_tests;
 #[path="script_attribute_payload_tests.rs"]
 mod attribute_payload_tests;
 
+#[cfg(test)]
+#[path="script_named_map_reflection_tests.rs"]
+mod script_named_map_reflection_tests;
 #[cfg(test)]
 #[path="script_passive_focus_attributes_tests.rs"]
 mod script_passive_focus_attributes_tests;

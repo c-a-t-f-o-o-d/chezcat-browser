@@ -8737,6 +8737,7 @@ impl Runtime {
                     if let Some(base)=self.units_lookup_base(&object,host)? {
                         if self.has_ordinary_key(base,&name,host)? {return Ok(Value::Bool(true));}
                     }
+                    if let Some(present)=host.named_units_presence(*handle,units).map_err(Fault::new)?{return Ok(Value::Bool(present));}
                     let value=host.named_units_property(*handle,units).map_err(Fault::new)?
                         .ok_or_else(||Fault::new("Native raw named lookup is unavailable."))?;
                     return Ok(Value::Bool(!matches!(value,Value::Undefined)));
@@ -8772,7 +8773,7 @@ impl Runtime {
                 if let Some(object) = self.host_ordinary(handle, &name, host)? {
                     self.host_ordinary_has(handle, object, &name, host)?
                 } else if host.named_units_prototype_first(handle) && property_index(&name).is_none(){
-                    !matches!(self.collection_scalar_native(handle,&name,host)?,Value::Undefined)
+                    if let Some(present)=host.named_scalar_presence(handle,&name).map_err(Fault::new)?{present}else{!matches!(self.collection_scalar_native(handle,&name,host)?,Value::Undefined)}
                 } else if let Some(tail) = self.host_lookup_tail(handle,&name,host)? {
                     self.property_owner(tail,&name)?.is_some()
                 } else if self.is_browser_global(handle) && !self.host_owns_global(&name, host) {
