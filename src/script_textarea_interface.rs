@@ -1,20 +1,40 @@
 //! Canonical textarea identity/value over the existing admitted native editor.
 //! https://html.spec.whatwg.org/multipage/form-elements.html#htmltextareaelement
 use super::*;
-pub(super) fn accessor(method: &str) -> Option<bool> {
+pub(super) fn accessor(method: &str) -> Option<(&'static str, bool)> {
     match method {
-        crate::javascript::TEXTAREA_VALUE_GET => Some(false),
-        crate::javascript::TEXTAREA_VALUE_SET => Some(true),
+        crate::javascript::TEXTAREA_VALUE_GET => Some(("value", false)),
+        crate::javascript::TEXTAREA_VALUE_SET => Some(("value", true)),
+        "\0HTMLTextAreaElement.get.selectionStart" => Some(("selectionStart", false)),
+        "\0HTMLTextAreaElement.set.selectionStart" => Some(("selectionStart", true)),
+        "\0HTMLTextAreaElement.get.selectionEnd" => Some(("selectionEnd", false)),
+        "\0HTMLTextAreaElement.set.selectionEnd" => Some(("selectionEnd", true)),
         _ => None,
     }
 }
 impl Bridge<'_> {
+    pub(super) fn textarea_selection_read(&mut self, object: u32, property: &str) -> Result<Value, String> {
+        self.validate_textarea_value(object).map_err(|(_, reason)| reason)?;
+        let node = self.node(object)?;
+        self.state.work(1)?;
+        script_text_content::deadline(self.state)?;
+        let control = self.forms.controls.get(&node)
+            .filter(|control| control.kind == Kind::TextArea)
+            .ok_or("Textarea selection reads require an existing native editor.")?;
+        self.state.work(control.value.chars.len())?;
+        script_text_content::deadline(self.state)?;
+        let range = control.value.range();
+        let boundary = if property == "selectionStart" { range.start } else { range.end };
+        // Native editor extents count scalars; DOM API offsets count UTF-16 units.
+        let offset: usize = control.value.chars[..boundary].iter().map(|ch| ch.len_utf16()).sum();
+        Ok(Value::Number(offset as f64))
+    }
     pub(super) fn textarea_value_receiver(&self, object: u32) -> bool {
         self.class_list_element_receiver(object)
             && node_index(object).is_some_and(|node| self.owned_native_textarea(node))
     }
     pub(super) fn textarea_value_member(&self, object: u32, property: &str) -> bool {
-        property == "value" && self.textarea_value_receiver(object)
+        matches!(property, "value" | "selectionStart" | "selectionEnd") && self.textarea_value_receiver(object)
     }
     pub(super) fn validate_textarea_value(
         &self,

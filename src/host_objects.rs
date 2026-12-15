@@ -865,6 +865,10 @@ impl Runtime {
             if matches!(name,"HTMLTextAreaElement"|"HTMLInputElement"){let (get,set)=if name=="HTMLTextAreaElement"{("\0HTMLTextAreaElement.get.placeholder","\0HTMLTextAreaElement.set.placeholder")}else{("\0HTMLInputElement.get.placeholder","\0HTMLInputElement.set.placeholder")};self.define_host_attribute(prototype,window,"placeholder",get,Some(set))?;}
             if name == "HTMLTextAreaElement" {
                 self.define_host_attribute(prototype,window,"value",super::TEXTAREA_VALUE_GET,Some(super::TEXTAREA_VALUE_SET))?;
+                for (key,get,set) in [
+                    ("selectionStart","\0HTMLTextAreaElement.get.selectionStart","\0HTMLTextAreaElement.set.selectionStart"),
+                    ("selectionEnd","\0HTMLTextAreaElement.get.selectionEnd","\0HTMLTextAreaElement.set.selectionEnd"),
+                ] { self.define_host_attribute(prototype,window,key,get,Some(set))?; }
             }
             for (interface,get) in [("HTMLInputElement","\0HTMLInputElement.get.form"),
  ("HTMLButtonElement","\0HTMLButtonElement.get.form"),

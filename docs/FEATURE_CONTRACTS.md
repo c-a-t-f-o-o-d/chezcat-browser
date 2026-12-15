@@ -446,3 +446,5 @@ form capacity/payload bounds, retained storage, work and deadline checks remain
 in effect; failed admission publishes neither node nor editor. Inert and foreign
 elements do not receive a main-document native editor. This does not complete
 textarea selection, range, raw-value or platform editing acceptance.
+
+Native admitted HTMLTextAreaElement selectionStart/selectionEnd getters expose the existing editor extent in UTF-16 code units, including detached controls and normalized newlines. Canonical descriptors retain genuine receiver and origin checks, author shadows, nonmutating work/deadline refusal and explicit unsupported endpoint writes. Inert textareas still have no native editor. Direction, selection mutation methods and Window Selection remain outside this increment.
