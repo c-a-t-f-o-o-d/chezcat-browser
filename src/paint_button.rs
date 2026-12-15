@@ -17,12 +17,10 @@ pub(crate) fn draw_native_button(
         return;
     }
     let color = if control.disabled { 0x78858e } else { rect.color };
-    let background = if control.disabled {
-        0xe8edf0
-    } else {
-        rect.background.unwrap_or(0xe3edf2)
-    };
-    canvas.fill_rect(x, y, width, height, background);
+    let face = if control.disabled { Some(0xe8edf0) } else { rect.background };
+    if let Some(background) = face {
+        canvas.fill_rect(x, y, width, height, background);
+    }
     if let (Some(background), Some(bitmap)) = (&rect.background_image, bitmap) {
         // The existing native frame is one physical pixel, including at zoom.
         // Its inner padding box is the positioning area; caption padding does

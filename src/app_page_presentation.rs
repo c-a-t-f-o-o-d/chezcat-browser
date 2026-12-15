@@ -583,7 +583,7 @@ pub(crate) struct NativePageFrame {
     pub(super) background_pending: Option<bool>,
     pub(super) stylesheet_labels: HashMap<usize, String>,
     pub(super) inspection: Option<inspector::InspectionFrame>,
-    pub(crate) script_report: Option<String>,
+    pub(crate) script_report: Option<Arc<str>>,
     pub(crate) document_epoch: u64,
     pub(crate) revision: u64,
     pub(crate) dom_generation: Option<u64>,
@@ -826,10 +826,13 @@ impl ViewportRequest {
         let raster = &self.raster;
         let height = (raster.bottom - raster.top).max(1);
         page.document.media_environment = Some(self.environment);
-        let script_report = self
-            .script_notice
-            .clone()
-            .or_else(|| page.scripting.as_ref().map(|realm| realm.report()));
+        let script_report = self.script_notice.as_deref().map(Arc::<str>::from).or_else(|| {
+            let realm = page.scripting.as_ref()?;
+            // A fill can run author handlers between private paint checks.
+            // Never carry an intermediate report into the published frame.
+            if self.password_verification { return Some(Arc::from(realm.report())); }
+            Some(page.script_report.get_or_insert_with(|| Arc::from(realm.report())).clone())
+        });
         let alternate = self.alternate.as_ref().map(|input| {
             let mut document = input.worker_document(
                 script_report.as_deref().unwrap_or("No active page runtime."), check,

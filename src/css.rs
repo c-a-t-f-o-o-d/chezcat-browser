@@ -1214,6 +1214,16 @@ fn compute_cascade(
         style.root_font_size = root_font_size;
         let hidden_until_found = tag != "embed" && doc.is_hidden_until_found(index);
         user_agent(&mut style, tag, doc.attr(index, "href").is_some());
+        // The native face is a UA default. Applying it before the cascade
+        // lets a transparent author background reveal the page underneath.
+        if node.namespace == crate::html::Namespace::Html
+            && (tag == "button" || (tag == "input" && matches!(
+                crate::forms::kind(doc, index),
+                Some(crate::forms::Kind::Button | crate::forms::Kind::Submit | crate::forms::Kind::Reset)
+            )))
+        {
+            style.background = Some(0xe3edf2);
+        }
         if node.namespace == crate::html::Namespace::Html && matches!(tag.as_str(), "details" | "summary") {
             style.display = Display::Block;
         }

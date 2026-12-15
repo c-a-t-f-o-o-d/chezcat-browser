@@ -170,14 +170,14 @@ fn fetch(job: &Job, trust: &crate::trust::Store, cookies: Arc<crate::cookies::Se
         job.request.policy.allows_image(usize::MAX, &target)?;
         if let Some(url) = &target.url {
             let origin = job.request.origin.url.as_ref().ok_or("Local pages do not automatically fetch network images.")?;
-            if !origin.same_origin(url) { return Err("Cross-origin dynamic image request blocked.".into()); }
             let filter = |url: &crate::url::HttpUrl| {
                 check()?;
-                job.blocking.check(url)?;
-                job.request.policy.allows_image(usize::MAX, &Location { url: Some(url.clone()), path: None, root: None, fragment: None })
+                job.blocking.check(url)
             };
             let pool = crate::http::Pool::new(&job.cancel, trust).with_cookie_session(cookies, Some(origin.clone())).with_network_trace(job.network.clone()).with_resource_filter(&filter);
-            let response = pool.fetch_kind(url, 8 * 1024 * 1024, Some(origin), crate::http::FetchMode::Normal, if job.slot == Slot::Background { "BACKGROUND IMAGE" } else { "IMAGE" })?;
+            let kind = if job.slot == Slot::Background { "BACKGROUND IMAGE" } else { "IMAGE" };
+            let response = pool.fetch_image(url, 8 * 1024 * 1024, origin, crate::http::FetchMode::Normal,
+                kind, &job.request.policy, usize::MAX, job.request.unmarked)?;
             events.extend(response.events);
             if !(200..300).contains(&response.status) { return Err(format!("HTTP {} while fetching a {} image.", response.status, if job.slot == Slot::Background { "background" } else { "dynamic" })); }
             response.body

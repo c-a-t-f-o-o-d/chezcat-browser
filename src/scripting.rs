@@ -7837,6 +7837,8 @@ impl Host for Bridge<'_> {
     }
 
     fn own_keys(&mut self, object: u32) -> Result<Vec<String>, String> {
+        // Timing attributes are inherited, never enumerable own data.
+        if object == PERFORMANCE_TIMING { self.state.work(1)?; return Ok(Vec::new()); }
         if self.inert_implementation(object)||self.inert_parser(object){self.state.work(1)?;return Ok(Vec::new());}
         if self.attr_receiver(object){self.state.work(1)?;return Ok(Vec::new());}
         if script_inline_style::handle(object) {return self.inline_keys(object, false);}
@@ -7867,6 +7869,14 @@ impl Host for Bridge<'_> {
     }
 
     fn inherited_keys(&mut self,object:u32) -> Result<Vec<String>,String> {
+        if object == PERFORMANCE_TIMING {
+            // Snapshot only the measured subset. No synthetic zero times.
+            let names = ["navigationStart", "requestStart", "responseStart", "responseEnd"];
+            self.state.work(names.len())?;
+            let Some(timing) = self.state.navigation_timing else { return Ok(Vec::new()); };
+            return Ok(names.into_iter().filter(|name| timing.value(name).is_some())
+                .map(str::to_owned).collect());
+        }
         if script_inline_style::handle(object) {return self.inline_keys(object, true);}
         if self.element_expando_receiver(object) {
             return Err("Inherited native Element property enumeration is not implemented.".into());
@@ -7875,6 +7885,7 @@ impl Host for Bridge<'_> {
     }
 
     fn enumeration_member(&mut self, object: u32, name: &str) -> Result<bool, String> {
+        if object == PERFORMANCE_TIMING { return self.has(object, name); }
         if script_inline_style::handle(object) {
             // Supported inline CSS properties, IDL members and live own indices
             // are enumerable. Presence validates the receiver and current list.

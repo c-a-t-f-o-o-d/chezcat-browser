@@ -42,7 +42,7 @@ impl PolicySet {
             for sources in [&policy.default,&policy.scripts,&policy.elements,&policy.attributes,&policy.styles,&policy.style_elements,&policy.fonts,&policy.images,&policy.media,&policy.connect,&policy.base,&policy.forms].into_iter().flatten() {
                 bytes=bytes.saturating_add(sources.capacity()*std::mem::size_of::<Source>());
                 for source in sources {
-                    bytes=bytes.saturating_add(match source {Source::Origin{host,..}|Source::StyleHost{host,..}|Source::Nonce(host)|Source::Hash(_,host)=>host.capacity(),_=>0});
+                    bytes=bytes.saturating_add(match source {Source::Origin{host,..}|Source::BareHost{host,..}|Source::Nonce(host)|Source::Hash(_,host)=>host.capacity(),_=>0});
                 }
             }
         }
@@ -79,8 +79,8 @@ enum Source {
         host: String,
         port: Option<u16>,
     },
-    // Only external stylesheets consume this form, even via default-src.
-    StyleHost {
+    // Only stylesheets and images consume this form, even via default-src.
+    BareHost {
         host: String,
         port: Option<u16>,
     },
@@ -135,7 +135,7 @@ impl PolicySet {
             for sources in [&policy.default, &policy.scripts, &policy.elements, &policy.attributes,
                 &policy.styles, &policy.style_elements, &policy.fonts, &policy.images, &policy.media, &policy.connect, &policy.base, &policy.forms].into_iter().flatten() {
                 bytes += sources.iter().map(|source| std::mem::size_of::<Source>() + match source {
-                    Source::Origin { host, .. } | Source::StyleHost { host, .. } => host.len(),
+                    Source::Origin { host, .. } | Source::BareHost { host, .. } => host.len(),
                     Source::Nonce(text) | Source::Hash(_, text) => text.len(),
                     _ => 0,
                 }).sum::<usize>();
@@ -365,6 +365,18 @@ impl PolicySet {
         Ok(())
     }
 
+    // CSP3 6.7.2.8: a host without a scheme uses the protected document's
+    // scheme. Keep this subset scoped to these two resource destinations,
+    // including when their source list comes from default-src.
+    fn style_or_image_matches(&self, source: &Source, target: &Location) -> bool {
+        match source {
+            Source::BareHost { host, port } => self.origin.as_ref()
+                .and_then(|location| location.url.as_ref())
+                .is_some_and(|page| host_matches(page.secure, host, *port, target)),
+            _ => url_matches(source, self.origin.as_ref(), target),
+        }
+    }
+
     /// External LINK elements use style-src-elem, then style-src/default-src.
     /// Script nonces never authorize styles unless a style directive matches.
     /// Inline style elements/attributes remain outside this external-fetch API.
@@ -387,14 +399,7 @@ impl PolicySet {
                 if !nonce_matches(list, nonce)
                     && !list
                         .iter()
-                        .any(|source| match source {
-                            // CSP3 6.7.2.8: without a scheme, use the protected
-                            // document's scheme, including HTTP to HTTPS upgrades.
-                            Source::StyleHost { host, port } => self.origin.as_ref()
-                                .and_then(|location| location.url.as_ref())
-                                .is_some_and(|page| host_matches(page.secure, host, *port, target)),
-                            _ => url_matches(source, self.origin.as_ref(), target),
-                        })
+                        .any(|source| self.style_or_image_matches(source, target))
                 {
                     return Err("Content Security Policy style-src-elem/style-src/default-src blocked this stylesheet source.".into());
                 }
@@ -425,12 +430,35 @@ impl PolicySet {
     pub fn allows_image(&self, node: usize, target: &Location) -> Result<(), String> {
         for policy in self.active(node)? {
             if let Some(list) = policy.images.as_ref().or(policy.default.as_ref()) {
-                if !list.iter().any(|source| url_matches(source, self.origin.as_ref(), target)) {
+                if !list.iter().any(|source| self.style_or_image_matches(source, target)) {
                     return Err("Content Security Policy img-src/default-src blocked this image source.".into());
                 }
             }
         }
         Ok(())
+    }
+
+    /// Only extend automatic image fetching to explicitly named asset
+    /// origins. A wildcard, scheme, absent policy or local document alone
+    /// grants no new network access. The response must also be public.
+    pub(crate) fn check_network_image(
+        &self, node: usize, origin: &HttpUrl, target: &HttpUrl, unmarked: bool,
+    ) -> Result<(), String> {
+        let location = Location { url: Some(target.clone()), path: None, root: None, fragment: None };
+        self.allows_image(node, &location)?;
+        if origin.same_origin(target) { return Ok(()); }
+        if !unmarked || self.restrict_cross_origin_resources || origin.secure && !target.secure
+            || !self.origin.as_ref().and_then(|p| p.url.as_ref()).is_some_and(|p| origin.same_origin(p))
+        {
+            return Err("Cross-origin image request is outside the public image profile.".into());
+        }
+        if self.active(node)?.any(|policy| policy.images.as_ref().is_some_and(|sources|
+            sources.iter().any(|s| matches!(s, Source::Origin { .. } | Source::BareHost { .. })
+                && self.style_or_image_matches(s, &location))))
+        {
+            return Ok(());
+        }
+        Err("Cross-origin image requires an exact host in img-src.".into())
     }
 
     pub fn allows_embedded_image(&self, node: usize) -> Result<(), String> {
@@ -573,7 +601,7 @@ fn parse_policy(
                 continue;
             }
         };
-        let style_hosts = matches!(name.as_str(), "style-src" | "style-src-elem" | "default-src");
+        let bare_hosts = matches!(name.as_str(), "style-src" | "style-src-elem" | "img-src" | "default-src");
         let mut sources = Vec::new();
         for word in words {
             if sources.len() == MAX_SOURCES {
@@ -582,7 +610,7 @@ fn parse_policy(
             if word.len() > MAX_TOKEN_BYTES {
                 return Err("source expression exceeds the parser limit (2048 bytes)");
             }
-            if let Some(source) = parse_source(word, style_hosts) {
+            if let Some(source) = parse_source(word, bare_hosts) {
                 sources.push(source);
             } else {
                 unknown_sources += 1;
@@ -594,7 +622,7 @@ fn parse_policy(
     Ok((policy, unknown_sources, other_directives))
 }
 
-fn parse_source(value: &str, style_hosts: bool) -> Option<Source> {
+fn parse_source(value: &str, bare_hosts: bool) -> Option<Source> {
     let lower = value.to_ascii_lowercase();
     match lower.as_str() {
         "'self'" => return Some(Source::SelfOrigin),
@@ -628,7 +656,7 @@ fn parse_source(value: &str, style_hosts: bool) -> Option<Source> {
         true
     } else if lower.starts_with("http://") {
         false
-    } else if style_hosts {
+    } else if bare_hosts {
         // Reuse the URL parser's DNS and port validation. The temporary
         // scheme is never stored. Reject anything requiring normalization
         // beyond ASCII case, and never drop a path to admit an entire host.
@@ -644,7 +672,7 @@ fn parse_source(value: &str, style_hosts: bool) -> Option<Source> {
         {
             return None;
         }
-        return Some(Source::StyleHost { host: parsed.host, port });
+        return Some(Source::BareHost { host: parsed.host, port });
     } else {
         return None;
     };
@@ -991,7 +1019,9 @@ mod tests {
         let mut p = policy("default-src assets.example.test:443");
         assert!(p.allows_external_style(1, None, &target).is_ok());
         assert!(p.allows_external(1, None, &target).is_err());
-        assert!(p.allows_image(1, &target).is_err());
+        assert!(p.allows_image(1, &target).is_ok());
+        assert!(p.allows_font(1, &target).is_err());
+        assert!(p.allows_media(1, &target).is_err());
         assert!(p.allows_connect(&target).is_err());
         assert!(p.allows_inline_style(1, None, "body{}").is_err());
         p.add_embedder_header("require-corp");
@@ -1046,6 +1076,36 @@ mod tests {
         set.add_meta("style-src 'none'", 10);
         assert!(set.allows_external_style(9, None, &same).is_ok());
         assert!(set.allows_external_style(usize::MAX, None, &same).is_err());
+    }
+
+    #[test]
+    fn image_csp_bare_host_authorizes_only_exact_image_destinations() {
+        let target = location("https://cdn.example.test/icons/a.webp");
+        for field in ["img-src", "default-src"] {
+            let p = policy(&format!("{field} CDN.example.test"));
+            assert!(p.allows_image(1, &target).is_ok());
+            assert!(p.allows_embedded_image(1).is_err());
+            for other in [
+                "http://cdn.example.test/a", "https://cdn.example.test:8080/a",
+                "https://sub.cdn.example.test/a", "https://cdn.example.test.invalid/a",
+            ] {
+                assert!(p.allows_image(1, &location(other)).is_err(), "{other}");
+            }
+        }
+        let mut p = policy("default-src 'none'; img-src cdn.example.test:443");
+        assert!(p.allows_image(1, &target).is_ok());
+        assert!(p.allows_external(1, None, &target).is_err());
+        assert!(p.allows_external_style(1, None, &target).is_err());
+        p.add_header("img-src 'self'");
+        assert!(p.allows_image(1, &target).is_err());
+        assert!(policy("default-src cdn.example.test; img-src 'none'").allows_image(1, &target).is_err());
+        let mut local = PolicySet::new(&Location::home());
+        local.add_header("img-src cdn.example.test");
+        assert!(local.allows_image(1, &target).is_err());
+        for source in ["*.example.test", "cdn.example.test/private/", "cdn.example.test:*",
+            "cdn.example.test:", "cdn.example.test.", "a@cdn.example.test", "//cdn.example.test"] {
+            assert!(policy(&format!("img-src {source}")).allows_image(1, &target).is_err(), "{source}");
+        }
     }
 
     #[test]

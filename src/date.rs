@@ -672,13 +672,11 @@ impl Runtime {
                             if name == "setSeconds" {
                                 return self.date_set_local_seconds(object, time, args, host).map(Value::Number);
                             }
-                            if time.is_nan()
-                                && matches!(name, "toString" | "toDateString" | "toTimeString")
-                            {
-                                return self.checked_value(Value::String("Invalid Date".into()));
-                            }
-                            if matches!(name,"toString"|"toDateString"|"toTimeString") {
-                                return self.date_local_string(time,name,host);
+                            let default_locale = matches!(name,
+                                "toLocaleString" | "toLocaleDateString" | "toLocaleTimeString")
+                                && args.iter().take(2).all(|arg| matches!(arg, Value::Undefined));
+                            if default_locale || matches!(name, "toString" | "toDateString" | "toTimeString") {
+                                return self.date_local_string(time, name, host);
                             }
                             Err(Fault::new(format!("Date local-time operation {name} is not implemented.")))
                         }
@@ -703,6 +701,19 @@ impl Runtime {
         if time.is_nan() { return self.checked_value(Value::String("Invalid Date".into())); }
         let local = self.date_local_time(time,host)?;
         let p = parts(local);
+        // Use the browser's fixed English default and the same local
+        // calendar as the other Date strings. No system locale or Intl data.
+        if name.starts_with("toLocale") {
+            let year = if p.year <= 0 { format!("{} BC", 1 - p.year) } else { p.year.to_string() };
+            let date = format!("{}/{}/{year}", p.month + 1, p.day);
+            let clock = format!("{}:{:02}:{:02} {}", (p.hour + 11) % 12 + 1, p.minute,
+                p.second, if p.hour < 12 { "AM" } else { "PM" });
+            return self.checked_value(Value::String(match name {
+                "toLocaleDateString" => date,
+                "toLocaleTimeString" => clock,
+                _ => format!("{date}, {clock}"),
+            }));
+        }
         let year = if p.year<0 {format!("-{:04}",-p.year)} else {format!("{:04}",p.year)};
         let date = format!("{} {} {:02} {year}",WEEK_NAMES[p.weekday],MONTH_NAMES[p.month],p.day);
         if name=="toDateString" { return self.checked_value(Value::String(date)); }
@@ -1113,6 +1124,7 @@ if(new Date(NaN).toUTCString()!=='Invalid Date'||new Date(NaN).toString()!=='Inv
             "new Date(0).getSeconds();",
             "new Date(0).setSeconds(12);",
             "String(new Date(0));",
+            "new Date(0).toLocaleString();",
             "new Date(0).setHours(12);",
         ] {
             let error = Runtime::for_test().execute(source, &mut NoHost).unwrap_err();
@@ -1290,6 +1302,31 @@ var n=0;for(var method of ['toString','toDateString','toTimeString'])try{Date.pr
         let reads = host.reads;
         local_succeeds("var n=new Date(NaN);n.toString();n.toDateString();n.toTimeString();'ok';",&mut host);
         assert_eq!(host.reads,reads);
+    }
+
+    #[test]
+    fn dates_local_default_locale_uses_host_calendar_and_fixed_english_clock() {
+        let mut host = LocalHost { central: true, ..LocalHost::default() };
+        local_succeeds(r#"
+var d=new Date('2024-01-01T05:01:02.999Z');
+if(d.toLocaleString()!=='12/31/2023, 11:01:02 PM'||d.toLocaleDateString()!=='12/31/2023'||
+   d.toLocaleTimeString(undefined,undefined)!=='11:01:02 PM')throw 'rollover';
+if(new Date('2024-01-01T06:00Z').toLocaleTimeString()!=='12:00:00 AM'||
+   new Date('2024-06-01T17:00Z').toLocaleTimeString()!=='12:00:00 PM'||
+   new Date('2024-03-10T08:00Z').toLocaleString()!=='3/10/2024, 3:00:00 AM')throw 'calendar';
+var caught=0;try{Date.prototype.toLocaleString.call({});}catch(e){if(e.name==='TypeError')caught++;}
+if(caught!==1)throw 'brand'; 'ok';
+"#, &mut host);
+        let reads = host.reads;
+        local_succeeds(r#"
+var n=new Date(NaN);
+if(n.toLocaleDateString()!=='Invalid Date'||n.toLocaleTimeString()!=='Invalid Date'||
+   n.toLocaleString()!=='Invalid Date')throw 'invalid'; 'ok';
+"#, &mut host);
+        assert_eq!(host.reads, reads);
+        for source in ["new Date(0).toLocaleString('fr')", "new Date(0).toLocaleString(undefined,{hour12:false})"] {
+            assert!(Runtime::for_test().execute(source, &mut host).unwrap_err().contains("not implemented"));
+        }
     }
 
     #[test]

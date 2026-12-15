@@ -2341,6 +2341,7 @@ fn load_fonts(
 
 struct ImageReference {
     node: usize,
+    unmarked: bool,
     target: String,
     group: usize,
     density: f64,
@@ -2398,6 +2399,7 @@ fn image_plan(
                 }
                 plan.push(ImageReference {
                     node,
+                    unmarked: doc.attr(node, "crossorigin").is_none(),
                     target: selected.url,
                     group,
                     density: selected.density,
@@ -2467,7 +2469,12 @@ fn load_images(
                 None
             } else {
                 let resolved = navigation::resolve(&image.target, base)?;
-                policy.allows_image(image.node, &resolved)?;
+                // Check the element before any cache or prefetch hit.
+                if let (Some(origin), Some(url)) = (origin, &resolved.url) {
+                    policy.check_network_image(image.node, origin, url, image.unmarked)?;
+                } else {
+                    policy.allows_image(image.node, &resolved)?;
+                }
                 Some(resolved)
             };
             if let Some(url) = resolved.as_ref().and_then(|r| r.url.as_ref()) {
@@ -2521,9 +2528,6 @@ fn load_images(
                 (embedded.bytes(&|| check_cancel(cancel))?, embedded.label())
             } else if let Some(url) = resolved.as_ref().and_then(|r| r.url.as_ref()) {
                 let origin = origin.ok_or("Local pages do not automatically fetch network resources. Follow a web link explicitly first.")?;
-                if !origin.same_origin(url) {
-                    return Err("Automatic resources must have the document's scheme, host and port in this build.".to_owned());
-                }
                 let remaining = stats.remaining_bytes();
                 if remaining == 0 && !has_prefetched {
                     return Err("Page resource download budget is full (256 MiB).".to_owned());
@@ -2571,7 +2575,7 @@ fn load_images(
                         policy,
                     );
                     let mut current = None;
-                    for (index, ((address, _), response)) in urls.into_iter().zip(responses).enumerate()
+                    for (index, ((address, _, _), response)) in urls.into_iter().zip(responses).enumerate()
                     {
                         if let Ok(response) = &response {
                             stats.network_bytes += response.body.len();
@@ -2750,8 +2754,8 @@ fn image_batch_urls(
     pending: &HashMap<ResourceKey, Result<http::Response, String>>,
     pool: &http::Pool<'_>,
     policy: &crate::csp::PolicySet,
-) -> Vec<(crate::url::HttpUrl, usize)> {
-    let mut urls = vec![(current.clone(), plan[current_index].node)];
+) -> Vec<(crate::url::HttpUrl, usize, bool)> {
+    let mut urls = vec![(current.clone(), plan[current_index].node, plan[current_index].unmarked)];
     if slots < 2 {
         return urls;
     }
@@ -2765,11 +2769,11 @@ fn image_batch_urls(
         let Ok(location) = navigation::resolve(&image.target, base) else {
             continue;
         };
-        if policy.allows_image(image.node, &location).is_err() { continue; }
         let Some(url) = location.url else {
             continue;
         };
-        if !origin.same_origin(&url) || urls.iter().any(|(candidate, _)| candidate == &url) || pool.check_resource(&url).is_err() {
+        if policy.check_network_image(image.node, origin, &url, image.unmarked).is_err()
+            || urls.iter().any(|(candidate, _, _)| candidate == &url) || pool.check_resource(&url).is_err() {
             continue;
         }
         let key = ResourceKey {
@@ -2779,7 +2783,7 @@ fn image_batch_urls(
         if cache.contains_key(&key) || pending.contains_key(&key) {
             continue;
         }
-        urls.push((url, image.node));
+        urls.push((url, image.node, image.unmarked));
         if urls.len() == slots {
             break;
         }
@@ -2788,31 +2792,28 @@ fn image_batch_urls(
 }
 
 fn fetch_image_batch(
-    urls: &[(crate::url::HttpUrl, usize)],
+    urls: &[(crate::url::HttpUrl, usize, bool)],
     limit: usize,
     origin: &crate::url::HttpUrl,
     pool: &http::Pool<'_>,
     mode: http::FetchMode,
     policy: &crate::csp::PolicySet,
 ) -> Vec<Result<http::Response, String>> {
-    let fetch = |url: &crate::url::HttpUrl, node: usize| {
-        let guard = |target: &crate::url::HttpUrl| policy.allows_image(node, &Location {
-            url: Some(target.clone()), path: None, root: None, fragment: None,
-        });
-        pool.fetch_kind_checked(url, limit, origin, mode, "image", &guard)
+    let fetch = |url: &crate::url::HttpUrl, node: usize, unmarked: bool| {
+        pool.fetch_image(url, limit, origin, mode, "image", policy, node, unmarked)
     };
     if urls.len() == 1 {
-        return vec![fetch(&urls[0].0, urls[0].1)];
+        return vec![fetch(&urls[0].0, urls[0].1, urls[0].2)];
     }
     std::thread::scope(|scope| {
         let workers: Vec<_> = urls
             .iter()
-            .map(|(url, node)| {
+            .map(|(url, node, unmarked)| {
                 let fetch = &fetch;
                 std::thread::Builder::new()
                     .name("image-fetch".to_owned())
                     .spawn_scoped(scope, move || {
-                        fetch(url, *node)
+                        fetch(url, *node, *unmarked)
                     })
             })
             .collect();
@@ -3761,6 +3762,16 @@ mod tests {
                         "/stylesheet-budget-corp" => { mime="text/css"; extra="Cross-Origin-Resource-Policy: same-origin\r\n".into(); "x".repeat(60) },
                         "/stylesheet-budget-good" => { mime="text/css"; "#budget{width:73px}".into() },
                         "/font-page" => "<link rel=stylesheet href=/font-redirect.css><link rel=stylesheet href=/font-redirect.css><p style='font-family:Page'>AV</p><p style='font-family:Other'>A</p>".into(),
+                        "/image-csp-cdn" => {
+                            extra=format!("Content-Security-Policy: img-src localhost:{port}\r\n");
+                            let url=format!("http://localhost:{port}/public.ppm");
+                            format!("<img id=first src='{url}'><img id=second src='{url}'><img crossorigin id=marked src='{url}'><img id=private src='http://localhost:{port}/post-image.ppm'>")
+                        },
+                        "/public.ppm" => {
+                            extra="Access-Control-Allow-Origin: *\r\n".into();
+                            mime="image/x-portable-pixmap";
+                            "P3\n1 1\n255\n255 0 0\n".into()
+                        },
                         "/image-csp-none" => { extra="Content-Security-Policy: img-src 'none'\r\n".into(); "<img src=/image-csp-forbidden.ppm>".into() },
                         "/image-csp-default" => { extra="Content-Security-Policy: default-src 'none'\r\n".into(); "<img src=/image-csp-forbidden.ppm>".into() },
                         "/image-csp-allow" => { extra="Content-Security-Policy: default-src 'none'; img-src 'self'\r\n".into(); "<img src=/post-image.ppm><img src=/post-image-2.ppm><img src=/post-image-3.ppm><img src=/post-image.ppm#again>".into() },
@@ -4008,6 +4019,22 @@ throw new Error('hidden detail');
             Some(html::MetaReferrerPolicy::Changed(Policy::NoReferrer)));
         let result = page.console_eval(&mut loaded.document, &mut forms, "if(denials!==2) throw denials;");
         assert_eq!(result.errors, 0, "{}", page.report());
+    }
+
+    #[test]
+    fn image_csp_public_asset_decodes_once_and_rechecks_before_sharing_pixels() {
+        let site = Site::new();
+        let loaded = site.load("/image-csp-cdn", http::FetchMode::Normal, true);
+        assert_eq!(loaded.images.len(), 2, "{:?}", loaded.events);
+        for id in ["first", "second", "marked", "private"] {
+            let node = (0..loaded.document.nodes.len())
+                .find(|node| loaded.document.attr(*node, "id") == Some(id)).unwrap();
+            assert_eq!(loaded.images.contains_key(&node), matches!(id, "first" | "second"), "{id}");
+        }
+        let requests = site.requests.lock().unwrap();
+        for path in ["/public.ppm", "/post-image.ppm"] {
+            assert_eq!(requests.iter().filter(|line| line.split_whitespace().nth(1) == Some(path)).count(), 1);
+        }
     }
 
     #[test]

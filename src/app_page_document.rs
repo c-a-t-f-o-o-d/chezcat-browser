@@ -16,6 +16,7 @@ pub(crate) struct PageDocument {
     // viewport requests must not throw away unchanged syntax or SVG pixels.
     pub(super) stylesheet_cache: Option<crate::css::StylesheetCache>,
     pub(super) svg: super::inline_svg::WorkerSvg,
+    pub(super) script_report: Option<std::sync::Arc<str>>,
 }
 
 impl PageDocument {
@@ -25,7 +26,7 @@ impl PageDocument {
     }
 
     pub(super) fn with_forms(document: Document, forms: Forms) -> Self {
-        Self { document, forms, scripting: None, stylesheet_cache: None, svg: Default::default() }
+        Self { document, forms, scripting: None, stylesheet_cache: None, svg: Default::default(), script_report: None }
     }
 
     pub(crate) fn turn(&mut self) -> PageTurn<'_> {
