@@ -3322,9 +3322,19 @@ pub(crate) fn inline_declaration_names(source: &str, supported: &[&str], meter: 
     inline_declaration_priorities(source, supported, None, meter, true).map(|entries| entries.into_iter().map(|(name, _)| name).collect())
 }
 
+// Canonical physical border components followed by its reset-only image
+// components. Metadata does not expose image grammar or native setters.
+const BORDER_COMPONENTS: &[&str] = &[
+    "border-top-width", "border-right-width", "border-bottom-width", "border-left-width",
+    "border-top-style", "border-right-style", "border-bottom-style", "border-left-style",
+    "border-top-color", "border-right-color", "border-bottom-color", "border-left-color",
+    "border-image-source", "border-image-slice", "border-image-width", "border-image-outset", "border-image-repeat",
+];
+pub(crate) fn inline_border_reset_property(name: &str) -> bool { BORDER_COMPONENTS[12..].contains(&name) }
 fn priority_components(name: &str) -> Option<&'static [&'static str]> {
     if let Some(parts) = border_side_components(name) { return Some(parts); }
     Some(match name {
+        "border" => BORDER_COMPONENTS,
         "border-radius" => &["border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius"],
         "border-style" => &["border-top-style", "border-right-style", "border-bottom-style", "border-left-style"],
         "border-color" => &["border-top-color", "border-right-color", "border-bottom-color", "border-left-color"],
@@ -3357,7 +3367,7 @@ fn priority_related(name: &str, query: &str) -> bool {
 /// Specified priority flags, independent of whether shorthand values serialize.
 /// The native bridge's incomplete full shorthand inventories remain unavailable.
 pub(crate) fn inline_declaration_priority(source: &str, supported: &[&str], query: &str, meter: Option<&mut CssBudget<'_>>) -> Result<bool, String> {
-    if matches!(query, "background" | "border" | "font" | "text-decoration" | "white-space") {
+    if matches!(query, "background" | "font" | "text-decoration" | "white-space") {
         return Err(format!("Priority readback does not support the full {query} shorthand inventory."));
     }
     let entries = inline_declaration_priorities(source, supported, Some(query), meter, true)?;
@@ -3372,6 +3382,9 @@ fn inline_declaration_priorities(source: &str, supported: &[&str], query: Option
     let mut order = 0;
     for decl in declarations {
         let name = decl.name.as_str();
+        if query.is_some_and(|q| q == "border" || inline_border_reset_property(q)) && (name == "border-image" || inline_border_reset_property(name)) {
+            return Err("Border priority readback cannot represent authored border-image declarations.".into());
+        }
         if query.is_some_and(|query| !priority_related(name, query)) { continue; }
         if query.is_some() && name == "white-space" { return Err("Priority readback does not support the full white-space shorthand inventory.".into()); }
         let border_reset = query.and_then(|query| border_reset_components(name, query));
@@ -3396,7 +3409,7 @@ fn inline_declaration_priorities(source: &str, supported: &[&str], query: Option
                 meter.work(work)?;
                 meter.copies(copies)?;
             }
-        } else if custom_properties::inset_property(name) || image_placement::property(name) || alignment || font || text || overflow::property(name) || border_channel(name).is_some() || border_side_components(name).is_some() || radius::property(name) || border_reset.is_some() || matches!(name, "border-spacing" | "list-style-type") {
+        } else if custom_properties::inset_property(name) || image_placement::property(name) || alignment || font || text || overflow::property(name) || name == "border" || border_channel(name).is_some() || border_side_components(name).is_some() || radius::property(name) || border_reset.is_some() || matches!(name, "border-spacing" | "list-style-type") {
             if let Some(meter) = meter.as_deref_mut() {
                 meter.source(name.len().saturating_add(decl.value.len()))?;
             }
@@ -3418,6 +3431,10 @@ fn inline_declaration_priorities(source: &str, supported: &[&str], query: Option
             if specified.is_none() { continue; }
         }
         let expanded: &[&str] = match name {
+            "border" => {
+                if !variable && !wide && parse_border(&value).is_none() { continue; }
+                BORDER_COMPONENTS
+            }
             "border-radius" => {
                 if !variable && !wide && !radius::valid(name, &value) { continue; }
                 &["border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius"]
@@ -3485,7 +3502,7 @@ fn inline_declaration_priorities(source: &str, supported: &[&str], query: Option
             }
             // These shorthands reset additional longhands outside the inline
             // bridge. A partial expansion would expose incorrect indices.
-            "background" | "border" |
+            "background" |
             "font" | "text-decoration" => {
                 return Err(format!("Indexed inline CSS does not support the full {name} shorthand expansion."));
             }
@@ -3535,6 +3552,7 @@ fn finite_inline_value(name: &str, lower: &str, raw: &str) -> bool {
                 "display"=>display_value(lower).is_some(),
                 "background-clip"=>background_clip::valid(lower),
                 name if radius::property(name)=>radius::valid(name,lower),
+                "border"=>parse_border(lower).is_some(),
                 name if border_side_components(name).is_some()=>parse_border(lower).is_some(),
                 "border-style"=>border_style_values(lower).is_some(),
                 name if border_channel(name)==Some(1)=>border_style_value(lower).is_some(),
