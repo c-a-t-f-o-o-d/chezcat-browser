@@ -45,6 +45,9 @@ pub(super) struct NativePage {
     finish: bool,
     requests: bool,
     present: bool,
+    // Coalesce viewport changes while a paint is queued or executing.
+    // Input, history and lifecycle commands retain their own tickets.
+    paint_in_flight: Option<Ticket>,
     stopped: bool,
     // Input can resume this worker without resuming an abandoned document load.
     load_cancelled: bool,
@@ -78,6 +81,10 @@ impl App {
 
     pub(crate) fn native_page_active(&self) -> bool { self.native_page.worker.is_some() }
     pub(super) fn native_page_stopped(&self) -> bool { self.native_page.stopped }
+    pub(super) fn native_load_cancelled(&self) -> bool { self.native_page.load_cancelled }
+    pub(super) fn native_scroll_waiting(&self) -> bool {
+        self.native_page.present || self.native_page.paint_in_flight.is_some()
+    }
 
     pub(super) fn detach_native_page_for_close(&mut self) -> Option<std::sync::mpsc::Receiver<()>> {
         self.native_page.worker.take()?.retire_on_close(self.script_epoch)
@@ -94,6 +101,29 @@ impl App {
             && self.native_page.display_area == Some((self.view, self.content_top(), self.content_bottom()))
             && frame.canvas.width == self.width as usize && frame.canvas.height == self.height as usize)
             .then_some(frame)
+    }
+
+    /// A resume can rotate the work generation before the replacement
+    /// commits. Retain only the last displayed pixels for the same tab,
+    /// document and viewport. Hit testing still requires the current owner.
+    pub(super) fn native_paint_frame(&self) -> Option<&NativePageFrame> {
+        let owner = self.native_page_origin()?;
+        let (ticket, frame) = self.native_page.frame.as_ref()?;
+        (owner.tab == ticket.origin.tab && owner.document == ticket.origin.document
+            && owner.document == self.script_epoch && frame.document_epoch == self.script_epoch
+            && self.native_page.display_area == Some((self.view, self.content_top(), self.content_bottom()))
+            && frame.canvas.width == self.width as usize && frame.canvas.height == self.height as usize)
+            .then_some(frame)
+    }
+
+    /// Docking the inspector changes the viewport. Text already published by
+    /// the same document owner remains readable while that viewport is built.
+    /// Do not expose old layout, input targets or pixels through this path.
+    pub(super) fn native_inspection_text(&self) -> Option<(Option<&super::inspector::InspectionFrame>, Option<&str>)> {
+        let owner = self.native_page_origin()?;
+        let (ticket, frame) = self.native_page.frame.as_ref()?;
+        (ticket.origin == owner && owner.document == self.script_epoch && frame.document_epoch == self.script_epoch)
+            .then(|| (frame.inspection.as_ref(), frame.script_report.as_deref()))
     }
 
     pub(in crate::app) fn password_input_frame(&self) -> Option<(Ticket,&NativePageFrame)> {
@@ -222,14 +252,42 @@ impl App {
         }
         self.native_page.requests = false;
         self.native_page.present = false;
+        self.native_page.paint_in_flight = None;
         if !matches!(&self.native_page.pending_command, Some(Command::StartAdmitted { .. })) {
             self.native_page.pending_command = None;
         }
         true
     }
 
+    pub(super) fn request_native_scroll(&mut self) {
+        // A burst of wheel events can otherwise duplicate every stylesheet,
+        // image binding and inspection input before the owner reads any of it.
+        let Some(revision) = self.native_page.revision.checked_add(1) else { return };
+        let updated = self.native_page.view_request.as_ref()
+            .and_then(|slot| slot.lock().ok())
+            .and_then(|mut slot| slot.as_mut().map(|view| view.update_pending_scroll(self, revision)))
+            .unwrap_or(false);
+        if updated {
+            self.invalidate_native_input_view();
+            self.native_page.revision = revision;
+            // A previously queued paint will take this updated request. Keep
+            // an outstanding follow-up if the earlier request was consumed.
+            if self.native_page.paint_in_flight.is_none_or(|t| Some(t.origin) != self.native_page_origin()) {
+                self.native_page.present = true;
+            }
+        } else {
+            self.request_visual_update();
+        }
+    }
+
     pub(super) fn request_native_presentation(&mut self) -> bool {
-        if !self.native_page_active() || self.native_page.stopped { return false }
+        !self.native_page.stopped && self.request_visual_update()
+    }
+
+    /// Explicit viewport input can redraw an already stopped document. It
+    /// must not resume scripts, trigger a network request or restart timers.
+    pub(super) fn request_visual_update(&mut self) -> bool {
+        if !self.native_page_active() { return false }
         let Some(revision) = self.native_page.revision.checked_add(1) else { return false };
         let Some(request) = self.capture_viewport_request(revision, None) else { return false };
         let Some(mailbox) = &self.native_page.view_request else { return false };
@@ -368,6 +426,9 @@ impl App {
             let mailbox = self.native_page.view_request.as_ref().ok_or("Missing page viewport mailbox.")?;
             *mailbox.lock().map_err(|_| "Page viewport mailbox is unavailable.")? = Some(view);
             self.native_page.frame = None;
+            // StartAdmitted presents the incoming document itself.
+            self.native_page.present = false;
+            self.native_page.paint_in_flight = None;
             self.native_page.load_cancelled = self.native_page.stopped;
             self.native_page.revision = revision;
             self.native_page.next_timer = None;
@@ -516,7 +577,11 @@ impl App {
                 let moved = self.accept_native_frame_scroll();
                 self.native_page.fragment_scroll_sync =
                     (moved && self.native_page.revision != projected_revision).then_some(view.ticket.origin);
-                self.accept_native_backgrounds(view.ticket);
+                if self.native_page.stopped {
+                    self.scroll = self.native_page.frame.as_ref().unwrap().1.scroll;
+                } else {
+                    self.accept_native_backgrounds(view.ticket);
+                }
                 self.inspector.invalidate();
                 changed = true;
             }
@@ -530,6 +595,9 @@ impl App {
             }
             Ok(Some(event)) => {
                 changed = true;
+                if self.native_page.paint_in_flight == Some(event.ticket) {
+                    self.native_page.paint_in_flight = None;
+                }
                 let collected = self.native_page.collection == Some(event.ticket);
                 if collected { self.native_page.collection = None; }
                 if self.native_page.timer == Some(event.ticket) { self.native_page.timer = None; }
@@ -539,6 +607,7 @@ impl App {
                 if let Some((ticket, revision)) = self.native_page.fragment_projection.filter(|(ticket, _)| *ticket == event.ticket) {
                     self.native_page.fragment_projection = None;
                     if revision == self.native_page.revision && self.native_page_origin() == Some(ticket.origin)
+                        && self.beforeunload.is_none() && self.pending.as_ref().is_none_or(|p| p.committed)
                         && !matches!(&event.completion, Completion::Presented { projected: true })
                     {
                         // A terminal failure cannot hold the document's author
@@ -571,7 +640,11 @@ impl App {
                     Completion::Installed(_) | Completion::Finished(_) | Completion::Timer(_) |
                     Completion::Visibility | Completion::Keyboard(_) |
                     Completion::DynamicScript(_) | Completion::NetworkResult(_) => self.native_page.requests = true,
-                    Completion::BeforeUnload(result) => {
+                    Completion::BeforeUnload(result, history) => {
+                        if let Some(view) = history { self.observe_worker_history(owner, view); }
+                        // Repaint handler changes only if the document is
+                        // retained. The pending replacement parks this work.
+                        self.native_page.present = true;
                         self.native_page.requests = true;
                         self.complete_beforeunload(event.ticket, Some(result));
                     }
@@ -678,7 +751,23 @@ impl App {
         changed |= self.pump_native_input();
         changed |= self.poll_native_resources();
         changed |= self.poll_native_history_input();
-        if self.native_page.stopped { return changed }
+        if self.native_page.stopped {
+            if self.native_page.present && !self.native_page.resuming
+                && self.native_page.paint_in_flight.is_none()
+            {
+                if let Some(origin) = self.native_page_origin().filter(|o| o.document == self.script_epoch) {
+                    match self.try_native_page_command(Command::PaintStopped(origin)) {
+                        Ok(ticket) => {
+                            self.native_page.paint_in_flight = Some(ticket);
+                            self.native_page.present = false;
+                        }
+                        Err((Refusal::Busy, _)) => {}
+                        Err(_) => self.native_page.present = false,
+                    }
+                }
+            }
+            return changed;
+        }
         let Some(origin) = self.native_page_origin().filter(|o| o.document == self.script_epoch) else { return changed };
         if self.native_page.startup_task == Some(origin) {
             changed |= self.dispatch_native_timer();
@@ -734,8 +823,11 @@ impl App {
                 }
             }
         }
-        if self.native_page.present && !self.native_navigation_pending() && self.pending.as_ref().is_none_or(|p| p.committed) {
+        if self.native_page.present && !self.native_navigation_pending()
+            && self.native_page.paint_in_flight.is_none_or(|ticket| ticket.origin != origin)
+            && self.pending.as_ref().is_none_or(|p| p.committed) {
             if let Ok(ticket) = self.try_native_page_command(Command::Present(origin)) {
+                self.native_page.paint_in_flight = Some(ticket);
                 if self.native_scroll_fragment().is_some() || self.native_page.fragment_scroll_sync == Some(origin) {
                     self.native_page.fragment_projection = Some((ticket, self.native_page.revision));
                 }

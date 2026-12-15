@@ -1,10 +1,15 @@
 //! Native pointer state from the displayed renderer, never synthetic DOM events.
 use super::*;
 impl App {
-    pub(super) fn displayed_pointer_layout(&self) -> Option<(&layout::ViewportLayout, i32)> {
+    pub(super) fn displayed_pointer_layout(&self, y: i32) -> Option<(&layout::ViewportLayout, i32)> {
         if self.native_page_active() {
             // Passive hints follow visible pixels while a newer input revision is pending.
             let frame = self.native_page_frame()?;
+            if let Some((top, bottom, shift)) = self.native_scroll_preview(frame) {
+                // The exposed strip has no pixels from the previous viewport.
+                if !(top..bottom).contains(&y.saturating_add(shift)) { return None; }
+                return Some((&frame.viewport, frame.scroll + shift));
+            }
             (!frame.paint_refused).then_some((&frame.viewport, frame.scroll))
         } else {
             Some((&self.page, self.scroll))
@@ -14,14 +19,14 @@ impl App {
         if x < 0 || x >= self.width - 12 || y < self.content_top() || y >= self.content_bottom() {
             return None;
         }
-        let (page, scroll) = self.displayed_pointer_layout()?;
+        let (page, scroll) = self.displayed_pointer_layout(y)?;
         page.link_at(x, y - self.content_top() + scroll)
     }
     pub(super) fn content_wants_hand(&self, x: i32, y: i32) -> bool {
         if x < 0 || x >= self.width - 12 || y < self.content_top() || y >= self.content_bottom() {
             return false;
         }
-        let Some((page, scroll)) = self.displayed_pointer_layout() else { return false };
+        let Some((page, scroll)) = self.displayed_pointer_layout(y) else { return false };
         let page_y = y - self.content_top() + scroll;
         if self.view == View::Page {
             if let Some(node) = page.control_at(x, page_y) {

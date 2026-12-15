@@ -745,6 +745,63 @@ fn page_worker_stop_bypasses_exhausted_credits_and_resume_cannot_rebind_queued_i
 }
 
 #[test]
+fn navigation_interrupt_retires_only_queued_paints_before_preflight() {
+    let (_session, tab, _) = session_tabs();
+    let (notify, wake) = channel();
+    let (entered, blocked) = channel();
+    let (release, wait) = channel();
+    let count = Arc::new(AtomicU64::new(0));
+    let paints = count.clone();
+    let mut worker = PageWorkers::new(1).unwrap().spawn(
+        tab, 5, Arc::new(move || { let _ = notify.send(()); }),
+        |(), _, _| Ok(()), move |doc, _| {
+            paints.fetch_add(1, Ordering::Relaxed);
+            Ok(doc.document.title.clone())
+        },
+    ).unwrap();
+    let owner = submit(&mut worker, install(1, "Original", Some(r#"
+        setTimeout(function(){document.title='Timer';},60000);
+        document.addEventListener('keydown',function(e){document.title='Input '+e.key;});
+    "#))).origin;
+    assert!(next(&mut worker, &wake).timer_update.flatten().is_some());
+    assert_eq!(worker.take_presentation().unwrap().value, "Original");
+    let active = submit(&mut worker, Command::ObserveDocument(owner, Box::new(move |_| {
+        entered.send(()).unwrap();
+        wait.recv_timeout(WATCHDOG).unwrap();
+    })));
+    blocked.recv_timeout(WATCHDOG).unwrap();
+    let first = submit(&mut worker, Command::Present(owner));
+    let key = submit(&mut worker, Command::Keyboard(owner, KeyboardInput {
+        down: true, key: "x".into(), code: "KeyX".into(), key_code: 88, ..Default::default()
+    }));
+    let second = submit(&mut worker, Command::Present(owner));
+    assert!(worker.interrupt_for_navigation());
+    let check = submit(&mut worker, Command::BeforeUnload(owner, ExecutionInterrupt::new()));
+    release.send(()).unwrap();
+    assert_eq!(next(&mut worker, &wake).ticket, active);
+    for ticket in [first, key, second, check] {
+        let event = next(&mut worker, &wake);
+        assert_eq!(event.ticket, ticket);
+        assert!(event.timer_update.flatten().is_some());
+        if ticket == key {
+            assert!(matches!(event.completion, Completion::Keyboard(Outcome { errors: 0, .. })));
+        } else if ticket == check {
+            assert!(matches!(event.completion, Completion::BeforeUnload(Ok(false), None)));
+        } else {
+            assert!(matches!(event.completion, Completion::Presented { projected: false }));
+        }
+    }
+    assert_eq!(count.load(Ordering::Relaxed), 2);
+    assert_eq!(worker.take_presentation().unwrap().value, "Input x");
+    let fresh = submit(&mut worker, Command::Present(owner));
+    let event = next(&mut worker, &wake);
+    assert_eq!(event.ticket, fresh);
+    assert!(matches!(event.completion, Completion::Presented { projected: true }));
+    assert_eq!(worker.take_presentation().unwrap().ticket, fresh);
+    assert!(!worker.busy());
+}
+
+#[test]
 fn navigation_interrupt_keeps_the_committed_document_and_its_next_timer_after_refusal() {
     let (_session, tab, _) = session_tabs();
     let pool = PageWorkers::new(1).unwrap();
@@ -862,6 +919,66 @@ fn history_event_context(location: &crate::navigation::Location, epoch: u64) -> 
 }
 fn history_event_document(script: bool) -> Box<Document> {
     Box::new(crate::html::parse_loaded_document_with_scripting("<title>History</title>", script, &|| Ok(())).unwrap())
+}
+
+#[test]
+fn beforeunload_after_stop_delivers_prompt_and_history_without_outgoing_paint() {
+    use crate::navigation::{self, Location};
+    use crate::session_history::{BYTE_ALLOWANCE, Data, Entry};
+
+    let url = navigation::address("https://history.example.test/page", &Location::home()).unwrap();
+    let mut stack = Stack::new(BYTE_ALLOWANCE);
+    stack.update(Entry {
+        scroll_restoration: Default::default(), location: url.clone(), scroll: 0,
+        request: crate::http::Request::Get, document: 1, data: Data::Null,
+    }, false).unwrap();
+    let (_session, tab, _) = session_tabs();
+    let (notify, wake) = channel();
+    let paints = Arc::new(AtomicU64::new(0));
+    let counter = paints.clone();
+    let (mut worker, _returned) = PageWorkers::new(1).unwrap().spawn_with_history(
+        tab, 2, Arc::new(move || { let _ = notify.send(()); }), stack, move |doc, _| {
+            counter.fetch_add(1, Ordering::Relaxed);
+            Ok(doc.document.title.clone())
+        },
+    ).map_err(|(error, _)| error).unwrap();
+    let installed = submit(&mut worker, Command::Install {
+        document_epoch: 1, document: history_event_document(true),
+        sources: vec![Script { node: 0, label: "Leave check".into(), source: r#"
+            window.onbeforeunload=function(){
+                history.replaceState(42,'','?changed');
+                document.title='Retained';
+                setTimeout(function(){document.title='Later';},5000);
+                return 'confirm';
+            };
+        "#.into() }],
+        policy: PolicySet::default(), context: history_event_context(&url, 1),
+    });
+    assert!(matches!(next(&mut worker, &wake).completion, Completion::Installed(Some(Outcome { errors: 0, .. }))));
+    submit(&mut worker, Command::Keyboard(installed.origin, KeyboardInput {
+        down: true, key: "a".into(), code: "KeyA".into(), key_code: 65, ..Default::default()
+    }));
+    assert!(matches!(next(&mut worker, &wake).completion, Completion::Keyboard(_)));
+    assert!(worker.take_presentation().is_some());
+    let before = paints.load(Ordering::Relaxed);
+    assert!(worker.stop(installed.origin));
+    let resumed = submit(&mut worker, Command::ResumeForNavigation(installed.origin));
+    let check = submit(&mut worker, Command::BeforeUnload(resumed.origin, ExecutionInterrupt::new()));
+    assert!(matches!(next(&mut worker, &wake).completion, Completion::Resumed));
+    let result = next(&mut worker, &wake);
+    assert_eq!(result.ticket, check);
+    let Completion::BeforeUnload(Ok(true), Some(view)) = result.completion else {
+        panic!("The activated document must request confirmation and return its history");
+    };
+    assert!(view.address.ends_with("?changed"));
+    assert!(result.timer_update.flatten().is_some());
+    assert_eq!(paints.load(Ordering::Relaxed), before);
+    assert!(worker.take_presentation().is_none());
+    // Declining the navigation lets the retained owner paint its changes.
+    let refresh = submit(&mut worker, Command::Present(resumed.origin));
+    assert_eq!(next(&mut worker, &wake).ticket, refresh);
+    assert_eq!(worker.take_presentation().unwrap().value.page, "Retained");
+    assert_eq!(paints.load(Ordering::Relaxed), before + 1);
 }
 
 #[test]

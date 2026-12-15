@@ -1,4 +1,4 @@
-//! One replaceable page-loading worker, with small scoped image-fetch batches.
+//! One replaceable navigation mailbox, with small scoped image-fetch batches.
 //! Network work stays off the window thread; navigation owns all resource reuse.
 use crate::html::{self, Document, NodeKind};
 use crate::http;
@@ -459,6 +459,7 @@ struct WorkerState {
     download: Option<(u64, http::Response)>,
     request: Option<Request>,
     active: Option<Arc<AtomicBool>>,
+    standby_started: bool,
     document: Option<(u64, Loaded)>,
     images: Option<(u64, ImageUpdate)>,
     completed: Option<Completion>,
@@ -470,6 +471,8 @@ struct WorkerState {
 }
 pub struct Worker {
     shared: Arc<(Mutex<WorkerState>, Condvar)>,
+    trust: Arc<trust::Store>,
+    cookies: Arc<crate::cookies::Session>,
 }
 
 /// Test-only message-delivery gate. Transport and document publication continue;
@@ -505,6 +508,7 @@ impl Worker {
                 download: None,
                 request: None,
                 active: None,
+                standby_started: false,
                 document: None,
                 images: None,
                 completed: None,
@@ -516,7 +520,15 @@ impl Worker {
             }),
             Condvar::new(),
         ));
-        let state = shared.clone();
+        let worker = Self { shared, trust, cookies };
+        worker.start_loader()?;
+        Ok(worker)
+    }
+
+    fn start_loader(&self) -> Result<(), String> {
+        let state = self.shared.clone();
+        let trust = self.trust.clone();
+        let cookies = self.cookies.clone();
         std::thread::Builder::new()
             .name("page-loader".to_owned())
             .spawn(move || loop {
@@ -616,10 +628,16 @@ impl Worker {
                 ) };
                 let wake = {
                     let mut guard = state.0.lock().unwrap();
-                    guard.active = None;
                     if guard.stopping {
                         return;
                     }
+                    // A superseded load may drain after the new request has
+                    // started or even finished. Never clear its owner's token
+                    // or wake a different navigation's Network view.
+                    if !guard.active.as_ref().is_some_and(|active| Arc::ptr_eq(active, &request.cancel)) {
+                        continue;
+                    }
+                    guard.active = None;
                     if !request.cancel.load(Ordering::Relaxed) {
                         guard.completed = Some(Completion {
                             id: request.id,
@@ -635,7 +653,7 @@ impl Worker {
                 wake();
             })
             .map_err(|e| format!("Cannot start page loader: {e}"))?;
-        Ok(Self { shared })
+        Ok(())
     }
     pub fn set_wake(&self, wake: Wake) {
         self.shared.0.lock().unwrap().wake = wake;
@@ -686,8 +704,15 @@ impl Worker {
         http_request: http::Request, viewport: Option<ViewportRequest>,
     ) {
         let mut state = self.shared.0.lock().unwrap();
-        if let Some(active) = &state.active {
+        if let Some(active) = state.active.take() {
             active.store(true, Ordering::Relaxed);
+            // A cancelled OS lookup or connect can outlive Stop. Start at
+            // most one standby on first overlap, reusing both threads for
+            // subsequent replacements. Failure leaves the original loader
+            // and the latest-only mailbox intact.
+            if !state.standby_started {
+                state.standby_started = self.start_loader().is_ok();
+            }
         }
         if let Some(queued) = &state.request {
             queued.cancel.store(true, Ordering::Relaxed);
@@ -798,10 +823,10 @@ impl Drop for Worker {
         self.cancel();
         let mut state = self.shared.0.lock().unwrap();
         state.stopping = true;
-        self.shared.1.notify_one();
+        self.shared.1.notify_all();
         // A blocking OS DNS call cannot be cancelled by std::net. Do not hold up
-        // the UI or process shutdown waiting for it; this single worker exits
-        // when the OS call returns (or the process ends).
+        // the UI or process shutdown waiting for it. Each loader exits when
+        // its OS call returns (or the process ends).
     }
 }
 
@@ -810,9 +835,11 @@ mod completed_document_handoff_tests {
     use super::*;
 
     fn ready_worker() -> Worker {
-        Worker { shared: Arc::new((Mutex::new(WorkerState {
+        Worker { trust: Arc::new(trust::Store::unconfigured()),
+            cookies: Arc::new(crate::cookies::Session::default()),
+            shared: Arc::new((Mutex::new(WorkerState {
             network: Some((7, crate::network_trace::Trace::default())),
-            download: None, request: None, active: None, document: None,
+            download: None, request: None, active: None, standby_started: false, document: None,
             images: Some((7, ImageUpdate {
                 images: HashMap::new(), animations: HashMap::new(),
                 outcomes: vec![(3, true)], events: vec!["image before load".into()], skipped: 1,
@@ -4832,6 +4859,63 @@ throw new Error('hidden detail');
             std::thread::sleep(Duration::from_millis(2));
         }
         assert_eq!(images, 1);
+    }
+
+    #[test]
+    fn worker_replacement_loads_before_cancelled_work_returns() {
+        use std::sync::mpsc;
+        let site = Site::new();
+        let worker = Worker::new(Arc::new(|| {}), Arc::new(trust::Store::unconfigured())).unwrap();
+        // Hold the first progress notification outside the mailbox lock.
+        // This models a blocked loader without depending on OS DNS timing.
+        let hold = |id| {
+            let (entered, ready) = mpsc::channel();
+            let (release, gate) = mpsc::channel::<()>();
+            let gate = Mutex::new(gate);
+            worker.set_wake(Arc::new(move || {
+                let _ = entered.send(());
+                let _ = gate.lock().unwrap().recv_timeout(Duration::from_secs(10));
+            }));
+            worker.submit(id, site.location.clone(), http::FetchMode::Normal, false);
+            ready.recv_timeout(Duration::from_secs(3)).expect("loader did not start");
+            let state = worker.shared.0.lock().unwrap();
+            (release, Arc::downgrade(state.active.as_ref().unwrap()))
+        };
+        let (first, old) = hold(1);
+        worker.cancel();
+        let (second, newer) = hold(2);
+        assert!(old.upgrade().unwrap().load(Ordering::Relaxed));
+        first.send(()).unwrap();
+        let until = |ready: &dyn Fn() -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while !ready() {
+                assert!(Instant::now() < deadline, "replacement or retirement stalled");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        until(&|| old.upgrade().is_none());
+        // Draining the old work must not clear its successor's active token.
+        assert!(!newer.upgrade().unwrap().load(Ordering::Relaxed));
+        worker.set_wake(Arc::new(|| {}));
+        worker.submit(3, navigation::resolve("/fresh", &site.location).unwrap(),
+            http::FetchMode::Normal, false);
+        assert!(newer.upgrade().unwrap().load(Ordering::Relaxed));
+        until(&|| worker.completed_document_ready_for_test(3));
+        let poll = worker.poll();
+        let (id, loaded) = poll.document.unwrap();
+        assert_eq!(id, 3);
+        assert_eq!(loaded.document.title, "Fresh page");
+        assert_eq!(poll.completed.unwrap().id, 3);
+        second.send(()).unwrap();
+        until(&|| newer.upgrade().is_none());
+        assert_eq!(worker.network_trace().unwrap().0, 3);
+        let late = worker.poll();
+        assert!(late.progress.is_none() && late.document.is_none() && late.completed.is_none()
+            && late.images.is_none() && late.download.is_none());
+        assert_eq!(site.requests.lock().unwrap().len(), 1);
+        let retired = worker.retirement_probe();
+        drop(worker);
+        until(&retired);
     }
 
     #[test]

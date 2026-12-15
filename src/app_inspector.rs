@@ -13,6 +13,9 @@ const FOOTER: i32 = 24;
 const COMMAND: i32 = 36;
 const MAX_LINES: usize = 20_000;
 const MAX_VIEW_BYTES: usize = 2 * 1024 * 1024;
+// Read-only previews can be requested repeatedly during a drag or paint.
+const PREVIEW_BYTES: usize = 64 * 1024;
+const PREVIEW_ROWS: usize = 256;
 const MAX_COMMAND: usize = crate::scripting::MAX_CONSOLE_SOURCE;
 const MAX_HISTORY: usize = 64;
 const MAX_HISTORY_BYTES: usize = 64 * 1024;
@@ -366,9 +369,14 @@ impl App {
         if evaluated { self.inspector.scroll = self.inspector_max_scroll(false); }
     }
     pub(super) fn refresh_native_inspection(&mut self) {
-        if !self.native_page_active() { return; }
+        // View and worker publication can straddle an admission. Do not
+        // cache a request that the receiving document cannot satisfy.
+        if !self.native_page_origin().is_some_and(|owner| owner.document == self.script_epoch) {
+            self.inspector.requested = None;
+            return;
+        }
         let key = self.inspector.inspection_key();
-        if self.inspector.requested != key && self.request_native_presentation() {
+        if self.inspector.requested != key && self.request_visual_update() {
             self.inspector.requested = key;
         }
     }
@@ -699,7 +707,7 @@ impl App {
             if let Some(key) = self.inspector.inspection_key() {
                 return match self.native_page_frame().and_then(|frame| frame.inspection.as_ref()).filter(|frame| frame.key == key) {
                     Some(frame) => SnapshotRead::Worker(&frame.data),
-                    None => SnapshotRead::Pending(Snapshot { label: "Waiting for document inspection".into(), ..Snapshot::default() }),
+                    None => SnapshotRead::Pending(self.inspector_preview(&key)),
                 }
             }
         }
@@ -722,6 +730,52 @@ impl App {
             }
         }
         SnapshotRead::Local(self.inspector.snapshot.borrow())
+    }
+
+    // Never wait for a worker, parse author markup or use an old node as a
+    // live target. A matching worker projection replaces this on its own.
+    fn inspector_preview(&self, key: &InspectionKey) -> Snapshot {
+        let mut preview = Snapshot::default();
+        if self.native_page_origin().is_none_or(|owner| owner.document != self.script_epoch) {
+            preview.label = "Changing documents".into();
+            return preview;
+        }
+        let state = if self.native_page_stopped() { "stopped" } else { "updating" };
+        let (inspection, report) = self.native_inspection_text().unwrap_or_default();
+        if key.tab == Tab::Console {
+            if let Some(report) = report {
+                preview.label = format!("Last console report ({state})");
+                add_preview_lines(&mut preview, report);
+            } else {
+                preview.label = format!("No console report yet ({state})");
+                add_lines(&mut preview, "No console report available. Sources shows the loaded document.", false);
+            }
+        } else if let Some(old) = inspection.filter(|old| old.key == *key) {
+            preview.label = format!("Last Elements snapshot ({state})");
+            let mut remaining = PREVIEW_BYTES;
+            for row in &old.data.rows {
+                if preview.rows.len() == PREVIEW_ROWS || row.text.len() >= remaining {
+                    preview.truncated = true;
+                    break;
+                }
+                remaining -= row.text.len() + 1;
+                preview.rows.push(Row {
+                    text: row.text.clone(), node: None, depth: row.depth,
+                    children: false, number: 0, color: row.color,
+                });
+            }
+            preview.truncated |= old.data.truncated;
+            preview.total = old.data.total;
+            return preview;
+        } else {
+            preview.label = format!("Source preview ({state})");
+            preview.details.push("Original source preview".into());
+            preview.details.push("Live elements unavailable.".into());
+            preview.details.push("Open Sources for more.".into());
+            add_preview_lines(&mut preview, &self.raw);
+        }
+        filter_rows(&mut preview, &key.filter);
+        preview
     }
 
     fn inspector_visible_rows(&self) -> usize {
@@ -1397,7 +1451,7 @@ impl App {
             output.push_str(&row.text);
             output.push('\n');
         }
-        if self.inspector.tab == Tab::Elements {
+        if self.inspector.tab == Tab::Elements && !matches!(snapshot, SnapshotRead::Pending(_)) {
             output.push_str("\nSelected node\n");
             for line in &snapshot.details {
                 if output.len().saturating_add(line.len()).saturating_add(1) > MAX_VIEW_BYTES {
@@ -2538,6 +2592,15 @@ fn filter_rows(snapshot: &mut Snapshot, query: &str) {
     }
 }
 
+fn add_preview_lines(snapshot: &mut Snapshot, text: &str) {
+    // Limit the scan itself, including a minified document without newlines.
+    let prefix = &text[..text.floor_char_boundary(PREVIEW_BYTES)];
+    let end = prefix.match_indices('\n').nth(PREVIEW_ROWS - 1)
+        .map_or(prefix.len(), |(index, _)| index + 1);
+    snapshot.truncated = end < text.len();
+    add_lines(snapshot, &prefix[..end], false);
+}
+
 fn add_lines(snapshot: &mut Snapshot, source: &str, numbers: bool) {
     let mut bytes = 0usize;
     for (index, line) in source.lines().enumerate() {
@@ -2810,6 +2873,71 @@ mod native_document_tests {
     }
 
     #[test]
+    fn inspector_preview_caps_lines_and_minified_utf8_before_scanning() {
+        let mut preview = Snapshot::default();
+        let long = format!("{}💡tail", "a".repeat(PREVIEW_BYTES - 1));
+        add_preview_lines(&mut preview, &long);
+        assert!(preview.truncated);
+        assert_eq!(preview.rows[0].text.len(), PREVIEW_BYTES - 1);
+        let mut preview = Snapshot::default();
+        add_preview_lines(&mut preview, &"line\n".repeat(PREVIEW_ROWS + 1));
+        assert!(preview.truncated);
+        assert_eq!(preview.rows.len(), PREVIEW_ROWS);
+    }
+
+    #[test]
+    fn native_inspector_previews_are_read_only_and_document_scoped_after_stop() {
+        let mut session = Session::adopt(Box::new(App::new()), Limits::default())
+            .map_err(|(_, error)| error).unwrap();
+        let window = session.window_ids().next().unwrap();
+        session.with_active(window, |app| {
+            app.scripts_enabled = true;
+            let mut page = crate::loader::local_with_scripts(&Location::home(), true).unwrap();
+            page.raw = "<title>Preview</title><body><p>source marker</p></body>".into();
+            page.document = crate::html::parse_loaded_document_with_scripting(
+                &page.raw, true, &|| Ok(()),
+            ).unwrap();
+            page.initial_viewport = None;
+            page.scripts = vec![crate::loader::Script {
+                node: 0, label: "Inspector fixture".into(),
+                source: "console.log('snapshot marker');".into(),
+            }];
+            assert!(app.finish_navigation(NavigationKind::New, page, false));
+            app.test_wait_for_native_page();
+            let owner = app.native_page_origin().unwrap();
+            app.stop_loading();
+            app.open_inspector();
+            // No worker polls or author JavaScript are needed to inspect this document.
+            assert!(app.native_page_frame().is_none());
+            app.inspector_tab(Tab::Elements);
+            {
+                let snapshot = app.inspector_snapshot();
+                assert!(snapshot.label.contains("Source preview (stopped)"));
+                assert!(snapshot.rows.iter().all(|row| row.node.is_none() && !row.children));
+                assert!(snapshot.rows.iter().any(|row| row.text.contains("source marker")));
+            }
+            app.inspector_tab(Tab::Console);
+            app.inspector.filter.set("SNAPSHOT MARKER");
+            assert!(app.inspector_snapshot().label.contains("Last console report (stopped)"));
+            assert_eq!(app.inspector_snapshot().rows.len(), 1);
+            assert!(app.inspector_copy().contains("console.log: snapshot marker"));
+            assert!(app.native_page_stopped());
+            // Simulate the publication gap while the view owner and epoch differ.
+            app.script_epoch += 1;
+            assert!(app.inspector_snapshot().rows.is_empty());
+            app.inspector_tab(Tab::Elements);
+            assert!(app.inspector_snapshot().rows.is_empty());
+            app.script_epoch = owner.document;
+            app.inspector.filter.set("");
+            app.refresh_native_inspection();
+            app.test_wait_for_native_page();
+            assert!(app.inspector_snapshot().rows.iter().any(|row| row.node.is_some()));
+            assert!(app.native_page_stopped());
+            assert_eq!(app.native_page_origin(), Some(owner));
+        }).unwrap();
+    }
+
+    #[test]
     fn console_evaluation_during_replacement_requires_an_explicit_retry() {
         let mut session = Session::adopt(Box::new(App::new()), Limits::default())
             .map_err(|(_, error)| error).unwrap();
@@ -2875,6 +3003,8 @@ mod native_document_tests {
             assert_eq!(app.native_page_frame().unwrap().script_errors, 0);
             app.open_inspector();
             app.inspector_tab(Tab::Elements);
+            assert!(app.inspector_snapshot().label.contains("Source preview (updating)"));
+            assert!(app.inspector_copy().contains("original source witness"));
             app.inspector_key(0x46, true, false, false);
             app.inspector_paste("worker DOM witness");
             until(app, &wake, |app| app.inspector_snapshot().rows.iter()
@@ -2882,8 +3012,10 @@ mod native_document_tests {
             assert_eq!(app.document_source(), SOURCE);
             app.detach_inspector();
             app.inspector_tab(Tab::Console);
-            until(app, &wake, |app| app.inspector_snapshot().rows.iter()
-                .any(|row| row.text.contains("console.log: worker console witness")));
+            assert!(app.inspector_copy().contains("console.log: worker console witness"));
+            until(app, &wake, |app| matches!(app.inspector_snapshot(), SnapshotRead::Worker(_))
+                && app.inspector_snapshot().rows.iter()
+                    .any(|row| row.text.contains("console.log: worker console witness")));
             app.inspector.command.set("document.title='console updated';console.log('after eval')");
             app.inspector_run_command();
             until(app, &wake, |app| app.native_page_frame().is_some_and(|frame| frame.title == "console updated")

@@ -95,7 +95,8 @@ impl App {
             self.images.extend(images);
             // The outgoing frame still owns its pixels, but the loading
             // message belongs to the replacement until it commits or fails.
-            if !notice.is_empty() && self.pending.as_ref().is_none_or(|p| p.committed) {
+            if !notice.is_empty() && !self.native_load_cancelled() && self.beforeunload.is_none()
+                && self.pending.as_ref().is_none_or(|p| p.committed) {
                 self.status = notice;
             }
         }
