@@ -12,10 +12,34 @@ pub(super) struct Source {
     viewport: Option<(usize, usize)>,
 }
 
-impl Source {
-    fn bytes(text:&String,geometry:&Vec<crate::image::SvgStyle>,seen:&mut std::collections::HashSet<usize>)->Option<usize>{
-        let mut bytes=text.capacity().checked_add(std::mem::size_of::<Self>())?.checked_add(geometry.capacity().checked_mul(std::mem::size_of::<crate::image::SvgStyle>())?)?;
-        for value in geometry {for (identity,size) in value.backing_records().into_iter().flatten(){if !seen.contains(&identity){seen.try_reserve(1).ok()?;seen.insert(identity);bytes=bytes.checked_add(size)?;}}}
+// Count each admitted source once per traversal. Previously every SVG root
+// walked all older roots again, including their full computed geometry.
+#[derive(Default)]
+struct SourceBudget {
+    used: usize,
+    seen: std::collections::HashSet<usize>,
+    pending: std::collections::HashSet<usize>,
+}
+
+impl SourceBudget {
+    fn admit(&mut self, text: &String, geometry: &Vec<crate::image::SvgStyle>, limit: usize) -> Option<usize> {
+        let mut bytes = text.capacity().checked_add(std::mem::size_of::<Source>())?
+            .checked_add(geometry.capacity().checked_mul(std::mem::size_of::<crate::image::SvgStyle>())?)?;
+        self.pending.clear();
+        for value in geometry {
+            for (identity, size) in value.backing_records().into_iter().flatten() {
+                if !self.seen.contains(&identity) && !self.pending.contains(&identity) {
+                    self.pending.try_reserve(1).ok()?;
+                    self.pending.insert(identity);
+                    bytes = bytes.checked_add(size)?;
+                }
+            }
+        }
+        // A refused root must not credit shared storage to a later one.
+        let total = self.used.checked_add(bytes).filter(|n| *n <= limit)?;
+        self.seen.try_reserve(self.pending.len()).ok()?;
+        self.seen.extend(self.pending.drain());
+        self.used = total;
         Some(bytes)
     }
 }
@@ -174,6 +198,7 @@ pub(super) struct WorkerSvg {
 }
 
 pub(super) struct SvgTurn {
+    pub(super) cascade: Option<css::CascadeOutput>,
     pub(super) images: Images,
     pub(super) sizes: HashMap<usize, (usize, usize)>,
     pub(super) notice: String,
@@ -181,22 +206,32 @@ pub(super) struct SvgTurn {
 }
 
 impl WorkerSvg {
-    pub(super) fn prepare(&mut self, page: &page_document::PageDocument, styles: &HashMap<usize, String>,
+    pub(super) fn prepare(&mut self, document: &Document, forms: &Forms, styles: &HashMap<usize, String>,
+        cache: &mut Option<css::StylesheetCache>,
         images: &Images, sizes: &HashMap<usize, (usize, usize)>, old_inline: &std::collections::HashSet<usize>,
         interrupt: &crate::javascript::ExecutionInterrupt) -> Option<SvgTurn> {
-        if self.sources.is_empty() && old_inline.is_empty() && !page.document.nodes.iter().any(|n| n.namespace == Namespace::Svg) {
+        if self.sources.is_empty() && old_inline.is_empty() && !document.nodes.iter().any(|n| n.namespace == Namespace::Svg) {
             return None;
         }
         let mut images = images.clone();
         let mut sizes = sizes.clone();
         for id in old_inline { images.remove(id); sizes.remove(id); }
-        images.extend(self.pixels.drain());
+        // Previously rendered pixels may now compete with newly loaded
+        // resources. Re-admit on the ordinary path if the union no longer fits.
+        let bytes = images.values().chain(self.pixels.values()).try_fold(0usize, |sum, image|
+            sum.checked_add(image.pixels.capacity().checked_mul(std::mem::size_of::<u32>())?));
+        if bytes.is_some_and(|n| n <= loader::MAX_DECODED_IMAGE_BYTES) {
+            images.extend(self.pixels.drain());
+        } else {
+            self.pixels.clear();
+        }
         let started = std::time::Instant::now();
         let mut notice = String::new();
-        refresh_sources(&page.document, &page.forms, styles, &mut None, &mut images, &mut self.sources,
-            &mut notice, started, Some(interrupt));
+        let mut cascade = None;
+        refresh_sources(document, forms, styles, cache, &mut images, &mut self.sources,
+            &mut notice, started, Some(interrupt), Some(&mut cascade));
         sizes.extend(self.sources.iter().filter_map(|(&id, source)| source.intrinsic.map(|size| (id, size))));
-        Some(SvgTurn { images, sizes, notice, started })
+        Some(SvgTurn { images, sizes, notice, started, cascade })
     }
 
     pub(super) fn finish(&mut self, turn: &mut SvgTurn, viewport: &layout::ViewportLayout,
@@ -213,7 +248,7 @@ impl App {
     }
     pub(super) fn sync_inline_svg(&mut self, started: std::time::Instant) -> bool {
         refresh_sources(&self.document, &self.forms, &self.styles, &mut self.stylesheet_cache,
-            &mut self.images, &mut self.inline_svg_sources, &mut self.status, started, None)
+            &mut self.images, &mut self.inline_svg_sources, &mut self.status, started, None, None)
     }
 }
 
@@ -296,9 +331,10 @@ pub(super) fn refresh_viewports(page: &layout::ViewportLayout, images: &mut Imag
 
 pub(super) fn refresh_sources(document: &Document, forms: &Forms, styles: &HashMap<usize, String>, cache: &mut Option<css::StylesheetCache>,
     images: &mut Images, sources: &mut HashMap<usize, Source>, status: &mut String, started: std::time::Instant,
-    interrupt: Option<&crate::javascript::ExecutionInterrupt>) -> bool {
+    interrupt: Option<&crate::javascript::ExecutionInterrupt>, mut layout: Option<&mut Option<css::CascadeOutput>>) -> bool {
         let mut success=true;
         let mut previous = std::mem::take(sources);
+        let mut source_budget = SourceBudget::default();
         let mut computed=None;
         let mut stack = Vec::new();
         if stack.try_reserve(1).is_err() {
@@ -329,20 +365,26 @@ pub(super) fn refresh_sources(document: &Document, forms: &Forms, styles: &HashM
                     let mut work=usize::MAX;let mut copies=usize::MAX;
                     let mut budget=css::CssBudget::new(&mut work,&mut copies).with_deadline(Some(started+std::time::Duration::from_secs(45))).with_interrupt(interrupt.cloned());
                     let cascade=css::compute_with_environment_and_properties_budgeted_cached(document,styles,Some(&checked),document.media_environment,&mut budget,cache.as_ref());
-                    if let Ok(cascade)=&cascade {*cache=cascade.stylesheet_cache.clone();}
-                    computed=Some(cascade.map(|cascade|cascade.computed_properties));
+                    computed = Some(cascade.map(|output| {
+                        *cache = output.stylesheet_cache.clone();
+                        // Only this synchronous paint uses the exact same DOM,
+                        // form state, sheets and media. Never cache a cascade
+                        // across page turns. SVG admission keeps its deadline.
+                        if let Some(slot) = layout.take() {
+                            let properties = output.computed_properties.clone();
+                            *slot = Some(output);
+                            properties
+                        } else {
+                            output.computed_properties
+                        }
+                    }));
                 }
                 let candidate = if interrupt.is_some_and(|signal| signal.is_cancelled()) || started.elapsed()>std::time::Duration::from_secs(45) {Err("Inline SVG image work budget exhausted.".into())} else {match computed.as_ref().unwrap() {Ok(values)=>source(document,id,values,interrupt),Err(error)=>Err(error.clone())}};
                 let old = previous.remove(&id);
                 match candidate {
                     Ok((source,geometry)) => {
-                        let mut backing_seen=std::collections::HashSet::new();
-                        let source_bytes = sources
-                            .values()
-                            .try_fold(0usize, |n,s|Source::bytes(&s.text,&s.geometry,&mut backing_seen).and_then(|bytes|n.checked_add(bytes)))
-                            .and_then(|n|Source::bytes(&source,&geometry,&mut backing_seen).and_then(|bytes|n.checked_add(bytes)));
-                        if source_bytes.is_none_or(|n| n > crate::image::MAX_INPUT_BYTES)
-                            || sources.try_reserve(1).is_err()
+                        if sources.try_reserve(1).is_err()
+                            || source_budget.admit(&source, &geometry, crate::image::MAX_INPUT_BYTES).is_none()
                         {
                             images.remove(&id);
                             success=false;
@@ -579,9 +621,16 @@ mod tests {
     fn svg_shared_paint_cache_charges_shared_backings_once_across_roots() {
         let paint=std::sync::Arc::new(crate::image::SvgPaint::new(0xff203040));
         let mut value=crate::image::SvgStyle::new(16.,16.);value.set_paint(Some(paint),true,0xff203040);
-        let context=vec![value.clone(),value];let text=String::from("<svg/>");let mut seen=std::collections::HashSet::new();
-        let first=Source::bytes(&text,&context,&mut seen).unwrap();assert_eq!(seen.len(),1);
-        let second=Source::bytes(&text,&context,&mut seen).unwrap();assert_eq!(seen.len(),1);assert!(first>second,"a shared allocation is admitted only once across root caches");
+        let context=vec![value.clone(),value];let text=String::from("<svg/>");
+        let mut budget = SourceBudget::default();
+        assert!(budget.admit(&text, &context, 1).is_none());
+        assert_eq!(budget.used, 0);
+        assert!(budget.seen.is_empty());
+        let first=budget.admit(&text,&context,usize::MAX).unwrap();assert_eq!(budget.seen.len(),1);
+        let second=budget.admit(&text,&context,usize::MAX).unwrap();assert_eq!(budget.seen.len(),1);assert!(first>second,"a shared allocation is admitted only once across root caches");
+        assert!(budget.admit(&text, &context, first + 2 * second - 1).is_none());
+        assert_eq!(budget.used, first + second);
+        assert_eq!(budget.admit(&text, &context, first + 2 * second), Some(second));
         assert_eq!(first-second,std::mem::size_of::<crate::image::SvgPaint>()+2*std::mem::size_of::<usize>());
     }
 }
