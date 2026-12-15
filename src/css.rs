@@ -3324,6 +3324,8 @@ pub(crate) fn inline_declaration_names(source: &str, supported: &[&str], meter: 
 
 fn priority_components(name: &str) -> Option<&'static [&'static str]> {
     Some(match name {
+        "border-style" => &["border-top-style", "border-right-style", "border-bottom-style", "border-left-style"],
+        "border-color" => &["border-top-color", "border-right-color", "border-bottom-color", "border-left-color"],
         "border-width" => &["border-top-width", "border-right-width", "border-bottom-width", "border-left-width"],
         "margin" => &["margin-top", "margin-right", "margin-bottom", "margin-left"],
         "padding" => &["padding-top", "padding-right", "padding-bottom", "padding-left"],
@@ -3344,7 +3346,7 @@ fn priority_related(name: &str, query: &str) -> bool {
         || priority_components(name).is_some_and(|parts| parts.contains(&query))
         || name == "background" && query.starts_with("background-")
         || name == "border" && query.starts_with("border-")
-        || border_width_property(query) && border_side_width(name).is_some_and(|side| query == "border-width" || query == side)
+        || border_reset_components(name, query).is_some()
         || name == "font" && (query.starts_with("font-") || query == "line-height")
         || name == "overflow" && matches!(query, "overflow-x" | "overflow-y")
         || name == "text-decoration" && query.starts_with("text-decoration-")
@@ -3353,7 +3355,7 @@ fn priority_related(name: &str, query: &str) -> bool {
 /// Specified priority flags, independent of whether shorthand values serialize.
 /// The native bridge's incomplete full shorthand inventories remain unavailable.
 pub(crate) fn inline_declaration_priority(source: &str, supported: &[&str], query: &str, meter: Option<&mut CssBudget<'_>>) -> Result<bool, String> {
-    if matches!(query, "background" | "border" | "border-color" | "border-style" | "font" | "text-decoration" | "white-space") {
+    if matches!(query, "background" | "border" | "font" | "text-decoration" | "white-space") {
         return Err(format!("Priority readback does not support the full {query} shorthand inventory."));
     }
     let entries = inline_declaration_priorities(source, supported, Some(query), meter, true)?;
@@ -3370,9 +3372,9 @@ fn inline_declaration_priorities(source: &str, supported: &[&str], query: Option
         let name = decl.name.as_str();
         if query.is_some_and(|query| !priority_related(name, query)) { continue; }
         if query.is_some() && name == "white-space" { return Err("Priority readback does not support the full white-space shorthand inventory.".into()); }
-        let width_reset = query.is_some_and(border_width_property) && (name == "border" || border_side_width(name).is_some());
+        let border_reset = query.and_then(|query| border_reset_components(name, query));
         let overflow_priority = query.is_some_and(overflow::property) && overflow::property(name);
-        if !name.starts_with("--") && supported.binary_search(&name).is_err() && !overflow_priority && !width_reset { continue; }
+        if !name.starts_with("--") && supported.binary_search(&name).is_err() && !overflow_priority && border_reset.is_none() { continue; }
         // Raw readback omits values outside the represented image grammar.
         // Whole-block mutation must retain them for its explicit refusal guard.
         if readback && name == "background-image" {
@@ -3392,7 +3394,7 @@ fn inline_declaration_priorities(source: &str, supported: &[&str], query: Option
                 meter.work(work)?;
                 meter.copies(copies)?;
             }
-        } else if custom_properties::inset_property(name) || image_placement::property(name) || alignment || font || text || overflow::property(name) || border_width_property(name) || width_reset || matches!(name, "border-spacing" | "list-style-type") {
+        } else if custom_properties::inset_property(name) || image_placement::property(name) || alignment || font || text || overflow::property(name) || border_channel(name).is_some() || border_reset.is_some() || matches!(name, "border-spacing" | "list-style-type") {
             if let Some(meter) = meter.as_deref_mut() {
                 meter.source(name.len().saturating_add(decl.value.len()))?;
             }
@@ -3413,19 +3415,22 @@ fn inline_declaration_priorities(source: &str, supported: &[&str], query: Option
             };
             if specified.is_none() { continue; }
         }
-        let width_side = border_side_width(name);
         let expanded: &[&str] = match name {
             "border-width" => {
                 if !variable && !wide && border_width_values(&value).is_none() { continue; }
                 &["border-top-width", "border-right-width", "border-bottom-width", "border-left-width"]
             }
-            "border" if width_reset => {
-                if !variable && !wide && parse_border(&value).is_none() { continue; }
-                &["border-top-width", "border-right-width", "border-bottom-width", "border-left-width"]
+            "border-style" => {
+                if !variable && !wide && border_style_values(&value).is_none() { continue; }
+                &["border-top-style", "border-right-style", "border-bottom-style", "border-left-style"]
             }
-            _ if width_reset => {
+            "border-color" => {
+                if !variable && !wide && border_color_values(&value).is_none() { continue; }
+                &["border-top-color", "border-right-color", "border-bottom-color", "border-left-color"]
+            }
+            _ if border_reset.is_some() => {
                 if !variable && !wide && parse_border(&value).is_none() { continue; }
-                std::slice::from_ref(width_side.as_ref().unwrap())
+                border_reset.unwrap()
             }
             "margin" | "padding" => {
                 if !variable && !wide && box_spacing::shorthand(&value, name == "margin").is_none() { continue; }
@@ -3470,7 +3475,7 @@ fn inline_declaration_priorities(source: &str, supported: &[&str], query: Option
             }
             // These shorthands reset additional longhands outside the inline
             // bridge. A partial expansion would expose incorrect indices.
-            "background" | "border" | "border-color" | "border-style" |
+            "background" | "border" |
             "font" | "text-decoration" => {
                 return Err(format!("Indexed inline CSS does not support the full {name} shorthand expansion."));
             }
@@ -3519,6 +3524,10 @@ fn finite_inline_value(name: &str, lower: &str, raw: &str) -> bool {
     match name{
                 "display"=>display_value(lower).is_some(),
                 "background-clip"=>background_clip::valid(lower),
+                "border-style"=>border_style_values(lower).is_some(),
+                name if border_channel(name)==Some(1)=>border_style_value(lower).is_some(),
+                "border-color"=>border_color_values(lower).is_some(),
+                name if border_channel(name)==Some(2)=>border_color_value(lower).is_some(),
                 "border-width"=>border_width_values(lower).is_some(),
                 name if border_width_property(name)=>border_length(lower).is_some(),
                 "border-spacing"=>border_spacing_value(lower).is_some(),
@@ -3812,14 +3821,40 @@ fn border_width_values(value: &str) -> Option<[Length; 4]> {
     let values: Option<Vec<_>> = value.split_ascii_whitespace().take(5).map(border_length).collect();
     values.and_then(|values| four(&values))
 }
-fn border_side_width(name: &str) -> Option<&'static str> {
+fn border_style_value(value: &str) -> Option<bool> {
+    match value { "solid" => Some(true), "none" | "hidden" => Some(false), _ => None }
+}
+fn border_style_values(value: &str) -> Option<[bool; 4]> {
+    let values: Option<Vec<_>> = value.split_ascii_whitespace().take(5).map(border_style_value).collect();
+    values.and_then(|values| four(&values))
+}
+fn border_color_values(value: &str) -> Option<[(Option<u32>, u8); 4]> {
+    let values = border_parts(value).and_then(|parts| parts.into_iter().map(border_color_value).collect::<Option<Vec<_>>>());
+    values.and_then(|values| four(&values))
+}
+fn border_channel(name: &str) -> Option<usize> {
+    if border_width_property(name) { return Some(0); }
     match name {
-        "border-top" => Some("border-top-width"),
-        "border-right" => Some("border-right-width"),
-        "border-bottom" => Some("border-bottom-width"),
-        "border-left" => Some("border-left-width"),
+        "border-style" | "border-top-style" | "border-right-style" | "border-bottom-style" | "border-left-style" => Some(1),
+        "border-color" | "border-top-color" | "border-right-color" | "border-bottom-color" | "border-left-color" => Some(2),
         _ => None,
     }
+}
+fn border_side_components(name: &str) -> Option<&'static [&'static str]> {
+    Some(match name {
+        "border-top" => &["border-top-width", "border-top-style", "border-top-color"],
+        "border-right" => &["border-right-width", "border-right-style", "border-right-color"],
+        "border-bottom" => &["border-bottom-width", "border-bottom-style", "border-bottom-color"],
+        "border-left" => &["border-left-width", "border-left-style", "border-left-color"],
+        _ => return None,
+    })
+}
+fn border_reset_components(name: &str, query: &str) -> Option<&'static [&'static str]> {
+    let channel = border_channel(query)?;
+    if name == "border" { return priority_components(["border-width", "border-style", "border-color"][channel]); }
+    let parts = border_side_components(name)?;
+    let parts = &parts[channel..channel + 1];
+    (priority_components(query).is_some() || parts.contains(&query)).then_some(parts)
 }
 fn border_length(value: &str) -> Option<Length> {
     match value {
@@ -4370,23 +4405,13 @@ fn apply(style: &mut Style, parent: &Style, declaration: &Declaration, has_eleme
             }
         }
         "border-color" => {
-            let values=border_parts(&value).and_then(|parts|parts.into_iter().map(border_color_value).collect::<Option<Vec<_>>>());
-            if let Some(values) = values.and_then(|values| four(&values)) {
+            if let Some(values) = border_color_values(&value) {
                 style.border_color = values.map(|(rgb,_)|rgb);
                 style.border_alpha = values.map(|(_,alpha)|alpha);
             }
         }
         "border-style" => {
-            let values: Option<Vec<_>> = value
-                .split_ascii_whitespace()
-                .take(5)
-                .map(|v| match v {
-                    "solid" => Some(true),
-                    "none" | "hidden" => Some(false),
-                    _ => None,
-                })
-                .collect();
-            if let Some(values) = values.and_then(|values| four(&values)) {
+            if let Some(values) = border_style_values(&value) {
                 style.border_solid = values;
             }
         }
@@ -4412,11 +4437,7 @@ fn apply(style: &mut Style, parent: &Style, declaration: &Declaration, has_eleme
                         style.border_alpha[index] = alpha;
                     }
                 } else if name == format!("border-{side}-style") {
-                    match value.as_str() {
-                        "solid" => style.border_solid[index] = true,
-                        "none" | "hidden" => style.border_solid[index] = false,
-                        _ => {}
-                    }
+                    if let Some(value) = border_style_value(&value) { style.border_solid[index] = value; }
                 }
             }
         }
@@ -4627,8 +4648,8 @@ fn parse_border(value:&str)->Option<(Length,bool,Option<u32>,u8)> {
     for part in border_parts(value)? {
         if let Some(value) = border_length(part) {
             if seen_width{return None;}width=value;seen_width=true;
-        } else if matches!(part,"solid"|"none"|"hidden") {
-            if seen_style{return None;}solid=part=="solid";seen_style=true;
+        } else if let Some(value) = border_style_value(part) {
+            if seen_style{return None;}solid=value;seen_style=true;
         } else if let Some((value,opacity)) = border_color_value(part) {
             if seen_color{return None;}rgb=value;alpha=opacity;seen_color=true;
         } else {
