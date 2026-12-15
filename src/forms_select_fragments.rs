@@ -99,7 +99,27 @@ pub(super) fn fragment_editor_control_with_value(doc: &Document, node: usize, ki
         button_element: false, initial, initially_checked: checked, image_point: (0, 0) }, retained))
 }
 
-fn native_select_control(doc: &Document, node: usize, identity: usize, selected: SelectState) -> Result<(Control, usize), String> {
+// Logical payload limits and retained allocation admission are separate budgets.
+fn select_retained_payload(control: &Control) -> Result<usize, String> {
+    let mut bytes = control.name.capacity().checked_add(control.initial.capacity())
+        .and_then(|n| n.checked_add(control.caption.capacity()))
+        .and_then(|n| n.checked_add(control.value.chars.capacity().checked_mul(std::mem::size_of::<char>())?))
+        .ok_or("Select retained payload overflow.")?;
+    if let Some(select) = &control.select {
+        for option in &select.options {
+            bytes = bytes.checked_add(option.value.capacity()).and_then(|n| n.checked_add(option.label.capacity()))
+                .ok_or("Select retained option payload overflow.")?;
+        }
+        for row in &select.rows {
+            if let SelectRow::Group { label, .. } = row {
+                bytes = bytes.checked_add(label.capacity()).ok_or("Select retained group payload overflow.")?;
+            }
+        }
+    }
+    Ok(bytes)
+}
+
+fn native_select_control(doc: &Document, node: usize, identity: usize, selected: SelectState) -> Result<(Control, usize, usize), String> {
     let name = doc.attr(node, "name").unwrap_or("");
     let mut control = Control { owner: None, group_root: identity, kind: Kind::Select, value: Editor::default(), password: false, text_state: TextInputState::Plain, dirty_value: false, last_value_change_user: false, name: name.into(),
         caption: String::new(), disabled: doc.attr(node, "disabled").is_some(), readonly: false,
@@ -111,7 +131,8 @@ fn native_select_control(doc: &Document, node: usize, identity: usize, selected:
     let extra = name.len().checked_add(select_bytes(&control)).and_then(|bytes| bytes.checked_add(control.caption.len()))
         .and_then(|bytes| bytes.checked_add(control.value.chars.len().saturating_mul(std::mem::size_of::<char>())))
         .ok_or("Select retained payload overflow.")?;
-    Ok((control, extra))
+    let retained = select_retained_payload(&control)?;
+    Ok((control, extra, retained))
 }
 
 impl Forms {
@@ -185,10 +206,10 @@ impl Forms {
             .and_then(|n| n.checked_add(selected.options.capacity().checked_mul(std::mem::size_of::<SelectOption>())?))
             .and_then(|n| n.checked_add(selected.rows.capacity().checked_mul(std::mem::size_of::<SelectRow>())?))
             .ok_or("Detached SELECT backing overflow.")?;
-        let (control, extra) = native_select_control(doc, parent, parent, selected)?;
+        let (control, extra, retained) = native_select_control(doc, parent, parent, selected)?;
         if bytes.checked_add(extra).is_none_or(|n| n > MAX_TOTAL_VALUE_BYTES) { return Err("Prospective SELECT payload exceeds native limits.".into()); }
         let mut plan = SelectFormPlan::default();
-        plan.retained_bytes = backing.checked_add(extra).ok_or("Detached SELECT retained backing overflow.")?;
+        plan.retained_bytes = backing.checked_add(retained).ok_or("Detached SELECT retained backing overflow.")?;
         plan.additions.insert(parent, control);
         Ok(plan)
     }
@@ -268,8 +289,8 @@ impl Forms {
                     option.group = option.group.map(|node| node + base - 1);
                 }
                 for row in &mut selected.rows { if let SelectRow::Group { node, .. } = row { *node += base - 1; } }
-                let (control, extra) = native_select_control(doc, local, base + local - 1, selected)?;
-                plan.retained_bytes = plan.retained_bytes.checked_add(extra).ok_or("Select retained payload overflow.")?;
+                let (control, _, retained) = native_select_control(doc, local, base + local - 1, selected)?;
+                plan.retained_bytes = plan.retained_bytes.checked_add(retained).ok_or("Select retained payload overflow.")?;
                 plan.additions.insert(base + local - 1, control);
             }
             if !buttons.is_empty(){self.add_fragment_buttons(doc,base,&buttons,&mut plan)?;}
@@ -310,6 +331,30 @@ impl Forms {
             stack.extend(doc.nodes[node].children.iter().rev().copied());
         }
         Ok(order)
+    }
+}
+
+#[cfg(test)]
+mod select_option_construction_capacity_tests {
+    use super::*;
+    #[test]
+    fn select_option_construction_accounts_real_owned_capacities() {
+        let value = "😀".repeat(2046) + "ab";
+        let doc = crate::html::parse(&format!("<select id=s></select><option id=o value='{value}'>Label</option>"));
+        let select = (0..doc.nodes.len()).find(|&n| doc.attr(n,"id") == Some("s")).unwrap();
+        let option = (0..doc.nodes.len()).find(|&n| doc.attr(n,"id") == Some("o")).unwrap();
+        let mut forms = Forms::new(&doc); forms.controls.remove(&select);
+        let plan = forms.prepare_detached_select_option(&doc,select,option,&[option]).unwrap();
+        let control = &plan.additions[&select]; let state = control.select.as_ref().unwrap();
+        assert!(control.value.chars.capacity() > control.value.chars.len(), "fixture must exercise real iterator allocation slack");
+        let payload = control.name.capacity() + control.initial.capacity() + control.caption.capacity()
+            + control.value.chars.capacity() * std::mem::size_of::<char>()
+            + state.options.iter().map(|o| o.value.capacity()+o.label.capacity()).sum::<usize>()
+            + state.rows.iter().map(|row| match row { SelectRow::Group { label,.. } => label.capacity(), _ => 0 }).sum::<usize>();
+        let backing = 16 * std::mem::size_of::<(usize,Control)>()
+            + state.options.capacity() * std::mem::size_of::<SelectOption>()
+            + state.rows.capacity() * std::mem::size_of::<SelectRow>();
+        assert!(plan.retained_bytes >= backing + payload);
     }
 }
 
