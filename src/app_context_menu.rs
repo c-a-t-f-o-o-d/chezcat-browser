@@ -40,15 +40,18 @@ impl App {
             || self.scripting.as_ref().is_some_and(|page| page.has_navigation_request()) {
             return None;
         }
-        // A pending scroll may leave the previous frame on screen. Refusal to
-        // activate its link must not turn that visible link into page background.
-        // Background browser commands remain available while page work runs.
-        let (viewport, scroll) = self.displayed_pointer_layout()?;
-        let page_y = y - self.content_top() + scroll;
-        if viewport.link_at(x, page_y).is_some() || viewport.control_at(x, page_y).is_some()
-            || self.media_hit(x, y).is_some()
-            || self.native_page_frame().is_some_and(|frame| frame.media_controls
-                .is_some_and(|node| viewport.image_topmost_at(node, x, page_y))) {
+        // During a scroll the previous frame or its shifted preview may be
+        // visible. Only offer browser commands on background common to both.
+        let (viewport, scroll) = self.displayed_pointer_layout(y)?;
+        let frame = self.native_page_frame();
+        let over_target = |offset| {
+            let page_y = y - self.content_top() + offset;
+            viewport.link_at(x, page_y).is_some() || viewport.control_at(x, page_y).is_some()
+                || frame.and_then(|frame| frame.media_controls)
+                    .is_some_and(|node| viewport.image_topmost_at(node, x, page_y))
+        };
+        if over_target(scroll) || frame.is_some_and(|frame| frame.scroll != scroll && over_target(frame.scroll))
+            || self.media_hit(x, y).is_some() {
             return None;
         }
         let history = self.history_controls();

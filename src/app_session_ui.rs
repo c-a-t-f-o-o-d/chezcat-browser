@@ -98,7 +98,9 @@ impl SessionUi {
         }Ok(())
     }
     pub fn resize(&mut self,session:&mut Session,id:WindowId,width:i32,height:i32)->Result<(),String>{
-        session.window_tabs(id)?;let(width,height)=(width.clamp(1,8192),height.clamp(1,8192));
+        let members = session.window_tabs(id)?;
+        let (width, height) = (width.clamp(1,8192), height.clamp(1,8192));
+        let page_height = (height - STRIP_HEIGHT).max(1);
         let index=match self.windows.iter().position(|window|window.id==id){Some(index)=>index,None=>{
             if self.windows.len()==MAX_WINDOWS{return Err("Browser UI window limit was reached.".into());}
             self.windows.try_reserve(1).map_err(|_|"Cannot reserve browser window UI.")?;
@@ -106,10 +108,19 @@ impl SessionUi {
         }};
         let changed=self.windows[index].width!=width||self.windows[index].height!=height;
         self.windows[index].preflight()?;
+        // WM_PAINT also checks the client size. A repaint of the same tab
+        // needs no new strip geometry, scroll clamping or editor shaping.
+        let window = &self.windows[index];
+        if !changed && window.active.is_some() && window.active == session.active(id)?
+            && window.members.as_slice() == members
+            && session.observe_active(id, |app| (app.width, app.height) == (width, page_height))?
+        {
+            return Ok(());
+        }
         if changed{self.pointer_cancel(session,id)?;self.windows[index].bump()?;}
         // Native always supplies full client bounds. Reserve strip space here
         // once; App keeps its complete original chrome/page coordinate grammar.
-        session.resize_window(id,width,(height-STRIP_HEIGHT).max(1))?;
+        session.resize_window(id,width,page_height)?;
         self.windows[index].width=width;self.windows[index].height=height;
         if changed {
             let members=session.window_tabs(id)?;let active=session.active(id)?;
@@ -133,11 +144,31 @@ impl SessionUi {
         let (theme, decorations)=session.observe_active(id,|app|(app.browser_theme(),app.theme_decorations()))
             .unwrap_or((crate::themes::get(crate::themes::DEFAULT_ID),true));
         let mut canvas=Canvas::new(window.width as usize,window.height as usize);if canvas.width==0{return Err("Cannot allocate browser window canvas.".into());}
-        canvas.fill_rect(0,0,window.width,window.height,palette.background);
-        if geometry.token.active.is_some(){
-            let page=session.observe_active(id,|app|app.draw())?;if page.width==0{return Err("Cannot allocate active page canvas.".into());}
-            let rows=page.height.min(window.height.saturating_sub(STRIP_HEIGHT).max(0)as usize);let columns=page.width.min(canvas.width);
-            for y in 0..rows{let from=y*page.width;let to=(y+STRIP_HEIGHT as usize)*canvas.width;canvas.pixels[to..to+columns].copy_from_slice(&page.pixels[from..from+columns]);}
+        // The strip and a full-size App surface overwrite the entire window.
+        // Use the background only for uncovered space during a size mismatch.
+        let body = canvas.height.saturating_sub(STRIP_HEIGHT as usize);
+        if geometry.token.active.is_some() {
+            // Preserve paint availability checks even for a strip-only window.
+            let page = session.observe_active(id, |app| app.draw())?;
+            if page.width == 0 { return Err("Cannot allocate active page canvas.".into()); }
+            let rows = page.height.min(body);
+            if page.width < canvas.width || rows < body {
+                canvas.fill_rect(0, STRIP_HEIGHT, window.width, body as i32, palette.background);
+            }
+            if rows != 0 && page.width == canvas.width {
+                let start = STRIP_HEIGHT as usize * canvas.width;
+                let count = rows * canvas.width;
+                canvas.pixels[start..start + count].copy_from_slice(&page.pixels[..count]);
+            } else {
+                let columns = page.width.min(canvas.width);
+                for y in 0..rows {
+                    let from = y * page.width;
+                    let to = (y + STRIP_HEIGHT as usize) * canvas.width;
+                    canvas.pixels[to..to + columns].copy_from_slice(&page.pixels[from..from + columns]);
+                }
+            }
+        } else if body != 0 {
+            canvas.fill_rect(0, STRIP_HEIGHT, window.width, body as i32, palette.background);
         }
         canvas.set_ui_font(session.observe_active(id,|app|app.ui_font_spec(2)).ok().flatten());
         canvas.fill_rect(0,0,window.width,STRIP_HEIGHT,palette.chrome);

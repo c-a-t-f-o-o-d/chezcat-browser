@@ -58,7 +58,8 @@ fn native_hover_worker_cursor_and_link_status_follow_displayed_geometry() {
 
         app.scroll_by(100);
         assert_eq!(app.scroll, 100);
-        assert!(app.wants_hand(resized.0, resized.1), "A pending repaint still displays the previous frame");
+        assert!(!app.wants_hand(resized.0, resized.1));
+        assert!(app.wants_hand(resized.0, resized.1 - 100), "The cursor follows the shifted pixels");
         app.test_wait_for_native_page();
         let scrolled = cursor_point(app, link);
         assert_eq!(scrolled.1, resized.1 - 100);

@@ -17,6 +17,7 @@ pub(super) struct NavigationRequest {
 
 enum Stage {
     Waiting,
+    AwaitingCloseAdmission(Ticket),
     Checking(Ticket),
     Prompt { owner: Option<Origin>, offered: bool },
     ValidateHistory(Traversal),
@@ -185,9 +186,15 @@ impl App {
         self.retire_history_selection();
         let id = self.next_confirmation.checked_add(1).ok_or("Close confirmation identity exhausted.")?;
         self.next_confirmation = id;
-        let stage = if !self.scripts_enabled || !self.document.scripting_enabled {
+        let stage = if let Some(admission) = self.prepare_navigation_for_close() {
+            Stage::AwaitingCloseAdmission(admission)
+        } else if !self.scripts_enabled || !self.document.scripting_enabled {
             Stage::CloseReady(self.native_page_origin())
         } else if self.native_page_active() {
+            // Close must reach the unsaved-work check even when the page
+            // is busy. Interrupt the old turn, keeping the document and
+            // its beforeunload handler alive if the user elects to stay.
+            self.preempt_native_navigation();
             Stage::Waiting
         } else if let Some(page) = &mut self.scripting {
             if page.dispatch_beforeunload(&mut self.document, &mut self.forms)? {
@@ -237,16 +244,50 @@ impl App {
         self.beforeunload.as_ref().is_some_and(BeforeUnload::is_close)
     }
 
+    pub(super) fn take_close_after_rejected_admission(&mut self, ticket: Ticket) -> Option<BeforeUnload> {
+        // The worker restores the old owner before delivering a rejection.
+        // Keep only the undispatched close waiting for this exact ticket.
+        let owner = self.native_page_origin()?;
+        let check = self.beforeunload.as_ref()?;
+        if !check.is_close() || check.document != self.script_epoch || owner.document != check.document
+            || owner.tab != ticket.origin.tab || owner.generation >= ticket.origin.generation
+            || !matches!(check.stage, Stage::AwaitingCloseAdmission(expected) if expected == ticket)
+        {
+            return None;
+        }
+        let mut check = self.beforeunload.take()?;
+        check.stage = Stage::Waiting;
+        Some(check)
+    }
+
     pub(super) fn pump_beforeunload(&mut self) -> bool {
+        if self.native_navigation_pending() {
+            return false;
+        }
+        if let Some(BeforeUnload { stage: Stage::AwaitingCloseAdmission(ticket), .. }) = &self.beforeunload {
+            // No check was dispatched on the old document. Only the exact
+            // irrevocable replacement may receive this fresh close check.
+            let owner = ticket.origin;
+            if owner.document != self.script_epoch || self.native_page_origin() != Some(owner) {
+                self.cancel_beforeunload();
+                return true;
+            }
+            let stopped = self.native_page_stopped();
+            let check = self.beforeunload.as_mut().unwrap();
+            check.document = owner.document;
+            check.restore_stop = stopped;
+            if !self.scripts_enabled || !self.document.scripting_enabled {
+                check.stage = Stage::CloseReady(Some(owner));
+                return true;
+            }
+            check.stage = Stage::Waiting;
+        }
         let Some(check) = &self.beforeunload else { return false };
         let selection = match check.stage {
             Stage::Waiting => None,
             Stage::ValidateHistory(selection) => Some(selection),
             _ => return false,
         };
-        if self.native_navigation_pending() {
-            return false;
-        }
         if check.document != self.script_epoch {
             // An independent address-bar GET can still run against the newly
             // committed document. A link, POST, history selection or script

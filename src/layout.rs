@@ -547,6 +547,10 @@ pub(crate) enum FragmentScroll {
 }
 
 impl ViewportLayout {
+    pub(crate) fn has_fixed_paint(&self) -> bool {
+        !self.fixed.items.is_empty() || !self.fixed.runs.is_empty() || !self.fixed.controls.is_empty()
+    }
+
     pub(crate) fn fragment_scroll(
         &self, doc: &Document, fragment: &str, check: impl Fn() -> Result<(), String>,
     ) -> Result<FragmentScroll, String> {

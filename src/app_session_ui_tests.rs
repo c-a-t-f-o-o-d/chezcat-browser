@@ -111,6 +111,44 @@ fn session_ui_composites_the_real_app_once_and_readonly_observation_enqueues_no_
 }
 
 #[test]
+fn session_ui_repeated_paints_reconcile_size_and_tab_changes() {
+    let (mut session, mut ui, window, first) = setup(App::new());
+    let binding = ui.index(window).unwrap();
+    let initial = ui.windows[binding].revision;
+    ui.resize(&mut session, window, 900, 700).unwrap();
+    assert_eq!(ui.windows[binding].revision, initial);
+
+    // During a size mismatch the copied rows must not bleed into the
+    // background to their right or into subsequent rows.
+    session.resize_window(window, 460, 310).unwrap();
+    let (page, background) = session.observe_tab(first, |app| {
+        (app.draw(), app.browser_palette().background & 0xffffff)
+    }).unwrap();
+    let frame = ui.frame(&session, window).unwrap();
+    let top = STRIP_HEIGHT as usize * frame.width;
+    for (y, row) in frame.pixels[top..].chunks_exact(frame.width).enumerate() {
+        let copied = if y < page.height { page.width } else { 0 };
+        if copied != 0 {
+            assert_eq!(&row[..copied], &page.pixels[y * page.width..(y + 1) * page.width]);
+        }
+        assert!(row[copied..].iter().all(|&color| color == background));
+    }
+
+    // The client size hasn't changed, but the active App must be restored.
+    ui.resize(&mut session, window, 900, 700).unwrap();
+    session.observe_tab(first, |app| {
+        assert_eq!((app.width, app.height), (900, 700 - STRIP_HEIGHT));
+    }).unwrap();
+    let second = session.new_tab(window).unwrap();
+    ui.resize(&mut session, window, 900, 700).unwrap();
+    assert_eq!(ui.windows[binding].active, Some(second));
+    assert!(ui.windows[binding].revision > initial);
+    let current = ui.frame(&session, window).unwrap();
+    let active = session.observe_tab(second, |app| app.draw()).unwrap();
+    assert_eq!(&current.pixels[top..], active.pixels.as_slice());
+}
+
+#[test]
 fn session_ui_new_tab_icon_is_visible_at_normal_and_compact_widths() {
     let (mut session, mut ui, window, _) = setup(App::new());
     for (width, height, name) in [
