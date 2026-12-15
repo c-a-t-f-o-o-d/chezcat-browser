@@ -5,8 +5,6 @@ use super::*;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-const MAX_NAMES: usize = 256;
-const MAX_MAP_BYTES: usize = 64 * 1024;
 const MAX_OUTPUT: usize = 2048;
 const MAX_DEPTH: usize = 32;
 const MAX_REFERENCES: usize = 4096;
@@ -51,8 +49,17 @@ impl Budget {
 }
 
 #[derive(Clone, Default)]
-pub(super) struct Variables { values: Arc<BTreeMap<String, Option<String>>>, blocked: bool }
-enum Raw { Ready(Option<String>), Tokens(String) }
+pub(super) struct Variables { layer: Option<Arc<Layer>>, blocked: bool }
+
+// A parent's values are already computed. A child can shadow them, but can
+// never change their substitutions or introduce a cycle back into the parent.
+struct Layer {
+    values: BTreeMap<String, Option<String>>,
+    inherited: Option<Arc<Layer>>,
+    depth: usize,
+}
+#[derive(Clone, Copy)]
+enum Raw<'a> { Ready(Option<&'a str>), Tokens(&'a str) }
 enum Part<'a> { Text(&'a str), Var(&'a str, Option<&'a str>) }
 
 pub(super) fn custom_name(name: &str) -> bool {
@@ -141,9 +148,21 @@ pub(super) fn has_var(text: &str) -> bool {
 }
 
 impl Variables {
+    fn lookup(&self, name: &str, mut budget: Option<&mut Budget>) -> Result<Option<&str>, ()> {
+        if self.blocked { return Err(()); }
+        let mut next = self.layer.as_deref();
+        while let Some(layer) = next {
+            if let Some(meter) = budget.as_deref_mut() {
+                meter.work(layer.values.len().ilog2() as usize + 1)?;
+            }
+            // An explicitly invalid value suppresses the inherited entry.
+            if let Some(value) = layer.values.get(name) { return Ok(value.as_deref()); }
+            next = layer.inherited.as_deref();
+        }
+        Ok(None)
+    }
     pub(super) fn read(&self, name: &str) -> Result<Option<&str>, ComputedStyleUnavailable> {
-        if self.blocked { return Err(ComputedStyleUnavailable); }
-        Ok(self.values.get(name).and_then(|value| value.as_deref()))
+        self.lookup(name, None).map_err(|_| ComputedStyleUnavailable)
     }
     pub(super) fn cascade<'a>(parent: &Self, declarations: impl Iterator<Item=&'a Declaration>, budget: &mut Budget) -> Self {
         Self::prepare(parent,declarations,budget).unwrap_or_else(|_|Self { blocked:true,..Self::default() })
@@ -154,44 +173,41 @@ impl Variables {
         for declaration in declarations {
             budget.work(1)?;
             if custom_name(&declaration.name) {
-                if !local.contains_key(declaration.name.as_str()) && local.len() == MAX_NAMES { return Err(()); }
                 budget.work(64)?;
-                local.insert(declaration.name.as_str(),declaration.value.as_str());
+                let name = declaration.name.as_str();
+                if !local.contains_key(name) { budget.copy(size_of::<(&str, &str)>())?; }
+                local.insert(name, declaration.value.as_str());
             }
         }
         if local.is_empty() { return Ok(parent.clone()); }
-        let mut raw = BTreeMap::new(); let mut map_bytes = 0usize;
-        for (name,value) in parent.values.iter() {
-            map_bytes = map_bytes.checked_add(name.len()+value.as_ref().map_or(0,String::len)+64).ok_or(())?;
-            if map_bytes > MAX_MAP_BYTES { return Err(()); }
-            raw.insert(budget.text(name)?,Raw::Ready(value.as_deref().map(|v|budget.text(v)).transpose()?));
-        }
-        for (name,text) in local {
-            if !raw.contains_key(name) && raw.len() == MAX_NAMES { return Err(()); }
-            let inherited = parent.values.get(name).and_then(|value|value.as_deref());
-            let keyword = text.eq_ignore_ascii_case("initial") || text.eq_ignore_ascii_case("inherit") || text.eq_ignore_ascii_case("unset");
-            let old = raw.get(name).map_or(0,|value|name.len()+64+match value {Raw::Ready(v)=>v.as_ref().map_or(0,String::len),Raw::Tokens(v)=>v.len()});
-            let size = if text.eq_ignore_ascii_case("initial") {0} else if keyword {inherited.map_or(0,str::len)} else {text.len()};
-            map_bytes = map_bytes.checked_sub(old).and_then(|bytes|bytes.checked_add(name.len()+64+size)).ok_or(())?;
-            if map_bytes > MAX_MAP_BYTES { return Err(()); }
-            let value = if text.eq_ignore_ascii_case("initial") { Raw::Ready(None) }
+
+        // Reserve the ordered entries, graph, memo and retained map against
+        // the shared job before allocating. Names and string payloads debit
+        // their own bytes. Only winning local declarations require storage.
+        let per_name = size_of::<(&str, Raw<'_>)>() + size_of::<Vec<usize>>()
+            + size_of::<(Option<usize>, usize, bool, usize, bool)>()
+            + size_of::<Option<Option<String>>>() + size_of::<(String, Option<String>)>();
+        budget.copy(local.len().saturating_mul(per_name).saturating_add(size_of::<Layer>()))?;
+        let mut entries = Vec::with_capacity(local.len());
+        for (name, text) in local {
+            let raw = if text.eq_ignore_ascii_case("initial") { Raw::Ready(None) }
                 else if text.eq_ignore_ascii_case("inherit") || text.eq_ignore_ascii_case("unset") {
-                    Raw::Ready(inherited.map(|v|budget.text(v)).transpose()?)
-                } else { Raw::Tokens(budget.text(text)?) };
-            raw.insert(budget.text(name)?,value);
+                    Raw::Ready(parent.lookup(name, Some(budget))?)
+                } else { Raw::Tokens(text) };
+            entries.push((name, raw));
         }
-        let entries: Vec<_> = raw.into_iter().collect();
-        map_bytes = entries.iter().map(|(n,v)|n.len()+64+match v {Raw::Ready(v)=>v.as_ref().map_or(0,String::len),Raw::Tokens(v)=>v.len()}).sum();
-        if map_bytes > MAX_MAP_BYTES { return Err(()); }
-        budget.work(entries.len().saturating_mul(64))?;
         let mut edges = vec![Vec::new();entries.len()]; let mut reference_count = 0;
+        let search_work = entries.len().ilog2() as usize + 1;
         for (index,(_,value)) in entries.iter().enumerate() {
             if let Raw::Tokens(text) = value {
                 let mut refs = Vec::new(); references(text,&mut refs,0,budget)?;
                 reference_count += refs.len(); if reference_count > MAX_REFERENCES { return Err(()); }
                 for name in refs {
-                    budget.work(entries.len())?;
-                    if let Ok(target) = entries.binary_search_by(|(key,_)|key.as_str().cmp(name)) { edges[index].push(target); }
+                    budget.work(search_work)?;
+                    if let Ok(target) = entries.binary_search_by_key(&name, |&(key,_)|key) {
+                        budget.copy(size_of::<usize>())?;
+                        edges[index].push(target);
+                    }
                 }
             }
         }
@@ -199,19 +215,36 @@ impl Variables {
             active:vec![false;entries.len()], stack:Vec::new(), next:0 };
         let mut cyclic = vec![false;entries.len()];
         for index in 0..entries.len() { cycles(index,&edges,&mut graph,0,&mut cyclic,budget)?; }
-        let mut resolver = Resolver { entries:&entries, cyclic:&cyclic, memo:vec![None;entries.len()], budget };
-        let mut values = BTreeMap::new(); let mut bytes = 0;
+        let mut resolver = Resolver { entries:&entries, cyclic:&cyclic, memo:vec![None;entries.len()], parent };
+        let mut values = BTreeMap::new();
         for (index,(name,_)) in entries.iter().enumerate() {
-            let value = resolver.resolve(index,0)?;
-            bytes += name.len()+64+value.as_ref().map_or(0,String::len);
-            if bytes > MAX_MAP_BYTES { return Err(()); }
-            values.insert(resolver.budget.text(name)?,value);
+            let value = resolver.resolve(index,0,budget)?;
+            values.insert(budget.text(name)?,value);
         }
-        Ok(Self {values:Arc::new(values),blocked:false})
+
+        // Keep both lookup and recursive Arc destruction bounded even on
+        // deeply nested content. Compact newest-first, preserving tombstones.
+        let mut depth = parent.layer.as_ref().map_or(1, |layer| layer.depth + 1);
+        let inherited = if depth <= MAX_DEPTH { parent.layer.clone() } else {
+            let mut next = parent.layer.as_deref();
+            while let Some(layer) = next {
+                for (name, value) in &layer.values {
+                    budget.work(values.len().ilog2() as usize + 1)?;
+                    if !values.contains_key(name) {
+                        budget.copy(size_of::<(String, Option<String>)>())?;
+                        values.insert(budget.text(name)?, value.as_deref().map(|v|budget.text(v)).transpose()?);
+                    }
+                }
+                next = layer.inherited.as_deref();
+            }
+            depth = 1;
+            None
+        };
+        Ok(Self {layer:Some(Arc::new(Layer { values, inherited, depth })), blocked:false})
     }
     pub(super) fn substitute(&self,text:&str,budget:&mut Budget)->Result<Option<String>,()> {
         if self.blocked { return Err(()); }
-        expand(text,0,budget,&mut |name,budget,_|self.values.get(name).and_then(|v|v.as_deref()).map(|v|budget.text(v)).transpose())
+        expand(text,0,budget,&mut |name,budget,_|self.lookup(name,Some(budget))?.map(|v|budget.text(v)).transpose())
     }
 }
 struct CycleGraph { indices:Vec<Option<usize>>, low:Vec<usize>, active:Vec<bool>, stack:Vec<usize>, next:usize }
@@ -248,27 +281,27 @@ fn cycles(index:usize,edges:&[Vec<usize>],graph:&mut CycleGraph,depth:usize,cycl
     }
     Ok(())
 }
-struct Resolver<'a,'b> {entries:&'a[(String,Raw)],cyclic:&'a[bool],memo:Vec<Option<Option<String>>>,budget:&'b mut Budget}
-impl Resolver<'_,'_> {
-    fn resolve(&mut self,index:usize,depth:usize)->Result<Option<String>,()> {
+struct Resolver<'a> {
+    entries: &'a [(&'a str, Raw<'a>)],
+    cyclic: &'a [bool],
+    memo: Vec<Option<Option<String>>>,
+    parent: &'a Variables,
+}
+impl Resolver<'_> {
+    fn resolve(&mut self, index: usize, depth: usize, budget: &mut Budget) -> Result<Option<String>,()> {
         if depth > MAX_DEPTH { return Err(()); }
-        if let Some(value) = &self.memo[index] { return value.as_deref().map(|v|self.budget.text(v)).transpose(); }
-        let value = if self.cyclic[index] { None } else { match &self.entries[index].1 {
-            Raw::Ready(value)=>value.as_deref().map(|v|self.budget.text(v)).transpose()?,
-            Raw::Tokens(text)=> {
-                // Split borrowing of immutable source and mutable memo/budget.
-                let text = self.budget.text(text)?;
-                let mut budget = Budget::with_remaining(0, 0); std::mem::swap(&mut budget,self.budget);
-                let result = expand(&text,depth,&mut budget,&mut |name,budget,depth| {
-                    let Ok(next)=self.entries.binary_search_by(|(key,_)|key.as_str().cmp(name)) else{return Ok(None);};
-                    std::mem::swap(budget,self.budget);
-                    let result=self.resolve(next,depth+1);
-                    std::mem::swap(budget,self.budget); result
-                });
-                std::mem::swap(&mut budget,self.budget); result?
-            }
+        if let Some(value) = &self.memo[index] { return value.as_deref().map(|v|budget.text(v)).transpose(); }
+        let value = if self.cyclic[index] { None } else { match self.entries[index].1 {
+            Raw::Ready(value) => value.map(|v|budget.text(v)).transpose()?,
+            Raw::Tokens(text) => expand(text,depth,budget,&mut |name,budget,depth| {
+                budget.work(self.entries.len().ilog2() as usize + 1)?;
+                match self.entries.binary_search_by_key(&name, |&(key,_)|key) {
+                    Ok(next) => self.resolve(next,depth+1,budget),
+                    Err(_) => self.parent.lookup(name,Some(budget))?.map(|v|budget.text(v)).transpose(),
+                }
+            })?,
         }};
-        self.memo[index]=Some(value.as_deref().map(|v|self.budget.text(v)).transpose()?); Ok(value)
+        self.memo[index]=Some(value.as_deref().map(|v|budget.text(v)).transpose()?); Ok(value)
     }
 }
 fn append(out:&mut String,text:&str,budget:&mut Budget)->Result<(),()> {
@@ -470,6 +503,12 @@ pub(super) fn apply_box_with_parent(style:&mut Style,parent:&Style,declaration:&
     true
 }
 
+// Exercise an actual substitution refusal independently of theme size.
+#[cfg(test)]
+pub(super) fn overflowing_map() -> String {
+    format!("--large:{};--over:var(--large) var(--large);", "x".repeat(MAX_OUTPUT / 2 + 1))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -537,23 +576,67 @@ mod tests {
     fn custom_box_scanner_preserves_quoted_case_and_checks_nested_grammar() {
         let declarations=parse_declarations("--Case:'Mixed var(--missing)';--case:2px;--empty:;");
         let mut budget=Budget::default();let variables=Variables::cascade(&Variables::default(),declarations.iter(),&mut budget);
-        assert_eq!(variables.values["--Case"].as_deref(),Some("'Mixed var(--missing)'"));assert_eq!(variables.values["--empty"].as_deref(),Some(""));
+        assert_eq!(variables.read("--Case").unwrap(),Some("'Mixed var(--missing)'"));assert_eq!(variables.read("--empty").unwrap(),Some(""));
         for text in ["var(--x", "var(--x, var(no))", "var(--x])", "var(--x, [)"] {assert!(!valid_syntax(text),"{text}");}
         assert!(valid_syntax("var(--x, rgb(1,2,3))"));assert!(!has_var("'var(--x)'"));
     }
     #[test]
-    fn custom_box_depth_count_output_map_and_job_allowances_fail_closed() {
+    fn large_theme_styles_components_with_local_overrides_and_inherited_aliases() {
+        let palette = (0..2048).map(|n| format!("--tone-{n}:#123456;")).collect::<String>();
+        let sheet = format!(":root{{{palette}--accent:var(--tone-2047);--pad:8px}}
+            .card{{--tone-2047:#fedcba;--local:var(--accent);color:var(--local);background-color:var(--tone-2047);padding:var(--pad)}}
+            #after{{color:var(--tone-2047);padding:var(--absent,7px)}}");
+        let body = format!("{}<div id=after></div>", "<div class=card></div>".repeat(256));
+        let (doc, computed) = styles(&sheet, &body);
+        let cards = computed.iter().enumerate().filter(|(i,_)| doc.attr(*i, "class") == Some("card"));
+        assert_eq!(cards.clone().count(), 256);
+        for (_, card) in cards {
+            assert_eq!(card.color, 0x123456);
+            assert_eq!(card.background, Some(0xfedcba));
+            assert_eq!(card.padding, [Length::Px(8.0); 4]);
+        }
+        assert_eq!(at(&doc,&computed,"after").color, 0x123456);
+        assert_eq!(at(&doc,&computed,"after").padding, [Length::Px(7.0); 4]);
+    }
+
+    #[test]
+    fn inherited_theme_work_is_local_and_layer_compaction_keeps_invalid_shadows() {
+        let mut budget = Budget::default();
+        let theme = (0..2048).map(|n| format!("--v{n}:1px;")).collect::<String>();
+        let root = Variables::cascade(&Variables::default(),parse_declarations(&theme).iter(),&mut budget);
+        let before = budget.remaining();
+        let mut child = Variables::cascade(&root,parse_declarations("--v0:initial;--v1:var(--v1);--alias:var(--v2);").iter(),&mut budget);
+        assert!(before.0 - budget.remaining().0 < theme.len());
+        assert!(before.1 - budget.remaining().1 < theme.len());
+        for i in 0..(MAX_DEPTH * 2) {
+            let edit = parse_declarations(&format!("--v2:{i}px;--v3:unset;--v4:inherit;"));
+            child = Variables::cascade(&child,edit.iter(),&mut budget);
+            assert!(child.layer.as_ref().unwrap().depth <= MAX_DEPTH);
+            assert_eq!(child.read("--v0"), Ok(None));
+            assert_eq!(child.read("--v1"), Ok(None));
+            assert_eq!(child.read("--alias").unwrap().unwrap().trim(), "1px");
+            assert_eq!(child.read("--v2").unwrap().unwrap(), format!("{i}px"));
+            for name in ["--v3","--v4","--v2047"] { assert_eq!(child.read(name), Ok(Some("1px"))); }
+        }
+        assert_eq!(root.read("--v0"), Ok(Some("1px")));
+        assert_eq!(root.read("--v1"), Ok(Some("1px")));
+    }
+
+    #[test]
+    fn custom_box_depth_output_map_and_job_allowances_fail_closed() {
         let decl=Declaration{name:"--x".into(),value:"2px".into(),important:false,stylesheet:None};
         let mut exhausted=Budget::with_remaining(0,0);
         assert!(Variables::cascade(&Variables::default(),[&decl].into_iter(),&mut exhausted).blocked);
-        let mut many=String::new();for index in 0..=MAX_NAMES {many.push_str(&format!("--n{index}:1px;"));}
+        let many=overflowing_map();
         let declarations=parse_declarations(&many);assert!(Variables::cascade(&Variables::default(),declarations.iter(),&mut Budget::default()).blocked);
         let mut chain=String::new();for index in 0..=MAX_DEPTH+1 {chain.push_str(&format!("--n{index:03}:var(--n{:03});",index+1));}chain.push_str("--n099:1px;");
         let declarations=parse_declarations(&chain);assert!(Variables::cascade(&Variables::default(),declarations.iter(),&mut Budget::default()).blocked);
         let mut doubling=String::from("--n0:1px;");for index in 1..=10 {doubling.push_str(&format!("--n{index}:var(--n{0}) var(--n{0});",index-1));}
         let declarations=parse_declarations(&doubling);assert!(Variables::cascade(&Variables::default(),declarations.iter(),&mut Budget::default()).blocked);
         let mut large=String::new();for index in 0..40 {large.push_str(&format!("--n{index}:{};","x".repeat(2000)));}
-        let declarations=parse_declarations(&large);assert!(Variables::cascade(&Variables::default(),declarations.iter(),&mut Budget::default()).blocked);
+        let declarations=parse_declarations(&large);
+        assert!(Variables::cascade(&Variables::default(),declarations.iter(),&mut Budget::with_remaining(8 * 1024 * 1024, 64 * 1024)).blocked);
+        assert!(!Variables::cascade(&Variables::default(),declarations.iter(),&mut Budget::default()).blocked);
         let mut budget=Budget::with_remaining(10000,0);assert!(Variables::default().substitute("var(--missing,2px)",&mut budget).is_err());
     }
 
@@ -563,7 +646,7 @@ mod tests {
         let mut style=Style::default();style.background=Some(0xff0000);style.background_current_color=true;style.padding=[Length::Px(7.0);4];style.border_alpha=[51;4];
         assert!(apply_box(&mut style,&Style::default(),&declaration,&Variables::default(),&mut Budget::with_remaining(0,0)));
         assert_eq!(style.background,None);assert!(!style.background_current_color);assert_eq!(style.padding,[Length::Px(7.0);4]);assert_eq!(style.border_alpha,[51;4]);
-        let mut many=String::new();for index in 0..=MAX_NAMES {many.push_str(&format!("--n{index}:red;"));}
+        let many=overflowing_map();
         let declarations=parse_declarations(&many);let blocked=Variables::cascade(&Variables::default(),declarations.iter(),&mut Budget::default());
         assert!(blocked.blocked);style.background=Some(0xff0000);
         assert!(apply_box(&mut style,&Style::default(),&declaration,&blocked,&mut Budget::default()));assert_eq!(style.background,None);
@@ -585,7 +668,7 @@ mod tests {
         style.padding=[Length::Px(7.0);4];style.border_color=[Some(0);4];style.border_alpha=[51;4];style.font_families=vec!["monospace".into()];style.font_size=19.0;
         let snapshot=style.clone();
         assert!(apply_box(&mut style,&parent,&declaration,&Variables::default(),&mut Budget::with_remaining(0,0)));assert_eq!(style.color,0x112233);
-        let mut many=String::new();for index in 0..=MAX_NAMES {many.push_str(&format!("--n{index}:red;"));}
+        let many=overflowing_map();
         let declarations=parse_declarations(&many);let blocked=Variables::cascade(&Variables::default(),declarations.iter(),&mut Budget::default());assert!(blocked.blocked);
         style.color=0xff0000;assert!(apply_box(&mut style,&parent,&declaration,&blocked,&mut Budget::default()));assert_eq!(style.color,0x112233,"Blocked maps cannot revive author red or use an unbudgeted white fallback");
         style.color=0xff0000;assert!(apply_box(&mut style,&parent,&declaration,&Variables::default(),&mut Budget::with_remaining(10000,0)));assert_eq!(style.color,0x112233);
@@ -604,7 +687,7 @@ mod tests {
         for mut budget in [Budget::with_remaining(0,0),Budget::with_remaining(10000,0)] {
             style.font_size=99.0;assert!(apply_box(&mut style,&parent,&declaration,&Variables::default(),&mut budget));assert_eq!(style.font_size,18.0);
         }
-        let mut many=String::new();for index in 0..=MAX_NAMES {many.push_str(&format!("--n{index}:24px;"));}
+        let many=overflowing_map();
         let declarations=parse_declarations(&many);let blocked=Variables::cascade(&Variables::default(),declarations.iter(),&mut Budget::default());assert!(blocked.blocked);
         style.font_size=99.0;assert!(apply_box(&mut style,&parent,&declaration,&blocked,&mut Budget::default()));assert_eq!(style.font_size,18.0,"Blocked variable maps cannot revive author99px or an unbudgeted24px fallback");
         assert_eq!(style.root_font_size,snapshot.root_font_size);assert_eq!(style.font_families,snapshot.font_families);assert_eq!(style.font_weight,snapshot.font_weight);assert_eq!(style.italic,snapshot.italic);assert!(matches!(style.line_height,LineHeight::Factor(value)if value==2.0));

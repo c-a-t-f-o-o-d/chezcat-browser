@@ -88,6 +88,31 @@ fn escaped(out: &mut String, text: &str) -> Result<(), String> {
     Ok(())
 }
 
+// SVG 1.1 background buffers can only be read by filter primitives. No such
+// primitive is admitted here. Recognize the legacy container hint without
+// creating a buffer or changing how any unsupported filter is handled.
+fn passive_background_hint(value: &str) -> bool {
+    if value.len() > 256 {
+        return false;
+    }
+    let mut words = value.split_ascii_whitespace();
+    match words.next() {
+        Some("accumulate" | "inherit") => words.next().is_none(),
+        Some("new") => {
+            let mut count = 0;
+            for word in words {
+                let Ok(number) = word.parse::<f64>() else { return false };
+                if !number.is_finite() || count >= 4 || (count >= 2 && number < 0.0) {
+                    return false;
+                }
+                count += 1;
+            }
+            count == 0 || count == 4
+        }
+        _ => false,
+    }
+}
+
 // Rendering a connected shape does not grant permission to transfer or
 // mutate it. Keep references on the DOM allowlist, including their namespaces.
 fn render_attribute(tag: &str, attr: &crate::html::Attribute) -> bool {
@@ -99,6 +124,12 @@ fn render_attribute(tag: &str, attr: &crate::html::Attribute) -> bool {
     }
     match attr.name.qualified.as_str() {
         "version" if tag == "svg" => matches!(attr.value.as_str(), "1.0" | "1.1" | "2.0"),
+        "enable-background" if matches!(tag, "svg" | "g" | "defs" | "symbol" | "mask" | "clipPath") => {
+            passive_background_hint(&attr.value)
+        }
+        // The HTML parser retains this exact qualified spelling. Shape-only
+        // islands still reject text, regardless of the whitespace hint.
+        "xml:space" => matches!(attr.value.as_str(), "default" | "preserve"),
         // The bounded CSS parser consumes the entire value and cannot
         // produce a URL, a paint server or another declaration.
         "fill" | "stroke" => css::parse_solid_color(&attr.value).is_some(),
@@ -583,6 +614,52 @@ mod tests {
         assert_eq!(pixel(32), 0xff0000);
         assert_eq!(pixel(40), 0xffaaff);
         assert_eq!(pixel(60), 0x2167ac);
+    }
+
+    #[test]
+    fn inline_svg_legacy_container_hints_keep_shape_pixels_and_transfer_boundaries() {
+        let mut app = App::new();
+        app.document = crate::html::parse(r##"<!doctype html><html><head><style>
+            html,body{margin:0;background:white}
+            #icon{position:absolute;left:10px;top:10px;width:40px;height:20px}
+            </style></head><body>
+            <svg id="icon" width="40" height="20" viewBox="0 0 40 20"
+                 enable-background="new 0 0 40 20" xml:space="preserve">
+              <g enable-background="accumulate"><path d="M0 0H20V20H0Z" fill="#1976b2"/></g>
+              <g enable-background="new"><rect x="20" width="20" height="20" fill="#258942"/></g>
+            </svg></body></html>"##);
+        app.forms = Forms::new(&app.document);
+        app.reflow();
+        assert!(!app.status.starts_with("Inline SVG"), "{}", app.status);
+        let icon = (0..app.document.nodes.len())
+            .find(|&i| app.document.attr(i, "id") == Some("icon")).unwrap();
+        assert!(!crate::html::svg_dom_transfer(&app.document.nodes[icon]));
+        assert_eq!(app.document.attr(icon, "xml:space"), Some("preserve"));
+        let y = (app.content_top() + 20 - app.scroll) as usize;
+        let canvas = app.draw();
+        assert_eq!(canvas.pixels[y * canvas.width + 20] & 0xffffff, 0x1976b2);
+        assert_eq!(canvas.pixels[y * canvas.width + 40] & 0xffffff, 0x258942);
+
+        // Replacing a formerly paintable container must retire stale pixels.
+        for attr in [
+            "enable-background='new 0 0 40 20 url(#outside)'",
+            "enable-background='new 0 0 NaN 20'",
+            "enable-background='new 0 0 -1 20'",
+            "enable-background='new 0 0 40'",
+            "other:enable-background='new'",
+            "xml:space='other'",
+            "xml:base='https://unrequested.invalid/'",
+            "enable-background='new' filter='url(#background)'",
+        ] {
+            app.status.clear();
+            app.document = crate::html::parse(&format!(
+                "<body><svg width='40' height='20' {attr}><rect width='40' height='20'/></svg></body>"
+            ));
+            app.forms = Forms::new(&app.document);
+            app.reflow();
+            assert!(app.status.contains("supported passive names"), "{attr}: {}", app.status);
+            assert!(app.inline_svg_sources.is_empty() && app.images.is_empty(), "{attr}");
+        }
     }
 
     #[test]

@@ -1,160 +1,191 @@
-//! Conservative candidates for rules with a mandatory rightmost class or ID.
+//! A conservative index of mandatory rightmost selector keys. Rows are bit
+//! sets of source positions. Unioning them keeps list rules unique and in
+//! cascade order without sorting a per-element list of matching indices.
 use super::*;
 use std::borrow::Cow;
 
-const BUCKETS: usize = 64;
 const MAX_KEY_BYTES: usize = 4096;
+const KEY_WORDS: usize = 8;
+type Keys = [u64; KEY_WORDS];
 
-pub(super) struct RuleCandidates {
-    unkeyed: Vec<usize>,
-    keyed: [Vec<usize>; BUCKETS],
-    occupied: u64,
-    has_classes: bool,
-    has_ids: bool,
+#[derive(Clone, Copy)]
+enum Kind { Class, Id, Tag, Attribute }
+
+fn selector_key(selector: &Selector) -> Option<(Kind, &str)> {
+    let part = selector.parts.last()?;
+    if let Some(name) = part.ids.first() { return Some((Kind::Id, name)); }
+    if let Some(name) = part.classes.first() { return Some((Kind::Class, name)); }
+    if let Some(attr) = part.attributes.first() { return Some((Kind::Attribute, &attr.name)); }
+    part.tag.as_deref().map(|name| (Kind::Tag, name))
 }
 
-fn bucket(name: &str) -> usize {
-    let hash = name.bytes().fold(0x811c9dc5u32, |hash, byte| {
+fn bucket(kind: Kind, name: &str, mask: usize) -> usize {
+    // Fold tag and attribute names even where matching is case-sensitive.
+    // Collisions can only add candidates. The full matcher checks each one.
+    let hash = name.bytes().fold(0x811c9dc5u32 ^ kind as u32, |hash, byte| {
+        let byte = match kind {
+            Kind::Tag | Kind::Attribute => byte.to_ascii_lowercase(),
+            _ => byte,
+        };
         (hash ^ u32::from(byte)).wrapping_mul(0x01000193)
     });
-    ((hash ^ (hash >> 16)) as usize) % BUCKETS
+    ((hash ^ (hash >> 16)) as usize) & mask
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum KeyKind { Class, Id }
-
-fn selector_key(selector: &Selector) -> Option<(KeyKind, &str)> {
-    let rightmost = selector.parts.last()?;
-    rightmost.classes.first().map(|class| (KeyKind::Class, class.as_str()))
-        .or_else(|| rightmost.ids.first().map(|id| (KeyKind::Id, id.as_str())))
+pub(super) struct RuleCandidates {
+    // Row zero is required even if no element keys match.
+    rows: Vec<u64>,
+    words: usize,
+    mask: usize,
+    occupied: Keys,
+    has_unkeyed: bool,
+    needed: [bool; 4],
 }
 
-fn selector_bucket(selector: &Selector) -> Option<(KeyKind, usize)> {
-    selector_key(selector).map(|(kind, name)| (kind, bucket(name)))
+pub(super) enum Candidates<'a> {
+    All(std::ops::Range<usize>),
+    Selected { bits: Cow<'a, [u64]>, word: usize, remaining: u64 },
 }
 
-fn selected_buckets(mut keys: u64) -> impl Iterator<Item = usize> {
-    std::iter::from_fn(move || {
-        if keys == 0 { return None; }
-        let key = keys.trailing_zeros() as usize;
-        keys &= keys - 1;
-        Some(key)
-    })
+impl Iterator for Candidates<'_> {
+    type Item = usize;
+    fn next(&mut self) -> Option<usize> {
+        match self {
+            Self::All(indices) => indices.next(),
+            Self::Selected { bits, word, remaining } => {
+                while *remaining == 0 {
+                    *word += 1;
+                    *remaining = *bits.get(*word)?;
+                }
+                let next = *word * 64 + remaining.trailing_zeros() as usize;
+                *remaining &= *remaining - 1;
+                Some(next)
+            }
+        }
+    }
 }
 
 impl RuleCandidates {
     pub(super) fn build(rules: &[Rule], mut meter: Option<&mut CssBudget<'_>>) -> Result<Self, String> {
+        let words = rules.len().div_ceil(64);
+        let buckets = rules.len().clamp(64, KEY_WORDS * 64).next_power_of_two();
+        let storage = (buckets + 1) * words;
         if let Some(meter) = meter.as_deref_mut() {
-            meter.copies(std::mem::size_of::<Self>() +
-                (rules.len() * 2 + 4 * (BUCKETS + 1)) * std::mem::size_of::<usize>())?;
+            meter.copies(size_of::<Self>() + storage * size_of::<u64>())?;
+            meter.work(storage)?;
         }
-        let mut candidates = Self {
-            unkeyed: Vec::new(), keyed: std::array::from_fn(|_| Vec::new()), occupied: 0,
-            has_classes: false, has_ids: false,
+        let mut rows = Vec::new();
+        rows.try_reserve_exact(storage).map_err(|_| "Cannot allocate CSS rule index.")?;
+        rows.resize(storage, 0);
+        let mut index = Self {
+            rows, words, mask: buckets - 1, occupied: [0; KEY_WORDS], has_unkeyed: false, needed: [false; 4],
         };
-        for (index, rule) in rules.iter().enumerate() {
-            if let Some(meter) = meter.as_deref_mut() {
-                for selector in &rule.selectors {
-                    let bytes = selector_key(selector).map_or(0, |(_, name)| name.len());
-                    meter.work(1 + bytes)?;
+        for (order, rule) in rules.iter().enumerate() {
+            let bit = 1u64 << (order % 64);
+            let word = order / 64;
+            // An unkeyed alternative (including a bare :not or :is) makes the
+            // whole rule unconditional. Earlier rows need no rollback.
+            for selector in &rule.selectors {
+                let key = selector_key(selector);
+                if let Some(meter) = meter.as_deref_mut() {
+                    meter.work(1 + key.map_or(0, |(_, name)| name.len()))?;
                 }
-            }
-            // Every alternative must require this bucket. Collisions only
-            // admit extra candidates, which still run the complete matcher.
-            let key = rule.selectors.first().and_then(selector_bucket).filter(|&key| {
-                rule.selectors.iter().skip(1).all(|selector| selector_bucket(selector) == Some(key))
-            });
-            match key {
-                Some((kind, key)) => {
-                    match kind {
-                        KeyKind::Class => candidates.has_classes = true,
-                        KeyKind::Id => candidates.has_ids = true,
-                    }
-                    candidates.keyed[key].push(index);
-                    candidates.occupied |= 1u64 << key;
-                }
-                None => candidates.unkeyed.push(index),
+                let Some((kind, name)) = key else {
+                    index.has_unkeyed = true;
+                    index.rows[word] |= bit;
+                    break;
+                };
+                let key = bucket(kind, name, index.mask);
+                index.needed[kind as usize] = true;
+                index.occupied[key / 64] |= 1 << (key % 64);
+                index.rows[(key + 1) * words + word] |= bit;
             }
         }
-        Ok(candidates)
+        Ok(index)
     }
 
     pub(super) fn for_element(
         &self, context: &MatchContext<'_>, node: usize, count: usize,
         mut meter: Option<&mut CssBudget<'_>>,
-    ) -> Result<Option<Cow<'_, [usize]>>, String> {
-        if self.unkeyed.len() == count { return Ok(None); }
-        let mut keys = 0;
-        if self.has_classes {
+    ) -> Result<Candidates<'_>, String> {
+        let all = || Ok(Candidates::All(0..count));
+        if !self.needed.contains(&true) { return all(); }
+        let NodeKind::Element { tag, expanded_name, attrs, .. } = &context.doc.nodes[node].kind else {
+            return all();
+        };
+        let mut keys = [0u64; KEY_WORDS];
+        let mut include = |kind, name: &str| {
+            let key = bucket(kind, name, self.mask);
+            keys[key / 64] |= 1 << (key % 64);
+        };
+        if self.needed[Kind::Tag as usize] {
+            let local = expanded_name.first().and_then(|name| name.local.as_ref());
+            if local.is_some_and(|v| v.raw_units().is_some()) { return all(); }
+            let name = local.map_or(tag.as_str(), crate::dom_string::DomString::render_projection);
+            if name.len() > MAX_KEY_BYTES { return all(); }
+            if let Some(meter) = meter.as_deref_mut() { meter.work(1 + name.len())?; }
+            include(Kind::Tag, name);
+        }
+        if self.needed[Kind::Attribute as usize] {
+            for attr in attrs {
+                let name = &attr.name.qualified;
+                if name.len() > MAX_KEY_BYTES { return all(); }
+                if let Some(meter) = meter.as_deref_mut() { meter.work(1 + name.len())?; }
+                include(Kind::Attribute, name);
+            }
+        }
+        for (kind, name) in [(Kind::Class, "class"), (Kind::Id, "id")] {
+            if !self.needed[kind as usize] { continue; }
             let before = meter.as_ref().map_or(usize::MAX, |meter| meter.remaining_work());
             let mut work = before;
-            let native = context.dom_attribute(node,"class",&mut work);
+            let native = context.dom_attribute(node, name, &mut work);
             if let Some(meter) = meter.as_deref_mut() {
                 meter.work(before - work)?;
                 if work == 0 { return Err("CSS selector job work limit reached.".into()); }
             }
-            // Raw records may contain both unmatched surrogate tokens and
-            // valid scalar tokens. Conservatively run the complete metered
-            // matcher instead of hashing a replacement-character projection.
-            if native.is_some_and(|value|value.raw_units().is_some()){return Ok(None);}
-            let attribute=native.map_or("",crate::dom_string::DomString::render_projection);
-            if attribute.len() > MAX_KEY_BYTES { return Ok(None); }
-            if let Some(meter) = meter.as_deref_mut() { meter.work(1 + attribute.len() * 2)?; }
-            for class in crate::dom_string::ascii_whitespace_tokens(crate::dom_string::DomStringRef::Scalar(attribute)) {
-                let crate::dom_string::DomStringRef::Scalar(class)=class else{unreachable!()};
-                keys |= 1u64 << bucket(class);
-            }
-        }
-        if self.has_ids {
-            let before = meter.as_ref().map_or(usize::MAX, |meter| meter.remaining_work());
-            let mut work = before;
-            let native = context.dom_attribute(node,"id",&mut work);
-            if let Some(meter) = meter.as_deref_mut() {
-                meter.work(before - work)?;
-                if work == 0 { return Err("CSS selector job work limit reached.".into()); }
-            }
-            // A raw ID cannot be keyed by its replacement-character projection.
-            // Full matching remains exact and shares the existing work budget.
-            if native.is_some_and(|value|value.raw_units().is_some()){return Ok(None);}
-            if let Some(id) = native {
-                let id = id.render_projection();
-                if id.len() > MAX_KEY_BYTES { return Ok(None); }
-                if let Some(meter) = meter.as_deref_mut() { meter.work(1 + id.len())?; }
-                keys |= 1u64 << bucket(id);
-            }
-        }
-        let keys = self.occupied & keys;
-        if keys == 0 { return Ok(Some(Cow::Borrowed(&self.unkeyed))); }
-        if let Some(meter) = meter.as_deref_mut() {
-            meter.work(4 * keys.count_ones() as usize)?;
-        }
-        let added: usize = selected_buckets(keys).map(|key| self.keyed[key].len()).sum();
-        let total = added + self.unkeyed.len();
-        if total == count { return Ok(None); }
-        let single_bucket = keys.is_power_of_two();
-        if let Some(meter) = meter.as_deref_mut() {
-            let work_per_rule = if single_bucket { 4 }
-                else { 4 * (usize::BITS - total.leading_zeros()) as usize + 1 };
-            meter.work(total.saturating_mul(work_per_rule))?;
-            meter.copies(total.saturating_mul(std::mem::size_of::<usize>()))?;
-        }
-        let mut indices = Vec::with_capacity(total);
-        if single_bucket {
-            let mut keyed = self.keyed[keys.trailing_zeros() as usize].iter().copied().peekable();
-            for &index in &self.unkeyed {
-                while keyed.peek().is_some_and(|&next| next < index) {
-                    indices.push(keyed.next().unwrap());
+            let Some(value) = native else { continue };
+            // Never key a raw UTF-16 attribute by a lossy projection.
+            if value.raw_units().is_some() { return all(); }
+            let text = value.render_projection();
+            if text.len() > MAX_KEY_BYTES { return all(); }
+            if let Some(meter) = meter.as_deref_mut() { meter.work(1 + text.len() * 2)?; }
+            if matches!(kind, Kind::Class) {
+                for token in crate::dom_string::ascii_whitespace_tokens(value.view()) {
+                    let crate::dom_string::DomStringRef::Scalar(class) = token else { return all() };
+                    include(kind, class);
                 }
-                indices.push(index);
+            } else {
+                include(kind, text);
             }
-            indices.extend(keyed);
-            return Ok(Some(Cow::Owned(indices)));
         }
-        indices.extend_from_slice(&self.unkeyed);
-        for key in selected_buckets(keys) {
-            indices.extend_from_slice(&self.keyed[key]);
+        // Most elements have no matching key or just one. In those cases
+        // borrow a single row directly, or skip the index scan entirely.
+        if let Some(meter) = meter.as_deref_mut() { meter.work(KEY_WORDS)?; }
+        let mut rows = self.has_unkeyed.then_some(Cow::Borrowed(&self.rows[..self.words]));
+        for (slot, keys) in keys.into_iter().enumerate() {
+            let mut selected = keys & self.occupied[slot];
+            while selected != 0 {
+                let row = 1 + slot * 64 + selected.trailing_zeros() as usize;
+                selected &= selected - 1;
+                let start = row * self.words;
+                let extra = &self.rows[start..start + self.words];
+                let Some(bits) = rows.as_mut() else {
+                    rows = Some(Cow::Borrowed(extra));
+                    continue;
+                };
+                if let Some(meter) = meter.as_deref_mut() {
+                    meter.work(1 + self.words)?;
+                    if matches!(bits, Cow::Borrowed(_)) {
+                        meter.copies(self.words * size_of::<u64>())?;
+                    }
+                }
+                for (word, extra) in bits.to_mut().iter_mut().zip(extra) {
+                    *word |= extra;
+                }
+            }
         }
-        indices.sort_unstable();
-        Ok(Some(Cow::Owned(indices)))
+        let Some(bits) = rows else { return Ok(Candidates::All(0..0)); };
+        if let Some(meter) = meter { meter.work(self.words)?; }
+        Ok(Candidates::Selected { remaining: bits[0], word: 0, bits })
     }
 }

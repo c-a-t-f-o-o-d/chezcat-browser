@@ -455,7 +455,7 @@ fn flex_alignment_changed_external_source_replaces_cached_variable_values() {
 
 #[test]
 fn flex_alignment_bounded_substitution_refusal_resets_only_the_target_and_recovers() {
-    let declarations = parse_declarations(&(0..257).map(|index| format!("--n{index}:center;")).collect::<String>());
+    let declarations = parse_declarations(&custom_properties::overflowing_map());
     let blocked = custom_properties::Variables::cascade(&custom_properties::Variables::default(), declarations.iter(), &mut custom_properties::Budget::default());
     for property in PROPERTIES {
         let declaration = Declaration { name: property.into(), value: "var(--missing,center)".into(), important: false, stylesheet: None };

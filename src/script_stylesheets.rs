@@ -78,11 +78,10 @@ pub(super) enum InlineSheetPlan {
 }
 
 pub(super) fn validate_inline_sheet_media(raw: Option<&str>) -> Result<(), String> {
-    let media = raw.unwrap_or("").trim_matches([' ', '\t', '\r', '\n', '\u{c}']);
-    if media.is_empty() || ["all", "screen", "print"].iter().any(|kind| media.eq_ignore_ascii_case(kind)) {
+    if crate::css::stylesheet_media(raw.unwrap_or("")).is_some() {
         Ok(())
     } else {
-        Err("Style element media currently supports the empty, all, screen and print media types.".into())
+        Err("Style element media supports empty, all, screen, print, and single color preference or forced color conditions.".into())
     }
 }
 
@@ -442,7 +441,7 @@ impl Bridge<'_> {
         }
         self.state.rebuild(self.doc)?;
         let rel = self.doc.attr(node, "rel").unwrap_or("");
-        let media = self.doc.attr(node, "media").unwrap_or("").trim();
+        let media = self.doc.attr(node, "media").unwrap_or("");
         let kind = self.doc.attr(node, "type").unwrap_or("").trim();
         let href = self.doc.attr(node, "href").unwrap_or("");
         let enabled = self.state.dom.connected.get(node).copied().unwrap_or(false)
@@ -455,9 +454,7 @@ impl Bridge<'_> {
                 .split_ascii_whitespace()
                 .any(|word| word.eq_ignore_ascii_case("alternate"))
             && (kind.is_empty() || kind.eq_ignore_ascii_case("text/css"))
-            && (media.is_empty()
-                || media.eq_ignore_ascii_case("all")
-                || media.eq_ignore_ascii_case("screen"))
+            && crate::css::media_supported(media)
             && !href.trim().is_empty();
         if enabled {
             // A key is retained beside the DOM attributes and cloned into a
@@ -803,6 +800,31 @@ mod source_lifetime_tests {
             assert_eq!(page.state.stylesheets.in_flight,0);
             eval(&mut doc,&mut forms,&mut page,"if(loads!==1||errors!==0)throw 'stale stylesheet events';");
         }
+    }
+    #[test]
+    fn stylesheet_media_retires_dark_requests_and_updates_connected_inline_palette() {
+        let (mut doc, mut forms, mut page) = start();
+        let old = page.take_dynamic_stylesheets().pop_front().unwrap();
+        eval(&mut doc,&mut forms,&mut page,r#"
+            sheet.media='(prefers-color-scheme: dark)';
+            var inline=document.createElement('style');
+            inline.media='(prefers-color-scheme: dark)';
+            inline.textContent='#target{width:47px}';
+            document.head.appendChild(inline);
+        "#);
+        assert!(!page.owns_dynamic_stylesheet(&old));
+        assert!(old.cancel.load(Ordering::Acquire));
+        assert!(page.take_dynamic_stylesheets().is_empty());
+        let target = (0..doc.nodes.len()).find(|&n| doc.attr(n,"id") == Some("target")).unwrap();
+        let width = |doc: &Document| crate::css::compute(doc, &HashMap::new())[target].width;
+        assert_eq!(width(&doc), crate::css::Length::Auto);
+        eval(&mut doc,&mut forms,&mut page,r#"
+            sheet.media='(prefers-color-scheme: light)';
+            inline.media='(prefers-color-scheme: light)';
+        "#);
+        let next = page.take_dynamic_stylesheets().pop_front().unwrap();
+        assert!(page.owns_dynamic_stylesheet(&next));
+        assert_eq!(width(&doc), crate::css::Length::Px(47.0));
     }
     #[test]
     fn stylesheet_disable_detach_and_stop_retire_active_source_without_phantom_tasks() {

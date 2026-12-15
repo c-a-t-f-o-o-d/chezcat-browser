@@ -16,9 +16,11 @@ fn responsive_media_em_is_initial_ua_font_not_author_root_body_or_physical_zoom(
     }
     assert_eq!(Style::default().font_size,INITIAL_FONT_SIZE);
     assert!(media::matches("(min-width:6.4e1EM)",Some(env(1024.0,760.0))));
+    assert!(media::matches("(min-width:6.4e1ReM)",Some(env(1024.0,760.0))));
     let zoomed=MediaEnvironment::desktop_viewport(1280,760,1.25);
     assert_eq!(zoomed.width,1024.0);assert!(media::matches("(min-width:64em)",Some(zoomed)));
     assert!(!media::matches("(min-width:64em)",Some(MediaEnvironment::desktop_viewport(1279,760,1.25))));
+    assert!(!media::matches("(min-width:64rem)",Some(MediaEnvironment::desktop_viewport(1279,760,1.25))));
 }
 
 #[test]
@@ -27,7 +29,7 @@ fn responsive_media_em_keeps_unknown_syntax_overflow_negation_and_axis_boundarie
     assert!(media::matches("(width:40.015625em) and (height:30em)",context));
     assert!(media::matches("(max-height:30em)",context));
     assert!(media::matches("not screen and (width:64em)",context),"Known false feature can be negated");
-    for source in ["not screen and (width:64rem)","not screen and (width:1e308em)","not screen and (width:64 em)","not screen and (width:64emx)","screen and(width:40em)","(width:NaNem)","(width:Infinityem)","(width:40em) trailing"] {
+    for source in ["not screen and (width:64 rem)","not screen and (width:1e308rem)","not screen and (width:1e308em)","not screen and (width:64 em)","not screen and (width:64emx)","screen and(width:40em)","(width:NaNem)","(width:Infinityem)","(width:40em) trailing"] {
         assert!(!media::matches(source,context),"Unknown/malformed query must not broaden: {source}");
     }
     assert!(!media::matches("(min-width:1em)",None));
