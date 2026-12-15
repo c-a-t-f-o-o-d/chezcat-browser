@@ -239,7 +239,13 @@ impl Bridge<'_> {
         let base = self.doc.nodes.len();
         let connected = self.state.dom.connected[node];
         let mut old = Vec::new();
-        for child in self.doc.nodes[node].children.clone() { old.extend(self.mutation_subtree_for_fragment(child, true)?.0); }
+        for child in self.doc.nodes[node].children.clone() {
+            if !connected && self.created_html_style(child) {
+                old.extend(self.checked_mutation_subtree(child, true, true)?.0);
+            } else {
+                old.extend(self.mutation_subtree_for_fragment(child, true)?.0);
+            }
+        }
         for &old in &old {
             if tag(self.doc, old) == "iframe" || tag(self.doc, old) == "link" && !self.removable_fragment_link(old)? {
                 return Err("HTML replacement of stylesheet/frame resource contexts is not implemented.".into());
@@ -248,6 +254,7 @@ impl Bridge<'_> {
         let mut bytes = 0usize;
         let mut scripts = Vec::new();
         let mut images = Vec::new();
+        let mut detached_style = false;
         let mut parents = vec![None; count];
         let mut depth = vec![0usize; staged.nodes.len()];
         let mut parent_depth = 0usize;
@@ -271,8 +278,15 @@ impl Bridge<'_> {
                 if item.namespace != crate::html::Namespace::Html
                     || forms::kind(&staged, local).is_some() && name != "select" && name != "button" && !forms::fragment_text_input(&staged, local) && !forms::fragment_checkbox_input(&staged, local) && forms::textarea_content(&staged, local).is_none()
                     || name == "link" && !script_stylesheets::bare_fragment_link(&staged, local)
-                    || matches!(name.as_str(), "form" | "fieldset" | "legend" | "style" | "base" | "meta" | "title" | "iframe" | "object" | "embed" | "source" | "audio" | "video") {
+                    || name == "style" && (connected || depth[local] != 1)
+                    || matches!(name.as_str(), "form" | "fieldset" | "legend" | "base" | "meta" | "title" | "iframe" | "object" | "embed" | "source" | "audio" | "video") {
                     return Err("HTML fragment replacement of native controls/forms or unsupported resources is not implemented.".into());
+                }
+                // Detached style blocks are ordinary created nodes until a tree
+                // insertion runs the inline sheet, CSP and source-budget checks.
+                if name == "style" && !detached_style {
+                    self.validate_style_destination(node)?;
+                    detached_style = true;
                 }
                 self.state.work(attrs.len())?;
                 if let Some(text) = forms::textarea_content(&staged, local) {
@@ -291,15 +305,20 @@ impl Bridge<'_> {
                 if name == "script" { scripts.push(base + local - 1); }
                 if name == "img" {
                     if staged.attr(local, "srcset").is_some() { return Err("Dynamic responsive image selection is not implemented.".into()); }
-                    if connected { images.push((base + local - 1, staged.attr(local, "src").map(str::to_owned))); }
+                    if connected {
+                        images.push((base + local - 1, staged.attr(local, "src").map(str::to_owned),
+                            staged.attr(local, "crossorigin").is_none()));
+                    }
                 }
             }
         }
         self.state.copies(bytes)?;
-        self.reserve_image_changes(images.len(), images.iter().filter(|(_, source)| source.is_some()).count())?;
+        self.reserve_image_changes(images.len(), images.iter().filter(|(_, source, _)| source.is_some()).count())?;
         let mut image_plans = Vec::new();
         image_plans.try_reserve(images.len()).map_err(|_| "HTML image-plan reservation failed.")?;
-        for (image, source) in images { image_plans.push((image, self.prepare_image_change(image, source.as_deref())?)); }
+        for (image, source, unmarked) in images {
+            image_plans.push((image, self.prepare_image_change(image, source.as_deref(), unmarked)?));
+        }
         self.doc.nonce_unsafe_nodes.try_reserve(staged.nonce_unsafe_nodes.len()).map_err(|_| "HTML nonce metadata reservation failed.")?;
         let mut children = Vec::new();
         self.state.copies(staged.nodes[0].children.len().checked_mul(size_of::<usize>()).ok_or("HTML root child copy work overflow.")?)?;

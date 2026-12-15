@@ -121,6 +121,62 @@ fn stylesheet_native_foreign_get_includes_same_site_cookies_and_retains_hops() {
 }
 
 #[test]
+fn image_csp_bare_host_checks_redirect_before_contact() {
+    let first = Site::new("127.0.0.1");
+    let assets = Site::new("localhost");
+    let mut other = Site::new("localhost");
+    let pixel = b"P6\n1 1\n255\nabc";
+    let public = "Content-Type: image/x-portable-pixmap\r\nAccess-Control-Allow-Origin: *\r\nSet-Cookie: ignored=1; Path=/\r\n";
+    assets.jump("/start", &assets.url("/pixel.ppm"), public);
+    assets.put("/pixel.ppm", 200, public, pixel);
+    assets.jump("/redirect", &other.url("/private.ppm"), public);
+    assets.jump("/opaque", &assets.url("/never.ppm"), "");
+    // A body read here would report unexpected EOF or the body limit.
+    assets.wire("/private", b"HTTP/1.1 200 OK\r\nContent-Length: 10000000\r\n\r\n".to_vec());
+    assets.put("/corp", 200, &format!("{public}Cross-Origin-Resource-Policy: same-origin\r\n"), pixel);
+    assets.put("/duplicate", 200, &format!("{public}Access-Control-Allow-Origin: *\r\n"), pixel);
+    let location = crate::navigation::Location {
+        url: Some(first.origin.clone()), path: None, root: None, fragment: None,
+    };
+    let mut policy = crate::csp::PolicySet::new(&location);
+    policy.add_header(&format!("default-src 'none'; img-src 'self' localhost:{}", assets.origin.port));
+    let cancel = AtomicBool::new(false);
+    let trust = trust::Store::unconfigured();
+    let cookies = Arc::new(crate::cookies::Session::default());
+    cookies.set_http(&assets.origin, "original=1; Path=/").unwrap();
+    let pool = Pool::new(&cancel, &trust).with_cookie_session(cookies.clone(), Some(first.origin.clone()));
+    let fetch = |path: &str, p: &crate::csp::PolicySet, unmarked| pool.fetch_image(
+        &assets.url(path), 4096, &first.origin, FetchMode::Normal, "image", p, 1, unmarked,
+    );
+    assert_eq!(fetch("/start", &policy, true).unwrap().body, pixel);
+    assert!(cookies.document(&assets.origin).contains("original=1"));
+    assert!(!cookies.document(&assets.origin).contains("ignored="));
+    assert!(fetch("/private", &policy, true).unwrap_err().contains("public wildcard response"));
+    for path in ["/opaque", "/corp", "/duplicate"] {
+        assert!(fetch(path, &policy, true).is_err(), "{path}");
+    }
+    let denied = fetch("/redirect", &policy, true).unwrap_err();
+    assert!(denied.contains("Content Security Policy"), "{denied}");
+    let mut two = crate::csp::PolicySet::new(&location);
+    two.add_header(&format!("img-src localhost:{} localhost:{}", assets.origin.port, other.origin.port));
+    assert!(fetch("/redirect", &two, true).unwrap_err().contains("Cross-origin resource"));
+    let requests = assets.take();
+    assert_eq!(requests.len(), 8);
+    assert!(requests.iter().all(|request| !request.to_ascii_lowercase().contains("\r\ncookie:")
+        && !request.to_ascii_lowercase().contains("\r\norigin:")));
+    assert!(fetch("/marked", &policy, false).is_err());
+    for header in ["", "img-src *", "img-src http:", "img-src 'none'"] {
+        let mut denied = crate::csp::PolicySet::new(&location);
+        if !header.is_empty() { denied.add_header(header); }
+        assert!(fetch("/refused", &denied, true).is_err());
+    }
+    policy.add_embedder_header("require-corp");
+    assert!(fetch("/isolated", &policy, true).is_err());
+    assert!(assets.take().is_empty());
+    assert_eq!(other.finish(), 0);
+}
+
+#[test]
 fn stylesheet_csp_bare_host_fetches_only_the_authorized_port_across_redirects() {
     let first = Site::new("127.0.0.1");
     let assets = Site::new("localhost");

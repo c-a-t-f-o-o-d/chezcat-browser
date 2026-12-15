@@ -72,6 +72,21 @@ impl Request {
     pub(super) fn is_hover(&self) -> bool {
         matches!(self.action, PageInput::Hover { .. })
     }
+
+    pub(super) fn hover_basis(&self) -> Option<(Option<u64>, &std::sync::Arc<std::sync::atomic::AtomicBool>)> {
+        let PageInput::Hover { generation, .. } = &self.action else { return None };
+        Some((*generation, self.view.as_ref()?))
+    }
+
+    #[cfg(test)]
+    pub(super) fn hover_for_test(origin: Origin, sequence: u64, node: Option<usize>,
+        view: &std::sync::Arc<std::sync::atomic::AtomicBool>) -> Self {
+        Self {
+            id: InputId { origin, sequence },
+            action: PageInput::Hover { generation: None, node },
+            view: Some(view.clone()),
+        }
+    }
 }
 const MAX_PENDING_INPUT: usize = 128;
 

@@ -1591,8 +1591,17 @@ document.title='event-target-realms-ok';
         let source=format!("{CREATE}{}",r#"
 var savedTiming=performance.timing,savedPerformance=performance,stamp=savedTiming.responseStart;
 if(savedTiming!==performance.timing||!('responseStart' in savedTiming)||('redirectStart' in savedTiming)||stamp<=0||Math.floor(stamp)!==stamp||savedTiming.navigationStart>savedTiming.requestStart||savedTiming.requestStart>stamp||stamp>savedTiming.responseEnd)throw 'measured timing';
+var measured=[];
+for(var field in savedTiming) {
+ if(typeof savedTiming[field]!=='number'||savedTiming[field]<=0)throw 'unmeasured';
+ measured.push(field);
+}
+if(measured.join(',')!=='navigationStart,requestStart,responseStart,responseEnd'||
+   Object.keys(savedTiming).length!==0)throw 'timing names';
 savedTiming.responseStart=17;performance.timing=17;if(savedTiming.responseStart!==stamp||performance.timing!==savedTiming)throw 'readonly timing';
 var strictErrors=0;try{(function(){'use strict';savedTiming.responseStart=17;})();}catch(e){if(e.name==='TypeError')strictErrors++;}if(strictErrors!==1)throw 'strict readonly';
+var childEnumerate=w.Function('t','for(var key in t)return key;');
+if(childEnumerate(savedTiming)!=='navigationStart')throw 'same-origin keys';
 var childRead=w.Function('t','return t.responseStart;'),childPerformance=w.Function('p','return p.timing.responseStart;');
 if(childRead(savedTiming)!==stamp||childPerformance(savedPerformance)!==stamp)throw 'same-origin timing';
 "#);
@@ -1600,7 +1609,7 @@ if(childRead(savedTiming)!==stamp||childPerformance(savedPerformance)!==stamp)th
         page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://example.test/same-document#hash").unwrap().0),path:None,root:None,fragment:None});
         let outcome=page.console_eval(&mut doc,&mut forms,"if(performance.timing!==savedTiming||savedTiming.responseStart!==stamp)throw 'history replaced timing';");assert_eq!(outcome.errors,0,"{}",page.report());
         page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://other.test/").unwrap().0),path:None,root:None,fragment:None});let allocations=page.runtime.window_allocation_state_for_test();
-        for operation in ["childRead(savedTiming);","childPerformance(savedPerformance);"] {let outcome=page.console_eval(&mut doc,&mut forms,operation);assert_eq!(outcome.errors,1,"{}",page.report());assert!(page.report().contains("same-origin"));assert_eq!(page.runtime.window_allocation_state_for_test(),allocations);}
+        for operation in ["childRead(savedTiming);","childPerformance(savedPerformance);","childEnumerate(savedTiming);"] {let outcome=page.console_eval(&mut doc,&mut forms,operation);assert_eq!(outcome.errors,1,"{}",page.report());assert!(page.report().contains("same-origin"));assert_eq!(page.runtime.window_allocation_state_for_test(),allocations);}
         let outcome=page.console_eval(&mut doc,&mut forms,"if(savedTiming.responseStart!==stamp)throw 'foreign read mutated timing';");assert_eq!(outcome.errors,0,"{}",page.report());
     }
 

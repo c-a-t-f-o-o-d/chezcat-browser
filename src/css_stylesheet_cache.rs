@@ -30,13 +30,14 @@ pub(crate) struct StylesheetCache(Rc<PreparedStylesheetCache>);
 pub(super) struct ParsedSheets<C = StylesheetCache> {
     pub cache: Option<C>,
     fresh: Vec<Rule>,
+    fresh_candidates: Option<RuleCandidates>,
     pub has_transform: bool,
     pub has_hover:bool,
 }
 
 impl ParsedSheets {
     pub(super) fn rule_candidates(&self) -> Option<&RuleCandidates> {
-        self.cache.as_ref().map(|cache| &cache.0.candidates)
+        self.cache.as_ref().map(|cache| &cache.0.candidates).or(self.fresh_candidates.as_ref())
     }
 
     pub fn rules(&self) -> &[Rule] {
@@ -143,14 +144,24 @@ pub(super) fn prepare(
             return Ok(ParsedSheets {
                 cache: Some(previous.clone()),
                 fresh: Vec::new(),
+                fresh_candidates: None,
                 has_transform: previous.0.has_transform,
                 has_hover:previous.0.has_hover,
             });
         }
     }
-    parse_sources(doc, sources, environment, retain, meter, transform_meter, |prepared| {
+    let unmetered = meter.is_none() && transform_meter.is_none();
+    let mut parsed = parse_sources(doc, sources, environment, retain, meter, transform_meter, |prepared| {
         StylesheetCache(Rc::new(prepared))
-    })
+    })?;
+    // Font discovery is a one-shot cascade. A refused sibling sheet also
+    // prevents cache publication. Neither should force a scan of every
+    // admitted rule for every element. Keep this optional index local to
+    // the pass and leave metered script paths on their existing allowances.
+    if unmetered && parsed.fresh.len() >= 64 {
+        parsed.fresh_candidates = RuleCandidates::build(&parsed.fresh, None).ok();
+    }
+    Ok(parsed)
 }
 
 fn parse_sources<C>(
@@ -197,12 +208,12 @@ fn parse_sources<C>(
             }
         }
     }
-    // Refused or partially parsed source sets retain the established bounded
-    // path. They never become reusable syntax or fabricate a complete sheet.
+    // Refused or partially parsed source sets never become reusable syntax.
     if !retain || !complete || sources.is_empty() {
         return Ok(ParsedSheets {
             cache: None,
             fresh: rules,
+            fresh_candidates: None,
             has_transform,
             has_hover,
         });
@@ -231,6 +242,7 @@ fn parse_sources<C>(
         return Ok(ParsedSheets {
             cache: None,
             fresh: rules,
+            fresh_candidates: None,
             has_transform,
             has_hover,
         });
@@ -244,6 +256,7 @@ fn parse_sources<C>(
                     return Ok(ParsedSheets {
                         cache: None,
                         fresh: rules,
+                        fresh_candidates: None,
                         has_transform,
                         has_hover,
                     });
@@ -272,6 +285,7 @@ fn parse_sources<C>(
     Ok(ParsedSheets {
         cache: Some(cache),
         fresh: Vec::new(),
+        fresh_candidates: None,
         has_transform,
         has_hover,
     })

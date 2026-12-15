@@ -83,22 +83,32 @@ impl RuleCandidates {
         for (order, rule) in rules.iter().enumerate() {
             let bit = 1u64 << (order % 64);
             let word = order / 64;
-            // An unkeyed alternative (including a bare :not or :is) makes the
-            // whole rule unconditional. Earlier rows need no rollback.
-            for selector in &rule.selectors {
-                let key = selector_key(selector);
-                if let Some(meter) = meter.as_deref_mut() {
-                    meter.work(1 + key.map_or(0, |(_, name)| name.len()))?;
+            'list: for selector in &rule.selectors {
+                if let Some(meter) = meter.as_deref_mut() { meter.work(1)?; }
+                // Pseudo-elements never match a real element, even in a
+                // mixed list. A positive :is/:where in the subject must
+                // match at least one argument on that very same element.
+                if selector.target != SelectorTarget::Element { continue; }
+                let group = selector.parts.last().and_then(|part| part.groups.first())
+                    .filter(|_| selector_key(selector).is_none());
+                if let (Some(group), Some(meter)) = (group, meter.as_deref_mut()) {
+                    meter.work(group.len())?;
                 }
-                let Some((kind, name)) = key else {
-                    index.has_unkeyed = true;
-                    index.rows[word] |= bit;
-                    break;
-                };
-                let key = bucket(kind, name, index.mask);
-                index.needed[kind as usize] = true;
-                index.occupied[key / 64] |= 1 << (key % 64);
-                index.rows[(key + 1) * words + word] |= bit;
+                for alternative in group.map_or(std::slice::from_ref(selector), Vec::as_slice) {
+                    let Some((kind, name)) = selector_key(alternative) else {
+                        // One unkeyed alternative makes the rule unconditional.
+                        // Earlier rows need no rollback. Never use keys from
+                        // negations, relatives or ancestors of the subject.
+                        index.has_unkeyed = true;
+                        index.rows[word] |= bit;
+                        break 'list;
+                    };
+                    if let Some(meter) = meter.as_deref_mut() { meter.work(name.len())?; }
+                    let key = bucket(kind, name, index.mask);
+                    index.needed[kind as usize] = true;
+                    index.occupied[key / 64] |= 1 << (key % 64);
+                    index.rows[(key + 1) * words + word] |= bit;
+                }
             }
         }
         Ok(index)

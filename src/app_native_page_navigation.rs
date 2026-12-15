@@ -337,6 +337,41 @@ mod tests {
     }
 
     #[test]
+    fn native_hover_burst_retires_obsolete_receipts_in_one_poll_and_preserves_the_next_ticket() {
+        let mut session = Session::adopt(Box::new(App::new()), Limits::default())
+            .map_err(|(_, error)| error).unwrap();
+        let window = session.window_ids().next().unwrap();
+        session.with_active(window, |app| {
+            app.scripts_enabled = true;
+            app.resize(620, 540);
+            let page = loaded("pointer");
+            let node = page.document.nodes.iter().position(|entry| {
+                matches!(&entry.kind, crate::html::NodeKind::Element { tag, .. } if tag == "p")
+            }).unwrap();
+            assert!(app.finish_navigation(NavigationKind::New, page, false));
+            app.test_wait_for_native_page();
+            let origin = app.native_page_origin().unwrap();
+            let (release, wait) = std::sync::mpsc::channel();
+            app.try_native_page_command(Command::ObserveDocument(origin, Box::new(move |_| {
+                wait.recv_timeout(Duration::from_secs(10)).unwrap();
+            }))).map_err(|(reason, _)| reason).unwrap();
+            for index in 0..12 {
+                assert!(app.native_content_hover((index % 2 == 0).then_some(node)));
+            }
+            release.send(()).unwrap();
+            // This read runs after every hover receipt has been sent.
+            assert_eq!(app.test_page_read(|doc, _, _| doc.native_hover.get()), None);
+            let outstanding = |app: &App| app.native_page.worker.as_ref().unwrap().outstanding();
+            assert_eq!(outstanding(app), 14);
+            assert!(app.poll_native_page());
+            assert_eq!(outstanding(app), 13, "the first observation is a separate turn");
+            assert!(app.poll_native_page());
+            assert_eq!(outstanding(app), 1, "only the final observation should remain");
+            app.test_wait_for_native_page();
+        }).unwrap();
+    }
+
+    #[test]
     fn native_wheel_burst_reuses_pending_paint_while_owner_is_busy() {
         let mut session = Session::adopt(Box::new(App::new()), Limits::default())
             .map_err(|(_, error)| error).unwrap();

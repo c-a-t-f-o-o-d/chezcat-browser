@@ -789,7 +789,7 @@ fn image_slot_job(app: &App, site: &Site, background: bool, generation: u64, sou
     Job {
         epoch: 19,
         slot: if background { Slot::Background } else { Slot::ScriptImage },
-        request: DynamicImage { node: 7, generation, source: source.into(), base: origin.clone(),
+        request: DynamicImage { unmarked: true, node: 7, generation, source: source.into(), base: origin.clone(),
             policy: crate::csp::PolicySet::new(&origin), origin },
         blocking: Arc::new(crate::blocking::Policy::new(&app.profile.data().settings.blocking)),
         network: app.network.clone(), cancel: Arc::new(AtomicBool::new(false)), enabled: true,

@@ -11,6 +11,96 @@ fn run(markup: &str, source: &str) -> (Document, Forms, Page, Outcome) {
 }
 
 #[test]
+fn image_csp_inner_html_retains_marked_mode_before_document_insertion() {
+    let (_, _, mut page, outcome) = run("<div id=box></div>", r#"
+        document.getElementById('box').innerHTML =
+            '<img src="a.png"><img crossorigin src="b.png"><img crossorigin="use-credentials" src="c.png">';
+    "#);
+    assert_eq!(outcome.errors, 0, "{}", page.report());
+    let (_, _, requests) = page.take_image_changes();
+    assert_eq!(requests.iter().map(|r| (r.source.as_str(), r.unmarked)).collect::<Vec<_>>(),
+        [("a.png", true), ("b.png", false), ("c.png", false)]);
+}
+
+#[test]
+fn inner_html_detached_style_probe_applies_only_during_connection() {
+    let (mut doc, mut forms, mut page, outcome) = run(
+        "<html><body><div id=target></div></body></html>",
+        r#"
+        var box=document.createElement('div'), watch=new MutationObserver(function(){});
+        box.innerHTML='<span>seed</span>';
+        var old=box.firstChild;
+        watch.observe(box,{childList:true});
+        box.innerHTML+='&#173;<style id="sheet">#target{opacity:0.5}</style>';
+        var sheet=box.lastChild, records=watch.takeRecords();
+        if(sheet.isConnected || sheet.parentNode!==box || sheet.textContent!=='#target{opacity:0.5}' ||
+           records.length!==1 || records[0].removedNodes[0]!==old || records[0].addedNodes[2]!==sheet)
+            throw 'detached style identity or mutation record';
+        "#,
+    );
+    assert_eq!(outcome.errors, 0, "{}", page.report());
+    assert!(page.state.stylesheets.sources.is_empty());
+    page.set_geometry(crate::script_geometry::Geometry::new(
+        800, 600, 1.0, &HashMap::new(), HashMap::new(), &crate::fonts::Book::empty(),
+    ));
+    let result = page.console_eval(&mut doc, &mut forms, r#"
+        var live=getComputedStyle(document.getElementById('target'));
+        if(live.opacity!=='1')throw 'early application';
+        document.body.appendChild(box);
+        if(live.opacity!=='0.5'||document.getElementById('sheet')!==sheet)throw 'missing probe sheet';
+    "#);
+    assert_eq!(result.errors, 0, "{}", page.report());
+    assert_eq!(page.state.stylesheets.source_rules, 1);
+    let result = page.console_eval(&mut doc, &mut forms, r#"
+        document.body.removeChild(box);
+        if(live.opacity!=='1'||sheet.isConnected)throw 'stale sheet';
+        box.innerHTML='';
+        if(sheet.parentNode!==null||box.firstChild!==null)throw 'stale children';
+    "#);
+    assert_eq!(result.errors, 0, "{}", page.report());
+    assert_eq!(page.state.stylesheets.source_bytes, 0);
+    assert!(page.state.stylesheets.sources.is_empty());
+    assert!(page.take_dynamic_stylesheets().is_empty());
+}
+
+#[test]
+fn inner_html_detached_styles_keep_atomic_limits_and_inline_policy() {
+    let (mut doc, mut forms, mut page, outcome) = run(
+        "<html><body></body></html>",
+        r#"
+        var box=document.createElement('div');
+        box.innerHTML='<style nonce="safe">p{color:red}</style><style>p{color:blue}</style>';
+        var first=box.firstChild, last=box.lastChild;
+        "#,
+    );
+    assert_eq!(outcome.errors, 0, "{}", page.report());
+    page.state.dynamic.policy.add_header("style-src 'nonce-safe'");
+    let limits = doc.stylesheet_limits;
+    doc.stylesheet_limits.sheet_bytes = 1;
+    let commits = page.state.dom_commits;
+    for refusal in [
+        "document.body.appendChild(box);",
+        "box.innerHTML='<style>p{color:green}</style><iframe></iframe>';",
+        "box.innerHTML='<section><style>p{color:green}</style></section>';",
+    ] {
+        assert_eq!(page.console_eval(&mut doc, &mut forms, refusal).errors, 1, "{refusal}");
+        assert_eq!(page.state.dom_commits, commits);
+        assert!(page.state.stylesheets.sources.is_empty());
+        assert!(doc.withheld_inline_styles.is_empty());
+    }
+    doc.stylesheet_limits = limits;
+    let result = page.console_eval(&mut doc, &mut forms, r#"
+        if(box.parentNode!==null || box.firstChild!==first || box.lastChild!==last)
+            throw 'partial commit';
+        document.body.appendChild(box);
+        if(!first.isConnected || !last.isConnected)throw 'missing DOM nodes';
+    "#);
+    assert_eq!(result.errors, 0, "{}", page.report());
+    assert_eq!(page.state.stylesheets.source_bytes, "p{color:red}".len());
+    assert_eq!(doc.withheld_inline_styles.len(), 1);
+}
+
+#[test]
 fn markup_serialization_exact_units_escape_pair_join_and_live_template_records() {
     let (_, _, page, result) = run("<html><body><div id=root></div><template id=t><b>old</b></template></body></html>", r#"
 var root=document.getElementById('root'), raw='\ud800', tail='\udfff', ns='http://www.w3.org/1999/xhtml';

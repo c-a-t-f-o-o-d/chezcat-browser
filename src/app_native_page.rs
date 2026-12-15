@@ -553,17 +553,7 @@ impl App {
         }
     }
 
-    pub(super) fn poll_native_page(&mut self) -> bool {
-        if self.native_page.worker.is_none() {
-            if let (Some((tab,_)), Some(returned)) = (self.native_page.owner.clone(), self.native_page.history_return.take()) {
-                match self.poll_history_return(tab, &returned) {
-                    Ok(true) => { self.reconcile_returned_document(); return true; }
-                    Ok(false) => self.native_page.history_return = Some(returned),
-                    Err(error) => self.error(error),
-                }
-            }
-            return false;
-        }
+    fn poll_native_presentation(&mut self) -> bool {
         let mut changed = false;
         let view = self.native_page.worker.as_ref().and_then(|worker| worker.take_presentation());
         if let Some(view) = view {
@@ -586,7 +576,45 @@ impl App {
                 changed = true;
             }
         }
-        let event = self.native_page.worker.as_mut().unwrap().try_event();
+        changed
+    }
+
+    pub(super) fn poll_native_page(&mut self) -> bool {
+        if self.native_page.worker.is_none() {
+            if let (Some((tab,_)), Some(returned)) = (self.native_page.owner.clone(), self.native_page.history_return.take()) {
+                match self.poll_history_return(tab, &returned) {
+                    Ok(true) => { self.reconcile_returned_document(); return true; }
+                    Ok(false) => self.native_page.history_return = Some(returned),
+                    Err(error) => self.error(error),
+                }
+            }
+            return false;
+        }
+        let mut changed = self.poll_native_presentation();
+        let worker = self.native_page.worker.as_mut().unwrap();
+        let mut event = worker.try_event();
+        // Tab wakes coalesce. Retire only redundant hover acknowledgements
+        // already available, bounded by the credits outstanding on entry.
+        // A real frame carries a timer observation, even for an empty queue.
+        let mut drained = false;
+        for _ in 0..worker.outstanding() {
+            let Ok(Some(ack)) = &event else { break };
+            if !matches!(ack.completion, Completion::Hover) || ack.timer_update.is_some()
+                || ack.presentation_error.is_some() || ack.ticket.origin.document != self.script_epoch
+                || ack.startup_task_pending.then_some(ack.ticket.origin) != self.native_page.startup_task
+            {
+                break;
+            }
+            drained = true;
+            event = worker.try_event();
+        }
+        if drained {
+            // The final frame may have arrived while returning the credits.
+            if matches!(&event, Ok(Some(e)) if matches!(e.completion, Completion::Hover)) {
+                self.poll_native_presentation();
+            }
+            changed = true;
+        }
         match event {
             Err(_) => {
                 self.cancel_beforeunload();
