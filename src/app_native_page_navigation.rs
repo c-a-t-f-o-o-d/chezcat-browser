@@ -349,14 +349,126 @@ mod tests {
     }
 
     #[test]
+    fn native_home_survives_an_earlier_same_document_traversal() {
+        use super::super::ScriptHistoryWork;
+        use crate::app::page_worker::InspectorCommand;
+        let mut session = Session::adopt(Box::new(App::new()), Limits::default())
+            .map_err(|(_, error)| error).unwrap();
+        let window = session.window_ids().next().unwrap();
+        session.with_active(window, |app| {
+            app.scripts_enabled = true;
+            let mut source = loaded("history");
+            source.scripts.push(crate::loader::Script {
+                node: 0,
+                label: "History before navigation".into(),
+                source: "history.pushState(1,'','#one');window.onbeforeunload=function(){return 'confirm';};".into(),
+            });
+            assert!(app.finish_navigation(NavigationKind::New, source, false));
+            app.test_wait_for_native_page();
+            app.key(0x41, false, false, false);
+            app.test_wait_for_native_page();
+            assert_eq!(app.location.fragment.as_deref(), Some("one"));
+            let origin = app.native_page_origin().unwrap();
+            app.try_native_page_command(Command::Inspector(origin,
+                InspectorCommand::Evaluate("history.back();".into())))
+                .map_err(|(reason, _)| reason).unwrap();
+            // Submit Home between admission and receipt of the traversal.
+            // The owner processes both in order, even if the UI is faster.
+            drive(app, |a| matches!(a.native_page.script_history, Some(ScriptHistoryWork::InFlight(_))));
+            app.home();
+            drive(app, |a| a.native_page.script_history.is_none());
+            assert_eq!(app.location.fragment, None);
+            assert!(app.beforeunload.is_some(), "The earlier traversal cancelled Home");
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let prompt = loop {
+                app.poll_native_page();
+                if let Some(id) = app.take_beforeunload_prompt() { break id; }
+                assert!(Instant::now() < deadline, "Missing beforeunload prompt: {}", app.status);
+                std::thread::sleep(Duration::from_millis(1));
+            };
+            app.confirm_beforeunload(prompt, true);
+            app.test_wait_for_native_page();
+            assert_eq!(app.location, Location::home());
+            assert_ne!(app.native_page_origin().unwrap().document, origin.document);
+        }).unwrap();
+    }
+
+    #[test]
+    fn native_back_supersedes_an_older_selected_replacement() {
+        let mut session = Session::adopt(Box::new(App::new()), Limits::default())
+            .map_err(|(_, error)| error).unwrap();
+        let window = session.window_ids().next().unwrap();
+        session.with_active(window, |app| {
+            app.scripts_enabled = false;
+            assert!(app.finish_navigation(NavigationKind::New, loaded("original"), false));
+            app.test_wait_for_native_page();
+            let original = app.location.clone();
+            let mut fragment = original.clone();
+            fragment.fragment = Some("one".into());
+            app.navigate(fragment);
+            app.test_wait_for_native_page();
+            assert_eq!(app.location.fragment.as_deref(), Some("one"));
+            let origin = app.native_page_origin().unwrap();
+            assert!(app.finish_navigation(NavigationKind::New, loaded("replacement"), false));
+            assert!(app.advance_native_navigation());
+            // Keep the owner busy until Back observes the pending token.
+            app.try_native_page_command(Command::Present(origin))
+                .map_err(|(reason, _)| reason).unwrap();
+            drive(app, |a| a.native_page.navigation.as_ref()
+                .is_some_and(|n| matches!(n.stage, Stage::Selected(_))));
+            app.history_move(-1);
+            app.test_wait_for_native_page();
+            assert_eq!(app.location, original);
+            assert_eq!(app.native_page_origin(), Some(origin));
+            assert!(!app.native_navigation_pending());
+        }).unwrap();
+    }
+
+    #[test]
+    fn native_home_survives_back_in_flight_without_scripts() {
+        let mut session = Session::adopt(Box::new(App::new()), Limits::default())
+            .map_err(|(_, error)| error).unwrap();
+        let window = session.window_ids().next().unwrap();
+        session.with_active(window, |app| {
+            app.scripts_enabled = false;
+            assert!(app.finish_navigation(NavigationKind::New, loaded("no-script"), false));
+            app.test_wait_for_native_page();
+            let mut fragment = app.location.clone();
+            fragment.fragment = Some("one".into());
+            app.navigate(fragment);
+            app.test_wait_for_native_page();
+            assert_eq!(app.location.fragment.as_deref(), Some("one"));
+            let origin = app.native_page_origin().unwrap();
+            let back = app.history_controls().select(-1).unwrap();
+            app.try_native_page_command(Command::TraverseSameDocument(origin, back, app.scroll))
+                .map_err(|(reason, _)| reason).unwrap();
+            app.home();
+            let request = app.pending.as_ref().unwrap().id;
+            let progress = app.status.clone();
+            drive(app, |a| a.location.fragment.is_none());
+            assert_eq!(app.pending.as_ref().map(|p| p.id), Some(request));
+            assert_eq!(app.address.text(), Location::home().display());
+            assert_eq!(app.status, progress);
+            app.test_wait_for_native_page();
+            assert_eq!(app.location, Location::home());
+        }).unwrap();
+    }
+
+    #[test]
     fn native_home_keeps_pending_address_across_outgoing_page_frames() {
         let mut session = Session::adopt(Box::new(App::new()), Limits::default())
             .map_err(|(_, error)| error).unwrap();
         let window = session.window_ids().next().unwrap();
         session.with_active(window, |app| {
             app.scripts_enabled = true;
-            assert!(app.finish_navigation(NavigationKind::New, loaded("outgoing"), false));
+            let mut outgoing = loaded("outgoing");
+            outgoing.raw.push_str("<svg width='16' height='16' onclick='run()'></svg>");
+            outgoing.document = crate::html::parse_loaded_document_with_scripting(
+                &outgoing.raw, true, &|| Ok(()),
+            ).unwrap();
+            assert!(app.finish_navigation(NavigationKind::New, outgoing, false));
             app.test_wait_for_native_page();
+            assert!(app.status.contains("supported passive names"), "{}", app.status);
             let source = app.location.clone();
             let origin = app.native_page_origin().unwrap();
             app.home();
@@ -364,13 +476,26 @@ mod tests {
             // until the App polls its loader, so a late source frame is repeatable.
             drive(app, |a| a.pending.as_ref().is_some_and(|p| !p.committed));
             assert_eq!(app.address.text(), Location::home().display());
+            let progress = app.status.clone();
+            assert!(progress.contains("Esc stops"));
             let ticket = app.try_native_page_command(Command::Present(origin))
                 .map_err(|(reason, _)| reason).unwrap();
             drive(app, |a| a.native_page.frame.as_ref().is_some_and(|(shown, _)| *shown == ticket));
+            assert!(app.native_page_frame().unwrap().inline_notice.contains("supported passive names"));
             assert_eq!(app.location, source);
             assert_eq!(app.address.text(), Location::home().display());
+            assert_eq!(app.status, progress);
             app.stop_loading();
             assert_eq!(app.address.text(), source.display());
+
+            // A second Home after Stop must survive the outgoing owner's
+            // Resume and beforeunload work and reach a real document commit.
+            app.home();
+            app.test_wait_for_native_page();
+            assert_eq!(app.location, Location::home());
+            assert_eq!(app.address.text(), Location::home().display());
+            assert_ne!(app.native_page_origin().unwrap().document, origin.document);
+            assert!(!app.failed, "{}", app.status);
         }).unwrap();
     }
 
