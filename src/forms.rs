@@ -1172,7 +1172,7 @@ impl Forms {
                         control.value.offset=0; control.text_state.sanitize(&mut control.value);
                     } else {set_form_value(&mut control.value, &control.initial, control.kind);}
                 }
-                if matches!(control.kind, Kind::Text | Kind::TextArea) {
+                if matches!(control.kind, Kind::Text | Kind::TextArea | Kind::Checkbox | Kind::Radio) {
                     control.dirty_value = false;
                     control.last_value_change_user=false;
                 }

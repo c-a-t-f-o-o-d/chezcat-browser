@@ -91,18 +91,15 @@ impl Bridge<'_> {
         Ok(plan)
     }
 
-    pub(super) fn detached_text_checkable(&self, node: usize, raw: Option<&str>) -> bool {
+    pub(super) fn text_checkable_transition(&self, node: usize, raw: Option<&str>) -> bool {
         raw.is_some_and(|s| s.eq_ignore_ascii_case("checkbox") || s.eq_ignore_ascii_case("radio"))
-            && self.native_text_input(node) && self.state.dom.created.contains(&node)
-            && self.inert_node_document(node_handle(node)).is_none()
-            && self.state.dom.connected.get(node) == Some(&false)
-            && self.state.tree.parents.get(node) == Some(&None)
-            && self.doc.attr(node,"form").is_none() && self.doc.nodes[node].children.is_empty()
-            && self.forms.controls.get(&node).is_some_and(|c| c.owner.is_none() && c.group_root == node)
+            && self.native_text_input(node) && self.inert_node_document(node_handle(node)).is_none()
+            && self.doc.nodes[node].children.is_empty()
+            && self.state.dom.connected.get(node).is_some()
     }
 
     pub(super) fn prepare_input_type_value(&mut self, node: usize, name: &crate::html::AttributeName, raw: Option<&str>) -> Result<Option<PreparedTypeValue>, String> {
-        if !name.html_is("type") || !self.detached_text_checkable(node,raw) { return Ok(None); }
+        if !name.html_is("type") || !self.text_checkable_transition(node,raw) { return Ok(None); }
         let c=&self.forms.controls[&node];
         if c.value.chars.is_empty() { return Ok(None); }
         let bytes=c.value.chars.iter().map(|ch|ch.len_utf8()).sum::<usize>();
@@ -132,7 +129,7 @@ impl Bridge<'_> {
             },
             NativeAttributeInput::Presence=>return Ok(None),
         };
-        if !self.detached_text_checkable(node,Some(value.as_str())){return Ok(None);}
+        if !self.text_checkable_transition(node,Some(value.as_str())){return Ok(None);}
         self.state.copies(5)?;
         let name=crate::html::AttributeName::unqualified(script_clone_node::copy_text("value")?);
         self.attribute_change_for_name(target,&name).map(|c|Some((target,c)))
@@ -141,7 +138,7 @@ impl Bridge<'_> {
     pub(super) fn accepts_input_type(&self, node: usize, name: &crate::html::AttributeName, value: Option<&str>) -> bool {
         if !name.html_is("type") { return false; }
         let raw = value.unwrap_or("");
-        if self.detached_text_checkable(node,value) { return true; }
+        if self.text_checkable_transition(node,value) { return true; }
         if (self.native_text_input(node) || self.fresh_text_input(node)) && forms::input_kind(raw) == Kind::Text { return true; }
         if raw.eq_ignore_ascii_case("checkbox") {
             self.fresh_text_input(node) || self.owned_native_checkbox(node)
@@ -264,12 +261,12 @@ impl Bridge<'_> {
 
     pub(super) fn prepare_input_attribute(&mut self, node: usize, name: &crate::html::AttributeName,
         value: Option<&str>) -> Result<Option<forms::InputPlan>, String> {
-        if name.html_is("type") && self.detached_text_checkable(node,value) {
+        if name.html_is("type") && self.text_checkable_transition(node,value) {
             let c=&self.forms.controls[&node];
             let live_bytes=c.value.chars.iter().map(|ch|ch.len_utf8()).sum::<usize>();
             let copy=live_bytes.max(self.doc.attr(node,"value").map_or(2,str::len));
-            self.state.work(self.forms.default_scan_work().saturating_add(copy))?;
-            self.state.copies(copy.checked_mul(8).ok_or("INPUT transition copy overflow.")?)?;
+            self.state.work(self.forms.default_scan_work().saturating_mul(2).saturating_add(copy))?;
+            self.state.copies(copy.checked_mul(8).and_then(|n|n.checked_add(self.forms.controls.len().saturating_mul(std::mem::size_of::<usize>()))).ok_or("INPUT transition copy overflow.")?)?;
             script_text_content::deadline(self.state)?;
             let live=self.forms.controls[&node].value.text();
             let attribute=if live.is_empty(){self.doc.attr(node,"value")}else{Some(live.as_str())};
@@ -343,3 +340,7 @@ mod email_url_tests;
 #[cfg(test)]
 #[path="script_input_checkable_transition_tests.rs"]
 mod checkable_transition_tests;
+
+#[cfg(test)]
+#[path="script_connected_input_transition_tests.rs"]
+mod connected_input_transition_tests;
