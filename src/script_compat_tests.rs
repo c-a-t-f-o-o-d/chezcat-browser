@@ -4112,15 +4112,15 @@ fn dom_tree_rejections_preserve_existing_controls_resources_and_parent_links() {
             "var root=document.getElementById('root'),child=document.getElementById('child'),outside=document.getElementById('outside');child.appendChild(root);",
             "root.insertBefore(document.createElement('p'),outside);",
             "document.body.removeChild(document.getElementById('form'));",
-            "document.body.appendChild(document.createElement('textarea'));",
+            "var createdArea=document.createElement('textarea');document.body.appendChild(createdArea);if(!createdArea.isConnected||createdArea.value!==''||createdArea.defaultValue!==''||createdArea.form!==null)throw 'native textarea creation';",
             "document.body.appendChild(document.getElementById('image'));",
             "var text=document.createTextNode('safe');text.appendChild(document.createElement('span'));",
             "if(root.parentNode!==document.body||child.parentNode!==root||root.textContent!=='old'||outside.parentNode!==document.body||document.getElementById('query').value!=='original'||document.images.length!==1||text.data!=='safe')throw 'partial mutation';document.title='mutation limits recovered';",
         ],
     );
-    assert_eq!(outcome.errors, 6, "{}", page.report());
+    assert_eq!(outcome.errors, 5, "{}", page.report());
     assert_eq!(doc.title, "mutation limits recovered");
-    assert_eq!(forms.controls.len(), 1);
+    assert_eq!(forms.controls.len(), 2);
     assert!(page.report().contains("HierarchyRequestError"));
     assert!(page.report().contains("NotFoundError"));
     assert!(page.report().contains("loaded resources"));

@@ -165,4 +165,62 @@ if(w.HTMLTextAreaElement===C||area instanceof w.HTMLTextAreaElement||read(area)!
         run(&mut doc,&mut forms,&mut page,"set.call(area,{toString:function(){set.call(area,'nested');return 'outer\\r\\nvalue';}});if(area.value!=='outer\\nvalue')throw 'reentrant native value setter';");
         assert_eq!(forms.controls[&node].value.text(), "outer\nvalue");
     }
+
+    #[test]
+    fn created_textarea_native_initial_state_value_defaults_and_connection() {
+        let (mut doc, mut forms, mut page) = fixture();
+        let count = forms.controls.len();
+        run(&mut doc, &mut forms, &mut page, r#"
+var fresh=document.createElement('TEXTAREA');
+if(!(fresh instanceof HTMLTextAreaElement)||fresh.isConnected||fresh.parentNode!==null||fresh.form!==null||fresh.value!==''||fresh.defaultValue!==''||fresh.textLength!==0)throw 'fresh native textarea';
+fresh.id='fresh';fresh.name='created';fresh.defaultValue='default\r\n😀';
+if(fresh.value!=='default\n😀'||fresh.textLength!==10)throw 'clean native default';
+fresh.value='live\r\n雪';fresh.defaultValue='reset';
+if(fresh.value!=='live\n雪'||fresh.defaultValue!=='reset')throw 'dirty native value';
+document.getElementById('f').appendChild(fresh);
+if(!fresh.isConnected||fresh.form!==document.getElementById('f')||fresh.value!=='live\n雪')throw 'same connected native editor';
+fresh.remove();if(fresh.isConnected||fresh.form!==null||fresh.value!=='live\n雪')throw 'same detached native editor';
+document.getElementById('f').appendChild(fresh);
+if(area.value!=='default\nline'||neighbor.value!=='seed')throw 'neighbor mutated';
+"#);
+        assert_eq!(forms.controls.len(), count+1);
+        let node=doc.nodes.iter().position(|n|matches!(&n.kind,NodeKind::Element{id:Some(id),..}if id=="fresh")).unwrap();
+        assert!(forms.controls[&node].dirty_value);
+        forms.reset_in_document(&doc, forms.controls[&node].owner.unwrap()).unwrap();
+        assert_eq!(forms.controls[&node].value.text(), "reset");
+        assert!(!forms.controls[&node].dirty_value);
+    }
+
+    #[test]
+    fn created_textarea_native_namespace_factory_and_inert_boundaries() {
+        let (mut doc, mut forms, mut page)=fixture();let count=forms.controls.len();
+        run(&mut doc,&mut forms,&mut page,r#"
+var html='http://www.w3.org/1999/xhtml';
+var named=document.createElementNS(html,'p:textarea');
+if(!(named instanceof HTMLTextAreaElement)||named.value!==''||named.defaultValue!==''||named.form!==null)throw 'HTML namespace native admission';
+var foreign=document.createElementNS('urn:foreign','textarea');
+var upper=document.createElementNS(html,'TEXTAREA');
+var inert=new Document().createElementNS(html,'textarea');
+if(foreign instanceof HTMLTextAreaElement||upper instanceof HTMLTextAreaElement||inert.isConnected)throw 'namespace or inert confusion';
+"#);
+        assert_eq!(forms.controls.len(),count+1);
+    }
+
+    #[test]
+    fn created_textarea_native_creation_refusals_publish_no_node_or_editor_and_recover() {
+        for mode in 0..4 {
+            let (mut doc,mut forms,mut page)=fixture();page.state.rebuild(&doc).unwrap();page.begin_job();
+            let before=format!("{:?}",doc.nodes);let count=forms.controls.len();let retained=page.state.retained;
+            let created=page.state.dom.created.clone();let detached=page.state.detached_nodes.clone();
+            let node_limit=page.state.node_limit;let retained_limit=page.state.retained_limit;
+            match mode {0=>page.state.host_work=0,1=>page.state.retained_limit=retained,2=>page.state.node_limit=doc.nodes.len(),_=>page.state.execution_deadline=Some(Instant::now())};
+            let result=Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state}.create_dom_node(NodeKind::Element{tag:"textarea".into(),id:None,href:None,attrs:Vec::new(),expanded_name:Vec::new()});
+            assert!(result.is_err(),"mode {mode}");assert_eq!(format!("{:?}",doc.nodes),before);assert_eq!(forms.controls.len(),count);
+            assert_eq!(page.state.retained,retained);assert_eq!(page.state.dom.created,created);assert_eq!(page.state.detached_nodes,detached);
+            page.state.node_limit=node_limit;page.state.retained_limit=retained_limit;page.state.execution_deadline=None;page.begin_job();
+            run(&mut doc,&mut forms,&mut page,"var recovered=document.createElement('textarea');if(recovered.value!==''||recovered.defaultValue!=='')throw 'native admission recovery';");
+            assert_eq!(forms.controls.len(),count+1);
+        }
+    }
+
 }

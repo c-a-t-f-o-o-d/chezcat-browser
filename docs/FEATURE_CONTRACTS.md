@@ -438,3 +438,11 @@ checks. Endpoint writes remain explicitly unsupported; direction, range
 replacement, unadmitted/inert editor backends, document Selection APIs and full
 selection acceptance are separate work. These reads do not fabricate a
 Window Selection or change editor, focus, value/default, or dirty state.
+
+Bare main-document HTML textarea factories now stage an empty native editor with
+the DOM node. Value/defaultValue reads and writes can therefore initialize a
+still-parentless textarea before attachment. Namespace identity, existing
+form capacity/payload bounds, retained storage, work and deadline checks remain
+in effect; failed admission publishes neither node nor editor. Inert and foreign
+elements do not receive a main-document native editor. This does not complete
+textarea selection, range, raw-value or platform editing acceptance.

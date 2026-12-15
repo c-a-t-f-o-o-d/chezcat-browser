@@ -115,6 +115,32 @@ fn native_select_control(doc: &Document, node: usize, identity: usize, selected:
 }
 
 impl Forms {
+    /// A bare main-document HTML textarea starts with an empty native editor,
+    /// even before its first tree edge. The DOM owner publishes this staged
+    /// record together with the new node after all resource checks succeed.
+    pub(crate) fn prepare_created_textarea(&self, node: usize) -> Result<SelectFormPlan, String> {
+        if self.limited || self.controls.len() >= MAX_CONTROLS || self.controls.contains_key(&node) {
+            return Err("Native form control limit or identity conflict before TEXTAREA creation.".into());
+        }
+        self.text_payload(None)?;
+        let control = Control {
+            owner: None, group_root: node, kind: Kind::TextArea, value: Editor::default(),
+            password: false, text_state: TextInputState::Plain, dirty_value: false,
+            last_value_change_user: false, name: String::new(), caption: String::new(),
+            disabled: false, readonly: false, required: false, checked: false,
+            dirty_checked: false, max_length: textarea_max_length(None), tab_index: 0,
+            select: None, button_element: false, initial: String::new(),
+            initially_checked: false, image_point: (0, 0),
+        };
+        let mut plan = SelectFormPlan::default();
+        // Same conservative map-slot allowance as other native admissions;
+        // the empty editor and strings have no separately allocated payload.
+        plan.retained_bytes = 16usize.checked_mul(std::mem::size_of::<(usize, Control)>())
+            .ok_or("TEXTAREA native backing allowance overflow.")?;
+        plan.additions.insert(node, control);
+        Ok(plan)
+    }
+
     // Called only for a validated first bare main-document edge. The collector
     // sees prospective children without publishing them or cloning the document.
     pub(crate) fn prepare_first_select_option(&self, doc: &Document, parent: usize, child: usize) -> Result<SelectFormPlan, String> {
@@ -264,3 +290,19 @@ impl Forms {
 #[cfg(test)]
 #[path = "forms_select_fragment_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod created_textarea_native_limits_tests {
+    use super::*;
+    #[test]
+    fn created_textarea_native_capacity_identity_and_payload_refuse_without_commit() {
+        let mut forms=Forms::new(&crate::html::parse("<textarea>seed</textarea><input value=neighbor>"));let node=usize::MAX;
+        forms.limited=true;assert!(forms.prepare_created_textarea(node).is_err());forms.limited=false;
+        let plan=forms.prepare_created_textarea(node).unwrap();plan.commit(&mut forms);
+        let count=forms.controls.len();assert!(forms.prepare_created_textarea(node).is_err());assert_eq!(forms.controls.len(),count);
+        let existing=*forms.controls.keys().next().unwrap();forms.controls.get_mut(&existing).unwrap().name="x".repeat(MAX_QUERY+1);
+        assert!(forms.prepare_created_textarea(node-1).is_err());forms.controls.get_mut(&existing).unwrap().name=String::new();
+        for n in count..MAX_CONTROLS {forms.prepare_created_textarea(node-1-n).unwrap().commit(&mut forms);}
+        assert_eq!(forms.controls.len(),MAX_CONTROLS);assert!(forms.prepare_created_textarea(usize::MAX/2).is_err());
+    }
+}
