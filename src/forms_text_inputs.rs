@@ -224,9 +224,9 @@ impl Forms {
         Ok(uncheck)
     }
 
-    pub(crate) fn prepare_checkable_text(&self, node: usize, attribute: Option<&str>, state: TextInputState, password: bool) -> Result<InputPlan, String> {
-        let c = self.controls.get(&node).filter(|c| matches!(c.kind,Kind::Checkbox|Kind::Radio))
-            .ok_or("Text transition requires a native checkable INPUT.")?;
+    pub(crate) fn prepare_default_text(&self, node: usize, attribute: Option<&str>, state: TextInputState, password: bool) -> Result<InputPlan, String> {
+        let c = self.controls.get(&node).filter(|c| matches!(c.kind,Kind::Hidden|Kind::Checkbox|Kind::Radio))
+            .ok_or("Text transition requires a native default-mode INPUT.")?;
         let text = attribute.unwrap_or("");
         if text.encode_utf16().count() > MAX_VALUE_UNITS { return Err("Text transition default exceeds the native INPUT value allowance.".into()); }
         let (units, bytes) = state.sanitized_lengths(text);
