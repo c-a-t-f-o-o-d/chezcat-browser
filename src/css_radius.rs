@@ -9,6 +9,11 @@ pub(super) fn property(name: &str) -> bool {
     corner(name).is_some() || name == "border-radius"
 }
 
+/// Declaration admission shares the exact authored cascade grammar.
+pub(super) fn valid(name: &str, source: &str) -> bool {
+    property(name) && radii(source, corner(name).is_some()).is_some()
+}
+
 fn corner(name: &str) -> Option<usize> {
     match name {
         "border-top-left-radius" => Some(0),

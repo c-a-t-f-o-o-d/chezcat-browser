@@ -3325,6 +3325,7 @@ pub(crate) fn inline_declaration_names(source: &str, supported: &[&str], meter: 
 fn priority_components(name: &str) -> Option<&'static [&'static str]> {
     if let Some(parts) = border_side_components(name) { return Some(parts); }
     Some(match name {
+        "border-radius" => &["border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius"],
         "border-style" => &["border-top-style", "border-right-style", "border-bottom-style", "border-left-style"],
         "border-color" => &["border-top-color", "border-right-color", "border-bottom-color", "border-left-color"],
         "border-width" => &["border-top-width", "border-right-width", "border-bottom-width", "border-left-width"],
@@ -3347,7 +3348,6 @@ fn priority_related(name: &str, query: &str) -> bool {
         || priority_components(name).is_some_and(|parts| parts.contains(&query))
         || priority_components(name).zip(priority_components(query)).is_some_and(|(left, right)| left.iter().any(|part| right.contains(part)))
         || name == "background" && query.starts_with("background-")
-        || name == "border" && query.starts_with("border-")
         || border_reset_components(name, query).is_some()
         || name == "font" && (query.starts_with("font-") || query == "line-height")
         || name == "overflow" && matches!(query, "overflow-x" | "overflow-y")
@@ -3396,7 +3396,7 @@ fn inline_declaration_priorities(source: &str, supported: &[&str], query: Option
                 meter.work(work)?;
                 meter.copies(copies)?;
             }
-        } else if custom_properties::inset_property(name) || image_placement::property(name) || alignment || font || text || overflow::property(name) || border_channel(name).is_some() || border_side_components(name).is_some() || border_reset.is_some() || matches!(name, "border-spacing" | "list-style-type") {
+        } else if custom_properties::inset_property(name) || image_placement::property(name) || alignment || font || text || overflow::property(name) || border_channel(name).is_some() || border_side_components(name).is_some() || radius::property(name) || border_reset.is_some() || matches!(name, "border-spacing" | "list-style-type") {
             if let Some(meter) = meter.as_deref_mut() {
                 meter.source(name.len().saturating_add(decl.value.len()))?;
             }
@@ -3418,6 +3418,10 @@ fn inline_declaration_priorities(source: &str, supported: &[&str], query: Option
             if specified.is_none() { continue; }
         }
         let expanded: &[&str] = match name {
+            "border-radius" => {
+                if !variable && !wide && !radius::valid(name, &value) { continue; }
+                &["border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius"]
+            }
             "border-width" => {
                 if !variable && !wide && border_width_values(&value).is_none() { continue; }
                 &["border-top-width", "border-right-width", "border-bottom-width", "border-left-width"]
@@ -3530,6 +3534,7 @@ fn finite_inline_value(name: &str, lower: &str, raw: &str) -> bool {
     match name{
                 "display"=>display_value(lower).is_some(),
                 "background-clip"=>background_clip::valid(lower),
+                name if radius::property(name)=>radius::valid(name,lower),
                 name if border_side_components(name).is_some()=>parse_border(lower).is_some(),
                 "border-style"=>border_style_values(lower).is_some(),
                 name if border_channel(name)==Some(1)=>border_style_value(lower).is_some(),
