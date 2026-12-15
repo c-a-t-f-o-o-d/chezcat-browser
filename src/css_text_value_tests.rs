@@ -417,7 +417,7 @@ fn text_custom_property_mutation_updates_an_unchanged_warm_stylesheet() {
 
 #[test]
 fn text_blocked_variable_maps_inherit_only_the_target_and_fresh_sources_recover() {
-    let many = (0..257).map(|index| format!("--n{index}:x;")).collect::<String>();
+    let many = custom_properties::overflowing_map();
     for property in PROPERTIES {
         let doc = crate::html::parse("<link id=sheet rel=stylesheet><div id=parent><div id=target></div></div>");
         let sheet = id(&doc, "sheet");

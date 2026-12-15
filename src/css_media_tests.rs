@@ -46,6 +46,35 @@ fn css_media_types_alternatives_and_physical_pixel_boundaries() {
 }
 
 #[test]
+fn css_media_light_content_default_matches_only_supported_palette_conditions() {
+    let env = environment(640, 480, Hover::Hover);
+    for (query, expected) in [
+        ("(prefers-color-scheme)", true),
+        ("(PREFERS-COLOR-SCHEME: Light)", true),
+        ("(prefers-color-scheme:dark)", false),
+        ("not screen and (prefers-color-scheme:dark)", true),
+        ("screen and (prefers-color-scheme:light) and (min-width:40rem)", true),
+        ("(prefers-color-scheme:light) and (min-width:40.01rem)", false),
+        ("not screen and (prefers-color-scheme:sepia)", false),
+        ("not screen and (prefers-color-scheme:)", false),
+    ] {
+        assert_eq!(query_applies(query, env), expected, "{query}");
+    }
+    for (condition, expected) in [
+        (" ( PREFERS-COLOR-SCHEME: LIGHT ) ", Some(true)),
+        ("(prefers-color-scheme:dark)", Some(false)),
+        ("(forced-colors:none)", Some(true)),
+        ("(forced-colors:active)", Some(false)),
+        ("(prefers-color-scheme: light) trailing", None),
+        ("(prefers-color-scheme: dark) and (width: 0)", None),
+        ("(prefers-color-scheme: invalid)", None),
+        ("(width: -1px)", None),
+    ] {
+        assert_eq!(stylesheet_media(condition), expected, "{condition}");
+    }
+}
+
+#[test]
 fn css_media_real_document_environment_changes_width_height_and_hover() {
     let mut doc = crate::html::parse(
         "<style>#target{width:20px;height:17px;color:#111111;background:#222222}
@@ -90,7 +119,7 @@ fn css_media_malformed_conditions_do_not_apply_a_prefix_or_invert_to_true() {
         "screen and (min-width:640px) garbage",
         "screen and (width:640px) and",
         "not screen and (width:)",
-        "not screen and (width:640rem)",
+        "not screen and (width:640remx)",
         "not screen and (width:12px:extra)",
         "only", "not", "screen and ((width:640px))",
         "not screen and (width:éa)",

@@ -70,7 +70,7 @@ fn computed_tab_size_unresolved_native_viewport_length_refuses_instead_of_guessi
 
 #[test]
 fn computed_tab_size_unavailable_font_and_variable_sources_propagate_and_independent_values_recover(){
-    let many=(0..257).map(|i|format!("--n{i}:x;")).collect::<String>();
+    let many=format!("--large:{};--over:var(--large) var(--large);", "x".repeat(1025));
     let mut d=crate::html::parse(&format!("<html><head><style>html{{{many}font:var(--missing,22px Refused)}}#parent{{tab-size:2em}}#inherit{{font:24px Absolute}}#rooted{{font:24px Absolute;tab-size:1rem}}#calcroot{{font:24px Absolute;tab-size:calc(1rem + 3px)}}#number{{tab-size:3}}#pixel{{tab-size:24px}}#relative{{font:24px Absolute;tab-size:2em}}#variable{{tab-size:var(--missing,2)}}#initial{{tab-size:initial}}#zero{{tab-size:0em}}.recovered{{tab-size:24px}}</style></head><body><div id=parent><div id=inherit></div><div id=rooted></div><div id=calcroot></div><div id=number></div><div id=pixel></div><div id=relative></div><div id=variable></div><div id=initial></div><div id=zero></div></div></body></html>"));
     let out=crate::css::compute_with_environment_and_properties(&d,&HashMap::new(),None,None);
     let node=|id| (0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some(id)).unwrap();

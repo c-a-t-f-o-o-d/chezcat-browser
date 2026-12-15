@@ -527,7 +527,7 @@ fn font_invalid_computed_shorthand_updates_the_line_height_checkpoint_atomically
 
 #[test]
 fn font_shorthand_substitution_refusal_keeps_size_unavailable_until_a_literal_recovers() {
-    let many = (0..257).map(|index| format!("--n{index}:x;")).collect::<String>();
+    let many = custom_properties::overflowing_map();
     let doc = document(&format!(concat!("#parent{{{PARENT};{many}font:var(--missing,22px Refused)}}",
         "#relative{{font:2em Relative}}#rooted{{font:1rem Rooted}}#absolute{{font:24px Absolute}}",
         "#initial{{font:initial}}#inherit{{font:inherit}}"), PARENT = PARENT, many = many),
@@ -582,7 +582,7 @@ fn font_external_source_changes_replace_cached_family_and_shorthand_values() {
 
 #[test]
 fn font_longhand_blocked_variable_maps_inherit_only_the_target_and_fresh_sources_recover() {
-    let many = (0..257).map(|index| format!("--n{index}:x;")).collect::<String>();
+    let many = custom_properties::overflowing_map();
     for property in LONGHANDS {
         let doc = crate::html::parse("<link id=sheet rel=stylesheet><div id=parent><div id=target></div></div>");
         let sheet = id(&doc, "sheet");

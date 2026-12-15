@@ -14,6 +14,7 @@ mod selector_comments;
 #[path="css_selector_groups.rs"]
 mod selector_groups;
 pub use media::{Hover, MediaEnvironment};
+pub(crate) use media::stylesheet_media;
 
 pub(crate) fn serialize_media_query_list(source: &str) -> String {
     media::serialize_list(source)
@@ -122,7 +123,7 @@ pub(crate) use translate::source_cost as transform_source_cost;
 
 use crate::html::{Document, NodeKind};
 
-// Current browser-owned initial font basis. Media em units use this initial
+// Current browser-owned initial font basis. Media em/rem units use this initial
 // value, independently of author font declarations and physical display zoom.
 const INITIAL_FONT_SIZE: f32 = 16.0;
 const INITIAL_COLOR:u32=0x26364a;
@@ -256,7 +257,7 @@ pub(crate) fn inline_stylesheet(doc:&Document,node:usize)->Result<String,String>
 }
 pub fn stylesheet_usage(doc:&Document,external:&HashMap<usize,String>)->StylesheetUsage {accepted_stylesheets(doc,external).2}
 pub fn stylesheet_diagnostics(doc:&Document,external:&HashMap<usize,String>)->Vec<String> {accepted_stylesheets(doc,external).1}
-pub(crate) fn media_supported(value:&str)->bool {let value=value.trim();value.is_empty()||value.eq_ignore_ascii_case("all")||value.eq_ignore_ascii_case("screen")}
+pub(crate) fn media_supported(value:&str)->bool {stylesheet_media(value) == Some(true)}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Length {
@@ -1306,9 +1307,8 @@ fn compute_cascade(
         let mut has_transform = false;
         let candidates = if let Some(indexed) = prepared.rule_candidates() {
             indexed.for_element(&match_context, index, rules.len(), meter.as_deref_mut())?
-        } else { None };
-        let count = candidates.as_ref().map_or(rules.len(), |indices| indices.len());
-        for candidate in 0..count {
+        } else { rule_candidates::Candidates::All(0..rules.len()) };
+        for (candidate, order) in candidates.enumerate() {
             if candidate % 512 == 0 {
                 if let Some(budget) = transform_meter.as_deref() { budget.check_execution()?; }
             }
@@ -1316,7 +1316,6 @@ fn compute_cascade(
                 complete = false;
                 break;
             }
-            let order = candidates.as_ref().map_or(candidate, |indices| indices[candidate]);
             let rule = &rules[order];
             let mut rule_budget = budget;
             if let Some(meter) = meter.as_deref_mut() {
@@ -5839,7 +5838,7 @@ mod tests {
     }
 
     #[test]
-    fn stylesheet_media_only_enables_empty_all_or_screen() {
+    fn stylesheet_media_enables_screen_and_all_but_skips_print_and_viewport_attributes() {
         let doc = parse("<style media=print>p{display:none}</style><style media='(max-width:600px)'>p{font-size:99px}</style><style media=' SCREEN '>p{color:blue}</style><style media=all>p{font-weight:bold}</style><p id=live>Visible</p>");
         let styles = compute(&doc, &HashMap::new());
         let live = doc
