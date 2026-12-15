@@ -3323,6 +3323,7 @@ pub(crate) fn inline_declaration_names(source: &str, supported: &[&str], meter: 
 }
 
 fn priority_components(name: &str) -> Option<&'static [&'static str]> {
+    if let Some(parts) = border_side_components(name) { return Some(parts); }
     Some(match name {
         "border-style" => &["border-top-style", "border-right-style", "border-bottom-style", "border-left-style"],
         "border-color" => &["border-top-color", "border-right-color", "border-bottom-color", "border-left-color"],
@@ -3344,6 +3345,7 @@ fn priority_related(name: &str, query: &str) -> bool {
     name == query
         || priority_components(query).is_some_and(|parts| parts.contains(&name))
         || priority_components(name).is_some_and(|parts| parts.contains(&query))
+        || priority_components(name).zip(priority_components(query)).is_some_and(|(left, right)| left.iter().any(|part| right.contains(part)))
         || name == "background" && query.starts_with("background-")
         || name == "border" && query.starts_with("border-")
         || border_reset_components(name, query).is_some()
@@ -3394,7 +3396,7 @@ fn inline_declaration_priorities(source: &str, supported: &[&str], query: Option
                 meter.work(work)?;
                 meter.copies(copies)?;
             }
-        } else if custom_properties::inset_property(name) || image_placement::property(name) || alignment || font || text || overflow::property(name) || border_channel(name).is_some() || border_reset.is_some() || matches!(name, "border-spacing" | "list-style-type") {
+        } else if custom_properties::inset_property(name) || image_placement::property(name) || alignment || font || text || overflow::property(name) || border_channel(name).is_some() || border_side_components(name).is_some() || border_reset.is_some() || matches!(name, "border-spacing" | "list-style-type") {
             if let Some(meter) = meter.as_deref_mut() {
                 meter.source(name.len().saturating_add(decl.value.len()))?;
             }
@@ -3427,6 +3429,10 @@ fn inline_declaration_priorities(source: &str, supported: &[&str], query: Option
             "border-color" => {
                 if !variable && !wide && border_color_values(&value).is_none() { continue; }
                 &["border-top-color", "border-right-color", "border-bottom-color", "border-left-color"]
+            }
+            _ if border_side_components(name).is_some() => {
+                if !variable && !wide && parse_border(&value).is_none() { continue; }
+                border_side_components(name).unwrap()
             }
             _ if border_reset.is_some() => {
                 if !variable && !wide && parse_border(&value).is_none() { continue; }
@@ -3524,6 +3530,7 @@ fn finite_inline_value(name: &str, lower: &str, raw: &str) -> bool {
     match name{
                 "display"=>display_value(lower).is_some(),
                 "background-clip"=>background_clip::valid(lower),
+                name if border_side_components(name).is_some()=>parse_border(lower).is_some(),
                 "border-style"=>border_style_values(lower).is_some(),
                 name if border_channel(name)==Some(1)=>border_style_value(lower).is_some(),
                 "border-color"=>border_color_values(lower).is_some(),
@@ -3850,6 +3857,9 @@ fn border_side_components(name: &str) -> Option<&'static [&'static str]> {
     })
 }
 fn border_reset_components(name: &str, query: &str) -> Option<&'static [&'static str]> {
+    if name == "border" {
+        if let Some(parts) = border_side_components(query) { return Some(parts); }
+    }
     let channel = border_channel(query)?;
     if name == "border" { return priority_components(["border-width", "border-style", "border-color"][channel]); }
     let parts = border_side_components(name)?;
