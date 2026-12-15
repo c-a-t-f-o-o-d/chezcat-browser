@@ -143,7 +143,13 @@ impl App {
         self.history_index = view.controls.index();
         if self.base_is_document_url { self.base_location = self.location.clone(); }
         if let Some(pending) = self.pending.as_mut().filter(|p| p.committed) { pending.location = self.location.clone(); }
-        if self.focus != Focus::Address || self.address.text() == old { self.address.set(&view.address); }
+        // The outgoing page can still publish history while its replacement
+        // loads. Keep that committed history without overwriting the new URL.
+        if self.pending.as_ref().is_none_or(|pending| pending.committed)
+            && (self.focus != Focus::Address || self.address.text() == old)
+        {
+            self.address.set(&view.address);
+        }
         self.inspector.invalidate();
         true
     }
