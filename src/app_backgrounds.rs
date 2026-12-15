@@ -93,7 +93,11 @@ impl App {
             for retired in self.native_page.background.inline_nodes.drain() { self.images.remove(&retired); }
             self.native_page.background.inline_nodes.extend(images.keys().copied());
             self.images.extend(images);
-            if !notice.is_empty() { self.status = notice; }
+            // The outgoing frame still owns its pixels, but the loading
+            // message belongs to the replacement until it commits or fails.
+            if !notice.is_empty() && self.pending.as_ref().is_none_or(|p| p.committed) {
+                self.status = notice;
+            }
         }
         if let Some(selected) = selected { self.apply_selected_backgrounds(selected); }
         self.acknowledge_native_backgrounds();

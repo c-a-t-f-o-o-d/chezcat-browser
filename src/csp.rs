@@ -42,7 +42,7 @@ impl PolicySet {
             for sources in [&policy.default,&policy.scripts,&policy.elements,&policy.attributes,&policy.styles,&policy.style_elements,&policy.fonts,&policy.images,&policy.media,&policy.connect,&policy.base,&policy.forms].into_iter().flatten() {
                 bytes=bytes.saturating_add(sources.capacity()*std::mem::size_of::<Source>());
                 for source in sources {
-                    bytes=bytes.saturating_add(match source {Source::Origin{host,..}|Source::Nonce(host)|Source::Hash(_,host)=>host.capacity(),_=>0});
+                    bytes=bytes.saturating_add(match source {Source::Origin{host,..}|Source::StyleHost{host,..}|Source::Nonce(host)|Source::Hash(_,host)=>host.capacity(),_=>0});
                 }
             }
         }
@@ -76,6 +76,11 @@ enum Source {
     Data,
     Origin {
         secure: bool,
+        host: String,
+        port: Option<u16>,
+    },
+    // Only external stylesheets consume this form, even via default-src.
+    StyleHost {
         host: String,
         port: Option<u16>,
     },
@@ -130,7 +135,7 @@ impl PolicySet {
             for sources in [&policy.default, &policy.scripts, &policy.elements, &policy.attributes,
                 &policy.styles, &policy.style_elements, &policy.fonts, &policy.images, &policy.media, &policy.connect, &policy.base, &policy.forms].into_iter().flatten() {
                 bytes += sources.iter().map(|source| std::mem::size_of::<Source>() + match source {
-                    Source::Origin { host, .. } => host.len(),
+                    Source::Origin { host, .. } | Source::StyleHost { host, .. } => host.len(),
                     Source::Nonce(text) | Source::Hash(_, text) => text.len(),
                     _ => 0,
                 }).sum::<usize>();
@@ -382,7 +387,14 @@ impl PolicySet {
                 if !nonce_matches(list, nonce)
                     && !list
                         .iter()
-                        .any(|source| url_matches(source, self.origin.as_ref(), target))
+                        .any(|source| match source {
+                            // CSP3 6.7.2.8: without a scheme, use the protected
+                            // document's scheme, including HTTP to HTTPS upgrades.
+                            Source::StyleHost { host, port } => self.origin.as_ref()
+                                .and_then(|location| location.url.as_ref())
+                                .is_some_and(|page| host_matches(page.secure, host, *port, target)),
+                            _ => url_matches(source, self.origin.as_ref(), target),
+                        })
                 {
                     return Err("Content Security Policy style-src-elem/style-src/default-src blocked this stylesheet source.".into());
                 }
@@ -561,6 +573,7 @@ fn parse_policy(
                 continue;
             }
         };
+        let style_hosts = matches!(name.as_str(), "style-src" | "style-src-elem" | "default-src");
         let mut sources = Vec::new();
         for word in words {
             if sources.len() == MAX_SOURCES {
@@ -569,7 +582,7 @@ fn parse_policy(
             if word.len() > MAX_TOKEN_BYTES {
                 return Err("source expression exceeds the parser limit (2048 bytes)");
             }
-            if let Some(source) = parse_source(word) {
+            if let Some(source) = parse_source(word, style_hosts) {
                 sources.push(source);
             } else {
                 unknown_sources += 1;
@@ -581,7 +594,7 @@ fn parse_policy(
     Ok((policy, unknown_sources, other_directives))
 }
 
-fn parse_source(value: &str) -> Option<Source> {
+fn parse_source(value: &str, style_hosts: bool) -> Option<Source> {
     let lower = value.to_ascii_lowercase();
     match lower.as_str() {
         "'self'" => return Some(Source::SelfOrigin),
@@ -615,12 +628,29 @@ fn parse_source(value: &str) -> Option<Source> {
         true
     } else if lower.starts_with("http://") {
         false
+    } else if style_hosts {
+        // Reuse the URL parser's DNS and port validation. The temporary
+        // scheme is never stored. Reject anything requiring normalization
+        // beyond ASCII case, and never drop a path to admit an entire host.
+        let authority = value.strip_suffix('/').unwrap_or(value);
+        if authority.is_empty() || authority.contains(['/', '?', '#', '*', '@', '[', ']']) {
+            return None;
+        }
+        let (parsed, _) = url::parse(&format!("https://{authority}")).ok()?;
+        let (name, port) = authority.rsplit_once(':')
+            .map_or((authority, None), |(name, _)| (name, Some(parsed.port)));
+        if name.ends_with('.') || !name.eq_ignore_ascii_case(&parsed.host)
+            || parsed.host.parse::<std::net::IpAddr>().is_ok()
+        {
+            return None;
+        }
+        return Some(Source::StyleHost { host: parsed.host, port });
     } else {
         return None;
     };
     let rest = &value[if secure { 8 } else { 7 }..];
     let authority = rest.strip_suffix('/').unwrap_or(rest);
-    // Unsupported path/host wildcard/schemeless expressions grant nothing;
+    // Unsupported path and host wildcard expressions grant nothing;
     // never turn a path-limited source into permission for an entire host.
     if authority.is_empty() || authority.contains(['/', '?', '#', '*', '@', '[', ']']) {
         return None;
@@ -677,6 +707,14 @@ fn inline_matches(
     false
 }
 
+fn host_matches(secure: bool, host: &str, port: Option<u16>, target: &Location) -> bool {
+    target.url.as_ref().is_some_and(|url| {
+        (!secure || url.secure)
+            && host == url.host
+            && url.port == port.unwrap_or(if url.secure { 443 } else { 80 })
+    })
+}
+
 fn url_matches(source: &Source, origin: Option<&Location>, target: &Location) -> bool {
     match source {
         Source::SelfOrigin => match (origin, &target.url) {
@@ -694,13 +732,7 @@ fn url_matches(source: &Source, origin: Option<&Location>, target: &Location) ->
         },
         Source::AnyHttp => target.url.is_some(),
         Source::Scheme(secure) => target.url.as_ref().is_some_and(|url| !secure || url.secure),
-        Source::Origin { secure, host, port } => target.url.as_ref().is_some_and(|url| {
-            (!secure || url.secure)
-                && host == &url.host
-                && port.map_or(url.port == if url.secure { 443 } else { 80 }, |port| {
-                    port == url.port
-                })
-        }),
+        Source::Origin { secure, host, port } => host_matches(*secure, host, *port, target),
         _ => false,
     }
 }
@@ -926,6 +958,57 @@ mod tests {
         assert!(policy("style-src 'unsafe-inline' 'nonce-Sheet'").allows_inline_style(1, None, source).is_err());
         assert!(policy("default-src 'self'").allows_inline_style(1, None, source).is_err());
         assert!(policy("default-src 'unsafe-inline'").allows_inline_style(1, None, source).is_ok());
+    }
+
+    #[test]
+    fn stylesheet_csp_bare_host_uses_document_scheme_and_destination_port() {
+        let other = location("https://assets.example.test/site.css");
+        for field in ["style-src", "style-src-elem", "default-src"] {
+            let p = policy(&format!("{field} AsSeTs.ExAmPlE.TeSt"));
+            assert!(p.allows_external_style(1, None, &other).is_ok(), "{field}");
+            for denied in [
+                "http://assets.example.test/site.css",
+                "https://assets.example.test:8443/site.css",
+                "https://other.assets.example.test/site.css",
+                "https://assets.example.test.other/site.css",
+            ] {
+                assert!(p.allows_external_style(1, None, &location(denied)).is_err(), "{denied}");
+            }
+        }
+        let mut http = PolicySet::new(&location("http://example.test:8080/index"));
+        http.add_header("style-src assets.example.test/");
+        assert!(http.allows_external_style(1, None, &other).is_ok());
+        assert!(http.allows_external_style(1, None, &location("http://assets.example.test/site.css")).is_ok());
+        assert!(http.allows_external_style(1, None, &location("http://assets.example.test:8080/site.css")).is_err());
+        let mut local = PolicySet::new(&Location::home());
+        local.add_header("style-src assets.example.test");
+        assert!(local.allows_external_style(1, None, &other).is_err());
+    }
+
+    #[test]
+    fn stylesheet_csp_bare_host_preserves_other_destinations_and_refusals() {
+        let target = location("https://assets.example.test/site.css");
+        let mut p = policy("default-src assets.example.test:443");
+        assert!(p.allows_external_style(1, None, &target).is_ok());
+        assert!(p.allows_external(1, None, &target).is_err());
+        assert!(p.allows_image(1, &target).is_err());
+        assert!(p.allows_connect(&target).is_err());
+        assert!(p.allows_inline_style(1, None, "body{}").is_err());
+        p.add_embedder_header("require-corp");
+        assert!(p.allows_external_style(1, None, &target).is_err());
+        for source in [
+            "assets.example.test:80", "assets.example.test:*", "assets.example.test:0",
+            "assets.example.test:65536", "assets.example.test.", "assets.example.test://",
+            "*.example.test", "assets.example.test/scoped/", "assets.example.test?x",
+            "assets.example.test#fragment", "a@assets.example.test", "//assets.example.test",
+        ] {
+            assert!(policy(&format!("style-src {source}")).allows_external_style(1, None, &target).is_err(), "{source}");
+        }
+        let dotted = location("https://assets.example.test./sheet.css");
+        for host in ["assets.example.test.", "assets.example.test.:443"] {
+            assert!(policy(&format!("style-src {host}")).allows_external_style(1, None, &dotted).is_err());
+        }
+        assert!(policy("style-src 127.0.0.1").allows_external_style(1, None, &location("https://127.0.0.1/")).is_err());
     }
 
     #[test]

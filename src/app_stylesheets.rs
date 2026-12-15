@@ -537,6 +537,14 @@ mod tests {
                         let mut status = "200 OK";
                         let mut headers = String::new();
                         let body = match path.as_str() {
+                            "/linked-host" | "/linked-host-denied" => {
+                                let port = address.port();
+                                let extra = if path == "/linked-host-denied" {
+                                    "Content-Security-Policy: style-src-elem 'self'\r\n"
+                                } else { "" };
+                                headers = format!("Content-Security-Policy: default-src 'none'; style-src localhost:{port}\r\n{extra}");
+                                format!("<html><head><link rel=stylesheet href='http://localhost:{port}/foreign/theme.css'></head><body><div id=target>Visible target</div></body></html>")
+                            }
                             "/initial-meta" => "<head><link rel=stylesheet href=/sheet.css><meta http-equiv=Content-Security-Policy content=\"style-src 'none'\"></head><body><div id=target>Original target</div></body>".into(),
                             "/initial-small" => "<head><link rel=stylesheet href=/sheet.css></head><body><div id=target>Original target</div></body>".into(),
                             "/refused-font"=>format!("<style>#target{{font-family:RefusedFace}}</style><style>/*{}*/@font-face{{font-family:RefusedFace;src:url('/forbidden.woff')}}</style><div id=target>Used family</div>","x".repeat(200)),
@@ -1208,6 +1216,19 @@ ORIGINAL_TRIGGER
     #[test]
     fn dynamic_script_load_handler_background_precedes_window_load_after_real_decode() {
         assert_callback_background_guard("/script-background",Some("/background-callback.js"));
+    }
+
+    #[test]
+    fn stylesheet_csp_bare_host_paints_linked_sheet_and_intersects_response_policies() {
+        for (path, allowed) in [("/linked-host", true), ("/linked-host-denied", false)] {
+            let site = Site::new();
+            let mut app = open(&site, path);
+            wait(&mut app, |app| !app.is_loading());
+            assert_eq!(app.draw().pixels.contains(&0x4521cd), allowed, "{path}: {:?}", app.events);
+            assert_eq!(app.styles.len(), usize::from(allowed));
+            let requests = site.requests.lock().unwrap();
+            assert_eq!(requests.iter().filter(|url| *url == "/foreign/theme.css").count(), usize::from(allowed));
+        }
     }
 
     #[test]

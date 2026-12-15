@@ -121,6 +121,41 @@ fn stylesheet_native_foreign_get_includes_same_site_cookies_and_retains_hops() {
 }
 
 #[test]
+fn stylesheet_csp_bare_host_fetches_only_the_authorized_port_across_redirects() {
+    let first = Site::new("127.0.0.1");
+    let assets = Site::new("localhost");
+    let mut other = Site::new("localhost");
+    first.jump("/start", &assets.url("/sheet.css"), "");
+    assets.put("/sheet.css", 200, "Content-Type: text/css\r\n", CSS);
+    assets.jump("/redirect", &other.url("/sheet.css"), "");
+    other.put("/sheet.css", 200, "Content-Type: text/css\r\n", CSS);
+
+    let location = |url: &HttpUrl| crate::navigation::Location {
+        url: Some(url.clone()), path: None, root: None, fragment: None,
+    };
+    let mut policy = crate::csp::PolicySet::new(&location(&first.origin));
+    policy.add_header(&format!("default-src 'none'; style-src 'self' localhost:{}", assets.origin.port));
+    let guard = |target: &HttpUrl| policy.allows_external_style(1, None, &location(target));
+    let cancel = AtomicBool::new(false);
+    let trust = trust::Store::unconfigured();
+    let pool = Pool::new(&cancel, &trust);
+    let fetch = |url: &HttpUrl| pool.fetch_stylesheet(
+        url, 4096, &first.origin, FetchMode::Normal, StylesheetMode::NoCors, &guard,
+    );
+    let sheet = fetch(&first.url("/start")).unwrap();
+    assert_eq!(sheet.hops, [first.url("/start"), assets.url("/sheet.css")]);
+    assert_eq!(sheet.response.body, CSS);
+    assert!(!sheet.integrity_eligible);
+
+    let denied = fetch(&assets.url("/redirect")).unwrap_err();
+    assert!(denied.message.contains("Content Security Policy"), "{denied}");
+    let requests = assets.take();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[1].starts_with("GET /redirect HTTP/1.1\r\n"));
+    assert_eq!(other.finish(), 0, "redirect policy must run before connecting");
+}
+
+#[test]
 fn stylesheet_native_filter_element_guard_mixed_content_and_marked_mode_precede_contact() {
     let first = Site::new("127.0.0.1");
     let mut forbidden = Site::new("localhost");

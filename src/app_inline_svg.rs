@@ -114,13 +114,21 @@ fn source(doc: &Document, root: usize, computed:&css::ComputedProperties, interr
             .ok_or("Inline SVG topology is cyclic or duplicated.")?;
         match &node.kind {
             NodeKind::Element { tag, attrs, .. } => {
-                if node.namespace != Namespace::Svg
-                    || !crate::html::svg_dom_name(tag)
-                    || !attrs.iter().all(|attr| render_attribute(tag, attr))
-                {
-                    return Err(
-                        "Inline SVG requires supported passive names and local references.".into(),
-                    );
+                if node.namespace != Namespace::Svg || !crate::html::svg_dom_name(tag) {
+                    return Err(format!(
+                        "Node {id} has an unsupported element or namespace. Inline SVG requires supported passive names and local references."
+                    ));
+                }
+                if let Some(attr) = attrs.iter().find(|attr| !render_attribute(tag, attr)) {
+                    // Identify the failing input without copying its value, URLs
+                    // or unbounded author text into the browser status bar.
+                    let key = attr.name.qualified.as_str();
+                    let name = if key.len() <= 48 && key.bytes().all(|b|
+                        b.is_ascii_alphanumeric() || matches!(b, b':' | b'-' | b'_' | b'.')
+                    ) { key } else { "(other)" };
+                    return Err(format!(
+                        "<{tag}> attribute {name} refused at node {id}. Inline SVG requires supported passive names and local references."
+                    ));
                 }
                 geometry.try_reserve(1).map_err(|_|"Inline SVG computed geometry reservation failed.")?;
                 let value=computed.read_svg_geometry(id).map_err(|_|"Inline SVG computed geometry is unavailable.")?.ok_or("Inline SVG computed geometry is absent.")?;
@@ -343,15 +351,17 @@ pub(super) fn refresh_sources(document: &Document, forms: &Forms, styles: &HashM
                                     .into();
                             continue;
                         }
-                        let unchanged = old.as_ref().is_some_and(|s| s.text == source && s.geometry==geometry)
-                            && images.contains_key(&id);
+                        let unchanged = old.as_ref().is_some_and(|s| {
+                            s.text == source && s.geometry == geometry
+                                && (images.contains_key(&id) || matches!(s.intrinsic, Some((0, _) | (_, 0))))
+                        });
                         let mut intrinsic = old.as_ref().and_then(|s| s.intrinsic);
                         let mut viewport = old.as_ref().and_then(|s| s.viewport);
                         if !unchanged {
                             intrinsic = None;
                             viewport = None;
                             images.remove(&id);
-                            let bitmap = crate::image::decode_svg_context(source.as_bytes(), None, &geometry, &|| {
+                            let bitmap = crate::image::inline_svg_intrinsic(source.as_bytes(), &geometry, &|| {
                                 if interrupt.is_some_and(|signal| signal.is_cancelled()) || started.elapsed() > std::time::Duration::from_secs(45) {
                                     Err("Inline SVG image work budget exhausted.".into())
                                 } else {
@@ -359,7 +369,10 @@ pub(super) fn refresh_sources(document: &Document, forms: &Forms, styles: &HashM
                                 }
                             });
                             match bitmap {
-                                Ok(bitmap) => {
+                                Ok(crate::image::SvgRaster::Empty(width, height)) => {
+                                    intrinsic = Some((width, height));
+                                }
+                                Ok(crate::image::SvgRaster::Painted(bitmap)) => {
                                     intrinsic = Some((bitmap.width, bitmap.height));
                                     let used = images.values().try_fold(0usize, |n, image| {
                                         image
@@ -431,6 +444,71 @@ mod tests {
     use super::*;
 
     #[test]
+    fn inline_svg_zero_viewports_skip_paint_and_recover_after_resize() {
+        let mut app = App::new();
+        app.document = crate::html::parse(r#"<html><head><style>
+            html,body{margin:0;background:white}
+            #icon{position:absolute;left:10px;top:10px}
+            #flat{height:0px}
+            </style></head><body>
+            <svg id="defs" width="0%" height="0"><symbol id="s"><path d="M1 2H3"/></symbol></svg>
+            <svg id="flat" width="20" height="16"><rect width="20" height="16"/></svg>
+            <svg id="icon" width="0px" height="16"><rect width="20" height="16" fill="red"/></svg>
+            </body></html>"#);
+        app.forms = Forms::new(&app.document);
+        app.reflow();
+        let id = |name: &str| (0..app.document.nodes.len())
+            .find(|&i| app.document.attr(i, "id") == Some(name)).unwrap();
+        let (defs, flat, icon) = (id("defs"), id("flat"), id("icon"));
+        let check_empty = |app: &App| {
+            assert!(!app.status.starts_with("Inline SVG"), "{}", app.status);
+            for (id, size) in [(defs, (0, 0)), (flat, (20, 0)), (icon, (0, 16))] {
+                assert_eq!(app.inline_svg_sources[&id].intrinsic, Some(size));
+                assert!(!app.images.contains_key(&id));
+                assert!(!app.page.items.iter().any(|item| matches!(
+                    item, layout::PaintItem::Image { node, .. } if *node == id
+                )));
+            }
+        };
+        check_empty(&app);
+        let resize = |app: &mut App, width: &str| {
+            let NodeKind::Element { attrs, .. } = &mut app.document.nodes[icon].kind else { unreachable!() };
+            attrs.iter_mut().find(|a| a.name.qualified == "width").unwrap().value = width.into();
+            app.reflow();
+        };
+        for _ in 0..2 {
+            resize(&mut app, "20");
+            let bitmap = &app.images[&icon];
+            assert_eq!((bitmap.width, bitmap.height), (20, 16));
+            assert_eq!(bitmap.pixels[8 * bitmap.width + 10], 0xffff0000);
+            let y = (app.content_top() + 18 - app.scroll) as usize;
+            let canvas = app.draw();
+            assert_eq!(canvas.pixels[y * canvas.width + 20] & 0xffffff, 0xff0000);
+            resize(&mut app, "0px");
+            check_empty(&app);
+            let canvas = app.draw();
+            assert_ne!(canvas.pixels[y * canvas.width + 20] & 0xffffff, 0xff0000);
+        }
+    }
+
+    #[test]
+    fn inline_svg_zero_preserves_passive_checks_and_external_bitmap_limits() {
+        let mut app = App::new();
+        app.document = crate::html::parse("<body><svg width='0' height='0' onclick='run()'></svg></body>");
+        app.forms = Forms::new(&app.document);
+        app.reflow();
+        assert!(app.status.contains("supported passive names"), "{}", app.status);
+        assert!(app.inline_svg_sources.is_empty());
+        let external = b"<svg width='0' height='16'><rect width='20' height='16'/></svg>";
+        assert!(crate::image::decode(external).unwrap_err().contains("dimensions must be positive"));
+        app.status.clear();
+        app.document = crate::html::parse("<body><svg width='0' height='16385'></svg></body>");
+        app.forms = Forms::new(&app.document);
+        app.reflow();
+        assert!(app.status.contains("dimension limit"), "{}", app.status);
+    }
+
+    #[test]
     fn inline_svg_app_paints_versioned_rgb_stroke_and_spaced_colors() {
         let mut app = App::new();
         app.document = crate::html::parse(r##"<!doctype html><html><head><style>
@@ -490,6 +568,9 @@ mod tests {
             app.forms = Forms::new(&app.document);
             app.reflow();
             assert!(app.status.contains("supported passive names"), "{attribute}: {}", app.status);
+            let key = attribute.split_once('=').unwrap().0;
+            assert!(app.status.contains(&format!("<rect> attribute {key} refused at node ")), "{}", app.status);
+            assert!(!app.status.contains("unrequested.invalid") && !app.status.contains("run()"));
             assert!(app.inline_svg_sources.is_empty() && app.images.is_empty(), "{attribute}");
         }
     }
