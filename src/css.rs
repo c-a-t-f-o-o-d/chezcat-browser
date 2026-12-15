@@ -3433,6 +3433,14 @@ fn inline_declaration_priorities(source: &str, supported: &[&str], query: Option
         let expanded: &[&str] = match name {
             "border" => {
                 if !variable && !wide && parse_border(&value).is_none() { continue; }
+                if let Some(meter) = meter.as_deref_mut() {
+                    // Fund the complete expansion before allocating any winner.
+                    // Conservative backing covers tree nodes, name copies and
+                    // both result vectors, including sparse node capacity.
+                    let names = BORDER_COMPONENTS.iter().map(|name| name.len()).sum::<usize>();
+                    meter.work(BORDER_COMPONENTS.len().saturating_mul(8).saturating_add(names))?;
+                    meter.copies(BORDER_COMPONENTS.len().saturating_mul(16).saturating_mul(std::mem::size_of::<(String, (usize, bool))>()).saturating_add(names.saturating_mul(3)))?;
+                }
                 BORDER_COMPONENTS
             }
             "border-radius" => {
