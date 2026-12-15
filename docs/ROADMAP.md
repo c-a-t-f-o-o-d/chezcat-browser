@@ -2,7 +2,7 @@
 
 # 🐱 ChezCat Browser — Development Roadmap
 
-[![Published prerelease](https://img.shields.io/static/v1?label=Published&message=0.85.0-alpha.2&color=0e7490)](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.85.0-alpha.2)
+[![Published prerelease](https://img.shields.io/static/v1?label=Published&message=0.86.0-alpha.1&color=0e7490)](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.86.0-alpha.1)
 [![Development focus](https://img.shields.io/static/v1?label=Focus&message=Web%20compatibility&color=6d28d9)](#active--upcoming-milestones)
 [![Main source privacy and configuration](https://github.com/c-a-t-f-o-o-d/chezcat-browser/actions/workflows/offline.yml/badge.svg?branch=main&event=push)](https://github.com/c-a-t-f-o-o-d/chezcat-browser/actions/workflows/offline.yml)
 
@@ -18,7 +18,7 @@
 
 | Channel | Current position |
 | :--- | :--- |
-| **Published prerelease** | [0.85.0-alpha.2](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.85.0-alpha.2) is the published build-only Windows release, with tests and runtime qualification skipped. It adds native request/body and stream behavior, document lifecycle and messaging, JavaScript and horizontal layout improvements, and a refreshed homepage and bookmark bar. Stop/Refresh tracks navigation and document loading. These cumulative changes leave the HTML/XHTML foundation and broader standards support in progress. |
+| **Published prerelease** | [0.86.0-alpha.1](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.86.0-alpha.1) is the published build-only Windows release, with tests and runtime qualification skipped. It includes 100 themes, a lighter homepage, more flex and grid alignment options, broader CSS support for scripts, and form controls that can change type. The HTML/XHTML foundation remains in progress. |
 | **Development source** | Public `main` may advance between releases. See [capabilities and limitations](CAPABILITIES.md) for supported behavior and its release identity. |
 | **Development binaries** | Commit-identified CI downloads are planned. They are not currently advertised as available. |
 

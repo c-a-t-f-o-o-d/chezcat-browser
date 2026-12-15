@@ -17,6 +17,13 @@
 
 ## 0.86.0-alpha.1
 
+Published [v0.86.0-alpha.1](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.86.0-alpha.1)
+on December 15, 2026 at 9:29:55 AM CST from
+`3844940eb17d3b8c1d812317144da0b15af27f82`. The [build-only workflow](https://github.com/c-a-t-f-o-o-d/chezcat-browser/actions/runs/49574734101)
+compiled and packaged the release, then compared all four downloaded files
+with the originals. See the [asset table](docs/RELEASING.md#0860-alpha1-assets)
+and [checksums](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/download/v0.86.0-alpha.1/SHA256SUMS).
+
 ### What's new since 0.85.0-alpha.2
 
 - Browse 100 built-in themes in Settings. Search by name, filter by family or light and dark appearance, save favorites, and preview a theme before applying it.
