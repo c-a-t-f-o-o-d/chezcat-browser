@@ -132,15 +132,16 @@ fn checkbox_move_forbidden_contexts_and_explicit_form_association_remain_atomic(
 }
 
 #[test]
-fn checkbox_move_keeps_active_input_type_transitions_and_unsupported_fragments_refused() {
+fn checkbox_move_hidden_input_type_retains_state_and_protected_fragments_stay_refused() {
     let(mut doc,mut forms,mut page)=fixture("<input id=check type=checkbox name=choice value=yes checked>",
         "var check=document.getElementById('check'),shell=document.getElementById('shell'),fresh=document.createElement('input'),attr=document.createAttribute('type');attr.value='checkbox';fresh.value='detached editor';document.getElementById('neighbor').value='neighbor edited';check.checked=false;");
     let kept=Kept::new(&doc,&mut forms);page.state.rebuild(&doc).unwrap();let before=Snapshot::capture(&doc,&forms,&page);
-    for source in ["check.type='hidden';",
-        "shell.innerHTML='<link rel=stylesheet href=/must-not-fetch.css><a href=/a>a</a>';","shell.innerHTML='<input type=radio>';"] {
+    for source in ["shell.innerHTML='<link rel=stylesheet href=/must-not-fetch.css><a href=/a>a</a>';","shell.innerHTML='<input type=radio>';"] {
         let result=page.console_eval(&mut doc,&mut forms,source);assert_eq!(result.errors,1,"{source}\n{}",page.report());
         assert_eq!(Snapshot::capture(&doc,&forms,&page),before,"{source}");kept.assert(&doc,&forms,false,Some("a"),false);no_resources(&mut page);
     }
+    eval(&mut doc,&mut forms,&mut page,"var valueAlias=check.getAttributeNode('value'),typeAlias=check.getAttributeNode('type'),watch=new MutationObserver(function(){});watch.observe(check,{attributes:true,attributeOldValue:true});check.type='hidden';var records=watch.takeRecords();if(check.type!=='hidden'||check.value!=='yes'||check.defaultValue!=='yes'||check.checked||check.form!==document.getElementById('a')||check.getAttributeNode('value')!==valueAlias||check.getAttributeNode('type')!==typeAlias||records.length!==1||records[0].attributeName!=='type')throw 'hidden native state';");
+    let control=&forms.controls[&id(&doc,"check")];assert_eq!(control.kind,Kind::Hidden);assert!(control.dirty_checked&&!control.dirty_value);assert_eq!(editor(&forms,id(&doc,"neighbor")),kept.neighbor);assert_eq!(query(&doc,&forms,"a"),"keep=neighbor+edited&choice=yes&tail=after");no_resources(&mut page);
 }
 
 #[test]
