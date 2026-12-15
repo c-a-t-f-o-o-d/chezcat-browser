@@ -25,6 +25,43 @@ fn cursor_point(app: &App, node: usize) -> (i32, i32) {
 }
 
 #[test]
+fn native_hover_and_scroll_share_diagnostics_until_script_or_timer_execution() {
+    use crate::app::session::{Limits, Session};
+    use crate::app::page_worker::{Command, InspectorCommand};
+    use std::sync::Arc;
+    let mut session = Session::adopt(Box::new(App::new()), Limits::default())
+        .map_err(|(_, error)| error).unwrap();
+    let window = session.window_ids().next().unwrap();
+    session.with_active(window, |app| {
+        app.resize(640, 440);
+        install_cursor_page(app, "<!doctype html><style>body{margin:0}p{height:1200px}p:hover{color:green}</style><p>Pointer test</p>");
+        let report = |app: &App| app.native_page_frame().unwrap().script_report.clone().unwrap();
+        // Drain startup and resource collection before the first pure paint.
+        assert!(app.request_visual_update());
+        app.test_wait_for_native_page();
+        let first = report(app);
+        app.pointer_move(30, app.content_top() + 50, false);
+        app.test_wait_for_native_page();
+        assert!(Arc::ptr_eq(&first, &report(app)));
+        app.scroll_by(60);
+        app.test_wait_for_native_page();
+        assert_eq!(app.native_page_frame().unwrap().scroll, 60);
+        assert!(Arc::ptr_eq(&first, &report(app)));
+
+        let origin = app.native_page_origin().unwrap();
+        app.try_native_page_command(Command::Inspector(origin, InspectorCommand::Evaluate(
+            "console.log('direct'+' output');setTimeout(function(){console.log('timer'+' output');},0);".into()
+        ))).map_err(|(reason, _)| reason).unwrap();
+        app.try_native_page_command(Command::Timer(origin)).map_err(|(reason, _)| reason).unwrap();
+        app.test_wait_for_native_page();
+        let changed = report(app);
+        assert!(!Arc::ptr_eq(&first, &changed));
+        assert!(changed.contains("direct output") && changed.contains("timer output"));
+        assert!(!first.contains("direct output"));
+    }).unwrap();
+}
+
+#[test]
 fn native_hover_worker_cursor_and_link_status_follow_displayed_geometry() {
     use crate::app::session::{Limits, Session};
     let mut session = Session::adopt(Box::new(App::new()), Limits::default())

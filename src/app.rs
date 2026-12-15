@@ -2286,7 +2286,7 @@ impl App {
     }
     fn script_activity(&self) -> String {
         if self.native_page_active() {
-            return self.native_page_frame().and_then(|frame| frame.script_report.clone())
+            return self.native_page_frame().and_then(|frame| frame.script_report.as_deref().map(str::to_owned))
                 .unwrap_or_else(|| "Awaiting a completed document activity snapshot.".into());
         }
         if !self.scripts_enabled {

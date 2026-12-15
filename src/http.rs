@@ -57,6 +57,7 @@ pub(crate) use script_request::{
 // Other callers retain the existing transport and exact-origin arguments.
 enum ResourceFetch<'origin, 'state, 'upload> {
     Cors(media_cors::Config<'origin>),
+    PublicImage(&'origin HttpUrl),
     Stylesheet(&'state mut stylesheet::State<'origin>),
     Script {
         config: media_cors::Config<'origin>,
@@ -375,9 +376,15 @@ fn fetch_in_pool(
         pool.cookie_origin.as_ref(),
         pool.cookie_context,
     );
+    let public_image = match &resource {
+        Some(ResourceFetch::PublicImage(origin)) => Some(*origin),
+        _ => None,
+    };
     let script_no_cors = matches!(&resource, Some(ResourceFetch::Script { no_cors: true, .. }));
     let (mut cors, mut stylesheet, resource_document, mut script_response, script_preflight,
         mut body_sent, redirect, mut referrer) = match resource {
+        Some(ResourceFetch::PublicImage(origin)) =>
+            (None, None, Some(origin), None, None, None, ScriptRedirect::Follow, None),
         Some(ResourceFetch::Cors(config)) => (
             Some(media_cors::State::new(config)?), None, Some(config.origin), None, None, None, ScriptRedirect::Follow, None,
         ),
@@ -393,7 +400,7 @@ fn fetch_in_pool(
     };
     // Once a classic-script redirect leaves its document origin, credentials
     // remain omitted for the rest of the chain, even when it returns.
-    let mut resource_credentials = true;
+    let mut resource_credentials = public_image.is_none();
     let script_origin = if document {
         pool.document_origin.as_ref()
     } else {
@@ -570,7 +577,7 @@ fn fetch_in_pool(
                 // An ineligible response must never enter the script queue.
                 // The completed exchange reports its network error normally.
                 if (!script_no_cors && cors.as_ref().is_some_and(|cors| cors.check_response(headers).is_err()))
-                    || corp_origin.is_some_and(|origin| check_classic_script_corp(origin, &current, headers).is_err())
+                    || corp_origin.is_some_and(|origin| check_resource_corp(origin, &current, headers).is_err())
                 {
                     return;
                 }
@@ -610,6 +617,7 @@ fn fetch_in_pool(
                 classic_script,
                 stylesheet.as_deref_mut(),
                 observe_script_response.then_some(&mut on_response),
+                public_image,
                 false,
                 redirect,
                 body_sent.take(),
@@ -629,7 +637,7 @@ fn fetch_in_pool(
                 },
             );
             if let Some(origin) = classic_origin.filter(|_| cors.is_none()) {
-                check_classic_script_corp(origin, &current, &message.headers)?;
+                check_resource_corp(origin, &current, &message.headers)?;
             }
             let (accepted, declined) = cookie_counts.unwrap_or_else(|| store_response_cookies(
                 cookie_store, &current, cookie_access, document || cookie_same_site, &message.headers,
@@ -640,7 +648,7 @@ fn fetch_in_pool(
             // Eligible cookie effects are processed before the CORS verdict.
             // CORS may deny response use after eligible cookie effects.
             if let Some(origin) = corp_origin {
-                check_classic_script_corp(origin, &current, &message.headers)?;
+                check_resource_corp(origin, &current, &message.headers)?;
             }
             if let Some(cors) = cors.as_ref().filter(|_| !script_no_cors) {
                 cors.check_response(&message.headers)?;
@@ -794,11 +802,11 @@ pub(crate) fn check_classic_script_origin(
     }
 }
 
-/// Check no-CORS response restrictions on every classic-script exchange,
+/// Check no-CORS response restrictions on each guarded exchange,
 /// including redirects, before following another URL or accepting cookies.
 /// same-site is conservative: exact scheme/host only; no guessed registrable
 /// domains or public-suffix data are used. Ordinary resource origins are unchanged.
-fn check_classic_script_corp(
+fn check_resource_corp(
     origin: &HttpUrl,
     target: &HttpUrl,
     headers: &[(String, String)],
@@ -814,11 +822,11 @@ fn check_classic_script_corp(
     };
     if fields.next().is_some() {
         return Err(
-            "Ambiguous Cross-Origin-Resource-Policy headers; cross-origin script declined.".into(),
+            "Ambiguous Cross-Origin-Resource-Policy headers; cross-origin resource declined.".into(),
         );
     }
     match value.trim() {
-        "same-origin" => Err("Cross-Origin-Resource-Policy same-origin blocked this script response.".into()),
+        "same-origin" => Err("Cross-Origin-Resource-Policy same-origin blocked this resource response.".into()),
         "same-site" if origin.secure != target.secure || origin.host != target.host => {
             Err("Cross-Origin-Resource-Policy same-site requires the exact scheme and host in this build.".into())
         }
@@ -1160,6 +1168,22 @@ impl<'a> Pool<'a> {
         )
     }
 
+    /// Same-origin images keep their existing transport. A named foreign
+    /// image is pinned to its first asset origin across redirects. It neither
+    /// sends nor accepts cookies and never sends the document origin.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn fetch_image(
+        &self, url: &HttpUrl, limit: usize, origin: &HttpUrl, mode: FetchMode,
+        kind: &'static str, policy: &crate::csp::PolicySet, node: usize, unmarked: bool,
+    ) -> Result<Response, String> {
+        let guard = |target: &HttpUrl| policy.check_network_image(node, origin, target, unmarked);
+        if origin.same_origin(url) {
+            return self.fetch_kind_checked(url, limit, origin, mode, kind, &guard);
+        }
+        fetch_in_pool(self, url, &Request::Get, BodyLimits::uniform(limit), Some(url), mode,
+            true, kind, false, None, Some(&guard), Some(ResourceFetch::PublicImage(origin)))
+    }
+
     /// Stylesheet GET with original include/same-origin credentials and per-hop policy.
     /// The per-element guard and Pool filter run before DNS on every hop.
     #[allow(clippy::too_many_arguments)]
@@ -1385,6 +1409,7 @@ impl<'a> Pool<'a> {
         classic_script: Option<&ClassicScriptFetch<'_>>,
         mut stylesheet: Option<&mut stylesheet::State<'_>>,
         mut on_response: Option<&mut ResponseObserver<'_>>,
+        public_image_origin: Option<&HttpUrl>,
         discard_response_body: bool,
         redirect: ScriptRedirect,
         mut body_sent: Option<&mut dyn FnMut()>,
@@ -1442,6 +1467,7 @@ impl<'a> Pool<'a> {
                     document,
                     outgoing.method() == "HEAD" || discard_response_body,
                     on_response.as_deref_mut(),
+                    public_image_origin.map(|origin| (origin, url)),
                 )
             })();
             match result {
@@ -2157,7 +2183,7 @@ fn read_response_traced<R: Read>(
     head_response: bool,
 ) -> Result<Message, ResponseFailure> {
     let redirect_body = if skip_redirect_body { RedirectBody::SkipWithLocation } else { RedirectBody::Read };
-    read_response_observed(source, limits, cancel, deadline, redirect_body, trace, document, head_response, None)
+    read_response_observed(source, limits, cancel, deadline, redirect_body, trace, document, head_response, None, None)
 }
 
 fn read_response_observed<'a, R: Read>(
@@ -2170,6 +2196,7 @@ fn read_response_observed<'a, R: Read>(
     document: bool,
     head_response: bool,
     mut on_response: Option<&mut ResponseObserver<'_>>,
+    public_image: Option<(&HttpUrl, &HttpUrl)>,
 ) -> Result<Message, ResponseFailure> {
     limits.validate().map_err(ResponseFailure::before_response)?;
     let deadline = deadline.into();
@@ -2204,6 +2231,15 @@ fn read_response_observed<'a, R: Read>(
             input.stage = "framing headers";
             if let Some(trace) = trace {
                 trace.response(status);
+            }
+            // Refuse opaque image headers before reading/decompressing a
+            // body or following a redirect. No ineligible body enters the
+            // decoder or consumes the document's decoded-image allowance.
+            if let Some((origin, target)) = public_image {
+                check_resource_corp(origin, target, &headers)?;
+                if unique_header(&headers, "access-control-allow-origin")? != Some("*") {
+                    return Err("Cross-origin image requires a public wildcard response.".into());
+                }
             }
             let framing = framing(status, version_10, &headers)?;
             let framing=if head_response {Framing::Empty}else{framing};
@@ -2780,16 +2816,16 @@ mod tests {
         let port = url("https://example.test:8443/app.js");
         let other = url("https://cdn.example.test/app.js");
         let headers = |value: &str| vec![("cross-origin-resource-policy".into(), value.into())];
-        assert!(check_classic_script_corp(&origin, &same, &headers("same-origin")).is_ok());
-        assert!(check_classic_script_corp(&origin, &port, &headers("same-origin")).is_err());
-        assert!(check_classic_script_corp(&origin, &port, &headers("same-site")).is_ok());
-        assert!(check_classic_script_corp(&origin, &other, &headers("same-site")).is_err());
-        assert!(check_classic_script_corp(&origin, &other, &headers("cross-origin")).is_ok());
-        assert!(check_classic_script_corp(&origin, &other, &[]).is_ok());
-        assert!(check_classic_script_corp(&origin, &other, &headers("SAME-ORIGIN")).is_ok());
+        assert!(check_resource_corp(&origin, &same, &headers("same-origin")).is_ok());
+        assert!(check_resource_corp(&origin, &port, &headers("same-origin")).is_err());
+        assert!(check_resource_corp(&origin, &port, &headers("same-site")).is_ok());
+        assert!(check_resource_corp(&origin, &other, &headers("same-site")).is_err());
+        assert!(check_resource_corp(&origin, &other, &headers("cross-origin")).is_ok());
+        assert!(check_resource_corp(&origin, &other, &[]).is_ok());
+        assert!(check_resource_corp(&origin, &other, &headers("SAME-ORIGIN")).is_ok());
         let mut duplicate = headers("cross-origin");
         duplicate.extend(headers("same-origin"));
-        assert!(check_classic_script_corp(&origin, &other, &duplicate).is_err());
+        assert!(check_resource_corp(&origin, &other, &duplicate).is_err());
     }
 
     // Exercise parser boundaries independently of the socket's read sizes.
@@ -3201,7 +3237,7 @@ mod tests {
                 &cancel,
                 Instant::now() + Duration::from_secs(1),
                 RedirectBody::SkipAll,
-                None, false, false, Some(&mut unexpected),
+                None, false, false, Some(&mut unexpected), None,
             ).unwrap();
             assert!(message.redirect_body_skipped);
             assert!(!message.reusable);
@@ -3226,7 +3262,7 @@ mod tests {
             BodyLimits::uniform(128),
             &cancel,
             Instant::now() + Duration::from_secs(1),
-            RedirectBody::SkipWithLocation, None, false, false, Some(&mut observe),
+            RedirectBody::SkipWithLocation, None, false, false, Some(&mut observe), None,
         ).unwrap();
         assert_eq!(observations, [Vec::new(), b"ab".to_vec(), b"abcd".to_vec()]);
         assert_eq!(message.body, b"abcd");
@@ -3264,7 +3300,7 @@ mod tests {
                 BodyLimits::uniform(128),
                 &AtomicBool::new(false),
                 Instant::now() + Duration::from_secs(1),
-                RedirectBody::SkipWithLocation, None, false, false, Some(&mut observe),
+                RedirectBody::SkipWithLocation, None, false, false, Some(&mut observe), None,
             ).unwrap();
             assert!(headers_seen);
             assert_eq!(message.body, b"hello");

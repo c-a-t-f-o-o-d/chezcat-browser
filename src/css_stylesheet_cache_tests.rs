@@ -506,3 +506,42 @@ fn grouped_rule_candidates_preserve_source_order_and_live_keys_within_budget() {
     }
     assert!(work > 0);
 }
+
+#[test]
+fn font_discovery_and_refused_siblings_keep_large_sheets_indexed_without_publication() {
+    let mut doc = crate::html::parse(
+        "<link id=a rel=stylesheet><link id=b rel=stylesheet><section class=owner><div class=title id=probe>Text</div></section>",
+    );
+    let probe = id(&doc, "probe");
+    let mut sheet = ":where(.unrelated,.owner > .other),::before{display:none}".repeat(2048);
+    sheet.push_str(concat!(
+        ":where(.unrelated,:not(.absent)){width:67px}",
+        ":is(.owner > .title,.other){opacity:.4}",
+        ".title{opacity:.6;font-family:Sample}",
+    ));
+    doc.stylesheet_limits.sheet_bytes = sheet.len();
+    let mut external = HashMap::from([(id(&doc, "a"), sheet)]);
+    let context = MatchContext {
+        doc: &doc, parents: &[], previous_elements: &[], sibling_slots: None,
+        checked: None, charge_text: false, scope: None, relative_anchor: None,
+    };
+    for retain in [false, true] {
+        if retain {
+            let refused = format!("{}#probe{{opacity:0}}", " ".repeat(doc.stylesheet_limits.sheet_bytes));
+            external.insert(id(&doc, "b"), refused);
+            assert!(!stylesheet_diagnostics(&doc, &external).is_empty());
+        }
+        let prepared = prepare(&doc, &external, None, None, retain, None, None).unwrap();
+        assert!(prepared.cache.is_none());
+        assert_eq!(prepared.rules().len(), 2051);
+        let orders = prepared.rule_candidates().unwrap()
+            .for_element(&context, probe, prepared.rules().len(), None).unwrap();
+        assert_eq!(orders.collect::<Vec<_>>(), [2048, 2049, 2050]);
+        let result = if retain { cached(&doc, &external, None) }
+            else { compute_with_environment_and_properties(&doc, &external, None, None) };
+        assert!(result.stylesheet_cache.is_none());
+        assert_eq!(opacity(&result, probe), 0.4);
+        assert_eq!(result.styles[probe].width, Length::Px(67.0));
+        assert_eq!(result.styles[probe].font_families, ["Sample"]);
+    }
+}

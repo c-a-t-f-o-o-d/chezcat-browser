@@ -384,6 +384,7 @@ impl App {
                 },
             );
             let request = DynamicImage {
+                unmarked: self.document.attr(node, "crossorigin").is_none(),
                 node,
                 generation,
                 source,

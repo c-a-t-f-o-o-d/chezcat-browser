@@ -496,7 +496,8 @@ impl PageWorkers {
             let mut input_state = InputState::default();
             let mut last_frame = None;
             let mut closing = None;
-            while let Ok(Envelope { ticket, signal, command }) = incoming.recv() {
+            let mut pending = None;
+            while let Some(Envelope { ticket, signal, command }) = pending.take().or_else(|| incoming.recv().ok()) {
                 if let Ok(request) = close_requested.try_recv() {
                     closing = Some(request);
                     break;
@@ -531,7 +532,31 @@ impl PageWorkers {
                 #[cfg(not(test))]
                 let observation = false;
                 let preflight = matches!(&command, Command::BeforeUnload(..) | Command::ResumeForNavigation(_));
-                let needs_presentation = !observation && valid_basis && !preflight && !matches!(&command,
+                // A report walks the JavaScript heap. Only purely visual turns
+                // can reuse it. Invalidate even for commands that may fail,
+                // be interrupted or dispatch events without painting.
+                let visual_only = matches!(&command, Command::Present(_) | Command::PaintStopped(_))
+                    || matches!(&command, Command::NativeInput(_, input) if input.is_hover());
+                if !visual_only {
+                    if let Some((_, doc)) = live.as_mut() { doc.script_report = None; }
+                }
+                // Passive hover only records selector state. Run and acknowledge
+                // every input, but paint only the last adjacent target on the
+                // same displayed view. Never look past a click, script or other
+                // command, and never wait for another move before painting.
+                let obsolete_hover = if let Command::NativeInput(_, input) = &command {
+                    input.hover_basis().is_some_and(|(generation, view)| {
+                        if !view.load(Ordering::Acquire) { return true; }
+                        pending = incoming.try_recv().ok();
+                        pending.as_ref().is_some_and(|next| match &next.command {
+                            Command::NativeInput(origin, input) if *origin == ticket.origin =>
+                                input.hover_basis().is_some_and(|(next_generation, next_view)|
+                                    generation == next_generation && Arc::ptr_eq(view, next_view)),
+                            _ => false,
+                        })
+                    })
+                } else { false };
+                let needs_presentation = !obsolete_hover && !observation && valid_basis && !preflight && !matches!(&command,
                     Command::Resource(..) | Command::CollectRequests(_) | Command::SelectHistory(..)
                     | Command::ValidateBeforeUnloadHistory(..) | Command::BeginNavigation(..) | Command::CancelNavigation(_));
                 let result = if matches!(&command, Command::PasswordFill(_, fill, _) if Some(fill.basis()) != last_frame) {
@@ -731,6 +756,7 @@ impl<C, P> PageWorker<C, P> {
         self.interrupt_turn() || (self.busy() && previous < through)
     }
     pub(crate) fn busy(&self) -> bool { self.outstanding != 0 || self.deferred_resume.is_some() }
+    pub(super) fn outstanding(&self) -> usize { self.outstanding }
     pub(crate) fn active_origin(&self) -> Option<Origin> {
         self.active.as_ref().map(|(origin, _)| *origin)
     }

@@ -40,6 +40,52 @@ fn refused<P>(worker: &mut PageWorker<(), P>, command: Command<()>) -> Refusal {
     worker.try_submit(command).expect_err("Refused command was accepted").0
 }
 
+#[test]
+fn queued_hover_burst_paints_last_target_without_crossing_keyboard_or_revoked_views() {
+    use std::sync::atomic::AtomicBool;
+    let (_session, tab, _) = session_tabs();
+    let (notify, wake) = channel();
+    let (painted, frames) = channel();
+    let pool = PageWorkers::new(1).unwrap();
+    let mut worker = pool.spawn(tab, 16, Arc::new(move || { let _ = notify.send(()); }),
+        |(), _, _| Ok(()), move |doc, _| {
+            let hover = doc.document.native_hover.get();
+            painted.send(hover).unwrap();
+            Ok(hover)
+        }).unwrap();
+    let installed = submit(&mut worker, install(1, "Pointer", None));
+    assert_eq!(next(&mut worker, &wake).ticket, installed);
+    assert_eq!(frames.try_recv().unwrap(), None);
+    let origin = installed.origin;
+    let (release, wait) = channel();
+    let barrier = submit(&mut worker, Command::ObserveDocument(origin, Box::new(move |_| {
+        wait.recv_timeout(WATCHDOG).unwrap();
+    })));
+    let view = Arc::new(AtomicBool::new(true));
+    let retired = Arc::new(AtomicBool::new(true));
+    let hover = |sequence, node, view: &Arc<AtomicBool>| Command::NativeInput(origin,
+        InputRequest::hover_for_test(origin, sequence, node, view));
+    let burst: Vec<_> = (0..12).map(|i| submit(&mut worker,
+        hover(i, Some(1 + (i % 2) as usize), &view))).collect();
+    let keyboard = submit(&mut worker, Command::Keyboard(origin, KeyboardInput::default()));
+    let leave = submit(&mut worker, hover(12, None, &view));
+    let stale = submit(&mut worker, hover(13, Some(1), &retired));
+    retired.store(false, Ordering::Release);
+    release.send(()).unwrap();
+    assert_eq!(next(&mut worker, &wake).ticket, barrier);
+    for ticket in burst {
+        let event = next(&mut worker, &wake);
+        assert_eq!(event.ticket, ticket);
+        assert!(matches!(event.completion, Completion::Hover));
+    }
+    for ticket in [keyboard, leave, stale] {
+        assert_eq!(next(&mut worker, &wake).ticket, ticket);
+    }
+    assert_eq!(frames.try_iter().collect::<Vec<_>>(), [Some(2), Some(2), None]);
+    assert_eq!(worker.take_presentation().unwrap().ticket, leave);
+    assert!(!worker.busy());
+}
+
 fn deliver_content_ready<C, P>(worker: &mut PageWorker<C, P>, wake: &Receiver<()>, origin: Origin) {
     let ticket = submit(worker, Command::Startup(origin));
     let event = next(worker, wake);

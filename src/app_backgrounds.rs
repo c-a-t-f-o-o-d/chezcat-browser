@@ -194,6 +194,7 @@ impl App {
                     return Err("Images disabled by user.".into());
                 }
                 Ok(DynamicImage {
+                    unmarked: true,
                     node,
                     generation,
                     source: image.url,

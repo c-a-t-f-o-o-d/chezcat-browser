@@ -46,6 +46,48 @@ fn css_media_types_alternatives_and_physical_pixel_boundaries() {
 }
 
 #[test]
+fn css_media_viewport_ranges_keep_fractional_edges_and_match_media_readback() {
+    let env = MediaEnvironment { width: 1023.75, height: 480.0, hover: Hover::Hover };
+    for (query, expected, serialized) in [
+        ("(width>=64rem)", false, "(width >= 64rem)"),
+        ("( WIDTH < 1024PX )", true, "(width < 1024px)"),
+        ("(1023.75px=width)", true, "(1023.75px = width)"),
+        ("(30EM<height)", false, "(30em < height)"),
+        ("(40rem<WIDTH<=1023.75px)", true, "(40rem < width <= 1023.75px)"),
+        ("(64rem>width>=640px)", true, "(64rem > width >= 640px)"),
+        ("screen and (height>480px)", false, "screen and (height > 480px)"),
+    ] {
+        assert_eq!(query_applies(query, env), expected, "{query}");
+        let media = serialize_media_query_list(query);
+        assert_eq!(media, serialized);
+        assert_eq!(media_query_list_matches(&media, Some(env)), expected);
+    }
+    for body in [
+        "width == 10px", "width > = 640px", "width >= 2", "min-width > 1px",
+        "height > width", "10px <= 20px", "20em < width > 64em", "0 = width <= 50px",
+        "70rem < width < invalid", "height < 10px < 20px", "0 < height < 600px < 700px",
+    ] {
+        let query = format!("not screen and ({body})");
+        assert_eq!(serialize_media_query_list(&query), "not all", "{body}");
+        assert!(!query_applies(&query, env), "{body}");
+    }
+}
+
+#[test]
+fn css_media_range_switches_navigation_from_blocks_to_a_flex_row() {
+    let doc = crate::html::parse("<style>
+        nav,button{display:block} button{width:96px;height:32px}
+        @media (width>=64rem){nav{display:flex}}
+        </style><nav><button>First</button><button>Next</button></nav>");
+    let narrow = crate::layout::layout(&doc, 1023);
+    let wide = crate::layout::layout(&doc, 1024);
+    assert_eq!(narrow.controls[0].x, narrow.controls[1].x);
+    assert!(narrow.controls[0].y < narrow.controls[1].y);
+    assert_eq!(wide.controls[0].y, wide.controls[1].y);
+    assert!(wide.controls[0].x < wide.controls[1].x);
+}
+
+#[test]
 fn css_media_light_content_default_matches_only_supported_palette_conditions() {
     let env = environment(640, 480, Hover::Hover);
     for (query, expected) in [

@@ -498,7 +498,7 @@ impl<'a> Pool<'a> {
         // response publication. Its socket closes after the final headers.
         let (message, _) = self.exchange(
             target, &options, &wire, BodyLimits::uniform(0), deadline, false,
-            events, "script-cors-preflight", false, None, None, None, true,
+            events, "script-cors-preflight", false, None, None, None, None, true,
             ScriptRedirect::Follow, None,
         )?;
         cors.check_response(&message.headers)?;

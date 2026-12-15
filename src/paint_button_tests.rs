@@ -83,6 +83,50 @@ fn alpha_focus_and_disabled(){
     let canvas=raster(&doc,&p,"target",Some(&green),false,None);exact(&canvas,[0,0,24,20],|_,_|0x00ff00,false,None);
 }
 #[test]
+fn button_faces_respect_the_cascade_and_keep_native_defaults() {
+    for markup in [
+        "<button id=target></button>",
+        "<input id=target type=button value=''>",
+        "<input id=target type=submit value=''>",
+        "<input id=target type=reset value=''>",
+    ] {
+        for (declaration, expected) in [
+            ("", 0xe3edf2),
+            ("background-image:none", 0xe3edf2),
+            ("background:invalid", 0xe3edf2),
+            ("background:none", CLEAR),
+            ("background-color:transparent", CLEAR),
+            ("background:var(--face)", CLEAR),
+            ("background-color:inherit", CLEAR),
+            ("background:transparent;background-color:#abcdef", 0xabcdef),
+        ] {
+            let doc = html::parse(&format!("<!doctype html><html><head><style>
+                body{{margin:0;--face:transparent}}
+                #target{{display:block;width:24px;height:20px;{declaration}}}
+                </style></head><body>{markup}</body></html>"));
+            let p = page(&doc, 1.0, &fonts::Book::empty(), None);
+            let rect = &p.controls[0];
+            let canvas = raster(&doc, &p, "target", None, false, None);
+            exact(&canvas, [rect.x, rect.y, 24, 20], |_, _| expected, false, None);
+        }
+    }
+}
+
+#[test]
+fn transparent_navigation_button_keeps_caption_focus_hits_and_image() {
+    let doc = document("<button id=target>Menu</button>",
+        "#target{width:120px;height:32px;color:white;background-color:transparent}");
+    let p = page(&doc, 1.0, &fonts::Book::empty(), None);
+    let rect = &p.controls[0];
+    let canvas = raster(&doc, &p, "target", Some(&tile()), true, None);
+    assert_eq!(pixel(&canvas, 0, 0), FOCUS);
+    assert_eq!(pixel(&canvas, 4, 5), 0xff0000);
+    assert_eq!(pixel(&canvas, 8, 8), CLEAR);
+    assert!(canvas.pixels.contains(&WHITE));
+    assert_eq!(p.control_at(8, 8), Some(rect.node));
+}
+
+#[test]
 fn font_and_bitmap_caption_foreground() {
     let font = std::sync::Arc::new(font::Font::parse(include_bytes!("../pages/fonts/chezcat-geometry.ttf")).unwrap());
     let mut book = fonts::Book::empty();

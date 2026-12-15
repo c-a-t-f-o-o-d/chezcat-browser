@@ -7,6 +7,7 @@ pub(crate) const MAX_IMAGE_REQUESTS: usize = 4096;
 
 #[derive(Clone, Debug)]
 pub struct DynamicImage {
+    pub unmarked: bool,
     pub node: usize,
     pub generation: u64,
     pub source: String,
@@ -187,7 +188,7 @@ impl Bridge<'_> {
             return Ok(());
         }
         self.validate_plain_image(node)?;
-        let change = self.prepare_image_change(node, value.as_deref())?;
+        let change = self.prepare_image_change(node, value.as_deref(), self.doc.attr(node, "crossorigin").is_none())?;
         self.attribute(node, "src", value)?;
         self.commit_image_change(node, change);
         Ok(())
@@ -203,7 +204,7 @@ impl Bridge<'_> {
         for node in candidates {
             self.validate_plain_image(node)?;
             let source = self.doc.attr(node, "src").map(str::to_owned);
-            plans.push((node, self.prepare_image_change(node, source.as_deref())?));
+            plans.push((node, self.prepare_image_change(node, source.as_deref(), self.doc.attr(node, "crossorigin").is_none())?));
         }
         Ok(plans)
     }
@@ -224,7 +225,7 @@ impl Bridge<'_> {
         for (node, plan) in plans { self.commit_image_change(node, plan); }
     }
 
-    pub(super) fn prepare_image_change(&mut self, node: usize, source: Option<&str>) -> Result<ImageChange, String> {
+    pub(super) fn prepare_image_change(&mut self, node: usize, source: Option<&str>, unmarked: bool) -> Result<ImageChange, String> {
         self.state.work(self.state.images.pending.len())?;
         let generation = self.state.images.entries.get(&node).map_or(Some(1), |entry| entry.generation.checked_add(1)).ok_or("Image request generation exhausted.")?;
         if source.is_some() && self.state.images.attempts >= MAX_IMAGE_REQUESTS {
@@ -242,7 +243,7 @@ impl Bridge<'_> {
             else if crate::image_data::is_data(source) { source.to_owned() }
             else { crate::navigation::resolve(source, &base).map(|target| target.display()).unwrap_or_else(|_| source.to_owned()) }
         }).unwrap_or_default();
-        let request = source.map(|source| DynamicImage { node, generation, source: source.to_owned(), base, origin, policy: self.state.dynamic.policy.clone() });
+        let request = source.map(|source| DynamicImage { unmarked, node, generation, source: source.to_owned(), base, origin, policy: self.state.dynamic.policy.clone() });
         Ok(ImageChange { generation, selected, request })
     }
 

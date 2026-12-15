@@ -95,6 +95,21 @@ pub(super) fn serialize_list(source: &str) -> String {
                 output.push_str(&trim(name).to_ascii_lowercase());
                 output.push_str(": ");
                 output.push_str(&trim(value).to_ascii_lowercase());
+            } else if let Some((left, op, right)) = comparison(body) {
+                // The query above has already validated the operands.
+                output.push_str(&left.to_ascii_lowercase());
+                output.push(' ');
+                output.push_str(op);
+                output.push(' ');
+                if let Some((axis, second, upper)) = comparison(right) {
+                    output.push_str(&axis.to_ascii_lowercase());
+                    output.push(' ');
+                    output.push_str(second);
+                    output.push(' ');
+                    output.push_str(&upper.to_ascii_lowercase());
+                } else {
+                    output.push_str(&right.to_ascii_lowercase());
+                }
             } else {
                 output.push_str(&trim(body).to_ascii_lowercase());
             }
@@ -153,6 +168,39 @@ fn query(mut text: &str, environment: Option<MediaEnvironment>) -> Option<bool> 
     Some(if negate { !value } else { value })
 }
 
+fn comparison(text: &str) -> Option<(&str, &str, &str)> {
+    let at = text.find(['<', '>', '='])?;
+    let (left, rest) = text.split_at(at);
+    let len = if rest.starts_with("<=") || rest.starts_with(">=") { 2 } else { 1 };
+    Some((trim(left), &rest[..len], trim(&rest[len..])))
+}
+
+fn viewport_range(text: &str, env: MediaEnvironment) -> Option<bool> {
+    let axis = |name: &str| {
+        if name.eq_ignore_ascii_case("width") { Some(env.width) }
+        else if name.eq_ignore_ascii_case("height") { Some(env.height) }
+        else { None }
+    };
+    let compare = |a: f64, op: &str, b: f64| match op {
+        "<" => a < b, "<=" => a <= b, ">" => a > b, ">=" => a >= b, "=" => a == b,
+        _ => false,
+    };
+    let (left, op, right) = comparison(text)?;
+    if let Some((middle, second, last)) = comparison(right) {
+        // A chain has one central feature and two comparisons in the same
+        // direction. Validate both ends even if the first comparison fails.
+        if !matches!((op, second), ("<" | "<=", "<" | "<=") | (">" | ">=", ">" | ">=")) {
+            return None;
+        }
+        let (a, value, b) = (pixels(left)?, axis(middle)?, pixels(last)?);
+        Some(compare(a, op, value) && compare(value, second, b))
+    } else if let Some(value) = axis(left) {
+        Some(compare(value, op, pixels(right)?))
+    } else {
+        Some(compare(pixels(left)?, op, axis(right)?))
+    }
+}
+
 fn feature(text: &str, environment: Option<MediaEnvironment>) -> Option<bool> {
     // No content color preference is configured. Use the light web default
     // independently of browser chrome, without querying the OS. Neither of
@@ -160,7 +208,9 @@ fn feature(text: &str, environment: Option<MediaEnvironment>) -> Option<bool> {
     if trim(text).eq_ignore_ascii_case("prefers-color-scheme") { return Some(true); }
     // The renderer preserves author colors. It has no forced-palette mode.
     if trim(text).eq_ignore_ascii_case("forced-colors") { return Some(false); }
-    let (name, value) = text.split_once(':')?;
+    let Some((name, value)) = text.split_once(':') else {
+        return viewport_range(text, environment?);
+    };
     let name = trim(name);
     let value = trim(value);
     if name.is_empty() || value.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') || value.contains(':') { return None; }
