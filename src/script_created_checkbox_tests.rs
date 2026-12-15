@@ -121,11 +121,13 @@ fn created_checkbox_attr_identity_refusal_and_invalid_type_changes_preserve_chec
     page.state.rebuild(&doc).unwrap();
     page.state.limits.host.attribute_identities = page.state.attributes.len();
     let before = Snapshot::capture(&doc, &forms, &page);
-    for source in ["input.setAttributeNode(incoming);", "input.setAttribute('type','hidden');",
+    for source in ["input.setAttributeNode(incoming);",
         "input.type='file';","input.setAttribute('type','range');","input.setAttributeNS(null,'type','file');"] {
         let result = page.console_eval(&mut doc, &mut forms, source);
         assert_eq!(result.errors, 1, "{source}\n{}", page.report());
         assert_eq!(Snapshot::capture(&doc, &forms, &page), before, "{source}");
     }
+    let result=page.console_eval(&mut doc,&mut forms,"input.setAttribute('type','hidden');if(input.type!=='hidden'||input.value!==''||input.defaultValue!==''||!input.checked||document.getElementById('neighbor').value!=='neighbor edited')throw 'supported hidden transition';");
+    assert_eq!(result.errors,0,"{}",page.report());
     no_resources(&mut page);
 }
