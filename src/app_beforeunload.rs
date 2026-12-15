@@ -116,6 +116,14 @@ impl App {
     pub(super) fn start_checked_navigation(&mut self, request: NavigationRequest, restore_stop: bool) {
         let restore_stop = restore_stop || self.navigation_restores_stop() || self.history_traversal_restores_stop(request.kind);
         self.cancel_provisional_navigation();
+        // The address bar and Home can retire a busy layout even when
+        // scripting is disabled and there is no beforeunload to dispatch.
+        if !self.native_navigation_pending()
+            && matches!(request.kind, NavigationKind::New) && matches!(request.request, Request::Get)
+            && request.link_origin.is_none() && request.form_policy.is_none()
+        {
+            self.preempt_native_navigation();
+        }
         if !self.scripts_enabled || !self.document.scripting_enabled {
             self.start_checked_request(request);
             return;
@@ -155,15 +163,6 @@ impl App {
             return;
         };
         self.next_confirmation = id;
-        // Address and Home requests need the outgoing worker to run
-        // beforeunload. Interrupt its current turn before queuing the check,
-        // keeping the document alive if the user decides to stay.
-        if native && !self.native_navigation_pending()
-            && matches!(request.kind, NavigationKind::New) && matches!(request.request, Request::Get)
-            && request.link_origin.is_none() && request.form_policy.is_none()
-        {
-            self.preempt_native_navigation();
-        }
         self.beforeunload = Some(BeforeUnload {
             id,
             document: self.script_epoch,

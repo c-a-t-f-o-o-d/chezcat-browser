@@ -1158,7 +1158,12 @@ fn compute_cascade(
     let mut budget = MAX_MATCH_STEPS;
     let mut root_font_size = INITIAL_FONT_SIZE;
     let mut root_font_known = true;
-    for &index in &order {
+    // Script geometry may only charge transform work. Keep ordinary selector
+    // matching interruptible even when there is no transform to charge.
+    for (position, &index) in order.iter().enumerate() {
+        if position % 64 == 0 {
+            if let Some(budget) = transform_meter.as_deref() { budget.check_execution()?; }
+        }
         let node = &doc.nodes[index];
         if let Some(meter) = meter.as_deref_mut() {
             if let Some(parent) = parents[index].and_then(|parent| computed.get(parent)) { meter.parent(parent)?; }
@@ -1304,6 +1309,9 @@ fn compute_cascade(
         } else { None };
         let count = candidates.as_ref().map_or(rules.len(), |indices| indices.len());
         for candidate in 0..count {
+            if candidate % 512 == 0 {
+                if let Some(budget) = transform_meter.as_deref() { budget.check_execution()?; }
+            }
             if budget == 0 {
                 complete = false;
                 break;

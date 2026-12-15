@@ -249,6 +249,17 @@ impl<'a> CssBudget<'a> {
         self
     }
 
+    pub(crate) fn interrupt(&self) -> Option<&crate::javascript::ExecutionInterrupt> {
+        self.interrupt.as_ref()
+    }
+
+    pub(super) fn check_execution(&self) -> Result<(), String> {
+        if self.interrupt().is_some_and(|signal| signal.is_cancelled()) {
+            return Err("Script execution cancelled.".into());
+        }
+        check_css_deadline(self.deadline)
+    }
+
     pub(super) fn deadline(&self) -> Option<Instant> {
         self.deadline
     }
@@ -258,10 +269,7 @@ impl<'a> CssBudget<'a> {
             Some(left) => {
                 *self.host_work = left;
                 if (self.deadline.is_some() || self.interrupt.is_some()) && left <= self.next_clock_check {
-                    if self.interrupt.as_ref().is_some_and(|signal| signal.is_cancelled()) {
-                        return Err("Script execution cancelled.".into());
-                    }
-                    check_css_deadline(self.deadline)?;
+                    self.check_execution()?;
                     self.next_clock_check = left.saturating_sub(4096);
                 }
                 Ok(())

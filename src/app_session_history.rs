@@ -220,6 +220,14 @@ impl App {
         }
     }
 
+    pub(super) fn native_history_selection_pending(&self) -> bool {
+        let HistorySlot::Worker(remote) = &self.history else { return false };
+        let Some(owner) = remote.origin else { return false };
+        owner.document == self.script_epoch && self.native_page_origin() == Some(owner)
+            && (matches!(remote.action, Some(HistoryAction::Select(..)))
+                || remote.selection.is_some_and(|(ticket, _)| ticket.origin == owner))
+    }
+
     pub(super) fn history_selection_restores_stop(&self) -> bool {
         matches!(&self.history, HistorySlot::Worker(remote) if
             remote.origin.is_some_and(|origin| origin.document == self.script_epoch)
@@ -237,6 +245,9 @@ impl App {
                     remote.action = Some(HistoryAction::Select(selection, restore_stop));
                     self.cancel_beforeunload();
                     self.resubmission = None;
+                    // Back and Forward must reach the worker's authoritative
+                    // target selection before deciding whether to leave.
+                    if !self.native_navigation_pending() { self.preempt_native_navigation(); }
                 }
                 else { self.status = "A browser history action is pending.".into(); }
             }

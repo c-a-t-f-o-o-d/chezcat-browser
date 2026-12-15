@@ -1063,7 +1063,10 @@ pub(crate) fn prepare_viewport_cascade<'a, 'counters>(
 pub(crate) fn build_cascaded_viewport(
     prepared: CascadedViewport<'_, '_>, image_sizes: &HashMap<usize, (usize, usize)>, fonts: &Book,
 ) -> Result<Layout, String> {
-    format_viewport(prepared, image_sizes, fonts, None)
+    // Script-forced geometry shares the page turn's cancellation through
+    // formatting, including line wrapping after the cascade has finished.
+    let signal = prepared.budget.as_deref().and_then(|meter| meter.interrupt()).cloned();
+    format_viewport(prepared, image_sizes, fonts, signal.as_ref())
 }
 
 /// The loader uses the full presentation cascade, with its normal document limits.
@@ -1074,22 +1077,28 @@ pub(crate) fn build_worker_viewport(
     interrupt: &crate::javascript::ExecutionInterrupt,
 ) -> Result<Layout, String> {
     build_worker_viewport_with_style(doc, width, height, zoom, styles, image_sizes, checked, fonts,
-        interrupt, None).map(|(layout, _)| layout)
+        interrupt, None, None, None).map(|(layout, _)| layout)
 }
 
 pub(crate) fn build_worker_viewport_with_style(
     doc: &Document, width: i32, height: i32, zoom: f32, styles: &HashMap<usize, String>,
     image_sizes: &HashMap<usize, (usize, usize)>, checked: &dyn Fn(usize) -> Option<bool>, fonts: &Book,
     interrupt: &crate::javascript::ExecutionInterrupt, inspected_node: Option<usize>,
+    cache: Option<&css::StylesheetCache>, current_cascade: Option<css::CascadeOutput>,
 ) -> Result<(Layout, Option<css::Style>), String> {
     let width = width.clamp(1, 16_384);
-    let environment = viewport_style_environment(doc, width, height, zoom);
-    let mut work = usize::MAX;
-    let mut copies = usize::MAX;
-    let mut meter = css::CssBudget::new(&mut work, &mut copies).with_interrupt(Some(interrupt.clone()));
-    let cascade = css::compute_with_environment_and_properties_budgeted_cached(
-        doc, styles, Some(checked), Some(environment), &mut meter, None,
-    )?;
+    if interrupt.is_cancelled() { return Err("Document presentation cancelled.".into()); }
+    let cascade = if let Some(current) = current_cascade {
+        current
+    } else {
+        let environment = viewport_style_environment(doc, width, height, zoom);
+        let mut work = usize::MAX;
+        let mut copies = usize::MAX;
+        let mut meter = css::CssBudget::new(&mut work, &mut copies).with_interrupt(Some(interrupt.clone()));
+        css::compute_with_environment_and_properties_budgeted_cached(
+            doc, styles, Some(checked), Some(environment), &mut meter, cache,
+        )?
+    };
     let inspected = inspected_node.and_then(|node| cascade.styles.get(node)).cloned();
     let prepared = CascadedViewport { doc, width, height, zoom, cascade, budget: None };
     format_viewport(prepared, image_sizes, fonts, Some(interrupt)).map(|layout| (layout, inspected))
@@ -6585,6 +6594,21 @@ impl<'a> Engine<'a> {
 mod tests {
     use super::*;
     use crate::html::parse;
+
+    #[test]
+    fn script_geometry_honors_stop_between_cascade_and_formatting() {
+        let doc = parse("<body><div>ordinary text without transforms</div></body>");
+        let signal = crate::javascript::ExecutionInterrupt::new();
+        let (mut work, mut copies) = (usize::MAX, usize::MAX);
+        let mut budget = css::CssBudget::new(&mut work, &mut copies).with_interrupt(Some(signal.clone()));
+        let prepared = prepare_viewport_cascade(&doc, 480, 320, 1.0, &HashMap::new(),
+            None, Some(&mut budget), None).unwrap();
+        signal.cancel();
+        let result = build_cascaded_viewport(prepared, &HashMap::new(), &Book::empty());
+        assert!(matches!(result, Err(message) if message == "Navigation canceled."));
+        assert!(prepare_viewport_cascade(&doc, 480, 320, 1.0, &HashMap::new(),
+            None, Some(&mut budget), None).is_err());
+    }
 
     fn image_control_page(
         source: &str,

@@ -114,15 +114,49 @@ pub(crate) fn border_segments(
 
 impl Canvas {
     /// Copy a finished document surface before composing native window chrome.
-    /// The source surface remains immutable for subsequent repaints.
-    pub(crate) fn copy_surface(&self) -> Self {
+    /// The source surface remains immutable for subsequent repaints. Leave
+    /// room for browser rows without changing any page drawing coordinates.
+    pub(crate) fn copy_surface(&self, spare_rows: usize) -> Self {
         let mut pixels = Vec::new();
-        if pixels.try_reserve_exact(self.pixels.len()).is_err() {
+        let count = self.pixels.len();
+        let capacity = self.width.checked_mul(spare_rows)
+            .and_then(|extra| count.checked_add(extra))
+            .filter(|n| *n <= MAX_CANVAS_PIXELS).unwrap_or(count);
+        if pixels.try_reserve_exact(capacity).is_err()
+            && (capacity == count || pixels.try_reserve_exact(count).is_err())
+        {
             return Self::new(0, 0);
         }
         pixels.extend_from_slice(&self.pixels);
         Self { width: self.width, height: self.height, pixels,
             clip: ClipRect::new(0, 0, self.width as i32, self.height as i32), ui_font: None }
+    }
+
+    /// Move a completed body down in its own buffer. When the body was
+    /// drawn without spare capacity, copy it directly into its final rows.
+    pub(crate) fn prepend_rows(mut self, rows: usize) -> Option<Self> {
+        let height = self.height.checked_add(rows)?;
+        let count = self.width.checked_mul(height)?;
+        if self.width == 0 || count > MAX_CANVAS_PIXELS
+            || self.pixels.len() != self.width * self.height
+        {
+            return None;
+        }
+        let body = self.pixels.len();
+        let start = count - body;
+        if self.pixels.capacity() >= count {
+            self.pixels.resize(count, 0);
+            self.pixels.copy_within(..body, start);
+        } else {
+            let mut pixels = Vec::new();
+            pixels.try_reserve_exact(count).ok()?;
+            pixels.resize(start, 0);
+            pixels.extend_from_slice(&self.pixels);
+            self.pixels = pixels;
+        }
+        self.height = height;
+        self.set_clip(None);
+        Some(self)
     }
 
     pub fn new(width: usize, height: usize) -> Self {

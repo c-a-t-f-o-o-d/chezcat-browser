@@ -62,7 +62,7 @@ impl App {
             .filter(|(ticket, _)| ticket.origin == source).map(|(ticket, _)| *ticket);
         let command = if committed {
             Command::ResumeCommitted(source)
-        } else if self.beforeunload.is_some() {
+        } else if self.beforeunload.is_some() || self.native_history_selection_pending() || self.native_navigation_pending() {
             Command::ResumeForNavigation(source)
         } else {
             Command::Resume(source)

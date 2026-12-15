@@ -406,7 +406,7 @@ impl App {
             &HashMap::new(),
             &HashMap::new(),
         );
-        let page_document::PageDocument { document, forms, scripting } =
+        let page_document::PageDocument { document, forms, scripting, .. } =
             page_document::PageDocument::new(document);
         let mut address = Editor::default();
         address.set(&location.display());
@@ -977,7 +977,7 @@ impl App {
     }
     fn poll_load_once(&mut self) -> bool {
         let pause_changed=if self.scripting.as_ref().is_some_and(|p|p.has_media_tasks()) {self.flush_embedded_video()} else {false};
-        self.inspector.invalidate();
+        self.inspector.page_activity();
         let responsive_changed = self.process_responsive_images() | self.poll_responsive_image_events();
         let script_changed = self.poll_native_script_requests() | self.process_native_script_requests() | self.poll_dynamic_scripts()
             | self.process_script_requests()
@@ -1265,7 +1265,7 @@ impl App {
 
     pub fn poll_script_timer(&mut self) -> bool {
         if self.native_page_active() { return self.dispatch_native_timer(); }
-        self.inspector.invalidate();
+        self.inspector.page_activity();
         if self.process_script_requests() {
             return true;
         }
@@ -1463,6 +1463,16 @@ impl App {
         self.reload_with_mode(crate::http::FetchMode::Normal);
     }
     fn reload_with_mode(&mut self, mode: crate::http::FetchMode) {
+        // Only browser-initiated reloads preempt the running turn. A page's
+        // own queued reload must not interrupt a later author operation.
+        let request = self.pending.as_ref().filter(|p| !p.committed)
+            .map_or(&self.current_request, |p| &p.request);
+        if !request.is_post() && !self.native_navigation_pending() {
+            self.preempt_native_navigation();
+        }
+        self.reload_request(mode);
+    }
+    fn reload_request(&mut self, mode: crate::http::FetchMode) {
         self.apply_history_replacement();
         if let Some(pending) = self.pending.as_ref().filter(|pending| !pending.committed) {
             let (location, kind) = (pending.location.clone(), pending.kind);
@@ -1869,10 +1879,10 @@ impl App {
         document.scripting_enabled = self.scripts_enabled && self.scripting_blocked.is_none();
         let native_owner = self.native_page.enabled();
         let (installed, mut initial) = if native_owner {
-            (page_document::PageDocument { document, forms: Forms::default(), scripting: None }, None)
+            (page_document::PageDocument::with_forms(document, Forms::default()), None)
         } else { match loaded.initial_viewport.filter(|_| !trusted_home)
             .and_then(|ready| ready.into_parts(document.scripting_enabled)) {
-            Some((forms, viewport)) => (page_document::PageDocument { document, forms, scripting: None }, Some(viewport)),
+            Some((forms, viewport)) => (page_document::PageDocument::with_forms(document, forms), Some(viewport)),
             None => (page_document::PageDocument::new(document), None),
         }};
         self.page_document_turn().install(installed);
