@@ -582,7 +582,7 @@ impl App {
                 } else {
                     self.accept_native_backgrounds(view.ticket);
                 }
-                self.inspector.invalidate();
+                self.inspector.page_activity();
                 changed = true;
             }
         }
@@ -680,7 +680,9 @@ impl App {
                         match result {
                             ScriptHistoryResult::Noop => {}
                             ScriptHistoryResult::Reload(view) => {
-                                if self.observe_worker_history(owner, view) && !self.script_jobs_paused() { self.reload(); }
+                                if self.observe_worker_history(owner, view) && !self.script_jobs_paused() {
+                                    self.reload_request(crate::http::FetchMode::Normal);
+                                }
                             }
                             ScriptHistoryResult::SameDocument(commit) => {
                                 self.native_page.requests = true;
@@ -748,6 +750,13 @@ impl App {
         // unsent source work parked instead of extending that drain indefinitely.
         if self.native_navigation_pending() { return changed; }
         if self.beforeunload.is_some() { return changed; }
+        // Keep draining admitted commands above. Give a Back/Forward retry
+        // the first available slot and avoid queuing a fresh outgoing paint
+        // or script job between target selection and leave confirmation.
+        if self.native_history_selection_pending() {
+            changed |= self.poll_native_history_input();
+            if self.native_history_selection_pending() { return changed; }
+        }
         changed |= self.pump_native_input();
         changed |= self.poll_native_resources();
         changed |= self.poll_native_history_input();

@@ -12,12 +12,20 @@ pub(crate) struct PageDocument {
     pub(crate) document: Document,
     pub(crate) forms: Forms,
     pub(crate) scripting: Option<Page>,
+    // Keep only reusable inputs on the document's owning thread. New
+    // viewport requests must not throw away unchanged syntax or SVG pixels.
+    pub(super) stylesheet_cache: Option<crate::css::StylesheetCache>,
+    pub(super) svg: super::inline_svg::WorkerSvg,
 }
 
 impl PageDocument {
     pub(crate) fn new(document: Document) -> Self {
         let forms = Forms::new(&document);
-        Self { document, forms, scripting: None }
+        Self::with_forms(document, forms)
+    }
+
+    pub(super) fn with_forms(document: Document, forms: Forms) -> Self {
+        Self { document, forms, scripting: None, stylesheet_cache: None, svg: Default::default() }
     }
 
     pub(crate) fn turn(&mut self) -> PageTurn<'_> {

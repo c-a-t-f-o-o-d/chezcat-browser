@@ -27,12 +27,59 @@ pub(super) enum AlternatePage {
 
 impl AlternatePage {
     pub(super) fn markup(&self, scripting: &str) -> String {
+        self.template(scripting, |parts| parts.iter().map(|text| escape(text)).collect())
+    }
+
+    fn template<'a>(&'a self, scripting: &'a str, mut pre: impl FnMut(&[&'a str]) -> String) -> String {
         match self {
-            Self::Source(raw) => format!("<title>Page source</title><style>body {{ margin: 24px; }} pre {{ font-size: 14px; white-space: pre-wrap; }}</style><body><h1>Page source</h1><p>Ctrl+U returns to the page. Ctrl+F searches this view.</p><pre>{}</pre></body>", escape(raw)),
+            Self::Source(raw) => format!("<title>Page source</title><style>body {{ margin: 24px; }} pre {{ font-size: 14px; white-space: pre-wrap; }}</style><body><h1>Page source</h1><p>Ctrl+U returns to the page. Ctrl+F searches this view.</p><pre>{}</pre></body>", pre(&[raw])),
             Self::Resources { trust, failed, location, origin, events } => format!(
-                "<title>Resource activity</title><style>body {{ margin: 24px; }} pre {{ font-size: 14px; white-space: pre-wrap; }}</style><body><h1>Resource activity</h1><p>Ctrl+I returns to the page. The document list belongs to the page still displayed.</p><pre>TRUST FILE: {}\n\nLAST FAILED NAVIGATION: {}\n\nDOCUMENT: {}\nCONTENT ROOT / ORIGIN: {}\n\n{}</pre><h2>JavaScript</h2><pre>{}</pre><p>Ctrl+J toggles scripting and reloads the page. The first language and DOM subset is limited; unsupported syntax and APIs are reported above.</p></body>", escape(trust), escape(failed), escape(location),
-                escape(origin), escape(events), escape(scripting)),
+                "<title>Resource activity</title><style>body {{ margin: 24px; }} pre {{ font-size: 14px; white-space: pre-wrap; }}</style><body><h1>Resource activity</h1><p>Ctrl+I returns to the page. The document list belongs to the page still displayed.</p><pre>{}</pre><h2>JavaScript</h2><pre>{}</pre><p>Ctrl+J toggles scripting and reloads the page. The first language and DOM subset is limited; unsupported syntax and APIs are reported above.</p></body>",
+                pre(&["TRUST FILE: ", trust, "\n\nLAST FAILED NAVIGATION: ", failed,
+                    "\n\nDOCUMENT: ", location, "\nCONTENT ROOT / ORIGIN: ", origin, "\n\n", events]),
+                pre(&[scripting])),
         }
+    }
+
+    // Parse only the small trusted wrapper. Source and activity text never
+    // enter the tokenizer. Preserve the original text nodes and HTML newline
+    // normalization without building a second, entity-escaped copy.
+    fn worker_document(&self, scripting: &str, check: impl Fn() -> Result<(), String>) -> Result<html::Document, String> {
+        check()?;
+        let mut blocks = Vec::new();
+        let wrapper = self.template(scripting, |parts| {
+            if parts.iter().all(|part| part.is_empty()) { return String::new(); }
+            blocks.push(parts.to_vec());
+            " ".into()
+        });
+        let mut document = html::parse(&wrapper);
+        let slots = document.nodes.iter()
+            .filter(|node| matches!(&node.kind, html::NodeKind::Element { tag, .. } if tag == "pre"))
+            .filter_map(|node| node.children.first().copied()).collect::<Vec<_>>();
+        if slots.len() != blocks.len() { return Err("Missing document text slot.".into()); }
+        for (slot, parts) in slots.into_iter().zip(blocks) {
+            let mut literal = String::new();
+            let mut after_cr = false;
+            for mut part in parts {
+                check()?;
+                literal.try_reserve(part.len()).map_err(|_| "Cannot reserve document text.")?;
+                while !part.is_empty() {
+                    check()?;
+                    let (chunk, rest) = part.split_at(part.floor_char_boundary(16 * 1024));
+                    part = rest;
+                    let text = if after_cr { chunk.strip_prefix('\n').unwrap_or(chunk) } else { chunk };
+                    after_cr = chunk.ends_with('\r');
+                    if text.contains('\r') {
+                        literal.push_str(&text.replace("\r\n", "\n").replace('\r', "\n"));
+                    } else {
+                        literal.push_str(text);
+                    }
+                }
+            }
+            document.nodes[slot].kind = html::NodeKind::Text(literal.into());
+        }
+        check()?;
+        Ok(document)
     }
 }
 
@@ -500,7 +547,6 @@ pub(crate) struct ViewportRequest {
     find: find::FindRequest,
     scroll_fragment: Option<(String, Option<IndicatedPart>)>,
     media_node: Option<usize>,
-    svg: std::cell::RefCell<inline_svg::WorkerSvg>,
     previous_svg: std::collections::HashSet<usize>,
     background_bindings: backgrounds::RasterBindings,
     alternate: Option<AlternatePage>,
@@ -588,7 +634,7 @@ impl App {
     pub(super) fn raster_current_document(&self) -> DocumentPaint {
         if self.native_page_active() {
             if let Some(frame) = self.native_paint_frame() {
-                let mut canvas = frame.canvas.copy_surface();
+                let mut canvas = frame.canvas.copy_surface(super::session::window_ui::STRIP_HEIGHT as usize);
                 if let Some((top, bottom, delta)) = self.native_scroll_preview(frame) {
                     // Provide immediate visual feedback from already displayed
                     // pixels. Only the owner's exact frame can supply new
@@ -707,7 +753,6 @@ impl App {
             find: find::FindRequest::from_app(self),
             scroll_fragment: self.native_scroll_fragment().map(|(name, part)| (name.to_owned(), part)),
             media_node: self.media_owner_node(),
-            svg: std::cell::RefCell::default(),
             previous_svg: self.native_page.background.inline_nodes.clone(),
             background_bindings: backgrounds::RasterBindings::capture(self),
             alternate: self.alternate_input(self.view),
@@ -774,6 +819,10 @@ impl ViewportRequest {
         page: &mut PageDocument,
         interrupt: &ExecutionInterrupt,
     ) -> Result<NativePageFrame, String> {
+        let check = || {
+            if interrupt.is_cancelled() { Err(String::from("Document presentation cancelled.")) } else { Ok(()) }
+        };
+        check()?;
         let raster = &self.raster;
         let height = (raster.bottom - raster.top).max(1);
         page.document.media_environment = Some(self.environment);
@@ -782,24 +831,19 @@ impl ViewportRequest {
             .clone()
             .or_else(|| page.scripting.as_ref().map(|realm| realm.report()));
         let alternate = self.alternate.as_ref().map(|input| {
-            let mut document = html::parse(
-                &input.markup(
-                    script_report
-                        .as_deref()
-                        .unwrap_or("No active page runtime."),
-                ),
-            );
+            let mut document = input.worker_document(
+                script_report.as_deref().unwrap_or("No active page runtime."), check,
+            )?;
             document.media_environment = Some(self.environment);
-            document
-        });
-        if interrupt.is_cancelled() {
-            return Err("Document presentation cancelled.".into());
-        }
+            Ok::<_, String>(document)
+        }).transpose()?;
+        check()?;
         let document = alternate.as_ref().unwrap_or(&page.document);
         let no_styles = HashMap::new();
         let no_sizes = HashMap::new();
         let mut svg = if alternate.is_none() {
-            self.svg.borrow_mut().prepare(page, &self.styles, &raster.images, &self.natural_sizes, &self.previous_svg, interrupt)
+            page.svg.prepare(document, &page.forms, &self.styles, &mut page.stylesheet_cache,
+                &raster.images, &self.natural_sizes, &self.previous_svg, interrupt)
         } else { None };
         let document_checked = |node| {
             page.forms
@@ -809,6 +853,7 @@ impl ViewportRequest {
                 .map(|control| control.checked)
         };
         let checked = |node| if alternate.is_some() { None } else { document_checked(node) };
+        let shared_cascade = svg.as_mut().and_then(|turn| turn.cascade.take());
         let (layout, mut selected_style) = layout::build_worker_viewport_with_style(
             document,
             raster.width - 12,
@@ -827,6 +872,8 @@ impl ViewportRequest {
                 .as_ref()
                 .filter(|_| alternate.is_none())
                 .and_then(|query| query.selected()),
+            page.stylesheet_cache.as_ref().filter(|_| alternate.is_none()),
+            shared_cascade,
         )?;
         if let Some(node) = self.inspection.as_ref().filter(|_| alternate.is_some()).and_then(|query| query.selected()) {
             // The alternate view has its own layout. The selected element still
@@ -835,7 +882,7 @@ impl ViewportRequest {
             let mut copies = usize::MAX;
             let mut budget = crate::css::CssBudget::new(&mut work, &mut copies).with_interrupt(Some(interrupt.clone()));
             selected_style = crate::css::compute_with_environment_and_properties_budgeted_cached(
-                &page.document, &self.styles, Some(&document_checked), Some(self.environment), &mut budget, None,
+                &page.document, &self.styles, Some(&document_checked), Some(self.environment), &mut budget, page.stylesheet_cache.as_ref(),
             )?.styles.get(node).cloned();
         }
         let mut scroll_request = None;
@@ -851,7 +898,8 @@ impl ViewportRequest {
                 if let Some(target) = realm.take_viewport_scroll_request() { self.document_scroll.set(target); }
             }
         }
-        let (mut viewport, _) = layout.into_parts();
+        let (mut viewport, cache) = layout.into_parts();
+        if alternate.is_none() { page.stylesheet_cache = cache; }
         let fragment_scroll = self.scroll_fragment.as_ref().filter(|_| alternate.is_none())
             .map(|(fragment, part)| {
                 let result = if let Some(part) = part {
@@ -863,7 +911,7 @@ impl ViewportRequest {
                 };
                 Ok::<_, String>((fragment.clone(), *part, result))
             }).transpose()?;
-        let inline_images = svg.as_mut().map(|turn| self.svg.borrow_mut().finish(turn, &viewport, interrupt)).unwrap_or_default();
+        let inline_images = svg.as_mut().map(|turn| page.svg.finish(turn, &viewport, interrupt)).unwrap_or_default();
         let eligible_backgrounds = self.background_bindings.eligible(&viewport, &raster.backgrounds);
         let requested = scroll_request.or(self.resolved_scroll.get()).unwrap_or(raster.scroll);
         let (find_matches, find_index, scroll) = self.find.resolve(&viewport, height, requested, interrupt)?;
@@ -982,6 +1030,78 @@ impl ViewportRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn owner_reuses_only_matching_stylesheets_and_svg_pixels_across_viewports() {
+        let mut app = App::new();
+        app.resize(450, 340);
+        let markup = "<style>body{background:#a92f47}#shape{fill:#ac3198}</style><body><svg width='20' height='10'><rect id='shape' width='20' height='10'/></svg></body>";
+        let mut page = PageDocument::new(html::parse(markup));
+        let signal = ExecutionInterrupt::new();
+        let first = app.capture_viewport_request(1, None).unwrap().render(&mut page, &signal).unwrap();
+        let rules = page.stylesheet_cache.clone().expect("complete author stylesheet");
+        let (id, image) = first.inline_images.iter().next().unwrap();
+        let second = app.capture_viewport_request(2, None).unwrap().render(&mut page, &signal).unwrap();
+        assert!(rules.shares_rules(page.stylesheet_cache.as_ref().unwrap()));
+        assert!(std::sync::Arc::ptr_eq(image, &second.inline_images[id]));
+        assert_eq!(first.canvas.pixels, second.canvas.pixels);
+
+        // A changed sheet must still affect the next paint, even at the
+        // same node, with the same byte count and no change of viewport.
+        let mut edited = false;
+        for node in &mut page.document.nodes {
+            if let html::NodeKind::Text(text) = &mut node.kind {
+                if text.contains("#a92f47") {
+                    *text = text.replace("#a92f47", "#47a92f").replace("#ac3198", "#3198ac").into();
+                    edited = true;
+                }
+            }
+        }
+        assert!(edited);
+        let changed = app.capture_viewport_request(3, None).unwrap().render(&mut page, &signal).unwrap();
+        assert!(!rules.shares_rules(page.stylesheet_cache.as_ref().unwrap()));
+        assert!(!std::sync::Arc::ptr_eq(image, &changed.inline_images[id]));
+        assert!(changed.canvas.pixels.iter().any(|value| value & 0x00ff_ffff == 0x3198ac));
+        assert!(changed.canvas.pixels.iter().any(|value| value & 0x00ff_ffff == 0x47a92f));
+        assert!(first.canvas.pixels != changed.canvas.pixels);
+
+        let mut fresh = PageDocument::new(html::parse(markup));
+        let other = app.capture_viewport_request(4, None).unwrap().render(&mut fresh, &signal).unwrap();
+        assert!(!std::sync::Arc::ptr_eq(image, &other.inline_images[id]));
+        assert_eq!(first.canvas.pixels, other.canvas.pixels);
+    }
+
+    #[test]
+    fn alternate_worker_text_matches_escaped_source_and_resource_trees() {
+        let sample = "\n</pre><b>&quot; &amp; \"😀\"</b>\0\r\n\r";
+        let resources = AlternatePage::Resources {
+            trust: sample.into(), failed: "failed\r".into(), location: "about:home".into(),
+            origin: "bundled".into(), events: sample.repeat(5),
+        };
+        let compare = |input: &AlternatePage, scripts: &str| {
+            let old = html::parse(&input.markup(scripts));
+            let new = input.worker_document(scripts, || Ok(())).unwrap();
+            assert_eq!(old.title, new.title);
+            assert_eq!(format!("{:?}", old.nodes), format!("{:?}", new.nodes));
+        };
+        compare(&resources, "");
+        compare(&resources, sample);
+        compare(&AlternatePage::Source(String::new()), "");
+        compare(&AlternatePage::Source(format!("{}\r\n{sample}", "x".repeat(16 * 1024 - 1))), "");
+        compare(&AlternatePage::Source(format!("{}😀{sample}", "x".repeat(16 * 1024 - 1))), "");
+    }
+
+    #[test]
+    fn alternate_worker_stops_in_the_middle_of_large_literal_text() {
+        let source = AlternatePage::Source("x".repeat(256 * 1024));
+        let calls = std::cell::Cell::new(0);
+        let result = source.worker_document("", || {
+            calls.set(calls.get() + 1);
+            if calls.get() == 6 { Err("superseded".into()) } else { Ok(()) }
+        });
+        assert_eq!(result.err().as_deref(), Some("superseded"));
+        assert_eq!(calls.get(), 6);
+    }
 
     #[test]
     fn owner_svg_uses_intrinsic_source_and_used_viewport_and_retires_removed_pixels() {

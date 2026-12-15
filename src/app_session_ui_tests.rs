@@ -111,6 +111,40 @@ fn session_ui_composites_the_real_app_once_and_readonly_observation_enqueues_no_
 }
 
 #[test]
+fn session_ui_matching_body_reuses_the_owned_draw_buffer_and_preserves_published_pixels() {
+    let strip = STRIP_HEIGHT as usize;
+    for (width, rows) in [(1, 1), (80, strip), (900, 646)] {
+        let mut published = Canvas::new(width, rows);
+        for (i, pixel) in published.pixels.iter_mut().enumerate() { *pixel = i as u32 + 1; }
+        let mut draw = published.copy_surface(strip);
+        // The strip exists only as spare capacity. Page drawing and clip
+        // coordinates must still address the original, immutable surface.
+        assert_eq!(draw.pixels.len(), width * rows);
+        assert!(draw.pixels.capacity() >= width * (rows + strip));
+        assert_ne!(published.pixels.as_ptr(), draw.pixels.as_ptr());
+        draw.set_clip(Some(ClipRect::new(0, 0, 1, 1)));
+        draw.pixels[0] = 0xabc123;
+        let buffer = draw.pixels.as_ptr();
+        let mut frame = SessionUi::window_canvas(width as i32, (rows + strip) as i32, Some(draw), 0).unwrap();
+        assert_eq!(frame.pixels.as_ptr(), buffer);
+        assert_eq!(frame.clip(), ClipRect::new(0, 0, width as i32, (rows + strip) as i32));
+        frame.fill_rect(0, 0, width as i32, STRIP_HEIGHT, 0x010203);
+        let start = width * strip;
+        assert!(frame.pixels[..start].iter().all(|&color| color == 0x010203));
+        assert_eq!(published.pixels[0], 1);
+        assert_eq!(frame.pixels[start], 0xabc123);
+        assert_eq!(&frame.pixels[start + 1..], &published.pixels[1..]);
+
+        // Non-worker App draws do not reserve strip rows.
+        let ordinary = published.copy_surface(0);
+        let fallback = SessionUi::window_canvas(width as i32, (rows + strip) as i32, Some(ordinary), 0).unwrap();
+        assert_eq!(&fallback.pixels[start..], &published.pixels);
+    }
+    assert!(Canvas::new(2, 2).prepend_rows(usize::MAX).is_none());
+    assert!(Canvas::new(1, 1).prepend_rows(crate::paint::MAX_CANVAS_PIXELS).is_none());
+}
+
+#[test]
 fn session_ui_repeated_paints_reconcile_size_and_tab_changes() {
     let (mut session, mut ui, window, first) = setup(App::new());
     let binding = ui.index(window).unwrap();

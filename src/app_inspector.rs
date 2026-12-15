@@ -226,6 +226,7 @@ pub(super) struct Inspector {
     scrollbar_drag: Option<(bool, i32)>,
     auxiliary_size: (i32, i32),
     source_index: usize,
+    source_stylesheets: Cell<usize>,
     scripts: Vec<(String, String)>,
     notice: String,
     dirty: Cell<bool>,
@@ -266,6 +267,7 @@ impl Default for Inspector {
             scrollbar_drag: None,
             auxiliary_size: (1000, 620),
             source_index: 0,
+            source_stylesheets: Cell::new(0),
             scripts: Vec::new(),
             notice: String::new(),
             dirty: Cell::new(true),
@@ -291,6 +293,14 @@ impl Inspector {
     }
     pub(super) fn invalidate(&self) {
         self.dirty.set(true);
+    }
+    pub(super) fn page_activity(&self) {
+        // The original source and the captured scripts are fixed until
+        // navigation. A tick or a new frame need not rebuild megabytes of
+        // filtered rows. Dynamic styles and explicit user edits still refresh.
+        if self.tab != Tab::Sources || self.source_index > self.scripts.len() {
+            self.invalidate();
+        }
     }
     pub(super) fn navigation(&mut self, scripts: &[crate::loader::Script]) {
         self.cancel_pointer();
@@ -711,6 +721,9 @@ impl App {
                 }
             }
         }
+        if self.inspector.tab == Tab::Sources && self.inspector.source_stylesheets.get() != self.styles.len() {
+            self.inspector.invalidate();
+        }
         if self.inspector.tab == Tab::Network {
             let revision = self.network.revision();
             if self.inspector.network_revision.get() != revision {
@@ -722,6 +735,7 @@ impl App {
             // geometry reads keep one coherent snapshot until the next paint.
             if let Ok(mut current) = self.inspector.snapshot.try_borrow_mut() {
                 let snapshot = build_snapshot(self);
+                self.inspector.source_stylesheets.set(self.styles.len());
                 if let Some(network) = &snapshot.network {
                     self.inspector.network_revision.set(network.revision);
                 }
@@ -790,6 +804,10 @@ impl App {
 
     fn inspector_max_scroll(&self, details: bool) -> usize {
         let snapshot = self.inspector_snapshot();
+        self.inspector_snapshot_max_scroll(&snapshot, details)
+    }
+
+    fn inspector_snapshot_max_scroll(&self, snapshot: &Snapshot, details: bool) -> usize {
         let count = if details {
             snapshot.details.len()
         } else {
@@ -799,7 +817,14 @@ impl App {
     }
 
     fn inspector_scrollbar(&self, rect: Rect, details: bool) -> Option<Rect> {
-        let max = self.inspector_max_scroll(details);
+        let snapshot = self.inspector_snapshot();
+        self.snapshot_scrollbar(&snapshot, rect, details)
+    }
+
+    // Paint the rows and their scrollbars from one snapshot. In particular,
+    // a pending inspector preview need not be built and filtered per pane.
+    fn snapshot_scrollbar(&self, snapshot: &Snapshot, rect: Rect, details: bool) -> Option<Rect> {
+        let max = self.inspector_snapshot_max_scroll(snapshot, details);
         if max == 0 || rect.h <= 0 {
             return None;
         }
@@ -1729,7 +1754,7 @@ impl App {
                 palette.muted,
             );
         }
-        if let Some(thumb) = self.inspector_scrollbar(area.table_rows, false) {
+        if let Some(thumb) = self.snapshot_scrollbar(&snapshot, area.table_rows, false) {
             ui::rounded_rect(
                 canvas,
                 (thumb.x + 2, thumb.y, 6, thumb.h),
@@ -2152,7 +2177,7 @@ impl App {
         }
         canvas.set_clip(Some(outer.clip().intersect(original_clip)));
         for (rect, details) in [(Some(left), false), (right, true)] {
-            if let Some(thumb) = rect.and_then(|rect| self.inspector_scrollbar(rect, details)) {
+            if let Some(thumb) = rect.and_then(|rect| self.snapshot_scrollbar(&snapshot, rect, details)) {
                 ui::rounded_rect(
                     canvas,
                     (thumb.x + 2, thumb.y, 6, thumb.h),
@@ -2373,13 +2398,24 @@ fn network_details(
 }
 
 fn horizontal_slice(canvas: &Canvas, text: &str, offset: usize, pixels: i32, scale: i32) -> String {
-    let text: String = text.chars().skip(offset)
-        .map(|ch| if ch.is_control() { ' ' } else { ch }).collect();
-    let count = canvas.ui_font_spec(scale).map_or_else(
-        || (pixels.max(0) / (6 * scale).max(1)) as usize,
-        |font| font.shape(&text).fitting_count(0, pixels.max(0)),
-    );
-    text.chars().take(count).collect()
+    visible_text(text.chars().skip(offset), canvas.ui_font_spec(scale).as_ref(), pixels, scale)
+}
+
+// The source, console or a request may contain a very long single line.
+// Match Shape::fitting_count using standalone advances, but stop at the
+// first overflowing glyph. Search and copy still use the full snapshot.
+fn visible_text(chars: impl Iterator<Item = char>, font: Option<&crate::text::FontSpec>,
+                pixels: i32, scale: i32) -> String {
+    let pixels = pixels.max(0);
+    let chars = chars.map(|ch| if ch.is_control() { ' ' } else { ch });
+    if let Some(font) = font {
+        let mut pen = crate::text::Pen::default();
+        chars.take(crate::text::MAX_SHAPED_CHARACTERS)
+            .take_while(|&ch| font.advance_pen(&mut pen, ch) <= pixels)
+            .collect()
+    } else {
+        chars.take((pixels / (6 * scale).max(1)) as usize).collect()
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2602,8 +2638,13 @@ fn add_preview_lines(snapshot: &mut Snapshot, text: &str) {
 }
 
 fn add_lines(snapshot: &mut Snapshot, source: &str, numbers: bool) {
+    // Bound the newline search and error highlighting too. The view charges
+    // one byte even for CRLF, so reserve an extra byte per possible row and
+    // one whole scalar to distinguish a clipped last line from an exact fit.
+    let end = source.floor_char_boundary(MAX_VIEW_BYTES + MAX_LINES + 4);
+    snapshot.truncated |= source.len() > end;
     let mut bytes = 0usize;
-    for (index, line) in source.lines().enumerate() {
+    for (index, line) in source[..end].lines().enumerate() {
         if snapshot.rows.len() >= MAX_LINES || bytes >= MAX_VIEW_BYTES {
             snapshot.truncated = true;
             break;
@@ -2870,6 +2911,76 @@ mod native_document_tests {
                     app.matches.len(), app.scroll);
             }
         }
+    }
+
+    #[test]
+    fn inspector_sources_reuse_original_rows_until_their_inputs_change() {
+        let mut app = App::new();
+        app.raw = "<body>original</body>".into();
+        app.inspector_tab(Tab::Sources);
+        let old = app.inspector_snapshot().label.clone();
+        for _ in 0..12 {
+            app.inspector.page_activity();
+            assert!(!app.inspector.dirty.get());
+        }
+        app.styles.insert(42, "body{color:red}".into());
+        assert_ne!(app.inspector_snapshot().label, old);
+        app.inspector.navigation(&[]);
+        app.raw = "<body>replacement</body>".into();
+        assert!(app.inspector_snapshot().rows[0].text.contains("replacement"));
+        app.inspector_tab(Tab::Network);
+        drop(app.inspector_snapshot());
+        app.inspector.page_activity();
+        assert!(app.inspector.dirty.get());
+    }
+
+    #[test]
+    fn inspector_visible_prefix_stops_at_overflow_and_preserves_kerning() {
+        let mut book = crate::fonts::Book::empty();
+        let face = crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap();
+        book.add("Inspector".into(), 400, false, std::sync::Arc::new(face)).unwrap();
+        let font = crate::text::FontSpec::new(&book, &["Inspector".into()], 400, false, 16.0).unwrap();
+        let mut canvas = Canvas::new(320, 50);
+        canvas.set_ui_font(Some(font));
+        let sample = "🙂AVo\té\rAAVV🙂";
+        for offset in [0, 1, 2, 5, 15] {
+            let clean: String = sample.chars().skip(offset)
+                .map(|c| if c.is_control() { ' ' } else { c }).collect();
+            for scale in 1..=3 {
+                let shaped = canvas.ui_font_spec(scale).unwrap().shape(&clean);
+                for width in -1..=shaped.width() + 1 {
+                    let expected: String = clean.chars().take(shaped.fitting_count(0, width)).collect();
+                    assert_eq!(horizontal_slice(&canvas, sample, offset, width, scale), expected);
+                }
+            }
+        }
+        let font = canvas.ui_font_spec(2);
+        for face in [font.as_ref(), None] {
+            let mut visited = 0;
+            let run = std::iter::repeat_n('A', MAX_VIEW_BYTES).inspect(|_| visited += 1);
+            let result = visible_text(run, face, 320, 2);
+            assert!(!result.is_empty() && result.len() < 320);
+            assert_eq!(visited, result.len() + usize::from(face.is_some()));
+        }
+    }
+
+    #[test]
+    fn inspector_minified_source_keeps_offscreen_search_and_copy_within_the_view_limit() {
+        let mut app = App::new();
+        app.raw = format!("{}{}tail🙂", "\r\n".repeat(20), "a".repeat(MAX_VIEW_BYTES - 29));
+        app.inspector_tab(Tab::Sources);
+        app.inspector.filter.set("TAIL");
+        let snapshot = app.inspector_snapshot();
+        assert!(!snapshot.truncated);
+        assert_eq!(snapshot.rows.len(), 1);
+        assert_eq!(snapshot.rows[0].number, 21);
+        assert!(app.inspector_copy().ends_with("tail🙂\n"));
+        drop(snapshot);
+        app.raw.push_str(&"🙂".repeat(MAX_LINES));
+        app.inspector_tab(Tab::Sources);
+        let clipped = app.inspector_snapshot();
+        assert!(clipped.truncated);
+        assert!(clipped.rows.last().unwrap().text.ends_with("tail..."));
     }
 
     #[test]

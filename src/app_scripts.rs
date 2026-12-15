@@ -492,6 +492,7 @@ impl App {
             || !self.document.scripting_enabled
             || self.resubmission.is_some()
             || self.beforeunload.is_some()
+            || self.native_history_selection_pending()
             || self.native_navigation_pending()
             || self
                 .pending
@@ -608,7 +609,7 @@ impl App {
                 if self.native_page_active() {
                     self.queue_native_script_history(delta);
                 } else if delta == 0 {
-                    self.reload();
+                    self.reload_request(crate::http::FetchMode::Normal);
                     return true;
                 } else if let Some(selection) = self.history_controls().select(delta as isize) {
                     self.apply_history_traversal(selection);

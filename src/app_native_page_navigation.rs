@@ -516,6 +516,83 @@ mod tests {
     }
 
     #[test]
+    fn native_back_and_reload_preempt_busy_work_and_preserve_leave_confirmation() {
+        for back in [true, false] {
+            let mut session = Session::adopt(Box::new(App::new()), Limits::default())
+                .map_err(|(_, error)| error).unwrap();
+            let window = session.window_ids().next().unwrap();
+            session.with_active(window, |app| {
+                app.scripts_enabled = true;
+                assert!(app.finish_navigation(NavigationKind::New, loaded("prior"), false));
+                app.test_wait_for_native_page();
+                let mut current = loaded("current");
+                current.scripts.push(crate::loader::Script {
+                    node: 0, label: "Leave check".into(),
+                    source: "window.onbeforeunload=function(){document.title='asked';return 'confirm';};".into(),
+                });
+                assert!(app.finish_navigation(NavigationKind::New, current, false));
+                app.test_wait_for_native_page();
+                app.key(0x41, false, false, false);
+                app.test_wait_for_native_page();
+                let shown = app.native_page.frame.as_ref().unwrap().0;
+                let history = app.history_controls();
+                let (entered, running) = std::sync::mpsc::channel();
+                let (release, wait) = std::sync::mpsc::channel();
+                app.try_native_page_command(Command::ObserveDocument(shown.origin, Box::new(move |_| {
+                    entered.send(()).unwrap();
+                    wait.recv_timeout(Duration::from_secs(10)).unwrap();
+                }))).map_err(|(reason, _)| reason).unwrap();
+                running.recv_timeout(Duration::from_secs(10)).unwrap();
+                if back { app.history_move(-1); } else { app.reload(); }
+                let interrupted_again = app.native_page.worker.as_ref().unwrap().interrupt_turn();
+                assert!(app.script_jobs_paused());
+                release.send(()).unwrap();
+                assert!(!interrupted_again, "the navigation did not interrupt the busy turn");
+                let deadline = Instant::now() + Duration::from_secs(10);
+                let question = loop {
+                    app.poll_native_page();
+                    assert!(app.pending.is_none());
+                    assert_eq!(app.native_page.frame.as_ref().unwrap().0, shown);
+                    if let Some(id) = app.take_beforeunload_prompt() { break id; }
+                    assert!(Instant::now() < deadline, "Missing leave check: {}", app.status);
+                    std::thread::sleep(Duration::from_millis(1));
+                };
+                app.confirm_beforeunload(question, false);
+                app.test_wait_for_native_page();
+                assert_eq!(app.native_page_origin(), Some(shown.origin));
+                assert_eq!(app.history_controls(), history);
+                assert_eq!(app.location.display(), "https://example.test/current");
+                assert_eq!(app.native_page_frame().unwrap().title, "asked");
+                assert!(!app.script_jobs_paused());
+            }).unwrap();
+        }
+    }
+
+    #[test]
+    fn native_back_after_stop_selects_target_without_an_outgoing_repaint() {
+        let mut session = Session::adopt(Box::new(App::new()), Limits::default())
+            .map_err(|(_, error)| error).unwrap();
+        let window = session.window_ids().next().unwrap();
+        session.with_active(window, |app| {
+            app.scripts_enabled = true;
+            let home = crate::loader::local_with_scripts(&Location::home(), true).unwrap();
+            assert!(app.finish_navigation(NavigationKind::New, home, false));
+            app.test_wait_for_native_page();
+            assert!(app.finish_navigation(NavigationKind::New, loaded("outgoing"), false));
+            app.test_wait_for_native_page();
+            let shown = app.native_page.frame.as_ref().unwrap().0;
+            app.stop_loading();
+            app.history_move(-1);
+            drive(app, |a| a.pending.is_some());
+            assert_eq!(app.native_page.frame.as_ref().unwrap().0, shown);
+            assert_eq!(app.address.text(), Location::home().display());
+            app.test_wait_for_native_page();
+            assert_eq!(app.location, Location::home());
+            assert!(!app.failed, "{}", app.status);
+        }).unwrap();
+    }
+
+    #[test]
     fn native_window_close_preempts_busy_turn_and_honors_beforeunload() {
         use crate::app::session::CloseProgress;
         let mut session = Session::adopt(Box::new(App::new()), Limits::default())

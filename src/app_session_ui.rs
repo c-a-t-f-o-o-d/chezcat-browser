@@ -143,33 +143,9 @@ impl SessionUi {
         let palette=session.observe_active(id,|app|app.browser_palette()).unwrap_or_else(|_|ui::Palette::new(false));
         let (theme, decorations)=session.observe_active(id,|app|(app.browser_theme(),app.theme_decorations()))
             .unwrap_or((crate::themes::get(crate::themes::DEFAULT_ID),true));
-        let mut canvas=Canvas::new(window.width as usize,window.height as usize);if canvas.width==0{return Err("Cannot allocate browser window canvas.".into());}
-        // The strip and a full-size App surface overwrite the entire window.
-        // Use the background only for uncovered space during a size mismatch.
-        let body = canvas.height.saturating_sub(STRIP_HEIGHT as usize);
-        if geometry.token.active.is_some() {
-            // Preserve paint availability checks even for a strip-only window.
-            let page = session.observe_active(id, |app| app.draw())?;
-            if page.width == 0 { return Err("Cannot allocate active page canvas.".into()); }
-            let rows = page.height.min(body);
-            if page.width < canvas.width || rows < body {
-                canvas.fill_rect(0, STRIP_HEIGHT, window.width, body as i32, palette.background);
-            }
-            if rows != 0 && page.width == canvas.width {
-                let start = STRIP_HEIGHT as usize * canvas.width;
-                let count = rows * canvas.width;
-                canvas.pixels[start..start + count].copy_from_slice(&page.pixels[..count]);
-            } else {
-                let columns = page.width.min(canvas.width);
-                for y in 0..rows {
-                    let from = y * page.width;
-                    let to = (y + STRIP_HEIGHT as usize) * canvas.width;
-                    canvas.pixels[to..to + columns].copy_from_slice(&page.pixels[from..from + columns]);
-                }
-            }
-        } else if body != 0 {
-            canvas.fill_rect(0, STRIP_HEIGHT, window.width, body as i32, palette.background);
-        }
+        // Preserve paint availability checks even for a strip-only window.
+        let page = geometry.token.active.map(|_| session.observe_active(id, |app| app.draw())).transpose()?;
+        let mut canvas = Self::window_canvas(window.width, window.height, page, palette.background)?;
         canvas.set_ui_font(session.observe_active(id,|app|app.ui_font_spec(2)).ok().flatten());
         canvas.fill_rect(0,0,window.width,STRIP_HEIGHT,palette.chrome);
         if decorations { ui::string_lights(&mut canvas,window.width,theme.decoration.lights.colors()); }
@@ -222,6 +198,36 @@ impl SessionUi {
                 canvas.set_clip(None);
             },
         }}Ok(canvas)
+    }
+    /// The tab strip is filled by the caller. A matching App draw can use
+    /// the same allocation for the entire window, including those rows.
+    fn window_canvas(width: i32, height: i32, page: Option<Canvas>, background: u32) -> Result<Canvas, String> {
+        let body = (height - STRIP_HEIGHT).max(0);
+        let page = match page {
+            Some(page) if page.width == 0 => return Err("Cannot allocate active page canvas.".into()),
+            Some(page) if (page.width, page.height) == (width as usize, body as usize) => {
+                return page.prepend_rows(STRIP_HEIGHT as usize)
+                    .ok_or_else(|| "Cannot allocate browser window canvas.".into());
+            }
+            page => page,
+        };
+        let mut canvas = Canvas::new(width as usize, height as usize);
+        if canvas.width == 0 { return Err("Cannot allocate browser window canvas.".into()); }
+        if let Some(page) = page {
+            let rows = page.height.min(body as usize);
+            let columns = page.width.min(canvas.width);
+            if columns < canvas.width || rows < body as usize {
+                canvas.fill_rect(0, STRIP_HEIGHT, width, body, background);
+            }
+            for y in 0..rows {
+                let from = y * page.width;
+                let to = (y + STRIP_HEIGHT as usize) * canvas.width;
+                canvas.pixels[to..to + columns].copy_from_slice(&page.pixels[from..from + columns]);
+            }
+        } else {
+            canvas.fill_rect(0, STRIP_HEIGHT, width, body, background);
+        }
+        Ok(canvas)
     }
     fn route(window:WindowId,tab:TabId,app:&mut crate::app::App,action:PlatformAction)->Option<RoutedRequest>{
         match action{PlatformAction::None=>None,action=>Some(RoutedRequest{window,tab,request:app.platform_request(action)})}
