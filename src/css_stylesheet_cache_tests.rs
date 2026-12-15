@@ -469,3 +469,40 @@ fn stylesheet_cache_failed_miss_and_refused_later_sheet_do_not_publish_partial_c
         .iter()
         .any(|text| text.contains("Complete stylesheet refused")));
 }
+
+#[test]
+fn grouped_rule_candidates_preserve_source_order_and_live_keys_within_budget() {
+    use std::fmt::Write;
+    let mut doc = crate::html::parse(&format!(
+        "<html><head><link id=theme rel=stylesheet></head><body>{}
+        <section class=selected id=probe data-ready></section><aside id=other></aside></body></html>",
+        "<div class='entry pane' data-row></div>".repeat(256)
+    ));
+    let mut source = String::new();
+    for n in 0..2048 {
+        writeln!(source, ".chip-{n},#action-{n},[data-tool-{n}],widget-{n}{{opacity:.9}}").unwrap();
+    }
+    source.push_str("SECTION,aside{opacity:.1} .selected,[data-ready]{opacity:.2}
+        .selected,#probe,section{opacity:.3} [data-ready]{opacity:.4}
+        .new,section{opacity:.5} .absent,:root{opacity:.6}");
+    let external = HashMap::from([(id(&doc, "theme"), source)]);
+    let probe = id(&doc, "probe");
+    let other = id(&doc, "other");
+    let first = cached(&doc, &external, None);
+    assert_eq!((opacity(&first, probe), opacity(&first, other)), (0.3, 0.1));
+    attribute(&mut doc, other, "class", "chip-1954");
+    attribute(&mut doc, probe, "id", "changed");
+    let mut work = 500_000;
+    let mut copies = 4_000_000;
+    let updated = compute_with_environment_and_properties_budgeted_cached(
+        &doc, &external, None, None, &mut CssBudget::new(&mut work, &mut copies),
+        first.stylesheet_cache.as_ref(),
+    ).unwrap();
+    assert_eq!((opacity(&updated, probe), opacity(&updated, other)), (0.4, 0.9));
+    let direct = compute_with_environment_and_properties(&doc, &external, None, None);
+    for node in 0..doc.nodes.len() {
+        assert_eq!(updated.computed_properties.read_opacity(node).ok(),
+                   direct.computed_properties.read_opacity(node).ok());
+    }
+    assert!(work > 0);
+}

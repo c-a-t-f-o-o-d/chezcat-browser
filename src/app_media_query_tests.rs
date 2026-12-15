@@ -79,6 +79,32 @@ fn css_media_actual_app_resize_uses_full_viewport_and_preserves_document_and_pix
 }
 
 #[test]
+fn css_media_actual_app_paints_linked_auto_palette_and_resizes_at_initial_rem_breakpoint() {
+    let fixture = Fixture::from_source(r#"<!doctype html><html data-mode="auto" data-palette="light"><head>
+        <style>html{font-size:32px}#panel{height:32px;width:96px;background:#992200}</style>
+        <link rel="stylesheet" media="(prefers-color-scheme:light)" href="palette.css">
+        <style media="(prefers-color-scheme:light)">#panel{height:40px}</style>
+        <style media="(prefers-color-scheme:dark)">#panel{height:88px}</style>
+        </head><body><div id="panel"></div></body></html>"#);
+    std::fs::write(fixture.0.join("palette.css"), r#"
+        @media (prefers-color-scheme:light) {
+            :root[data-mode=auto][data-palette=light] { --surface:#176954 }
+            #panel { background-color:var(--surface) }
+            @media (min-width:64rem) { #panel { width:208px } }
+        }
+        @media (prefers-color-scheme:dark) { #panel { background:#332211 } }"#).unwrap();
+    let mut app = fixture.open();
+    assert_eq!(app.styles.len(), 1, "{:?}", app.events);
+    let panel = id(&app, "panel");
+    for (viewport, width) in [(1023, 96), (1024, 208), (1023, 96)] {
+        app.resize(viewport, 760);
+        let rect = app.page.border_rects[panel].unwrap();
+        assert_eq!((rect.width, rect.height), (width, 40));
+        assert_eq!(sample(&app, panel), 0x176954);
+    }
+}
+
+#[test]
 fn css_media_actual_app_zoom_recomputes_css_viewport_without_reloading_source(){
     let fixture=Fixture::new();let mut app=fixture.open();let result=id(&app,"result");
     app.resize(1280,760);let nodes=app.document.nodes.as_ptr();let raw=app.raw.clone();let events=app.events.clone();

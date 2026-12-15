@@ -281,7 +281,10 @@ button.onclick=function(e){if(!e.isTrusted)throw 'real click required';this.styl
     let neighbor=id(&app,"neighbor");let link=id(&app,"link");let button=id(&app,"change");
     let link_rect=app.page.border_rects[link].unwrap();let before=app.draw();
     let pixel=|app:&App,canvas:&Canvas,x:i32,y:i32|canvas.pixels[(app.content_top()+y-app.scroll)as usize*canvas.width+x as usize];
-    assert_eq!(pixel(&app,&before,22,182),0x204060);
+    // Sample empty space at the far corner. The first letter can cover
+    // the point two pixels from the top left with the built-in font.
+    let (bx,by)=(link_rect.x+link_rect.width-4,link_rect.y+link_rect.height-4);
+    assert_eq!(pixel(&app,&before,bx,by),0x204060);
     let control=app.page.controls.iter().find(|c|c.node==neighbor).unwrap();let (x,y)=(control.x+12,app.content_top()+control.y+12-app.scroll);
     app.pointer_down(x,y,false);app.pointer_up(x,y);app.key(0x24,false,false,false);app.key(0x23,false,true,false);app.paste("edited native");
     let editor=&app.forms.controls[&neighbor].value;let editor=(editor.cursor,editor.anchor,editor.offset);
@@ -291,7 +294,7 @@ button.onclick=function(e){if(!e.isTrusted)throw 'real click required';this.styl
     let current=&app.forms.controls[&neighbor].value;assert_eq!(current.text(),"edited native");assert_eq!((current.cursor,current.anchor,current.offset),editor);
     let after_rect=app.page.border_rects[link].unwrap();assert_eq!((after_rect.x,after_rect.y,after_rect.width,after_rect.height),(link_rect.x,link_rect.y,link_rect.width,link_rect.height));
     assert_eq!(app.page.link_node_at(40,195),Some(link));assert_eq!(app.page.link_at(40,195),Some("#destination"));
-    let after=app.draw();assert_eq!(pixel(&app,&after,22,182),0x204060);assert!(app.page.runs.iter().any(|text|text.text.contains("Actual")));
+    let after=app.draw();assert_eq!(pixel(&app,&after,bx,by),0x204060);assert!(app.page.runs.iter().any(|text|text.text.contains("Actual")));
     assert!((100..140).any(|y|(20..420).any(|x|pixel(&app,&after,x,y)==0x123456)),"Actual changed response glyphs must paint");
     let y=app.content_top()+195-app.scroll;app.pointer_down(40,y,false);app.pointer_up(40,y);
     assert_eq!(app.location.fragment.as_deref(), Some("destination"));

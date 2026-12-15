@@ -154,7 +154,7 @@ fn svg_shared_paint_vector_effect_respects_priority_viewbox_and_explicit_inherit
 
 #[test]
 fn svg_shared_paint_blocked_map_isolates_only_the_unresolved_property() {
-    let vars: String = (0..257).map(|i| format!("--n{i}:1;")).collect();
+    let vars: String = format!("--n0:1;{}", custom_properties::overflowing_map());
     let rules = format!("body{{{vars}color:#204060}}#icon{{color:var(--n0,red)}}");
     let image = render(&format!("{rules}#shape{{fill:currentColor}}"), shape()).unwrap();
     assert_eq!(image.pixels[5 * 20 + 10], 0xff204060);

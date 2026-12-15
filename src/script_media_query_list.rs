@@ -79,6 +79,10 @@ if(reads!==1||wide===second||!(wide instanceof MediaQueryList)||!(wide instanceo
 if(!matchMedia('').matches||matchMedia('').media!==''||matchMedia('only, screen').media!=='not all, screen'||
    !matchMedia('only, screen').matches||matchMedia('(width: invalid)').matches||
    matchMedia('(width: invalid)').media!=='not all')throw 'valid alternatives or invalid syntax';
+var palette=matchMedia(' ( PREFERS-COLOR-SCHEME: LIGHT ) and (min-width: 60rem) ');
+if(!palette.matches||palette.media!=='(prefers-color-scheme: light) and (min-width: 60rem)'||
+   matchMedia('(prefers-color-scheme: dark)').matches||
+   matchMedia('(prefers-color-scheme: sepia)').media!=='not all')throw 'web default color preference';
 var getter=Object.getOwnPropertyDescriptor(MediaQueryList.prototype,'matches'), refused=0;
 if(getter.set!==undefined||getter.get.call(wide)!==true||Object.hasOwn(wide,'matches'))throw 'readonly prototype';
 for(var run of [function(){window.matchMedia();},function(){window.matchMedia(Symbol());},
@@ -91,7 +95,7 @@ if(refused!==5)throw 'invalid receiver';
         assert_eq!(result.errors, 0, "{}", page.report());
         doc.media_environment = Some(crate::css::MediaEnvironment::desktop_viewport(1000, 600, 1.25));
         let result = page.console_eval(&mut doc, &mut forms, r#"
-if(wide.matches||second.matches||!matchMedia('(width: 800px)').matches||
+if(wide.matches||second.matches||palette.matches||!matchMedia('(width: 800px)').matches||
    colors.matches||wide.media!=='screen and (min-width: 900px)')throw 'live zoomed CSS viewport';
 document.title='media query fixture verified';
 "#);

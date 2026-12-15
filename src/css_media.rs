@@ -154,12 +154,21 @@ fn query(mut text: &str, environment: Option<MediaEnvironment>) -> Option<bool> 
 }
 
 fn feature(text: &str, environment: Option<MediaEnvironment>) -> Option<bool> {
+    // No content color preference is configured. Use the light web default
+    // independently of browser chrome, without querying the OS. Neither of
+    // the defined color schemes is false in a boolean media context.
+    if trim(text).eq_ignore_ascii_case("prefers-color-scheme") { return Some(true); }
     // The renderer preserves author colors. It has no forced-palette mode.
     if trim(text).eq_ignore_ascii_case("forced-colors") { return Some(false); }
     let (name, value) = text.split_once(':')?;
     let name = trim(name);
     let value = trim(value);
     if name.is_empty() || value.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') || value.contains(':') { return None; }
+    if name.eq_ignore_ascii_case("prefers-color-scheme") {
+        if value.eq_ignore_ascii_case("light") { return Some(true); }
+        if value.eq_ignore_ascii_case("dark") { return Some(false); }
+        return None;
+    }
     if name.eq_ignore_ascii_case("forced-colors") {
         if value.eq_ignore_ascii_case("none") { return Some(true); }
         if value.eq_ignore_ascii_case("active") { return Some(false); }
@@ -184,12 +193,33 @@ fn feature(text: &str, environment: Option<MediaEnvironment>) -> Option<bool> {
     Some(match comparison { 1 => actual >= amount, -1 => actual <= amount, _ => actual == amount })
 }
 
+// STYLE and LINK can select a static palette before a viewport is available.
+// Keep an inactive supported condition distinct from unsupported syntax for
+// live STYLE mutations. Viewport-dependent resource changes need a new fetch
+// on resize and remain outside this attribute subset.
+pub(crate) fn stylesheet_media(value: &str) -> Option<bool> {
+    let value = trim(value);
+    if value.is_empty() || value.eq_ignore_ascii_case("all") || value.eq_ignore_ascii_case("screen") {
+        return Some(true);
+    }
+    if value.eq_ignore_ascii_case("print") { return Some(false); }
+    let body = value.strip_prefix('(')?.strip_suffix(')')?;
+    let name = trim(body.split_once(':').map_or(body, |(name, _)| name));
+    if !name.eq_ignore_ascii_case("prefers-color-scheme") && !name.eq_ignore_ascii_case("forced-colors") {
+        return None;
+    }
+    feature(body, None)
+}
+
 fn pixels(text: &str) -> Option<f64> {
-    let tail=text.as_bytes().get(text.len().saturating_sub(2)..);
-    let scale=if tail.is_some_and(|unit|unit.eq_ignore_ascii_case(b"px")) {Some(1.0)}
-        else if tail.is_some_and(|unit|unit.eq_ignore_ascii_case(b"em")) {Some(f64::from(super::INITIAL_FONT_SIZE))}
-        else {None};
-    let number = if scale.is_some() { &text[..text.len()-2] } else { text };
+    // Both em and rem use the initial font size in media queries. Authored
+    // root font changes cannot change their own breakpoint.
+    let ends = |unit: &str| text.as_bytes().get(text.len().saturating_sub(unit.len())..)
+        .is_some_and(|tail| tail.eq_ignore_ascii_case(unit.as_bytes()));
+    let (unit, scale) = if ends("rem") { (3, f64::from(super::INITIAL_FONT_SIZE)) }
+        else if ends("em") { (2, f64::from(super::INITIAL_FONT_SIZE)) }
+        else if ends("px") { (2, 1.0) } else { (0, 1.0) };
+    let number = &text[..text.len()-unit];
     let bytes = number.as_bytes();
     let mut at = 0;
     if bytes.first().is_some_and(|b| matches!(*b, b'+' | b'-')) { at += 1; }
@@ -211,8 +241,8 @@ fn pixels(text: &str) -> Option<f64> {
     }
     if at != bytes.len() { return None; }
     let value: f64 = number.parse().ok()?;
-    let amount=value*scale.unwrap_or(1.0);
-    (value.is_finite() && amount.is_finite() && (scale.is_some() || value==0.0)).then_some(amount)
+    let amount=value*scale;
+    (value.is_finite() && amount.is_finite() && (unit != 0 || value==0.0)).then_some(amount)
 }
 
 pub(super) fn is_media(prelude: &str) -> Option<&str> {

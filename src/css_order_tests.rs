@@ -287,7 +287,7 @@ fn order_inline_admission_charges_variable_parser_work_and_storage() {
 fn order_refused_custom_maps_cannot_supply_an_initial_computed_value() {
     let doc = crate::html::parse("<!doctype html><link id=sheet rel=stylesheet href=order.css><div id=target></div>");
     let target = id(&doc, "target");
-    let declarations: String = (0..257).map(|index| format!("--v{index}:8;")).collect();
+    let declarations: String = format!("--v0:8;{}", custom_properties::overflowing_map());
     let mut sheets = HashMap::from([(id(&doc, "sheet"), format!("#target{{{declarations}order:7;order:var(--v0)}}"))]);
     let result = compute_with_environment_and_properties(&doc, &sheets, None, None);
     match result.computed_properties.read_presentation(target) {

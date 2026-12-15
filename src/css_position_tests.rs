@@ -125,9 +125,7 @@ fn css_position_css_wide_and_supported_origin_layer_rollbacks_select_real_lower_
 #[test]
 fn css_position_refused_winner_is_local_inherit_propagates_and_higher_winner_stays_known() {
     let huge = "x".repeat(2048);
-    let declarations = (0..257)
-        .map(|n| format!("--x{n}:value;"))
-        .collect::<String>();
+    let declarations = format!("--x0:value;{}", custom_properties::overflowing_map());
     let (doc, output) = cascade(&format!("#parent{{--huge:{huge};position:var(--huge)}}#overridden{{--huge:{huge};position:var(--huge);position:sticky}}"),
         &format!("<div id=parent><div id=inherit style='position:inherit'></div><div id=normal></div></div><div id=sibling style='position:relative'></div><div id=overridden></div><div id=blocked style='{declarations}position:fixed'></div>"));
     for id in ["parent", "inherit"] {

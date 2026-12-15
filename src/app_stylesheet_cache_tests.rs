@@ -47,3 +47,49 @@ fn stylesheet_cache_actual_app_report_views_preserve_document_cache_and_navigati
     );
     assert_eq!(app.document.title, "Cache lifetime");
 }
+
+#[test]
+fn stylesheet_cache_actual_app_large_auto_theme_paints_and_restyles_repository_rows() {
+    let mut app = App::new();
+    app.resize(640, 480);
+    app.document = crate::html::parse(r#"<!doctype html><html data-color-mode="auto"><head>
+        <link id=theme rel=stylesheet href="theme.css"></head><body>
+        <div id=menu><a href="menu.html">Compact menu</a></div>
+        <div id=files class=row>Files</div><div id=readme class=row>Readme</div>
+        </body></html>"#);
+    app.forms = Forms::new(&app.document);
+    let id = |name: &str| (0..app.document.nodes.len())
+        .find(|&node| app.document.attr(node, "id") == Some(name)).unwrap();
+    let (theme, menu, files, readme) = (id("theme"), id("menu"), id("files"), id("readme"));
+    let mut css = String::from("html,body{margin:0;padding:0}
+        @media (prefers-color-scheme:light){html[data-color-mode=auto]{");
+    for i in 0..1200 {
+        css.push_str(&format!("--palette-{i}:#{:06x};", 0x204060 + i));
+    }
+    css.push_str("--surface:var(--palette-1199);--row-width:240px;--menu-display:none}}
+        #menu{display:var(--menu-display)}
+        .row{width:var(--row-width);height:32px;background-color:var(--surface)}
+        #files{--surface:#235588}");
+    app.styles.insert(theme, css);
+    let check = |app: &App, surface| {
+        assert!(app.page.border_rects[menu].is_none());
+        assert!(app.page.link_targets().all(|href| href != "menu.html"));
+        let canvas = app.draw();
+        for (node, y, color) in [(files, 0, 0x235588), (readme, 32, surface)] {
+            let rect = app.page.border_rects[node].unwrap();
+            assert_eq!((rect.y, rect.width, rect.height), (y, 240, 32));
+            let offset = (app.content_top() + y + 28) as usize * canvas.width;
+            assert_eq!(canvas.pixels[offset + (rect.x + 236) as usize], color);
+        }
+    };
+    app.reflow();
+    check(&app, 0x204060 + 1199);
+    let original = app.stylesheet_cache.clone().unwrap();
+    app.reflow();
+    assert!(original.shares_rules(app.stylesheet_cache.as_ref().unwrap()));
+    check(&app, 0x204060 + 1199);
+    app.styles.get_mut(&theme).unwrap().push_str("html[data-color-mode=auto]{--palette-1199:#f0f4f8}");
+    app.reflow();
+    assert!(!original.shares_rules(app.stylesheet_cache.as_ref().unwrap()));
+    check(&app, 0xf0f4f8);
+}
