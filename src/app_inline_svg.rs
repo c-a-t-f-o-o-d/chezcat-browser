@@ -63,6 +63,25 @@ fn escaped(out: &mut String, text: &str) -> Result<(), String> {
     }
     Ok(())
 }
+
+// Rendering a connected shape does not grant permission to transfer or
+// mutate it. Keep references on the DOM allowlist, including their namespaces.
+fn render_attribute(tag: &str, attr: &crate::html::Attribute) -> bool {
+    if crate::html::svg_dom_attribute(tag, &attr.name, &attr.value) {
+        return true;
+    }
+    if !attr.name.namespace.is_empty() {
+        return false;
+    }
+    match attr.name.qualified.as_str() {
+        "version" if tag == "svg" => matches!(attr.value.as_str(), "1.0" | "1.1" | "2.0"),
+        // The bounded CSS parser consumes the entire value and cannot
+        // produce a URL, a paint server or another declaration.
+        "fill" | "stroke" => css::parse_solid_color(&attr.value).is_some(),
+        _ => false,
+    }
+}
+
 fn source(doc: &Document, root: usize, computed:&css::ComputedProperties, interrupt: Option<&crate::javascript::ExecutionInterrupt>) -> Result<(String,Vec<crate::image::SvgStyle>), String> {
     let mut out = String::new();
     let mut geometry=Vec::new();
@@ -95,7 +114,10 @@ fn source(doc: &Document, root: usize, computed:&css::ComputedProperties, interr
             .ok_or("Inline SVG topology is cyclic or duplicated.")?;
         match &node.kind {
             NodeKind::Element { tag, attrs, .. } => {
-                if !crate::html::svg_dom_transfer(node) {
+                if node.namespace != Namespace::Svg
+                    || !crate::html::svg_dom_name(tag)
+                    || !attrs.iter().all(|attr| render_attribute(tag, attr))
+                {
                     return Err(
                         "Inline SVG requires supported passive names and local references.".into(),
                     );
@@ -407,6 +429,71 @@ pub(super) fn refresh_sources(document: &Document, forms: &Forms, styles: &HashM
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inline_svg_app_paints_versioned_rgb_stroke_and_spaced_colors() {
+        let mut app = App::new();
+        app.document = crate::html::parse(r##"<!doctype html><html><head><style>
+            html,body{margin:0;background:#fff}
+            #icon{position:absolute;left:10px;top:10px;width:80px;height:20px}
+            </style></head><body>
+            <svg id="icon" version="1.1" width="80" height="20" viewBox="0 0 80 20">
+              <rect id="shape" width="20" height="20" fill=" rgb(20, 30, 40) "/>
+              <rect x="22" y="2" width="16" height="16" fill=" #faf "
+                    stroke="RGBA(100% 0% 0% / 100%)" stroke-width="4"/>
+              <rect x="40" width="20" height="20" color="#2167ac" fill=" currentColor "/>
+              <defs><rect id="tile" width="20" height="20" fill="rgba(0,0,255,0.5)"/></defs>
+              <use href="#tile" x="60"/>
+            </svg></body></html>"##);
+        app.forms = Forms::new(&app.document);
+        app.reflow();
+        assert!(!app.status.starts_with("Inline SVG"), "{}", app.status);
+        let id = |name: &str| (0..app.document.nodes.len())
+            .find(|&i| app.document.attr(i, "id") == Some(name)).unwrap();
+        let icon = id("icon");
+        // Admission for rendering alone must not enable import or adoption.
+        assert!(!crate::html::svg_dom_transfer(&app.document.nodes[icon]));
+        assert!(!crate::html::svg_dom_transfer(&app.document.nodes[id("shape")]));
+        let image = &app.images[&icon];
+        assert_eq!(image.pixels[10 * image.width + 70], 0x800000ff);
+        let y = (app.content_top() + 20 - app.scroll) as usize;
+        let canvas = app.draw();
+        let pixel = |x: usize| canvas.pixels[y * canvas.width + x] & 0xffffff;
+        assert_eq!(pixel(20), 0x141e28);
+        assert_eq!(pixel(32), 0xff0000);
+        assert_eq!(pixel(40), 0xffaaff);
+        assert_eq!(pixel(60), 0x2167ac);
+    }
+
+    #[test]
+    fn inline_svg_app_keeps_untrusted_attributes_and_references_out_of_paint() {
+        let mut app = App::new();
+        let oversized = format!("fill='rgb({}0 0 0)'", " ".repeat(2048));
+        for attribute in [
+            "fill='url(https://unrequested.invalid/p)'",
+            "fill='rgb(0 0 0) url(#local)'",
+            "stroke='rgb(20, 30%, 40)'",
+            "stroke='rgb(20 30 40);fill:red'",
+            "href='https://unrequested.invalid/p'",
+            "xlink:href='#unexpected'",
+            "onclick='run()'",
+            "unknown='1'",
+            "xmlns='urn:other'",
+            "other:fill='rgb(20 30 40)'",
+            "version='1.1'",
+            &oversized,
+        ] {
+            app.status.clear();
+            app.document = crate::html::parse(&format!(
+                "<body><svg version='2.0' width='20' height='20'><rect width='20' height='20' {attribute}/></svg></body>"
+            ));
+            app.forms = Forms::new(&app.document);
+            app.reflow();
+            assert!(app.status.contains("supported passive names"), "{attribute}: {}", app.status);
+            assert!(app.inline_svg_sources.is_empty() && app.images.is_empty(), "{attribute}");
+        }
+    }
+
     #[test]
     fn svg_shared_paint_cache_charges_shared_backings_once_across_roots() {
         let paint=std::sync::Arc::new(crate::image::SvgPaint::new(0xff203040));

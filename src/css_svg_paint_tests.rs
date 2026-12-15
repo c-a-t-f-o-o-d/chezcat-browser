@@ -133,3 +133,35 @@ fn svg_shared_paint_keeps_unrelated_html_and_inert_template_branches_without_pai
         "unrelated HTML color does not allocate SVG paint state"
     );
 }
+
+#[test]
+fn svg_shared_paint_vector_effect_respects_priority_viewbox_and_explicit_inheritance() {
+    let fragment = "<svg id='icon' width='20' height='10' viewBox='0 0 10 5'>
+        <g stroke='red' stroke-width='2' vector-effect='non-scaling-stroke'>
+        <path id='shape' d='M0 2 H10'/></g></svg>";
+    for (css, thin) in [
+        ("", false),
+        ("#shape{vector-effect:inherit}", true),
+        ("#shape{vector-effect:unset}", false),
+        ("#shape{vector-effect:non-scaling-stroke!important;vector-effect:none}", true),
+        ("body{--v:non-scaling-stroke}#shape{vector-effect:var(--v)}", true),
+    ] {
+        let image = render(css, fragment).unwrap();
+        assert_eq!(image.pixels[4 * 20 + 10], 0xffff0000, "{css}");
+        assert_eq!(image.pixels[2 * 20 + 10] == 0, thin, "{css}");
+    }
+}
+
+#[test]
+fn svg_shared_paint_blocked_map_isolates_only_the_unresolved_property() {
+    let vars: String = (0..257).map(|i| format!("--n{i}:1;")).collect();
+    let rules = format!("body{{{vars}color:#204060}}#icon{{color:var(--n0,red)}}");
+    let image = render(&format!("{rules}#shape{{fill:currentColor}}"), shape()).unwrap();
+    assert_eq!(image.pixels[5 * 20 + 10], 0xff204060);
+    let image = render(&format!("{rules}#shape{{fill:var(--n0);fill:tomato}}"), shape()).unwrap();
+    assert_eq!(image.pixels[5 * 20 + 10], 0xffff6347);
+    for key in ["fill", "stroke"] {
+        assert!(render(&format!("{rules}#shape{{{key}:var(--n0)}}"), shape())
+            .unwrap_err().contains("unavailable"));
+    }
+}

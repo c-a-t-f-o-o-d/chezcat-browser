@@ -24,6 +24,16 @@ impl PaintValues {
     pub(crate) fn property(name: &str) -> bool {
         matches!(name, "color" | "fill" | "stroke")
     }
+    pub(crate) fn unresolved(&mut self, parent: &Self, key: &str) {
+        match key {
+            // Match the document's inherited text-color fallback. Do not
+            // revive a lower-priority declaration or expand an unbounded var.
+            "color" => self.color = parent.color,
+            "fill" => self.fill = Paint::Unavailable,
+            "stroke" => self.stroke = Paint::Unavailable,
+            _ => {}
+        }
+    }
     pub(crate) fn apply(&mut self, parent: &Self, key: &str, text: &str, initial_color: u32) {
         let text = text.trim();
         let lower = text.to_ascii_lowercase();

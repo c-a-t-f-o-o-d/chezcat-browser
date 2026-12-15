@@ -154,6 +154,15 @@ impl App {
             return;
         };
         self.next_confirmation = id;
+        // Address and Home requests need the outgoing worker to run
+        // beforeunload. Interrupt its current turn before queuing the check,
+        // keeping the document alive if the user decides to stay.
+        if native && !self.native_navigation_pending()
+            && matches!(request.kind, NavigationKind::New) && matches!(request.request, Request::Get)
+            && request.link_origin.is_none() && request.form_policy.is_none()
+        {
+            self.preempt_native_navigation();
+        }
         self.beforeunload = Some(BeforeUnload {
             id,
             document: self.script_epoch,

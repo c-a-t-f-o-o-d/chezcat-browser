@@ -288,6 +288,93 @@ mod tests {
     }
 
     #[test]
+    fn native_address_preempts_running_turn_before_beforeunload_and_honors_refusal() {
+        fn prompt(app: &mut App) -> u64 {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                app.poll_native_page();
+                if let Some(id) = app.take_beforeunload_prompt() { return id; }
+                assert!(Instant::now() < deadline, "Missing beforeunload prompt: {}", app.status);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+
+        let mut session = Session::adopt(Box::new(App::new()), Limits::default())
+            .map_err(|(_, error)| error).unwrap();
+        let window = session.window_ids().next().unwrap();
+        session.with_active(window, |app| {
+            app.scripts_enabled = true;
+            let mut source = loaded("busy");
+            source.scripts.push(crate::loader::Script {
+                node: 0,
+                label: "Navigation preflight".into(),
+                source: "var calls=0; window.onbeforeunload=function(){document.title='check '+(++calls);return 'confirm';};".into(),
+            });
+            assert!(app.finish_navigation(NavigationKind::New, source, false));
+            app.test_wait_for_native_page();
+            app.key(0x41, false, false, false);
+            app.test_wait_for_native_page();
+            let origin = app.native_page_origin().unwrap();
+            let history = app.history_controls();
+
+            // Hold a real worker turn across the address submission. The worker
+            // cannot have started beforeunload when we inspect the interrupt.
+            let (entered, running) = std::sync::mpsc::channel();
+            let (release, wait) = std::sync::mpsc::channel();
+            app.try_native_page_command(Command::ObserveDocument(origin, Box::new(move |_| {
+                entered.send(()).unwrap();
+                wait.recv_timeout(Duration::from_secs(10)).unwrap();
+            }))).map_err(|(reason, _)| reason).unwrap();
+            running.recv_timeout(Duration::from_secs(10)).unwrap();
+            app.submit_address_bar("about:home");
+            let second_interrupt = app.native_page.worker.as_ref().unwrap().interrupt_turn();
+            release.send(()).unwrap();
+            assert!(!second_interrupt, "Address submission left the running turn uninterrupted");
+            assert!(app.beforeunload.is_some() && app.pending.is_none());
+            let denied = prompt(app);
+            assert!(app.pending.is_none());
+            app.confirm_beforeunload(denied, false);
+            app.test_wait_for_native_page();
+            assert_eq!(app.native_page_origin(), Some(origin));
+            assert_eq!(app.history_controls(), history);
+            assert_eq!(app.test_page_read(|doc, _, _| doc.title.clone()), "check 1");
+
+            app.submit_address_bar("about:home");
+            let accepted = prompt(app);
+            app.confirm_beforeunload(accepted, true);
+            app.test_wait_for_native_page();
+            assert_eq!(app.location, Location::home());
+            assert_ne!(app.native_page_origin(), Some(origin));
+        }).unwrap();
+    }
+
+    #[test]
+    fn native_home_keeps_pending_address_across_outgoing_page_frames() {
+        let mut session = Session::adopt(Box::new(App::new()), Limits::default())
+            .map_err(|(_, error)| error).unwrap();
+        let window = session.window_ids().next().unwrap();
+        session.with_active(window, |app| {
+            app.scripts_enabled = true;
+            assert!(app.finish_navigation(NavigationKind::New, loaded("outgoing"), false));
+            app.test_wait_for_native_page();
+            let source = app.location.clone();
+            let origin = app.native_page_origin().unwrap();
+            app.home();
+            // Drive only the page worker. The bundled Home load cannot commit
+            // until the App polls its loader, so a late source frame is repeatable.
+            drive(app, |a| a.pending.as_ref().is_some_and(|p| !p.committed));
+            assert_eq!(app.address.text(), Location::home().display());
+            let ticket = app.try_native_page_command(Command::Present(origin))
+                .map_err(|(reason, _)| reason).unwrap();
+            drive(app, |a| a.native_page.frame.as_ref().is_some_and(|(shown, _)| *shown == ticket));
+            assert_eq!(app.location, source);
+            assert_eq!(app.address.text(), Location::home().display());
+            app.stop_loading();
+            assert_eq!(app.address.text(), source.display());
+        }).unwrap();
+    }
+
+    #[test]
     fn content_input_during_navigation_neither_runs_on_source_nor_retargets_replacement() {
         fn listening(name: &str) -> Loaded {
             let mut page = loaded(name);
