@@ -267,3 +267,26 @@ mod checkbox_move_tests;
 #[cfg(test)]
 #[path="script_checkbox_fragment_tests.rs"]
 mod checkbox_fragment_tests;
+
+impl Bridge<'_> {
+    pub(super) fn prepare_first_detached_select_option(&mut self, parent: usize, child: usize, method: &str, reference: Option<usize>) -> Result<Option<forms::SelectFormPlan>, String> {
+        // Parked/adopted inert nodes can carry main-range handles. Their real
+        // provenance must be excluded before considering main node indices.
+        if self.inert_node_type(node_handle(parent)).is_some() || self.inert_node_type(node_handle(child)).is_some() { return Ok(None); }
+        if self.doc.kind != crate::html::DocumentKind::Html || !matches!(method, "appendChild" | "insertBefore") || reference.is_some() { return Ok(None); }
+        let bare = |node: usize, name: &str| self.doc.nodes.get(node).is_some_and(|item|
+            item.namespace == crate::html::Namespace::Html && item.children.is_empty()
+                && matches!(&item.kind, NodeKind::Element { tag, attrs, .. } if tag == name && attrs.is_empty()))
+            && self.state.dom.created.contains(&node) && self.state.dom.connected.get(node) == Some(&false)
+            && self.state.tree.parents.get(node) == Some(&None) && self.state.detached_nodes.contains(&node)
+            && !self.forms.controls.contains_key(&node);
+        if !bare(parent, "select") || !bare(child, "option") || parent == child { return Ok(None); }
+        self.state.work(self.forms.default_scan_work().saturating_add(128))?;
+        let backing = 16usize.saturating_mul(size_of::<forms::Control>().saturating_add(size_of::<forms::SelectOption>()).saturating_add(size_of::<forms::SelectRow>()).saturating_add(4 * size_of::<usize>()));
+        self.state.copies(backing)?;
+        Ok(Some(self.forms.prepare_first_select_option(self.doc, parent, child)?))
+    }
+}
+#[cfg(test)]
+#[path = "script_select_first_option_tests.rs"]
+mod first_option_tests;
