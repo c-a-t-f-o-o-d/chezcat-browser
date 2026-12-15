@@ -1213,7 +1213,8 @@ impl Runtime {
         self.objects[self.function_properties[allocation.id]].prototype=Some(Ordinary::Function(parent_function));
         if let Some(Function::Host{constructible,illegal_interface_constructor,..})=self.functions.get_mut(allocation.id){*constructible=true;*illegal_interface_constructor=true;}
         let constructor=Value::Function(allocation.id);
-        let options=self.new_object(Some(prototype))?;
+        let options=self.new_object(None)?;
+        self.objects[options].prototype=Some(Ordinary::Object(prototype));
         self.store_property(options,"constructor".into(),constructor.clone(),Some((false,true,true)))?;
         self.store_property(self.function_properties[allocation.id],"prototype".into(),Value::Object(options),Some((false,false,false)))?;
         self.store_symbol_property(options,self.symbol_to_string_tag.unwrap(),Value::String("HTMLOptionsCollection".into()),Some((false,false,true)))?;

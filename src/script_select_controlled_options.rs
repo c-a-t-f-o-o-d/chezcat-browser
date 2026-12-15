@@ -43,13 +43,22 @@ impl Bridge<'_>{
  pub(super) fn validate_option_selected(&self,object:u32)->Result<(),(&'static str,String)>{
   if !self.option_selected_receiver(object){return Err(("TypeError","Option selectedness requires a genuine HTML option element.".into()));}
   self.native_node_access(object)?;
-  if self.is_frame_handle(object)||self.inert_node_type(object).is_some(){return Err(("NotSupportedError","Option selectedness requires the admitted main-document native model.".into()));}Ok(())
+  if self.is_frame_handle(object)||self.inert_node_type(object).is_some(){return Err(("NotSupportedError","Option selectedness requires the admitted main-document native model.".into()));}
+  if self.native_option_owner(object).is_none(){return Err(("NotSupportedError","Option selectedness requires an option in the supported native single-select model.".into()));}Ok(())
+ }
+ // The admitted native model contains direct options and one optgroup level.
+ // This bounded provenance check classifies unsupported reads before execution.
+ fn native_option_owner(&self,object:u32)->Option<usize>{
+  let node=node_index(object)?;let parent=self.doc.nodes.get(node)?.parent?;
+  let owner=if self.doc.nodes.get(parent)?.namespace==crate::html::Namespace::Html&&tag(self.doc,parent)=="optgroup"{self.doc.nodes[parent].parent?}else{parent};
+  self.forms.controls.get(&owner)?.select.as_ref()?;Some(owner)
  }
  fn native_option_selected_target(&mut self,object:u32)->Result<(usize,usize),String>{
   self.validate_option_selected(object).map_err(|(_,message)|message)?;let node=self.node(object)?;
-  self.state.work(self.forms.controls.len())?;let mut target=None;
-  for (&owner,control) in &self.forms.controls{if let Some(state)=&control.select{self.state.work(state.options.len())?;for(index,entry)in state.options.iter().enumerate(){if entry.node==node{target=Some((owner,index));}}}}
-  script_text_content::deadline(self.state)?;target.ok_or_else(||"Option selectedness requires an option in the supported native single-select model.".into())
+  let owner=self.native_option_owner(object).ok_or("Native option selection owner is unavailable.")?;
+  let state=self.forms.controls[&owner].select.as_ref().unwrap();self.state.work(state.options.len().saturating_add(1))?;
+  let index=state.options.iter().position(|entry|entry.node==node);script_text_content::deadline(self.state)?;
+  index.map(|index|(owner,index)).ok_or_else(||"Option selectedness requires an option in the supported native single-select model.".into())
  }
  pub(super) fn option_selected_get(&mut self,object:u32)->Result<Value,String>{let(owner,index)=self.native_option_selected_target(object)?;Ok(Value::Bool(self.forms.controls[&owner].select.as_ref().unwrap().selected==Some(index)))}
  pub(super) fn option_selected_set(&mut self,object:u32,value:&Value)->Result<(),String>{
