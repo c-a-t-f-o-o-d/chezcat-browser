@@ -110,6 +110,9 @@ mod script_input_accessor_tests;
 #[path = "script_input_selection_read_tests.rs"]
 mod script_input_selection_read_tests;
 #[cfg(test)]
+#[path = "script_textarea_selection_read_tests.rs"]
+mod script_textarea_selection_read_tests;
+#[cfg(test)]
 #[path = "script_input_checkedness_tests.rs"]
 mod script_input_checkedness_tests;
 #[path = "script_buttons.rs"]
@@ -4406,6 +4409,7 @@ impl Bridge<'_> {
             || self.scroll_offset_member(object, property)
             || self.input_accessor_member(object, property)
             || self.textarea_value_member(object, property)
+            || self.textarea_selection_member(object, property)
             || self.iframe_sandbox_member(object, property)
             || self.canvas_member(object, property)
             || property == "getContext" && self.canvas_receiver(object)
@@ -5756,7 +5760,7 @@ impl Host for Bridge<'_> {
             return self.canvas_receiver(object).then_some(name);
         }
         if script_iframe_sandbox::accessor(method)==Some(true) {return self.iframe_sandbox_receiver(object).then_some("sandbox");}
-        if script_textarea_interface::accessor(method)==Some(true) {return self.textarea_value_receiver(object).then_some("value");}
+        if let Some((property,true))=script_textarea_interface::accessor(method) {return self.textarea_value_receiver(object).then_some(property);}
         if let Some((name, true)) = script_input_accessors::accessor(method) {
             return self.input_receiver(object).then_some(name);
         }
@@ -8852,6 +8856,9 @@ impl Host for Bridge<'_> {
         if self.textarea_disabled_member(object,property){return self.textarea_disabled_get(object);}
         if self.textarea_required_member(object,property){return self.textarea_required_get(object);}
         if self.input_required_member(object,property){return self.input_required_get(object);}
+        if self.textarea_selection_member(object,property) {
+            return self.textarea_selection_read(object,property);
+        }
         if self.input_accessor_member(object,property) && matches!(property,"selectionStart"|"selectionEnd") {
             return self.input_selection_read(object,property);
         }
@@ -9409,6 +9416,9 @@ impl Host for Bridge<'_> {
         if self.textarea_disabled_member(object,property){return self.textarea_disabled_set(object,&value);}
         if self.textarea_required_member(object,property){return self.textarea_required_set(object,&value);}
         if self.input_required_member(object,property){return self.input_required_set(object,&value);}
+        if self.textarea_selection_member(object,property) {
+            return Err("Native textarea selection endpoint writes are not implemented.".into());
+        }
         if self.input_accessor_member(object,property) && matches!(property,"selectionStart"|"selectionEnd") {
             return Err("Native input selection endpoint writes are not implemented.".into());
         }
@@ -10131,7 +10141,7 @@ impl Host for Bridge<'_> {
             return self.canvas_dimension_get(object, name);
         }
         if script_iframe_sandbox::accessor(method)==Some(false) {return self.iframe_sandbox_get(object);}
-        if script_textarea_interface::accessor(method)==Some(false) {return self.get(object,"value");}
+        if let Some((property,false))=script_textarea_interface::accessor(method) {return self.get(object,property);}
         if let Some((name, false)) = script_input_accessors::accessor(method) {
             self.validate_input_accessor(object).map_err(|(_, reason)| reason)?;
             return self.get(object, name);
