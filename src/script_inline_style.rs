@@ -179,6 +179,10 @@ mod css_border_width_tests;
 mod css_border_channels_tests;
 
 #[cfg(test)]
+#[path = "script_css_full_border_tests.rs"]
+mod css_full_border_tests;
+
+#[cfg(test)]
 #[path = "script_css_border_sides_tests.rs"]
 mod css_border_sides_tests;
 
@@ -238,7 +242,7 @@ pub(super) fn declaration(item: &str) -> Option<(&str, &str)> {
 
 /// The existing represented value grammar is shared by mutation and raw readback.
 pub(super) fn finite_value_property(name: &str) -> bool {
-    matches!(name, "width" | "height" | "min-width" | "min-height" | "max-width" | "max-height" | "margin-top" | "margin-right" | "margin-bottom" | "margin-left" | "padding-top" | "padding-right" | "padding-bottom" | "padding-left" | "top" | "right" | "bottom" | "left" | "inset" | "font-family" | "font-style" | "font-weight" | "font-size" | "line-height" | "flex-direction" | "flex-flow" | "flex-wrap" | "flex-grow" | "flex-shrink" | "flex-basis" | "display" | "box-sizing" | "align-content" | "align-items" | "align-self" | "justify-content" | "background-clip" | "background-position" | "background-repeat" | "background-size" | "gap" | "row-gap" | "column-gap" | "margin" | "padding" | "flex" | "text-align" | "position" | "border-style" | "border-color" | "border-top-style" | "border-top-color" | "border-right-style" | "border-right-color" | "border-bottom-style" | "border-bottom-color" | "border-left-style" | "border-left-color" | "border-top" | "border-right" | "border-bottom" | "border-left" | "border-radius" | "border-top-left-radius" | "border-top-right-radius" | "border-bottom-right-radius" | "border-bottom-left-radius" | "border-spacing" | "border-width" | "border-top-width" | "border-right-width" | "border-bottom-width" | "border-left-width" | "list-style-type" | "overflow" | "overflow-x" | "overflow-y" | "object-fit" | "image-rendering" | "object-position" | "place-content" | "place-items" | "place-self")
+    matches!(name, "border" | "width" | "height" | "min-width" | "min-height" | "max-width" | "max-height" | "margin-top" | "margin-right" | "margin-bottom" | "margin-left" | "padding-top" | "padding-right" | "padding-bottom" | "padding-left" | "top" | "right" | "bottom" | "left" | "inset" | "font-family" | "font-style" | "font-weight" | "font-size" | "line-height" | "flex-direction" | "flex-flow" | "flex-wrap" | "flex-grow" | "flex-shrink" | "flex-basis" | "display" | "box-sizing" | "align-content" | "align-items" | "align-self" | "justify-content" | "background-clip" | "background-position" | "background-repeat" | "background-size" | "gap" | "row-gap" | "column-gap" | "margin" | "padding" | "flex" | "text-align" | "position" | "border-style" | "border-color" | "border-top-style" | "border-top-color" | "border-right-style" | "border-right-color" | "border-bottom-style" | "border-bottom-color" | "border-left-style" | "border-left-color" | "border-top" | "border-right" | "border-bottom" | "border-left" | "border-radius" | "border-top-left-radius" | "border-top-right-radius" | "border-bottom-right-radius" | "border-bottom-left-radius" | "border-spacing" | "border-width" | "border-top-width" | "border-right-width" | "border-bottom-width" | "border-left-width" | "list-style-type" | "overflow" | "overflow-x" | "overflow-y" | "object-fit" | "image-rendering" | "object-position" | "place-content" | "place-items" | "place-self")
 }
 
 pub(super) fn finite_value_valid(name: &str, value: &str, state: &mut State) -> Result<bool, String> {
@@ -448,7 +452,7 @@ impl Bridge<'_> {
         self.state.work(name.len().saturating_add(1))?;
         self.state.copies(name.len())?;
         let name = if name.starts_with("--") { name.to_owned() } else { name.to_ascii_lowercase() };
-        if !name.starts_with("--") && !matches!(name.as_str(), "overflow-x" | "overflow-y") && PROPERTIES.binary_search(&name.as_str()).is_err() { return self.string(""); }
+        if !name.starts_with("--") && !matches!(name.as_str(), "overflow-x" | "overflow-y") && !crate::css::inline_border_reset_property(&name) && PROPERTIES.binary_search(&name.as_str()).is_err() { return self.string(""); }
         let raw = self.doc.attr(node, "style").unwrap_or("");
         if raw.len() > self.state.limits.host.string_bytes { return Err("Inline CSS exceeds the string limit.".into()); }
         self.state.work(1 + raw.len().saturating_mul(4))?;
@@ -723,7 +727,7 @@ if(added.indexOf('0')!==-1||empty[0]!=='color')throw 'new index must wait for ne
         assert_eq!(names, ["--Test"]);
         assert!(
             crate::css::inline_declaration_names("border:1px solid black", PROPERTIES, None)
-                .is_err()
+                .is_ok_and(|names| names.len() == 17)
         );
     }
 
