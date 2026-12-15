@@ -18,6 +18,7 @@ fn connected_input_transition_native_radio_peers_attrs_submission_and_reset(){
  if(records.length!==2||records[0].target!==t||records[0].attributeName!=='type'||records[1].target!==t||records[1].attributeName!=='value'||records[1].oldValue!=='default')throw 'native peer is not attribute mutation';
  "#);let n=id(&d,"t");assert_eq!(f.controls[&n].kind,Kind::Radio);assert!(f.controls[&n].dirty_value&&f.controls[&n].dirty_checked);assert!(!f.controls[&id(&d,"old")].dirty_checked);assert_eq!(f.controls[&n].owner,Some(id(&d,"f")));assert_eq!(f.controls[&n].group_root,f.controls[&id(&d,"old")].group_root);assert_eq!(query(&d,&f),"vote=live&keep=seed&separate=explicit");
  let form=id(&d,"f");f.reset_in_document(&d,form).unwrap();run(&mut d,&mut f,&mut p,"if(t.checked||!old.checked||t.value!=='live'||!other.checked||!free.checked)throw 'reset defaults after transition';");assert!(!f.controls[&n].dirty_value&&!f.controls[&n].dirty_checked);
+ run(&mut d,&mut f,&mut p,"t.checked=true;form.reset();if(t.checked||!old.checked||t.value!=='live')throw 'script reset after transition';");assert!(!f.controls[&n].dirty_value&&!f.controls[&n].dirty_checked);
 }
 
 #[test]
