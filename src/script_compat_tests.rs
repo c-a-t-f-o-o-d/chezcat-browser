@@ -2722,7 +2722,13 @@ fn attr_removal_and_setters_keep_resource_control_and_inert_policy() {
     assert_eq!(outcome.errors, 0, "{}", page.report());
     let nodes: Vec<_> = ["p", "image", "link", "inert"].iter().map(|id| (0..doc.nodes.len()).find(|&n| doc.attr(n, "id") == Some(*id)).unwrap()).collect();
     let mut bridge = Bridge { doc: &mut doc, forms: &mut forms, state: &mut page.state };
-    for (node, name) in [(nodes[0], "type"), (nodes[0], "onclick"), (nodes[1], "src")] {
+    let Value::Host(checkbox_type) = bridge.call(node_handle(nodes[0]), "getAttributeNode", &[Value::String("type".into())]).unwrap() else { panic!("missing native type Attr") };
+    let retained = bridge.state.retained;
+    assert!(bridge.set(checkbox_type,"value",Value::String("range".into())).is_err());
+    assert_eq!(bridge.doc.attr(nodes[0],"type"),Some("checkbox"));
+    assert_eq!(bridge.forms.controls[&nodes[0]].kind,Kind::Checkbox);
+    assert_eq!(bridge.state.retained,retained);
+    for (node, name) in [(nodes[0], "onclick"), (nodes[1], "src")] {
         let value = bridge.call(node_handle(node), "getAttributeNode", &[Value::String(name.into())]).unwrap();
         let Value::Host(handle) = value else { panic!("expected real Attr") };
         let original = bridge.doc.attr(node, name).unwrap().to_owned();
@@ -2758,6 +2764,17 @@ fn attr_removal_and_setters_keep_resource_control_and_inert_policy() {
     assert!(request.cancel.load(std::sync::atomic::Ordering::Acquire));
     assert!(bridge.state.stylesheets.pending.is_empty());
     assert_eq!(bridge.state.stylesheets.in_flight,0);
+    // Removing the actual type Attr now changes default/on to value mode.
+    let removed=bridge.call(input,"removeAttributeNode",&[Value::Host(checkbox_type)]).unwrap();
+    assert!(matches!(removed,Value::Host(returned) if returned==checkbox_type));
+    assert_eq!(bridge.doc.attr(nodes[0],"type"),None);
+    assert_eq!(bridge.forms.controls[&nodes[0]].kind,Kind::Text);
+    assert_eq!(bridge.forms.controls[&nodes[0]].value.text(),"");
+    assert!(!bridge.forms.controls[&nodes[0]].dirty_value);
+    assert_eq!(bridge.state.attributes[script_attr::index(checkbox_type).unwrap()].owner,None);
+    bridge.set(checkbox_type,"value",Value::String("changed".into())).unwrap();
+    assert_eq!(bridge.doc.attr(nodes[0],"type"),None);
+    assert_eq!(bridge.forms.controls[&nodes[0]].value.text(),"");
 
 }
 

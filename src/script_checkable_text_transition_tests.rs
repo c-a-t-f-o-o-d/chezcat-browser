@@ -20,7 +20,7 @@ fn checkable_text_transition_missing_empty_defaults_and_sanitized_states(){for(s
 fn checkable_text_transition_all_attribute_writers_and_missing_type(){let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
  function fresh(){var x=document.createElement('input');x.type='radio';x.value='written';x.checked=true;return x;}function check(x){if(x.value!=='written'||!x.checked)throw 'writer native value';}
  var x=fresh(),a=x.getAttributeNode('type');a.value='text';check(x);if(x.getAttributeNode('type')!==a)throw 'type alias';
- x=fresh();x.setAttributeNS(null,'type','text');check(x);x=fresh();x.removeAttribute('type');check(x);if(x.hasAttribute('type'))throw 'missing type';
+ x=fresh();x.setAttributeNS(null,'type','text');check(x);x=fresh();a=x.getAttributeNode('type');if(x.removeAttributeNode(a)!==a||a.ownerElement!==null)throw 'removed type identity';check(x);x=fresh();x.removeAttribute('type');check(x);if(x.hasAttribute('type'))throw 'missing type';
  x=fresh();var a=document.createAttribute('type');a.value='text';x.setAttributeNode(a);check(x);if(x.getAttributeNode('type')!==a)throw 'installed type identity';
  x=fresh();a=document.createAttribute('type');a.value='text';x.attributes.setNamedItem(a);check(x);
  x=fresh();var calls=0;x.type={toString:function(){calls++;return 'text';}};check(x);if(calls!==1)throw 'conversion once';
