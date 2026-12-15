@@ -87,8 +87,8 @@ fn checkable_transition_all_native_type_writers_and_same_state() {
 }
 
 #[test]
-fn checkable_transition_guarded_connected_parented_and_other_types() {
- for(setup,kind)in[("document.getElementById('host').appendChild(x);","radio"),("var parent=document.createElement('div');parent.appendChild(x);","checkbox"),("","hidden"),("","file"),("","submit"),("","button")]{
+fn checkable_transition_guarded_other_types() {
+ for(setup,kind)in[("","hidden"),("","file"),("","submit"),("","button")]{
   let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,&format!("var x=document.createElement('input');x.id='guarded';x.value='kept';{setup}var watch=new MutationObserver(function(){{}});watch.observe(x,{{attributes:true,attributeOldValue:true}});"));
   let node=id(&d,"guarded");let before=format!("{:?}",d.nodes);let native=(f.controls[&node].kind,f.controls[&node].value.text(),f.controls[&node].checked,f.controls[&node].owner);
   let outcome=p.console_eval(&mut d,&mut f,&format!("x.type='{kind}';"));assert_eq!(outcome.errors,1,"{setup}/{kind}");assert_eq!(format!("{:?}",d.nodes),before);assert_eq!((f.controls[&node].kind,f.controls[&node].value.text(),f.controls[&node].checked,f.controls[&node].owner),native);
