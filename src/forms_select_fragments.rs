@@ -141,28 +141,54 @@ impl Forms {
         Ok(plan)
     }
 
-    // Called only for a validated first bare main-document edge. The collector
-    // sees prospective children without publishing them or cloning the document.
-    pub(crate) fn prepare_first_select_option(&self, doc: &Document, parent: usize, child: usize) -> Result<SelectFormPlan, String> {
-        let bare = |node: usize, name: &str| doc.nodes.get(node).is_some_and(|node|
-            node.namespace == crate::html::Namespace::Html && node.children.is_empty()
-                && matches!(&node.kind, NodeKind::Element { tag, attrs, .. } if tag == name && attrs.is_empty()));
-        if !bare(parent, "select") || !bare(child, "option") || self.controls.contains_key(&parent) || self.controls.contains_key(&child) {
-            return Err("First native SELECT registration requires bare unowned HTML nodes.".into());
+    // Prospective direct options belong to a detached created single SELECT.
+    // Rebuild only this select's unpublished state; existing selectedness and
+    // option dirtiness survive by native node identity, not default attributes.
+    pub(crate) fn prepare_detached_select_option(&self, doc: &Document, parent: usize, child: usize, children: &[usize]) -> Result<SelectFormPlan, String> {
+        if self.limited || self.controls.contains_key(&child)
+            || self.controls.get(&parent).is_some_and(|c| c.kind != Kind::Select || c.owner.is_some() || c.group_root != parent)
+            || !self.controls.contains_key(&parent) && self.controls.len() >= MAX_CONTROLS {
+            return Err("Native form limit or identity conflict before detached SELECT construction.".into());
         }
-        if self.limited || self.controls.len() >= MAX_CONTROLS { return Err("Native form control limit reached before SELECT registration.".into()); }
-        let options = self.controls.values().filter_map(|control| control.select.as_ref()).fold(0usize, |sum, select| sum.saturating_add(select.options.len()));
-        let bytes = self.controls.values().fold(0usize, |sum, control| sum.saturating_add(control.name.len())
-            .saturating_add(control.initial.len().max(control.value.chars.iter().map(|ch| ch.len_utf8()).sum::<usize>())).saturating_add(select_bytes(control)));
-        if options >= MAX_TOTAL_OPTIONS || bytes > MAX_TOTAL_VALUE_BYTES { return Err("Native SELECT option or payload limit reached before registration.".into()); }
-        let (selected, limited, payload) = select_state_for_children(doc, &[child]);
-        if limited || bytes.saturating_add(payload) > MAX_TOTAL_VALUE_BYTES { return Err("Prospective SELECT state exceeds native limits.".into()); }
-        let backing = 16usize.saturating_mul(std::mem::size_of::<(usize, Control)>())
-            .saturating_add(selected.options.capacity().saturating_mul(std::mem::size_of::<SelectOption>()))
-            .saturating_add(selected.rows.capacity().saturating_mul(std::mem::size_of::<SelectRow>()));
+        if doc.nodes.get(parent).is_none_or(|n| n.namespace != crate::html::Namespace::Html)
+            || tag(doc, parent) != "select" || doc.attr(parent, "multiple").is_some()
+            || doc.attr(parent, "form").is_some() || doc.attr(parent, "size").is_some_and(|v| v != "1")
+            || children.last() != Some(&child) || children.len() != doc.nodes[parent].children.len() + 1
+            || children[..children.len()-1] != doc.nodes[parent].children {
+            return Err("Detached SELECT construction requires direct single-select append order.".into());
+        }
+        for &option in children {
+            let Some(node) = doc.nodes.get(option) else { return Err("Invalid OPTION identity.".into()); };
+            if node.namespace != crate::html::Namespace::Html || tag(doc, option) != "option"
+                || node.children.len() > 1 || node.children.iter().any(|&n| doc.nodes.get(n).is_none_or(|n|
+                    n.namespace != crate::html::Namespace::None || !n.children.is_empty() || !matches!(n.kind, NodeKind::Text(_)))) {
+                return Err("Detached SELECT construction accepts direct OPTION text only.".into());
+            }
+        }
+        let old = self.controls.get(&parent).and_then(|c| c.select.as_ref());
+        if old.is_some_and(|s| s.options.len() != doc.nodes[parent].children.len()
+            || s.options.iter().zip(&doc.nodes[parent].children).any(|(o,n)| o.node != *n)) {
+            return Err("Existing detached SELECT option identities differ from the DOM.".into());
+        }
+        let options = self.controls.values().filter_map(|c| c.select.as_ref()).fold(0usize, |n,s| n.saturating_add(s.options.len()));
+        if options >= MAX_TOTAL_OPTIONS || children.len() > MAX_SELECT_OPTIONS { return Err("Native SELECT option limit reached before append.".into()); }
+        let bytes = self.controls.values().fold(0usize, |n,c| n.saturating_add(c.name.len())
+            .saturating_add(c.initial.len().max(c.value.chars.iter().map(|ch| ch.len_utf8()).sum::<usize>())).saturating_add(select_bytes(c)));
+        let (mut selected, limited, _) = select_state_for_children(doc, children);
+        if limited { return Err("Prospective SELECT state exceeds native limits.".into()); }
+        if let Some(old) = old {
+            for (next, prior) in selected.options.iter_mut().zip(&old.options) { next.dirty_selected = prior.dirty_selected; }
+            selected.selected = if doc.attr(child,"selected").is_some() { Some(children.len()-1) }
+                else { old.selected.or_else(|| selected.options.iter().position(|o| !o.disabled)) };
+        }
+        let backing = 16usize.checked_mul(std::mem::size_of::<(usize, Control)>())
+            .and_then(|n| n.checked_add(selected.options.capacity().checked_mul(std::mem::size_of::<SelectOption>())?))
+            .and_then(|n| n.checked_add(selected.rows.capacity().checked_mul(std::mem::size_of::<SelectRow>())?))
+            .ok_or("Detached SELECT backing overflow.")?;
         let (control, extra) = native_select_control(doc, parent, parent, selected)?;
+        if bytes.checked_add(extra).is_none_or(|n| n > MAX_TOTAL_VALUE_BYTES) { return Err("Prospective SELECT payload exceeds native limits.".into()); }
         let mut plan = SelectFormPlan::default();
-        plan.retained_bytes = backing.checked_add(extra).ok_or("First SELECT registration backing overflow.")?;
+        plan.retained_bytes = backing.checked_add(extra).ok_or("Detached SELECT retained backing overflow.")?;
         plan.additions.insert(parent, control);
         Ok(plan)
     }
