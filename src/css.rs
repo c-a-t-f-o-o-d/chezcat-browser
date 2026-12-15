@@ -3389,7 +3389,7 @@ fn inline_declaration_priorities(source: &str, supported: &[&str], query: Option
                 meter.work(work)?;
                 meter.copies(copies)?;
             }
-        } else if custom_properties::inset_property(name) || image_placement::property(name) || alignment || font || text || overflow::property(name) || name == "border-spacing" {
+        } else if custom_properties::inset_property(name) || image_placement::property(name) || alignment || font || text || overflow::property(name) || matches!(name, "border-spacing" | "list-style-type") {
             if let Some(meter) = meter.as_deref_mut() {
                 meter.source(name.len().saturating_add(decl.value.len()))?;
             }
@@ -3504,6 +3504,7 @@ fn finite_inline_value(name: &str, lower: &str, raw: &str) -> bool {
                 "display"=>display_value(lower).is_some(),
                 "background-clip"=>background_clip::valid(lower),
                 "border-spacing"=>border_spacing_value(lower).is_some(),
+                "list-style-type"=>list_style_type_value(lower).is_some(),
                 "box-sizing"=>matches!(lower,"content-box"|"border-box"),
                 "flex-direction"=>matches!(lower,"row"|"row-reverse"|"column"|"column-reverse"),
                 "flex-wrap"=>flex_wrap(lower).is_some(),
@@ -3964,6 +3965,14 @@ fn flex_shorthand(value: &str) -> Option<(f32, f32, Length)> {
 fn display_value(value:&str)->Option<Display>{Some(match value{
     "none"=>Display::None,"block"|"list-item"=>Display::Block,"inline"=>Display::Inline,"inline-block"=>Display::InlineBlock,"inline-flex"=>Display::InlineFlex,"flex"=>Display::Flex,"grid"=>Display::Grid,"table"=>Display::Table,"table-row-group"|"table-header-group"|"table-footer-group"=>Display::TableRowGroup,"table-row"=>Display::TableRow,"table-cell"=>Display::TableCell,_=>return None,
 })}
+fn list_style_type_value(value: &str) -> Option<ListStyle> {
+    Some(match value {
+        "none" => ListStyle::None,
+        "decimal" => ListStyle::Decimal,
+        "disc" | "circle" | "square" => ListStyle::Disc,
+        _ => return None,
+    })
+}
 fn border_spacing_value(value: &str) -> Option<[Length; 2]> {
     let values: Option<Vec<_>> = value
         .split_ascii_whitespace()
@@ -4222,12 +4231,7 @@ fn apply(style: &mut Style, parent: &Style, declaration: &Declaration, has_eleme
         }
         "list-style" | "list-style-type" => {
             for part in value.split_ascii_whitespace() {
-                match part {
-                    "none" => style.list_style = ListStyle::None,
-                    "decimal" => style.list_style = ListStyle::Decimal,
-                    "disc" | "circle" | "square" => style.list_style = ListStyle::Disc,
-                    _ => {}
-                }
+                if let Some(value) = list_style_type_value(part) { style.list_style = value; }
             }
         }
         "margin" => {
