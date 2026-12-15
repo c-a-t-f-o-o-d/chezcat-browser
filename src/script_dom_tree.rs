@@ -1092,6 +1092,19 @@ impl Bridge<'_> {
         let node = self.doc.nodes.len();
         let handle = u32::try_from(node).ok().and_then(|index|NODE_BASE.checked_add(index))
             .filter(|handle|*handle<STYLE_BASE).ok_or("DOM node identity space exhausted.")?;
+        // Native state for a newly created textarea must exist before script
+        // initialization reads value/defaultValue on the still-parentless node.
+        let textarea = if namespace == crate::html::Namespace::Html
+            && matches!(&kind, NodeKind::Element { tag, .. } if tag == "textarea") {
+            if !matches!(&kind, NodeKind::Element { id: None, href: None, attrs, .. } if attrs.is_empty()) {
+                return Err("Created native TEXTAREA requires bare initial attributes.".into());
+            }
+            self.state.work(self.forms.default_scan_work())?;
+            script_text_content::deadline(self.state)?;
+            Some(self.forms.prepare_created_textarea(node)?)
+        } else { None };
+        let native_bytes = textarea.as_ref().map_or(0, |plan| plan.retained_bytes);
+        let bytes = bytes.checked_add(native_bytes).ok_or("DOM/native payload allowance overflow.")?;
         // Reserve every owner container before bytes or a native identity are published.
         let remaining = self.state.retained_limit.saturating_sub(self.state.retained);
         let available = remaining.checked_sub(bytes).ok_or_else(||format!(
@@ -1102,6 +1115,7 @@ impl Bridge<'_> {
             NodeKind::ProcessingInstruction { target, data } => target.len().saturating_add(data.used_bytes()),
             _ => bytes,
         };
+        if textarea.is_some() { script_text_content::deadline(self.state)?; }
         self.state.replace_storage(0, bytes.checked_add(node_bytes).ok_or("DOM node/payload storage overflow.")?, work)?;
         self.commit_main_nodes(node_growth);
         if namespace==crate::html::Namespace::Html&&matches!(&kind, NodeKind::Element { tag, .. } if tag == "script") {
@@ -1117,6 +1131,7 @@ impl Bridge<'_> {
         self.state.tree.active.push(false);
         self.state.tree.parents.push(None);
         self.state.dom.connected.push(false);
+        if let Some(plan) = textarea { plan.commit(self.forms); }
         Ok(Value::Host(handle))
     }
 
