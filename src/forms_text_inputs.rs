@@ -241,9 +241,9 @@ impl Forms {
         Ok(InputPlan::CheckableText { node, initial, value, caption, state, password })
     }
 
-    pub(crate) fn prepare_text_checkable(&self, node: usize, kind: Kind, attribute: Option<&str>) -> Result<InputPlan, String> {
-        let control = self.controls.get(&node).filter(|c| c.kind == Kind::Text)
-            .ok_or("Checkable transition requires a native text INPUT.")?;
+    pub(crate) fn prepare_noncheckable_checkable(&self, node: usize, kind: Kind, attribute: Option<&str>) -> Result<InputPlan, String> {
+        let control = self.controls.get(&node).filter(|c| matches!(c.kind,Kind::Text|Kind::Hidden))
+            .ok_or("Checkable transition requires a native text or hidden INPUT.")?;
         if !matches!(kind, Kind::Checkbox | Kind::Radio) { return Err("Expected checkable INPUT state.".into()); }
         let uncheck = self.checkable_transition_peers(node, control, kind)?;
         self.prepare_checkable_contents(node, control, attribute, Some((kind, uncheck)))
