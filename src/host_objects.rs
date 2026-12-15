@@ -1208,7 +1208,9 @@ impl Runtime {
         self.put_binding(self.global_environment,"HTMLCollection".into(),Some(constructor),super::Declaration::Var,false)?;
         self.global_attributes.insert("HTMLCollection".into(),(false,true,true));
         self.native_constructor_prototypes.insert((window,"HTMLCollection"),prototype);
+        let parent_function=allocation.id;
         let allocation=self.allocate_host_function_with_length(window,"HTMLOptionsCollection",0).map_err(Fault::new)?;
+        self.objects[self.function_properties[allocation.id]].prototype=Some(Ordinary::Function(parent_function));
         if let Some(Function::Host{constructible,illegal_interface_constructor,..})=self.functions.get_mut(allocation.id){*constructible=true;*illegal_interface_constructor=true;}
         let constructor=Value::Function(allocation.id);
         let options=self.new_object(Some(prototype))?;

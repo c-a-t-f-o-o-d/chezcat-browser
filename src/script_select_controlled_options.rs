@@ -23,7 +23,8 @@ impl Bridge<'_>{
   self.validate_select_options(object).map_err(|(_,message)|message)?;self.state.work(1)?;script_text_content::deadline(self.state)?;
   let node=self.node(object)?;
   if let Some(state)=self.forms.controls.get(&node).and_then(|c|c.select.as_ref()){return Ok(state.options.len());}
-  if self.doc.nodes[node].children.is_empty()&&!self.doc.has_attr(node,"multiple")&&self.doc.attr(node,"size").is_none(){return Ok(0);}
+  let scan=self.element_attribute_source(object).ok_or("Select attribute source is unavailable.")?.iter().try_fold(1usize,|n,a|n.checked_add(a.name.bytes()).and_then(|n|n.checked_add(1))).and_then(|n|n.checked_mul(2)).ok_or("Select attribute scan work overflow.")?;self.state.work(scan)?;
+  if self.doc.nodes[node].children.is_empty()&&self.doc.attr(node,"multiple").is_none()&&self.doc.attr(node,"size").is_none(){return Ok(0);}
   Err("Select options requires the supported native single-select model.".into())
  }
  pub(super) fn native_select_option_handles(&mut self,object:u32)->Result<Vec<u32>,String>{
@@ -33,7 +34,8 @@ impl Bridge<'_>{
   if bytes>available{return Err("Select option view retained allowance exhausted.".into());}self.state.copies(bytes)?;
   let mut result=Vec::new();result.try_reserve_exact(count).map_err(|_|"Cannot reserve native option view.")?;
   if result.capacity().checked_mul(size_of::<u32>()).is_none_or(|n|n>available){return Err("Select option view retained allowance exhausted.".into());}
-  if let Some(state)=self.forms.controls.get(&self.node(object)?).and_then(|c|c.select.as_ref()){result.extend(state.options.iter().map(|entry|node_handle(entry.node)));}
+  let node=self.node(object)?;
+  if let Some(state)=self.forms.controls.get(&node).and_then(|c|c.select.as_ref()){result.extend(state.options.iter().map(|entry|node_handle(entry.node)));}
   script_text_content::deadline(self.state)?;Ok(result)
  }
  pub(super) fn option_selected_receiver(&self,object:u32)->bool{self.option_default_selected_receiver(object)}
