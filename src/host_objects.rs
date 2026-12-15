@@ -877,6 +877,8 @@ impl Runtime {
             if name == "HTMLInputElement" {
                 for (key, getter, setter) in [
                     ("value", "\0HTMLInputElement.get.value", "\0HTMLInputElement.set.value"),
+                    ("selectionStart", "\0HTMLInputElement.get.selectionStart", "\0HTMLInputElement.set.selectionStart"),
+                    ("selectionEnd", "\0HTMLInputElement.get.selectionEnd", "\0HTMLInputElement.set.selectionEnd"),
                     ("checked", "\0HTMLInputElement.get.checked", "\0HTMLInputElement.set.checked"),
                     ("defaultChecked", "\0HTMLInputElement.get.defaultChecked", "\0HTMLInputElement.set.defaultChecked"),
                 ] {
